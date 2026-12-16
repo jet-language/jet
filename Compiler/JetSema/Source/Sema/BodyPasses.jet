@@ -300,7 +300,7 @@ sema_check_parallel_jobs: fn(graph: SemaRegistrationGraph, module_index_value: I
     source_module: graph.modules[module_index_value]
     core_wave: sema_core_wave_size(graph.core_wave_rows) > 0
     ^jobs: [SemaBodyJob]{}
-    if graph.codec_wave_rows.len() > 0 || graph.derive_wave_rows.len() > 0 || sema_core_bodies_held(graph, source_module) {
+    if graph.codec_wave_rows.len() > 0 || graph.derive_wave_rows.len() > 0 || sema_core_bodies_held(graph, source_module) || sema_inc_bodies_held(graph, source_module) {
         return jobs
     }
     ^item_index: 0
@@ -411,7 +411,7 @@ sema_check_method_parallel_eligible: fn(graph: SemaRegistrationGraph, source_mod
 
 sema_check_parallel_method_jobs: fn(graph: SemaRegistrationGraph, source_module: SemaRegistrationModule, memory_plan: SemaFunctionMemoryPlan, generic_params: [TGenericParam], all_jobs: [SemaMethodJob], comptime_rows: SemaComptimeFunctionRows, weights: ^[Int]) -> [SemaBodyJob] {
     ^jobs: [SemaBodyJob]{}
-    if generic_params.len() != 0 || sema_core_bodies_held(graph, source_module) { return jobs }
+    if generic_params.len() != 0 || sema_core_bodies_held(graph, source_module) || sema_inc_bodies_held(graph, source_module) { return jobs }
     loop job in all_jobs {
         if job.kind == {
             .Nominal -> {
@@ -622,6 +622,7 @@ SemaStreamModuleWork: struct {
     can_finish: Bool,
     view_jobs: [Int]?,
     started: SemaDeclarationCheck?,
+    inc_body: SemaCoreBodies?{None},
 }
 
 // What a body stream module's task, or one of its threads, tells the
@@ -717,7 +718,7 @@ priv sema_check_stream_module_prep_shared: fn(type_delta: ^[InternerDelta], shar
     {prep: prep.move(), services: stream_guard.value.args.services.copy(), program_shared: prog_shared}
 }
 
-priv sema_check_stream_module_finish_shared: fn(type_delta: ^[InternerDelta], shared: Shared<SemaStreamSharedInputs>, entered: ^[SemaScopeEnvironment], bodies: ^^SemaPreparedBodies, module_index_value: Int, note: ^SemaStreamNote) {
+priv sema_check_stream_module_finish_shared: fn(type_delta: ^[InternerDelta], shared: Shared<SemaStreamSharedInputs>, entered: ^[SemaScopeEnvironment], bodies: ^^SemaPreparedBodies, module_index_value: Int, inc_body: ^^SemaCoreBodies?, note: ^SemaStreamNote) {
     stream_guard: shared.guard_read()
     prog_guard: stream_guard.value.program_shared.guard_read()
     ^finish_env: if entered.len() > 0 { compiler_threads_taken(^entered) } else { stream_guard.value.prep_environment.copy() }
@@ -727,6 +728,12 @@ priv sema_check_stream_module_finish_shared: fn(type_delta: ^[InternerDelta], sh
     if apart { ^_: sema_demand_drain(prog_guard.value.program.registration_graph) }
     worker_hooks: SemaRegistrationHostHooks{unit_conversion: stream_guard.value.args.services.unit_conversion}
     ^worker_cache: SemaCoreBodiesCache{}
+    if inc_body.move() == .Val(file) {
+        ^slots: [SemaCoreBodies?]{}
+        loop _ in 0..<module_index_value { slots.push(None) }
+        slots.push(Val(file))
+        worker_cache.inc_bodies = slots.move()
+    }
     checked: sema_check_registration_module_lent(^type_delta, ^finish_env, prog_guard.value.program, worker_hooks, ^worker_cache, prog_guard.value.memory_plan, module_index_value, stream_guard.value.args.values, stream_guard.value.args.comptime_functions, stream_guard.value.args.comptime_rows, stream_guard.value.args.pending_obligations, ^^taken_bodies, "", None)
     if apart {
         ^demand: sema_demand_drain(prog_guard.value.program.registration_graph)
@@ -779,6 +786,8 @@ sema_check_stream_module_on: fn(type_delta: ^[InternerDelta], shared: Shared<Sem
     module_index_value: taken.module_index
     fanout: taken.fanout
     finish: kind == SemaWaveKind.Modules && taken.can_finish
+    inc_body: taken.inc_body.move()
+    taken.inc_body = None
     ^note: SemaStreamNote{slot: slot, done: true, module_index: module_index_value, started: taken.started.move()}
     taken.started = None
     prepped: sema_check_stream_module_prep_shared(^type_delta, shared, module_index_value, taken.tops, taken.view_jobs, kind)
@@ -789,7 +798,7 @@ sema_check_stream_module_on: fn(type_delta: ^[InternerDelta], shared: Shared<Sem
         note.bodies = Val(bodies.move())
         return note
     }
-    sema_check_stream_module_finish_shared(^type_delta, shared, ^entered, ^^bodies, module_index_value, ^note)
+    sema_check_stream_module_finish_shared(^type_delta, shared, ^entered, ^^bodies, module_index_value, ^^inc_body, ^note)
     note
 }
 
@@ -1370,13 +1379,26 @@ sema_check_body_stream: fn(type_delta: ^[InternerDelta], pass: ^SemaCheckPass, h
     ^job_count: 0
     ^body_work: 0
     ^scope_rows: 0
+    ^admit_jobs: 0
+    ^admit_work: 0
     module_weights: [loop row in scanned {
         if row.has_work && row.rows > scope_rows { scope_rows = row.rows }
         body_work += row.body_work
         job_count += row.job_count
-        row.body_work
+        admit_jobs += row.job_count
+        admit_work += row.body_work
+        ^weight: row.body_work
+        if kind == SemaWaveKind.Modules && row.can_finish && row.module_index >= 0 && row.module_index < core_cache.inc_bodies.len() {
+            if core_cache.inc_bodies[row.module_index] == .Val(inc_file) {
+                if row.rows > scope_rows { scope_rows = row.rows }
+                admit_jobs += 1
+                admit_work += inc_file.bytes.len()
+                weight += inc_file.bytes.len()
+            }
+        }
+        weight
     }]
-    workers: compiler_threads_admit(threads, job_count, body_work, SEMA_BODY_MIN_BYTES_PER_THREAD, scope_rows * SEMA_BODY_SCOPE_BYTES_PER_BINDING, 0)
+    workers: compiler_threads_admit(threads, admit_jobs, admit_work, SEMA_BODY_MIN_BYTES_PER_THREAD, scope_rows * SEMA_BODY_SCOPE_BYTES_PER_BINDING, 0)
     if kind != SemaWaveKind.Modules && trace_sink == .Val(sink) {
         sink.progress("counters.{phase}.wave_workers", workers, -1)
     }
@@ -1424,8 +1446,11 @@ sema_check_body_stream: fn(type_delta: ^[InternerDelta], pass: ^SemaCheckPass, h
         ^started: starts.pop() ?? break
         if started.position < slot_of_orig.len() {
             s: slot_of_orig[started.position]
-            view_jobs[s] = started.view_summary_jobs.move()
-            started.view_summary_jobs = None
+            inc_held: parallel_finish && sema_inc_bodies_held(pass.program.registration_graph, pass.program.registration_graph.modules[scanned[s].module_index])
+            if !inc_held {
+                view_jobs[s] = started.view_summary_jobs.move()
+                started.view_summary_jobs = None
+            }
             if parallel_finish { slot_starts[s] = Val(started.move()) }
         }
     }
@@ -1438,7 +1463,13 @@ sema_check_body_stream: fn(type_delta: ^[InternerDelta], pass: ^SemaCheckPass, h
         row: scanned.pop() ?? break
         view: view_jobs.pop() ?? None
         started: slot_starts.pop() ?? None
-        waiting.push(SemaStreamModuleWork{slot: scanned.len(), module_index: row.module_index, jobs: row.jobs.move(), order: row.order.move(), tops: row.tops, top_work: row.top_work, body_work: row.body_work, job_count: row.job_count, fanout: 0, can_finish: row.can_finish, view_jobs: view, started: started})
+        ^inc_body: SemaCoreBodies?{None}
+        if parallel_finish && row.can_finish && row.module_index >= 0 && row.module_index < core_cache.inc_bodies.len() {
+            if core_cache.inc_bodies[row.module_index] == .Val(file) {
+                inc_body = Val(file.copy())
+            }
+        }
+        waiting.push(SemaStreamModuleWork{slot: scanned.len(), module_index: row.module_index, jobs: row.jobs.move(), order: row.order.move(), tops: row.tops, top_work: row.top_work, body_work: row.body_work, job_count: row.job_count, fanout: 0, can_finish: row.can_finish, view_jobs: view, started: started, inc_body: inc_body.move()})
     }
     ^stream: SemaBodyStream{waiting: waiting.move(), rows: rows, arrived: [Int:SemaStreamNote]{}, held_rows: 0, lead: 0, parallel_finish: parallel_finish, job_total: job_total, claimed: 0}
     tokens: SemaStreamTokens{free: workers}
@@ -1651,6 +1682,9 @@ SemaStreamModulePrep: struct {
 // (sema_check_body_stream_replay), so none of it reaches the shared rows
 // while the lead captures a Core function's check (CoreBodies.jet).
 sema_check_stream_module_prep: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaHostServices, memory_plan: SemaFunctionMemoryPlan, module_index_value: Int, tops: Int, view_jobs: [Int]?, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, kind: SemaWaveKind) -> SemaStreamModulePrep {
+    if kind == SemaWaveKind.Modules && sema_inc_bodies_held(program.registration_graph, program.registration_graph.modules[module_index_value]) {
+        return SemaStreamModulePrep{environments: [SemaScopeEnvironment]{}, method_jobs: [SemaBodyJob]{}, weights: [Int]{}, summary_checked: 0}
+    }
     ^scanned: 0
     all_method_jobs: sema_check_registered_method_jobs(^type_delta, environment, program, module_index_value, ^scanned, false)
     ^held: [SemaScopeEnvironment]{}

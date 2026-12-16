@@ -706,8 +706,12 @@ sema_finalize_bodies: fn(type_delta: ^[InternerDelta], resolved: ^^SemaRegistrat
     // The Core bodies this pass checks up front are read ahead on compiler
     // threads, as a demand wave's are (sema_core_demand_pass), unless a
     // per-function trace times each load at its turn.
+    ^inc_held_count: 0
+    loop held_flag in resolved_graph.inc_held_modules {
+        if held_flag { inc_held_count += 1 }
+    }
     timed: if trace_sink == .Val(sink) { sink.functions() } else { false }
-    if !timed { sema_core_bodies_ahead(resolved_graph, ^^upfront, host_hooks, ^core_cache, threads, true)! }
+    if !timed { sema_core_bodies_ahead(resolved_graph, ^^upfront, host_hooks, ^core_cache, threads, inc_held_count == 1)! }
     // The body pass's facts serve the codec and derive waves after it while
     // the graph rows they read stay unchanged (sema_finalize_check_modules).
     body_graph: sema_finalize_check_modules(^type_delta, resolved_graph, values, comptime_functions, bodies.checked_types, checked_modules, true, host_hooks, ^core_cache, threads, "sema.bodies", trace_sink, ^bodies.carried, ^bodies.modules)!
@@ -825,11 +829,13 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
     }
     sema_failure_reconcile_infallible(^final_graph.interner, ^modules, infallible, final_graph.symbols)
     if type_delta.len() > 0 { ^_: type_delta.pop() }
-    // The export and import rows read the projected declarations.
-    if final_graph.retain_programs {
-        loop mod_idx in 0..<modules.len() {
+    // The export and import rows read the projected declarations. Import rows
+    // stay populated even when ASTs are not retained so lowering and
+    // package-level incremental planners always see real dep edges.
+    loop mod_idx in 0..<modules.len() {
+        modules[mod_idx].imports = final_graph.modules[mod_idx].imports.copy()
+        if final_graph.retain_programs {
             modules[mod_idx].exports = final_graph.modules[mod_idx].exports.copy()
-            modules[mod_idx].imports = final_graph.modules[mod_idx].imports.copy()
         }
     }
     // A case creation the mint reported (E0105) reports nothing more.

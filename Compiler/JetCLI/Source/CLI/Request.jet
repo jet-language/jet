@@ -8,6 +8,7 @@ use {
     jet_environment_names.[
         ENV_JET_BUILD_THREADS,
         ENV_JET_COMPILER_IDENTITY,
+        ENV_JET_CORE,
         ENV_JET_PERF_CODE,
         ENV_JET_RECHECK_VERIFY,
         ENV_JET_TOOLCHAIN_ROOT,
@@ -1176,15 +1177,43 @@ jet_cli_enclosing_toolchain: fn(input: String) -> String? {
     None
 }
 
-// The toolchain tree a compile of `input` takes Core from, the one it names,
-// or None for the Core built into jet. JET_TOOLCHAIN_ROOT names a tree. So
-// does an entry in a tree's Core library (a Core test run, `jet check Core`)
-// or in its compiler workspace (a compiler package build): the nearest
-// component of the entry's absolute path named `Core` or `Compiler` whose
-// directory holds `Core/` and `Compiler/Prelude/`. Any other entry, inside a
-// checkout or not, takes the built-in Core. The test reads the path string,
-// so such an entry touches no tree.
-jet_cli_named_toolchain: fn(input: String) -> String? {
+// Reads the running process's command line from `/proc/self/cmdline` so
+// `jet_cli_named_toolchain` stays within `-[FS, Env]>` for callers that do not
+// carry `Exec.Args` (such as `LSP.jet jet_cli_lsp_mismatch`).
+priv jet_cli_process_cmdline_words: fn() -[FS.Read]> [String] {
+    bytes: cli_files.read_bytes("/proc/self/cmdline") !! return [String]{}
+    ^words: [String]{}
+    ^start: 0
+    loop index in 0..<bytes.len() {
+        if bytes[index] != U8{0} { skip }
+        word: String.from_bytes(bytes[start..<index]) !! ""
+        words.push(word)
+        start = index + 1
+    }
+    if start < bytes.len() {
+        word: String.from_bytes(bytes[start..<bytes.len()]) !! ""
+        words.push(word)
+    }
+    words
+}
+
+// Whether this process was asked to compile against its built-in Core even
+// inside a toolchain checkout (`--bootstrap-builtin-core` or
+// `JET_CORE=builtin`; `--no-bootstrap-builtin-core` turns it off).
+priv jet_cli_bootstrap_builtin_core: fn() -[FS, Env]> Bool {
+    raw: jet_cli_process_cmdline_words()
+    if raw.len() > 1 && (raw.contains("--bootstrap-builtin-core") || raw.contains("--no-bootstrap-builtin-core")) {
+        flags: jet_cli_flag_words(jet_cli_owned_flags(jet_cli_alias_args(raw)))
+        if flags.contains("--no-bootstrap-builtin-core") { return false }
+        if flags.contains("--bootstrap-builtin-core") { return true }
+    }
+    (cli_sys.get(ENV_JET_CORE) ?? "") == "builtin"
+}
+
+// The toolchain tree `input` names on disk, without checking
+// `--bootstrap-builtin-core` / `JET_CORE=builtin`, so `toolchain:` comptime
+// reads and `jet test Core/...` continue resolving the checkout tree.
+priv jet_cli_raw_toolchain: fn(input: String) -[FS, Env]> String? {
     if cli_sys.get(JET_CLI_TOOLCHAIN_ROOT_ENV) == .Val(root) { return Val(root) }
     ^parts: [String]{}
     if !input.starts_with("/") { parts.extend((cli_files.cwd() !! ".").split("/").to_list()) }
@@ -1198,6 +1227,21 @@ jet_cli_named_toolchain: fn(input: String) -> String? {
         index -= 1
     }
     None
+}
+
+// The toolchain tree a compile of `input` takes Core from, the one it names,
+// or None for the Core built into jet. `--bootstrap-builtin-core` and
+// `JET_CORE=builtin` select the built-in Core even inside a checkout.
+// Otherwise JET_TOOLCHAIN_ROOT names a tree, and so does an entry in a tree's
+// Core library (a Core test run, `jet check Core`) or in its compiler
+// workspace (a compiler package build): the nearest component of the entry's
+// absolute path named `Core` or `Compiler` whose directory holds `Core/` and
+// `Compiler/Prelude/`. Any other entry, inside a checkout or not, takes the
+// built-in Core. The test reads the path string, so such an entry touches no
+// tree.
+jet_cli_named_toolchain: fn(input: String) -[FS, Env]> String? {
+    if jet_cli_bootstrap_builtin_core() { return None }
+    jet_cli_raw_toolchain(input)
 }
 
 // The trees the source key names, under the toolchain root.
@@ -2338,12 +2382,12 @@ jet_cli_core_interface: fn() -[FS.Read, Env, FFI, State]> JetCLICoreInterface {
 }
 
 // The toolchain tree `toolchain:` comptime inputs of `input`'s compile read:
-// the tree it names (jet_cli_named_toolchain), by its physical path, else
+// the tree it names (jet_cli_raw_toolchain), by its physical path, else
 // the tree that holds the reading package (JetDriverToolchainTree). None
 // when the named tree has no physical path, so those reads refuse.
 jet_cli_toolchain_tree: fn(input: String) -[FS, Env]> JetDriverToolchainTree? {
     ^root: String?{None}
-    if jet_cli_named_toolchain(input) == .Val(toolchain) {
+    if jet_cli_raw_toolchain(input) == .Val(toolchain) {
         root = Val(cli_files.realpath(toolchain) !! return None)
     }
     Val(JetDriverToolchainTree{root: root, reader: JetCLIToolchainPackages{}})
@@ -3256,6 +3300,9 @@ jet_cli_compile_prepared: fn(prepared: ^^JetCLIPrepared, trace_sink: JetCLITrace
             // What the build's call watches raised, and a failed build's own
             // reports, follow the compile's (jet_cli_generated_request).
             loop report in build_reports.move() { result.diagnostics.push(report) }
+            if result.internal_problem == .Val(problem) {
+                return JetCLICompiled.Refused{output: jet_cli_ice(problem)}
+            }
             // The host's phases after the compile (Host.jet's native backend
             // route) trace through the same sink, which the result carries,
             // and compile on the request's threads.
@@ -3394,14 +3441,15 @@ jet_cli_compile_executable: fn(prepared: ^^JetCLIPrepared, entry: String?, optio
                     compiled_request.core_excluded_reasons = facts.reasons.move()
                 }
             }
-            // A `jet run` whose Core is the built-in one checks the sealed
-            // Core functions its demand reaches as stand-ins of this jet's
-            // Core seal rows (JetSema CoreSeal.jet), which the image the run
-            // links checked: a build that keeps `#Off(.Release)` code and no
-            // `--deep-checks` bodies, as that image does. Its demand reads the
-            // seal when it first names a deferred Core body
-            // (JetCLICoreSealRead).
-            stand_ins: options.command == "run" && compiled_request.mode == JetDriverCompileMode.Program && options.profile != "release" && options.profile != "hardened" && !options.deep_checks.all && options.deep_checks.scopes.len() == 0
+            // A `jet run` or native static `jet build` whose Core is the
+            // built-in one checks the sealed Core functions its demand reaches
+            // as stand-ins of this jet's Core seal rows (JetSema CoreSeal.jet),
+            // which the image the build links checked: a build that keeps
+            // `#Off(.Release)` code and no `--deep-checks` bodies, as that
+            // image does. Its demand reads the seal when it first names a
+            // deferred Core body (JetCLICoreSealRead).
+            build_stand_ins: options.command == "build" && build_options_value(options, "optimize") == "O0" && compiled_request.build_os == "" && options.target_machine == "" && !options.library && build_options_value(options, "output_kind") == "executable" && build_options_value(options, "linkage") != "dynamic" && build_options_list(options, "link_parts").len() == 0
+            stand_ins: (options.command == "run" || build_stand_ins) && compiled_request.mode == JetDriverCompileMode.Program && options.profile != "release" && options.profile != "hardened" && !options.deep_checks.all && options.deep_checks.scopes.len() == 0
             if built_in {
                 if stand_ins {
                     compiled_request.host_hooks.core_seal = Val(JetCLICoreSealRead{})
@@ -3411,6 +3459,9 @@ jet_cli_compile_executable: fn(prepared: ^^JetCLIPrepared, entry: String?, optio
                 }
             }
             ^front: jet_cli_lowering_inputs(compiled_request, trace_sink)!
+            if front.compile.internal_problem == .Val(problem) {
+                return JetCLIExecutableCompiled.Refused{output: jet_cli_ice(problem)}
+            }
             front.compile.core_built_in = built_in
             // The native route traces through the same sink and builds on the
             // request's threads (Host.jet jet_cli_native_executable).
@@ -3529,13 +3580,13 @@ jet_cli_core_check_source: fn() -> String {
 }
 
 // The Core row path of `file` when it is a source of the Core library of the
-// toolchain a compile there reads (jet_cli_named_toolchain), a runtime unit
+// toolchain a compile there reads (jet_cli_raw_toolchain), a runtime unit
 // included: `jet test Core/Encoding/CBOR.jet` runs that Core unit's #Tests
 // and doctests in the unit itself (jet_cli_core_test_source), so they see
 // what the unit sees, as `jet test Core/Text/Runtime/KernelTextWidth.jet`
 // does for a unit only its area may import.
 jet_cli_core_test_path: fn(file: String) -[FS, Env]> String? {
-    root: cli_files.realpath(jet_cli_named_toolchain(file) ?? return None) !! return None
+    root: cli_files.realpath(jet_cli_raw_toolchain(file) ?? return None) !! return None
     path: cli_files.realpath(file) !! return None
     prefix: "{root}/"
     if !path.starts_with(prefix) { return None }
@@ -3554,7 +3605,7 @@ jet_cli_core_test_path: fn(file: String) -[FS, Env]> String? {
 // `core.text.runtime.kernel_text_width` through its `priv(package) runtime`
 // module, which no entry outside Core may name), else the module itself.
 jet_cli_core_test_source: fn(file: String, path: String) -[FS, Env]> String {
-    toolchain: jet_cli_named_toolchain(file) ?? return ""
+    toolchain: jet_cli_raw_toolchain(file) ?? return ""
     rows: jet_cli_toolchain_core_rows(toolchain) !! return ""
     loop row in rows {
         if row.path == path {
@@ -3579,7 +3630,7 @@ JetCLICoreTestFiles: struct {
 }
 
 jet_cli_core_test_files: fn(directory: String) -[FS, Env]> JetCLICoreTestFiles? {
-    root: cli_files.realpath(jet_cli_named_toolchain(directory) ?? return None) !! return None
+    root: cli_files.realpath(jet_cli_raw_toolchain(directory) ?? return None) !! return None
     path: cli_files.realpath(directory) !! return None
     if path != "{root}/Core" && !path.starts_with("{root}/Core/") { return None }
     within: "{path.removeprefix("{root}/")}/"

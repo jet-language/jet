@@ -1391,7 +1391,7 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
         .Refused(_, what, _) -> return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Foreign{message: what}}
         .Planned(_, is_dynamic) -> is_dynamic
     }
-    ^inc_pkg_active: harness == None && !initial_dynamic && !jet_cli_link_hooked(options) && jet_cli_incremental_dir(root) != "" && jet_cli_incremental_compiler_id() != ""
+    ^inc_pkg_active: harness == None && !initial_dynamic && !jet_cli_link_hooked(options) && jet_cli_incremental_dir(root) != "" && jet_cli_incremental_compiler_id() != "" && jet_cli_native_level(options) <= 0 && options.profile != "release" && options.profile != "hardened" && !result.harden
     if inc_pkg_active && decided {
         if jet_cli_link_plan(foreign_link, sources, options) == {
             .Refused(_, _, _) -> inc_pkg_active = false
@@ -1402,12 +1402,22 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
         inc_pkg_active = false
     }
     bind: base == LINK_RUN_BASE && !initial_dynamic && !inc_pkg_active
-    // A run whose Core is the Core built into this jet binds its Core calls
-    // to the Core library's code, which was built from that Core: the
-    // image's when the program binds to the image, else jet_core.o's, which
-    // the full link takes beside the pack. Any other run builds every Core
-    // function it calls.
-    if result.core_built_in && base == LINK_RUN_BASE {
+    // A run or dev/O0 build whose Core is the Core built into this jet binds
+    // its Core calls to the Core library's code, which was built from that
+    // Core: the image's when the program binds to the image, else jet_core.o's,
+    // which the full link takes beside the pack. Release, hardened, O1/O2,
+    // web, and deep-checks builds build every Core function they call.
+    ^has_core_stand_in: false
+    if result.core_built_in && base == LINK_BASE {
+        loop function in checked.functions {
+            if function.stand_in {
+                has_core_stand_in = true
+                break
+            }
+        }
+    }
+    build_core_ok: base == LINK_BASE && !initial_dynamic && build_options_value(options, "os") != "web" && options.profile != "release" && options.profile != "hardened" && !result.harden && !options.deep_checks.all && options.deep_checks.scopes.len() == 0 && (build_options_value(options, "optimize") == "O0" || has_core_stand_in)
+    if result.core_built_in && (base == LINK_RUN_BASE || build_core_ok || (base == LINK_BASE && has_core_stand_in)) {
         runtime_exports.core = Val(IRCoreImage{exports: jet_cli_runtime_part(JET_CLI_CORE_EXPORTS_FILE)})
         runtime_exports.core_threads = Val(jet_cli_runtime_part(JET_CLI_CORE_THREADS_FILE))
     }
@@ -1480,6 +1490,7 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
         runtime_path = jet_cli_runtime_label(runtime_dir, JET_CLI_RUNTIME_PACK_FILE)
         runtime = jet_cli_runtime_bytes(runtime_dir, JET_CLI_RUNTIME_PACK_FILE) !! return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Runtime{what: "couldn't read the Jet runtime: {err.message}"}}
     }
+    ^core_obj_bytes: [U8]?{None}
     if decided {
         ^needs_live_query: foreign_link.inline_c.len() > 0 || built.imports.len() == 0 || (pkg_bytes.len() > 0 && foreign_link.declarations.len() > 0)
         if !needs_live_query {
@@ -1504,6 +1515,11 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
             // symbols, and only their declarations' providers are realized.
             ^q_names: [String]{"{executable_path} (program object)", "{runtime_path}"}
             ^q_bufs: [[U8]]{object.move(), runtime.move()}
+            core_in_query: runtime_exports.core != None
+            if core_in_query {
+                q_names.push(jet_cli_runtime_label(runtime_dir, JET_CLI_CORE_OBJECT_FILE))
+                q_bufs.push(jet_cli_runtime_bytes(runtime_dir, JET_CLI_CORE_OBJECT_FILE) !! return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Runtime{what: "couldn't read the Core library object: {err.message}"}})
+            }
             pkg_count: pkg_bytes.len()
             loop pname in pkg_names { q_names.push("{pname}") }
             loop pbuf in pkg_bytes.move() { q_bufs.push(pbuf) }
@@ -1513,6 +1529,9 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
             loop _ in 0..<pkg_count { pkg_back.push(queried.pop() ?? panic("the live symbol query lost a cached package object")) }
             pkg_back.reverse()
             pkg_bytes = pkg_back.move()
+            if core_in_query {
+                core_obj_bytes = Val(queried.pop() ?? panic("the live symbol query lost the Core library object"))
+            }
             runtime = queried.pop() ?? panic("the live symbol query lost the runtime pack")
             object = queried.pop() ?? panic("the live symbol query lost the program object")
             kept: jet_driver_foreign_link_live(foreign_link, query.symbols)
@@ -1554,9 +1573,10 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
     // link keeps the sections the program reaches; the pack lacks Core.
     if runtime_exports.core != None {
         names.push(jet_cli_runtime_label(runtime_dir, JET_CLI_CORE_OBJECT_FILE))
-        bytes.push(jet_cli_runtime_bytes(runtime_dir, JET_CLI_CORE_OBJECT_FILE) !! return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Runtime{what: "couldn't read the Core library object: {err.message}"}})
+        core_bytes: core_obj_bytes.move() ?? (jet_cli_runtime_bytes(runtime_dir, JET_CLI_CORE_OBJECT_FILE) !! return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Runtime{what: "couldn't read the Core library object: {err.message}"}})
+        bytes.push(core_bytes)
     }
-    // Sealed dependency package objects loaded or emitted under `--incremental`.
+    // Sealed CGU objects loaded or emitted under `--incremental`.
     loop pkg_name in pkg_names.move() { names.push(pkg_name) }
     loop pkg_obj in pkg_bytes.move() { bytes.push(pkg_obj) }
     has_closure: closure.names.len() > 0
@@ -2224,8 +2244,9 @@ jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLo
         if !calls { skip }
         name: built.program.names.texts[row]
         if {
+            closure_symbols.get(name) != None -> skip
             runtime.core != None && name.starts_with(IR_CORE_FUNCTION_PREFIX) -> core_calls += 1
-            closure_symbols.get(name) == None -> exported[name.copy()] = false
+            else -> exported[name.copy()] = false
         }
     }
     if trace_sink == .Val(sink) { sink.progress("counters.ir.build.core_calls", core_calls, -1) }

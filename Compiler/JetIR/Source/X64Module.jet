@@ -2232,6 +2232,33 @@ ir_x64_library_object_into: fn(owned: ^IRX64Result, exports: [IRLibraryExport], 
     x64_object_functions_threads(program, functions, debug_value, globals, data_exports, owned.threads, debug_info, own_sections)
 }
 
+// Emits a relocatable ELF `.o` for one incremental CGU (`own_sections: true`)
+// while keeping `owned.program.interner` intact during DWARF construction so
+// `ir_x64_object_module` resolves drop/last glue type names accurately and the
+// caller can reclaim `owned.program.interner` afterward without copying it.
+ir_x64_cgu_object: fn(owned: ^IRX64Result, exports: [IRLibraryExport], data_exports: [X64DataExport], debug_info: Bool) -> X64ExecutableResult {
+    if owned.errors.len() > 0 {
+        return X64ExecutableResult{bytes: [U8]{}, errors: compiler_take_rows<String>(^owned.errors)}
+    }
+    program: ir_x64_object_module(^owned)
+    ^debug_value: compiler_take_rows<X64FunctionDebug>(^owned.debug)
+    ^functions: compiler_take_rows<X64CompiledFunction>(^owned.functions)
+    globals: ir_x64_library_globals(owned.program, ^functions, ^debug_value, exports)
+    threads: CompilerThreads{cap: owned.threads.cap.copy(), cores: owned.threads.cores, memory_available: owned.threads.memory_available.copy()}
+    ways: ir_x64_release_ways(owned.program, threads)
+    if ways <= 1 {
+        return x64_object_functions_threads(program, functions, debug_value, globals, data_exports, threads, debug_info, true)
+    }
+    all: compiler_take_rows<IRFunction>(^owned.program.functions)
+    ^objects: [X64ExecutableResult]{}
+    ir_x64_cgu_object_release: #Task(.Group) {
+        dropped: #Task ^^all { ir_x64_release_runs(all) }
+        objects.push(x64_object_functions_threads(program, functions, debug_value, globals, data_exports, threads, debug_info, true))
+        _: compiler_threads_joined(dropped)
+    }
+    compiler_threads_taken(^objects)
+}
+
 // The global symbol of a library's site registration: the init array names
 // it, so each library's is its own, from the names of its functions.
 ir_x64_zone_sites_symbol: fn(m: IRModule) -> String {

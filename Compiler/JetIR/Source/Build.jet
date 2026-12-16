@@ -1973,6 +1973,49 @@ ir_program_scan_bodies: fn(p: ^IRProgram, threads: CompilerThreads) {
     ir_program_scan_bodies_apply(^p, scanned.spawns, scanned.boxed.copy(), scanned.print, scanned.installs)
 }
 
+// Parallel deterministic digest of whole-program body-scan facts
+// (`print_style`, `effect_installs`, `trait_boxed`) used to fail-close
+// incremental CGU cache keys without copying checked ASTs.
+ir_program_body_scan_digest: fn(functions: [FnBody], interner: Interner, threads: CompilerThreads) -> String {
+    count: functions.len()
+    ^check_boxed: [Bool]{}
+    check_boxed.try_reserve(count) !! ()
+    loop index in 0..<count {
+        check_boxed.push(functions[index].generic_params.len() == 0)
+    }
+    scanned: ir_body_scan_collect(functions, check_boxed, interner, threads)
+    ^parts: [String]{}
+    if scanned.print == .Val(site) {
+        if functions[site.fn_row].tree.stmts[site.stmt] == .ContextBlock(guards, _, _) {
+            guard: guards[site.guard]
+            ty: body_type(interner, functions[site.fn_row].tree, guard.value)
+            parts.push("print:{ir_context_key_word(guard.key)}:{type_carrier_identity(type_syntax(interner, ty))}")
+        }
+    }
+    ^installs: scanned.installs.move()
+    installs.sort()
+    ^prev_inst: -1
+    ^has_inst: false
+    loop k in installs {
+        if has_inst && k == prev_inst { skip }
+        has_inst = true
+        prev_inst = k
+        parts.push("eff:{k}")
+    }
+    ^boxed_lines: [String]{}
+    loop c in scanned.boxed {
+        boxed_lines.push("box:{c.short}:{type_carrier_identity(type_syntax(interner, c.concrete))}")
+    }
+    boxed_lines.sort()
+    ^prev_box: ""
+    loop line in boxed_lines {
+        if line == prev_box { skip }
+        prev_box = "{line}"
+        parts.push(line)
+    }
+    parts.join("\n")
+}
+
 // `definition` takes over `p`'s constant rows of its key and its symbol key
 // (a compile-time value landed after the program was declared), each not
 // taken over yet (`taken`, which it joins): a key's first landed row stands.
@@ -2514,8 +2557,10 @@ ir_build_program_from: fn(program: ^^IRProgram, entry_key: String, checks: IRChe
     }
     p.entry = row
     pins: compiler_take_rows<IRPoolMark>(^p.checks.pool_pins)
-    p.lineage_transparent = ir_lineage_transparent(p)
-    p.pools = ir_lineage_facts(p, pins)
+    if !p.pools.known || pins.len() > 0 {
+        p.lineage_transparent = ir_lineage_transparent(p)
+        p.pools = ir_lineage_facts(p, pins)
+    }
     ^kept_rows: [Int]{}
     if p.checks.keep {
         loop kept in 0..<p.functions.len() {
@@ -2546,12 +2591,24 @@ ir_build_program_from: fn(program: ^^IRProgram, entry_key: String, checks: IRChe
         }
         roots.push(kept)
     }
+    // Pre-extract kept and DebugView function keys before the final wave so
+    // `ir_build_checked_waves` can release checked ASTs in parallel even when
+    // `debug_views` is active.
+    ^kept_keys: [String]{}
+    loop kept in roots {
+        if kept != row { kept_keys.push(p.functions[kept].key.copy()) }
+    }
+    ^debug_view_keys: [String]{}
+    if p.checks.debug_views {
+        loop view in p.trait_methods.rows[ir_trait_method_slot(p.trait_methods, "DebugView", "debug_view")] {
+            debug_view_keys.push(p.functions[view].key.copy())
+        }
+    }
     if trace_sink == .Val(sink) { sink.end("ir.build.program", p.functions.len()) }
     waves: ir_build_checked_waves(p, roots, threads, trace_sink)
     ^built: waves.result.move()
-    loop kept in roots {
-        if kept == row { skip }
-        at: ir_keyed_function(built.program, waves.program.functions[kept].key) ?? skip
+    loop key in kept_keys {
+        at: ir_keyed_function(built.program, key) ?? skip
         built.program.kept.push(at)
     }
     loop hook in waves.program.checks.hooks.move() {
@@ -2559,8 +2616,8 @@ ir_build_program_from: fn(program: ^^IRProgram, entry_key: String, checks: IRChe
         built.program.hooks.push(IRLibraryExport{function: at, symbol: hook.symbol.copy(), init_priority: -1, fini_priority: -1, guards: [Int]{}})
     }
     if waves.program.checks.debug_views {
-        loop view in waves.program.trait_methods.rows[ir_trait_method_slot(waves.program.trait_methods, "DebugView", "debug_view")] {
-            at: ir_keyed_function(built.program, waves.program.functions[view].key) ?? skip
+        loop key in debug_view_keys {
+            at: ir_keyed_function(built.program, key) ?? skip
             items: built.program.functions[at].result
             if items >= 0 && built.program.types[items].drop.id != U32{0} {
                 built.program.kept.push(ir_cell_drop(^built.program, X64_DEBUG_ITEMS_DROP_SYMBOL, items))
@@ -2771,6 +2828,448 @@ ir_build_package_unit: fn(program: ^^IRProgram, package_modules: [U32:Bool], own
     IRPackageUnitResult{ok: true, program: kept.program.move(), module: m.move(), exports: exports, data: data, rows: rows, interner_start: start_marks}
 }
 
+// Whether checked function `function` directly names a trait-object type in
+// its receiver, parameters, return type, or checked body expressions (a fast
+// pre-filter ahead of `ir_core_open` during single-pass CGU pre-registration).
+ir_function_holds_trait_object: fn(p: IRProgram, function: FnBody) -> Bool {
+    if function.kind == {
+        .TopLevel -> {}
+        .Method(_, owner_type) | .TraitMethod(_, _, owner_type, _, _) -> {
+            if type_view(p.interner, ir_interner_untag(p.interner, owner_type)) == .TraitObject(_) {
+                return true
+            }
+        }
+    }
+    loop param in function.params {
+        if type_view(p.interner, ir_interner_untag(p.interner, param.ty)) == .TraitObject(_) {
+            return true
+        }
+    }
+    if !type_is_none(function.ret) && type_view(p.interner, ir_interner_untag(p.interner, function.ret)) == .TraitObject(_) {
+        return true
+    }
+    loop et in function.tree.expr_types {
+        if type_view(p.interner, ir_interner_untag(p.interner, et.ty)) == .TraitObject(_) {
+            return true
+        }
+    }
+    false
+}
+
+// One CGU specification passed into `ir_package_batch_prepare`: its modules,
+// source files, and owned function/constant keys (for writable cell ownership).
+IRPackageUnitSpec: struct {
+    modules: [U32:Bool],
+    source_files: [String:Bool],
+    owned_keys: [String:Bool],
+}
+
+// One pre-registered export row (`symbol\tkey\tsignature`) tagged by its
+// owning CGU index (`-1` for base `runtime.core`).
+IRPackagePreRow: struct {
+    symbol: String,
+    line: String,
+    owner: Int,
+}
+
+// Shared single-pass state for lowering missed CGUs from one `IRProgram`
+// without re-running `ir_core_quiet_points`, `ir_lineage_transparent`,
+// `ir_lineage_facts`, or re-sorting `checks.core` exports per CGU.
+IRPackageBatch: struct {
+    ok: Bool,
+    program: IRProgram,
+    saved_quiet_points: [Int:Bool],
+    base_core_exports: [U8],
+    pre_rows: [IRPackagePreRow],
+    unit_root_rows: [[Int]],
+    unit_modules: [[U32:Bool]],
+    unit_source_files: [[String:Bool]],
+}
+
+// Output of building one CGU inside an `IRPackageBatch`:
+// hands `batch` back for remaining CGUs and the entry/residual unit; records
+// external checked function/file dependencies lowered locally (`ext_dep_fn_keys`,
+// `ext_dep_files`) and external CGU writable-cell bindings (`ext_cell_imports`)
+// for fail-closed `.syms` validation and `NEEDED ⊆ DEFINED` verification.
+IRPackageBatchUnitResult: struct {
+    ok: Bool,
+    batch: IRPackageBatch,
+    module: IRModule,
+    exports: [IRLibraryExport],
+    data: [X64DataExport],
+    rows: [IRCoreExport],
+    interner_start: InternerMarks,
+    ext_dep_fn_keys: [String],
+    ext_dep_files: [String],
+    ext_cell_imports: [String],
+}
+
+// Prepares one shared `IRProgram` for single-pass split-CGU lowering:
+// runs `ir_core_quiet_points`, `ir_lineage_transparent`, and `ir_lineage_facts`
+// ONCE (bypassing cleanly with `ok: false` when pools or reactive layouts are
+// present), then pre-registers exportable non-generic functions and owned
+// writable cells across ALL CGUs (combining base `runtime.core`, cached hit
+// `.syms` rows, and missed CGUs' pre-computed signatures) into one sorted table.
+ir_package_batch_prepare: fn(
+    program: ^^IRProgram,
+    units: [IRPackageUnitSpec],
+    hit_rows: [[String]],
+    entry_key: String,
+    checks: IRChecks,
+) -> IRPackageBatch {
+    ^p: program.move()
+    ^saved_quiet_points: [Int:Bool]{}
+    loop (k, v) in p.quiet_points { saved_quiet_points[k] = v }
+    p.quiet_points = ir_core_quiet_points(p)
+    p.checks = checks.copy()
+    p.zone_table = true
+    p.sentries = ir_checks_sentries(p.checks)
+    p.user_values = true
+    if !ir_core_image_fits(p) { p.checks.core = None }
+    if !p.pools.known {
+        p.lineage_transparent = ir_lineage_transparent(p)
+        p.pools = ir_lineage_facts(p, [IRPoolMark]{})
+    }
+    if p.pools.facts.len() > 0 || p.pools.has_reactive {
+        p.quiet_points = saved_quiet_points.move()
+        return IRPackageBatch{
+            ok: false,
+            program: p.move(),
+            saved_quiet_points: [Int:Bool]{},
+            base_core_exports: [U8]{},
+            pre_rows: [IRPackagePreRow]{},
+            unit_root_rows: [[Int]]{},
+            unit_modules: [[U32:Bool]]{},
+            unit_source_files: [[String:Bool]]{},
+        }
+    }
+    unit_count: units.len()
+    ^mod_to_unit: [U32:Int]{}
+    ^unit_root_rows: [[Int]]{}
+    ^unit_modules: [[U32:Bool]]{}
+    ^unit_source_files: [[String:Bool]]{}
+    loop u in 0..<unit_count {
+        unit_root_rows.push([Int]{})
+        ^mcopy: [U32:Bool]{}
+        loop (mid, _) in units[u].modules {
+            mod_to_unit[mid] = u
+            mcopy[mid] = true
+        }
+        unit_modules.push(^^mcopy)
+        ^scopy: [String:Bool]{}
+        loop (sf, _) in units[u].source_files { scopy[sf] = true }
+        unit_source_files.push(^^scopy)
+    }
+    // Functions reserved for the entry/residual unit are never pre-registered
+    // or rooted inside a cached CGU.
+    ^reserved_keys: [String:Bool]{}
+    if entry_key != "" { reserved_keys[entry_key] = true }
+    loop hook in p.checks.hooks {
+        if hook.key != "" { reserved_keys[hook.key] = true }
+    }
+    loop rkey in p.checks.roots {
+        if rkey != "" { reserved_keys[rkey] = true }
+    }
+    if p.checks.debug_views {
+        loop view in p.trait_methods.rows[ir_trait_method_slot(p.trait_methods, "DebugView", "debug_view")] {
+            reserved_keys[p.functions[view].key] = true
+        }
+    }
+    base_core_exports: if p.checks.core == .Val(image) { image.exports.slice(0, image.exports.len()) } else { [U8]{} }
+    ^all_rows: [IRPackagePreRow]{}
+    ^base_syms: [String:Bool]{}
+    if base_core_exports.len() > 0 {
+        existing: String.from_bytes(base_core_exports) !! ""
+        loop line in existing.split("\n") {
+            if line == "" { skip }
+            sym: line.partition("\t").head
+            if sym == "" { skip }
+            base_syms[sym] = true
+            all_rows.push(IRPackagePreRow{symbol: "{sym}", line: "{line}", owner: -1})
+        }
+    }
+    // Pre-register exact rows from CGUs that already hit on disk.
+    loop u in 0..<unit_count {
+        if u < hit_rows.len() && hit_rows[u].len() > 0 {
+            loop row_line in hit_rows[u] {
+                sym: row_line.partition("\t").head
+                if sym == "" || base_syms.get(sym) != None { skip }
+                all_rows.push(IRPackagePreRow{symbol: "{sym}", line: "{row_line}", owner: u})
+            }
+        }
+    }
+    // Single pass over all checked functions: collect roots and pre-register
+    // exact IR signatures + memo/depth writable cells for missed CGUs.
+    ^sig_mod: ir_module_for(p)
+    loop row in 0..<p.functions.len() {
+        function: p.functions[row]
+        u: mod_to_unit.get(function.module_identity.id) ?? skip
+        if u < hit_rows.len() && hit_rows[u].len() > 0 { skip }
+        if function.is_main || function.is_inline_always || function.stand_in || function.foreign != None { skip }
+        if reserved_keys.get(function.key) != None { skip }
+        if function.generic_params.len() > 0 || ir_owner_binders(p, function).len() > 0 || ir_intrinsic_of(p, function.key) != None { skip }
+        first: ir_function_row(p, function.key) ?? row
+        if first != row { skip }
+        sym: ir_core_symbol(function.key)
+        if base_syms.get(sym) != None { skip }
+        unit_root_rows[u].push(row)
+        if !ir_function_holds_trait_object(p, function) {
+            if ir_pre_register_function_signature(^sig_mod, p, row) == .Val(sig) {
+                all_rows.push(IRPackagePreRow{symbol: sym.copy(), line: "{sym}\t{function.key}\t{sig}", owner: u})
+            }
+        }
+        if function.memo_bound != None || function.memo_unbounded {
+            mkey: "memo:{function.key}"
+            msym: ir_core_cell_symbol(mkey)
+            if base_syms.get(msym) == None {
+                all_rows.push(IRPackagePreRow{symbol: msym.copy(), line: "{msym}\t{mkey}\t{IR_CORE_DATA}", owner: u})
+            }
+        }
+        if function.max_depth > 0 {
+            dkey: "shared-site:depth:{function.key}"
+            dsym: ir_core_cell_symbol(dkey)
+            if base_syms.get(dsym) == None {
+                all_rows.push(IRPackagePreRow{symbol: dsym.copy(), line: "{dsym}\t{dkey}\t{IR_CORE_DATA}", owner: u})
+            }
+        }
+    }
+    // Single pass over module constants: pre-register owned writable cells
+    // (`storage:`, `shared-site:storage:`, `shared-site:holder:`,
+    // `shared-site:computed:`, `shared-site:point:`) for missed CGUs.
+    loop cdef in p.constant_defs {
+        u: mod_to_unit.get(cdef.module_identity.id) ?? skip
+        if u < hit_rows.len() && hit_rows[u].len() > 0 { skip }
+        if cdef.is_storage {
+            skey: "storage:{cdef.key}"
+            ssym: ir_core_cell_symbol(skey)
+            if base_syms.get(ssym) == None {
+                all_rows.push(IRPackagePreRow{symbol: ssym.copy(), line: "{ssym}\t{skey}\t{IR_CORE_DATA}", owner: u})
+            }
+            sskey: "shared-site:storage:{cdef.key}"
+            sssym: ir_core_cell_symbol(sskey)
+            if base_syms.get(sssym) == None {
+                all_rows.push(IRPackagePreRow{symbol: sssym.copy(), line: "{sssym}\t{sskey}\t{IR_CORE_DATA}", owner: u})
+            }
+        }
+        if cdef.shared_holder {
+            hkey: "shared-site:holder:{cdef.key}"
+            hsym: ir_core_cell_symbol(hkey)
+            if base_syms.get(hsym) == None {
+                all_rows.push(IRPackagePreRow{symbol: hsym.copy(), line: "{hsym}\t{hkey}\t{IR_CORE_DATA}", owner: u})
+            }
+        }
+        if cdef.item_function != "" {
+            ckey: "shared-site:computed:{cdef.key}"
+            csym: ir_core_cell_symbol(ckey)
+            if base_syms.get(csym) == None {
+                all_rows.push(IRPackagePreRow{symbol: csym.copy(), line: "{csym}\t{ckey}\t{IR_CORE_DATA}", owner: u})
+            }
+        }
+        if ir_point_type(p, cdef.ty) && !cdef.is_storage {
+            pkey: "shared-site:point:{cdef.key}"
+            psym: ir_core_cell_symbol(pkey)
+            if base_syms.get(psym) == None {
+                all_rows.push(IRPackagePreRow{symbol: psym.copy(), line: "{psym}\t{pkey}\t{IR_CORE_DATA}", owner: u})
+            }
+        }
+    }
+    // Sort once by symbol (base Core owner -1 first); drop any colliding CGU
+    // symbols fail-closed so two CGUs never claim the same export symbol.
+    all_rows.sort_by(fn(left: IRPackagePreRow, right: IRPackagePreRow) { (left.symbol <=> right.symbol).then(left.owner <=> right.owner) })
+    ^deduped: [IRPackagePreRow]{}
+    deduped.try_reserve(all_rows.len()) !! ()
+    ^idx: 0
+    loop idx < all_rows.len() {
+        ^end: idx + 1
+        loop end < all_rows.len() && all_rows[end].symbol == all_rows[idx].symbol { end += 1 }
+        if all_rows[idx].owner == -1 {
+            deduped.push(all_rows[idx].copy())
+        } else if end - idx == 1 {
+            deduped.push(all_rows[idx].copy())
+        }
+        idx = end
+    }
+    IRPackageBatch{
+        ok: true,
+        program: p.move(),
+        saved_quiet_points: saved_quiet_points.move(),
+        base_core_exports: base_core_exports,
+        pre_rows: deduped.move(),
+        unit_root_rows: unit_root_rows.move(),
+        unit_modules: unit_modules.move(),
+        unit_source_files: unit_source_files.move(),
+    }
+}
+
+// Lowers one missed CGU `unit_index` from a prepared `IRPackageBatch`, binding
+// calls and cells to all other CGUs' pre-registered exports in O(N) linear
+// time without re-running whole-program lineage or sorting `checks.core`.
+ir_package_batch_build_unit: fn(
+    batch_in: ^^IRPackageBatch,
+    unit_index: Int,
+    owned_cell_keys: [String:Bool],
+    excluded_symbols: [String:Bool],
+    threads: CompilerThreads,
+    trace_sink: CompilerTraceSink?,
+) -> IRPackageBatchUnitResult {
+    b: batch_in.move()
+    ^p: b.program.move()
+    saved_quiet_points: b.saved_quiet_points.move()
+    base_core_exports: b.base_core_exports.move()
+    pre_rows: b.pre_rows.move()
+    unit_root_rows: b.unit_root_rows.move()
+    unit_modules: b.unit_modules.move()
+    unit_source_files: b.unit_source_files.move()
+    start_marks: interner_marks(p.interner)
+
+    ^roots: [IRWaveJob]{}
+    ^keys: [String]{}
+    if unit_index >= 0 && unit_index < unit_root_rows.len() {
+        loop row in unit_root_rows[unit_index] {
+            function: p.functions[row]
+            roots.push(IRWaveJob{key: "{function.key}", row: row, args: [Type]{}, lambda: -1, part: -1, local: -1})
+            keys.push("{function.key}")
+        }
+    }
+    if roots.len() == 0 {
+        out_batch: IRPackageBatch{ok: true, program: p.move(), saved_quiet_points: saved_quiet_points, base_core_exports: base_core_exports, pre_rows: pre_rows, unit_root_rows: unit_root_rows, unit_modules: unit_modules, unit_source_files: unit_source_files}
+        return IRPackageBatchUnitResult{ok: false, batch: out_batch, module: ir_module_new(), exports: [IRLibraryExport]{}, data: [X64DataExport]{}, rows: [IRCoreExport]{}, interner_start: start_marks, ext_dep_fn_keys: [String]{}, ext_dep_files: [String]{}, ext_cell_imports: [String]{}}
+    }
+    // Linear filter over pre-sorted `pre_rows`: bind every OTHER CGU's exports
+    // and base `runtime.core`, never this CGU's own functions or cells.
+    ^lines: [String]{}
+    lines.try_reserve(pre_rows.len()) !! ()
+    loop row in pre_rows {
+        if row.owner == unit_index { skip }
+        if excluded_symbols.get(row.symbol) != None { skip }
+        lines.push("{row.line}")
+    }
+    if lines.len() > 0 {
+        p.checks.core = Val(IRCoreImage{exports: lines.join("\n").bytes()})
+    } else {
+        p.checks.core = None
+    }
+    ^kept: ir_build_waves_kept(^^p, roots, false, threads, trace_sink, release_program: false)
+    ^built: kept.result.move()
+    if built.failures.len() > 0 || built.program.type_tokens.len() > 0 {
+        ir_program_reclaim_interner(^kept.program, ^built.program, start_marks)
+        out_batch: IRPackageBatch{ok: true, program: kept.program.move(), saved_quiet_points: saved_quiet_points, base_core_exports: base_core_exports, pre_rows: pre_rows, unit_root_rows: unit_root_rows, unit_modules: unit_modules, unit_source_files: unit_source_files}
+        return IRPackageBatchUnitResult{ok: false, batch: out_batch, module: ir_module_new(), exports: [IRLibraryExport]{}, data: [X64DataExport]{}, rows: [IRCoreExport]{}, interner_start: start_marks, ext_dep_fn_keys: [String]{}, ext_dep_files: [String]{}, ext_cell_imports: [String]{}}
+    }
+    ^m: built.program.move()
+    if kept.program.checks.core == .Val(image) { ir_core_cells_bind(^m, image) }
+    callers: ir_core_callers(m)
+    open: ir_core_open(kept.program, m, callers)
+    foreign_cells: ir_pkg_foreign_cells(m, owned_cell_keys, callers)
+    ^exports: [IRLibraryExport]{}
+    ^rows: [IRCoreExport]{}
+    loop key in keys {
+        id: ir_keyed_function(m, key) ?? skip
+        if open[id] || foreign_cells[id] || m.functions[id].inline_always { skip }
+        symbol: ir_core_symbol(key)
+        exports.push(IRLibraryExport{function: id, symbol: "{symbol}", init_priority: -1, fini_priority: -1, guards: [Int]{}})
+        rows.push(IRCoreExport{symbol: symbol, key: "{key}", signature: ir_core_signature(m, id)})
+    }
+    ^data: [X64DataExport]{}
+    loop cell in name_column_sorted(m.constant_rows_keys, m.constant_rows) {
+        if cell.local < 0 || !ir_core_cell_key(cell.key) || m.core_cells.get(cell.local) != None { skip }
+        if !ir_pkg_cell_owned(cell.key, owned_cell_keys) { skip }
+        symbol: ir_core_cell_symbol(cell.key)
+        data.push(X64DataExport{data: cell.local, symbol: "{symbol}"})
+        rows.push(IRCoreExport{symbol: symbol, key: "{cell.key}", signature: IR_CORE_DATA})
+    }
+    rows.sort_by(fn(left: IRCoreExport, right: IRCoreExport) { left.symbol <=> right.symbol })
+    ^clashed: false
+    loop at in 1..<rows.len() {
+        if rows[at].symbol == rows[at - 1].symbol {
+            clashed = true
+            break
+        }
+    }
+    if clashed || exports.len() == 0 {
+        ir_program_reclaim_interner(^kept.program, ^m, start_marks)
+        out_batch: IRPackageBatch{ok: true, program: kept.program.move(), saved_quiet_points: saved_quiet_points, base_core_exports: base_core_exports, pre_rows: pre_rows, unit_root_rows: unit_root_rows, unit_modules: unit_modules, unit_source_files: unit_source_files}
+        return IRPackageBatchUnitResult{ok: false, batch: out_batch, module: ir_module_new(), exports: [IRLibraryExport]{}, data: [X64DataExport]{}, rows: [IRCoreExport]{}, interner_start: start_marks, ext_dep_fn_keys: [String]{}, ext_dep_files: [String]{}, ext_cell_imports: [String]{}}
+    }
+    // Record every external function body lowered locally into `m` (e.g.
+    // monomorphized generics, trait methods, FunctionAddress targets, Display/
+    // Close methods) so `.syms` validates their exact body hashes on cache hit.
+    ^ext_dep_fn_keys: [String]{}
+    ^ext_dep_files: [String]{}
+    ^seen_dep_fn: [String:Bool]{}
+    ^seen_dep_file: [String:Bool]{}
+    own_mods: unit_modules[unit_index]
+    own_files: unit_source_files[unit_index]
+    loop f in m.functions {
+        if f.source_file == name_empty() { skip }
+        src: ir_name(m, f.source_file)
+        if own_files.get(src) != None { skip }
+        fkey: ir_name(m, f.key)
+        ^found_row: ir_function_row(kept.program, fkey)
+        if found_row == None {
+            no_gen: fkey.partition("<").head
+            if no_gen != fkey { found_row = ir_function_row(kept.program, no_gen) }
+        }
+        if found_row == None {
+            no_lam: fkey.partition(".lambda@").head
+            if no_lam != fkey {
+                found_row = ir_function_row(kept.program, no_lam)
+                if found_row == None {
+                    no_lam_gen: no_lam.partition("<").head
+                    if no_lam_gen != no_lam { found_row = ir_function_row(kept.program, no_lam_gen) }
+                }
+            }
+        }
+        if found_row == .Val(fn_row) {
+            checked_fn: kept.program.functions[fn_row]
+            if own_mods.get(checked_fn.module_identity.id) == None && seen_dep_fn.get(checked_fn.key) == None {
+                seen_dep_fn[checked_fn.key] = true
+                ext_dep_fn_keys.push("{checked_fn.key}")
+            }
+        } else if src != "" && seen_dep_file.get(src) == None {
+            seen_dep_file[src] = true
+            ext_dep_files.push("{src}")
+        }
+    }
+    ext_dep_fn_keys.sort()
+    ext_dep_files.sort()
+    // Record every external CGU writable cell symbol bound in `m.core_cells`
+    // (excluding base `runtime.core` cells) for `NEEDED ⊆ DEFINED` checks.
+    ^ext_cell_imports: [String]{}
+    ^seen_cell: [String:Bool]{}
+    loop (_, sym_name) in m.core_cells {
+        sym: ir_name(m, sym_name)
+        if seen_cell.get(sym) != None { skip }
+        if base_core_exports.len() > 0 && ir_core_image_row(base_core_exports, sym) != None { skip }
+        seen_cell[sym] = true
+        ext_cell_imports.push("{sym}")
+    }
+    ext_cell_imports.sort()
+    out_batch: IRPackageBatch{ok: true, program: kept.program.move(), saved_quiet_points: saved_quiet_points, base_core_exports: base_core_exports, pre_rows: pre_rows, unit_root_rows: unit_root_rows, unit_modules: unit_modules, unit_source_files: unit_source_files}
+    IRPackageBatchUnitResult{
+        ok: true,
+        batch: out_batch,
+        module: m.move(),
+        exports: exports,
+        data: data,
+        rows: rows,
+        interner_start: start_marks,
+        ext_dep_fn_keys: ext_dep_fn_keys.move(),
+        ext_dep_files: ext_dep_files.move(),
+        ext_cell_imports: ext_cell_imports.move(),
+    }
+}
+
+// Restores `quiet_points` and base `checks.core` on `batch.program` and hands
+// the shared `IRProgram` back for the final entry/residual `ir_build_program_from`.
+ir_package_batch_finish: fn(batch_in: ^^IRPackageBatch) -> IRProgram {
+    b: batch_in.move()
+    ^p: b.program.move()
+    p.quiet_points = b.saved_quiet_points.move()
+    p.checks.core = if b.base_core_exports.len() > 0 { Val(IRCoreImage{exports: b.base_core_exports.move()}) } else { None }
+    p
+}
+
 // Builds the functions at `rows` of `p` (ir_build_waves_kept) and lays out
 // its pools' Layout rows (IRModule.pool_layouts). When `p` lays out an
 // element type with one lineage and the build refutes it (ir_lineage_refuted),
@@ -2783,7 +3282,7 @@ ir_build_checked_waves: fn(p: ^^IRProgram, rows: [Int], threads: CompilerThreads
     start: interner_marks(p.interner)
     pool_layouts: ir_lineage_layout_rows(p)
     roots: ir_build_root_jobs(p, rows)
-    release_program: !p.checks.debug_views && !checking
+    release_program: !checking
     ^waves: ir_build_waves_kept(p, roots, true, threads, trace_sink, release_program: release_program)
     waves.result.program.pool_layouts = pool_layouts
     if !checking { return waves }

@@ -10,7 +10,7 @@
 // builds each call of one as its machine operation (ir_intrinsic_call).
 use {
     jet_backend.[LINK_FAULT_REPORT, X64DataExport, X64_ALLOC_ROOT_SYMBOL, X64_DEBUG_EVAL_STORAGE, X64_OBSERVE_ROOT_SYMBOL, x64_debug_eval_symbol]
-    jet_foundation.[Interner, AccessConvention, CompilerThreads, DeclTable, NameTable, RUNTIME_PROVIDER_HOOKS, Span, BodyCallArg, SymbolTable, TConstantDef, FnBody, TImplDef, TTypeDef, Type, foundation_json_quote, name_column, name_column_get, name_column_set, name_column_table, name_column_value, name_count, TYPE_ID_FLOAT, TYPE_ID_NEVER, TYPE_ID_STRING, TYPE_ID_UNIT, TypeID, TYPE_ID_FLOAT32, type_is_none, type_none, body_stmt, type_id_carrier_identity, type_view]
+    jet_foundation.[Interner, AccessConvention, CompilerThreads, DeclTable, NameTable, RUNTIME_PROVIDER_HOOKS, Span, BodyCallArg, SymbolTable, TConstantDef, FnBody, TImplDef, TTypeDef, Type, TypeView, foundation_json_quote, name_column, name_column_get, name_column_set, name_column_table, name_column_value, name_count, TYPE_ID_FLOAT, TYPE_ID_NEVER, TYPE_ID_STRING, TYPE_ID_UNIT, TypeID, TYPE_ID_FLOAT32, type_is_none, type_none, body_stmt, type_id_carrier_identity, type_view]
     jet_sema.[SemaCheckedForeignFunction]
 }
 
@@ -520,6 +520,60 @@ ir_export_abi: fn(m: IRModule, id: Int, symbol: String) -> IRExportABI {
 
 ir_export_layout: fn(row: IRType) -> IRExportLayout {
     IRExportLayout{size: row.size, align: row.align, class: if row.class == .Float { "Float" } else { "Integer" }}
+}
+
+// Pre-computes the exact canonical `ir_core_signature` (`"(p0,...)->ret"`) of
+// non-generic checked function `p.functions[row]` without lowering its body,
+// for single-pass cross-CGU symbol pre-registration. Returns None fail-closed
+// when the function is foreign, generic, or has any unresolvable layout.
+ir_pre_register_function_signature: fn(m: ^IRModule, p: IRProgram, row: Int) -> String? {
+    function: p.functions[row]
+    if function.foreign != None || function.generic_params.len() > 0 || ir_owner_binders(p, function).len() > 0 {
+        return None
+    }
+    ptr_row: ir_pointer_row(^m)
+    ptr_layout: ir_core_layout(ir_export_layout(m.types[ptr_row]))
+    ^words: [String]{}
+    if function.kind == {
+        .TopLevel -> {}
+        .Method(_, owner_type) | .TraitMethod(_, _, owner_type, _, _) -> {
+            receiver: ir_receiver_access(function.kind)
+            if receiver != "static" {
+                r_row: ir_value_type(^m, p, owner_type) ?? return None
+                if receiver == "write" && m.types[r_row].kind != .Aggregate {
+                    words.push(ptr_layout.copy())
+                } else {
+                    words.push(ir_core_layout(ir_export_layout(m.types[r_row])))
+                }
+            }
+        }
+    }
+    loop param in function.params {
+        p_row: ir_value_type(^m, p, param.ty) ?? return None
+        if param.convention == .Write && m.types[p_row].kind != .Aggregate {
+            words.push(ptr_layout.copy())
+        } else {
+            words.push(ir_core_layout(ir_export_layout(m.types[p_row])))
+        }
+    }
+    declared: if !type_is_none(function.ret) { function.ret.copy() } else { type_none() }
+    ^executable: ir_executable_return_in(m, p, function, declared)
+    executable_is_unit: if !type_is_none(executable) { ir_unit_type(m, p, executable) } else { true }
+    if executable_is_unit {
+        if function.failure_carrier == .Result(ok, err) {
+            executable = ir_type_make(^m, p, TypeView.Result{ok: ok, err: err})
+        }
+    }
+    ^result: "void"
+    if !type_is_none(executable) {
+        if !ir_unit_type(m, p, executable) && !ir_never_type(m, p, executable) {
+            result_row: ir_value_type(^m, p, executable) ?? return None
+            if m.types[result_row].kind != .Unit {
+                result = ir_core_layout(ir_export_layout(m.types[result_row]))
+            }
+        }
+    }
+    Val("({words.join(",")})->{result}")
 }
 
 ir_export_layout_json: fn(layout: IRExportLayout) -> String {

@@ -49,6 +49,8 @@ use {
         body_codec_put_opt_structlayout,
         body_codec_put_opt_type,
         body_codec_put_paramzone,
+        body_codec_put_policydeclaration,
+        body_codec_put_policykey,
         body_codec_put_program,
         body_codec_put_string,
         body_codec_put_tcomptimevalue,
@@ -81,6 +83,7 @@ use {
         Param,
         ParseResult,
         Program,
+        SourceFile,
         Span,
         StructDef,
         SymbolID,
@@ -97,6 +100,7 @@ use {
         foundation_byte_text,
         interner_empty,
         module_text,
+        name_find,
         name_index,
         name_intern,
         name_table_compilation,
@@ -106,7 +110,7 @@ use {
         type_intern_syntax,
         type_syntax,
     ]
-    jet_ir.[IRX64IncrementalConfig]
+    jet_ir.[IRPoolMark, IRX64IncrementalConfig]
     jet_parser.[parse_source]
     jet_sema.[
         SemaComptimeItemKind,
@@ -116,9 +120,11 @@ use {
         SemaCoreBodiesCache,
         SemaCoreBody,
         SemaGraphModuleResult,
+        SemaOutputIntent,
         SemaRegistrationGraph,
         SemaRegistrationModule,
         SemaSourceOrigin,
+        SemaUnitConversion,
         sema_core_bodies_bytes,
         sema_core_bodies_context,
         sema_core_bodies_problem,
@@ -135,7 +141,11 @@ JET_INC_SEMA_VERSION: 2
 
 JET_INC_COMPTIME_MAGIC: "JTCTVAL1"
 
-JET_INC_COMPTIME_VERSION: 1
+JET_INC_COMPTIME_VERSION: 2
+
+JET_INC_CHECK_MAGIC: "JTCHK1"
+
+JET_INC_CHECK_VERSION: 1
 
 // Parsed-unit payload read from disk in step 1 (parallel) before step 2
 // interns `strings` into `compilation_names` in deterministic wave order and
@@ -166,11 +176,15 @@ JetDriverIncComptimePlan: struct {
     module_keys: [String],
     capture: [Bool],
     module_inputs: [[JetDriverComptimeInputRecord]],
+    module_pool_pins: [[IRPoolMark]],
     module_tainted: [Bool],
+    eligible_keys: NameTable,
+    eligible_counts: [Int],
     input_tx: Sender<JetDriverComptimeInputRecord>?{None},
     input_rx: Receiver<JetDriverComptimeInputRecord>?{None},
     fetch_tx: Sender<Bool>?{None},
     fetch_rx: Receiver<Bool>?{None},
+    any_fetch: Bool{false},
     hits: Int{0},
     misses: Int{0},
 }
@@ -181,7 +195,10 @@ jet_inc_comptime_plan_empty: fn() -> JetDriverIncComptimePlan {
         module_keys: [String]{},
         capture: [Bool]{},
         module_inputs: [[JetDriverComptimeInputRecord]]{},
+        module_pool_pins: [[IRPoolMark]]{},
         module_tainted: [Bool]{},
+        eligible_keys: name_table_sized(4),
+        eligible_counts: [Int]{},
     }
 }
 
@@ -991,16 +1008,12 @@ priv jet_inc_items_cacheable: fn(items: [Item]) -> Bool {
 // comptime items stay eligible (`SemaCoreBody` is per-function keyed, landed
 // comptime values are hashed into `SigHash`, and individual functions with
 // `comptime_requests`/`comptime_body_sources` are skipped per-function in
-// `ModuleChecks.jet`). Rejects script bodies, conditional imports, template
-// identifier splices, marker/field-loop structs, derive impls, and conditional
-// type alias choices.
+// `ModuleChecks.jet`). Rejects script bodies, conditional imports,
+// marker/field-loop structs, derive impls, and conditional type alias choices.
 jet_inc_program_cacheable: fn(program: Program) -> Bool {
     if program.script_body.len() > 0 { return false }
     loop imp in program.imports {
         if imp.comptime_span != None { return false }
-    }
-    loop kind in program.tables.expr_tag {
-        if kind == .ComptimeName { return false }
     }
     jet_inc_items_cacheable(program.items)
 }
@@ -1387,10 +1400,11 @@ jet_inc_clear_sema_cache: fn(core_cache: ^SemaCoreBodiesCache) {
 
 // --- Layer 1C: Pure Comptime Item Value Cache ---
 
-// Encodes one module's pure landed `SemaComptimeItemValue` rows and its
-// recorded comptime file/glob inputs into a self-contained binary blob.
-// Returns empty bytes fail-closed if any value carries a body-site `place`.
-jet_inc_comptime_encode: fn(interner: Interner, inputs: [JetDriverComptimeInputRecord], values: [SemaComptimeItemValue]) -> [U8] {
+// Encodes one module's pure landed `SemaComptimeItemValue` rows, recorded
+// comptime file/glob inputs, and `IRPoolMark` layout pins into a
+// self-contained v2 binary blob. Returns empty bytes fail-closed if any value
+// carries a body-site `place`.
+jet_inc_comptime_encode: fn(interner: Interner, inputs: [JetDriverComptimeInputRecord], values: [SemaComptimeItemValue], pool_pins: [IRPoolMark]{[IRPoolMark]{}}) -> [U8] {
     ^inner: body_codec_out()
     body_codec_put_count(^inner, values.len())
     loop val_row in values {
@@ -1413,6 +1427,11 @@ jet_inc_comptime_encode: fn(interner: Interner, inputs: [JetDriverComptimeInputR
         body_codec_put_string(^outer, rec.sha256)
         body_codec_put_string(^outer, rec.glob)
     }
+    body_codec_put_count(^outer, pool_pins.len())
+    loop pin in pool_pins {
+        body_codec_put_string(^outer, pin.key)
+        body_codec_put_string(^outer, pin.cause)
+    }
     body_codec_put_list_type(^outer, type_list)
     body_codec_put_list_u8(^outer, inner.bytes)
     outer.bytes.move()
@@ -1420,6 +1439,7 @@ jet_inc_comptime_encode: fn(interner: Interner, inputs: [JetDriverComptimeInputR
 
 priv JetIncComptimeBlob: struct {
     inputs: [JetDriverComptimeInputRecord],
+    pool_pins: [IRPoolMark],
     types: [Type],
     inner_bytes: [U8],
 }
@@ -1439,10 +1459,17 @@ priv jet_inc_comptime_read_envelope: fn(bytes: [U8]) -> JetIncComptimeBlob? {
         glob: body_codec_get_string(bytes, ^input)
         inputs.push(JetDriverComptimeInputRecord{path: path, file: file, sha256: sha, glob: glob})
     }
+    pin_count: body_codec_get_count(bytes, ^input, 1)
+    ^pool_pins: [IRPoolMark]{}
+    loop _ in 0..<pin_count {
+        pin_key: body_codec_get_string(bytes, ^input)
+        pin_cause: body_codec_get_string(bytes, ^input)
+        pool_pins.push(IRPoolMark{key: pin_key, cause: pin_cause})
+    }
     types: body_codec_get_list_type(bytes, ^input)
     inner_bytes: body_codec_get_list_u8(bytes, ^input)
     if input.failed || input.at != input.end { return None }
-    Val(JetIncComptimeBlob{inputs: inputs.move(), types: types, inner_bytes: inner_bytes})
+    Val(JetIncComptimeBlob{inputs: inputs.move(), pool_pins: pool_pins.move(), types: types, inner_bytes: inner_bytes})
 }
 
 // Verifies every recorded comptime input (file SHA-256 or glob membership
@@ -1464,9 +1491,9 @@ priv jet_inc_comptime_inputs_match: fn(request: JetDriverCompileRequest, inputs:
     true
 }
 
-// Finishes decoding a verified comptime blob into `SemaComptimeItemValue` rows,
-// interning its canonical types into `interner`.
-jet_inc_comptime_decode: fn(bytes: [U8], module_identity: ModuleID, interner: ^Interner) -> {inputs: [JetDriverComptimeInputRecord], values: [SemaComptimeItemValue]}? {
+// Finishes decoding a verified comptime blob into `SemaComptimeItemValue` rows
+// and `IRPoolMark` pins, interning its canonical types into `interner`.
+jet_inc_comptime_decode: fn(bytes: [U8], module_identity: ModuleID, interner: ^Interner) -> {inputs: [JetDriverComptimeInputRecord], pool_pins: [IRPoolMark], values: [SemaComptimeItemValue]}? {
     blob: jet_inc_comptime_read_envelope(bytes) ?? return None
     resolved_types: [loop ty in blob.types { type_intern_syntax(^interner, ty) }]
     ^inner: BodyCodecIn{
@@ -1501,10 +1528,10 @@ jet_inc_comptime_decode: fn(bytes: [U8], module_identity: ModuleID, interner: ^I
         })
     }
     if inner.failed || inner.at != inner.end { return None }
-    Val({inputs: blob.inputs.move(), values: values.move()})
+    Val({inputs: blob.inputs.move(), pool_pins: blob.pool_pins.move(), values: values.move()})
 }
 
-priv jet_inc_comptime_source_eligible: fn(source: SemaComptimeItemSource) -> Bool {
+jet_inc_comptime_source_eligible: fn(source: SemaComptimeItemSource) -> Bool {
     if source.impure || source.local_value || source.local_binding || source.ahead || source.point_name != None {
         return false
     }
@@ -1515,42 +1542,42 @@ priv jet_inc_comptime_source_eligible: fn(source: SemaComptimeItemSource) -> Boo
 }
 
 // Prepares Layer 1C for `jet_driver_comptime_run`: checks disk cache for every
-// eligible user module that has pure module-level comptime items, verifies any
-// recorded file/glob input hashes on disk, populates cached values into
-// `values`, and returns the remaining uncached `pending` sources plus the
-// capture plan for cache misses.
-jet_inc_prepare_comptime_modules: fn(request: JetDriverCompileRequest, graph: ^SemaRegistrationGraph, sources_in: ^^[SemaComptimeItemSource], values: ^[SemaComptimeItemValue]) -[FS, State.Replace, Time]> {plan: JetDriverIncComptimePlan, pending: [SemaComptimeItemSource]} {
+// eligible user module that has pure module-level comptime items (per-item
+// filtering so ineligible `BodyExpression`/`DSL`/`ahead`/`local_value` items
+// stay in `pending` without disqualifying pure items in the same file),
+// verifies any recorded file/glob input hashes on disk, populates cached
+// values into `values` and `IRPoolMark` pins into `pool_pins`, and returns the
+// remaining uncached `pending` sources plus the capture plan for cache misses.
+jet_inc_prepare_comptime_modules: fn(request: JetDriverCompileRequest, graph: ^SemaRegistrationGraph, sources_in: ^^[SemaComptimeItemSource], values: ^[SemaComptimeItemValue], pool_pins: ^[IRPoolMark]) -[FS, State.Replace, Time]> {plan: JetDriverIncComptimePlan, pending: [SemaComptimeItemSource]} {
     ^sources: sources_in.move()
     count: graph.modules.len()
     compiler_id: jet_inc_compiler_identity(request)
     if request.incremental_dir == "" || compiler_id == "" || graph.core_seal || request.recheck_verify || request.eval_ask != None || sources.len() == 0 {
         return {plan: jet_inc_comptime_plan_empty(), pending: sources.move()}
     }
-    ^has_sources: [Bool]{}
-    ^eligible: [Bool]{}
+    ^mod_ok: [Bool]{}
+    ^eligible_counts: [Int]{}
     loop idx in 0..<count {
         row: graph.modules[idx]
         ok: !sema_core_body_module(row) && row.source_origin != SemaSourceOrigin.CompilerGenerated && row.source != ""
-        has_sources.push(false)
-        eligible.push(ok)
+        mod_ok.push(ok)
+        eligible_counts.push(0)
     }
+    ^eligible_keys: name_table_sized(16)
+    ^any_eligible: false
     loop src in sources {
+        if !jet_inc_comptime_source_eligible(src) { skip }
         mid: Int{src.module_identity.id}
         if mid >= 0 && mid < graph.module_rows.len() {
             mr: graph.module_rows[mid]
-            if mr >= 0 && mr < count {
-                has_sources[mr] = true
-                if !jet_inc_comptime_source_eligible(src) {
-                    eligible[mr] = false
+            if mr >= 0 && mr < count && mod_ok[mr] {
+                item_key: "{mr}|{src.key}|{src.destination_key}"
+                if name_find(eligible_keys, item_key) == None {
+                    ^_: name_intern(^eligible_keys, item_key)
+                    eligible_counts[mr] += 1
+                    any_eligible = true
                 }
             }
-        }
-    }
-    ^any_eligible: false
-    loop idx in 0..<count {
-        if has_sources[idx] && eligible[idx] {
-            any_eligible = true
-            break
         }
     }
     if !any_eligible {
@@ -1589,13 +1616,15 @@ jet_inc_prepare_comptime_modules: fn(request: JetDriverCompileRequest, graph: ^S
     ^capture: [Bool]{}
     ^hit_modules: [Bool]{}
     ^module_inputs: [[JetDriverComptimeInputRecord]]{}
+    ^module_pool_pins: [[IRPoolMark]]{}
     ^module_tainted: [Bool]{}
     ^hits: 0
     ^misses: 0
     loop idx in 0..<count {
         module_inputs.push([JetDriverComptimeInputRecord]{})
+        module_pool_pins.push([IRPoolMark]{})
         module_tainted.push(false)
-        if !has_sources[idx] || !eligible[idx] {
+        if eligible_counts[idx] == 0 {
             module_keys.push("")
             capture.push(false)
             hit_modules.push(false)
@@ -1635,13 +1664,27 @@ jet_inc_prepare_comptime_modules: fn(request: JetDriverCompileRequest, graph: ^S
             if jet_inc_comptime_read_envelope(raw) == .Val(env) {
                 if jet_inc_comptime_inputs_match(request, env.inputs) {
                     if jet_inc_comptime_decode(raw, mod_id, ^graph.interner) == .Val(decoded) {
-                        if request.comptime_input_log == .Val(host_log) {
-                            loop rec in decoded.inputs {
-                                host_log.send(JetDriverComptimeInputRecord{path: "{rec.path}", file: "{rec.file}", sha256: "{rec.sha256}", glob: "{rec.glob}"}) !! ()
+                        ^all_match: decoded.values.len() == eligible_counts[idx]
+                        if all_match {
+                            loop val_row in decoded.values {
+                                if name_find(eligible_keys, "{idx}|{val_row.key}|{val_row.destination_key}") == None {
+                                    all_match = false
+                                    break
+                                }
                             }
                         }
-                        values.extend(decoded.values.move())
-                        loaded_hit = true
+                        if all_match {
+                            if request.comptime_input_log == .Val(host_log) {
+                                loop rec in decoded.inputs {
+                                    host_log.send(JetDriverComptimeInputRecord{path: "{rec.path}", file: "{rec.file}", sha256: "{rec.sha256}", glob: "{rec.glob}"}) !! ()
+                                }
+                            }
+                            if decoded.pool_pins.len() > 0 {
+                                pool_pins.extend(decoded.pool_pins.move())
+                            }
+                            values.extend(decoded.values.move())
+                            loaded_hit = true
+                        }
                     }
                 }
             }
@@ -1660,14 +1703,15 @@ jet_inc_prepare_comptime_modules: fn(request: JetDriverCompileRequest, graph: ^S
         sink.progress("counters.comptime.inc_hits", hits, -1)
         sink.progress("counters.comptime.inc_misses", misses, -1)
     }
-    // Filter out sources belonging to cache-hit modules without copying.
+    // Filter out eligible sources belonging to cache-hit modules without
+    // copying; ineligible items in hit modules stay pending.
     ^pending: [SemaComptimeItemSource]{}
     if hits > 0 {
         sources.reverse()
         loop sources.len() > 0 {
             src: sources.pop() ?? break
             mid: Int{src.module_identity.id}
-            is_hit: if mid >= 0 && mid < graph.module_rows.len() {
+            is_hit: if jet_inc_comptime_source_eligible(src) && mid >= 0 && mid < graph.module_rows.len() {
                 mr: graph.module_rows[mid]
                 mr >= 0 && mr < hit_modules.len() && hit_modules[mr]
             } else { false }
@@ -1696,7 +1740,10 @@ jet_inc_prepare_comptime_modules: fn(request: JetDriverCompileRequest, graph: ^S
             module_keys: module_keys.move(),
             capture: capture.move(),
             module_inputs: module_inputs.move(),
+            module_pool_pins: module_pool_pins.move(),
             module_tainted: module_tainted.move(),
+            eligible_keys: eligible_keys.move(),
+            eligible_counts: eligible_counts.move(),
             input_tx: in_tx.move(),
             input_rx: in_rx.move(),
             fetch_tx: f_tx.move(),
@@ -1705,6 +1752,26 @@ jet_inc_prepare_comptime_modules: fn(request: JetDriverCompileRequest, graph: ^S
             misses: misses,
         },
         pending: pending.move(),
+    }
+}
+
+// Records `IRPoolMark` layout pins emitted during a comptime batch flush onto
+// every eligible captured module represented in `batch`.
+jet_inc_comptime_record_pool_pins: fn(plan: ^JetDriverIncComptimePlan, graph: SemaRegistrationGraph, batch: JetDriverComptimeBatch, pins: [IRPoolMark]) {
+    if plan.cache_dir == "" || plan.misses == 0 || pins.len() == 0 { return }
+    ^seen_mods: [Int]{}
+    loop entry in batch.entries {
+        if !jet_inc_comptime_source_eligible(entry.source) { skip }
+        mid: Int{entry.source.module_identity.id}
+        if mid >= 0 && mid < graph.module_rows.len() {
+            mr: graph.module_rows[mid]
+            if mr >= 0 && mr < plan.capture.len() && plan.capture[mr] && !plan.module_tainted[mr] && !seen_mods.contains(mr) {
+                seen_mods.push(mr)
+                loop pin in pins {
+                    plan.module_pool_pins[mr].push(IRPoolMark{key: "{pin.key}", cause: "{pin.cause}"})
+                }
+            }
+        }
     }
 }
 
@@ -1718,12 +1785,15 @@ jet_inc_comptime_inputs_for: fn(plan: JetDriverIncComptimePlan, request: JetDriv
 }
 
 // Drains any recorded comptime inputs and fetch notifications from the
-// immediately preceding item evaluation into `plan` for `module_identity`.
-jet_inc_comptime_drain_item: fn(plan: ^JetDriverIncComptimePlan, graph: SemaRegistrationGraph, module_identity: ModuleID, tainted: Bool) {
+// immediately preceding item evaluation into `plan` for `source`. Always
+// drains the channels so ineligible items never leak inputs into subsequent
+// eligible items, and records `plan.any_fetch` if a network fetch was observed.
+jet_inc_comptime_drain_item: fn(plan: ^JetDriverIncComptimePlan, graph: SemaRegistrationGraph, source: SemaComptimeItemSource, tainted: Bool) {
     if plan.cache_dir == "" || plan.misses == 0 { return }
-    mid: Int{module_identity.id}
+    eligible: jet_inc_comptime_source_eligible(source)
+    mid: Int{source.module_identity.id}
     mr: if mid >= 0 && mid < graph.module_rows.len() { graph.module_rows[mid] } else { -1 }
-    track: mr >= 0 && mr < plan.capture.len() && plan.capture[mr]
+    track: eligible && mr >= 0 && mr < plan.capture.len() && plan.capture[mr]
     if track && tainted {
         plan.module_tainted[mr] = true
     }
@@ -1752,13 +1822,17 @@ jet_inc_comptime_drain_item: fn(plan: ^JetDriverIncComptimePlan, graph: SemaRegi
             }
         }
     }
-    if track && saw_fetch {
-        plan.module_tainted[mr] = true
+    if saw_fetch {
+        plan.any_fetch = true
+        if track {
+            plan.module_tainted[mr] = true
+        }
     }
 }
 
-// Persists pure comptime item values and their recorded file/glob inputs for
-// each untainted cache-miss module after a clean comptime run.
+// Persists pure comptime item values, recorded file/glob inputs, and
+// `IRPoolMark` pins for each untainted cache-miss module after a clean
+// comptime run.
 jet_inc_save_comptime_modules: fn(plan: ^JetDriverIncComptimePlan, graph: SemaRegistrationGraph, values: [SemaComptimeItemValue]) -[FS]> () {
     if plan.cache_dir == "" || plan.misses == 0 { return }
     count: graph.modules.len()
@@ -1770,7 +1844,11 @@ jet_inc_save_comptime_modules: fn(plan: ^JetDriverIncComptimePlan, graph: SemaRe
         if mid >= 0 && mid < graph.module_rows.len() {
             mr: graph.module_rows[mid]
             if mr >= 0 && mr < limit && plan.capture[mr] && !plan.module_tainted[mr] {
-                if values[vi].place != None {
+                item_key: "{mr}|{values[vi].key}|{values[vi].destination_key}"
+                if name_find(plan.eligible_keys, item_key) == None {
+                    skip
+                }
+                if values[vi].place != None || values[vi].kind == SemaComptimeItemKind.BodyExpression || values[vi].kind == SemaComptimeItemKind.DSL {
                     plan.module_tainted[mr] = true
                 } else {
                     mod_val_indices[mr].push(vi)
@@ -1780,6 +1858,7 @@ jet_inc_save_comptime_modules: fn(plan: ^JetDriverIncComptimePlan, graph: SemaRe
     }
     loop mr in 0..<limit {
         if !plan.capture[mr] || plan.module_tainted[mr] { skip }
+        if mod_val_indices[mr].len() == 0 || mod_val_indices[mr].len() != plan.eligible_counts[mr] { skip }
         key: plan.module_keys[mr]
         if key == "" { skip }
         // Sort and deduplicate recorded input rows deterministically.
@@ -1796,6 +1875,21 @@ jet_inc_save_comptime_modules: fn(plan: ^JetDriverIncComptimePlan, graph: SemaRe
                 }
             }
             dedup_inputs.push(rec)
+        }
+        // Sort and deduplicate recorded IRPoolMark rows deterministically.
+        ^raw_pins: compiler_take_rows<IRPoolMark>(^plan.module_pool_pins[mr])
+        raw_pins.sort_by(fn(a: IRPoolMark, b: IRPoolMark) {
+            (a.key <=> b.key).then(a.cause <=> b.cause)
+        })
+        ^dedup_pins: [IRPoolMark]{}
+        loop pin in raw_pins.move() {
+            if dedup_pins.len() > 0 {
+                last: dedup_pins[dedup_pins.len() - 1]
+                if last.key == pin.key && last.cause == pin.cause {
+                    skip
+                }
+            }
+            dedup_pins.push(pin)
         }
         // Encode directly from indices into `values` (zero copies).
         ^inner: body_codec_out()
@@ -1820,6 +1914,11 @@ jet_inc_save_comptime_modules: fn(plan: ^JetDriverIncComptimePlan, graph: SemaRe
             body_codec_put_string(^outer, rec.sha256)
             body_codec_put_string(^outer, rec.glob)
         }
+        body_codec_put_count(^outer, dedup_pins.len())
+        loop pin in dedup_pins {
+            body_codec_put_string(^outer, pin.key)
+            body_codec_put_string(^outer, pin.cause)
+        }
         body_codec_put_list_type(^outer, type_list)
         body_codec_put_list_u8(^outer, inner.bytes)
         if outer.bytes.len() > 0 {
@@ -1827,6 +1926,388 @@ jet_inc_save_comptime_modules: fn(plan: ^JetDriverIncComptimePlan, graph: SemaRe
             path: jet_inc_entry_path(plan.cache_dir, "comptime", key)
             jet_inc_write_atomic(dir, path, "{key}.{mr}", outer.bytes)
         }
+    }
+}
+
+// --- Layer 0: Fail-Closed Clean-Check Receipt Cache ---
+
+priv jet_inc_put_opt_string: fn(out: ^BodyCodecOut, value: String?) {
+    if value == .Val(s) {
+        body_codec_put_bool(^out, true)
+        body_codec_put_string(^out, s)
+    } else {
+        body_codec_put_bool(^out, false)
+    }
+}
+
+priv jet_inc_put_opt_bool: fn(out: ^BodyCodecOut, value: Bool?) {
+    if value == .Val(b) {
+        body_codec_put_bool(^out, true)
+        body_codec_put_bool(^out, b)
+    } else {
+        body_codec_put_bool(^out, false)
+    }
+}
+
+priv jet_inc_put_opt_list_string: fn(out: ^BodyCodecOut, value: [String]?) {
+    if value == .Val(list) {
+        body_codec_put_bool(^out, true)
+        body_codec_put_list_string(^out, list)
+    } else {
+        body_codec_put_bool(^out, false)
+    }
+}
+
+// Computes the fail-closed deterministic input digest for a Layer 0 clean
+// `JetDriverCompileMode.Check` receipt. Returns "" when caching is disabled or
+// any required input cannot be deterministically digested.
+jet_inc_check_key: fn(request: JetDriverCompileRequest) -[FS.Read]> String {
+    if request.incremental_dir == "" { return "" }
+    compiler_id: jet_inc_compiler_identity(request)
+    if compiler_id == "" { return "" }
+    ^kbuf: body_codec_out()
+    body_codec_put_string(^kbuf, "jet-inc-check-v{JET_INC_CHECK_VERSION}")
+    body_codec_put_string(^kbuf, compiler_id)
+    // Host facts
+    jet_inc_put_opt_string(^kbuf, request.host_facts.target_triple)
+    jet_inc_put_opt_string(^kbuf, request.host_facts.active_os)
+    jet_inc_put_opt_string(^kbuf, request.host_facts.compiler_identity)
+    jet_inc_put_opt_string(^kbuf, request.host_facts.host_arch)
+    jet_inc_put_opt_string(^kbuf, request.host_facts.compiler_source)
+    // Eval config limits and mode flags
+    body_codec_put_int(^kbuf, request.eval_config.fuel)
+    body_codec_put_int(^kbuf, request.eval_config.max_call_depth)
+    body_codec_put_int(^kbuf, request.eval_config.max_collection_len)
+    body_codec_put_bool(^kbuf, request.eval_config.runtime_execution)
+    body_codec_put_bool(^kbuf, request.eval_config.eval_entry)
+    body_codec_put_bool(^kbuf, request.eval_config.impure)
+    // Host hooks and Core interface
+    body_codec_put_bool(^kbuf, request.host_hooks.unit_conversion == SemaUnitConversion.Exact)
+    has_core_seal: if request.host_hooks.core_seal == .Val(_) { true } else { false }
+    body_codec_put_bool(^kbuf, has_core_seal)
+    core_builtin_bound: if request.host_hooks.core_bodies == .Val(cb) {
+        body_codec_put_bool(^kbuf, true)
+        body_codec_put_string(^kbuf, cb.head.context)
+        true
+    } else {
+        body_codec_put_bool(^kbuf, false)
+        false
+    }
+    has_core_iface: if request.core_interface == .Val(_) { true } else { false }
+    body_codec_put_bool(^kbuf, has_core_iface)
+    // Build options, target, profile, deep checks, and mode flags
+    body_codec_put_string(^kbuf, request.profile)
+    body_codec_put_string(^kbuf, request.build_os)
+    body_codec_put_string(^kbuf, request.target_machine)
+    body_codec_put_string(^kbuf, request.type_info)
+    body_codec_put_int(^kbuf, request.polymorph_depth)
+    body_codec_put_list_string(^kbuf, request.cpu_features)
+    body_codec_put_bool(^kbuf, request.deep_checks.all)
+    body_codec_put_list_string(^kbuf, request.deep_checks.scopes)
+    body_codec_put_bool(^kbuf, request.tests_optional)
+    body_codec_put_bool(^kbuf, request.doc_core_on_demand)
+    body_codec_put_bool(^kbuf, request.doc_generated_modules)
+    body_codec_put_bool(^kbuf, request.build_entry_reach)
+    body_codec_put_bool(^kbuf, request.prelude_entry)
+    body_codec_put_bool(^kbuf, request.core_entry)
+    body_codec_put_bool(^kbuf, request.eval_entry)
+    body_codec_put_bool(^kbuf, request.every_core_body)
+    body_codec_put_bool(^kbuf, request.core_seal)
+    body_codec_put_bool(^kbuf, request.artifact_build)
+    body_codec_put_bool(^kbuf, request.expanded_companions)
+    body_codec_put_bool(^kbuf, request.lower_reached_only)
+    body_codec_put_bool(^kbuf, request.runtime_library)
+    body_codec_put_bool(^kbuf, request.preserve_rule_edits)
+    jet_inc_put_opt_string(^kbuf, request.selected_entry)
+    intent_tag: if request.output_intent == {
+        .Check -> 0
+        .Run -> 1
+        .Test -> 2
+    }
+    body_codec_put_int(^kbuf, intent_tag)
+    jet_inc_put_opt_string(^kbuf, request.output_address)
+    body_codec_put_string(^kbuf, request.output)
+    body_codec_put_list_string(^kbuf, request.requested_lints)
+    body_codec_put_list_string(^kbuf, request.target_sources)
+    body_codec_put_list_string(^kbuf, request.build_args)
+    body_codec_put_list_string(^kbuf, request.build_output_names)
+    // Gates and organization/package policies
+    body_codec_put_bool(^kbuf, request.gate_set.build_flag)
+    body_codec_put_bool(^kbuf, request.gate_set.session_flag)
+    body_codec_put_count(^kbuf, request.gate_set.allowed.len())
+    loop pk in request.gate_set.allowed { body_codec_put_policykey(^kbuf, pk) }
+    body_codec_put_count(^kbuf, request.gate_policies.len())
+    loop gp in request.gate_policies {
+        body_codec_put_string(^kbuf, gp.package_identity)
+        body_codec_put_count(^kbuf, gp.declarations.len())
+        loop pd in gp.declarations { body_codec_put_policydeclaration(^kbuf, pd) }
+        jet_inc_put_opt_list_string(^kbuf, gp.unsafe_paths)
+        jet_inc_put_opt_bool(^kbuf, gp.expert)
+    }
+    body_codec_put_count(^kbuf, request.organization_policy.len())
+    loop pd in request.organization_policy { body_codec_put_policydeclaration(^kbuf, pd) }
+    body_codec_put_list_string(^kbuf, request.organization_deny)
+    body_codec_put_string(^kbuf, request.organization_source)
+    // Build stamp, lock contributions, and setting overrides
+    if request.build_stamp == .Val(bs) {
+        body_codec_put_bool(^kbuf, true)
+        jet_inc_put_opt_string(^kbuf, bs.git)
+        body_codec_put_bool(^kbuf, bs.dirty)
+        body_codec_put_string(^kbuf, bs.toolchain)
+        body_codec_put_string(^kbuf, bs.at)
+    } else {
+        body_codec_put_bool(^kbuf, false)
+    }
+    body_codec_put_count(^kbuf, request.build_contributions.len())
+    loop bc in request.build_contributions {
+        body_codec_put_string(^kbuf, bc.package)
+        body_codec_put_string(^kbuf, bc.key)
+        body_codec_put_string(^kbuf, bc.value)
+        body_codec_put_string(^kbuf, bc.scope)
+        body_codec_put_string(^kbuf, bc.layer)
+        body_codec_put_string(^kbuf, bc.source)
+        body_codec_put_string(^kbuf, bc.reason)
+    }
+    body_codec_put_count(^kbuf, request.setting_overrides.len())
+    loop so in request.setting_overrides {
+        body_codec_put_string(^kbuf, so.name)
+        body_codec_put_string(^kbuf, so.value)
+    }
+    body_codec_put_count(^kbuf, request.output_settings.len())
+    loop os in request.output_settings {
+        body_codec_put_string(^kbuf, os.name)
+        body_codec_put_string(^kbuf, os.value)
+    }
+    if request.toolchain_tree == .Val(tt) {
+        body_codec_put_bool(^kbuf, true)
+        jet_inc_put_opt_string(^kbuf, tt.root)
+    } else {
+        body_codec_put_bool(^kbuf, false)
+    }
+    // Canonical effects source digest
+    body_codec_put_string(^kbuf, sha256_hex(request.canonical_effects.source))
+    // Authorized sources snapshot (workspace manifest, co-entries, script deps,
+    // roots, every file identity & content digest, and directory snapshots)
+    snap: request.authorized_sources
+    body_codec_put_string(^kbuf, snap.entry_root_identity)
+    body_codec_put_string(^kbuf, snap.entry_path)
+    if snap.workspace_manifest == .Val(wm) {
+        body_codec_put_bool(^kbuf, true)
+        body_codec_put_string(^kbuf, wm.path)
+        body_codec_put_string(^kbuf, sha256_hex(wm.source))
+    } else {
+        body_codec_put_bool(^kbuf, false)
+    }
+    body_codec_put_count(^kbuf, snap.co_entries.len())
+    loop ce in snap.co_entries {
+        body_codec_put_string(^kbuf, ce.root_identity)
+        body_codec_put_string(^kbuf, ce.entry_path)
+    }
+    body_codec_put_count(^kbuf, snap.script_dependencies.len())
+    loop sd in snap.script_dependencies {
+        body_codec_put_string(^kbuf, sd.name)
+        body_codec_put_string(^kbuf, sd.selector)
+        body_codec_put_string(^kbuf, sd.resolved_version)
+        body_codec_put_string(^kbuf, sd.content_hash)
+        body_codec_put_string(^kbuf, sd.root_identity)
+    }
+    body_codec_put_count(^kbuf, snap.roots.len())
+    loop root in snap.roots {
+        body_codec_put_string(^kbuf, root.canonical_path)
+        body_codec_put_string(^kbuf, root.identity)
+        body_codec_put_bool(^kbuf, root.allow_hardlinks)
+        body_codec_put_string(^kbuf, root.content_hash)
+        body_codec_put_count(^kbuf, root.files.len())
+        loop f in root.files {
+            body_codec_put_string(^kbuf, f.path)
+            body_codec_put_string(^kbuf, f.relative_path)
+            body_codec_put_string(^kbuf, f.identity)
+            body_codec_put_string(^kbuf, sha256_hex(f.source))
+        }
+        body_codec_put_count(^kbuf, root.directories.len())
+        loop dir in root.directories {
+            body_codec_put_string(^kbuf, dir.path)
+            body_codec_put_count(^kbuf, dir.entries.len())
+            loop ent in dir.entries {
+                body_codec_put_string(^kbuf, ent.name)
+                body_codec_put_string(^kbuf, ent.path)
+                body_codec_put_bool(^kbuf, ent.is_directory)
+                body_codec_put_bool(^kbuf, ent.name_is_unicode)
+            }
+        }
+    }
+    // Generated modules
+    body_codec_put_count(^kbuf, request.generated_modules.len())
+    loop gm in request.generated_modules {
+        body_codec_put_string(^kbuf, gm.package_identity)
+        body_codec_put_string(^kbuf, gm.name)
+        body_codec_put_string(^kbuf, gm.relative_path)
+        body_codec_put_string(^kbuf, sha256_hex(gm.source))
+        body_codec_put_string(^kbuf, gm.authority)
+        body_codec_put_string(^kbuf, gm.consent)
+        if gm.replaces == .Val(rep) {
+            body_codec_put_bool(^kbuf, true)
+            body_codec_put_string(^kbuf, rep.path)
+            body_codec_put_int(^kbuf, rep.start)
+            body_codec_put_int(^kbuf, rep.end)
+        } else {
+            body_codec_put_bool(^kbuf, false)
+        }
+    }
+    // Core sources digests (skip re-reading baked built-in Core files already
+    // bound to `compiler_id` + `core_bodies`, hash all inline and disk Core
+    // files fail-closed)
+    body_codec_put_count(^kbuf, request.core_sources.len())
+    loop cs in request.core_sources {
+        body_codec_put_string(^kbuf, cs.module_name)
+        body_codec_put_string(^kbuf, cs.alias)
+        body_codec_put_string(^kbuf, cs.path)
+        body_codec_put_string(^kbuf, cs.owner)
+        body_codec_put_list_string(^kbuf, cs.owned_members)
+        body_codec_put_bool(^kbuf, cs.runtime)
+        body_codec_put_string(^kbuf, cs.text.file)
+        if cs.text.text == .Val(t) {
+            body_codec_put_int(^kbuf, 1)
+            body_codec_put_string(^kbuf, sha256_hex(t))
+        } else if core_builtin_bound && cs.text.file == cs.path {
+            body_codec_put_int(^kbuf, 2)
+        } else {
+            src: cs.try_source() ?? return ""
+            body_codec_put_int(^kbuf, 3)
+            body_codec_put_string(^kbuf, sha256_hex(src))
+        }
+    }
+    sha256_hex_of_bytes(kbuf.bytes)
+}
+
+// Encodes a clean `JetDriverCompileMode.Check` outcome and its recorded
+// comptime inputs into a Layer 0 receipt blob. Returns empty bytes fail-closed
+// if any diagnostic, advice, internal problem, output, or partial state exists.
+jet_inc_check_encode: fn(result: JetDriverCompileResult, inputs: [JetDriverComptimeInputRecord]) -> [U8] {
+    if !result.complete || result.diagnostics.len() > 0 || result.advice.len() > 0 || result.internal_problem != None || result.failed_stage != None || result.soft_stop || result.exit_code != None || result.comptime_stdout != "" || result.comptime_stderr != "" || result.comptime_debug_trace != "" || result.typed_goals || result.deferred_entries.len() > 0 || result.generated_source_files.len() > 0 {
+        return [U8]{}
+    }
+    loop cr in result.co_root_reports {
+        if cr.diagnostics.len() > 0 || cr.advice.len() > 0 {
+            return [U8]{}
+        }
+    }
+    ^raw_inputs: [loop rec in inputs { JetDriverComptimeInputRecord{path: "{rec.path}", file: "{rec.file}", sha256: "{rec.sha256}", glob: "{rec.glob}"} }]
+    raw_inputs.sort_by(fn(a: JetDriverComptimeInputRecord, b: JetDriverComptimeInputRecord) {
+        (a.file <=> b.file).then(a.glob <=> b.glob).then(a.path <=> b.path).then(a.sha256 <=> b.sha256)
+    })
+    ^dedup_inputs: [JetDriverComptimeInputRecord]{}
+    loop rec in raw_inputs.move() {
+        if dedup_inputs.len() > 0 {
+            last: dedup_inputs[dedup_inputs.len() - 1]
+            if last.file == rec.file && last.glob == rec.glob && last.path == rec.path && last.sha256 == rec.sha256 {
+                skip
+            }
+        }
+        dedup_inputs.push(rec)
+    }
+    ^out: body_codec_out()
+    body_codec_put_string(^out, JET_INC_CHECK_MAGIC)
+    body_codec_put_int(^out, JET_INC_CHECK_VERSION)
+    body_codec_put_string(^out, result.package_identity)
+    body_codec_put_string(^out, result.entry_module_identity)
+    body_codec_put_list_string(^out, result.run_member_paths)
+    body_codec_put_count(^out, result.co_root_reports.len())
+    loop cr in result.co_root_reports {
+        body_codec_put_string(^out, cr.package_identity)
+        body_codec_put_string(^out, cr.entry_path)
+        body_codec_put_list_string(^out, cr.run_member_paths)
+    }
+    body_codec_put_count(^out, dedup_inputs.len())
+    loop rec in dedup_inputs {
+        body_codec_put_string(^out, rec.path)
+        body_codec_put_string(^out, rec.file)
+        body_codec_put_string(^out, rec.sha256)
+        body_codec_put_string(^out, rec.glob)
+    }
+    out.bytes.move()
+}
+
+// Decodes a Layer 0 clean-check receipt blob; fails closed on any magic,
+// version, or truncation mismatch.
+jet_inc_check_decode: fn(bytes: [U8]) -> {result: JetDriverCompileResult, inputs: [JetDriverComptimeInputRecord]}? {
+    ^input: BodyCodecIn{at: 0, end: bytes.len(), failed: false, symbols: [SymbolID]{}, decls: [DeclID]{}, modules: [ModuleID]{}}
+    if body_codec_get_string(bytes, ^input) != JET_INC_CHECK_MAGIC { return None }
+    if body_codec_get_int(bytes, ^input) != JET_INC_CHECK_VERSION { return None }
+    package_identity: body_codec_get_string(bytes, ^input)
+    entry_module_identity: body_codec_get_string(bytes, ^input)
+    run_member_paths: body_codec_get_list_string(bytes, ^input)
+    co_count: body_codec_get_count(bytes, ^input, 1)
+    ^co_reports: [JetDriverRootReport]{}
+    loop _ in 0..<co_count {
+        cr_pkg: body_codec_get_string(bytes, ^input)
+        cr_entry: body_codec_get_string(bytes, ^input)
+        cr_runs: body_codec_get_list_string(bytes, ^input)
+        co_reports.push(JetDriverRootReport{
+            package_identity: cr_pkg,
+            entry_path: cr_entry,
+            run_member_paths: cr_runs,
+            diagnostics: [Diagnostic]{},
+            advice: [Diagnostic]{},
+        })
+    }
+    in_count: body_codec_get_count(bytes, ^input, 1)
+    ^inputs: [JetDriverComptimeInputRecord]{}
+    loop _ in 0..<in_count {
+        path: body_codec_get_string(bytes, ^input)
+        file: body_codec_get_string(bytes, ^input)
+        sha: body_codec_get_string(bytes, ^input)
+        glob: body_codec_get_string(bytes, ^input)
+        inputs.push(JetDriverComptimeInputRecord{path: path, file: file, sha256: sha, glob: glob})
+    }
+    if input.failed || input.at != input.end { return None }
+    Val({
+        result: JetDriverCompileResult{
+            diagnostics: [Diagnostic]{},
+            co_root_reports: co_reports.move(),
+            generated_source_files: [SourceFile]{},
+            package_identity: package_identity,
+            entry_module_identity: entry_module_identity,
+            comptime_stdout: "",
+            comptime_stderr: "",
+            soft_stop: false,
+            exit_code: None,
+            failed_stage: None,
+            complete: true,
+            internal_problem: None,
+            run_member_paths: run_member_paths,
+        },
+        inputs: inputs.move(),
+    })
+}
+
+// Attempts a fail-closed Layer 0 clean-check receipt hit: reads the receipt,
+// re-verifies every recorded comptime file/glob input hash on disk, replays
+// recorded inputs to `request.comptime_input_log`, and returns the clean
+// `JetDriverCompileResult` on hit.
+jet_inc_check_try_load: fn(request: JetDriverCompileRequest, key: String) -[FS.Read]> JetDriverCompileResult? {
+    if request.incremental_dir == "" || key == "" { return None }
+    raw: jet_inc_read_file(jet_inc_entry_path(request.incremental_dir, "check", key)) ?? return None
+    decoded: jet_inc_check_decode(raw) ?? return None
+    if !jet_inc_comptime_inputs_match(request, decoded.inputs) { return None }
+    if request.comptime_input_log == .Val(host_log) {
+        loop rec in decoded.inputs {
+            host_log.send(JetDriverComptimeInputRecord{path: "{rec.path}", file: "{rec.file}", sha256: "{rec.sha256}", glob: "{rec.glob}"}) !! ()
+        }
+    }
+    ^res: decoded.result.move()
+    res.comptime_inputs = decoded.inputs.move()
+    Val(res.move())
+}
+
+// Atomically persists a Layer 0 clean-check receipt under `key`.
+jet_inc_check_try_save: fn(cache_dir: String, key: String, result: JetDriverCompileResult, inputs: [JetDriverComptimeInputRecord]) -[FS]> () {
+    if cache_dir == "" || key == "" { return }
+    encoded: jet_inc_check_encode(result, inputs)
+    if encoded.len() > 0 {
+        dir: jet_inc_shard_dir(cache_dir, "check", key)
+        path: jet_inc_entry_path(cache_dir, "check", key)
+        jet_inc_write_atomic(dir, path, "{key}.chk", encoded)
     }
 }
 
@@ -1927,7 +2408,10 @@ jet_inc_save_comptime_modules: fn(plan: ^JetDriverIncComptimePlan, graph: SemaRe
     inputs: [JetDriverComptimeInputRecord]{
         JetDriverComptimeInputRecord{path: "data.txt", file: "/tmp/data.txt", sha256: sha256_hex("hello"), glob: ""},
     }
-    encoded: jet_inc_comptime_encode(intern_a, inputs, vals)
+    pins: [IRPoolMark]{
+        IRPoolMark{key: "pkg/mod.Entry", cause: "TypeInfo reflection"},
+    }
+    encoded: jet_inc_comptime_encode(intern_a, inputs, vals, pins)
     assert(encoded.len() > 0, "clean comptime values must encode")
     ^intern_b: interner_empty()
     assert(jet_inc_comptime_decode([U8]{U8{1}, U8{2}, U8{3}}, ModuleID{id: U32{9}}, ^intern_b) == None, "corrupt blob must fail closed")
@@ -1935,6 +2419,9 @@ jet_inc_save_comptime_modules: fn(plan: ^JetDriverIncComptimePlan, graph: SemaRe
     if jet_inc_comptime_decode(encoded, ModuleID{id: U32{9}}, ^intern_b) == .Val(decoded) {
         assert_eq(decoded.inputs.len(), 1)
         assert_eq(decoded.inputs[0].path, "data.txt")
+        assert_eq(decoded.pool_pins.len(), 1)
+        assert_eq(decoded.pool_pins[0].key, "pkg/mod.Entry")
+        assert_eq(decoded.pool_pins[0].cause, "TypeInfo reflection")
         assert_eq(decoded.values.len(), 2)
         assert_eq(decoded.values[0].key, "pkg/mod.LIMIT")
         assert_eq(decoded.values[0].module_identity.id, U32{9})
@@ -1943,6 +2430,58 @@ jet_inc_save_comptime_modules: fn(plan: ^JetDriverIncComptimePlan, graph: SemaRe
     } else {
         assert(false, "valid comptime blob must decode")
     }
+}
+
+#Test("incremental Layer 0 clean-check receipt roundtrips cleanly and fails closed on dirty or corrupt data") {
+    clean: JetDriverCompileResult{
+        diagnostics: [Diagnostic]{},
+        co_root_reports: [JetDriverRootReport]{
+            JetDriverRootReport{
+                package_identity: "pkg/sub",
+                entry_path: "sub/main.jet",
+                run_member_paths: [String]{"sub/main.jet"},
+                diagnostics: [Diagnostic]{},
+                advice: [Diagnostic]{},
+            },
+        },
+        generated_source_files: [SourceFile]{},
+        package_identity: "pkg/root",
+        entry_module_identity: "pkg/root::main",
+        comptime_stdout: "",
+        comptime_stderr: "",
+        soft_stop: false,
+        exit_code: None,
+        failed_stage: None,
+        complete: true,
+        internal_problem: None,
+        run_member_paths: [String]{"main.jet"},
+    }
+    inputs: [JetDriverComptimeInputRecord]{
+        JetDriverComptimeInputRecord{path: "asset.txt", file: "/tmp/asset.txt", sha256: sha256_hex("abc"), glob: ""},
+        JetDriverComptimeInputRecord{path: "asset.txt", file: "/tmp/asset.txt", sha256: sha256_hex("abc"), glob: ""},
+    }
+    encoded: jet_inc_check_encode(clean, inputs)
+    assert(encoded.len() > 0, "clean check result must encode")
+    assert(jet_inc_check_decode([U8]{U8{1}, U8{2}, U8{3}}) == None, "corrupt check receipt must fail closed")
+    assert(jet_inc_check_decode(encoded.slice(0, encoded.len() - 3)) == None, "truncated check receipt must fail closed")
+    if jet_inc_check_decode(encoded) == .Val(decoded) {
+        assert(decoded.result.complete, "decoded check receipt must be complete")
+        assert_eq(decoded.result.package_identity, "pkg/root")
+        assert_eq(decoded.result.entry_module_identity, "pkg/root::main")
+        assert_eq(decoded.result.run_member_paths, [String]{"main.jet"})
+        assert_eq(decoded.result.co_root_reports.len(), 1)
+        assert_eq(decoded.result.co_root_reports[0].package_identity, "pkg/sub")
+        assert_eq(decoded.inputs.len(), 1)
+        assert_eq(decoded.inputs[0].path, "asset.txt")
+    } else {
+        assert(false, "valid check receipt must decode")
+    }
+    ^dirty: clean.move()
+    dirty.comptime_stdout = "side effect"
+    assert_eq(jet_inc_check_encode(dirty, inputs).len(), 0)
+    dirty.comptime_stdout = ""
+    dirty.internal_problem = Val("boom")
+    assert_eq(jet_inc_check_encode(dirty, inputs).len(), 0)
 }
 
 #Test("incremental SyntaxCodec parse cache roundtrips cleanly and rejects corrupt blobs") {

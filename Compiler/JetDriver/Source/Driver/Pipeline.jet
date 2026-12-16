@@ -3633,6 +3633,7 @@ JetDriverComptimeRunResult: struct {
     declared: [SemaGraphModuleResult],
     graph_facts: SemaComptimeGraphFacts,
     carried_staging: [JetDriverComptimeStaging]{[JetDriverComptimeStaging]{}},
+    tainted_for_check_cache: Bool{false},
 }
 
 jet_driver_comptime_run_result: fn(
@@ -4454,33 +4455,39 @@ jet_driver_comptime_flush: fn(
         interner.push(jet_eval_ir_interner_back(^built.code, start))
         if !batch.bare { staging.program.push(built.layouts.move()) }
         if batch.entries.len() > 1 {
+            ^stop_problems: [String]{}
+            ^first_stop: JetDriverComptimeRunResult?{None}
             loop index in 0..<batch.entries.len() {
                 single: jet_driver_comptime_flush(request, jet_driver_comptime_batch_single(batch, index), ^values, checked_functions, ^trace, program, ^interner, ^target_pool, ^target_type_pool, ^staging, ^counters, ^diagnostics, ^faults, ^inc_ct_plan)
                 if single.progressed { flushed.progressed = true }
                 loop refusal in single.refused { flushed.refused.push(refusal) }
                 if single.rejected { flushed.rejected = true }
                 if single.stop == .Val(stopped) {
-                    flushed.stop = Val(stopped)
-                    return flushed
+                    if stopped.internal_problem == .Val(problem) {
+                        if !stop_problems.contains(problem) {
+                            stop_problems.push(problem)
+                        }
+                    }
+                    if first_stop == None {
+                        first_stop = Val(stopped)
+                    }
+                }
+            }
+            if first_stop.move() == .Val(stopped_run) {
+                if stop_problems.len() > 0 {
+                    ^combined: jet_driver_comptime_run_result(values, checked_functions, trace, false, false)
+                    combined.internal_problem = Val(stop_problems.join("\n"))
+                    flushed.stop = Val(combined.move())
+                } else {
+                    flushed.stop = Val(stopped_run)
                 }
             }
             return flushed
         }
         item_name: batch.entries[0].source.name
-        // A local value the IR builder refuses stays run-time code.
-        if batch.entries[0].source.local_value {
-            jet_driver_comptime_local_value_runs(^values, batch.entries[0].source, "the compile-time evaluator can't run its code ({built.build_failures[0]})")
-            flushed.progressed = true
-            return flushed
-        }
-        // A module value the IR builder refuses can't be computed while
-        // building.
-        if batch.entries[0].source.module_value {
-            flushed.refused.push(JetDriverModuleValueRefusal{source: batch.entries[0].source.copy(), reason: "the compile-time evaluator can't run its code ({built.build_failures[0]})"})
-            return flushed
-        }
         // AGENTS.md I2: checked code the IR builder refuses is a compiler
-        // fault, one ICE row per refused function of the item's closure.
+        // fault, one ICE row per refused function of the item's closure —
+        // never mask it via runtime fallback or E0643 refusal.
         ^census: [JetDriverIceRow]{}
         loop line in built.build_failures {
             at: textparse.find(line, "]: ") ?? {
@@ -4498,6 +4505,9 @@ jet_driver_comptime_flush: fn(
     }
     // The layouts the batch's code read pin their element types in the
     // program build (IRChecks.pool_pins).
+    if inc_ct_plan.cache_dir != "" && inc_ct_plan.misses > 0 && built.code.pool_pins.len() > 0 {
+        jet_inc_comptime_record_pool_pins(^inc_ct_plan, graph, batch, built.code.pool_pins)
+    }
     trace.pool_pins.extend(compiler_take_rows<IRPoolMark>(^built.code.pool_pins))
     if request.trace_sink == .Val(sink) {
         sink.begin_item("comptime.load", batch.entries[0].source.source_file, jet_driver_comptime_batch_names(batch))
@@ -4606,7 +4616,7 @@ jet_driver_comptime_flush_items: fn(
         eval_result: jet_eval_native_run(^native, item, [TComptimeValue]{}, ^config, comptime_request.span)
         if inc_ct_plan.cache_dir != "" && inc_ct_plan.misses > 0 {
             item_tainted: source.impure || eval_result.stdout != "" || eval_result.stderr != "" || eval_result.debug_trace != "" || !eval_result.complete || eval_result.exit_code != None || eval_result.error != None || eval_result.internal_problem != None
-            jet_inc_comptime_drain_item(^inc_ct_plan, graph, source.module_identity, item_tainted)
+            jet_inc_comptime_drain_item(^inc_ct_plan, graph, source, item_tainted)
         }
         if request.trace_sink == .Val(sink) { sink.end("comptime.eval", 1) }
         // A signal from outside jet that ended the child stops the build
@@ -5233,7 +5243,7 @@ jet_driver_comptime_run: fn(
     ^resolved_count: values.len()
     ^inc_ct_plan: jet_inc_comptime_plan_empty()
     if request.incremental_dir != "" && values.len() == 0 && checked_functions.len() == 0 && pending.len() > 0 {
-        ct_prep: jet_inc_prepare_comptime_modules(request, ^programs[0].registration_graph, ^^pending, ^values)
+        ct_prep: jet_inc_prepare_comptime_modules(request, ^programs[0].registration_graph, ^^pending, ^values, ^trace.pool_pins)
         inc_ct_plan = ct_prep.plan.move()
         pending = ct_prep.pending.move()
     }
@@ -5241,7 +5251,9 @@ jet_driver_comptime_run: fn(
     ^known_sources: SemaComptimeKeySet{}
     ^accepted_dsl: SemaComptimeKeySet{}
     ^rejected_dsl: SemaComptimeKeySet{}
+    ^tainted_for_check_cache: false
     loop source in sources {
+        if source.impure { tainted_for_check_cache = true }
         ^_: sema_comptime_key_set_add(^known_sources, source.module_identity, source.key)
     }
     // The module scope every item and function check of the run checks in.
@@ -5528,12 +5540,12 @@ jet_driver_comptime_run: fn(
                 if jet_driver_comptime_literal_input(comptime_request.expression) == .Val(literal_input) {
                     value: if inc_ct_plan.cache_dir != "" && inc_ct_plan.misses > 0 {
                         read_val: jet_driver_comptime_read_input_inc(request, source.source_file, literal_input, inc_ct_plan.input_tx, inc_ct_plan.fetch_tx) !! {
-                            jet_inc_comptime_drain_item(^inc_ct_plan, programs[0].registration_graph, source.module_identity, true)
+                            jet_inc_comptime_drain_item(^inc_ct_plan, programs[0].registration_graph, source, true)
                             diagnostics.push(jet_driver_attach_program_source_location(err.diagnostic.copy(), programs[0], source.module_identity))
                             refused_any = true
                             skip
                         }
-                        jet_inc_comptime_drain_item(^inc_ct_plan, programs[0].registration_graph, source.module_identity, false)
+                        jet_inc_comptime_drain_item(^inc_ct_plan, programs[0].registration_graph, source, false)
                         read_val
                     } else {
                         jet_driver_comptime_read_input(request, source.source_file, literal_input) !! {
@@ -5938,12 +5950,13 @@ jet_driver_comptime_run: fn(
         sema_comptime_body_work_flush(environments[0].comptime_body_publication, request.trace_sink, "sema.comptime")
         return jet_driver_comptime_run_result(values, checked_functions, trace, false, false)
     }
-    if inc_ct_plan.cache_dir != "" && inc_ct_plan.misses > 0 && !refused_any && totality.len() == 0 && diagnostics.len() == run_start && trace.stdout.len() == 0 && trace.stderr.len() == 0 && trace.debug_trace.len() == 0 && !trace.soft_stop && trace.pool_pins.len() == 0 {
+    if inc_ct_plan.cache_dir != "" && inc_ct_plan.misses > 0 && !refused_any && totality.len() == 0 && jet_driver_first_blocking_error_since(diagnostics, run_start) == None && trace.stdout.len() == 0 && trace.stderr.len() == 0 && trace.debug_trace.len() == 0 && !trace.soft_stop {
         jet_inc_save_comptime_modules(^inc_ct_plan, programs[0].registration_graph, values)
     }
     ^finished: jet_driver_comptime_run_result(values, checked_functions, trace, true, false)
     sema_comptime_body_work_flush(environments[0].comptime_body_publication, request.trace_sink, "sema.comptime")
     finished.graph_finished = true
+    finished.tainted_for_check_cache = tainted_for_check_cache || inc_ct_plan.any_fetch
     finished
 }
 
@@ -7249,6 +7262,9 @@ JetDriverCheckedProjectionCapture: struct {
     // `jet_driver_lowering_inputs`: stop right before IR lowering and keep its inputs.
     stop_before_lowering: Bool{false},
     lowering_inputs: JetDriverLoweringInputs?{None},
+    // Set when an impure comptime item or network fetch ran during checking,
+    // preventing Layer 0 clean-check receipt persistence.
+    inc_check_tainted: Bool{false},
 }
 
 // What the slot IR builder reads: the checked functions, after Core pruning
@@ -7569,11 +7585,58 @@ jet_driver_budget_projection: fn(owned_request: ^^JetDriverCompileRequest) -> Je
     JetDriverCheckedProjectionResult{compile: compile.move(), source_modules: [Int]{}, entry_module: None, schema_ingress: None, budget_specs: capture.budget_specs.copy(), budget_facts: capture.budget_facts.copy()}
 }
 
+priv jet_driver_layer0_eligible: fn(request: JetDriverCompileRequest, preloaded: [JetDriverPreloaded], kg: JetDriverKeepGoingLog, checked_projection: Bool, capture: JetDriverCheckedProjectionCapture) -> Bool {
+    if request.incremental_dir == "" || request.mode != JetDriverCompileMode.Check { return false }
+    if request.eval_ask != None || request.every_core_body || request.core_seal || request.core_tests != "" || request.rooted_source != "" || request.recheck_verify {
+        return false
+    }
+    if checked_projection || capture.budget || capture.stop_before_lowering || kg.enabled || request.compiler_events || request.settled_projection != None {
+        return false
+    }
+    if preloaded.len() > 0 || request.preloaded.len() > 0 { return false }
+    if request.capture_cost_report || request.capture_build_program || request.read_build_program || request.capture_build_nodes || request.capture_gate_ledger {
+        return false
+    }
+    if request.schema_snapshots != None || request.external_gate_entries.len() > 0 { return false }
+    true
+}
+
 jet_driver_compile: fn(owned_request: ^^JetDriverCompileRequest) -> JetDriverCompileResult Err! {
     ^request: owned_request.move()
     ^preloaded: compiler_take_rows<JetDriverPreloaded>(^request.preloaded)
     ^kg: jet_driver_keep_going_log(None)
     ^capture: JetDriverCheckedProjectionCapture{}
+    layer0_key: if jet_driver_layer0_eligible(request, preloaded, kg, false, capture) { jet_inc_check_key(request) } else { "" }
+    if layer0_key != "" {
+        if jet_inc_check_try_load(request, layer0_key) == .Val(cached_result) {
+            if request.trace_sink == .Val(sink) { sink.progress("counters.inc.check_hit", 1, -1) }
+            if request.eval_config.native == .Val(session) { jet_eval_native_session_close(session) }
+            jet_driver_trace_released(request.trace_sink)
+            return cached_result
+        }
+        if request.trace_sink == .Val(sink) { sink.progress("counters.inc.check_miss", 1, -1) }
+        orig_log: request.comptime_input_log.copy()
+        { sender: l0_tx, receiver: l0_rx }: channel<JetDriverComptimeInputRecord>()
+        request.comptime_input_log = Val(l0_tx)
+        result: jet_driver_compile_stages(request, ^preloaded, ^kg, false, ^capture, true)!
+        ^l0_inputs: [JetDriverComptimeInputRecord]{}
+        loop {
+            if l0_rx.try_receive() == {
+                .Val(rec) -> {
+                    if orig_log == .Val(orig) {
+                        orig.send(JetDriverComptimeInputRecord{path: "{rec.path}", file: "{rec.file}", sha256: "{rec.sha256}", glob: "{rec.glob}"}) !! ()
+                    }
+                    l0_inputs.push(rec)
+                }
+                .None -> break
+            }
+        }
+        request.comptime_input_log = orig_log.move()
+        if !capture.inc_check_tainted && result.complete && result.diagnostics.len() == 0 && result.advice.len() == 0 && result.internal_problem == None && result.failed_stage == None && !result.soft_stop && result.exit_code == None && result.comptime_stdout == "" && result.comptime_stderr == "" && result.comptime_debug_trace == "" && !result.typed_goals && result.deferred_entries.len() == 0 && result.generated_source_files.len() == 0 {
+            jet_inc_check_try_save(request.incremental_dir, layer0_key, result, l0_inputs)
+        }
+        return result
+    }
     jet_driver_compile_stages(request, ^preloaded, ^kg, false, ^capture)!
 }
 
@@ -7734,7 +7797,19 @@ jet_driver_compile_keep_going: fn(owned_request: ^^JetDriverCompileRequest, opti
     result
 }
 
-jet_driver_compile_stages: fn(request: JetDriverCompileRequest, preloaded: ^[JetDriverPreloaded], kg: ^JetDriverKeepGoingLog, checked_projection: Bool, capture: ^JetDriverCheckedProjectionCapture) -> JetDriverCompileResult Err! {
+jet_driver_compile_stages: fn(request: JetDriverCompileRequest, preloaded: ^[JetDriverPreloaded], kg: ^JetDriverKeepGoingLog, checked_projection: Bool, capture: ^JetDriverCheckedProjectionCapture, layer0_checked: Bool{false}) -> JetDriverCompileResult Err! {
+    if !layer0_checked && jet_driver_layer0_eligible(request, preloaded, kg, checked_projection, capture) {
+        layer0_key: jet_inc_check_key(request)
+        if layer0_key != "" {
+            if jet_inc_check_try_load(request, layer0_key) == .Val(cached_result) {
+                if request.trace_sink == .Val(sink) { sink.progress("counters.inc.check_hit", 1, -1) }
+                if request.eval_config.native == .Val(session) { jet_eval_native_session_close(session) }
+                jet_driver_trace_released(request.trace_sink)
+                return cached_result
+            }
+            if request.trace_sink == .Val(sink) { sink.progress("counters.inc.check_miss", 1, -1) }
+        }
+    }
     // Phase spans for the host trace (JET_TRACE_FILE). A phase an early
     // return abandons is closed by the next enclosing end the host records.
     // `jet check Core` loads every declaration of each loaded Core module, so it
@@ -8383,10 +8458,22 @@ jet_driver_finalize_program: fn(
     request: JetDriverCompileRequest,
     carried_staging: ^[JetDriverComptimeStaging],
     core_cache: ^SemaCoreBodiesCache,
+    inc_check_tainted: ^Bool,
 ) -> SemaFinalized Err! {
     ^bodies: sema_finalize_bodies_empty()
     ^td: [InternerDelta]{}
     body_graph: sema_finalize_bodies(^td, graph, ^trail, stage, values, functions, request.host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
+    if request.incremental_dir != "" && request.mode == JetDriverCompileMode.Check && !inc_check_tainted {
+        loop mod_res in bodies.modules {
+            loop bs in mod_res.comptime_body_sources {
+                if bs.impure {
+                    inc_check_tainted = true
+                    break
+                }
+            }
+            if inc_check_tainted { break }
+        }
+    }
     ^landing: JetDriverLanding{stopped: false, staging: compiler_take_rows<JetDriverComptimeStaging>(^carried_staging)}
     early_graph: jet_driver_land_local_values(body_graph, ^bodies, SemaLocalSpliceInto.Undemanded, stage, ^values, ^functions, ^trace, request, ^landing, ^core_cache)!
     ^demand_graph: sema_finalize_demand(^td, early_graph, ^trail, values, functions, request.host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
@@ -8769,6 +8856,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
         ^core_cache,
     )!
     jet_driver_comptime_return_declared(^comptime_stage, ^comptime_run)
+    if comptime_run.tainted_for_check_cache { capture.inc_check_tainted = true }
     if request.trace_sink == .Val(sink) { sink.end("comptime", comptime_run.values.len()) }
     ^comptime_lookups: jet_driver_stage_lookup_counts(comptime_run.partial_graph, check_lookups)
     comptime_lookups = jet_driver_stage_lookup_counts(comptime_run.graph, comptime_lookups)
@@ -8884,7 +8972,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     printed_soft_stop: trace.soft_stop
     printed_exit_code: trace.exit_code
     inc_sema_plan: if request.incremental_dir != "" && !loop_probe && !comptime_batch && request.eval_ask == None { jet_inc_prepare_sema_modules(request, ^finalize_graph, ^core_cache, comptime_run.values) } else { JetDriverIncSemaPlan{cache_dir: "", module_keys: [String]{}, capture: [Bool]{}} }
-    ^finalized: jet_driver_finalize_program(finalize_graph, ^trail, comptime_stage, ^comptime_run.values, ^comptime_run.functions, ^trace, request, ^comptime_run.carried_staging, ^core_cache)!
+    ^finalized: jet_driver_finalize_program(finalize_graph, ^trail, comptime_stage, ^comptime_run.values, ^comptime_run.functions, ^trace, request, ^comptime_run.carried_staging, ^core_cache, ^capture.inc_check_tainted)!
     if finalized.result.core_stand_in_rerun != "" {
         ^rerun_graph: finalized.graph.move()
         start: rerun_start.move() ?? return jet_driver_compile_internal_result(^load, trace, "the Core stand-in finalization lost the demand it started from")
@@ -8900,7 +8988,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
         trace.soft_stop = printed_soft_stop
         trace.exit_code = printed_exit_code.copy()
         ^rerun_staging: [JetDriverComptimeStaging]{}
-        finalized = jet_driver_finalize_program(rerun_graph, ^trail, comptime_stage, ^comptime_run.values, ^comptime_run.functions, ^trace, request, ^rerun_staging, ^core_cache)!
+        finalized = jet_driver_finalize_program(rerun_graph, ^trail, comptime_stage, ^comptime_run.values, ^comptime_run.functions, ^trace, request, ^rerun_staging, ^core_cache, ^capture.inc_check_tainted)!
     }
     jet_inc_clear_sema_cache(^core_cache)
     ^checked_graph: finalized.result.move()
