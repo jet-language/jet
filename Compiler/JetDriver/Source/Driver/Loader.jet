@@ -23,6 +23,7 @@ use {
         core_bare_source_module,
         core_bare_marker_module,
         core_input_method_module,
+        core_module_dependencies,
         C_MODULE_ROOT,
         FIRST_PARTY_RESERVED,
         diagnostic_with_source_path,
@@ -802,6 +803,25 @@ jet_driver_load_walk: fn(
                 jet_driver_reach_open(^reach, module_name)
                 source_index: jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, module_name, importer_core, entry_module, entry_index ?? 0, Span{start: 0, end: 0}, ^diagnostics)
                 if source_index == .Val(index) {
+                    if !queued[index] {
+                        queued[index] = true
+                        pending.push(index)
+                    }
+                }
+            }
+        }
+        // Core modules whose Core.rows `depends_on` includes the syntax-backed
+        // `core.collections.map` or `core.collections.set` modules need those
+        // modules loaded and open even when Core reach defers explicit imports.
+        if embedded && !request.runtime_library {
+            loop dependency in core_module_dependencies(unit.module_name) {
+                if (dependency != "core.collections.map" && dependency != "core.collections.set") || dependency == unit.module_name {
+                    skip
+                }
+                if !bare_modules.contains(dependency) { bare_modules.push(dependency.copy()) }
+                jet_driver_reach_open(^reach, dependency)
+                dep_index: jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, dependency, true, entry_module, entry_index ?? 0, Span{start: 0, end: 0}, ^diagnostics)
+                if dep_index == .Val(index) {
                     if !queued[index] {
                         queued[index] = true
                         pending.push(index)

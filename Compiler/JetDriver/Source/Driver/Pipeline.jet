@@ -243,6 +243,7 @@ use {
         encode_record,
         type_none,
         types_intern_syntax,
+        types_view,
 
         DSLRegionFact,
         DSLSemanticTokenFact,
@@ -2331,6 +2332,104 @@ jet_driver_comptime_codec_refs: fn(graph: SemaRegistrationGraph, index: ^JetDriv
     }
 }
 
+// Implicit Core `#Builtin.Role` helpers that IR lowering synthesizes for
+// Map, Set, and TableSlots operations without a direct Sema call fact.
+JET_DRIVER_COMPTIME_MAP_ROLES: [String]{"MapNew", "MapLiteral", "MapIndex", "MapFind", "MapSet", "MapEntries", "MapGroupPush", "MapCountBump"}
+JET_DRIVER_COMPTIME_SET_ROLES: [String]{"SetFrom", "SetItems"}
+
+priv JetDriverComptimeTableRoles: struct {
+    map: Bool{false},
+    set: Bool{false},
+    table_slots: Bool{false},
+}
+
+priv jet_driver_comptime_scan_table_type: fn(
+    type_delta: ^[InternerDelta],
+    graph: SemaRegistrationGraph,
+    ty: TypeID,
+    module_identity: ModuleID,
+    seen: ^[U32:Bool],
+    needs: ^JetDriverComptimeTableRoles,
+) {
+    if needs.map && needs.set && needs.table_slots { return }
+    if type_is_none(ty) { return }
+    if types_view(graph.interner, type_delta, ty) == {
+        .List(element) | .Option(element) | .Shared(element) | .Tagged(_, element) | .Case(_, element) | .FixedList(element, _) -> {
+            jet_driver_comptime_scan_table_type(^type_delta, graph, element, module_identity, ^seen, ^needs)
+        }
+        .Map(key, _, value) -> {
+            needs.map = true
+            needs.table_slots = true
+            jet_driver_comptime_scan_table_type(^type_delta, graph, key, module_identity, ^seen, ^needs)
+            jet_driver_comptime_scan_table_type(^type_delta, graph, value, module_identity, ^seen, ^needs)
+        }
+        .Result(ok, err) -> {
+            jet_driver_comptime_scan_table_type(^type_delta, graph, ok, module_identity, ^seen, ^needs)
+            jet_driver_comptime_scan_table_type(^type_delta, graph, err, module_identity, ^seen, ^needs)
+        }
+        .Tuple(fields) -> {
+            loop field in fields {
+                jet_driver_comptime_scan_table_type(^type_delta, graph, field.ty, module_identity, ^seen, ^needs)
+            }
+        }
+        .Union(members) -> {
+            loop member in members {
+                jet_driver_comptime_scan_table_type(^type_delta, graph, member, module_identity, ^seen, ^needs)
+            }
+        }
+        .Fn(params, ret, _, _, _, _) -> {
+            loop param in params {
+                jet_driver_comptime_scan_table_type(^type_delta, graph, param, module_identity, ^seen, ^needs)
+            }
+            jet_driver_comptime_scan_table_type(^type_delta, graph, ret, module_identity, ^seen, ^needs)
+        }
+        .Named(name) | .Apply(name, _) -> {
+            if name == "Map" || name == "<corelib>/core.collections.map.Map" {
+                needs.map = true
+                needs.table_slots = true
+            } else if name == "Set" || name == "<corelib>/core.collections.set.Set" {
+                needs.set = true
+                needs.table_slots = true
+            } else if name == "TableSlots" || name == "<corelib>/core.mem.TableSlots" {
+                needs.table_slots = true
+            }
+            if types_view(graph.interner, type_delta, ty) == .Apply(_, args) {
+                loop arg in args {
+                    jet_driver_comptime_scan_table_type(^type_delta, graph, arg, module_identity, ^seen, ^needs)
+                }
+            }
+            row: sema_type_resolve_nominal_row(^type_delta, graph, ty, module_identity) ?? return
+            nominal_id: graph.modules[row.module_index].nominals[row.row].symbol.id
+            if seen.get(nominal_id.id) != None { return }
+            seen[nominal_id.id] = true
+            if graph.modules[row.module_index].module_name == "core.collections.map" && graph.modules[row.module_index].nominals[row.row].symbol.name == "Map" {
+                needs.map = true
+                needs.table_slots = true
+            } else if graph.modules[row.module_index].module_name == "core.collections.set" && graph.modules[row.module_index].nominals[row.row].symbol.name == "Set" {
+                needs.set = true
+                needs.table_slots = true
+            } else if graph.modules[row.module_index].module_name == "core.mem" && graph.modules[row.module_index].nominals[row.row].symbol.name == "TableSlots" {
+                needs.table_slots = true
+            }
+            owner_identity: graph.modules[row.module_index].module_identity
+            nominal_ty: graph.modules[row.module_index].nominals[row.row].ty
+            if !type_is_none(nominal_ty) {
+                jet_driver_comptime_scan_table_type(^type_delta, graph, nominal_ty, owner_identity, ^seen, ^needs)
+            }
+            loop field in graph.modules[row.module_index].nominals[row.row].fields {
+                jet_driver_comptime_scan_table_type(^type_delta, graph, field.ty, owner_identity, ^seen, ^needs)
+            }
+            loop variant in graph.modules[row.module_index].nominals[row.row].variants {
+                if !type_is_none(variant.payload_type) {
+                    payload: variant.payload_type
+                    jet_driver_comptime_scan_table_type(^type_delta, graph, payload, owner_identity, ^seen, ^needs)
+                }
+            }
+        }
+        .Int | .Float | .Bool | .String | .Char | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> {}
+    }
+}
+
 // The methods lowering calls by owner type for the types the expressions in
 // `tree` have, as `roots` and `body` reach them, named from
 // `module_identity`; Sema records no call fact for them, so the closure
@@ -2346,6 +2445,17 @@ jet_driver_comptime_codec_refs: fn(graph: SemaRegistrationGraph, index: ^JetDriv
 // Map built while building keeps the order it has at run time.
 jet_driver_comptime_owner_refs: fn(graph: SemaRegistrationGraph, index: ^JetDriverComptimeRunIndex, module_identity: ModuleID, tree: BodyTree, roots: [Int], body: [Int], refs: ^[JetDriverComptimeFunctionRef]) {
     ^rendered: [Int:Bool]{}
+    ^table_seen: [U32:Bool]{}
+    ^table_needs: JetDriverComptimeTableRoles{}
+    if sema_registration_module_index(graph, module_identity) == .Val(mod_idx) {
+        if graph.modules[mod_idx].module_name == "core.collections.map" {
+            table_needs.map = true
+            table_needs.table_slots = true
+        } else if graph.modules[mod_idx].module_name == "core.collections.set" {
+            table_needs.set = true
+            table_needs.table_slots = true
+        }
+    }
     ^td: [InternerDelta]{}
     loop type_id in ir_comptime_expression_types(tree, roots, body) {
         loop method in sema_comptime_close_methods(^td, graph, type_id, module_identity) {
@@ -2353,6 +2463,24 @@ jet_driver_comptime_owner_refs: fn(graph: SemaRegistrationGraph, index: ^JetDriv
         }
         loop method in sema_comptime_render_methods(^td, graph, ^index.render, type_id, module_identity, ^rendered) {
             refs.push(JetDriverComptimeFunctionRef{module_identity: method.module_identity.copy(), function_key: method.key.copy()})
+        }
+        jet_driver_comptime_scan_table_type(^td, graph, type_id, module_identity, ^table_seen, ^table_needs)
+    }
+    if table_needs.map || table_needs.set || table_needs.table_slots {
+        ^table_roles: [String]{}
+        if table_needs.map {
+            loop role in JET_DRIVER_COMPTIME_MAP_ROLES { table_roles.push(role.copy()) }
+        }
+        if table_needs.set {
+            loop role in JET_DRIVER_COMPTIME_SET_ROLES { table_roles.push(role.copy()) }
+        }
+        if table_needs.table_slots { table_roles.push("TableSlotsCopy") }
+        if !index.owners_built { jet_driver_comptime_owners_build(graph, ^index) }
+        loop filler in sema_core_role_functions(graph, table_roles) {
+            key: symbol_key_text(SymbolKind.Function, module_text(graph.module_table, filler.module_identity), "", filler.name)
+            if jet_driver_comptime_function_owner(index, key) == .Val(owner) {
+                refs.push(JetDriverComptimeFunctionRef{module_identity: owner, function_key: key})
+            }
         }
     }
 }

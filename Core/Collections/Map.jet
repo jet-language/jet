@@ -25,13 +25,15 @@ Map: struct<K, V> {
     /// A map holding each of `keys` under a copy of `value`; a repeated key
     /// keeps one entry.
     from_keys: fn(keys: [K], value: V) -> Map<K, V> {
-        ^out: Map<K, V>.new()
+        ^out: Map<K, V>{table: HashMapTable<K, V>.new()}
         loop key in keys { _: out.table.insert(key.copy(), value.copy()) }
         out
     }
 
     fromkeys: fn(keys: [K], value: V) -> Map<K, V> {
-        Map<K, V>.from_keys(keys, value)
+        ^out: Map<K, V>{table: HashMapTable<K, V>.new()}
+        loop key in keys { _: out.table.insert(key.copy(), value.copy()) }
+        out
     }
 
     len: fn(self) -> Int { self.table.len() }
@@ -91,7 +93,7 @@ Map: struct<K, V> {
 
     /// Copies of `self`'s entries whose key `other` holds too.
     intersection: fn(self, other: Map<K, V>) -> Map<K, V> {
-        ^out: Map<K, V>.new()
+        ^out: Map<K, V>{table: HashMapTable<K, V>.new()}
         loop entry in self.ordered_pairs() {
             if other.table.has_key(entry.key) { _: out.table.insert(entry.key.copy(), entry.value.copy()) }
         }
@@ -100,7 +102,7 @@ Map: struct<K, V> {
 
     /// Copies of the entries under the listed keys.
     slice: fn(self, keys: [K]) -> Map<K, V> {
-        ^out: Map<K, V>.new()
+        ^out: Map<K, V>{table: HashMapTable<K, V>.new()}
         loop key in keys {
             if self.table.get(key) == .Val(value) { _: out.table.insert(key.copy(), ^^value) }
         }
@@ -109,7 +111,7 @@ Map: struct<K, V> {
 
     /// A map of each key under `transform(key, value)`.
     map: fn<W>(self, transform: fn(K, V) -> W) -> Map<K, W> {
-        ^out: Map<K, W>.new()
+        ^out: Map<K, W>{table: HashMapTable<K, W>.new()}
         loop entry in self.ordered_pairs() {
             next: transform(entry.key, entry.value)
             _: out.table.insert(entry.key.copy(), ^^next)
@@ -119,7 +121,7 @@ Map: struct<K, V> {
 
     /// The entries `keep(key, value)` accepts.
     filter: fn(self, keep: fn(K, V) -> Bool) -> Map<K, V> {
-        ^out: Map<K, V>.new()
+        ^out: Map<K, V>{table: HashMapTable<K, V>.new()}
         loop entry in self.ordered_pairs() {
             if keep(entry.key, entry.value) { _: out.table.insert(entry.key.copy(), entry.value.copy()) }
         }
@@ -129,7 +131,7 @@ Map: struct<K, V> {
     /// The entries of every map `expand(key, value)` gives, a later key
     /// replacing an earlier one.
     flat_map: fn(self, expand: fn(K, V) -> Map<K, V>) -> Map<K, V> {
-        ^out: Map<K, V>.new()
+        ^out: Map<K, V>{table: HashMapTable<K, V>.new()}
         loop entry in self.ordered_pairs() {
             out.update(expand(entry.key, entry.value))
         }
@@ -166,19 +168,6 @@ Map: struct<K, V> {
             if mem.__key_equal<V>(entry.value, value) { return true }
         }
         false
-    }
-
-    /// The same keys under equal values.
-    equal: fn(self, other: Map<K, V>) -> Bool {
-        if self.len() != other.len() { return false }
-        loop entry in self.ordered_pairs() {
-            if other.table.get(entry.key) == .Val(theirs) {
-                if !mem.__key_equal<V>(entry.value, theirs) { return false }
-            } else {
-                return false
-            }
-        }
-        true
     }
 
     min: fn(self) -> V? {
@@ -228,7 +217,18 @@ Map: struct<K, V> {
     }
 
     impl Equatable {
-        equal: fn(self, rhs: Map<K, V>) -> Bool { self.equal(rhs) }
+        /// The same keys under equal values.
+        equal: fn(self, rhs: Map<K, V>) -> Bool {
+            if self.len() != rhs.len() { return false }
+            loop entry in self.ordered_pairs() {
+                if rhs.table.get(entry.key) == .Val(theirs) {
+                    if !mem.__key_equal<V>(entry.value, theirs) { return false }
+                } else {
+                    return false
+                }
+            }
+            true
+        }
     }
 
     priv ordered_pairs: fn(self) -> [{key: K, value: V}] {
@@ -249,23 +249,7 @@ Map: struct<K, V> {
     }
 }
 
-impl Map<K: Display, V: Display>.Display {
-    display: fn(self) -> String {
-        if self.is_empty() { return "[:]" }
-        ^parts: [String]{}
-        loop entry in self.ordered_pairs() { parts.push("{entry.key}: {entry.value}") }
-        "[{parts.join(", ")}]"
-    }
-}
-
-impl Map<K: Debug, V: Debug>.Debug {
-    debug: fn(self) -> String {
-        if self.is_empty() { return "[:]" }
-        ^parts: [String]{}
-        loop entry in self.ordered_pairs() { parts.push("{entry.key:Debug}: {entry.value:Debug}") }
-        "[{parts.join(", ")}]"
-    }
-}
+// Display and Debug for `[K: V]` / `Map<K, V>` are checked on `TypeView.Map` and lowered via `ir_map_render` using `MapEntries`.
 
 // The stop of a read of the missing key `key`.
 priv map_missing_key: fn<K>(key: K) -> Never {
@@ -295,14 +279,14 @@ priv map_missing_key: fn<K>(key: K) -> Never {
 }
 
 #Builtin.Role(.MapNew) priv __map_new: fn<K, V>() -> Map<K, V> {
-    Map<K, V>.new()
+    Map<K, V>{table: HashMapTable<K, V>.new()}
 }
 
 // Entry `second` (from 0) repeating the key of entry `first` stops with both
 // counted from 1, the retired literal's text.
 #Builtin.Role(.MapLiteral) priv __map_literal: fn<K, V>(keys: [K], values: [V]) -> Map<K, V> {
-    ^out: Map<K, V>.new()
-    ^at: Map<K, Int>.new()
+    ^out: Map<K, V>{table: HashMapTable<K, V>.new()}
+    ^at: Map<K, Int>{table: HashMapTable<K, Int>.new()}
     loop (index, key) in keys {
         if at.table.get(key) == .Val(first) {
             shown: mem.__key_debug<K>(key)
@@ -349,7 +333,7 @@ priv HashMapTable: struct<K, V> {
     priv slots: mem.TableSlots<HashMapEntry<K, V>>,
 
     new: fn() -> HashMapTable<K, V> {
-        HashMapTable<K, V>{slots: mem.TableSlots<HashMapEntry<K, V>>.empty()}
+        HashMapTable<K, V>{slots: mem.table_slots_empty()}
     }
 
     with_capacity: fn(capacity: Int) -> HashMapTable<K, V> {
@@ -475,12 +459,12 @@ priv HashMapTable: struct<K, V> {
         h: mem.table_hash<K>(key)
         found: self.probe(key, h)
         if found.entry >= 0 {
-            old: self.slots.replace_at(found.entry, HashMapEntry<K, V>{key: ^^key, value: ^^value, hash: h})
+            old: self.slots.replace_at(found.entry, HashMapEntry<K, V>{key: key.move(), value: value.move(), hash: h})
             return Val(old.value)
         }
         self.ensure_room()
         placed: self.probe(key, h)
-        pos: self.slots.push(HashMapEntry<K, V>{key: ^^key, value: ^^value, hash: h})
+        pos: self.slots.push(HashMapEntry<K, V>{key: key.move(), value: value.move(), hash: h})
         self.slots.trailer_set(placed.insert_bucket, mem.table_word(h, pos))
         None
     }

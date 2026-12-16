@@ -446,7 +446,6 @@ Set: struct<T> {
         Set<T>{table: self.table.symmetric_difference(other.table)}
     }
 
-    equal: fn(self, other: Set<T>) -> Bool { self.table.equal(other.table) }
     is_subset: fn(self, other: Set<T>) -> Bool { self.table.is_subset(other.table) }
     issubset: fn(self, other: Set<T>) -> Bool { self.table.is_subset(other.table) }
     is_superset: fn(self, other: Set<T>) -> Bool { self.table.is_superset(other.table) }
@@ -535,7 +534,7 @@ Set: struct<T> {
     }
 
     impl Equatable {
-        equal: fn(self, rhs: Set<T>) -> Bool { self.equal(rhs) }
+        equal: fn(self, rhs: Set<T>) -> Bool { self.table.equal(rhs.table) }
     }
 }
 
@@ -560,7 +559,7 @@ impl Set<T: Debug>.Debug {
 // Language-level `Set{a, b}`, `[T].to_set()`, and `Iter<T>.to_set()` lowering
 // target; `BuildEnumSets.jet` intercepts small fieldless enum sets inline.
 #Builtin.Role(.SetFrom) priv __set_from: fn<T>(items: [T]) -> Set<T> {
-    Set<T>.from(items)
+    Set<T>{table: HashSetTable<T>.from(items)}
 }
 
 // Ordered items of a table-backed `Set<T>` for `loop x in s`, structural
@@ -582,7 +581,7 @@ priv HashSetTable: struct<T> {
     priv slots: mem.TableSlots<HashSetEntry<T>>,
 
     new: fn() -> HashSetTable<T> {
-        HashSetTable<T>{slots: mem.TableSlots<HashSetEntry<T>>.empty()}
+        HashSetTable<T>{slots: mem.table_slots_empty()}
     }
 
     from: fn(items: [T]) -> HashSetTable<T> {
@@ -695,7 +694,7 @@ priv HashSetTable: struct<T> {
         }
         self.ensure_room()
         placed: self.probe(value, h)
-        pos: self.slots.push(HashSetEntry<T>{value: ^^value, hash: h})
+        pos: self.slots.push(HashSetEntry<T>{value: value.move(), hash: h})
         self.slots.trailer_set(placed.insert_bucket, mem.table_word(h, pos))
         true
     }
@@ -718,7 +717,7 @@ priv HashSetTable: struct<T> {
         h: mem.table_hash<T>(value)
         found: self.probe(value, h)
         if found.entry >= 0 {
-            old: self.slots.replace_at(found.entry, HashSetEntry<T>{value: ^^value, hash: h})
+            old: self.slots.replace_at(found.entry, HashSetEntry<T>{value: value.move(), hash: h})
             return Val(old.value)
         }
         _: self.add(^^value)
