@@ -919,17 +919,7 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
     // written; a file module's caps reach its file through the module graph,
     // and an erased generic-module template leaves its cap behind. A capped
     // type's function-typed fields fit its cap where they are declared.
-    loop module_index_value in 0..<final_graph.modules.len() {
-        graph_module: final_graph.modules[module_index_value]
-        ^cap_diagnostics: [Diagnostic]{}
-        if graph_module.program.file_cap == .Val(head) {
-            sema_effect_cap_entry_names(head, ^cap_diagnostics)
-        }
-        loop cap in graph_module.template_caps { sema_effect_cap_entry_names(cap, ^cap_diagnostics) }
-        sema_effect_module_cap_names(graph_module.program.items, ^cap_diagnostics)
-        sema_effect_check_field_rows(final_graph.interner, type_delta, final_graph.interner.names, graph_module, field_caps, ^cap_diagnostics)
-        sema_effect_publish_diagnostics(^diagnostics, graph_module.source_segments, cap_diagnostics)
-    }
+    sema_finalize_check_module_caps(final_graph, type_delta, field_caps, ^diagnostics)
     file_caps: sema_effect_file_module_caps(^final_graph.interner.names, final_graph.modules, final_graph.edges)
     trait_caps: sema_effect_trait_caps(^type_delta, final_graph)
     // The functions the build checked to run while compiling are prep code,
@@ -1072,54 +1062,14 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
     if !sema_target_capability_check(final_graph, modules, core_usage, ^diagnostics) { complete = false }
     // A Core import above the package's runtime ceiling is reported on the
     // the helpers those imports reach.
-    ^import_blocked: [U32:Bool]{}
-    loop module_index_value in 0..<final_graph.modules.len() {
-        source_module: final_graph.modules[module_index_value]
-        policy: sema_comptime_policy_for_package(stage.package_policies, source_module.package_identity) ?? skip
-        ceiling: policy.runtime_ceiling ?? skip
-        diagnostic_start: diagnostics.len()
-        loop declaration in source_module.program.imports {
-            loop module_name in sema_runtime_ceiling_import_modules(final_graph.interner.names, declaration) {
-                needed: jet_ring_core_module_layer(module_name)
-                if !sema_comptime_layer_exceeds(needed, ceiling) { skip }
-                diagnostics.push(sema_comptime_runtime_ceiling_diagnostic(module_name, needed, ceiling, Val(declaration.span), "`use {module_name}`"))
-                import_blocked[source_module.module_identity.id] = true
-                complete = false
-            }
-        }
-        sema_attach_diagnostic_source_locations(^diagnostics, diagnostic_start, source_module.source_segments)
-    }
-    loop module_usage in core_usage.modules {
-        usage_index: sema_registration_module_index(final_graph, module_usage.module_identity) ?? skip
-        source_module: final_graph.modules[usage_index]
-        policy: sema_comptime_policy_for_package(stage.package_policies, source_module.package_identity) ?? skip
-        ceiling: policy.runtime_ceiling ?? skip
-        if import_blocked.get(source_module.module_identity.id) != None { skip }
-        if !sema_comptime_layer_exceeds(module_usage.inferred_layer, ceiling) { skip }
-        diagnostic_start: diagnostics.len()
-        loop row in module_usage.usage_spans {
-            needed: jet_ring_prelude_closure_layer([String]{row.usage.copy()})
-            if !sema_comptime_layer_exceeds(needed, ceiling) { skip }
-            diagnostics.push(sema_comptime_runtime_ceiling_diagnostic(row.usage, needed, ceiling, Val(row.span), sema_runtime_ceiling_helper_chain(final_graph.interner.names, row.usage, source_module.program.imports)))
-        }
-        if diagnostics.len() == diagnostic_start {
-            diagnostics.push(sema_comptime_runtime_ceiling_diagnostic(module_text(final_graph.module_table, source_module.module_identity), module_usage.inferred_layer, ceiling, None, "the module's reachable Core closure"))
-        }
-        sema_attach_diagnostic_source_locations(^diagnostics, diagnostic_start, source_module.source_segments)
+    if !sema_finalize_check_runtime_ceilings(final_graph, stage.package_policies, core_usage, ^diagnostics) {
         complete = false
     }
     // A UI host service needs its capability in the package's
     // `authority.needs` (E2937).
     ui_index: sema_core_ui_index(final_graph, core_usage.modules)
     if ui_index.capabilities.len() > 0 {
-        loop mod_idx in 0..<modules.len() {
-            usage_index: sema_registration_module_index(final_graph, modules[mod_idx].module_identity) ?? skip
-            source_module: final_graph.modules[usage_index]
-            policy: sema_comptime_policy_for_package(stage.package_policies, source_module.package_identity) ?? skip
-            diagnostic_start: diagnostics.len()
-            sema_core_check_ui_capabilities_indexed(modules[mod_idx].call_facts, ui_index, core_usage.modules, source_module.module_identity, policy.authority_needs, ^diagnostics)
-            if diagnostics.len() == diagnostic_start { skip }
-            sema_attach_diagnostic_source_locations(^diagnostics, diagnostic_start, source_module.source_segments)
+        if !sema_finalize_check_ui_capabilities(final_graph, modules, stage.package_policies, core_usage, ui_index, ^diagnostics) {
             complete = false
         }
     }
@@ -1130,19 +1080,10 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
     ^comptime_requests: [SemaComptimeRequest]{}
     ^comptime_body_sources: [SemaComptimeBodySource]{}
     ^generic_crossing_facts: [SemaGenericCrossingFacts]{}
-    loop module_index_value in 0..<modules.len() {
-        module_result: modules[module_index_value]
-        if keep_flat_calls {
-            loop fact in module_result.call_facts { call_facts.push(fact.copy()) }
-        }
-        loop request in module_result.comptime_requests { comptime_requests.push(request.copy()) }
-        loop source in module_result.comptime_body_sources {
-            comptime_body_sources.push(source.copy())
-        }
-        if !keep_flat_calls {
+    sema_finalize_collect_flat_facts(modules, keep_flat_calls, ^call_facts, ^comptime_requests, ^comptime_body_sources, ^generic_crossing_facts)
+    if !keep_flat_calls {
+        loop module_index_value in 0..<modules.len() {
             compiler_transfer_rows<SemaGenericCrossingFacts>(^generic_crossing_facts, ^modules[module_index_value].generic_crossing_facts)
-        } else {
-            loop facts in module_result.generic_crossing_facts { generic_crossing_facts.push(facts.copy()) }
         }
     }
     if trace_sink == .Val(sink) { sink.end("sema.facts", call_facts.len()) }
@@ -1959,4 +1900,105 @@ priv sema_load_error_overlapped: fn(diagnostic: Diagnostic, graph: SemaRegistrat
         }
     }
     false
+}
+
+// Read-only helpers for `sema_finalize_program`: receiving `graph` and
+// `modules` as immutable read parameters keeps indexed module bindings
+// (`graph.modules[i]`, `modules[i]`) eligible for `TLocal.place_borrow`
+// instead of cloning each `SemaRegistrationModule` or `SemaGraphModuleResult`
+// out of `sema_finalize_program`'s mutable locals.
+priv sema_finalize_check_module_caps: fn(graph: SemaRegistrationGraph, type_delta: [InternerDelta], field_caps: [U32:SemaEffectTypeCap], diagnostics: ^[Diagnostic]) {
+    loop module_index_value in 0..<graph.modules.len() {
+        graph_module: graph.modules[module_index_value]
+        ^cap_diagnostics: [Diagnostic]{}
+        if graph_module.program.file_cap == .Val(head) {
+            sema_effect_cap_entry_names(head, ^cap_diagnostics)
+        }
+        loop cap in graph_module.template_caps { sema_effect_cap_entry_names(cap, ^cap_diagnostics) }
+        sema_effect_module_cap_names(graph_module.program.items, ^cap_diagnostics)
+        sema_effect_check_field_rows(graph.interner, type_delta, graph.interner.names, graph_module, field_caps, ^cap_diagnostics)
+        sema_effect_publish_diagnostics(^diagnostics, graph_module.source_segments, cap_diagnostics)
+    }
+}
+
+priv sema_finalize_check_runtime_ceilings: fn(graph: SemaRegistrationGraph, package_policies: [SemaRegistrationPackagePolicy], core_usage: SemaCoreUsageResult, diagnostics: ^[Diagnostic]) -> Bool {
+    ^has_ceiling: false
+    loop policy in package_policies {
+        if policy.runtime_ceiling != None {
+            has_ceiling = true
+            break
+        }
+    }
+    if !has_ceiling {
+        return true
+    }
+    ^complete: true
+    ^import_blocked: [U32:Bool]{}
+    loop module_index_value in 0..<graph.modules.len() {
+        source_module: graph.modules[module_index_value]
+        policy: sema_comptime_policy_for_package(package_policies, source_module.package_identity) ?? skip
+        ceiling: policy.runtime_ceiling ?? skip
+        diagnostic_start: diagnostics.len()
+        loop declaration in source_module.program.imports {
+            loop module_name in sema_runtime_ceiling_import_modules(graph.interner.names, declaration) {
+                needed: jet_ring_core_module_layer(module_name)
+                if !sema_comptime_layer_exceeds(needed, ceiling) { skip }
+                diagnostics.push(sema_comptime_runtime_ceiling_diagnostic(module_name, needed, ceiling, Val(declaration.span), "`use {module_name}`"))
+                import_blocked[source_module.module_identity.id] = true
+                complete = false
+            }
+        }
+        sema_attach_diagnostic_source_locations(^diagnostics, diagnostic_start, source_module.source_segments)
+    }
+    loop module_usage in core_usage.modules {
+        usage_index: sema_registration_module_index(graph, module_usage.module_identity) ?? skip
+        source_module: graph.modules[usage_index]
+        policy: sema_comptime_policy_for_package(package_policies, source_module.package_identity) ?? skip
+        ceiling: policy.runtime_ceiling ?? skip
+        if import_blocked.get(source_module.module_identity.id) != None { skip }
+        if !sema_comptime_layer_exceeds(module_usage.inferred_layer, ceiling) { skip }
+        diagnostic_start: diagnostics.len()
+        loop row in module_usage.usage_spans {
+            needed: jet_ring_prelude_closure_layer([String]{row.usage.copy()})
+            if !sema_comptime_layer_exceeds(needed, ceiling) { skip }
+            diagnostics.push(sema_comptime_runtime_ceiling_diagnostic(row.usage, needed, ceiling, Val(row.span), sema_runtime_ceiling_helper_chain(graph.interner.names, row.usage, source_module.program.imports)))
+        }
+        if diagnostics.len() == diagnostic_start {
+            diagnostics.push(sema_comptime_runtime_ceiling_diagnostic(module_text(graph.module_table, source_module.module_identity), module_usage.inferred_layer, ceiling, None, "the module's reachable Core closure"))
+        }
+        sema_attach_diagnostic_source_locations(^diagnostics, diagnostic_start, source_module.source_segments)
+        complete = false
+    }
+    complete
+}
+
+priv sema_finalize_check_ui_capabilities: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], package_policies: [SemaRegistrationPackagePolicy], core_usage: SemaCoreUsageResult, ui_index: SemaCoreUIIndex, diagnostics: ^[Diagnostic]) -> Bool {
+    ^complete: true
+    loop mod_idx in 0..<modules.len() {
+        usage_index: sema_registration_module_index(graph, modules[mod_idx].module_identity) ?? skip
+        source_module: graph.modules[usage_index]
+        policy: sema_comptime_policy_for_package(package_policies, source_module.package_identity) ?? skip
+        diagnostic_start: diagnostics.len()
+        sema_core_check_ui_capabilities_indexed(modules[mod_idx].call_facts, ui_index, core_usage.modules, source_module.module_identity, policy.authority_needs, ^diagnostics)
+        if diagnostics.len() == diagnostic_start { skip }
+        sema_attach_diagnostic_source_locations(^diagnostics, diagnostic_start, source_module.source_segments)
+        complete = false
+    }
+    complete
+}
+
+priv sema_finalize_collect_flat_facts: fn(modules: [SemaGraphModuleResult], keep_flat_calls: Bool, call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], comptime_body_sources: ^[SemaComptimeBodySource], generic_crossing_facts: ^[SemaGenericCrossingFacts]) {
+    loop module_index_value in 0..<modules.len() {
+        module_result: modules[module_index_value]
+        if keep_flat_calls {
+            loop fact in module_result.call_facts { call_facts.push(fact.copy()) }
+        }
+        loop request in module_result.comptime_requests { comptime_requests.push(request.copy()) }
+        loop source in module_result.comptime_body_sources {
+            comptime_body_sources.push(source.copy())
+        }
+        if keep_flat_calls {
+            loop facts in module_result.generic_crossing_facts { generic_crossing_facts.push(facts.copy()) }
+        }
+    }
 }
