@@ -207,6 +207,25 @@ reach_test_load_demand: fn(source: String) -> JetDriverLoadResult Err! {
     assert_eq(reach_test_functions(magnitude, "core.devtools"), [String]{"magnitude"})
 }
 
+#Test("the runtime loads explicit imports but a handle signature does not load its Core methods") {
+    ^request: reach_test_request("use m: core.math\nrelay: fn(rx: Receiver<Int>) -> Receiver<Int> {{ rx }}\nrun: fn() {{ print(m.plain()) }}\n")
+    request.mode = JetDriverCompileMode.Doc
+    request.core_sources = [JetDriverCoreSource]{
+        {module_name: "core.math", alias: "core_math", path: "Core/reach-math.jet", owner: "", owned_members: [String]{}, runtime: false, text: jet_driver_core_text("plain: fn() -> Int {{ 1 }}\n")},
+        {module_name: "core.tasks", alias: "core_tasks", path: "Core/reach-tasks.jet", owner: "", owned_members: [String]{}, runtime: false, text: jet_driver_core_text("plain: fn() -> Int {{ 2 }}\n")},
+    }
+    request.runtime_library = true
+    library: jet_driver_load(request)!
+    assert(library.complete && !jet_driver_has_errors(library.diagnostics))
+    assert(reach_test_has_module(library, "core.math"))
+    assert(!reach_test_has_module(library, "core.tasks"))
+
+    request.runtime_library = false
+    ordinary: jet_driver_load(request)!
+    assert(ordinary.complete && !jet_driver_has_errors(ordinary.diagnostics))
+    assert(reach_test_has_module(ordinary, "core.tasks"))
+}
+
 // The load of `source` beside the one Core module `module_name`, whose text
 // is `text` and whose cutover members are `owned`.
 reach_test_load_module: fn(source: String, module_name: String, owned: [String], text: String) -> JetDriverLoadResult Err! {
