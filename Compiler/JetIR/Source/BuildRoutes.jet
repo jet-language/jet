@@ -5624,7 +5624,7 @@ ir_route: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String, inputs: 
 // Jet signature projects (ir_route_of_signature), or else the route projected
 // from a compiler-synthesized call's checked operands and result
 // (ir_route_for_call).
-ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String, declared: IRRoute?, inputs: [Int], borrowed: [Bool], result: TypeID, labels: [String], span: Span) -> Int {
+ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String, declared: ^^IRRoute?, inputs: [Int], borrowed: [Bool], result: TypeID, labels: [String], span: Span) -> Int {
     name: ir_route_symbol(symbol)
     // Only this route's own call may leave a `??` or `?` operand's Result
     // unboxed (ir_route_result), not the inlined or argument-converting code
@@ -7393,7 +7393,7 @@ ir_route_ambient_refusals: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol:
 // consumes (borrow_mask false) is narrowed to its native I64 (E3010 at the
 // call when it does not fit), which a Word carrier then crosses as an
 // exact-Int carrier again (ir_route_declared); a lent one crosses as is.
-ir_route_call_args: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String, declared: IRRoute?, args: [Int], borrow_mask: [Bool], ty: TypeID, labels: [String], span: Span) -> Int {
+ir_route_call_args: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String, declared: ^^IRRoute?, args: [Int], borrow_mask: [Bool], ty: TypeID, labels: [String], span: Span) -> Int {
     // Only the route call itself may split a `??` or `?` operand, not the
     // argument conversions before it.
     split_armed: b.split_armed
@@ -7430,7 +7430,7 @@ ir_route_call_args: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String
     }
     result: if ir_unit_type(m, p, ty) || ir_never_type(m, p, ty) { TYPE_ID_UNIT } else { ty }
     b.split_armed = split_armed
-    out: ir_route_declared(^m, p, ^b, symbol, declared, slots, borrow_mask, result, labels, span)
+    out: ir_route_declared(^m, p, ^b, symbol, ^^declared, slots, borrow_mask, result, labels, span)
     ir_write_backs(^m, p, ^b, backs, span)
     out
 }
@@ -7602,7 +7602,10 @@ ir_route_call_carrier_of: fn(m: ^IRModule, p: IRProgram, ty: TypeID, as_result: 
         .Named(_) | .Never -> {
             name: type_written_head(ir_tid_syntax(m, p, untagged))
             def_row: ir_type_def(p, name)
-            found: ir_handle_runtime(p, name) ?? (if def_row == .Val(row) { ir_handle_runtime(p, p.types[row].key) } else { None })
+            ^found: ir_handle_runtime(p, name)
+            if found == None && def_row == .Val(type_row) {
+                found = ir_handle_runtime(p, p.types[type_row].key)
+            }
             if found == .Val(handle) {
                 loop record in IR_WORD_RECORDS {
                     if record.runtime == handle.runtime {
