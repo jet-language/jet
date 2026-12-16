@@ -753,11 +753,12 @@ alloc_reservation_record_free: fn(record: I64, record_bytes: I64) {
         return
     }
     // mmap is zero-filled: the locks, every free-list head, every live total
-    // and the large cache shards start at zero. One 7-page mapping holds the
+    // and the large cache shards start at zero. One 8-page mapping holds the
     // state page (4096 B), the 32 cache-line-aligned arenas (32 * 256 = 8192 B),
-    // and the 32 large-block cache shards (32 * 512 = 16384 B).
+    // the 32 large-block cache shards (32 * 512 = 16384 B), and the 32 purged
+    // medium-class list rows (32 * 128 = 4096 B).
     #Raw("runtime-init runs before any other thread exists; the fresh state page is private to initialization, which precedes every allocation") {
-        alloc_root = alloc_map(I64{28672}, I64{28672})
+        alloc_root = alloc_map(I64{32768}, I64{32768})
         os_store_i64(wrapping(alloc_root + I64{208}), wrapping(alloc_root + I64{4096}))
     }
     // The initializing thread has no TCB yet; point its GS at the zero word
@@ -921,12 +922,14 @@ alloc_fork_hold: fn() {
         index = wrapping(index + I64{1})
     }
     alloc_lock(wrapping(alloc_root + I64{736}))
+    alloc_lock(wrapping(alloc_root + ALLOC_MEDIUM_LOCK))
 }
 
 // Both sides of the fork release what alloc_fork_hold took: in the child,
 // whose only thread is the forking one, that leaves every lock in its
 // initial state (a waiter's wake finds no thread there).
 alloc_fork_release: fn() {
+    alloc_unlock(wrapping(alloc_root + ALLOC_MEDIUM_LOCK))
     alloc_unlock(wrapping(alloc_root + I64{736}))
     ^index: I64{32}
     loop index > (I64{0}) {
@@ -1556,28 +1559,83 @@ alloc_cache_move: fn(from: I64, to: I64) {
 alloc_large_class_pages: fn(class: I64) -> I64 {
     if (class < I64{2}) { return wrapping(class + I64{2}) }
     step: wrapping(class - I64{2})
-    ^pages: wrapping(I64{4} + (step & I64{3}))
-    ^group: step /% I64{4}
-    loop group > (I64{0}) {
-        pages = wrapping(pages * I64{2})
-        group = wrapping(group - I64{1})
-    }
-    pages
+    wrapping(I64{4} + (step & I64{3})) << (step >> I64{2})
 }
 
 // The smallest large class holding `bytes` (page-rounded, above one page),
 // or -1 above the largest class.
 alloc_large_class: fn(bytes: I64) -> I64 {
-    pages: bytes /% I64{4096}
+    pages: bytes >> I64{12}
+    if (pages <= I64{2}) { return I64{0} }
+    if (pages == I64{3}) { return I64{1} }
     if (pages > I64{65536}) { return I64{-1} }
-    ^class: I64{0}
-    loop alloc_large_class_pages(class) < pages { class = wrapping(class + I64{1}) }
-    class
+    if (pages == I64{65536}) { return I64{58} }
+    ^v: pages
+    ^k: I64{0}
+    if (v >= I64{256}) {
+        v = v >> I64{8}
+        k = wrapping(k + I64{8})
+    }
+    if (v >= I64{16}) {
+        v = v >> I64{4}
+        k = wrapping(k + I64{4})
+    }
+    if (v >= I64{4}) {
+        v = v >> I64{2}
+        k = wrapping(k + I64{2})
+    }
+    if (v >= I64{2}) { k = wrapping(k + I64{1}) }
+    g: wrapping(k - I64{2})
+    rem: wrapping(pages - (I64{4} << g))
+    sub: wrapping(rem + wrapping((I64{1} << g) - I64{1})) >> g
+    wrapping(I64{2} + wrapping((g << I64{2}) + sub))
 }
 
-// The bound on cached large mappings, shared and kept together (16 MiB):
-// every cached byte is a resident page no payload holds, so it stays small.
+// Medium classes (0..ALLOC_MEDIUM_MAX_CLASS, 8 KiB..128 KiB) are carved in
+// per-shard batches from contiguous regions (growing 2 MiB..32 MiB) instead of
+// creating a separate kernel VMA per allocation. When the resident cache is
+// full, freed medium blocks release their physical pages past page 0 via
+// MADV_DONTNEED (read-only mmap_lock, VMA intact) and sit on per-shard purged
+// lists (alloc_root + 28672) for virtual-address reuse without munmap/mmap.
+ALLOC_MEDIUM_MAX_CLASS: I64{14}
+
+ALLOC_MEDIUM_LIMIT: I64{131072}
+
+ALLOC_MEDIUM_REGION_FIRST: I64{2097152}
+
+ALLOC_MEDIUM_REGION: I64{33554432}
+
+ALLOC_MEDIUM_BATCH: I64{1048576}
+
+// State page words (alloc_root + 960..999, between window stacks and the
+// stack-limit zero word at 1024; 1088 sits on its own cache line away from
+// the read-mostly tracker count 200 and page-map root 232).
+ALLOC_MEDIUM_LOCK: I64{960}
+
+ALLOC_MEDIUM_CURSOR: I64{968}
+
+ALLOC_MEDIUM_END: I64{976}
+
+ALLOC_MEDIUM_NEXT: I64{984}
+
+ALLOC_LARGE_ACTIVE_SHARDS: I64{992}
+
+ALLOC_LARGE_CACHED_BYTES: I64{1088}
+
+// Per-shard trailing words (bytes 480..503 of each 512-byte large shard,
+// after lock 0 and the 59 class heads 8..479).
+ALLOC_SHARD_BATCH_CURSOR: I64{480}
+
+ALLOC_SHARD_BATCH_END: I64{488}
+
+ALLOC_SHARD_SEEN: I64{496}
+
+// Base bound on cached large mappings (16 MiB), plus ALLOC_LARGE_CACHE_PER_SHARD
+// per active shard (up to 32 shards), so single-threaded programs keep a small
+// cache while multi-threaded workloads scale without kernel mmap_lock thrashing.
 ALLOC_LARGE_CACHE_BYTES: I64{16777216}
+
+ALLOC_LARGE_CACHE_PER_SHARD: I64{4194304}
 
 // Each attached TCB keeps up to ALLOC_LARGE_ROW_COUNT freed class-sized
 // mappings of at most ALLOC_LARGE_ROW_LIMIT bytes in [mapping][bytes] rows
@@ -1587,16 +1645,37 @@ ALLOC_LARGE_CACHE_BYTES: I64{16777216}
 // mmap). Any other freed mapping goes on a class list of the freeing
 // thread's shard (alloc_large_shard), each shard under its own lock, so
 // threads on different arenas never share one. A kept mapping counts in the
-// cached bytes (alloc_root + 224) as a shelved one does, so
-// ALLOC_LARGE_CACHE_BYTES bounds both; that word is atomic. A
-// mapping is reachable from exactly one TCB or one class list: a fiber takes
-// its carrier's rows while it runs (alloc_cache_lend, alloc_cache_reclaim),
-// and thread exit or a carrier's sleep shelves them (alloc_large_rows_flush).
+// cached bytes (alloc_root + ALLOC_LARGE_CACHED_BYTES) as a shelved one does;
+// that word is atomic on its own cache line. A mapping is reachable from
+// exactly one TCB or one class list: a fiber takes its carrier's rows while
+// it runs (alloc_cache_lend, alloc_cache_reclaim), and thread exit or a
+// carrier's sleep shelves them (alloc_large_rows_flush).
 ALLOC_LARGE_ROWS: I64{504}
 
 ALLOC_LARGE_ROW_COUNT: I64{8}
 
 ALLOC_LARGE_ROW_LIMIT: I64{1048576}
+
+// The purged-list head word of medium class `class` (0..14) in shard `index`
+// (0..31): 128 bytes per shard from alloc_root + 28672.
+priv alloc_large_purged_head: fn(index: I64, class: I64) -> I64 {
+    wrapping(alloc_root + wrapping(I64{28672} + wrapping((index << I64{7}) + (class << I64{3}))))
+}
+
+// Marks `shard` active once so the dynamic large-cache budget scales with
+// active concurrency.
+priv alloc_large_shard_mark: fn(shard: I64) {
+    seen: wrapping(shard + ALLOC_SHARD_SEEN)
+    if (sync_load(seen) == I64{0} && sync_cas(seen, I64{0}, I64{1}) == I64{0}) {
+        ^_: sync_add(wrapping(alloc_root + ALLOC_LARGE_ACTIVE_SHARDS), I64{1})
+    }
+}
+
+// Current resident cache budget across all shards and TCB rows.
+priv alloc_large_cache_limit: fn() -> I64 {
+    active: sync_load(wrapping(alloc_root + ALLOC_LARGE_ACTIVE_SHARDS))
+    wrapping(ALLOC_LARGE_CACHE_BYTES + wrapping(active * ALLOC_LARGE_CACHE_PER_SHARD))
+}
 
 // The calling thread's first kept-mapping row, or zero without a TCB.
 alloc_large_rows: fn() -> I64 {
@@ -1606,11 +1685,13 @@ alloc_large_rows: fn() -> I64 {
 }
 
 // Counts `bytes` more cached bytes; false, counting nothing, when that
-// would pass ALLOC_LARGE_CACHE_BYTES.
+// would pass the current cache limit.
 alloc_large_count: fn(bytes: I64) -> Bool {
-    total: wrapping(alloc_root + I64{224})
+    limit: alloc_large_cache_limit()
+    total: wrapping(alloc_root + ALLOC_LARGE_CACHED_BYTES)
+    if (bytes > limit || sync_load(total) > wrapping(limit - bytes)) { return false }
     held: sync_add(total, bytes)
-    if (wrapping(held + bytes) <= ALLOC_LARGE_CACHE_BYTES) { return true }
+    if (wrapping(held + bytes) <= limit) { return true }
     ^_: sync_add(total, wrapping(I64{0} - bytes))
     false
 }
@@ -1628,7 +1709,7 @@ alloc_large_take: fn(bytes: I64) -> I64 {
                 mapping: os_load_i64(row)
                 os_store_i64(row, I64{0})
                 os_store_i64(wrapping(row + I64{8}), I64{0})
-                ^_: sync_add(wrapping(alloc_root + I64{224}), wrapping(I64{0} - bytes))
+                ^_: sync_add(wrapping(alloc_root + ALLOC_LARGE_CACHED_BYTES), wrapping(I64{0} - bytes))
                 return mapping
             }
         }
@@ -1657,10 +1738,8 @@ alloc_large_keep: fn(mapping: I64, bytes: I64) -> Bool {
     false
 }
 
-// Links counted mapping `mapping` onto the list of its `class` in the
-// calling thread's shard.
-priv alloc_large_shelve: fn(mapping: I64, class: I64) {
-    shard: alloc_large_shard(alloc_arena_index())
+// Links counted mapping `mapping` onto the list of its `class` in `shard`.
+priv alloc_large_shelve_in: fn(shard: I64, mapping: I64, class: I64) {
     head: wrapping(shard + wrapping(I64{8} + wrapping(class * I64{8})))
     alloc_lock(shard)
     #Raw("the shard's lock owns its class lists; the mapping's first word is no live payload once it is freed") {
@@ -1668,6 +1747,106 @@ priv alloc_large_shelve: fn(mapping: I64, class: I64) {
         os_store_i64(head, mapping)
     }
     alloc_unlock(shard)
+}
+
+// Links counted mapping `mapping` onto the list of its `class` in the
+// calling thread's shard.
+priv alloc_large_shelve: fn(mapping: I64, class: I64) {
+    shard: alloc_large_shard(alloc_arena_index())
+    alloc_large_shard_mark(shard)
+    alloc_large_shelve_in(shard, mapping, class)
+}
+
+// Links purged medium block `mapping` onto shard `index`'s purged list for
+// `class`. Its pages past page 0 have already been released with MADV_DONTNEED.
+priv alloc_large_shelve_purged: fn(index: I64, shard: I64, mapping: I64, class: I64) {
+    phead: alloc_large_purged_head(index, class)
+    alloc_lock(shard)
+    #Raw("the shard's lock owns its purged medium class lists; page 0 of mapping remains mapped for its link word") {
+        os_store_i64(mapping, os_load_i64(phead))
+        os_store_i64(phead, mapping)
+    }
+    alloc_unlock(shard)
+}
+
+// Carves a fresh `bytes`-sized medium block (8 KiB..128 KiB, page-aligned)
+// from the calling shard's 1 MiB batch, refilling from contiguous 2 MiB..32 MiB
+// medium regions without holding any lock across mmap. Returns 0 on OOM.
+priv alloc_medium_carve: fn(bytes: I64) -> I64 {
+    shard: alloc_large_shard(alloc_arena_index())
+    alloc_large_shard_mark(shard)
+    own_cursor: wrapping(shard + ALLOC_SHARD_BATCH_CURSOR)
+    own_end: wrapping(shard + ALLOC_SHARD_BATCH_END)
+    alloc_lock(shard)
+    at: sync_load(own_cursor)
+    if (wrapping(sync_load(own_end) - at) >= bytes) {
+        sync_store(own_cursor, wrapping(at + bytes))
+        alloc_unlock(shard)
+        return at
+    }
+    lock: wrapping(alloc_root + ALLOC_MEDIUM_LOCK)
+    cursor: wrapping(alloc_root + ALLOC_MEDIUM_CURSOR)
+    end: wrapping(alloc_root + ALLOC_MEDIUM_END)
+    next: wrapping(alloc_root + ALLOC_MEDIUM_NEXT)
+    alloc_lock(lock)
+    global_at: sync_load(cursor)
+    left: wrapping(sync_load(end) - global_at)
+    if (left >= bytes) {
+        carve: if (left < ALLOC_MEDIUM_BATCH) { left } else { ALLOC_MEDIUM_BATCH }
+        sync_store(cursor, wrapping(global_at + carve))
+        alloc_unlock(lock)
+        sync_store(own_cursor, wrapping(global_at + bytes))
+        sync_store(own_end, wrapping(global_at + carve))
+        alloc_unlock(shard)
+        return global_at
+    }
+    desired: sync_load(next)
+    alloc_unlock(lock)
+    alloc_unlock(shard)
+    // Map outside every allocator lock so no shard stalls on kernel mmap.
+    ^size: if (desired == I64{0}) { ALLOC_MEDIUM_REGION_FIRST } else { desired }
+    ^region: I64{0}
+    loop region == (I64{0}) && size >= bytes {
+        region = alloc_region_map(size)
+        if (region == I64{0}) { size = size >> I64{1} }
+    }
+    if (region == I64{0}) {
+        region = alloc_region_map(bytes)
+        if (region == I64{0}) { return I64{0} }
+        size = bytes
+    }
+    carve: if (size < ALLOC_MEDIUM_BATCH) { size } else { ALLOC_MEDIUM_BATCH }
+    ^drop_shard_base: I64{0}
+    ^drop_shard_len: I64{0}
+    ^drop_global_base: I64{0}
+    ^drop_global_len: I64{0}
+    alloc_lock(shard)
+    alloc_lock(lock)
+    target: if (size < ALLOC_MEDIUM_REGION) { size << I64{1} } else { size }
+    if (sync_load(next) < target) { sync_store(next, target) }
+    if (size > carve) {
+        if (wrapping(sync_load(end) - sync_load(cursor)) < bytes) {
+            sync_store(cursor, wrapping(region + carve))
+            sync_store(end, wrapping(region + size))
+        } else {
+            drop_global_base = wrapping(region + carve)
+            drop_global_len = wrapping(size - carve)
+        }
+    }
+    alloc_unlock(lock)
+    if (carve > bytes) {
+        if (wrapping(sync_load(own_end) - sync_load(own_cursor)) < bytes) {
+            sync_store(own_cursor, wrapping(region + bytes))
+            sync_store(own_end, wrapping(region + carve))
+        } else {
+            drop_shard_base = wrapping(region + bytes)
+            drop_shard_len = wrapping(carve - bytes)
+        }
+    }
+    alloc_unlock(shard)
+    if (drop_shard_len != I64{0}) { alloc_unmap(drop_shard_base, drop_shard_len) }
+    if (drop_global_len != I64{0}) { alloc_unmap(drop_global_base, drop_global_len) }
+    region
 }
 
 // Moves the kept-mapping rows of TCB `from` to TCB `to`, emptying `from`.
@@ -1716,9 +1895,9 @@ alloc_large_rows_flush: fn() {
 }
 
 // A cached mapping of `class`: one the calling thread kept, else one
-// unlinked from the class's list in the calling thread's shard or, that list
-// empty, in the next shard whose list holds one; out of the cached count; or
-// zero.
+// unlinked from the class's hot list in the calling thread's shard or
+// another shard (out of the cached count), else for medium classes one
+// unlinked from a purged list; or zero.
 priv alloc_large_cached: fn(class: I64) -> I64 {
     bytes: wrapping(alloc_large_class_pages(class) * I64{4096})
     kept: alloc_large_take(bytes)
@@ -1726,39 +1905,82 @@ priv alloc_large_cached: fn(class: I64) -> I64 {
     own: alloc_arena_index()
     offset: wrapping(I64{8} + wrapping(class * I64{8}))
     ^mapping: I64{0}
-    ^step: I64{0}
-    loop mapping == (I64{0}) && step < (I64{32}) {
-        shard: alloc_large_shard(wrapping(own + step) & I64{31})
-        head: wrapping(shard + offset)
-        // An empty list is passed by one word read, without its lock; one
-        // emptied meanwhile reads empty under the lock.
-        if (sync_load(head) != I64{0}) {
-            alloc_lock(shard)
-            #Raw("the shard's lock owns its class lists and their link words") {
-                mapping = os_load_i64(head)
-                if (mapping != I64{0}) { os_store_i64(head, os_load_i64(mapping)) }
-            }
-            alloc_unlock(shard)
+    own_shard: alloc_large_shard(own)
+    own_head: wrapping(own_shard + offset)
+    if (sync_load(own_head) != I64{0}) {
+        alloc_lock(own_shard)
+        #Raw("the shard's lock owns its class lists and their link words") {
+            mapping = os_load_i64(own_head)
+            if (mapping != I64{0}) { os_store_i64(own_head, os_load_i64(mapping)) }
         }
-        step = wrapping(step + I64{1})
+        alloc_unlock(own_shard)
+        if (mapping != I64{0}) {
+            ^_: sync_add(wrapping(alloc_root + ALLOC_LARGE_CACHED_BYTES), wrapping(I64{0} - bytes))
+            return mapping
+        }
     }
-    if (mapping != I64{0}) {
-        ^_: sync_add(wrapping(alloc_root + I64{224}), wrapping(I64{0} - bytes))
+    if (sync_load(wrapping(alloc_root + ALLOC_LARGE_CACHED_BYTES)) >= bytes) {
+        ^step: I64{1}
+        loop mapping == (I64{0}) && step < (I64{32}) {
+            shard: alloc_large_shard(wrapping(own + step) & I64{31})
+            head: wrapping(shard + offset)
+            if (sync_load(head) != I64{0}) {
+                alloc_lock(shard)
+                #Raw("the shard's lock owns its class lists and their link words") {
+                    mapping = os_load_i64(head)
+                    if (mapping != I64{0}) { os_store_i64(head, os_load_i64(mapping)) }
+                }
+                alloc_unlock(shard)
+            }
+            step = wrapping(step + I64{1})
+        }
+        if (mapping != I64{0}) {
+            ^_: sync_add(wrapping(alloc_root + ALLOC_LARGE_CACHED_BYTES), wrapping(I64{0} - bytes))
+            return mapping
+        }
+    }
+    if (class <= ALLOC_MEDIUM_MAX_CLASS) {
+        ^step: I64{0}
+        loop mapping == (I64{0}) && step < (I64{32}) {
+            idx: wrapping(own + step) & I64{31}
+            phead: alloc_large_purged_head(idx, class)
+            if (sync_load(phead) != I64{0}) {
+                shard: alloc_large_shard(idx)
+                alloc_lock(shard)
+                #Raw("the shard's lock owns its purged medium class lists and their link words") {
+                    mapping = os_load_i64(phead)
+                    if (mapping != I64{0}) { os_store_i64(phead, os_load_i64(mapping)) }
+                }
+                alloc_unlock(shard)
+            }
+            step = wrapping(step + I64{1})
+        }
     }
     mapping
 }
 
 // Keeps a freed class-sized large mapping (a row of the calling thread, else
-// its class list) while the cache holds at most ALLOC_LARGE_CACHE_BYTES,
-// else unmaps it. Mappings above the largest class are unmapped.
+// its class list) while the cache holds at most the current budget. When full,
+// medium blocks release their pages past page 0 via MADV_DONTNEED and move to
+// the shard's purged list; larger mappings are unmapped.
 alloc_large_free: fn(mapping: I64, bytes: I64) {
     class: alloc_large_class(bytes)
-    if (class >= I64{0} && wrapping(alloc_large_class_pages(class) * I64{4096}) == bytes && alloc_large_count(bytes)) {
-        if alloc_large_keep(mapping, bytes) {
+    if (class >= I64{0} && wrapping(alloc_large_class_pages(class) * I64{4096}) == bytes) {
+        idx: alloc_arena_index()
+        shard: alloc_large_shard(idx)
+        alloc_large_shard_mark(shard)
+        if alloc_large_count(bytes) {
+            if alloc_large_keep(mapping, bytes) {
+                return
+            }
+            alloc_large_shelve_in(shard, mapping, class)
             return
         }
-        alloc_large_shelve(mapping, class)
-        return
+        if (class <= ALLOC_MEDIUM_MAX_CLASS) {
+            ^_: os_madvise_i64(wrapping(mapping + I64{4096}), wrapping(bytes - I64{4096}), I64{4})
+            alloc_large_shelve_purged(idx, shard, mapping, class)
+            return
+        }
     }
     alloc_unmap(mapping, bytes)
 }
@@ -1774,7 +1996,13 @@ priv alloc_large: fn(size: I64, align: I64) -> I64 {
     class: alloc_large_class(needed)
     bytes: if (class < I64{0}) { needed } else { wrapping(alloc_large_class_pages(class) * I64{4096}) }
     ^mapping: if (class < I64{0}) { I64{0} } else { alloc_large_cached(class) }
-    if (mapping == I64{0}) { mapping = alloc_map_try(bytes) }
+    if (mapping == I64{0}) {
+        mapping = if (class >= I64{0} && class <= ALLOC_MEDIUM_MAX_CLASS) {
+            alloc_medium_carve(bytes)
+        } else {
+            alloc_map_try(bytes)
+        }
+    }
     if (mapping == I64{0}) { return I64{0} }
     pointer: alloc_align(wrapping(mapping + alloc_header(align)), align)
     #Raw("pointer's two header words and the aligned payload are wholly within this page-rounded class mapping") {
@@ -1791,9 +2019,8 @@ priv alloc_large: fn(size: I64, align: I64) -> I64 {
 // large cache). The result is the payload's new address, its bytes kept and
 // the old address consumed, freed later as (result, grown, 1). Zero leaves
 // the payload untouched for the caller's allocate + copy + free: a
-// class-sized payload, checked mode, the counting policy or a tracked
-// payload (their accounting sees allocations and frees only), or a refused
-// syscall.
+// class-sized payload, a carved medium payload, checked mode, the counting
+// policy or a tracked payload, or a refused syscall.
 priv alloc_grow_large: fn(pointer: I64, size: I64, grown: I64) -> I64 {
     if (alloc_class_limit == I64{0} || grown <= size || alloc_class(size, I64{1}, alloc_class_limit) != I64{0}) {
         return I64{0}
@@ -1812,6 +2039,8 @@ priv alloc_grow_large: fn(pointer: I64, size: I64, grown: I64) -> I64 {
         }
         needed: alloc_align(wrapping(grown + offset), I64{4096})
         if (needed <= bytes) { return pointer }
+        // Carved medium blocks share a contiguous region and must not be mremapped.
+        if (bytes <= ALLOC_MEDIUM_LIMIT) { return I64{0} }
         class: alloc_large_class(needed)
         target: if (class < I64{0}) { needed } else { wrapping(alloc_large_class_pages(class) * I64{4096}) }
         moved: os_remap_untracked_i64(mapping, bytes, target, I64{1})
