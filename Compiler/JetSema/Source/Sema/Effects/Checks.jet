@@ -3633,10 +3633,12 @@ sema_effect_runtime_input_paths: fn(nodes: [SemaEffectNode], modules: [SemaGraph
     } ?? false
     if !any { return paths }
     ^comptime_callees: prep_functions.copy()
-    // The callees some call site runs in the program. A `Type` member walk
-    // follows no call to a callee that only compile-time sites call, such as
-    // a `#run` default a runtime caller's call fills in.
-    ^runtime_callees: name_table()
+    // The `(caller, callee)` edges some call site runs in the program. A
+    // `Type` member walk follows no call edge to a comptime callee unless
+    // that caller actually invokes it outside `#run` / comptime code (so a
+    // `#run` default argument never becomes runtime-reachable just because
+    // another comptime helper calls the same function in its body).
+    ^runtime_edges: name_table()
     loop module_row in inputs {
         loop fact in modules[module_row.module_index].call_facts {
             callee: fact.callee ?? skip
@@ -3644,7 +3646,7 @@ sema_effect_runtime_input_paths: fn(nodes: [SemaEffectNode], modules: [SemaGraph
             if fact.compile_time {
                 ^_: name_intern(^comptime_callees, key)
             } else if type_members {
-                ^_: name_intern(^runtime_callees, key)
+                ^_: name_intern(^runtime_edges, "{fact.caller_key}\n{key}")
             }
         }
     }
@@ -3678,7 +3680,7 @@ sema_effect_runtime_input_paths: fn(nodes: [SemaEffectNode], modules: [SemaGraph
         loop position in 0..<(calls + sema_effect_node_value_count(nodes[index])) {
             target: if position < calls { nodes[index].call_targets[position] } else { sema_effect_node_value_target(nodes[index], position - calls) }
             if target < 0 { skip }
-            if type_members && position < calls && name_find(comptime_callees, nodes[target].key) != None && name_find(runtime_callees, nodes[target].key) == None {
+            if type_members && position < calls && name_find(comptime_callees, nodes[target].key) != None && name_find(runtime_edges, "{nodes[index].key}\n{nodes[target].key}") == None {
                 skip
             }
             if parent[target] != -2 { skip }
