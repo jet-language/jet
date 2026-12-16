@@ -1250,6 +1250,7 @@ JetCLINativeFailure: enum {
     RuntimeKey(what: String),
     Runtime(what: String),
     Foreign(message: String),
+    Plugin(what: String),
 }
 
 // A compiler fault stopped the route before an image: the census holds
@@ -1386,10 +1387,9 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
     // refused one reads the pack for it.
     decided: sources.libs.len() == 0 && sources.link_args.len() == 0 && (jet_cli_native_c_linked(foreign_link) || foreign_link.inline_c.len() > 0)
     first_facts: if decided { jet_driver_foreign_link_empty() } else { foreign_link.copy() }
-    ^initial_dynamic: false
-    if jet_cli_link_plan(first_facts, sources, options) == {
+    initial_dynamic: if jet_cli_link_plan(first_facts, sources, options) == {
         .Refused(_, what, _) -> return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Foreign{message: what}}
-        .Planned(_, is_dynamic) -> initial_dynamic = is_dynamic
+        .Planned(_, is_dynamic) -> is_dynamic
     }
     ^inc_pkg_active: harness == None && !initial_dynamic && !jet_cli_link_hooked(options) && jet_cli_incremental_dir(root) != "" && jet_cli_incremental_compiler_id() != ""
     if inc_pkg_active && decided {
@@ -2191,7 +2191,7 @@ jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLo
     // and is verified through the same x86-64 verifier as runtime-path guests.
     plugin_needs: jet_cli_plugin_needs(result)
     if jet_cli_plugin_verify_literal_guests(built.program, root, plugin_needs) == .Val(verify_failure) {
-        return JetCLINativeProgram{program: ir_module_new(), failure: Val(verify_failure)}
+        return JetCLINativeProgram{program: ir_module_new(), failure: Val(JetCLINativeFailure.Plugin{what: verify_failure})}
     }
     jet_plugin_link(^built.program, root, plugin_needs)
     // A program whose stops need no process root owns its main (JetIR
@@ -2528,6 +2528,7 @@ jet_cli_native_report: fn(file: String, command: String, failure: JetCLINativeFa
         .RuntimeKey(what) -> jet_cli_build_failed(what, jet_cli_why("E2105"), "build the toolchain with `jet build Compiler`, which puts the runtime key and pack beside jet", color)
         .Runtime(what) -> jet_cli_build_failed(what, jet_cli_why("E2105"), "build the toolchain with `jet build Compiler`, which puts the runtime pack and object beside jet", color)
         .Foreign(message) -> jet_cli_build_failed("couldn't realize C dependencies for `{file}`: {message}", jet_cli_why("E2105"), "check the declared C source/library paths and the installed C toolchain", color)
+        .Plugin(what) -> jet_cli_build_failed(what, jet_cli_why("E2105"), "fix or rebuild the WebAssembly Component plugin artifact so it passes Jet's guest verifier", color)
     }
 }
 
@@ -4168,6 +4169,7 @@ jet_cli_test_native_failure: fn(file: String, failure: JetCLINativeFailure, colo
         .RuntimeKey(what) -> jet_cli_build_failed(what, jet_cli_why("E2105"), "package the matching test runtime beside jet", color)
         .Runtime(what) -> jet_cli_build_failed(what, jet_cli_why("E2105"), "package the matching test runtime beside jet", color)
         .Foreign(message) -> jet_cli_build_failed("couldn't realize C dependencies for `{file}`: {message}", jet_cli_why("E2105"), "check the declared C source/library paths and the installed C toolchain", color)
+        .Plugin(what) -> jet_cli_build_failed(what, jet_cli_why("E2105"), "fix or rebuild the WebAssembly Component plugin artifact so it passes Jet's guest verifier", color)
     }
 }
 
@@ -5792,7 +5794,7 @@ jet_cli_plugin_verify_component_bytes: fn(artifact: String, wasm_bytes: ^^[U8], 
     loop row in 0..<func_offsets.len() {
         verify_funcs.push(
             PlugVerifyFunc{
-                name: func_names[row],
+                name: func_names[row].copy(),
                 offset: func_offsets[row],
                 size: func_sizes[row],
                 has_area: row == 0 || is_thunk[row],
@@ -5810,7 +5812,7 @@ jet_cli_plugin_verify_component_bytes: fn(artifact: String, wasm_bytes: ^^[U8], 
     if plug_verify_module_helpers(image, verify_funcs, bounds, helper_specs) == .Val(failure) {
         return Val("plugin `{artifact}`: code verification failed in `{failure.function}` at 0x{failure.offset}: {failure.reason}")
     }
-    _: jet_plugin_component_exports(wasm_bytes.move()) !! return Val("plugin `{artifact}`: component export cross-check failed: {err.render()}")
+    _: jet_plugin_component_exports(^^wasm_bytes) !! return Val("plugin `{artifact}`: component export cross-check failed: {err.render()}")
     None
 }
 
@@ -5826,7 +5828,7 @@ jet_cli_plugin_verify_literal_guests: fn(m: IRModule, root: String, needs: [Stri
             .Ok(raw) -> raw
             .Err(_) -> skip
         }
-        if jet_cli_plugin_verify_component_bytes(artifact, bytes.move(), needs) == .Val(reason) {
+        if jet_cli_plugin_verify_component_bytes(artifact, ^^bytes, needs) == .Val(reason) {
             return Val(reason)
         }
     }

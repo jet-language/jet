@@ -64,14 +64,16 @@ publication_keygen: fn(registry: String, force: Bool) -[FS, Env, Time, Rand, Sec
         }
     }
     public: hex.encode(key.public_key().bytes)
-    seed: publication_sign_expert.signing_key_bytes(key)
-    close(key)
-    ^raw_seed: publication_sign_expert.reveal(seed).copy()
-    if publication_sign_write_key_pair(paths, raw_seed, public, force) == .Err(error) {
+    #Raw("crypto expert: Ed25519 package signing and verification") {
+        seed: publication_sign_expert.signing_key_bytes(key)
+        close(key)
+        ^raw_seed: publication_sign_expert.reveal(seed).copy()
+        if publication_sign_write_key_pair(paths, raw_seed, public, force) == .Err(error) {
+            crypto.wipe(^raw_seed)
+            return Err(error)
+        }
         crypto.wipe(^raw_seed)
-        return Err(error)
     }
-    crypto.wipe(^raw_seed)
     Ok(PublicationGeneratedKey{seed_path: paths.seed_path.copy(), public_key_path: paths.public_key_path.copy(), public_key_hex: public})
 }
 
@@ -145,7 +147,11 @@ publication_verify: fn(public_key_hex: String, content_hash: String, signature_b
     key_bytes: publication_sign_hex_decode(public_key_hex) !! return Ok(false)
     key: crypto.VerifyKey.from_bytes(key_bytes) !! return Ok(false)
     signature: crypto.Signature.from_bytes(signature_bytes) !! return Ok(false)
-    Ok(publication_sign_expert.ed25519_verify_strict(key.bytes, content_hash.bytes(), signature.bytes) !! false)
+    ^verified: false
+    #Raw("crypto expert: Ed25519 package signing and verification") {
+        verified = publication_sign_expert.ed25519_verify_strict(key.bytes, content_hash.bytes(), signature.bytes) !! false
+    }
+    Ok(verified)
 }
 
 // String errors in the private encoding helpers, not Diagnostic failures.

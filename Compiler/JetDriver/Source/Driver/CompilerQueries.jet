@@ -593,31 +593,35 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
     if settled.internal_problem != None {
         return jet_driver_compiler_check_failure(load, JetDriverStage.Comptime, settled.internal_problem)
     }
-    if input.retain_projection {
-        schema_ingress: schema_check.ingress ?? return jet_driver_compiler_check_failure(load, JetDriverStage.Check, Val("the retained compiler query lost its actual schema input"))
-        resolved_registration: sema_comptime_graph_with_values(registration, validated_values)
-        entry_slot: module_index(load.entry_module_identity)
-        if entry_slot > 0 {
-            entry_text: module_text(resolved_registration.module_table, load.entry_module_identity)
-            ^entry_table: module_table()
-            loop _ in 1..<entry_slot { entry_table.identities.texts.push("") }
-            entry_table.identities.texts.push(entry_text)
-            load.module_table = entry_table.move()
+    if {
+        input.retain_projection -> {
+            schema_ingress: schema_check.ingress ?? return jet_driver_compiler_check_failure(load, JetDriverStage.Check, Val("the retained compiler query lost its actual schema input"))
+            resolved_registration: sema_comptime_graph_with_values(registration, validated_values)
+            entry_slot: module_index(load.entry_module_identity)
+            if entry_slot > 0 {
+                entry_text: module_text(resolved_registration.module_table, load.entry_module_identity)
+                ^entry_table: module_table()
+                loop _ in 1..<entry_slot { entry_table.identities.texts.push("") }
+                entry_table.identities.texts.push(entry_text)
+                load.module_table = entry_table.move()
+            }
+            projection: jet_driver_project_completed_check(input.request, load, resolved_registration, graph, validated_values, canonical_identity, schema_ingress, validation.trace)
+            diagnostics: projection.compile.diagnostics
+            generated_source_files: projection.compile.generated_source_files
+            failed_stage: projection.compile.failed_stage
+            complete: projection.compile.complete
+            internal_problem: projection.compile.internal_problem
+            return JetDriverCompilerCheckResult{
+                product: .RetainedCheckedProjection{projection: projection.move()},
+                diagnostics: diagnostics.copy(),
+                failed_stage: failed_stage.copy(),
+                complete: complete,
+                internal_problem: internal_problem.copy(),
+                generated_source_files: generated_source_files.copy(),
+            }
         }
-        projection: jet_driver_project_completed_check(input.request, load, resolved_registration, graph, validated_values, canonical_identity, schema_ingress, validation.trace)
-        diagnostics: projection.compile.diagnostics
-        generated_source_files: projection.compile.generated_source_files
-        failed_stage: projection.compile.failed_stage
-        complete: projection.compile.complete
-        internal_problem: projection.compile.internal_problem
-        return JetDriverCompilerCheckResult{
-            product: .RetainedCheckedProjection{projection: projection.move()},
-            diagnostics: diagnostics.copy(),
-            failed_stage: failed_stage.copy(),
-            complete: complete,
-            internal_problem: internal_problem.copy(),
-            generated_source_files: generated_source_files.copy(),
+        else -> {
+            return jet_driver_compiler_check_result(input, registration, graph, module_sources, load.diagnostics)
         }
     }
-    jet_driver_compiler_check_result(input, registration, graph, module_sources, load.diagnostics)
 }
