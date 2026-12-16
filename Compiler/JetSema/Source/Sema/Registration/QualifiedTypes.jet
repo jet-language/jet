@@ -63,19 +63,24 @@ sema_registration_canonicalize_qualified_types: fn(type_delta: ^[InternerDelta],
     workers: compiler_threads_admit(threads, rows.len(), work, SEMA_QUALIFIED_MIN_BYTES_PER_THREAD, 0, 0)
     keyed: sema_graph_scan(^type_delta, sema_graph_scan_new(owned, [SemaGraphModuleResult]{}, rows, compiler_threads_heaviest_first(weights)), workers)!
     ^jobs: SemaQualifiedJobs{keys: [SemaQualifiedKeys]{}}
+    jobs.keys.try_reserve(count) !! ()
     loop _ in 0..<count { jobs.keys.push(SemaQualifiedKeys{}) }
-    ^found_keys: sema_registration_qualified_take(keyed.found.copy())
+    // Each result belongs to the row at the same index, independent of
+    // worker completion order. After a pop the new length is that index.
+    ^found_keys: keyed.found.move()
     loop found_keys.len() > 0 {
-        found: found_keys.pop() ?? break
+        slot: found_keys.pop() ?? break
+        found: sema_registration_qualified_take(slot)
         jobs.keys[keyed.rows[found_keys.len()]] = compiler_threads_slot_taken(found.keys.move())
     }
     ^scan: sema_graph_scan_new(keyed.graph.move(), [SemaGraphModuleResult]{}, keyed.rows.move(), keyed.order.move())
     scan.qualified = Val(jobs.move())
     rewritten: sema_graph_scan(^type_delta, scan, workers)!
     owned = rewritten.graph.move()
-    ^rewrites: sema_registration_qualified_take(rewritten.found.copy())
+    ^rewrites: rewritten.found.move()
     loop rewrites.len() > 0 {
-        found: rewrites.pop() ?? break
+        slot: rewrites.pop() ?? break
+        found: sema_registration_qualified_take(slot)
         move_id: found.types.move()
         sema_registration_qualified_apply(^owned, rewritten.rows[rewrites.len()], move_id)
     }
@@ -154,17 +159,9 @@ sema_registration_qualified_scan: fn(type_delta: ^[InternerDelta], graph: SemaRe
     SemaQualifiedFound{keys: Val(sema_registration_module_qualified_keys(^type_delta, graph, module_index)), types: [TypeID]{}}
 }
 
-// A graph scan's qualified findings, by position.
-sema_registration_qualified_take: fn(found: ^^[SemaGraphScanFound?]) -> [SemaQualifiedFound] {
-    ^slots: found.move()
-    slots.reverse()
-    ^taken: [SemaQualifiedFound]{}
-    loop slots.len() > 0 {
-        slot: slots.pop() ?? break
-        row: compiler_threads_slot_taken(slot)
-        taken.push(compiler_threads_slot_taken(row.qualified.move()))
-    }
-    taken
+sema_registration_qualified_take: fn(slot: ^^SemaGraphScanFound?) -> SemaQualifiedFound {
+    row: compiler_threads_slot_taken(slot)
+    compiler_threads_slot_taken(row.qualified.move())
 }
 
 // The module's rewritten types: per function row of its functions, then of
