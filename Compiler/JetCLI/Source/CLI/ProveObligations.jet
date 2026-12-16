@@ -283,7 +283,10 @@ jet_cli_solver_predicate_affine: fn(expr: predicate.PredicateExpr, index: Int, s
             }
             Ok(jet_cli_solver_constant(node.int))
         }
-        .Path | .Capture -> jet_cli_solver_lookup_name(scope, node.text)
+        .Path -> jet_cli_solver_lookup_name(scope, node.text)
+        // Contract names were opened to paths. A capture in a type rule
+        // is not a local of the function receiving the checked value.
+        .Capture -> Err(jet_cli_solver_unsupported("an unbound capture in a type rule"))
         .Neg -> jet_cli_solver_scale(jet_cli_solver_predicate_affine(expr, node.left, scope)!, -1)
         .Add -> jet_cli_solver_combine(jet_cli_solver_predicate_affine(expr, node.left, scope)!, 1, jet_cli_solver_predicate_affine(expr, node.right, scope)!)
         .Sub -> jet_cli_solver_combine(jet_cli_solver_predicate_affine(expr, node.left, scope)!, -1, jet_cli_solver_predicate_affine(expr, node.right, scope)!)
@@ -479,13 +482,31 @@ jet_cli_solver_entry: fn(interner: Interner, function: FnBody, types: [String:TT
     Ok(true)
 }
 
-// The facts a value of struct parameter `parameter` holds wherever it
-// exists: each linear conjunct of its type's published rules (`#Check` and
-// `Int(lo..hi)` / `distinct Int(lo..hi)` fields, core.predicate linear_facts)
-// that reads only Int fields, over the variables `parameter.field`, with each
-// such field's type bounds. A rule over another field type adds nothing, and a
-// parameter the function may write adds nothing, since its fields can change
-// between reads.
+// Only conjuncts independent of the parameter's integer fields can be
+// left out. In particular, dropping one arm of an Or changes its meaning.
+jet_cli_solver_reads_field: fn(expr: predicate.PredicateExpr, index: Int, scope: JetCLISolverScope) -> Bool {
+    if index < 0 { return false }
+    node: expr.nodes[index]
+    if node.kind == .Path { return scope.names.contains(node.text) }
+    jet_cli_solver_reads_field(expr, node.left, scope) || jet_cli_solver_reads_field(expr, node.right, scope)
+}
+
+jet_cli_solver_field_conditions: fn(expr: predicate.PredicateExpr, index: Int, scope: JetCLISolverScope, facts: ^[JetCLISolverBool]) -> Bool JetCLISolverUnknown! {
+    node: expr.nodes[index]
+    if node.kind == .And {
+        jet_cli_solver_field_conditions(expr, node.left, scope, ^facts)!
+        jet_cli_solver_field_conditions(expr, node.right, scope, ^facts)!
+        return Ok(true)
+    }
+    if !jet_cli_solver_reads_field(expr, index, scope) { return Ok(false) }
+    jet_cli_solver_predicate_check_limits(expr, index, scope, false)!
+    facts.push(jet_cli_solver_predicate_node(expr, index, scope)!)
+    Ok(true)
+}
+
+// A read-only struct parameter contributes its integer fields' bounds and
+// published conditions over `parameter.field`. Use the contract formula
+// reader: linear_facts alone loses exclusions, negations and disjunctions.
 jet_cli_solver_field_facts: fn(interner: Interner, parameter: BodyParameter, types: [String:TTypeDef], scope: ^JetCLISolverScope, facts: ^[JetCLISolverBool]) -> Bool JetCLISolverUnknown! {
     if parameter.convention == AccessConvention.Write || parameter.local.mutable { return Ok(false) }
     type_name: if type_view(interner, parameter.ty) == .Named(named) { named } else { return Ok(false) }
@@ -505,38 +526,13 @@ jet_cli_solver_field_facts: fn(interner: Interner, parameter: BodyParameter, typ
         }
         read = true
     }
+    if !read { return Ok(false) }
     loop rule in definition.predicates {
-        loop fact in predicate.linear_facts(sema_predicate_info(rule).expr) {
-            ^sum: jet_cli_solver_constant(0)
-            ^integer: true
-            loop (index, path) in fact.paths {
-                ^bounds: JetCLISolverBounds{integer: false, lo: None, hi: None}
-                ^field_fixed: false
-                loop field in fields {
-                    if field.name == path {
-                        bounds = jet_cli_solver_type_bounds(interner, types, field.ty)
-                        field_fixed = jet_cli_solver_fixed_width(interner, types, field.ty)
-                    }
-                }
-                if !bounds.integer {
-                    integer = false
-                    break
-                }
-                name: "{parameter.name}.{path}"
-                if !scope.names.contains(name) {
-                    scope.names.push(name.copy())
-                    if field_fixed { scope.fixed_width.push(name.copy()) }
-                    jet_cli_solver_bound_facts(name, bounds, ^facts)!
-                }
-                sum = jet_cli_solver_combine(sum, fact.coefficients[index], jet_cli_solver_variable(name))!
-            }
-            if !integer { skip }
-            facts.push(jet_cli_solver_compare(sum, fact.op, jet_cli_solver_constant(fact.constant))!)
-            read = true
-        }
+        expr: sema_predicate_info(rule).expr.rebased(parameter.name)
+        jet_cli_solver_field_conditions(expr, expr.root, scope, ^facts)!
     }
-    if read { scope.owners.push(JetCLISolverPin{name: parameter.name.copy(), symbol: parameter.local.symbol_id.copy(), value: None}) }
-    Ok(read)
+    scope.owners.push(JetCLISolverPin{name: parameter.name.copy(), symbol: parameter.local.symbol_id.copy(), value: None})
+    Ok(true)
 }
 
 // Binds immutable integer `let` `local` to `init` and returns true when it
@@ -816,7 +812,7 @@ jet_cli_solver_call_obligations: fn(function: FnBody, source: String, callees: J
             straight.push(block)
             jet_cli_solver_call_block(function, block, source, callees, blocked, scope, ^facts, ^out)
         }
-        if blocked == "" && statement == .Let(local, _, init, _) {
+        if blocked == None && statement == .Let(local, _, init, _) {
             blocked = jet_cli_solver_let_blocked(callees.interner, callees.types, tree, local, init, ^scope, ^facts)
         }
     }
@@ -833,21 +829,20 @@ jet_cli_solver_call_obligations: fn(function: FnBody, source: String, callees: J
     }
 }
 
-// Why the function's parameters and `#Pre` can't be assumed, or "".
-jet_cli_solver_entry_blocked: fn(interner: Interner, function: FnBody, types: [String:TTypeDef], scope: ^JetCLISolverScope, facts: ^[JetCLISolverBool]) -> String {
-    ^_: jet_cli_solver_entry(interner, function, types, ^scope, ^facts) !! return err.detail
-    ""
+// A limit failure can have an empty detail. Keep the reason too, so a
+// partially read set of assumptions can never become a call formula.
+jet_cli_solver_entry_blocked: fn(interner: Interner, function: FnBody, types: [String:TTypeDef], scope: ^JetCLISolverScope, facts: ^[JetCLISolverBool]) -> JetCLISolverUnknown? {
+    ^_: jet_cli_solver_entry(interner, function, types, ^scope, ^facts) !! return Val(err)
+    None
 }
 
-// Why a `let` leaves later reads ambiguous (it shadows a name), or "".
-jet_cli_solver_let_blocked: fn(interner: Interner, types: [String:TTypeDef], tree: BodyTree, local: TLocal, init: Int, scope: ^JetCLISolverScope, facts: ^[JetCLISolverBool]) -> String {
-    ^_: jet_cli_solver_let(interner, types, tree, local, init, ^scope, ^facts) !! return err.detail
-    ""
+jet_cli_solver_let_blocked: fn(interner: Interner, types: [String:TTypeDef], tree: BodyTree, local: TLocal, init: Int, scope: ^JetCLISolverScope, facts: ^[JetCLISolverBool]) -> JetCLISolverUnknown? {
+    ^_: jet_cli_solver_let(interner, types, tree, local, init, ^scope, ^facts) !! return Val(err)
+    None
 }
 
-// The obligations of one pinned call block. `blocked` is why the caller's
-// assumptions can't be read ("" when they can).
-jet_cli_solver_call_block: fn(function: FnBody, block: Int, source: String, callees: JetCLISolverCallees, blocked: String, scope: JetCLISolverScope, facts: ^[JetCLISolverBool], out: ^[JetCLISolverObligation]) {
+// The obligations of one pinned call block.
+jet_cli_solver_call_block: fn(function: FnBody, block: Int, source: String, callees: JetCLISolverCallees, blocked: JetCLISolverUnknown?, scope: JetCLISolverScope, facts: ^[JetCLISolverBool], out: ^[JetCLISolverObligation]) {
     tree: function.tree
     body: if body_node(tree, block).kind == .InlineBlock(items) { items } else { [Int]{} }
     callee: jet_cli_solver_callee(tree, body, callees)
@@ -894,9 +889,9 @@ jet_cli_solver_call_block: fn(function: FnBody, block: Int, source: String, call
             pre_index += 1
             claim_text: jet_cli_solver_text(source, body_node(tree, contract.condition).span)
             ^row: JetCLISolverObligation{kind: "call_precondition", function: function.name.copy(), callee: callee.copy(), span: contract.span.copy(), claim: claim_text, formula: None, reason: "", detail: "", pre: function.pre.len() > 0}
-            if blocked != "" {
-                row.reason = "unsupported_formula"
-                row.detail = blocked.copy()
+            if blocked == .Val(problem) {
+                row.reason = problem.reason.copy()
+                row.detail = problem.detail.copy()
                 out.push(row)
                 skip
             }
