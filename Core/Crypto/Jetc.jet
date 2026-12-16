@@ -4,7 +4,7 @@
 use {
     core: core
     crypto: core.crypto
-    expert: core.crypto.expert
+    expert: __core_crypto_expert_engine
 }
 
 CHUNK: 1048576
@@ -118,101 +118,87 @@ chunk_aad: fn(hash: [U8], index: Int, length: Int, flags: U8) -> [U8] {
 }
 
 seal: fn(key: [U8], nonce_bytes: [U8], plain: [U8], aad: [U8]) -> [U8] crypto.FileCryptoError! {
-    #Unsafe("Core JETC2 applies the fixed XChaCha20-Poly1305 suite and protocol-owned nonce/AAD domains") {
-        if expert.xchacha20poly1305_seal(key, nonce_bytes, plain, aad) == {
-            .Ok(bytes_value) -> return Ok(bytes_value)
-            .Err(_) -> return Err(.SealFailed)
-        }
+    if expert.xchacha20poly1305_seal(key, nonce_bytes, plain, aad) == {
+        .Ok(bytes_value) -> return Ok(bytes_value)
+        .Err(_) -> return Err(.SealFailed)
     }
 }
 
 open_record: fn(key: [U8], nonce_bytes: [U8], cipher: [U8], aad: [U8]) -> [U8] crypto.FileCryptoError! {
-    #Unsafe("Core JETC2 authenticates a bounded record before releasing its plaintext") {
-        expert.xchacha20poly1305_open(key, nonce_bytes, cipher, aad) !! return Err(.OpenFailed)
-    }
+    expert.xchacha20poly1305_open(key, nonce_bytes, cipher, aad) !! return Err(.OpenFailed)
 }
 
 // Audited copies stay scoped to one operation and are wiped on both outcomes.
 // The typed source owners remain whole and retain their ordinary Close duty.
 derive_key: fn(shared: crypto.SharedSecret, salt: [U8], context: [U8], width: Int) -> crypto.Secret crypto.CryptoError! {
-    #Unsafe("Core JETC2 borrows shared material through expert, wiping its copy before propagating HKDF success or failure") {
-        ^material: expert.shared_secret_bytes(shared)
-        if crypto.hkdf_sha256(material, salt, context, width) == {
-            .Ok(value) -> {
-                crypto.wipe(^material)
-                return Ok(value)
-            }
-            .Err(error) -> {
-                crypto.wipe(^material)
-                return Err(error)
-            }
+    ^material: expert.shared_secret_bytes(shared)
+    if crypto.hkdf_sha256(material, salt, context, width) == {
+        .Ok(value) -> {
+            crypto.wipe(^material)
+            return Ok(value)
+        }
+        .Err(error) -> {
+            crypto.wipe(^material)
+            return Err(error)
         }
     }
 }
 
 seal_key: fn(key: crypto.Secret, nonce_bytes: [U8], plain: [U8], aad: [U8]) -> [U8] crypto.FileCryptoError! {
-    #Unsafe("Core JETC2 exposes only an operation-scoped key copy and wipes it before either seal outcome escapes") {
-        ^material: expert.secret_bytes(key)
-        if seal(material, nonce_bytes, plain, aad) == {
-            .Ok(value) -> {
-                crypto.wipe(^material)
-                return Ok(value)
-            }
-            .Err(error) -> {
-                crypto.wipe(^material)
-                return Err(error)
-            }
+    ^material: expert.secret_bytes(key)
+    if seal(material, nonce_bytes, plain, aad) == {
+        .Ok(value) -> {
+            crypto.wipe(^material)
+            return Ok(value)
+        }
+        .Err(error) -> {
+            crypto.wipe(^material)
+            return Err(error)
         }
     }
 }
 
 open_key: fn(key: crypto.Secret, nonce_bytes: [U8], cipher: [U8], aad: [U8]) -> [U8] crypto.FileCryptoError! {
-    #Unsafe("Core JETC2 exposes only an operation-scoped key copy and wipes it before either authentication outcome escapes") {
-        ^material: expert.secret_bytes(key)
-        if open_record(material, nonce_bytes, cipher, aad) == {
-            .Ok(value) -> {
-                crypto.wipe(^material)
-                return Ok(value)
-            }
-            .Err(error) -> {
-                crypto.wipe(^material)
-                return Err(error)
-            }
+    ^material: expert.secret_bytes(key)
+    if open_record(material, nonce_bytes, cipher, aad) == {
+        .Ok(value) -> {
+            crypto.wipe(^material)
+            return Ok(value)
+        }
+        .Err(error) -> {
+            crypto.wipe(^material)
+            return Err(error)
         }
     }
 }
 
 seal_wrap: fn(key: crypto.Secret, nonce_secret: crypto.Secret, plain: crypto.Secret, aad: [U8]) -> [U8] crypto.FileCryptoError! {
-    #Unsafe("Core JETC2 copies its derived wrap nonce and file key only for sealing, wiping both copies on either outcome") {
-        ^nonce_bytes: expert.secret_bytes(nonce_secret)
-        ^plain_bytes: expert.secret_bytes(plain)
-        if seal_key(key, nonce_bytes, plain_bytes, aad) == {
-            .Ok(value) -> {
-                crypto.wipe(^nonce_bytes)
-                crypto.wipe(^plain_bytes)
-                return Ok(value)
-            }
-            .Err(error) -> {
-                crypto.wipe(^nonce_bytes)
-                crypto.wipe(^plain_bytes)
-                return Err(error)
-            }
+    ^nonce_bytes: expert.secret_bytes(nonce_secret)
+    ^plain_bytes: expert.secret_bytes(plain)
+    if seal_key(key, nonce_bytes, plain_bytes, aad) == {
+        .Ok(value) -> {
+            crypto.wipe(^nonce_bytes)
+            crypto.wipe(^plain_bytes)
+            return Ok(value)
+        }
+        .Err(error) -> {
+            crypto.wipe(^nonce_bytes)
+            crypto.wipe(^plain_bytes)
+            return Err(error)
         }
     }
 }
 
 open_wrap: fn(key: crypto.Secret, nonce_secret: crypto.Secret, cipher: [U8], aad: [U8]) -> [U8] crypto.FileCryptoError! {
-    #Unsafe("Core JETC2 copies its derived wrap nonce only for authentication, wiping the copy on either outcome") {
-        ^nonce_bytes: expert.secret_bytes(nonce_secret)
-        if open_key(key, nonce_bytes, cipher, aad) == {
-            .Ok(value) -> {
-                crypto.wipe(^nonce_bytes)
-                return Ok(value)
-            }
-            .Err(error) -> {
-                crypto.wipe(^nonce_bytes)
-                return Err(error)
-            }
+    ^nonce_bytes: expert.secret_bytes(nonce_secret)
+    if open_key(key, nonce_bytes, cipher, aad) == {
+        .Ok(value) -> {
+            crypto.wipe(^nonce_bytes)
+            return Ok(value)
+        }
+        .Err(error) -> {
+            crypto.wipe(^nonce_bytes)
+            return Err(error)
         }
     }
 }
@@ -265,12 +251,10 @@ canonical: fn(recipients: [crypto.X25519PublicKey]) -> [Recipient] crypto.FileCr
 // Length-only expert copies are wiped before releasing their allocations.
 // The original Secret remains whole and retains its normal Close duty.
 secret_length: fn(secret: crypto.Secret) -> Int {
-    #Unsafe("Core JETC2 checks secret draw widths through the audited exposure and wipes the temporary copy") {
-        ^material: expert.secret_bytes(secret)
-        length: material.len()
-        crypto.wipe(^material)
-        return length
-    }
+    ^material: expert.secret_bytes(secret)
+    length: material.len()
+    crypto.wipe(^material)
+    length
 }
 
 #Test("JETC2 secret width checks preserve the original zeroizing owner") {
@@ -309,10 +293,7 @@ writer: fn(
     if file_id.len() != 16 || secret_length(file_key) != 32 || secret_length(ephemeral_secret) != 32 || nonce_prefix.len() != 16 {
         return Err(.SealFailed)
     }
-    ^ephemeral_raw: [U8]{}
-    #Unsafe("Core JETC2 copies a validated ephemeral Secret into a zeroizing X25519SecretKey; both owners retain their Close duty") {
-        ephemeral_raw = expert.secret_bytes(ephemeral_secret)
-    }
+    ^ephemeral_raw: expert.secret_bytes(ephemeral_secret)
     ephemeral_key: crypto.X25519SecretKey.from_bytes(ephemeral_raw) !! {
         crypto.wipe(^ephemeral_raw)
         return Err(.SealFailed)

@@ -171,8 +171,24 @@ fd_c_fs_path_drop: fn(data_value: I64) {
     jet_rt_free(raw, rt_text_word(raw), I64{8})
 }
 
+FD_FLAG_REPORTED_ERROR: I64{1}
+
+FD_FLAG_FINISHED: I64{2}
+
+fd_mark_error: fn(state: I64) {
+    fd_lock(state)
+    fd_put(state, I64{72}, fd_word(state, I64{72}) | FD_FLAG_REPORTED_ERROR)
+    fd_unlock(state)
+}
+
+fd_mark_finished: fn(state: I64) {
+    fd_lock(state)
+    fd_put(state, I64{72}, fd_word(state, I64{72}) | FD_FLAG_FINISHED)
+    fd_unlock(state)
+}
+
 fd_new: fn(number: I64, path: I64, writer: Bool) -> I64 {
-    state: jet_rt_alloc(I64{72}, I64{8})
+    state: jet_rt_alloc(I64{80}, I64{8})
     fd_put(state, I64{0}, I64{0})
     fd_put(state, I64{8}, number)
     fd_put(state, I64{16}, I64{0})
@@ -187,6 +203,7 @@ fd_new: fn(number: I64, path: I64, writer: Bool) -> I64 {
     fd_put(state, I64{48}, I64{0})
     fd_put(state, I64{56}, I64{0})
     fd_put(state, I64{64}, I64{1})
+    fd_put(state, I64{72}, I64{0})
     if (number >= I64{0} && ((alloc_check_tracking == I64{1} && alloc_check_track_thread()) || leak_witness_root != I64{0})) {
         jet_rt_leak_handle_register(number, LEAK_HANDLE_FILE, state)
     }
@@ -468,8 +485,12 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
     }
     // A descriptor dropped without an explicit close still frees its poller
     // node here, before this state's address can be reused.
-    if (fd_word(state, I64{16}) == I64{0}) {
-        ^_: fd_flush_locked(state)
+    was_open: fd_word(state, I64{16}) == I64{0}
+    is_writer: fd_word(state, I64{40}) < I64{0}
+    flags: fd_word(state, I64{72})
+    ^flush_result: I64{0}
+    if was_open {
+        flush_result = fd_flush_locked(state)
         ^_: net_fd_closed(state)
     }
     // A logically closed socket may still own its number while pollers retain
@@ -488,7 +509,11 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
         jet_rt_free(path, RT_TEXT_VALUE_BYTES, I64{8})
     }
     if (buffer != I64{0}) { jet_rt_free(buffer, I64{8192}, I64{1}) }
-    jet_rt_free(state, I64{72}, I64{8})
+    jet_rt_free(state, I64{80}, I64{8})
+    if (was_open && is_writer && flush_result != I64{0} && (flags & FD_FLAG_REPORTED_ERROR) == I64{0} && (flags & FD_FLAG_FINISHED) == I64{0} && jet_scheduler_native_propagate() == I64{0}) {
+        msg: rt_static_text("FileWriter flush failed on close; call finish() to handle write errors")
+        jet_rt_panic_message(rt_text_data(msg), rt_text_len(msg))
+    }
 }
 
 // Historical (958047768^) owns plain std.fs.File in JetFsHeld, not a buffered

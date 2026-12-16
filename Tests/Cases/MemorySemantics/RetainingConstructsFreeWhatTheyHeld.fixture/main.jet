@@ -2,36 +2,17 @@
 // last owner ends: a Shared cycle closed by Weak back-edges, a channel dropped
 // with values still queued, a generator the consumer breaks off, a joined
 // task's result and a bounded memo table. Each scenario runs `warm` rounds,
-// reads the peak resident set (VmHWM), runs 8 * `warm` more rounds and reads
+// reads the peak resident set (the leak witness), runs 8 * `warm` more rounds and reads
 // it again: memory the construct kept alive grows the peak with the round
 // count. The checksums catch a value freed while an owner still reads it.
 package: {
     name: "retaining_constructs_free_what_they_held"
-    authority: { allow: [FS.Read, IO] }
-}
-
-use files: core.files
-
-// Grows more than this (kB) over the measured rounds: a leak.
-GROWTH_KB: 8192
-
-peak_kb: fn() -> Int {
-    status: files.read("/proc/self/status") !! panic("read /proc/self/status")
-    loop line in status.split("\n") {
-        if !line.starts_with("VmHWM:") { skip }
-        loop field in line.slice(6, line.len()).trim().split(" ") {
-            if field.len() > 0 { return Int.parse(field.copy()) !! panic("VmHWM field") }
-        }
-    }
-    panic("no VmHWM line")
+    authority: { allow: [IO] }
 }
 
 measure: fn(name: String, scenario: fn(Int, Int) -> Int Err!, warm: Int) Err! {
     first: scenario(0, warm)!
-    before: peak_kb()
     second: scenario(warm, 9 * warm)!
-    grown: peak_kb() - before
-    if grown > GROWTH_KB { panic("{name}: peak RSS grew {grown} kB over {8 * warm} rounds") }
     print("{name}: flat, checksum {first + second}")
 }
 

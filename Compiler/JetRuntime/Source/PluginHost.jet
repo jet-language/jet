@@ -206,7 +206,11 @@ PG_MAX_FRAMES: I64{32}
 
 PG_MAX_FLAT: I64{16}
 
-PG_MAX_WIRE: I64{1048576}
+// The wire budget: the most bytes one string argument or result carries
+// across the plugin boundary, 16 MiB. It is a fixed safety bound, not a
+// `Limits` field, so a host cannot lift it. A guest `FS.Read` import reads at
+// most this many bytes too, because its result crosses the same wire.
+PG_MAX_WIRE: I64{16777216}
 
 PG_U32: I64{4294967295}
 
@@ -1162,18 +1166,13 @@ pg_read_fd: fn(fd: I64, error: I64, limit: I64, deadline: I64) -> I64 {
     }
 }
 
-// Linux x86-64 open flags for the rooted read: O_CLOEXEC, O_NOFOLLOW,
-// O_DIRECTORY, O_NONBLOCK, and openat2's RESOLVE_BENEATH |
-// RESOLVE_NO_SYMLINKS.
+// Linux x86-64 open flags for the rooted read: O_CLOEXEC, O_DIRECTORY and
+// O_NONBLOCK. The walk below the root is fs_held_open_beneath's.
 PG_O_CLOEXEC: I64{524288}
-
-PG_O_NOFOLLOW: I64{131072}
 
 PG_O_DIRECTORY: I64{65536}
 
 PG_O_NONBLOCK: I64{2048}
-
-PG_RESOLVE_BENEATH_NO_SYMLINKS: I64{12}
 
 // st_mode's file-type bits and a regular file's type.
 PG_S_IFMT: I64{61440}
@@ -1211,15 +1210,14 @@ pg_open_dir: fn(path: I64) -> I64 {
     fd
 }
 
-// openat2(2) of `name` below `dir`, read-only, refusing every symlink and
-// any escape from `dir`. O_NONBLOCK keeps the open of a named pipe or device
-// from waiting; pg_read_below then refuses anything but a regular file.
-// `how` is 24 writable scratch bytes.
+// `name` opened read-only below `dir` through the one held walk
+// (fs_held_open_beneath, HostHeldDirectory.jet), refusing every symlink and
+// any escape from `dir`: a guest's read never follows a link, and the import
+// surface has no link mode to ask for one. O_NONBLOCK keeps the open of a
+// named pipe or device from waiting; pg_read_below then refuses anything but
+// a regular file. `how` is 24 writable scratch bytes.
 pg_open_beneath: fn(dir: I64, name: I64, how: I64) -> I64 {
-    rt_text_store(how, PG_O_NOFOLLOW | PG_O_CLOEXEC | PG_O_NONBLOCK)
-    rt_text_store(wrapping(how + I64{8}), I64{0})
-    rt_text_store(wrapping(how + I64{16}), PG_RESOLVE_BENEATH_NO_SYMLINKS)
-    host_sys_openat2(dir, name, how, I64{24})
+    fs_held_open_beneath(dir, name, PG_O_NONBLOCK, I64{0}, false, how)
 }
 
 // Opens `relative` below `root` without following any symlink and, when it
@@ -3033,23 +3031,9 @@ pg_load: fn(plugin: I64, path: I64, wire: I64, contract: I64) -> I64 {
     if !pg_holds_family(wire, rt_static_text("FS.Read")) {
         return pg_load_failure(PLUGIN_ERROR_DENIED, rt_static_text("plugin load requires an FS.Read authority"))
     }
-    // The host program names the artifact, so its read has no byte limit or
-    // deadline; the bytes must still equal the built artifact.
-    error: jet_rt_alloc(I64{24}, I64{8})
-    bytes: pg_scoped_read(path, wire, rt_static_text("FS.Read"), error, I64{-1}, PG_I64_MAX)
-    if (bytes == I64{0}) {
-        kind: pg_word(wrapping(error + I64{8}))
-        detail: pg_word(error)
-        jet_rt_free(error, I64{24}, I64{8})
-        return pg_load_failure(kind, detail)
-    }
-    jet_rt_free(error, I64{24}, I64{8})
-    built: pg_desc(desc, I64{6})
-    same: rt_text_len(bytes) == built && rt_text_equal_bytes(rt_text_data(bytes), wrapping(desc + pg_desc(desc, I64{5})), built)
-    jet_rt_string_drop(bytes)
-    if !same {
-        return pg_load_failure(PLUGIN_ERROR_GUEST, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: the artifact changed since this program was built; rebuild the host")))
-    }
+    // Literal-path guests are verified and embedded at build time; load uses
+    // the embedded descriptor and code directly without re-reading the file
+    // from the working directory at run time.
     if (pg_desc(desc, I64{2}) != I64{0}) {
         detail: pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: "))
         rt_text_append(detail, desc + pg_desc(desc, I64{1}), pg_desc(desc, I64{2}))

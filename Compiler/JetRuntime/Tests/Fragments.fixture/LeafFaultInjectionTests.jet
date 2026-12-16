@@ -1,0 +1,61 @@
+// Runtime OS leaf fault-injection fragment: exercises integer-keyed
+// `OS_LEAF_INJECT_*` scheduling for EINTR, EAGAIN, ENOMEM, EMSGSIZE,
+// MSG_CTRUNC, declared `.Fallback` unavailable errnos, and `.Floor`
+// classification.
+
+leaf_fault_require: fn(ok: Bool) {
+    if !ok { jet_rt_unreachable(I64{0}, I64{0}) }
+}
+
+leaf_fault_injection_tests: fn() {
+    buf: jet_rt_alloc(I64{64}, I64{8})
+    thread_zero(buf, I64{64})
+
+    // 1. EINTR on read (1st call faults, 2nd proceeds).
+    jet_rt_leaf_fault_arm(I64{OS_LEAF_INJECT_READ}, I64{OS_ERRNO_EINTR}, I64{1}, I64{0})
+    r_eintr: host_sys_read(I64{-1}, buf, I64{8})
+    leaf_fault_require(r_eintr == I64{0} - I64{OS_ERRNO_EINTR})
+    leaf_fault_require(jet_rt_leaf_fault_fact(I64{0}) == I64{1})
+    leaf_fault_require(jet_rt_leaf_fault_fact(I64{1}) == I64{1})
+    jet_rt_leaf_fault_clear()
+
+    // 2. EAGAIN on write.
+    jet_rt_leaf_fault_arm(I64{OS_LEAF_INJECT_WRITE}, I64{OS_ERRNO_EAGAIN}, I64{1}, I64{0})
+    r_eagain: host_sys_write(I64{-1}, buf, I64{8})
+    leaf_fault_require(r_eagain == I64{0} - I64{OS_ERRNO_EAGAIN})
+    jet_rt_leaf_fault_clear()
+
+    // 3. ENOMEM (12) on open.
+    jet_rt_leaf_fault_arm(I64{OS_LEAF_INJECT_OPEN}, I64{12}, I64{1}, I64{0})
+    r_enomem: host_sys_open(buf, I64{0}, I64{0})
+    leaf_fault_require(r_enomem == I64{-12})
+    jet_rt_leaf_fault_clear()
+
+    // 4. EMSGSIZE (90) on sendmsg.
+    jet_rt_leaf_fault_arm(I64{OS_LEAF_INJECT_SENDMSG}, I64{90}, I64{1}, I64{0})
+    r_emsgsize: host_sys_sendmsg(I64{-1}, buf, I64{0})
+    leaf_fault_require(r_emsgsize == I64{-90})
+    jet_rt_leaf_fault_clear()
+
+    // 5. MSG_CTRUNC flag injection on recvmsg (before-hook returns 1).
+    jet_rt_leaf_fault_arm(I64{OS_LEAF_INJECT_RECVMSG}, I64{0}, I64{1}, LEAF_FAULT_FLAG_MSG_CTRUNC)
+    leaf_fault_require(leaf_check_before(I64{OS_LEAF_INJECT_RECVMSG}) == I64{1})
+    leaf_fault_require(jet_rt_leaf_fault_fact(I64{1}) == I64{1})
+    jet_rt_leaf_fault_clear()
+
+    // 6. Declared `.Fallback` unavailable errno injection (faccessat2 -> ENOSYS,
+    //    must NOT stop with R0814 because faccessat2 is a .Fallback row).
+    leaf_fault_require(!leaf_is_floor_row(I64{OS_LEAF_INJECT_FACCESSAT2}))
+    leaf_fault_require(!leaf_is_floor_row(I64{OS_LEAF_INJECT_STATX}))
+    leaf_fault_require(!leaf_is_floor_row(I64{OS_LEAF_INJECT_OPENAT2}))
+    leaf_fault_require(!leaf_is_floor_row(I64{OS_LEAF_INJECT_COPY_FILE_RANGE}))
+    leaf_fault_require(!leaf_is_floor_row(I64{OS_LEAF_INJECT_SYNCFS}))
+    leaf_fault_require(leaf_is_floor_row(I64{OS_LEAF_INJECT_READ}))
+    leaf_fault_require(leaf_is_floor_row(I64{OS_LEAF_INJECT_OPENAT}))
+    jet_rt_leaf_fault_arm(I64{OS_LEAF_INJECT_FACCESSAT2}, I64{OS_UNAVAILABLE_FACCESSAT2_ENOSYS}, I64{1}, I64{0})
+    r_fb: host_sys_faccessat2(I64{-100}, buf, I64{4}, I64{512})
+    leaf_fault_require(r_fb == I64{0} - I64{OS_UNAVAILABLE_FACCESSAT2_ENOSYS})
+    jet_rt_leaf_fault_clear()
+
+    jet_rt_free(buf, I64{64}, I64{8})
+}

@@ -2187,8 +2187,13 @@ jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLo
     // A `jet build` image places each function a marker made whole in its
     // file's expanded companion, before inlining copies it into a caller.
     jet_cli_companions_place(^built.program, checked.companions)
-    // Each literal plugin artifact becomes this program's own code (JetPlugin).
-    jet_plugin_link(^built.program, root, jet_cli_plugin_needs(result))
+    // Each literal plugin artifact becomes this program's own code (JetPlugin)
+    // and is verified through the same x86-64 verifier as runtime-path guests.
+    plugin_needs: jet_cli_plugin_needs(result)
+    if jet_cli_plugin_verify_literal_guests(built.program, root, plugin_needs) == .Val(verify_failure) {
+        return JetCLINativeProgram{program: ir_module_new(), failure: Val(verify_failure)}
+    }
+    jet_plugin_link(^built.program, root, plugin_needs)
     // A program whose stops need no process root owns its main (JetIR
     // EntryOwned.jet): its stop points go before Lint and the optimizer. A
     // web build keeps them: its loader always runs the entry under the
@@ -5655,6 +5660,177 @@ jet_cli_plugin_func_stack_arg_bytes: fn(m: IRModule, row: Int) -> Int {
         }
     }
     stack_bytes
+}
+
+// Translates a literal-path WebAssembly Component into an isolated guest image
+// and runs the same x86-64 machine-code verifier (`plug_verify_module_helpers`)
+// and export cross-check (`jet_plugin_component_exports`) as runtime-path
+// guest loads. Returns None when verified, or Val(reason) on verification
+// failure. Artifacts that fail component parsing/flattening return None here
+// so `jet_plugin_link` can emit its load-time failure descriptor without
+// mapping guest code.
+jet_cli_plugin_verify_component_bytes: fn(artifact: String, wasm_bytes: ^^[U8], needs: [String]) -> String? {
+    if wasm_bytes.len() == 0 { return None }
+    ^m: ir_module_new()
+    placeholder: ir_function_new(^m, "plugin.guest", "#plugin.guest<literal>", "jet_ir_plugin_guest_literal", "", 0)
+    placeholder_key: placeholder.key
+    m.functions.push(placeholder)
+    ir_function_bind_name(^m, placeholder_key, 0)
+    m.entry = 0
+    m.single_thread = true
+    if plug_link_component(^m, 0, artifact, artifact, wasm_bytes, needs) == .Err(_) {
+        return None
+    }
+    ^desc_row: -1
+    loop (at, op) in m.functions[0].op {
+        if op == .DataAddress {
+            desc_row = m.functions[0].a[at]
+            break
+        }
+    }
+    if desc_row < 0 || desc_row >= m.data_start.len() || m.data_len[desc_row] < 208 {
+        return Val("plugin `{artifact}`: translated guest produced no valid Component descriptor")
+    }
+    desc_start: m.data_start[desc_row]
+    bounds: PlugVerifyBounds{
+        memories: jet_cli_plugin_u64(m.data_bytes, desc_start + 11 * 8),
+        tables: jet_cli_plugin_u64(m.data_bytes, desc_start + 13 * 8),
+        globals: jet_cli_plugin_u64(m.data_bytes, desc_start + 15 * 8),
+        datas: jet_cli_plugin_u64(m.data_bytes, desc_start + 17 * 8),
+        elems: jet_cli_plugin_u64(m.data_bytes, desc_start + 19 * 8),
+    }
+    ^func_names: [String]{}
+    ^is_thunk: [Bool]{}
+    ^stack_args: [Int]{}
+    loop row in 0..<m.functions.len() {
+        func_names.push("{ir_name(m, m.functions[row].name)}")
+        is_thunk.push(ir_name(m, m.functions[row].key).starts_with("#plugin.thunk<"))
+        stack_args.push(jet_cli_plugin_func_stack_arg_bytes(m, row))
+    }
+    tables: ir_x64_tables(m)
+    ^functions: [X64CompiledFunction]{}
+    loop row in 0..<m.functions.len() {
+        compiled: ir_x64_compile_function(m, tables, row)
+        if compiled.errors.len() > 0 {
+            return Val("plugin `{artifact}`: codegen failed in `{func_names[row]}`: {compiled.errors.join("; ")}")
+        }
+        functions.push(compiled.function.move())
+    }
+    ^image: [U8]{}
+    ^func_offsets: [Int]{}
+    ^func_sizes: [Int]{}
+    loop (row, func) in functions {
+        if row > 0 {
+            align: if func.align > 16 { func.align } else { 16 }
+            loop image.len() % align != 0 { image.push(U8{0x90}) }
+        }
+        func_offsets.push(image.len())
+        func_sizes.push(func.code.len())
+        loop byte in func.code { image.push(byte) }
+    }
+    ^data_offsets: [Int]{}
+    loop data in tables.data {
+        if data.relocs.len() > 0 {
+            return Val("plugin `{artifact}`: translated guest data contains unsupported relocations")
+        }
+        align: if data.align > 8 { data.align } else { 8 }
+        loop image.len() % align != 0 { image.push(U8{0}) }
+        data_offsets.push(image.len())
+        loop byte in data.bytes { image.push(byte) }
+    }
+    loop image.len() % 8 != 0 { image.push(U8{0}) }
+    ^reloc_places: [Int]{}
+    ^reloc_helpers: [Int]{}
+    loop (row, func) in functions {
+        base: func_offsets[row]
+        loop reloc in func.relocs {
+            place: base + reloc.at
+            if place < 0 || place + 4 > image.len() {
+                return Val("plugin `{artifact}`: relocation offset out of range in `{func_names[row]}`")
+            }
+            if reloc.kind == {
+                X64_RELOC_FUNCTION -> {
+                    if reloc.target < 0 || reloc.target >= func_offsets.len() {
+                        return Val("plugin `{artifact}`: invalid function relocation target {reloc.target}")
+                    }
+                    disp: func_offsets[reloc.target] - 4 - place
+                    if disp < -2147483648 || disp > 2147483647 {
+                        return Val("plugin `{artifact}`: relocation displacement out of 32-bit range in `{func_names[row]}`")
+                    }
+                    jet_cli_plugin_put32(^image, place, disp)
+                }
+                X64_RELOC_DATA -> {
+                    if reloc.target < 0 || reloc.target >= data_offsets.len() {
+                        return Val("plugin `{artifact}`: invalid data relocation target {reloc.target}")
+                    }
+                    disp: data_offsets[reloc.target] - 4 - place
+                    if disp < -2147483648 || disp > 2147483647 {
+                        return Val("plugin `{artifact}`: relocation displacement out of 32-bit range in `{func_names[row]}`")
+                    }
+                    jet_cli_plugin_put32(^image, place, disp)
+                }
+                X64_RELOC_RUNTIME -> {
+                    sym: x64_reloc_symbol(reloc, tables.runtime_symbols)
+                    hid: jet_cli_plugin_helper_id(sym)
+                    if hid < 0 {
+                        return Val("plugin `{artifact}`: unsupported runtime helper `{sym}`")
+                    }
+                    reloc_places.push(place)
+                    reloc_helpers.push(hid)
+                }
+                else -> return Val("plugin `{artifact}`: unsupported relocation kind {reloc.kind}")
+            }
+        }
+    }
+    stub_base: ((image.len() + 15) /% 16) * 16
+    loop r in 0..<reloc_places.len() {
+        target: stub_base + JET_CLI_PLUGIN_TRAMPOLINE_COMMON + reloc_helpers[r] * JET_CLI_PLUGIN_TRAMPOLINE_ENTRY
+        disp: target - 4 - reloc_places[r]
+        jet_cli_plugin_put32(^image, reloc_places[r], disp)
+    }
+    ^verify_funcs: [PlugVerifyFunc]{}
+    loop row in 0..<func_offsets.len() {
+        verify_funcs.push(
+            PlugVerifyFunc{
+                name: func_names[row],
+                offset: func_offsets[row],
+                size: func_sizes[row],
+                has_area: row == 0 || is_thunk[row],
+                area_reg: if { row == 0 -> 2, is_thunk[row] -> 6, else -> -1 },
+                inst_reg: if row == 0 { 6 } else { 7 },
+                stack_arg_bytes: stack_args[row],
+            },
+        )
+    }
+    ^helper_specs: [PlugVerifyHelperSpec]{}
+    loop (hid, sym) in PLUG_RUNTIME_NAMES {
+        target: stub_base + JET_CLI_PLUGIN_TRAMPOLINE_COMMON + hid * JET_CLI_PLUGIN_TRAMPOLINE_ENTRY
+        helper_specs.push(jet_cli_plugin_helper_spec(sym, target))
+    }
+    if plug_verify_module_helpers(image, verify_funcs, bounds, helper_specs) == .Val(failure) {
+        return Val("plugin `{artifact}`: code verification failed in `{failure.function}` at 0x{failure.offset}: {failure.reason}")
+    }
+    _: jet_plugin_component_exports(wasm_bytes.move()) !! return Val("plugin `{artifact}`: component export cross-check failed: {err.render()}")
+    None
+}
+
+// Verifies every literal-path `#plugin.guest<...>` placeholder present in `m`
+// before `jet_plugin_link` embeds it.
+jet_cli_plugin_verify_literal_guests: fn(m: IRModule, root: String, needs: [String]) -> String? {
+    loop id in 0..<m.functions.len() {
+        key: ir_name(m, m.functions[id].key)
+        if !key.starts_with(IR_PLUGIN_GUEST_PREFIX) { skip }
+        artifact: key.slice(IR_PLUGIN_GUEST_PREFIX.len(), key.len() - 1)
+        path: if root == "" || artifact.starts_with("/") { "{artifact}" } else { cli_files.join(root, artifact) }
+        bytes: if cli_files.read_bytes(path) == {
+            .Ok(raw) -> raw
+            .Err(_) -> skip
+        }
+        if jet_cli_plugin_verify_component_bytes(artifact, bytes.move(), needs) == .Val(reason) {
+            return Val(reason)
+        }
+    }
+    None
 }
 
 jet_cli_plugin_translator_main: fn() -> Never {

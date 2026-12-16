@@ -2019,7 +2019,7 @@ async_result: fn<T, E>(policy: AsyncPolicy, failures: FailurePolicy) -> AsyncEve
 ```text
 path_dsl_parse: fn(raw: String) -[]> DSLParseResult<[String], DSLSlot>
 path_dsl_text: fn(parts: [String], holes: [String]) -> String
-scope: fn(authority: Authority) -[FS]> FileScope
+scope: fn(authority: Authority, links: LinkPolicy{.Refuse}) -[FS]> FileScope
 open: fn(path: Path | String, links: LinkPolicy{.Follow}) -[FS.Read]> FileReader IOError!
 open_nonblocking: fn(path: Path | String) -[FS.Read]> FileReader IOError!
 create: fn(path: Path | String, mode: Int?{None}, links: LinkPolicy{.Follow}) -[FS.Replace]> FileWriter IOError!

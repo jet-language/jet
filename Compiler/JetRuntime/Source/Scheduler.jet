@@ -1,13 +1,14 @@
 // L8a scheduler: an OS worker runs each task to completion. A wait returns a
 // delivered stop word; no Jet frame unwinds. Linux synchronization is Sync.jet.
-// Control232: refs0 paused8 canceled16 attention24 status32 stop40 pending48
+// Control272: refs0 paused8 canceled16 attention24 status32 stop40 pending48
 // observe56 park64 mutex72 waiters80 callbacks88 inline96 scopeFlags104
 // requestedRootCode112 capture120 openGroups128 joinedReason136
 // joinedSite144 site152 waitKind160 waitTarget168 waitArmed176 waitCycle184
 // (WaitCycle.jet's deadlock stops) replayId192 replayOrdinal200
-// (RecordReplay.jet) leaky208 (Channel.jet's sender ledger no longer counts
+// (RecordReplay.jet) leaky208 (Channel.jet's endpoint ledgers no longer count
 // the task as a holder) deadlineWatch216 watchedDeadline224
-// (scheduler_deadline_watch). StopCleanup's opaque token
+// (scheduler_deadline_watch) readHolds232 (count, -1 = lost)
+// readHeld240..264 (4 Shared cells). StopCleanup's opaque token
 // owns old flags. openGroups heads the task groups the task has open
 // (TaskGroup.jet task_group_open), linked through each group and read under
 // mutex72. joinedReason and joinedSite are the reason and site of the last
@@ -1360,7 +1361,7 @@ scheduler_yield_policy: fn(wait_kind: I64, slot: I64, timeout_ns: I64, deadline:
 
 SCHEDULER_ROOT_BYTES: I64{296}
 
-SCHEDULER_CONTROL_BYTES: I64{232}
+SCHEDULER_CONTROL_BYTES: I64{272}
 
 SCHEDULER_CARRIER_BYTES: I64{128}
 
@@ -1573,8 +1574,9 @@ scheduler_start_worker_try: fn(root: I64) -> Bool {
     }
     sync_thread_lock(root)
     ^handle: I64{-12}
-    if (ring != I64{0}) {
-        sync_store(wrapping(record + SCHEDULER_CARRIER_INDEX), scheduler_carrier_free_index(scheduler_carrier_list(root)))
+    carriers: scheduler_carrier_list(root)
+    if (ring != I64{0} && thread_words_grow_try(carriers, sync_load(carriers) + I64{1}) == I64{0}) {
+        sync_store(wrapping(record + SCHEDULER_CARRIER_INDEX), scheduler_carrier_free_index(carriers))
         handle = thread_spawn(rt_scheduler_worker_address(), record)
     }
     if (handle < I64{0}) {

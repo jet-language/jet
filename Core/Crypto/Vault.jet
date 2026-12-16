@@ -370,12 +370,10 @@ KeyUnlock: struct {
 }
 
 // These retain a read borrow of the real owner's bytes, never a copied secret.
-#Unsafe("vault key import: the caller's unlock request borrows the private key's bytes for the unlock only")
 priv __key_unlock_recipient: fn(identity: X25519SecretKey) -> KeyUnlock {
     KeyUnlock{kind: 1, secret: __x25519_secret_view(identity)}
 }
 
-#Unsafe("vault key import: the caller's unlock request borrows the passphrase's bytes for the unlock only")
 priv __key_unlock_passphrase: fn(passphrase: Secret) -> KeyUnlock {
     KeyUnlock{kind: 2, secret: __secret_view(passphrase)}
 }
@@ -420,7 +418,7 @@ get: fn(name: String) -[Secret]> String? { crypto_rt.vault_get(name) }
 /// load_signing: fn(key_ref: KeyRef<SigningKey>) -[Secret]> SigningKey VaultError! { Ok(load<SigningKey>(key_ref)!) }
 /// ```
 load: fn<T>(key: KeyRef<T>) -[Secret]> T VaultError! {
-    #Unsafe("vault typed load provider boundary") { return vault.load<T>(key)! }
+    return vault.load<T>(key)!
 }
 
 /// Returns the active generation reference for `name`, rejecting invalid names.
@@ -437,7 +435,7 @@ current: fn<T>(name: String) -[Secret]> KeyRef<T>? VaultError! {
 // compiler lowers its call as the provider call. Its body is what a compiler
 // that does not lower it runs.
 #Builtin.Role(.InlineVaultCurrent) priv __current_key: fn<T>(name: String) -[Secret]> KeyRef<T>? VaultError! {
-    #Unsafe("vault typed current provider boundary") { return vault.current<T>(name)! }
+    return vault.current<T>(name)!
 }
 
 /// Queries the lifecycle status (`Active`, `Retired`, or `Revoked`) of `key`.
@@ -446,7 +444,7 @@ current: fn<T>(name: String) -[Secret]> KeyRef<T>? VaultError! {
 /// key_status: fn(key_ref: KeyRef<SigningKey>) -[Secret]> KeyStatus VaultError! { Ok(status<SigningKey>(key_ref)!) }
 /// ```
 status: fn<T>(key: KeyRef<T>) -[Secret]> KeyStatus VaultError! {
-    #Unsafe("vault typed status provider boundary") { return vault.status<T>(key)! }
+    return vault.status<T>(key)!
 }
 
 /// Lists all stored generations of `name`, rejecting invalid vault key names.
@@ -456,7 +454,7 @@ status: fn<T>(key: KeyRef<T>) -[Secret]> KeyStatus VaultError! {
 /// ```
 versions: fn<T>(name: String) -[Secret]> [KeyRef<T>] VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
-    #Unsafe("vault typed versions provider boundary") { return vault.versions<T>(name)! }
+    return vault.versions<T>(name)!
 }
 
 /// Prepares a plan to generate a new typed key under `name`.
@@ -466,7 +464,7 @@ versions: fn<T>(name: String) -[Secret]> [KeyRef<T>] VaultError! {
 /// ```
 prepare_generate: fn<T>(name: String) -[Secret]> MutationPlan<T> VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
-    #Unsafe("vault typed generation provider boundary") { return vault.prepare_generate<T>(name)! }
+    return vault.prepare_generate<T>(name)!
 }
 
 /// Prepares a plan to store an existing typed `key` under `name`.
@@ -476,33 +474,29 @@ prepare_generate: fn<T>(name: String) -[Secret]> MutationPlan<T> VaultError! {
 /// ```
 prepare_store: fn<T>(name: String, key: ^^T) -[Secret]> MutationPlan<T> VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
-    #Unsafe("vault typed store provider boundary") { return vault.prepare_store<T>(name, key)! }
+    return vault.prepare_store<T>(name, key)!
 }
 
 /// Prepares a plan to import a 32-byte Ed25519 seed under `name`.
 ///
 /// ```jet
-/// plan_import: fn(name: String, bytes: ^^[U8]) -[Secret]> MutationPlan<SigningKey> VaultError! { Ok(prepare_import_signing(name, bytes)!) }
+/// plan_import: fn(name: String, bytes: ^^[U8]) -[Secret, Secret.Expert]> MutationPlan<SigningKey> VaultError! { Ok(prepare_import_signing(name, bytes)!) }
 /// ```
-prepare_import_signing: fn(name: String, bytes: ^^[U8]) -[Secret]> MutationPlan<SigningKey> VaultError! {
+prepare_import_signing: fn(name: String, bytes: ^^[U8]) -[Secret, Secret.Expert]> MutationPlan<SigningKey> VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
     if bytes.len() != 32 { return Err(VaultError.InvalidEncoding) }
-    #Unsafe("vault key import: signing key material") {
-        return vault.prepare_import_signing(name, bytes)!
-    }
+    return vault.prepare_import_signing(name, bytes)!
 }
 
 /// Prepares a plan to import a 32-byte X25519 secret key under `name`.
 ///
 /// ```jet
-/// plan_import: fn(name: String, bytes: ^^[U8]) -[Secret]> MutationPlan<X25519SecretKey> VaultError! { Ok(prepare_import_x25519(name, bytes)!) }
+/// plan_import: fn(name: String, bytes: ^^[U8]) -[Secret, Secret.Expert]> MutationPlan<X25519SecretKey> VaultError! { Ok(prepare_import_x25519(name, bytes)!) }
 /// ```
-prepare_import_x25519: fn(name: String, bytes: ^^[U8]) -[Secret]> MutationPlan<X25519SecretKey> VaultError! {
+prepare_import_x25519: fn(name: String, bytes: ^^[U8]) -[Secret, Secret.Expert]> MutationPlan<X25519SecretKey> VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
     if bytes.len() != 32 { return Err(VaultError.InvalidEncoding) }
-    #Unsafe("vault key import: X25519 secret material") {
-        return vault.prepare_import_x25519(name, bytes)!
-    }
+    return vault.prepare_import_x25519(name, bytes)!
 }
 
 /// Prepares a plan to import a wrapped vault backup under `name`.
@@ -515,9 +509,7 @@ prepare_import_wrapped: fn<T>(name: String, wrapped: WrappedVaultKey, unlock: Ke
     if wrapped.encoded.len() < 16 || wrapped.encoded.len() > 8192 {
         return Err(KeyWrapError{reason: "invalid wrapped key length"})
     }
-    #Unsafe("vault wrapped import provider boundary") {
-        return vault.prepare_import_wrapped<T>(name, wrapped, unlock)!
-    }
+    return vault.prepare_import_wrapped<T>(name, wrapped, unlock)!
 }
 
 /// Prepares a plan to rotate the active generation of `name`.
@@ -527,7 +519,7 @@ prepare_import_wrapped: fn<T>(name: String, wrapped: WrappedVaultKey, unlock: Ke
 /// ```
 prepare_rotate: fn<T>(name: String) -[Secret]> MutationPlan<T> VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
-    #Unsafe("vault typed rotation provider boundary") { return vault.prepare_rotate<T>(name)! }
+    return vault.prepare_rotate<T>(name)!
 }
 
 /// Prepares a plan to retire `key` with an audited `reason`.
@@ -537,9 +529,7 @@ prepare_rotate: fn<T>(name: String) -[Secret]> MutationPlan<T> VaultError! {
 /// ```
 prepare_retire: fn<T>(key: KeyRef<T>, reason: String) -[Secret]> MutationPlan<T> VaultError! {
     validate_reason(reason) ?? return Err(VaultError.InvalidName)
-    #Unsafe("vault typed retirement provider boundary") {
-        return vault.prepare_retire<T>(key, reason)!
-    }
+    return vault.prepare_retire<T>(key, reason)!
 }
 
 /// Prepares a plan to revoke `key` with an audited `reason`.
@@ -549,9 +539,7 @@ prepare_retire: fn<T>(key: KeyRef<T>, reason: String) -[Secret]> MutationPlan<T>
 /// ```
 prepare_revoke: fn<T>(key: KeyRef<T>, reason: String) -[Secret]> MutationPlan<T> VaultError! {
     validate_reason(reason) ?? return Err(VaultError.InvalidName)
-    #Unsafe("vault typed revocation provider boundary") {
-        return vault.prepare_revoke<T>(key, reason)!
-    }
+    return vault.prepare_revoke<T>(key, reason)!
 }
 
 /// Requests write authorization for `plan` with an audited `reason`.
@@ -561,9 +549,7 @@ prepare_revoke: fn<T>(key: KeyRef<T>, reason: String) -[Secret]> MutationPlan<T>
 /// ```
 authorize_write: fn<T>(plan: MutationPlan<T>, reason: String) -[Secret]> VaultWrite<T> VaultError! {
     validate_reason(reason) ?? return Err(VaultError.InvalidName)
-    #Unsafe("vault write authorization provider boundary") {
-        return vault.authorize_write<T>(plan, reason)!
-    }
+    return vault.authorize_write<T>(plan, reason)!
 }
 
 /// Requests write authorization for a wrapped-key import `plan` with an audited `reason`.
@@ -573,9 +559,7 @@ authorize_write: fn<T>(plan: MutationPlan<T>, reason: String) -[Secret]> VaultWr
 /// ```
 authorize_wrapped_import: fn<T>(plan: WrappedImportPlan<T>, reason: String) -[Secret]> VaultWrite<T> KeyWrapError! {
     validate_reason(reason) ?? return Err(KeyWrapError{reason: "invalid authorization reason"})
-    #Unsafe("vault wrapped authorization provider boundary") {
-        return vault.authorize_wrapped_import<T>(plan, reason)!
-    }
+    return vault.authorize_wrapped_import<T>(plan, reason)!
 }
 
 /// Commits an authorized key-generation `plan`, returning the new `KeyRef`.
@@ -584,9 +568,7 @@ authorize_wrapped_import: fn<T>(plan: WrappedImportPlan<T>, reason: String) -[Se
 /// apply_generate: fn(write: ^^VaultWrite<SigningKey>, plan: ^^MutationPlan<SigningKey>) -[Secret]> KeyRef<SigningKey> VaultError! { Ok(commit_generate<SigningKey>(write, plan)!) }
 /// ```
 commit_generate: fn<T>(write: ^^VaultWrite<T>, plan: ^^MutationPlan<T>) -[Secret]> KeyRef<T> VaultError! {
-    #Unsafe("vault typed generation commit provider boundary") {
-        return vault.commit_generate<T>(^^write, plan)!
-    }
+    return vault.commit_generate<T>(^^write, plan)!
 }
 
 /// Commits an authorized key-store `plan`, returning the stored `KeyRef`.
@@ -595,31 +577,25 @@ commit_generate: fn<T>(write: ^^VaultWrite<T>, plan: ^^MutationPlan<T>) -[Secret
 /// apply_store: fn(write: ^^VaultWrite<SigningKey>, plan: ^^MutationPlan<SigningKey>) -[Secret]> KeyRef<SigningKey> VaultError! { Ok(commit_store<SigningKey>(write, plan)!) }
 /// ```
 commit_store: fn<T>(write: ^^VaultWrite<T>, plan: ^^MutationPlan<T>) -[Secret]> KeyRef<T> VaultError! {
-    #Unsafe("vault typed store commit provider boundary") {
-        return vault.commit_store<T>(^^write, plan)!
-    }
+    return vault.commit_store<T>(^^write, plan)!
 }
 
 /// Commits an authorized raw Ed25519 signing-key import `plan`.
 ///
 /// ```jet
-/// apply_import: fn(write: ^^VaultWrite<SigningKey>, plan: ^^MutationPlan<SigningKey>) -[Secret]> KeyRef<SigningKey> VaultError! { Ok(commit_import_signing(write, plan)!) }
+/// apply_import: fn(write: ^^VaultWrite<SigningKey>, plan: ^^MutationPlan<SigningKey>) -[Secret, Secret.Expert]> KeyRef<SigningKey> VaultError! { Ok(commit_import_signing(write, plan)!) }
 /// ```
-commit_import_signing: fn(write: ^^VaultWrite<SigningKey>, plan: ^^MutationPlan<SigningKey>) -[Secret]> KeyRef<SigningKey> VaultError! {
-    #Unsafe("vault key import commit: signing key material") {
-        return vault.commit_import_signing(write, plan)!
-    }
+commit_import_signing: fn(write: ^^VaultWrite<SigningKey>, plan: ^^MutationPlan<SigningKey>) -[Secret, Secret.Expert]> KeyRef<SigningKey> VaultError! {
+    return vault.commit_import_signing(write, plan)!
 }
 
 /// Commits an authorized raw X25519 secret-key import `plan`.
 ///
 /// ```jet
-/// apply_import: fn(write: ^^VaultWrite<X25519SecretKey>, plan: ^^MutationPlan<X25519SecretKey>) -[Secret]> KeyRef<X25519SecretKey> VaultError! { Ok(commit_import_x25519(write, plan)!) }
+/// apply_import: fn(write: ^^VaultWrite<X25519SecretKey>, plan: ^^MutationPlan<X25519SecretKey>) -[Secret, Secret.Expert]> KeyRef<X25519SecretKey> VaultError! { Ok(commit_import_x25519(write, plan)!) }
 /// ```
-commit_import_x25519: fn(write: ^^VaultWrite<X25519SecretKey>, plan: ^^MutationPlan<X25519SecretKey>) -[Secret]> KeyRef<X25519SecretKey> VaultError! {
-    #Unsafe("vault key import commit: X25519 secret material") {
-        return vault.commit_import_x25519(write, plan)!
-    }
+commit_import_x25519: fn(write: ^^VaultWrite<X25519SecretKey>, plan: ^^MutationPlan<X25519SecretKey>) -[Secret, Secret.Expert]> KeyRef<X25519SecretKey> VaultError! {
+    return vault.commit_import_x25519(write, plan)!
 }
 
 /// Commits an authorized wrapped-key import `plan`.
@@ -628,9 +604,7 @@ commit_import_x25519: fn(write: ^^VaultWrite<X25519SecretKey>, plan: ^^MutationP
 /// apply_restore: fn(write: ^^VaultWrite<SigningKey>, plan: ^^WrappedImportPlan<SigningKey>) -[Secret]> KeyRef<SigningKey> KeyWrapError! { Ok(commit_import_wrapped<SigningKey>(write, plan)!) }
 /// ```
 commit_import_wrapped: fn<T>(write: ^^VaultWrite<T>, plan: ^^WrappedImportPlan<T>) -[Secret]> KeyRef<T> KeyWrapError! {
-    #Unsafe("vault wrapped import commit provider boundary") {
-        return vault.commit_import_wrapped<T>(^^write, plan)!
-    }
+    return vault.commit_import_wrapped<T>(^^write, plan)!
 }
 
 /// Commits an authorized key-rotation `plan`, returning both generations.
@@ -639,9 +613,7 @@ commit_import_wrapped: fn<T>(write: ^^VaultWrite<T>, plan: ^^WrappedImportPlan<T
 /// apply_rotate: fn(write: ^^VaultWrite<SigningKey>, plan: ^^MutationPlan<SigningKey>) -[Secret]> Rotation<SigningKey> VaultError! { Ok(commit_rotate<SigningKey>(write, plan)!) }
 /// ```
 commit_rotate: fn<T>(write: ^^VaultWrite<T>, plan: ^^MutationPlan<T>) -[Secret]> Rotation<T> VaultError! {
-    #Unsafe("vault typed rotation commit provider boundary") {
-        return vault.commit_rotate<T>(^^write, plan)!
-    }
+    return vault.commit_rotate<T>(^^write, plan)!
 }
 
 /// Commits an authorized key-retirement `plan`.
@@ -650,9 +622,7 @@ commit_rotate: fn<T>(write: ^^VaultWrite<T>, plan: ^^MutationPlan<T>) -[Secret]>
 /// apply_retire: fn(write: ^^VaultWrite<SigningKey>, plan: ^^MutationPlan<SigningKey>) -[Secret]> VaultError! { commit_retire<SigningKey>(write, plan)!; Ok() }
 /// ```
 commit_retire: fn<T>(write: ^^VaultWrite<T>, plan: ^^MutationPlan<T>) -[Secret]> VaultError! {
-    #Unsafe("vault typed retirement commit provider boundary") {
-        return vault.commit_retire<T>(^^write, plan)!
-    }
+    return vault.commit_retire<T>(^^write, plan)!
 }
 
 /// Commits an authorized key-revocation `plan`.
@@ -661,9 +631,7 @@ commit_retire: fn<T>(write: ^^VaultWrite<T>, plan: ^^MutationPlan<T>) -[Secret]>
 /// apply_revoke: fn(write: ^^VaultWrite<SigningKey>, plan: ^^MutationPlan<SigningKey>) -[Secret]> VaultError! { commit_revoke<SigningKey>(write, plan)!; Ok() }
 /// ```
 commit_revoke: fn<T>(write: ^^VaultWrite<T>, plan: ^^MutationPlan<T>) -[Secret]> VaultError! {
-    #Unsafe("vault typed revocation commit provider boundary") {
-        return vault.commit_revoke<T>(^^write, plan)!
-    }
+    return vault.commit_revoke<T>(^^write, plan)!
 }
 
 /// Exports `key` as a passphrase-wrapped `WrappedVaultKey` envelope.
@@ -672,9 +640,7 @@ commit_revoke: fn<T>(write: ^^VaultWrite<T>, plan: ^^MutationPlan<T>) -[Secret]>
 /// backup_passphrase: fn(key_ref: KeyRef<SigningKey>, passphrase: Secret) -[Secret]> WrappedVaultKey KeyWrapError! { Ok(export_to_passphrase<SigningKey>(key_ref, passphrase)!) }
 /// ```
 export_to_passphrase: fn<T>(key: KeyRef<T>, passphrase: Secret) -[Secret]> WrappedVaultKey KeyWrapError! {
-    #Unsafe("vault passphrase export provider boundary") {
-        return vault.export_to_passphrase<T>(key, passphrase)!
-    }
+    return vault.export_to_passphrase<T>(key, passphrase)!
 }
 
 /// Exports `key` wrapped for 1..=16 X25519 recipient public keys.
@@ -686,9 +652,7 @@ export_to_recipients: fn<T>(key: KeyRef<T>, recipients: [X25519PublicKey]) -[Sec
     if recipients.len() == 0 || recipients.len() > 16 {
         return Err(KeyWrapError{reason: "recipient count must be 1..=16"})
     }
-    #Unsafe("vault recipient export provider boundary") {
-        return vault.export_to_recipients<T>(key, recipients)!
-    }
+    return vault.export_to_recipients<T>(key, recipients)!
 }
 
 VaultRec: struct {

@@ -859,6 +859,10 @@ TrapOutputs: struct {
 // E2416 is the stop of an app's settings that did not decode (Core/Web);
 // E3006 is the stop of a wait cycle that holds the main task (WaitCycle.jet);
 // E3012 is the stop of a `#MaxDepth(n)` call past n (Depth.jet).
+// An R code is a runtime fault the runtime raises itself, with no caller to
+// render its `what`: the generator writes that as `trap_what_<code>_text`.
+// R0815 is the start-up check's stop of a process with a second thread
+// (Thread.jet thread_sole_process_refused).
 coded_stop_rows: fn() -> [CodedStop] {
     [CodedStop]{
         CodedStop{code: "E0712", exit: "EXIT_RUNTIME_PANIC"},
@@ -869,6 +873,14 @@ coded_stop_rows: fn() -> [CodedStop] {
         CodedStop{code: "E2809", exit: "EXIT_RUNTIME_PANIC"},
         CodedStop{code: "E3006", exit: "EXIT_RUNTIME_PANIC"},
         CodedStop{code: "E3012", exit: "EXIT_RUNTIME_PANIC"},
+        CodedStop{code: "R0808", exit: "EXIT_RUNTIME_PANIC"},
+        CodedStop{code: "R0809", exit: "EXIT_RUNTIME_PANIC"},
+        CodedStop{code: "R0810", exit: "EXIT_RUNTIME_PANIC"},
+        CodedStop{code: "R0811", exit: "EXIT_RUNTIME_PANIC"},
+        CodedStop{code: "R0812", exit: "EXIT_RUNTIME_PANIC"},
+        CodedStop{code: "R0813", exit: "EXIT_RUNTIME_PANIC"},
+        CodedStop{code: "R0814", exit: "EXIT_RUNTIME_PANIC"},
+        CodedStop{code: "R0815", exit: "EXIT_RUNTIME_PANIC"},
     }
 }
 
@@ -927,7 +939,7 @@ render_trap_messages: fn(registry: [DiagnosticRegistryRow], debug_source: String
     ^exits: ""
     loop (index, stop) in coded_stops {
         code: stop.code
-        if byte_len(code) != 5 || !code.starts_with("E") {
+        if byte_len(code) != 5 || !(code.starts_with("E") || code.starts_with("R")) {
             return Err(generator_fail("{code} is not a five-byte diagnostic code"))
         }
         row: registry_row(registry, code) !! return Err(err)
@@ -938,6 +950,15 @@ render_trap_messages: fn(registry: [DiagnosticRegistryRow], debug_source: String
         head: emit("trap_head_{code.to_lower()}", "Stop: {name}: ", "trap_write_word") !! return Err(err)
         footer: emit("trap_footer_{code.to_lower()}", " Why: {why}\n Fix: {fix}\nMore: jet-lang.dev/e/{name}\n", "trap_write_word") !! return Err(err)
         source = "{source}{head}\n{footer}"
+        if code.starts_with("R") {
+            what: row.what
+            if what.contains("{{msg}}") {
+                return Err(generator_fail("{code}.what must not quote {{msg}}: the runtime raises it with no message"))
+            }
+            literal: static_text(what) !! return Err(err)
+            what_text: fmt_block("", "trap_what_{code.to_lower()}_text: fn() -> I64", "    {literal}\n")
+            source = "{source}\n{what_text}"
+        }
         word: code_word(code)
         registered.push("code == I64{{{word}}}")
         if index != coded_stops.len() - 1 {

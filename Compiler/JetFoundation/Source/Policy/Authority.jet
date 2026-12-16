@@ -241,10 +241,46 @@ authority_denies_any: fn(denied: [String], right: String) -> Bool {
     false
 }
 
-authority_answer: fn(held: [String], denied: [String], right: String) -> AuthorityVerdict {
-    if authority_denies_any(denied, right) { return AuthorityVerdict.Denied }
+// One authority record: one package's `allow` and `deny` rows, one grant
+// line, or one invocation's `--allow` and `--deny` rows. An allow lifts a
+// denial only inside its own record, so an outer policy's `Raw` denial
+// still reaches a foreign call another record allows.
+AuthorityRecord: struct {
+    allow: [String],
+    deny: [String],
+}
+
+// Whether `record` denies `right`. A denial that reaches a foreign call only
+// through FFI's `parent:` (`deny: [Raw]`) is lifted by the same record's
+// own FFI allow; a denial naming the call itself (`deny: [FFI]`,
+// `deny: [FFI("lib")]`, `deny: [python.FFI]`) always stands.
+authority_record_denies: fn(record: AuthorityRecord, right: String) -> Bool {
+    if !authority_denies_any(record.deny, right) { return false }
+    !authority_ffi_regranted(record.allow, record.deny, right)
+}
+
+// The verdict on `right`: Denied when any record denies it, else Allowed
+// when `held` covers it, else Missing. Deny wins across records.
+authority_verdict: fn(records: [AuthorityRecord], held: [String], right: String) -> AuthorityVerdict {
+    loop record in records {
+        if authority_record_denies(record, right) { return AuthorityVerdict.Denied }
+    }
     if authority_covers_any(held, right) { return AuthorityVerdict.Allowed }
     AuthorityVerdict.Missing
+}
+
+// Whether a denied foreign call is granted back inside one record: the
+// record's `allow` covers the call, and no `deny` entry covers the call by
+// the scope law alone (only through FFI's `parent:`). A positive `Raw`
+// entry still holds no `FFI`.
+authority_ffi_regranted: fn(held: [String], denied: [String], right: String) -> Bool {
+    ffi_right: authority_package_ffi_as_root(right)
+    if effect_scope_base(right.trim()) != "FFI" && ffi_right == None { return false }
+    loop bound in denied {
+        if effect_scope_covers(bound, right) { return false }
+        if ffi_right == .Val(root_right) && effect_scope_covers(bound, root_right) { return false }
+    }
+    authority_covers_any(held, right)
 }
 
 // Whether `right` is an expert effect: its own vocabulary row, or a row

@@ -253,25 +253,6 @@ sema_call_core_record_import_reference: fn(program: SemaProgramTables, environme
     true
 }
 
-// A raw `core.crypto.expert` primitive, the raw-key legacy migration
-// `core.files.sealed.migrate_v1`, or a `core.crypto.vault` key-material
-// operation outside the typed lifecycle, runs only inside an audited `#Unsafe`
-// region. The call already resolved through the module's import, so the region
-// is the remaining gate. True when the call was refused: it has no result for
-// later checks to judge.
-sema_call_core_crypto_expert_gate: fn(module_name: String, member: String, span: Span, check: ^SemaBodyCheck) -> Bool {
-    if check.context.unsafe_depth > 0 { return false }
-    if module_name == "core.crypto.expert" || (module_name == "core.files.sealed" && member == "migrate_v1") {
-        check.diagnostics.push(sema_error("E0510", span, "`{module_name}.{member}` requires an audited `#Unsafe` region", "raw crypto primitives may only run inside an explicit expert-tier gate", "wrap the call in `#Unsafe(\"crypto expert: …\") {{ … }}` or use `crypto.seal`/`open` instead"))
-        return true
-    }
-    if module_name == "core.crypto.vault" && !sema_call_core_vault_safe_member(member) {
-        check.diagnostics.push(sema_error("E0510", span, "`{module_name}.{member}` requires an audited `#Unsafe` region", "raw key import may only run inside an explicit expert-tier gate", "wrap the call in `#Unsafe(\"vault key import: …\") {{ … }}`"))
-        return true
-    }
-    false
-}
-
 // A `core.crypto.vault` call in build-time code (a `#run` block, a module
 // field, a comptime function, the body of `build: fn`) is E1265. No gate
 // unlocks it, `#Impure` included: a build artifact must never hold a decrypted
@@ -348,18 +329,6 @@ sema_call_core_unbuilt_settle: fn(unbuilt: SemaCoreUnbuiltCall?, before: Int, di
     row: core_unbuilt_call(call.module_name, call.member) ?? return
     short: if call.module_name.cut_last(".") == .Val(parts) { parts.after } else { call.module_name.copy() }
     diagnostics.push(sema_call_core_unbuilt_error("{short}.{call.member}", row, call.span))
-}
-
-// The typed vault surface: the safe `get` read and the KeyRef lifecycle, whose
-// source bodies hold their own audited regions.
-sema_call_core_vault_safe_member: fn(member: String) -> Bool {
-    if member == {
-        "get" | "current" | "versions" | "load" | "status" -> true
-        "prepare_generate" | "prepare_store" | "prepare_rotate" | "prepare_retire" | "prepare_revoke" -> true
-        "authorize_write" | "commit_generate" | "commit_store" | "commit_rotate" | "commit_retire" | "commit_revoke" -> true
-        "export_to_recipients" | "export_to_passphrase" | "prepare_import_wrapped" | "authorize_wrapped_import" | "commit_import_wrapped" -> true
-        else -> false
-    }
 }
 
 sema_call_core_source_target: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, member: String, type_args: [TypeID], span: Span, registered_source_target: Bool, diagnostics: ^[Diagnostic]) -> SemaCallDirectTarget? {

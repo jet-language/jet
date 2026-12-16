@@ -61,21 +61,15 @@ priv is_destination_exists: fn(result: crypto.FileCryptoError!) -> Bool {
     v1_plain: [U8]{10, 20, 30, 40, 50}
     ^v1_bytes: [U8]{U8{74}, U8{69}, U8{84}, U8{67}, U8{1}, U8{2}}
     loop b in v1_nonce { v1_bytes.push(b) }
-    #Unsafe("crypto expert: construct a legacy JETC v1 envelope for migration test") {
-        v1_cipher: expert.aes256gcm_seal(v1_key, v1_nonce, v1_plain, [U8]{}) !! panic("aes256gcm_seal")
-        loop b in v1_cipher { v1_bytes.push(b) }
-    }
+    v1_cipher: expert.aes256gcm_seal(v1_key, v1_nonce, v1_plain, [U8]{}) !! panic("aes256gcm_seal")
+    loop b in v1_cipher { v1_bytes.push(b) }
     files.write_bytes(v1_path, v1_bytes) !! panic("write v1")
 
-    ^migrate_exists: false
-    ^migrated: false
-    #Unsafe("crypto expert: exercise audited migrate_v1 no-overwrite and v1->v2 migration") {
-        migrate_exists = if sealed.migrate_v1(v1_key, v1_path, [recipient.copy()], dest) == {
-            .Err(.DestinationExists) -> true
-            .Ok(_) | .Err(_) -> false
-        }
-        migrated = sealed.migrate_v1(v1_key, v1_path, [recipient], v2_path) !! panic("migrate_v1")
+    migrate_exists: if sealed.migrate_v1(v1_key, v1_path, [recipient.copy()], dest) == {
+        .Err(.DestinationExists) -> true
+        .Ok(_) | .Err(_) -> false
     }
+    migrated: sealed.migrate_v1(v1_key, v1_path, [recipient], v2_path) !! panic("migrate_v1")
     assert(migrate_exists)
     assert_eq(files.read_bytes(dest) !! panic("dest still unchanged"), first_sealed)
     assert(migrated)

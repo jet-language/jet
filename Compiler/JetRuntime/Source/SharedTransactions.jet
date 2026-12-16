@@ -1,6 +1,6 @@
 // Bodies execute once on an immediate owned stage. No callback environment is
-// stored in a transaction or replayed at commit. Root32: mutex0, owning
-// thread8, recursive gate depth16, wake sequence24. State48: stack-next0, weak
+// stored in a transaction or replayed at commit. Root40: mutex0, owning
+// thread8, recursive gate depth16, wake sequence24, owner control32. State48: stack-next0, weak
 // parent8, sorted parts16, live24, gate32, refs40. Native weak parents retain
 // only the state allocation, not its live authority. Part72: next0, retained
 // cell8, stage16, writes24, commit-hook32, prepared40, retired48, next
@@ -17,11 +17,11 @@
         return
     }
     root: jet_rt_alloc(I64{40}, I64{8})
-    #Unsafe("runtime-init runs before any other thread exists") { stm_root = root }
+    #Raw("runtime-init runs before any other thread exists") { stm_root = root }
     thread_zero(stm_root, I64{40})
     // Scoped transaction owners, not TLS, own the states. Forgetting a
     // transaction does not manufacture a rollback.
-    #Unsafe("runtime-init runs before any other thread exists") {
+    #Raw("runtime-init runs before any other thread exists") {
         stm_key = jet_rt_tls_key_new(I64{0})
     }
 }
@@ -282,11 +282,11 @@ stm_merge: fn(parent: I64, first: I64) {
     // Even read-only participants acquire editable permits, as Rust934-975.
     ^part: parts
     loop part != (I64{0}) {
-        if !shared_acquire_checked(sync_load(wrapping(part + I64{8})), true) {
-            ^undo: parts
-            loop undo != part {
-                shared_release(sync_load(wrapping(undo + I64{8})), true)
-                undo = sync_load(undo)
+        if !shared_acquire_checked_kind(sync_load(wrapping(part + I64{8})), true, WAIT_CYCLE_COMMIT) {
+            ^acquired: parts
+            loop acquired != part {
+                shared_release(sync_load(wrapping(acquired + I64{8})), true)
+                acquired = sync_load(acquired)
             }
             stm_parts_drop(parts)
             stm_finish(state)

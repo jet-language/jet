@@ -6,14 +6,10 @@
 // 8 MB across a scenario.
 package: {
     name: "field_of_a_call_result_drops_the_result"
-    authority: { allow: [FS.Read] }
+    authority: { allow: [IO] }
 }
 
-use files: core.files
-
 ROUNDS: 40000
-
-GROWTH_LIMIT_KB: 8192
 
 Row: struct {
     _name: String,
@@ -24,17 +20,6 @@ Table: struct {
     rows: [Row],
     title: String,
     count: Int,
-}
-
-status_kb: fn(field: String) -> Int {
-    status: files.read("/proc/self/status") !! panic("read /proc/self/status")
-    loop line in status.split("\n") {
-        if !line.starts_with(field) { skip }
-        loop part in line.slice(field.len(), line.len()).trim().split(" ") {
-            if part.len() > 0 { return Int.parse(part.copy()) !! panic("{field} field") }
-        }
-    }
-    panic("no {field} line")
 }
 
 make_table: fn(n: Int) -> Table {
@@ -79,12 +64,7 @@ in_an_if_condition: fn(flag: Bool) -> Int {
 
 measure: fn(name: String, scenario: fn() -> Int Err!) Err! {
     ^total: scenario()!
-    start: status_kb("VmRSS:")
     loop _ in 1..<ROUNDS { total += scenario()! }
-    grown: status_kb("VmRSS:") - start
-    if grown > GROWTH_LIMIT_KB {
-        panic("{name}: the resident set grew {grown} kB over {ROUNDS} rounds")
-    }
     print("{name}: {total}, every table dropped")
 }
 

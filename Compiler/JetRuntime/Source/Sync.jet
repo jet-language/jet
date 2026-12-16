@@ -138,7 +138,7 @@ sync_futex_wait_shared: fn(address: I64, expected: I64) -> I64 {
 // can.
 #Export(c) jet_rt_host_can_wait: fn() -> I64 { I64{0} }
 
-#Export(c) jet_rt_host_wait: fn(address: I64, expected: I64, deadline_ns: I64) -> I64 { I64{-38} }
+#Export(c) jet_rt_host_wait: fn(address: I64, expected: I64, deadline_ns: I64) -> I64 { I64{0} - I64{OS_ERRNO_ENOSYS} }
 
 // Whether another thread runs while the running one computes (JetIR IR.jet
 // IR_HOST_PROVIDER): 1 on a native host, whose kernel preempts. A host that
@@ -253,7 +253,7 @@ sync_clock_read: fn(clock: I64, timespec: I64) {
             sync_vdso_clock = code
         }
     }
-    ^status: I64{-38}
+    ^status: I64{0} - I64{OS_ERRNO_ENOSYS}
     if (code != I64{1}) {
         #Unsafe("the vDSO's clock_gettime(clockid_t, struct timespec *) writes the caller's two timespec words") {
             status = net_i32(os_call_address_two_i64(code, clock, timespec))
@@ -319,6 +319,25 @@ sync_mutex_unlock: fn(address: I64) {
 #Export(c) jet_rt_cell_lock: fn(cell_int: I64) { sync_mutex_lock(int_saturated(cell_int)) }
 
 #Export(c) jet_rt_cell_unlock: fn(cell_int: I64) { sync_mutex_unlock(int_saturated(cell_int)) }
+
+// Separate cancellable mutex acquire for user-facing lock waits only: observes
+// cancellation as a wait point before and between bounded wait slices without
+// changing internal runtime critical sections (`sync_mutex_lock`). Returns
+// true when the lock is acquired and false when cancellation stops the wait.
+sync_mutex_lock_cancelable: fn(address: I64) -> Bool {
+    if (sync_cas(address, I64{0}, I64{1}) == I64{0}) {
+        return true
+    }
+    loop {
+        if (scheduler_wait_point_cancel_check() != I64{0} || scheduler_root_cancel_observed()) {
+            return false
+        }
+        if (sync_swap(address, I64{2}) == I64{0}) {
+            return true
+        }
+        ^_: sync_wait(address, I64{2}, I64{10000000})
+    }
+}
 
 // A lock whose waiters block their OS thread even on a fiber: the
 // scheduler's own short critical sections (its root, the fiber timers, the

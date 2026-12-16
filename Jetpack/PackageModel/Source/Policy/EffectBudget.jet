@@ -15,18 +15,20 @@
 use {
     jet_foundation.[
         AUTHORITY_PANIC_ROOT,
+        AuthorityRecord,
         AuthorityVerdict,
         Diagnostic,
         NameTable,
         Span,
-        authority_answer,
         authority_covers,
         authority_covers_any,
         authority_expert_only,
         authority_holds,
         authority_is_deny_only,
         authority_parse_rights,
+        authority_record_denies,
         authority_root,
+        authority_verdict,
         diagnostic_from_registry,
         diagnostic_with_rights,
         diagnostic_with_source_path,
@@ -458,7 +460,10 @@ pkg_effect_enforce_against_allow: fn(entries: [PackageEffects], manifest: Packag
         .None -> None
     }
     deny: pkg_effect_budget_rights(manifest.authority.deny ?? [String]{})
-    empty: [String]{}
+    // The root's own `allow` and `deny` rows are one record, and so is each
+    // grant line, so an allow lifts a denial only inside its own record.
+    root_record: AuthorityRecord{allow: allow.copy() ?? [String]{}, deny: deny.copy()}
+    no_records: [AuthorityRecord]{}
     ^diagnostics: [Diagnostic]{}
     loop package in entries {
         root: package.name == EFFECT_ROOT_PACKAGE
@@ -472,7 +477,7 @@ pkg_effect_enforce_against_allow: fn(entries: [PackageEffects], manifest: Packag
         if root && limit == .Val(rights) {
             loop effect_name in package.effects {
                 if authority_is_deny_only(effect_name) { skip }
-                if authority_answer(rights, empty, effect_name) != AuthorityVerdict.Allowed {
+                if authority_verdict(no_records, rights, effect_name) != AuthorityVerdict.Allowed {
                     root_missing.push("{effect_name}")
                 }
             }
@@ -480,14 +485,14 @@ pkg_effect_enforce_against_allow: fn(entries: [PackageEffects], manifest: Packag
         loop effect_name in package.effects {
             is_panic: authority_root(effect_name) == AUTHORITY_PANIC_ROOT
             deny_only: authority_is_deny_only(effect_name)
-            root_denied: !root && authority_answer(empty, deny, effect_name) == AuthorityVerdict.Denied
-            line_denied: !root && authority_answer(empty, line_deny, effect_name) == AuthorityVerdict.Denied
+            root_denied: !root && authority_record_denies(root_record, effect_name)
+            line_denied: !root && authority_record_denies(AuthorityRecord{allow: granted.copy() ?? [String]{}, deny: line_deny.copy()}, effect_name)
             inside_deny: root_denied || line_denied
             if !deny_only && !inside_deny && granted != None {
-                if authority_answer(granted, empty, effect_name) == AuthorityVerdict.Allowed { skip }
+                if authority_verdict(no_records, granted, effect_name) == AuthorityVerdict.Allowed { skip }
             }
             outside_limit: if limit == {
-                .Val(rights) -> !deny_only && authority_answer(rights, empty, effect_name) != AuthorityVerdict.Allowed
+                .Val(rights) -> !deny_only && authority_verdict(no_records, rights, effect_name) != AuthorityVerdict.Allowed
                 .None -> false
             }
             if !outside_limit && !inside_deny { skip }

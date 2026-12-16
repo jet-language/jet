@@ -1,0 +1,221 @@
+// Fallback, refusal, floor, and ComptimeWire table contract tests for the
+// Linux x86-64 system-call table (OS/LinuxX64Leaves.jet and generated
+// OS/LinuxX64Syscalls.jet).
+use jet_backend.[
+    LINUX_X64_FLAGS,
+    LINUX_X64_FLOOR,
+    LINUX_X64_LEAVES,
+    LINUX_X64_SYSCALL_NAMES,
+    LinuxLeafArg,
+    LinuxLeafMissing,
+    LinuxLeafRow,
+    LinuxLeafUnavailableAction,
+    LinuxLeafUse,
+    OS_ERRNO_EINVAL,
+    OS_ERRNO_ENOSYS,
+    OS_ERRNO_EOPNOTSUPP,
+    OS_ERRNO_EPERM,
+    OS_ERRNO_EXDEV,
+    OS_FLAG_LANDLOCK_ACCESS_FS_TRUNCATE,
+    OS_FLAG_MADV_COLLAPSE,
+    OS_FLAG_MADV_GUARD_INSTALL,
+    OS_FLAG_MFD_EXEC,
+    OS_FLAG_MFD_NOEXEC_SEAL,
+    OS_FLAG_UNAVAILABLE_MADV_COLLAPSE_EINVAL,
+    OS_SYS_COPY_FILE_RANGE,
+    OS_SYS_FACCESSAT,
+    OS_SYS_FACCESSAT2,
+    OS_SYS_NEWFSTATAT,
+    OS_SYS_OPENAT2,
+    OS_SYS_PROCESS_VM_READV,
+    OS_SYS_PTRACE,
+    OS_SYS_READ,
+    OS_SYS_RT_SIGACTION,
+    OS_SYS_RT_SIGRETURN,
+    OS_SYS_SENDFILE,
+    OS_SYS_STATX,
+    OS_SYS_SYNC,
+    OS_SYS_SYNCFS,
+    OS_SYS_WRITE,
+    OS_SYS_WRITEV,
+    OS_UNAVAILABLE_FACCESSAT2_ENOSYS,
+    OS_UNAVAILABLE_FACCESSAT2_EPERM,
+    OS_UNAVAILABLE_OPENAT2_ENOSYS,
+    X64_COMPTIME_COMMAND_FD,
+    X64_COMPTIME_REPLY_FD,
+    X64_SECCOMP_RET_ALLOW,
+    X64_SECCOMP_RET_TRAP,
+    linux_x64_flag_floor_valid,
+    linux_x64_flag_unavailable_matches,
+    linux_x64_leaf_index,
+    linux_x64_leaf_number,
+    linux_x64_resolve_unavailable,
+    linux_x64_row_floor_valid,
+    linux_x64_row_use_valid,
+    linux_x64_version_code,
+    x64_comptime_bpf_run,
+    x64_comptime_filter,
+]
+
+// Simulates calling a primary syscall that may return `-errno` under a kernel
+// or container seccomp filter: dispatches to `fallback_result` on declared
+// `.Fallback` errnos, returns `-OS_ERRNO_ENOSYS` on declared `.Refuse` errnos,
+// and passes all other outcomes through unchanged.
+simulated_leaf_call: fn(name: String, primary_result: Int, fallback_result: Int) -> Int {
+    if primary_result >= 0 { return primary_result }
+    errno: -primary_result
+    if linux_x64_resolve_unavailable(name, errno) == {
+        .FallbackTo(_) -> fallback_result
+        .Refused -> -OS_ERRNO_ENOSYS
+        .PassThrough -> primary_result
+    }
+}
+
+action_fallback_number: fn(action: LinuxLeafUnavailableAction) -> Int {
+    if action == {
+        .FallbackTo(number) -> number
+        .Refused -> -1
+        .PassThrough -> -2
+    }
+}
+
+#Test("faccessat2 falls back to faccessat on ENOSYS and EPERM, and preserves real errors") {
+    assert_eq(OS_SYS_FACCESSAT2, 439)
+    assert_eq(OS_SYS_FACCESSAT, 269)
+    assert_eq(OS_UNAVAILABLE_FACCESSAT2_ENOSYS, OS_ERRNO_ENOSYS)
+    assert_eq(OS_UNAVAILABLE_FACCESSAT2_EPERM, OS_ERRNO_EPERM)
+    assert_eq(action_fallback_number(linux_x64_resolve_unavailable("faccessat2", OS_ERRNO_ENOSYS)), OS_SYS_FACCESSAT)
+    assert_eq(action_fallback_number(linux_x64_resolve_unavailable("faccessat2", OS_ERRNO_EPERM)), OS_SYS_FACCESSAT)
+    assert(linux_x64_resolve_unavailable("faccessat2", 2) == .PassThrough)
+    assert_eq(simulated_leaf_call("faccessat2", -OS_ERRNO_ENOSYS, 0), 0)
+    assert_eq(simulated_leaf_call("faccessat2", -OS_ERRNO_EPERM, 0), 0)
+    assert_eq(simulated_leaf_call("faccessat2", -2, 0), -2)
+}
+
+#Test("syncfs, copy_file_range, and statx declare and dispatch to floor fallbacks") {
+    assert_eq(OS_SYS_SYNCFS, 306)
+    assert_eq(OS_SYS_SYNC, 162)
+    assert_eq(OS_SYS_COPY_FILE_RANGE, 326)
+    assert_eq(OS_SYS_SENDFILE, 40)
+    assert_eq(OS_SYS_STATX, 332)
+    assert_eq(OS_SYS_NEWFSTATAT, 262)
+    assert_eq(action_fallback_number(linux_x64_resolve_unavailable("syncfs", OS_ERRNO_ENOSYS)), OS_SYS_SYNC)
+    assert_eq(simulated_leaf_call("syncfs", -OS_ERRNO_ENOSYS, 0), 0)
+    assert_eq(action_fallback_number(linux_x64_resolve_unavailable("copy_file_range", OS_ERRNO_ENOSYS)), OS_SYS_SENDFILE)
+    assert_eq(action_fallback_number(linux_x64_resolve_unavailable("copy_file_range", OS_ERRNO_EXDEV)), OS_SYS_SENDFILE)
+    assert_eq(action_fallback_number(linux_x64_resolve_unavailable("copy_file_range", OS_ERRNO_EINVAL)), OS_SYS_SENDFILE)
+    assert_eq(action_fallback_number(linux_x64_resolve_unavailable("copy_file_range", OS_ERRNO_EOPNOTSUPP)), OS_SYS_SENDFILE)
+    assert_eq(simulated_leaf_call("copy_file_range", -OS_ERRNO_ENOSYS, 64), 64)
+    assert_eq(action_fallback_number(linux_x64_resolve_unavailable("statx", OS_ERRNO_ENOSYS)), OS_SYS_NEWFSTATAT)
+    assert_eq(simulated_leaf_call("statx", -OS_ERRNO_ENOSYS, 0), 0)
+}
+
+#Test("openat2 refuses on ENOSYS with no fallback walk and passes EPERM through") {
+    at: linux_x64_leaf_index("openat2")
+    assert(at >= 0)
+    assert_eq(OS_SYS_OPENAT2, 437)
+    assert_eq(OS_UNAVAILABLE_OPENAT2_ENOSYS, OS_ERRNO_ENOSYS)
+    assert(LINUX_X64_LEAVES[at].missing == .Refuse)
+    assert_eq(LINUX_X64_LEAVES[at].fallback, "")
+    assert_eq(LINUX_X64_LEAVES[at].unavailable, [Int]{OS_ERRNO_ENOSYS})
+    assert(linux_x64_resolve_unavailable("openat2", OS_ERRNO_ENOSYS) == .Refused)
+    assert(linux_x64_resolve_unavailable("openat2", OS_ERRNO_EPERM) == .PassThrough)
+    assert_eq(simulated_leaf_call("openat2", -OS_ERRNO_ENOSYS, 99), -OS_ERRNO_ENOSYS)
+    assert_eq(simulated_leaf_call("openat2", -OS_ERRNO_EPERM, 99), -OS_ERRNO_EPERM)
+}
+
+#Test("landlock rows refuse cleanly on ENOSYS and EOPNOTSUPP") {
+    names: [String]{"landlock_create_ruleset", "landlock_add_rule", "landlock_restrict_self"}
+    loop name in names {
+        assert(linux_x64_resolve_unavailable(name, OS_ERRNO_ENOSYS) == .Refused)
+        assert(linux_x64_resolve_unavailable(name, OS_ERRNO_EOPNOTSUPP) == .Refused)
+        assert(linux_x64_resolve_unavailable(name, OS_ERRNO_EINVAL) == .PassThrough)
+    }
+}
+
+#Test("all five above-floor Linux flags declare fallbacks and match EINVAL") {
+    assert_eq(OS_FLAG_MADV_COLLAPSE, 25)
+    assert_eq(OS_FLAG_LANDLOCK_ACCESS_FS_TRUNCATE, 16384)
+    assert_eq(OS_FLAG_MFD_NOEXEC_SEAL, 8)
+    assert_eq(OS_FLAG_MFD_EXEC, 16)
+    assert_eq(OS_FLAG_MADV_GUARD_INSTALL, 102)
+    assert_eq(OS_FLAG_UNAVAILABLE_MADV_COLLAPSE_EINVAL, OS_ERRNO_EINVAL)
+    above_floor: [String]{
+        "MADV_COLLAPSE",
+        "LANDLOCK_ACCESS_FS_TRUNCATE",
+        "MFD_NOEXEC_SEAL",
+        "MFD_EXEC",
+        "MADV_GUARD_INSTALL",
+    }
+    ^seen_above: 0
+    loop flag in LINUX_X64_FLAGS {
+        assert(linux_x64_flag_floor_valid(flag))
+        if linux_x64_version_code(flag.since) > LINUX_X64_FLOOR {
+            seen_above += 1
+            assert(above_floor.contains(flag.name))
+            assert(flag.missing == .Fallback)
+            assert(linux_x64_flag_unavailable_matches(flag.name, OS_ERRNO_EINVAL))
+        }
+    }
+    assert_eq(seen_above, 5)
+}
+
+#Test("process-integrity rows and untyped-fd leaves are permanently Raw and named in the generated tables") {
+    assert_eq(OS_SYS_RT_SIGACTION, 13)
+    assert_eq(OS_SYS_PTRACE, 101)
+    assert_eq(OS_SYS_PROCESS_VM_READV, 310)
+    assert_eq(LINUX_X64_SYSCALL_NAMES[OS_SYS_RT_SIGACTION], "rt_sigaction")
+    assert_eq(LINUX_X64_SYSCALL_NAMES[OS_SYS_PTRACE], "ptrace")
+    assert_eq(LINUX_X64_SYSCALL_NAMES[OS_SYS_PROCESS_VM_READV], "process_vm_readv")
+    must_be_raw: [String]{
+        "rt_sigaction", "ptrace", "process_vm_readv", "close", "lseek", "flock",
+        "fsync", "fdatasync", "ftruncate", "fchmod", "close_range", "pidfd_open",
+        "exit", "exit_group", "tkill", "tgkill", "membarrier",
+    }
+    loop name in must_be_raw {
+        at: linux_x64_leaf_index(name)
+        assert(at >= 0)
+        assert(LINUX_X64_LEAVES[at].use == .Raw)
+        assert(linux_x64_row_use_valid(LINUX_X64_LEAVES[at]))
+    }
+    // Verify the safety validator rejects a synthetic .Typed row over an untyped fd.
+    bad_fd_typed: LinuxLeafRow{
+        name: "close",
+        number: 3,
+        arity: 1,
+        args: [LinuxLeafArg]{.Fd},
+        use: .Typed,
+        since: "2.6.16",
+        missing: .Floor,
+        fallback: "",
+        unavailable: [Int]{},
+        errnos: [Int]{},
+        selector: "sys.close",
+        eval_allowed: false,
+        eval_link: false,
+        reissue: true,
+        fd_checked: true,
+        runtime_need: true,
+        leaves: [String]{},
+        tiers: "native, web: emulated",
+    }
+    assert(!linux_x64_row_use_valid(bad_fd_typed))
+    assert(linux_x64_row_floor_valid(LINUX_X64_LEAVES[linux_x64_leaf_index("openat2")]))
+}
+
+#Test("ComptimeWire refusal block uses generated OS_SYS_READ, OS_SYS_WRITE, OS_SYS_WRITEV, and OS_SYS_RT_SIGRETURN") {
+    assert_eq(OS_SYS_READ, 0)
+    assert_eq(OS_SYS_WRITE, 1)
+    assert_eq(OS_SYS_WRITEV, 20)
+    assert_eq(OS_SYS_RT_SIGRETURN, 15)
+    assert_eq(linux_x64_leaf_number("read"), OS_SYS_READ)
+    assert_eq(linux_x64_leaf_number("write"), OS_SYS_WRITE)
+    assert_eq(linux_x64_leaf_number("writev"), OS_SYS_WRITEV)
+    assert_eq(linux_x64_leaf_number("rt_sigreturn"), OS_SYS_RT_SIGRETURN)
+    program: x64_comptime_filter(false, 81985529216486895)
+    assert_eq(x64_comptime_bpf_run(program, OS_SYS_READ, X64_COMPTIME_COMMAND_FD, 0), X64_SECCOMP_RET_ALLOW)
+    assert_eq(x64_comptime_bpf_run(program, OS_SYS_READ, 99, 0), X64_SECCOMP_RET_TRAP)
+    assert_eq(x64_comptime_bpf_run(program, OS_SYS_WRITE, X64_COMPTIME_REPLY_FD, 0), X64_SECCOMP_RET_ALLOW)
+    assert_eq(x64_comptime_bpf_run(program, OS_SYS_WRITEV, X64_COMPTIME_REPLY_FD, 0), X64_SECCOMP_RET_ALLOW)
+    assert_eq(x64_comptime_bpf_run(program, OS_SYS_WRITEV, 1, 0), X64_SECCOMP_RET_TRAP)
+}

@@ -793,3 +793,36 @@ priv app_data: fn(rl: ^record.RecordLayer) -> [U8] {
     ^refusing_rl: record.record_layer()
     assert_eq(refusal(^refusing, ^refusing_rl, msg.encode_client_hello(ancient)), wire.ALERT_PROTOCOL_VERSION)
 }
+
+#Test("A TLS 1.3 server and client complete handshakes with X448, P-521 and AES-128-CCM-SHA256 when configured") {
+    fixture: "Tests/Fixtures/TLS/ec-root.server"
+    ^rng: bn.StepRNG{state: U64{37}}
+    cases: [{group: Int, suite: Int}]{
+        {group: wire.GROUP_X448, suite: wire.SUITE_AES_128_GCM_SHA256},
+        {group: wire.GROUP_SECP521R1, suite: wire.SUITE_AES_256_GCM_SHA384},
+        {group: wire.GROUP_X448, suite: wire.SUITE_AES_128_CCM_SHA256},
+    }
+    loop tc in cases {
+        ^cfg: server_config(fixture, [String]{"h2"})
+        cfg.suites = [Int]{tc.suite}
+        cfg.groups = [Int]{tc.group}
+        ^server: server13_new(^^cfg)
+        ^srl: record.record_layer()
+        share: prim.key_share_new(tc.group, ^rng)!
+        ^hello: client_hello([Int]{tc.group}, [msg.KeyShareEntry]{msg.KeyShareEntry{group: tc.group, key: share.public.copy()}}, [[U8]]{"h2".bytes()})
+        hello.suites = [Int]{tc.suite}
+        ch_bytes: msg.encode_client_hello(hello)
+        ^transcript: sched.transcript_new()
+        sched.transcript_add(^transcript, ch_bytes)
+        assert((server13_message(^server, ^srl, ch_bytes, ^rng)!) == None)
+        view: play_client(^srl, ^transcript, share, ^rng)
+        assert_eq(view.hello.suite, tc.suite)
+        assert_eq(view.hello.share.group, tc.group)
+        finished: record.next_message(^srl) ?? [U8]{}
+        assert(finished.len() > 0)
+        assert((server13_message(^server, ^srl, finished, ^rng)!) == None)
+        assert(server13_done(server))
+        assert_eq(server13_negotiated(server).suite, tc.suite)
+        assert_eq(server13_negotiated(server).alpn, "h2")
+    }
+}

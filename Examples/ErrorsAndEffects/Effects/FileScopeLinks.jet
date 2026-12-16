@@ -1,0 +1,63 @@
+package: {
+    name: "file_scope_links"
+    authority: { allow: [FS, IO] }
+}
+
+// A file scope refuses every symbolic link below its root by default. Trusted
+// host code may opt in with `links: .InsideRoot`: a link is then followed only
+// while its target stays below the root, and a link that climbs out or names
+// an absolute target is refused. A scope never follows a link out of its root,
+// so one made with `links: .Follow` refuses every call.
+use files: core.files
+
+kind: fn(error: IOError) -> String {
+    if error == {
+        .PermissionDenied(_) -> "refused"
+        .InvalidInput(_) -> "invalid input"
+        else -> "other"
+    }
+}
+
+run: fn() {
+    held: files.temp_dir("file-scope-links") !! {
+        print("setup failed: {err:Debug}")
+        return
+    }
+    root: held.path
+    outside: files.temp_dir("file-scope-links-outside") !! {
+        print("setup failed: {err:Debug}")
+        return
+    }
+    files.create_dir_all("{root}/v2") !! {
+        print("setup failed: {err:Debug}")
+        return
+    }
+    files.write("{root}/v2/a.txt", "release two") !! {
+        print("setup failed: {err:Debug}")
+        return
+    }
+    files.write("{outside.path}/secret.txt", "outside") !! {
+        print("setup failed: {err:Debug}")
+        return
+    }
+    files.symlink("v2", "{root}/latest") !! {
+        print("setup failed: {err:Debug}")
+        return
+    }
+    files.symlink("{outside.path}/secret.txt", "{root}/escape.txt") !! {
+        print("setup failed: {err:Debug}")
+        return
+    }
+    grant: Authority.from_rights(["FS.Read(\"{root}\")"])
+    strict: files.scope(grant)
+    inside: files.scope(grant, links: .InsideRoot)
+    followed: files.scope(grant, links: .Follow)
+    // The default scope refuses the in-root link itself.
+    print("strict: {strict.read("{root}/latest/a.txt") !! "refused"}")
+    // The opted-in scope follows it, because `v2` stays below the root.
+    print("inside: {inside.read("{root}/latest/a.txt") !! kind(err)}")
+    // A link to a file outside the root is refused, never read.
+    print("escape: {inside.read("{root}/escape.txt") !! kind(err)}")
+    // `.Follow` is no mode of a held root, so the scope refuses every call.
+    print("follow: {followed.read("{root}/v2/a.txt") !! kind(err)}")
+}

@@ -3032,6 +3032,35 @@ plug_verify_module: fn(code: [U8], funcs: [PlugVerifyFunc], bounds: PlugVerifyBo
     )
 }
 
-
-
-
+#Test("external component door mutation: dropping a memory bounds check is refused") {
+    bounds: PlugVerifyBounds{memories: 1, tables: 0, globals: 0, datas: 0, elems: 0}
+    // Minimal guest function body reading guest linear memory at [rax + rcx]:
+    //   mov rax, [rdi + 24]       ; load memory base from instance
+    //   mov edx, [rdi + 32]       ; load memory size from instance
+    //   cmp ecx, edx              ; bounds check
+    //   jae +5                    ; trap if out of bounds
+    //   mov eax, [rax + rcx]      ; guest linear memory load
+    //   ret
+    //   ud2                       ; trap
+    // Mutating the bounds check branch (`jae +5` -> `nop; nop`) leaves an
+    // unguarded memory dereference through `[rax + rcx]`, which the verifier
+    // must refuse.
+    mutated_drop_bounds: [U8]{
+        0x48, 0x8b, 0x47, 0x18,
+        0x8b, 0x57, 0x20,
+        0x39, 0xd1,
+        0x90, 0x90,
+        0x8b, 0x04, 0x08,
+        0xc3,
+        0x0f, 0x0b,
+    }
+    res: plug_verify_module_helpers(
+        mutated_drop_bounds,
+        [PlugVerifyFunc]{
+            PlugVerifyFunc{name: "external_component_mutated_bounds", offset: 0, size: mutated_drop_bounds.len(), has_area: false, area_reg: -1},
+        },
+        bounds,
+        [PlugVerifyHelperSpec]{},
+    )
+    assert(res != None)
+}

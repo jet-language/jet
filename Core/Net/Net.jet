@@ -13,7 +13,6 @@ use {
     core: core
     effects: core.effects
     sys: core.sys
-    sys_rt: jet.runtime.sys
     rt: jet.runtime.net
     builtin: jet_builtins
     ip: core.net.ip
@@ -1323,9 +1322,7 @@ ip_addr: fn(text: String) -> IPAddr NetError! {
         return Err(net_err("ip_addr", text, "IP address is empty or contains control bytes"))
     }
     bytes: parse_ip_bytes(text) ?? return Err(net_err("parse IP address", text, "invalid IP address `{text}`: invalid IP address syntax"))
-    #Unsafe("checked IPv4/IPv6 octets transferred into the native address carrier") {
-        return rt.ip_from_bytes(bytes)
-    }
+    return rt.ip_from_bytes(bytes)
 }
 
 priv ip_to_string_impl: fn(addr: IPAddr) -> String { format_ip_bytes(rt.ip_bytes(addr)) }
@@ -1429,10 +1426,8 @@ socket_addr_parse: fn(text: String) -> SocketAddr NetError! {
         bytes = parse_ipv4_bytes(host) ?? return Err(invalid_socket(text))
     }
     port: parse_port(port_text) ?? return Err(invalid_socket(text))
-    #Unsafe("validated IP octets, port and IPv6 numeric scope transferred into the socket carrier") {
-        ip_value: rt.ip_from_bytes(bytes)
-        return rt.socket_from_parts(ip_value, U16{port}, U32{0}, U32{scope})
-    }
+    ip_value: rt.ip_from_bytes(bytes)
+    return rt.socket_from_parts(ip_value, U16{port}, U32{0}, U32{scope})
 }
 
 /// The address's host, without brackets.
@@ -2124,12 +2119,6 @@ unix_peer: fn(stream: UnixStream) -[Net]> UnixPeer NetError! {
     Ok(UnixPeer{user: user, group: group})
 }
 
-priv close_inherited_range: fn(first_fd: Int, count: Int) -[Env]> {
-    loop offset in 0..<count {
-        sys_rt.close_fd(first_fd + offset)
-    }
-}
-
 priv inherited_invalid_error: fn(name: String?, message: String) -> NetError {
     NetError.InvalidInput(
         NetErrorDetail{
@@ -2144,12 +2133,13 @@ priv inherited_invalid_error: fn(name: String?, message: String) -> NetError {
 
 /// Every listening socket the service manager handed over via `LISTEN_PID`,
 /// `LISTEN_FDS`, and `LISTEN_FDNAMES` (`sd_listen_fds`). Each handed-over
-/// descriptor starting at fd 3 is verified to be a listening Unix or TCP
-/// stream socket and marked close-on-exec, and the handover environment
-/// variables are cleared so child processes and subsequent calls see none.
-/// On failure, already-adopted listeners are dropped and all remaining
-/// handed-over descriptors are closed before returning the error.
-/// Returns an empty list when no handover targets this process.
+/// descriptor starting at fd 3 is captured at process startup, verified to be
+/// a listening Unix or TCP stream socket and marked close-on-exec, and the
+/// handover environment variables are cleared so child processes and subsequent
+/// calls see none. On failure, already-adopted listeners are dropped and all
+/// remaining handed-over descriptors in the startup snapshot are closed before
+/// returning the error. Returns an empty list when no handover targets this
+/// process.
 ///
 /// ```jet
 /// (inherited_listeners() !! panic("{err}")).len() // => 0
@@ -2177,26 +2167,27 @@ inherited_listeners: fn() -[Net, Env]> [InheritedListener] NetError! {
         loop part in joined.split(":") { names.push(part.copy()) }
     }
 
+    snapshot_count: rt.inherited_count()
     ^listeners: [InheritedListener]{}
-    loop index in 0..<count {
+    loop index in 0..<snapshot_count {
         fd: 3 + index
         label: if index < names.len() && names[index] != "" { Val(names[index].copy()) } else { None }
-        if rt.unix_listener_adopt(fd) == {
+        if rt.unix_listener_adopt(index) == {
             .Ok(unix_listener) -> {
                 listeners.push(InheritedListener.Unix{name: label, listener: unix_listener})
             }
             .Err(unix_err) -> {
                 not_unix: if unix_err == .InvalidInput(detail) { detail.os_code == None } else { false }
                 if !not_unix {
-                    close_inherited_range(fd, count - index)
+                    rt.inherited_release_rest(index)
                     return Err(unix_err)
                 }
-                if rt.tcp_listener_adopt(fd) == {
+                if rt.tcp_listener_adopt(index) == {
                     .Ok(tcp_listener) -> {
                         listeners.push(InheritedListener.TCP{name: label, listener: tcp_listener})
                     }
                     .Err(tcp_err) -> {
-                        close_inherited_range(fd, count - index)
+                        rt.inherited_release_rest(index)
                         not_tcp: if tcp_err == .InvalidInput(detail) { detail.os_code == None } else { false }
                         if !not_tcp { return Err(tcp_err) }
                         return Err(

@@ -55,6 +55,7 @@ SUITES: [SuiteInfo]{
     {id: wire.SUITE_AES_128_GCM_SHA256, name: "TLS_AES_128_GCM_SHA256", cipher: "AES-128-GCM", key_len: 16, md: hashes.Md.SHA256},
     {id: wire.SUITE_AES_256_GCM_SHA384, name: "TLS_AES_256_GCM_SHA384", cipher: "AES-256-GCM", key_len: 32, md: hashes.Md.SHA384},
     {id: wire.SUITE_CHACHA20_POLY1305_SHA256, name: "TLS_CHACHA20_POLY1305_SHA256", cipher: "CHACHA20-POLY1305", key_len: 32, md: hashes.Md.SHA256},
+    {id: wire.SUITE_AES_128_CCM_SHA256, name: "TLS_AES_128_CCM_SHA256", cipher: "AES-128-CCM", key_len: 16, md: hashes.Md.SHA256},
 }
 
 suite_info: fn(id: Int) -> SuiteInfo? {
@@ -123,9 +124,9 @@ aead_open: fn(aead: ^Aead, nonce: [U8], aad: [U8], sealed: [U8]) -> [U8]? {
 
 /// A TLS 1.2 ECDHE suite: its AEAD (a CipherLayer name), key length, the
 /// fixed part of its nonce (client_write_IV / server_write_IV: 4 bytes for
-/// AES-GCM, RFC 5288 section 3; 12 for ChaCha20-Poly1305, RFC 7905 section
-/// 2), its PRF hash, and whether it authenticates the server with ECDSA
-/// (else RSA).
+/// AES-GCM and AES-CCM, RFC 5288 section 3 / RFC 6655 section 3; 12 for
+/// ChaCha20-Poly1305, RFC 7905 section 2), its PRF hash, and whether it
+/// authenticates the server with ECDSA (else RSA).
 Suite12Info: struct {
     id: Int,
     name: String,
@@ -139,6 +140,8 @@ Suite12Info: struct {
 SUITES12: [Suite12Info]{
     {id: wire.SUITE_ECDHE_ECDSA_AES_128_GCM_SHA256, name: "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", cipher: "AES-128-GCM", key_len: 16, fixed_iv_len: 4, md: hashes.Md.SHA256, ecdsa: true},
     {id: wire.SUITE_ECDHE_ECDSA_AES_256_GCM_SHA384, name: "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384", cipher: "AES-256-GCM", key_len: 32, fixed_iv_len: 4, md: hashes.Md.SHA384, ecdsa: true},
+    {id: wire.SUITE_ECDHE_ECDSA_AES_128_CCM, name: "TLS_ECDHE_ECDSA_WITH_AES_128_CCM", cipher: "AES-128-CCM", key_len: 16, fixed_iv_len: 4, md: hashes.Md.SHA256, ecdsa: true},
+    {id: wire.SUITE_ECDHE_ECDSA_AES_256_CCM, name: "TLS_ECDHE_ECDSA_WITH_AES_256_CCM", cipher: "AES-256-CCM", key_len: 32, fixed_iv_len: 4, md: hashes.Md.SHA256, ecdsa: true},
     {id: wire.SUITE_ECDHE_ECDSA_CHACHA20_POLY1305_SHA256, name: "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256", cipher: "CHACHA20-POLY1305", key_len: 32, fixed_iv_len: 12, md: hashes.Md.SHA256, ecdsa: true},
     {id: wire.SUITE_ECDHE_RSA_AES_128_GCM_SHA256, name: "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", cipher: "AES-128-GCM", key_len: 16, fixed_iv_len: 4, md: hashes.Md.SHA256, ecdsa: false},
     {id: wire.SUITE_ECDHE_RSA_AES_256_GCM_SHA384, name: "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", cipher: "AES-256-GCM", key_len: 32, fixed_iv_len: 4, md: hashes.Md.SHA384, ecdsa: false},
@@ -245,8 +248,10 @@ sign_message12: fn<R: RNG>(scheme: Int, key: ^pk.PKContext, message: [U8], rng: 
 /// The curve of a named group this engine runs.
 group_curve: fn(group: Int) -> ecp.GroupID? {
     if group == wire.GROUP_X25519 { return Val(ecp.GroupID.Curve25519) }
+    if group == wire.GROUP_X448 { return Val(ecp.GroupID.Curve448) }
     if group == wire.GROUP_SECP256R1 { return Val(ecp.GroupID.Secp256r1) }
     if group == wire.GROUP_SECP384R1 { return Val(ecp.GroupID.Secp384r1) }
+    if group == wire.GROUP_SECP521R1 { return Val(ecp.GroupID.Secp521r1) }
     None
 }
 
@@ -255,12 +260,15 @@ group_known: fn(group: Int) -> Bool { group_curve(group) != None }
 /// The length of a key_exchange field, and of the shared secret's
 /// coordinate.
 group_coordinate_len: fn(group: Int) -> Int {
+    if group == wire.GROUP_SECP521R1 { return 66 }
+    if group == wire.GROUP_X448 { return 56 }
     if group == wire.GROUP_SECP384R1 { return 48 }
     32
 }
 
 group_public_len: fn(group: Int) -> Int {
     if group == wire.GROUP_X25519 { return 32 }
+    if group == wire.GROUP_X448 { return 56 }
     1 + 2 * group_coordinate_len(group)
 }
 
@@ -283,7 +291,8 @@ key_share_new: fn<R: RNG>(group: Int, rng: ^R) -> KeyShare wire.TLSFailure! {
 }
 
 /// A key share from a known private key (fixed test vectors): an X25519
-/// key is 32 little-endian bytes, clamped (RFC 7748 section 5).
+/// key is 32 little-endian bytes and an X448 key is 56 little-endian bytes,
+/// clamped (RFC 7748 section 5).
 key_share_from_private: fn(group: Int, private_key: [U8]) -> KeyShare wire.TLSFailure! {
     curve: group_curve(group) ?? return Err(internal("no key exchange for group {group}"))
     grp: ecp.group_load(curve) !! return Err(internal("the curve of group {group} is missing"))
@@ -296,13 +305,13 @@ key_share_from_private: fn(group: Int, private_key: [U8]) -> KeyShare wire.TLSFa
 /// bytes. A malformed or invalid peer key is illegal_parameter.
 key_share_agree: fn<R: RNG>(share: KeyShare, peer: [U8], rng: ^R) -> [U8] wire.TLSFailure! {
     if peer.len() != group_public_len(share.group) { return Err(illegal("the peer's key share has the wrong length")) }
-    x25519: share.group == wire.GROUP_X25519
-    if !x25519 && peer[0] != U8{4} { return Err(illegal("the peer's key share is not an uncompressed point")) }
+    montgomery: share.group == wire.GROUP_X25519 || share.group == wire.GROUP_X448
+    if !montgomery && peer[0] != U8{4} { return Err(illegal("the peer's key share is not an uncompressed point")) }
     q: ecp.point_read_binary(share.grp, peer) !! return Err(illegal("the peer's key share is not a point"))
     _: ecp.check_pubkey(share.grp, q) !! return Err(illegal("the peer's key share is not a valid public key"))
     z: ecdh.ecdh_compute_shared(share.grp, q, share.d, ^rng) !! return Err(illegal("the key exchange gave no shared secret"))
     n: group_coordinate_len(share.group)
-    secret: if x25519 {
+    secret: if montgomery {
         bn.write_binary_le(z, n) !! return Err(internal("shared secret encoding failed"))
     } else {
         bn.write_binary(z, n) !! return Err(internal("shared secret encoding failed"))
@@ -319,7 +328,7 @@ key_share_agree: fn<R: RNG>(share: KeyShare, peer: [U8], rng: ^R) -> [U8] wire.T
 scheme_md: fn(scheme: Int) -> hashes.Md? {
     if scheme == wire.SIG_ECDSA_SECP256R1_SHA256 || scheme == wire.SIG_RSA_PSS_RSAE_SHA256 || scheme == wire.SIG_RSA_PKCS1_SHA256 { return Val(hashes.Md.SHA256) }
     if scheme == wire.SIG_ECDSA_SECP384R1_SHA384 || scheme == wire.SIG_RSA_PSS_RSAE_SHA384 || scheme == wire.SIG_RSA_PKCS1_SHA384 { return Val(hashes.Md.SHA384) }
-    if scheme == wire.SIG_RSA_PSS_RSAE_SHA512 || scheme == wire.SIG_RSA_PKCS1_SHA512 { return Val(hashes.Md.SHA512) }
+    if scheme == wire.SIG_ECDSA_SECP521R1_SHA512 || scheme == wire.SIG_RSA_PSS_RSAE_SHA512 || scheme == wire.SIG_RSA_PKCS1_SHA512 { return Val(hashes.Md.SHA512) }
     None
 }
 
@@ -331,6 +340,7 @@ scheme_is_pss: fn(scheme: Int) -> Bool {
 scheme_curve: fn(scheme: Int) -> ecp.GroupID? {
     if scheme == wire.SIG_ECDSA_SECP256R1_SHA256 { return Val(ecp.GroupID.Secp256r1) }
     if scheme == wire.SIG_ECDSA_SECP384R1_SHA384 { return Val(ecp.GroupID.Secp384r1) }
+    if scheme == wire.SIG_ECDSA_SECP521R1_SHA512 { return Val(ecp.GroupID.Secp521r1) }
     None
 }
 
@@ -499,4 +509,55 @@ test_key: fn(n: Int) -> [U8] {
         assert(signature_valid(scheme, ^chain[0].pk, content, signature))
         assert(!signature_valid(scheme, ^chain[0].pk, verify_content(false, hashes.hash(hashes.Md.SHA256, "transcript".bytes())), signature))
     }
+}
+
+#Test("X448 matches RFC 7748 section 5.2 and fresh P-521 and X448 shares agree") {
+    ^rng: bn.StepRNG{state: U64{13}}
+    alice: key_share_from_private(wire.GROUP_X448, wire.unhex("3d262fddf9ec8e88495266fea19a34d28882acef045104d0d1aae121700a779c984c24f8cdd78fbff44943eba368f54b29259a4f1c600ad3"))!
+    bob_pub: wire.unhex("06fce640fa3487bfda5f6cf2d5263f8aad88334cbd07437f020f08f9814dc031ddbdc38c19c6da2583fa5429db94ada18aa7a7fb4ef8a086")
+    shared: key_share_agree(alice, bob_pub, ^rng)!
+    assert_eq(shared, wire.unhex("ce3e4ff95a60dc6697da1db1d85e6afbdf79b50a2412d7546d5f239fe14fbaadeb445fc66a01b0779d98223961111e21766282f73dd96b6f"))
+    assert(agree_fails(alice, wire.unhex("0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"), ^rng))
+    assert(agree_fails(alice, wire.unhex("06fce6"), ^rng))
+    loop group in [Int]{wire.GROUP_X448, wire.GROUP_SECP521R1} {
+        a: key_share_new(group, ^rng)!
+        b: key_share_new(group, ^rng)!
+        assert_eq(a.public.len(), group_public_len(group))
+        ab: key_share_agree(a, b.public, ^rng)!
+        ba: key_share_agree(b, a.public, ^rng)!
+        assert_eq(ab, ba)
+        assert_eq(ab.len(), group_coordinate_len(group))
+    }
+}
+
+#Test("Every TLS 1.2 suite AEAD including AES-CCM seals, opens and refuses a changed byte") {
+    loop suite in SUITES12 {
+        key: test_key(suite.key_len)
+        ^seal: aead12_for(suite.id, key, true)!
+        ^open: aead12_for(suite.id, key, false)!
+        nonce: wire.unhex("000102030405060708090a0b")
+        aad: wire.unhex("00000000000000011703030010")
+        sealed: aead_seal(^seal, nonce, aad, "sixteen byte msg".bytes())!
+        assert_eq(sealed.len(), 16 + AEAD_TAG_LEN)
+        assert_eq(aead_open(^open, nonce, aad, sealed) ?? [U8]{}, "sixteen byte msg".bytes())
+        ^forged: sealed.copy()
+        forged[0] = forged[0] ~ U8{1}
+        assert(aead_open(^open, nonce, aad, forged) == None)
+    }
+}
+
+#Test("P-521 ECDSA with SHA-512 signs and verifies TLS 1.3 CertificateVerify content") {
+    ^rng: bn.StepRNG{state: U64{19}}
+    grp: ecp.group_load(.Secp521r1)!
+    {d, q}: ecp.gen_keypair(grp, ^rng)!
+    ^key: pk.pk_new()
+    pk.pk_setup(^key, Val(oids.PKType.ECKey))!
+    key.ec = ecp.Keypair{grp: grp, d: d, q: q}
+    offered: [Int]{wire.SIG_ECDSA_SECP521R1_SHA512}
+    scheme: pick_scheme(offered, offered, key) ?? 0
+    assert_eq(scheme, wire.SIG_ECDSA_SECP521R1_SHA512)
+    content: verify_content(true, hashes.hash(hashes.Md.SHA512, "p521-transcript".bytes()))
+    signature: sign_message(scheme, ^key, content, ^rng)!
+    assert(signature_valid(scheme, ^key, content, signature))
+    assert(!signature_valid(scheme, ^key, verify_content(false, hashes.hash(hashes.Md.SHA512, "p521-transcript".bytes())), signature))
 }

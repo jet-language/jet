@@ -159,9 +159,8 @@ FOREIGN_CROSSING: 8
 //   view;
 // - process control: a POSIX process control (POSIX_CONTROL_NAMES) or the
 //   unmapped process exit;
-// - crypto expert: calls a `core.crypto.expert` primitive (by its full path
-//   or through a binding of the module or its `__core_crypto_ct` engine), or
-//   is one;
+// - crypto expert: calls the private constant-time engine `__core_crypto_ct`
+//   through a `use` binding;
 // - secret owner: borrows, views or hands over a Secret owner's bytes, or
 //   crosses the vault provider;
 // - host leaf: calls a runtime host leaf through a `jet.runtime` binding;
@@ -230,16 +229,10 @@ UNMAPPED_EXIT: Regex{\bexit_unmapped\s*\(}
 
 UNMAPPED_EXIT_NAME: "exit_unmapped"
 
-CRYPTO_EXPERT: Regex{\bcore\s*\.\s*crypto\s*\.\s*expert\s*\.\s*\w+\s*\(}
-
-// A `use` block binding of `core.crypto.expert` or of its private fixed-limb
-// engine part `__core_crypto_ct`.
-EXPERT_BINDING: Regex{\b([A-Za-z_]\w*)[ \t]*:[ \t]*(?:core\s*\.\s*crypto\s*\.\s*expert|__core_crypto_ct)[ \t]*(?:\n|$)}
+// A `use` block binding of the private fixed-limb engine part `__core_crypto_ct`.
+EXPERT_BINDING: Regex{\b([A-Za-z_]\w*)[ \t]*:[ \t]*__core_crypto_ct[ \t]*(?:\n|$)}
 
 EXPERT_ENGINE: "__core_crypto_ct"
-
-// The Core module whose `#Unsafe` functions are the crypto expert primitives.
-CRYPTO_EXPERT_FILE: "Core/Crypto/Expert.jet"
 
 SECRET_OWNER: Regex{\b__\w*(?:secret|key)\w*\s*[<(]|\bvault\s*\.\s*\w+\s*[<(]}
 
@@ -483,7 +476,7 @@ MemoryRow: struct {
 FileBindings: struct {
     // Names of `jet.runtime` modules.
     runtime: [String],
-    // Names of `core.crypto.expert`.
+    // Names of `__core_crypto_ct`.
     expert: [String],
 }
 
@@ -1236,7 +1229,7 @@ declared_globals: fn(source: [U8]) -> [String] {
 // The bindings of `code`'s `use` block that the classes read.
 file_bindings: fn(code: String) -> FileBindings {
     runtime: if code.contains("jet.runtime") { matched_names(RUNTIME_BINDING, code) } else { [String]{} }
-    expert: if code.contains("crypto.expert") || code.contains(EXPERT_ENGINE) { matched_names(EXPERT_BINDING, code) } else { [String]{} }
+    expert: if code.contains(EXPERT_ENGINE) { matched_names(EXPERT_BINDING, code) } else { [String]{} }
     FileBindings{runtime: runtime, expert: expert}
 }
 
@@ -1286,7 +1279,6 @@ class_traits: fn(body: String, template: String, file: String, declared: String,
     traits[CPU_CLASS] = template != ""
     traits[LAYOUT_VIEW_CLASS] = LAYOUT_VIEW.is_match(body)
     traits[PROCESS_CONTROL_CLASS] = UNMAPPED_EXIT.is_match(body) || declared == UNMAPPED_EXIT_NAME || (file.starts_with(POSIX_CONTROL_FILE) && POSIX_CONTROL_NAMES.contains(declared))
-    traits[CRYPTO_EXPERT_CLASS] = CRYPTO_EXPERT.is_match(body) || (file == CRYPTO_EXPERT_FILE && declared != "")
     traits[SECRET_OWNER_CLASS] = SECRET_OWNER.is_match(body)
     traits[PRIVATE_CARRIER_CLASS] = PRIVATE_CARRIER.is_match(body)
     traits[UNCHECKED_TEXT_CLASS] = UNCHECKED_TEXT.is_match(body)
@@ -2644,7 +2636,7 @@ inventoried: fn(text: String, file: String) -> [MemoryRow] {
     source: [String]{
         "use {{",
         "    rt: jet.runtime.files",
-        "    sealing: core.crypto.expert",
+        "    sealing: __core_crypto_ct",
         "}}",
         "^level: 0",
         "f: fn(p: Ptr<U8>, next: ^^Block, key: Secret) {{",
@@ -2685,8 +2677,8 @@ inventoried: fn(text: String, file: String) -> [MemoryRow] {
     assert_eq(memory_action_names(shell[0]), "syscall")
     posix: inventoried("#Unsafe(\"posix\")\npub kill: fn(pid: Int) -> Int {{ sys_rt.kill(pid) }}\n", "Core/Sys/Sys.jet")
     assert_eq(memory_action_names(posix[0]), "process control")
-    expert: inventoried("#Unsafe(\"crypto expert: raw key\")\npub hkdf: fn(key: Bytes) -> Bytes {{ derive(key) }}\n", "Core/Crypto/Expert.jet")
-    assert_eq(memory_action_names(expert[0]), "crypto expert")
+    expert: inventoried("f: fn() {{ #Unsafe(\"crypto expert: raw key\") {{ ^_: core.crypto.expert.hkdf_sha256_raw(k, s, i, 32) }} }}\n", "Core/A.jet")
+    assert(memory_action_names(expert[0]) != "crypto expert")
     engine: inventoried("use {{\n    ct: __core_crypto_ct\n}}\nf: fn() {{ #Unsafe(\"e\") {{ ^_: ct.poly1305(k, d) }} }}\n", "Core/Crypto/A.jet")
     assert_eq(memory_action_names(engine[0]), "crypto expert")
     ^other_package: MemoryScan{rows: [MemoryRow]{}, globals: [FileGlobal]{}}

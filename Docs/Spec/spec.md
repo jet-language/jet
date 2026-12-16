@@ -3775,11 +3775,30 @@ in the [diagnostics registry](../../Compiler/Prelude/Diagnostics.jet)
 show every rung, each with golden output: `Effects.jet` (no rows),
 `Pure.jet` (functions), `EffectHigherOrder.jet` (function types),
 `TraitCap.jet`, `TypeCap.jet`, `ModuleCap.jet`, `FileScope.jet`,
+`FileScopeLinks.jet`,
 `LibraryEffect.jet` and `EffectAuthority.jet` (the package).
 `EffectSpellings.jet` shows the three spellings side by side with the
 `State`, `Context.Read` and ambient rows, `EffectLeaves.jet` the
 `Read`/`Add`/`Replace` leaves and `#Repeatable` as `jet inspect rights`
 reports them, and `FFIBridge.jet` the `FFI` root under `!Unsafe`.
+
+A file scope (`files.scope(authority)`) holds the `FS.Read("<root>")` roots
+its authority grants and reaches a path only below one of them. Every held
+root (a file scope, a held `Directory`, a plugin's resource root and its
+guest imports) walks below the root in one step that never leaves it; on
+Linux that step is `openat2` with `RESOLVE_BENEATH`, and a system that refuses
+`openat2` gets `IOError.Unsupported`, never a weaker walk. By default the walk
+follows no symbolic link (`IOError.InvalidInput`). Trusted host code that makes
+the scope may opt in with `files.scope(authority, links: .InsideRoot)`: a link
+is then followed only while its target stays below the root, and an absolute
+target or one that climbs above the root is `IOError.PermissionDenied`; a loop
+or more than 40 links is `IOError.InvalidInput` and a dangling link
+`IOError.NotFound`. A scope never follows a link out of its root, so every call
+on a scope made with `links: .Follow` is `IOError.InvalidInput`, and a path
+call (`open`, `create`, `create_new`, `append`, `stat`, `set_times`) or a held
+`Directory` method given `links: .InsideRoot` is `IOError.InvalidInput`,
+because it holds no root to stay below. A plugin's guest has no link mode: its
+file reads follow no link.
 
 ### Effect names and declarations
 
@@ -4594,11 +4613,11 @@ are specified in [Core domain contracts](Reference/core-domain-contracts.md#opaq
 ## Expert memory tier
 
 The low-level tier keeps ordinary Jet free of raw pointer syntax. `use core.mem`
-is the discovery gate for pointer types and operations; `#Raw("reason")`
+is the discovery gate (S58) for pointer types and operations; `#Raw("reason")`
 is the audit gate. A low-level operation outside the corresponding gate is a
 compile error, not an implicit authority escalation.
 
-**Two-gate tier rule.** One rule gives every `core.mem` item its gate. An item
+**Two-gate tier rule (S58).** One rule gives every `core.mem` item its gate. An item
 is audit-gated exactly when using it makes a raw pointer (from an address, from
 fresh storage, or as another type or position: `from_addr`, `Ptr.from_addr`,
 `alloc_raw`, `Ptr.cast`, `Ptr.add`, `Ptr.offset`, `Ptr.byte_offset`), makes a
@@ -5538,6 +5557,27 @@ a recursion at its next check; each runs its cleanup. A task that reaches
 neither a wait point nor a check within the second is abandoned, and the process
 exits around it. Leaving tasks parked at exit is not an error. An explicit
 `process.exit` or a fatal stop neither cancels nor waits.
+
+When a function exits or unwinds while still holding an unjoined `#Task` handle
+(not explicitly detached with `.detach()`), the handle's drop cancels the child
+and drains it until it finishes, with no time cap so the child can never touch
+freed frame memory. A `#Shield` section defers the cancel until it ends. If the
+child has not finished after 1 s of monotonic time, the runtime prints a
+registered `R0816` (`Jet.UnwindTaskDrainSlow`) report naming the task and its
+spawn site and keeps waiting (Ctrl-C or `process.exit` still ends the process).
+Waiting to acquire a `Shared` lock is a wait point, so a canceled task waiting
+on a user lock unwinds cleanly instead of hanging.
+
+Cleanup with visible effects (`Close` implementations and move-only handles,
+including concrete `Close` values held inside a list or trait-object list)
+always runs in every build (debug, release, `--checked-alloc`, and web). At
+program exit, the runtime may skip walking and freeing memory-only allocations
+only when the program started as its own main entry; a loaded-image host that
+runs multiple entries frees every entry's memory. Whether an allocation is
+memory-only is determined from its concrete type (per allocation for trait
+objects). On the web target, the leak witness counts linear-memory allocations
+plus Jet-owned JavaScript handles tracked in the web host handle table; objects
+that JavaScript itself keeps alive are not Jet allocations.
 
 `#Shield { ... }` defers cancellation or a blown deadline until the lexical
 critical section exits. It takes no arguments, nests, and always restores its

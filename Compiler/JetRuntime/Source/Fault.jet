@@ -109,15 +109,18 @@ fault_action: fn(signal: I64, handler: I64) {
     ^_: os_rt_sigaction_i64(signal, handler, I64{1275068420}, rt_process_signal_restore_address(), I64{0}, I64{0})
 }
 
-// Map and register this thread's 256 KiB alternate signal stack; its lowest
-// words hold the stack_t that sigaltstack copies. 0 when either call fails.
-// Untracked: the mapping is made where allocating is not allowed, and only
-// the fault handler's frames run on it.
-fault_stack_start: fn() -> I64 {
-    stack: alloc_map_try(I64{262144})
+// Map a fresh 256 KiB alternate signal stack before thread spawn, or 0 on
+// OOM so a refused carrier never enters a thread with no alt stack.
+fault_stack_map: fn() -> I64 {
+    alloc_map_try(I64{262144})
+}
+
+// Register a previously mapped 256 KiB alternate signal stack on the current
+// thread; unmaps and returns 0 if sigaltstack refuses it.
+fault_stack_register: fn(stack: I64) -> I64 {
     if (stack == I64{0}) { return I64{0} }
     ^status: I64{0}
-    #Unsafe("stack is a fresh private mapping; sigaltstack copies its first three words (ss_sp, ss_flags, ss_size)") {
+    #Raw("stack is a fresh private mapping; sigaltstack copies its first three words (ss_sp, ss_flags, ss_size)") {
         os_store_i64(stack, stack)
         os_store_i64(wrapping(stack + I64{8}), I64{0})
         os_store_i64(wrapping(stack + I64{16}), I64{262144})
@@ -129,6 +132,14 @@ fault_stack_start: fn() -> I64 {
         return I64{0}
     }
     stack
+}
+
+// Map and register this thread's 256 KiB alternate signal stack; its lowest
+// words hold the stack_t that sigaltstack copies. 0 when either call fails.
+// Untracked: the mapping is made where allocating is not allowed, and only
+// the fault handler's frames run on it.
+fault_stack_start: fn() -> I64 {
+    fault_stack_register(fault_stack_map())
 }
 
 // Unregister (SS_DISABLE) and unmap a thread's alternate stack before the

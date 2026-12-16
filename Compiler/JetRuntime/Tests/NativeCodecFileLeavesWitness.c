@@ -65,7 +65,7 @@ extern W jet_fd_seek_raw(void *, W, W, W *, bool *);
 extern void jet_fd_close_raw(void *, W *, bool *);
 extern void jet_fd_drop_raw(void *);
 extern void jet_rt_handle_drop_io_error(void *);
-extern W jet_fs_directory_open(W, JetString *, W *, void **);
+extern W jet_fs_directory_open(W, JetString *, W, W *, void **);
 extern void jet_fs_directory_close(W);
 extern W jet_fs_directory_list(W, Bytes **, W *, void **);
 extern W jet_fs_directory_read(W, Bytes **, W *, void **);
@@ -269,7 +269,7 @@ static void directory_entries(void) {
     file = openat(fd, "bad-\377", O_CREAT | O_WRONLY, 0600); assert(file >= 0 && close(file) == 0);
     assert(symlinkat("sub", fd, "link") == 0);
     Text *name = text(directory); W key = 0; void *error = NULL;
-    assert(jet_fs_directory_open(-1, JET_STRING_ARG(name), &key, &error) == 1 && error == NULL);
+    assert(jet_fs_directory_open(-1, JET_STRING_ARG(name), 1, &key, &error) == 1 && error == NULL);
     jet_rt_string_drop(name);
     for (unsigned pass = 0; pass != 2; ++pass) {
         Bytes *rows = NULL; W count = 0; unsigned found = 0;

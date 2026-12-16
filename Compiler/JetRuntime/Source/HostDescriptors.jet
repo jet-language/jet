@@ -15,19 +15,38 @@
 // only once ppoll says they are ready, so a stalled peer costs at most the
 // caller's timeout; every syscall retries EINTR.
 
-HOST_DESCRIPTOR_ENTRY: I64{32}
+HOST_DESCRIPTOR_ENTRY: I64{40}
 
 HOST_DESCRIPTOR_INDEX_BITS: I64{20}
 
 HOST_DESCRIPTOR_INDEX_MASK: I64{1048575}
 
+// 2^43 - 1: the highest generation whose `(generation << 20) | index` stays a
+// positive signed 64-bit token. Once a slot reaches it and is released, the
+// slot retires permanently (`HOST_DESCRIPTOR_RETIRED`) instead of overflowing.
+HOST_DESCRIPTOR_GENERATION_MAX: I64{8796093022207}
+
+HOST_DESCRIPTOR_RETIRED: I64{-2}
+
+HOST_DESCRIPTOR_CLOSING: I64{-3}
+
 HOST_SHARED_MAX: I64{1073741824}
 
 HOST_READ_MAX: I64{16777216}
 
-// Header: +0 mutex, +8 entries, +16 capacity, +24 issued entries. Entry:
-// +0 descriptor (-1 when free), +8 mapping address (0 when unmapped),
-// +16 mapping size, +24 generation.
+// A pinned snapshot of one live descriptor entry returned by value (zero heap
+// allocation per lookup). `index < 0` means the token named no live entry.
+HostDescriptorPin: struct {
+    index: I64,
+    descriptor: I64,
+    address: I64,
+    size: I64,
+}
+
+// Header40: +0 mutex, +8 entries, +16 capacity, +24 issued entries, +32 cond
+// for release waiters. Entry40: +0 descriptor (-1 free, -2 retired,
+// -3 closing), +8 mapping address (0 when unmapped), +16 mapping size,
+// +24 generation, +32 active pin count.
 ^host_descriptor_table: I64{0}
 
 // runtime-init: 20 when host_descriptor_table
@@ -35,9 +54,9 @@ HOST_READ_MAX: I64{16777216}
     if (host_descriptor_table != I64{0}) {
         return
     }
-    table: jet_rt_alloc(I64{32}, I64{8})
-    thread_zero(table, I64{32})
-    #Unsafe("runtime-init runs before any other thread exists") { host_descriptor_table = table }
+    table: jet_rt_alloc(I64{40}, I64{8})
+    thread_zero(table, I64{40})
+    #Raw("runtime-init runs before any other thread exists") { host_descriptor_table = table }
 }
 
 host_descriptor_entry_at: fn(index: I64) -> I64 {
@@ -45,6 +64,7 @@ host_descriptor_entry_at: fn(index: I64) -> I64 {
 }
 
 // The entry a live token names, or 0. The caller holds the table mutex.
+// Free (-1), retired (-2), and closing (-3) entries all have descriptor < 0.
 host_descriptor_find: fn(token: I64) -> I64 {
     if (token <= I64{0}) { return I64{0} }
     index: token & HOST_DESCRIPTOR_INDEX_MASK
@@ -57,11 +77,13 @@ host_descriptor_find: fn(token: I64) -> I64 {
 
 // Files `descriptor` (and its mapping) and returns its token, or -1 when the
 // table cannot grow; the caller then still owns `descriptor`.
+#Post(result > I64{0} || result == I64{-1}, "descriptor token must be positive or -1")
 host_descriptor_insert: fn(descriptor: I64, address: I64, size: I64) -> I64 {
     sync_mutex_lock(host_descriptor_table)
     issued: net_word(host_descriptor_table, I64{24})
     ^index: I64{0}
-    loop index < issued && net_word(host_descriptor_entry_at(index), I64{0}) >= (I64{0}) {
+    // Skip live (>= 0), retired (-2), and closing (-3) slots; only -1 is free.
+    loop index < issued && net_word(host_descriptor_entry_at(index), I64{0}) != (I64{-1}) {
         index += I64{1}
     }
     if (index == issued) {
@@ -81,7 +103,9 @@ host_descriptor_insert: fn(descriptor: I64, address: I64, size: I64) -> I64 {
             net_put(host_descriptor_table, I64{8}, entries)
             net_put(host_descriptor_table, I64{16}, grown)
         }
-        net_put(host_descriptor_entry_at(index), I64{24}, I64{0})
+        fresh: host_descriptor_entry_at(index)
+        net_put(fresh, I64{24}, I64{0})
+        net_put(fresh, I64{32}, I64{0})
         net_put(host_descriptor_table, I64{24}, issued + I64{1})
     }
     entry: host_descriptor_entry_at(index)
@@ -90,33 +114,65 @@ host_descriptor_insert: fn(descriptor: I64, address: I64, size: I64) -> I64 {
     net_put(entry, I64{8}, address)
     net_put(entry, I64{16}, size)
     net_put(entry, I64{24}, generation)
+    net_put(entry, I64{32}, I64{0})
     sync_mutex_unlock(host_descriptor_table)
     (generation << HOST_DESCRIPTOR_INDEX_BITS) | index
 }
 
-// Copies the live entry of `token` into the three words at `out`
-// (descriptor, address, size); false when the token names nothing.
-host_descriptor_read: fn(token: I64, out: I64) -> Bool {
+// Pins the live entry `token` names for the duration of a syscall or mapping
+// copy, with no heap allocation. While pinned, a concurrent release waits
+// before closing the descriptor or unmapping its pages. Returns `index < 0`
+// when `token` names no live entry.
+host_descriptor_pin: fn(token: I64) -> HostDescriptorPin {
     sync_mutex_lock(host_descriptor_table)
     entry: host_descriptor_find(token)
-    if (entry != I64{0}) {
-        net_put(out, I64{0}, net_word(entry, I64{0}))
-        net_put(out, I64{8}, net_word(entry, I64{8}))
-        net_put(out, I64{16}, net_word(entry, I64{16}))
+    if (entry == I64{0}) {
+        sync_mutex_unlock(host_descriptor_table)
+        return HostDescriptorPin{index: I64{-1}, descriptor: I64{-1}, address: I64{0}, size: I64{0}}
+    }
+    index: token & HOST_DESCRIPTOR_INDEX_MASK
+    net_put(entry, I64{32}, net_word(entry, I64{32}) + I64{1})
+    pin: HostDescriptorPin{
+        index: index,
+        descriptor: net_word(entry, I64{0}),
+        address: net_word(entry, I64{8}),
+        size: net_word(entry, I64{16}),
     }
     sync_mutex_unlock(host_descriptor_table)
-    entry != I64{0}
+    pin
 }
 
-// The descriptor `token` names, or -1.
-host_descriptor_number: fn(token: I64) -> I64 {
-    out: jet_rt_alloc(I64{24}, I64{8})
-    descriptor: if host_descriptor_read(token, out) { net_word(out, I64{0}) } else { I64{-1} }
-    jet_rt_free(out, I64{24}, I64{8})
-    descriptor
+// Releases one pin on slot `index` (never an entry pointer, because `insert`
+// may grow and relocate the entries array). Wakes any release waiting for the
+// slot's pins to drain.
+host_descriptor_unpin: fn(index: I64) {
+    if (index < I64{0}) { return }
+    sync_mutex_lock(host_descriptor_table)
+    entry: host_descriptor_entry_at(index)
+    pins: net_word(entry, I64{32}) - I64{1}
+    net_put(entry, I64{32}, pins)
+    if (pins == I64{0} && net_word(entry, I64{0}) == HOST_DESCRIPTOR_CLOSING) {
+        sync_cond_notify_all(wrapping(host_descriptor_table + I64{32}))
+    }
+    sync_mutex_unlock(host_descriptor_table)
 }
 
-// Unmaps and closes what `token` names and retires the token.
+// Test-only seam (HostDescriptorTests.jet) to set a live entry's generation
+// near `HOST_DESCRIPTOR_GENERATION_MAX` and return its matching token.
+host_descriptor_set_generation: fn(token: I64, generation: I64) -> I64 {
+    sync_mutex_lock(host_descriptor_table)
+    entry: host_descriptor_find(token)
+    ^updated: I64{-1}
+    if (entry != I64{0} && generation >= I64{1} && generation <= HOST_DESCRIPTOR_GENERATION_MAX) {
+        net_put(entry, I64{24}, generation)
+        updated = (generation << HOST_DESCRIPTOR_INDEX_BITS) | (token & HOST_DESCRIPTOR_INDEX_MASK)
+    }
+    sync_mutex_unlock(host_descriptor_table)
+    updated
+}
+
+// Marks what `token` names closing, waits for active pins to drain, retires
+// or frees the slot, and then unmaps and closes the underlying resource.
 host_descriptor_release: fn(token: I64) {
     sync_mutex_lock(host_descriptor_table)
     entry: host_descriptor_find(token)
@@ -124,17 +180,28 @@ host_descriptor_release: fn(token: I64) {
     ^address: I64{0}
     ^size: I64{0}
     if (entry != I64{0}) {
+        index: token & HOST_DESCRIPTOR_INDEX_MASK
         descriptor = net_word(entry, I64{0})
         address = net_word(entry, I64{8})
         size = net_word(entry, I64{16})
-        net_put(entry, I64{0}, I64{-1})
-        net_put(entry, I64{8}, I64{0})
-        net_put(entry, I64{16}, I64{0})
+        net_put(entry, I64{0}, HOST_DESCRIPTOR_CLOSING)
+        loop net_word(host_descriptor_entry_at(index), I64{32}) > I64{0} {
+            ^_: sync_cond_wait(wrapping(host_descriptor_table + I64{32}), host_descriptor_table, I64{-1})
+        }
+        final_entry: host_descriptor_entry_at(index)
+        next_state: if (net_word(final_entry, I64{24}) >= HOST_DESCRIPTOR_GENERATION_MAX) {
+            HOST_DESCRIPTOR_RETIRED
+        } else {
+            I64{-1}
+        }
+        net_put(final_entry, I64{0}, next_state)
+        net_put(final_entry, I64{8}, I64{0})
+        net_put(final_entry, I64{16}, I64{0})
     }
     sync_mutex_unlock(host_descriptor_table)
     if (address != I64{0}) {
-        // The retired entry owned this mapping of exactly `size` bytes and no
-        // token names it now.
+        // Every pin drained before release proceeded; no token or thread
+        // reaches this mapping now.
         alloc_unmap(address, size)
     }
     // close is not retried: Linux releases the descriptor even when it reports EINTR.
@@ -164,16 +231,17 @@ host_descriptor_range: fn(operation: I64, error: I64) -> I64 {
     requested: host_native_int(limit)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     if (at < I64{0} || requested < I64{1}) { return host_descriptor_range(HOST_IO_OP_READ, error) }
-    descriptor: host_descriptor_number(native)
-    if (descriptor < I64{0}) { return host_descriptor_closed(HOST_IO_OP_READ, error) }
+    pin: host_descriptor_pin(native)
+    if (pin.index < I64{0}) { return host_descriptor_closed(HOST_IO_OP_READ, error) }
     cap: if (requested < HOST_READ_MAX) { requested } else { HOST_READ_MAX }
     bytes: jet_rt_alloc_8(cap)
     ^count: I64{-4}
     loop count == (I64{-4}) {
         // bytes owns cap writable bytes; pread retains no pointer and the
-        // caller's Fd keeps the descriptor open.
-        count = host_sys_pread64(descriptor, bytes, cap, at)
+        // pin keeps the descriptor open until after the syscall returns.
+        count = host_sys_pread64(pin.descriptor, bytes, cap, at)
     }
+    host_descriptor_unpin(pin.index)
     if (count < I64{0}) {
         jet_rt_free_8(bytes, cap)
         return compiler_fs_errno(HOST_IO_OP_READ, I64{0}, -count, error)
@@ -186,11 +254,12 @@ host_descriptor_range: fn(operation: I64, error: I64) -> I64 {
 #Export(c) jet_sys_fd_size_raw: fn(token: I64, output: I64, error: I64) -> I64 {
     native: host_native_int(token)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    descriptor: host_descriptor_number(native)
-    if (descriptor < I64{0}) { return host_descriptor_closed(HOST_IO_OP_READ, error) }
+    pin: host_descriptor_pin(native)
+    if (pin.index < I64{0}) { return host_descriptor_closed(HOST_IO_OP_READ, error) }
     stat: jet_rt_alloc(I64{144}, I64{8})
     ^result: I64{-4}
-    loop result == (I64{-4}) { result = host_sys_fstat(descriptor, stat) }
+    loop result == (I64{-4}) { result = host_sys_fstat(pin.descriptor, stat) }
+    host_descriptor_unpin(pin.index)
     size: net_word(stat, I64{48})
     jet_rt_free(stat, I64{144}, I64{8})
     if (result < I64{0}) { return compiler_fs_errno(HOST_IO_OP_READ, I64{0}, -result, error) }
@@ -203,10 +272,11 @@ host_descriptor_range: fn(operation: I64, error: I64) -> I64 {
 #Export(c) jet_sys_fd_duplicate_raw: fn(token: I64, output: I64, error: I64) -> I64 {
     native: host_native_int(token)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    descriptor: host_descriptor_number(native)
-    if (descriptor < I64{0}) { return host_descriptor_closed(HOST_IO_OP_READ, error) }
+    pin: host_descriptor_pin(native)
+    if (pin.index < I64{0}) { return host_descriptor_closed(HOST_IO_OP_READ, error) }
     ^copied: I64{-4}
-    loop copied == (I64{-4}) { copied = host_sys_fcntl(descriptor, I64{1030}, I64{3}) }
+    loop copied == (I64{-4}) { copied = host_sys_fcntl(pin.descriptor, I64{1030}, I64{3}) }
+    host_descriptor_unpin(pin.index)
     if (copied < I64{0}) { return compiler_fs_errno(HOST_IO_OP_READ, I64{0}, -copied, error) }
     filed: host_descriptor_insert(copied, I64{0}, I64{0})
     if (filed < I64{0}) {
@@ -222,11 +292,12 @@ host_descriptor_range: fn(operation: I64, error: I64) -> I64 {
 #Export(c) jet_sys_fd_process_group_raw: fn(token: I64, output: I64, error: I64) -> I64 {
     native: host_native_int(token)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    descriptor: host_descriptor_number(native)
-    if (descriptor < I64{0}) { return host_descriptor_closed(HOST_IO_OP_READ, error) }
+    pin: host_descriptor_pin(native)
+    if (pin.index < I64{0}) { return host_descriptor_closed(HOST_IO_OP_READ, error) }
     group: jet_rt_alloc(I64{8}, I64{8})
     thread_zero(group, I64{8})
-    result: host_sys_ioctl(descriptor, I64{21519}, group)
+    result: host_sys_ioctl(pin.descriptor, I64{21519}, group)
+    host_descriptor_unpin(pin.index)
     value: net_load_uint(group, I64{4})
     jet_rt_free(group, I64{8}, I64{8})
     if (result < I64{0}) { return compiler_fs_errno(HOST_IO_OP_READ, I64{0}, -result, error) }
@@ -240,15 +311,16 @@ host_descriptor_range: fn(operation: I64, error: I64) -> I64 {
     native: host_native_int(token)
     wanted: host_native_int(group)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    descriptor: host_descriptor_number(native)
-    if (descriptor < I64{0}) { return host_descriptor_closed(HOST_IO_OP_WRITE, error) }
     if (wanted < I64{0} || wanted > I64{2147483647}) {
         return host_descriptor_range(HOST_IO_OP_WRITE, error)
     }
+    pin: host_descriptor_pin(native)
+    if (pin.index < I64{0}) { return host_descriptor_closed(HOST_IO_OP_WRITE, error) }
     cell: jet_rt_alloc(I64{8}, I64{8})
     thread_zero(cell, I64{8})
     net_store_uint(cell, I64{4}, wanted)
-    result: host_sys_ioctl(descriptor, I64{21520}, cell)
+    result: host_sys_ioctl(pin.descriptor, I64{21520}, cell)
+    host_descriptor_unpin(pin.index)
     jet_rt_free(cell, I64{8}, I64{8})
     if (result < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, I64{0}, -result, error) }
     I64{1}
@@ -384,15 +456,22 @@ host_descriptor_wait: fn(descriptor: I64, events: I64, limit: I64) -> I64 {
     wait: host_native_int(timeout)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     if (requested < I64{1}) { return host_descriptor_range(HOST_IO_OP_READ, error) }
-    descriptor: host_descriptor_number(native)
-    if (descriptor < I64{0}) { return host_descriptor_closed(HOST_IO_OP_READ, error) }
-    ready: host_descriptor_wait(descriptor, I64{1}, wait)
-    if (ready < I64{0}) { return compiler_fs_errno(HOST_IO_OP_READ, I64{0}, -ready, error) }
-    if (ready == I64{0}) { return compiler_fs_errno(HOST_IO_OP_READ, I64{0}, I64{110}, error) }
+    pin: host_descriptor_pin(native)
+    if (pin.index < I64{0}) { return host_descriptor_closed(HOST_IO_OP_READ, error) }
+    ready: host_descriptor_wait(pin.descriptor, I64{1}, wait)
+    if (ready < I64{0}) {
+        host_descriptor_unpin(pin.index)
+        return compiler_fs_errno(HOST_IO_OP_READ, I64{0}, -ready, error)
+    }
+    if (ready == I64{0}) {
+        host_descriptor_unpin(pin.index)
+        return compiler_fs_errno(HOST_IO_OP_READ, I64{0}, I64{110}, error)
+    }
     cap: if (requested < HOST_READ_MAX) { requested } else { HOST_READ_MAX }
     bytes: jet_rt_alloc_8(cap)
     ^count: I64{-4}
-    loop count == (I64{-4}) { count = host_sys_read(descriptor, bytes, cap) }
+    loop count == (I64{-4}) { count = host_sys_read(pin.descriptor, bytes, cap) }
+    host_descriptor_unpin(pin.index)
     count = replay_read(bytes, cap, count)
     if (count < I64{0}) {
         jet_rt_free_8(bytes, cap)
@@ -411,20 +490,28 @@ host_descriptor_wait: fn(descriptor: I64, events: I64, limit: I64) -> I64 {
     native: host_native_int(token)
     wait: host_native_int(timeout)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    descriptor: host_descriptor_number(native)
-    if (descriptor < I64{0}) { return host_descriptor_closed(HOST_IO_OP_WRITE, error) }
+    pin: host_descriptor_pin(native)
+    if (pin.index < I64{0}) { return host_descriptor_closed(HOST_IO_OP_WRITE, error) }
     if (length <= I64{0}) {
+        host_descriptor_unpin(pin.index)
         rt_text_store(output, jet_int_owned_from_i64(I64{0}))
         return I64{1}
     }
-    ready: host_descriptor_wait(descriptor, I64{4}, wait)
-    if (ready < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, I64{0}, -ready, error) }
-    if (ready == I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, I64{0}, I64{110}, error) }
+    ready: host_descriptor_wait(pin.descriptor, I64{4}, wait)
+    if (ready < I64{0}) {
+        host_descriptor_unpin(pin.index)
+        return compiler_fs_errno(HOST_IO_OP_WRITE, I64{0}, -ready, error)
+    }
+    if (ready == I64{0}) {
+        host_descriptor_unpin(pin.index)
+        return compiler_fs_errno(HOST_IO_OP_WRITE, I64{0}, I64{110}, error)
+    }
     count: if (length < I64{4096}) { length } else { I64{4096} }
     packed: if (RT_HOST_U8_STRIDE == I64{1}) { data_value } else { jet_rt_alloc(count, I64{8}) }
     if (RT_HOST_U8_STRIDE != I64{1}) { net_copy_packed(data_value, count, packed) }
     ^wrote: I64{-4}
-    loop wrote == (I64{-4}) { wrote = host_sys_write(descriptor, packed, count) }
+    loop wrote == (I64{-4}) { wrote = host_sys_write(pin.descriptor, packed, count) }
+    host_descriptor_unpin(pin.index)
     if (RT_HOST_U8_STRIDE != I64{1}) { jet_rt_free(packed, count, I64{8}) }
     // EAGAIN: another writer filled the pipe since it polled writable.
     if (wrote == I64{-11}) {
@@ -485,32 +572,32 @@ host_descriptor_wait: fn(descriptor: I64, events: I64, limit: I64) -> I64 {
     I64{1}
 }
 
-// The mapping of `token` when offset..offset+count lies inside it, else 0.
-host_shared_span: fn(token: I64, offset: I64, count: I64) -> I64 {
-    out: jet_rt_alloc(I64{24}, I64{8})
-    ^base: I64{0}
-    if host_descriptor_read(token, out) {
-        address: net_word(out, I64{8})
-        size: net_word(out, I64{16})
-        if (address != I64{0} && offset >= I64{0} && count >= I64{0} && offset <= size && count <= size - offset) {
-            base = wrapping(address + offset)
-        }
+// Pins the mapping of `token` when offset..offset+count lies inside it,
+// returning `address = mapping + offset` and `index >= 0`; otherwise unpins
+// and returns `index = -1, address = 0`. Callers must unpin `pin.index` when
+// `pin.index >= 0`.
+host_shared_pin_span: fn(token: I64, offset: I64, count: I64) -> HostDescriptorPin {
+    pin: host_descriptor_pin(token)
+    if (pin.index < I64{0}) { return pin }
+    if (pin.address != I64{0} && offset >= I64{0} && count >= I64{0} && offset <= pin.size && count <= pin.size - offset) {
+        return HostDescriptorPin{index: pin.index, descriptor: pin.descriptor, address: wrapping(pin.address + offset), size: pin.size}
     }
-    jet_rt_free(out, I64{24}, I64{8})
-    base
+    host_descriptor_unpin(pin.index)
+    HostDescriptorPin{index: I64{-1}, descriptor: I64{-1}, address: I64{0}, size: I64{0}}
 }
 
 #Export(c) jet_sys_shared_write_raw: fn(token: I64, offset: I64, data_value: I64, length: I64, error: I64) -> I64 {
     native: host_native_int(token)
     at: host_native_int(offset)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    base: host_shared_span(native, at, length)
-    if (base == I64{0}) { return host_descriptor_range(HOST_IO_OP_WRITE, error) }
+    pin: host_shared_pin_span(native, at, length)
+    if (pin.index < I64{0}) { return host_descriptor_range(HOST_IO_OP_WRITE, error) }
     if (length > I64{0}) {
-        if (RT_HOST_U8_STRIDE == I64{1}) { rt_text_bytes_copy(base, data_value, length) } else {
-            net_copy_packed(data_value, length, base)
+        if (RT_HOST_U8_STRIDE == I64{1}) { rt_text_bytes_copy(pin.address, data_value, length) } else {
+            net_copy_packed(data_value, length, pin.address)
         }
     }
+    host_descriptor_unpin(pin.index)
     I64{1}
 }
 
@@ -539,15 +626,17 @@ host_shared_span: fn(token: I64, offset: I64, count: I64) -> I64 {
     if (width == I64{0} || height == I64{0}) { return I64{1} }
     end: (y + height) * row_bytes
     if (end > length) { return host_descriptor_range(HOST_IO_OP_WRITE, error) }
-    base: host_shared_span(native, at, end)
-    if (base == I64{0}) { return host_descriptor_range(HOST_IO_OP_WRITE, error) }
+    pin: host_shared_pin_span(native, at, end)
+    if (pin.index < I64{0}) { return host_descriptor_range(HOST_IO_OP_WRITE, error) }
+    base: pin.address
     span: width * I64{4}
     ^row: y
     loop row < y + height {
         start: row * row_bytes + x * I64{4}
         ^index: I64{0}
-        // host_shared_span proved `end` bytes from `base` lie inside the live
-        // mapping and end <= length bounds data's packed bytes; start + span <= end.
+        // host_shared_pin_span proved `end` bytes from `base` lie inside the
+        // pinned mapping and end <= length bounds data's packed bytes;
+        // start + span <= end.
         loop wrapping(index + I64{8}) <= span {
             rt_text_store(wrapping(base + start + index), host_pixels_padded(rt_text_word(wrapping(data_value + start + index)), layout))
             index += I64{8}
@@ -557,6 +646,7 @@ host_shared_span: fn(token: I64, offset: I64, count: I64) -> I64 {
         }
         row += I64{1}
     }
+    host_descriptor_unpin(pin.index)
     I64{1}
 }
 
@@ -577,15 +667,17 @@ host_pixels_padded: fn(pair: I64, layout: I64) -> I64 {
     at: host_native_int(offset)
     total: host_native_int(count)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    base: host_shared_span(native, at, total)
-    if (base == I64{0}) { return host_descriptor_range(HOST_IO_OP_READ, error) }
+    pin: host_shared_pin_span(native, at, total)
+    if (pin.index < I64{0}) { return host_descriptor_range(HOST_IO_OP_READ, error) }
     if (total == I64{0}) {
+        host_descriptor_unpin(pin.index)
         rt_text_store(output, I64{0})
         rt_text_store(length, I64{0})
         return I64{1}
     }
     bytes: jet_rt_alloc_8(total)
-    rt_text_bytes_copy(bytes, base, total)
+    rt_text_bytes_copy(bytes, pin.address, total)
+    host_descriptor_unpin(pin.index)
     compiler_fs_bytes_take(bytes, total, total, output, length)
     I64{1}
 }
@@ -601,26 +693,30 @@ host_pixels_padded: fn(pair: I64, layout: I64) -> I64 {
     if (total < I64{0} || total > HOST_SHARED_MAX) {
         return host_descriptor_range(HOST_IO_OP_WRITE, error)
     }
-    base: host_shared_span(native, at, total * I64{4})
-    if (base == I64{0}) { return host_descriptor_range(HOST_IO_OP_WRITE, error) }
+    pin: host_shared_pin_span(native, at, total * I64{4})
+    if (pin.index < I64{0}) { return host_descriptor_range(HOST_IO_OP_WRITE, error) }
+    base: pin.address
     pair: pixel | pixel << I64{32}
     ^index: I64{0}
-    // host_shared_span proved count * 4 bytes from `base` lie inside the live
-    // mapping.
+    // host_shared_pin_span proved count * 4 bytes from `base` lie inside the
+    // pinned mapping.
     loop wrapping(index + I64{2}) <= total {
         rt_text_store(wrapping(base + index * I64{4}), pair)
         index += I64{2}
     }
     if (index < total) { net_store_uint(wrapping(base + index * I64{4}), I64{4}, pixel) }
+    host_descriptor_unpin(pin.index)
     I64{1}
 }
 
-// The address of the 8-byte word at `offset` of `token`'s mapping when
-// `offset` is a multiple of 8 and the word lies inside it, else 0. The
+// Pins the 8-byte word at `offset` of `token`'s mapping when `offset` is a
+// multiple of 8 and the word lies inside it, else returns `index = -1`. The
 // mapping is page-aligned, so the word is aligned for the atomic mappings.
-host_shared_word: fn(token: I64, offset: I64) -> I64 {
-    if (offset & I64{7} != I64{0}) { return I64{0} }
-    host_shared_span(token, offset, I64{8})
+host_shared_pin_word: fn(token: I64, offset: I64) -> HostDescriptorPin {
+    if (offset & I64{7} != I64{0}) {
+        return HostDescriptorPin{index: I64{-1}, descriptor: I64{-1}, address: I64{0}, size: I64{0}}
+    }
+    host_shared_pin_span(token, offset, I64{8})
 }
 
 // The SeqCst atomic accesses to one word of shared memory, in the same
@@ -631,9 +727,11 @@ host_shared_word: fn(token: I64, offset: I64) -> I64 {
     native: host_native_int(token)
     at: host_native_int(offset)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    place: host_shared_word(native, at)
-    if (place == I64{0}) { return host_descriptor_range(HOST_IO_OP_READ, error) }
-    rt_text_store(output, jet_int_owned_from_i64(atomic_word_load(place)))
+    pin: host_shared_pin_word(native, at)
+    if (pin.index < I64{0}) { return host_descriptor_range(HOST_IO_OP_READ, error) }
+    loaded: atomic_word_load(pin.address)
+    host_descriptor_unpin(pin.index)
+    rt_text_store(output, jet_int_owned_from_i64(loaded))
     I64{1}
 }
 
@@ -642,9 +740,10 @@ host_shared_word: fn(token: I64, offset: I64) -> I64 {
     at: host_native_int(offset)
     word: host_native_int(value)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    place: host_shared_word(native, at)
-    if (place == I64{0}) { return host_descriptor_range(HOST_IO_OP_WRITE, error) }
-    atomic_word_store(place, word)
+    pin: host_shared_pin_word(native, at)
+    if (pin.index < I64{0}) { return host_descriptor_range(HOST_IO_OP_WRITE, error) }
+    atomic_word_store(pin.address, word)
+    host_descriptor_unpin(pin.index)
     I64{1}
 }
 
@@ -655,9 +754,10 @@ host_shared_word: fn(token: I64, offset: I64) -> I64 {
     old: host_native_int(expected)
     fresh: host_native_int(replacement)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    place: host_shared_word(native, at)
-    if (place == I64{0}) { return host_descriptor_range(HOST_IO_OP_WRITE, error) }
-    swapped: if atomic_word_cas(place, old, fresh) { I64{1} } else { I64{0} }
+    pin: host_shared_pin_word(native, at)
+    if (pin.index < I64{0}) { return host_descriptor_range(HOST_IO_OP_WRITE, error) }
+    swapped: if atomic_word_cas(pin.address, old, fresh) { I64{1} } else { I64{0} }
+    host_descriptor_unpin(pin.index)
     rt_text_store(output, jet_int_owned_from_i64(swapped))
     I64{1}
 }

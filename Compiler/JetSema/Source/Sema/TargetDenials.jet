@@ -43,6 +43,7 @@ use jet_foundation.[
     jet_target_machine_use_from_core_apis,
     jet_target_machine_validate,
     jet_target_allocator_provides_heap,
+    jet_target_environment_identity,
     jet_target_hosted_effects,
     jet_target_max_runtime_layer,
     jet_target_validate_mmio,
@@ -62,9 +63,13 @@ use jet_foundation.[
 
 sema_target_denial_check: fn(modules: [SemaGraphModuleResult], graph: SemaRegistrationGraph, diagnostics: ^[Diagnostic]) {
     denied: jet_target_machine_denied_effects(graph.target_machine)
-    if denied.len() == 0 {
+    web: jet_target_environment_identity(graph.target_machine) == "browser"
+    if denied.len() == 0 && !web {
         return
     }
+    ^walk_row: [String]{}
+    loop effect_name in denied { walk_row.push(effect_name) }
+    if web { walk_row.push("Secret.Expert") }
     // Each checked function by key: its module result and its row there. A
     // key's row in `slots` is its first function's.
     ^slot_names: name_column_table()
@@ -96,7 +101,7 @@ sema_target_denial_check: fn(modules: [SemaGraphModuleResult], graph: SemaRegist
         row: reached_rows[at]
         at += 1
         effects: modules[module_index].functions[row].effects
-        if sema_effect_covered(effects.solved, denied).len() == 0 { skip }
+        if sema_effect_covered(effects.solved, walk_row).len() == 0 { skip }
         loop edge in effects.call_edges {
             next_slot: name_column_get(slot_names, slot_rows, edge) ?? skip
             if seen[next_slot] { skip }
@@ -118,9 +123,10 @@ sema_target_denial_check: fn(modules: [SemaGraphModuleResult], graph: SemaRegist
         row: reached_rows[reached_index]
         function: modules[module_index].functions[row]
         if module_is_core(function.module_identity) { skip }
-        if sema_effect_covered(function.effects.solved, denied).len() == 0 { skip }
+        if sema_effect_covered(function.effects.solved, walk_row).len() == 0 { skip }
         ^found: [Diagnostic]{}
         ^reported: ([loop _ in 0..<denied.len() { false }])
+        ^reported_reveal: false
         loop site in function.effects.direct_spans {
             denial_index: sema_target_denied_by_index(site.name, denied) ?? skip
             if reported[denial_index] { skip }
@@ -135,6 +141,10 @@ sema_target_denial_check: fn(modules: [SemaGraphModuleResult], graph: SemaRegist
             callee_function: modules[slots[callee_slot].module_index].functions[slots[callee_slot].row]
             // A call into a program function reports inside that function.
             if !module_is_core(callee_function.module_identity) { skip }
+            if web && !reported_reveal && callee_function.module_name == "core.crypto.expert" && callee_function.name == "reveal" {
+                reported_reveal = true
+                found.push(sema_credential_reveal_on_web_diagnostic(function.name, target, call.span))
+            }
             loop effect_name in callee_function.effects.solved {
                 denial_index: sema_target_denied_by_index(effect_name, denied) ?? skip
                 if reported[denial_index] { skip }
@@ -438,6 +448,12 @@ sema_target_denied_by_index: fn(effect_name: String, denied: [String]) -> Int? {
 
 sema_target_denied_diagnostic: fn(function: String, denied: String, target: String, span: Span) -> Diagnostic {
     sema_error("E1123", span, "`{function}` uses `{denied}`, which target `{target}` denies", "an artifact built for `{target}` gets only the services that machine provides, and it lacks the one `{denied}` needs", "keep the `{denied}` work out of the code this entry reaches, or build the entry for a target that provides `{denied}`")
+}
+
+// The one call that lends raw key bytes out of a `Secret`. A web build has no
+// Browser or Response sink for `#Credential` yet, so it refuses the call.
+sema_credential_reveal_on_web_diagnostic: fn(function: String, target: String, span: Span) -> Diagnostic {
+    sema_error("E2729", span, "`{function}` reveals raw key bytes, which a web build for `{target}` refuses", "revealed key bytes are a `#Credential` view, and a web build cannot yet stop that view reaching the page or a response", "keep the key in its `Secret` and use `core.crypto` on web, or reveal it only in a native or WASI build")
 }
 
 // On a machine with no OS: each Core operation a program module uses (its

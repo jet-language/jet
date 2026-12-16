@@ -5,6 +5,156 @@ wait_cycle_test_require: fn(ok: Bool) {
     if !ok { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
+wait_cycle_test_clear_delivered: fn(control: I64) {
+    record: sync_load(wrapping(control + I64{184}))
+    lock: wait_cycle_lock()
+    sync_mutex_lock(lock)
+    sync_store(wrapping(control + I64{184}), I64{0})
+    sync_mutex_unlock(lock)
+    if (record != I64{0}) { wait_cycle_release(record) }
+}
+
+// Exercises full-channel send (receiver ledger handover + WAIT_CYCLE_SEND),
+// timerless select (WAIT_CYCLE_SELECT), read-permit holder, queued writer,
+// Condition reacquire (WAIT_CYCLE_REACQUIRE), and transaction commit
+// (WAIT_CYCLE_COMMIT) under the real scheduler root.
+wait_cycle_test_extended: fn(main: I64, save: I64) {
+    // 1. Full-channel send: bounded capacity-1 channel filled; main blocks on
+    // WAIT_CYCLE_SEND while a handed Receiver is dropped by another task, then
+    // re-arms and finds itself the only Receiver holder left.
+    endpoints: jet_rt_alloc(I64{16}, I64{8})
+    cap_one: jet_int_owned_from_i64(I64{1})
+    jet_rt_native_channel(I64{1}, cap_one, endpoints, wrapping(endpoints + I64{8}))
+    jet_rt_int_drop(cap_one)
+    tx: sync_load(endpoints)
+    rx: sync_load(wrapping(endpoints + I64{8}))
+    sync_mutex_lock(tx)
+    sync_store(wrapping(tx + I64{16}), I64{1})
+    sync_mutex_unlock(tx)
+    handed_rx: jet_rt_native_receiver_clone(rx)
+    jet_rt_native_receiver_pass(handed_rx)
+    slot: sync_park_new()
+    node: channel_wait_new(slot)
+    sync_mutex_lock(tx)
+    channel_wait_add(tx, node, true)
+    sync_mutex_unlock(tx)
+    wait_cycle_note(main, WAIT_CYCLE_SEND, tx)
+    wait_cycle_test_require(wait_cycle_arm(main, slot))
+    wait_cycle_test_require(!wait_cycle_delivered(main))
+    task: scheduler_control_new()
+    scheduler_control_enter(task, save)
+    jet_rt_native_receiver_take(handed_rx)
+    jet_rt_native_receiver_drop(handed_rx)
+    scheduler_control_leave(save)
+    scheduler_control_drop(task)
+    wait_cycle_test_require(sync_load(wrapping(node + I64{16})) == I64{2})
+    wait_cycle_disarm(main)
+    wait_cycle_test_require(wait_cycle_arm(main, slot))
+    wait_cycle_test_require(wait_cycle_delivered(main))
+    wait_cycle_disarm(main)
+    wait_cycle_test_clear_delivered(main)
+    wait_cycle_note(main, I64{0}, I64{0})
+    sync_mutex_lock(tx)
+    sync_store(wrapping(tx + I64{16}), I64{0})
+    sync_mutex_unlock(tx)
+
+    // 2. Timerless select: main holds the only Sender for both channels in
+    // `select_target`, so WAIT_CYCLE_SELECT closes a cycle of 1.
+    endpoints2: jet_rt_alloc(I64{16}, I64{8})
+    jet_rt_native_channel(I64{0}, I64{0}, endpoints2, wrapping(endpoints2 + I64{8}))
+    tx2: sync_load(endpoints2)
+    rx2: sync_load(wrapping(endpoints2 + I64{8}))
+    recv_arr: jet_rt_alloc(I64{16}, I64{8})
+    sync_store(recv_arr, rx)
+    sync_store(wrapping(recv_arr + I64{8}), rx2)
+    select_target: jet_rt_alloc(I64{16}, I64{8})
+    sync_store(select_target, I64{2})
+    sync_store(wrapping(select_target + I64{8}), recv_arr)
+    wait_cycle_note(main, WAIT_CYCLE_SELECT, select_target)
+    wait_cycle_test_require(wait_cycle_arm(main, slot))
+    wait_cycle_test_require(wait_cycle_delivered(main))
+    wait_cycle_disarm(main)
+    wait_cycle_test_clear_delivered(main)
+    wait_cycle_note(main, I64{0}, I64{0})
+    jet_rt_free(select_target, I64{16}, I64{8})
+    jet_rt_free(recv_arr, I64{16}, I64{8})
+    jet_rt_native_sender_drop(tx2)
+    jet_rt_native_receiver_drop(rx2)
+    jet_rt_free(endpoints2, I64{16}, I64{8})
+    jet_rt_free(node, I64{24}, I64{8})
+    jet_rt_native_sender_drop(tx)
+    jet_rt_native_receiver_drop(rx)
+    jet_rt_free(endpoints, I64{16}, I64{8})
+
+    // 3. Shared read-permit holder, REACQUIRE, and COMMIT.
+    cell_a: jet_rt_alloc(I64{64}, I64{8})
+    cell_b: jet_rt_alloc(I64{64}, I64{8})
+    thread_zero(cell_a, I64{64})
+    thread_zero(cell_b, I64{64})
+    peer: scheduler_control_new()
+    wait_cycle_read_hold_add(peer, cell_a)
+    sync_store(wrapping(cell_a + I64{24}), I64{1})
+    scheduler_control_retain(main)
+    sync_store(wrapping(cell_b + I64{32}), main)
+    wait_cycle_note(peer, WAIT_CYCLE_EDIT, cell_b)
+    wait_cycle_test_require(wait_cycle_arm(peer, I64{1}))
+    wait_cycle_test_require(!wait_cycle_delivered(peer))
+    wait_cycle_note(main, WAIT_CYCLE_EDIT, cell_a)
+    wait_cycle_test_require(wait_cycle_arm(main, I64{1}))
+    wait_cycle_test_require(wait_cycle_delivered(main))
+    wait_cycle_test_require(wait_cycle_delivered(peer))
+    wait_cycle_disarm(main)
+    wait_cycle_disarm(peer)
+    wait_cycle_test_clear_delivered(main)
+    wait_cycle_test_clear_delivered(peer)
+
+    wait_cycle_test_require(wait_cycle_arm(peer, I64{1}))
+    wait_cycle_note(main, WAIT_CYCLE_REACQUIRE, cell_a)
+    wait_cycle_test_require(wait_cycle_arm(main, I64{1}))
+    wait_cycle_test_require(wait_cycle_delivered(main))
+    wait_cycle_disarm(main)
+    wait_cycle_disarm(peer)
+    wait_cycle_test_clear_delivered(main)
+    wait_cycle_test_clear_delivered(peer)
+
+    wait_cycle_test_require(wait_cycle_arm(peer, I64{1}))
+    wait_cycle_note(main, WAIT_CYCLE_COMMIT, cell_a)
+    wait_cycle_test_require(wait_cycle_arm(main, I64{1}))
+    wait_cycle_test_require(wait_cycle_delivered(main))
+    wait_cycle_disarm(main)
+    wait_cycle_disarm(peer)
+    wait_cycle_test_clear_delivered(main)
+    wait_cycle_test_clear_delivered(peer)
+    wait_cycle_read_hold_remove(peer, cell_a)
+    sync_store(wrapping(cell_a + I64{24}), I64{0})
+
+    // 4. Queued writer: peer is a queued writer on cell_a (`writers_waiting=1`)
+    // waiting on main's read permit, while main blocks to READ cell_a behind
+    // peer's queued write.
+    sync_store(wrapping(cell_b + I64{32}), I64{0})
+    scheduler_control_drop(main)
+    wait_cycle_read_hold_add(main, cell_a)
+    sync_store(wrapping(cell_a + I64{24}), I64{1})
+    sync_store(wrapping(cell_a + I64{40}), I64{1})
+    wait_cycle_note(peer, WAIT_CYCLE_EDIT, cell_a)
+    wait_cycle_test_require(wait_cycle_arm(peer, I64{1}))
+    wait_cycle_note(main, WAIT_CYCLE_READ, cell_a)
+    wait_cycle_test_require(wait_cycle_arm(main, I64{1}))
+    wait_cycle_test_require(wait_cycle_delivered(main))
+    wait_cycle_test_require(wait_cycle_delivered(peer))
+    wait_cycle_disarm(main)
+    wait_cycle_disarm(peer)
+    wait_cycle_test_clear_delivered(main)
+    wait_cycle_test_clear_delivered(peer)
+    wait_cycle_read_hold_remove(main, cell_a)
+    wait_cycle_note(main, I64{0}, I64{0})
+    wait_cycle_note(peer, I64{0}, I64{0})
+    scheduler_control_drop(peer)
+    jet_rt_free(cell_a, I64{64}, I64{8})
+    jet_rt_free(cell_b, I64{64}, I64{8})
+    sync_park_drop(slot)
+}
+
 // A task canceled before its body ran holds the Sender its spawner handed it
 // until its release takes and drops it, which can come after the main task
 // blocked on the channel. That drop ends the task's ledger row, so it wakes
@@ -52,123 +202,25 @@ wait_cycle_tests: fn() {
     record: sync_load(wrapping(main + I64{184}))
     wait_cycle_test_require(sync_load(wrapping(record + I64{8})) == I64{1} && sync_load(wait_cycle_entry(record, I64{0})) == main)
     wait_cycle_disarm(main)
-    lock: wait_cycle_lock()
-    sync_mutex_lock(lock)
-    sync_store(wrapping(main + I64{184}), I64{0})
-    sync_mutex_unlock(lock)
-    wait_cycle_release(record)
+    wait_cycle_test_clear_delivered(main)
     wait_cycle_note(main, I64{0}, I64{0})
     jet_rt_free(node, I64{24}, I64{8})
     sync_park_drop(slot)
     jet_rt_native_sender_drop(tx)
     jet_rt_native_receiver_drop(rx)
     jet_rt_free(endpoints, I64{16}, I64{8})
+    wait_cycle_test_extended(main, save)
+    wait_cycle_test_stm_gate(main, save)
     jet_rt_free(save, I64{32}, I64{8})
-    wait_cycle_test_read_permit()
-    wait_cycle_test_full_send()
-    wait_cycle_test_select()
-    wait_cycle_test_stm_gate()
 }
 
-wait_cycle_test_clear_record: fn(control: I64) {
-    record: sync_load(wrapping(control + I64{184}))
-    wait_cycle_disarm(control)
-    lock: wait_cycle_lock()
-    sync_mutex_lock(lock)
-    sync_store(wrapping(control + I64{184}), I64{0})
-    sync_mutex_unlock(lock)
-    if (record != I64{0}) { wait_cycle_release(record) }
-    wait_cycle_note(control, I64{0}, I64{0})
-}
-
-wait_cycle_test_word_meta: fn() -> I64 {
+wait_cycle_test_stm_gate: fn(main: I64, save: I64) {
+    other: scheduler_control_new()
+    slot: jet_rt_alloc(I64{8}, I64{8})
+    sync_store(slot, I64{1})
     meta: jet_rt_alloc(I64{72}, I64{8})
     thread_zero(meta, I64{72})
     sync_store(meta, I64{8})
-    meta
-}
-
-// Blind spot 1: read permits — an edit waiter blocked on a read permit held by
-// an armed task closes a cycle through shared_readers.
-wait_cycle_test_read_permit: fn() {
-    main: scheduler_control_current()
-    slot: jet_rt_alloc(I64{8}, I64{8})
-    sync_store(slot, I64{7})
-    meta: wait_cycle_test_word_meta()
-    cell: jet_rt_native_shared_new(slot, meta, I64{0})
-    coll_meta_drop(meta)
-    jet_rt_free(slot, I64{8}, I64{8})
-    shared_acquire(cell, false)
-    wait_cycle_note(main, WAIT_CYCLE_EDIT, cell)
-    wait_cycle_test_require(wait_cycle_arm(main, I64{1}))
-    wait_cycle_test_require(wait_cycle_delivered(main))
-    wait_cycle_test_clear_record(main)
-    shared_release(cell, false)
-    jet_rt_native_shared_drop(cell)
-}
-
-// Blind spot 2: full-channel send — a sender waiting on a full bounded channel
-// whose only receiver is held by an armed task closes a cycle through channel_receivers.
-wait_cycle_test_full_send: fn() {
-    main: scheduler_control_current()
-    endpoints: jet_rt_alloc(I64{16}, I64{8})
-    one: jet_int_owned_from_i64(I64{1})
-    jet_rt_native_channel(I64{1}, one, endpoints, wrapping(endpoints + I64{8}))
-    jet_rt_int_drop(one)
-    tx: sync_load(endpoints)
-    rx: sync_load(wrapping(endpoints + I64{8}))
-    payload: jet_rt_alloc(I64{8}, I64{8})
-    sync_store(payload, I64{99})
-    meta: wait_cycle_test_word_meta()
-    wait_cycle_test_require(jet_rt_native_sender_try_send(tx, payload, meta) == I64{1})
-    coll_meta_drop(meta)
-    jet_rt_free(payload, I64{8}, I64{8})
-    park: sync_park_new()
-    wait_cycle_note(main, WAIT_CYCLE_SEND, tx)
-    wait_cycle_test_require(wait_cycle_arm(main, park))
-    wait_cycle_test_require(wait_cycle_delivered(main))
-    wait_cycle_test_clear_record(main)
-    sync_park_drop(park)
-    jet_rt_native_sender_drop(tx)
-    jet_rt_native_receiver_drop(rx)
-    jet_rt_free(endpoints, I64{16}, I64{8})
-}
-
-// Blind spot 3: select — a select waiting on channels whose only senders are
-// held by armed tasks closes a cycle through WAIT_CYCLE_SELECT.
-wait_cycle_test_select: fn() {
-    main: scheduler_control_current()
-    endpoints: jet_rt_alloc(I64{16}, I64{8})
-    jet_rt_native_channel(I64{0}, I64{0}, endpoints, wrapping(endpoints + I64{8}))
-    tx: sync_load(endpoints)
-    rx: sync_load(wrapping(endpoints + I64{8}))
-    recvs: jet_rt_alloc(I64{8}, I64{8})
-    sync_store(recvs, rx)
-    target: jet_rt_alloc(I64{16}, I64{8})
-    sync_store(target, I64{1})
-    sync_store(wrapping(target + I64{8}), recvs)
-    park: sync_park_new()
-    wait_cycle_note(main, WAIT_CYCLE_SELECT, target)
-    wait_cycle_test_require(wait_cycle_arm(main, park))
-    wait_cycle_test_require(wait_cycle_delivered(main))
-    wait_cycle_test_clear_record(main)
-    sync_park_drop(park)
-    jet_rt_free(target, I64{16}, I64{8})
-    jet_rt_free(recvs, I64{8}, I64{8})
-    jet_rt_native_sender_drop(tx)
-    jet_rt_native_receiver_drop(rx)
-    jet_rt_free(endpoints, I64{16}, I64{8})
-}
-
-// Blind spot 5: #Transact gate — a waiter blocked on stm_root follows the gate
-// owner's control to detect a cycle.
-wait_cycle_test_stm_gate: fn() {
-    main: scheduler_control_current()
-    other: scheduler_control_new()
-    save: jet_rt_alloc(I64{32}, I64{8})
-    slot: jet_rt_alloc(I64{8}, I64{8})
-    sync_store(slot, I64{1})
-    meta: wait_cycle_test_word_meta()
     cell: jet_rt_native_shared_new(slot, meta, I64{0})
     coll_meta_drop(meta)
     jet_rt_free(slot, I64{8}, I64{8})
@@ -185,8 +237,12 @@ wait_cycle_test_stm_gate: fn() {
     wait_cycle_test_require(wait_cycle_arm(main, I64{1}))
     wait_cycle_test_require(wait_cycle_delivered(main))
     wait_cycle_test_require(wait_cycle_delivered(other))
-    wait_cycle_test_clear_record(main)
-    wait_cycle_test_clear_record(other)
+    wait_cycle_disarm(main)
+    wait_cycle_test_clear_delivered(main)
+    wait_cycle_note(main, I64{0}, I64{0})
+    wait_cycle_disarm(other)
+    wait_cycle_test_clear_delivered(other)
+    wait_cycle_note(other, I64{0}, I64{0})
     sync_mutex_lock(stm_root)
     owner: sync_swap(wrapping(stm_root + I64{32}), I64{0})
     sync_mutex_unlock(stm_root)
@@ -194,5 +250,4 @@ wait_cycle_test_stm_gate: fn() {
     shared_release(cell, true)
     jet_rt_native_shared_drop(cell)
     scheduler_control_drop(other)
-    jet_rt_free(save, I64{32}, I64{8})
 }

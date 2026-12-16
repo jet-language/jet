@@ -1033,6 +1033,152 @@ function sectionReader(section) {
   return { leb, text };
 }
 
+// Jet-owned JavaScript handle table: tracks every JS object handle that Jet
+// owns across the WASM/JS boundary (kept files/folders, active sensors, host
+// timers, or explicit handles). Objects kept alive solely by JavaScript are
+// not Jet allocations and never enter this table.
+class JetHandleTable {
+  constructor() {
+    this.nextId = 1;
+    this.entries = new Map();
+    this.doubleReleases = [];
+  }
+
+  acquire(kind, value, site = "") {
+    const id = this.nextId++;
+    this.entries.set(id, { id, kind, value, site });
+    return id;
+  }
+
+  get(id) {
+    return this.entries.get(id)?.value ?? null;
+  }
+
+  has(id) {
+    return this.entries.has(id);
+  }
+
+  release(id) {
+    if (!this.entries.has(id)) {
+      this.doubleReleases.push(id);
+      return false;
+    }
+    this.entries.delete(id);
+    return true;
+  }
+
+  live() {
+    const out = [];
+    for (const entry of this.entries.values()) {
+      out.push({ id: entry.id, kind: entry.kind, site: entry.site });
+    }
+    return out;
+  }
+
+  clear() {
+    this.entries.clear();
+  }
+}
+
+// Unified web leak witness: counts live linear-memory allocations plus
+// Jet-owned JS handles in JetHandleTable. Inactive (zero overhead) in plain
+// and release web builds; enabled when `checked_alloc` or JET_CHECKED_ALLOC=1
+// is set.
+class JetWebLeakWitness {
+  constructor(enabled) {
+    this.enabled = enabled;
+    this.blocks = new Map();
+    this.doubleFrees = [];
+  }
+
+  firstFrame(traceFn) {
+    try {
+      const text = traceFn?.() ?? "";
+      const line = text.split("\n")[0] ?? "";
+      return line.replaceAll("\t", ":");
+    } catch {
+      return "";
+    }
+  }
+
+  wrapRuntime(rt, traceFn) {
+    if (!this.enabled) return rt;
+    const witness = this;
+    const wrapped = { ...rt };
+    const trackAlloc = (name) => {
+      if (typeof rt[name] !== "function") return;
+      wrapped[name] = (size, align) => {
+        const ptr = rt[name](size, align);
+        if (ptr !== 0n) {
+          witness.blocks.set(ptr, { size: Number(size), site: witness.firstFrame(traceFn) });
+        }
+        return ptr;
+      };
+    };
+    trackAlloc("jet_rt_alloc");
+    trackAlloc("jet_rt_alloc_zeroed");
+    trackAlloc("jet_rt_alloc_aligned");
+    if (typeof rt.jet_rt_realloc === "function") {
+      wrapped.jet_rt_realloc = (ptr, oldSize, newSize, align) => {
+        const next = rt.jet_rt_realloc(ptr, oldSize, newSize, align);
+        if (ptr !== 0n) witness.blocks.delete(ptr);
+        if (next !== 0n) {
+          witness.blocks.set(next, { size: Number(newSize), site: witness.firstFrame(traceFn) });
+        }
+        return next;
+      };
+    }
+    if (typeof rt.jet_rt_free === "function") {
+      wrapped.jet_rt_free = (ptr, size, align) => {
+        if (ptr !== 0n) {
+          if (witness.blocks.has(ptr)) witness.blocks.delete(ptr);
+        }
+        return rt.jet_rt_free(ptr, size, align);
+      };
+    }
+    // Under the web leak witness, entry return never skips freeing memory-only
+    // allocations so the exit check observes every unreached block.
+    if (typeof rt.jet_rt_process_entry_return === "function") {
+      wrapped.jet_rt_process_entry_return = () => {};
+    }
+    return wrapped;
+  }
+
+  record(jsHandles) {
+    let liveBytes = 0;
+    const blocks = [];
+    for (const [ptr, info] of this.blocks.entries()) {
+      liveBytes += info.size;
+      blocks.push({ ptr: ptr.toString(), size: info.size, site: info.site });
+    }
+    const handles = jsHandles.live();
+    return {
+      enabled: this.enabled,
+      liveBlocks: blocks.length,
+      liveBytes,
+      liveJsHandles: handles.length,
+      doubleFrees: this.doubleFrees.length + jsHandles.doubleReleases.length,
+      blocks,
+      jsHandles: handles,
+    };
+  }
+
+  formatReport(rec) {
+    const lines = [
+      "jet web leak witness: " + rec.liveBlocks + " live allocation" + (rec.liveBlocks === 1 ? "" : "s") +
+        " (" + rec.liveBytes + " bytes), " + rec.liveJsHandles + " live js handle" + (rec.liveJsHandles === 1 ? "" : "s") +
+        (rec.doubleFrees > 0 ? ", " + rec.doubleFrees + " double release" + (rec.doubleFrees === 1 ? "" : "s") : ""),
+    ];
+    for (const block of rec.blocks.slice(0, 16)) {
+      lines.push("  live block " + block.ptr + " (" + block.size + " bytes)" + (block.site ? " at " + block.site : ""));
+    }
+    for (const handle of rec.jsHandles.slice(0, 16)) {
+      lines.push("  live js handle #" + handle.id + " (" + handle.kind + ")" + (handle.site ? " at " + handle.site : ""));
+    }
+    return lines.join("\n");
+  }
+}
+
 class Host {
   constructor(manifest) {
     this.runtime = manifest.partitions?.find((partition) => partition.name === "runtime");
@@ -1052,6 +1198,9 @@ class Host {
     // (clone) says why before the runtime stops with E3001.
     this.threadsRefused = false;
     this.files = new Map();
+    this.jsHandles = new JetHandleTable();
+    this.witness = new JetWebLeakWitness(Boolean(manifest.checked_alloc || nodeProcess?.env?.JET_CHECKED_ALLOC === "1" || globalThis.JET_CHECKED_ALLOC === "1"));
+    this.lastWitness = null;
     this.lines = ["", "", ""];
     this.outcome = null;
     // Without JSPI, the running entry would wait (waitableCall) but can't.
@@ -1100,7 +1249,8 @@ class Host {
       globalThis.jetUiProvider = defaultUiProvider(globalThis.document, (slot, before) => host.click(slot, before));
     }
     host.rt = (await host.instantiate(new URL(host.runtime.module, base), {}, binding?.runtimeIdentity)).instance.exports;
-    const app = await host.instantiate(url, { rt: host.rt }, binding?.artifactIdentity);
+    const rtForApp = host.witness.wrapRuntime(host.rt, () => host.trace());
+    const app = await host.instantiate(url, { rt: rtForApp }, binding?.artifactIdentity);
     host.app = app.instance.exports;
     host.appModule = app.module;
     host.appUrl = url;
@@ -1324,9 +1474,17 @@ class Host {
   run() {
     return this.turn(async () => {
       if (this.outcome !== null) return;
-      const status = Number(BigInt.asIntN(32, await this.waitableCall(this.app.jet_export_run))) & 255;
+      let status = Number(BigInt.asIntN(32, await this.waitableCall(this.app.jet_export_run))) & 255;
       this.rt.jet_web_fini();
       this.flushLines();
+      if (this.witness.enabled) {
+        const rec = this.witness.record(this.jsHandles);
+        this.lastWitness = rec;
+        if (status === 0 && (rec.liveBlocks > 0 || rec.liveJsHandles > 0 || rec.doubleFrees > 0)) {
+          console.error(this.witness.formatReport(rec));
+          status = TRAP_STATUS;
+        }
+      }
       this.outcome = status;
       if (status !== 0) this.end();
       if (status === 0) await this.show();
@@ -2547,6 +2705,15 @@ export function takeWasmError(exports) {
   const status = host.outcome;
   if (status === null) return null;
   return status === 0 ? { tag: "Ok" } : { tag: "Err", status, error: host.error ?? null };
+}
+
+// The web leak witness record for `exports` (linear memory allocations plus
+// Jet-owned JS handles in the handle table). Test harnesses read this record;
+// there is no public Jet live-allocation counter.
+export function readWebWitness(exports) {
+  const host = hosts.get(exports);
+  if (!host) throw new JetHostAbiError("readWebWitness needs the exports instantiateWasm returned");
+  return host.lastWitness ?? host.witness.record(host.jsHandles);
 }
 
 function processArguments() {

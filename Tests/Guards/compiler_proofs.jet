@@ -1,0 +1,107 @@
+// Compiler-proof source invariants over the self-hosted Jet Compiler/ tree.
+// Verifies the structural compiler proofs the retired Rust toolchain ran over
+// its own sources against Compiler/:
+// 1. Path-only compiler package dependencies (no remote/external package refs).
+// 2. Hidden backend separation: JetBackend emits no user-facing diagnostics.
+// 3. Reasoned `#Raw` discipline in Compiler/ phase packages.
+// 4. Sema owns every checked `core.mem` gate diagnostic (E3101/E3102/E3103/E3113)
+//    against the single `CORE_MEM_GATE_TIERS` table.
+// 5. Post-lowering IR ownership verification (`ir_verify_own_assert`) stays
+//    wired into the compiler pipeline (`JetIR/Source/Opt.jet`).
+use compiler_proofs_files: core.files
+
+compiler_proofs_walk: fn(path: String, suffix: String, out: ^[String]) {
+    if compiler_proofs_files.is_symlink(path) { return }
+    if compiler_proofs_files.is_dir(path) {
+        loop child in (compiler_proofs_files.list_dir(path) !! panic("list {path}: {err}")) {
+            if child.name.starts_with(".") || child.name == "target" { skip }
+            compiler_proofs_walk(child.path, suffix, ^out)
+        }
+        return
+    }
+    if path.ends_with(suffix) { out.push(path) }
+}
+
+compiler_proofs_has_unreasoned_raw: fn(line: String) -> Bool {
+    trimmed: line.trim()
+    if trimmed.starts_with("//") { return false }
+    if !trimmed.contains("#Raw") { return false }
+    ^rest: trimmed
+    loop rest.contains("#Raw") {
+        part: rest.partition("#Raw")
+        after: part.tail.trim_start()
+        if after.starts_with("{") { return true }
+        rest = part.tail
+    }
+    false
+}
+
+#Test("compiler_proofs_path_only_dependencies") {
+    guards_enter_root()
+    ^manifests: [String]{}
+    compiler_proofs_walk("Compiler", "/package.jet", ^manifests)
+    assert(manifests.len() > 0, "Compiler must contain package.jet manifests")
+    ^violations: [String]{}
+    loop manifest in manifests {
+        text: compiler_proofs_files.read(manifest) !! panic("read {manifest}: {err}")
+        loop (index, line) in text.lines() {
+            trimmed: line.trim()
+            if trimmed.starts_with("//") { skip }
+            if trimmed.contains("@github") || trimmed.contains("@gitlab") || trimmed.contains("https://") || trimmed.contains("http://") {
+                violations.push("{manifest}:{index + 1}: {trimmed}")
+            }
+        }
+    }
+    assert_eq(violations.join("\n"), "", "Compiler packages must use path dependencies only")
+}
+
+#Test("compiler_proofs_hidden_backend_emits_no_user_diagnostics") {
+    guards_enter_root()
+    ^sources: [String]{}
+    compiler_proofs_walk("Compiler/JetBackend/Source", ".jet", ^sources)
+    assert(sources.len() > 0, "Compiler/JetBackend/Source must contain .jet sources")
+    ^violations: [String]{}
+    loop source in sources {
+        text: compiler_proofs_files.read(source) !! panic("read {source}: {err}")
+        loop (index, line) in text.lines() {
+            trimmed: line.trim()
+            if trimmed.starts_with("//") { skip }
+            if trimmed.contains("sema_error(") || trimmed.contains("parser_add_error") || trimmed.contains("Diagnostic{") {
+                violations.push("{source}:{index + 1}: {trimmed}")
+            }
+        }
+    }
+    assert_eq(violations.join("\n"), "", "JetBackend must not emit user diagnostics directly")
+}
+
+#Test("compiler_proofs_reasoned_raw_and_sema_mem_gates") {
+    guards_enter_root()
+    ^sources: [String]{}
+    compiler_proofs_walk("Compiler", ".jet", ^sources)
+    ^unreasoned: [String]{}
+    ^has_e3101: false
+    ^has_e3102: false
+    ^has_e3103: false
+    ^has_e3113: false
+    loop source in sources {
+        if !source.contains("/Source/") { skip }
+        text: compiler_proofs_files.read(source) !! panic("read {source}: {err}")
+        loop (index, line) in text.lines() {
+            if compiler_proofs_has_unreasoned_raw(line) {
+                unreasoned.push("{source}:{index + 1}")
+            }
+        }
+        if source.starts_with("Compiler/JetSema/Source/") {
+            if text.contains("\"E3101\"") { has_e3101 = true }
+            if text.contains("\"E3102\"") { has_e3102 = true }
+            if text.contains("\"E3103\"") { has_e3103 = true }
+            if text.contains("\"E3113\"") { has_e3113 = true }
+        }
+    }
+    assert_eq(unreasoned.join("\n"), "", "every `#Raw` block in Compiler/*/Source must state a reason")
+    assert(has_e3101 && has_e3102 && has_e3103 && has_e3113, "JetSema must own all core.mem gate diagnostics (E3101, E3102, E3103, E3113)")
+    core_surface: compiler_proofs_files.read("Compiler/JetFoundation/Data/Syntax/CoreSurface.jet") !! panic("read CoreSurface.jet")
+    assert(core_surface.contains("CORE_MEM_GATE_TIERS"), "CORE_MEM_GATE_TIERS must remain the single core.mem tier table")
+    opt_source: compiler_proofs_files.read("Compiler/JetIR/Source/Opt.jet") !! panic("read Opt.jet")
+    assert(opt_source.contains("ir_verify_own_assert"), "Opt.jet must keep ir_verify_own_assert wired after lowering")
+}

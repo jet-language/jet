@@ -28,6 +28,8 @@ use jet_foundation.[
     PlaceAccess,
     Span,
     StmtNode,
+    SymbolID,
+    SymbolKind,
     TextEdit,
     Type,
     TypeID,
@@ -102,6 +104,7 @@ use jet_foundation.[
     ast_visit_body,
     ast_visit_expr,
     diagnostic_with_edit_grade,
+    effect_scope_covers,
     expr_written_span,
     interner,
     slots_parts,
@@ -917,12 +920,12 @@ sema_shared_access_refuse_locking_edit: fn(type_delta: ^[InternerDelta], tables:
 }
 
 // L0207 (lint_shared_busy_wait): an unbounded conditional loop
-// that polls a field of a `Shared` handle, with no wait point, sleep, channel
-// receive, or write to the polled field in its body, spins a core. Runs on the
+// that polls a field of a `Shared` handle, with no waiting call (`Time.Wait`
+// effect) or write to the polled field in its body, spins a core. Runs on the
 // parsed condition and body before they are checked.
 // `loop_span`: the whole `loop condition { … }` statement, which the edit
 // below replaces; None for a counted loop, whose start and step stay.
-sema_shared_access_lint_busy_wait: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, condition: ExprNode, body: [StmtNode], loop_span: Span?, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) {
+sema_shared_access_lint_busy_wait: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, condition: ExprNode, body: [StmtNode], loop_span: Span?, scopes: SemaScopeTable, program: SemaProgramTables, environment: SemaScopeEnvironment, diagnostics: ^[Diagnostic]) {
     ^poll: ExprNode?{None}
     ^visit_exprs_930: [ExprNode]{}
     ast_visit_expr(tables, own, condition, fn(^visit_exprs_930, expression: ExprNode) { visit_exprs_930.push(expression) })
@@ -935,6 +938,15 @@ sema_shared_access_lint_busy_wait: fn(type_table: Interner, type_delta: ^[Intern
         if sema_shared_access_without_parens_name(ast_names, tables, own, base) == .Val(handle) && sema_shared_access_statements_write_field(ast_names, tables, own, body, handle, ast_over_name_text(ast_names, own, member)) {
             return
         }
+    }
+    ^blocking: false
+    ^visit_exprs_933: [ExprNode]{}
+    ast_visit_body(tables, own, body, fn(^visit_exprs_933, expression: ExprNode) { visit_exprs_933.push(expression) }, true)
+    loop expression in visit_exprs_933 {
+        if sema_shared_access_call_may_wait(type_table, ^type_delta, ast_names, tables, own, expression, scopes, program, environment) { blocking = true }
+    }
+    if blocking {
+        return
     }
     diagnostic: sema_lint("L0207", sema_shared_access_condition_span(tables, own, condition), "this unbounded loop polls `Shared` state without waiting", "an empty or non-blocking body reads a lock-backed value repeatedly and can consume a core while another task makes progress", "wait on a `Condition` through an edit guard, or receive from a channel; an empty plain-field predicate can use that wait directly")
     if body.len() == 0 && loop_span == .Val(span) && sema_shared_access_busy_wait_edit(type_table, ^type_delta, ast_names, tables, own, condition, span, scopes) == .Val(edit) {
@@ -1034,6 +1046,149 @@ sema_shared_access_without_parens_name: fn(ast_names: NameTable, tables: ASTTabl
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
     }
+}
+
+// Whether an effect row explicitly covers the `Time.Wait` leaf.
+sema_shared_access_effects_cover_wait: fn(entries: [EffectRowEntry]?) -> Bool {
+    rows: entries ?? return false
+    loop entry in rows {
+        if !entry.name.starts_with("!") && effect_scope_covers(entry.name, "Time.Wait") {
+            return true
+        }
+    }
+    false
+}
+
+// Whether a resolved callable symbol or function signature declares `Time.Wait`.
+sema_shared_access_symbol_may_wait: fn(type_table: Interner, type_delta: [InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, symbol_id: SymbolID, signature: TypeID) -> Bool {
+    if !type_is_none(signature) {
+        if types_view(type_table, type_delta, signature) == .Fn(_, _, effect_bound, _, _, _) {
+            if sema_shared_access_effects_cover_wait(effect_bound) { return true }
+        }
+    }
+    graph: program.registration_graph
+    if sema_registration_callable_row_of(graph, symbol_id) == .Val(row) {
+        return if row == {
+            .Function(module_index, index) -> sema_shared_access_effects_cover_wait(graph.modules[module_index].functions[index].declaration.declared_effects)
+            .NominalMethod(module_index, owner, index) -> sema_shared_access_effects_cover_wait(graph.modules[module_index].nominals[owner].methods[index].declaration.declared_effects)
+            .ImplMethod(module_index, owner, index) -> sema_shared_access_effects_cover_wait(graph.modules[module_index].impls[owner].methods[index].declaration.declared_effects)
+            .Foreign(_, _) -> false
+        }
+    }
+    if sema_scope_resolve_declaration(environment, program, symbol_id) == .Val(.Func(func)) {
+        return sema_shared_access_effects_cover_wait(func.declared_effects)
+    }
+    false
+}
+
+// Whether a method on `nominal_row` declares `Time.Wait`.
+sema_shared_access_nominal_row_method_may_wait: fn(graph: SemaRegistrationGraph, caller: Int, nominal_row: SemaRegistrationRowRef, method: String) -> Bool {
+    nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
+    loop item in nominal.methods {
+        if item.symbol.name == method && sema_shared_access_effects_cover_wait(item.declaration.declared_effects) {
+            return true
+        }
+    }
+    loop impl_row in graph.modules[nominal_row.module_index].impls {
+        if impl_row.target_identity_key != nominal.identity_key { skip }
+        loop item in impl_row.methods {
+            if item.symbol.name == method && sema_shared_access_effects_cover_wait(item.declaration.declared_effects) {
+                return true
+            }
+        }
+    }
+    if caller >= 0 && caller != nominal_row.module_index {
+        loop impl_row in graph.modules[caller].impls {
+            if impl_row.target_identity_key != nominal.identity_key { skip }
+            loop item in impl_row.methods {
+                if item.symbol.name == method && sema_shared_access_effects_cover_wait(item.declaration.declared_effects) {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+// Whether `receiver_ty.method(...)` carries `Time.Wait` via its compiler-owned
+// handle effect row or its registered nominal/impl declaration.
+sema_shared_access_receiver_method_may_wait: fn(type_table: Interner, type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, receiver_ty: TypeID, method: String) -> Bool {
+    if sema_shared_access_effects_cover_wait(Val(sema_shared_access_effect_row(type_table, type_delta, receiver_ty, method, Span{start: 0, end: 0}))) {
+        return true
+    }
+    handle_name: if types_view(type_table, type_delta, receiver_ty) == {
+        .Apply(name, _) -> name
+        .Named(name) -> name
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
+    }
+    if handle_name != "" {
+        if (handle_name == "Receiver" && method == "receive") || (handle_name == "Sender" && method == "send") || (handle_name == "Task" && method == "join") || (handle_name == "SharedGuard" && method == "wait") {
+            return true
+        }
+        if (handle_name == "File" || handle_name == "FileReader") && (method == "read" || method == "read_line" || method == "read_all" || method == "read_bytes" || method == "read_exact") {
+            return true
+        }
+    }
+    caller: sema_scope_caller_row(environment, program.registration_graph)
+    if sema_type_resolve_nominal_row_at(^type_delta, program.registration_graph, receiver_ty, caller) == .Val(nominal_row) {
+        return sema_shared_access_nominal_row_method_may_wait(program.registration_graph, caller, nominal_row, method)
+    }
+    false
+}
+
+// Whether a call expression resolves to a callee whose effect row covers
+// `Time.Wait`. Unknown callees return false rather than guessing by name.
+sema_shared_access_call_may_wait: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode, scopes: SemaScopeTable, program: SemaProgramTables, environment: SemaScopeEnvironment) -> Bool {
+    graph: program.registration_graph
+    caller: sema_scope_caller_row(environment, graph)
+    if ast_over_expr_kind(tables, own, expression) == {
+        .Call -> {
+            call_view: ast_over_expr_call(tables, own, expression)
+            name: ast_over_name_text(ast_names, own, call_view.call.name)
+            if sema_scope_resolve_index(scopes, name) == .Val(index) {
+                binding: scopes.bindings[index]
+                sig: if binding.symbol.ty == .Val(syntax) { types_intern_syntax(type_table, ^type_delta, syntax) } else { type_none() }
+                return sema_shared_access_symbol_may_wait(type_table, type_delta, program, environment, binding.symbol.id, sig)
+            }
+            if name == "read_line" { return true }
+            if sema_type_graph_lookup_symbol_at(^type_delta, graph, caller, name) == .Val(resolved) {
+                return sema_shared_access_symbol_may_wait(type_table, type_delta, program, environment, sema_resolved_id(graph, resolved), type_none())
+            }
+            false
+        }
+        .MethodCall -> {
+            method_call_view: ast_over_expr_method_call(tables, own, expression)
+            method: ast_over_name_text(ast_names, own, method_call_view.method)
+            sema_shared_access_method_expr_may_wait(type_table, ^type_delta, ast_names, tables, own, method_call_view.receiver, method, scopes, program, environment, caller)
+        }
+        .OptMethodCall -> {
+            opt_method_call_view: ast_over_expr_opt_method_call(tables, own, expression)
+            method: ast_over_name_text(ast_names, own, opt_method_call_view.method)
+            sema_shared_access_method_expr_may_wait(type_table, ^type_delta, ast_names, tables, own, opt_method_call_view.receiver, method, scopes, program, environment, caller)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
+    }
+}
+
+sema_shared_access_method_expr_may_wait: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, receiver: ExprNode, method: String, scopes: SemaScopeTable, program: SemaProgramTables, environment: SemaScopeEnvironment, caller: Int) -> Bool {
+    graph: program.registration_graph
+    base_name: sema_shared_access_without_parens_name(ast_names, tables, own, receiver) ?? return false
+    if sema_scope_resolve_index(scopes, base_name) == .Val(index) {
+        syntax: scopes.bindings[index].symbol.ty ?? return false
+        receiver_ty: types_intern_syntax(type_table, ^type_delta, syntax)
+        return sema_shared_access_receiver_method_may_wait(type_table, ^type_delta, program, environment, receiver_ty, method)
+    }
+    if sema_registration_lookup_qualified(^type_delta, graph, environment.module_identity, base_name, method) == .Val(resolved) {
+        return sema_shared_access_symbol_may_wait(type_table, type_delta, program, environment, sema_resolved_id(graph, resolved), type_none())
+    }
+    if sema_type_graph_lookup_symbol_at(^type_delta, graph, caller, base_name) == .Val(resolved) {
+        if sema_resolved_kind(graph, resolved) == SymbolKind.Type {
+            if sema_type_graph_resolved_nominal_row(graph, resolved) == .Val(nominal_row) {
+                return sema_shared_access_nominal_row_method_may_wait(graph, caller, nominal_row, method)
+            }
+        }
+    }
+    false
 }
 
 // An assignment to the polled field, or to any element under the handle, in

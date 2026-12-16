@@ -129,14 +129,16 @@ stands alone; a member of a `.[…]` list naming several members is renamed
 private function (one it cannot remove whole is renamed `_name`). `jet fmt`
 only lays out source and prunes nothing. Every correctness and safety
 diagnostic stays an error on every verb and profile. The `.Tidy` tier holds
-only the lints that can hide a bug: an unused local (L0101), a name that
-silently wins over another (L0538, the prelude alias L0510, the fallback's
-`err` L0511), an arm an earlier arm already covers (L0301), recursion with no
-way out (L0305), a Float seeded with infinity that only ever holds Ints
-(L0306), a look-alike name (L0307), a thrown-away value (L0508), a
-divisor that is always zero (L0532), a changeable name only the `if` right
-after it sets (L0540) and a local changed after a lambda that outlives it
-copied it (L0541). Cleanup,
+the lints that can hide a bug and the style-only rules with an exact automatic
+fix: an unused local (L0101), a name that silently wins over another (L0538,
+the prelude alias L0510, the fallback's `err` L0511), an arm an earlier arm
+already covers (L0301), recursion with no way out (L0305), a Float seeded with
+infinity that only ever holds Ints (L0306), a look-alike name (L0307), a
+thrown-away value (L0508), a divisor that is always zero (L0532), a changeable
+name only the `if` right after it sets (L0540), a local changed after a lambda
+that outlives it copied it (L0541), unparenthesized mixed `&&` and `||`
+(L0082), a word-cased lexicon acronym in a type name (L0358) and a `^` local
+that nothing writes (L0544). Cleanup,
 style and cost lints are warnings like L0103 and L0104: a struct field no
 code reads (L0106), an enum case no code builds (L0107), an arm for a failure
 type that can no longer arrive (L0304), a query run once per row (L0308), a

@@ -357,15 +357,16 @@ task_spawn_refused: fn(state: I64, permit: I64, env: I64, release: I64) {
 }
 
 // A Task handle a stop edge abandons before any join took it (JetIR
-// ir_task_settle_glue): the child is canceled and drained, as a stopped
-// join does, so it never outlives the code that started it. The handle's
-// drop follows.
+// ir_task_settle_glue): the child is canceled and drained without a cap, as
+// an unwound handle drop does, so it never outlives the code that started it.
 #Export(c) jet_rt_native_task_settle: fn(child: I64) {
     if (child == I64{0}) {
         return
     }
-    scheduler_control_cancel(sync_load(wrapping(child + I64{8})))
-    task_drain(child)
+    if (sync_load(wrapping(child + I64{24})) == I64{0}) {
+        scheduler_control_cancel(sync_load(wrapping(child + I64{8})))
+        task_drain_unwind(child)
+    }
 }
 
 #Export(c) jet_rt_native_task_pause: fn(child: I64) {
@@ -382,7 +383,19 @@ task_spawn_refused: fn(state: I64, permit: I64, env: I64, release: I64) {
 
 #Export(c) jet_rt_native_task_detach: fn(child: I64) { task_drop(child) }
 
-#Export(c) jet_rt_native_task_drop: fn(child: I64) { task_drop(child) }
+// Dropping an unjoined, undetached Task handle cancels the child and drains
+// it without a cap before releasing the handle's reference, so a child can
+// never outlive frame borrows on normal exit or error unwind.
+#Export(c) jet_rt_native_task_drop: fn(child: I64) {
+    if (child == I64{0}) {
+        return
+    }
+    if (sync_load(wrapping(child + I64{24})) == I64{0}) {
+        scheduler_control_cancel(sync_load(wrapping(child + I64{8})))
+        task_drain_unwind(child)
+    }
+    task_drop(child)
+}
 
 // The run that starts the task (task_start) runs it; a run that finds it
 // started is its run queue entry's, after a join ran the task (task_steal),
@@ -526,6 +539,47 @@ task_drain: fn(child: I64) {
     loop sync_load(wrapping(child + I64{24})) == (I64{0}) {
         ^_: sync_wait(child + I64{24}, I64{0}, I64{-1})
     }
+}
+
+// Uncapped unwind drain for a canceled task handle: waits until the child
+// finishes so it can never touch freed frame memory. After TASK_EXIT_DRAIN_NS
+// (1 s) of monotonic time, emits one registered R0816 report naming the task
+// and its spawn site, then keeps waiting without a cap.
+task_drain_unwind: fn(child: I64) {
+    if task_claim(child) {
+        if (jet_rt_host_inline_tasks() != I64{0}) { task_run_inline(child) } else { scheduler_submit(child) }
+    }
+    if (sync_load(wrapping(child + I64{24})) != I64{0}) {
+        return
+    }
+    deadline: time_host_monotonic_i64() + TASK_EXIT_DRAIN_NS
+    ^reported: false
+    loop sync_load(wrapping(child + I64{24})) == (I64{0}) {
+        if !reported {
+            now: time_host_monotonic_i64()
+            if (now >= deadline) {
+                task_report_unwind_slow(child)
+                reported = true
+                skip
+            }
+            ^_: sync_wait(child + I64{24}, I64{0}, deadline - now)
+            skip
+        }
+        ^_: sync_wait(child + I64{24}, I64{0}, I64{-1})
+    }
+}
+
+// Emits the registered R0816 report on stderr naming `child`'s identity
+// (`<label> (site <id>)`) when an unwind drain has waited past 1 s.
+task_report_unwind_slow: fn(child: I64) {
+    identity: sync_load(wrapping(child + I64{128}))
+    alloc_check_say(rt_static_text("Warning: Jet.UnwindTaskDrainSlow: A canceled child task is still running after 1 s during unwind ("))
+    if (identity != I64{0}) {
+        alloc_check_say(identity)
+    } else {
+        alloc_check_say(rt_static_text("<unknown task>"))
+    }
+    alloc_check_say(rt_static_text(")\n Why: An unwound task handle cancels its child and waits without a cap so the child never touches freed frame memory.\n Fix: Add a wait point or `tasks.yield_now()` in the child loop, or call `.detach()` for an independent task.\nMore: jet-lang.dev/e/Jet.UnwindTaskDrainSlow\n"))
 }
 
 // Takes a deferred task (TASK_DEFERRED) to start it; false when it is not

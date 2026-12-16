@@ -1577,6 +1577,18 @@ ir_close_holds_handle: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
         err_row: ir_value_type(^m, p, err) ?? return false
         return ir_close_handle(m, err_row)
     }
+    if ir_type_view(m, p, ty) == .TraitObject(bounds) {
+        if bounds.len() == 1 {
+            loop concrete in ir_trait_implementers(p, bounds[0]) {
+                if !ir_unit_type(m, p, concrete) {
+                    if ir_value_type(^m, p, concrete) == .Val(payload_row) {
+                        if ir_close_handle(m, payload_row) { return true }
+                    }
+                }
+            }
+        }
+        return false
+    }
     definition: ir_enum_def(m, p, row) ?? return false
     if p.types[definition].kind == .Enum(variants, _) {
         args: ir_type_args(m, p, ty)
@@ -1591,8 +1603,9 @@ ir_close_holds_handle: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
 }
 
 // The type rows a value of type row `row` holds directly: tuple and struct
-// members, buffer elements, an Option's payload, a Result's two sides and
-// every enum variant's payload members.
+// members, buffer elements, an Option's payload, a Result's two sides, every
+// concrete implementer of a trait object, and every enum variant's payload
+// members.
 ir_close_part_rows: fn(m: ^IRModule, p: IRProgram, row: Int) -> [Int] {
     ^parts: [Int]{}
     kind: m.types[row].kind
@@ -1616,6 +1629,16 @@ ir_close_part_rows: fn(m: ^IRModule, p: IRProgram, row: Int) -> [Int] {
             parts.push(ok_row)
         }
         if ir_value_type(^m, p, err) == .Val(err_row) { parts.push(err_row) }
+        return parts
+    }
+    if ir_type_view(m, p, ty) == .TraitObject(bounds) {
+        if bounds.len() == 1 {
+            loop concrete in ir_trait_implementers(p, bounds[0]) {
+                if !ir_unit_type(m, p, concrete) {
+                    if ir_value_type(^m, p, concrete) == .Val(payload_row) { parts.push(payload_row) }
+                }
+            }
+        }
         return parts
     }
     definition: ir_enum_def(m, p, row) ?? return parts
@@ -1869,6 +1892,42 @@ ir_close_parts: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, value: I
             if err_handle { ir_close_handle_drop(p, ^m, ^b, err_value, err_under, armed) } else {
                 ir_close_member(^m, p, ^b, err_glue, err_row, err_value, err_under, depth, armed, span)
             }
+        }
+        ir_end(^b.f, b.line)
+        return
+    }
+    if ir_type_view(m, p, ty) == .TraitObject(bounds) {
+        if bounds.len() != 1 { return }
+        owners: [loop each_type in ir_trait_implementers(p, bounds[0]) { ir_tid_syntax(m, p, each_type) }]
+        ^closing_rows: [Int]{}
+        ^closing_keys: [Int]{}
+        ^closing_handles: [Bool]{}
+        ^closing_glues: [Int]{}
+        loop concrete in owners {
+            concrete_id: ir_intern_tid(^m, p, concrete)
+            if ir_unit_type(m, p, concrete_id) { skip }
+            payload_row: ir_value_type(^m, p, concrete_id) ?? skip
+            handle: ir_close_handle(m, payload_row)
+            glue: if handle { -1 } else { ir_close_glue(^m, p, ^b, payload_row, false, span) }
+            if !handle && glue < 0 { skip }
+            closing_rows.push(payload_row)
+            closing_keys.push(ir_trait_key(m, p, concrete_id))
+            closing_handles.push(handle)
+            closing_glues.push(glue)
+        }
+        if closing_rows.len() == 0 { return }
+        some: ir_option_is_some(p, ^m, ^b, value)
+        ir_open_if(^b.f, some, b.line)
+        key: ir_load_word(p, ^m, ^b, value, 0)
+        loop at in 0..<closing_rows.len() {
+            expected: ir_word_const(^m, ^b, closing_keys[at])
+            selected: ir_bool_op(p, ^m, ^b, IROp.Eq, key, expected)
+            ir_open_if(^b.f, selected, b.line)
+            payload: ir_load_at(m, ^b, value, 8, closing_rows[at])
+            if closing_handles[at] { ir_emit(^b.f, IROp.Drop, -1, payload, -1, -1, b.line) } else {
+                ir_close_call(^b, closing_glues[at], payload)
+            }
+            ir_end(^b.f, b.line)
         }
         ir_end(^b.f, b.line)
         return

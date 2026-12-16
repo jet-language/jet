@@ -140,6 +140,11 @@ shared_acquire_checked: fn(shared: I64, editable: Bool) -> Bool {
     shared_acquire_until(shared, editable, I64{-1}, true, false)
 }
 
+// shared_acquire_checked with an explicit wait-cycle kind (e.g. WAIT_CYCLE_COMMIT).
+shared_acquire_checked_kind: fn(shared: I64, editable: Bool, wait_kind: I64) -> Bool {
+    shared_acquire_until_kind(shared, editable, I64{-1}, true, false, wait_kind)
+}
+
 // Takes the permit unless `deadline_ns` (sync_now_ns; -1: none) passes
 // first, true when it was taken. A waiting writer that gives up withdraws
 // its claim and wakes the readers it held back. Under `jet perf run` a
@@ -153,6 +158,11 @@ shared_acquire_checked: fn(shared: I64, editable: Bool) -> Bool {
 // waits for its recorded turn and a recorded give-up gives up at once
 // (RecordReplay.jet). `confined`: whether an edit permit stores shared_writer's 1.
 shared_acquire_until: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: Bool, confined: Bool) -> Bool {
+    default_kind: if editable { WAIT_CYCLE_EDIT } else { WAIT_CYCLE_READ }
+    shared_acquire_until_kind(shared, editable, deadline_ns, checked, confined, default_kind)
+}
+
+shared_acquire_until_kind: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: Bool, confined: Bool, wait_kind: I64) -> Bool {
     family: if editable { REPLAY_EDIT } else { REPLAY_READ }
     object: sync_load(wrapping(shared + I64{96}))
     ticket: replay_take(family, object)
@@ -160,133 +170,9 @@ shared_acquire_until: fn(shared: I64, editable: Bool, deadline_ns: I64, checked:
         replay_give(ticket)
         return false
     }
-    taken: shared_acquire_wait(shared, editable, deadline_ns, checked, object, confined)
+    taken: shared_acquire_wait(shared, editable, deadline_ns, checked, object, confined, wait_kind)
     replay_give(ticket)
     taken
-}
-
-// Cell112: offset 104 is an optional lazy reader ledger (Ledger32: count0,
-// capacity8, lost16, rows24; each row 16B: retained control0, held8) so
-// WaitCycle can follow edit waiters blocked on read permits.
-SHARED_CELL_BYTES: I64{112}
-
-SHARED_READER_LEDGER: I64{104}
-
-SHARED_READER_ROWS: I64{64}
-
-shared_reader_ledger_drop: fn(ledger: I64) {
-    if (ledger == I64{0}) { return }
-    count: sync_load(ledger)
-    capacity: sync_load(wrapping(ledger + I64{8}))
-    rows: sync_load(wrapping(ledger + I64{24}))
-    ^at: I64{0}
-    loop at < count {
-        scheduler_control_drop(sync_load(wrapping(rows + at * I64{16})))
-        at += I64{1}
-    }
-    if (capacity != I64{0}) { jet_rt_free(rows, capacity * I64{16}, I64{8}) }
-    jet_rt_free(ledger, I64{32}, I64{8})
-}
-
-shared_reader_add: fn(shared: I64, control: I64, delta: I64) -> I64 {
-    ^ledger: sync_load(wrapping(shared + SHARED_READER_LEDGER))
-    if (ledger == I64{0}) {
-        if (delta < I64{0} || control == I64{0}) { return I64{0} }
-        ledger = jet_rt_alloc(I64{32}, I64{8})
-        thread_zero(ledger, I64{32})
-        sync_store(wrapping(shared + SHARED_READER_LEDGER), ledger)
-    }
-    if (sync_load(wrapping(ledger + I64{16})) != I64{0}) { return I64{0} }
-    count: sync_load(ledger)
-    rows: sync_load(wrapping(ledger + I64{24}))
-    ^row_index: I64{-1}
-    if (control != I64{0}) {
-        ^at: I64{0}
-        loop at < count {
-            if (sync_load(wrapping(rows + at * I64{16})) == control) {
-                row_index = at
-                break
-            }
-            at += I64{1}
-        }
-    }
-    if (row_index < I64{0}) {
-        if (control == I64{0} || delta < I64{0} || count >= SHARED_READER_ROWS) {
-            sync_store(wrapping(ledger + I64{16}), I64{1})
-            return I64{0}
-        }
-        capacity: sync_load(wrapping(ledger + I64{8}))
-        ^dest: rows
-        if (count == capacity) {
-            grown: if (capacity == I64{0}) { I64{4} } else { capacity * I64{2} }
-            fresh: jet_rt_alloc(grown * I64{16}, I64{8})
-            if (count > I64{0}) { jet_rt_mem_move(fresh, rows, count * I64{16}) }
-            if (capacity != I64{0}) { jet_rt_free(rows, capacity * I64{16}, I64{8}) }
-            sync_store(wrapping(ledger + I64{8}), grown)
-            sync_store(wrapping(ledger + I64{24}), fresh)
-            dest = fresh
-        }
-        scheduler_control_retain(control)
-        entry: wrapping(dest + count * I64{16})
-        sync_store(entry, control)
-        sync_store(wrapping(entry + I64{8}), delta)
-        sync_store(ledger, count + I64{1})
-        return I64{0}
-    }
-    entry: wrapping(rows + row_index * I64{16})
-    held: sync_load(wrapping(entry + I64{8})) + delta
-    if (held != I64{0}) {
-        sync_store(wrapping(entry + I64{8}), held)
-        return I64{0}
-    }
-    last: wrapping(rows + (count - I64{1}) * I64{16})
-    sync_store(entry, sync_load(last))
-    sync_store(wrapping(entry + I64{8}), sync_load(wrapping(last + I64{8})))
-    sync_store(ledger, count - I64{1})
-    control
-}
-
-// The tasks holding read permits on `shared`, while no edit permit is held
-// and every reader waits in an armed wait. Under waitLock264.
-shared_readers: fn(shared: I64, walk: I64, text: I64) -> I64 {
-    mutex: wrapping(shared + I64{8})
-    sync_mutex_lock(mutex)
-    ^result: I64{0}
-    writer: sync_load(wrapping(shared + I64{32}))
-    readers: sync_load(wrapping(shared + I64{24}))
-    ledger: sync_load(wrapping(shared + SHARED_READER_LEDGER))
-    if (writer == I64{0} && readers > I64{0} && ledger != I64{0} && sync_load(wrapping(ledger + I64{16})) == I64{0}) {
-        count: sync_load(ledger)
-        rows: sync_load(wrapping(ledger + I64{24}))
-        ^known: count > I64{0}
-        ^held: I64{0}
-        ^at: I64{0}
-        loop known && at < count {
-            entry: wrapping(rows + at * I64{16})
-            control: sync_load(entry)
-            if (sync_load(wrapping(control + I64{176})) == I64{0} || sync_load(wrapping(control + I64{184})) != I64{0} || sync_load(wrapping(control + I64{16})) != I64{0}) {
-                known = false
-            }
-            held += sync_load(wrapping(entry + I64{8}))
-            at += I64{1}
-        }
-        if (held != readers) { known = false }
-        at = I64{0}
-        loop known && at < count {
-            control: sync_load(wrapping(rows + at * I64{16}))
-            if (walk != I64{0} && !wait_cycle_walk_add(walk, control)) { known = false }
-            if (text != I64{0}) {
-                if (at > I64{0}) {
-                    wait_cycle_push(text, if (at == count - I64{1}) { rt_static_text(" and ") } else { rt_static_text(", ") })
-                }
-                wait_cycle_name(text, control, false)
-            }
-            at += I64{1}
-        }
-        if known { result = count }
-    }
-    sync_mutex_unlock(mutex)
-    result
 }
 
 // Takes a free permit for the one thread running Jet code (the caller holds
@@ -302,11 +188,11 @@ shared_sole_take: fn(shared: I64, editable: Bool, confined: Bool) -> Bool {
     }
     if (sync_load(wrapping(shared + I64{40})) != I64{0}) { return false }
     ^_: sync_sole_add(wrapping(shared + I64{24}), I64{1}, true)
-    if !confined { ^_: shared_reader_add(shared, scheduler_control_current(), I64{1}) }
+    if !confined { wait_cycle_read_hold_add(scheduler_control_current(), shared) }
     true
 }
 
-shared_acquire_wait: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: Bool, object: I64, confined: Bool) -> Bool {
+shared_acquire_wait: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: Bool, object: I64, confined: Bool, wait_kind: I64) -> Bool {
     family: if editable { REPLAY_EDIT } else { REPLAY_READ }
     mutex: wrapping(shared + I64{8})
     // Single-thread fast path: while one thread runs Jet code (Sync.jet
@@ -341,7 +227,7 @@ shared_acquire_wait: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: 
                 }
                 else -> {
                     ^_: sync_add(wrapping(shared + I64{24}), I64{1})
-                    if !confined { ^_: shared_reader_add(shared, scheduler_control_current(), I64{1}) }
+                    if !confined { wait_cycle_read_hold_add(scheduler_control_current(), shared) }
                 }
             }
             replay_log(family, object)
@@ -363,6 +249,20 @@ shared_acquire_wait: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: 
             if (at != I64{0}) { perf_samples_wake(wrapping(shared + I64{16}), at, I64{-1}) }
             wait_cycle_leave(cycle)
             wait_cycle_stop(cycle)
+            return false
+        }
+        if (checked && !scheduler_shielded() && scheduler_wait_point_cancel_check() != I64{0}) {
+            ^at: I64{0}
+            if editable {
+                ^_: sync_add(wrapping(shared + I64{40}), I64{-1})
+                at = perf_samples_lock_release()
+                sync_cond_notify_all(wrapping(shared + I64{16}))
+            }
+            replay_log(family + REPLAY_FAILED, object)
+            sync_mutex_unlock(mutex)
+            perf_samples_lock_wait(wrapping(shared + I64{16}), began)
+            if (at != I64{0}) { perf_samples_wake(wrapping(shared + I64{16}), at, I64{-1}) }
+            if armed { wait_cycle_leave(cycle) }
             return false
         }
         budget: if ambient { deadline_wait_budget_ns() } else { I64{-1} }
@@ -410,7 +310,7 @@ shared_acquire_wait: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: 
         // The wait is armed with the value's mutex released: the walk takes
         // it under the wait lock. The permit may have come free meanwhile.
         if (cycle != I64{0} && !armed) {
-            wait_cycle_note(cycle, if editable { WAIT_CYCLE_EDIT } else { WAIT_CYCLE_READ }, shared)
+            wait_cycle_note(cycle, wait_kind, shared)
             sync_mutex_unlock(mutex)
             armed = wait_cycle_arm(cycle, I64{1})
             sync_mutex_lock(mutex)
@@ -422,7 +322,8 @@ shared_acquire_wait: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: 
         }
         ^wake: sync_deadline(I64{10000000})
         if (budget > I64{0} && budget < I64{10000000}) { wake = sync_deadline(budget) }
-        // These callback doors never observe cancellation.
+        // Checked lock waits observe cancellation as a wait point between
+        // bounded wake slices (above).
         ^_: sync_cond_wait(wrapping(shared + I64{16}), mutex, if (deadline_ns >= I64{0} && deadline_ns < wake) { deadline_ns } else { wake })
     }
 }
@@ -433,12 +334,11 @@ shared_release: fn(shared: I64, editable: Bool) {
     // the condition are woken once the section has closed.
     sole: sync_sole_enter(wrapping(shared + I64{8}))
     ^writer: I64{0}
-    ^reader_drop: I64{0}
     if {
         editable -> writer = sync_sole_swap(wrapping(shared + I64{32}), I64{0}, sole)
         else -> {
+            wait_cycle_read_hold_remove(scheduler_control_current(), shared)
             ^_: sync_sole_add(wrapping(shared + I64{24}), I64{-1}, sole)
-            reader_drop = shared_reader_add(shared, scheduler_control_current(), I64{-1})
         }
     }
     at: perf_samples_lock_release()
@@ -446,7 +346,6 @@ shared_release: fn(shared: I64, editable: Bool) {
     sync_sole_exit(wrapping(shared + I64{8}), sole)
     if fibers { sync_cond_wake_fibers(wrapping(shared + I64{16})) }
     wait_cycle_writer_drop(writer)
-    scheduler_control_drop(reader_drop)
     if (at != I64{0}) { perf_samples_wake(wrapping(shared + I64{16}), at, I64{-1}) }
     if (replay_mode == REPLAY_SCHEDULE) { schedule_released(sync_load(wrapping(shared + I64{96}))) }
     if editable { reactive_stm_note_commit(shared) }
@@ -463,8 +362,8 @@ shared_revision_stop: fn() {
 }
 
 #Export(c) jet_rt_native_shared_new: fn(slot: I64, meta: I64, drop_code: I64) -> I64 {
-    shared: jet_rt_alloc(SHARED_CELL_BYTES, I64{8})
-    thread_zero(shared, SHARED_CELL_BYTES)
+    shared: jet_rt_alloc(I64{104}, I64{8})
+    thread_zero(shared, I64{104})
     owned_meta: coll_meta_copy(meta)
     payload: coll_slot_new(owned_meta)
     coll_copy(slot, payload, coll_payload(owned_meta))
@@ -988,8 +887,7 @@ shared_weak_release: fn(weak: I64) {
         if (leak_witness_root != I64{0}) {
             jet_rt_leak_shared_unregister(weak)
         }
-        shared_reader_ledger_drop(sync_load(wrapping(weak + SHARED_READER_LEDGER)))
-        jet_rt_free(weak, SHARED_CELL_BYTES, I64{8})
+        jet_rt_free(weak, I64{104}, I64{8})
     }
 }
 
@@ -1239,9 +1137,9 @@ shared_physical_guard_release: fn(guard: I64, commit: Bool) {
             at: perf_samples_lock_release()
             sync_cond_notify_all(wrapping(cell + I64{16}))
             sync_mutex_unlock(mutex)
+            if armed { wait_cycle_leave(cycle) }
             perf_samples_lock_wait(wrapping(cell + I64{16}), began)
             if (at != I64{0}) { perf_samples_wake(wrapping(cell + I64{16}), at, I64{-1}) }
-            if armed { wait_cycle_leave(cycle) }
             return false
         }
         available: sync_load(wrapping(cell + I64{32})) == I64{0} && (if editable { sync_load(wrapping(cell + I64{24})) == I64{0} } else { sync_load(wrapping(cell + I64{40})) == I64{0} })
@@ -1251,7 +1149,7 @@ shared_physical_guard_release: fn(guard: I64, commit: Bool) {
                 sync_store(wrapping(cell + I64{32}), wait_cycle_writer())
             } else {
                 ^_: sync_add(wrapping(cell + I64{24}), I64{1})
-                ^_: shared_reader_add(cell, scheduler_control_current(), I64{1})
+                wait_cycle_read_hold_add(scheduler_control_current(), cell)
             }
             // Native payloads are already canonical; refreshing means read the live slot after reacquisition.
             sentry_sync()
@@ -1281,7 +1179,7 @@ shared_physical_guard_release: fn(guard: I64, commit: Bool) {
         }
         if (began == I64{0}) { began = perf_samples_lock_block() }
         if (cycle != I64{0} && !armed) {
-            wait_cycle_note(cycle, if editable { WAIT_CYCLE_EDIT } else { WAIT_CYCLE_READ }, cell)
+            wait_cycle_note(cycle, if editable { WAIT_CYCLE_REACQUIRE } else { WAIT_CYCLE_READ }, cell)
             sync_mutex_unlock(mutex)
             armed = wait_cycle_arm(cycle, I64{1})
             sync_mutex_lock(mutex)

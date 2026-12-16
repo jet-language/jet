@@ -19,6 +19,7 @@ use {
     core
     __core_crypto_bignum.[RNG]
     bn: __core_crypto_bignum
+    block_cipher: __core_crypto_block
     cipher: __core_crypto_cipher
     hashes: __core_crypto_md
     ctime: __core_crypto_ctime
@@ -38,6 +39,7 @@ use {
     record: __core_net_tls_record
     core.encoding.[Dyn]
     core.crypto.[Secret, X25519SecretKey, X25519PublicKey, SigningKey, Hasher, Sealed, WrappedKey, Digest256]
+    expert: __core_crypto_expert_engine
 }
 
 // ---------------------------------------------------------------------------
@@ -907,68 +909,50 @@ vec_pbkdf2_public: fn(c: Dyn) -> Bool {
 // ExpertCt.jet), which core.crypto's envelopes, seal and signatures call
 // ---------------------------------------------------------------------------
 
-#Unsafe("`key` and `iv` are a vector record's, used for that record only")
 vec_expert_gcm_seal: fn(key: [U8], iv: [U8], aad: [U8], plain: [U8]) -> [U8]? {
-    ^out: [U8]{}
-    #Unsafe("a vector record's key and nonce, used for that record only") {
-        out = core.crypto.expert.aes256gcm_seal(key, iv, plain, aad) !! return None
-    }
+    out: expert.aes256gcm_seal(key, iv, plain, aad) !! return None
     Val(out)
 }
 
-#Unsafe("`key` and `iv` are a vector record's, used for that record only")
 vec_expert_gcm_open: fn(key: [U8], iv: [U8], aad: [U8], sealed: [U8]) -> [U8]? {
-    ^out: [U8]{}
-    #Unsafe("a vector record's key and nonce, used for that record only") {
-        out = core.crypto.expert.aes256gcm_open(key, iv, sealed, aad) !! return None
-    }
+    out: expert.aes256gcm_open(key, iv, sealed, aad) !! return None
     Val(out)
 }
 
-#Unsafe("`key` and `iv` are a vector record's, used for that record only")
 vec_expert_xchacha_seal: fn(key: [U8], iv: [U8], aad: [U8], plain: [U8]) -> [U8]? {
-    ^out: [U8]{}
-    #Unsafe("a vector record's key and nonce, used for that record only") {
-        out = core.crypto.expert.xchacha20poly1305_seal(key, iv, plain, aad) !! return None
-    }
+    out: expert.xchacha20poly1305_seal(key, iv, plain, aad) !! return None
     Val(out)
 }
 
-#Unsafe("`key` and `iv` are a vector record's, used for that record only")
 vec_expert_xchacha_open: fn(key: [U8], iv: [U8], aad: [U8], sealed: [U8]) -> [U8]? {
-    ^out: [U8]{}
-    #Unsafe("a vector record's key and nonce, used for that record only") {
-        out = core.crypto.expert.xchacha20poly1305_open(key, iv, sealed, aad) !! return None
-    }
+    out: expert.xchacha20poly1305_open(key, iv, sealed, aad) !! return None
     Val(out)
 }
 
 #Test("NIST CAVP GCM AES-256 vectors seal and open through core.crypto.expert") {
-    #Unsafe("each record's key and IV are used for that record only") {
-        file: "gcmEncryptExtIV256.rsp"
-        ^t: vec_tally("{file} (expert)")
-        records: vec_nist(file)
-        loop n in 0..<records.len() {
-            r: records[n]
-            if !vec_has(r, "Key") { skip }
-            sealed: vec_concat(vec_bytes(r, "CT"), vec_bytes(r, "Tag"))
-            got: vec_expert_gcm_seal(vec_bytes(r, "Key"), vec_bytes(r, "IV"), vec_bytes(r, "AAD"), vec_bytes(r, "PT"))
-            vec_check(^t, vec_is(got, sealed), vec_label(file, r, n))
-        }
-        vec_assert(t)
-        open_file: "gcmDecrypt256.rsp"
-        ^u: vec_tally("{open_file} (expert)")
-        opened: vec_nist(open_file)
-        loop n in 0..<opened.len() {
-            r: opened[n]
-            if !vec_has(r, "Key") { skip }
-            sealed: vec_concat(vec_bytes(r, "CT"), vec_bytes(r, "Tag"))
-            got: vec_expert_gcm_open(vec_bytes(r, "Key"), vec_bytes(r, "IV"), vec_bytes(r, "AAD"), sealed)
-            ok: if vec_has(r, "FAIL") { got == None } else { vec_is(got, vec_bytes(r, "PT")) }
-            vec_check(^u, ok, vec_label(open_file, r, n))
-        }
-        vec_assert(u)
+    file: "gcmEncryptExtIV256.rsp"
+    ^t: vec_tally("{file} (expert)")
+    records: vec_nist(file)
+    loop n in 0..<records.len() {
+        r: records[n]
+        if !vec_has(r, "Key") { skip }
+        sealed: vec_concat(vec_bytes(r, "CT"), vec_bytes(r, "Tag"))
+        got: vec_expert_gcm_seal(vec_bytes(r, "Key"), vec_bytes(r, "IV"), vec_bytes(r, "AAD"), vec_bytes(r, "PT"))
+        vec_check(^t, vec_is(got, sealed), vec_label(file, r, n))
     }
+    vec_assert(t)
+    open_file: "gcmDecrypt256.rsp"
+    ^u: vec_tally("{open_file} (expert)")
+    opened: vec_nist(open_file)
+    loop n in 0..<opened.len() {
+        r: opened[n]
+        if !vec_has(r, "Key") { skip }
+        sealed: vec_concat(vec_bytes(r, "CT"), vec_bytes(r, "Tag"))
+        got: vec_expert_gcm_open(vec_bytes(r, "Key"), vec_bytes(r, "IV"), vec_bytes(r, "AAD"), sealed)
+        ok: if vec_has(r, "FAIL") { got == None } else { vec_is(got, vec_bytes(r, "PT")) }
+        vec_check(^u, ok, vec_label(open_file, r, n))
+    }
+    vec_assert(u)
 }
 
 #Test("Wycheproof AES-256-GCM vectors with 96-bit IVs and 128-bit tags seal and open through core.crypto.expert") {
@@ -984,12 +968,9 @@ vec_expert_xchacha_open: fn(key: [U8], iv: [U8], aad: [U8], sealed: [U8]) -> [U8
             aad: vec_wy_hex(c, "aad")
             msg: vec_wy_hex(c, "msg")
             sealed: vec_concat(vec_wy_hex(c, "ct"), vec_wy_hex(c, "tag"))
-            ^accepted: false
-            #Unsafe("the record's key and IV are used for that record only") {
-                accepted = vec_is(vec_expert_gcm_open(key, iv, aad, sealed), msg)
-                if vec_text(c, "result") == "valid" {
-                    accepted = accepted && vec_is(vec_expert_gcm_seal(key, iv, aad, msg), sealed)
-                }
+            ^accepted: vec_is(vec_expert_gcm_open(key, iv, aad, sealed), msg)
+            if vec_text(c, "result") == "valid" {
+                accepted = accepted && vec_is(vec_expert_gcm_seal(key, iv, aad, msg), sealed)
             }
             vec_wy_verdict(^t, file, c, accepted, false)
         }
@@ -1008,12 +989,9 @@ vec_expert_xchacha_open: fn(key: [U8], iv: [U8], aad: [U8], sealed: [U8]) -> [U8
             aad: vec_wy_hex(c, "aad")
             msg: vec_wy_hex(c, "msg")
             sealed: vec_concat(vec_wy_hex(c, "ct"), vec_wy_hex(c, "tag"))
-            ^accepted: false
-            #Unsafe("the record's key and nonce are used for that record only") {
-                accepted = vec_is(vec_expert_xchacha_open(key, iv, aad, sealed), msg)
-                if vec_text(c, "result") == "valid" {
-                    accepted = accepted && vec_is(vec_expert_xchacha_seal(key, iv, aad, msg), sealed)
-                }
+            ^accepted: vec_is(vec_expert_xchacha_open(key, iv, aad, sealed), msg)
+            if vec_text(c, "result") == "valid" {
+                accepted = accepted && vec_is(vec_expert_xchacha_seal(key, iv, aad, msg), sealed)
             }
             vec_wy_verdict(^t, file, c, accepted, false)
         }
@@ -1021,23 +999,13 @@ vec_expert_xchacha_open: fn(key: [U8], iv: [U8], aad: [U8], sealed: [U8]) -> [U8
     vec_assert(t)
 }
 
-#Unsafe("`private` is a vector record's key, used for that record only")
 vec_expert_x25519: fn(private: [U8], public: [U8]) -> [U8]? {
-    ^out: [U8]{}
-    #Unsafe("a vector record's private key, used for that record only") {
-        shared: core.crypto.expert.x25519_raw(private, public) !! return None
-        out = core.crypto.expert.secret_bytes(shared)
-    }
-    Val(out)
+    shared: expert.x25519_raw(private, public) !! return None
+    Val(expert.secret_bytes(shared))
 }
 
-#Unsafe("the arguments are a vector record's public key, message and signature")
 vec_expert_ed25519_verifies: fn(public: [U8], msg: [U8], sig: [U8]) -> Bool {
-    ^accepted: false
-    #Unsafe("verification of a vector record's public signature") {
-        accepted = core.crypto.expert.ed25519_verify_strict(public, msg, sig) !! return false
-    }
-    accepted
+    expert.ed25519_verify_strict(public, msg, sig) !! return false
 }
 
 #Test("Wycheproof X25519 vectors agree through core.crypto.expert, and low-order points give no secret") {
@@ -1046,10 +1014,7 @@ vec_expert_ed25519_verifies: fn(public: [U8], msg: [U8], sig: [U8]) -> Bool {
     loop g in vec_items(vec_wycheproof(file), "testGroups") {
         if vec_text(g, "curve") != "curve25519" { skip }
         loop c in vec_items(g, "tests") {
-            ^agreed: false
-            #Unsafe("the record's private key is used for that record only") {
-                agreed = vec_is(vec_expert_x25519(vec_wy_hex(c, "private"), vec_wy_hex(c, "public")), vec_wy_hex(c, "shared"))
-            }
+            agreed: vec_is(vec_expert_x25519(vec_wy_hex(c, "private"), vec_wy_hex(c, "public")), vec_wy_hex(c, "shared"))
             vec_wy_verdict(^t, file, c, agreed, false)
         }
     }
@@ -1062,10 +1027,7 @@ vec_expert_ed25519_verifies: fn(public: [U8], msg: [U8], sig: [U8]) -> Bool {
     loop g in vec_items(vec_wycheproof(file), "testGroups") {
         public: vec_wy_hex(g["publicKey"], "pk")
         loop c in vec_items(g, "tests") {
-            ^accepted: false
-            #Unsafe("the record's public key, message and signature") {
-                accepted = vec_expert_ed25519_verifies(public, vec_wy_hex(c, "msg"), vec_wy_hex(c, "sig"))
-            }
+            accepted: vec_expert_ed25519_verifies(public, vec_wy_hex(c, "msg"), vec_wy_hex(c, "sig"))
             vec_wy_verdict(^t, file, c, accepted, false)
         }
     }
@@ -1378,14 +1340,9 @@ ct_base64_decoded: fn(bytes: [U8]) -> Int {
     ct_dudect("PEM base64 decode", 5000, 8, ct_bytes(^r, 64), fn(x) { ct_base64_decoded(x) })!
 }
 
-#Unsafe("`seed` is a timing run's test key, used for that run only")
 vec_expert_ed25519_sign: fn(seed: [U8], msg: [U8]) -> Int {
-    ^n: 0
-    #Unsafe("a timing run's test key, used for that run only") {
-        sig: core.crypto.expert.ed25519_sign(seed, msg) !! return 0
-        n = sig.bytes.len()
-    }
-    n
+    sig: expert.ed25519_sign(seed, msg) !! return 0
+    sig.bytes.len()
 }
 
 #Test("dudect: core.crypto.expert's X25519, Ed25519 signing and AEAD tag checks take as long on fixed and random secrets") {
@@ -1397,18 +1354,16 @@ vec_expert_ed25519_sign: fn(seed: [U8], msg: [U8]) -> Int {
     iv: ct_bytes(^r, 12)
     xiv: ct_bytes(^r, 24)
     aad: ct_bytes(^r, 13)
-    #Unsafe("timing runs on test keys and nonces, each used for its run only") {
-        gcm: vec_expert_gcm_seal(key, iv, aad, msg) ?? panic("expert GCM seal failed")
-        xchacha: vec_expert_xchacha_seal(key, xiv, aad, msg) ?? panic("expert XChaCha20-Poly1305 seal failed")
-        gcm_body: ct_take(gcm, 0, 64)
-        xchacha_body: ct_take(xchacha, 0, 64)
-        k2: key.copy()
-        aad2: aad.copy()
-        ct_dudect("expert X25519", 600, 1, ct_bytes(^r, 32), fn(x) { ct_opened(vec_expert_x25519(x, base)) })!
-        ct_dudect("expert Ed25519 sign", 400, 1, ct_bytes(^r, 32), fn(x) { vec_expert_ed25519_sign(x, msg) })!
-        ct_dudect("expert AES-256-GCM open", 4000, 2, ct_last_flipped(ct_take(gcm, 64, 16)), fn(x) { ct_opened(vec_expert_gcm_open(key, iv, aad, vec_concat(gcm_body, x))) })!
-        ct_dudect("expert XChaCha20-Poly1305 open", 4000, 2, ct_last_flipped(ct_take(xchacha, 64, 16)), fn(x) { ct_opened(vec_expert_xchacha_open(k2, xiv, aad2, vec_concat(xchacha_body, x))) })!
-    }
+    gcm: vec_expert_gcm_seal(key, iv, aad, msg) ?? panic("expert GCM seal failed")
+    xchacha: vec_expert_xchacha_seal(key, xiv, aad, msg) ?? panic("expert XChaCha20-Poly1305 seal failed")
+    gcm_body: ct_take(gcm, 0, 64)
+    xchacha_body: ct_take(xchacha, 0, 64)
+    k2: key.copy()
+    aad2: aad.copy()
+    ct_dudect("expert X25519", 600, 1, ct_bytes(^r, 32), fn(x) { ct_opened(vec_expert_x25519(x, base)) })!
+    ct_dudect("expert Ed25519 sign", 400, 1, ct_bytes(^r, 32), fn(x) { vec_expert_ed25519_sign(x, msg) })!
+    ct_dudect("expert AES-256-GCM open", 4000, 2, ct_last_flipped(ct_take(gcm, 64, 16)), fn(x) { ct_opened(vec_expert_gcm_open(key, iv, aad, vec_concat(gcm_body, x))) })!
+    ct_dudect("expert XChaCha20-Poly1305 open", 4000, 2, ct_last_flipped(ct_take(xchacha, 64, 16)), fn(x) { ct_opened(vec_expert_xchacha_open(k2, xiv, aad2, vec_concat(xchacha_body, x))) })!
 }
 
 /// The length of what core.crypto's envelope opens of `box` for `identity`;
@@ -1420,19 +1375,17 @@ ct_envelope_opened: fn(identity: X25519SecretKey, box: Sealed) -> Int {
 
 /// The length of the key core.crypto unwraps of `wrapped` for `holder`; 0 for
 /// a refused one.
-#Unsafe("a timing run's test key, used for that run only")
 ct_key_unwrapped: fn(holder: X25519SecretKey, wrapped: WrappedKey) -> Int {
     key: core.crypto.unwrap(holder, wrapped) !! return 0
-    core.crypto.expert.secret_bytes(key).len()
+    expert.secret_bytes(key).len()
 }
 
 /// The length of core.crypto's X25519 shared secret of the private key
 /// `secret` and `peer`; 0 for a refused one.
-#Unsafe("a timing run's test key, used for that run only")
 ct_shared: fn(secret: [U8], peer: X25519PublicKey) -> Int {
     key: X25519SecretKey.from_bytes(secret) !! return 0
     shared: core.crypto.x25519(key, peer) !! return 0
-    core.crypto.expert.shared_secret_bytes(shared).len()
+    expert.shared_secret_bytes(shared).len()
 }
 
 /// The length of core.crypto's Ed25519 signature of `msg` by the seed `seed`.
@@ -1468,16 +1421,14 @@ ct_pbkdf2: fn(password: [U8], salt: [U8]) -> Int {
     }
     msg: ct_bytes(^r, 64)
     salt: ct_bytes(^r, 16)
-    #Unsafe("timing runs on test keys, each used for its run only") {
-        loop box in boxes { assert_eq(ct_envelope_opened(identity, box), 64) }
-        loop wrapped in wraps { assert_eq(ct_key_unwrapped(holder, wrapped), 32) }
-        assert_eq(ct_shared(ct_bytes(^r, 32), holder_public), 32)
-        assert_eq(ct_signed(ct_bytes(^r, 32), msg), 64)
-        ct_dudect("core.crypto envelope open, plaintext", 400, 1, ct_bytes(^r, 1), fn(x) { ct_envelope_opened(identity, boxes[Int{x[0]} %% 32]) })!
-        ct_dudect("core.crypto key unwrap, key", 400, 1, ct_bytes(^r, 1), fn(x) { ct_key_unwrapped(holder, wraps[Int{x[0]} %% 32]) })!
-        ct_dudect("core.crypto X25519, private key", 600, 1, ct_bytes(^r, 32), fn(x) { ct_shared(x, holder_public) })!
-        ct_dudect("core.crypto Ed25519 sign, seed", 400, 1, ct_bytes(^r, 32), fn(x) { ct_signed(x, msg) })!
-    }
+    loop box in boxes { assert_eq(ct_envelope_opened(identity, box), 64) }
+    loop wrapped in wraps { assert_eq(ct_key_unwrapped(holder, wrapped), 32) }
+    assert_eq(ct_shared(ct_bytes(^r, 32), holder_public), 32)
+    assert_eq(ct_signed(ct_bytes(^r, 32), msg), 64)
+    ct_dudect("core.crypto envelope open, plaintext", 400, 1, ct_bytes(^r, 1), fn(x) { ct_envelope_opened(identity, boxes[Int{x[0]} %% 32]) })!
+    ct_dudect("core.crypto key unwrap, key", 400, 1, ct_bytes(^r, 1), fn(x) { ct_key_unwrapped(holder, wraps[Int{x[0]} %% 32]) })!
+    ct_dudect("core.crypto X25519, private key", 600, 1, ct_bytes(^r, 32), fn(x) { ct_shared(x, holder_public) })!
+    ct_dudect("core.crypto Ed25519 sign, seed", 400, 1, ct_bytes(^r, 32), fn(x) { ct_signed(x, msg) })!
     ct_dudect("core.crypto SHA-1", 3000, 2, ct_bytes(^r, 64), fn(x) { Int{core.crypto.sha1(x).bytes()[0]} })!
     ct_dudect("core.crypto SHA-224", 3000, 2, ct_bytes(^r, 64), fn(x) { Int{core.crypto.sha224(x).bytes()[0]} })!
     ct_dudect("core.crypto SHA-384", 3000, 2, ct_bytes(^r, 64), fn(x) { Int{core.crypto.sha384(x).bytes()[0]} })!
@@ -1716,10 +1667,9 @@ ct_redraw_integer: fn(r: ^CtRand, buf: ^[U8], at: Int, len: Int, odd: Bool) {
     ^ctx: ct_rsa_key()
     ^rng: vec_rng()
     rsa_der: ct_rsa_key_der()
-    #Unsafe("test keys and nonces, each used for this run only") { ct_entry(^r, ^ctx, ^rng, rsa_der) }
+    ct_entry(^r, ^ctx, ^rng, rsa_der)
 }
 
-#Unsafe("`r` draws test keys and nonces, each used for this run only")
 ct_entry: fn(r: ^CtRand, ctx: ^rsa.RSAContext, rng: ^drbg.HMACDrbg, rsa_der: [U8]) {
     mac: ct_bytes(^r, 32)
     flipped: ct_last_flipped(mac)
@@ -1749,14 +1699,12 @@ ct_entry: fn(r: ^CtRand, ctx: ^rsa.RSAContext, rng: ^drbg.HMACDrbg, rsa_der: [U8
     sig: rsa.rsa_pkcs1_sign(^ctx, ^rng, Val(hashes.Md.SHA256), ct_bytes(^r, 32)) !! panic("RSA sign failed")
     assert_eq(sig.len(), 128)
     assert_eq(ct_base64_decoded(ct_bytes(^r, 64)), 48)
-    #Unsafe("test keys and nonces, each used for this run only") {
-        assert_eq(ct_opened(vec_expert_x25519(ct_bytes(^r, 32), base)), 32)
-        assert_eq(vec_expert_ed25519_sign(ct_bytes(^r, 32), plain), 64)
-        sealed: vec_expert_gcm_seal(key, iv, aad, plain) ?? panic("expert GCM seal failed")
-        assert_eq(ct_opened(vec_expert_gcm_open(key, iv, aad, sealed)), 64)
-        xsealed: vec_expert_xchacha_seal(key, xiv, aad, plain) ?? panic("expert XChaCha20-Poly1305 seal failed")
-        assert_eq(ct_opened(vec_expert_xchacha_open(key, xiv, aad, xsealed)), 64)
-    }
+    assert_eq(ct_opened(vec_expert_x25519(ct_bytes(^r, 32), base)), 32)
+    assert_eq(vec_expert_ed25519_sign(ct_bytes(^r, 32), plain), 64)
+    sealed: vec_expert_gcm_seal(key, iv, aad, plain) ?? panic("expert GCM seal failed")
+    assert_eq(ct_opened(vec_expert_gcm_open(key, iv, aad, sealed)), 64)
+    xsealed: vec_expert_xchacha_seal(key, xiv, aad, plain) ?? panic("expert XChaCha20-Poly1305 seal failed")
+    assert_eq(ct_opened(vec_expert_xchacha_open(key, xiv, aad, xsealed)), 64)
     // The paths the tests below time: the bitsliced AES and the portable
     // GHASH, HKDF and the TLS 1.3 key schedule, the TLS 1.2 PRF (extended
     // master secret and Finished) and HMAC_DRBG.
@@ -1835,14 +1783,25 @@ ct_entry: fn(r: ^CtRand, ctx: ^rsa.RSAContext, rng: ^drbg.HMACDrbg, rsa_der: [U8
     assert_eq(hasher.digest().bytes().len(), 64)
     password: Secret.from_bytes(ct_bytes(^r, 16))
     assert(!core.crypto.constant_time_equal(password, Secret.from_bytes(ct_bytes(^r, 16))))
-    ^argon_dk: Secret.from_bytes([U8]{})
-    #Unsafe("constant-time audit: Argon2id with deterministic salt and derived key length checks") {
-        assert_eq(core.crypto.expert.secret_bytes(unwrapped).len(), 32)
-        assert_eq(core.crypto.expert.shared_secret_bytes(shared).len(), 32)
-        assert_eq(core.crypto.expert.secret_bytes(hkdf_secret).len(), 42)
-        argon_dk = core.crypto.expert.argon2id(password, ct_bytes(^r, 16), 65536, 3, 1, 32) !! panic("argon2id")
-        assert_eq(core.crypto.expert.secret_bytes(argon_dk).len(), 32)
-    }
+    assert_eq(expert.secret_bytes(unwrapped).len(), 32)
+    assert_eq(expert.shared_secret_bytes(shared).len(), 32)
+    assert_eq(expert.secret_bytes(hkdf_secret).len(), 42)
+    argon_dk: expert.argon2id(password, ct_bytes(^r, 16), 65536, 3, 1, 32) !! panic("argon2id")
+    assert_eq(expert.secret_bytes(argon_dk).len(), 32)
+    // Extended curves, block ciphers, CCM AEAD and CTR_DRBG: X448 and P-521
+    // ECDH, P-521 ECDSA signing, AES-128-CCM, ARIA-256, Camellia-256 and
+    // CTR_DRBG AES-256.
+    ^base448: [U8]{5}
+    loop _ in 1..<56 { base448.push(U8{0}) }
+    assert_eq(ct_opened(vec_ecdh(.Curve448, ct_bytes(^r, 56), base448)), 56)
+    assert_eq(ct_opened(vec_ecdh(.Secp521r1, ct_scalar_p521(ct_bytes(^r, 66)), ct_generator(.Secp521r1, 66))), 66)
+    assert(ct_ecdsa_sign_p521(ct_bytes(^r, 66), ct_bytes(^r, 64)) > 0)
+    ccm_key: ct_bytes(^r, 16)
+    ccm_sealed: vec_ccm_seal(ccm_key, iv, aad, plain) ?? [U8]{}
+    assert_eq(ct_opened(vec_ccm_open(ccm_key, iv, aad, ccm_sealed)), 64)
+    assert(ct_aria(ct_bytes(^r, 32), block) >= 0)
+    assert(ct_camellia(ct_bytes(^r, 32), block) >= 0)
+    assert_eq(ct_ctr_drbg(ct_bytes(^r, 48)).len(), 32)
 }
 
 // ---------------------------------------------------------------------------
@@ -2164,4 +2123,96 @@ ct_modinv: fn(grp: ecp.EcpGroup, a: [U8]) -> Int {
     rsa_hash: ct_bytes(^r, 32)
     ct_dudect("RSA-2048 sign (soak)", 2000, 1, ct_bytes(^r, 32), fn(x) { ct_rsa_sign(first, x) })!
     ct_dudect("RSA-2048 sign, key (soak)", 2000, 1, ct_bytes(^r, 1), fn(x) { ct_rsa_sign(keys[Int{x[0]} %% keys.len()], rsa_hash) })!
+}
+
+/// A private key below the P-521 group order (521 bits, 66 bytes): the top
+/// byte cleared so d < N, and the low bit set so d > 0.
+ct_scalar_p521: fn(bytes: [U8]) -> [U8] {
+    ^out: bytes.copy()
+    out[0] = U8{0}
+    out[out.len() - 1] = out[out.len() - 1] | U8{1}
+    out
+}
+
+ct_ecdsa_sign_p521: fn(key: [U8], hash: [U8]) -> Int {
+    grp: ecp.group_load(.Secp521r1) !! return 0
+    d: bn.read_binary(ct_scalar_p521(key)) !! return 0
+    ^rng: vec_rng()
+    sig: ecdsa.ecdsa_sign(grp, d, hash, ^rng) !! return 0
+    ct_opened(Val(bn.write_binary(sig.s, 66) !! return 0))
+}
+
+vec_ccm_seal: fn(key: [U8], iv: [U8], aad: [U8], plain: [U8]) -> [U8]? {
+    k: cipher.aes_key(key, false) ?? return None
+    aead.ccm_encrypt(k, false, iv, aad, plain, 16) !! return None
+}
+
+vec_ccm_open: fn(key: [U8], iv: [U8], aad: [U8], sealed: [U8]) -> [U8]? {
+    k: cipher.aes_key(key, false) ?? return None
+    aead.ccm_decrypt(k, false, iv, aad, sealed, 16) !! return None
+}
+
+ct_aria: fn(key: [U8], input: [U8]) -> Int {
+    k: block_cipher.aria_setkey_enc(key) !! return 0
+    ^out: ct_take(input, 0, 16)
+    block_cipher.aria_block(k, ^out)
+    Int{out[0]}
+}
+
+ct_camellia: fn(key: [U8], input: [U8]) -> Int {
+    k: block_cipher.camellia_setkey_enc(key) !! return 0
+    ^out: ct_take(input, 0, 16)
+    block_cipher.camellia_block(k, ^out)
+    Int{out[0]}
+}
+
+ct_ctr_drbg: fn(seed: [U8]) -> [U8] {
+    ^g: drbg.ctr_drbg_new()
+    g.entropy_len = 48
+    ^src: drbg.DrbgTestSource{draws: [[U8]]{seed.copy()}, next: 0}
+    drbg.ctr_drbg_seed(^g, ^src, [U8]{}) !! return [U8]{}
+    drbg.ctr_drbg_random(^g, ^src, 32) !! [U8]{}
+}
+
+#Test("Extended curves: X448 RFC 7748, P-521, Brainpool P-256/384/512 and secp256k1 ECDH and ECDSA agree") {
+    x448_got: vec_ecdh(
+        .Curve448,
+        vec_hex("3d262fddf9ec8e88495266fea19a34d28882acef045104d0d1aae121700a779c984c24f8cdd78fbff44943eba368f54b29259a4f1c600ad3"),
+        vec_hex("06fce640fa3487bfda5f6cf2d5263f8aad88334cbd07437f020f08f9814dc031ddbdc38c19c6da2583fa5429db94ada18aa7a7fb4ef8a086"),
+    )
+    assert(vec_is(x448_got, vec_hex("ce3e4ff95a60dc6697da1db1d85e6afbdf79b50a2412d7546d5f239fe14fbaadeb445fc66a01b0779d98223961111e21766282f73dd96b6f")))
+    ^rng: bn.StepRNG{state: U64{103}}
+    curves: [ecp.GroupID]{.Secp521r1, .Bp256r1, .Bp384r1, .Bp512r1, .Secp256k1}
+    loop id in curves {
+        grp: ecp.group_load(id)!
+        coord: (grp.pbits + 7) >> 3
+        a: ecp.gen_keypair(grp, ^rng)!
+        b: ecp.gen_keypair(grp, ^rng)!
+        za: ecdh.ecdh_compute_shared(grp, b.q, a.d, ^rng)!
+        zb: ecdh.ecdh_compute_shared(grp, a.q, b.d, ^rng)!
+        assert_eq(bn.write_binary(za, coord)!, bn.write_binary(zb, coord)!)
+        digest: hashes.hash(.SHA512, "extended-curve-ecdsa".bytes())
+        sig: ecdsa.ecdsa_sign(grp, a.d, digest, ^rng)!
+        ecdsa.ecdsa_verify(grp, digest, a.q, sig.r, sig.s)!
+    }
+}
+
+#Test("dudect: X448, P-521, AES-CCM, ARIA, Camellia and CTR_DRBG take as long on fixed and random secrets") {
+    ^r: CtRand{s: U64{109}}
+    ^base448: [U8]{5}
+    loop _ in 1..<56 { base448.push(U8{0}) }
+    ct_dudect("X448 ECDH", 300, 1, ct_bytes(^r, 56), fn(x) { ct_opened(vec_ecdh(.Curve448, x, base448)) })!
+    g521: ct_generator(.Secp521r1, 66)
+    ct_dudect("P-521 ECDH", 160, 1, ct_scalar_p521(ct_bytes(^r, 66)), fn(x) { ct_opened(vec_ecdh(.Secp521r1, ct_scalar_p521(x), g521)) })!
+    h512: ct_bytes(^r, 64)
+    ct_dudect("P-521 ECDSA sign", 160, 1, ct_bytes(^r, 66), fn(x) { ct_ecdsa_sign_p521(x, h512) })!
+    blk: ct_bytes(^r, 16)
+    blk2: blk.copy()
+    ct_dudect("ARIA-256 key and block", 2000, 2, ct_bytes(^r, 32), fn(x) { ct_aria(x, blk) })!
+    ct_dudect("Camellia-256 key and block", 2000, 2, ct_bytes(^r, 32), fn(x) { ct_camellia(x, blk2) })!
+    ccm_iv: ct_bytes(^r, 12)
+    ccm_aad: ct_bytes(^r, 13)
+    ccm_plain: ct_bytes(^r, 64)
+    ct_dudect("AES-128-CCM seal", 2000, 2, ct_bytes(^r, 16), fn(x) { ct_opened(vec_ccm_seal(x, ccm_iv, ccm_aad, ccm_plain)) })!
+    ct_dudect("CTR_DRBG-AES-256", 2000, 2, ct_bytes(^r, 48), fn(x) { Int{ct_ctr_drbg(x)[0]} })!
 }

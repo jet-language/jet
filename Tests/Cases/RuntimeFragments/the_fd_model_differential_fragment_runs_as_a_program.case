@@ -1,0 +1,37 @@
+# The FdModelDifferential runtime test fragment (Compiler/JetRuntime/Tests/Fragments.fixture/FdModelDifferentialTests.jet)
+# runs as a program under Tests/Fixtures/runtime_fragment_host.c: drives random
+# open/use/close and mmap/shared-write/munmap sequences against both the Linux
+# kernel and the pure LeafLedger model with zero divergence.
+requires: os-name:linux
+requires: tool:cc
+requires: tool:as
+mkdir: native/Source
+mkdir: scratch
+step unit: jet {root}/Compiler/Toolchain/RuntimePack.jet --root {root}/Compiler unit raw --test FdModelDifferential
+timeout: 600s
+exit: 0
+write: glue.jet = "\n#Export(c) jet_rt_plain_fixture: fn() { fd_model_differential_tests() }\n"
+concat: native/Source/Fixture.jet raw/unit.jet glue.jet
+copy: raw/package.jet native/package.jet
+copy: {root}/Compiler/JetRuntime/lifecycle.list lifecycle.full
+capture: lifecycle = text file.filter(!^= "jet_rt_alloc_check_init ") lifecycle.full
+write: native/lifecycle.list = "{cap:lifecycle}\n"
+write: library.handoff = "front.library_object_output={work}/native/fixture\nfront.library_lifecycle={work}/native/lifecycle.list\n"
+step library: jet --handoff @{work}/library.handoff doc {work}/native/Source/Fixture.jet
+cwd: native/Source
+timeout: 1800s
+exit: 0
+file: native/fixture.issues absent
+file: native/fixture.o exists
+write: fault-report.S = "    .text\n    .globl jet_rt_fault_report\n    .type jet_rt_fault_report, @function\njet_rt_fault_report:\n    .include \"{root}/Compiler/JetRuntime/Assets/FaultReport/report.S\"\n    .size jet_rt_fault_report, . - jet_rt_fault_report\n    .section .note.GNU-stack,\"\",@progbits\n"
+step: as --64 -o fault-report.o fault-report.S
+exit: 0
+step: cc -std=c11 -Wall -Wextra -Werror {root}/Tests/Fixtures/runtime_fragment_host.c native/fixture.o fault-report.o -lpthread -ldl -lm -o fragment
+exit: 0
+step run: {work}/fragment
+env: TMPDIR={work}/scratch
+env: JET_FD_MODEL_SEEDS=1024
+timeout: 60s
+exit: 0
+stdout: empty
+stderr: empty

@@ -345,11 +345,15 @@ priv raw_name_order: fn(left: [U8], right: [U8]) -> Ordering {
     left.len() <=> right.len()
 }
 
-/// Whether a call follows a final symbolic link. `Refuse`
-/// reports `IOError.InvalidInput` when the path ends in a link.
+/// Whether a call follows a symbolic link. `Refuse` reports
+/// `IOError.InvalidInput` when the path ends in a link. `InsideRoot` is for a
+/// held root and is accepted only by `scope`: a link is followed only while
+/// its target stays below the root. A path call or a held-directory method has
+/// no root to stay below, so `InsideRoot` there reports `IOError.InvalidInput`.
 LinkPolicy: enum {
     Follow,
     Refuse,
+    InsideRoot,
 }
 
 /// What `rename` does when the target name exists.
@@ -467,12 +471,20 @@ WalkEntry: struct {
 // outside core.files reads or replaces the authority behind it.
 FileScope: struct {
     priv authority: Authority,
+    priv links: LinkPolicy,
 
     // Every method reaches `path` only below one of the authority's
     // `FS.Read("<root>")` roots: a relative path below each root in turn, an
-    // absolute one below each absolute root it starts with. The root and every
-    // part below it are opened from their held parent without following a
-    // link, and a path outside every root is `IOError.PermissionDenied`.
+    // absolute one below each absolute root it starts with. The root is opened
+    // without following a link, and the path below it is resolved by the
+    // system in one step that never leaves the held root (`openat2` with
+    // `RESOLVE_BENEATH` on Linux). A path outside every root is
+    // `IOError.PermissionDenied`. By default no link below the root is
+    // followed (`IOError.InvalidInput`). With `links: .InsideRoot` a link
+    // below the root is followed while its target stays below the root; an
+    // absolute target or one that climbs out is `IOError.PermissionDenied`.
+    // A scope never follows a link out of its root, so a scope made with
+    // `links: .Follow` refuses every call with `IOError.InvalidInput`.
 
     /// The text of the regular file at `path` below a root.
     ///
@@ -495,7 +507,9 @@ FileScope: struct {
     /// ```
     read_bytes: fn(self, path: String) -[FS.Read]> [U8] IOError! { scoped_read_bytes(self, path)! }
 
-    /// Describe the entry `path` below a root without following a final link.
+    /// Describe the entry `path` below a root without following a final link,
+    /// unless the scope was made with `links: .InsideRoot`, which describes the
+    /// target of a link that stays below the root.
     ///
     /// ```jet
     /// root: core.testing.temp_dir("scope-stat")
@@ -1170,6 +1184,23 @@ FileWriter: struct {
     /// ```
     fsync: fn(^self) -[Time.Wait]> IOError! { rt.writer_fsync(^self)! }
 
+    /// Flush buffered bytes and close the file, reporting any flush or close
+    /// failure. Consumes the writer so it cannot be used after finishing.
+    ///
+    /// ```jet
+    /// root: core.testing.temp_dir("writer-finish")
+    /// if create("{root}/f") == .Ok(w) {
+    ///     ^writer: w
+    ///     _: writer.write_all("done".bytes())
+    ///     _: writer.finish()
+    /// }
+    /// read("{root}/f") !! "" // => done
+    /// ```
+    finish: fn(^^self) -[Time.Wait]> IOError! {
+        ^writer: self
+        rt.writer_finish(^writer)!
+    }
+
     /// `write_bytes` hands over every byte; the bytes are buffered until
     /// `flush`, `fsync` or close. `write` and `write_line` are the Prelude
     /// `Writer`'s defaults: the text's bytes through `write_bytes`.
@@ -1218,7 +1249,11 @@ FileWriter: struct {
 }
 
 /// A `FileScope` that reads only below the `FS.Read` roots `authority`
-/// grants.
+/// grants. `links` says what the scope does with a symbolic link below a
+/// root: `.Refuse` (the default) refuses it with `IOError.InvalidInput`, and
+/// `.InsideRoot` follows it while its target stays below the root. A scope
+/// never follows a link out of its root, so a scope made with `.Follow`
+/// refuses every call with `IOError.InvalidInput`.
 ///
 /// ```jet
 /// root: core.testing.temp_dir("files-scope")
@@ -1226,8 +1261,10 @@ FileWriter: struct {
 /// held: scope(Authority.from_rights([String]{"FS.Read(\"{root}\")"}))
 /// held.read("a.txt") !! "" // => inside
 /// held.read("/etc/hostname") == .Err(_) // => true
+/// followed: scope(Authority.from_rights([String]{"FS.Read(\"{root}\")"}), links: .Follow)
+/// followed.read("a.txt") == .Err(.InvalidInput(_)) // => true
 /// ```
-scope: fn(authority: Authority) -[FS]> FileScope { authority: authority.copy() }
+scope: fn(authority: Authority, links: LinkPolicy{.Refuse}) -[FS]> FileScope { authority: authority.copy(), links: links }
 
 /// Open `path` for reading. `links: .Refuse` refuses a
 /// path that ends in a symbolic link. Every handle is close-on-exec.
@@ -1243,7 +1280,7 @@ scope: fn(authority: Authority) -[FS]> FileScope { authority: authority.copy() }
 open: fn(path: Path | String, links: LinkPolicy{.Follow}) -[FS.Read]> FileReader IOError! {
     text: path_text(path)
     file_fault_read(.Read, text)!
-    rt.open_reader(-1, text, link_code(links))!
+    rt.open_reader(-1, text, link_code(links, .Read, text)!)!
 }
 
 /// Open `path` for reading without waiting: a FIFO with no writer opens at
@@ -1277,7 +1314,7 @@ open_nonblocking: fn(path: Path | String) -[FS.Read]> FileReader IOError! {
 create: fn(path: Path | String, mode: Int?{None}, links: LinkPolicy{.Follow}) -[FS.Replace]> FileWriter IOError! {
     text: path_text(path)
     file_fault_replace(.Write, text)!
-    rt.open_writer(-1, text, false, 0, mode ?? -1, link_code(links))!
+    rt.open_writer(-1, text, false, 0, mode ?? -1, link_code(links, .Write, text)!)!
 }
 
 /// Create the new file `path` and open it for writing. An existing name is
@@ -1296,7 +1333,7 @@ create: fn(path: Path | String, mode: Int?{None}, links: LinkPolicy{.Follow}) -[
 create_new: fn(path: Path | String, mode: Int?{None}, links: LinkPolicy{.Follow}) -[FS.Add]> FileWriter IOError! {
     text: path_text(path)
     file_fault_add(.Write, text)!
-    rt.open_writer_add(-1, text, false, 1, mode ?? -1, link_code(links))!
+    rt.open_writer_add(-1, text, false, 1, mode ?? -1, link_code(links, .Write, text)!)!
 }
 
 /// Open `path` for appending, creating it when missing.
@@ -1312,7 +1349,7 @@ create_new: fn(path: Path | String, mode: Int?{None}, links: LinkPolicy{.Follow}
 append: fn(path: Path | String, mode: Int?{None}, links: LinkPolicy{.Follow}) -[FS.Add]> FileWriter IOError! {
     text: path_text(path)
     file_fault_add(.Write, text)!
-    rt.open_writer_add(-1, text, true, 0, mode ?? -1, link_code(links))!
+    rt.open_writer_add(-1, text, true, 0, mode ?? -1, link_code(links, .Write, text)!)!
 }
 
 /// Path parameters take text or a `Path`, the same shape as every other
@@ -1324,9 +1361,26 @@ priv path_text: fn(path: Path | String) -> String {
     }
 }
 
-priv link_code: fn(links: LinkPolicy) -> Int {
-    if links == .Refuse { return 1 }
-    0
+// The runtime's link code for a path call: 0 follows, 1 refuses a final
+// link. A path call holds no root to stay below, so `InsideRoot` is
+// `IOError.InvalidInput`; only `scope` accepts it.
+priv link_code: fn(links: LinkPolicy, operation: IOOperation, path: String) -> Int IOError! {
+    if links == {
+        .Follow -> Ok(0)
+        .Refuse -> Ok(1)
+        .InsideRoot -> Err(link_inside_root_refused(operation, path))
+    }
+}
+
+priv link_inside_root_refused: fn(operation: IOOperation, path: String) -> IOError {
+    IOError.InvalidInput(
+        IOContext{
+            operation: operation,
+            resource: Val(path.copy()),
+            os_code: None,
+            cause: Val("links: .InsideRoot needs a held root; hold one with files.scope(authority, links: .InsideRoot)"),
+        },
+    )
 }
 
 priv rename_code: fn(if_exists: RenameIfExists) -> Int {
@@ -1460,7 +1514,7 @@ Directory: struct {
     /// ```
     open_directory: fn(self, name: String) -[FS.Read]> Directory IOError! {
         held_name(self.path, name, false)!
-        key: rt.open_directory(self.handle, name)!
+        key: rt.open_directory(self.handle, name, 1)!
         Ok(Directory{stored_path: join(self.path, name), handle: key})
     }
 
@@ -1477,7 +1531,7 @@ Directory: struct {
     create_directory: fn(self, name: String, mode: Int?{None}) -[FS.Read, FS.Add]> Directory IOError! {
         held_name(self.path, name, true)!
         rt.create_directory(self.handle, name, mode ?? -1)!
-        key: rt.open_directory(self.handle, name)!
+        key: rt.open_directory(self.handle, name, 1)!
         Ok(Directory{stored_path: join(self.path, name), handle: key})
     }
 
@@ -1751,7 +1805,7 @@ Directory: struct {
     /// (twin.list() !! panic("{err}"))[0].name // => a.txt
     /// ```
     duplicate: fn(self) -[FS.Read]> Directory IOError! {
-        key: rt.open_directory(self.handle, ".")!
+        key: rt.open_directory(self.handle, ".", 1)!
         Ok(Directory{stored_path: self.stored_path.copy(), handle: key})
     }
 
@@ -1832,7 +1886,7 @@ priv DirectoryEntriesCursor: struct {
         next: fn(^self) -[FS.Read]> (DirectoryEntry IOError!)? {
             if self.done { return None }
             if self.handle == 0 {
-                if rt.open_directory(self.parent, ".") == {
+                if rt.open_directory(self.parent, ".", 1) == {
                     .Ok(key) -> { self.handle = key }
                     .Err(error) -> {
                         self.done = true
@@ -2074,7 +2128,7 @@ keep_open_spec: fn(spec: ^^ProcessSpec, handle: ^^Directory | FileLock | FileRea
 /// open_directory("{root}/missing") == .Err(.NotFound(_)) // => true
 /// ```
 open_directory: fn(path: String) -[FS.Read]> Directory IOError! {
-    key: rt.open_directory(-1, path)!
+    key: rt.open_directory(-1, path, 1)!
     Ok(Directory{stored_path: path.copy(), handle: key})
 }
 
@@ -2721,7 +2775,8 @@ is_dir: fn(path: Path | String) -[FS.Read]> Bool {
 
 /// Describe `path`. By default a final symbolic link is described itself;
 /// `links: .Follow` describes what it points to, and `links: .Refuse`
-/// reports `IOError.InvalidInput` when the path ends in a link.
+/// reports `IOError.InvalidInput` when the path ends in a link. A path holds
+/// no root, so `links: .InsideRoot` is `IOError.InvalidInput`.
 ///
 /// ```jet
 /// root: core.testing.temp_dir("files-stat")
@@ -2737,6 +2792,7 @@ is_dir: fn(path: Path | String) -[FS.Read]> Bool {
 stat: fn(path: Path | String, links: LinkPolicy?{None}) -[FS.Read]> Stat IOError! {
     text: path_text(path)
     file_fault_read(.Read, text)!
+    if links == .Val(.InsideRoot) { return Err(link_inside_root_refused(.Read, text)) }
     follow: links == .Val(.Follow)
     info: stat_from_row(rt.stat_at(-1, text, follow)!)
     if links == .Val(.Refuse) {
@@ -2788,7 +2844,8 @@ set_mode: fn(path: Path | String, mode: Int) -[FS.Replace]> IOError! {
 /// Set the modification time, the access time or both of `path`. A time left
 /// None keeps the one stored, and with neither the call changes nothing.
 /// `links: .Refuse` reports `IOError.InvalidInput` when `path` ends in a
-/// link; the default `.Follow` sets the target's times. A file system may
+/// link; the default `.Follow` sets the target's times, and `.InsideRoot`,
+/// which needs a held root, is `IOError.InvalidInput`. A file system may
 /// keep coarser times than nanoseconds; a later `stat` reports what it kept.
 ///
 /// ```jet
@@ -2809,6 +2866,7 @@ set_times: fn(path: Path | String, modified: DateTime?{None}, accessed: DateTime
 // omitted time passes the nanoseconds UTIME_OMIT (1073741822), so the kernel
 // keeps it; with neither there is nothing to change and no call.
 priv times_at: fn(handle: Int, name: String, modified: DateTime?, accessed: DateTime?, links: LinkPolicy) -[FS.Replace]> IOError! {
+    if links == .InsideRoot { return Err(link_inside_root_refused(.Write, name)) }
     if modified == None && accessed == None { return }
     ^modified_s: 0
     ^modified_ns: 1073741822
@@ -5436,9 +5494,10 @@ priv scope_reads: module {
         scope_relative(host_path.owned_span(requested, extent))
     }
 
-    // Hold `root` and the directories `parts[..<depth]` below it, each opened
-    // from its held parent without following a link, the deepest one last.
-    scope_parents: fn(root: ScopeRoot, parts: [String], depth: Int, platform: host_path.PathPlatform, requested: String, directories: ^[Directory]) -[FS.Read]> IOError! {
+    // Hold `root` itself: opened from "/" or "." one part at a time without
+    // following a link, the root last. The root's own path is the grant's
+    // text, so a link in it is refused rather than resolved.
+    scope_hold_root: fn(root: ScopeRoot, platform: host_path.PathPlatform, requested: String, directories: ^[Directory]) -[FS.Read]> IOError! {
         directories.push(open_directory(if root.absolute { "/" } else { "." })!)
         root_path: host_path.OSPath{encoded: root.encoded.copy(), platform: platform}
         ^cursor: host_path.components(root_path)
@@ -5450,23 +5509,24 @@ priv scope_reads: module {
                 directories.push(directories[directories.len() - 1].open_directory(name)!)
             }
         }
-        loop index in 0..<depth {
-            directories.push(directories[directories.len() - 1].open_directory(parts[index])!)
-        }
         Ok()
     }
 
-    scope_parts: fn(rel_path: String, platform: host_path.PathPlatform) -> [String] {
-        rel_path.split(if platform == .Windows { "\\" } else { "/" }).to_list()
+    // The runtime's held-walk code for a scope: 1 refuses every link below
+    // the root, 2 follows a link while its target stays below the root. The
+    // system resolves the whole relative path from the held root in one step
+    // (openat2 with RESOLVE_BENEATH on Linux), so a link swapped in during
+    // the call is refused or kept below the root, never followed out of it.
+    scope_link_code: fn(links: LinkPolicy) -> Int {
+        if links == .InsideRoot { 2 } else { 1 }
     }
 
-    // The bytes of the regular file `relative` (from scope_target, not "")
+    // The bytes of the regular file `rel_path` (from scope_target, not "")
     // below `root`, read from that same opened file.
-    scope_bytes_at: fn(root: ScopeRoot, rel_path: String, platform: host_path.PathPlatform, requested: String) -[FS.Read]> [U8] IOError! {
-        parts: scope_parts(rel_path, platform)
+    scope_bytes_at: fn(root: ScopeRoot, rel_path: String, links: LinkPolicy, platform: host_path.PathPlatform, requested: String) -[FS.Read]> [U8] IOError! {
         ^directories: [Directory]{}
-        scope_parents(root, parts, parts.len() - 1, platform, requested, ^directories)!
-        ^reader: directories[directories.len() - 1].open(parts[parts.len() - 1])!
+        scope_hold_root(root, platform, requested, ^directories)!
+        ^reader: rt.open_reader(directories[directories.len() - 1].handle, rel_path, scope_link_code(links))!
         opened: reader.stat()!
         if !opened.is_file {
             return Err(scope_input_error(requested, "file authority input is not a regular file"))
@@ -5487,28 +5547,51 @@ priv scope_reads: module {
         Ok(bytes)
     }
 
-    // The entry `relative` (from scope_target, not "") below `root`, its
-    // final link described, never followed.
-    scope_stat_at: fn(root: ScopeRoot, rel_path: String, platform: host_path.PathPlatform, requested: String) -[FS.Read]> Stat IOError! {
-        parts: scope_parts(rel_path, platform)
+    // The entry `rel_path` (from scope_target, not "") below `root`. Its
+    // final link is described, never followed, unless `links` is
+    // `InsideRoot`, which describes the target of a link that stays below
+    // the root; a link that resolves to the root itself is refused, as the
+    // root is not an entry below it.
+    scope_stat_at: fn(root: ScopeRoot, rel_path: String, links: LinkPolicy, platform: host_path.PathPlatform, requested: String) -[FS.Read]> Stat IOError! {
         ^directories: [Directory]{}
-        scope_parents(root, parts, parts.len() - 1, platform, requested, ^directories)!
-        directories[directories.len() - 1].entry_stat(parts[parts.len() - 1])!
+        scope_hold_root(root, platform, requested, ^directories)!
+        held: directories[directories.len() - 1].handle
+        info: stat_from_row(rt.stat_at(held, rel_path, links == .InsideRoot)!)
+        if links == .InsideRoot && info.id == stat_from_row(rt.stat_at(held, "", false)!).id {
+            return Err(scope_denied(requested))
+        }
+        Ok(info)
     }
 
-    // The entries of the directory `relative` (from scope_target; "" is
-    // `root` itself), held without following a link.
-    scope_list_at: fn(root: ScopeRoot, rel_path: String, platform: host_path.PathPlatform, requested: String) -[FS.Read]> [DirectoryEntry] IOError! {
+    // The entries of the directory `rel_path` (from scope_target; "" is
+    // `root` itself), opened below the held root under `links`.
+    scope_list_at: fn(root: ScopeRoot, rel_path: String, links: LinkPolicy, platform: host_path.PathPlatform, requested: String) -[FS.Read]> [DirectoryEntry] IOError! {
         ^directories: [Directory]{}
-        if rel_path == "" {
-            scope_parents(root, [String]{}, 0, platform, requested, ^directories)!
-            return Ok(directories[directories.len() - 1].list()!)
-        }
-        parts: scope_parts(rel_path, platform)
-        scope_parents(root, parts, parts.len() - 1, platform, requested, ^directories)!
-        listed: directories[directories.len() - 1].open_directory(parts[parts.len() - 1])!
+        scope_hold_root(root, platform, requested, ^directories)!
+        if rel_path == "" { return Ok(directories[directories.len() - 1].list()!) }
+        held: directories[directories.len() - 1].handle
+        key: rt.open_directory(held, rel_path, scope_link_code(links))!
+        listed: Directory{stored_path: join(directories[directories.len() - 1].path, rel_path), handle: key}
         listed.list()!
     }
+}
+
+// A scope never follows a link out of its root, so a scope made with
+// `links: .Follow` refuses every call before it touches the file system.
+priv scope_follow_refused: fn(file_scope: FileScope, path: String) IOError! {
+    if file_scope.links == .Follow {
+        return Err(
+            IOError.InvalidInput(
+                IOContext{
+                    operation: .Read,
+                    resource: Val(path.copy()),
+                    os_code: None,
+                    cause: Val("a file scope never follows a link out of its root; pass links: .Refuse or links: .InsideRoot to scope"),
+                },
+            ),
+        )
+    }
+    Ok()
 }
 
 /// The text of the UTF-8 file at `path` below one of `scope`'s roots;
@@ -5539,13 +5622,14 @@ scoped_read: fn(file_scope: FileScope, path: String) -[FS.Read]> String IOError!
 /// ```
 scoped_read_bytes: fn(file_scope: FileScope, path: String) -[FS.Read]> [U8] IOError! {
     file_fault_read(.Read, path)!
+    scope_follow_refused(file_scope, path)!
     platform: file_path_platform()
     requested: host_path.from_text(path, platform)
     ^last: scope_denied(path)
     loop root in scope_roots(file_scope, platform) {
         rel_path: scope_target(root, requested) ?? skip
         if rel_path == "" { skip }
-        if scope_bytes_at(root, rel_path, platform, path) == {
+        if scope_bytes_at(root, rel_path, file_scope.links, platform, path) == {
             .Err(error) -> { last = error }
             .Ok(bytes) -> return Ok(bytes)
         }
@@ -5554,7 +5638,8 @@ scoped_read_bytes: fn(file_scope: FileScope, path: String) -[FS.Read]> [U8] IOEr
 }
 
 /// The entry `path` below one of `scope`'s roots, without following a final
-/// link.
+/// link, unless the scope was made with `links: .InsideRoot`, which
+/// describes the target of a link that stays below the root.
 ///
 /// ```jet
 /// root: core.testing.temp_dir("scoped-stat")
@@ -5564,13 +5649,14 @@ scoped_read_bytes: fn(file_scope: FileScope, path: String) -[FS.Read]> [U8] IOEr
 /// ```
 scoped_stat: fn(file_scope: FileScope, path: String) -[FS.Read]> Stat IOError! {
     file_fault_read(.Read, path)!
+    scope_follow_refused(file_scope, path)!
     platform: file_path_platform()
     requested: host_path.from_text(path, platform)
     ^last: scope_denied(path)
     loop root in scope_roots(file_scope, platform) {
         rel_path: scope_target(root, requested) ?? skip
         if rel_path == "" { skip }
-        if scope_stat_at(root, rel_path, platform, path) == {
+        if scope_stat_at(root, rel_path, file_scope.links, platform, path) == {
             .Err(error) -> { last = error }
             .Ok(info) -> return Ok(info)
         }
@@ -5589,17 +5675,110 @@ scoped_stat: fn(file_scope: FileScope, path: String) -[FS.Read]> Stat IOError! {
 /// ```
 scoped_list: fn(file_scope: FileScope, path: String) -[FS.Read]> [DirectoryEntry] IOError! {
     file_fault_read(.Read, path)!
+    scope_follow_refused(file_scope, path)!
     platform: file_path_platform()
     requested: host_path.from_text(path, platform)
     ^last: scope_denied(path)
     loop root in scope_roots(file_scope, platform) {
         rel_path: scope_target(root, requested) ?? skip
-        if scope_list_at(root, rel_path, platform, path) == {
+        if scope_list_at(root, rel_path, file_scope.links, platform, path) == {
             .Err(error) -> { last = error }
             .Ok(entries) -> return Ok(entries)
         }
     }
     Err(last)
+}
+
+#Test("a file scope with links InsideRoot follows links that stay below its root and refuses every other link") {
+    root: mktemp("file-scope-inside-root")
+    outside: mktemp("file-scope-outside-root")
+    assert(create_dir_all(join(root, "v2")) == .Ok(_), "scope root")
+    assert(write(join(root, "v2/a.txt"), "inside") == .Ok(_), "scope file")
+    assert(write(join(root, "v2/b.txt"), "twice") == .Ok(_), "hard-linked file")
+    assert(hard_link(join(root, "v2/b.txt"), join(root, "v2/b_twin.txt")) == .Ok(_), "hard link")
+    assert(write(join(outside, "secret.txt"), "outside") == .Ok(_), "outside file")
+    assert(symlink("v2", join(root, "latest")) == .Ok(_), "relative in-root link")
+    assert(symlink("v2/../v2/a.txt", join(root, "hop.txt")) == .Ok(_), "climbing in-root link")
+    assert(symlink("l2", join(root, "l1")) == .Ok(_), "first link of a chain")
+    assert(symlink("v2/a.txt", join(root, "l2")) == .Ok(_), "second link of a chain")
+    assert(symlink("loop_b", join(root, "loop_a")) == .Ok(_), "first link of a loop")
+    assert(symlink("loop_a", join(root, "loop_b")) == .Ok(_), "second link of a loop")
+    assert(symlink("missing.txt", join(root, "dangling")) == .Ok(_), "dangling link")
+    assert(symlink(".", join(root, "self")) == .Ok(_), "link to the root")
+    assert(symlink("..", join(root, "up")) == .Ok(_), "escaping link")
+    assert(symlink("../../x", join(root, "v2/esc")) == .Ok(_), "climbing escape")
+    assert(symlink(join(outside, "secret.txt"), join(root, "abs.txt")) == .Ok(_), "absolute link")
+    grant: Authority.from_rights(["FS.Read(\"{root}\")"])
+    strict: scope(grant)
+    opted: scope(grant, links: .InsideRoot)
+    followed: scope(grant, links: .Follow)
+    // The default scope refuses every link below the root.
+    assert(strict.read(join(root, "latest/a.txt")) == .Err(.InvalidInput(_)))
+    assert(strict.read(join(root, "abs.txt")) == .Err(.InvalidInput(_)))
+    if strict.stat(join(root, "latest")) == {
+        .Ok(info) -> assert(info.is_symlink)
+        .Err(_) -> assert(false, "strict stat of a link")
+    }
+    // InsideRoot follows links, chains and climbs that stay below the root.
+    assert_eq(opted.read(join(root, "latest/a.txt")) !! "", "inside")
+    assert_eq(opted.read(join(root, "hop.txt")) !! "", "inside")
+    assert_eq(opted.read(join(root, "l1")) !! "", "inside")
+    assert_eq(opted.read(join(root, "self/v2/a.txt")) !! "", "inside")
+    if opted.stat(join(root, "latest")) == {
+        .Ok(info) -> assert(info.is_dir)
+        .Err(_) -> assert(false, "stat through an in-root link")
+    }
+    if opted.stat(join(root, "l1")) == {
+        .Ok(info) -> assert_eq(info.size, 6)
+        .Err(_) -> assert(false, "stat through an in-root chain")
+    }
+    assert_eq([loop entry in (opted.list(join(root, "latest")) !! [DirectoryEntry]{}) { entry.name.copy() }], [String]{"a.txt", "b.txt", "b_twin.txt", "esc"})
+    assert(opted.list(join(root, "self")) == .Ok(_))
+    // The root is no entry below itself: a link to it is not described or read.
+    assert(opted.stat(join(root, "self")) == .Err(.PermissionDenied(_)))
+    assert(opted.read(join(root, "self")) == .Err(.InvalidInput(_)))
+    // A loop, a dangling link and a hard link keep their own kinds.
+    assert(opted.read(join(root, "loop_a")) == .Err(.InvalidInput(_)))
+    assert(opted.read(join(root, "dangling")) == .Err(.NotFound(_)))
+    assert(opted.read(join(root, "v2/b_twin.txt")) == .Err(.PermissionDenied(_)))
+    // Every way out of the root is PermissionDenied, never the outside bytes.
+    assert(opted.read(join(root, "up/x.txt")) == .Err(.PermissionDenied(_)))
+    assert(opted.read(join(root, "v2/esc")) == .Err(.PermissionDenied(_)))
+    assert(opted.read(join(root, "abs.txt")) == .Err(.PermissionDenied(_)))
+    assert(opted.list(join(root, "up")) == .Err(.PermissionDenied(_)))
+    // A scope never follows a link out of its root, so `.Follow` refuses every call.
+    assert(followed.read(join(root, "v2/a.txt")) == .Err(.InvalidInput(_)))
+    assert(followed.read_bytes(join(root, "v2/a.txt")) == .Err(.InvalidInput(_)))
+    assert(followed.stat(join(root, "v2/a.txt")) == .Err(.InvalidInput(_)))
+    assert(followed.list(join(root, "v2")) == .Err(.InvalidInput(_)))
+    // A directory swapped for a link out of the root after the scope was made
+    // is refused by the one kernel walk; the outside bytes are never read.
+    assert(rename(join(root, "v2"), join(root, "v2_old")) == .Ok(_), "move the release folder")
+    assert(symlink(outside, join(root, "v2")) == .Ok(_), "swap in an absolute link")
+    assert(opted.read(join(root, "v2/secret.txt")) == .Err(.PermissionDenied(_)))
+    assert(strict.read(join(root, "v2/secret.txt")) == .Err(.InvalidInput(_)))
+    assert(remove_all(root) == .Ok(_), "cleanup scope root")
+    assert(remove_all(outside) == .Ok(_), "cleanup outside root")
+}
+
+#Test("links InsideRoot names a held root, so every path call and held-directory method refuses it") {
+    root: mktemp("links-inside-root-paths")
+    path: join(root, "a.txt")
+    assert(write(path, "kept") == .Ok(_), "file")
+    at: core.time.from_unix_nanoseconds(1700000000000000000)
+    assert(open(path, links: .InsideRoot) == .Err(.InvalidInput(_)))
+    assert(create(path, links: .InsideRoot) == .Err(.InvalidInput(_)))
+    assert(create_new(join(root, "new.txt"), links: .InsideRoot) == .Err(.InvalidInput(_)))
+    assert(append(path, links: .InsideRoot) == .Err(.InvalidInput(_)))
+    assert(stat(path, links: .InsideRoot) == .Err(.InvalidInput(_)))
+    assert(set_times(path, modified: Val(at), links: .InsideRoot) == .Err(.InvalidInput(_)))
+    if open_directory(root) == {
+        .Ok(folder) -> assert(folder.set_times("a.txt", modified: Val(at), links: .InsideRoot) == .Err(.InvalidInput(_)))
+        .Err(_) -> assert(false, "held root")
+    }
+    assert_eq(read(path) !! "", "kept")
+    assert(!exists(join(root, "new.txt")))
+    assert(remove_all(root) == .Ok(_), "cleanup")
 }
 
 #Test("a file scope reads, describes and lists only below its FS.Read roots and never through a link") {
@@ -5615,7 +5794,7 @@ scoped_list: fn(file_scope: FileScope, path: String) -[FS.Read]> [DirectoryEntry
     assert(scope_has_parent(host_path.from_text("a/../b", platform)))
     assert(!scope_has_parent(host_path.from_text("a/b", platform)))
     assert_eq(scope_part_name(host_path.from_text("ab", platform), host_path.PathComponent{kind: .Normal, span: host_path.span(0, 2)}, "ab") !! panic("part name"), "ab")
-    assert_eq(scope_bytes_at(roots[0], "inner/note.txt", platform, "note") !! panic("held read"), "scoped".bytes())
+    assert_eq(scope_bytes_at(roots[0], "inner/note.txt", .Refuse, platform, "note") !! [U8]{}, "scoped".bytes())
     assert_eq(scope_target(roots[0], host_path.from_text(join(root, "inner/./note.txt"), platform)), Val("inner/note.txt"))
     assert_eq(scope_target(roots[0], host_path.from_text(root, platform)), Val(""))
     assert_eq(scope_target(roots[0], host_path.from_text(join(root, "../x"), platform)), None)

@@ -1,9 +1,11 @@
 ;; String exports for the plugin wire budget. `size` takes a string and returns
-;; its length; `big` returns a string of 1048577 bytes and `small` one of 3
-;; bytes, both from in-bounds memory, so only the wire budget refuses `big`.
+;; its length; `big` returns a string of 16777217 bytes, `exact` one of
+;; exactly 16777216 bytes and `small` one of 3 bytes, all from in-bounds
+;; memory, so only the wire budget refuses `big`. 288 pages (18 MiB) hold the
+;; heap at 1114120 plus a 16 MiB argument.
 (component
   (core module $m
-    (memory (export "memory") 18)
+    (memory (export "memory") 288)
     (global $heap (mut i32) (i32.const 1114120))
     (data (i32.const 65536) "abc")
     (func $realloc (export "cabi_realloc") (param $ptr i32) (param $old i32) (param $align i32) (param $new i32) (result i32)
@@ -15,8 +17,12 @@
       (i64.extend_i32_u (local.get $length)))
     (func $big (export "big") (result i32)
       (i32.store (i32.const 0) (i32.const 65536))
-      (i32.store (i32.const 4) (i32.const 1048577))
+      (i32.store (i32.const 4) (i32.const 16777217))
       (i32.const 0))
+    (func $exact (export "exact") (result i32)
+      (i32.store (i32.const 16) (i32.const 65536))
+      (i32.store (i32.const 20) (i32.const 16777216))
+      (i32.const 16))
     (func $small (export "small") (result i32)
       (i32.store (i32.const 8) (i32.const 65536))
       (i32.store (i32.const 12) (i32.const 3))
@@ -28,8 +34,11 @@
   (type $text-type (func (result string)))
   (func $big (type $text-type)
     (canon lift (core func $i "big") (memory $i "memory") (realloc (func $i "cabi_realloc"))))
+  (func $exact (type $text-type)
+    (canon lift (core func $i "exact") (memory $i "memory") (realloc (func $i "cabi_realloc"))))
   (func $small (type $text-type)
     (canon lift (core func $i "small") (memory $i "memory") (realloc (func $i "cabi_realloc"))))
   (export "size" (func $size))
   (export "big" (func $big))
+  (export "exact" (func $exact))
   (export "small" (func $small)))

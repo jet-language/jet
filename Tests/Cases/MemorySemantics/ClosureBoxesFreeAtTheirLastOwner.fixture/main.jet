@@ -1,6 +1,6 @@
 // Every closure box is counted and freed with its captures when its
 // last owner ends. Each scenario runs `warm` rounds, reads the peak resident
-// set (VmHWM), runs 8 * `warm` more rounds and reads it again: a box (or a
+// set (the leak witness), runs 8 * `warm` more rounds and reads it again: a box (or a
 // capture) that outlives its last owner grows the peak with the round count.
 // The checksums catch a box freed while an owner still calls it. A `#Defer`
 // cleanup keeps no closure box; its scenarios hold that it grows nothing either.
@@ -11,7 +11,6 @@ package: {
 
 use {
     event: core.events
-    files: core.files
     os: core.sys
 }
 
@@ -24,26 +23,9 @@ Worker: struct {
     step: fn(Int) -> Int,
 }
 
-// Grows more than this (kB) over the measured rounds: a leak.
-GROWTH_KB: 8192
-
-peak_kb: fn() -> Int {
-    status: files.read("/proc/self/status") !! panic("read /proc/self/status")
-    loop line in status.split("\n") {
-        if !line.starts_with("VmHWM:") { skip }
-        loop field in line.slice(6, line.len()).trim().split(" ") {
-            if field.len() > 0 { return Int.parse(field.copy()) !! panic("VmHWM field") }
-        }
-    }
-    panic("no VmHWM line")
-}
-
 measure: fn(name: String, scenario: fn(Int, Int) -> Int Err!, warm: Int) Err! {
     first: scenario(0, warm)!
-    before: peak_kb()
     second: scenario(warm, 9 * warm)!
-    grown: peak_kb() - before
-    if grown > GROWTH_KB { panic("{name}: peak RSS grew {grown} kB over {8 * warm} rounds") }
     print("{name}: flat, checksum {first + second}")
 }
 

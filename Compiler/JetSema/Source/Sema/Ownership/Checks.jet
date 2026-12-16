@@ -3681,17 +3681,17 @@ sema_ownership_keep_mutations: fn(state: ^SemaOwnershipState, branch: SemaOwners
     loop (start, _) in branch.mutated_starts { state.mutated_starts[start] = true }
 }
 
-// E0514: a `^` binding nothing in its scope writes. Any checked write counts,
+// L0544: a `^` binding nothing in its scope writes. Any checked write counts,
 // whether or not it can run; the Safe edit removes each `^`.
 sema_ownership_report_never_written: fn(check: ^SemaBodyCheck) {
-    row: sema_diagnostic_row("E0514")
+    row: sema_diagnostic_row("L0544")
     loop binding in check.state.mutable_bindings {
         ^written: false
         loop start in binding.starts {
             if check.state.mutated_starts.get(start) != None { written = true }
         }
         if written { skip }
-        reported: sema_error("E0514", binding.name_span, row.what.replace("{{name}}", binding.name), row.why, row.fix.replace("{{name}}", binding.name))
+        reported: sema_lint("L0544", binding.name_span, row.what.replace("{{name}}", binding.name), row.why, row.fix.replace("{{name}}", binding.name))
         ^diagnostic: diagnostic_with_edit_grade(reported, TextEdit{span: Span{start: binding.starts[0] - 1, end: binding.starts[0]}, new_text: ""}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
         loop index in 1..<binding.starts.len() {
             diagnostic.fix_edits.push(TextEdit{span: Span{start: binding.starts[index] - 1, end: binding.starts[index]}, new_text: ""})
@@ -5869,39 +5869,73 @@ sema_ownership_bind_once_lambda: fn(state: ^SemaOwnershipState, site: Span, id: 
     }
 }
 
-// The binding `id` holds a lambda writing the captured `names`.
+// The binding `id` holds a lambda writing the captured `names` (merging into
+// any existing row for `id` so conditional merges and reassignments keep every
+// written capture).
 sema_ownership_bind_closure_writes: fn(state: ^SemaOwnershipState, id: SymbolID, names: [String]) {
+    if symbol_is_none(id) || names.len() == 0 { return }
+    loop index in 0..<state.closure_writes.len() {
+        if state.closure_writes[index].id == id {
+            loop name in names {
+                if !state.closure_writes[index].names.contains(name) {
+                    state.closure_writes[index].names.push(name.copy())
+                }
+            }
+            return
+        }
+    }
     state.closure_writes.push(SemaOwnershipClosureWrites{id: id, names: names.copy()})
+}
+
+// All captured names written by any lambda bound or aliased into `id`.
+sema_ownership_closure_write_names: fn(state: SemaOwnershipState, id: SymbolID) -> [String] {
+    ^result: [String]{}
+    if symbol_is_none(id) { return result }
+    loop row in state.closure_writes {
+        if row.id != id { skip }
+        loop name in row.names {
+            if !result.contains(name) { result.push(name.copy()) }
+        }
+    }
+    result
+}
+
+// Unwraps parens around an expression for closure-binding checks.
+priv sema_ownership_unwrap_paren_expr: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> ExprNode {
+    ^current: expr
+    loop ast_over_expr_kind(tables, own, current) == .Paren {
+        current = ast_over_expr_paren(tables, own, current).value
+    }
+    current
+}
+
+// Checks every captured name in `write_names` that a closure call writes:
+// not while a loop reads it, and not while a view or active loan covers it.
+sema_ownership_check_closure_write_names: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, check: ^SemaBodyCheck, write_names: [String], callee_name: String, callee_span: Span) {
+    loop written in write_names {
+        if check.context.iter_borrowed.contains(written) {
+            check.diagnostics.push(sema_collection_changed_in_loop(written, "calling `{callee_name}`, which writes `{written}` through its capture,", callee_span))
+        }
+        sema_ownership_check_closure_write_views_into(type_table, ^type_delta, ast_names, tables, ^check.tables_own, ^check.context, ^check.state, check.scopes, written, callee_name, callee_span, ^check.diagnostics)
+    }
 }
 
 // Checks every captured name a call of the lambda binding `callee` writes:
 // not while a loop reads it, and not while a view looks into it.
 sema_ownership_check_callee_closure_writes: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, check: ^SemaBodyCheck, callee: ExprNode, callee_name: String, callee_span: Span) {
-    binding: sema_ownership_binding_for_expr(ast_names, tables, check.tables_own, ^check.state, callee, check.scopes) ?? return
-    ^row: -1
-    loop index in 0..<check.state.closure_writes.len() {
-        if check.state.closure_writes[index].id == binding.symbol.id {
-            row = index
-            break
-        }
-    }
-    if row < 0 { return }
-    count: check.state.closure_writes[row].names.len()
-    loop name_index_value in 0..<count {
-        if check.context.iter_borrowed.contains(check.state.closure_writes[row].names[name_index_value]) {
-            written: check.state.closure_writes[row].names[name_index_value]
-            check.diagnostics.push(sema_collection_changed_in_loop(written, "calling `{callee_name}`, which writes `{written}` through its capture,", callee_span))
-        }
-        sema_ownership_check_closure_write_views_into(type_table, ^type_delta, ast_names, tables, ^check.tables_own, ^check.context, ^check.state, check.scopes, row, name_index_value, callee_name, callee_span, ^check.diagnostics)
-    }
+    unwrapped: sema_ownership_unwrap_paren_expr(tables, check.tables_own, callee)
+    binding: sema_ownership_binding_for_expr(ast_names, tables, check.tables_own, ^check.state, unwrapped, check.scopes) ?? return
+    write_names: sema_ownership_closure_write_names(check.state, binding.symbol.id)
+    if write_names.len() == 0 { return }
+    sema_ownership_check_closure_write_names(type_table, ^type_delta, ast_names, tables, ^check, write_names, callee_name, callee_span)
 }
 
-// A call of a lambda that writes the captured `name` changes it as a direct
-// write would: not while a live view or window looks into it, since a push
-// or clear through the capture can move or free the storage under the view.
-priv sema_ownership_check_closure_write_views_into: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ^ASTTables, context: ^SemaCheckContext, state: ^SemaOwnershipState, scopes: SemaScopeTable, row: Int, name_index_value: Int, callee_name: String, span: Span, diagnostics: ^[Diagnostic]) {
-    // copy: the closure-write row keeps its name; the query node owns this one
-    owner: ast_add_expr_ident(^own, sema_check_intern_name(ast_names, ^context, state.closure_writes[row].names[name_index_value]), span, AST_NODE_GENERATED)
+// A call of a lambda that writes the captured `written` name changes it as a
+// direct write would: not while a live view or window looks into it, since a
+// push or clear through the capture can move or free the storage under the
+// view.
+priv sema_ownership_check_closure_write_views_into: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ^ASTTables, context: ^SemaCheckContext, state: ^SemaOwnershipState, scopes: SemaScopeTable, written: String, callee_name: String, span: Span, diagnostics: ^[Diagnostic]) {
+    owner: ast_add_expr_ident(^own, sema_check_intern_name(ast_names, ^context, written), span, AST_NODE_GENERATED)
     sema_sync_own_names_from_context(^own, context)
     action: "be changed by calling `{callee_name}`"
     loop place in sema_ownership_places_from_expr_in_state(ast_names, tables, own, owner, scopes, state) {
@@ -6008,6 +6042,16 @@ sema_ownership_alias_closure_captures: fn(state: ^SemaOwnershipState, target_id:
     }
 }
 
+// Propagate recorded closure writes from `source_id` to `target_id` when a
+// closure binding is aliased or reassigned from another closure binding.
+sema_ownership_alias_closure_writes: fn(state: ^SemaOwnershipState, target_id: SymbolID, source_id: SymbolID) {
+    if symbol_is_none(target_id) || symbol_is_none(source_id) || target_id == source_id { return }
+    names: sema_ownership_closure_write_names(state, source_id)
+    if names.len() > 0 {
+        sema_ownership_bind_closure_writes(^state, target_id, names)
+    }
+}
+
 // Record `lambda` as a body that calls to binding `id` may execute.
 sema_ownership_bind_closure_body: fn(state: ^SemaOwnershipState, id: SymbolID, lambda: Lambda) {
     if symbol_is_none(id) { return }
@@ -6040,11 +6084,12 @@ sema_ownership_root_writes: fn(state: SemaOwnershipState, id: SymbolID) -> Int {
 // since is a use after move at the call, and one that changed since the
 // lambda copied it would be read stale (E0204).
 sema_ownership_check_closure_captures: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, check: ^SemaBodyCheck, callee: ExprNode) {
-    if ast_over_expr_kind(tables, check.tables_own, callee) == .Ident {
-        ident_view: ast_over_expr_ident(tables, check.tables_own, callee)
+    unwrapped: sema_ownership_unwrap_paren_expr(tables, check.tables_own, callee)
+    if ast_over_expr_kind(tables, check.tables_own, unwrapped) == .Ident {
+        ident_view: ast_over_expr_ident(tables, check.tables_own, unwrapped)
         callee_name: ident_view.name
         span: ident_view.span
-        binding: sema_ownership_binding_for_expr(ast_names, tables, check.tables_own, ^check.state, callee, check.scopes) ?? return
+        binding: sema_ownership_binding_for_expr(ast_names, tables, check.tables_own, ^check.state, unwrapped, check.scopes) ?? return
         loop captured in check.state.closure_captures {
             if captured.id != binding.symbol.id { skip }
             ^position: 0
@@ -6074,17 +6119,17 @@ SemaOwnershipForwardedWriter: struct {
 // The writer lambda `expr` names, when it is bound to a local that only calls
 // and calls it is lent to reach (sema_ownership_bind_closure_captures).
 sema_ownership_forwarded_writer: fn(ast_names: NameTable, tables: ASTTables, check: ^SemaBodyCheck, expr: ExprNode) -> SemaOwnershipForwardedWriter? {
-    if !sema_ownership_expr_is_bare_ident(tables, check.tables_own, expr) { return None }
-    binding: sema_ownership_binding_for_expr(ast_names, tables, check.tables_own, ^check.state, expr, check.scopes) ?? return None
+    unwrapped: sema_ownership_unwrap_paren_expr(tables, check.tables_own, expr)
+    if !sema_ownership_expr_is_bare_ident(tables, check.tables_own, unwrapped) { return None }
+    binding: sema_ownership_binding_for_expr(ast_names, tables, check.tables_own, ^check.state, unwrapped, check.scopes) ?? return None
     ^held: false
     loop captured in check.state.closure_captures {
         if captured.id == binding.symbol.id && captured.places.len() > 0 { held = true }
     }
     if !held { return None }
-    loop row in check.state.closure_writes {
-        if row.id == binding.symbol.id && row.names.len() > 0 {
-            return Val(SemaOwnershipForwardedWriter{lambda: binding.symbol.name.copy(), changed: row.names[0].copy()})
-        }
+    write_names: sema_ownership_closure_write_names(check.state, binding.symbol.id)
+    if write_names.len() > 0 {
+        return Val(SemaOwnershipForwardedWriter{lambda: binding.symbol.name.copy(), changed: write_names[0].copy()})
     }
     None
 }
@@ -10138,18 +10183,16 @@ sema_ownership_check_argument_captures: fn(type_delta: ^[InternerDelta], tables:
 // it: each name it captures stays lent through the call, as an inline
 // lambda's does, written where it changes the name.
 priv sema_ownership_collect_forwarded_writer_events: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, state: ^SemaOwnershipState, expr: ExprNode, scopes: SemaScopeTable, events: ^[SemaOwnershipEvaluatedAccess]) {
-    if !sema_ownership_expr_is_bare_ident(tables, own, expr) { return }
-    binding: sema_ownership_binding_for_expr(ast_names, tables, own, ^state, expr, scopes) ?? return
-    ^row: -1
-    loop index in 0..<state.closure_writes.len() {
-        if state.closure_writes[index].id == binding.symbol.id { row = index }
-    }
-    if row < 0 { return }
+    unwrapped: sema_ownership_unwrap_paren_expr(tables, own, expr)
+    if !sema_ownership_expr_is_bare_ident(tables, own, unwrapped) { return }
+    binding: sema_ownership_binding_for_expr(ast_names, tables, own, ^state, unwrapped, scopes) ?? return
+    write_names: sema_ownership_closure_write_names(state, binding.symbol.id)
+    if write_names.len() == 0 { return }
     loop captured in state.closure_captures {
         if captured.id != binding.symbol.id { skip }
         loop place in captured.places {
-            access: if state.closure_writes[row].names.contains(place.root) { AccessConvention.Write } else { AccessConvention.Read }
-            events.push(SemaOwnershipEvaluatedAccess{place: sema_ownership_place_snapshot(place), capture_place: sema_ownership_place_snapshot(place), capture_ty: type_none(), capture_is_view: false, access: access, site: expr, through_call: true, moves_owner: false})
+            access: if write_names.contains(place.root) { AccessConvention.Write } else { AccessConvention.Read }
+            events.push(SemaOwnershipEvaluatedAccess{place: sema_ownership_place_snapshot(place), capture_place: sema_ownership_place_snapshot(place), capture_ty: type_none(), capture_is_view: false, access: access, site: unwrapped, through_call: true, moves_owner: false})
         }
     }
 }

@@ -165,8 +165,9 @@ parser_authority_path_span: fn(tables: ASTTables, expr: ExprNode) -> Span {
 
 // A bundle (`Ambient`) in the head stands for its members, each over its span.
 // A `!` entry is a denial: the block and every callee it reaches must not use
-// that effect. Memory is proven per function from its signature row, not per
-// block, so a memory denial is written on a function's row instead.
+// that effect. `!Mem.Alloc`, `!Mem.Rc` and `!Mem.Alloc(above: N)` are proved
+// for one execution of the block by the static memory solver; stack frames
+// belong to functions, so `!Mem.Stack` stays on function rows.
 parser_authority_scope_stmt: fn(state: ^JetParserState, marker: Marker, args: [CallArg], body: [StmtNode], span: Span) -> StmtNode? {
     ^caps: [NamedSpan]{}
     loop argument in args {
@@ -176,8 +177,8 @@ parser_authority_scope_stmt: fn(state: ^JetParserState, marker: Marker, args: [C
         name: parser_authority_effect_entry(^state, marker, entry, prefix) ?? return None
         cap_span: if argument.label == None { ast_expr_span(state.ast[0], argument.expr) } else { parser_authority_path_span(state.ast[0], argument.expr) }
         loop expanded in authority_expand_bundle("{prefix}{name}") {
-            if expanded.starts_with("!Mem.") {
-                parser_add_error_code(^state, "E0119", cap_span, "a `#FX` block can't deny `{expanded.slice(1, expanded.len())}`", "memory use is proven per function from its signature row, not per block", "write `-[{expanded}]>` on a function that does this work, and call it from the block")
+            if expanded == "!Mem.Stack" || expanded.starts_with("!Mem.Stack(") {
+                parser_add_error_code(^state, "E0119", cap_span, "a `#FX` block can't deny `{expanded.slice(1, expanded.len())}`", "stack frames belong to enclosing functions, not to individual blocks", "write `-[{expanded}]>` on a function that does this work, and call it from the block")
                 return None
             }
             caps.push(NamedSpan{name: parser_intern(^state, expanded), span: cap_span})

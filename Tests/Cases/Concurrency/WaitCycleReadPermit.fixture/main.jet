@@ -1,30 +1,36 @@
-Box: struct {
-    n: Int,
+use time: core.time
+
+Boxed: struct {
+    value: Int,
+}
+
+hold_read_then_edit: fn(a: Shared<Boxed>, b: Shared<Boxed>) -[Time.Wait, State]> Int {
+    held: a.guard_read()
+    time.sleep(80ms)
+    b.value += 1
+    held.value.value
+}
+
+hold_edit_then_edit: fn(b: Shared<Boxed>, a: Shared<Boxed>) -[Time.Wait, State]> Int {
+    held: b.guard_edit()
+    time.sleep(80ms)
+    a.value += 1
+    held.value.value
 }
 
 run: fn() {
-    a: Shared{Box{n: 1}}
-    b: Shared{Box{n: 2}}
-    { sender: ready_tx, receiver: ready_rx }: channel<Int>(capacity: 2)
-    { sender: go_tx, receiver: go_rx }: channel<Int>(capacity: 2)
-    t1: #Task {
-        _ra: a.guard_read()
-        ready_tx.send(1) !! panic("ready 1")
-        _g: go_rx.receive() !! panic("go 1")
-        _eb: b.guard_edit()
-        1
+    a: Shared{Boxed{value: 1}}
+    b: Shared{Boxed{value: 2}}
+    left: #Task hold_read_then_edit(a, b)
+    right: #Task hold_edit_then_edit(b, a)
+    if left.join() == {
+        .Ok(_) -> { print("left: finished") }
+        .Err(.Panicked(reason)) -> { print("left: {reason}") }
+        .Err(_) -> print("left: stopped")
     }
-    t2: #Task {
-        _rb: b.guard_read()
-        ready_tx.send(2) !! panic("ready 2")
-        _g: go_rx.receive() !! panic("go 2")
-        _ea: a.guard_edit()
-        2
+    if right.join() == {
+        .Ok(_) -> { print("right: finished") }
+        .Err(.Panicked(reason)) -> { print("right: {reason}") }
+        .Err(_) -> print("right: stopped")
     }
-    _r1: ready_rx.receive() !! panic("wait r1")
-    _r2: ready_rx.receive() !! panic("wait r2")
-    go_tx.send(1) !! panic("send g1")
-    go_tx.send(2) !! panic("send g2")
-    if t1.join() == .Err(err) { print("{err}") }
-    if t2.join() == .Err(err) { print("{err}") }
 }

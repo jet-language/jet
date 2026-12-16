@@ -53,7 +53,7 @@ vault_linux_stat: fn(fd: I64, scratch: I64) -> I64 {
 }
 
 vault_linux_dir_unsupported: fn(errno: I64) -> Bool {
-    errno == I64{-18} || errno == I64{-20} || errno == I64{-22} || errno == I64{-38} || errno == I64{-40}
+    errno == I64{0} - I64{OS_ERRNO_EXDEV} || errno == I64{-20} || errno == I64{0} - I64{OS_ERRNO_EINVAL} || errno == I64{0} - I64{OS_UNAVAILABLE_OPENAT2_ENOSYS} || errno == I64{0} - I64{OS_ERRNO_ELOOP}
 }
 
 // The operation and path are short ASCII, stored inline in the error.
@@ -127,7 +127,7 @@ vault_linux_entry_io: fn(operation: I64, length: I64, entry: Bool, scratch: I64)
 vault_linux_rename: fn(dirfd: I64, old: I64, new: I64, flags: I64, scratch: I64) -> I64 {
     result: host_sys_renameat2(dirfd, old, dirfd, new, flags)
     if (result >= I64{0}) { return I64{0} }
-    if (result == I64{-38} || result == I64{-22}) { return vault_error_new(I64{7}, I64{0}, I64{0}) }
+    if (result == I64{0} - I64{OS_UNAVAILABLE_RENAMEAT2_ENOSYS} || result == I64{0} - I64{OS_UNAVAILABLE_RENAMEAT2_EINVAL}) { return vault_error_new(I64{7}, I64{0}, I64{0}) }
     vault_linux_entry_io(I64{30518463306100329}, I64{7}, false, scratch)
 }
 
@@ -154,7 +154,7 @@ vault_linux_link_file: fn(file: I64, dirfd: I64, name: I64, scratch: I64) -> I64
     rt_text_put(wrapping(wrapping(scratch + I64{14}) + count), I64{0})
     result: host_sys_linkat(I64{-100}, scratch, dirfd, name, I64{1024})
     if (result == I64{0}) { return I64{0} }
-    if (result == I64{-38} || result == I64{-22}) { return vault_error_new(I64{7}, I64{0}, I64{0}) }
+    if (result == I64{0} - I64{OS_ERRNO_ENOSYS} || result == I64{0} - I64{OS_ERRNO_EINVAL}) { return vault_error_new(I64{7}, I64{0}, I64{0}) }
     vault_error_new(I64{6}, I64{0}, I64{0})
 }
 
@@ -355,7 +355,7 @@ vault_linux_read_at_root: fn(root: I64, name: I64, out: I64) -> I64 {
     }
     if (file < I64{0}) {
         jet_rt_free(slots, I64{32}, I64{8})
-        kind: if (file == I64{-38} || file == I64{-22} || file == I64{-40}) { I64{7} } else { I64{4} }
+        kind: if (file == I64{0} - I64{OS_UNAVAILABLE_OPENAT2_ENOSYS} || file == I64{0} - I64{OS_ERRNO_EINVAL} || file == I64{0} - I64{OS_ERRNO_ELOOP}) { I64{7} } else { I64{4} }
         return vault_error_new(kind, I64{0}, I64{0})
     }
     result: vault_linux_read_file(file, out, wrapping(slots + I64{8}))
@@ -615,12 +615,12 @@ vault_acquire_lock_inner: fn(root: I64, recover: Bool, out: I64, scratch: I64) -
             if (file == I64{-2}) { skip }
         }
         if (file < I64{0}) {
-            return vault_error_new(if (file == I64{-38} || file == I64{-22}) { I64{7} } else { I64{6} }, I64{0}, I64{0})
+            return vault_error_new(if (file == I64{0} - I64{OS_UNAVAILABLE_OPENAT2_ENOSYS} || file == I64{0} - I64{OS_ERRNO_EINVAL}) { I64{7} } else { I64{6} }, I64{0}, I64{0})
         }
         rt_text_store(file_slot, file)
         locked: vault_linux_flock(file)
         if (locked != I64{0}) {
-            return vault_error_new(if (locked == I64{-38} || locked == I64{-22} || locked == I64{-95}) { I64{7} } else { I64{6} }, I64{0}, I64{0})
+            return vault_error_new(if (locked == I64{0} - I64{OS_ERRNO_ENOSYS} || locked == I64{0} - I64{OS_ERRNO_EINVAL} || locked == I64{0} - I64{OS_ERRNO_EOPNOTSUPP}) { I64{7} } else { I64{6} }, I64{0}, I64{0})
         }
         named: vault_linux_openat(dir, scratch, I64{0}, I64{0}, how)
         if (named == I64{-2}) { skip }
@@ -928,7 +928,7 @@ vault_write_inner: fn(root: I64, store: I64, hash: I64, provider: I64, kind: I64
     rt_text_store(fault, I64{46})
     temp: vault_linux_openat(dir, fault, I64{4259842}, I64{384}, scratch)
     if (temp < I64{0}) {
-        if (temp == I64{-38} || temp == I64{-22} || temp == I64{-95}) {
+        if (temp == I64{0} - I64{OS_UNAVAILABLE_OPENAT2_ENOSYS} || temp == I64{0} - I64{OS_ERRNO_EINVAL} || temp == I64{0} - I64{OS_ERRNO_EOPNOTSUPP}) {
             return vault_error_new(I64{7}, I64{0}, I64{0})
         }
         return vault_writer_io(I64{111550524650083}, I64{6}, true, fault)

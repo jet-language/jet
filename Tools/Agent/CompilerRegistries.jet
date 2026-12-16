@@ -907,6 +907,8 @@ specification: fn(id: String) -> Spec? {
             "Collections" -> Val({call: Val("collections_tests"), witness: FRAGMENT_HOST, expected: ""})
             "Scan" -> Val({call: Val("scan_tests"), witness: FRAGMENT_HOST, expected: ""})
             "Text" -> Val({call: Val("text_tests"), witness: FRAGMENT_HOST, expected: ""})
+            "FdModelDifferential" -> Val({call: Val("fd_model_differential_tests"), witness: FRAGMENT_HOST, expected: ""})
+            "LeafFaultInjection" -> Val({call: Val("leaf_fault_injection_tests"), witness: FRAGMENT_HOST, expected: ""})
             "Unicode" -> Val({call: Val("unicode_tests"), witness: FRAGMENT_HOST, expected: ""})
             "Secret" -> Val({call: Val("secret_tests"), witness: FRAGMENT_HOST, expected: "secret tests: ok\n"})
             "FilesWalk" -> Val({call: Val("files_walk_tests"), witness: FRAGMENT_HOST, expected: ""})
@@ -915,6 +917,7 @@ specification: fn(id: String) -> Spec? {
             "PerfCites" -> Val({call: Val("perf_cites_tests"), witness: FRAGMENT_HOST, expected: ""})
             "PerfRing" -> Val({call: Val("perf_ring_tests"), witness: FRAGMENT_HOST, expected: ""})
             "WaitCycle" -> Val({call: Val("wait_cycle_tests"), witness: FRAGMENT_HOST, expected: ""})
+            "HostDescriptor" -> Val({call: Val("host_descriptor_tests"), witness: FRAGMENT_HOST, expected: ""})
             "TestSuite" -> Val({call: None, witness: "{RT}test-suite-fixture.c", expected: "test suite: ok\n"})
             "Parallel" -> Val({call: None, witness: "{RT}parallel-fixture.c", expected: ""})
             "Scheduler" -> Val({call: None, witness: "{RT}scheduler-fixture.c", expected: ""})
@@ -2784,7 +2787,7 @@ fragment_registry: fn(name: String) -> Registry {
 #Test("a plain transport runs its committed C host") {
     repo: test_repo()
     loop name in
-        ([String]{"Alloc", "FilesWalk", "HostParallelism", "PerfCites", "PerfRing", "WaitCycle", "Secret", "TestSuite", "Parallel", "Scheduler", "World", "Sentry", "TestScope", "AllocationPolicy", "Channel", "Stm", "Sync", "Observe", "SharedPublication", "SharedThread", "CollectionsStop"}) {
+        ([String]{"Alloc", "FilesWalk", "HostParallelism", "PerfCites", "PerfRing", "WaitCycle", "HostDescriptor", "Secret", "TestSuite", "Parallel", "Scheduler", "World", "Sentry", "TestScope", "AllocationPolicy", "Channel", "Stm", "Sync", "Observe", "SharedPublication", "SharedThread", "CollectionsStop"}) {
         entry: prepare_transport(repo, fragment_registry(name), "/native/registries", "{repo}{TOOL}") ?? panic("{name}: no transport")
         transport: field(entry, "transport")
         assert_eq(text_field(transport, "type"), "plain")
@@ -2796,6 +2799,7 @@ fragment_registry: fn(name: String) -> Registry {
             "PerfCites" -> "perf_cites_tests"
             "PerfRing" -> "perf_ring_tests"
             "WaitCycle" -> "wait_cycle_tests"
+            "HostDescriptor" -> "host_descriptor_tests"
             "Secret" -> "secret_tests"
             else -> ""
         }
@@ -2948,4 +2952,23 @@ fragment_registry: fn(name: String) -> Registry {
     receipt: receipt_dyn(status, [String:Dyn]{}, tally, "", 1)
     assert_eq(text_field(receipt, "status"), "FAIL")
     assert_eq(int_field(receipt, "blocked"), Val(1))
+}
+
+#Test("leaf model and fault-injection fragments run under the committed C host") {
+    repo: test_repo()
+    loop name in [String]{"FdModelDifferential", "LeafFaultInjection"} {
+        if prepare_transport(repo, fragment_registry(name), "/native/registries", "{repo}{TOOL}") == .Val(entry) {
+            transport: field(entry, "transport")
+            assert_eq(text_field(transport, "type"), "plain")
+            assert_eq(text_field(transport, "runner"), RUNTIME_UNIT_TOOL)
+            expected_call: if name == "FdModelDifferential" { "fd_model_differential_tests" } else { "leaf_fault_injection_tests" }
+            assert_eq(text_field(transport, "call"), expected_call)
+            assert(field(transport, "witness") == Dyn.Text(FRAGMENT_HOST.copy()))
+            assert(field(transport, "ended") == Dyn.Null)
+            assert(array_field(entry, "sources").contains(Dyn.Text(FRAGMENT_HOST.copy())))
+            assert(field(transport, "fragments") == texts([String]{name.copy()}))
+        } else {
+            assert(false)
+        }
+    }
 }

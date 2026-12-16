@@ -23,6 +23,8 @@ NCW_DIRECTORIES: [String]{
     "Compiler/JetSema/Source",
     "Compiler/JetDriver/Source/Driver/Loader",
     "Compiler/JetDevServer/Source/Devtools",
+    "Compiler/JetRuntime/Source",
+    "Core",
 }
 
 // Diagnostic rows whose `capability` is a machine service of a target profile.
@@ -30,6 +32,20 @@ NCW_TARGET_ROWS: [String]{"MissingTargetCapability", "InvalidProviderDigest"}
 
 // Literals that name a type rather than describe a permission.
 NCW_TYPE_NAMES: [String]{"UICapability"}
+
+// Wire-protocol keys, external method names, and C ABI symbol names mandated
+// by external specifications (W3C WebDriver BiDi, freedesktop.org D-Bus
+// Notifications, and the runtime UI host C leaf), never user-facing prose.
+NCW_PROTOCOL_LITERALS: [String]{
+    "capabilities",
+    "GetCapabilities",
+    "org.freedesktop.Notifications.GetCapabilities",
+    "jet_ui_host_capability",
+}
+
+// Hardware architectural register names (Intel SDM MSRs) cited verbatim in
+// timing diagnostics, not permission words.
+NCW_HARDWARE_TOKENS: [String]{"IA32_ARCH_CAPABILITIES"}
 
 ncw_walk: fn(path: String, out: ^[String]) {
     if !ncw_files.is_dir(path) {
@@ -96,8 +112,12 @@ ncw_literals: fn(line: String) -> [String] {
 // The first literal on `line` that calls a permission a capability, or None.
 ncw_line_hit: fn(line: String) -> String? {
     loop literal in ncw_literals(line) {
-        if NCW_TYPE_NAMES.contains(literal) { skip }
-        if literal.to_lower().contains("capabilit") { return Val(literal) }
+        if NCW_TYPE_NAMES.contains(literal) || NCW_PROTOCOL_LITERALS.contains(literal) { skip }
+        ^cleaned: literal.copy()
+        loop token in NCW_HARDWARE_TOKENS {
+            if cleaned.contains(token) { cleaned = cleaned.replace(token, "") }
+        }
+        if cleaned.to_lower().contains("capabilit") { return Val(literal) }
     }
     None
 }
@@ -144,6 +164,9 @@ ncw_findings: fn() -[FS]> [String] {
     assert_eq(ncw_line_hit("    x: \"call `{{capability.name}}` passes `{{capability.sigil}}` access\""), None)
     assert_eq(ncw_line_hit("    x: \"{{{{\\\"capabilities\\\":[]}}}}\""), Val("{{\"capabilities\":[]}}"))
     assert_eq(ncw_line_hit("    cases: core_module_enum_cases(\"core.ui.host\", \"UICapability\")"), None)
+    assert_eq(ncw_line_hit("    key: \"capabilities\""), None)
+    assert_eq(ncw_line_hit("    method: \"GetCapabilities\""), None)
+    assert_eq(ncw_line_hit("    msr: \"this Intel processor enumerates IA32_ARCH_CAPABILITIES\""), None)
     assert_eq(ncw_line_hit("    capability: fn(self) -> JetDevtoolsPanelCapability? {{"), None)
     assert_eq(ncw_row_name("MissingTargetCapability: struct {{"), Val("MissingTargetCapability"))
     assert_eq(ncw_row_name("    inner: struct {{"), None)

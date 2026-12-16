@@ -17,24 +17,26 @@ use {
 
 // core.plugin — the intrinsic WASM Component boundary.
 //
-// A literal artifact path embeds the Component and attaches its frozen
-// interface at build time; a runtime path with an interface trait
-// (`plugin.load<T>(path, authority)`) translates the binary `.wasm` Component
-// in an isolated child, verifies its code and exports in the trusted host
-// against `T`, and enforces the same authority and `Limits` budgets. The
-// compiler lowers `load` to the native `jet_plugin_load` route; `load`'s body
-// is what a compiler that does not lower it runs. Every export call fails with
-// a `PluginError`; each case carries a `PluginFault { export, message, frames }`
-// whose frames are `PluginFrame { function, component, offset }`.
+// A literal artifact path verifies and embeds the Component with its frozen
+// interface at build time without re-reading the file at run time; a runtime
+// path with an interface trait (`plugin.load<T>(path, authority)`) translates
+// the binary `.wasm` Component in an isolated child, verifies its code and
+// exports in the trusted host against `T` before mapping, and enforces the
+// same authority and `Limits` budgets. The compiler lowers `load` to the
+// native `jet_plugin_load` route; `load`'s body is what a compiler that does
+// not lower it runs. Every export call fails with a `PluginError`; each case
+// carries a `PluginFault { export, message, frames }` whose frames are
+// `PluginFrame { function, component, offset }`.
 
 /// Loads the WebAssembly Component at `path` under `authority`, which must
 /// hold `FS.Read` and bounds the host imports the guest reaches, and `limits`.
-/// A literal `path`, from the package root, embeds the artifact and gives the
-/// handle its Component's interface: its exports are its methods. A runtime
-/// `path` paired with an interface trait (`plugin.load<T>(path, authority)`)
-/// translates and verifies the binary `.wasm` Component at load and verifies
-/// every method of `T` against the Component's exports. A bare runtime path
-/// names no embedded artifact or trait, so its calls fail as `Guest`.
+/// A literal `path`, from the package root, verifies and embeds the artifact at
+/// build time (never re-reading it from the working directory at run time) and
+/// gives the handle its Component's interface: its exports are its methods. A
+/// runtime `path` paired with an interface trait (`plugin.load<T>(path, authority)`)
+/// translates and verifies the binary `.wasm` Component at load before mapping
+/// and checks every method of `T` against the Component's exports. A bare
+/// runtime path names no embedded artifact or trait, so its calls fail as `Guest`.
 ///
 /// ```jet
 /// open_plugin: fn(path: String, authority: Authority) -[Exec]> Plugin {
@@ -52,7 +54,10 @@ use {
 // each export call; memory and table elements cap the component for its
 // whole life. A field of zero or less, or memory above the 4 GiB a 32-bit
 // memory addresses, fails the load as `Guest` before the artifact is read.
-// Running past a limit stops the call with `Budget` naming it.
+// Running past a limit stops the call with `Budget` naming it. One string
+// argument or result crosses the plugin boundary with at most 16 MiB
+// (16777216 bytes); that wire budget is fixed, not a field here, and a
+// larger string fails the call as `Budget(.Wire)`.
 Limits: struct {
     fuel: Int{10_000_000},
     memory_bytes: Int{16_777_216},

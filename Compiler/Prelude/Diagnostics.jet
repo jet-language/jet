@@ -418,7 +418,10 @@ MixedLogicWithoutParentheses: struct {
     grouped: String,
 
     impl Diagnostic {
-        code: "E0082",
+        code: "L0082",
+        severity: .Lint,
+        tier: .Tidy,
+        lint_name: "mixed_logic_without_parentheses",
         safety_class: .Opinion,
         safety_reason: "`&&` binds tighter than `||`, so the program is defined, and the refusal only guards against a misread grouping.",
         stage: [.Parse],
@@ -4491,7 +4494,10 @@ AcronymCasing: struct {
     canonical: String,
 
     impl Diagnostic {
-        code: "E0358",
+        code: "L0358",
+        severity: .Lint,
+        tier: .Tidy,
+        lint_name: "acronym_casing",
         safety_class: .Opinion,
         safety_reason: "Casing changes no behavior, and Jet keeps acronyms in capitals so one name has one spelling.",
         meaning: "A type-like name writes an acronym word-cased; acronyms stay in caps",
@@ -5879,28 +5885,6 @@ DeferLeavesItsBlock: struct {
     }
 }
 
-CryptoExpertNotAllowed: struct {
-    impl Diagnostic {
-        code: "E0510",
-        safety_class: .Soundness,
-        safety_reason: "The raw crypto primitives skip the checks that keep keys and nonces from being reused or leaked.",
-        expert_path: "`use core.crypto.expert` with an `#Unsafe(reason)` gate",
-        meaning: "A raw crypto primitive used outside the expert gate",
-
-        what: fn(self) -> String {
-            "Raw crypto expert API used without `use core.crypto.expert` and/or outside `#Unsafe` — use `crypto.seal`/`open` instead"
-        }
-
-        why: fn(self) -> String {
-            "Raw crypto primitives are easy to misuse, so they run only inside an explicit expert gate"
-        }
-
-        fix: fn(self) -> String {
-            "Import `core.crypto.expert` and use the required `#Unsafe` gate, or use `crypto.seal`/`open`."
-        }
-    }
-}
-
 ExpiringForce: struct {
     impl Diagnostic {
         code: "E0511",
@@ -5972,7 +5956,10 @@ MutableNeverReassigned: struct {
     name: String,
 
     impl Diagnostic {
-        code: "E0514",
+        code: "L0544",
+        severity: .Lint,
+        tier: .Tidy,
+        lint_name: "mutable_never_reassigned",
         safety_class: .Opinion,
         safety_reason: "A `^` name nothing writes runs exactly like a `:` name, and Jet refuses it so the binding says what the code does.",
         meaning: "A `^` name is never written",
@@ -10943,7 +10930,7 @@ CThreadTouchesModuleState: struct {
         }
 
         fix: fn(self) -> String {
-            "Pass `{self.state_name}` as a parameter, keep shared state in `Shared{{…}}`, or confine every write to `{self.state_name}` inside `#Raw`."
+            "Pass `{self.state_name}` as a parameter, keep shared state in `Shared{{…}}`, or confine every write to `{self.state_name}` inside `#Raw`. State the runtime itself writes at start-up needs none of these: the runtime refuses to start or restart in a process that has already started or attached another thread (R0815)."
         }
     }
 }
@@ -17099,6 +17086,31 @@ SandboxInterfaceChanged: struct {
     }
 }
 
+PluginVerifierMissing: struct {
+    target_triple: String,
+
+    impl Diagnostic {
+        code: "E1375",
+        safety_class: .Soundness,
+        safety_reason: "Sandboxed guest code is mapped only after a target-specific machine-code verifier proves its isolation bounds; running unverified guest code would break sandbox safety.",
+        expert_path: "none: build for a target architecture with a plugin verifier",
+        stage: [.Sema],
+        meaning: "No plugin machine-code verifier is available for target `{{target_triple}}`",
+        detail: true,
+        no_fix: .Behavior,
+
+        what: fn(self) -> String { "No plugin code verifier is available for target `{self.target_triple}`." }
+
+        why: fn(self) -> String {
+            "Jet verifies translated sandbox machine code before mapping it, and target `{self.target_triple}` has no machine-code verifier yet."
+        }
+
+        fix: fn(self) -> String {
+            "Build for an x86-64 target, or remove `core.plugin.load` from targets without a plugin verifier."
+        }
+    }
+}
+
 UnsupportedExportSignature: struct {
     impl Diagnostic {
         code: "E1260",
@@ -19007,6 +19019,32 @@ CryptoMisuse: struct {
 
         fix: fn(self) -> String {
             "Replace the offending cryptographic argument with the concrete value or bound named in the diagnostic: {self.fix_text}"
+        }
+    }
+}
+
+CredentialRevealOnWeb: struct {
+    function: String,
+    target: String,
+
+    impl Diagnostic {
+        code: "E2729",
+        safety_class: .Soundness,
+        safety_reason: "A web build would hand raw key bytes to browser or response code that no `#Credential` rule yet guards.",
+        expert_path: "none: reveal keys only in a native or WASI build",
+        meaning: "A web build reaches `core.crypto.expert.reveal`",
+        detail: true,
+
+        what: fn(self) -> String {
+            "`{self.function}` reveals raw key bytes, which a web build for `{self.target}` refuses."
+        }
+
+        why: fn(self) -> String {
+            "Revealed key bytes are a `#Credential` view, and a web build cannot yet stop that view reaching the page or a response."
+        }
+
+        fix: fn(self) -> String {
+            "Keep the key in its `Secret` and use `core.crypto` on web, or reveal it only in a native or WASI build."
         }
     }
 }
@@ -23417,6 +23455,206 @@ AliasedMutableWrite: struct {
     }
 }
 
+LeafFdUseAfterClose: struct {
+    impl Diagnostic {
+        code: "R0808",
+        safety_class: .Soundness,
+        safety_reason: "Using a closed file descriptor can silently read or write an unrelated descriptor that reused the same kernel number.",
+        expert_path: "none: keep the descriptor open until every operation finishes",
+        stage: [.Runtime],
+        moment: .Run,
+        meaning: "Runtime OS leaf used a file descriptor after it was closed",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Pin or hold the owning handle across every system call so no leaf uses a closed descriptor.",
+
+        what: fn(self) -> String { "Runtime OS leaf used a file descriptor after close" }
+
+        why: fn(self) -> String {
+            "Under checked mode, the shadow descriptor ledger recorded this descriptor as closed before the leaf call ran."
+        }
+
+        fix: fn(self) -> String {
+            "Pin the owning descriptor entry across the system call and drop or close it only after every concurrent user finishes."
+        }
+    }
+}
+
+LeafFdDoubleClose: struct {
+    impl Diagnostic {
+        code: "R0809",
+        safety_class: .Soundness,
+        safety_reason: "Closing a file descriptor twice can close an unrelated descriptor that another thread opened onto the same kernel number.",
+        expert_path: "none: close each descriptor at most once",
+        stage: [.Runtime],
+        moment: .Run,
+        meaning: "Runtime OS leaf closed a file descriptor that was already closed",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Clear the stored descriptor slot before releasing it so each owned descriptor closes exactly once.",
+
+        what: fn(self) -> String { "Runtime OS leaf closed an already-closed file descriptor" }
+
+        why: fn(self) -> String {
+            "Under checked mode, the shadow descriptor ledger recorded this descriptor as closed before a second close ran."
+        }
+
+        fix: fn(self) -> String {
+            "Transfer ownership of the descriptor cleanly and mark the slot closed under its lock before calling close."
+        }
+    }
+}
+
+LeafFdRawCloseOwned: struct {
+    impl Diagnostic {
+        code: "R0810",
+        safety_class: .Soundness,
+        safety_reason: "A raw close of a runtime-owned descriptor breaks the handle's lifetime and lets the kernel reuse the number while Jet still holds it.",
+        expert_path: "none: close owned handles through their typed Close or finish API",
+        stage: [.Runtime],
+        moment: .Run,
+        meaning: "Raw close targeted a file descriptor owned by a live runtime handle",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Close only raw descriptors you own directly, never a descriptor owned by a live Jet handle.",
+
+        what: fn(self) -> String { "Raw close targeted a file descriptor owned by a live runtime handle" }
+
+        why: fn(self) -> String {
+            "Under checked mode, the shadow descriptor ledger owns this file descriptor through a live handle, so a raw close would corrupt that handle."
+        }
+
+        fix: fn(self) -> String {
+            "Use the owning handle's `close` or `finish` method instead of passing its raw descriptor number to a raw close."
+        }
+    }
+}
+
+LeafSharedWriteOutOfRange: struct {
+    impl Diagnostic {
+        code: "R0811",
+        safety_class: .Soundness,
+        safety_reason: "A shared-memory write past the mapped length corrupts adjacent memory or triggers SIGBUS/SIGSEGV.",
+        expert_path: "none: keep every write inside the mapping's checked bounds",
+        stage: [.Runtime],
+        moment: .Run,
+        meaning: "Runtime shared-memory write exceeded its recorded mapping bounds",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Check offset and length against the mapping's byte size without overflow before writing.",
+
+        what: fn(self) -> String { "Runtime shared-memory write exceeded its mapping bounds" }
+
+        why: fn(self) -> String {
+            "Under checked mode, the shadow mapping ledger found that this write range extends outside the registered shared mapping."
+        }
+
+        fix: fn(self) -> String {
+            "Validate both offset and byte count against the mapping length before invoking the write leaf."
+        }
+    }
+}
+
+LeafPartialForeignUnmap: struct {
+    impl Diagnostic {
+        code: "R0812",
+        safety_class: .Soundness,
+        safety_reason: "Unmapping part of a mapping or unmapping pages owned by foreign code leaves dangling pointers or corrupts the host address space.",
+        expert_path: "none: unmap only whole mappings owned by the caller",
+        stage: [.Runtime],
+        moment: .Run,
+        meaning: "Runtime munmap targeted a partial or foreign address mapping",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Pass the exact base address and byte length of an owned mapping to munmap.",
+
+        what: fn(self) -> String { "Runtime munmap targeted a partial or foreign mapping" }
+
+        why: fn(self) -> String {
+            "Under checked mode, the shadow mapping ledger found no exact owned mapping matching this unmap range."
+        }
+
+        fix: fn(self) -> String {
+            "Unmap only complete mappings created and owned by the runtime with their original base and length."
+        }
+    }
+}
+
+LeafFdLeakAtExit: struct {
+    impl Diagnostic {
+        code: "R0813",
+        safety_class: .Soundness,
+        safety_reason: "Leaked owned file descriptors exhaust the process descriptor table and leave buffered state unclosed.",
+        expert_path: "none: close every owned file descriptor before exit",
+        stage: [.Runtime],
+        moment: .Run,
+        meaning: "Owned runtime file descriptors remained open at program exit under checked mode",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Close or finish every owned file descriptor before normal program exit.",
+
+        what: fn(self) -> String { "Owned file descriptor leaked at program exit" }
+
+        why: fn(self) -> String {
+            "Under checked mode, the exit sweep found an owned file descriptor still open in the shadow descriptor ledger."
+        }
+
+        fix: fn(self) -> String {
+            "Ensure every opened descriptor handle is closed or finished before the program returns."
+        }
+    }
+}
+
+LinuxKernelFloorMissing: struct {
+    impl Diagnostic {
+        code: "R0814",
+        safety_class: .Soundness,
+        safety_reason: "A host kernel that lacks a required Linux 5.14 system call cannot uphold the runtime's safety and isolation contracts.",
+        expert_path: "none: run on Linux 5.14 or newer without filtering required system calls",
+        stage: [.Runtime],
+        moment: .Run,
+        meaning: "A required Linux 5.14 system call returned an unavailable errno",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Run on Linux 5.14 or newer (WSL2 or native Linux) and allow required runtime system calls in any seccomp filter.",
+
+        what: fn(self) -> String { "A required Linux 5.14 system call is unavailable on this host kernel" }
+
+        why: fn(self) -> String {
+            "Jet requires Linux 5.14 or newer; a required runtime system call returned ENOSYS, as on WSL1, an older kernel, or a restrictive filter."
+        }
+
+        fix: fn(self) -> String {
+            "Run on Linux 5.14 or newer (such as native Linux or WSL2) and do not block required runtime system calls."
+        }
+    }
+}
+
+StartupSecondThread: struct {
+    impl Diagnostic {
+        code: "R0815",
+        safety_class: .Soundness,
+        safety_reason: "The runtime's start-up words are written by one thread before any other runs; a second thread could read them half-written.",
+        expert_path: "none: start or restart the runtime before any other thread exists",
+        stage: [.Runtime],
+        moment: .Run,
+        meaning: "The runtime started or restarted in a process that has already started or attached another thread",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Start or restart the runtime before the process starts or attaches any other thread, or restart in a fresh fork child.",
+
+        what: fn(self) -> String { "The runtime started or restarted after this process started or attached another thread" }
+
+        why: fn(self) -> String {
+            "Start-up writes the runtime's process-wide words with no lock, so it must run while this process has one thread. This process has already started a thread or attached one from native code."
+        }
+
+        fix: fn(self) -> String {
+            "Start or restart the runtime before starting or attaching any other thread. A server that restarts can fork first and restart in the child: a fork copies only the calling thread."
+        }
+    }
+}
+
 MemberShorthandArity: struct {
     arity: String,
     chain: String,
@@ -23791,6 +24029,121 @@ CoreBundleMismatch: struct {
     }
 }
 
+PluginExportUnknown: struct {
+    impl Diagnostic {
+        code: "E1370",
+        safety_class: .Soundness,
+        safety_reason: "Calling an export a sandbox Component does not declare would have no target function on the far side of the boundary.",
+        expert_path: "none: call an export the sandbox Component exposes",
+        stage: [.Jet],
+        meaning: "A sandbox handle call names an export or method that its Component interface does not expose",
+        detail: true,
+        no_fix: .Behavior,
+
+        what: fn(self) -> String { "This sandbox interface has no export with that name." }
+
+        why: fn(self) -> String {
+            "A loaded sandbox exposes only the named function exports in its Component interface (with `-` written `_`)."
+        }
+
+        fix: fn(self) -> String {
+            "Call one of the Component's declared exports, or rebuild the sandbox with this export."
+        }
+    }
+}
+
+PluginInterfaceUnknown: struct {
+    impl Diagnostic {
+        code: "E1371",
+        safety_class: .Soundness,
+        safety_reason: "Without a static Component interface or interface trait, the compiler cannot verify the export's existence or signature.",
+        expert_path: "none: supply a literal readable Component path or an interface trait",
+        stage: [.Jet],
+        meaning: "A sandbox export is called on a handle with no known Component interface or trait",
+        detail: true,
+        no_fix: .Behavior,
+
+        what: fn(self) -> String { "This sandbox export has no Component interface." }
+
+        why: fn(self) -> String {
+            "Sandbox members resolve only through a literal artifact path whose Component the compiler reads while building the host, or an explicit interface trait."
+        }
+
+        fix: fn(self) -> String {
+            "Pass `core.plugin.load` a literal path to a readable WebAssembly Component, or name an interface trait: `plugin.load<Trait>(path, authority)`."
+        }
+    }
+}
+
+PluginInterfaceTraitShape: struct {
+    impl Diagnostic {
+        code: "E1372",
+        safety_class: .Soundness,
+        safety_reason: "A sandbox interface trait must map monomorphically to Component Model exports taking read-only values.",
+        expert_path: "none: declare a concrete trait whose methods take read-only `self` and read-only parameters",
+        stage: [.Jet],
+        meaning: "A sandbox interface trait or one of its methods violates the concrete, read-only Component interface shape",
+        detail: true,
+        no_fix: .Behavior,
+
+        what: fn(self) -> String { "This sandbox interface trait has an unsupported shape." }
+
+        why: fn(self) -> String {
+            "A sandbox interface trait cannot declare type parameters or associated types, and every method must be non-generic with read-only `self` and non-variadic read-only parameters."
+        }
+
+        fix: fn(self) -> String {
+            "Declare a concrete trait whose methods are non-generic and take read-only `self` and read-only parameters."
+        }
+    }
+}
+
+PluginInterfaceNotTrait: struct {
+    impl Diagnostic {
+        code: "E1376",
+        safety_class: .Soundness,
+        safety_reason: "Only a source-declared Jet trait describes the exported methods a runtime-path sandbox must satisfy.",
+        expert_path: "none: pass a source-declared Jet trait as the type argument",
+        stage: [.Jet],
+        meaning: "A type argument to `plugin.load<T>` is not a source-declared Jet trait",
+        detail: true,
+        no_fix: .Behavior,
+
+        what: fn(self) -> String { "This type cannot serve as a sandbox interface trait." }
+
+        why: fn(self) -> String {
+            "Runtime-path `plugin.load<T>(path, authority)` verifies the loaded Component's exports against the methods of a source-declared Jet trait `T`."
+        }
+
+        fix: fn(self) -> String {
+            "Pass a source-declared Jet trait whose methods describe the Component's exports."
+        }
+    }
+}
+
+PluginLoadTypeArguments: struct {
+    impl Diagnostic {
+        code: "E1377",
+        safety_class: .Soundness,
+        safety_reason: "A sandbox handle binds to at most one interface trait describing its Component exports.",
+        expert_path: "none: pass at most one interface trait type argument",
+        stage: [.Jet],
+        meaning: "`core.plugin.load` was called with more than one interface trait type argument",
+        detail: true,
+        no_fix: .Behavior,
+
+        what: fn(self) -> String { "`core.plugin.load` takes at most one interface trait type argument." }
+
+        why: fn(self) -> String {
+            "Use `plugin.load<Trait>(path, authority)` for a runtime path with one interface trait, or `plugin.load(\"x.wasm\", authority)` for a literal artifact."
+        }
+
+        fix: fn(self) -> String {
+            "Pass a single Jet trait as the type argument."
+        }
+    }
+}
+
 InvalidMarkerGroupMember: struct {
     impl Diagnostic {
         code: "E0400",
@@ -23889,6 +24242,31 @@ MarkerLibraryCasing: struct {
 
         fix: fn(self) -> String {
             "Write the library part in PascalCase, such as `#Server.Get` through `use server: core.http.server`; `jet fix` applies this edit."
+        }
+    }
+}
+
+UnwindTaskDrainSlow: struct {
+    impl Diagnostic {
+        code: "R0816",
+        safety_class: .Soundness,
+        safety_reason: "An unwound task handle must cancel and drain its child before releasing frame memory so the child cannot touch freed storage.",
+        expert_path: "none: call `.detach()` for an independent task or reach a wait point inside the child",
+        stage: [.Runtime],
+        moment: .Run,
+        meaning: "A canceled child task is still running after 1 s during scope unwind",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Add a wait point or `tasks.yield_now()` in the child loop, or call `.detach()` for an independent task.",
+
+        what: fn(self) -> String { "A canceled child task is still running after 1 s during unwind" }
+
+        why: fn(self) -> String {
+            "An unwound task handle cancels its child and waits without a cap so the child never touches freed frame memory."
+        }
+
+        fix: fn(self) -> String {
+            "Add a wait point or `tasks.yield_now()` in the child loop, or call `.detach()` for an independent task."
         }
     }
 }

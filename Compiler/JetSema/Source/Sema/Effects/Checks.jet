@@ -379,6 +379,7 @@ SemaEffectRouteSpec: struct {
 SemaEffectFxRegion: struct {
     caps: [String],
     denied: [String]{[String]{}},
+    memory_denials: [EffectRowEntry]{[EffectRowEntry]{}},
     bounded: Bool{true},
     caps_span: Span,
     span: Span,
@@ -10479,18 +10480,19 @@ sema_effect_solve_scoped: fn(solved: ^[[String]], pending: ^[SemaEffectPending],
 }
 
 priv sema_effect_is_secret_root: fn(effect_name: String) -> Bool {
-    sema_effect_root(effect_name) == "Secret"
+    sema_effect_root(effect_name) == "Secret" && !authority_expert(effect_name)
 }
 
 // The "secret" reachability row: only a direct `Secret` read seeds it, never
-// the every-root row of an open-world (maximal) call, and callers inherit it
-// along call edges. E1264 consults this row, not `solved`.
+// an expert leaf like `Secret.Expert` or the every-root row of an open-world
+// (maximal) call, and callers inherit it along call edges. E1264 consults this
+// row, not `solved`.
 sema_effect_secret_reach: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> [Bool] {
     ^reached: ([loop _ in nodes { false }])
     ^pending: [Int]{}
     loop (index, node) in nodes {
         loop effect_name in node.direct {
-            if sema_effect_root(effect_name) == "Secret" {
+            if sema_effect_is_secret_root(effect_name) {
                 reached[index] = true
                 pending.push(index)
                 break
@@ -12053,7 +12055,11 @@ sema_effect_stack_chain_name: fn(node: SemaEffectNode) -> String {
 
 sema_effect_memory_violation: fn(nodes: [SemaEffectNode], root: Int, denial: EffectRowEntry, fact: String, bounded: Bool, finding: SemaMemoryFinding) -> Diagnostic {
     declared_at: nodes[root].source_display
-    provenance: "signature denial `-[!{denial.name}]>` in {declared_at}"
+    sema_effect_memory_violation_provenance(nodes, root, denial, fact, bounded, finding, "signature denial `-[!{denial.name}]>` in {declared_at}")
+}
+
+sema_effect_memory_violation_provenance: fn(nodes: [SemaEffectNode], root: Int, denial: EffectRowEntry, fact: String, bounded: Bool, finding: SemaMemoryFinding, provenance: String) -> Diagnostic {
+    declared_at: nodes[root].source_display
     path_text: finding.path.join(" -> ")
     if finding.event == .Val(event) {
         owner: nodes[finding.owner]
@@ -12109,6 +12115,120 @@ sema_effect_memory_project: fn(nodes: [SemaEffectNode], root: Int, denial: Effec
     finding: sema_effect_memory_search(nodes, root, kind) ?? return SemaMemoryProjection.Proven
     diagnostics.push(sema_effect_memory_violation(nodes, root, denial, fact, false, finding))
     sema_effect_memory_projection(finding)
+}
+
+// Proves one `#FX(!Mem.*)` block execution by walking `walked` (the block's
+// own statements, callees, drops and inner loop bounds) and delegating every
+// callee edge to the existing `sema_effect_memory_search` and
+// `sema_effect_arena_bound` solver without mutating the shared `nodes` graph.
+sema_effect_region_memory_search: fn(nodes: [SemaEffectNode], walked: SemaEffectNode, owner: Int, kind: String) -> SemaMemoryFinding? {
+    loop event_index in sema_effect_memory_sorted_event_indices(walked.memory_events) {
+        event: walked.memory_events[event_index]
+        if event.kind == kind {
+            return Val(sema_effect_memory_finding(nodes, Val(event), owner, None, [Int]{owner}, 0))
+        }
+    }
+    if walked.rare == .Val(rare) && rare.memory_opens.len() > 0 {
+        return Val(sema_effect_memory_finding(nodes, None, owner, Val(rare.memory_opens[0].copy()), [Int]{owner}, 0))
+    }
+    loop target in walked.call_targets {
+        if target < 0 { skip }
+        if sema_effect_memory_search(nodes, target, kind) == .Val(found) {
+            ^steps: [Int]{owner}
+            loop step in found.steps { steps.push(step) }
+            return Val(sema_effect_memory_finding(nodes, found.event, found.owner, found.open, steps, found.used))
+        }
+    }
+    None
+}
+
+sema_effect_region_arena_bound: fn(nodes: [SemaEffectNode], walked: SemaEffectNode, owner: Int) -> SemaMemoryArena {
+    steps: [Int]{owner}
+    if walked.rare == .Val(rare) && rare.memory_opens.len() > 0 {
+        return sema_effect_arena_failure(sema_effect_memory_finding(nodes, None, owner, Val(rare.memory_opens[0].copy()), steps, 0))
+    }
+    ^total: 0
+    ^witness: SemaMemoryFinding?{None}
+    loop event_index in sema_effect_memory_sorted_event_indices(walked.memory_events) {
+        event: walked.memory_events[event_index]
+        if sema_effect_unsized_alloc(walked, event) {
+            return sema_effect_arena_failure(sema_effect_memory_finding(nodes, Val(event), owner, None, steps, total))
+        }
+        if event.kind != "arena" { skip }
+        bytes: event.bytes ?? return sema_effect_arena_failure(sema_effect_memory_finding(nodes, Val(event), owner, None, steps, total))
+        executions: event.executions ?? return sema_effect_arena_failure(sema_effect_memory_open_finding(nodes, event.span, walked.source_display, "loop iteration count is not statically bounded for arena accounting", owner, steps, total))
+        total += bytes * executions
+        witness = Val(sema_effect_memory_finding(nodes, Val(event), owner, None, steps, 0))
+    }
+    loop target in walked.call_targets {
+        if target < 0 { skip }
+        ^called: false
+        loop call in walked.memory_calls {
+            if call.target == target { called = true }
+        }
+        if called { skip }
+        ^reach_visiting: ([loop _ in nodes { false }])
+        if sema_effect_may_reach_arena(nodes, target, ^reach_visiting) {
+            return sema_effect_arena_failure(sema_effect_memory_open_finding(nodes, Span{start: 0, end: 0}, nodes[target].display_key, "call-site multiplicity is unavailable for arena accounting", owner, steps, total))
+        }
+        if sema_effect_memory_search(nodes, target, "alloc") == .Val(found) {
+            ^full: [Int]{owner}
+            loop step in found.steps { full.push(step) }
+            return sema_effect_arena_failure(sema_effect_memory_finding(nodes, found.event, found.owner, found.open, full, total))
+        }
+    }
+    ^visiting: ([loop _ in nodes { false }])
+    ^call_steps: [Int]{owner}
+    loop call_index in sema_effect_memory_sorted_call_indices(walked.memory_calls) {
+        call: walked.memory_calls[call_index]
+        target: call.target
+        if target < 0 { skip }
+        call_steps.push(target)
+        proof: sema_effect_arena_bound(nodes, target, ^visiting, ^call_steps)
+        if proof.failure != None {
+            ^_: call_steps.pop()
+            return proof
+        }
+        if proof.bytes == 0 {
+            ^_: call_steps.pop()
+            skip
+        }
+        executions: call.executions ?? {
+            failure: sema_effect_arena_failure(sema_effect_memory_open_finding(nodes, call.span, walked.source_display, "loop iteration count is not statically bounded for arena accounting", owner, call_steps, total))
+            ^_: call_steps.pop()
+            return failure
+        }
+        ^_: call_steps.pop()
+        total += proof.bytes * executions
+        if proof.witness != None { witness = proof.witness.copy() }
+    }
+    SemaMemoryArena{bytes: total, witness: witness, failure: None}
+}
+
+sema_effect_check_region_memory_denials: fn(nodes: [SemaEffectNode], walked: SemaEffectNode, owner: Int, region: SemaEffectFxRegion, diagnostics: ^[Diagnostic]) {
+    declared_at: nodes[owner].source_display
+    loop denial in region.memory_denials {
+        fact: sema_effect_memory_fact(denial.name) ?? skip
+        provenance: "block denial `#FX(!{denial.name})` in {declared_at}"
+        limit: sema_effect_memory_bound(denial.name)
+        if limit == .Val(bytes_limit) {
+            proof: sema_effect_region_arena_bound(nodes, walked, owner)
+            if proof.failure == .Val(failure) {
+                diagnostics.push(sema_effect_memory_violation_provenance(nodes, owner, denial, fact, true, failure, provenance))
+                skip
+            }
+            if proof.bytes <= bytes_limit { skip }
+            finding: proof.witness.copy() ?? sema_effect_memory_open_finding(nodes, Span{start: 0, end: 0}, nodes[owner].display_key, "the verified upper bound is {proof.bytes} bytes, above the declared {bytes_limit} bytes", owner, [Int]{owner}, 0)
+            ^finding_total: finding
+            finding_total.used = proof.bytes
+            diagnostics.push(sema_effect_memory_violation_provenance(nodes, owner, denial, fact, true, finding_total, provenance))
+            skip
+        }
+        kind: if denial.name == "Mem.Rc" { "rc" } else { "alloc" }
+        if sema_effect_region_memory_search(nodes, walked, owner, kind) == .Val(finding) {
+            diagnostics.push(sema_effect_memory_violation_provenance(nodes, owner, denial, fact, false, finding, provenance))
+        }
+    }
 }
 
 // `stack` and `frames` prove each `!Mem.Stack(above: N)`
@@ -12296,9 +12416,13 @@ sema_effect_region_walk: fn(type_table: Interner, type_delta: ^[InternerDelta], 
     region_node.memory_events = [SemaMemoryEvent]{}
     region_node.memory_calls = [SemaMemoryCall]{}
     region_node.memory_call_rows = [Int:Bool]{}
+    // Keep only loops inside this region so surrounding loops repeat the block
+    // bound independently while inner loops still require bounded counts.
+    region_node.loop_spans = [loop entry in region_node.loop_spans if sema_effect_span_contains(span, entry.span) { entry.copy() }]
     if region_node.rare.in_place() == .Val(rare) {
         rare.scoped_calls = [SemaEffectScopedCall]{}
         rare.bare_scope_callees = [String]{}
+        rare.memory_opens = [SemaMemoryOpen]{}
     }
     ^local_nodes: [SemaEffectNode]{region_node}
     ^ignored: [Diagnostic]{}
@@ -12309,6 +12433,10 @@ sema_effect_region_walk: fn(type_table: Interner, type_delta: ^[InternerDelta], 
     }
     ^walked: local_nodes.pop() ?? panic("the region node left the local list")
     sema_effect_node_settle_edges(^walked)
+    walked.call_targets = [loop edge in walked.call_edges { sema_effect_node_index(facts.node_by_key, edge) ?? -1 }]
+    loop at in 0..<walked.memory_calls.len() {
+        walked.memory_calls[at].target = sema_effect_node_index(facts.node_by_key, walked.memory_calls[at].callee) ?? -1
+    }
     walked
 }
 
@@ -12317,14 +12445,13 @@ sema_effect_region_walk: fn(type_table: Interner, type_delta: ^[InternerDelta], 
 // publisher inside the region reaches it as the scoped effect its constant
 // argument names, as a function's own calls do (sema_effect_solve_scoped), so
 // `files.read("data/{name}")` needs `FS.Read("data/")`.
-sema_effect_region_inferred: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: [SemaEffectNode], solved: [[String]], owner: Int, function: FnBody, region: SemaEffectFxRegion, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], module_index: Int) -> [String] {
-    walked: sema_effect_region_walk(type_table, ^type_delta, nodes, owner, function, region.span, "FX", facts, module_facts, module_index)
-    ^inferred: walked.direct.move()
+sema_effect_region_inferred_from_walked: fn(walked: SemaEffectNode, solved: [[String]], facts: SemaEffectCallIndex) -> [String] {
+    ^inferred: walked.direct.copy()
     walked_rare: walked.rare.copy() ?? SEMA_EFFECT_NODE_NO_RARE
     if walked.maximal {
         sema_effect_set_union(^inferred, authority_grantable_roots())
         ^_: sema_effect_set_add(^inferred, "Panic")
-        // An opaque call outside Core fails closed for `!Unsafe`, as a
+        // An opaque call outside Core fails closed for `!Raw`, as a
         // function's own row does (sema_effect_solve).
         if !module_is_core(walked.module_identity) { ^_: sema_effect_set_add(^inferred, AUTHORITY_RAW_ROOT) }
     }
@@ -12339,6 +12466,11 @@ sema_effect_region_inferred: fn(type_table: Interner, type_delta: ^[InternerDelt
         }
     }
     inferred
+}
+
+sema_effect_region_inferred: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: [SemaEffectNode], solved: [[String]], owner: Int, function: FnBody, region: SemaEffectFxRegion, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], module_index: Int) -> [String] {
+    walked: sema_effect_region_walk(type_table, ^type_delta, nodes, owner, function, region.span, "FX", facts, module_facts, module_index)
+    sema_effect_region_inferred_from_walked(walked, solved, facts)
 }
 
 // The calls of a `#Transact` block at `span` whose callee declares no effect
@@ -13709,7 +13841,8 @@ sema_effect_check_module_regions: fn(type_table: Interner, type_delta: ^[Interne
         if source.fx_regions.len() == 0 && source.transact_spans.len() == 0 { skip }
         node_index: sema_effect_node_index(calls.node_by_key, function.key) ?? skip
         loop region in source.fx_regions {
-            inferred: sema_effect_region_inferred(type_table, ^type_delta, nodes, solved, node_index, function, region, calls, module_facts, module_index)
+            walked: sema_effect_region_walk(type_table, ^type_delta, nodes, node_index, function, region.span, "FX", calls, module_facts, module_index)
+            inferred: sema_effect_region_inferred_from_walked(walked, solved, calls)
             if region.deep {
                 over: sema_effect_deep_check_over(inferred)
                 if over.len() > 0 { region_diagnostics.push(sema_effect_deep_check_diagnostic(over, region.caps_span)) }
@@ -13722,6 +13855,9 @@ sema_effect_check_module_regions: fn(type_table: Interner, type_delta: ^[Interne
             if region.denied.len() > 0 {
                 reached: sema_effect_covered(inferred, region.denied)
                 if reached.len() > 0 { region_diagnostics.push(sema_effect_region_denied_diagnostic(reached, region.denied, region.caps_span)) }
+            }
+            if region.memory_denials.len() > 0 {
+                sema_effect_check_region_memory_denials(nodes, walked, node_index, region, ^region_diagnostics)
             }
         }
         loop span in source.transact_spans {

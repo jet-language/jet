@@ -244,10 +244,10 @@ sema_plugin_infer_args: fn(type_delta: ^[InternerDelta], tables: ASTTables, args
 sema_plugin_method_diagnostic: fn(method: String, interface: SemaPluginInterface?, span: Span, diagnostics: ^[Diagnostic]) {
     if interface == {
         .Val(value) -> {
-            diagnostics.push(sema_error("E1257", span, "plugin interface `{value.artifact}` has no export `{method}`", "a loaded plugin exposes only its Component's function exports, with `-` in a name written `_`", "call one of the Component's exports, or rebuild the plugin with this export"))
+            diagnostics.push(sema_error("E1370", span, "plugin interface `{value.artifact}` has no export `{method}`", "a loaded plugin exposes only its Component's function exports, with `-` in a name written `_`", "call one of the Component's exports, or rebuild the plugin with this export"))
         }
         .None -> {
-            diagnostics.push(sema_error("E1257", span, "plugin export `{method}` has no Component interface", "plugin members resolve only through a literal artifact path whose Component the compiler reads while it builds the host, or an interface trait", "pass `core.plugin.load` a literal path, from the package root, of a readable WebAssembly Component, or name an interface trait: `plugin.load<Trait>(path, authority)`"))
+            diagnostics.push(sema_error("E1371", span, "plugin export `{method}` has no Component interface", "plugin members resolve only through a literal artifact path whose Component the compiler reads while it builds the host, or an interface trait", "pass `core.plugin.load` a literal path, from the package root, of a readable WebAssembly Component, or name an interface trait: `plugin.load<Trait>(path, authority)`"))
         }
     }
 }
@@ -415,8 +415,8 @@ sema_plugin_resolve_trait_row: fn(type_delta: ^[InternerDelta], graph: SemaRegis
 
 // Extracts a `SemaPluginInterface` and its serialized runtime verification
 // contract from a registered Jet trait `row`. When `report_errors` is true,
-// emits E1257 for non-concrete/non-self trait signatures and E1260 for
-// unsupported Component Model shapes.
+// emits E1372 for non-concrete/non-self trait signatures, E1376 for non-trait
+// nominals, and E1260 for unsupported Component Model shapes.
 sema_plugin_trait_interface_from_row: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, row: SemaRegistrationRowRef, span: Span, diagnostics: ^[Diagnostic], report_errors: Bool) -> SemaPluginInterface? {
     nominal: graph.modules[row.module_index].nominals[row.row]
     if nominal.source == .SourceAST(item) {
@@ -424,7 +424,7 @@ sema_plugin_trait_interface_from_row: fn(type_delta: ^[InternerDelta], graph: Se
             trait_name: "{nominal.symbol.name}"
             if definition.type_params.len() > 0 || definition.assoc_types.len() > 0 {
                 if report_errors {
-                    diagnostics.push(sema_error("E1257", span, "plugin interface trait `{trait_name}` must be concrete", "a plugin interface trait cannot have type parameters or associated types", "declare `{trait_name}` without generic parameters or associated types"))
+                    diagnostics.push(sema_error("E1372", span, "plugin interface trait `{trait_name}` must be concrete", "a plugin interface trait cannot have type parameters or associated types", "declare `{trait_name}` without generic parameters or associated types"))
                 }
                 return None
             }
@@ -436,14 +436,14 @@ sema_plugin_trait_interface_from_row: fn(type_delta: ^[InternerDelta], graph: Se
                 method_name: sema_graph_name_text(graph, method.name)
                 if method.type_params.len() > 0 {
                     if report_errors {
-                        diagnostics.push(sema_error("E1257", span, "plugin trait method `{trait_name}.{method_name}` cannot be generic", "each method of a plugin interface trait maps to one monomorphic Component export", "remove the type parameters from `{method_name}`"))
+                        diagnostics.push(sema_error("E1372", span, "plugin trait method `{trait_name}.{method_name}` cannot be generic", "each method of a plugin interface trait maps to one monomorphic Component export", "remove the type parameters from `{method_name}`"))
                     }
                     valid = false
                     skip
                 }
                 if method.params.len() == 0 || method.params[0].name != NAME_SELF || method.params[0].convention != AccessConvention.Read {
                     if report_errors {
-                        diagnostics.push(sema_error("E1257", span, "plugin trait method `{trait_name}.{method_name}` must take read-only `self`", "every method of a plugin interface trait is called on a `Plugin<T>` handle", "write `{method_name}: fn(self, ...)`"))
+                        diagnostics.push(sema_error("E1372", span, "plugin trait method `{trait_name}.{method_name}` must take read-only `self`", "every method of a plugin interface trait is called on a `Plugin<T>` handle", "write `{method_name}: fn(self, ...)`"))
                     }
                     valid = false
                     skip
@@ -456,7 +456,7 @@ sema_plugin_trait_interface_from_row: fn(type_delta: ^[InternerDelta], graph: Se
                     parameter: method.params[index]
                     if parameter.convention != AccessConvention.Read || parameter.variadic {
                         if report_errors {
-                            diagnostics.push(sema_error("E1257", span, "plugin trait method `{trait_name}.{method_name}` parameter must be read-only", "plugin exports receive read-only values across the Component boundary", "pass every parameter by read access without variadics"))
+                            diagnostics.push(sema_error("E1372", span, "plugin trait method `{trait_name}.{method_name}` parameter must be read-only", "plugin exports receive read-only values across the Component boundary", "pass every parameter by read access without variadics"))
                         }
                         method_ok = false
                         skip
@@ -540,7 +540,7 @@ sema_plugin_trait_interface_from_row: fn(type_delta: ^[InternerDelta], graph: Se
         }
     }
     if report_errors {
-        diagnostics.push(sema_error("E1257", span, "`{nominal.symbol.name}` cannot serve as a plugin interface trait", "a runtime-path plugin interface must be a source-declared Jet trait", "declare a trait whose methods take `self` and use Component Model shapes"))
+        diagnostics.push(sema_error("E1376", span, "`{nominal.symbol.name}` cannot serve as a plugin interface trait", "a runtime-path plugin interface must be a source-declared Jet trait", "declare a trait whose methods take `self` and use Component Model shapes"))
     }
     None
 }
@@ -560,13 +560,13 @@ sema_call_plugin_load_validate_trait: fn(type_delta: ^[InternerDelta], target: S
     if sema_core_symbol_role(graph, target.symbol) != SEMA_CORE_ROLE_PLUGIN_LOAD { return true }
     if target.type_args.len() == 0 { return true }
     if target.type_args.len() != 1 {
-        check.diagnostics.push(sema_error("E1257", span, "`core.plugin.load` takes at most one interface trait type argument", "write `plugin.load<Trait>(path, authority)` for a runtime path, or `plugin.load(\"x.wasm\", authority)` for a literal artifact", "pass a single Jet trait as the type argument"))
+        check.diagnostics.push(sema_error("E1377", span, "`core.plugin.load` takes at most one interface trait type argument", "write `plugin.load<Trait>(path, authority)` for a runtime path, or `plugin.load(\"x.wasm\", authority)` for a literal artifact", "pass a single Jet trait as the type argument"))
         return false
     }
     resolved: sema_type_resolve_declared_with_generics(^type_delta, graph, target.type_args[0], environment.module_identity, environment.generic_params)
     row: sema_plugin_resolve_trait_row(^type_delta, graph, resolved, environment.module_identity) ?? {
         shown: type_name(types_syntax(graph.interner, type_delta, resolved))
-        check.diagnostics.push(sema_error("E1257", span, "`{shown}` is not a trait and cannot be used as a `plugin.load<T>` interface", "runtime-path `plugin.load<T>(path, authority)` verifies the loaded component's exports against the methods of trait `T`", "pass a Jet trait whose methods describe the component's exports"))
+        check.diagnostics.push(sema_error("E1376", span, "`{shown}` is not a trait and cannot be used as a `plugin.load<T>` interface", "runtime-path `plugin.load<T>(path, authority)` verifies the loaded component's exports against the methods of trait `T`", "pass a Jet trait whose methods describe the component's exports"))
         return false
     }
     ^diags: [Diagnostic]{}
@@ -575,3 +575,13 @@ sema_call_plugin_load_validate_trait: fn(type_delta: ^[InternerDelta], target: S
     ok
 }
 
+// Refuses `core.plugin.load` at check time on target architectures that lack a
+// machine-code verifier (aarch64 / arm64).
+sema_call_plugin_load_check_target: fn(program: SemaProgramTables, span: Span, check: ^SemaBodyCheck) -> Bool {
+    triple: program.registration_graph.target_machine.triple
+    if triple.starts_with("aarch64") || triple.starts_with("arm64") {
+        check.diagnostics.push(sema_error("E1375", span, "no plugin code verifier is available for target `{triple}`", "Jet verifies translated sandbox machine code before mapping it, and target `{triple}` has no machine-code verifier yet", "build for an x86-64 target, or remove `core.plugin.load` from targets without a plugin verifier"))
+        return false
+    }
+    true
+}

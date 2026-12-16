@@ -49,7 +49,7 @@ publication_read_public_key: fn(registry: String) -[FS, Env]> String? {
 // keygen/write_private_seed/set_mode. The canonical Foundation publisher
 // owns root creation, exclusive reservation, descriptor permissions, fsync,
 // binding checks, atomic create-new/replace and cleanup (#3593).
-publication_keygen: fn(registry: String, force: Bool) -[FS, Env, Time, Rand]> PublicationGeneratedKey PublicationDiagnosticError! {
+publication_keygen: fn(registry: String, force: Bool) -[FS, Env, Time, Rand, Secret.Expert]> PublicationGeneratedKey PublicationDiagnosticError! {
     paths: publication_key_paths(registry)
     if files.is_file(paths.seed_path) && !force {
         return Err(PublicationDiagnosticError{diagnostic: publication_e1248(paths.seed_path)})
@@ -64,20 +64,14 @@ publication_keygen: fn(registry: String, force: Bool) -[FS, Env, Time, Rand]> Pu
         }
     }
     public: hex.encode(key.public_key().bytes)
-    #Unsafe("export a fresh Core signing seed only to descriptor-relative owner-only key publication; the Core key owner and temporary bytes are wiped on every outcome") {
-        ^raw_seed: publication_sign_expert.signing_key_bytes(key)
-        if publication_sign_write_key_pair(paths, raw_seed, public, force) == {
-            .Ok(_) -> {
-                crypto.wipe(^raw_seed)
-                close(key)
-            }
-            .Err(error) -> {
-                crypto.wipe(^raw_seed)
-                close(key)
-                return Err(error)
-            }
-        }
+    seed: publication_sign_expert.signing_key_bytes(key)
+    close(key)
+    ^raw_seed: publication_sign_expert.reveal(seed).copy()
+    if publication_sign_write_key_pair(paths, raw_seed, public, force) == .Err(error) {
+        crypto.wipe(^raw_seed)
+        return Err(error)
     }
+    crypto.wipe(^raw_seed)
     Ok(PublicationGeneratedKey{seed_path: paths.seed_path.copy(), public_key_path: paths.public_key_path.copy(), public_key_hex: public})
 }
 
@@ -127,45 +121,31 @@ publication_sign: fn(seed_path: String, content_hash: String) -[FS, Env]> String
             return Err(publication_sign_io_error("signing key", "{error:Debug}"))
         }
     }
-    seed: if held.read_bounded(32) == {
-        .Ok(bytes) -> crypto.Secret.from_bytes(bytes)
+    ^seed: held.read_bounded(32) !! return Err(publication_sign_io_error("signing key", "{err:Debug}"))
+    signature: if publication_sign_bytes(seed, content_hash) == {
+        .Ok(signed) -> {
+            crypto.wipe(^seed)
+            signed
+        }
         .Err(error) -> {
-            return Err(publication_sign_io_error("signing key", "{error:Debug}"))
+            crypto.wipe(^seed)
+            return Err(error)
         }
     }
-    #Unsafe("import the protected seed into Core signing; close the Core Secret and wipe temporary bytes on success and failure") {
-        ^raw_seed: publication_sign_expert.secret_bytes(seed)
-        signature: if publication_sign_bytes(raw_seed, content_hash) == {
-            .Ok(signed) -> {
-                crypto.wipe(^raw_seed)
-                close(seed)
-                signed
-            }
-            .Err(error) -> {
-                crypto.wipe(^raw_seed)
-                close(seed)
-                return Err(error)
-            }
-        }
-        if held.revalidate() == .Err(error) {
-            return Err(publication_sign_io_error("signing key", "{error:Debug}"))
-        }
-        return Ok(signature)
+    if held.revalidate() == .Err(error) {
+        return Err(publication_sign_io_error("signing key", "{error:Debug}"))
     }
+    Ok(signature)
 }
 
 // Malformed base64, bad keys/lengths and failed verification are false; Core
 // strict verification rejects small-order/noncanonical points and S.
-publication_verify: fn(public_key_hex: String, content_hash: String, signature_b64: String) -> Bool PublicationDiagnosticError! {
+publication_verify: fn(public_key_hex: String, content_hash: String, signature_b64: String) -[Secret.Expert]> Bool PublicationDiagnosticError! {
     signature_bytes: publication_sign_base64_decode(signature_b64) !! return Ok(false)
     key_bytes: publication_sign_hex_decode(public_key_hex) !! return Ok(false)
     key: crypto.VerifyKey.from_bytes(key_bytes) !! return Ok(false)
     signature: crypto.Signature.from_bytes(signature_bytes) !! return Ok(false)
-    ^verified: false
-    #Unsafe("package author signatures require Core's strict Ed25519 verification; no raw verifier or helper process") {
-        verified = publication_sign_expert.ed25519_verify_strict(key.bytes, content_hash.bytes(), signature.bytes) !! false
-    }
-    Ok(verified)
+    Ok(publication_sign_expert.ed25519_verify_strict(key.bytes, content_hash.bytes(), signature.bytes) !! false)
 }
 
 // String errors in the private encoding helpers, not Diagnostic failures.

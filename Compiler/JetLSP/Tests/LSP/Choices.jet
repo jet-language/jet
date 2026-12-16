@@ -52,3 +52,35 @@ lsp_test_hover_text: fn(server: ^LSPServer, line: Int, character: Int) -> String
     called: lsp_test_hover_text(^server, 5, 5)
     assert(!called.contains("Automatic choices"), "a line with no choice lists none")
 }
+
+LSPAppChoicesFixtureChecker: struct {
+    impl LSPChecker {
+        check: fn(self, entry: String, overlays: [JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> LSPChecked {
+            plain: LSPFixtureChecker{}
+            ^checked: plain.check(entry, overlays)
+            checked.choices.push(LSPChoice{module_path: "/w/main.jet", line: 1, kind: "exposure", choice: "endpoint under `#App.SignedIn`: the marker serves it; without it the method is no endpoint"})
+            checked.choices.push(LSPChoice{module_path: "/w/main.jet", line: 1, kind: "live reads", choice: "filter reads by SQL `\"jet_row.team\" IS ?`: a table reads only the rows it holds for, and a live query over it re-runs only for a write that changes one"})
+            checked.choices.push(LSPChoice{module_path: "/w/main.jet", line: 5, kind: "rights", choice: "runs as the system under `#App.Job`: no row policy limits its queries"})
+            checked
+        }
+
+        stage: fn(self, entry: String, overlays: ^^[JetDriverSourceDocument], stage: String, bodies: [Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> [[JetDriverToolStageItem]] {
+            LSPFixtureChecker{}.stage(entry, overlays, stage, bodies, program)
+        }
+
+        sources: fn(self, root: String) -[FS]> [JetDriverSourceDocument] {
+            LSPFixtureChecker{}.sources(root)
+        }
+    }
+}
+
+#Test("hover lists exposure, rights and live reads choices on their lines") {
+    ^server: lsp_server(LSPAppChoicesFixtureChecker{})
+    lsp_test_open(^server, LSP_TEST_MAIN_URI, LSP_TEST_MAIN)
+    endpoint: lsp_test_hover_text(^server, 0, 1)
+    assert(endpoint.contains("- exposure: endpoint under `#App.SignedIn`: the marker serves it"), "exposure choice appears on endpoint line")
+    assert(endpoint.contains("- live reads: filter reads by SQL `\"jet_row.team\" IS ?`"), "live reads choice appears on query line")
+    assert(!endpoint.contains("- rights:"), "rights choice stays on its own line")
+    job: lsp_test_hover_text(^server, 4, 1)
+    assert(job.contains("- rights: runs as the system under `#App.Job`: no row policy limits its queries"), "rights choice appears on system-run line")
+}

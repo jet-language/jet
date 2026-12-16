@@ -1,0 +1,27 @@
+use plugin: core.plugin
+
+// Trusted in-process native adapter with the same named export contract.
+native_add: fn(a: Int, b: Int) -> Int { a + b }
+
+run: fn() {
+    n1: native_add(20, 22)
+    n2: native_add(40, 60)
+    print("native: {n1} {n2}")
+
+    policy: Authority.from_rights(["FS.Read(\".\")"])
+    guest: plugin.load("calc.wat", policy)
+    c1: guest.add(20, 22) !! panic("first component add failed")
+    c2: guest.add(40, 60) !! panic("second component add failed")
+    print("component: {c1} {c2}")
+
+    if guest.fail() == {
+        .Ok(_) -> panic("expected guest trap")
+        .Err(error) -> {
+            if error == {
+                .Guest(fault) -> print("component_trap: Guest at {fault.export}")
+                else -> panic("unexpected plugin error variant")
+            }
+        }
+    }
+    print("host_alive: true")
+}

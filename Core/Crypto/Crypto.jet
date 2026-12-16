@@ -17,8 +17,8 @@
 // - UUID v4/v5/v7 (core.crypto.uuid): RFC 4122 and RFC 9562.
 //
 // This package is the typed rung. Beginner APIs hide nonce handling and
-// algorithm choice. Raw algorithm control lives in `core.crypto.expert` and
-// requires an audited `#Unsafe` region at the call site.
+// algorithm choice. Raw algorithm control lives in `core.crypto.expert` behind
+// the expert effect `Secret.Expert`.
 //
 // The only host cells are the OS CSPRNG and the descriptor seed behind
 // core.files.sealed.
@@ -40,7 +40,7 @@ package: {
 use {
     core
     builtin: jet_builtins
-    rawcrypto: core.crypto.expert
+    rawcrypto: __core_crypto_expert_engine
     random: core.crypto.random
     core.crypto.vault.[KeyUnlock, WrappedVaultKey]
     fixedcrypto: __core_crypto_ct
@@ -624,15 +624,11 @@ WrappedKey: struct {
 // these by role; the carriers have one canonical source owner in
 // core.crypto.vault.
 #Builtin.Role(.VaultUnlockRecipient) priv __vault_unlock_recipient: fn(identity: X25519SecretKey) -> KeyUnlock {
-    #Unsafe("vault key import: construct the typed recipient unlock request") {
-        return core.crypto.vault.__key_unlock_recipient(identity)
-    }
+    core.crypto.vault.__key_unlock_recipient(identity)
 }
 
 #Builtin.Role(.VaultUnlockPassphrase) priv __vault_unlock_passphrase: fn(passphrase: Secret) -> KeyUnlock {
-    #Unsafe("vault key import: construct the typed passphrase unlock request") {
-        return core.crypto.vault.__key_unlock_passphrase(passphrase)
-    }
+    core.crypto.vault.__key_unlock_passphrase(passphrase)
 }
 
 PasswordHash: struct {
@@ -1392,10 +1388,7 @@ unwrap: fn(recipient: X25519SecretKey, wrapped: WrappedKey) -> Secret CryptoErro
 password_hash: fn(password: Secret) -[Rand]> PasswordHash CryptoError! {
     if secret_read(password).len() > 1048576 { return Err(CryptoError.Length) }
     salt: random.bytes(16) !! return Err(CryptoError.Unavailable)
-    ^dk: Secret.from_bytes([U8]{})
-    #Unsafe("crypto expert: Argon2id password hashing") {
-        dk = rawcrypto.argon2id(password, salt.copy(), 65536, 3, 1, 32) !! return Err(CryptoError.Unavailable)
-    }
+    dk: rawcrypto.argon2id(password, salt.copy(), 65536, 3, 1, 32) !! return Err(CryptoError.Unavailable)
     text: "$argon2id$v=19$m=65536,t=3,p=1${phc_b64_encode(salt)}${phc_b64_encode(secret_read(dk))}"
     Ok(PasswordHash{text: text})
 }
@@ -1432,10 +1425,7 @@ password_verify: fn(password: Secret, stored: PasswordHash) -> Bool CryptoError!
     if salt.len() < 8 || salt.len() > 64 || want.len() < 16 || want.len() > 64 {
         return Err(CryptoError.Length)
     }
-    ^got: Secret.from_bytes([U8]{})
-    #Unsafe("crypto expert: Argon2id password verification") {
-        got = rawcrypto.argon2id(password, salt, memory, iterations, lanes, want.len()) !! return Err(CryptoError.Unavailable)
-    }
+    got: rawcrypto.argon2id(password, salt, memory, iterations, lanes, want.len()) !! return Err(CryptoError.Unavailable)
     Ok(constant_time_equal_bytes(secret_read(got), want))
 }
 
@@ -1729,9 +1719,7 @@ priv chacha20_xor: fn(key: [U8], nonce: [U8], counter: Int, plain: [U8]) -> [U8]
 }
 
 priv poly1305: fn(key: [U8], data: [U8]) -> [U8] {
-    #Unsafe("crypto expert: the authenticated envelope owns the one-time Poly1305 key and MAC framing") {
-        return fixedcrypto.poly1305(key, data)
-    }
+    fixedcrypto.poly1305(key, data)
 }
 
 priv le_bytes: fn(n: Int, width: Int) -> [U8] {
@@ -1827,24 +1815,18 @@ priv xchacha_open: fn(key: [U8], nonce24: [U8], aad: [U8], cipher: [U8]) -> [U8]
 }
 
 priv x25519_scalarmult: fn(sk: [U8], u: [U8]) -> [U8] {
-    #Unsafe("crypto expert: typed key agreement validates key widths and rejects all-zero shared secrets") {
-        return fixedcrypto.x25519(sk, u)
-    }
+    fixedcrypto.x25519(sk, u)
 }
 
 /// RFC 8032 5.1.5: the encoded public key A = [s]B for a 32-byte seed.
 priv ed25519_public_raw: fn(seed: [U8]) -> [U8] { fixedcrypto.ed_public(seed) }
 
 priv ed25519_sign_raw: fn(seed: [U8], msg: [U8]) -> [U8] {
-    #Unsafe("crypto expert: typed signing keys validate the Ed25519 seed width") {
-        return fixedcrypto.ed_sign(seed, msg)
-    }
+    fixedcrypto.ed_sign(seed, msg)
 }
 
 priv ed25519_verify_raw: fn(pk: [U8], msg: [U8], sig: [U8]) -> Bool {
-    #Unsafe("crypto expert: typed verification validates public key and signature widths before strict verification") {
-        return fixedcrypto.ed_verify(pk, msg, sig)
-    }
+    fixedcrypto.ed_verify(pk, msg, sig)
 }
 
 priv C_BLAKE3_IV: [U32]{U32{0x6A09E667}, U32{0xBB67AE85}, U32{0x3C6EF372}, U32{0xA54FF53A}, U32{0x510E527F}, U32{0x9B05688C}, U32{0x1F83D9AB}, U32{0x5BE0CD19}}

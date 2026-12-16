@@ -198,6 +198,31 @@ jet_cli_context_choices: fn(functions: [FnBody], out: ^[JetCLIChoice]) {
 // symbol key (`{kind}:{module}.{owner}.{name}`, or `context:on_stop`).
 jet_cli_context_key_name: fn(key: String) -> String { "`{symbol_key_leaf(key)}`" }
 
+// The live read choice text for a lowered SQL condition literal (`""` when the
+// predicate could not lower to SQL and reads the whole table).
+jet_cli_live_read_choice_text: fn(condition: String) -> String {
+    if condition == "" {
+        return "filter reads the whole table: its predicate is not comparisons of a `#Codable` row's `Int`, `String` or `Bool` fields with values joined by `&&` and `||`, so a live query over it re-runs for every write to the table"
+    }
+    "filter reads by SQL `{condition}`: a table reads only the rows it holds for, and a live query over it re-runs only for a write that changes one"
+}
+
+// The live read choices of `functions` visible without a full declaration
+// table: each lowered `Query.__filter_sql_<n>` method call, shared with LSP
+// hovers (LSP.jet jet_cli_lsp_choices).
+jet_cli_module_live_read_choices: fn(functions: [FnBody], out: ^[JetCLIChoice]) {
+    loop function in functions {
+        if function.synthetic || module_is_core(function.module_identity) { skip }
+        loop node in function.tree.nodes {
+            if node.kind == .MethodCall(_, method, _, args) && method.name.starts_with("__filter_sql_") && args.len() >= 2 {
+                condition: jet_cli_str_literal(function, args[0].value)
+                choice: jet_cli_function_choice("live reads", function, jet_cli_live_read_choice_text(condition))
+                if !jet_cli_choice_seen(out, choice) { out.push(choice) }
+            }
+        }
+    }
+}
+
 // The live read choices of the program's own `functions`, at the function's
 // line: each filter, with the SQL condition its table reads by, or why it
 // reads the whole table. A filter is a call of the Core function that fills
@@ -221,11 +246,7 @@ jet_cli_live_read_choices: fn(functions: [FnBody], decls: DeclTable, symbols: Sy
             }
             if condition_node < 0 { skip }
             condition: jet_cli_str_literal(function, condition_node)
-            ^text: "filter reads by SQL `{condition}`: a table reads only the rows it holds for, and a live query over it re-runs only for a write that changes one"
-            if condition == "" {
-                text = "filter reads the whole table: its predicate is not comparisons of a `#Codable` row's `Int`, `String` or `Bool` fields with values joined by `&&` and `||`, so a live query over it re-runs for every write to the table"
-            }
-            choice: jet_cli_function_choice("live reads", function, text)
+            choice: jet_cli_function_choice("live reads", function, jet_cli_live_read_choice_text(condition))
             if !jet_cli_choice_seen(out, choice) { out.push(choice) }
         }
     }
@@ -265,11 +286,11 @@ jet_cli_policy_choice_text: fn(policy_name: String, join_spec: String) -> String
     "row policy `{policy_name}` runs per row, memoized per key in the transaction"
 }
 
-// The row-policy choices of the program's own `functions`, at the function's
-// line: each `Table.guard(policy)` call lowered to `Table.__guard_plan`,
-// naming whether its read path compiles into queries as a SQL join or runs
-// per row, memoized per key in the transaction.
-jet_cli_policy_choices: fn(functions: [FnBody], _decls: DeclTable, _symbols: SymbolTable, out: ^[JetCLIChoice]) {
+// The row-policy choices of `functions`, at the function's line: each
+// `Table.guard(policy)` call lowered to `Table.__guard_plan`, naming whether
+// its read path compiles into queries as a SQL join or runs per row, memoized
+// per key in the transaction. Shared with LSP hovers (LSP.jet).
+jet_cli_module_policy_choices: fn(functions: [FnBody], out: ^[JetCLIChoice]) {
     loop function in functions {
         if function.synthetic || module_is_core(function.module_identity) { skip }
         loop node in function.tree.nodes {
@@ -281,6 +302,12 @@ jet_cli_policy_choices: fn(functions: [FnBody], _decls: DeclTable, _symbols: Sym
             }
         }
     }
+}
+
+// The row-policy choices of the program's own `functions`, at the function's
+// line: each `Table.guard(policy)` call lowered to `Table.__guard_plan`.
+jet_cli_policy_choices: fn(functions: [FnBody], _decls: DeclTable, _symbols: SymbolTable, out: ^[JetCLIChoice]) {
+    jet_cli_module_policy_choices(functions, ^out)
 }
 
 jet_cli_choices_report: fn(choices: [JetCLIChoice], scope: String, file: String, profile: String, json: Bool, linkage: [JetCLILinkPart]{[JetCLILinkPart]{}}) -> String {

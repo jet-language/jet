@@ -31,6 +31,7 @@ Run a lesson from the repository root, for example `jet run Examples/Memory/<Les
 - [ReadParamConst](ReadParamConst.jet) — An unmarked parameter is Jet's const: deep, call-long, no-copy read access, even when the caller's binding is mutable.
 - [ReceiverMarks](ReceiverMarks.jet) — Mark the value, not the call.
 - [ResourceClose](ResourceClose.jet) — Explicit deferred close transfers ownership beside acquisition and runs once in reverse order when the scope exits.
+- [CloseInList](CloseInList.jet) — User `Close` cleanup runs on concrete and trait-object list elements identically across O0, O1, O2, release, and web, with and without `--checked-alloc`.
 - [ScopeCloseSafetyNet](ScopeCloseSafetyNet.jet) — Automatic scope-end cleanup is the safety net.
 - [ScopeCloseSafetyNetPanic](ScopeCloseSafetyNetPanic.jet) — A panic still runs the automatic scope-end close for every live `Close` local of the stopping function before the process stops, in reverse declaration order.
 - [SharedLinks](SharedLinks.jet) — Shared links: one `Shared<T>` object reached from many places, with direct field reads and writes, identity through `.same()`, a `Shared<Node>?` chain and a `Shared.Weak<T>` link back written through with `?.`.

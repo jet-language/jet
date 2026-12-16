@@ -1349,14 +1349,32 @@ sema_authority_region_caps: fn(ast_names: NameTable, caps: [NamedSpan]) -> [Stri
     result
 }
 
-// The effects one `#FX(…)` head denies with its `!` entries.
+// The non-memory effects one `#FX(…)` head denies with its `!` entries.
+// Memory denials (`!Mem.Alloc`, `!Mem.Rc`, `!Mem.Alloc(above: N)`) go to
+// `sema_authority_region_memory_denials` so the static memory solver proves
+// them once without a duplicate ambient denial report.
 sema_authority_region_denials: fn(ast_names: NameTable, caps: [NamedSpan]) -> [String] {
     ^result: [String]{}
     loop cap in caps {
         text: ast_name_text(ast_names, cap.name)
         if !text.starts_with("!") { skip }
         effect_name: sema_effect_parse_name(text.slice(1, text.len())) ?? skip
+        if sema_effect_memory_fact(effect_name) != None { skip }
         ^_: sema_effect_set_add(^result, effect_name)
+    }
+    result
+}
+
+// The memory denials (`!Mem.Alloc`, `!Mem.Rc`, `!Mem.Alloc(above: N)`) one
+// `#FX(…)` head declares, each carrying its entry span for E0921 reports.
+sema_authority_region_memory_denials: fn(ast_names: NameTable, caps: [NamedSpan]) -> [EffectRowEntry] {
+    ^result: [EffectRowEntry]{}
+    loop cap in caps {
+        text: ast_name_text(ast_names, cap.name)
+        if !text.starts_with("!") { skip }
+        effect_name: sema_effect_parse_name(text.slice(1, text.len())) ?? skip
+        if sema_effect_memory_fact(effect_name) == None { skip }
+        result.push(EffectRowEntry{name: effect_name, span: cap.span, negated: true})
     }
     result
 }
@@ -1458,7 +1476,7 @@ sema_authority_marker_named_caps: fn(ast_names: NameTable, tables: ASTTables, ow
     entries: sema_authority_marker_cap_entries(ast_names, tables, own, marker) ?? return [NamedSpan]{}
     ^caps: [NamedSpan]{}
     loop entry in entries {
-        if entry.text.starts_with("!Mem.") { skip }
+        if entry.text == "!Mem.Stack" || entry.text.starts_with("!Mem.Stack(") { skip }
         caps.push(NamedSpan{name: sema_check_intern_name(ast_names, ^context, entry.text), span: entry.span})
     }
     caps
@@ -1468,22 +1486,27 @@ priv sema_authority_region_from_marker: fn(ast_names: NameTable, tables: ASTTabl
     entries: sema_authority_marker_cap_entries(ast_names, tables, tables, marker) ?? return None
     ^caps: [String]{}
     ^denied: [String]{}
+    ^memory_denials: [EffectRowEntry]{}
     ^bounded: entries.len() == 0
     loop entry in entries {
-        if entry.text.starts_with("!Mem.") { return None }
+        if entry.text == "!Mem.Stack" || entry.text.starts_with("!Mem.Stack(") { return None }
         is_denied: entry.text.starts_with("!")
         raw_name: if is_denied { entry.text.slice(1, entry.text.len()) } else { entry.text.copy() }
         effect_name: sema_effect_parse_name(raw_name) ?? return None
         if !is_denied && sema_effect_root(effect_name) == "Panic" { return None }
         if is_denied {
-            ^_: sema_effect_set_add(^denied, effect_name)
+            if sema_effect_memory_fact(effect_name) != None {
+                memory_denials.push(EffectRowEntry{name: effect_name, span: entry.span, negated: true})
+            } else {
+                ^_: sema_effect_set_add(^denied, effect_name)
+            }
         } else {
             bounded = true
             ^_: sema_effect_set_add(^caps, effect_name)
         }
     }
     caps_span: if marker.span.end > marker.name_span.end { Span{start: marker.name_span.end, end: marker.span.end} } else { marker.span }
-    Val(SemaEffectFxRegion{caps: caps, denied: denied, bounded: bounded, caps_span: caps_span, span: target})
+    Val(SemaEffectFxRegion{caps: caps, denied: denied, memory_denials: memory_denials, bounded: bounded, caps_span: caps_span, span: target})
 }
 
 sema_authority_collect_rule_fx_regions: fn(ast_names: NameTable, tables: ASTTables, rule_facts: [AppliedRuleApplication], func_span: Span, regions: ^[SemaEffectFxRegion]) {
@@ -1555,7 +1578,7 @@ sema_authority_collect_fx_regions: fn(ast_names: NameTable, tables: ASTTables, s
                 body: ast_view_owned(authority_scope_view.body)
                 span: authority_scope_view.span
                 if sema_authority_region_caps_valid(ast_names, caps) {
-                    regions.push(SemaEffectFxRegion{caps: sema_authority_region_caps(ast_names, caps), denied: sema_authority_region_denials(ast_names, caps), bounded: sema_authority_region_bounded(ast_names, caps), caps_span: caps_span, span: span})
+                    regions.push(SemaEffectFxRegion{caps: sema_authority_region_caps(ast_names, caps), denied: sema_authority_region_denials(ast_names, caps), memory_denials: sema_authority_region_memory_denials(ast_names, caps), bounded: sema_authority_region_bounded(ast_names, caps), caps_span: caps_span, span: span})
                 }
                 sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
             }

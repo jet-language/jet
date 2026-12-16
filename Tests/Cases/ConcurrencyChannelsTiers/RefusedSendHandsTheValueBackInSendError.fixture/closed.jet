@@ -1,5 +1,6 @@
-// A refused send is not a closed receive: `SendError<Int>` does not fit a
-// `Closed` contract, so a send inside one needs its own handling.
+// A refused send converts into `Closed` via `impl Closed.From(SendError)`, so
+// a forwarding function with a `Closed` contract propagates both receive and
+// send closure cleanly.
 pass_on: fn(rx: Receiver<Int>, tx: Sender<Int>) -> Int Closed! {
     value: rx.receive()!
     tx.send(value)!
@@ -7,6 +8,11 @@ pass_on: fn(rx: Receiver<Int>, tx: Sender<Int>) -> Int Closed! {
 }
 
 run: fn() {
-    { sender: tx, receiver: rx }: channel<Int>(capacity: 1)
-    print(pass_on(rx, tx) !! -1)
+    { sender: in_tx, receiver: in_rx }: channel<Int>(capacity: 1)
+    { sender: out_tx, receiver: out_rx }: channel<Int>(capacity: 1)
+    in_tx.send(7) !! return
+    out_rx.close()
+    print(pass_on(in_rx, out_tx) !! -1)
+    in_tx.close()
+    print(pass_on(in_rx, out_tx) !! -2)
 }

@@ -622,3 +622,65 @@ priv handshake12_alert: fn<R: RNG>(client_fixture: String, client_root: String, 
         assert_eq(alert, wire.ALERT_HANDSHAKE_FAILURE)
     }
 }
+
+priv handshake12_with: fn<R: RNG>(group: Int, suite: Int, rng: ^R) -> {client: client12.Client12, crl: record.RecordLayer, server: Server12, srl: record.RecordLayer} wire.TLSFailure! {
+    ^first_client: test_client_config("Tests/Fixtures/TLS/ec-root.ca.cert.pem")
+    first_client.suites = [Int]{suite}
+    first_client.groups = [Int]{group}
+    ^c13: client13.client13_new(^^first_client)
+    ^crl: record.record_layer()
+    client13.client13_start(^c13, ^crl, ^rng)!
+    ^first_server: test_server_config("ec-root.server", [Int]{wire.VERSION_TLS12}, ^rng)
+    first_server.suites = [Int]{suite}
+    first_server.groups = [Int]{group}
+    ^s13: server13.server13_new(^^first_server)
+    ^srl: record.record_layer()
+    record.rx_push(^srl, record.take_output(^crl))
+    hello: record.next_message(^srl) ?? return Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "no ClientHello"))
+    server_side: server13.server13_message(^s13, ^srl, hello, ^rng)!
+    server_handover: server_side ?? return Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "no server handover"))
+    record.set_tls12(^srl)
+    ^server_cfg: test_server_config("ec-root.server", [Int]{wire.VERSION_TLS12}, ^rng)
+    server_cfg.suites = [Int]{suite}
+    server_cfg.groups = [Int]{group}
+    ^server: server12_from_handover(^^server_cfg, server_handover, None)!
+    ^flight: server12_start(^server, ^rng)!
+    msg12.apply12(^srl, ^flight)!
+    record.rx_push(^crl, record.take_output(^srl))
+    server_hello_message: record.next_message(^crl) ?? return Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "no ServerHello"))
+    client_side: client13.client13_message(^c13, ^crl, server_hello_message, ^rng)!
+    client_handover: client_side ?? return Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "no client handover"))
+    record.set_tls12(^crl)
+    ^client_cfg: test_client_config("Tests/Fixtures/TLS/ec-root.ca.cert.pem")
+    client_cfg.suites = [Int]{suite}
+    client_cfg.groups = [Int]{group}
+    ^client: client12.client12_from_handover(^^client_cfg, client_handover, None)!
+    drive_client(^client, ^crl, ^rng)!
+    record.rx_push(^srl, record.take_output(^crl))
+    drive_server(^server, ^srl, ^rng)!
+    record.rx_push(^crl, record.take_output(^srl))
+    drive_client(^client, ^crl, ^rng)!
+    Ok({client: client, crl: crl, server: server, srl: srl})
+}
+
+#Test("A TLS 1.2 client and server complete handshakes with X448, P-521 and ECDHE-ECDSA-AES-CCM suites when configured") {
+    ^rng: bn.StepRNG{state: U64{49}}
+    cases: [{group: Int, suite: Int}]{
+        {group: wire.GROUP_X448, suite: wire.SUITE_ECDHE_ECDSA_AES_128_GCM_SHA256},
+        {group: wire.GROUP_SECP521R1, suite: wire.SUITE_ECDHE_ECDSA_AES_256_GCM_SHA384},
+        {group: wire.GROUP_X448, suite: wire.SUITE_ECDHE_ECDSA_AES_128_CCM},
+        {group: wire.GROUP_SECP521R1, suite: wire.SUITE_ECDHE_ECDSA_AES_256_CCM},
+    }
+    loop tc in cases {
+        ^pair: handshake12_with(tc.group, tc.suite, ^rng)!
+        assert(client12.client12_done(pair.client))
+        assert(server12_done(pair.server))
+        assert_eq(client12.client12_negotiated(pair.client).suite, tc.suite)
+        record.send_app(^pair.crl, "ext-ping".bytes())!
+        record.rx_push(^pair.srl, record.take_output(^pair.crl))
+        assert_eq(app_data(^pair.srl), "ext-ping".bytes())
+        record.send_app(^pair.srl, "ext-pong".bytes())!
+        record.rx_push(^pair.crl, record.take_output(^pair.srl))
+        assert_eq(app_data(^pair.crl), "ext-pong".bytes())
+    }
+}

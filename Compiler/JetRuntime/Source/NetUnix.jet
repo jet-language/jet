@@ -242,10 +242,20 @@ net_unix_write_all: fn(stream: I64, data_value: I64, length: I64, error: I64) ->
 // the descriptor ints at 88; no pointer into it survives the syscall.
 NET_UNIX_MAX_FDS: I64{253}
 
-NET_UNIX_FD_SCRATCH: I64{1112}
+NET_UNIX_FD_SCRATCH: I64{3136}
+
+NET_UNIX_FD_PINS_OFFSET: I64{1112}
 
 // CMSG_SPACE of `count` descriptors: the 16B header and the ints rounded to 8.
 net_unix_fd_space: fn(count: I64) -> I64 { I64{16} + ((count * I64{4} + I64{7}) & I64{-8}) }
+
+net_unix_unpin_fds: fn(scratch: I64, pinned: I64) {
+    ^at: I64{0}
+    loop at < pinned {
+        host_descriptor_unpin(net_word(scratch, wrapping(NET_UNIX_FD_PINS_OFFSET + at * I64{8})))
+        at += I64{1}
+    }
+}
 
 // sendmsg of `length` bytes from `data` with the `count` descriptors named
 // by the core.sys tokens of `fds` (exact Int words) attached, retried on WouldBlock/Interrupted after a
@@ -258,6 +268,7 @@ net_unix_send_fds_once: fn(stream: I64, data_value: I64, length: I64, fds: I64, 
     net_put(scratch, I64{24}, I64{1})
     net_put(scratch, I64{56}, data_value)
     net_put(scratch, I64{64}, length)
+    ^pinned: I64{0}
     if (count > I64{0}) {
         net_put(scratch, I64{32}, wrapping(scratch + I64{72}))
         net_put(scratch, I64{40}, net_unix_fd_space(count))
@@ -268,24 +279,32 @@ net_unix_send_fds_once: fn(stream: I64, data_value: I64, length: I64, fds: I64, 
         loop at < count {
             // `fds` lends `count` initialized exact Int words.
             word: rt_text_word(wrapping(fds + at * I64{8}))
-            descriptor: host_descriptor_number(host_native_int(word))
-            if (descriptor < I64{0}) {
+            pin: host_descriptor_pin(host_native_int(word))
+            if (pin.index < I64{0}) {
+                net_unix_unpin_fds(scratch, pinned)
                 ^_: net_route_fail(NET_ERROR_INVALID_INPUT, operation, I64{0}, rt_static_text("unix send failed: a descriptor is closed"), I64{0}, error)
                 return I64{-1}
             }
-            net_store_uint(wrapping(scratch + I64{88} + at * I64{4}), I64{4}, descriptor)
+            net_put(scratch, wrapping(NET_UNIX_FD_PINS_OFFSET + pinned * I64{8}), pin.index)
+            pinned += I64{1}
+            net_store_uint(wrapping(scratch + I64{88} + at * I64{4}), I64{4}, pin.descriptor)
             at += I64{1}
         }
     }
     loop {
         // MSG_NOSIGNAL: a closed peer is EPIPE, never a process-wide SIGPIPE.
         sent: net_socket_sendmsg(jet_socket_stream_fd_raw(stream), scratch, I64{16384})
-        if (sent >= I64{0}) { return sent }
+        if (sent >= I64{0}) {
+            net_unix_unpin_fds(scratch, pinned)
+            return sent
+        }
         if (sent != I64{-11} && sent != I64{-4}) {
+            net_unix_unpin_fds(scratch, pinned)
             ^_: net_route_errno(operation, I64{0}, -sent, error)
             return I64{-1}
         }
         if (net_tcp_wait(jet_socket_stream_fd_raw(stream), I64{4}, operation, wait, error) == I64{0}) {
+            net_unix_unpin_fds(scratch, pinned)
             return I64{-1}
         }
     }
@@ -438,19 +457,187 @@ net_unix_fd_option: fn(descriptor: I64, option: I64) -> I64 {
     if (result < I64{0}) { I64{-1} } else { value }
 }
 
-// UnixListener.from_raw_fd, validated: the descriptor must be a listening
-// AF_UNIX SOCK_STREAM socket. It then becomes CLOEXEC and nonblocking (the
-// accept loop waits on readiness) and the listener owns it.
+// Process-start snapshot of inherited listening descriptors (LISTEN_PID /
+// LISTEN_FDS). Taken at `runtime-init: 2`, before any runtime init opens a
+// descriptor, so a lying LISTEN_FDS count can never name or close an fd the
+// runtime or program opened after startup.
+// Root24: +0 mutex, +8 count (0..4096), +16 entries pointer (I64 per slot:
+// fd >= 3 while untaken, -1 when absent at startup or already taken/closed).
+NET_INHERITED_CAP: I64{4096}
+
+NET_INHERITED_ENV_MAX: I64{262144}
+
+^net_inherited_root: I64{0}
+
+net_inherited_parse_uint: fn(buf: I64, start: I64, end: I64) -> I64 {
+    ^at: start
+    loop at < end && (rt_text_byte(wrapping(buf + at)) == I64{32} || rt_text_byte(wrapping(buf + at)) == I64{9}) {
+        at += I64{1}
+    }
+    ^stop: end
+    loop stop > at && (rt_text_byte(wrapping(buf + stop - I64{1})) == I64{32} || rt_text_byte(wrapping(buf + stop - I64{1})) == I64{9}) {
+        stop -= I64{1}
+    }
+    if (at >= stop) { return I64{-1} }
+    ^value: I64{0}
+    loop at < stop {
+        ch: rt_text_byte(wrapping(buf + at))
+        if (ch < I64{48} || ch > I64{57}) { return I64{-1} }
+        digit: ch - I64{48}
+        if (value > (I64{9223372036854775807} - digit) /% I64{10}) { return I64{-1} }
+        value = value * I64{10} + digit
+        at += I64{1}
+    }
+    value
+}
+
+net_inherited_key_eq: fn(buf: I64, start: I64, end: I64, prefix: I64) -> Bool {
+    plen: rt_text_len(prefix)
+    if (end - start < plen) { return false }
+    rt_text_equal_bytes(wrapping(buf + start), rt_text_data(prefix), plen)
+}
+
+// runtime-init: 2 when net_inherited_root
+#Export(c) jet_rt_net_inherited_init: fn() {
+    if (net_inherited_root != I64{0}) { return }
+    root: jet_rt_alloc(I64{24}, I64{8})
+    thread_zero(root, I64{24})
+    #Raw("runtime-init runs before any other thread exists") { net_inherited_root = root }
+    // Read /proc/self/environ and close its descriptor BEFORE inspecting any
+    // candidate inherited fd so our own probe fd is never seen as open.
+    path_text: rt_static_text("/proc/self/environ")
+    path_len: rt_text_len(path_text)
+    path_buf: jet_rt_alloc(path_len + I64{1}, I64{8})
+    rt_text_bytes_copy(path_buf, rt_text_data(path_text), path_len)
+    net_store_uint(wrapping(path_buf + path_len), I64{1}, I64{0})
+    ^env_fd: I64{-4}
+    loop env_fd == (I64{-4}) { env_fd = host_sys_openat(I64{-100}, path_buf, I64{524288}, I64{0}) }
+    jet_rt_free(path_buf, path_len + I64{1}, I64{8})
+    if (env_fd < I64{0}) { return }
+    ^cap: I64{4096}
+    ^buf: jet_rt_alloc(cap, I64{8})
+    ^total: I64{0}
+    loop {
+        if (total == cap) {
+            if (cap >= NET_INHERITED_ENV_MAX) { break }
+            next_cap: cap * I64{2}
+            next_buf: jet_rt_alloc(next_cap, I64{8})
+            rt_text_bytes_copy(next_buf, buf, total)
+            jet_rt_free(buf, cap, I64{8})
+            buf = next_buf
+            cap = next_cap
+        }
+        ^got: I64{-4}
+        loop got == (I64{-4}) { got = host_sys_read(env_fd, wrapping(buf + total), cap - total) }
+        if (got <= I64{0}) { break }
+        total += got
+    }
+    ^_: host_sys_close(env_fd)
+    pid_key: rt_static_text("LISTEN_PID=")
+    fds_key: rt_static_text("LISTEN_FDS=")
+    ^listen_pid: I64{-1}
+    ^listen_fds: I64{-1}
+    ^pos: I64{0}
+    loop pos < total {
+        ^end: pos
+        loop end < total && rt_text_byte(wrapping(buf + end)) != I64{0} { end += I64{1} }
+        if (listen_pid < I64{0} && net_inherited_key_eq(buf, pos, end, pid_key)) {
+            listen_pid = net_inherited_parse_uint(buf, pos + rt_text_len(pid_key), end)
+        } else if (listen_fds < I64{0} && net_inherited_key_eq(buf, pos, end, fds_key)) {
+            listen_fds = net_inherited_parse_uint(buf, pos + rt_text_len(fds_key), end)
+        }
+        pos = end + I64{1}
+    }
+    jet_rt_free(buf, cap, I64{8})
+    if (listen_pid != host_sys_getpid() || listen_fds <= I64{0}) { return }
+    count: if (listen_fds > NET_INHERITED_CAP) { NET_INHERITED_CAP } else { listen_fds }
+    entries: jet_rt_alloc(count * I64{8}, I64{8})
+    ^at: I64{0}
+    loop at < count {
+        fd: I64{3} + at
+        flags: host_sys_fcntl(fd, I64{1}, I64{0})
+        if (flags >= I64{0}) {
+            ^_: host_sys_fcntl(fd, I64{2}, flags | I64{1})
+            net_put(entries, at * I64{8}, fd)
+        } else {
+            net_put(entries, at * I64{8}, I64{-1})
+        }
+        at += I64{1}
+    }
+    net_put(root, I64{8}, count)
+    net_put(root, I64{16}, entries)
+}
+
+net_inherited_peek: fn(index: I64) -> I64 {
+    root: net_inherited_root
+    if (root == I64{0} || index < I64{0}) { return I64{-1} }
+    sync_mutex_lock(root)
+    count: net_word(root, I64{8})
+    entries: net_word(root, I64{16})
+    fd: if (index < count && entries != I64{0}) { net_word(entries, index * I64{8}) } else { I64{-1} }
+    sync_mutex_unlock(root)
+    fd
+}
+
+net_inherited_claim: fn(index: I64, expected_fd: I64) -> Bool {
+    root: net_inherited_root
+    if (root == I64{0} || index < I64{0}) { return false }
+    sync_mutex_lock(root)
+    count: net_word(root, I64{8})
+    entries: net_word(root, I64{16})
+    ^claimed: false
+    if (index < count && entries != I64{0} && net_word(entries, index * I64{8}) == expected_fd) {
+        net_put(entries, index * I64{8}, I64{-1})
+        claimed = true
+    }
+    sync_mutex_unlock(root)
+    claimed
+}
+
+#Export(c) jet_net_inherited_count: fn() -> I64 {
+    root: net_inherited_root
+    if (root == I64{0}) { return jet_int_owned_from_i64(I64{0}) }
+    sync_mutex_lock(root)
+    count: net_word(root, I64{8})
+    sync_mutex_unlock(root)
+    jet_int_owned_from_i64(count)
+}
+
+#Export(c) jet_net_inherited_release_rest: fn(from_word: I64) {
+    from: host_native_int(from_word)
+    if (jet_scheduler_native_propagate() != I64{0}) { return }
+    root: net_inherited_root
+    if (root == I64{0}) { return }
+    sync_mutex_lock(root)
+    count: net_word(root, I64{8})
+    entries: net_word(root, I64{16})
+    ^at: if (from < I64{0}) { I64{0} } else { from }
+    loop at < count && entries != I64{0} {
+        fd: net_word(entries, at * I64{8})
+        if (fd >= I64{0}) {
+            net_put(entries, at * I64{8}, I64{-1})
+            ^_: host_sys_close(fd)
+        }
+        at += I64{1}
+    }
+    sync_mutex_unlock(root)
+}
+
+// Adopts inherited snapshot slot `index` as a UnixListener after verifying it
+// is a listening AF_UNIX SOCK_STREAM socket. The descriptor was marked CLOEXEC
+// at startup; here it becomes nonblocking and is claimed from the startup
+// snapshot so no later caller can re-adopt or close it.
 #Export(c) jet_net_unix_listener_adopt: fn(word: I64, output: I64, error: I64) -> I64 {
-    descriptor: host_native_int(word)
+    index: host_native_int(word)
     jet_rt_world_reject_uncontrolled(I64{1})
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     operation: rt_static_text("unix listener adopt")
+    descriptor: net_inherited_peek(index)
     valid: (descriptor >= I64{0} && descriptor <= I64{2147483647} && net_unix_fd_option(descriptor, I64{39}) == I64{1} && net_unix_fd_option(descriptor, I64{3}) == I64{1} && net_unix_fd_option(descriptor, I64{30}) == I64{1})
     if !valid {
         message: jet_rt_string_builder_new()
-        jet_rt_string_builder_push(message, rt_static_text("descriptor "))
-        rt_text_push_number(message, descriptor)
+        jet_rt_string_builder_push(message, rt_static_text("inherited slot "))
+        rt_text_push_number(message, index)
         jet_rt_string_builder_push(message, rt_static_text(" is not a listening Unix stream socket"))
         return net_route_fail_built(NET_ERROR_INVALID_INPUT, operation, I64{0}, message, I64{0}, error)
     }
@@ -460,6 +647,9 @@ net_unix_fd_option: fn(descriptor: I64, option: I64) -> I64 {
         status = if (flags < I64{0}) { flags } else { host_sys_fcntl(descriptor, I64{4}, flags | I64{2048}) }
     }
     if (status < I64{0}) { return net_route_errno(operation, I64{0}, -status, error) }
+    if !net_inherited_claim(index, descriptor) {
+        return net_route_fail(NET_ERROR_INVALID_INPUT, operation, I64{0}, rt_static_text("inherited listener slot was already taken"), I64{0}, error)
+    }
     net_put(output, I64{0}, jet_socket_listener_from_fd_raw(jet_fd_adopt_unbuffered_raw(descriptor, I64{0})))
     I64{1}
 }
@@ -511,11 +701,19 @@ net_unix_peer_field: fn(stream: I64, offset: I64, output: I64, error: I64) -> I6
 // fails with EBADF.
 #Export(c) jet_net_unix_wait_wake_raw: fn(stream: I64, wake: I64, timeout: I64, output: I64, error: I64) -> I64 {
     token: host_native_int(wake)
-    descriptor: if (token < I64{0}) { I64{-1} } else { host_descriptor_number(token) }
-    if (token >= I64{0} && descriptor < I64{0}) {
-        return net_route_errno(rt_static_text("unix wait"), I64{0}, I64{9}, error)
+    ^pin_index: I64{-1}
+    ^descriptor: I64{-1}
+    if (token >= I64{0}) {
+        pin: host_descriptor_pin(token)
+        if (pin.index < I64{0}) {
+            return net_route_errno(rt_static_text("unix wait"), I64{0}, I64{9}, error)
+        }
+        pin_index = pin.index
+        descriptor = pin.descriptor
     }
-    net_unix_wait(stream, descriptor, host_native_int(timeout), output, error)
+    res: net_unix_wait(stream, descriptor, host_native_int(timeout), output, error)
+    host_descriptor_unpin(pin_index)
+    res
 }
 
 // The two waits' one ppoll loop, over the stream and the descriptor `wake`

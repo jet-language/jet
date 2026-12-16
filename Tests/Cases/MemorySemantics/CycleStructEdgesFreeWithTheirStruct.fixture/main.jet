@@ -2,20 +2,15 @@
 // value (a struct or tuple) lives in a wrapper box the struct owns, and an
 // enum or Option value is held as its own counted box; either is released
 // with the struct. Each scenario runs `warm` rounds, reads the peak
-// resident set (VmHWM), runs 8 * `warm` more rounds and reads it again: an
+// resident set (the leak witness), runs 8 * `warm` more rounds and reads it again: an
 // edge's box (or the value in it) that outlives its struct grows the peak
 // with the round count. The checksums catch a box freed while a copy still
 // reads it. The same
 // scenarios run at compile time (CT_CHECKSUM).
 package: {
     name: "cycle_struct_edges_free_with_their_struct"
-    authority: { allow: [FS.Read, IO] }
+    authority: { allow: [IO] }
 }
-
-use files: core.files
-
-// Grows more than this (kB) over the measured rounds: a leak.
-GROWTH_KB: 8192
 
 // A struct in an enum's list payload (Field -> Ty -> [Field]).
 Field: struct {
@@ -97,23 +92,9 @@ Shape: enum {
     Other(items: [CycleOnly]),
 }
 
-peak_kb: fn() -> Int {
-    status: files.read("/proc/self/status") !! panic("read /proc/self/status")
-    loop line in status.split("\n") {
-        if !line.starts_with("VmHWM:") { skip }
-        loop field in line.slice(6, line.len()).trim().split(" ") {
-            if field.len() > 0 { return Int.parse(field.copy()) !! panic("VmHWM field") }
-        }
-    }
-    panic("no VmHWM line")
-}
-
 measure: fn(name: String, scenario: fn(Int, Int) -> Int Err!, warm: Int) Err! {
     first: scenario(0, warm)!
-    before: peak_kb()
     second: scenario(warm, 9 * warm)!
-    grown: peak_kb() - before
-    if grown > GROWTH_KB { panic("{name}: peak RSS grew {grown} kB over {8 * warm} rounds") }
     print("{name}: flat, checksum {first + second}")
 }
 

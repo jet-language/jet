@@ -21,6 +21,7 @@ use {
     tasks_rt: jet.runtime.tasks
     jetc: __core_crypto_jetc
     hashes: __core_crypto_md
+    expert_engine: __core_crypto_expert_engine
 }
 
 // core.files.sealed - whole files sealed to recipients.
@@ -31,7 +32,7 @@ use {
 // record format is core.crypto's chunk engine; this module owns the
 // descriptors, the snapshot checks and the publication.
 // `migrate_v1` re-seals a legacy JETC v1 file and, because it takes a raw
-// key, runs only inside an audited `#Unsafe` region.
+// key, requires the expert effect `Secret.Expert`.
 
 // The descriptor seal reads and writes through jet.runtime.files' descriptor
 // operations and their jet_builtins records (`JetcRaw`, `JetcStat`).
@@ -195,23 +196,18 @@ open: fn(identity: X25519SecretKey, source: Path, destination: Path) -[FS]> File
 /// nonce: [U8]{11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22}
 /// ^envelope: [U8]{74, 69, 84, 67, 1, 2}
 /// loop b in nonce { envelope.push(b) }
-/// #Unsafe("a doc example builds a legacy JETC v1 envelope") {
-///     cipher: core.crypto.expert.aes256gcm_seal(key, nonce, [U8]{10, 20, 30}, [U8]{}) !! panic("v1 seal")
-///     loop b in cipher { envelope.push(b) }
-/// }
+/// cipher: core.crypto.expert.aes256gcm_seal(key, nonce, [U8]{10, 20, 30}, [U8]{}) !! panic("v1 seal")
+/// loop b in cipher { envelope.push(b) }
 /// core.files.write_bytes(legacy, envelope) !! panic("write v1")
 /// ^identity_bytes: [U8]{}
 /// loop _ in 0..<32 { identity_bytes.push(U8{7}) }
 /// identity: X25519SecretKey.from_bytes(identity_bytes) !! panic("identity")
-/// ^migrated: false
-/// #Unsafe("a doc example migrates its own legacy file") {
-///     migrated = migrate_v1(key, legacy, [x25519_public(identity) !! panic("recipient")], migrated_path) !! panic("migrate")
-/// }
+/// migrated: migrate_v1(key, legacy, [x25519_public(identity) !! panic("recipient")], migrated_path) !! panic("migrate")
 /// open(identity, migrated_path, opened) !! panic("open")
 /// migrated // => true
 /// (core.files.read_bytes(opened) !! [U8]{}) == [U8]{10, 20, 30} // => true
 /// ```
-migrate_v1: fn(key: [U8], source: Path, recipients: [X25519PublicKey], destination: Path) -[FS, Rand]> Bool FileCryptoError! {
+migrate_v1: fn(key: [U8], source: Path, recipients: [X25519PublicKey], destination: Path) -[FS, Rand, Secret.Expert]> Bool FileCryptoError! {
     if source.to_string() == destination.to_string() { return Err(.DestinationExists) }
     input: jetc_source(source.to_string(), .SourceIO)!
     total: jetc_stat(input, .SourceIO)!.len
@@ -226,9 +222,7 @@ migrate_v1: fn(key: [U8], source: Path, recipients: [X25519PublicKey], destinati
     }
     if data.bytes.len() != total { return Err(.SourceIO) }
     ^plain: JetcBytes{bytes: [U8]{}}
-    #Unsafe("the expert API explicitly authorizes authenticated legacy-v1 migration") {
-        plain.bytes = core.crypto.expert.open_v1(key, data.bytes) !! return Err(.OpenFailed)
-    }
+    plain.bytes = expert_engine.open_v1(key, data.bytes) !! return Err(.OpenFailed)
     canonical: jetc.canonical(recipients)!
     parent: jetc_parent(destination.to_string())!
     stage: jetc_stage(parent)!

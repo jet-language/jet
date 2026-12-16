@@ -159,19 +159,26 @@ files_writer_write_list: fn(writer: I64, data_value: I64, length: I64) -> I64 {
         return files_writer_hostile_write(hostile, writer, path, data_value, length, error)
     }
     failure: files_writer_write_list(writer, data_value, length)
-    if (failure != I64{0}) { return files_writer_failure(HOST_IO_OP_WRITE, path, failure, error) }
+    if (failure != I64{0}) {
+        fd_mark_error(writer)
+        return files_writer_failure(HOST_IO_OP_WRITE, path, failure, error)
+    }
     I64{1}
 }
 
 files_writer_hostile_write: fn(hostile: I64, writer: I64, path: I64, data_value: I64, length: I64, error: I64) -> I64 {
     buffered: files_writer_flush(writer)
-    if (buffered != I64{0}) { return files_writer_failure(HOST_IO_OP_FLUSH, path, buffered, error) }
+    if (buffered != I64{0}) {
+        fd_mark_error(writer)
+        return files_writer_failure(HOST_IO_OP_FLUSH, path, buffered, error)
+    }
     temporary: RT_HOST_U8_STRIDE != I64{1} && length != I64{0}
     packed: if temporary { jet_rt_alloc(length, I64{8}) } else { data_value }
     if temporary { net_copy_packed(data_value, length, packed) }
     outcome: encoding_hostile_write(hostile, writer, packed, length)
     if temporary { jet_rt_free(packed, length, I64{8}) }
     if (outcome == I64{0}) { return I64{1} }
+    fd_mark_error(writer)
     if (outcome == I64{1}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, I64{4}, error) }
     if (outcome == I64{2}) {
         return host_io_other(HOST_IO_OP_WRITE, path, rt_static_text("hostile encoding I/O failure"), error)
@@ -186,11 +193,14 @@ files_writer_hostile_write: fn(hostile: I64, writer: I64, path: I64, data_value:
     if (failure == I64{0}) {
         failure = files_writer_write(writer, rt_text_data(rt_static_text("\n")), I64{1})
     }
-    if (failure != I64{0}) { return files_writer_failure(HOST_IO_OP_WRITE, path, failure, error) }
+    if (failure != I64{0}) {
+        fd_mark_error(writer)
+        return files_writer_failure(HOST_IO_OP_WRITE, path, failure, error)
+    }
     I64{1}
 }
 
-// BufWriter.flush: drain the buffer (EINTR retried inside FD72); errors
+// BufWriter.flush: drain the buffer (EINTR retried inside FD80); errors
 // are Flush. Returns 0, -errno or FILES_WRITE_BUFFERED_ZERO.
 files_writer_flush: fn(writer: I64) -> I64 {
     scratch: jet_rt_alloc(I64{40}, I64{8})
@@ -208,10 +218,46 @@ files_writer_flush: fn(writer: I64) -> I64 {
     path: files_writer_path(writer)
     hostile: encoding_hostile_state()
     if (hostile != I64{0} && encoding_hostile_flush_interrupted(hostile)) {
+        fd_mark_error(writer)
         return compiler_fs_errno(HOST_IO_OP_FLUSH, path, I64{4}, error)
     }
     failure: files_writer_flush(writer)
-    if (failure != I64{0}) { return files_writer_failure(HOST_IO_OP_FLUSH, path, failure, error) }
+    if (failure != I64{0}) {
+        fd_mark_error(writer)
+        return files_writer_failure(HOST_IO_OP_FLUSH, path, failure, error)
+    }
+    I64{1}
+}
+
+// Flush buffered bytes and close the writer descriptor, reporting any flush
+// or close error explicitly. Marks the handle finished so its subsequent drop
+// frees memory cleanly without faulting.
+#Export(c) jet_std_file_writer_finish: fn(writer: I64, error: I64) -> I64 {
+    path: files_writer_path(writer)
+    fd_mark_finished(writer)
+    hostile: encoding_hostile_state()
+    if (hostile != I64{0} && encoding_hostile_flush_interrupted(hostile)) {
+        fd_mark_error(writer)
+        scratch_hostile: jet_rt_alloc(I64{40}, I64{8})
+        rt_text_put(wrapping(scratch_hostile + I64{32}), I64{0})
+        jet_fd_close_raw(writer, scratch_hostile, wrapping(scratch_hostile + I64{32}))
+        jet_rt_free(scratch_hostile, I64{40}, I64{8})
+        return compiler_fs_errno(HOST_IO_OP_FLUSH, path, I64{4}, error)
+    }
+    scratch: jet_rt_alloc(I64{40}, I64{8})
+    rt_text_put(wrapping(scratch + I64{32}), I64{0})
+    jet_fd_close_raw(writer, scratch, wrapping(scratch + I64{32}))
+    zero: rt_text_byte(wrapping(scratch + I64{32})) != I64{0}
+    code: files_out_errno(scratch)
+    jet_rt_free(scratch, I64{40}, I64{8})
+    if zero {
+        fd_mark_error(writer)
+        return files_writer_failure(HOST_IO_OP_FLUSH, path, FILES_WRITE_BUFFERED_ZERO, error)
+    }
+    if (code != I64{0}) {
+        fd_mark_error(writer)
+        return files_writer_failure(HOST_IO_OP_FLUSH, path, I64{0} - code, error)
+    }
     I64{1}
 }
 
@@ -219,7 +265,10 @@ files_writer_flush: fn(writer: I64) -> I64 {
 #Export(c) jet_std_file_writer_fsync: fn(writer: I64, error: I64) -> I64 {
     path: files_writer_path(writer)
     failure: files_writer_flush(writer)
-    if (failure != I64{0}) { return files_writer_failure(HOST_IO_OP_FLUSH, path, failure, error) }
+    if (failure != I64{0}) {
+        fd_mark_error(writer)
+        return files_writer_failure(HOST_IO_OP_FLUSH, path, failure, error)
+    }
     scratch: jet_rt_alloc(I64{32}, I64{8})
     ^code: I64{4}
     loop code == (I64{4}) {
@@ -227,7 +276,10 @@ files_writer_flush: fn(writer: I64) -> I64 {
         code = files_out_errno(scratch)
     }
     jet_rt_free(scratch, I64{32}, I64{8})
-    if (code != I64{0}) { return compiler_fs_errno(HOST_IO_OP_FLUSH, path, code, error) }
+    if (code != I64{0}) {
+        fd_mark_error(writer)
+        return compiler_fs_errno(HOST_IO_OP_FLUSH, path, code, error)
+    }
     I64{1}
 }
 
@@ -322,7 +374,7 @@ files_push_octal: fn(target: I64, value: I64) {
     if (fd < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, I64{9}, error) }
     ^result: I64{-4}
     loop result == (I64{-4}) { result = host_sys_fallocate(fd, I64{0}, I64{0}, size) }
-    if (result == I64{-95} || result == I64{-38}) {
+    if (result == I64{0} - I64{OS_UNAVAILABLE_FALLOCATE_EOPNOTSUPP} || result == I64{0} - I64{OS_UNAVAILABLE_FALLOCATE_ENOSYS}) {
         return compiler_fs_error(HOST_IO_KIND_UNSUPPORTED, HOST_IO_OP_WRITE, path, -result, rt_static_text("this file system cannot reserve space"), error)
     }
     if (result < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, -result, error) }
@@ -340,7 +392,7 @@ files_push_octal: fn(target: I64, value: I64) {
     fd: jet_fd_number_raw(reader)
     if (fd < I64{0}) { return compiler_fs_errno(HOST_IO_OP_READ, path, I64{9}, error) }
     result: host_sys_fadvise64(fd, I64{0}, I64{0}, int_saturated(advice))
-    if (result == I64{-38} || result == I64{-29}) { return I64{1} }
+    if (result == I64{0} - I64{OS_UNAVAILABLE_FADVISE64_ENOSYS} || result == I64{0} - I64{OS_UNAVAILABLE_FADVISE64_ESPIPE}) { return I64{1} }
     if (result < I64{0}) { return compiler_fs_errno(HOST_IO_OP_READ, path, -result, error) }
     I64{1}
 }

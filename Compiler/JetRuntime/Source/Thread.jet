@@ -62,9 +62,10 @@
 // live-TCB native [I64] header@64 containing [tid,tcb,...] word pairs
 // (a fiber's pair is [tcb,tcb], Fiber.jet), the atomic count@88 of threads
 // thread_spawn started that have not registered yet, the fork gate@96,
-// the reap list head@104 (thread_reap), and the atomic main-index claim@112
-// (THREAD_MAIN_INDEXED).
-// All headers use [len@0,cap@8,data@16]. Root is 120 bytes; closures transfer
+// the reap list head@104 (thread_reap), the atomic main-index claim@112
+// (THREAD_MAIN_INDEXED), and the atomic threaded pid@120
+// (THREAD_THREADED_PID).
+// All headers use [len@0,cap@8,data@16]. Root is 128 bytes; closures transfer
 // to the registry for key lifetime. No inherited GS pointer is dereferenced.
 ^thread_tls_registry: I64{0}
 
@@ -89,6 +90,10 @@ THREAD_REAP: I64{104}
 // then takes its own (Scheduler.jet scheduler_carrier_free_index).
 THREAD_MAIN_INDEXED: I64{112}
 
+// The root word holding the pid of the process that last started or attached
+// a thread other than its main one (thread_threaded_mark); 0 when none has.
+THREAD_THREADED_PID: I64{120}
+
 // The index of a thread that is neither the main thread nor a pool carrier:
 // a thread the runtime starts for its own work (the timer, the monitor, a
 // poller, a writer, a dispatcher) or a host thread that attaches. Carriers
@@ -100,7 +105,7 @@ THREAD_NO_INDEX: I64{-1}
 THREAD_TCB_INDEX: I64{192}
 
 // The registry root's size.
-THREAD_ROOT_BYTES: I64{120}
+THREAD_ROOT_BYTES: I64{128}
 
 // Zero `bytes` bytes at a word-aligned address. A byte list's capacity need
 // not be a word multiple, so whole words go first and the tail goes bytewise:
@@ -181,6 +186,7 @@ thread_bootstrap_on: fn(block: I64) {
     thread_set_base(thread_detached_base())
     tid: thread_tid()
     thread_sole_check(tid)
+    if (block == I64{0}) { thread_foreign_mark(tid) }
     tcb: if (block == I64{0}) { thread_new_tcb(tid) } else { thread_tcb_fill(block, tid) }
     sync_thread_lock(thread_tls_registry)
     thread_register_tcb(tid, tcb)
@@ -197,6 +203,40 @@ thread_sole_check: fn(tid: I64) {
     }
     pid: host_sys_getpid()
     if (tid != pid) { sync_sole_end() }
+}
+
+// Records that this process has started or attached a thread other than its
+// main one: its pid goes in the root's THREAD_THREADED_PID word. Racing
+// writers of one process store the same pid. A fork child copies only the
+// calling thread, so the parent's pid there means no second thread of its own.
+thread_threaded_mark: fn() {
+    if (thread_tls_registry == I64{0}) { return }
+    sync_store(wrapping(thread_tls_registry + THREAD_THREADED_PID), host_sys_getpid())
+}
+
+// Thread `tid` registers a new TCB outside thread_spawn (jet_rt_thread_attach,
+// jet_rt_thread_bootstrap, or a callback on a native thread with no live TCB
+// in FFICallback.jet): unless it is the process's main thread, this process
+// now has a second thread.
+thread_foreign_mark: fn(tid: I64) {
+    pid: host_sys_getpid()
+    if (tid != pid && thread_tls_registry != I64{0}) {
+        sync_store(wrapping(thread_tls_registry + THREAD_THREADED_PID), pid)
+    }
+}
+
+// The start-up check (HostStartup.jet host_arguments_register, at the start
+// and at a restart): true, after the process stops with R0815, when this
+// process has started or attached a second thread; false when the word is 0,
+// names another process (a fork child's parent), or the registry does not
+// exist yet. At a fresh start the word is 0 unless a runtime-init hook started
+// a thread before user code, so there the check asserts the init hooks' order.
+thread_sole_process_refused: fn() -> Bool {
+    if (thread_tls_registry == I64{0}) { return false }
+    marked: sync_load(wrapping(thread_tls_registry + THREAD_THREADED_PID))
+    if (marked == I64{0} || marked != host_sys_getpid()) { return false }
+    jet_rt_coded_stop(rt_static_text("R0815"), trap_what_r0815_text())
+    true
 }
 
 // Host callers MUST pair explicit attach with detach before thread exit.
@@ -222,6 +262,9 @@ thread_sole_check: fn(tid: I64) {
         }
         at += I64{2}
     }
+    // A thread's first attach; the main thread's own (jet_rt_thread_init)
+    // records nothing.
+    thread_foreign_mark(tid)
     tcb: thread_new_tcb(tid)
     thread_register_tcb(tid, tcb)
     sync_thread_unlock(thread_tls_registry)
@@ -308,6 +351,9 @@ thread_registry_room: fn() -> Bool {
     live: wrapping(thread_tls_registry + I64{64})
     spawning: sync_load(wrapping(thread_tls_registry + THREAD_SPAWNING))
     room: thread_words_grow_try(live, sync_load(live) + (spawning + I64{1}) * I64{2}) == I64{0}
+    if room {
+        ^_: sync_add(wrapping(thread_tls_registry + THREAD_SPAWNING), I64{1})
+    }
     sync_thread_unlock(thread_tls_registry)
     room
 }
@@ -477,8 +523,8 @@ rt_thread_entry_address: fn() -> I64 {
 #Export(c) priv jet_rt_thread_entry: fn(start: I64) -> I64 {
     thread_bootstrap_on(sync_load(wrapping(start + I64{48})))
     thread_spawn_settled()
-    // This thread's alternate signal stack, for the fault report (Fault.jet).
-    fault_stack: fault_stack_start()
+    // Register this thread's pre-mapped alternate signal stack (Fault.jet).
+    fault_stack: fault_stack_register(sync_load(wrapping(start + I64{56})))
     // Under `jet perf run`, this thread's own sampler: the precise source's
     // event or its CPU-time timer (PerfSamples.jet).
     perf_sampler: perf_samples_thread_start()
@@ -502,7 +548,7 @@ rt_thread_entry_address: fn() -> I64 {
     // CPU time (PerfSamples.jet perf_threads_begin, perf_threads_end).
     perf_threads_begin(perf_row, stack_bytes)
     ^result: I64{0}
-    #Unsafe("the caller transferred a System V I64->I64 code address and one argument to this thread") {
+    #Raw("the caller transferred a System V I64->I64 code address and one argument to this thread") {
         result = os_call_address_i64(entry, argument)
     }
     perf_threads_end(perf_row)
@@ -514,9 +560,11 @@ rt_thread_entry_address: fn() -> I64 {
 }
 
 // The soft limit of rlimit `resource`; -1 when it has none (RLIM_INFINITY
-// reads as -1), the call fails, or a comptime child asks (no host probe).
+// reads as -1), the call fails, the heap has no room for the 16-byte scratch
+// under a tight RLIMIT_AS, or a comptime child asks (no host probe).
 thread_rlimit_soft: fn(resource: I64) -> I64 {
-    scratch: jet_rt_alloc(I64{16}, I64{8})
+    scratch: jet_rt_alloc_try(I64{16}, I64{8})
+    if (scratch == I64{0}) { return I64{-1} }
     thread_zero(scratch, I64{16})
     status: if comptime_serving() { I64{-1} } else { host_sys_getrlimit(resource, scratch) }
     soft: sync_load(scratch)
@@ -597,8 +645,9 @@ THREAD_FINISHED: I64{2}
 // the spawner's signal mask@24, the stack's bytes below its top@32, the
 // thread's row of `jet perf run`'s table (PerfSamples.jet
 // perf_threads_spawn; 0 for none)@40, the storage of the thread's TCB,
-// which the spawn takes (thread_spawn_take), @48.
-THREAD_START_BYTES: I64{56}
+// which the spawn takes (thread_spawn_take), @48, and the thread's pre-mapped
+// 256 KiB alternate signal stack @56 (Fault.jet fault_stack_map).
+THREAD_START_BYTES: I64{64}
 
 // Under a finite RLIMIT_AS, the address space a new thread's stack leaves
 // free: the allocator's first region (Alloc.jet ALLOC_REGION_FIRST). The
@@ -656,21 +705,20 @@ thread_room: fn(bytes: I64) -> Bool {
     true
 }
 
-// The records a spawn needs (the handle, the start record and the new
-// thread's TCB storage) and the thread's registry row, taken by try before
-// its stack. A spawn the heap has no room for is refused: taken after the
-// stack, which can take the last of a capped address space, they or the new
-// thread's own TCB would abort the process instead. The start record, or 0;
-// it holds the handle@16, the spawner's mask@24 (stored at the clone) and
-// the TCB storage@48.
+// The records a spawn needs (the handle, the start record, the new thread's
+// TCB storage, its pre-mapped alternate signal stack) and the thread's
+// atomically reserved registry row, taken by try before its stack. A spawn
+// the heap or address space has no room for is refused cleanly before clone.
 thread_spawn_take: fn(entry: I64, argument: I64) -> I64 {
     handle: jet_rt_alloc_try(THREAD_HANDLE_BYTES, I64{8})
     start: jet_rt_alloc_try(THREAD_START_BYTES, I64{8})
     block: jet_rt_alloc_try(context_tcb_bytes(), I64{64})
-    if (handle == I64{0} || start == I64{0} || block == I64{0} || !thread_registry_room()) {
+    fault_stack: fault_stack_map()
+    if (handle == I64{0} || start == I64{0} || block == I64{0} || fault_stack == I64{0} || !thread_registry_room()) {
         if (handle != I64{0}) { jet_rt_free(handle, THREAD_HANDLE_BYTES, I64{8}) }
         if (start != I64{0}) { jet_rt_free(start, THREAD_START_BYTES, I64{8}) }
         if (block != I64{0}) { jet_rt_free(block, context_tcb_bytes(), I64{64}) }
+        if (fault_stack != I64{0}) { alloc_unmap(fault_stack, I64{262144}) }
         return I64{0}
     }
     thread_zero(handle, THREAD_HANDLE_BYTES)
@@ -679,15 +727,20 @@ thread_spawn_take: fn(entry: I64, argument: I64) -> I64 {
     sync_store(wrapping(start + I64{8}), argument)
     sync_store(wrapping(start + I64{16}), handle)
     sync_store(wrapping(start + I64{48}), block)
+    sync_store(wrapping(start + I64{56}), fault_stack)
     start
 }
 
 // Frees what thread_spawn_take took for a spawn whose thread never started:
-// the TCB storage, the handle and the start record.
+// the alternate signal stack, the TCB storage, the handle, the start record,
+// and the reserved THREAD_SPAWNING count.
 thread_spawn_give: fn(start: I64) {
+    fault_stack: sync_load(wrapping(start + I64{56}))
+    if (fault_stack != I64{0}) { alloc_unmap(fault_stack, I64{262144}) }
     jet_rt_free(sync_load(wrapping(start + I64{48})), context_tcb_bytes(), I64{64})
     jet_rt_free(sync_load(wrapping(start + I64{16})), THREAD_HANDLE_BYTES, I64{8})
     jet_rt_free(start, THREAD_START_BYTES, I64{8})
+    thread_spawn_settled()
 }
 
 // Starts a thread running entry(argument) on its own guarded stack: its
@@ -699,6 +752,7 @@ thread_spawn_give: fn(start: I64) {
 // none fits, the result is -EAGAIN; when the heap has no room for the spawn's
 // records (thread_spawn_take), -ENOMEM.
 thread_spawn: fn(entry: I64, argument: I64) -> I64 {
+    thread_threaded_mark()
     sync_sole_end()
     thread_reap()
     space: thread_rlimit_soft(I64{9})
@@ -725,9 +779,6 @@ thread_spawn: fn(entry: I64, argument: I64) -> I64 {
     stack: wrapping(wrapping(mapping + total) - I64{16})
     sync_store(stack, rt_thread_entry_address())
     sync_store(wrapping(stack + I64{8}), start)
-    // Counted before the clone, so a synccall (thread_setxid) waits
-    // until the new thread is in the live registry.
-    ^_: sync_add(wrapping(thread_tls_registry + THREAD_SPAWNING), I64{1})
     // A fork waits until no clone is in flight (thread_fork_gate_hold).
     thread_fork_gate_share(thread_tls_registry)
     // The child inherits a fully blocked mask; the spawner's own goes in the
@@ -742,7 +793,6 @@ thread_spawn: fn(entry: I64, argument: I64) -> I64 {
     if (tid < I64{0}) {
         alloc_unmap(mapping, total)
         thread_spawn_give(start)
-        thread_spawn_settled()
         return tid
     }
     handle
@@ -770,7 +820,7 @@ thread_spawn: fn(entry: I64, argument: I64) -> I64 {
 // which pthread_create sets and malloc and stdio lock on. A raw clone gives
 // a thread neither.
 #Export(c) jet_rt_thread_libc: fn(create: I64, join: I64, detach: I64) {
-    #Unsafe("the startup hands these over once, before the init arrays and any other thread") {
+    #Raw("the startup hands these over once, before the init arrays and any other thread") {
         thread_libc_create = create
         thread_libc_join = join
         thread_libc_detach = detach
@@ -780,7 +830,7 @@ thread_spawn: fn(entry: I64, argument: I64) -> I64 {
 // A call of one of the functions jet_rt_thread_libc handed over: its result,
 // 0 or a positive errno.
 priv thread_libc_call: fn(code: I64, first: I64, second: I64, third: I64, fourth: I64) -> I64 {
-    #Unsafe("the link's thread functions take words: the handle's live thread id word, jet_rt_thread_entry, its start record and a stack size, or a thread id") {
+    #Raw("the link's thread functions take words: the handle's live thread id word, jet_rt_thread_entry, its start record and a stack size, or a thread id") {
         return os_call_address_four_i64(code, first, second, third, fourth)
     }
 }
@@ -798,9 +848,6 @@ thread_libc_spawn: fn(start: I64, bytes: I64, space: I64) -> I64 {
     ^size: bytes
     handle: sync_load(wrapping(start + I64{16}))
     sync_store(wrapping(start + I64{40}), perf_threads_spawn(sync_load(start)))
-    // Counted before the create, so a synccall (thread_setxid) waits
-    // until the new thread is in the live registry.
-    ^_: sync_add(wrapping(thread_tls_registry + THREAD_SPAWNING), I64{1})
     // pthread_create takes musl's thread-list lock (and, on the first
     // create, every open file's), so a fork waits until no create is in
     // flight (thread_fork_gate_hold).
@@ -823,7 +870,6 @@ thread_libc_spawn: fn(start: I64, bytes: I64, space: I64) -> I64 {
     thread_fork_gate_unshare(thread_tls_registry)
     if (status != I64{0}) {
         thread_spawn_give(start)
-        thread_spawn_settled()
         return -status
     }
     handle

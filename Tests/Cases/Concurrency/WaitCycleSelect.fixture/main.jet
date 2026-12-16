@@ -1,18 +1,34 @@
+select_waiter: fn(rx1: ^^Receiver<Int>, rx2: ^^Receiver<Int>, tx3: ^^Sender<Int>) -[Time.Wait]> Int {
+    ^got: 0
+    if {
+        v, rx1 -> { got = v }
+        v, rx2 -> { got = v }
+    }
+    tx3.close()
+    got
+}
+
+recv_waiter: fn(tx1: ^^Sender<Int>, tx2: ^^Sender<Int>, rx3: ^^Receiver<Int>) -[Time.Wait]> Int {
+    got: rx3.receive() !! 0
+    tx1.close()
+    tx2.close()
+    got
+}
+
 run: fn() {
-    { sender: tx1, receiver: rx1 }: channel<Int>(capacity: 1)
-    { sender: tx2, receiver: rx2 }: channel<Int>(capacity: 1)
-    t1: #Task {
-        if {
-            v, rx1 -> { tx2.send(v) !! panic("send 2") }
-        }
-        1
+    { sender: tx1, receiver: rx1 }: channel<Int>()
+    { sender: tx2, receiver: rx2 }: channel<Int>()
+    { sender: tx3, receiver: rx3 }: channel<Int>()
+    left: #Task select_waiter(^^rx1, ^^rx2, ^^tx3)
+    right: #Task recv_waiter(^^tx1, ^^tx2, ^^rx3)
+    if left.join() == {
+        .Ok(_) -> { print("left: finished") }
+        .Err(.Panicked(reason)) -> { print("left: {reason}") }
+        .Err(_) -> print("left: stopped")
     }
-    t2: #Task {
-        if {
-            v, rx2 -> { tx1.send(v) !! panic("send 1") }
-        }
-        2
+    if right.join() == {
+        .Ok(_) -> { print("right: finished") }
+        .Err(.Panicked(reason)) -> { print("right: {reason}") }
+        .Err(_) -> print("right: stopped")
     }
-    if t1.join() == .Err(err) { print("{err}") }
-    if t2.join() == .Err(err) { print("{err}") }
 }
