@@ -938,13 +938,22 @@ sema_callable_runtime_only: fn(graph: SemaRegistrationGraph, row: SemaRegistrati
 // binding not prepared while building): the program may have changed it by
 // the time the call runs, and a value computed while building would read its
 // initializer instead.
-sema_comptime_body_unfoldable: fn(function: FnBody, unsafe_runs: Bool) -> String? {
+sema_comptime_body_unfoldable: fn(graph: SemaRegistrationGraph, function: FnBody, unsafe_runs: Bool) -> String? {
     name: "`{sema_effect_comptime_callee_name(function.key)}`"
     loop node in function.tree.nodes {
         if node.kind == .RawOf(_) || node.kind == .RawAddressOf(_) {
             return Val("it calls {name}, which takes a raw address only the running program has")
         }
-        if node.kind == .PtrFromAddr(_, _) {
+        if node.kind == .PtrFromAddr(address, _) {
+            // A pointer cast shares this node with numeric address
+            // construction. It only retypes existing storage, including
+            // temporary table storage released during this evaluation.
+            if checked_expr_type_id(function.tree.expr_types, address) == .Val(ty) {
+                source: sema_expr_unwrap_tag(graph.interner, [InternerDelta]{}, ty)
+                if type_view(graph.interner, source) == .Apply(head, args) {
+                    if head == "Ptr" && args.len() == 1 { skip }
+                }
+            }
             return Val("it calls {name}, which makes a pointer only the running program can follow")
         }
     }
