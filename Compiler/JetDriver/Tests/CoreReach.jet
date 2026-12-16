@@ -18,13 +18,19 @@ use {
         JetDriverLoadedModule,
         JetDriverParseJob,
         JetDriverParseJobKind,
+        JetDriverReachNameView,
         JetDriverScopedImport,
+        JetDriverUnitWords,
         jet_driver_blank_bytes,
         jet_driver_core_route,
         jet_driver_core_routes,
         jet_driver_core_text,
+        jet_driver_finish_lexed,
+        jet_driver_finish_lexed_with_names,
         jet_driver_has_errors,
+        jet_driver_lex_unit,
         jet_driver_load,
+        jet_driver_merge_lexed,
         jet_driver_parse_one,
         jet_driver_reach,
         jet_driver_reach_admit,
@@ -32,6 +38,7 @@ use {
         jet_driver_reach_drain,
         jet_driver_reach_global,
         jet_driver_reach_item_name,
+        jet_driver_reach_name_text,
         jet_driver_reach_parse_source,
         jet_driver_reach_strip,
         jet_driver_reach_wants,
@@ -39,7 +46,7 @@ use {
         jet_driver_scoped_imports,
     ]
     jet_cli.[jet_cli_driver_request]
-    jet_foundation.[CORE_SOURCE_OWNED_ROWS, Func, ModuleID, NameTable, compiler_threads_single, name_text]
+    jet_foundation.[CORE_SOURCE_OWNED_ROWS, Func, ModuleID, Name, NameTable, ast_merge_late_names_with_items, compiler_threads_single, name_empty, name_intern, name_table_compilation, name_text]
 }
 
 // A check request for the one user file `source`, with no Core sources yet.
@@ -780,4 +787,89 @@ reach_test_role_self_call: fn(names: NameTable, value: Func, text: String, pair:
         }
     }
     assert_eq(differ, [String]{})
+}
+
+#Test("Core reach misses never index past the table or the last provisional spelling") {
+    ^table: name_table_compilation()
+    merged: name_intern(^table, "merged_ident")
+    end: table.texts.len()
+    view: JetDriverReachNameView{late_base: end + 1, late_names: [String]{"shape.Shape"}}
+    assert_eq(jet_driver_reach_name_text(table, view, merged), "merged_ident")
+    assert_eq(jet_driver_reach_name_text(table, view, Name{id: U32{end}}), "")
+    assert_eq(jet_driver_reach_name_text(table, JetDriverReachNameView{}, Name{id: U32{end + 2}}), "")
+    assert_eq(jet_driver_reach_name_text(table, view, Name{id: U32{end + 1}}), "shape.Shape")
+    assert_eq(jet_driver_reach_name_text(table, view, Name{id: U32{end + 2}}), "")
+    assert_eq(jet_driver_reach_name_text(table, JetDriverReachNameView{late_names: [String]{"other"}}, name_empty()), "")
+}
+
+// Force both finish paths independently of how the stream schedules a tiny
+// input. A previous unit already introduced the qualified trait spelling,
+// but the parser only sees this unit's lexer table.
+reach_test_finish_rows: fn(worker: Bool) -> JetDriverUnitWords Err! {
+    text: "use {{\n    shape: core.text\n}}\n\nplain: fn() -> Int {{ 1 }}\n\nPI_VAL: 3\n\n#Builtin.Role(.SinF32) narrow_sin: fn(x: Float) -> Float {{ x }}\n\nVecPair: struct {{\n    x: Float,\n\n    scale: fn(self, k: Float) -> Float {{ self.x * k }}\n\n    impl Encode {{\n        encode: fn(self) -> Int {{ 0 }}\n    }}\n\n    impl shape.Shape {{\n        area: fn(self) -> Float {{ self.x }}\n    }}\n}}\n"
+    ^names: name_table_compilation()
+    _: name_intern(^names, "prior_unit")
+    _: name_intern(^names, "shape.Shape")
+    threads: compiler_threads_single()
+    job: JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: text, module_name: "core.math", owned_members: [String]{"narrow_sin"}}
+    ^lexed: jet_driver_lex_unit(^^job, threads, names, do_resolve: !worker)!
+    jet_driver_merge_lexed(^names, ^lexed, store_prelude: worker)
+    ^done: if worker {
+        jet_driver_finish_lexed(^^lexed, threads)!
+    } else {
+        jet_driver_finish_lexed_with_names(^^lexed, threads, names, true)!
+    }
+    assert(!jet_driver_has_errors(done.parsed.diagnostics))
+    assert(done.parsed.late_names.contains("shape.Shape"))
+    _: name_intern(^names, "intervening_unit")
+    done.parsed = ast_merge_late_names_with_items(^names, done.parsed.move(), ^done.dropped)
+    ^traits: [String]{}
+    loop item in done.parsed.program.items {
+        if item == .Struct(value) {
+            loop block in value.trait_impls { traits.push(name_text(names, block.trait_name)) }
+        }
+    }
+    assert_eq(traits, [String]{"Encode", "shape.Shape"})
+    done.words.move() ?? panic("a Core unit has words")
+}
+
+#Test("Core reach agrees on swept, well-known and synthesized names before the final merge on lead and worker") {
+    lead_words: reach_test_finish_rows(false)!
+    worker_words: reach_test_finish_rows(true)!
+    assert(lead_words.names.contains("sin"))
+    assert(lead_words.names.contains("pi_val"))
+    assert(lead_words.names.contains("VecPair"))
+    assert(lead_words.members.contains("scale"))
+    assert(lead_words.traits.contains("Encode"))
+    assert(lead_words.traits.contains("shape.Shape"))
+    assert_eq(worker_words.names, lead_words.names)
+    assert_eq(worker_words.members, lead_words.members)
+    assert_eq(worker_words.traits, lead_words.traits)
+    assert_eq(worker_words.items, lead_words.items)
+    assert_eq(worker_words.spells, lead_words.spells)
+}
+
+#Test("Core reach checks the same Prelude declarations with shared names or a worker snapshot") {
+    text: "Err: struct {{ message: String }}\n\nhelper: fn(x: Int) -> Int {{ x + 1 }}\n"
+    ^lead_names: name_table_compilation()
+    ^_: name_intern(^lead_names, "prior_prelude_seed")
+    ^worker_names: lead_names.copy()
+
+    ^lead_lexed: jet_driver_lex_unit(JetDriverParseJob{kind: JetDriverParseJobKind.Prelude, text: text.copy()}, compiler_threads_single(), lead_names, do_resolve: true)!
+    jet_driver_merge_lexed(^lead_names, ^lead_lexed, store_prelude: false)
+    ^lead_done: jet_driver_finish_lexed_with_names(^^lead_lexed, compiler_threads_single(), lead_names, true)!
+    lead_done.parsed = ast_merge_late_names_with_items(^lead_names, lead_done.parsed.move(), ^lead_done.dropped)
+
+    ^worker_lexed: jet_driver_lex_unit(JetDriverParseJob{kind: JetDriverParseJobKind.Prelude, text: text.copy()}, compiler_threads_single(), worker_names, do_resolve: true)!
+    jet_driver_merge_lexed(^worker_names, ^worker_lexed, store_prelude: true)
+    ^worker_done: jet_driver_finish_lexed(^^worker_lexed, compiler_threads_single())!
+    worker_done.parsed = ast_merge_late_names_with_items(^worker_names, worker_done.parsed.move(), ^worker_done.dropped)
+
+    assert_eq(lead_done.parsed.diagnostics.len(), 0)
+    assert_eq(worker_done.parsed.diagnostics.len(), 0)
+    lead_items: [loop item in lead_done.parsed.program.items { jet_driver_reach_item_name(lead_names, item) }]
+    worker_items: [loop item in worker_done.parsed.program.items { jet_driver_reach_item_name(worker_names, item) }]
+    assert_eq(lead_items, [String]{"helper"})
+    assert_eq(worker_items, lead_items)
+    assert_eq(worker_names.texts, lead_names.texts)
 }

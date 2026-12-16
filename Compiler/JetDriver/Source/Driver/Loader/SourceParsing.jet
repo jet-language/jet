@@ -265,8 +265,8 @@ jet_driver_parse_one: fn(job_input: ^^JetDriverParseJob, threads: CompilerThread
     job: job_input.move()
     ^names: name_table_compilation()
     ^lexed: jet_driver_lex_unit(^^job, threads, names, do_resolve: true)!
-    jet_driver_merge_lexed(^names, ^lexed)
-    ^done: jet_driver_finish_lexed(^^lexed, threads)!
+    jet_driver_merge_lexed(^names, ^lexed, store_prelude: false)
+    ^done: jet_driver_finish_lexed_with_names(^^lexed, threads, names, true)!
     done.parsed = ast_merge_late_names_with_items(^names, done.parsed.move(), ^done.dropped)
     done.parsed.names = names.move()
     done.move()
@@ -437,7 +437,9 @@ jet_driver_merge_lexed: fn(compilation_names: ^NameTable, unit: ^JetDriverLexedU
     if unit.lazy && unit.rows == .Val(rows) && rows.strings.len() > 0 {
         unit.core_names = [loop spelling in rows.strings { name_intern(^compilation_names, spelling) }]
     }
-    if store_prelude && (unit.kind == JET_DRIVER_LEXED_PRELUDE || (unit.kind == JET_DRIVER_LEXED_CORE && !unit.lazy)) {
+    // Only the Prelude entry checks marker rules against a full table on
+    // a stream worker. Core reach needs just this unit's spellings.
+    if store_prelude && unit.kind == JET_DRIVER_LEXED_PRELUDE {
         unit.prelude_names = Val(compilation_names.copy())
     }
 }
@@ -515,6 +517,15 @@ jet_driver_finish_lexed_with_names: fn(input: ^^JetDriverLexedUnit, threads: Com
 // Steps 3-4 for a Core/Prelude unit once its tokens have been swept.
 jet_driver_finish_core_lexed: fn(unit_in: ^^JetDriverLexedUnit, lexed: ^^Lexed, text: String, module_name: String, owned_members: [String], threads: CompilerThreads, compilation_names: NameTable, has_names: Bool, is_prelude: Bool{false}) -> JetDriverParsedUnit Err! {
     unit: unit_in.move()
+    ^view: JetDriverReachNameView{}
+    if !has_names && !unit.lazy && !unit.entry {
+        // The parser consumes the lexer table. Its well-known prefix maps
+        // to itself; keep only this unit's suffix, keyed by the swept ids.
+        loop local_id in NAME_WELL_KNOWN_COUNT..<lexed.tables.name_remap.len() {
+            name: lexed.tables.name_remap[local_id]
+            view.local_by_global[name.id] = lexed.tables.names.texts[local_id].copy()
+        }
+    }
     ^parsed: parse_lexed_with_source_threads(^^lexed, unit.source, unit.line_starts, unit.runs, threads)!
     ^held: unit.held.move() ?? JetDriverReachHeld{declarations: [JetDriverReachDeclaration]{}, dropped: [Span]{}}
     rows: unit.rows.move() ?? jet_driver_core_interface_none()
@@ -585,7 +596,7 @@ jet_driver_finish_core_lexed: fn(unit_in: ^^JetDriverLexedUnit, lexed: ^^Lexed, 
     // whole (CoreReach.jet).
     ^words: rows.words.move()
     ^local_core_names: unit.prelude_names.move()
-    if (!unit.lazy || is_prelude) && parsed.late_names.len() > 0 {
+    if is_prelude && parsed.late_names.len() > 0 {
         if {
             local_core_names.move() == .Val(cn) -> {
                 ^merged_core: cn
@@ -616,11 +627,17 @@ jet_driver_finish_core_lexed: fn(unit_in: ^^JetDriverLexedUnit, lexed: ^^Lexed, 
     }
     if {
         !unit.lazy -> {
-            if {
-                local_core_names == .Val(cn) -> words = jet_driver_unit_words(cn, parsed.program.tables, ^^spellings, kept, held.declarations, quiet, !unit.entry, unit.part_members, routes)
-                has_names -> words = jet_driver_unit_words(compilation_names, parsed.program.tables, ^^spellings, kept, held.declarations, quiet, !unit.entry, unit.part_members, routes)
-                else -> words = jet_driver_unit_words(parsed.names, parsed.program.tables, ^^spellings, kept, held.declarations, quiet, !unit.entry, unit.part_members, routes)
+            // Keep the provisional ids intact for the caller's one merge
+            // of the program and dropped items, even if other units finish
+            // and extend the compilation table in the meantime.
+            view.late_base = parsed.late_name_base
+            view.late_names = parsed.late_names.move()
+            if has_names {
+                words = jet_driver_unit_words(compilation_names, parsed.program.tables, ^^spellings, kept, held.declarations, quiet, !unit.entry, unit.part_members, routes, view)
+            } else {
+                words = jet_driver_unit_words(parsed.names, parsed.program.tables, ^^spellings, kept, held.declarations, quiet, !unit.entry, unit.part_members, routes, view)
             }
+            parsed.late_names = view.late_names.move()
         }
         !jet_driver_core_interface_same_held(words.held, held.declarations) -> {
             ^fallback_names: name_table_compilation()
