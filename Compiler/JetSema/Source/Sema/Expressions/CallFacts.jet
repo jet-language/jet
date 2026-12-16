@@ -1,6 +1,7 @@
 // Facts a checked call records: its callee, its comptime target and
 // arguments, hole-header sites, and the foreign effects it reaches.
 use jet_foundation.[
+    AccessConvention,
     ast_name_text,
     NameTable,
     access_sigil,
@@ -16,6 +17,7 @@ use jet_foundation.[
     SymbolKind,
     TComptimeValue,
     Type,
+    types_intern_syntax,
     symbol_is_local,
     symbol_key_text,
     symbol_table_key,
@@ -419,23 +421,36 @@ sema_expr_call_unsafe_foreign_name: fn(program: SemaProgramTables, callee: Symbo
     None
 }
 
-// The raw `extern rust` callee whose parameter takes a capability, with the
-// first such sigil: `^` lets the foreign side write Jet storage and `^^`
-// gives it away, so the call needs an audited region (E0702). A generated
-// binding is callable directly; None for any other callee.
+// The raw foreign callee whose parameter takes a capability that the foreign
+// ABI does not marshal directly, with the first such sigil: `^` lets the
+// foreign side write Jet storage and `^^` gives it away, so the call needs an
+// audited region (E0702). A generated binding, or a C import parameter whose
+// type crosses the native C ABI directly (a machine-scalar out-slot, a
+// by-reference plain-data struct, or a moved `#Layout(c)` value struct), is
+// callable directly; None for any other callee.
 sema_expr_call_foreign_capability: fn(program: SemaProgramTables, callee: SymbolID?) -> SemaForeignCapability? {
     symbol: callee.copy() ?? return None
     graph: program.registration_graph
     row: sema_registration_callable_row_of(graph, symbol) ?? return None
     if row == .Foreign(module_index, index) {
-        if graph.modules[module_index].foreign_functions[index].owner != SemaRegistrationForeignOwner.ExternRust || graph.modules[module_index].foreign_functions[index].declaration.generated {
-            return None
-        }
-        loop parameter in graph.modules[module_index].foreign_functions[index].declaration.params {
+        foreign: graph.modules[module_index].foreign_functions[index]
+        if foreign.declaration.generated { return None }
+        module_identity: graph.modules[module_index].module_identity
+        ^type_delta: [InternerDelta]{}
+        loop (param_index, parameter) in foreign.declaration.params {
             sigil: access_sigil(parameter.convention)
-            if sigil != "" {
-                return Val(SemaForeignCapability{name: sema_program_name_text(program, graph.modules[module_index].foreign_functions[index].declaration.name.copy()), sigil: sigil})
+            if sigil == "" { skip }
+            if foreign.owner == SemaRegistrationForeignOwner.CModule {
+                ty_id: if param_index < foreign.parameters.len() { foreign.parameters[param_index].ty } else { types_intern_syntax(graph.interner, ^type_delta, parameter.ty) }
+                // A C import's `^` / `^^` parameter crosses without `#Raw` only
+                // when the native C ABI marshals its written slot (and, for `^^`,
+                // its moved value) directly; `^Int`, `^String`, `^Char`, `^Bool`,
+                // `^*T` and non-value moved types need an audited region.
+                marshals_written: sema_checked_foreign_c_marshals(^type_delta, graph, ty_id, module_identity, true)
+                marshals_move: parameter.convention != AccessConvention.Move || sema_checked_foreign_c_marshals(^type_delta, graph, ty_id, module_identity, false)
+                if marshals_written && marshals_move { skip }
             }
+            return Val(SemaForeignCapability{name: sema_program_name_text(program, foreign.declaration.name.copy()), sigil: sigil})
         }
     }
     None

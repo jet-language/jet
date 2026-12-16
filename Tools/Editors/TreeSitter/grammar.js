@@ -43,7 +43,7 @@ const JET_IDENT_CONTINUE = "0-9A-Z_a-z\\x{aa}\\x{b2}\\x{b3}\\x{b5}\\x{b7}\\x{b9}
 // Word keywords are split by the D-HL1 registry rules above:
 // - lexer-reserved words named in the generated Zed query are anonymous
 //   tokens (`fn`, `if`, `struct`, `true`, `Int`, ...);
-// - the other reserved/statement words (`skip`, `task`, `as`, ...)
+// - the other reserved/statement words (`skip`, `as`, ...)
 //   are the named `keyword` token, never anonymous, so the registry's
 //   anonymous-literal guard keeps holding;
 // - contextual declaration words (`fact`, ...) stay

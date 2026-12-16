@@ -23,8 +23,9 @@
 //   payload when every payload is one unlabeled slot the Core.rows grammar
 //   reads), `Name:plain` otherwise;
 // - depends_on: every other Core module a source or part of the module
-//   `use`s, sorted (a target names the longest declared module prefix, a part
-//   alias its owner);
+//   `use`s, plus `core.collections.map` when any source or part of a
+//   non-foundation module uses `[K:V]` map syntax, sorted (a target names the
+//   longest declared module prefix, a part alias its owner);
 // - error_types: each exported name and non-`from` type a source of its
 //   module declares `#Error`, in module order.
 // The compiler reads the enum case lists (Registry/CoreEnumRows.jet
@@ -87,8 +88,9 @@ ROWS_HEADER: [String]{
     "// (`Name:plain(A|B(T))`), a generic one with its arity (`Name:generic(N)`);",
     "// an Intrinsics.rows type written with a descriptor replaces the derived one.",
     "// A `source_module` line owns the module's exported functions. depends_on is",
-    "// every other Core module the module's sources and parts `use`. error_types",
-    "// is every exported name a source of its module declares `#Error`.",
+    "// every other Core module the module's sources and parts `use`, plus",
+    "// `core.collections.map` when non-foundation sources use `[K:V]` map syntax.",
+    "// error_types is every exported name a source of its module declares `#Error`.",
     "// Module identity, order, paths, aliases and the source-owned and impl type",
     "// rows come from Compiler/Prelude/CoreUnits.rows.",
 }
@@ -142,6 +144,11 @@ WORD_SCALARS: #run { [String]{"Int", "Bool", "Float", "F32", "Char", "I8", "I16"
 
 // The declaration keywords a top-level `Name: <keyword>` line opens with.
 DECLARATION_KINDS: #run { [String]{"fn", "struct", "enum", "trait", "union", "distinct", "module"} }
+
+// Bootstrap foundation modules below `core.collections.map` (plus itself):
+// adding `core.collections.map` to their `depends_on` would cycle with
+// `core.collections.map -> core.mem -> core, core.prelude, jet_builtins`.
+MAP_FOUNDATION_MODULES: #run { [String]{"core", "core.prelude", "core.mem", "core.collections.map", "jet_builtins"} }
 
 #Error
 CoreRowsError: struct {
@@ -643,6 +650,160 @@ use_target: fn(entry: String) -> String? {
     Val(target)
 }
 
+// The byte after a quoted literal opening at `start` with delimiter `quote`
+// (`"` or `'`), backslash escapes skipped.
+skip_quoted: fn(bytes: [U8], start: Int, quote: Int) -> Int {
+    n: bytes.len()
+    ^at: start + 1
+    loop at < n {
+        code: code_at(bytes, at)
+        if code == 92 {
+            at += 2
+            skip
+        }
+        at += 1
+        if code == quote { return at }
+    }
+    n
+}
+
+// The byte after a triple-quoted string opening at `start`.
+skip_triple_quoted: fn(bytes: [U8], start: Int) -> Int {
+    n: bytes.len()
+    ^at: start + 3
+    loop at < n {
+        if code_at(bytes, at) == 92 {
+            at += 2
+            skip
+        }
+        if at + 2 < n && code_at(bytes, at) == 34 && code_at(bytes, at + 1) == 34 && code_at(bytes, at + 2) == 34 {
+            return at + 3
+        }
+        at += 1
+    }
+    n
+}
+
+// The byte after a backtick-fenced raw string opening at `start`.
+skip_raw_fence: fn(bytes: [U8], start: Int) -> Int {
+    n: bytes.len()
+    ^ticks: 0
+    ^at: start
+    loop at < n && code_at(bytes, at) == 96 {
+        ticks += 1
+        at += 1
+    }
+    loop at < n {
+        if code_at(bytes, at) != 96 {
+            at += 1
+            skip
+        }
+        ^closing: 0
+        loop at < n && code_at(bytes, at) == 96 {
+            closing += 1
+            at += 1
+        }
+        if closing >= ticks { return at }
+    }
+    n
+}
+
+// The byte after a nested `/* ... */` block comment opening at `start`.
+skip_block_comment: fn(bytes: [U8], start: Int) -> Int {
+    n: bytes.len()
+    ^depth: 1
+    ^at: start + 2
+    loop at < n && depth > 0 {
+        code: code_at(bytes, at)
+        if {
+            code == 47 && at + 1 < n && code_at(bytes, at + 1) == 42 -> {
+                depth += 1
+                at += 2
+            }
+            code == 42 && at + 1 < n && code_at(bytes, at + 1) == 47 -> {
+                depth -= 1
+                at += 2
+            }
+            else -> at += 1
+        }
+    }
+    at
+}
+
+// The byte after a `Grammar{ ... }` raw block whose `{` is at `open`.
+skip_grammar_block: fn(bytes: [U8], open: Int) -> Int {
+    n: bytes.len()
+    ^depth: 1
+    ^at: open + 1
+    loop at < n && depth > 0 {
+        code: code_at(bytes, at)
+        if {
+            code == 47 && at + 1 < n && code_at(bytes, at + 1) == 47 -> {
+                loop at < n && code_at(bytes, at) != 10 { at += 1 }
+            }
+            code == 39 -> at = skip_quoted(bytes, at, 39)
+            code == 34 -> at = skip_quoted(bytes, at, 34)
+            code == 123 -> {
+                depth += 1
+                at += 1
+            }
+            code == 125 -> {
+                depth -= 1
+                at += 1
+            }
+            else -> at += 1
+        }
+    }
+    at
+}
+
+// Whether `text` contains Jet map type or literal syntax (`[K:V]`, `[:]`)
+// outside comments, string/char/raw-fence literals, attribute brackets
+// (`#[...]`), nested `()` / `{}` delimiters, and `Grammar{ ... }` blocks.
+uses_map_syntax: fn(text: String) -> Bool {
+    bytes: text.bytes()
+    n: bytes.len()
+    ^stack: [Int]{}
+    ^at: 0
+    loop at < n {
+        code: code_at(bytes, at)
+        if {
+            code == 47 && at + 1 < n && code_at(bytes, at + 1) == 47 -> {
+                loop at < n && code_at(bytes, at) != 10 { at += 1 }
+            }
+            code == 47 && at + 1 < n && code_at(bytes, at + 1) == 42 -> at = skip_block_comment(bytes, at)
+            code == 34 && at + 2 < n && code_at(bytes, at + 1) == 34 && code_at(bytes, at + 2) == 34 -> at = skip_triple_quoted(bytes, at)
+            code == 34 -> at = skip_quoted(bytes, at, 34)
+            code == 39 -> at = skip_quoted(bytes, at, 39)
+            code == 96 -> at = skip_raw_fence(bytes, at)
+            code == 71 && at + 7 < n && (at == 0 || !word_byte(code_at(bytes, at - 1))) && code_at(bytes, at + 1) == 114 && code_at(bytes, at + 2) == 97 && code_at(bytes, at + 3) == 109 && code_at(bytes, at + 4) == 109 && code_at(bytes, at + 5) == 97 && code_at(bytes, at + 6) == 114 -> {
+                after: skip_space(bytes, at + 7)
+                if after < n && code_at(bytes, after) == 123 { at = skip_grammar_block(bytes, after) } else { at += 7 }
+            }
+            code == 91 -> {
+                stack.push(if at > 0 && code_at(bytes, at - 1) == 35 { 0 } else { 91 })
+                at += 1
+            }
+            code == 40 || code == 123 -> {
+                stack.push(code)
+                at += 1
+            }
+            code == 41 || code == 93 || code == 125 -> {
+                if stack.len() > 0 { _: stack.pop() }
+                at += 1
+            }
+            code == 58 -> {
+                before_colon: at > 0 && code_at(bytes, at - 1) == 58
+                after_colon: at + 1 < n && code_at(bytes, at + 1) == 58
+                if !before_colon && !after_colon && stack.len() > 0 && stack[stack.len() - 1] == 91 { return true }
+                at += 1
+            }
+            else -> at += 1
+        }
+    }
+    false
+}
+
 // ---------- the authored inputs ----------
 
 // One Core module of the skeleton: its name, and for a source module its
@@ -801,6 +962,9 @@ core_rows_text: fn(skeleton: CoreSkeleton, intrinsics: [String:ModuleIntrinsics]
             loop target in use_targets(text) {
                 module_name: target_module(target, declared, parts)
                 if module_name != "" && module_name != unit.name && !depends.contains(module_name) { depends.push(module_name) }
+            }
+            if declared.has_key("core.collections.map") && !MAP_FOUNDATION_MODULES.contains(unit.name) && !depends.contains("core.collections.map") && uses_map_syntax(text) {
+                depends.push("core.collections.map")
             }
         }
         depends.sort()
@@ -1460,6 +1624,33 @@ run: fn() { print(core_rows_main(process.args()) !! process.fail(1, err.message)
     assert_eq(laid.text, "{ORDINALS_HEADER}\n\n// WireErr (Core/Demo/Demo.jet)\nWIRE_ERR_BYTES: I64{{40}}\n\nWIRE_ERR_TAG: I64{{0}}\n\nWIRE_ERR_LIMIT: I64{{8}}\n\nWIRE_ERR_OPERATION: I64{{16}}\n\nWIRE_ERR_CLOSED: I64{{0}}\n\nWIRE_ERR_TOO_LARGE: I64{{1}}\n\nWIRE_ERR_IO: I64{{2}}\n\nWIRE_ERR_ALSO_TOO_LARGE: I64{{3}}\n")
     refused: ordinal_text([OrdinalEnum]{{core: "Unlabeled", prefix: "UNLABELED", carrier: CarrierLayout.LabeledSlots}}, texts)
     assert_eq(refused.problems.join("\n"), "Unlabeled: its case Bad carries `String`, which has no slot label")
+}
+
+#Test("a module whose source or part uses map syntax depends on core.collections.map unless it is a foundation module") {
+    assert(uses_map_syntax("f: fn(m: [String:Int]) {{}}"))
+    assert(uses_map_syntax("x: [String:[U8]]{{}}"))
+    assert(uses_map_syntax("m: [:]"))
+    assert(!uses_map_syntax("f: fn() -> [{{key: String, value: Int}}] {{}}"))
+    assert(!uses_map_syntax("// [String:Int]\ns: \"[{{x:Debug}}]\"\n"))
+    assert(!uses_map_syntax("#[Codable(tag: .Field)]\nT: struct {{}}\n"))
+    assert(!uses_map_syntax("G: Grammar{{\n    WORD : [A-Za-z0-9:]+ ;\n}}\n"))
+    assert(!uses_map_syntax("xs: [f(a: 1)]"))
+    skeleton: skeleton_rows("source_module core.collections.map path Core/Collections/Map.jet alias core_collections_map\nsource_module core.mem path Core/Mem/Mem.jet alias core_mem\nsource_module core.effects path Core/Effects/Providers.jet alias core_effects\nsource_module core.grammar path Core/Grammar/Grammar.jet alias core_grammar\nsource_module core.plain path Core/Plain/Plain.jet alias core_plain\n") !! panic(err.message)
+    parts: source_parts("# module\towner\tpath\talias\n__core_grammar_part\tcore.grammar\tCore/Grammar/Part.jet\t__core_grammar_part\t\t\n")
+    intrinsics: intrinsic_rows("")
+    ^texts: [String:String]{}
+    texts["Core/Collections/Map.jet"] = "Map: struct<K, V> {{}}\n"
+    texts["Core/Mem/Mem.jet"] = "m: fn() -> [String:Int] {{ [String:Int]{{}} }}\n"
+    texts["Core/Effects/Providers.jet"] = "Provider: struct {{ entries: [String:String], }}\n"
+    texts["Core/Grammar/Grammar.jet"] = "Grammar: struct {{}}\n"
+    texts["Core/Grammar/Part.jet"] = "priv seen: fn() -> [Int:Bool] {{ [Int:Bool]{{}} }}\n"
+    texts["Core/Plain/Plain.jet"] = "Plain: struct {{ items: [{{key: String, value: Int}}], }}\n"
+    rows: core_rows_text(skeleton, intrinsics, parts, texts) !! panic(err.message)
+    assert(rows.contains("module core.collections.map exports {{ Map }} types {{ Map:generic(2) }} depends_on []\n"))
+    assert(rows.contains("module core.mem exports {{ m }} depends_on []\n"))
+    assert(rows.contains("module core.effects exports {{ Provider }} types {{ Provider:plain }} depends_on [core.collections.map]\n"))
+    assert(rows.contains("module core.grammar exports {{ Grammar }} types {{ Grammar:plain }} depends_on [core.collections.map]\n"))
+    assert(rows.contains("module core.plain exports {{ Plain }} types {{ Plain:plain }} depends_on []\n"))
 }
 
 #Test("Core.rows and CoreEnumABI.jet are what the Core declarations give") {

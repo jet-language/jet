@@ -633,20 +633,19 @@ AsyncEvent: struct<T, E> {
 priv async_listen: fn<T, E>(raw: AsyncEventHandle, scope: EventScope, priority: Int, once: Bool, handler: fn(T) E!) -> Subscription {
     handle: #Unsafe("raw remains live for this async_listen call") { mem.__handle_raw<AsyncEventHandle>(raw) }
     call_fn: handler.copy()
-    rt.async_listen(handle, scope, priority, once, fn(frame: Int) -> Bool {
+    rt.async_listen(handle, scope, priority, once, fn(frame: Int) {
         payload_addr: rt.async_frame_payload(frame)
         outcome: #Unsafe("payload_addr points to a live T lent by the async dispatch for this call") {
             mem.__slot_call_result<T, E>(payload_addr, call_fn)
         }
         if outcome == {
-            .Ok(_) -> true
+            .Ok(_) -> {}
             .Err(err) -> {
                 err_addr: rt.async_frame_err_slot(frame)
                 #Unsafe("err_addr points to an uninitialized E slot owned by the async dispatch") {
                     mem.__slot_write_at<E>(err_addr, ^^err)
                 }
                 rt.async_frame_err_written(frame)
-                false
             }
         }
     })

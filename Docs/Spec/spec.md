@@ -6409,10 +6409,9 @@ Foreign-module head markers belong to that module's declaration and are parsed
 before ordinary item or file-rule replay; they are not unattached file rules.
 
 `#Bindgen` is compiler-generated and legal only in
-`.jet/bindings/c/<lib>.jet`; a user overlay uses `#Import c.<lib>: module`.
-The reserved `__bindgen__` path is E3206. A second C `use` form for the same
-library is E3204; an incompatible overlay is E3205, and handwritten
-`#Bindgen` is E3207.
+`.jet/bindings/c/<lib>.jet`; a user overlay uses `#Import c.<lib>: module`,
+and an invalid library path or generated cache is E3208. A second C `use` form
+for the same library is E3204; an incompatible overlay is E3205.
 
 A C call records `FFI("<lib>")`, the `FFI` root scoped to the library key the
 call enters: `#Import c.z: module` and the bindings a `z: c@…` dependency

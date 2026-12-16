@@ -565,16 +565,18 @@ sema_expr_check_marked_paren: fn(type_delta: ^[InternerDelta], tables: ASTTables
     return_type: check.scopes.return_type
     loop_depth: check.scopes.loop_depth
 
-    if found.site == RuleSite.Expression && marker_name != MARKER_DEADLINE {
-        if !marker_is_raw_spelling(marker_name) { return unhandled }
-        if marker.args.len() > 0 {
-            ^_: sema_marker_rules_check_rule_signature(^type_delta, tables, marker, program, environment, ^check)
+    if found.site == RuleSite.Expression {
+        if marker_is_raw_spelling(marker_name) {
+            if marker.args.len() > 0 {
+                ^_: sema_marker_rules_check_rule_signature(^type_delta, tables, marker, program, environment, ^check)
+            }
+            unsafe_arg: sema_marked_unsafe_reason(program.registration_graph.interner.names, tables, check.tables_own, marker)
+            checked: sema_stmt_check_unsafe_core(^type_delta, tables, unsafe_arg.reason, unsafe_arg.has_reason_expr, [StmtNode]{}, Val(value), false, expected, span, return_type, program, environment, ^check, loop_depth, carrier_root)
+            if !checked.complete { return SemaDirectSpecialCheck{handled: true, value: None} }
+            wrapped: sema_marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, SemaMarkedWrapKind.Unsafe{gate: checked.gate.move()}, span, expected, program, environment, ^check)
+            return SemaDirectSpecialCheck{handled: true, value: wrapped}
         }
-        unsafe_arg: sema_marked_unsafe_reason(program.registration_graph.interner.names, tables, check.tables_own, marker)
-        checked: sema_stmt_check_unsafe_core(^type_delta, tables, unsafe_arg.reason, unsafe_arg.has_reason_expr, [StmtNode]{}, Val(value), false, expected, span, return_type, program, environment, ^check, loop_depth, carrier_root)
-        if !checked.complete { return SemaDirectSpecialCheck{handled: true, value: None} }
-        wrapped: sema_marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, SemaMarkedWrapKind.Unsafe{gate: checked.gate.move()}, span, expected, program, environment, ^check)
-        return SemaDirectSpecialCheck{handled: true, value: wrapped}
+        if !sema_marker_is_inline_block_name(marker_name) { return unhandled }
     }
 
     if registration_marker_rule(marker_name) == .Val(rule) {
