@@ -97,7 +97,7 @@ ir_memo_enter: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBody) {
     if result_row >= 0 { size += ir_align8(m.types[result_row].size) }
     if size == 0 { size = 8 }
     key: ir_name(m, b.f.key)
-    cell: ir_memo_cell(^m, ^b, key)
+    cell: ir_memo_cell(^m, ^b, key, p.sentries)
     word_row: ir_word_row(^m)
     stopping: b.stopping
     b.stopping = true
@@ -107,6 +107,18 @@ ir_memo_enter: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBody) {
     index: ir_word_const(^m, ^b, 0)
     one: ir_word_const(^m, ^b, 1)
     eight: ir_word_const(^m, ^b, 8)
+    if p.sentries {
+        // Core dereferences the cell through a raw pointer. Register its exact
+        // extent once under the cell mutex, before either Core helper runs.
+        // The private flag outlives test resets, just like the static storage.
+        registered: ir_load_word(p, ^m, ^b, cell, IR_MEMO_CELL_BYTES)
+        first: ir_bool_op(p, ^m, ^b, IROp.Eq, registered, index)
+        ir_open_if(^b.f, first, b.line)
+        extent: ir_word_const(^m, ^b, IR_MEMO_CELL_BYTES)
+        _: ir_runtime(^m, ^b, "jet_rt_sentry_register_allocation", [Int]{cell, extent}, -1)
+        ir_emit(^b.f, IROp.Store, -1, cell, IR_MEMO_CELL_BYTES, one, b.line)
+        ir_end(^b.f, b.line)
+    }
     missed: ir_open(^b.f, IROp.Block, b.line)
     _: ir_open(^b.f, IROp.Loop, b.line)
     more: ir_bool_op(p, ^m, ^b, IROp.Lt, index, count)
@@ -164,7 +176,7 @@ ir_memo_enter: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBody) {
         ir_move_stored(^m, p, ^b, rows[at], opened, offsets[at])
     }
     if m.test_reset {
-        cell_object: ir_memo_cell_object(^m, key)
+        cell_object: ir_memo_cell_object(^m, key, p.sentries)
         ^seen: false
         loop existing in m.test_memo_resets {
             if existing.cell == cell_object {
@@ -183,12 +195,13 @@ ir_memo_enter: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBody) {
 }
 
 // The static data row index of the store cell of the function keyed `key`.
-ir_memo_cell_object: fn(m: ^IRModule, key: String) -> Int {
+ir_memo_cell_object: fn(m: ^IRModule, key: String, sentries: Bool) -> Int {
     object_key: "memo:{key}"
     ^object: name_column_value(m.constant_rows_keys, m.constant_rows, object_key) ?? -1
     if object < 0 {
         ^cell: [U8]{}
         loop _ in 0..<IR_MEMO_CELL_BYTES { cell.push(U8{0}) }
+        if sentries { loop _ in 0..<8 { cell.push(U8{0}) } }
         object = ir_data_add(^m, cell)
         // No address words; the entry marks a word-aligned static object.
         ir_data_object(^m, object, [IRDataReloc]{})
@@ -200,8 +213,8 @@ ir_memo_cell_object: fn(m: ^IRModule, key: String) -> Int {
 // The slot holding the address of the store cell of the function keyed
 // `key`, a zeroed writable static object ([mutex, count, capacity, entries,
 // hits, misses]) per function instance.
-ir_memo_cell: fn(m: ^IRModule, b: ^IRBuilder, key: String) -> Int {
-    object: ir_memo_cell_object(^m, key)
+ir_memo_cell: fn(m: ^IRModule, b: ^IRBuilder, key: String, sentries: Bool) -> Int {
+    object: ir_memo_cell_object(^m, key, sentries)
     pointer_row: ir_pointer_row(^m)
     address: ir_temp(m, ^b, pointer_row)
     ir_emit(^b.f, IROp.DataAddress, address, object, -1, -1, b.line)
@@ -221,7 +234,7 @@ ir_memo_stats: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, functio
         return ir_fail_slot(^b, span, "memo statistics type {ir_type_name(m, p, ty)} is not a struct")
     }
     int_row: ir_value_type(^m, p, TYPE_ID_INT) ?? return ir_type_fail(m, p, ^b, span, TYPE_ID_INT)
-    cell: ir_memo_cell(^m, ^b, p.functions[row].key)
+    cell: ir_memo_cell(^m, ^b, p.functions[row].key, p.sentries)
     stopping: b.stopping
     b.stopping = true
     _: ir_runtime(^m, ^b, "jet_rt_memo_lock", [Int]{cell}, -1)
