@@ -1,0 +1,28 @@
+# Claim: a test replaces the HTTP effect provider with a typed fake inside a
+# #Context scope while the same program uses the real network outside it,
+# producing identical output on O0, O1, and O2.
+fixture: ScopedProviderFake.fixture
+env: NO_COLOR=1
+env: XDG_CACHE_HOME={work}/cache
+step o0: jet run -O0 main.jet
+exit: 0
+stdout: = "scoped_fake=200:fake-http-body\noutside_real=200:real-network-body\n"
+step o1: jet run -O1 main.jet
+exit: 0
+stdout: == o0
+step o2: jet run -O2 main.jet
+exit: 0
+stdout: == o0
+# A package that denies expert controls cannot install a network provider.
+# Its ordinary Net call lowers directly to the host, without a slot lookup.
+step denied: jet check install.jet
+cwd: rejected
+exit: 1
+stderr: ~ "Error: Jet.PackagePolicyViolation" # require a package policy denial
+stderr: ~ "Package policy `policy.expert` rejects `#Context`" # identify the denied installation
+step direct: jet emit --ir plain.jet --fn resolve_host
+cwd: direct
+exit: 0
+stdout: ~ "fn resolve_host [" # the network caller's slot IR
+stdout: ~ "core.effects.HostNetwork.resolve" # default provider is called directly
+stdout: !~ "jet_ctx_value_find" # no context lookup survives

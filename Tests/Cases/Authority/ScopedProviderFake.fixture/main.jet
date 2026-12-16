@@ -1,0 +1,50 @@
+use {
+    http: core.http
+    net: core.net
+}
+
+#Effect(parent: Net, access: .Reads, action: "gets a URL", default: HostHTTPGet)
+HTTPGet: trait {
+    get: fn(self, url: String) -> HTTPResponse HTTPError!,
+}
+
+HostHTTPGet: struct {
+    impl HTTPGet {
+        get: fn(self, url: String) -> HTTPResponse HTTPError! {
+            http.get(url)!
+        }
+    }
+}
+
+FakeHTTPGet: struct {
+    reply_body: String,
+
+    impl HTTPGet {
+        get: fn(self, url: String) -> HTTPResponse HTTPError! {
+            if url != "http://unreachable.invalid/mocked" { panic("unexpected URL") }
+            Ok(http.response_ok(http.body_text(self.reply_body)))
+        }
+    }
+}
+
+fetch_line: fn(url: String) -> String {
+    response: HTTPGet.get(url) !! panic("get failed")
+    body: response.text() !! panic("body")
+    "{response.status()}:{body}"
+}
+
+run: fn() {
+    #Context(HTTPGet: FakeHTTPGet{reply_body: "fake-http-body"}) {
+        print("scoped_fake={fetch_line("http://unreachable.invalid/mocked")}")
+    }
+
+    listener: net.tcp_listen("127.0.0.1:0") !! panic("listen")
+    addr: listener.local_addr() !! panic("address")
+    server: #Task {
+        ^stream: listener.accept() !! panic("accept")
+        _: stream.read(8192) !! panic("request")
+        net.tcp_reply(stream, "200 OK", "real-network-body") !! panic("reply")
+    }
+    print("outside_real={fetch_line("http://{addr}/real")}")
+    server.join() !! panic("server join")
+}
