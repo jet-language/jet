@@ -90,6 +90,36 @@ priv ir_proj_find_in_rows: fn(rows: [IRImplAssociated], member: String, bound_tr
     type_none()
 }
 
+// The rendered key identifies a declaration, not a particular application.
+// Inline impls are indexed under that key even when their self type is a
+// bare name. Their associated types still need the instance's arguments.
+priv ir_proj_owner_row: fn(m: IRModule, p: IRProgram, owner_ty: TypeID) -> Int? {
+    owner_key: ir_render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, owner_ty)
+    if name_column_value(p.impl_associated_keys, p.impl_associated, owner_key) == .Val(row) { return Val(row) }
+    if ir_type_view(m, p, ir_untag(m, p, owner_ty)) == .Apply(head, _) {
+        if ir_type_def(p, head) == .Val(def_row) {
+            return name_column_value(p.impl_associated_keys, p.impl_associated, "head:{p.types[def_row].key}")
+        }
+        return name_column_value(p.impl_associated_keys, p.impl_associated, "head:{head}")
+    }
+    None
+}
+
+priv ir_proj_owner_bindings: fn(m: ^IRModule, p: IRProgram, owner_ty: TypeID, names: ^[String], args: ^[TypeID], depth: Int) {
+    if ir_type_view(m, p, ir_untag(m, p, owner_ty)) == .Apply(head, actuals) {
+        row: ir_type_def(p, head) ?? return
+        params: p.types[row].generic_params
+        if params.len() != actuals.len() { return }
+        loop index in 0..<params.len() {
+            names.push(params[index].name.copy())
+            args.push(actuals[index])
+        }
+        // Direct parameter bindings descend into the owner's actual type
+        // arguments. Reserve the recursion guard for projected owners.
+        ir_resolve_projections_for_params(^m, p, params, ^names, ^args, depth)
+    }
+}
+
 // Resolves `owner_ty.member` for a concrete `owner_ty` (built-in numeric
 // scalar, exact impl row, or generic nominal `Apply(head, args)` with recursive
 // parameter/projection substitution).
@@ -97,39 +127,14 @@ ir_proj_resolve_concrete: fn(m: ^IRModule, p: IRProgram, owner_ty: TypeID, membe
     if depth > IR_PROJECTION_MAX_DEPTH || type_is_none(owner_ty) { return type_none() }
     scalar: ir_proj_scalar_assoc(m, p, owner_ty, member)
     if !type_is_none(scalar) { return scalar }
-    owner_key: ir_render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, owner_ty)
-    if name_column_value(p.impl_associated_keys, p.impl_associated, owner_key) == .Val(row) {
-        found: ir_proj_find_in_rows(p.impl_associated_rows[row], member, bound_traits)
-        if !type_is_none(found) { return found }
-    }
-    untagged: ir_untag(m, p, owner_ty)
-    if ir_type_view(m, p, untagged) == .Apply(head_name, head_args) {
-        if ir_type_def(p, head_name) == .Val(def_row) {
-            def_key: p.types[def_row].key
-            ^raw_ty: type_none()
-            if name_column_value(p.impl_associated_keys, p.impl_associated, "head:{def_key}") == .Val(hrow) {
-                raw_ty = ir_proj_find_in_rows(p.impl_associated_rows[hrow], member, bound_traits)
-            }
-            if type_is_none(raw_ty) {
-                if name_column_value(p.impl_associated_keys, p.impl_associated, def_key) == .Val(krow) {
-                    raw_ty = ir_proj_find_in_rows(p.impl_associated_rows[krow], member, bound_traits)
-                }
-            }
-            if !type_is_none(raw_ty) {
-                owner_params: p.types[def_row].generic_params
-                ^sub_names: [String]{}
-                ^sub_args: [TypeID]{}
-                count: if owner_params.len() < head_args.len() { owner_params.len() } else { head_args.len() }
-                loop index in 0..<count {
-                    sub_names.push("{owner_params[index].name}")
-                    sub_args.push(TypeID{id: head_args[index].id})
-                }
-                ir_resolve_projections_for_params(^m, p, owner_params, ^sub_names, ^sub_args, depth + 1)
-                return ir_proj_substitute(^m, p, raw_ty, sub_names, sub_args, depth + 1)
-            }
-        }
-    }
-    type_none()
+    row: ir_proj_owner_row(m, p, owner_ty) ?? return type_none()
+    raw: ir_proj_find_in_rows(p.impl_associated_rows[row], member, bound_traits)
+    if type_is_none(raw) { return raw }
+    ^names: [String]{}
+    ^args: [TypeID]{}
+    ir_proj_owner_bindings(^m, p, owner_ty, ^names, ^args, depth)
+    if names.len() == 0 { return raw }
+    ir_proj_substitute(^m, p, raw, names, args, depth + 1)
 }
 
 // Binds every direct associated type of concrete `owner_ty` under prefix
@@ -149,72 +154,22 @@ priv ir_proj_bind_all_for_owner: fn(m: ^IRModule, p: IRProgram, prefix: String, 
             }
         }
     }
-    owner_key: ir_render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, owner_ty)
-    if name_column_value(p.impl_associated_keys, p.impl_associated, owner_key) == .Val(row) {
-        ^matched: false
-        if bound_traits.len() > 0 {
-            loop associated in p.impl_associated_rows[row] {
-                if !bound_traits.contains(associated.trait_short) { skip }
-                key: "{prefix}.{associated.name}"
-                if !ir_proj_list_has(names, key) {
-                    names.push(key)
-                    args.push(TypeID{id: associated.ty.id})
-                }
-                matched = true
-            }
+    row: ir_proj_owner_row(m, p, owner_ty) ?? return
+    ^sub_names: [String]{}
+    ^sub_args: [TypeID]{}
+    ir_proj_owner_bindings(^m, p, owner_ty, ^sub_names, ^sub_args, depth)
+    matched: loop associated in p.impl_associated_rows[row] {
+        if bound_traits.contains(associated.trait_short) { break true }
+    } ?? false
+    loop associated in p.impl_associated_rows[row] {
+        if matched && !bound_traits.contains(associated.trait_short) { skip }
+        key: "{prefix}.{associated.name}"
+        if ir_proj_list_has(names, key) { skip }
+        resolved: if sub_names.len() == 0 { associated.ty } else {
+            ir_proj_substitute(^m, p, associated.ty, sub_names, sub_args, depth + 1)
         }
-        if !matched {
-            loop associated in p.impl_associated_rows[row] {
-                key: "{prefix}.{associated.name}"
-                if !ir_proj_list_has(names, key) {
-                    names.push(key)
-                    args.push(TypeID{id: associated.ty.id})
-                }
-            }
-        }
-    }
-    untagged: ir_untag(m, p, owner_ty)
-    if ir_type_view(m, p, untagged) == .Apply(head_name, head_args) {
-        if ir_type_def(p, head_name) == .Val(def_row) {
-            def_key: p.types[def_row].key
-            owner_params: p.types[def_row].generic_params
-            ^sub_names: [String]{}
-            ^sub_args: [TypeID]{}
-            count: if owner_params.len() < head_args.len() { owner_params.len() } else { head_args.len() }
-            loop index in 0..<count {
-                sub_names.push("{owner_params[index].name}")
-                sub_args.push(TypeID{id: head_args[index].id})
-            }
-            ir_resolve_projections_for_params(^m, p, owner_params, ^sub_names, ^sub_args, depth + 1)
-            candidate_keys: [String]{"head:{def_key}", "{def_key}"}
-            loop ckey in candidate_keys {
-                if name_column_value(p.impl_associated_keys, p.impl_associated, ckey) == .Val(crow) {
-                    ^matched: false
-                    if bound_traits.len() > 0 {
-                        loop associated in p.impl_associated_rows[crow] {
-                            if !bound_traits.contains(associated.trait_short) { skip }
-                            key: "{prefix}.{associated.name}"
-                            if !ir_proj_list_has(names, key) {
-                                resolved: ir_proj_substitute(^m, p, associated.ty, sub_names, sub_args, depth + 1)
-                                names.push(key)
-                                args.push(resolved)
-                            }
-                            matched = true
-                        }
-                    }
-                    if !matched {
-                        loop associated in p.impl_associated_rows[crow] {
-                            key: "{prefix}.{associated.name}"
-                            if !ir_proj_list_has(names, key) {
-                                resolved: ir_proj_substitute(^m, p, associated.ty, sub_names, sub_args, depth + 1)
-                                names.push(key)
-                                args.push(resolved)
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        names.push(key)
+        args.push(resolved)
     }
 }
 
@@ -228,7 +183,7 @@ ir_resolve_projections_for_params: fn(m: ^IRModule, p: IRProgram, params: [TGene
         idx: ir_proj_list_find(names, parameter.name) ?? skip
         bound_traits: [loop bound in parameter.bounds { ir_short_name(ir_symbol_key(p, bound)) }]
         owner_ty: args[idx]
-        ir_proj_bind_all_for_owner(^m, p, parameter.name, owner_ty, bound_traits, ^names, ^args, depth + 1)
+        ir_proj_bind_all_for_owner(^m, p, parameter.name, owner_ty, bound_traits, ^names, ^args, depth)
     }
     // Collect projected bounds and dotted equality paths from constraints.
     ^proj_targets: [String]{}
