@@ -4,8 +4,8 @@
 // provenance, and a local native archive must export every bound symbol.
 // Symbol inventories come from the pinned `nm` tool.
 use {
-    jet_foundation.[C_MODULE_ROOT]
-    jetpack_foundation.[COM_MODULE_ROOT, CPP_MODULE_ROOT, JAVA_MODULE_ROOT, JS_MODULE_ROOT, PY_MODULE_ROOT, SOURCE_ROOT_DIR]
+    jet_foundation.[C_MODULE_ROOT, Diagnostic, diagnostic_from_registry, diagnostic_registry_row]
+    jetpack_foundation.[FILE_EXT, SOURCE_ROOT_DIR, SYSTEM_LIB_TARGET]
     files: core.files
     process: core.process
     jet_pkg_model.[
@@ -13,31 +13,81 @@ use {
         COverlayOverride,
         ForeignBridgeError,
         ForeignProvenance,
+        pkg_binder_descriptor,
         pkg_bridge_error,
         pkg_bridge_local_archive_inputs,
         pkg_bridge_read_provenance,
         pkg_bridge_sha_file,
         pkg_bridge_spawn_error,
         pkg_bridge_text_lines,
-        pkg_com_validate_provenance,
         pkg_foreign_bindings_subdir,
         pkg_foreign_bridge_prefix,
         pkg_sha256_hex,
     ]
 }
 
+// Why a C link input or artifact was refused. Each refusal is a user-facing
+// diagnostic row.
+#Error
+CFFIError: struct {
+    diagnostics: [Diagnostic],
+}
+
+pkg_cffi_error: fn(diagnostic: Diagnostic) -> CFFIError {
+    CFFIError{diagnostics: [Diagnostic]{diagnostic}}
+}
+
+pkg_ffi_diagnostic_from_row: fn(code: String, fields: [{name: String, value: String}]) -> Diagnostic {
+    row: diagnostic_registry_row(code) ?? panic("diagnostic `{code}` has no generated Source registry row")
+    ^what: row.what.copy()
+    ^why: row.why.copy()
+    ^fix: row.fix.copy()
+    loop field in fields {
+        placeholder: "{{{field.name}}}"
+        what = what.replace(placeholder, field.value)
+        why = why.replace(placeholder, field.value)
+        fix = fix.replace(placeholder, field.value)
+    }
+    diagnostic_from_registry(code, None, what, why, fix)
+}
+
+pkg_cffi_e3208: fn(header: String, lib: String, reason: String) -> Diagnostic {
+    pkg_ffi_diagnostic_from_row("E3208", [{name: String, value: String}]{{name: "header", value: header}, {name: "lib", value: lib}, {name: "reason", value: reason}})
+}
+
+pkg_cffi_binding_cache_file: fn(project_root: String, language: String, lib: String) -> String {
+    extension: if pkg_binder_descriptor(language) == {
+        .Val(descriptor) -> descriptor.cache_extension
+        .None -> FILE_EXT
+    }
+    files.join(files.join(files.join(project_root, SOURCE_ROOT_DIR), pkg_foreign_bindings_subdir(language)), "{lib}.{extension}")
+}
+
+pkg_cffi_sidecar: fn(cache: String, extension: String) -> String {
+    files.with_suffix(cache, ".{extension}")
+}
+
+pkg_cffi_local_c_archive_inputs: fn(project_root: String, lib: String, entry: String?) -[FS, Env]> [ArchiveInput] {
+    target: pkg_cffi_declared_c_dep_for_entry(lib, project_root, entry) ?? return [ArchiveInput]{}
+    if target == SYSTEM_LIB_TARGET || target.starts_with(CFFI_NIXPKGS_TARGET_PREFIX) {
+        return [ArchiveInput]{}
+    }
+    directory: if files.is_absolute(target) { target } else { files.join(project_root, target) }
+    pkg_bridge_local_archive_inputs([String]{directory}, [String]{lib})
+}
+
 // Validate the artifacts behind one directly linked library.
 pkg_cffi_validate_link_inputs: fn(lib: String, project_root: String, target: String, flags: LinkFlags, overlay_overrides: [COverlayOverride], entry: String?) -[FS, Env, Exec, Time.Wait]> CFFIError! {
     bindings_root: files.join(project_root, SOURCE_ROOT_DIR)
-    cpp_prefix: pkg_foreign_bridge_prefix(CPP_MODULE_ROOT)
+    cpp_prefix: pkg_foreign_bridge_prefix("cpp")
     if lib.starts_with(cpp_prefix) {
         actual: lib.removeprefix(cpp_prefix)
-        directory: files.join(bindings_root, pkg_foreign_bindings_subdir(CPP_MODULE_ROOT))
+        directory: files.join(bindings_root, pkg_foreign_bindings_subdir("cpp"))
         archive: files.join(directory, "lib{lib}.a")
         pkg_cffi_validate_generated_artifact(files.join(directory, "{actual}.provenance"), archive, lib)!
         return pkg_cffi_validate_cpp_symbols(actual, lib, archive, target, flags)!
     }
-    generated: [String]{JAVA_MODULE_ROOT, JS_MODULE_ROOT, PY_MODULE_ROOT}
+    generated: [String]{"java", "js", "py"}
     loop root in generated {
         prefix: pkg_foreign_bridge_prefix(root)
         if !lib.starts_with(prefix) { skip }
@@ -45,18 +95,7 @@ pkg_cffi_validate_link_inputs: fn(lib: String, project_root: String, target: Str
         directory: files.join(bindings_root, pkg_foreign_bindings_subdir(root))
         return pkg_cffi_validate_generated_artifact(files.join(directory, "{actual}.provenance"), files.join(directory, "lib{lib}.a"), lib)!
     }
-    com_prefix: pkg_foreign_bridge_prefix(COM_MODULE_ROOT)
-    if lib.starts_with(com_prefix) {
-        directory: files.join(bindings_root, pkg_foreign_bindings_subdir(COM_MODULE_ROOT))
-        return pkg_cffi_validate_com_binding(lib.removeprefix(com_prefix), directory, files.join(directory, "lib{lib}.a"))!
-    }
     pkg_cffi_validate_c_binding(lib, project_root, overlay_overrides, entry)!
-}
-
-pkg_cffi_validate_com_binding: fn(lib: String, directory: String, archive: String) -[FS, Env, Exec, Time.Wait]> CFFIError! {
-    generated_source: files.join(directory, "{lib}.jet")
-    provenance: files.join(directory, "{lib}.provenance")
-    pkg_com_validate_provenance(provenance, generated_source, archive, lib) !! return Err(pkg_cffi_error(pkg_cffi_e3208(provenance, "jet_com_{lib}", "the COM binding is invalid ({err.message()})")))
 }
 
 // A generated archive must hash to the digest its binding provenance
@@ -123,17 +162,12 @@ pkg_cffi_validate_provenance_archive_inputs: fn(provenance: ForeignProvenance, p
     }
 }
 
-// A C binding's cache must match the identity and cache digest its
-// provenance recorded, and a declared local archive must export every
-// symbol the cache binds (after overlay replacements).
+// A declared local archive must export every symbol the cache binds
+// (after overlay replacements).
 pkg_cffi_validate_c_binding: fn(lib: String, project_root: String, overlay_overrides: [COverlayOverride], entry: String?) -[FS, Env, Exec, Time.Wait]> CFFIError! {
     cache: pkg_cffi_binding_cache_file(project_root, C_MODULE_ROOT, lib)
     if !files.is_file(cache) {
         return
-    }
-    provenance_path: pkg_cffi_sidecar(cache, "provenance")
-    if files.is_file(provenance_path) {
-        pkg_cffi_validate_c_binding_provenance(lib, project_root, cache, provenance_path, entry)!
     }
     inputs: pkg_cffi_local_c_archive_inputs(project_root, lib, entry)
     if inputs.len() == 0 {
@@ -172,20 +206,6 @@ pkg_cffi_validate_c_binding: fn(lib: String, project_root: String, overlay_overr
     return Err(pkg_cffi_error(pkg_cffi_e3208(cache, lib, "the local archive `{input.path}` is missing bound export symbol(s): {missing.join(", ")}; the binding is stale")))
 }
 
-pkg_cffi_validate_c_binding_provenance: fn(lib: String, project_root: String, cache: String, provenance_path: String, entry: String?) -[FS, Env, Exec, Time.Wait]> CFFIError! {
-    provenance: pkg_bridge_read_provenance(provenance_path) !! return Err(pkg_cffi_error(pkg_cffi_e3208(provenance_path, lib, "the C binding provenance is invalid ({err.message})")))
-    header: provenance.value("source") ?? return Err(pkg_cffi_error(pkg_cffi_e3208(provenance_path, lib, "the C binding provenance has no source header")))
-    expected: pkg_cffi_c_binding_identity(project_root, lib, header, cache, entry: entry) !! return Err(pkg_cffi_error(pkg_cffi_e3208(provenance_path, lib, "the C binding inputs could not be read ({err.message})")))
-    if provenance.identity != expected {
-        return Err(pkg_cffi_error(pkg_cffi_e3208(provenance_path, lib, "the C header, generated cache, or local archive changed after binding; regenerate the binding")))
-    }
-    expected_cache: provenance.value("artifact.{files.basename(cache)}")
-    actual_cache: pkg_bridge_sha_file(cache) !! return Err(pkg_cffi_error(pkg_cffi_e3208(provenance_path, lib, "the generated C cache could not be read ({err.message})")))
-    if expected_cache != Val(actual_cache) {
-        return Err(pkg_cffi_error(pkg_cffi_e3208(provenance_path, lib, "the generated C cache digest differs from its binding provenance; regenerate the binding")))
-    }
-}
-
 // The native symbols a generated cache binds: the quoted target of every
 // `= "<symbol>"` declaration, sorted and unique.
 pkg_cffi_binding_symbols: fn(source: String) -> [String] {
@@ -205,7 +225,7 @@ pkg_cffi_binding_symbols: fn(source: String) -> [String] {
 // A generated C++ archive may only need symbols the local archives of its
 // declared libraries export (C++ runtime and standard-library symbols aside).
 pkg_cffi_validate_cpp_symbols: fn(actual: String, lib: String, generated_archive: String, target: String, flags: LinkFlags) -[FS, Env, Exec, Time.Wait]> CFFIError! {
-    generated_name: "{pkg_foreign_bridge_prefix(CPP_MODULE_ROOT)}{actual}"
+    generated_name: "{pkg_foreign_bridge_prefix("cpp")}{actual}"
     ^libraries: [String]{}
     loop name in flags.link_names {
         ^bare: name.copy()

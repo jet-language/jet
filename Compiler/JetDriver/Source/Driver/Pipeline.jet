@@ -4799,11 +4799,6 @@ jet_driver_comptime_lookup_source: fn(snapshot: JetDriverAuthorizedSourceSnapsho
                 return Val({path: file.path.copy(), display: if entry { file.relative_path.copy() } else { path.copy() }, source: file.source.copy()})
             }
         }
-        loop file in root.foreign_cache_files {
-            if file.path == physical || file.relative_path == path || file.path == path {
-                return Val({path: file.path.copy(), display: file.relative_path.copy(), source: file.source.copy()})
-            }
-        }
     }
     None
 }
@@ -4934,7 +4929,6 @@ jet_driver_comptime_trail_text: fn(
                 files: [JetDriverAuthorizedSourceFile]{
                     JetDriverAuthorizedSourceFile{path: "/proj/trail.jet", relative_path: "trail.jet", identity: "f0", source: source_text.copy()},
                 },
-                foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
             },
         },
         entry_root_identity: "entry",
@@ -8469,7 +8463,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
         }
     }
     load.generated_source_files.push(SourceFile{id: source_file_id(canonical_effect_module.source_file), path: canonical_effect_module.source_file.copy(), source: request.canonical_effects.source.copy()})
-    foreign_provider_inputs: jet_driver_assemble_foreign_providers(request.authorized_sources, ^load, jet_driver_host_is_windows(request))
+    foreign_provider_inputs: jet_driver_assemble_foreign_providers(request.authorized_sources, ^load)
     if kg.enabled {
         jet_driver_keep_going_diagnostics(^kg, "load", load.diagnostics)
         jet_driver_keep_going_flush(^kg, request.trace_sink)
@@ -9453,7 +9447,6 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
         ^result: jet_driver_compile_result_with_names(^load, registration_graph.interner.names, None, true, trace)
         result.eval_answers = compiler_take_rows<SemaEvalProbeAnswer>(^checked_graph.eval_answers)
         result.cost_report = cost_report.move()
-        result.rust_foreign = if jet_driver_rust_foreign_present(registration_graph) { jet_driver_rust_foreign_facts(registration_graph, registration_graph.interner.names) } else { jet_driver_rust_foreign_empty() }
         result.foreign_link = jet_driver_foreign_link_facts(runtime_semantic_modules, load.source_files, registration_graph.interner)
         jet_driver_trace_step_end(request.trace_sink, "driver.check.facts", -1)
         if request.hold_check_state && !capture.stop_before_lowering {
@@ -9529,9 +9522,9 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     }
 
     // From here on the registration graph is read only for the entry
-    // module's C export rows, the entry package's lowering roots and the
-    // foreign Rust facts; its declaration
-    // table moves on with the checked functions, whose direct calls name it.
+    // module's C export rows and the entry package's lowering roots; its
+    // declaration table moves on with the checked functions, whose direct
+    // calls name it.
     jet_driver_trace_step_begin(request.trace_sink, "driver.prelower.registration")
     c_export_rows: jet_driver_c_export_rows(registration_graph, load.entry_module_identity)
     job_rows: jet_driver_job_rows(registration_graph, load.entry_module_identity)
@@ -9580,8 +9573,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     }
     decls: registration_graph.decls.move()
     registration_graph.decls = DeclTable{}
-    // The symbol table and the interner move on with the declarations; the
-    // foreign Rust facts below take `interner.names` alongside the foreign rows.
+    // The symbol table and the interner move on with the declarations.
     ^symbols: registration_graph.symbols.move()
     registration_graph.symbols = SymbolTable{ranges: [SymbolKeys]{}}
     ^interner: registration_graph.interner.move()
@@ -9650,7 +9642,6 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     ^budget_rows: JetDriverPackageEffectRows?{None}
     ^entry_effects: [String]{}
     ^foreign_link: jet_driver_foreign_link_empty()
-    ^rust_foreign: jet_driver_rust_foreign_empty()
     provider_effects: checked_graph.provider_effects.move()
     checked_graph.provider_effects = [String:[String]]{}
     if compiler_threads_admit(request.compiler_threads, sema_functions.len(), sema_functions.len(), 256, 0, 0) > 1 {
@@ -9660,9 +9651,6 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
                 if entry_key == .Val(key) { jet_driver_required_effects(sema_functions, key, provider_effects) } else { [String]{} }
             }
             t_foreign: #Task jet_driver_foreign_link_facts(runtime_semantic_modules, load.source_files, interner)
-            t_rust: #Task {
-                if jet_driver_rust_foreign_present(registration_graph) { jet_driver_rust_foreign_facts(registration_graph, interner.names) } else { jet_driver_rust_foreign_empty() }
-            }
             if run_budget {
                 if entry_key == .Val(budget_entry) {
                     budget_rows = jet_driver_package_effect_rows(load, sema_functions, budget_entry, budget_spans, budget_roots, request.compiler_threads, interner, provider_effects)
@@ -9670,7 +9658,6 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
             }
             entry_effects = compiler_threads_joined(t_req)
             foreign_link = compiler_threads_joined(t_foreign)
-            rust_foreign = compiler_threads_joined(t_rust)
         }
         if run_budget {
             if budget_rows.move() == .Val(found) {
@@ -9715,7 +9702,6 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
         jet_driver_trace_step_begin(request.trace_sink, "driver.result.foreign")
         foreign_link = jet_driver_foreign_link_facts(runtime_semantic_modules, load.source_files, interner)
         jet_driver_trace_step_end(request.trace_sink, "driver.result.foreign", -1)
-        rust_foreign = if jet_driver_rust_foreign_present(registration_graph) { jet_driver_rust_foreign_facts(registration_graph, interner.names) } else { jet_driver_rust_foreign_empty() }
     }
     if failed_stage == None && !jet_driver_has_errors(load.diagnostics) && request.mode != JetDriverCompileMode.Doc {
         jet_driver_enforce_checks_policy(^load, registration_graph.modules, ^sema_functions, ^runtime_semantic_modules, decls, ^symbols, ^interner, ^checked_graph.type_reflections, entry_key, request.compiler_threads)
@@ -9738,7 +9724,6 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     } else { doc_interner = Val(interner.move()) }
     result.entry_effects = entry_effects.move()
     result.package_effects = package_effects.move()
-    result.rust_foreign = rust_foreign.move()
     result.foreign_link = foreign_link
     result.command_record = command_record
     result.eval_answers = compiler_take_rows<SemaEvalProbeAnswer>(^checked_graph.eval_answers)

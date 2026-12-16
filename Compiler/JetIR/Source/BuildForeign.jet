@@ -1,9 +1,7 @@
 // Calls of checked foreign functions: a direct C function is called by its
 // checked symbol, which the program's C closure defines (an `#FFI(c)` body's
-// `jet_inline_jet_ffi_<name>` wrapper) or a C link unit provides; a
-// `#Import rust` function through the slot descriptor its helper crate
-// exports (jet_ffi_<name>_cabi); an `#FFI(asm)` function is a leaf whose code
-// is its assembled template.
+// `jet_inline_jet_ffi_<name>` wrapper) or a C link unit provides; an
+// `#FFI(asm)` function is a leaf whose code is its assembled template.
 use {
     jet_backend.[x64_assemble_template]
     jet_foundation.[AccessConvention, DeclTable, Span, BodyCallArg, Type, decl_table_find_symbol, name_column, name_column_get, name_column_set, name_column_table, name_empty, name_intern, type_carrier_identity, TYPE_ID_BOOL, TYPE_ID_UNIT, TypeID, TypeView, type_is_none, type_or]
@@ -231,9 +229,6 @@ ir_foreign_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: SemaChec
         return ir_foreign_stop(^m, p, ^b, foreign, "compile-time code cannot call the foreign (`#FFI`) function `{foreign.name}`")
     }
     if foreign.language == "asm" { return ir_asm_call(^m, p, ^b, foreign, args, span) }
-    if foreign.language.starts_with("rust:") {
-        return ir_rust_foreign_call(^m, p, ^b, foreign, args, span)
-    }
     if foreign.language == "c" && foreign.abi == "C" && foreign.callback_transport != None {
         transport: foreign.callback_transport.copy() ?? ""
         if transport == {
@@ -885,123 +880,6 @@ ir_foreign_list_result: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, 
     storage
 }
 
-// A call of the `#Import rust` function `foreign` through the slot descriptor
-// its helper crate exports (RustForeignSource.jet
-// jet_driver_rust_foreign_trampoline): `jet_ffi_<name>_cabi(args, argc, out)`
-// over 24-byte slots {value, ptr, len}. A read scalar crosses in `value` (an
-// exact Int as its I64), a read String as its bytes' address and length; the
-// result comes back the same way, a String as a buffer the crate frees
-// (jet_ffi_cabi_free) once copied. A nonzero status is the Rust function's
-// panic, which stops the program.
-ir_rust_foreign_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: SemaCheckedForeignFunction, args: [BodyCallArg], span: Span) -> Int {
-    if args.len() != foreign.params.len() {
-        return ir_fail_slot(^b, span, "foreign import argument count differs from its checked signature")
-    }
-    word_row: ir_word_row(^m)
-    pointer_row: ir_pointer_row(^m)
-    ^result_row: -1
-    if !type_is_none(foreign.return_type) {
-        ty: foreign.return_type
-        if !ir_unit_type(m, p, ty) {
-            result_row = ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-            if !ir_rust_slot_crosses(m, p, result_row) {
-                return ir_fail_slot(^b, span, "Rust foreign result {ir_type_name(m, p, ty)} has no native slot descriptor")
-            }
-        }
-    }
-    slots: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.StackAddress, slots, if args.len() == 0 { 24 } else { args.len() * 24 }, 8, -1, b.line)
-    out: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.StackAddress, out, 24, 8, -1, b.line)
-    zero: ir_word_const(^m, ^b, 0)
-    loop offset in ([Int]{0, 8, 16}) { ir_emit(^b.f, IROp.Store, -1, out, offset, zero, b.line) }
-    ^values: [Int]{}
-    loop (index, arg) in args {
-        param: foreign.params[index]
-        if param.convention != AccessConvention.Read || param.variadic || arg.mut_borrow || arg.spread {
-            return ir_fail_slot(^b, span, "Rust foreign parameter {param.name} has no native slot descriptor: only read Strings and scalars cross")
-        }
-        row: ir_value_type(^m, p, param.ty) ?? return ir_type_fail(m, p, ^b, span, param.ty)
-        if !ir_rust_slot_crosses(m, p, row) {
-            return ir_fail_slot(^b, span, "Rust foreign parameter {param.name} has no native slot descriptor: only read Strings and scalars cross")
-        }
-        value: ir_value_as(^m, p, ^b, arg.value, row, span)
-        if ir_failed(b) { return -1 }
-        if value < 0 { return ir_fail_slot(^b, span, "Unit Rust foreign argument") }
-        values.push(value)
-        base: index * 24
-        loop offset in ([Int]{0, 8, 16}) {
-            ir_emit(^b.f, IROp.Store, -1, slots, base + offset, zero, b.line)
-        }
-        if m.types[row].kind == {
-            .Int -> {
-                wide: ir_runtime(^m, ^b, "jet_int_owned_to_i64", [Int]{value}, word_row)
-                ir_emit(^b.f, IROp.Store, -1, slots, base, wide, b.line)
-            }
-            .Aggregate -> {
-                if !ir_text_row(m, row) { return ir_fail_slot(^b, span, "Rust foreign parameter {param.name} has no native slot descriptor: only read Strings and scalars cross") }
-                data: ir_runtime(^m, ^b, "jet_rt_string_data", [Int]{value}, pointer_row)
-                length: ir_runtime(^m, ^b, "jet_rt_string_byte_len", [Int]{value}, word_row)
-                ir_emit(^b.f, IROp.Store, -1, slots, base + 8, data, b.line)
-                ir_emit(^b.f, IROp.Store, -1, slots, base + 16, length, b.line)
-            }
-            .Unit | .Bool | .Word | .Float | .Float32 | .Char | .Pointer -> {
-                ir_emit(^b.f, IROp.Store, -1, slots, base, value, b.line)
-            }
-        }
-    }
-    argc: ir_word_const(^m, ^b, args.len())
-    status: ir_runtime(^m, ^b, "jet_ffi_{foreign.name}_cabi", [Int]{slots, argc, out}, word_row)
-    mask: ir_word_const(^m, ^b, 4294967295)
-    code: ir_word_op(p, ^m, ^b, IROp.BitAnd, status, mask)
-    failed: ir_bool_op(p, ^m, ^b, IROp.Ne, code, zero)
-    ir_open_if(^b.f, failed, b.line)
-    message: ir_static_text(p, ^m, ^b, "a foreign function panicked")
-    _: ir_runtime(^m, ^b, "jet_rt_panic_message", message, -1)
-    ir_emit(^b.f, IROp.Unreachable, -1, -1, -1, -1, b.line)
-    ir_end(^b.f, b.line)
-    ^dst: -1
-    if result_row >= 0 {
-        if m.types[result_row].kind == {
-            .Int -> {
-                wide: ir_load_word(p, ^m, ^b, out, 0)
-                dst = ir_runtime(^m, ^b, "jet_int_owned_from_i64", [Int]{wide}, result_row)
-            }
-            .Aggregate -> {
-                if ir_text_row(m, result_row) {
-                    data: ir_load_word(p, ^m, ^b, out, 8)
-                    length: ir_load_word(p, ^m, ^b, out, 16)
-                    dst = ir_runtime(^m, ^b, "jet_rt_string_from_static_into", [Int]{data, length}, result_row)
-                    _: ir_runtime(^m, ^b, "jet_ffi_cabi_free", [Int]{data, length}, -1)
-                } else {
-                    dst = ir_load_at(m, ^b, out, 0, result_row)
-                }
-            }
-            .Unit | .Bool | .Word | .Float | .Float32 | .Char | .Pointer -> {
-                dst = ir_load_at(m, ^b, out, 0, result_row)
-            }
-        }
-    }
-    if foreign.undo_function_key == .Val(inverse_key) {
-        ir_undo_register(^m, p, ^b, inverse_key, values, span)
-    }
-    loop value in values { ir_release(m, ^b, value) }
-    dst
-}
-
-// Whether a value of type row `row` crosses a Rust slot descriptor: a String
-// as its bytes, or in the value word an exact Int, a machine integer, a
-// float, a Bool or a Char.
-ir_rust_slot_crosses: fn(m: IRModule, p: IRProgram, row: Int) -> Bool {
-    if ir_option_inline(m, row) { return false }
-    if ir_text_row(m, row) { return true }
-    if m.types[row].kind == {
-        .Int | .Bool | .Float | .Float32 | .Char -> true
-        .Word -> ir_type_view(m, p, ir_untag(m, p, ir_row_ty(m, p, row))) == .IntN(_, _)
-        .Unit | .Pointer | .Aggregate -> false
-    }
-}
-
 // Whether type row `row` is a `#Layout(c)` struct of up to 16 bytes whose
 // stored fields are pure integer-class scalars (`Int`, machine integer words,
 // `Bool`, `Char`) with no boxed edges, so it crosses System V AMD64 C ABI by
@@ -1173,7 +1051,7 @@ ir_asm_source: fn(p: IRProgram, foreign: SemaCheckedForeignFunction) -> String? 
     None
 }
 
-// Finds the paired `__jet_native_<name>` C row in the same `#Bindgen` module.
+// Finds the paired `__jet_native_<name>` C row in the same `#Import c.<lib>` module.
 ir_foreign_native_companion: fn(p: IRProgram, foreign: SemaCheckedForeignFunction, name: String) -> SemaCheckedForeignFunction? {
     wanted: "__jet_native_{name}"
     loop row in p.foreign_rows {

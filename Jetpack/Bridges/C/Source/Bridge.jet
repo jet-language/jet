@@ -2,13 +2,13 @@
 //
 // Declares the C child effect (`#Effect(parent: FFI) FFI: trait {}`) so calls
 // through C bindings bind `c.FFI("<lib>")` while preserving `FFI -> Unsafe`
-// ancestry. Provides the `CHeader` `DSL` + `ExpandItems` declaration whose pure
-// `expand_data` emits a typed `ForeignLinkRequest` and whose `expand_items`
-// emits checked `#Layout(c)` records, `#Import` extern declarations, typed
-// `-[c.FFI("<lib>")]>` wrappers, and E3208 diagnostics when nothing binds.
+// ancestry. Provides the `CHeader` `DSL` + `ExpandItems` declaration whose
+// `expand_items` emits checked `#Layout(c)` records, `#Import c.<lib>` extern
+// declarations, typed `-[c.FFI("<lib>")]>` wrappers, and E3208 diagnostics
+// when nothing binds. Native archives and system libraries are declared via
+// `c@` dependencies in `package.jet`.
 use {
     core.prelude.[ExpandItems, ExpandItemsResult]
-    core.compiler.foreign_link.[ForeignLinkKind, ForeignLinkRequest]
 }
 
 C_BRIDGE_PACKAGE: "c"
@@ -41,7 +41,7 @@ CHeader: struct {
     }
 
     impl ExpandItems {
-        Data: ForeignLinkRequest,
+        Data: Unit,
 
         /// Emits `#Layout(c)` records, `#Import c.<lib>: module`, and typed
         /// `-[c.FFI("<lib>")]>` wrappers, or E3208 when zero prototypes bind.
@@ -163,33 +163,7 @@ CHeader: struct {
             ExpandItemsResult{source: out.join("\n"), errors: [DSLError]{}}
         }
 
-        /// Emits the typed `ForeignLinkRequest` describing native link inputs
-        /// and compile-time provenance identity without running external tools.
-        expand_data: fn(self) -[]> ForeignLinkRequest {
-            lib: if self.plan.library != "" { self.plan.library.copy() } else { "c_lib" }
-            dep_key: if self.plan.dep_key != "" { self.plan.dep_key.copy() } else { lib.copy() }
-            resolved: c_header_resolve_dep(self.plan.dep_spec, lib)
-            ^direct: [String]{lib.copy()}
-            loop extra in self.plan.direct_links {
-                if !direct.contains(extra) { direct.push(extra.copy()) }
-            }
-            ForeignLinkRequest{
-                library: lib,
-                dep_key: dep_key,
-                kind: resolved.kind,
-                archive: resolved.archive.copy(),
-                headers: self.plan.headers.copy(),
-                search_paths: resolved.search_paths.copy(),
-                direct_links: direct,
-                transitive_links: self.plan.transitive_links.copy(),
-                link_args: [String]{},
-                bridge_package: C_BRIDGE_PACKAGE,
-                bridge_version: C_BRIDGE_VERSION,
-                source_digest: "sha256:{c_bridge_sha256_hex(self.plan.raw_source)}",
-                target: self.plan.target.copy(),
-                toolchain_fingerprint: self.plan.toolchain_fingerprint.copy(),
-            }
-        }
+        expand_data: fn(self) -[]> Unit {}
     }
 }
 
@@ -206,28 +180,4 @@ priv c_bridge_counted_by: fn(func: CBoundFunction, count: String) -[]> [String] 
         if p.count == count { lists.push(p.name.copy()) }
     }
     lists
-}
-
-priv c_header_resolve_dep: fn(spec: String, lib: String) -[]> {kind: ForeignLinkKind, archive: String, search_paths: [String]} {
-    trimmed: spec.trim()
-    if trimmed == "" || trimmed == "c@system" || trimmed.starts_with("c@nixpkgs:") {
-        return {kind: ForeignLinkKind.System, archive: "", search_paths: [String]{}}
-    }
-    if trimmed.starts_with("build:") {
-        artifact: trimmed.removeprefix("build:").trim()
-        return {kind: ForeignLinkKind.BuildArtifact, archive: artifact, search_paths: [String]{}}
-    }
-    if trimmed.starts_with("c@") {
-        raw_target: trimmed.removeprefix("c@").trim()
-        unquoted: if raw_target.len() >= 2 && raw_target.starts_with("\"") && raw_target.ends_with("\"") {
-            raw_target.removeprefix("\"").removesuffix("\"")
-        } else {
-            raw_target
-        }
-        if unquoted.ends_with(".a") {
-            return {kind: ForeignLinkKind.Static, archive: unquoted, search_paths: [String]{}}
-        }
-        return {kind: ForeignLinkKind.Static, archive: "{unquoted}/lib{lib}.a", search_paths: [String]{unquoted}}
-    }
-    {kind: ForeignLinkKind.Static, archive: trimmed.copy(), search_paths: [String]{}}
 }

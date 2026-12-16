@@ -131,8 +131,8 @@ JetCLINativeCTools: struct {
 }
 
 // The tools a Jet program's foreign C closure compiles with, the platform
-// archives it links once (musl's libc, the compiler builtins and, for a Rust
-// helper, the unwinder), and the flags of the inline C proof link.
+// archives it links once (musl's libc and the compiler builtins), and the
+// flags of the inline C proof link.
 // `tool_digest` is the hash of the compiler's and the archiver's bytes,
 // taken the first time one of the link's C builds needs it
 // (jet_cli_native_c_tool_digest) and empty until then.
@@ -176,11 +176,10 @@ jet_cli_native_c_tools: fn() -[FS, Env, Exec, Time.Wait]> JetCLINativeCTools Jet
 // engine's pack and the musl sysroot the engine builds once per pack and
 // target (no variable names a sysroot, so `JET_CC_PACK_ROOT` does not serve
 // here): it compiles for musl and links musl's `libc.a` and the pack's
-// compiler-rt builtins; the pack ships no unwinder, so a Rust helper takes
-// the host C compiler's `libgcc_eh.a`. The host route links the musl
+// compiler-rt builtins. The host route links the musl
 // `libc.a` a find_folder search chooses on LIBRARY_PATH and the host
 // compiler's `libgcc_eh.a` and `libgcc.a`.
-jet_cli_closure_c_tools: fn(rust_helper: String?) -[FS, Env, Exec, Time.Wait]> JetCLIClosureCTools JetCLIForeignLinkError! {
+jet_cli_closure_c_tools: fn() -[FS, Env, Exec, Time.Wait]> JetCLIClosureCTools JetCLIForeignLinkError! {
     named: cli_sys.get("CC") != None || cli_sys.get("AR") != None
     if !named {
         if jet_cli_native_c_engine() == .Val(engine) {
@@ -204,10 +203,6 @@ jet_cli_closure_c_tools: fn(rust_helper: String?) -[FS, Env, Exec, Time.Wait]> J
                     return Err(jet_cli_foreign_link_error("jet's C toolchain pack lacks `{path}`, which a program's C closure links"))
                 }
                 platform.push(path)
-            }
-            if rust_helper != None {
-                host: jet_cli_native_c_host_tools() !! return Err(jet_cli_foreign_link_error("a Rust helper needs an unwinder, which jet's C toolchain pack does not ship: {err.message}"))
-                platform.push(jet_cli_native_c_host_archive(host, "libgcc_eh.a") !! return Err(err))
             }
             return Ok(JetCLIClosureCTools{tools: tools, platform: platform, proof: [String]{"-static", "-nostartfiles"}, tool_digest: ""})
         }
@@ -538,9 +533,6 @@ jet_cli_inline_c_source: fn(row: JetDriverInlineC, body: String) -> String {
 jet_cli_native_inline_c: fn(closure: ^JetCLIClosureCTools, facts: JetDriverForeignLinkFacts, cache: String) -[FS, Env, Exec, Time.Wait]> String? JetCLIForeignLinkError! {
     ^units: [String]{}
     loop row in facts.inline_c {
-        if row.cpp {
-            return Err(jet_cli_foreign_link_error("inline C++ `{row.name}` needs a C++ runtime, which the native static link does not package"))
-        }
         body: row.body ?? return Err(jet_cli_foreign_link_error("inline C `{row.name}` has no triple-quoted body within its checked source span"))
         units.push(jet_cli_inline_c_source(row, body))
     }
@@ -681,15 +673,14 @@ jet_cli_foreign_option_path: fn(root: String, written: String) -> String {
 
 // The checked foreign link facts `facts` realized as link inputs with the
 // closure's C tools `closure`: the C provider archives (with the libraries
-// the `libs` and `link_args` build options add), the `link_args` archives,
-// the realized Rust helper archive `rust_helper` (its exact StaticLibrary)
+// the `libs` and `link_args` build options add), the `link_args` archives
 // and the inline C archive, in that order.
-jet_cli_native_c_closure: fn(closure: ^JetCLIClosureCTools, facts: JetDriverForeignLinkFacts, rust_helper: String?, sources: JetCLIForeignSources) -[FS, Env, Exec, Time.Wait]> JetCLIForeignInputs JetCLIForeignLinkError! {
+jet_cli_native_c_closure: fn(closure: ^JetCLIClosureCTools, facts: JetDriverForeignLinkFacts, sources: JetCLIForeignSources) -[FS, Env, Exec, Time.Wait]> JetCLIForeignInputs JetCLIForeignLinkError! {
     ^inputs: JetCLIForeignInputs{names: [String]{}, bytes: [[U8]]{}, paths: [String]{}}
     root: sources.root
     // Every archive's directory is named by the tools, flags, source and
     // preprocessed bytes, never a project path; each link builds it again.
-    cache: "{jet_cli_rust_foreign_cache()}/clinks"
+    cache: "{jet_cli_foreign_cache()}/clinks"
     declarations: sources.declarations
     libraries: jet_cli_closure_libraries(facts, sources)
     // The `libs` and `link_args` build options: more libraries, each found
@@ -800,7 +791,6 @@ jet_cli_native_c_closure: fn(closure: ^JetCLIClosureCTools, facts: JetDriverFore
         }
         jet_cli_foreign_add(^inputs, archive) !! return Err(err)
     }
-    if rust_helper == .Val(path) { jet_cli_foreign_add(^inputs, path) !! return Err(err) }
     // Inline C bridge: every selected `#FFI(c)` body, one archive.
     if jet_cli_native_inline_c(^closure, facts, cache) == {
         .Val(archive) -> { jet_cli_foreign_add(^inputs, archive) !! return Err(err) }
@@ -811,21 +801,20 @@ jet_cli_native_c_closure: fn(closure: ^JetCLIClosureCTools, facts: JetDriverFore
 }
 
 // C's implicit platform is a program dependency, not a Jet runtime dependency.
-// A user C closure or prepared Rust helper archive (static musl code with C
-// ABI exports) links the closure tools' platform archives (musl libc, the
-// compiler builtins and, for a Rust helper, the unwinder) once, with the
+// A user C closure links the closure tools' platform archives (musl libc and
+// the compiler builtins) once, with the
 // Jet-only runtime object, not the runtime pack: the pack carries the startup
 // of a program with no libc (`__jet_start`), and the linker starts this one
 // through musl's `__libc_start_main`, which initializes the libc it links.
 // Programs without a foreign closure preserve the original link line exactly
 // and never resolve C tools.
-jet_cli_native_c_inputs: fn(facts: JetDriverForeignLinkFacts, rust_helper: String?, sources: JetCLIForeignSources) -[FS, Env, Exec, Time.Wait]> JetCLIForeignInputs JetCLIForeignLinkError! {
+jet_cli_native_c_inputs: fn(facts: JetDriverForeignLinkFacts, sources: JetCLIForeignSources) -[FS, Env, Exec, Time.Wait]> JetCLIForeignInputs JetCLIForeignLinkError! {
     linked: jet_cli_native_c_linked(facts)
-    if !linked && facts.inline_c.len() == 0 && rust_helper == None && sources.libs.len() == 0 && sources.link_args.len() == 0 {
+    if !linked && facts.inline_c.len() == 0 && sources.libs.len() == 0 && sources.link_args.len() == 0 {
         return Ok(JetCLIForeignInputs{names: [String]{}, bytes: [[U8]]{}, paths: [String]{}})
     }
-    ^closure: jet_cli_closure_c_tools(rust_helper) !! return Err(err)
-    ^inputs: jet_cli_native_c_closure(^closure, facts, rust_helper, sources) !! return Err(err)
+    ^closure: jet_cli_closure_c_tools() !! return Err(err)
+    ^inputs: jet_cli_native_c_closure(^closure, facts, sources) !! return Err(err)
     if !linked && inputs.names.len() == 0 { return Ok(inputs) }
     loop path in closure.platform { jet_cli_foreign_add(^inputs, path) !! return Err(err) }
     inputs.platform = true
@@ -833,9 +822,19 @@ jet_cli_native_c_inputs: fn(facts: JetDriverForeignLinkFacts, rust_helper: Strin
 }
 
 // Whether the checked foreign facts `facts` link C: a C provider library, a
-// link of one, or a C or Rust foreign row (the program's C platform).
+// link of one, or a C foreign row (the program's C platform).
 jet_cli_native_c_linked: fn(facts: JetDriverForeignLinkFacts) -> Bool {
-    facts.libraries.len() > 0 || facts.direct_links.len() > 0 || facts.transitive_links.len() > 0 || facts.c_or_rust_rows
+    facts.libraries.len() > 0 || facts.direct_links.len() > 0 || facts.transitive_links.len() > 0 || facts.c_rows
+}
+
+// The foreign link cache root: `jet/ffi` in the user cache home
+// (an absolute XDG_CACHE_HOME, else `~/.cache`).
+jet_cli_foreign_cache: fn() -[Env]> String {
+    if cli_sys.get("XDG_CACHE_HOME") == .Val(cache) {
+        if cache.starts_with("/") { return "{cache}/jet/ffi" }
+    }
+    home: cli_sys.get("HOME") ?? (cli_sys.get("USERPROFILE") ?? "/tmp")
+    "{home}/.cache/jet/ffi"
 }
 
 // The same declared nixpkgs provisioning as the seed C resolver. A native

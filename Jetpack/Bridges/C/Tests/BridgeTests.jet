@@ -1,7 +1,6 @@
 // Unit tests for the external `c` bridge package (`CHeader` `DSL` + `ExpandItems`).
 use {
     c_bridge.[CHeader, C_BRIDGE_PACKAGE, C_BRIDGE_VERSION, c_bridge_sha256_hex]
-    core.compiler.foreign_link.[ForeignLinkKind]
 }
 
 #Test("c_bridge_sha256_matches_fips_vector") {
@@ -9,39 +8,27 @@ use {
     assert_eq(c_bridge_sha256_hex(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
 }
 
-#Test("c_header_expand_data_emits_system_static_and_build_artifact_requests") {
+#Test("c_header_parse_and_expand_data_unit") {
     sys_body: "library: zlib\ndep: c@system\nheader: \"zlib.h\"\ntarget: \"x86_64-unknown-linux-gnu\"\ntransitive: m\nint deflate_bound(int source_len);\n"
     sys_parsed: CHeader.parse(sys_body)
     assert_eq(sys_parsed.errors.len(), 0)
     sys_plan: sys_parsed.shape ?? panic("expected parsed CHeaderPlan")
+    assert_eq(sys_plan.library, "zlib")
+    assert_eq(sys_plan.dep_spec, "c@system")
+    assert_eq(sys_plan.headers, [String]{"zlib.h"})
+    assert_eq(sys_plan.transitive_links, [String]{"m"})
+    assert_eq(sys_plan.target, "x86_64-unknown-linux-gnu")
+    assert_eq(C_BRIDGE_PACKAGE, "c")
+    assert_eq(C_BRIDGE_VERSION, "0.1.0")
     sys_bridge: CHeader{plan: sys_plan.copy()}
-    sys_req: sys_bridge.expand_data()
-    assert_eq(sys_req.library, "zlib")
-    assert_eq(sys_req.dep_key, "zlib")
-    assert(sys_req.kind == ForeignLinkKind.System)
-    assert_eq(sys_req.headers, [String]{"zlib.h"})
-    assert_eq(sys_req.direct_links, [String]{"zlib"})
-    assert_eq(sys_req.transitive_links, [String]{"m"})
-    assert_eq(sys_req.bridge_package, C_BRIDGE_PACKAGE)
-    assert_eq(sys_req.bridge_version, C_BRIDGE_VERSION)
-    assert(sys_req.source_digest.starts_with("sha256:"))
-    assert_eq(sys_req.target, "x86_64-unknown-linux-gnu")
+    _: sys_bridge.expand_data()
 
     static_body: "library: nativeffi\ndep: c@\"/opt/nativeffi\"\nint add_i32(int a, int b);\n"
     static_parsed: CHeader.parse(static_body)
     static_plan: static_parsed.shape ?? panic("expected parsed static plan")
-    static_req: CHeader{plan: static_plan.copy()}.expand_data()
-    assert(static_req.kind == ForeignLinkKind.Static)
-    assert_eq(static_req.archive, "/opt/nativeffi/libnativeffi.a")
-    assert_eq(static_req.search_paths, [String]{"/opt/nativeffi"})
-    assert(static_req.source_digest != sys_req.source_digest)
-
-    build_body: "library: custom\ndep: build:custom_static\nint ping(void);\n"
-    build_parsed: CHeader.parse(build_body)
-    build_plan: build_parsed.shape ?? panic("expected parsed build plan")
-    build_req: CHeader{plan: build_plan.copy()}.expand_data()
-    assert(build_req.kind == ForeignLinkKind.BuildArtifact)
-    assert_eq(build_req.archive, "custom_static")
+    assert_eq(static_plan.library, "nativeffi")
+    assert_eq(static_plan.dep_spec, "c@\"/opt/nativeffi\"")
+    _: CHeader{plan: static_plan.copy()}.expand_data()
 }
 
 #Test("c_header_expand_items_emits_import_layout_and_scoped_c_ffi") {

@@ -459,47 +459,9 @@ jet_driver_validate_authorized_snapshot: fn(snapshot: JetDriverAuthorizedSourceS
                             diagnostics.push(jet_driver_diagnostic_without_span("E0003", "two native roots claim the same canonical source path", "one path must have one authority owner", "remove the duplicate path from the source snapshot"))
                         }
                     }
-                    loop previous_cache in snapshot.roots[previous_root].foreign_cache_files {
-                        if previous_cache.path == file.path {
-                            diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a source file and foreign cache claim the same canonical path", "one path must have one authority owner and one immutable source record", "remove the duplicate path from the source snapshot"))
-                        }
-                    }
                 }
             }
             seen_count[pid] = seen_count[pid] + 1
-        }
-        loop (cache_index, cache_file) in root.foreign_cache_files {
-            if cache_file.identity.len() == 0 || !jet_driver_valid_authority_relative_path(cache_file.relative_path) || cache_file.path != jet_driver_authority_path(root.canonical_path, cache_file.relative_path) {
-                diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a foreign cache source is not bound to its canonical authority root", "cache bytes and object identity must come from one checked relative open beneath the pinned root", "provide the canonical path, relative path, and cache identity from the same checked handle"))
-            }
-            cid: name_index(name_intern(^seen_paths, cache_file.path))
-            loop seen_count.len() <= cid { seen_count.push(0) }
-            if seen_count[cid] > 0 {
-                loop source_file in root.files {
-                    if source_file.path == cache_file.path {
-                        diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a foreign cache source collides with an authorized source path", "physical source and provider cache records have distinct immutable identities", "use one canonical source record for this path"))
-                    }
-                }
-                loop previous_cache_index in 0..<cache_index {
-                    if root.foreign_cache_files[previous_cache_index].path == cache_file.path {
-                        diagnostics.push(jet_driver_diagnostic_without_span("E0003", "the native source root repeats a foreign cache path", "one canonical cache path names one immutable byte sequence", "provide the checked cache file once"))
-                    }
-                }
-                loop previous_root in 0..<root_index {
-                    previous: snapshot.roots[previous_root]
-                    loop previous_file in previous.files {
-                        if previous_file.path == cache_file.path {
-                            diagnostics.push(jet_driver_diagnostic_without_span("E0003", "two native records claim the same canonical cache path", "one path must have one authority owner and one immutable source record", "remove the duplicate cache path"))
-                        }
-                    }
-                    loop previous_file in previous.foreign_cache_files {
-                        if previous_file.path == cache_file.path {
-                            diagnostics.push(jet_driver_diagnostic_without_span("E0003", "two native roots claim the same canonical cache path", "one path must have one authority owner and one immutable source record", "remove the duplicate cache path"))
-                        }
-                    }
-                }
-            }
-            seen_count[cid] = seen_count[cid] + 1
         }
     }
     if entry_root_count != 1 || !entry_found {
@@ -524,15 +486,6 @@ jet_driver_find_snapshot_source_file: fn(snapshot: JetDriverAuthorizedSourceSnap
             found = Val(file.copy())
         }
     }
-    loop file in root.foreign_cache_files {
-        if file.path == physical {
-            if found != None {
-                diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a source provenance path resolves to both source and cache records", "one source path must name one immutable physical file", "use distinct canonical paths for source and cache records"))
-                return None
-            }
-            found = Val(file.copy())
-        }
-    }
     found
 }
 
@@ -542,9 +495,6 @@ jet_driver_source_path_is_authorized: fn(snapshot: JetDriverAuthorizedSourceSnap
     physical: jet_driver_physical_path(jet_driver_entry_root_path(snapshot), path)
     loop root in snapshot.roots {
         loop file in root.files {
-            if file.path == physical { return true }
-        }
-        loop file in root.foreign_cache_files {
             if file.path == physical { return true }
         }
     }
@@ -625,18 +575,6 @@ jet_driver_collect_source_files: fn(snapshot: JetDriverAuthorizedSourceSnapshot,
             if auth_root[id] == -1 {
                 auth_root[id] = root_index
                 auth_slot[id] = file_index
-            } else { auth_ambiguous[id] = true }
-        }
-        loop (cache_index, file) in root.foreign_cache_files {
-            id: name_index(name_intern(^auth_paths, file.path))
-            loop auth_root.len() <= id {
-                auth_root.push(-1)
-                auth_slot.push(-1)
-                auth_ambiguous.push(false)
-            }
-            if auth_root[id] == -1 {
-                auth_root[id] = root_index
-                auth_slot[id] = -2 - cache_index
             } else { auth_ambiguous[id] = true }
         }
     }
@@ -749,12 +687,11 @@ jet_driver_collect_source_files: fn(snapshot: JetDriverAuthorizedSourceSnapshot,
                         if auth_ambiguous[aid] {
                             raw_found = jet_driver_find_snapshot_source_file(snapshot, unit.root_index, segment.source_file, ^diagnostics)
                         } else if auth_root[aid] == unit.root_index {
-                            slot: auth_slot[aid]
-                            raw_found = if slot >= 0 { Val(root.files[slot].copy()) } else { Val(root.foreign_cache_files[-2 - slot].copy()) }
+                            raw_found = Val(root.files[auth_slot[aid]].copy())
                         }
                     }
                     raw: raw_found ?? {
-                        diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a snapshot source segment is absent from the authorized root or foreign cache snapshot", "physical source lookup uses only exact checked source records", "provide the matching immutable source or cache file"))
+                        diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a snapshot source segment is absent from the authorized root", "physical source lookup uses only exact checked source records", "provide the matching immutable source file"))
                         skip
                     }
                     if raw.identity.len() == 0 || !jet_driver_valid_authority_relative_path(raw.relative_path) || raw.path != jet_driver_authority_path(root.canonical_path, raw.relative_path) {

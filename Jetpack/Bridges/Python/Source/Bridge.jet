@@ -5,11 +5,10 @@
 // `FFI -> Unsafe` ancestry. Provides `PyBridge` (`DSL` + `ExpandItems`) with a
 // supervised out-of-process worker default, scrubbing `Unsafe` once inside the
 // generated bridge while keeping `python.FFI("<mod>")` visible on every public
-// wrapper, and emitting a pure `ForeignLinkRequest` referencing `python3`
-// (`c@system`).
+// wrapper. Native sidecar archives are declared via `c@` dependencies in
+// `package.jet`.
 use {
     core.prelude.[ExpandItems, ExpandItemsResult]
-    core.compiler.foreign_link.[ForeignLinkKind, ForeignLinkRequest]
 }
 
 PY_BRIDGE_PACKAGE: "python"
@@ -66,7 +65,7 @@ PyBridge: struct {
     }
 
     impl ExpandItems {
-        Data: ForeignLinkRequest,
+        Data: Unit,
 
         /// Emits the sidecar `#Import`, private `-[Unsafe, python.FFI("<mod>")]>`
         /// raw helpers, and public `-[python.FFI("<mod>")]>` safe wrappers that
@@ -117,57 +116,11 @@ PyBridge: struct {
             ExpandItemsResult{source: out.join("\n"), errors: [DSLError]{}}
         }
 
-        /// Emits the typed `ForeignLinkRequest` referencing `python3` (`c@system`)
-        /// and the supervised worker sidecar archive provenance.
-        expand_data: fn(self) -[]> ForeignLinkRequest {
-            mod_name: if self.plan.module_name != "" { self.plan.module_name.copy() } else { "ops" }
-            abi: "jet_py_{mod_name}"
-            runtime: if self.plan.runtime != "" { self.plan.runtime.copy() } else { "python3" }
-            dep_key: if self.plan.dep_key != "" { self.plan.dep_key.copy() } else { runtime.copy() }
-            resolved: py_bridge_resolve_dep(self.plan.dep_spec, abi)
-            direct: [String]{abi.copy(), runtime.copy()}
-            transitive: if self.plan.mode == PyExecutionMode.SupervisedWorker { [String]{"pthread"} } else { [String]{} }
-            ForeignLinkRequest{
-                library: abi,
-                dep_key: dep_key,
-                kind: resolved.kind,
-                archive: resolved.archive.copy(),
-                headers: self.plan.source_files.copy(),
-                search_paths: resolved.search_paths.copy(),
-                direct_links: direct,
-                transitive_links: transitive,
-                link_args: [String]{},
-                bridge_package: PY_BRIDGE_PACKAGE,
-                bridge_version: PY_BRIDGE_VERSION,
-                source_digest: "sha256:{py_bridge_sha256_hex(self.plan.raw_source)}",
-                target: self.plan.target.copy(),
-                toolchain_fingerprint: self.plan.toolchain_fingerprint.copy(),
-            }
-        }
+        expand_data: fn(self) -[]> Unit {}
     }
 }
 
 priv py_bridge_resolved_module: fn(plan: PyBridgePlan, binding_name: String) -[]> String {
     if plan.module_name != "" { return py_bridge_snake_ident(plan.module_name, "ops") }
     py_bridge_snake_ident(binding_name, "ops")
-}
-
-priv py_bridge_resolve_dep: fn(spec: String, abi: String) -[]> {kind: ForeignLinkKind, archive: String, search_paths: [String]} {
-    trimmed: spec.trim()
-    if trimmed == "" || trimmed == "c@system" || trimmed.starts_with("c@nixpkgs:") {
-        return {kind: ForeignLinkKind.System, archive: "", search_paths: [String]{}}
-    }
-    if trimmed.starts_with("build:") {
-        return {kind: ForeignLinkKind.BuildArtifact, archive: trimmed.removeprefix("build:").trim(), search_paths: [String]{}}
-    }
-    if trimmed.starts_with("c@") {
-        raw: trimmed.removeprefix("c@").trim()
-        unquoted: if raw.len() >= 2 && raw.starts_with("\"") && raw.ends_with("\"") {
-            raw.removeprefix("\"").removesuffix("\"")
-        } else {
-            raw
-        }
-        return {kind: ForeignLinkKind.Static, archive: "{unquoted}/lib{abi}.a", search_paths: [String]{unquoted}}
-    }
-    {kind: ForeignLinkKind.System, archive: "", search_paths: [String]{}}
 }

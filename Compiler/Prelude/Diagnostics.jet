@@ -8181,23 +8181,6 @@ ClosedSetElse: struct {
     }
 }
 
-MissingCrateVersion: struct {
-    impl Diagnostic {
-        code: "E0701",
-        safety_class: .Opinion,
-        safety_reason: "An unpinned crate would build and run, and Jet asks for `@version` so each build uses the same crate.",
-        meaning: "A foreign Rust crate without a pinned version",
-
-        what: fn(self) -> String { "Non-`std` `#Import rust` crate missing `@version` pin" }
-
-        why: fn(self) -> String {
-            "A foreign crate must pin an exact version so every build uses the same code"
-        }
-
-        fix: fn(self) -> String { "Add an `@version` pin to the non-`std` `#Import rust` crate." }
-    }
-}
-
 FfiBoundaryTypeNotAllowed: struct {
     subject: String,
     reason: String,
@@ -8217,68 +8200,6 @@ FfiBoundaryTypeNotAllowed: struct {
         why: fn(self) -> String { "{self.reason}" }
 
         fix: fn(self) -> String { "{self.fix_text}" }
-    }
-}
-
-MissingCargo: struct {
-    impl Diagnostic {
-        code: "E0703",
-        safety_class: .Soundness,
-        safety_reason: "Without `cargo` the foreign crate is never built, so its functions have no code to call.",
-        expert_path: "none: install `cargo` to build `#Import rust` crates",
-        stage: [.Jet],
-        meaning: "No `cargo` to build a foreign Rust crate",
-        no_fix: .Behavior,
-
-        what: fn(self) -> String { "`cargo` not installed (needed for `#Import rust` crates)" }
-
-        why: fn(self) -> String {
-            "A foreign Rust crate is built with `cargo`, and it couldn't be found"
-        }
-
-        fix: fn(self) -> String { "Install `cargo` or provide it on `PATH`." }
-    }
-}
-
-ForeignCrateBuildFailed: struct {
-    impl Diagnostic {
-        code: "E0704",
-        safety_class: .Soundness,
-        safety_reason: "The foreign crate did not build, so its functions have no code to call.",
-        expert_path: "none: the crate builds before its functions are called",
-        stage: [.Jet],
-        meaning: "A foreign Rust crate that failed to fetch or build",
-        no_fix: .Behavior,
-
-        what: fn(self) -> String { "Foreign crate fetch/build failed (cargo detail indented)" }
-
-        why: fn(self) -> String {
-            "Cargo could not fetch or build the foreign crate this program uses"
-        }
-
-        fix: fn(self) -> String {
-            "Inspect the cargo error, then fix the foreign crate and rerun the build."
-        }
-    }
-}
-
-ForeignSignatureMismatch: struct {
-    impl Diagnostic {
-        code: "E0705",
-        safety_class: .Soundness,
-        safety_reason: "A Jet signature that differs from the foreign one would call the function with the wrong arguments or read its result as the wrong type.",
-        expert_path: "none: the Jet signature matches the foreign one",
-        stage: [.Jet],
-        meaning: "A foreign Rust path whose signature differs from the Jet one",
-        no_fix: .Behavior,
-
-        what: fn(self) -> String { "`= \"rust::path\"` doesn't match the Jet signature" }
-
-        why: fn(self) -> String {
-            "The Jet signature is the checked contract for the foreign function, so the foreign path must have the same signature"
-        }
-
-        fix: fn(self) -> String { "Make the Rust path and Jet signature agree." }
     }
 }
 
@@ -10710,30 +10631,6 @@ DuplicateCLibraryUse: struct {
     }
 }
 
-OverlayBindingConflict: struct {
-    name: String,
-    lib: String,
-
-    impl Diagnostic {
-        code: "E3205",
-        safety_class: .Soundness,
-        safety_reason: "The overlay's Jet signature disagrees with the C symbol it replaces, so calls would pass the wrong types.",
-        expert_path: "none: the overlay keeps a compatible signature",
-        meaning: "Overlay symbol clashes with bindgen (incompatible signature)",
-        detail: true,
-
-        what: fn(self) -> String { "Overlay `{self.name}` disagrees with the generated binding." }
-
-        why: fn(self) -> String {
-            "User `#Import c.{self.lib}: module` may override bindgen symbols, but the Jet signature must stay compatible when replacing."
-        }
-
-        fix: fn(self) -> String {
-            "Match the generated signature, or rename your overlay function."
-        }
-    }
-}
-
 BindingGenerationFailed: struct {
     header: String,
     reason: String,
@@ -10745,40 +10642,17 @@ BindingGenerationFailed: struct {
         safety_reason: "The header produced no bindings, so the library's names have no Jet signatures.",
         expert_path: "none: the header is fixed",
         stage: [.Jet],
-        meaning: "`jet inspect bind` / header translation failed",
+        meaning: "A bridge package or data binder could not generate bindings from its input",
         detail: true,
         no_fix: .Behavior,
-        fix_next: "Correct the header path or install the development headers, then inspect the binding if needed.",
+        fix_next: "Correct the header path or install the development headers.",
 
         what: fn(self) -> String { "Could not generate bindings from `{self.header}`." }
 
         why: fn(self) -> String { "{self.reason}" }
 
         fix: fn(self) -> String {
-            "Fix the header path, install dev headers, run `jet inspect bind` manually for details, or hand-write `#Import c.{self.lib}: module`."
-        }
-    }
-}
-
-ComWithoutWindows: struct {
-    impl Diagnostic {
-        code: "E3260",
-        safety_class: .Soundness,
-        safety_reason: "COM is a Windows facility, so on another host there is nothing to call.",
-        expert_path: "none: build for Windows",
-        stage: [.Load],
-        meaning: "`com.*` or COM binding requested away from a Windows host",
-        detail: true,
-        no_fix: .Behavior,
-
-        what: fn(self) -> String { "`com.*` needs a Windows host." }
-
-        why: fn(self) -> String {
-            "COM type libraries, apartments, the registry, and IDispatch are Windows facilities."
-        }
-
-        fix: fn(self) -> String {
-            "Generate, build, and run the COM module on a Windows host; use a non-COM boundary for other targets."
+            "Fix the header path, install dev headers, or hand-write `#Import c.{self.lib}: module`."
         }
     }
 }
@@ -10891,18 +10765,18 @@ UnknownCallingConvention: struct {
         safety_reason: "The calling convention is not a ratified ABI, so calls would pass arguments in no defined way.",
         expert_path: "none: a ratified ABI name",
         stage: [.Parse, .Sema],
-        meaning: "`#ABI` on `#Import rust` (Rust FFI has no C calling convention to pick), or `#ABI(name)` names an unknown C calling convention",
+        meaning: "`#ABI(name)` names an unknown C calling convention",
         detail: true,
         no_fix: .Ambiguous,
 
         what: fn(self) -> String { "`{self.abi}` is not a known C calling convention." }
 
         why: fn(self) -> String {
-            "`#ABI` accepts only the ratified native ABI names — `#ABI` also never applies to `#Import rust` (Rust FFI keeps its own declared ABI)."
+            "`#ABI` accepts only the ratified native ABI names."
         }
 
         fix: fn(self) -> String {
-            "Use `system`, `cdecl`, `stdcall`, `fastcall`, `win64`, or `sysv64`, or remove `#ABI` from the `#Import rust` function."
+            "Use `system`, `cdecl`, `stdcall`, `fastcall`, `win64`, or `sysv64`."
         }
     }
 }
@@ -10954,16 +10828,16 @@ InlineForeignOutsideUnsafe: struct {
     impl Diagnostic {
         code: "E3215",
         safety_class: .Soundness,
-        safety_reason: "Inline C, C++ or asm can violate memory safety, so without a foreign-ABI vouch nobody vouches for it.",
+        safety_reason: "Inline C or asm can violate memory safety, so without a foreign-ABI vouch nobody vouches for it.",
         expert_path: "the foreign-ABI vouch `#[Raw(reason), FFI(lang)]` on the function",
-        meaning: "An inline C, C++ or assembly function without the `#[Raw(\"…\"), FFI(lang)]` foreign-ABI vouch",
+        meaning: "An inline C or assembly function without the `#[Raw(\"…\"), FFI(lang)]` foreign-ABI vouch",
 
         what: fn(self) -> String {
-            "`#FFI(<lang>)` inline foreign fn in an unsafe language (`c`/`cpp`/`asm`) lacks the `#Raw(\"reason\")` foreign-ABI vouch"
+            "`#FFI(<lang>)` inline foreign fn in an unsafe language (`c`/`asm`) lacks the `#Raw(\"reason\")` foreign-ABI vouch"
         }
 
         why: fn(self) -> String {
-            "C, C++ and assembly can break memory safety, so an inline body in one of them must state why it is sound; this vouch is the one function site `#Raw` takes, and the function's callers still carry the `Raw` duty of the foreign call"
+            "C and assembly can break memory safety, so an inline body in one of them must state why it is sound; this vouch is the one function site `#Raw` takes, and the function's callers still carry the `Raw` duty of the foreign call"
         }
 
         fix: fn(self) -> String {
@@ -11001,21 +10875,21 @@ CBindingMemberMissing: struct {
         code: "E3217",
         safety_class: .Soundness,
         safety_reason: "No binding declares the member, so the name has no foreign symbol.",
-        expert_path: "none: generate the binding or declare an overlay",
+        expert_path: "none: declare the member in `#Import c.<lib>: module`",
         stage: [.Sema],
         meaning: "A C library module has no binding for the named member",
         detail: true,
         no_fix: .Behavior,
-        fix_next: "Generate the library's binding from its header, or declare the member in an `#Import c.<lib>: module` overlay.",
+        fix_next: "Declare the member in the library's `#Import c.<lib>: module`.",
 
         what: fn(self) -> String { "C library `{self.lib}` has no binding named `{self.member}`." }
 
         why: fn(self) -> String {
-            "Neither the binding cache `.jet/bindings/c/{self.lib}.jet` nor an `#Import c.{self.lib}: module` overlay declares `{self.member}`; without a cache the library binds nothing."
+            "No `#Import c.{self.lib}: module` declares `{self.member}`, so the name binds no C symbol."
         }
 
         fix: fn(self) -> String {
-            "Import the header by path (`use name: \"<dir>/{self.lib}.h\"`) so the compiler binds it, refresh the cache with `jet inspect bind <header.h> --pkg {self.lib}`, or declare `{self.member}` in `#Import c.{self.lib}: module`."
+            "Declare `{self.member}` in `#Import c.{self.lib}: module`."
         }
     }
 }
@@ -11079,19 +10953,19 @@ NoInlineForeignBinder: struct {
         code: "E3220",
         safety_class: .Soundness,
         safety_reason: "The language has no inline foreign binder, so the body has no code.",
-        expert_path: "none: `c`, `cpp` or `asm`",
+        expert_path: "none: `c` or `asm`",
         meaning: "An inline foreign function in a language with no inline binder",
 
         what: fn(self) -> String {
-            "`#FFI(<lang>)` names a language with no inline foreign binder yet (the inline foreign tier ships `c`, `cpp` and `asm`)"
+            "`#FFI(<lang>)` names a language with no inline foreign binder (the inline foreign tier ships `c` and `asm`)"
         }
 
         why: fn(self) -> String {
-            "Inline foreign code is bound only for the languages with an inline binder: `c`, `cpp` and `asm`"
+            "Inline foreign code is bound only for the languages with an inline binder: `c` and `asm`"
         }
 
         fix: fn(self) -> String {
-            "Use an inline foreign binder for `c`, `cpp`, or `asm`, or remove the unsupported language."
+            "Use an inline foreign binder for `c` or `asm`, or remove the unsupported language."
         }
     }
 }
@@ -14190,11 +14064,11 @@ ReservedRootShadowed: struct {
         no_fix: .Ambiguous,
 
         what: fn(self) -> String {
-            "A local module takes a reserved first-party or foreign root name."
+            "A local module takes a reserved first-party root name or the C ABI root `c`."
         }
 
         why: fn(self) -> String {
-            "`core`, `jet`, the first-party ring names, and the foreign-language roots name packages Jet provides, so a local module can't use them."
+            "`core`, `jet` and the first-party ring names name packages Jet provides, and `c` names the C ABI of `#Import c.<lib>: module`, so a local module can't use them."
         }
 
         fix: fn(self) -> String {
@@ -16899,14 +16773,14 @@ MissingRustToolchain: struct {
         safety_reason: "No Rust toolchain is present, so the bridge dependency has no code.",
         expert_path: "none: a pinned Rust toolchain is realized into the hangar",
         stage: [.Jet],
-        meaning: "No realized Rust toolchain and no Nix to build a `#Import rust` bridge dep",
+        meaning: "No realized Rust toolchain and no Nix to build a Rust package dependency",
         detail: true,
         no_fix: .Behavior,
 
         what: fn(self) -> String { "No Rust build toolchain is available to build this package." }
 
         why: fn(self) -> String {
-            "Building a `#Import rust` bridge dependency needs a pinned Rust toolchain realized into the hangar, or Nix; neither is present. A `jet build` run reports this toolchain error."
+            "Building a Rust package dependency needs a pinned Rust toolchain realized into the hangar, or Nix; neither is present. A `jet build` run reports this toolchain error."
         }
 
         fix: fn(self) -> String {

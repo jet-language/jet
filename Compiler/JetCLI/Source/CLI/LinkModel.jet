@@ -86,7 +86,7 @@ jet_cli_closure_libraries: fn(facts: JetDriverForeignLinkFacts, sources: JetCLIF
     loop word in sources.link_args {
         if word.starts_with("-l") && word.len() > 2 { libraries.push(word.removeprefix("-l")) }
     }
-    if facts.c_or_rust_rows {
+    if facts.c_rows {
         loop declaration in sources.declarations {
             if !jet_cli_is_libc_family(declaration.library) {
                 libraries.push("{declaration.library}")
@@ -150,9 +150,8 @@ jet_cli_link_resolve_part: fn(part: String, kind: String, default_linkage: Strin
 }
 
 // The settled linkage plan for a native executable given checked foreign link
-// facts `facts`, declared package C sources `sources`, resolved `options`, and
-// optional `rust_helper` archive path.
-jet_cli_link_plan: fn(facts: JetDriverForeignLinkFacts, sources: JetCLIForeignSources, options: BuildOptions, rust_helper: String?) -> JetCLILinkPlan {
+// facts `facts`, declared package C sources `sources` and resolved `options`.
+jet_cli_link_plan: fn(facts: JetDriverForeignLinkFacts, sources: JetCLIForeignSources, options: BuildOptions) -> JetCLILinkPlan {
     linkage_choice: options.values[build_option_index("linkage")]
     parts_choice: options.values[build_option_index("link_parts")]
     ^parts: [JetCLILinkPart]{
@@ -198,10 +197,7 @@ jet_cli_link_plan: fn(facts: JetDriverForeignLinkFacts, sources: JetCLIForeignSo
     if facts.inline_c.len() > 0 {
         parts.push(JetCLILinkPart{part: "jet.inline_c", kind: "bundled_c", linkage: "static", source: "default: bundled C"})
     }
-    if rust_helper != None {
-        parts.push(JetCLILinkPart{part: "jet.rust_helper", kind: "bundled_c", linkage: "static", source: "default: bundled C"})
-    }
-    has_c_closure: libraries.len() > 0 || archives.len() > 0 || facts.inline_c.len() > 0 || rust_helper != None || facts.c_or_rust_rows
+    has_c_closure: libraries.len() > 0 || archives.len() > 0 || facts.inline_c.len() > 0 || facts.c_rows
     libc_override: jet_cli_link_part_override(parts_choice, "libc")
     whole_dynamic: linkage_choice.value == "dynamic"
     whole_static: linkage_choice.value == "static"
@@ -255,7 +251,7 @@ jet_cli_link_part_mode: fn(parts: [JetCLILinkPart], name: String) -> String {
     empty_facts: jet_driver_foreign_link_empty()
     empty_sources: JetCLIForeignSources{root: "/proj", declarations: [JetDriverCDependency]{}, libs: [String]{}, link_args: [String]{}}
     stock: build_options_stock("build")
-    if jet_cli_link_plan(empty_facts, empty_sources, stock, None) == {
+    if jet_cli_link_plan(empty_facts, empty_sources, stock) == {
         .Planned(parts, dynamic) -> {
             assert(!dynamic)
             assert_eq(parts.len(), 2)
@@ -267,9 +263,9 @@ jet_cli_link_part_mode: fn(parts: [JetCLILinkPart], name: String) -> String {
         .Refused(_, what, _) -> assert(false, what)
     }
     // Bundled C stays static with static libc.
-    bundled_facts: JetDriverForeignLinkFacts{libraries: [String]{"helper"}, direct_links: [String]{"helper"}, transitive_links: [String]{}, c_or_rust_rows: true, inline_c: [JetDriverInlineC]{}, declarations: [JetDriverForeignDeclaration]{}}
+    bundled_facts: JetDriverForeignLinkFacts{libraries: [String]{"helper"}, direct_links: [String]{"helper"}, transitive_links: [String]{}, c_rows: true, inline_c: [JetDriverInlineC]{}, declarations: [JetDriverForeignDeclaration]{}}
     bundled_sources: JetCLIForeignSources{root: "/proj", declarations: [JetDriverCDependency]{JetDriverCDependency{library: "helper", root: "/proj", target: "c"}}, libs: [String]{}, link_args: [String]{}}
-    if jet_cli_link_plan(bundled_facts, bundled_sources, stock, None) == {
+    if jet_cli_link_plan(bundled_facts, bundled_sources, stock) == {
         .Planned(parts, dynamic) -> {
             assert(!dynamic)
             assert_eq(jet_cli_link_part_mode(parts, "helper"), "static")
@@ -278,9 +274,9 @@ jet_cli_link_part_mode: fn(parts: [JetCLILinkPart], name: String) -> String {
         .Refused(_, what, _) -> assert(false, what)
     }
     // System library (canonical z) defaults dynamic and promotes libc to dynamic.
-    sys_facts: JetDriverForeignLinkFacts{libraries: [String]{"z"}, direct_links: [String]{"z"}, transitive_links: [String]{}, c_or_rust_rows: true, inline_c: [JetDriverInlineC]{}, declarations: [JetDriverForeignDeclaration]{}}
+    sys_facts: JetDriverForeignLinkFacts{libraries: [String]{"z"}, direct_links: [String]{"z"}, transitive_links: [String]{}, c_rows: true, inline_c: [JetDriverInlineC]{}, declarations: [JetDriverForeignDeclaration]{}}
     sys_sources: JetCLIForeignSources{root: "/proj", declarations: [JetDriverCDependency]{JetDriverCDependency{library: "z", root: "/proj", target: "system"}}, libs: [String]{}, link_args: [String]{}}
-    if jet_cli_link_plan(sys_facts, sys_sources, stock, None) == {
+    if jet_cli_link_plan(sys_facts, sys_sources, stock) == {
         .Planned(parts, dynamic) -> {
             assert(dynamic)
             assert_eq(jet_cli_link_part_mode(parts, "z"), "dynamic")
@@ -293,7 +289,7 @@ jet_cli_link_part_mode: fn(parts: [JetCLILinkPart], name: String) -> String {
         .Resolved(given, _) -> {
             if build_options_resolve("build", "", given.written) == {
                 .Resolved(overridden, _) -> {
-                    if jet_cli_link_plan(sys_facts, sys_sources, overridden, None) == {
+                    if jet_cli_link_plan(sys_facts, sys_sources, overridden) == {
                         .Planned(parts, dynamic) -> {
                             assert(!dynamic)
                             assert_eq(jet_cli_link_part_mode(parts, "z"), "static")
@@ -308,13 +304,13 @@ jet_cli_link_part_mode: fn(parts: [JetCLILinkPart], name: String) -> String {
         .Refused(_, what, _) -> assert(false, what)
     }
     // Whole-program --linkage static refuses an OS driver library.
-    gl_facts: JetDriverForeignLinkFacts{libraries: [String]{"GL"}, direct_links: [String]{"GL"}, transitive_links: [String]{}, c_or_rust_rows: true, inline_c: [JetDriverInlineC]{}, declarations: [JetDriverForeignDeclaration]{}}
+    gl_facts: JetDriverForeignLinkFacts{libraries: [String]{"GL"}, direct_links: [String]{"GL"}, transitive_links: [String]{}, c_rows: true, inline_c: [JetDriverInlineC]{}, declarations: [JetDriverForeignDeclaration]{}}
     gl_sources: JetCLIForeignSources{root: "/proj", declarations: [JetDriverCDependency]{JetDriverCDependency{library: "GL", root: "/proj", target: "system"}}, libs: [String]{}, link_args: [String]{}}
     if build_option_flags([String]{"--linkage", "static"}) == {
         .Resolved(given, _) -> {
             if build_options_resolve("build", "", given.written) == {
                 .Resolved(forced_static, _) -> {
-                    if jet_cli_link_plan(gl_facts, gl_sources, forced_static, None) == {
+                    if jet_cli_link_plan(gl_facts, gl_sources, forced_static) == {
                         .Planned(_, _) -> {
                             assert(false, "OS driver GL must refuse static linkage")
                         }

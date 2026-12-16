@@ -6360,120 +6360,79 @@ links no foreign functions, so a raw body never runs at compile time. See
 [`Examples/Interop/FFI/InlineC.jet`](../../Examples/Interop/FFI/InlineC.jet)
 and [`Examples/LowLevel/InlineAsm.jet`](../../Examples/LowLevel/InlineAsm.jet).
 
-### Rust declarations
-
-Rust functions are declared inside a foreign module,
-`#Import rust.<crate>: module { ... }`, and called through a module alias
-(`use <alias>: rust.<crate>`). Each entry has a normal Jet signature and
-`= "rust::path"`. A non-`std` / non-`core` crate pins its exact version in the
-package manifest (`deps: { <crate>: rust@"<crate>@<version>" }`, or in an
-inline `package:` block for single-file programs); a missing or unpinned
-version is E0701, while `#Import rust.std: module` needs no extra dependency.
-Every call into `#Import rust.<crate>: module` records `FFI("<crate>")`,
-matching the library-scoped grant model used for C modules. By-value boundary
-types include scalars, `String`, `Char`, lists/maps/options/results built from
-allowed types, and structs or enums whose fields obey the same rule. Write and
-ownership access parameters use the `^` and `^^` conventions; a raw foreign
-call that carries one requires an audited `#Raw` boundary (E0702).
-
-A returned resource closes through an `impl Close` on its handle type, whose
-`close: fn(^^self)` consumes the handle, so `close(handle)` owns one
-release. When a dependency is needed, `jet run`, `jet build` and `jet test` build
-a hidden cargo bridge on every compile, under `~/.cache/jet/ffi/` or the
-directory selected by `JET_FFI_CACHE_DIR`, whose Cargo target directory, shared
-between bridges, builds their dependencies incrementally; it does not add a
-manifest to the user's project. `jet check` type-checks the bridge with
-`cargo check` in a private workspace and publishes nothing. Missing cargo is E0703, a
-fetch/build failure is E0704, and an invalid foreign path or signature is E0705.
-A panic at the foreign boundary becomes the shared runtime report. The worked surface is [`Examples/Interop/FFI/FFI.jet`](../../Examples/Interop/FFI/FFI.jet).
-The descriptor table records the namespaced `c.*`, `rust.*`, and `swift.*`
-bridge roots under `#Import <lang>.<lib>: module`.
-
 ### C ABI
 
-A header import, `use m: "<lib>.h"`, is bound in memory on every compile
-from the header as it is then; the compile neither reads nor writes a binding
-file for it, so nothing an earlier compile produced is reused. External
-foreign bridge packages (`Jetpack/Bridges/C`, `Jetpack/Bridges/Python`,
-`Jetpack/Bridges/Rust`) implement the foreign-bridge contract over the minimal
-compiler C ABI and root `FFI` effect, emitting explicit binding modules
-marked `#Bindgen c.<lib>.__bindgen__: module` where a headerless
-`use m: c.<lib>` reads them. A source overlay uses
-`#Import c.<lib>: module { ... }`; the effective module is the generated
-binding union, with the overlay winning an incompatible redeclaration. A
-header declaration that the generator cannot map is skipped and reported,
-not guessed. E3208 means the header cannot be read or contains no bindable
-prototype; write an explicit overlay for a declaration outside the generated
-subset.
-Foreign-module head markers belong to that module's declaration and are parsed
-before ordinary item or file-rule replay; they are not unattached file rules.
-
-`#Bindgen` is compiler-generated and legal only in
-`.jet/bindings/c/<lib>.jet`; a user overlay uses `#Import c.<lib>: module`,
-and an invalid library path or generated cache is E3208. A second C `use` form
-for the same library is E3204; an incompatible overlay is E3205.
+Native libraries are declared inside a foreign module,
+`#Import c.<lib>: module { ... }`, and called through a module alias
+(`use <alias>: c.<lib>`). Each entry gives a C symbol a checked Jet signature
+(`name: fn(...) -> T = "c_symbol"`), so scalar, `String`, `Char`, and
+`#Layout(c)` record values cross the C ABI as checked Jet values. Foreign-module
+head markers belong to that module's declaration and are parsed before ordinary
+item or file-rule replay; they are not unattached file rules. A second C `use`
+form for the same library is E3204. See
+[`Examples/Interop/FFI/FFI.jet`](../../Examples/Interop/FFI/FFI.jet),
+[`Examples/Interop/FFI/NativeC/run.jet`](../../Examples/Interop/FFI/NativeC/run.jet),
+and [`Examples/Interop/FFI/LibraryGrant.jet`](../../Examples/Interop/FFI/LibraryGrant.jet).
 
 A C call records `FFI("<lib>")`, the `FFI` root scoped to the library key the
-call enters: `#Import c.z: module` and the bindings a `z: c@…` dependency
-generates both name `z`. When no binding descriptor owns the declaration's
-effect row (a written `#Import c.<lib>: module` with no `c@` dependency
-descriptor), the checker cannot see what the C body does, so the call also
-reaches every effect: written ceilings (E0740) and `deny` rows (E0749) apply
-to it, and C `system` under `deny: [Exec]` is refused at check time. A package
-`authority: { allow: […] }` row holds such a call by a library grant,
-`FFI("<lib>")`, the explicit opt-in to that library's code doing anything,
-or by the bare `FFI` root: a row without one is E0749 naming
+call enters: `#Import c.z: module` and a `z: c@…` dependency both name `z`.
+Because the checker cannot see what the C body does, a bare `#Import c.<lib>`
+call reaches every effect under the library grant: written ceilings (E0740) and
+`deny` rows (E0749) apply to it, and C `system` under `deny: [Exec]` is refused
+at check time. A package `authority: { allow: […] }` row holds such a call by a
+library grant, `FFI("<lib>")`, the explicit opt-in to that library's code doing
+anything, or by the bare `FFI` root: a row without one is E0749 naming
 `FFI("<lib>")`. A library grant covers its own library only, so
-`allow: [IO, FFI("c")]` refuses a call into `m`; `deny: [FFI("c")]`
-refuses calls into `c` under a broad grant. The key belongs to the package
-that writes it: a root's `FFI("c")` lends a dependency nothing, and a
-dependency's library calls are granted by its `authority.grants` line, such as
-`grants: { "helper": [FFI("c")] }`, or by a bare `FFI` grant (E1220
-otherwise). An inline `#FFI(c)` body enters no library and records the bare
-`FFI`, which only a bare `FFI` grant covers. Because `FFI` is a kind of
-`Unsafe`, `deny: [Unsafe]` or a `!Unsafe` cap refuses every C call as well.
-A call whose descriptor declares its row is held to that row, and a library
-grant covers neither another library nor a Jet-side effect. Core's own C
-bindings are toolchain code whose public functions declare their rows.
+`allow: [IO, FFI("c")]` refuses a call into `m`; `deny: [FFI("c")]` refuses
+calls into `c` under a broad grant. The key belongs to the package that writes
+it: a root's `FFI("c")` lends a dependency nothing, and a dependency's library
+calls are granted by its `authority.grants` line, such as
+`grants: { "helper": [FFI("c")] }`, or by a bare `FFI` grant (E1220 otherwise).
+An inline `#FFI(c)` body enters no library and records the bare `FFI`, which
+only a bare `FFI` grant covers. Because `FFI` is a kind of `Unsafe`,
+`deny: [Unsafe]` or a `!Unsafe` cap refuses every foreign call as well. Core's
+own C bindings are toolchain code whose public functions declare their rows.
 
 A C declaration binds by-value scalars, `String`, `Char`, and C-layout
-aggregates. Lists, maps, tuples, options, results, and other Jet aggregates
-are E3203 at this boundary. A pointer result, of a C import or an
-`#Export(c)` function, is E3202 at the declaration: its receiver could not
-know the storage's owner, size or lifetime. The caller owns the storage
-instead, through the status-plus-out
-pattern, the deliberate exception: a pointer parameter is allowed only when
-its pointee is C-safe, the wrapper is marked as requiring an audited unsafe
-call, and the caller creates and initializes the slot through `core.mem`,
-checks the returned status, and reads the slot only when the ABI promises it
-was initialized. Raw pointer work still requires `use core.mem` and
-`#Raw("reason")`.
+aggregates. Lists, maps, tuples, options, results, and other Jet aggregates are
+E3203 at this boundary. Write (`^`) and ownership (`^^`) capability parameters
+outside checked C scalar out-slots require an audited `#Raw` boundary (E0702).
+A pointer result, of a C import or an `#Export(c)` function, is E3202 at the
+declaration: its receiver could not know the storage's owner, size or lifetime.
+The caller owns the storage instead, through the status-plus-out pattern, the
+deliberate exception: a pointer parameter is allowed only when its pointee is
+C-safe, the wrapper is marked as requiring an audited unsafe call, and the
+caller creates and initializes the slot through `core.mem`, checks the returned
+status, and reads the slot only when the ABI promises it was initialized. Raw
+pointer work still requires `use core.mem` and `#Raw("reason")`.
 
-A `String` argument crosses to C as a NUL-terminated pointer that is valid
-for the call only; C must not keep it. A text of up to 22 bytes held in the
-String, or a range whose buffer has a free byte right after it (no other copy
-has grown past it), lends its own bytes with that byte as the terminator;
-any other text crosses as a copy freed after the call. A text containing a
-NUL byte stops the call.
+A `String` argument crosses to C as a NUL-terminated pointer that is valid for
+the call only; C must not keep it. A text of up to 22 bytes held in the String,
+or a range whose buffer has a free byte right after it (no other copy has grown
+past it), lends its own bytes with that byte as the terminator; any other text
+crosses as a copy freed after the call. A text containing a NUL byte stops the
+call.
 
 A C `String` return must be non-null, NUL-terminated, and valid UTF-8. Jet
 copies it immediately and never frees the C pointer. Owned buffers, nullable
 strings, other encodings, and library-specific free functions remain raw until
 a user-written audited wrapper supplies their ownership contract. C library
 linking uses the last `<lib>` segment as its key. A `c@system` dependency uses
-pkg-config with a bare `-l` fallback; a `c@"path"` dependency supplies local
+pkg-config with a bare `-l` fallback; a `c@"<dir>"` dependency supplies local
 include/library/link information. Otherwise pkg-config is queried and E3201
 reports a missing link identity. Link flags are resolved at build time.
 
 ### External foreign bridges and data-schema binders
 
-Foreign-language bridges (C, Python, Rust, and additional ecosystem bridges)
-live as external Jet bridge packages over the compiler's minimal C ABI and
-root `FFI` effect (`Core/Compiler/ForeignLink.jet`, `Jetpack/Bridges/`). The
-built-in `jet inspect bind` CLI subcommand binds data schemas only (`json`,
-`csv`, `sql`, `xml`, `proto`) under the same descriptor, provenance, and E3208
-boundary model. See
-[Foreign language and data-schema binders](Reference/foreign-bindings.md).
+Foreign-language bridges (C headers, Python, Rust, and additional ecosystem
+bridges) live as ordinary external Jet packages (`Jetpack/Bridges/`) built over
+the compiler's C ABI (`#Import c.<lib>: module`), `c@` dependencies, child
+effects (`#Effect(parent: FFI)`), and pure `DSL` + `ExpandItems` expansion.
+Native static archives or sidecar artifacts are compiled by ordinary Jet build
+programs (`Exec`, `FS`, `Env`) and linked through `c@"<dir>"` or `c@system`.
+The built-in `jet inspect bind` CLI subcommand binds data schemas only (`json`,
+`csv`, `sql`, `xml`, `proto`) under the E3208 boundary model. See
+[Foreign bridges and data-schema binders](Reference/foreign-bindings.md).
 
 ## Program entries, terminal blocks, and web effects
 

@@ -1,5 +1,5 @@
 // Package namespaces: the members each module exposes, declared defaults,
-// reserved roots, and package languages.
+// and reserved roots.
 use {
     jet_foundation.[
         ast_module_is_code,
@@ -20,7 +20,6 @@ use {
         compiler_threads_admit,
         compiler_threads_joined,
         compiler_threads_partition,
-        diagnostic_with_source_path,
         name_column,
         name_column_get,
         name_column_set,
@@ -31,11 +30,6 @@ use {
         name_table,
         name_table_compilation,
         name_table_sized,
-        TraitImplBlock,
-        ASTTables,
-        ast_expr_kind,
-        ast_expr_str,
-        ast_view_owned,
 ]
     jet_sema.[
         sema_registration_unit_family_type_names,
@@ -654,9 +648,7 @@ jet_driver_is_declared_dependency_import: fn(ast_names: NameTable, declaration: 
 }
 
 // A file or local module import may not bind a root of `reserved` (E1002):
-// JET_DRIVER_RESERVED_ROOTS as each unit loads, then the roots of the languages the
-// loaded packages declare (jet_driver_check_package_languages). Selective imports
-// load nothing, Core paths are resolved by the Core unit lookup (E1001), target
+// JET_DRIVER_RESERVED_ROOTS as each unit loads. Selective imports load nothing, Core paths are resolved by the Core unit lookup (E1001), target
 // profiles are compiler-owned namespaces, and a 1-segment `ImportKind.Module`
 // matching a declared package dependency resolves to that dependency package
 // rather than a local module.
@@ -684,59 +676,4 @@ jet_driver_check_reserved_import: fn(ast_names: NameTable, declaration: ImportDe
         }
     }
     true
-}
-
-// A language a package declares (a top-level type's `impl Language` block)
-// reserves its root as Core's do: once every unit is loaded, the roots
-// JET_DRIVER_RESERVED_ROOTS does not already hold, then E1002 for each import of a
-// package's module that binds one, wherever the declaring package loaded.
-// Returns whether no import took one.
-jet_driver_check_package_languages: fn(ast_names: NameTable, modules: [JetDriverLoadedModule], source_units: [JetDriverSourceUnit], packages: [JetDriverPackageInfo], diagnostics: ^[Diagnostic]) -> Bool {
-    ^languages: [String]{}
-    loop loaded in modules {
-        if loaded.source_unit_index < 0 || jet_driver_unit_is_embedded(source_units[loaded.source_unit_index]) {
-            skip
-        }
-        loop item in loaded.program.items {
-            if item == .Struct(definition) {
-                loop block in definition.trait_impls {
-                    root: jet_driver_language_root(ast_names, loaded.program.tables, block) ?? skip
-                    if !JET_DRIVER_RESERVED_ROOTS.contains(root) && !languages.contains(root) {
-                        languages.push(root)
-                    }
-                }
-            }
-        }
-    }
-    if languages.len() == 0 { return true }
-    ^clean: true
-    loop loaded in modules {
-        if loaded.source_unit_index < 0 { skip }
-        unit: source_units[loaded.source_unit_index]
-        if jet_driver_unit_is_embedded(unit) { skip }
-        ^scoped_imports: [JetDriverScopedImport]{}
-        jet_driver_scoped_imports(ast_names, loaded.program.imports, loaded.program.items, "", true, ^scoped_imports)
-        loop scoped in scoped_imports {
-            if jet_driver_is_foreign_provider_import(ast_names, scoped.declaration) { skip }
-            start: diagnostics.len()
-            if !jet_driver_check_reserved_import(ast_names, scoped.declaration, languages, packages, unit.root_index, ^diagnostics) {
-                diagnostics[start] = diagnostic_with_source_path(diagnostics[start].copy(), unit.path, 0)
-                clean = false
-            }
-        }
-    }
-    clean
-}
-
-// The root an `impl Language` block supplies as one plain string, else None.
-jet_driver_language_root: fn(ast_names: NameTable, tables: ASTTables, block: TraitImplBlock) -> String? {
-    if ast_name_text(ast_names, block.trait_name) != "Language" { return None }
-    loop constant in block.constants {
-        if ast_name_text(ast_names, constant.name) == "root" && ast_expr_kind(tables, constant.value) == .Str {
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            parts: ast_view_owned(ast_expr_str(tables, constant.value).parts)
-            if parts.len() == 1 && parts[0] == .Lit(text) { return Val(ast_name_text(ast_names, text)) }
-        }
-    }
-    None
 }

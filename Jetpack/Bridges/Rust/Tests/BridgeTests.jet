@@ -9,76 +9,73 @@ use {
         rust_bridge_missing_cargo_error,
         rust_bridge_sha256_hex,
     ]
-    core.compiler.foreign_link.[ForeignLinkKind]
 }
 
-#Test("rust_bridge_expand_data_emits_path_dep_link_request") {
-    body: "crate: my_codec\ndep: rust@\"./native/my_codec\"\ntarget: \"x86_64-unknown-linux-gnu\"\nfn encode(input: String) -> String = \"my_codec::encode\"\n"
+#Test("rust_bridge_parses_c_archive_dep_and_expand_data_unit") {
+    body: "crate: my_codec\ndep: c@\"./native/my_codec\"\ntarget: \"x86_64-unknown-linux-gnu\"\nfn encode(input: String) -> String = \"my_codec_encode\"\n"
     parsed: RustBridge.parse(body)
     assert_eq(parsed.errors.len(), 0)
     plan: parsed.shape ?? panic("expected parsed RustBridgePlan")
-    req: RustBridge{plan: plan.copy()}.expand_data()
-    assert_eq(req.library, "my_codec")
-    assert_eq(req.dep_key, "my_codec")
-    assert(req.kind == ForeignLinkKind.Static)
-    assert_eq(req.archive, "./native/my_codec/libmy_codec.a")
-    assert_eq(req.search_paths, [String]{"./native/my_codec"})
-    assert_eq(req.headers, [String]{"./native/my_codec/Cargo.toml"})
-    assert_eq(req.bridge_package, RUST_BRIDGE_PACKAGE)
-    assert_eq(req.bridge_version, RUST_BRIDGE_VERSION)
-    assert_eq(req.source_digest, "sha256:{rust_bridge_sha256_hex(body)}")
+    assert_eq(plan.crate_name, "my_codec")
+    assert_eq(plan.crate_path, "./native/my_codec")
+    assert_eq(plan.dep_spec, "c@\"./native/my_codec\"")
+    assert_eq(plan.target, "x86_64-unknown-linux-gnu")
+    assert_eq(RUST_BRIDGE_PACKAGE, "rust")
+    assert_eq(RUST_BRIDGE_VERSION, "0.1.0")
+    assert(rust_bridge_sha256_hex(body).len() == 64)
+    _: RustBridge{plan: plan.copy()}.expand_data()
 }
 
-#Test("rust_bridge_expand_items_emits_import_close_finish_and_scoped_rust_ffi") {
-    body: "crate: hasher\ndep: rust@\"./native/hasher\"\nhandle: DigestState close: digest_free finish: digest_finish -> String\nfn digest_new() -> DigestState = \"hasher::DigestState::new\"\nfn digest_update(state: ^DigestState, chunk: String) = \"hasher::digest_update\"\nfn digest_finish(state: ^^DigestState) -> String = \"hasher::digest_finish\"\nfn digest_free(state: ^^DigestState) = \"hasher::digest_free\"\n"
+#Test("rust_bridge_expand_items_emits_c_import_close_finish_and_scoped_rust_ffi") {
+    body: "crate: hasher\ndep: c@\"./native/hasher\"\nhandle: DigestState close: digest_free finish: digest_finish -> String\nfn digest_new() -> DigestState = \"hasher_digest_new\"\nfn digest_update(state: ^DigestState, chunk: String) = \"hasher_digest_update\"\nfn digest_finish(state: ^^DigestState) -> String = \"hasher_digest_finish\"\nfn digest_free(state: ^^DigestState) = \"hasher_digest_free\"\n"
     parsed: RustBridge.parse(body)
     assert_eq(parsed.errors.len(), 0)
     plan: parsed.shape ?? panic("expected parsed plan")
     expanded: RustBridge{plan: plan.copy()}.expand_items("Hasher")
     assert_eq(expanded.errors.len(), 0)
-    assert(expanded.source.contains("#Import rust.hasher: module {{"))
-    assert(expanded.source.contains("digest_new: fn() -> DigestState = \"hasher::DigestState::new\""))
+    assert(expanded.source.contains("#Import c.hasher: module {{"))
+    assert(expanded.source.contains("digest_new: fn() -> DigestState = \"hasher_digest_new\""))
     assert(expanded.source.contains("-[rust.FFI(\"hasher\")]> DigestState"))
     assert(expanded.source.contains("impl DigestState.Close {{"))
     assert(expanded.source.contains("close: fn(^^self) Never! {{"))
     assert(expanded.source.contains("finish: fn(^^self) -[rust.FFI(\"hasher\")]> String {{"))
-    assert(expanded.source.contains("rust.hasher.digest_finish(^^self)"))
+    assert(expanded.source.contains("c.hasher.digest_finish(^^self)"))
 }
 
-#Test("rust_bridge_preserves_e0701_through_e0705_diagnostics") {
-    // E0701: non-std crate missing version pin or path dep.
-    e0701: RustBridge.parse("crate: base64\nfn encode(s: String) -> String = \"base64::encode\"\n")
-    assert_eq(e0701.errors.len(), 1)
-    assert_eq(e0701.errors[0].code, "E0701")
+#Test("rust_bridge_validates_boundary_and_crate_diagnostics") {
+    // Unpinned non-std crate missing version pin or c@ archive path.
+    missing_ver: RustBridge.parse("crate: base64\nfn encode(s: String) -> String = \"base64_encode\"\n")
+    assert_eq(missing_ver.errors.len(), 1)
+    assert_eq(missing_ver.errors[0].code, "rust-bridge-missing-version")
 
     // E0702: raw mutable write access outside #Unsafe on non-handle type.
-    e0702_cap: RustBridge.parse("crate: std\nfn bad(s: ^String) -> String = \"std::convert::identity\"\n")
+    e0702_cap: RustBridge.parse("crate: std\nfn bad(s: ^String) -> String = \"std_identity\"\n")
     assert_eq(e0702_cap.errors.len(), 1)
     assert_eq(e0702_cap.errors[0].code, "E0702")
 
     // E0702: raw pointer boundary type rejected.
-    e0702_ptr: RustBridge.parse("crate: std\nfn bad(p: *Int) -> Int = \"std::convert::identity\"\n")
+    e0702_ptr: RustBridge.parse("crate: std\nfn bad(p: *Int) -> Int = \"std_identity\"\n")
     assert_eq(e0702_ptr.errors.len(), 1)
     assert_eq(e0702_ptr.errors[0].code, "E0702")
 
-    // E0703: missing cargo helper.
-    e0703: rust_bridge_missing_cargo_error("base64")
-    assert_eq(e0703.code, "E0703")
+    // Missing cargo helper.
+    missing_cargo: rust_bridge_missing_cargo_error("base64")
+    assert_eq(missing_cargo.code, "rust-bridge-missing-cargo")
 
-    // E0704: foreign crate build failed helper.
-    e0704: rust_bridge_crate_build_failed_error("base64", "failed to resolve crate")
-    assert_eq(e0704.code, "E0704")
+    // Foreign crate build failed helper.
+    build_failed: rust_bridge_crate_build_failed_error("base64", "failed to resolve crate")
+    assert_eq(build_failed.code, "rust-bridge-build-failed")
 
-    // E0705: missing/invalid Rust path and signature arity mismatch.
-    e0705_path: RustBridge.parse("crate: std\nfn bad(x: Int) -> Int = \"not a valid path\"\n")
-    assert_eq(e0705_path.errors.len(), 1)
-    assert_eq(e0705_path.errors[0].code, "E0705")
+    // Missing/invalid symbol path and signature arity mismatch.
+    bad_path: RustBridge.parse("crate: std\nfn bad(x: Int) -> Int = \"not a valid path\"\n")
+    assert_eq(bad_path.errors.len(), 1)
+    assert_eq(bad_path.errors[0].code, "rust-bridge-signature-mismatch")
 
-    ok_parsed: RustBridge.parse("crate: std\nfn max_i64(a: Int, b: Int) -> Int = \"std::cmp::max\"\n")
+    ok_parsed: RustBridge.parse("crate: std\nfn max_i64(a: Int, b: Int) -> Int = \"std_max_i64\"\n")
     ok_plan: ok_parsed.shape ?? panic("expected std plan")
     mismatch: rust_bridge_check_signature_match(ok_plan.functions[0], 1, true)
     if mismatch == {
-        .Val(err) -> assert_eq(err.code, "E0705")
-        .None -> panic("expected E0705 arity mismatch")
+        .Val(err) -> assert_eq(err.code, "rust-bridge-signature-mismatch")
+        .None -> panic("expected signature mismatch error")
     }
 }

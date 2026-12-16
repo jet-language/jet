@@ -82,7 +82,6 @@ use {
         jet_driver_checked_declarations,
         jet_driver_foreign_link_empty,
         jet_driver_foreign_link_live,
-        JetDriverRustForeignError,
         JetDriverVerbOutput,
         JET_DRIVER_EXIT_OK,
         JET_DRIVER_EXIT_USAGE,
@@ -391,11 +390,6 @@ jet_cli_check_root_outcome: fn(file: String, source: String, reported: [Diagnost
     }
     loop finding in jet_driver_present_diagnostics(jet_cli_path_case_diagnostics(snapshot), snapshot, result.generated_source_files) {
         diagnostics.push(finding)
-    }
-    if entry && jet_cli_errors(diagnostics).len() == 0 && result.internal_problem == None && result.rust_foreign.entries.len() > 0 {
-        if jet_cli_rust_foreign_check(result.rust_foreign, result.foreign_link) == .Err(error) {
-            diagnostics.push(jet_cli_rust_foreign_diagnostic(error))
-        }
     }
     ^output: if json { jet_cli_check_json_outcome(file, source, diagnostics, elapsed, selected) } else { jet_driver_check_outcome(file, source, diagnostics, color, quiet, severity) }
     if verbose && !project && !json && output.exit_code == JET_DRIVER_EXIT_OK {
@@ -1250,7 +1244,6 @@ jet_cli_checked_alloc: fn(options: BuildOptions) -> Bool {
 
 // Why the one native executable route stopped; each caller reports it.
 JetCLINativeFailure: enum {
-    RustForeign(error: JetDriverRustForeignError),
     NoEntry,
     Faulted,
     Write(what: String),
@@ -1312,8 +1305,7 @@ jet_cli_ice_report: fn(summary: String, census: [JetDriverIceRow]) -[FS, Env, Ex
 // ir_build_tests instead of the program's entry): build
 // the slot IR of every checked function the entry reaches (Compiler/JetIR),
 // select x86-64 for it into an in-memory object, realize the program's C closure
-// (c@path archives, #FFI(c) inline bodies, a foreign Rust helper's archive,
-// the musl platform), then use the in-process linker to bind the packaged
+// (c@path archives, #FFI(c) inline bodies, the musl platform), then use the in-process linker to bind the packaged
 // runtime of `runtime_dir` into a static x86-64 executable image at `base`
 // (LINK_BASE for a file, LINK_RUN_BASE for Image/Loader.jet; `executable_path`
 // names it in link diagnostics; the one compiled runtime). Link inputs are always
@@ -1322,7 +1314,7 @@ jet_cli_ice_report: fn(summary: String, census: [JetDriverIceRow]) -[FS, Env, Ex
 // with no C closure is bound to the pack's prelinked runtime image instead
 // (Image/MemoryLink.jet), without relinking the runtime; one the image
 // can't bind links in full. A closure the `libs` or `link_args` build
-// options or a foreign Rust helper add reads only the checked foreign facts, so it
+// options add reads only the checked foreign facts, so it
 // is realized on a thread of its own (its C compiler children and archive
 // digests, then the read of the runtime it selects) while this thread
 // builds the object; its failures are reported after the object's, as when
@@ -1337,8 +1329,7 @@ jet_cli_ice_report: fn(summary: String, census: [JetDriverIceRow]) -[FS, Env, Ex
 // build options: the IR passes' optimization level (jet_cli_native_level) and
 // the runtime checks the program keeps (jet_cli_ir_checks).
 // `--trace`: the route's phases are spans of the compile's
-// trace sink: `native.rust_foreign` (a foreign Rust helper's realization),
-// `ir.build`, `ir.opt` (level > 0), `ir.x64` (on the threads the compile
+// trace sink: `ir.build`, `ir.opt` (level > 0), `ir.x64` (on the threads the compile
 // admits), `ir.object`, `native.foreign` (the wait for the C closure and the
 // runtime's bytes once the object is built, and for a closure only checked
 // foreign declarations name the live symbol collection and the providers'
@@ -1362,14 +1353,6 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
     if harness == None && checked.entry_key == None {
         return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.NoEntry}
     }
-    if trace_sink == .Val(sink) { sink.begin("native.rust_foreign", "", -1, -1) }
-    ^helper: JetCLIRustForeignArtifact?{None}
-    if jet_cli_rust_foreign_realize(result.rust_foreign, result.foreign_link) == {
-        .Ok(realized) -> helper = realized
-        .Err(error) -> return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.RustForeign{error: error}}
-    }
-    if trace_sink == .Val(sink) { sink.end("native.rust_foreign", if helper == None { 0 } else { 1 }) }
-    rust_helper: if helper == .Val(artifact) { Val(jet_cli_rust_foreign_archive(artifact)) } else { None }
     // The runtime's key and export list are read before either thread
     // starts: queued behind the closure thread's archive reads, these small
     // reads would stall the object between ir.build and ir.opt.
@@ -1401,16 +1384,16 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
     // library, which the full link takes beside the pack. So a bind that
     // succeeds is the link the collection would have chosen, and only a
     // refused one reads the pack for it.
-    decided: rust_helper == None && sources.libs.len() == 0 && sources.link_args.len() == 0 && (jet_cli_native_c_linked(foreign_link) || foreign_link.inline_c.len() > 0)
+    decided: sources.libs.len() == 0 && sources.link_args.len() == 0 && (jet_cli_native_c_linked(foreign_link) || foreign_link.inline_c.len() > 0)
     first_facts: if decided { jet_driver_foreign_link_empty() } else { foreign_link.copy() }
     ^initial_dynamic: false
-    if jet_cli_link_plan(first_facts, sources, options, rust_helper) == {
+    if jet_cli_link_plan(first_facts, sources, options) == {
         .Refused(_, what, _) -> return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Foreign{message: what}}
         .Planned(_, is_dynamic) -> initial_dynamic = is_dynamic
     }
     ^inc_pkg_active: harness == None && !initial_dynamic && !jet_cli_link_hooked(options) && jet_cli_incremental_dir(root) != "" && jet_cli_incremental_compiler_id() != ""
     if inc_pkg_active && decided {
-        if jet_cli_link_plan(foreign_link, sources, options, rust_helper) == {
+        if jet_cli_link_plan(foreign_link, sources, options) == {
             .Refused(_, _, _) -> inc_pkg_active = false
             .Planned(_, full_dynamic) -> if full_dynamic { inc_pkg_active = false }
         }
@@ -1434,8 +1417,8 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
     // start and join: it runs here, before the object. Otherwise the closure
     // thread realizes it while the object builds.
     if {
-        bind && !jet_cli_native_c_linked(first_facts) && first_facts.inline_c.len() == 0 && rust_helper == None && sources.libs.len() == 0 && sources.link_args.len() == 0 -> {
-            realizing: jet_cli_native_foreign_realize(first_facts, rust_helper, sources, runtime_dir, runtime_key, bind, initial_dynamic)
+        bind && !jet_cli_native_c_linked(first_facts) && first_facts.inline_c.len() == 0 && sources.libs.len() == 0 && sources.link_args.len() == 0 -> {
+            realizing: jet_cli_native_foreign_realize(first_facts, sources, runtime_dir, runtime_key, bind, initial_dynamic)
             closures.push(realizing)
             object: jet_cli_native_object(result, checked, harness, options, runtime_exports, ^census, file, root, hot, recorded, allow_pkg_cache: inc_pkg_active)
             if object.failure == None && trace_sink == .Val(sink) {
@@ -1445,7 +1428,7 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
         }
         else -> {
             native_foreign: #Task(.Group) {
-                realizing: #Task jet_cli_native_foreign_realize(first_facts, rust_helper, sources.copy(), runtime_dir.copy(), runtime_key, bind, initial_dynamic)
+                realizing: #Task jet_cli_native_foreign_realize(first_facts, sources.copy(), runtime_dir.copy(), runtime_key, bind, initial_dynamic)
                 // Split-buffer direct handoff skips the flat ELF copy when StaticLink consumes the object directly.
                 object: jet_cli_native_object(result, checked, harness, options, runtime_exports, ^census, file, root, hot, recorded, !bind && !initial_dynamic && !jet_cli_link_hooked(options), allow_pkg_cache: inc_pkg_active)
                 if object.failure == None && trace_sink == .Val(sink) {
@@ -1533,14 +1516,14 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
             runtime = queried.pop() ?? panic("the live symbol query lost the runtime pack")
             object = queried.pop() ?? panic("the live symbol query lost the program object")
             kept: jet_driver_foreign_link_live(foreign_link, query.symbols)
-            if jet_cli_link_plan(kept, sources, options, None) == {
+            if jet_cli_link_plan(kept, sources, options) == {
                 .Refused(_, what, _) -> return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Foreign{message: what}}
                 .Planned(kept_parts, is_dynamic) -> {
                     if is_dynamic {
-                        return jet_cli_native_dynamic_finish(^^object, runtime_dir, runtime_exports.core != None, kept, None, sources, kept_parts, result.command_record, has_plugin_load, plugin_needs)
+                        return jet_cli_native_dynamic_finish(^^object, runtime_dir, runtime_exports.core != None, kept, sources, kept_parts, result.command_record, has_plugin_load, plugin_needs)
                     }
                     if jet_cli_native_c_linked(kept) || kept.inline_c.len() > 0 {
-                        live_closure: jet_cli_native_foreign_realize(kept, None, sources, runtime_dir, runtime_key, false)
+                        live_closure: jet_cli_native_foreign_realize(kept, sources, runtime_dir, runtime_key, false)
                         closure = live_closure.inputs.copy() ?? return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Foreign{message: live_closure.error.copy()}}
                         runtime = live_closure.runtime.move() ?? return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Runtime{what: live_closure.runtime_error.copy()}}
                         runtime_path = live_closure.runtime_path.copy()
@@ -1555,10 +1538,10 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
             split_bufs = [[U8]]{}
             split_sec_buf = [Int]{}
         }
-        if jet_cli_link_plan(first_facts, sources, options, rust_helper) == {
+        if jet_cli_link_plan(first_facts, sources, options) == {
             .Refused(_, what, _) -> return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Foreign{message: what}}
             .Planned(parts, _) -> {
-                return jet_cli_native_dynamic_finish(^^object, runtime_dir, runtime_exports.core != None, first_facts, rust_helper, sources, parts, result.command_record, has_plugin_load, plugin_needs)
+                return jet_cli_native_dynamic_finish(^^object, runtime_dir, runtime_exports.core != None, first_facts, sources, parts, result.command_record, has_plugin_load, plugin_needs)
             }
         }
     }
@@ -1742,7 +1725,7 @@ JetCLIForeignRealized: struct {
 // without one is read whole, as before. A jet that carries its runtime
 // (jet_cli_runtime_embedded) lends its image part, which the loader maps
 // from the jet's own file, and reads no file but that file's part table.
-jet_cli_native_foreign_realize: fn(facts: JetDriverForeignLinkFacts, rust_helper: String?, sources: JetCLIForeignSources, runtime_dir: String, runtime_key: String?, bind: Bool, dynamic_mode: Bool{false}) -[FS, Env, Exec, Time.Wait, FFI, State]> JetCLIForeignRealized {
+jet_cli_native_foreign_realize: fn(facts: JetDriverForeignLinkFacts, sources: JetCLIForeignSources, runtime_dir: String, runtime_key: String?, bind: Bool, dynamic_mode: Bool{false}) -[FS, Env, Exec, Time.Wait, FFI, State]> JetCLIForeignRealized {
     ^realized: JetCLIForeignRealized{inputs: None, error: "", runtime: None, runtime_path: "", runtime_stamp: [Int]{}, runtime_at: 0, runtime_gap_at: 0, runtime_gap: 0, runtime_error: "", bound: false}
     ^platform: false
     ^no_closure: false
@@ -1753,7 +1736,7 @@ jet_cli_native_foreign_realize: fn(facts: JetDriverForeignLinkFacts, rust_helper
             realized.inputs = Val(JetCLIForeignInputs{names: [String]{}, bytes: [[U8]]{}, paths: [String]{}})
         }
         else -> {
-            if jet_cli_native_c_inputs(facts, rust_helper, sources) == {
+            if jet_cli_native_c_inputs(facts, sources) == {
                 .Ok(found) -> {
                     platform = found.platform
                     no_closure = found.names.len() == 0
@@ -1802,14 +1785,14 @@ jet_cli_native_foreign_realize: fn(facts: JetDriverForeignLinkFacts, rust_helper
 
 // Link a dynamically linked native executable from `object`, the Jet-only
 // runtime object, optional Core object, and settled dynamic link plan `parts`.
-jet_cli_native_dynamic_finish: fn(object: ^^[U8], runtime_dir: String, with_core: Bool, facts: JetDriverForeignLinkFacts, rust_helper: String?, sources: JetCLIForeignSources, parts: [JetCLILinkPart], command_record: [U8], has_plugin_load: Bool, plugin_needs: [String]) -[FS, Env, Exec, Time.Wait, State]> JetCLINativeLinked {
+jet_cli_native_dynamic_finish: fn(object: ^^[U8], runtime_dir: String, with_core: Bool, facts: JetDriverForeignLinkFacts, sources: JetCLIForeignSources, parts: [JetCLILinkPart], command_record: [U8], has_plugin_load: Bool, plugin_needs: [String]) -[FS, Env, Exec, Time.Wait, State]> JetCLINativeLinked {
     runtime_obj: jet_cli_runtime_bytes(runtime_dir, JET_CLI_RUNTIME_OBJECT_FILE) !! return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Runtime{what: "couldn't read the Jet runtime: {err.message}"}}
     ^core_obj: [U8]?{None}
     if with_core {
         core_bytes: jet_cli_runtime_bytes(runtime_dir, JET_CLI_CORE_OBJECT_FILE) !! return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Runtime{what: "couldn't read the Core library object: {err.message}"}}
         core_obj = Val(core_bytes)
     }
-    bytes: jet_cli_dynamic_link(object.move(), runtime_obj, core_obj, facts, rust_helper, sources, parts) !! return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Foreign{message: err.message.copy()}}
+    bytes: jet_cli_dynamic_link(object.move(), runtime_obj, core_obj, facts, sources, parts) !! return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Foreign{message: err.message.copy()}}
     with_command: jet_cli_native_with_command(x64_executable_whole(bytes), command_record)
     JetCLINativeLinked.Image{executable: jet_cli_native_with_plugin_parts(with_command, has_plugin_load, plugin_needs)}
 }
@@ -2139,16 +2122,10 @@ jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLo
     ^checks: jet_cli_native_checks(result, ^checked, options, runtime)
     checks.roots = [loop key in roots { "{key}" }]
     ^declarations: jet_driver_checked_declarations(^checked)
-    // The program's C closure defines its foreign functions' symbols. A
-    // foreign-bridge import function is called through the slot descriptor its
-    // helper archive defines (JetIR BuildForeign.jet ir_rust_foreign_call).
+    // The program's C closure defines its foreign functions' symbols.
     ^closure_symbols: [String:Bool]{}
     loop row in declarations.foreign {
         closure_symbols[row.symbol.copy()] = true
-        if row.language.starts_with("rust:") {
-            closure_symbols["jet_ffi_{row.name}_cabi"] = true
-            closure_symbols["jet_ffi_cabi_free"] = true
-        }
     }
     // A run of a program that links the device store (JetRuntime World.jet)
     // keeps the store under its entry package's name, which the entry passes
@@ -2539,7 +2516,6 @@ jet_cli_hot_text: fn(root: String) -[FS]> [String] {
 // The report of why `jet {command} {file}`'s native route stopped.
 jet_cli_native_report: fn(file: String, command: String, failure: JetCLINativeFailure, color: Bool) -> JetDriverVerbOutput {
     if failure == {
-        .RustForeign(error) -> JetDriverVerbOutput{stdout: "", stderr: jet_cli_rust_foreign_report(error, color), exit_code: JET_DRIVER_EXIT_USER_ERROR}
         .NoEntry -> JetDriverVerbOutput{stdout: "", stderr: jet_driver_report_problems(file, "", [Diagnostic]{sema_no_run_diagnostic()}, color, true), exit_code: JET_DRIVER_EXIT_USER_ERROR}
         // Every fault is a census row the caller reports first (jet_cli_ice_census).
         .Faulted -> jet_cli_ice("the native route of `jet {command} {file}` stopped on a fault it did not record")
@@ -4180,7 +4156,6 @@ jet_cli_test_listed: fn(tests: [JetNativeTestCase], text: String) -> [JetNativeT
 // Why `jet test`'s harness build stopped (jet_cli_native_executable).
 jet_cli_test_native_failure: fn(file: String, failure: JetCLINativeFailure, color: Bool) -> JetDriverVerbOutput {
     if failure == {
-        .RustForeign(error) -> JetDriverVerbOutput{stdout: "", stderr: jet_cli_rust_foreign_report(error, color), exit_code: JET_DRIVER_EXIT_USER_ERROR}
         .NoEntry -> jet_cli_ice("the test harness of `{file}` has no entry")
         // Every fault is a census row the caller reports first (jet_cli_ice_census).
         .Faulted -> jet_cli_ice("the test harness of `{file}` stopped on a fault it did not record")

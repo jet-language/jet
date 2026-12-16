@@ -99,7 +99,6 @@ use {
         jet_driver_version_selector_matches,
         JetDriverScriptDependency,
         JetDriverScopedImport,
-        jet_driver_active_foreign_cache_directories,
         jet_driver_app_route_names,
         jet_driver_core_import_module,
         jet_driver_file_import_path,
@@ -1317,11 +1316,6 @@ JET_CLI_MAX_SOURCE_FILES: 1000000
 // A directory holding one of these is its own project, outside the walk.
 JET_CLI_PROJECT_MARKERS: [String]{"package.jet", "pkg.jet", "workspace.jet", ".jet/lock"}
 
-// Generated foreign-binding caches and the sidecars each binding may carry.
-JET_CLI_FOREIGN_CACHE_DIRECTORIES: [String]{".jet/bindings/c", ".jet/bindings/cpp"}
-
-JET_CLI_FOREIGN_CACHE_SIDECARS: [String]{"metadata", "provenance"}
-
 JetCLICompiled: enum {
     Compiled(result: JetDriverCompileResult, snapshot: JetDriverAuthorizedSourceSnapshot),
     Refused(output: JetDriverVerbOutput),
@@ -1668,126 +1662,6 @@ jet_cli_held_project_boundary: fn(directory: cli_files.Directory) -[FS]> Bool Je
     Ok(false)
 }
 
-JetCLICacheSource: struct {
-    relative_path: String,
-    read: JetCLIHeldSource,
-}
-
-// One checked foreign-cache record under `root` (a binding or its sidecar).
-jet_cli_cache_file: fn(root: String, relative: String, budget: ^JetCLISourceBudget) -[FS]> JetCLICacheSource JetCLIReadError! {
-    path: jet_cli_authority_path(root, relative)
-    stat: cli_files.stat(path) !! return Err(jet_cli_read_error("cannot inspect `{path}`: {err:Debug}"))
-    if stat.is_symlink { return Err(jet_cli_read_error("`{path}` is a symbolic link")) }
-    if !stat.is_file { return Err(jet_cli_read_error("`{path}` is not a regular file")) }
-    limit: jet_cli_source_read_limit(budget, stat.size, path)!
-    read: jet_cli_read_rooted_source(root, relative, limit) !! return Err(jet_cli_read_error("cannot read `{path}`: {err.message}"))
-    if !jet_cli_build_read_same_file(stat, read.stat) {
-        return Err(jet_cli_read_error("`{path}` changed while it was held"))
-    }
-    budget.bytes += read.stat.size
-    budget.files += 1
-    Ok(JetCLICacheSource{relative_path: relative.copy(), read: read})
-}
-
-// `collect_authorized_foreign_cache_files`: every generated C and C++ binding
-// (not the `.adapted.jet` views) with its `.metadata` and `.provenance`
-// sidecars, in relative-path order, appended to `caches`; each one counts
-// against `budget`.
-jet_cli_foreign_cache_files: fn(root: String, caches: ^[JetDriverAuthorizedSourceFile], budget: ^JetCLISourceBudget) -[FS]> String? {
-    ^collected: [JetCLICacheSource]{}
-    loop file in caches {
-        size: file.source.count_bytes()
-        _: jet_cli_source_read_limit(budget, size, file.path) !! return Val(err.message)
-        budget.bytes += size
-        budget.files += 1
-    }
-    loop cache_directory in jet_driver_active_foreign_cache_directories() {
-        directory: jet_cli_authority_path(root, cache_directory)
-        directory_info: cli_files.stat(directory) !! {
-            if err == .NotFound(_) { skip }
-            return Val("cannot inspect `{directory}`: {err:Debug}")
-        }
-        if directory_info.is_symlink || !directory_info.is_dir {
-            return Val("`{directory}` is not a real directory")
-        }
-        held: jet_cli_rooted_open_root(directory) !! return Val(err.message)
-        held_info: held.stat() !! return Val("cannot inspect `{directory}`: {err:Debug}")
-        if held_info.id != directory_info.id {
-            return Val("`{directory}` changed while it was held")
-        }
-        entries: held.list() !! return Val("cannot list `{directory}`: {err:Debug}")
-        if entries.len() > JET_CLI_MAX_SOURCE_FILES {
-            return Val("cache discovery exceeds the {JET_CLI_MAX_SOURCE_FILES}-entry bound")
-        }
-        ^discovery: JetCLISourceBudget{entries: entries.len(), bytes: 0, files: 0}
-        ^bindings: [JetCLICacheSource]{}
-        loop entry in entries {
-            if !entry.name_is_unicode {
-                return Val("`{directory}` contains a cache name that cannot be addressed as UTF-8")
-            }
-            name: entry.name
-            relative: "{cache_directory}/{name}"
-            bound_here: loop file in caches {
-                if file.relative_path == relative {
-                    break true
-                }
-            } ?? false
-            if bound_here { skip }
-            path: jet_cli_authority_path(root, relative)
-            stat: held.entry_stat(name) !! return Val("cannot inspect `{path}`: {err:Debug}")
-            if stat.is_symlink { return Val("`{path}` is a symbolic link") }
-            if !name.ends_with(".jet") { skip }
-            if !stat.is_file { return Val("`{path}` is not a regular file") }
-            // discover_files validates every .jet, including hidden bindings
-            // and adapted views, before its caller selects generated caches.
-            ^limit: jet_cli_source_read_limit(discovery, stat.size, path) !! return Val(err.message)
-            adapted: name.ends_with(".adapted.jet")
-            if !adapted {
-                shared_limit: jet_cli_source_read_limit(budget, stat.size, path) !! return Val(err.message)
-                if shared_limit < limit { limit = shared_limit }
-            }
-            read: jet_cli_read_held_source(held, name, limit) !! return Val("cannot read `{path}`: {err.message}")
-            if !jet_cli_build_read_same_file(stat, read.stat) {
-                return Val("`{path}` changed while it was held")
-            }
-            discovery.bytes += read.stat.size
-            discovery.files += 1
-            if adapted { skip }
-            budget.bytes += read.stat.size
-            budget.files += 1
-            bindings.push(JetCLICacheSource{relative_path: relative, read: read})
-        }
-        current: cli_files.stat(directory) !! return Val("cannot revalidate `{directory}`: {err:Debug}")
-        if !current.is_dir || current.is_symlink || current.id != held_info.id {
-            return Val("`{directory}` changed while it was held")
-        }
-        // The reference discovers all bindings first, then opens metadata and
-        // provenance in that order. Convert UTF-8 only after final path sorting.
-        loop binding in bindings {
-            stem: binding.relative_path.slice(0..<(binding.relative_path.len() - 4))
-            loop extension in JET_CLI_FOREIGN_CACHE_SIDECARS {
-                relative: "{stem}.{extension}"
-                path: jet_cli_authority_path(root, relative)
-                _: cli_files.stat(path) !! {
-                    if err == .NotFound(_) { skip }
-                    return Val("cannot inspect `{path}`: {err:Debug}")
-                }
-                sidecar: jet_cli_cache_file(root, relative, ^budget) !! return Val(err.message)
-                collected.push(sidecar)
-            }
-            collected.push(binding)
-        }
-    }
-    collected.sort_by(fn(left: JetCLICacheSource, right: JetCLICacheSource) { left.relative_path <=> right.relative_path })
-    loop file in collected {
-        path: jet_cli_authority_path(root, file.relative_path)
-        source: String.from_bytes(file.read.bytes.move()) !! return Val("cannot read `{path}`: file is not valid UTF-8")
-        caches.push(JetDriverAuthorizedSourceFile{path: path, relative_path: file.relative_path.copy(), identity: jet_cli_identity_key("file", file.read.stat), source: source})
-    }
-    caches.sort_by(fn(left: JetDriverAuthorizedSourceFile, right: JetDriverAuthorizedSourceFile) { left.relative_path <=> right.relative_path })
-    None
-}
-
 // Read dependency declarations from the bytes already in the snapshot, never
 // by reopening the manifest. Inline Package carriers use the same model, and
 // the carrier is the one the driver selects (jet_driver_root_inline_carrier):
@@ -2041,15 +1915,11 @@ jet_cli_authorize_dependency_root: fn(roots: ^[JetDriverAuthorizedSourceRoot], h
     if !stat.is_dir { return None }
     ^files: [JetDriverAuthorizedSourceFile]{}
     ^directories: [JetDriverAuthorizedDirectory]{}
-    ^caches: [JetDriverAuthorizedSourceFile]{}
     ^budget: JetCLISourceBudget{entries: 0, bytes: 0, files: 0}
     if jet_cli_walk_sources(canonical, "", 0, ^files, ^directories, true, ^budget) == .Val(problem) {
         return Val(jet_cli_report_output("", "E2105", "can't securely read the sources under `{canonical}`: {problem}", jet_cli_why("E2105"), "remove the symbolic link or unreadable file, or check a file outside this tree", color, JET_DRIVER_EXIT_USER_ERROR))
     }
-    if jet_cli_foreign_cache_files(canonical, ^caches, ^budget) == .Val(problem) {
-        return Val(jet_cli_report_output("", "E2105", "can't securely read the foreign bindings under `{canonical}`: {problem}", jet_cli_why("E2105"), "remove the symbolic link or unreadable file, or regenerate the bindings with `jet bind`", color, JET_DRIVER_EXIT_USER_ERROR))
-    }
-    roots.push(JetDriverAuthorizedSourceRoot{canonical_path: canonical.copy(), identity: jet_cli_identity_key("directory", stat), allow_hardlinks: false, files: files, foreign_cache_files: caches, directories: directories, content_hash: content_hash.copy()})
+    roots.push(JetDriverAuthorizedSourceRoot{canonical_path: canonical.copy(), identity: jet_cli_identity_key("directory", stat), allow_hardlinks: false, files: files, directories: directories, content_hash: content_hash.copy()})
     queue.push(JetCLIDepQueueItem{from_held: false, slot: roots.len() - 1})
     None
 }
@@ -3852,17 +3722,12 @@ jet_cli_prepare_snapshot_with_held: fn(anchor: String, entry: String, overlays: 
     if !entry_found {
         return jet_cli_snapshot_refused("`{entry}` is not a checked source file of `{root}`", "check a `.jet` file that is not inside a skipped or nested project directory", color)
     }
-    // The explicit bindings on disk.
-    ^caches: [JetDriverAuthorizedSourceFile]{}
-    if jet_cli_foreign_cache_files(root, ^caches, ^budget) == .Val(problem) {
-        return jet_cli_snapshot_refused("can't securely read the foreign bindings under `{root}`: {problem}", "remove the symbolic link or unreadable file, or regenerate the bindings with `jet bind`", color)
-    }
     current_root: cli_files.stat(root) !! return jet_cli_snapshot_refused("cannot revalidate source root `{root}`: {err:Debug}", "retry with a stable source tree", color)
     if !current_root.is_dir || current_root.is_symlink || current_root.id != root_stat.id {
         return jet_cli_snapshot_refused("source root `{root}` changed while it was held", "retry with a stable source tree", color)
     }
     root_identity: jet_cli_identity_key("directory", root_stat)
-    ^roots: [JetDriverAuthorizedSourceRoot]{JetDriverAuthorizedSourceRoot{canonical_path: root.copy(), identity: root_identity.copy(), allow_hardlinks: false, files: files, foreign_cache_files: caches, directories: directories}}
+    ^roots: [JetDriverAuthorizedSourceRoot]{JetDriverAuthorizedSourceRoot{canonical_path: root.copy(), identity: root_identity.copy(), allow_hardlinks: false, files: files, directories: directories}}
     ^script_dependencies: [JetDriverScriptDependency]{}
     if jet_cli_script_dependency_roots(^roots, entry_path, ^script_dependencies, color) == .Val(refusal) {
         return JetCLISnapshotted.Refused{output: refusal}

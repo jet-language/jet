@@ -103,7 +103,6 @@ The registry's `.User` rows are the variables a person sets.
 | `JET_DATA_R_BRIDGE` | `Core/Files` | `1` | the R bridge is unavailable |  | Reports `core.data`'s R bridge (`r.*`) available, when `Rscript` is on `PATH`. |
 | `JET_DEV_CAPTURE` | `Compiler/JetCLI` | `off` or `on` | `on` |  | Controls default safe clock replay capture during `jet dev`: `off` (or `0`/`false`/`no`) opts out and records the skipped-capture reason; unset or `on` captures safe clock replays by default. |
 | `JET_ENV_DISABLE` | `Compiler/JetFoundation` | any non-empty value |  |  | The escape for `jet env hook`; suppresses automatic activation in the current shell and drops environment that hook already activated. |
-| `JET_FFI_CACHE_DIR` | `Compiler/JetCLI` | path | `<home>/.cache/jet/ffi` |  | Overrides the directory hidden Rust FFI bridges are built in, with the Cargo target directory they share. |
 | `JET_FUZZ_ITERATIONS` | `Compiler/JetCLI` | positive integer | 200 | `jet test --iterations` (the `test.iterations` setting) sets it on the test harness | Sets the generated fuzz-case limit: the cases each property test runs. `jet test --grade generated --iterations <n>` sets it on the test harness (1000 when `--iterations` is unset). |
 | `JET_JOB_QUEUE_DB` | `Core/Jobs` | path | `.jet/state/jobs.db` |  | The job queue database `core.jobs` opens by default, read from the program's startup environment only. |
 | `JET_KEYS_DIR` | `Jetpack/Foundation` | path | `<home>/.config/jet/keys` |  | Overrides the signing-key directory used by publishing and secrets tooling. |
@@ -202,7 +201,6 @@ checkout-tool switches a maintainer or CI run sets.
 | `JET_CPU_AFFINITY` | `Tools/Gauntlet/Kit` | CPU list | what `taskset` reports, else `/proc` |  | The CPUs the gauntlet's performance receipt records the run as pinned to. |
 | `JET_DEV_WORKTREE` | `Tools/Agent` | path | the checkout holding the tool |  | Checkout tool root (`Tools/Agent/Roots.jet`): the checkout the lander commits to. |
 | `JET_ENUM_CODEC_*` | `Tools/Perf/EnumCodecBench` | text, one variable per field |  |  | The enum codec benchmark's settings (`Tools/Perf/EnumCodecBench/run.jet`): `BENCH_COMMAND` the adapter command, `BENCH_SCRATCH_ROOT` its scratch parent, `BENCH_PROTOCOL` and `BENCH_PROFILE` what it hands the adapter, and the rest the metadata its receipt records when the command line names none: the compiler, toolchain and codec library with their versions, the entry point, the optimized and LTO settings, and the commit. |
-| `JET_FFI_TRACE_WORKSPACE` | `Compiler/JetCLI` | `1` | the workspace is removed |  | With `1`, keeps the Rust foreign workspace for inspection. |
 | `JET_FRAME_CAPTURE` | `Tools/Gauntlet/Entries/GameFrame/Jet` | path | no capture |  | The file the gauntlet's game-frame entry writes its screen to, as a PAM image. |
 | `JET_GAUNTLET_*` | `Tools/Gauntlet/Kit` | text, one variable per field |  |  | The gauntlet's settings (`Tools/Gauntlet`): `TIMEOUT_MS` how long one run may take (unset, 300000), `TIER_TIMEOUT_MS` a tier's limit, `LAUNCHER` the launcher its timer runs (else one built from `Harness/launch.c`), and `FIXTURE_CACHE` a directory of built fixtures staged instead of building them. |
 | `JET_MIN_FREE_MB` | `Tools/Agent` | megabytes | 8000 |  | The available memory a compiler check of `Tools/Agent/LaneCheck.jet` waits for before it starts. |
@@ -284,7 +282,7 @@ undocumented user controls.
 | `JET_BIN` | `Compiler` | path |  |  | The jet under test, handed to the Jetpack bootstrap and to suite children. |
 | `JET_BIND_TEMP` | `Jetpack/PackageModel` | path |  |  | The private scratch directory a foreign binder's supervisor gives its worker. |
 | `JET_BOOTSTRAP_*` | `Tools/Perf/Scaling/Gate` | text, one variable per field |  |  | The runner protocol the scaling gate (`Tools/Perf/Scaling/Gate`) hands a compiler of kind `bootstrap`, in an otherwise cleared environment: `MODE`, `FACTORY_TIER`, `SOURCE_ROOT`, `ENTRY`, `OUTPUT` and `RECEIPT`. |
-| `JET_BUILD_OUTPUT` | `Compiler/JetCLI` | path |  |  | The output directory inside the Rust foreign build sandbox. |
+| `JET_BUILD_OUTPUT` | `Jetpack/Foundation` | path |  |  | The output directory inside the native build sandbox. |
 | `JET_BUILD_THREADS` | `Compiler/JetCLI` | positive integer |  | `jet build --threads` | The compiler thread cap `jet build --threads N` hands every step it runs, outside the step's key; a jet the step starts (a `jet doc` of the toolchain's runtime-pack step, say) takes it when its own command line names none. |
 | `JET_CI_EVIDENCE_DIR` | `Compiler/JetCLI` | path |  |  | Receives each corpus suite's case verdicts as `<suite>.json`. |
 | `JET_COV_OUT` | `Compiler/JetCLI` | path |  |  | The file a covered test program writes its coverage counts to. |
@@ -318,9 +316,6 @@ undocumented user controls.
 | `JET_REPL_FS_ROOT` | `Compiler/JetRuntime` | path |  |  | **Set by jet** for a REPL turn child under `jet repl --project <dir>` (without `-A`): confines filesystem operations to the canonical project root and rejects symlink components before open. |
 | `JET_RUN_JSON` | `Compiler/JetRuntime` | `1` |  | `jet run --json` | Set to `1` for the program a `jet run --json` or `jet dev --json` launches: an unhandled failure the entry returns is reported as one `jet.err/v1` line on stderr, with its origin and each hop's file, line and column. |
 | `JET_RUN_TEMP_DIR` | `Core/Files` | path |  |  | Set for the program a `jet run` launches whose reads `FS.Read("<path>")` confines: the owner-only folder jet made, and lets the program read, that the run's own temp folder goes in. jet removes it when the program ends. |
-| `JET_RUST_MUSL_AR` | `Compiler/JetCLI` | path |  |  | The archiver of Rust foreign builds against musl. |
-| `JET_RUST_MUSL_LINKER` | `Compiler/JetCLI` | path |  |  | The linker of Rust foreign builds against musl. |
-| `JET_RUST_MUSL_TOOLCHAIN` | `Compiler/JetCLI` | path |  |  | The musl Rust toolchain whose `bin/rustc` Rust foreign builds run. |
 | `JET_SCALING_QUEUE_STAMP` | `Tools/Perf/Scaling/Enqueue` | path | none: it is required |  | **Set by** the proof queue for a queued scaling job: the stamp file whose time `Tools/Perf/Scaling/Enqueue/run.jet` dates the job by. Required. |
 | `JET_SHARED_STORE_TRUST_KEY` | `Jetpack/Store` | credential |  |  | The trust-key credential the shared-store broker's systemd unit hands it. |
 | `JET_TASK_LIMIT_*` | `Jetpack/CLI` | limit value |  |  | Set for a task: each `limits` entry of its metadata as `JET_TASK_LIMIT_<NAME>`. |
@@ -365,7 +360,7 @@ test clocks.
 | Variable | Owner | Value | Unset | Overrides | Effect |
 | --- | --- | --- | --- | --- | --- |
 | `JETPACK_AUTO_CLEAN_ALWAYS` | `Jetpack/Store` | any non-empty value |  |  | Test hook: the Hangar's automatic clean runs every time, instead of at most once a day. |
-| `JETPACK_FAKE_SANDBOX` | `Compiler/JetCLI` | any non-empty value |  |  | Test hook: refuses the native Linux sandbox probe of the Rust foreign helper. |
+| `JETPACK_FAKE_SANDBOX` | `Jetpack/Foundation` | any non-empty value |  |  | Test hook: refuses the native Linux sandbox probe. |
 | `JETPACK_FIXTURES` | `Jetpack/Provider` | path |  | `--fixtures` | The fixtures directory an `--offline` run resolves packages from, when no `--fixtures` names one. |
 | `JETPACK_INTERNAL_TEST_PROFILE_FAILPOINT` | `Jetpack/CLI` | phase name |  |  | Fault injection: a tool profile's publication fails at the phase it names. |
 | `JETPACK_ROOT` | `Compiler/JetTestKit` | path |  |  | Set by the test kit to each case's own Jetpack root under its scratch directory. |

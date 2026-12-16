@@ -309,13 +309,12 @@ priv sema_expr_package_ffi_effect_base: fn(graph: SemaRegistrationGraph, package
 
 // An extern callee (`#FFI(<lang>)` body or foreign row) carries its one foreign
 // effect root; a written C binding with no descriptor-owned root carries
-// `c.FFI`; a Jet callee has none. A call into a foreign library (`#Import`
+// `FFI`; a Jet callee has none. A call into a foreign library (`#Import`
 // module, or generated bindings under `FFI` or an unscoped `<pkg>.FFI`) binds
 // `<pkg>.FFI("<lib>")` — using the declaring package's `#Effect(parent: FFI)`
-// child effect when present, else `c.FFI("<lib>")` for C modules — so a grant
-// naming one library never covers another while `<pkg>.FFI`, `FFI`, and
-// `Unsafe` ancestry stay intact; an inline `#FFI(c)` body names no library and
-// keeps `FFI`. Core bindings keep `module_is_core` unchanged with no
+// child effect when present, else `FFI("<lib>")` — so a grant naming one
+// library never covers another while `<pkg>.FFI`, `FFI`, and `Raw` ancestry
+// stay intact; an inline `#FFI(c)` body names no library and keeps `FFI`. Core bindings keep `module_is_core` unchanged with no
 // third-party seals.
 sema_expr_call_foreign_effect_root: fn(program: SemaProgramTables, callee: SymbolID?) -> String? {
     symbol: callee.copy() ?? return None
@@ -326,7 +325,7 @@ sema_expr_call_foreign_effect_root: fn(program: SemaProgramTables, callee: Symbo
     ^root: abi.foreign_effect_root.copy() ?? ""
     if root == "" {
         if !abi.is_c_abi || core { return None }
-        root = "c.FFI"
+        root = "FFI"
     }
     if core { return Val(root) }
     is_package_ffi: authority_package_ffi_as_root(root) != None
@@ -336,7 +335,7 @@ sema_expr_call_foreign_effect_root: fn(program: SemaProgramTables, callee: Symbo
         module_row: graph.modules[module_index]
         foreign_row: module_row.foreign_functions[index]
         library: foreign_row.foreign_library
-        package_base: if root == "FFI" || root == "c.FFI" {
+        package_base: if root == "FFI" {
             sema_expr_package_ffi_effect_base(graph, module_row.package_identity)
         } else {
             Val("{root}")
@@ -347,8 +346,8 @@ sema_expr_call_foreign_effect_root: fn(program: SemaProgramTables, callee: Symbo
             }
             return Val(base)
         }
-        if foreign_row.owner == SemaRegistrationForeignOwner.CModule && effect_scope_argument_valid(library) {
-            return Val(effect_scope_name("c.FFI", library))
+        if effect_scope_argument_valid(library) {
+            return Val(effect_scope_name("FFI", library))
         }
     }
     Val(root)
@@ -440,16 +439,14 @@ sema_expr_call_foreign_capability: fn(program: SemaProgramTables, callee: Symbol
         loop (param_index, parameter) in foreign.declaration.params {
             sigil: access_sigil(parameter.convention)
             if sigil == "" { skip }
-            if foreign.owner == SemaRegistrationForeignOwner.CModule {
-                ty_id: if param_index < foreign.parameters.len() { foreign.parameters[param_index].ty } else { types_intern_syntax(graph.interner, ^type_delta, parameter.ty) }
-                // A C import's `^` / `^^` parameter crosses without `#Raw` only
-                // when the native C ABI marshals its written slot (and, for `^^`,
-                // its moved value) directly; `^Int`, `^String`, `^Char`, `^Bool`,
-                // `^*T` and non-value moved types need an audited region.
-                marshals_written: sema_checked_foreign_c_marshals(^type_delta, graph, ty_id, module_identity, true)
-                marshals_move: parameter.convention != AccessConvention.Move || sema_checked_foreign_c_marshals(^type_delta, graph, ty_id, module_identity, false)
-                if marshals_written && marshals_move { skip }
-            }
+            ty_id: if param_index < foreign.parameters.len() { foreign.parameters[param_index].ty } else { types_intern_syntax(graph.interner, ^type_delta, parameter.ty) }
+            // A C import's `^` / `^^` parameter crosses without `#Raw` only
+            // when the native C ABI marshals its written slot (and, for `^^`,
+            // its moved value) directly; `^Int`, `^String`, `^Char`, `^Bool`,
+            // `^*T` and non-value moved types need an audited region.
+            marshals_written: sema_checked_foreign_c_marshals(^type_delta, graph, ty_id, module_identity, true)
+            marshals_move: parameter.convention != AccessConvention.Move || sema_checked_foreign_c_marshals(^type_delta, graph, ty_id, module_identity, false)
+            if marshals_written && marshals_move { skip }
             return Val(SemaForeignCapability{name: sema_program_name_text(program, foreign.declaration.name.copy()), sigil: sigil})
         }
     }

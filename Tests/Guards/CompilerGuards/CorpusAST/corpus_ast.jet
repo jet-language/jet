@@ -2541,11 +2541,6 @@ policy_check_gate: fn(manifest: PolicyManifest, root: String, gate: String) Poli
     policy_check_gate(policy_manifest(), ".", "fixture") !! panic("{err.message}")
 }
 
-#Test("corpus policy bindgen gate") {
-    guards_enter_root()
-    policy_check_gate(policy_manifest(), ".", "bindgen") !! panic("{err.message}")
-}
-
 #Test("corpus policy workload gate") {
     guards_enter_root()
     policy_check_gate(policy_manifest(), ".", "workload") !! panic("{err.message}")
@@ -2641,69 +2636,6 @@ policy_ast_test_allow_source_reason: fn() PolicyError! {
 #Test("maintained_guidance_allow_explains_itself_at_the_source_site") {
     guards_enter_root()
     policy_ast_test_allow_source_reason() !! panic("{err.message}")
-}
-
-policy_ast_test_response_decoder: fn() PolicyError! {
-    manifest: policy_manifest()
-    violations: policy_evaluate_generated(manifest, "producer:Jetpack/Integrations/Source/Foreign/Binders/Lua.jet#pkg_lua_render_jet", "run: fn() {{}}")!
-    assert_eq(violations.len(), 1)
-    assert_eq(violations[0].rule, "bindgen-one-decoder")
-    assert(policy_occurrence_messages(violations).contains("replacement="))
-    no_response: policy_evaluate_generated(manifest, "producer:Jetpack/PackageModel/Source/Foreign/C/HeaderBinder.jet#pkg_cbind_generate", "run: fn() {{}}")!
-    assert(no_response.is_empty())
-    Ok()
-}
-
-#Test("generated_protocol_check_requires_one_decoder_for_response_protocols") {
-    guards_enter_root()
-    policy_ast_test_response_decoder() !! panic("{err.message}")
-}
-
-policy_ast_test_binding_renderers: fn() PolicyError! {
-    manifest: policy_manifest()
-    ^count: 0
-    loop producer in manifest.producers {
-        if !producer.selector.contains("/Foreign/Binders/") || producer.protocol == "no-response-protocol" {
-            skip
-        }
-        count += 1
-        violations: policy_evaluate_generated(manifest, producer.selector, "decode_response: fn(raw: String, code: Int) -> Dyn Err! {{ return Ok(Dyn.Null) }}")!
-        assert(violations.is_empty(), "{producer.selector} did not accept one shared response decoder: {policy_occurrence_messages(violations)}")
-    }
-    assert_eq(count, 7)
-    Ok()
-}
-
-#Test("every_response_binding_renderer_uses_the_shared_decoder_policy") {
-    guards_enter_root()
-    policy_ast_test_binding_renderers() !! panic("{err.message}")
-}
-
-policy_ast_test_canonical_decoder_symbol: fn() PolicyError! {
-    violations: policy_evaluate_generated(policy_manifest(), "producer:Jetpack/Integrations/Source/Foreign/Binders/Lua.jet#pkg_lua_render_jet", "decode_other: fn(raw: String, code: Int) -> Dyn Err! {{ return Ok(Dyn.Null) }}")!
-    assert_eq(violations.len(), 1)
-    assert_eq(violations[0].rule, "bindgen-one-decoder")
-    Ok()
-}
-
-#Test("generated_decoder_policy_requires_the_canonical_decoder_symbol") {
-    guards_enter_root()
-    policy_ast_test_canonical_decoder_symbol() !! panic("{err.message}")
-}
-
-policy_ast_test_protocol_override: fn() PolicyError! {
-    manifest: policy_manifest()
-    producer: "producer:Jetpack/Integrations/Source/Foreign/Binders/Lua.jet#pkg_lua_render_jet"
-    raw: policy_evaluate_generated(manifest, producer, "decode_response: fn(raw: String, code: Int) -> Dyn Err! {{ return Ok(json.parse(raw)) }}")!
-    assert(raw.is_empty(), "raw JSON override is distinct: {policy_occurrence_messages(raw)}")
-    ordinary: policy_evaluate_generated(manifest, producer, "decode_response: fn(raw: String, code: Int) -> Dyn Err! {{\n    response: json.parse(raw)\n    ok: response.field(\"ok\")\n    return Ok(response)\n}}")!
-    assert(policy_has_rule(ordinary, "generated-protocol-override"))
-    Ok()
-}
-
-#Test("generated_protocol_override_requires_a_distinct_envelope_shape") {
-    guards_enter_root()
-    policy_ast_test_protocol_override() !! panic("{err.message}")
 }
 
 PolicyShapeCase: struct {

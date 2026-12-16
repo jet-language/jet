@@ -574,15 +574,9 @@ SemaRegistrationCallableABI: struct {
     foreign_effect_root: String?,
 }
 
-SemaRegistrationForeignOwner: enum {
-    ExternRust,
-    CModule,
-}
-
 SemaRegistrationForeignFunction: struct {
     symbol: Symbol,
     declaration: ExternFn,
-    owner: SemaRegistrationForeignOwner,
     foreign_library: String,
     foreign_library_span: Span,
     generic_params: [SemaRegistrationGenericParam],
@@ -1843,10 +1837,10 @@ sema_registration_callable_abi_for_func: fn(ast_names: NameTable, func: Func, ta
     }
 }
 
-sema_registration_callable_abi_for_extern: fn(ast_names: NameTable, function: ExternFn, owner: SemaRegistrationForeignOwner) -> SemaRegistrationCallableABI {
+sema_registration_callable_abi_for_extern: fn(ast_names: NameTable, function: ExternFn) -> SemaRegistrationCallableABI {
     SemaRegistrationCallableABI{
         is_extern: true,
-        is_c_abi: owner == SemaRegistrationForeignOwner.CModule,
+        is_c_abi: true,
         c_abi_name: if function.abi == .Val(abi) { Val(ast_name_text(ast_names, abi.name)) } else { None },
         callback_transport: if function.generated { function.callback_transport.copy() } else { None },
         callback_plan_digest: function.callback_plan_digest.copy(),
@@ -1874,7 +1868,7 @@ sema_registration_extern_contract: fn(ast_names: NameTable, params: [Param]) -> 
 // no Jet failure rail: its contract is `T Never!`, and `#Import` declarations
 // cannot spell a contract (E3203). Bridge and generated rows keep the
 // declared-return projection.
-sema_registration_extern_signature: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, function: ExternFn, owner: SemaRegistrationForeignOwner) -> TypeID {
+sema_registration_extern_signature: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, function: ExternFn) -> TypeID {
     ^params: [TypeID]{}
     ^names: [String]{}
     ^defaults: [FunctionDefaultRef?]{}
@@ -1897,7 +1891,7 @@ sema_registration_extern_signature: fn(type_table: Interner, type_delta: ^[Inter
         conventions: conventions,
     }
     return_type_id: if function.return_type == .Val(written) { types_intern_syntax(type_table, ^type_delta, written) } else { type_none() }
-    ret: if owner == SemaRegistrationForeignOwner.CModule { (if function.return_type == .Val(.Result(_, _)) { sema_effective_return_type(type_table, ^type_delta, return_type_id) } else { types_make(type_table, ^type_delta, TypeView.Result{ok: type_or(return_type_id, TYPE_ID_UNIT), err: TYPE_ID_NEVER}) }) } else { sema_effective_return_type(type_table, ^type_delta, return_type_id) }
+    ret: if function.return_type == .Val(.Result(_, _)) { sema_effective_return_type(type_table, ^type_delta, return_type_id) } else { types_make(type_table, ^type_delta, TypeView.Result{ok: type_or(return_type_id, TYPE_ID_UNIT), err: TYPE_ID_NEVER}) }
     params_id: [loop each_type in params { types_intern_syntax(type_table, ^type_delta, types_syntax(type_table, type_delta, each_type)) }]
     types_make(type_table, ^type_delta, TypeView.Fn{params: params_id, ret: ret, effect_bound: None, param_contract: sema_registration_extern_contract(ast_names, function.params), call_metadata: Val(metadata), return_view_provenance: None})
 }
@@ -2297,12 +2291,8 @@ sema_registration_function: fn(type_table: Interner, type_delta: ^[InternerDelta
     }
 }
 
-sema_registration_foreign_visibility: fn(owner: SemaRegistrationForeignOwner) -> Int {
-    if owner == SemaRegistrationForeignOwner.CModule || owner == SemaRegistrationForeignOwner.ExternRust { 2 } else { 0 }
-}
-
-sema_registration_foreign_function: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, function: ExternFn, module_id: ModuleID, module_identity: String, owner: SemaRegistrationForeignOwner, symbols: ^SymbolTable, foreign_library: String, foreign_library_span: Span) -> SemaRegistrationForeignFunction {
-    signature: sema_registration_extern_signature(type_table, ^type_delta, ast_names, function, owner)
+sema_registration_foreign_function: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, function: ExternFn, module_id: ModuleID, module_identity: String, symbols: ^SymbolTable, foreign_library: String, foreign_library_span: Span) -> SemaRegistrationForeignFunction {
+    signature: sema_registration_extern_signature(type_table, ^type_delta, ast_names, function)
     // Foreign declarations are module-level: no owner segment in the id.
     id: symbol_mint(^symbols, SymbolKind.Function, module_identity, "", ast_name_text(ast_names, function.name))
     symbol: Symbol{
@@ -2313,19 +2303,19 @@ sema_registration_foreign_function: fn(type_table: Interner, type_delta: ^[Inter
         owner: None,
         span: function.name_span,
         ty: Val(types_syntax(type_table, type_delta, signature)),
-        visibility: sema_registration_foreign_visibility(owner),
+        // A foreign declaration is visible wherever its module is imported.
+        visibility: 2,
     }
     key: symbol_table_key(symbols, id)
     parameters: sema_registration_extern_parameters(type_table, ^type_delta, ast_names, function, module_id, module_identity, key, symbols, signature)
     SemaRegistrationForeignFunction{
         symbol: symbol,
         declaration: function.copy(),
-        owner: owner,
         foreign_library: foreign_library.copy(),
         foreign_library_span: foreign_library_span,
         generic_params: [SemaRegistrationGenericParam]{},
         parameters: parameters,
-        abi: sema_registration_callable_abi_for_extern(ast_names, function, owner),
+        abi: sema_registration_callable_abi_for_extern(ast_names, function),
     }
 }
 
@@ -3700,7 +3690,7 @@ sema_registration_push_import_binding: fn(graph: ^SemaRegistrationGraph, module_
     graph.modules[module_index_value].imports[import_index].bindings.push(^^binding)
 }
 
-sema_registration_add_foreign_functions: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, module_row: ^SemaRegistrationModule, module_text_value: String, symbols: ^SymbolTable, functions: [ExternFn], owner: SemaRegistrationForeignOwner, foreign_library: String, foreign_library_span: Span, diagnostics: ^[Diagnostic]) -> Bool {
+sema_registration_add_foreign_functions: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, module_row: ^SemaRegistrationModule, module_text_value: String, symbols: ^SymbolTable, functions: [ExternFn], foreign_library: String, foreign_library_span: Span, diagnostics: ^[Diagnostic]) -> Bool {
     ^complete: true
     loop function in functions {
         if sema_registration_module_has_name(module_row, ast_name_text(ast_names, function.name)) {
@@ -3708,7 +3698,7 @@ sema_registration_add_foreign_functions: fn(type_table: Interner, type_delta: ^[
             complete = false
             skip
         }
-        registered: sema_registration_foreign_function(type_table, ^type_delta, ast_names, function, module_row.module_identity, module_text_value, owner, ^symbols, foreign_library, foreign_library_span)
+        registered: sema_registration_foreign_function(type_table, ^type_delta, ast_names, function, module_row.module_identity, module_text_value, ^symbols, foreign_library, foreign_library_span)
         ^_: sema_registration_set_symbol_position(^module_row, registered.symbol.name, module_row.symbols.len())
         module_row.symbols.push(registered.symbol.copy())
         module_row.symbol_nominal_rows.push(-1)
@@ -3724,10 +3714,7 @@ sema_registration_add_root: fn(type_table: Interner, type_delta: ^[InternerDelta
         .Module(block) -> {
             if {
                 block.foreign == .Val(foreign) -> {
-                    lang: ast_name_text(ast_names, foreign.language)
-                    owner: if lang == "rust" { SemaRegistrationForeignOwner.ExternRust } else { SemaRegistrationForeignOwner.CModule }
-                    lib_text: if lang == "rust" && foreign.crate_spec != name_empty() { ast_name_text(ast_names, foreign.crate_spec) } else { ast_name_text(ast_names, block.name) }
-                    complete: sema_registration_add_foreign_functions(type_table, ^type_delta, ast_names, ^module_row, module_text_value, ^symbols, foreign.functions, owner, lib_text, foreign.path_span, ^diagnostics)
+                    complete: sema_registration_add_foreign_functions(type_table, ^type_delta, ast_names, ^module_row, module_text_value, ^symbols, foreign.functions, ast_name_text(ast_names, block.name), foreign.path_span, ^diagnostics)
                     sema_registration_push_declaration(ast_names, ^module_row, item)
                     return complete
                 }
@@ -4444,7 +4431,7 @@ sema_registration_declaration_position: fn(ast_names: NameTable, module_row: Sem
 
 sema_registration_foreign_handle_close_key: fn(ast_names: NameTable, module_row: SemaRegistrationModule, symbols: SymbolTable, facts: SemaRegistrationForeignHandleFacts) -> String? {
     loop registered_index in 0..<module_row.foreign_functions.len() {
-        if module_row.foreign_functions[registered_index].owner == SemaRegistrationForeignOwner.CModule && ast_name_text(ast_names, module_row.foreign_functions[registered_index].declaration.name) == facts.close {
+        if ast_name_text(ast_names, module_row.foreign_functions[registered_index].declaration.name) == facts.close {
             return Val(symbol_table_key(symbols, module_row.foreign_functions[registered_index].symbol.id))
         }
     }

@@ -139,7 +139,6 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.collections.cache` | Jet | `Core/Collections/Cache.jet` owns the bounded least-recently-used `Cache<K, V>`. |
 | `core.color` | Jet | `Core/Color/Color.jet` owns the one Core color value and its hex, HSL and other spellings. |
 | `core.compiler` | Intrinsic | `Core/Compiler/Compiler.jet` names the extension points library code runs under inside the compiler; their Meta effects are in `Core/Compiler/Meta.jet`. |
-| `core.compiler.foreign_link` | Jet | `Core/Compiler/ForeignLink.jet` declares the typed native link request values emitted by external foreign bridges through `ExpandItems.expand_data`. |
 | `core.compiler.lang` | Intrinsic | `Core/Compiler/Lang.jet` holds the closed menus of marker arguments that the compiler consults. |
 | `core.compress` | Namespace | `Core/Compress/Compress.jet` holds the `gzip` and `zstd` codec modules; it declares nothing else. |
 | `core.context` | Namespace | The task context the compiler provides; no source declares it. |
@@ -292,12 +291,6 @@ suite pass.
 
 Testkit runs each case's commands directly, as the case wrote them; no
 wrapper or outer process trace stands between a row and the `jet` under test.
-The FFI helper directory is the run's own `ffi` directory when the rows stage in
-memory, else the kit state's `ffi` directory, unless a case sets its own
-`JET_FFI_CACHE_DIR`, which is passed through verbatim.
-The missing-Cargo fixture always runs with a case-local PATH containing no
-Cargo or rustup shim and a cleared case-private foreign directory. Installed
-tools cannot turn its E0703 contract into a skipped observation.
 
 Proven UI support modules and route fixtures use `// @fixture_module`.
 Only testkit's collection reads this marker; it is neither language syntax nor
@@ -306,11 +299,10 @@ names and imports for the real parent fixtures. An absent expected-output file
 never causes exclusion: unmarked UI fixtures remain discovered and require an
 owner-reviewed snapshot.
 A UI fixture's `// @requires REQUIREMENT` lines take the host requirements of
-a case's `requires:` (`tool:cargo`, `os-name:linux`, `env:NAME=VALUE`, ...). On a
+a case's `requires:` (`tool:cc`, `os-name:linux`, `env:NAME=VALUE`, ...). On a
 host that lacks one the fixture reports SKIP-HOST and does not run, whatever
 its known-failing row. The lines in a `.fixed.jet` companion gate only the
-companion's rows. Every fixture that builds a Rust bridge declares
-`// @requires tool:cargo`; the missing-Cargo fixture never does.
+companion's rows.
 A fixture whose report reads an environment variable sets it with
 `// @env NAME=VALUE` (`// @env NAME=` sets it empty): the invocation runs with
 that value whatever the host's, so the fixture never skips for it.

@@ -20,8 +20,7 @@ declared in `package.jet` `deps:`. The CLI dispatch and usage text live in
 
 ## External foreign bridge packages
 
-A foreign bridge is an ordinary Jet package that combines three Core
-primitives:
+A foreign bridge is an ordinary Jet package that combines three primitives:
 
 1. **Child `FFI` effect.** The bridge declares a child effect of the Prelude
    root `FFI` effect (`#Effect(parent: FFI) FFI: trait {}`). Because `FFI` is a
@@ -31,21 +30,14 @@ primitives:
    while denying `<lang>.FFI` or `<lang>.FFI("<lib>")` narrows to that package
    or library.
 2. **Pure compile-time expansion (`DSL` + `ExpandItems`).** The bridge defines
-   a declarative `DSL` type implementing `ExpandItems` with
-   `Data: ForeignLinkRequest`. Both `expand_items` and `expand_data` stay pure
-   (`-[]>`) with zero host tool execution: `expand_items` emits checked Jet
-   records, `#Import` extern declarations, and typed safe wrappers;
-   `expand_data` emits typed native link inputs and compile-time provenance.
-3. **Typed native link contract (`core.compiler.foreign_link`).**
-   [`ForeignLink.jet`](../../../Core/Compiler/ForeignLink.jet) defines
-   `ForeignLinkRequest` and `ForeignLinkKind` (`Static`, `System`,
-   `BuildArtifact`). `ForeignLinkRequest` carries the logical `library`,
-   `dep_key`, `archive`, `headers`, `search_paths`, `direct_links`,
-   `transitive_links`, `link_args`, `bridge_package`, `bridge_version`,
-   `source_digest`, `target`, and `toolchain_fingerprint`. The build stage
-   resolves declared `package.jet` `deps:` and authorized `build.jet` producers
-   under `Exec` and `FS`, folding toolchain and header fingerprints into native
-   archive provenance while keeping Jet source compilation uncached.
+   a declarative `DSL` type implementing `ExpandItems` with `Data: Unit`.
+   `expand_items` stays pure (`-[]>`) with zero host tool execution, emitting
+   checked `#Layout(c)` records, `#Import c.<lib>: module` extern declarations,
+   and typed safe wrappers carrying the bridge's child effect.
+3. **Ordinary build programs and `c@` dependencies.** Any native static archive
+   or sidecar library needed by a bridge is built by an ordinary Jet build
+   program (`Exec`, `FS`, `Env`) and declared in `package.jet` `deps:` as
+   `c@"<dir>"` or `c@system`.
 
 Three reference bridge packages ship under `Jetpack/Bridges/`:
 
@@ -53,18 +45,18 @@ Three reference bridge packages ship under `Jetpack/Bridges/`:
 
 - **Package:** [`Jetpack/Bridges/C`](../../../Jetpack/Bridges/C) (`package: "c"`).
 - **Effect:** `#Effect(parent: FFI) FFI: trait {}` (`c.FFI("<lib>")`).
-- **Surface:** `CHeader` (`DSL` + `ExpandItems<Data: ForeignLinkRequest>`) parses
-  C header declarations in pure Jet and emits `#Layout(c)` structs, opaque
-  handle wrappers, `#Import c.<lib>: module { ... }` extern declarations, and
-  typed `-[c.FFI("<lib>")]>` wrappers. When zero prototypes bind, `expand_items`
+- **Surface:** `CHeader` (`DSL` + `ExpandItems<Data: Unit>`) parses C header
+  declarations in pure Jet and emits `#Layout(c)` structs, opaque handle
+  wrappers, `#Import c.<lib>: module { ... }` extern declarations, and typed
+  `-[c.FFI("<lib>")]>` wrappers. When zero prototypes bind, `expand_items`
   reports `E3208` naming each skipped declaration and its reason.
 
 ### Python (`Jetpack/Bridges/Python`)
 
 - **Package:** [`Jetpack/Bridges/Python`](../../../Jetpack/Bridges/Python) (`package: "python"`).
 - **Effect:** `#Effect(parent: FFI) FFI: trait {}` (`python.FFI("<mod>")`).
-- **Surface:** `PyBridge` (`DSL` + `ExpandItems<Data: ForeignLinkRequest>`)
-  accepts top-level typed scalar `def name(p: int|float|bool, ...) -> int|float|bool:`
+- **Surface:** `PyBridge` (`DSL` + `ExpandItems<Data: Unit>`) accepts top-level
+  typed scalar `def name(p: int|float|bool, ...) -> int|float|bool:`
   declarations with bridge directives (`module:`, `dep:`, `mode:`, `runtime:`,
   `source:`, `target:`, `toolchain:`).
 - **Boundary:** Supervised out-of-process worker isolation
@@ -73,19 +65,19 @@ Three reference bridge packages ship under `Jetpack/Bridges/`:
   Generated code scrubs `Unsafe` once inside the bridge wrapper while keeping
   `python.FFI("<mod>")` visible on every public wrapper and laundering worker
   faults into `PythonError` (`CallFailed`, `WorkerCrashed`, `Timeout`,
-  `InvalidResponse`). `expand_data` emits a `ForeignLinkRequest` referencing
-  `python3` (`c@system`).
+  `InvalidResponse`). The sidecar archive and `python3` library are declared via
+  `c@` dependencies in `package.jet`.
 
 ### Rust (`Jetpack/Bridges/Rust`)
 
 - **Package:** [`Jetpack/Bridges/Rust`](../../../Jetpack/Bridges/Rust) (`package: "rust"`).
 - **Effect:** `#Effect(parent: FFI) FFI: trait {}` (`rust.FFI("<crate>")`).
-- **Surface:** `RustBridge` (`DSL` + `ExpandItems<Data: ForeignLinkRequest>`)
-  parses crate declarations referencing `rust@"<path>"` or pinned
-  `rust@"<crate>@<version>"` dependencies, owned foreign handles with
-  infallible `Close.close(^^self)` and optional consuming `finish(^^self)`, and
-  typed `#Import rust.<crate>: module` bindings with `-[rust.FFI("<crate>")]>`
-  wrappers, preserving the canonical `E0701`–`E0705` Rust foreign diagnostics.
+- **Surface:** `RustBridge` (`DSL` + `ExpandItems<Data: Unit>`) parses crate
+  declarations referencing `c@"<dir>"` static archives (built by an ordinary Jet
+  build program using `Exec`, `FS`, `Env`) or pinned crate versions, owned
+  foreign handles with infallible `Close.close(^^self)` and optional consuming
+  `finish(^^self)`, and plain C-ABI `#Import c.<crate>: module` trampolines
+  wrapped with `-[rust.FFI("<crate>")]>`.
 
 ## Data-schema binders
 

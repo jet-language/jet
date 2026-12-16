@@ -3,13 +3,13 @@
 // Declares Rust's child effect (`#Effect(parent: FFI) FFI: trait {}`) so calls
 // through Rust bindings bind `rust.FFI("<crate>")` while preserving
 // `FFI -> Unsafe` ancestry. Provides `RustBridge` (`DSL` + `ExpandItems`)
-// emitting `#Import rust.<crate>: module`, typed `-[rust.FFI("<crate>")]>`
-// wrappers, infallible `Close.close(^^self)` and consuming `finish(^^self)`
-// handle impls, and pure `ForeignLinkRequest` data referencing `rust@"<path>"`
-// or pinned crate deps.
+// emitting `#Import c.<crate>: module` plain C-ABI trampolines, typed
+// `-[rust.FFI("<crate>")]>` wrappers, and infallible `Close.close(^^self)` /
+// consuming `finish(^^self)` handle impls. Native static archives are built
+// via an ordinary Jet build program (`Exec`, `FS`, `Env`) and declared with
+// `c@"<dir>"` in `package.jet`.
 use {
     core.prelude.[ExpandItems, ExpandItemsResult]
-    core.compiler.foreign_link.[ForeignLinkKind, ForeignLinkRequest]
 }
 
 RUST_BRIDGE_PACKAGE: "rust"
@@ -42,11 +42,11 @@ RustBridge: struct {
     }
 
     impl ExpandItems {
-        Data: ForeignLinkRequest,
+        Data: Unit,
 
-        /// Emits `#Import rust.<crate>: module`, handle structs with infallible
-        /// `Close.close(^^self)` and consuming `finish(^^self)`, and typed
-        /// `-[rust.FFI("<crate>")]>` wrappers.
+        /// Emits `#Import c.<crate>: module` C-ABI trampolines, handle structs
+        /// with infallible `Close.close(^^self)` and consuming `finish(^^self)`,
+        /// and typed `-[rust.FFI("<crate>")]>` wrappers.
         expand_items: fn(self, name: String) -[]> ExpandItemsResult {
             crate_name: rust_bridge_resolved_crate(self.plan, name)
             if crate_name != "std" && self.plan.crate_path == "" && self.plan.crate_version == "" {
@@ -60,21 +60,22 @@ RustBridge: struct {
                 if handle.finish_fn != "" {
                     out.push("    finish: fn(^^self) -[rust.FFI(\"{crate_name}\")]> {handle.finish_return} {{")
                     out.push("        #Unsafe(\"generated Rust handle finish consumes the owned handle once\") {{")
-                    out.push("            rust.{crate_name}.{handle.finish_fn}(^^self)")
+                    out.push("            c.{crate_name}.{handle.finish_fn}(^^self)")
                     out.push("        }}")
                     out.push("    }}")
                 }
                 out.push("}}")
                 out.push("")
             }
-            out.push("#Import rust.{crate_name}: module {{")
+            out.push("#Import c.{crate_name}: module {{")
             loop func in self.plan.functions {
                 ^params: [String]{}
                 loop p in func.params { params.push("{p.name}: {p.access.sigil()}{p.ty}") }
+                c_sym: rust_bridge_c_symbol(func.rust_path)
                 if func.return_type == "" || func.return_type == "Unit" {
-                    out.push("    {func.name}: fn({params.join(", ")}) = \"{func.rust_path}\"")
+                    out.push("    {func.name}: fn({params.join(", ")}) = \"{c_sym}\"")
                 } else {
-                    out.push("    {func.name}: fn({params.join(", ")}) -> {func.return_type} = \"{func.rust_path}\"")
+                    out.push("    {func.name}: fn({params.join(", ")}) -> {func.return_type} = \"{c_sym}\"")
                 }
             }
             out.push("}}")
@@ -94,11 +95,11 @@ RustBridge: struct {
                 }
                 if func.return_type == "" || func.return_type == "Unit" {
                     out.push("{func.name}: fn({params.join(", ")}) {row} {{")
-                    out.push("    rust.{crate_name}.{func.name}({args.join(", ")})")
+                    out.push("    c.{crate_name}.{func.name}({args.join(", ")})")
                     out.push("}}")
                 } else {
                     out.push("{func.name}: fn({params.join(", ")}) {row} {func.return_type} {{")
-                    out.push("    rust.{crate_name}.{func.name}({args.join(", ")})")
+                    out.push("    c.{crate_name}.{func.name}({args.join(", ")})")
                     out.push("}}")
                 }
                 out.push("")
@@ -107,7 +108,7 @@ RustBridge: struct {
                 out.push("impl {handle.name}.Close {{")
                 out.push("    close: fn(^^self) Never! {{")
                 out.push("        #Unsafe(\"generated Rust handle close invokes the declared consuming destructor\") {{")
-                out.push("            rust.{crate_name}.{handle.close_fn}(^^self)")
+                out.push("            c.{crate_name}.{handle.close_fn}(^^self)")
                 out.push("        }}")
                 out.push("        Ok()")
                 out.push("    }}")
@@ -117,55 +118,15 @@ RustBridge: struct {
             ExpandItemsResult{source: out.join("\n"), errors: [DSLError]{}}
         }
 
-        /// Emits the typed `ForeignLinkRequest` referencing `rust@"<path>"` or
-        /// pinned foreign crate dependencies and compile-time source digest.
-        expand_data: fn(self) -[]> ForeignLinkRequest {
-            crate_name: if self.plan.crate_name != "" { self.plan.crate_name.copy() } else { "rust_crate" }
-            dep_key: if self.plan.dep_key != "" { self.plan.dep_key.copy() } else { crate_name.copy() }
-            is_path: self.plan.crate_path != ""
-            kind: if is_path { ForeignLinkKind.Static } else { ForeignLinkKind.BuildArtifact }
-            archive: if is_path {
-                if self.plan.crate_path.ends_with(".a") {
-                    self.plan.crate_path.copy()
-                } else {
-                    "{self.plan.crate_path}/lib{crate_name}.a"
-                }
-            } else {
-                "libjet_rust_{crate_name}.a"
-            }
-            search_paths: if is_path && !self.plan.crate_path.ends_with(".a") {
-                [String]{self.plan.crate_path.copy()}
-            } else {
-                [String]{}
-            }
-            headers: if is_path {
-                [String]{"{self.plan.crate_path}/Cargo.toml"}
-            } else if self.plan.crate_version != "" {
-                [String]{"{crate_name}@{self.plan.crate_version}"}
-            } else {
-                [String]{}
-            }
-            ForeignLinkRequest{
-                library: crate_name.copy(),
-                dep_key: dep_key,
-                kind: kind,
-                archive: archive,
-                headers: headers,
-                search_paths: search_paths,
-                direct_links: [String]{crate_name},
-                transitive_links: [String]{},
-                link_args: [String]{},
-                bridge_package: RUST_BRIDGE_PACKAGE,
-                bridge_version: RUST_BRIDGE_VERSION,
-                source_digest: "sha256:{rust_bridge_sha256_hex(self.plan.raw_source)}",
-                target: self.plan.target.copy(),
-                toolchain_fingerprint: self.plan.toolchain_fingerprint.copy(),
-            }
-        }
+        expand_data: fn(self) -[]> Unit {}
     }
 }
 
 priv rust_bridge_resolved_crate: fn(plan: RustBridgePlan, binding_name: String) -[]> String {
     if plan.crate_name != "" { return rust_bridge_snake_ident(plan.crate_name, "rust_crate") }
     rust_bridge_snake_ident(binding_name, "rust_crate")
+}
+
+priv rust_bridge_c_symbol: fn(rust_path: String) -[]> String {
+    rust_path.replace("::", "_")
 }
