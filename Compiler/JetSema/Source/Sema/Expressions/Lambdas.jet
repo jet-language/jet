@@ -3361,8 +3361,8 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
     generic_duty_start: lambda_context.generic_duties.len()
     failure_edge_start: lambda_context.failure_edges.len()
     failure_union_edge_start: lambda_context.failure_union_edges.len()
-    module_write_start: lambda_context.module_writes.len()
-    module_read_start: lambda_context.module_reads.len()
+    module_write_start: lambda_context.module_state.writes.len()
+    module_read_start: lambda_context.module_state.reads.len()
     global_access_start: lambda_context.taskgroups.global_accesses.len()
     lambda_context.autodiff_safe_panic = false
     lambda_context.autodiff_unsafe_panic = false
@@ -4377,19 +4377,17 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
     // A call of a `#Recorded` callee in the body is the enclosing function's
     // (Calls/Recorded.jet); the body's context began with none.
     check.context.recorded_calls.extend(lambda_context.recorded_calls.move())
-    // A state write in the body belongs to the function that writes the
-    // lambda, as its effects do: the body runs on the function's behalf, so
-    // the write's `State.Replace` is in the function's row.
+    // The lambda runs on its enclosing function's behalf. Append only
+    // touches made after the snapshot, in order within each mode.
     ^added_writes: [TEffectSpan]{}
-    loop lambda_context.module_writes.len() > module_write_start {
-        added_writes.push(lambda_context.module_writes.pop() ?? break)
+    loop lambda_context.module_state.writes.len() > module_write_start {
+        added_writes.push(lambda_context.module_state.writes.pop() ?? break)
     }
     loop added_writes.len() > 0 {
-        check.context.module_writes.push(added_writes.pop() ?? break)
+        check.context.module_state.writes.push(added_writes.pop() ?? break)
     }
-    loop read_index in module_read_start..<lambda_context.module_reads.len() {
-        read_span: lambda_context.module_reads[read_index]
-        check.context.module_reads.push(TEffectSpan{name: read_span.name.copy(), span: read_span.span, held: read_span.held, storage: read_span.storage, non_sendable: read_span.non_sendable})
+    loop read_index in module_read_start..<lambda_context.module_state.reads.len() {
+        check.context.module_state.reads.push(lambda_context.module_state.reads[read_index].copy())
     }
     loop global_index in global_access_start..<lambda_context.taskgroups.global_accesses.len() {
         item: lambda_context.taskgroups.global_accesses[global_index]

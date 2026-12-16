@@ -4,7 +4,7 @@
 TEffectSpan: struct {
     name: String,
     span: Span,
-    // A state write (TEffectFacts.module_writes) through a cell the body
+    // A state write (TEffectModuleState.writes) through a cell the body
     // holds, `name` being the parameter or local, rather than a module
     // binding written by name.
     held: Bool{false},
@@ -18,6 +18,17 @@ TEffectSpan: struct {
     // Whether the touched module storage global's type cannot cross a task or
     // parallel worker boundary (e.g. holds a `Cell`).
     non_sendable: Bool{false},
+}
+
+// Direct touches in a checked body, before solving the call graph. Keep
+// writes before reads: the checked-body codec stores the lists in this order.
+TEffectModuleState: struct {
+    // `State.Replace`: a changeable module binding, a module `Shared` or
+    // `Cell`, or a cell held in a parameter or local (`held`).
+    writes: [TEffectSpan]{[TEffectSpan]{}},
+    // `State.Read`: a module `^name: ...` binding (including `#Persist`)
+    // or a module-level `Shared`/`Cell` holder.
+    reads: [TEffectSpan]{[TEffectSpan]{}},
 }
 
 // A `#ContextKey` value a `#Memo` function can read (`context.get(key)`):
@@ -55,16 +66,7 @@ TEffectFacts: struct {
     // the value. They are not calls, so they never widen this row; the
     // application's effect list follows them as well as `call_edges`.
     value_edges: [String]{[String]{}},
-    // The state this body writes (`name` and the write's span): a module
-    // changeable binding, a module `Shared` holder or `Cell`, or a cell held in a
-    // parameter or local (`held`). Each write is `State.Replace` in `direct`
-    // and `solved`.
-    module_writes: [TEffectSpan]{[TEffectSpan]{}},
-    // The changeable module state this body reads (`name` and the read's span):
-    // a module `^name: ...` binding (including `#Persist`) or a module-level
-    // `Shared`/`Cell` holder. Each read is `State.Read` in `direct` and
-    // `solved`.
-    module_reads: [TEffectSpan]{[TEffectSpan]{}},
+    module_state: TEffectModuleState{TEffectModuleState{}},
     // For a `#Memo` function, the task context fields it can read
     // (`context.<field>`) and the context keys (`context.get(key)`),
     // JetSema sema_effect_context_reach, in key order: its memo key holds

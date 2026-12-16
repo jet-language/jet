@@ -111,6 +111,7 @@ use jet_foundation.[
     TConstantDef,
     TEffectFacts,
     TEffectLibraryFact,
+    TEffectModuleState,
     TEffectSpan,
     TFuncKind,
     TMethodRef,
@@ -816,10 +817,7 @@ SemaEffectNodeRare: struct {
     // (sema_effect_node_add_erased). One with no bound may touch any module
     // variable.
     erased_calls: [SemaEffectErasedCall]{[SemaEffectErasedCall]{}},
-    // The module state this body writes (TEffectFacts.module_writes).
-    module_writes: [TEffectSpan]{[TEffectSpan]{}},
-    // The changeable module state this body reads (TEffectFacts.module_reads).
-    module_reads: [TEffectSpan]{[TEffectSpan]{}},
+    module_state: TEffectModuleState{TEffectModuleState{}},
     // The comptime inputs this body makes (`embed_file`, `embed_bytes`,
     // `find`, `net.fetch`), by name and call span: the compiler answers them
     // while compiling only (sema_effect_runtime_input_paths).
@@ -2123,7 +2121,7 @@ sema_effect_state_diagnostic: fn(nodes: [SemaEffectNode], path: [Int], leaf: Str
     toucher: nodes[path[path.len() - 1]]
     rare: toucher.rare.copy() ?? SEMA_EFFECT_NODE_NO_RARE
     writes: leaf == SEMA_EFFECT_STATE_REPLACE
-    touch: if writes { rare.module_writes[0].copy() } else { rare.module_reads[0].copy() }
+    touch: if writes { rare.module_state.writes[0].copy() } else { rare.module_state.reads[0].copy() }
     chain: [loop step in path { nodes[step].chain_name.copy() }]
     who: if path.len() == 1 { "`{node.name}`" } else { chain.join(" → ") }
     declared: if node.declared.len() == 0 { "no effects" } else { "`-[{sema_effect_show(node.declared)}]>`" }
@@ -2155,7 +2153,7 @@ sema_effect_state_path: fn(nodes: [SemaEffectNode], solved: [[String]], index: I
     seen[index] = true
     visited.push(index)
     if nodes[index].rare == .Val(rare) {
-        touches: if leaf == SEMA_EFFECT_STATE_REPLACE { rare.module_writes.len() } else { rare.module_reads.len() }
+        touches: if leaf == SEMA_EFFECT_STATE_REPLACE { rare.module_state.writes.len() } else { rare.module_state.reads.len() }
         if touches > 0 { return [Int]{index} }
     }
     loop target in nodes[index].call_targets {
@@ -2176,7 +2174,7 @@ sema_effect_memo_state_diagnostic: fn(nodes: [SemaEffectNode], path: [Int], memo
     node: nodes[path[0]]
     leaf: nodes[path[path.len() - 1]]
     rare: leaf.rare.copy() ?? SEMA_EFFECT_NODE_NO_RARE
-    entry: if is_write { rare.module_writes[0].copy() } else { rare.module_reads[0].copy() }
+    entry: if is_write { rare.module_state.writes[0].copy() } else { rare.module_state.reads[0].copy() }
     chain: [loop step in path { nodes[step].chain_name.copy() }]
     subject: sema_effect_memo_subject(node.name)
     verb: if is_write { "writes" } else { "reads" }
@@ -2245,10 +2243,10 @@ sema_effect_solve_touches: fn(nodes: [SemaEffectNode], callers: [[Int]], extra_c
     ^pending: [SemaEffectPending]{}
     loop (index, node) in nodes {
         rare: node.rare ?? skip
-        loop write in rare.module_writes {
+        loop write in rare.module_state.writes {
             if write.storage { sema_effect_seed_touch(^touches[index], ^pending, raw_words, index, write.name) }
         }
-        loop read in rare.module_reads {
+        loop read in rare.module_state.reads {
             if read.storage { sema_effect_seed_touch(^touches[index], ^pending, raw_words, index, read.name) }
         }
         loop erased in rare.erased_calls {
@@ -2305,7 +2303,7 @@ sema_effect_raw_storage_words: fn(nodes: [SemaEffectNode]) -> NameTable {
     ^plain_written: name_table_sized(8)
     loop node in nodes {
         rare: node.rare ?? skip
-        loop write in rare.module_writes {
+        loop write in rare.module_state.writes {
             if !write.storage { skip }
             if write.in_unsafe {
                 if name_find(unsafe_written, write.name) == None {
@@ -2331,10 +2329,10 @@ sema_effect_raw_storage_words: fn(nodes: [SemaEffectNode]) -> NameTable {
 // `Shared` holders or no module state.
 sema_effect_node_storage_touch: fn(node: SemaEffectNode) -> TEffectSpan? {
     rare: node.rare ?? return None
-    loop write in rare.module_writes {
+    loop write in rare.module_state.writes {
         if write.storage { return Val(write.copy()) }
     }
-    loop read in rare.module_reads {
+    loop read in rare.module_state.reads {
         if read.storage { return Val(read.copy()) }
     }
     None
@@ -2344,10 +2342,10 @@ sema_effect_node_storage_touch: fn(node: SemaEffectNode) -> TEffectSpan? {
 // reads or writes directly.
 sema_effect_node_tracked_storage_touch: fn(node: SemaEffectNode, raw_words: NameTable) -> TEffectSpan? {
     rare: node.rare ?? return None
-    loop write in rare.module_writes {
+    loop write in rare.module_state.writes {
         if write.storage && name_find(raw_words, write.name) == None { return Val(write.copy()) }
     }
-    loop read in rare.module_reads {
+    loop read in rare.module_state.reads {
         if read.storage && name_find(raw_words, read.name) == None { return Val(read.copy()) }
     }
     None
@@ -2357,7 +2355,7 @@ sema_effect_node_tracked_storage_touch: fn(node: SemaEffectNode, raw_words: Name
 // writes directly.
 sema_effect_node_tracked_storage_write: fn(node: SemaEffectNode, raw_words: NameTable) -> TEffectSpan? {
     rare: node.rare ?? return None
-    loop write in rare.module_writes {
+    loop write in rare.module_state.writes {
         if write.storage && name_find(raw_words, write.name) == None { return Val(write.copy()) }
     }
     None
@@ -2407,10 +2405,10 @@ sema_effect_tracked_storage_write_path: fn(nodes: [SemaEffectNode], index: Int, 
 // this node reads or writes directly.
 sema_effect_node_tracked_non_sendable_touch: fn(node: SemaEffectNode, raw_words: NameTable) -> TEffectSpan? {
     rare: node.rare ?? return None
-    loop write in rare.module_writes {
+    loop write in rare.module_state.writes {
         if write.storage && write.non_sendable && name_find(raw_words, write.name) == None { return Val(write.copy()) }
     }
-    loop read in rare.module_reads {
+    loop read in rare.module_state.reads {
         if read.storage && read.non_sendable && name_find(raw_words, read.name) == None { return Val(read.copy()) }
     }
     None
@@ -2443,12 +2441,12 @@ sema_effect_collect_tracked_storage_touches: fn(nodes: [SemaEffectNode], index: 
     seen[index] = true
     visited.push(index)
     if nodes[index].rare == .Val(rare) {
-        loop write in rare.module_writes {
+        loop write in rare.module_state.writes {
             if write.storage && name_find(raw_words, write.name) == None && !writes.contains(write.name) {
                 writes.push(write.name.copy())
             }
         }
-        loop read in rare.module_reads {
+        loop read in rare.module_state.reads {
             if read.storage && name_find(raw_words, read.name) == None && !reads.contains(read.name) {
                 reads.push(read.name.copy())
             }
@@ -2493,11 +2491,11 @@ sema_effect_state_reach_add_node: fn(node: SemaEffectNode, within: Span?, erased
     if !erased_only && node.maximal && within == None { reach.unnamed = true }
     rare: node.rare ?? return
     if !erased_only {
-        loop write in rare.module_writes {
+        loop write in rare.module_state.writes {
             if !sema_effect_span_within(write.span, within) { skip }
             if write.storage { ^_: sema_effect_set_add(^reach.writes, write.name) } else { reach.unnamed = true }
         }
-        loop read in rare.module_reads {
+        loop read in rare.module_state.reads {
             if !sema_effect_span_within(read.span, within) { skip }
             if read.storage { ^_: sema_effect_set_add(^reach.reads, read.name) } else { reach.unnamed = true }
         }
@@ -3270,10 +3268,10 @@ sema_effect_check_storage_concurrency: fn(modules: [SemaGraphModuleResult], inpu
     ^tracked_names: name_table_sized(8)
     loop node in nodes {
         rare: node.rare ?? skip
-        loop write in rare.module_writes {
+        loop write in rare.module_state.writes {
             if write.storage && name_find(raw_words, write.name) == None { ^_: name_intern(^tracked_names, write.name) }
         }
-        loop read in rare.module_reads {
+        loop read in rare.module_state.reads {
             if read.storage && name_find(raw_words, read.name) == None { ^_: name_intern(^tracked_names, read.name) }
         }
     }
@@ -4913,24 +4911,23 @@ sema_effect_node_from_source: fn(type_table: Interner, type_delta: ^[InternerDel
             node.direct_spans.push(TEffectSpan{name: AUTHORITY_RAW_ROOT, span: function.source_span})
         }
     }
-    if function.effects.value_edges.len() > 0 || function.effects.module_writes.len() > 0 || function.effects.module_reads.len() > 0 {
+    if function.effects.value_edges.len() > 0 || function.effects.module_state.writes.len() > 0 || function.effects.module_state.reads.len() > 0 {
         ^rare: SemaEffectNodeRare{}
         loop edge in function.effects.value_edges { sema_effect_set_add(^rare.value_edges, edge) }
-        // copy: the node keeps the writes; the function keeps its effect facts.
-        rare.module_writes = function.effects.module_writes.copy()
-        rare.module_reads = ([loop item in function.effects.module_reads { TEffectSpan{name: item.name.copy(), span: item.span, held: item.held, storage: item.storage, non_sendable: item.non_sendable} }])
+        // The node and the checked function each retain the direct touches.
+        rare.module_state = function.effects.module_state.copy()
         node.rare = Val(rare)
     }
     // Module state is an effect: each read the body makes of changeable
     // module state is `State.Read`, and each write, or write to a cell that
     // may be a module cell, is `State.Replace`, at its site. The solver
     // carries them up every call path like any effect.
-    loop write in function.effects.module_writes {
+    loop write in function.effects.module_state.writes {
         if sema_effect_set_add(^node.direct, SEMA_EFFECT_STATE_REPLACE) {
             node.direct_spans.push(TEffectSpan{name: SEMA_EFFECT_STATE_REPLACE, span: write.span})
         }
     }
-    loop read in function.effects.module_reads {
+    loop read in function.effects.module_state.reads {
         if sema_effect_set_add(^node.direct, SEMA_EFFECT_STATE_READ) {
             node.direct_spans.push(TEffectSpan{name: SEMA_EFFECT_STATE_READ, span: read.span})
         }
@@ -6332,12 +6329,12 @@ sema_effect_retry_policy_single_attempt: fn(tree: BodyTree, policy_expr: Int) ->
 // Adds any `State.Replace` module/shared writes recorded on `lambda` or inside
 // `lambda.source_span` on its enclosing node `host` into `walked`.
 sema_effect_merge_lambda_state_writes: fn(host: SemaEffectNode, lambda: BodyLambda, walked: ^SemaEffectNode) {
-    loop write in lambda.effects.module_writes {
+    loop write in lambda.effects.module_state.writes {
         ^_: sema_effect_set_add(^walked.direct, SEMA_EFFECT_STATE_REPLACE)
         walked.direct_spans.push(TEffectSpan{name: SEMA_EFFECT_STATE_REPLACE, span: write.span})
     }
     if host.rare == .Val(host_rare) {
-        loop write in host_rare.module_writes {
+        loop write in host_rare.module_state.writes {
             if sema_effect_span_contains(lambda.source_span, write.span) {
                 ^_: sema_effect_set_add(^walked.direct, SEMA_EFFECT_STATE_REPLACE)
                 walked.direct_spans.push(TEffectSpan{name: SEMA_EFFECT_STATE_REPLACE, span: write.span})
@@ -10168,8 +10165,10 @@ sema_effect_core_seal_rows: fn(nodes: ^^[SemaEffectNode], solved: [[String]], ta
                 break
             }
             loop name in nodes[at].direct { sema_effect_set_add(^direct, name) }
-            if nodes[at].rare == .Val(rare) && rare.module_writes.len() > 0 { writes = true }
-            if nodes[at].rare == .Val(rare) && rare.module_reads.len() > 0 { reads = true }
+            if nodes[at].rare == .Val(rare) {
+                if rare.module_state.writes.len() > 0 { writes = true }
+                if rare.module_state.reads.len() > 0 { reads = true }
+            }
             loop (position, edge) in nodes[at].call_edges {
                 if edge == "__jet_panic__" {
                     panic_value = true
@@ -10560,7 +10559,7 @@ sema_effect_tfacts: fn(node: SemaEffectNode, solved: [String], touches: [String]
             }
         }
     }
-    TEffectFacts{direct: direct.move(), solved: solved.copy(), call_edges: node.call_edges.copy(), maximal: node.maximal, direct_spans: node.direct_spans.copy(), maximal_span: node.maximal_span.copy(), value_edges: rare.value_edges.copy(), module_writes: rare.module_writes.copy(), module_reads: rare.module_reads.copy(), pass_through_positions: sema_effect_pass_positions(node), library: library, touches: touches.copy(), touches_unknown: unknown > 0, touches_unknown_write: unknown > 1}
+    TEffectFacts{direct: direct.move(), solved: solved.copy(), call_edges: node.call_edges.copy(), maximal: node.maximal, direct_spans: node.direct_spans.copy(), maximal_span: node.maximal_span.copy(), value_edges: rare.value_edges.copy(), module_state: rare.module_state.move(), pass_through_positions: sema_effect_pass_positions(node), library: library, touches: touches.copy(), touches_unknown: unknown > 0, touches_unknown_write: unknown > 1}
 }
 
 // The span is the first entry of the declared effect row, or the function's

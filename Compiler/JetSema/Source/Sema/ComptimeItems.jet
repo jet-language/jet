@@ -4,6 +4,7 @@
 use {
     jet_foundation.[
     AUTHORITY_RAW_ROOT,
+    TEffectModuleState,
     TEffectSpan,
     ast_name_text,
     foundation_parse_type_constraint,
@@ -973,7 +974,7 @@ sema_comptime_body_unfoldable: fn(graph: SemaRegistrationGraph, function: FnBody
     if sema_comptime_tree_reads_phase(function.tree) {
         return Val("it calls {name}, which reads `#phase`, the phase of the copy that runs it")
     }
-    loop read in function.effects.module_reads {
+    loop read in function.effects.module_state.reads {
         if read.storage { return Val("it calls {name}, which reads module state `{read.name}`, which the running program can change") }
     }
     None
@@ -995,12 +996,11 @@ sema_comptime_module_state_touch_in: fn(touches: [TEffectSpan]) -> String? {
     None
 }
 
-// The first changeable module variable (`^name: …`, not prepared while
-// building) in the checked expression's canonical module-state touch facts
-// (`module_reads` / `module_writes`), or None.
-sema_comptime_module_state_touch: fn(reads: [TEffectSpan], writes: [TEffectSpan]) -> String? {
-    if sema_comptime_module_state_touch_in(reads) == .Val(found) { return Val(found) }
-    sema_comptime_module_state_touch_in(writes)
+// Prefer a storage read for the checked expression's diagnostic. A write
+// alone also prevents folding; held cells and shared holders do not count.
+sema_comptime_module_state_touch: fn(state: TEffectModuleState) -> String? {
+    if sema_comptime_module_state_touch_in(state.reads) == .Val(found) { return Val(found) }
+    sema_comptime_module_state_touch_in(state.writes)
 }
 
 // Whether checked tree `tree` reads the task context (a ContextRead or
@@ -1985,7 +1985,7 @@ sema_check_comptime_item_with_tables: fn(active_tables: ASTTables, environment: 
         reachable_function_keys: reachable,
         call_facts: if source.module_value || source.runtime_check { check.context.call_facts.copy() } else { [SemaCallSiteFact]{} },
         effect_call: sema_effect_comptime_call_name(check.context.call_facts, program, check.context),
-        module_state_read: sema_comptime_module_state_touch(check.context.module_reads, check.context.module_writes),
+        module_state_read: sema_comptime_module_state_touch(check.context.module_state),
     }
     SemaComptimeItemCheck{request: Val(request), dependencies: dependencies, waiting_dependencies: waiting, diagnostics: diagnostics.copy(), complete: !sema_check_function_failed(diagnostics, 0, true), type_delta: type_delta.move()}
 }
