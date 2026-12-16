@@ -647,9 +647,9 @@ render_test_messages: fn(registry: [DiagnosticRegistryRow]) -> String GeneratorE
     }
     loop literal in test_key_literals() {
         bytes: literal.text.bytes()
-        source = "{source}test_key_{literal.name}: fn() -> I64 {{\n    text: test_text_new(I64{{{bytes.len()}}})\n    data: trap_word(text)\n"
+        source = "{source}test_key_{literal.name}: fn() -> I64 {{\n    text: test_text_new(I64{{{bytes.len()}}})\n    payload_addr: trap_word(text)\n"
         loop index in 0..<bytes.len() {
-            source = "{source}    trap_put(wrapping(data + I64{{{index}}}), I64{{{Int{bytes[index]}}}})\n"
+            source = "{source}    trap_put(wrapping(payload_addr + I64{{{index}}}), I64{{{Int{bytes[index]}}}})\n"
         }
         source = "{source}    text\n}}\n\n"
     }
@@ -660,9 +660,9 @@ render_test_messages: fn(registry: [DiagnosticRegistryRow]) -> String GeneratorE
     names: test_scope_name_appender(registry) !! return Err(err)
     source = "{source}{names}"
     ordinary: TEST_ORDINARY_FAILURE.bytes()
-    source = "{source}test_scope_ordinary: fn(text: I64) -> Bool {{\n    if (text == I64{{0}}) {{ return false }}\n    if (rt_text_len(text) != I64{{{ordinary.len()}}}) {{ return false }}\n    data: rt_text_data(text)\n"
+    source = "{source}test_scope_ordinary: fn(text: I64) -> Bool {{\n    if (text == I64{{0}}) {{ return false }}\n    if (rt_text_len(text) != I64{{{ordinary.len()}}}) {{ return false }}\n    payload_addr: rt_text_data(text)\n"
     loop index in 0..<ordinary.len() {
-        source = "{source}    if (trap_byte(wrapping(data + I64{{{index}}})) != I64{{{Int{ordinary[index]}}}}) {{ return false }}\n"
+        source = "{source}    if (trap_byte(wrapping(payload_addr + I64{{{index}}})) != I64{{{Int{ordinary[index]}}}}) {{ return false }}\n"
     }
     Ok("{source}    true\n}}\n")
 }
@@ -1164,6 +1164,8 @@ RuntimeSource: struct {
 RuntimeExport: struct {
     name: String,
     lifecycle: String,
+    arity: Int,
+    answer: String,
 }
 
 ParsedExports: struct {
@@ -1350,7 +1352,7 @@ has_mask: fn(code: [U8], from: Int, to: Int, name: String, mask: Int) -> Bool {
 // The reviewed-mask problems of export `head` in `source`: each listed I64
 // parameter must be masked in the export's body (comments and literals are not
 // evidence).
-masked_parameter_problems: fn(source: String, head: ExportHead, path: String) -> [String] {
+masked_parameter_problems: fn(source: String, head: ExportHead, parameters: [String], path: String) -> [String] {
     ^problems: [String]{}
     ^rows: [MaskedParameter]{}
     loop row in masked_word_parameters() {
@@ -1369,7 +1371,6 @@ masked_parameter_problems: fn(source: String, head: ExportHead, path: String) ->
         problems.push("{path}: unterminated masked export {head.name}")
         return problems
     }
-    parameters: signature_parameters(head.signature.trim())
     loop row in rows {
         if row.index >= parameters.len() { skip }
         name: i64_parameter_name(parameters[row.index])
@@ -1408,13 +1409,19 @@ runtime_exports: fn(source: String, path: String) -> ParsedExports {
                         }
                     }
                     signature: head.signature.trim()
-                    if !signature.starts_with("(") || !signature.contains(")") {
+                    tail: (field_after(signature, ")") ?? "").trim()
+                    if !signature.starts_with("(") || !signature.contains(")") || (tail != "" && !tail.starts_with("->")) {
                         problems.push("unparsed runtime #Export(c) {head.name} signature in {path}")
                     }
-                    loop problem in masked_parameter_problems(source, head, path) {
+                    parameters: signature_parameters(signature)
+                    answer: if tail == "" { "Unit" } else { tail.remove_prefix("->").trim() }
+                    if head.name.ends_with("_into") && answer == "Unit" && (parameters.len() == 0 || i64_parameter_name(parameters[0]) == "") {
+                        problems.push("{path}: {head.name} needs a leading I64 output address")
+                    }
+                    loop problem in masked_parameter_problems(source, head, parameters, path) {
                         problems.push(problem)
                     }
-                    exports.push(RuntimeExport{name: head.name.copy(), lifecycle: lifecycle})
+                    exports.push(RuntimeExport{name: head.name.copy(), lifecycle: lifecycle, arity: parameters.len(), answer: answer.copy()})
                 }
                 .None -> {}
             }
@@ -2027,31 +2034,43 @@ group_end: fn(code: [U8], from: Int, limit: Int, open: Int, close: Int) -> Int {
     at
 }
 
-// Every #Export(c) symbol of `sources`, sorted: the runtime's C export
-// table. Every unreadable source and repeated export is reported at once.
-runtime_c_export_names: fn(sources: [RuntimeSource]) -> [String] GeneratorError! {
+// Keep each C signature with its symbol through sorting so the literal ABI
+// table and the export name index cannot disagree about a row number.
+runtime_c_exports: fn(sources: [RuntimeSource]) -> [RuntimeExport] GeneratorError! {
     ^problems: [String]{}
-    ^names: [String]{}
+    ^exports: [RuntimeExport]{}
     loop source in sources {
         if code_only(source.text) == {
             .Ok(text) -> {
                 parsed: runtime_exports(text, source.path)
                 loop problem in parsed.problems { problems.push(problem) }
-                loop export in parsed.exports {
-                    if names.contains(export.name) {
-                        problems.push("duplicate runtime #Export(c) {export.name}")
-                    } else { names.push(export.name.copy()) }
+                loop export in parsed.exports.move() {
+                    if export.answer == {
+                        "Unit" | "Bool" | "I64" -> {}
+                        "Float" | "U32" | "U64" -> {
+                            if export.name.ends_with("_into") {
+                                problems.push("{source.path}: unsupported _into result {export.answer} for {export.name}")
+                            }
+                        }
+                        else -> problems.push("{source.path}: unsupported C result {export.answer} for {export.name}")
+                    }
+                    exports.push(export)
                 }
             }
             .Err(error) -> problems.push("{source.path}: {error.message}")
         }
     }
+    exports.sort_by(fn(left: RuntimeExport, right: RuntimeExport) { left.name <=> right.name })
+    loop (index, export) in exports {
+        if index > 0 && exports[index - 1].name == export.name {
+            problems.push("duplicate runtime #Export(c) {export.name}")
+        }
+    }
     if problems.len() > 0 { return Err(generator_fail(problems.join("\n"))) }
-    names.sort()
-    Ok(names)
+    Ok(exports)
 }
 
-render_c_exports: fn(exports: [String]) -> String {
+render_c_exports: fn(exports: [RuntimeExport]) -> String {
     ^lines: [String]{
         "// Generated by Tools/Agent/RuntimeGenerators.jet; do not edit.",
         COMMITTED_NOTE,
@@ -2059,7 +2078,18 @@ render_c_exports: fn(exports: [String]) -> String {
         "// The symbols land as literal data: no compile-time execution host is needed.",
         "RUNTIME_C_EXPORTS: #run {{ [String]{{",
     }
-    loop symbol in exports { lines.push("    \"{symbol}\",") }
+    loop export in exports { lines.push("    \"{export.name}\",") }
+    lines.push("}} }}")
+    lines.push("")
+    lines.push("RuntimeCResult: enum {{ Unit, Bool, I64, Float, U32, U64 }}")
+    lines.push("")
+    lines.push("RuntimeCExportABI: struct {{ arity: Int, answer: RuntimeCResult }}")
+    lines.push("")
+    lines.push("// C parameter counts and direct results, indexed by RUNTIME_C_EXPORTS.")
+    lines.push("RUNTIME_C_EXPORT_ABIS: #run {{ [RuntimeCExportABI]{{")
+    loop export in exports {
+        lines.push("    RuntimeCExportABI{{arity: {export.arity}, answer: RuntimeCResult.{export.answer}}},")
+    }
     tail: [String]{"}} }}", "", "runtime_c_export: fn(symbol: String) -> Bool {{", "    loop candidate in RUNTIME_C_EXPORTS {{", "        if candidate == symbol {{ return true }}", "    }}", "    false", "}}"}
     loop line in tail { lines.push(line) }
     "{lines.join("\n")}\n"
@@ -2077,15 +2107,35 @@ read_c_exports: fn() -[FS]> String GeneratorError! {
         text: files.read("{RUNTIME_SOURCE_DIRECTORY}/{name}") !! return Err(generator_fail("cannot read {RUNTIME_SOURCE_DIRECTORY}/{name}: {err:Debug}"))
         sources.push(RuntimeSource{path: name, text: text})
     }
-    exports: runtime_c_export_names(sources) !! return Err(err)
+    exports: runtime_c_exports(sources) !! return Err(err)
     Ok(render_c_exports(exports))
 }
 
-#Test("the C export table is every #Export(c) symbol, sorted, as literal data") {
-    source: "#Export(c) stopped: fn() {{ helper() }}\n// #Export(c) commented: fn() {{}}\nnote: \"#Export(c) quoted: fn() {{}}\"\n#Export(c)\nplain: fn() {{}}"
-    exports: runtime_c_export_names([RuntimeSource]{RuntimeSource{path: "Fixture.jet", text: source}}) !! panic("the export table failed: {err.message}")
-    expected: "// Generated by Tools/Agent/RuntimeGenerators.jet; do not edit.\n{COMMITTED_NOTE}\n// Every #Export(c) function of JetRuntime/Source/*.jet: the runtime's C export table.\n// The symbols land as literal data: no compile-time execution host is needed.\nRUNTIME_C_EXPORTS: #run {{ [String]{{\n    \"plain\",\n    \"stopped\",\n}} }}\n\nruntime_c_export: fn(symbol: String) -> Bool {{\n    loop candidate in RUNTIME_C_EXPORTS {{\n        if candidate == symbol {{ return true }}\n    }}\n    false\n}}\n"
+#Test("the C export table is every #Export(c) symbol and its ABI, sorted, as literal data") {
+    source: "#Export(c) stopped: fn() {{ helper() }}\n// #Export(c) commented: fn() {{}}\nnote: \"#Export(c) quoted: fn() {{}}\"\n#Export(c)\nplain: fn(x: I64) -> I64 {{ x }}"
+    exports: runtime_c_exports([RuntimeSource]{RuntimeSource{path: "Fixture.jet", text: source}}) !! panic("the export table failed: {err.message}")
+    expected: "// Generated by Tools/Agent/RuntimeGenerators.jet; do not edit.\n{COMMITTED_NOTE}\n// Every #Export(c) function of JetRuntime/Source/*.jet: the runtime's C export table.\n// The symbols land as literal data: no compile-time execution host is needed.\nRUNTIME_C_EXPORTS: #run {{ [String]{{\n    \"plain\",\n    \"stopped\",\n}} }}\n\nRuntimeCResult: enum {{ Unit, Bool, I64, Float, U32, U64 }}\n\nRuntimeCExportABI: struct {{ arity: Int, answer: RuntimeCResult }}\n\n// C parameter counts and direct results, indexed by RUNTIME_C_EXPORTS.\nRUNTIME_C_EXPORT_ABIS: #run {{ [RuntimeCExportABI]{{\n    RuntimeCExportABI{{arity: 1, answer: RuntimeCResult.I64}},\n    RuntimeCExportABI{{arity: 0, answer: RuntimeCResult.Unit}},\n}} }}\n\nruntime_c_export: fn(symbol: String) -> Bool {{\n    loop candidate in RUNTIME_C_EXPORTS {{\n        if candidate == symbol {{ return true }}\n    }}\n    false\n}}\n"
     assert_eq(render_c_exports(exports), expected)
+}
+
+#Test("C export signatures stay paired with sorted symbols across comments and line breaks") {
+    source: "#Export(c)\nplain_into: fn(out: I64) -> Unit {{}}\n#Export(c) flag_into: fn(\n    out: I64, /* , */\n    value: I64,\n) -> Bool {{ true }}\n#Export(c) read_into: fn(channel: I64, out: I64, count: I64)\n    -> I64 {{ count }}"
+    exports: runtime_c_exports([RuntimeSource]{RuntimeSource{path: "Fixture.jet", text: source}}) !! panic("the export table failed: {err.message}")
+    assert_eq([loop row in exports { row.name.copy() }], [String]{"flag_into", "plain_into", "read_into"})
+    assert_eq([loop row in exports { row.arity }], [Int]{2, 1, 3})
+    assert_eq([loop row in exports { row.answer.copy() }], [String]{"Bool", "Unit", "I64"})
+}
+
+#Test("an _into writer needs an address and an unknown answer cannot default to a word") {
+    source: "#Export(c) empty_into: fn() {{}}\n#Export(c) narrow_into: fn(out: U8) -> Unit {{}}\n#Export(c) bad_into: fn(out: I64) -> Float {{ 0.0 }}"
+    if runtime_c_exports([RuntimeSource]{RuntimeSource{path: "Bad.jet", text: source}}) == {
+        .Ok(_) -> { assert(false) }
+        .Err(error) -> {
+            assert(error.message.contains("empty_into needs a leading I64 output address"))
+            assert(error.message.contains("narrow_into needs a leading I64 output address"))
+            assert(error.message.contains("unsupported _into result Float for bad_into"))
+        }
+    }
 }
 
 #Test("an unreadable runtime source or a repeated export fails the whole table") {
@@ -2094,7 +2144,7 @@ read_c_exports: fn() -[FS]> String GeneratorError! {
         RuntimeSource{path: "One.jet", text: "#Export(c) twice: fn() {{}}"},
         RuntimeSource{path: "Two.jet", text: "#Export(c) twice: fn() {{}}"},
     }
-    if runtime_c_export_names(sources) == {
+    if runtime_c_exports(sources) == {
         .Ok(_) -> { assert(false) }
         .Err(error) -> {
             assert(error.message.contains("Broken.jet: unclosed runtime source comment"))
