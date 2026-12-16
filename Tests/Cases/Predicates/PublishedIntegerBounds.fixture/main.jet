@@ -1,0 +1,39 @@
+use {
+    core.encoding.json
+    core.predicate
+}
+
+#Check(.serial >= 9007199254740992 && .serial <= 9007199254740995, "issued serial")
+Ticket: struct {
+    serial: Int(9007199254740993..9007199254740996),
+}
+
+#[Pre(value >= 9007199254740993 && value <= 9007199254740995, "issued serial"), Post(result == value, "serial unchanged")]
+issued: fn(value: Int) -> Int { value }
+
+read_ticket: fn(n: Int) {
+    if json.decode<Ticket>("{{\"serial\":{n}}}") == {
+        .Ok(ticket) -> print("accepted {issued(ticket.serial)}")
+        .Err(_) -> print("rejected {n}")
+    }
+}
+
+run: fn() {
+    rules: Ticket.reflect().predicates()
+    loop rule in rules {
+        facts: predicate.linear_facts(rule.expr)
+        print("facts {facts[0].constant}..{facts[1].constant}")
+    }
+    domain: predicate.int_domain(rules, "serial", Int.MIN, Int.MAX)
+    print("domain {domain.low}..{domain.high}")
+    schema: predicate.json_schema_field(rules, "serial")
+    reversed: [predicate.PredicateInfo]{rules[1].copy(), rules[0].copy()}
+    other: predicate.json_schema_field(reversed, "serial")
+    lower: "\"minimum\":{domain.low},"
+    upper: "\"maximum\":{domain.high},"
+    print("schema matches: {schema.contains(lower) && schema.contains(upper) && other.contains(lower) && other.contains(upper)}")
+    read_ticket(9007199254740992)
+    read_ticket(9007199254740993)
+    read_ticket(9007199254740995)
+    read_ticket(9007199254740996)
+}

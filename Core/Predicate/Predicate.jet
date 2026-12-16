@@ -1072,7 +1072,7 @@ priv predicate_sql_inline: fn(condition: String, values: [String]) -> String {
 /// ```
 json_schema_field: fn(rules: [PredicateInfo], field: String, list_items: Bool{false}) -> String {
     ^keys: [String]{}
-    ^by_key: [String:{num: Float, text: String}]{}
+    ^by_key: [String:PredicateJSONBound]{}
     ^patterns: [String]{}
     ^lookaheads: [String]{}
     ^checks: [String]{}
@@ -1089,7 +1089,7 @@ json_schema_field: fn(rules: [PredicateInfo], field: String, list_items: Bool{fa
     ^members: [String]{}
     loop key in keys {
         if by_key.get(key) == .Val(entry) {
-            members.push("\"{key}\":{entry.text}")
+            members.push("\"{key}\":{entry.text()}")
         }
     }
     if patterns.len() == 1 {
@@ -1110,17 +1110,69 @@ json_schema_field: fn(rules: [PredicateInfo], field: String, list_items: Bool{fa
 /// ```
 json_schema_object: fn(rules: [PredicateInfo]) -> String { json_schema_field(rules, "") }
 
-priv predicate_json_put_bound: fn(keys: ^[String], by_key: ^[String:{num: Float, text: String}], key: String, num: Float, text: String, keep_max: Bool) {
-    if by_key.get(key) == .Val(existing) {
-        replace: if keep_max { num > existing.num } else { num < existing.num }
-        if replace { by_key[key] = {num: num, text: text} }
-        return
+// Keep integer bounds as Int all the way to the wire. Adjacent endpoints
+// above 2^53 can be the same Float, even when their intersection is empty.
+priv PredicateJSONBound: enum {
+    Integer(Int),
+    Real(Float),
+
+    text: fn(self) -> String {
+        if self == {
+            .Integer(n) -> "{n}"
+            .Real(n) -> "{n}"
+        }
     }
-    keys.push(key.copy())
-    by_key[key] = {num: num, text: text}
+
+    order: fn(self, other: PredicateJSONBound) -> Int {
+        if self == {
+            .Integer(a) -> if other == {
+                .Integer(b) -> if a < b { -1 } else if a > b { 1 } else { 0 }
+                .Real(b) -> predicate_json_int_real(a, b)
+            }
+            .Real(a) -> if other == {
+                .Integer(b) -> 0 - predicate_json_int_real(b, a)
+                .Real(b) -> if a < b { -1 } else if a > b { 1 } else { 0 }
+            }
+        }
+    }
 }
 
-priv predicate_json_keyword: fn(expr: PredicateExpr, index: Int, field: String, list_items: Bool, keys: ^[String], by_key: ^[String:{num: Float, text: String}], patterns: ^[String], lookaheads: ^[String]) {
+priv predicate_json_int_real: fn(n: Int, real: Float) -> Int {
+    // Within the consecutive-integer interval, compare as Float only if
+    // both operands fit it. Larger finite Floats are whole: extract their
+    // significand before converting, since Int{real} has a word-size limit.
+    limit: 9007199254740992
+    edge: Float{limit}
+    if real >= -edge && real <= edge {
+        if n < -limit { return -1 }
+        if n > limit { return 1 }
+        value: Float{n}
+        return if value < real { -1 } else if value > real { 1 } else { 0 }
+    }
+    ^scaled: real
+    ^shift: 0
+    loop scaled < -edge || scaled > edge {
+        half: scaled * 0.5
+        if half == scaled { return if real < 0.0 { 1 } else { -1 } }
+        scaled = half
+        shift += 1
+    }
+    whole: Int{scaled} * (1 << shift)
+    if n < whole { -1 } else if n > whole { 1 } else { 0 }
+}
+
+priv predicate_json_put_bound: fn(keys: ^[String], by_key: ^[String:PredicateJSONBound], key: String, bound: PredicateJSONBound, keep_max: Bool) {
+    if by_key.get(key) == .Val(existing) {
+        order: bound.order(existing)
+        if (keep_max && order <= 0) || (!keep_max && order >= 0) { return }
+    } else {
+        keys.push(key.copy())
+    }
+    // A single bound can supply both endpoints of an equality.
+    by_key[key] = bound.copy()
+}
+
+priv predicate_json_keyword: fn(expr: PredicateExpr, index: Int, field: String, list_items: Bool, keys: ^[String], by_key: ^[String:PredicateJSONBound], patterns: ^[String], lookaheads: ^[String]) {
     node: expr.nodes[index]
     if node.kind == .StartsWith || node.kind == .EndsWith || node.kind == .Contains {
         base: expr.nodes[node.left]
@@ -1153,25 +1205,26 @@ priv predicate_json_keyword: fn(expr: PredicateExpr, index: Int, field: String, 
         op = predicate_flip(op)
     }
     if bound.kind != .Int && bound.kind != .Float { return }
-    number: if bound.kind == .Int { "{bound.int}" } else { "{bound.float}" }
-    numeric_val: if bound.kind == .Int { Float{bound.int} } else { bound.float }
     if subject.kind == .Path && subject.text == field {
+        number: if bound.kind == .Int { PredicateJSONBound.Integer(bound.int) } else { PredicateJSONBound.Real(bound.float) }
         if op == {
-            ">=" -> predicate_json_put_bound(^keys, ^by_key, "minimum", numeric_val, number, true)
-            ">" -> predicate_json_put_bound(^keys, ^by_key, "exclusiveMinimum", numeric_val, number, true)
-            "<=" -> predicate_json_put_bound(^keys, ^by_key, "maximum", numeric_val, number, false)
-            "<" -> predicate_json_put_bound(^keys, ^by_key, "exclusiveMaximum", numeric_val, number, false)
+            ">=" -> predicate_json_put_bound(^keys, ^by_key, "minimum", number, true)
+            ">" -> predicate_json_put_bound(^keys, ^by_key, "exclusiveMinimum", number, true)
+            "<=" -> predicate_json_put_bound(^keys, ^by_key, "maximum", number, false)
+            "<" -> predicate_json_put_bound(^keys, ^by_key, "exclusiveMaximum", number, false)
             "==" -> {
                 if by_key.get("const") == .Val(existing) {
-                    if existing.num != numeric_val {
-                        predicate_json_put_bound(^keys, ^by_key, "minimum", existing.num, existing.text.copy(), true)
-                        predicate_json_put_bound(^keys, ^by_key, "maximum", existing.num, existing.text.copy(), false)
-                        predicate_json_put_bound(^keys, ^by_key, "minimum", numeric_val, number.copy(), true)
-                        predicate_json_put_bound(^keys, ^by_key, "maximum", numeric_val, number, false)
+                    if existing.order(number) != 0 {
+                        predicate_json_put_bound(^keys, ^by_key, "minimum", existing, true)
+                        predicate_json_put_bound(^keys, ^by_key, "maximum", existing, false)
+                        predicate_json_put_bound(^keys, ^by_key, "minimum", number, true)
+                        predicate_json_put_bound(^keys, ^by_key, "maximum", number, false)
                         ^_: by_key.remove("const")
                     }
-                } else {
-                    predicate_json_put_bound(^keys, ^by_key, "const", numeric_val, number, true)
+                } else if !keys.contains("const") {
+                    // Once conflicting constants made an empty interval,
+                    // another equality cannot restore a single constant.
+                    predicate_json_put_bound(^keys, ^by_key, "const", number, true)
                 }
             }
             else -> {}
@@ -1189,19 +1242,19 @@ priv predicate_json_keyword: fn(expr: PredicateExpr, index: Int, field: String, 
         if op == {
             "<=" -> {
                 if count < 0 {
-                    predicate_json_put_bound(^keys, ^by_key, min_key, Float{1}, "1", true)
-                    predicate_json_put_bound(^keys, ^by_key, max_key, Float{0}, "0", false)
+                    predicate_json_put_bound(^keys, ^by_key, min_key, .Integer(1), true)
+                    predicate_json_put_bound(^keys, ^by_key, max_key, .Integer(0), false)
                 } else {
-                    predicate_json_put_bound(^keys, ^by_key, max_key, Float{count}, "{count}", false)
+                    predicate_json_put_bound(^keys, ^by_key, max_key, .Integer(count), false)
                 }
             }
             "<" -> {
                 hi: count - 1
                 if hi < 0 {
-                    predicate_json_put_bound(^keys, ^by_key, min_key, Float{1}, "1", true)
-                    predicate_json_put_bound(^keys, ^by_key, max_key, Float{0}, "0", false)
+                    predicate_json_put_bound(^keys, ^by_key, min_key, .Integer(1), true)
+                    predicate_json_put_bound(^keys, ^by_key, max_key, .Integer(0), false)
                 } else {
-                    predicate_json_put_bound(^keys, ^by_key, max_key, Float{hi}, "{hi}", false)
+                    predicate_json_put_bound(^keys, ^by_key, max_key, .Integer(hi), false)
                 }
             }
             ">=" -> {
@@ -1210,7 +1263,7 @@ priv predicate_json_keyword: fn(expr: PredicateExpr, index: Int, field: String, 
                     list_items -> count
                     else -> (count + 3) /% 4
                 }
-                predicate_json_put_bound(^keys, ^by_key, min_key, Float{lo}, "{lo}", true)
+                predicate_json_put_bound(^keys, ^by_key, min_key, .Integer(lo), true)
             }
             ">" -> {
                 lo: if {
@@ -1218,20 +1271,20 @@ priv predicate_json_keyword: fn(expr: PredicateExpr, index: Int, field: String, 
                     list_items -> count + 1
                     else -> (count + 4) /% 4
                 }
-                predicate_json_put_bound(^keys, ^by_key, min_key, Float{lo}, "{lo}", true)
+                predicate_json_put_bound(^keys, ^by_key, min_key, .Integer(lo), true)
             }
             "==" -> {
                 if count < 0 {
-                    predicate_json_put_bound(^keys, ^by_key, min_key, Float{1}, "1", true)
-                    predicate_json_put_bound(^keys, ^by_key, max_key, Float{0}, "0", false)
+                    predicate_json_put_bound(^keys, ^by_key, min_key, .Integer(1), true)
+                    predicate_json_put_bound(^keys, ^by_key, max_key, .Integer(0), false)
                 } else {
                     lo: if {
                         count <= 0 -> 0
                         list_items -> count
                         else -> (count + 3) /% 4
                     }
-                    predicate_json_put_bound(^keys, ^by_key, min_key, Float{lo}, "{lo}", true)
-                    predicate_json_put_bound(^keys, ^by_key, max_key, Float{count}, "{count}", false)
+                    predicate_json_put_bound(^keys, ^by_key, min_key, .Integer(lo), true)
+                    predicate_json_put_bound(^keys, ^by_key, max_key, .Integer(count), false)
                 }
             }
             else -> {}
@@ -1769,6 +1822,21 @@ priv predicate_bounds: fn(facts: [PredicateLinear], path: String) -> {low: Int?,
     assert_eq(json_schema_field(rules, "age"), "\"minimum\":18,\"exclusiveMaximum\":150,\"x-jet-checks\":[{{\"source\":\".age >= 18 && .age < 150\",\"message\":\"an adult\"}}]")
     assert_eq(json_schema_field(rules, "code"), "\"maxLength\":8,\"minLength\":2,\"pattern\":\"^A-\",\"x-jet-checks\":[{{\"source\":\".code.len() <= 8 && .code.len() >= 5 && .code.starts_with(\\\"A-\\\")\",\"message\":\"short code\"}}]")
     assert_eq(json_schema_object(rules), "\"x-jet-checks\":[{{\"source\":\".end > .start\",\"message\":\"ends after it starts\"}}]")
+}
+
+#Test("schema intersections keep adjacent integers distinct across numeric keywords") {
+    rules: [PredicateInfo]{
+        PredicateInfo.of(.Check, "", "", "negative", ".x < -9007199254740992 && .x < -9007199254740993"),
+        PredicateInfo.of(.Check, "", "", "empty", ".y == 9007199254740992 && .y == 9007199254740993 && .y == 1"),
+        PredicateInfo.of(.Check, "", "", "mixed", ".z >= 9007199254740992.0 && .z >= 9007199254740993 && .z <= 1 && .z <= 0.5"),
+        PredicateInfo.of(.Check, "", "", "items", ".items.len() >= 9007199254740992 && .items.len() >= 9007199254740993"),
+        PredicateInfo.of(.Check, "", "", "wide", ".wide > 18446744073709551616.0 && .wide > 18446744073709551617"),
+    }
+    assert_eq(json_schema_field(rules, "x"), "\"exclusiveMaximum\":-9007199254740993")
+    assert_eq(json_schema_field(rules, "y"), "\"minimum\":9007199254740993,\"maximum\":9007199254740992")
+    assert_eq(json_schema_field(rules, "z"), "\"minimum\":9007199254740993,\"maximum\":0.5")
+    assert_eq(json_schema_field(rules, "items", list_items: true), "\"minItems\":9007199254740993")
+    assert_eq(json_schema_field(rules, "wide"), "\"exclusiveMinimum\":18446744073709551617")
 }
 
 #Test("schema lines, testgen domains and linear facts read the same rule") {
