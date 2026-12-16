@@ -1,5 +1,5 @@
 // Extended runtime leak witness: foreign handle lifecycle tracking, Shared
-// ownership cycle detection, and user `#Unsafe` allocation provenance.
+// ownership cycle detection, and user `#Raw` allocation provenance.
 //
 // Release builds carry zero tracking overhead: every registration hook checks
 // `leak_witness_active()` and returns immediately without mapping any memory.
@@ -7,9 +7,9 @@
 // private `mmap` regions (`alloc_map_try`) outside the tracked heap so the
 // witness never perturbs live block counts or allocates while holding locks.
 //
-// `#Unsafe` provenance reads the active user gate stored by
+// `#Raw` provenance reads the active user gate stored by
 // `jet_rt_sentry_scope_enter` (`thread_base() + 128..168`). Runtime-internal
-// `#Unsafe` blocks do not enter a user sentry gate, so ordinary safe-Jet code
+// `#Raw` blocks do not enter a user sentry gate, so ordinary safe-Jet code
 // calling into the runtime always records safe provenance.
 
 // Foreign handle kinds recorded in the handle lifecycle table.
@@ -81,7 +81,7 @@ priv leak_witness_state: fn() -> I64 {
     page: alloc_map_try(I64{4096})
     if (page == I64{0}) { return I64{0} }
     thread_zero(page, I64{4096})
-    #Unsafe("one-time publication of lazily mapped witness state page") {
+    #Raw("one-time publication of lazily mapped witness state page") {
         if (leak_witness_root == I64{0}) {
             leak_witness_root = page
             return page
@@ -133,10 +133,10 @@ priv leak_witness_capture_frames: fn(out: I64, count: I64) {
 }
 
 // ---------------------------------------------------------------------------
-// #Unsafe provenance tracking
+// #Raw provenance tracking
 // ---------------------------------------------------------------------------
 
-// Returns 1 when a user `#Unsafe("audit")` sentry gate is active on this
+// Returns 1 when a user `#Raw("audit")` sentry gate is active on this
 // thread, 0 for safe user code (even while executing inside runtime code).
 #Export(c) jet_rt_leak_unsafe_active: fn() -> I64 {
     base: thread_base()
@@ -160,7 +160,7 @@ priv leak_prov_hash: fn(block: I64) -> I64 {
     h & wrapping(LEAK_PROV_CAP - I64{1})
 }
 
-// Records `#Unsafe` gate provenance for `block` when a user `#Unsafe` gate is
+// Records `#Raw` gate provenance for `block` when a user `#Raw` gate is
 // active on the current thread. Safe allocations take the fast path and record
 // nothing.
 #Export(c) jet_rt_leak_provenance_record: fn(block: I64) {
@@ -231,7 +231,7 @@ priv leak_prov_hash: fn(block: I64) -> I64 {
     sync_mutex_unlock(lock)
 }
 
-// Removes `#Unsafe` provenance when `block` is freed.
+// Removes `#Raw` provenance when `block` is freed.
 #Export(c) jet_rt_leak_provenance_clear: fn(block: I64) {
     root: leak_witness_root
     if (block == I64{0} || root == I64{0}) { return }
@@ -317,7 +317,7 @@ leak_witness_report_provenance: fn(block: I64) {
         line: rt_text_word(wrapping(entry + I64{24}))
         reason: rt_text_word(wrapping(entry + I64{32}))
         reason_len: rt_text_word(wrapping(entry + I64{40}))
-        alloc_check_say(rt_static_text("    [from #Unsafe at "))
+        alloc_check_say(rt_static_text("    [from #Raw at "))
         if (file != I64{0} && file_len > I64{0}) {
             alloc_check_write(file, file_len)
         } else {
@@ -348,7 +348,7 @@ leak_witness_format_provenance: fn(block: I64, buf: I64, cap: I64, used: I64) ->
         line: rt_text_word(wrapping(entry + I64{24}))
         reason: rt_text_word(wrapping(entry + I64{32}))
         reason_len: rt_text_word(wrapping(entry + I64{40}))
-        out = alloc_check_buf_text(buf, cap, out, rt_static_text(" [from #Unsafe at "))
+        out = alloc_check_buf_text(buf, cap, out, rt_static_text(" [from #Raw at "))
         if (file != I64{0} && file_len > I64{0}) {
             out = alloc_check_buf_bytes(buf, cap, out, file, file_len)
         } else {
@@ -393,7 +393,7 @@ priv leak_handle_kind_text: fn(kind: I64) -> I64 {
 
 // Registers a live foreign/OS handle (`handle_id` + `kind`) and optional owning
 // heap block (`owner_block`, 0 if standalone) along with its creation call
-// chain and user `#Unsafe` provenance.
+// chain and user `#Raw` provenance.
 #Export(c) jet_rt_leak_handle_register: fn(handle_id: I64, kind: I64, owner_block: I64) {
     if (!leak_witness_active()) { return }
     root: leak_witness_state()
@@ -484,7 +484,7 @@ priv leak_handle_kind_text: fn(kind: I64) -> I64 {
 }
 
 // Count of currently live unreleased safe foreign handles (excludes handles
-// opened inside user `#Unsafe` gates or already reported in an earlier test).
+// opened inside user `#Raw` gates or already reported in an earlier test).
 #Export(c) jet_rt_leak_handle_live_count: fn() -> I64 {
     root: leak_witness_root
     if (root == I64{0}) { return I64{0} }
@@ -507,7 +507,7 @@ priv leak_handle_kind_text: fn(kind: I64) -> I64 {
     count
 }
 
-// Count of currently live unreleased handles with user `#Unsafe` provenance.
+// Count of currently live unreleased handles with user `#Raw` provenance.
 #Export(c) jet_rt_leak_handle_unsafe_count: fn() -> I64 {
     root: leak_witness_root
     if (root == I64{0}) { return I64{0} }
@@ -566,7 +566,7 @@ leak_witness_report_handles: fn(image: I64, bias: I64) {
                         ufile: rt_text_word(wrapping(entry + I64{40}))
                         ufile_len: rt_text_word(wrapping(entry + I64{48}))
                         uline: rt_text_word(wrapping(entry + I64{56}))
-                        alloc_check_say(rt_static_text(" [from #Unsafe at "))
+                        alloc_check_say(rt_static_text(" [from #Raw at "))
                         if (ufile != I64{0} && ufile_len > I64{0}) {
                             alloc_check_write(ufile, ufile_len)
                         } else {
@@ -630,7 +630,7 @@ leak_witness_format_handles: fn(image: I64, bias: I64, buf: I64, cap: I64, used:
                             ufile: rt_text_word(wrapping(entry + I64{40}))
                             ufile_len: rt_text_word(wrapping(entry + I64{48}))
                             uline: rt_text_word(wrapping(entry + I64{56}))
-                            out = alloc_check_buf_text(buf, cap, out, rt_static_text(" [from #Unsafe at "))
+                            out = alloc_check_buf_text(buf, cap, out, rt_static_text(" [from #Raw at "))
                             if (ufile != I64{0} && ufile_len > I64{0}) {
                                 out = alloc_check_buf_bytes(buf, cap, out, ufile, ufile_len)
                             } else {
@@ -675,7 +675,7 @@ priv leak_shared_table: fn(root: I64) -> I64 {
 }
 
 // Registers a live `Shared` cell (`Cell104`) with its creation call chain and
-// `#Unsafe` provenance.
+// `#Raw` provenance.
 #Export(c) jet_rt_leak_shared_register: fn(cell: I64) {
     if (cell == I64{0} || !leak_witness_active()) { return }
     root: leak_witness_state()
@@ -1018,7 +1018,7 @@ priv leak_witness_find_shared_cycles: fn(sorted: I64, count: I64, out_buf: I64, 
 }
 
 // Prints every detected `Shared` ownership cycle to stderr with cell strong
-// counts, `#Unsafe` provenance (if any), and allocating call chains.
+// counts, `#Raw` provenance (if any), and allocating call chains.
 leak_witness_report_shared_cycles: fn(image: I64, bias: I64, sorted: I64, count: I64) {
     out_words: I64{1024}
     out_bytes: wrapping(out_words * I64{8})
@@ -1117,7 +1117,7 @@ leak_witness_format_shared_cycles: fn(image: I64, bias: I64, sorted: I64, count:
 // ---------------------------------------------------------------------------
 
 // Reports all extended witness sections to stderr: unreleased foreign handles,
-// Shared ownership cycles, and `#Unsafe`-attributed live block counts.
+// Shared ownership cycles, and `#Raw`-attributed live block counts.
 #Export(c) jet_rt_leak_witness_full_report: fn(image: I64, bias: I64, sorted: I64, count: I64) {
     if (!leak_witness_active()) { return }
     leak_witness_report_handles(image, bias)
@@ -1138,7 +1138,7 @@ leak_witness_format_shared_cycles: fn(image: I64, bias: I64, sorted: I64, count:
         if (unsafe_blocks > I64{0}) {
             alloc_check_say(rt_static_text("jet checked allocator: "))
             alloc_write_size(unsafe_blocks)
-            alloc_check_say(if (unsafe_blocks == I64{1}) { rt_static_text(" live block carries #Unsafe provenance\n") } else { rt_static_text(" live blocks carry #Unsafe provenance\n") })
+            alloc_check_say(if (unsafe_blocks == I64{1}) { rt_static_text(" live block carries #Raw provenance\n") } else { rt_static_text(" live blocks carry #Raw provenance\n") })
         }
     }
 }
@@ -1155,8 +1155,8 @@ leak_witness_format_shared_cycles: fn(image: I64, bias: I64, sorted: I64, count:
 }
 
 // Writes 4 structured summary words to `out_counts`:
-//   out_counts[0] = safe unreached heap blocks (outside `#Unsafe`)
-//   out_counts[1] = `#Unsafe`-provenance unreached heap blocks
+//   out_counts[0] = safe unreached heap blocks (outside `#Raw`)
+//   out_counts[1] = `#Raw`-provenance unreached heap blocks
 //   out_counts[2] = safe unreleased foreign handles
 //   out_counts[3] = Shared ownership cycles among unreached blocks
 #Export(c) jet_rt_leak_witness_summary_counts: fn(sorted: I64, count: I64, out_counts: I64) {

@@ -130,7 +130,7 @@ fiber_switch_out: fn(fiber: I64) {
     carrier: sync_load(wrapping(fiber + I64{16}))
     held: wrapping(fiber + FIBER_CAUSAL)
     perf_causal_fiber_leave(held)
-    #Unsafe("the carrier saved its stack at carrier+16 when it switched to this fiber and runs nothing else until this switch resumes it") {
+    #Raw("the carrier saved its stack at carrier+16 when it switched to this fiber and runs nothing else until this switch resumes it") {
         os_fiber_switch_i64(wrapping(fiber + I64{8}), sync_load(wrapping(carrier + I64{16})))
     }
     perf_causal_fiber_resume(held)
@@ -229,7 +229,7 @@ fiber_ready_pop: fn(root: I64) -> I64 {
 // else ARCH_SET_GS. The mode is settled before the first fiber exists.
 fiber_gs_write: fn(root: I64, base: I64) {
     if (sync_load(wrapping(root + I64{192})) == I64{1}) {
-        #Unsafe("base is a live self-addressed TCB this carrier runs on until its next switch, and the kernel reported FSGSBASE") {
+        #Raw("base is a live self-addressed TCB this carrier runs on until its next switch, and the kernel reported FSGSBASE") {
             os_gs_base_write_i64(base)
         }
         return
@@ -265,7 +265,7 @@ fiber_run: fn(root: I64, record: I64, fiber: I64) -> I64 {
         sync_store(wrapping(fiber_tcb + THREAD_TCB_INDEX), sync_load(wrapping(tcb + THREAD_TCB_INDEX)))
         sync_store(wrapping(record + I64{64}), fiber)
         fiber_gs_write(root, fiber_tcb)
-        #Unsafe("the fiber's saved stack is owned by no running thread: it is fresh, pooled or committed PARKED/RUNNABLE, and this carrier alone took it") {
+        #Raw("the fiber's saved stack is owned by no running thread: it is fresh, pooled or committed PARKED/RUNNABLE, and this carrier alone took it") {
             os_fiber_switch_i64(wrapping(record + I64{16}), sync_load(wrapping(fiber + I64{8})))
         }
         perf_samples_turn(fiber_tcb)
@@ -351,7 +351,7 @@ task_cpu_ns: fn() -> I64 {
     now: sync_thread_cpu_ns()
     if (fiber == I64{0}) { return now }
     if (fiber_clock_on == I64{0}) {
-        #Unsafe("an idempotent install: every writer stores 1, and a carrier that read the old 0 left its slice unstamped, which the read below stamps") {
+        #Raw("an idempotent install: every writer stores 1, and a carrier that read the old 0 left its slice unstamped, which the read below stamps") {
             fiber_clock_on = I64{1}
         }
     }
@@ -478,7 +478,7 @@ fiber_prepare: fn(root: I64) {
             sync_store(wrapping(lot + I64{16}), rt_fiber_lot_wake_address())
             sync_store(wrapping(lot + I64{24}), rt_fiber_park_slot_address())
             sync_store(wrapping(lot + I64{32}), rt_fiber_ready_address())
-            #Unsafe("written once, under the scheduler root lock, before any fiber can wait; a reader sees 0 (no fiber waiter exists) or the lot") {
+            #Raw("written once, under the scheduler root lock, before any fiber can wait; a reader sees 0 (no fiber waiter exists) or the lot") {
                 sync_lot = lot
             }
         }

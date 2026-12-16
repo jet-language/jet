@@ -52,7 +52,7 @@ SCHEDULER_SCOPE_MASK_KIND: I64{1792}
 ^scheduler_checks_held: I64{0}
 
 scheduler_checks_arm: fn() {
-    #Unsafe("idempotent flags: every writer stores the same 1, the held one first") {
+    #Raw("idempotent flags: every writer stores the same 1, the held one first") {
         scheduler_checks_held = I64{1}
         scheduler_checks_armed = I64{1}
     }
@@ -61,7 +61,7 @@ scheduler_checks_arm: fn() {
 // The monitor asked a busy fiber for its turn (scheduler_monitor_scan): its
 // loops must enter the poll's routine to give the carrier up.
 scheduler_checks_arm_turns: fn() {
-    #Unsafe("an idempotent flag: every writer stores the same 1") {
+    #Raw("an idempotent flag: every writer stores the same 1") {
         scheduler_checks_armed = I64{1}
     }
 }
@@ -75,7 +75,7 @@ scheduler_checks_settle: fn(root: I64) {
     if (scheduler_checks_held != I64{0} || scheduler_checks_armed == I64{0}) {
         return
     }
-    #Unsafe("the monitor is the only thread that clears the flag; an arm it races restores it") {
+    #Raw("the monitor is the only thread that clears the flag; an arm it races restores it") {
         scheduler_checks_armed = I64{0}
     }
     ^_: sync_add(wrapping(root + I64{216}), I64{0})
@@ -254,7 +254,7 @@ scheduler_words_drop: fn(header: I64) {
 // trap_root_rail_code) is installed before any control can hold a stop.
 scheduler_control_new: fn() -> I64 {
     if (trap_root_rail_code == I64{0}) {
-        #Unsafe("an idempotent install: every writer stores the same code address") {
+        #Raw("an idempotent install: every writer stores the same code address") {
             trap_root_rail_code = rt_trap_root_address()
         }
     }
@@ -454,7 +454,7 @@ scheduler_process_root_install: fn(control: I64) {
     scheduler_control_retain(control)
     sync_thread_lock(scheduler_root)
     previous: scheduler_process_root
-    #Unsafe("written under the scheduler root mutex") { scheduler_process_root = control }
+    #Raw("written under the scheduler root mutex") { scheduler_process_root = control }
     sync_thread_unlock(scheduler_root)
     scheduler_control_drop(previous)
 }
@@ -463,7 +463,7 @@ scheduler_process_root_release: fn(control: I64) {
     sync_thread_lock(scheduler_root)
     owned: scheduler_process_root == control
     if owned {
-        #Unsafe("written under the scheduler root mutex") { scheduler_process_root = I64{0} }
+        #Raw("written under the scheduler root mutex") { scheduler_process_root = I64{0} }
     }
     sync_thread_unlock(scheduler_root)
     if owned { scheduler_control_drop(control) }
@@ -477,7 +477,7 @@ scheduler_root_task_control: fn() -> I64 {
     if (previous == I64{0} || sync_load(wrapping(previous + I64{16})) != I64{0}) {
         fresh: scheduler_control_new()
         sync_store(wrapping(fresh + I64{104}), SCHEDULER_SCOPE_ROOT)
-        #Unsafe("written under the scheduler root mutex") { scheduler_process_root = fresh }
+        #Raw("written under the scheduler root mutex") { scheduler_process_root = fresh }
         replaced = previous
     }
     control: scheduler_process_root
@@ -897,7 +897,7 @@ scheduler_shield_leave_finished: fn() {
 
 scheduler_body_enter: fn() -> I64 {
     if (task_panic_code == I64{0}) {
-        #Unsafe("an idempotent install: every writer stores the same code address") {
+        #Raw("an idempotent install: every writer stores the same code address") {
             task_panic_code = rt_task_panic_publish_address()
         }
     }
@@ -1056,7 +1056,7 @@ scheduler_control_pause: fn(control: I64, mode: I64) {
     // The park is installed before the bit is raised, so a poll that sees
     // the bit finds it (scheduler_check_loops).
     if (mode == I64{1} && scheduler_pause_park_rail_code == I64{0}) {
-        #Unsafe("an idempotent install: every writer stores the same code address") {
+        #Raw("an idempotent install: every writer stores the same code address") {
             scheduler_pause_park_rail_code = rt_scheduler_pause_park_address()
         }
     }
@@ -1403,7 +1403,7 @@ SCHEDULER_STAT_BYTES: I64{512}
         return
     }
     root: jet_rt_alloc(SCHEDULER_ROOT_BYTES, I64{8})
-    #Unsafe("runtime-init runs before any other thread exists") { scheduler_root = root }
+    #Raw("runtime-init runs before any other thread exists") { scheduler_root = root }
     thread_zero(scheduler_root, SCHEDULER_ROOT_BYTES)
 }
 
@@ -1776,7 +1776,7 @@ scheduler_work_waits: fn(root: I64) -> Bool {
 scheduler_thread_cpu_ns: fn(tid: I64) -> I64 {
     clock: (wrapping(I64{-1} - tid) << I64{3}) | I64{6}
     ^scratch: I64{0}
-    #Unsafe("clock_gettime writes two words of thread-owned TCB scratch; no pointer escapes") {
+    #Raw("clock_gettime writes two words of thread-owned TCB scratch; no pointer escapes") {
         scratch = wrapping(os_tls_base_i64() + I64{232})
         if (host_sys_clock_gettime(clock, scratch) != I64{0}) {
             return I64{-1}
@@ -2320,7 +2320,7 @@ scheduler_idle_spin: fn(word: I64, busy_since: I64, deadline: I64) -> Bool {
     if (deadline >= I64{0} && deadline < stop) { stop = deadline }
     loop now < stop {
         if (sync_load(word) != I64{0}) { return true }
-        #Unsafe("x86 pause only hints that this thread is waiting in a spin loop") {
+        #Raw("x86 pause only hints that this thread is waiting in a spin loop") {
             os_spin_pause()
         }
         now = sync_now_ns()

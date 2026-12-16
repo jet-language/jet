@@ -62,7 +62,7 @@ call with E3301: "`files.read` is not available on a no-OS target." A
 `mem.volatile_read` or `mem.volatile_write` through a pointer made from a
 literal address (`mem.Ptr<T>.from_addr(0x40000100)`) is held to the machine's
 MMIO facts at the same point: an address outside every declared MMIO region,
-or an access with no `#Unsafe` reason, is E3313. The cases
+or an access with no `#Raw` reason, is E3313. The cases
 in [`Tests/Cases/TargetMachines`](../../../Tests/Cases/TargetMachines/)
 exercise machine selection, these refusals, MMIO regions, fixed allocators and
 the board scheduler.

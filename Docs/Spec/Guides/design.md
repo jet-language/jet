@@ -137,8 +137,8 @@ reviewer can find every place a program left the rung below.
    and `FFI` are the two escape-hatch effects
    ([D-AUTH-DEFAULT1](../syntax-decisions.md#effects--safety)).
 5. **A foreign function, under `FFI`.** Bind a C function with `#Import(c)`.
-   The binding records the `FFI` effect, a kind of `Unsafe`, so a module that
-   denies `Unsafe` cannot reach it; a scalar binding needs nothing more:
+   The binding records the `FFI` effect, a kind of `Raw`, so a module that
+   denies `Raw` cannot reach it; a scalar binding needs nothing more:
 
    ```jet
    #Import(c) host_reenter: fn(value: Int) -> Int = "host_reenter"
@@ -146,12 +146,12 @@ reviewer can find every place a program left the rung below.
 
 6. **An audited unsafe block.** Raw memory, pointer formation, inline
    `#FFI(c)` bodies and foreign calls that transfer ownership need an
-   enclosing `#Unsafe("reason")` block. The reason is required and is the
+   enclosing `#Raw("reason")` block. The reason is required and is the
    audit record ([D-UNSAFE2](../safety.md#the-audited-escape)):
 
    ```jet
    cell: 1
-   #Unsafe("`cell` is live on this stack frame and the pointer never escapes") {
+   #Raw("`cell` is live on this stack frame and the pointer never escapes") {
        ptr: *cell
        value: ptr.*
    }
@@ -159,7 +159,7 @@ reviewer can find every place a program left the rung below.
 
 7. **An audited unsafe function.** `#Unsafe("reason") name: fn …` makes the
    whole body an audited region. Calling it still needs an enclosing
-   `#Unsafe` region, so the obligation reaches every caller.
+   `#Raw` region, so the obligation reaches every caller.
 
 Keep each rung small. Wrap the code on a high rung in a safe function with
 narrow effects and a typed error, and let the rest of the program call that.

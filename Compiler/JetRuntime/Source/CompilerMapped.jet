@@ -17,7 +17,7 @@
 // the writer in, and the map then reports Copy. A file the lease cannot hold
 // is copied into the temp file at map time (Copy).
 //
-// A writable map (`#Unsafe files.map_write`, kind Write) maps the file itself
+// A writable map (`#Raw files.map_write`, kind Write) maps the file itself
 // shared and writable, so a store reaches the file's pages at once. It holds
 // an exclusive lock (flock LOCK_EX|LOCK_NB) on its own descriptor, where
 // every other map holds a shared one: a writable map is refused while any
@@ -26,7 +26,7 @@
 // conflict too, and two paths that name one file (a link, a bind mount)
 // conflict by the file, not by the spelling. Its registry node counts it as
 // writable, so this process's writers of the path are refused while it lives.
-// The program vouches inside `#Unsafe` that no other process truncates the
+// The program vouches inside `#Raw` that no other process truncates the
 // file: a store or read past a truncated end faults with SIGBUS, which the
 // fault report names (Fault.jet).
 ^compiler_mapped_root: I64{0}
@@ -89,7 +89,7 @@ MAPPED_LEASE_SLOTS: I64{64}
     }
     root: jet_rt_alloc(I64{16}, I64{8})
     thread_zero(root, I64{16})
-    #Unsafe("runtime-init runs before any other thread exists") { compiler_mapped_root = root }
+    #Raw("runtime-init runs before any other thread exists") { compiler_mapped_root = root }
 }
 
 // The canonical registry key of `path`, as the String value written to
@@ -321,7 +321,7 @@ compiler_mapped_unregister: fn(node: I64, writable: Bool) {
 }
 
 // Direct live read-only shared mapping (MAP_SHARED) without clone, read lease,
-// or copy fallback. Backed by `#Unsafe files.map_raw`: external writes are
+// or copy fallback. Backed by `#Raw files.map_raw`: external writes are
 // visible live and external truncation may fault with SIGBUS.
 #Export(c) jet_std_files_map_raw: fn(path: I64, output: I64, error: I64) -> I64 {
     if !compiler_fs_path(path, HOST_IO_OP_READ, error) { return I64{0} }
@@ -388,7 +388,7 @@ compiler_mapped_unregister: fn(node: I64, writable: Bool) {
     I64{1}
 }
 
-// The writable shared mapping of `path` (`#Unsafe files.map_write`): a Write
+// The writable shared mapping of `path` (`#Raw files.map_write`): a Write
 // map through `output` and 1, else its IOError through `error` and 0. The
 // map neither creates nor sizes the file, so it maps the file's length when
 // it opens. Another live map of the file refuses it, as every map is refused
@@ -759,7 +759,7 @@ compiler_mapped_lease_table: fn() -> I64 {
         // rt_sigreturn rail.
         status: os_rt_sigaction_i64(MAPPED_LEASE_SIGNAL, rt_mapped_lease_break_address(), I64{469762052}, rt_process_signal_restore_address(), I64{0}, I64{0})
         if (status < I64{0}) { jet_rt_free(slots, size, I64{8}) }
-        #Unsafe("written under the map registry mutex, before any lease can name a slot") {
+        #Raw("written under the map registry mutex, before any lease can name a slot") {
             if (status >= I64{0}) { compiler_mapped_leases = slots }
             compiler_mapped_lease_tried = I64{1}
         }

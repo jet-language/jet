@@ -321,7 +321,7 @@ alloc_page_bytes: fn(bytes: I64) -> I64 {
 // The record of the registered region holding `address`, or 0: the heap.
 priv alloc_page_region: fn(address: I64) -> I64 {
     if (address <= I64{0} || address >= ALLOC_PAGE_LIMIT) { return I64{0} }
-    #Unsafe("the root and span tables are process-lifetime mappings, zero where nothing is registered, whose aligned words are read atomically on x86") {
+    #Raw("the root and span tables are process-lifetime mappings, zero where nothing is registered, whose aligned words are read atomically on x86") {
         root: os_load_i64(wrapping(alloc_root + ALLOC_PAGE_MAP))
         if (root == I64{0}) { return I64{0} }
         span: os_load_i64(wrapping(root + wrapping((address >> I64{32}) * I64{8})))
@@ -352,7 +352,7 @@ alloc_page_set: fn(base: I64, bytes: I64, record: I64) -> Bool {
 // touches, that is not mapped yet; false when one cannot be mapped. The
 // caller holds the page lock.
 priv alloc_page_spans: fn(base: I64, bytes: I64) -> Bool {
-    #Unsafe("the caller holds the page lock, which serializes every table write; a fresh table is zero-filled before the aligned store that publishes it") {
+    #Raw("the caller holds the page lock, which serializes every table write; a fresh table is zero-filled before the aligned store that publishes it") {
         ^root: os_load_i64(wrapping(alloc_root + ALLOC_PAGE_MAP))
         if (root == I64{0}) {
             root = alloc_map_try(ALLOC_PAGE_ROOT_BYTES)
@@ -377,7 +377,7 @@ priv alloc_page_spans: fn(base: I64, bytes: I64) -> Bool {
 // Points every unit of [base, base + bytes) at `record`. The range's span
 // tables exist, and its owner alone writes its units.
 priv alloc_page_write: fn(base: I64, bytes: I64, record: I64) {
-    #Unsafe("the root and span tables of the range are mapped for the process's lifetime, and each unit's aligned word is written only by the range's owner") {
+    #Raw("the root and span tables of the range are mapped for the process's lifetime, and each unit's aligned word is written only by the range's owner") {
         root: os_load_i64(wrapping(alloc_root + ALLOC_PAGE_MAP))
         end: wrapping(base + bytes)
         ^at: base
@@ -507,7 +507,7 @@ priv alloc_window_take: fn(bytes: I64) -> I64 {
     if (window == I64{0}) { return I64{0} }
     row: alloc_window_row(class)
     if (row != I64{0}) {
-        #Unsafe("row is the running TCB's own run stack of this class, and the link word of a run on it is this thread's alone") {
+        #Raw("row is the running TCB's own run stack of this class, and the link word of a run on it is this thread's alone") {
             kept: os_load_i64(row)
             own: kept & ALLOC_WINDOW_INDEX
             if (own != I64{0}) {
@@ -582,7 +582,7 @@ alloc_window_row: fn(class: I64) -> I64 {
 priv alloc_window_keep: fn(window: I64, unit: I64, class: I64) -> Bool {
     row: alloc_window_row(class)
     if (row == I64{0}) { return false }
-    #Unsafe("row is the running TCB's own run stack of this class, and the ended run's link word is no other thread's") {
+    #Raw("row is the running TCB's own run stack of this class, and the ended run's link word is no other thread's") {
         kept: os_load_i64(row)
         if (kept >= wrapping(ALLOC_WINDOW_ROW_LIMIT * ALLOC_WINDOW_TAG)) { return false }
         os_store_i64(wrapping(window + wrapping(unit * I64{8})), kept & ALLOC_WINDOW_INDEX)
@@ -756,7 +756,7 @@ alloc_reservation_record_free: fn(record: I64, record_bytes: I64) {
     // and the large cache shards start at zero. One 7-page mapping holds the
     // state page (4096 B), the 32 cache-line-aligned arenas (32 * 256 = 8192 B),
     // and the 32 large-block cache shards (32 * 512 = 16384 B).
-    #Unsafe("runtime-init runs before any other thread exists; the fresh state page is private to initialization, which precedes every allocation") {
+    #Raw("runtime-init runs before any other thread exists; the fresh state page is private to initialization, which precedes every allocation") {
         alloc_root = alloc_map(I64{28672}, I64{28672})
         os_store_i64(wrapping(alloc_root + I64{208}), wrapping(alloc_root + I64{4096}))
     }
@@ -773,7 +773,7 @@ alloc_reservation_record_free: fn(record: I64, record_bytes: I64) {
 // links the runtime object itself runs checked.
 // runtime-init: 0 when alloc_check_linked
 #Export(c) jet_rt_alloc_check_init: fn() {
-    #Unsafe("runtime-init runs before any other thread exists") {
+    #Raw("runtime-init runs before any other thread exists") {
         alloc_check_take_code = rt_alloc_check_take_address()
         alloc_check_give_code = rt_alloc_check_give_address()
         alloc_check_sweep_code = rt_alloc_check_sweep_address()
@@ -803,7 +803,7 @@ rt_alloc_check_sweep_address: fn() -> I64 {
 
 // The arena roots: 256-byte cache-line-aligned rows of the table.
 alloc_arena_root: fn(index: I64) -> I64 {
-    #Unsafe("initialization wrote the arena table word once, before any allocation") {
+    #Raw("initialization wrote the arena table word once, before any allocation") {
         return wrapping(os_load_i64(wrapping(alloc_root + I64{208})) + (index << I64{8}))
     }
 }
@@ -822,7 +822,7 @@ alloc_large_shard: fn(index: I64) -> I64 {
 // any thread: the choice only spreads lock traffic, and a block always
 // returns to the arena of its slab.
 alloc_arena_index: fn() -> I64 {
-    #Unsafe("GS:0 is the attached thread's TCB or, unattached, the readable zero word; an unattached thread only reads its stack pointer register") {
+    #Raw("GS:0 is the attached thread's TCB or, unattached, the readable zero word; an unattached thread only reads its stack pointer register") {
         base: os_tls_base_i64()
         if (base != I64{0}) {
             idx: os_load_i64(wrapping(base + THREAD_TCB_INDEX))
@@ -845,7 +845,7 @@ priv alloc_live_blocks: fn(width: I64) -> I64 {
     ^total: I64{0}
     ^index: I64{0}
     loop index < (I64{32}) {
-        #Unsafe("the live totals are process-lifetime arena words; the quiescent caller needs no lock to read them") {
+        #Raw("the live totals are process-lifetime arena words; the quiescent caller needs no lock to read them") {
             total = wrapping(total + os_load_i64(wrapping(alloc_head(alloc_arena_root(index), width) + I64{128})))
         }
         index = wrapping(index + I64{1})
@@ -874,7 +874,7 @@ priv alloc_live_blocks: fn(width: I64) -> I64 {
 // longer stalls every spinner for a whole time slice. No TCB, allocation or
 // Sync state is involved, so the lock works before any thread is attached.
 priv alloc_lock: fn(root: I64) {
-    #Unsafe("root is an aligned lock word in the process-lifetime state mapping; CAS/xchg acquire all metadata it protects and the futex wait only reads that word") {
+    #Raw("root is an aligned lock word in the process-lifetime state mapping; CAS/xchg acquire all metadata it protects and the futex wait only reads that word") {
         if (os_cas_i64(root, I64{0}, I64{1}) == I64{0}) {
             return
         }
@@ -895,7 +895,7 @@ priv alloc_lock: fn(root: I64) {
 priv alloc_try_lock: fn(root: I64) -> Bool { sync_cas(root, I64{0}, I64{1}) == I64{0} }
 
 alloc_unlock: fn(root: I64) {
-    #Unsafe("the calling thread holds this lock; xchg publishes its completed metadata updates and reports sleepers, and the futex wake only names the word") {
+    #Raw("the calling thread holds this lock; xchg publishes its completed metadata updates and reports sleepers, and the futex wake only names the word") {
         if (os_swap_i64(root, I64{0}) == I64{2}) {
             ^_: host_sys_futex(root, I64{129}, I64{1}, I64{0}, I64{0}, I64{0})
         }
@@ -944,7 +944,7 @@ alloc_fork_release: fn() {
 
 // Remove a slab from its class's available list. Caller holds the heap lock.
 priv alloc_unlink: fn(slab: I64) {
-    #Unsafe("slab and its linked neighbors are live heap-owned headers protected by the held heap lock") {
+    #Raw("slab and its linked neighbors are live heap-owned headers protected by the held heap lock") {
         next_slab: os_load_i64(slab)
         previous: os_load_i64(wrapping(slab + I64{8}))
         if {
@@ -962,7 +962,7 @@ priv alloc_unlink: fn(slab: I64) {
 
 // Prepend a slab whose free list was empty. Caller holds the heap lock.
 priv alloc_link: fn(slab: I64, head: I64) {
-    #Unsafe("head and slab are live heap-owned metadata protected by the held heap lock") {
+    #Raw("head and slab are live heap-owned metadata protected by the held heap lock") {
         first: os_load_i64(head)
         os_store_i64(slab, first)
         os_store_i64(wrapping(slab + I64{8}), I64{0})
@@ -1202,7 +1202,7 @@ priv alloc_new_slab: fn(root: I64, head: I64, slot: I64) -> I64 {
     slab: alloc_slab_map(root)
     if (slab == I64{0}) { return I64{0} }
     first: wrapping(slab + (if (slot > I64{64}) { slot } else { I64{64} }))
-    #Unsafe("the slab is this arena's alone: fresh from its region or off the free-slab stack; the held arena lock excludes all list readers") {
+    #Raw("the slab is this arena's alone: fresh from its region or off the free-slab stack; the held arena lock excludes all list readers") {
         os_store_i64(slab, I64{0})
         os_store_i64(wrapping(slab + I64{8}), I64{0})
         os_store_i64(wrapping(slab + I64{16}), I64{0})
@@ -1246,7 +1246,7 @@ priv alloc_arena_retained: fn(root: I64) -> I64 {
 // grows with them; a retained-empty slab leaves the class's retained count
 // (a fresh slab was never counted); an emptied slab is unlinked.
 priv alloc_slab_take: fn(root: I64, head: I64, slot: I64, row: I64, limit: I64) -> I64 {
-    #Unsafe("the held arena lock protects the class list, the slab's free links, carve word and live count, the retained count and the arena live total; row is the caller's exclusive cache row; the blocks leave the slab before any caller sees them") {
+    #Raw("the held arena lock protects the class list, the slab's free links, carve word and live count, the retained count and the arena live total; row is the caller's exclusive cache row; the blocks leave the slab before any caller sees them") {
         ^slab: os_load_i64(head)
         ^fresh: false
         if (slab == I64{0}) {
@@ -1295,7 +1295,7 @@ priv alloc_slab_take: fn(root: I64, head: I64, slot: I64, row: I64, limit: I64) 
 // of its arena's retained empty slabs (ALLOC_RETAINED_EMPTY_SLABS across the
 // arena's classes) or goes on the arena's free-slab stack.
 priv alloc_slab_return: fn(slab: I64, block: I64) {
-    #Unsafe("the held arena lock protects the slab's free links, carve word, live count, class list, retained count and live total; the block is no longer any payload or cache entry") {
+    #Raw("the held arena lock protects the slab's free links, carve word, live count, class list, retained count and live total; the block is no longer any payload or cache entry") {
         free: os_load_i64(wrapping(slab + I64{16}))
         live: wrapping(os_load_i64(wrapping(slab + I64{24})) - I64{1})
         os_store_i64(block, free)
@@ -1328,7 +1328,7 @@ priv alloc_small: fn(root: I64, size: I64, align: I64, slot: I64) -> I64 {
     scratch: wrapping(root + I64{200})
     ^block: I64{0}
     alloc_lock(root)
-    #Unsafe("the held arena lock makes the arena's scratch row exclusive; it is emptied again before the lock is released") {
+    #Raw("the held arena lock makes the arena's scratch row exclusive; it is emptied again before the lock is released") {
         ^_: alloc_slab_take(root, head, slot, scratch, I64{1})
         block = os_load_i64(scratch)
         os_store_i64(scratch, I64{0})
@@ -1337,7 +1337,7 @@ priv alloc_small: fn(root: I64, size: I64, align: I64, slot: I64) -> I64 {
     alloc_unlock(root)
     if (block == I64{0}) { return I64{0} }
     pointer: alloc_align(wrapping(block + alloc_header(align)), align)
-    #Unsafe("block is this caller's exclusive block; its two cached words are read before the payload header overwrites them") {
+    #Raw("block is this caller's exclusive block; its two cached words are read before the payload header overwrites them") {
         slab: os_load_i64(wrapping(block + I64{8}))
         os_store_i64(wrapping(pointer - I64{16}), slab)
         os_store_i64(wrapping(pointer - I64{8}), block)
@@ -1352,7 +1352,7 @@ alloc_cache_row: fn(slot: I64) -> I64 {
     base: thread_base()
     if (base == I64{0}) { return I64{0} }
     row: wrapping(base + wrapping(I64{304} + wrapping(alloc_head(I64{0}, slot) * I64{2})))
-    #Unsafe("row is this thread's private cache row") {
+    #Raw("row is this thread's private cache row") {
         if (os_load_i64(wrapping(row + I64{8})) == ALLOC_CACHE_BLOCKED) { return I64{0} }
     }
     row
@@ -1370,7 +1370,7 @@ alloc_cache_row: fn(slot: I64) -> I64 {
 // stack band's arena. False when no slab can be mapped or the row is blocked
 // (alloc_cache_sync).
 alloc_cache_refill: fn(row: I64, slot: I64) -> Bool {
-    #Unsafe("row is this thread's private cache row; the flag is idempotent: every writer stores the same 1") {
+    #Raw("row is this thread's private cache row; the flag is idempotent: every writer stores the same 1") {
         if (os_load_i64(wrapping(row + I64{8})) == ALLOC_CACHE_BLOCKED) { return false }
         alloc_cache_linked = I64{1}
     }
@@ -1385,7 +1385,7 @@ alloc_cache_refill: fn(row: I64, slot: I64) -> Bool {
 // the same [slab][block-start] header an uncached allocation writes.
 priv alloc_cache_pop: fn(row: I64, block: I64, align: I64) -> I64 {
     pointer: alloc_align(wrapping(block + alloc_header(align)), align)
-    #Unsafe("row is this thread's private cache row and block its cached head; both cached words are read before the payload header overwrites them") {
+    #Raw("row is this thread's private cache row and block its cached head; both cached words are read before the payload header overwrites them") {
         os_store_i64(row, os_load_i64(block))
         os_store_i64(wrapping(row + I64{8}), wrapping(os_load_i64(wrapping(row + I64{8})) - I64{1}))
         slab: os_load_i64(wrapping(block + I64{8}))
@@ -1400,7 +1400,7 @@ priv alloc_cache_pop: fn(row: I64, block: I64, align: I64) -> I64 {
 priv alloc_cache_drain: fn(row: I64, count: I64) {
     ^held: I64{0}
     ^remaining: count
-    #Unsafe("row is this thread's private cache row; each cached block's slab is live while the block is cached, so its arena word is readable, and the block returns under that arena's lock") {
+    #Raw("row is this thread's private cache row; each cached block's slab is live while the block is cached, so its arena word is readable, and the block returns under that arena's lock") {
         ^block: os_load_i64(row)
         loop remaining > (I64{0}) && block != (I64{0}) {
             next_block: os_load_i64(block)
@@ -1432,7 +1432,7 @@ alloc_cache_flush: fn() {
     ^row: wrapping(base + I64{320})
     ^index: I64{0}
     loop index < (I64{8}) {
-        #Unsafe("row is one of this thread's eight private cache rows") {
+        #Raw("row is one of this thread's eight private cache rows") {
             alloc_cache_drain(row, os_load_i64(wrapping(row + I64{8})))
         }
         row = wrapping(row + I64{16})
@@ -1455,7 +1455,7 @@ ALLOC_CACHE_BLOCKED: I64{4611686018427387904}
 
 // Whether the TCB `tcb`'s rows are blocked (its first row stands for all).
 priv alloc_cache_blocked: fn(tcb: I64) -> Bool {
-    #Unsafe("tcb is a live TCB whose eight cache rows start at @320") {
+    #Raw("tcb is a live TCB whose eight cache rows start at @320") {
         return os_load_i64(wrapping(tcb + I64{328})) == ALLOC_CACHE_BLOCKED
     }
 }
@@ -1464,7 +1464,7 @@ priv alloc_cache_blocked: fn(tcb: I64) -> Bool {
 priv alloc_cache_set: fn(tcb: I64, head: I64, count: I64) {
     ^row: wrapping(tcb + I64{320})
     loop row < wrapping(tcb + I64{448}) {
-        #Unsafe("row is one of the TCB's eight cache rows, which only the thread running on it touches") {
+        #Raw("row is one of the TCB's eight cache rows, which only the thread running on it touches") {
             os_store_i64(row, head)
             os_store_i64(wrapping(row + I64{8}), count)
         }
@@ -1489,7 +1489,7 @@ priv alloc_cache_sync: fn(tcb: I64) {
     if wanted {
         ^row: wrapping(tcb + I64{320})
         loop row < wrapping(tcb + I64{448}) {
-            #Unsafe("row is one of the running TCB's eight private cache rows") {
+            #Raw("row is one of the running TCB's eight private cache rows") {
                 alloc_cache_drain(row, os_load_i64(wrapping(row + I64{8})))
             }
             row = wrapping(row + I64{16})
@@ -1532,7 +1532,7 @@ priv alloc_cache_reclaim: fn(fiber_tcb: I64, tcb: I64) {
     }
     ^row: wrapping(fiber_tcb + I64{320})
     loop row < wrapping(fiber_tcb + I64{448}) {
-        #Unsafe("row is one of the switched-out fiber's eight cache rows, which no thread runs on now") {
+        #Raw("row is one of the switched-out fiber's eight cache rows, which no thread runs on now") {
             alloc_cache_drain(row, os_load_i64(wrapping(row + I64{8})))
         }
         row = wrapping(row + I64{16})
@@ -1623,7 +1623,7 @@ alloc_large_take: fn(bytes: I64) -> I64 {
     if (rows == I64{0}) { return I64{0} }
     ^row: rows
     loop row < wrapping(rows + wrapping(ALLOC_LARGE_ROW_COUNT * I64{16})) {
-        #Unsafe("row is one of the running TCB's kept-mapping rows, which only the thread running on it touches") {
+        #Raw("row is one of the running TCB's kept-mapping rows, which only the thread running on it touches") {
             if (os_load_i64(wrapping(row + I64{8})) == bytes) {
                 mapping: os_load_i64(row)
                 os_store_i64(row, I64{0})
@@ -1645,7 +1645,7 @@ alloc_large_keep: fn(mapping: I64, bytes: I64) -> Bool {
     if (rows == I64{0}) { return false }
     ^row: rows
     loop row < wrapping(rows + wrapping(ALLOC_LARGE_ROW_COUNT * I64{16})) {
-        #Unsafe("row is one of the running TCB's kept-mapping rows, which only the thread running on it touches") {
+        #Raw("row is one of the running TCB's kept-mapping rows, which only the thread running on it touches") {
             if (os_load_i64(wrapping(row + I64{8})) == I64{0}) {
                 os_store_i64(row, mapping)
                 os_store_i64(wrapping(row + I64{8}), bytes)
@@ -1663,7 +1663,7 @@ priv alloc_large_shelve: fn(mapping: I64, class: I64) {
     shard: alloc_large_shard(alloc_arena_index())
     head: wrapping(shard + wrapping(I64{8} + wrapping(class * I64{8})))
     alloc_lock(shard)
-    #Unsafe("the shard's lock owns its class lists; the mapping's first word is no live payload once it is freed") {
+    #Raw("the shard's lock owns its class lists; the mapping's first word is no live payload once it is freed") {
         os_store_i64(mapping, os_load_i64(head))
         os_store_i64(head, mapping)
     }
@@ -1734,7 +1734,7 @@ priv alloc_large_cached: fn(class: I64) -> I64 {
         // emptied meanwhile reads empty under the lock.
         if (sync_load(head) != I64{0}) {
             alloc_lock(shard)
-            #Unsafe("the shard's lock owns its class lists and their link words") {
+            #Raw("the shard's lock owns its class lists and their link words") {
                 mapping = os_load_i64(head)
                 if (mapping != I64{0}) { os_store_i64(head, os_load_i64(mapping)) }
             }
@@ -1777,7 +1777,7 @@ priv alloc_large: fn(size: I64, align: I64) -> I64 {
     if (mapping == I64{0}) { mapping = alloc_map_try(bytes) }
     if (mapping == I64{0}) { return I64{0} }
     pointer: alloc_align(wrapping(mapping + alloc_header(align)), align)
-    #Unsafe("pointer's two header words and the aligned payload are wholly within this page-rounded class mapping") {
+    #Raw("pointer's two header words and the aligned payload are wholly within this page-rounded class mapping") {
         os_store_i64(wrapping(pointer - I64{16}), mapping)
         os_store_i64(wrapping(pointer - I64{8}), bytes)
     }
@@ -1800,7 +1800,7 @@ priv alloc_grow_large: fn(pointer: I64, size: I64, grown: I64) -> I64 {
     }
     // A served block (the page map) grows from its allocator, never by mremap.
     if (alloc_page_region(pointer) != I64{0}) { return I64{0} }
-    #Unsafe("pointer is a live direct allocation of exactly `size` bytes at align 1 whose two header words name its mapping and the mapping's bytes; the mode and tracked-count words are aligned words read atomically on x86, as alloc_reserve and alloc_untrack read them; a refused mremap leaves the mapping as it was") {
+    #Raw("pointer is a live direct allocation of exactly `size` bytes at align 1 whose two header words name its mapping and the mapping's bytes; the mode and tracked-count words are aligned words read atomically on x86, as alloc_reserve and alloc_untrack read them; a refused mremap leaves the mapping as it was") {
         if (os_load_i64(wrapping(alloc_root + I64{144})) != I64{0} || os_load_i64(wrapping(alloc_root + I64{200})) != I64{0}) {
             return I64{0}
         }
@@ -1838,7 +1838,7 @@ priv alloc_try_validated: fn(size: I64, align: I64) -> I64 {
     ^pointer: I64{0}
     if (row == I64{0}) { pointer = alloc_small(alloc_arena(), size, align, slot) } else {
         ^block: I64{0}
-        #Unsafe("row is this thread's private cache row") {
+        #Raw("row is this thread's private cache row") {
             block = os_load_i64(row)
             if (block == I64{0} && alloc_cache_refill(row, slot)) { block = os_load_i64(row) }
         }
@@ -1856,7 +1856,7 @@ alloc_unsigned_less: fn(left: I64, right: I64) -> Bool {
 }
 
 priv alloc_counter_add: fn(cell: I64, value: I64) {
-    #Unsafe("the caller holds the policy lock and cell is a counter in alloc_root") {
+    #Raw("the caller holds the policy lock and cell is a counter in alloc_root") {
         old: os_load_i64(cell)
         next_value: wrapping(old + value)
         os_store_i64(cell, if alloc_unsigned_less(next_value, old) { I64{-1} } else { next_value })
@@ -1868,13 +1868,13 @@ priv alloc_counter_add: fn(cell: I64, value: I64) {
 // count as every reservation's do but the cap never refuses them
 // (jet_rt_alloc_report).
 alloc_reserve: fn(requested: I64, capped: Bool) -> I64 {
-    #Unsafe("the aligned mode word is read atomically on x86; system allocation needs no policy lock") {
+    #Raw("the aligned mode word is read atomically on x86; system allocation needs no policy lock") {
         if (os_load_i64(wrapping(alloc_root + I64{144})) == I64{0}) { return I64{0} }
     }
     lock: wrapping(alloc_root + I64{136})
     alloc_lock(lock)
     ^tracked: I64{0}
-    #Unsafe("the policy lock exclusively owns the mode, cap and accounting words") {
+    #Raw("the policy lock exclusively owns the mode, cap and accounting words") {
         if (os_load_i64(wrapping(alloc_root + I64{144})) != I64{0}) {
             live: os_load_i64(wrapping(alloc_root + I64{176}))
             cap: os_load_i64(wrapping(alloc_root + I64{152}))
@@ -1903,7 +1903,7 @@ alloc_release: fn(requested: I64) {
     }
     lock: wrapping(alloc_root + I64{136})
     alloc_lock(lock)
-    #Unsafe("the policy lock exclusively owns live bytes; restoration does not erase outstanding tracked blocks") {
+    #Raw("the policy lock exclusively owns live bytes; restoration does not erase outstanding tracked blocks") {
         cell: wrapping(alloc_root + I64{176})
         live: os_load_i64(cell)
         os_store_i64(cell, if alloc_unsigned_less(live, requested) { I64{0} } else { wrapping(live - requested) })
@@ -1917,7 +1917,7 @@ alloc_release: fn(requested: I64) {
 #Export(c) jet_rt_program_allocator_configure: fn(mode: I64, cap: I64) {
     lock: wrapping(alloc_root + I64{136})
     alloc_lock(lock)
-    #Unsafe("the held policy lock serializes all native allocator configuration and reservations") {
+    #Raw("the held policy lock serializes all native allocator configuration and reservations") {
         os_store_i64(wrapping(alloc_root + I64{144}), if (mode == I64{1}) { I64{1} } else { I64{0} })
         os_store_i64(wrapping(alloc_root + I64{152}), cap)
         if (os_load_i64(wrapping(alloc_root + I64{176})) == I64{0}) {
@@ -1934,7 +1934,7 @@ alloc_release: fn(requested: I64) {
 #Export(c) jet_rt_program_allocator_restore: fn(mode: I64, cap: I64) {
     lock: wrapping(alloc_root + I64{136})
     alloc_lock(lock)
-    #Unsafe("the policy lock serializes restoration with native reserve and free; tracked blocks remain in the side table") {
+    #Raw("the policy lock serializes restoration with native reserve and free; tracked blocks remain in the side table") {
         os_store_i64(wrapping(alloc_root + I64{144}), if (mode == I64{1}) { I64{1} } else { I64{0} })
         os_store_i64(wrapping(alloc_root + I64{152}), cap)
     }
@@ -1948,7 +1948,7 @@ alloc_release: fn(requested: I64) {
     lock: wrapping(alloc_root + I64{136})
     alloc_lock(lock)
     ^value: I64{0}
-    #Unsafe("the policy lock protects this bounded fact word in alloc_root") {
+    #Raw("the policy lock protects this bounded fact word in alloc_root") {
         value = os_load_i64(wrapping(alloc_root + offset))
     }
     alloc_unlock(lock)
@@ -1963,7 +1963,7 @@ alloc_track: fn(pointer: I64, requested: I64) -> Bool {
     if (node == I64{0}) { return false }
     lock: wrapping(alloc_root + I64{136})
     alloc_lock(lock)
-    #Unsafe("the private raw-heap node is fully initialized before linking under the policy/tracker lock") {
+    #Raw("the private raw-heap node is fully initialized before linking under the policy/tracker lock") {
         os_store_i64(node, pointer)
         os_store_i64(wrapping(node + I64{8}), requested)
         os_store_i64(wrapping(node + I64{16}), os_load_i64(wrapping(alloc_root + I64{192})))
@@ -1976,14 +1976,14 @@ alloc_track: fn(pointer: I64, requested: I64) -> Bool {
 }
 
 alloc_untrack: fn(pointer: I64) -> I64 {
-    #Unsafe("the process-lifetime tracker count is an aligned x86 word; a zero count avoids any lookup or lock") {
+    #Raw("the process-lifetime tracker count is an aligned x86 word; a zero count avoids any lookup or lock") {
         if (os_load_i64(wrapping(alloc_root + I64{200})) == I64{0}) { return I64{0} }
     }
     lock: wrapping(alloc_root + I64{136})
     alloc_lock(lock)
     ^node: I64{0}
     ^requested: I64{0}
-    #Unsafe("the policy/tracker lock exclusively owns all side-table links and count") {
+    #Raw("the policy/tracker lock exclusively owns all side-table links and count") {
         ^link: wrapping(alloc_root + I64{192})
         ^current: os_load_i64(link)
         loop current != (I64{0}) {
@@ -2281,7 +2281,7 @@ alloc_owner: fn(address: I64) -> I64 {
     ^at: sync_load(slot)
     if (at == I64{0}) { return I64{0} }
     ^top: I64{0}
-    #Unsafe("reads the stack pointer register only; nothing is dereferenced") {
+    #Raw("reads the stack pointer register only; nothing is dereferenced") {
         top = os_stack_address_i64()
     }
     if (address < top) { return I64{0} }
@@ -2598,7 +2598,7 @@ alloc_grow_bytes: fn(old: I64, size: I64) -> I64 {
     if (size >= I64{0} && size < alloc_class_limit && align > I64{0} && align <= I64{8} && align & wrapping(align - I64{1}) == I64{0}) {
         index: alloc_row(wrapping((if (size == I64{0}) { I64{1} } else { size }) + I64{16}))
         if (index < I64{8}) {
-            #Unsafe("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row (TCB @320 + 16 per class, alloc_cache_row) and block its cached head, whose two cached words are read before the payload header overwrites them; an align <= 8 payload at block + 16 is aligned because blocks start 32-aligned") {
+            #Raw("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row (TCB @320 + 16 per class, alloc_cache_row) and block its cached head, whose two cached words are read before the payload header overwrites them; an align <= 8 payload at block + 16 is aligned because blocks start 32-aligned") {
                 base: os_tls_base_i64()
                 if (base != I64{0} && os_load_i64(wrapping(alloc_root + I64{144})) == I64{0}) {
                     row: wrapping(base + wrapping(I64{320} + (index << I64{4})))
@@ -2667,7 +2667,7 @@ alloc_need: fn(size: I64, align: I64) -> I64 {
     if (fault_allocation_check_code == I64{0} && size >= I64{0} && size < alloc_class_limit && align > I64{0} && align <= I64{8} && align & wrapping(align - I64{1}) == I64{0}) {
         index: alloc_row(wrapping((if (size == I64{0}) { I64{1} } else { size }) + I64{16}))
         if (index < I64{8}) {
-            #Unsafe("as in jet_rt_alloc: GS:0 is the attached thread's TCB or the readable zero word; the aligned mode word is read atomically on x86; row is this thread's private cache row and block its cached head, whose two cached words are read before the payload header overwrites them; an align <= 8 payload at block + 16 is aligned because blocks start 32-aligned") {
+            #Raw("as in jet_rt_alloc: GS:0 is the attached thread's TCB or the readable zero word; the aligned mode word is read atomically on x86; row is this thread's private cache row and block its cached head, whose two cached words are read before the payload header overwrites them; an align <= 8 payload at block + 16 is aligned because blocks start 32-aligned") {
                 base: os_tls_base_i64()
                 if (base != I64{0} && os_load_i64(wrapping(alloc_root + I64{144})) == I64{0}) {
                     row: wrapping(base + wrapping(I64{320} + (index << I64{4})))
@@ -2698,7 +2698,7 @@ alloc_need: fn(size: I64, align: I64) -> I64 {
         }
         index: alloc_row(wrapping((if (size == I64{0}) { I64{1} } else { size }) + I64{16}))
         if (index < I64{8}) {
-            #Unsafe("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the tracked count and the page-map root are aligned words read atomically, as alloc_untrack and alloc_page_region read them; row is this thread's private cache row; the lowering frees exactly once with the allocation's original layout, so the payload header is read before the block's cached words overwrite it") {
+            #Raw("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the tracked count and the page-map root are aligned words read atomically, as alloc_untrack and alloc_page_region read them; row is this thread's private cache row; the lowering frees exactly once with the allocation's original layout, so the payload header is read before the block's cached words overwrite it") {
                 base: os_tls_base_i64()
                 if (base != I64{0} && os_load_i64(wrapping(alloc_root + I64{200})) == I64{0} && (os_load_i64(wrapping(alloc_root + ALLOC_PAGE_MAP)) == I64{0} || alloc_page_region(pointer) == I64{0})) {
                     row: wrapping(base + wrapping(I64{320} + (index << I64{4})))
@@ -2752,7 +2752,7 @@ alloc_give: fn(pointer: I64, size: I64, align: I64) {
             index: alloc_row(wrapping(size + I64{16}))
             if (index < I64{8}) {
                 offset: wrapping(I64{320} + (index << I64{4}))
-                #Unsafe("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row of the size's class and block its cached head, whose two cached words are read before the payload header overwrites them; the payload at block + 16 is 8-aligned because blocks start 32-aligned") {
+                #Raw("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row of the size's class and block its cached head, whose two cached words are read before the payload header overwrites them; the payload at block + 16 is 8-aligned because blocks start 32-aligned") {
                     base: os_tls_base_i64()
                     if (base != I64{0}) {
                         if (os_load_i64(wrapping(alloc_root + I64{144})) == I64{0}) {
@@ -2784,7 +2784,7 @@ alloc_give: fn(pointer: I64, size: I64, align: I64) {
                 index: alloc_row(wrapping(size + I64{16}))
                 if (index < I64{8}) {
                     offset: wrapping(I64{320} + (index << I64{4}))
-                    #Unsafe("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the tracked count and the page-map root are aligned words read atomically, as alloc_untrack and alloc_page_region read them; row is this thread's private cache row of the size's class; the lowering frees exactly once with the allocation's original layout, so both payload header words are read before the block's cached words overwrite them") {
+                    #Raw("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the tracked count and the page-map root are aligned words read atomically, as alloc_untrack and alloc_page_region read them; row is this thread's private cache row of the size's class; the lowering frees exactly once with the allocation's original layout, so both payload header words are read before the block's cached words overwrite them") {
                         base: os_tls_base_i64()
                         if (base != I64{0}) {
                             if (os_load_i64(wrapping(alloc_root + I64{200})) == I64{0} && (os_load_i64(wrapping(alloc_root + ALLOC_PAGE_MAP)) == I64{0} || alloc_page_region(pointer) == I64{0})) {
@@ -2821,7 +2821,7 @@ alloc_give: fn(pointer: I64, size: I64, align: I64) {
     if (size >= I64{0} && size < alloc_class_limit && align > I64{0} && align <= I64{8} && align & wrapping(align - I64{1}) == I64{0}) {
         index: alloc_row(wrapping((if (size == I64{0}) { I64{1} } else { size }) + I64{16}))
         if (index < I64{8}) {
-            #Unsafe("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row (TCB @320 + 16 per class, alloc_cache_row) and block its cached head, whose two cached words are read before the payload header overwrites them; an align <= 8 payload at block + 16 is aligned because blocks start 32-aligned") {
+            #Raw("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row (TCB @320 + 16 per class, alloc_cache_row) and block its cached head, whose two cached words are read before the payload header overwrites them; an align <= 8 payload at block + 16 is aligned because blocks start 32-aligned") {
                 base: os_tls_base_i64()
                 if (base != I64{0} && os_load_i64(wrapping(alloc_root + I64{144})) == I64{0}) {
                     row: wrapping(base + wrapping(I64{320} + (index << I64{4})))
@@ -2861,7 +2861,7 @@ alloc_value_need: fn(size: I64, align: I64) -> I64 {
             index: alloc_row(wrapping(size + I64{16}))
             if (index < I64{8}) {
                 offset: wrapping(I64{320} + (index << I64{4}))
-                #Unsafe("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row of the size's class and block its cached head, whose two cached words are read before the payload header overwrites them; the payload at block + 16 is 8-aligned because blocks start 32-aligned") {
+                #Raw("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row of the size's class and block its cached head, whose two cached words are read before the payload header overwrites them; the payload at block + 16 is 8-aligned because blocks start 32-aligned") {
                     base: os_tls_base_i64()
                     if (base != I64{0}) {
                         if (os_load_i64(wrapping(alloc_root + I64{144})) == I64{0}) {
@@ -2904,7 +2904,7 @@ priv alloc_bytes: fn(size: I64) -> I64 {
         index: alloc_row(wrapping(size + I64{16}))
         if (index < I64{8}) {
             offset: wrapping(I64{320} + (index << I64{4}))
-            #Unsafe("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row of the size's class and block its cached head, whose two cached words are read before the payload header overwrites them; an align-1 payload at block + 16 needs no alignment") {
+            #Raw("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row of the size's class and block its cached head, whose two cached words are read before the payload header overwrites them; an align-1 payload at block + 16 needs no alignment") {
                 base: os_tls_base_i64()
                 if (base != I64{0} && os_load_i64(wrapping(alloc_root + I64{144})) == I64{0}) {
                     row: wrapping(base + offset)
@@ -2932,7 +2932,7 @@ priv free_bytes: fn(pointer: I64, size: I64) {
         index: alloc_row(wrapping(size + I64{16}))
         if (index < I64{8}) {
             offset: wrapping(I64{320} + (index << I64{4}))
-            #Unsafe("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the tracked count and the page-map root are aligned words read atomically, as alloc_untrack and alloc_page_region read them; row is this thread's private cache row of the size's class; the caller frees exactly once with the allocation's original layout, so the payload header is read before the block's cached words overwrite it") {
+            #Raw("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the tracked count and the page-map root are aligned words read atomically, as alloc_untrack and alloc_page_region read them; row is this thread's private cache row of the size's class; the caller frees exactly once with the allocation's original layout, so the payload header is read before the block's cached words overwrite it") {
                 base: os_tls_base_i64()
                 if (base != I64{0} && os_load_i64(wrapping(alloc_root + I64{200})) == I64{0} && (os_load_i64(wrapping(alloc_root + ALLOC_PAGE_MAP)) == I64{0} || alloc_page_region(pointer) == I64{0})) {
                     row: wrapping(base + offset)
@@ -2970,7 +2970,7 @@ priv alloc_free_validated: fn(pointer: I64, size: I64, align: I64) {
     if (row != I64{0}) {
         // A row holding 64 blocks first returns its 32 most recently pushed
         // ones to their slabs, then takes this block.
-        #Unsafe("row is this thread's private cache row; the lowering frees exactly once with the allocation's original layout, so the payload header is read before the block's cached words overwrite it") {
+        #Raw("row is this thread's private cache row; the lowering frees exactly once with the allocation's original layout, so the payload header is read before the block's cached words overwrite it") {
             if (os_load_i64(wrapping(row + I64{8})) >= I64{64}) { alloc_cache_drain(row, I64{32}) }
             slab: os_load_i64(wrapping(pointer - I64{16}))
             block: os_load_i64(wrapping(pointer - I64{8}))
@@ -2986,7 +2986,7 @@ priv alloc_free_validated: fn(pointer: I64, size: I64, align: I64) {
 
 // Return a direct allocation's mapping.
 priv alloc_large_give: fn(pointer: I64) {
-    #Unsafe("the lowering returns this still-live direct allocation with exactly its original size and alignment") {
+    #Raw("the lowering returns this still-live direct allocation with exactly its original size and alignment") {
         mapping: os_load_i64(wrapping(pointer - I64{16}))
         bytes: os_load_i64(wrapping(pointer - I64{8}))
         alloc_large_free(mapping, bytes)
@@ -2998,12 +2998,12 @@ priv alloc_large_give: fn(pointer: I64) {
 priv alloc_arena_give: fn(pointer: I64) {
     ^slab: I64{0}
     ^root: I64{0}
-    #Unsafe("the caller's live payload header names its slab, whose arena word is fixed when the slab is created") {
+    #Raw("the caller's live payload header names its slab, whose arena word is fixed when the slab is created") {
         slab = os_load_i64(wrapping(pointer - I64{16}))
         root = os_load_i64(wrapping(slab + I64{40}))
     }
     alloc_lock(root)
-    #Unsafe("the lowering frees exactly once with the allocation's original layout; its slab remains live until this last payload is returned under its arena's lock") {
+    #Raw("the lowering frees exactly once with the allocation's original layout; its slab remains live until this last payload is returned under its arena's lock") {
         alloc_slab_return(slab, os_load_i64(wrapping(pointer - I64{8})))
     }
     alloc_unlock(root)
@@ -3069,12 +3069,12 @@ ALLOC_CHECK_BUDGET: I64{67108864}
 alloc_check_start: fn() {
     ring: alloc_map(wrapping(ALLOC_CHECK_SLOTS * I64{8}), wrapping(ALLOC_CHECK_SLOTS * I64{8}))
     alloc_frames_start()
-    #Unsafe("the fresh state page is private to initialization, which precedes every allocation") {
+    #Raw("the fresh state page is private to initialization, which precedes every allocation") {
         os_store_i64(wrapping(alloc_root + I64{24}), ring)
     }
     // The live list is armed: the entry starts it (alloc_check_track_entry),
     // and the exit's leak witness walks it (alloc_check_witness).
-    #Unsafe("checked-heap start runs during runtime-init, before any other thread exists") {
+    #Raw("checked-heap start runs during runtime-init, before any other thread exists") {
         alloc_class_limit = I64{0}
         alloc_check_tracking = I64{2}
     }
@@ -3089,14 +3089,14 @@ alloc_check_start: fn() {
 // every walk (alloc_check_frames) is empty.
 alloc_frames_start: fn() {
     ^mapped: I64{0}
-    #Unsafe("the state page's stub word, written only here") {
+    #Raw("the state page's stub word, written only here") {
         mapped = os_load_i64(wrapping(alloc_root + I64{56}))
     }
     if (mapped != I64{0}) {
         return
     }
     stub: alloc_map(I64{4096}, I64{4096})
-    #Unsafe("the fresh stub page is private until its address is stored; it becomes read+execute before any call") {
+    #Raw("the fresh stub page is private until its address is stored; it becomes read+execute before any call") {
         os_store_i64(stub, I64{3286796616})
         if (os_mprotect_i64(stub, I64{4096}, I64{5}) == I64{0}) {
             os_store_i64(wrapping(alloc_root + I64{56}), stub)
@@ -3115,7 +3115,7 @@ alloc_check_prefix: fn(align: I64) -> I64 {
 // thread's stacks.
 priv alloc_check_frames: fn(out: I64, count: I64) {
     ^frame: I64{0}
-    #Unsafe("the frame stub (alloc_frames_start) only copies rbp to rax and returns; a missing stub leaves no chain") {
+    #Raw("the frame stub (alloc_frames_start) only copies rbp to rax and returns; a missing stub leaves no chain") {
         stub: os_load_i64(wrapping(alloc_root + I64{56}))
         if (stub != I64{0}) { frame = os_call_address_i64(stub, I64{0}) }
     }
@@ -3123,12 +3123,12 @@ priv alloc_check_frames: fn(out: I64, count: I64) {
     loop index < count {
         ^address: I64{0}
         if (frame != I64{0} && frame & I64{7} == I64{0}) {
-            #Unsafe("frame is an active caller's [saved rbp][return address] pair on this thread's stack: each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame") {
+            #Raw("frame is an active caller's [saved rbp][return address] pair on this thread's stack: each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame") {
                 address = os_load_i64(wrapping(frame + I64{8}))
                 frame = stack_frame_caller(frame)
             }
         }
-        #Unsafe("out lends count writable words: a checked block's chain words or a trap's scratch page") {
+        #Raw("out lends count writable words: a checked block's chain words or a trap's scratch page") {
             os_store_i64(wrapping(out + wrapping(index * I64{8})), address)
         }
         index = wrapping(index + I64{1})
@@ -3143,7 +3143,7 @@ priv alloc_check_frames: fn(out: I64, count: I64) {
 // caller by it (PerfSamples.jet perf_syscall_row).
 priv alloc_frames_key: fn(seed: I64, into: I64, count: I64, bias: I64, low: I64, high: I64) -> I64 {
     ^frame: I64{0}
-    #Unsafe("the frame stub (alloc_frames_start) only copies rbp to rax and returns; a missing stub leaves no chain") {
+    #Raw("the frame stub (alloc_frames_start) only copies rbp to rax and returns; a missing stub leaves no chain") {
         stub: os_load_i64(wrapping(alloc_root + I64{56}))
         if (stub != I64{0}) { frame = os_call_address_i64(stub, I64{0}) }
     }
@@ -3152,14 +3152,14 @@ priv alloc_frames_key: fn(seed: I64, into: I64, count: I64, bias: I64, low: I64,
     loop index < count {
         if (frame == I64{0} || frame & I64{7} != I64{0}) { break }
         ^address: I64{0}
-        #Unsafe("frame is an active caller's [saved rbp][return address] pair on this thread's stack: each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame") {
+        #Raw("frame is an active caller's [saved rbp][return address] pair on this thread's stack: each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame") {
             address = os_load_i64(wrapping(frame + I64{8}))
             frame = stack_frame_caller(frame)
         }
         site: wrapping(wrapping(address - I64{1}) - bias)
         if (address == I64{0} || site < low || site >= high) { break }
         if (into != I64{0}) {
-            #Unsafe("into lends count writable words: a host call row's site words") {
+            #Raw("into lends count writable words: a host call row's site words") {
                 os_store_i64(wrapping(into + wrapping(index * I64{8})), site)
             }
         }
@@ -3193,7 +3193,7 @@ alloc_check_notify: fn(observer: I64, pointer: I64, size: I64, align: I64) {
     block: alloc_check_block_take(wrapping(wrapping(prefix + size) + I64{8}), inner_align)
     if (block == I64{0}) { return I64{0} }
     pointer: wrapping(block + prefix)
-    #Unsafe("block is this caller's fresh heap block of prefix + size + 8 bytes; every word written lies in block .. pointer + size + 8") {
+    #Raw("block is this caller's fresh heap block of prefix + size + 8 bytes; every word written lies in block .. pointer + size + 8") {
         os_store_i64(wrapping(pointer - I64{8}), pointer ~ ALLOC_CHECK_LIVE)
         os_store_i64(wrapping(pointer - I64{16}), block)
         os_store_i64(wrapping(pointer - I64{24}), I64{0})
@@ -3235,7 +3235,7 @@ alloc_check_notify: fn(observer: I64, pointer: I64, size: I64, align: I64) {
     lock: wrapping(alloc_root + I64{16})
     ^canary: I64{0}
     alloc_lock(lock)
-    #Unsafe("a checked payload's canary word precedes it; the quarantine lock orders racing frees of one block and guards the live list") {
+    #Raw("a checked payload's canary word precedes it; the quarantine lock orders racing frees of one block and guards the live list") {
         canary = os_load_i64(wrapping(pointer - I64{8}))
         if (canary == pointer ~ ALLOC_CHECK_LIVE) {
             os_store_i64(wrapping(pointer - I64{8}), pointer ~ ALLOC_CHECK_FREED)
@@ -3249,7 +3249,7 @@ alloc_check_notify: fn(observer: I64, pointer: I64, size: I64, align: I64) {
     if (canary != pointer ~ ALLOC_CHECK_LIVE) {
         alloc_check_fail(I64{2}, pointer, size, align, I64{0})
     }
-    #Unsafe("the live canary proves pointer is a checked payload whose header and tail this free now owns") {
+    #Raw("the live canary proves pointer is a checked payload whose header and tail this free now owns") {
         if (os_load_i64(wrapping(pointer - I64{32})) != size || os_load_i64(wrapping(pointer - I64{40})) != align) {
             alloc_check_fail(I64{3}, pointer, size, align, I64{0})
         }
@@ -3265,7 +3265,7 @@ alloc_check_notify: fn(observer: I64, pointer: I64, size: I64, align: I64) {
     alloc_check_frames(wrapping(pointer - I64{200}), I64{10})
     alloc_check_fill(pointer, size)
     alloc_lock(lock)
-    #Unsafe("the quarantine lock owns the ring and its counters; every parked block is freed and owned by the quarantine") {
+    #Raw("the quarantine lock owns the ring and its counters; every parked block is freed and owned by the quarantine") {
         ring: os_load_i64(wrapping(alloc_root + I64{24}))
         pushes: os_load_i64(wrapping(alloc_root + I64{32}))
         ^parked: os_load_i64(wrapping(alloc_root + I64{40}))
@@ -3300,7 +3300,7 @@ alloc_check_notify: fn(observer: I64, pointer: I64, size: I64, align: I64) {
 // those too), so it must not recurse unboundedly.
 #Export(c) jet_rt_alloc_check_observe: fn(on_alloc: I64, on_free: I64) -> I64 {
     if (alloc_class_limit != I64{0}) { return I64{0} }
-    #Unsafe("aligned whole-word stores; each checked take or give loads its observer word once") {
+    #Raw("aligned whole-word stores; each checked take or give loads its observer word once") {
         alloc_check_take_observer = on_alloc
         alloc_check_give_observer = on_free
     }
@@ -3313,7 +3313,7 @@ alloc_check_notify: fn(observer: I64, pointer: I64, size: I64, align: I64) {
 // arms it too (alloc_check_start), for the exit's leak witness.
 alloc_check_track_start: fn() -> Bool {
     if (alloc_class_limit != I64{0}) { return false }
-    #Unsafe("the observation start runs before the entry; a take links a block of the runtime's own until the entry starts the list") {
+    #Raw("the observation start runs before the entry; a take links a block of the runtime's own until the entry starts the list") {
         alloc_check_tracking = I64{2}
     }
     true
@@ -3331,7 +3331,7 @@ alloc_check_track_entry: fn() {
     if (alloc_check_tracking != I64{2}) {
         return
     }
-    #Unsafe("an aligned whole-word store; a take on the observation's writer thread that loads the switch before it links no block, which its free leaves alone") {
+    #Raw("an aligned whole-word store; a take on the observation's writer thread that loads the switch before it links no block, which its free leaves alone") {
         alloc_check_tracking = I64{1}
     }
 }
@@ -3359,7 +3359,7 @@ ALLOC_CHECK_LINKED_REPORTED: I64{3}
 // starts: the live list leaves out every block it takes from now on.
 alloc_check_track_skip_thread: fn() {
     base: thread_base()
-    #Unsafe("an aligned whole-word store; a take that loads the word before it is a take of another thread's") {
+    #Raw("an aligned whole-word store; a take that loads the word before it is a take of another thread's") {
         alloc_check_track_skipped = base
     }
 }
@@ -3374,7 +3374,7 @@ alloc_check_track_skip_thread: fn() {
 priv alloc_check_track_thread: fn() -> Bool {
     ^base: I64{0}
     ^own: I64{0}
-    #Unsafe("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); only an attached TCB's own-takes word is read") {
+    #Raw("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); only an attached TCB's own-takes word is read") {
         base = os_tls_base_i64()
         if (base != I64{0}) { own = os_load_i64(wrapping(base + ALLOC_TCB_OWN)) }
     }
@@ -3396,7 +3396,7 @@ alloc_check_own_enter: fn() { alloc_check_own_add(I64{1}) }
 alloc_check_own_leave: fn() { alloc_check_own_add(I64{-1}) }
 
 priv alloc_check_own_add: fn(delta: I64) {
-    #Unsafe("GS:0 is the attached thread's TCB, whose own-takes word only this thread writes; an unattached thread's takes link no block, so it keeps no count") {
+    #Raw("GS:0 is the attached thread's TCB, whose own-takes word only this thread writes; an unattached thread's takes link no block, so it keeps no count") {
         base: os_tls_base_i64()
         if (base != I64{0}) {
             os_store_i64(wrapping(base + ALLOC_TCB_OWN), wrapping(os_load_i64(wrapping(base + ALLOC_TCB_OWN)) + delta))
@@ -3407,7 +3407,7 @@ priv alloc_check_own_add: fn(delta: I64) {
 // Link the fresh payload `pointer` at the head of the live list, `linked`
 // its link word. The caller holds the quarantine lock.
 priv alloc_check_track: fn(pointer: I64, linked: I64) {
-    #Unsafe("pointer is this take's fresh checked payload, whose freeing-chain words are unused while it lives; the held quarantine lock guards the list and its blocks' link words") {
+    #Raw("pointer is this take's fresh checked payload, whose freeing-chain words are unused while it lives; the held quarantine lock guards the list and its blocks' link words") {
         head: alloc_check_live_head
         os_store_i64(wrapping(pointer - I64{128}), head)
         os_store_i64(wrapping(pointer - I64{136}), I64{0})
@@ -3420,7 +3420,7 @@ priv alloc_check_track: fn(pointer: I64, linked: I64) {
 // Unlink `pointer`, whose canary was live, from the live list when a take
 // linked it. The caller holds the quarantine lock.
 priv alloc_check_untrack: fn(pointer: I64) {
-    #Unsafe("the live canary proves pointer a checked payload; the held quarantine lock guards the list and its blocks' link words") {
+    #Raw("the live canary proves pointer a checked payload; the held quarantine lock guards the list and its blocks' link words") {
         if (os_load_i64(wrapping(pointer - I64{144})) != I64{0}) {
             next: os_load_i64(wrapping(pointer - I64{128}))
             previous: os_load_i64(wrapping(pointer - I64{136}))
@@ -3438,7 +3438,7 @@ priv alloc_check_untrack: fn(pointer: I64) {
 // alloc_check_track_release. The snapshot's number, from 1.
 alloc_check_track_hold: fn() -> I64 {
     alloc_check_track_lock()
-    #Unsafe("the held quarantine lock guards the count") {
+    #Raw("the held quarantine lock guards the count") {
         alloc_check_snapshots = wrapping(alloc_check_snapshots + I64{1})
     }
     alloc_check_snapshots
@@ -3489,13 +3489,13 @@ alloc_check_live_swap: fn(head: I64) -> I64 {
 // stub of alloc_frames_start reads rbp). 0 without the stub.
 priv alloc_check_caller_frame: fn() -> I64 {
     ^frame: I64{0}
-    #Unsafe("the frame stub (alloc_frames_start) only copies rbp to rax and returns; a missing stub leaves no chain") {
+    #Raw("the frame stub (alloc_frames_start) only copies rbp to rax and returns; a missing stub leaves no chain") {
         stub: os_load_i64(wrapping(alloc_root + I64{56}))
         if (stub != I64{0}) { frame = os_call_address_i64(stub, I64{0}) }
     }
     if (frame == I64{0} || frame & I64{7} != I64{0}) { return I64{0} }
     ^caller: I64{0}
-    #Unsafe("frame is this call's live [saved rbp][return address] pair on this thread's stack") {
+    #Raw("frame is this call's live [saved rbp][return address] pair on this thread's stack") {
         caller = stack_frame_caller(frame)
     }
     caller
@@ -3503,7 +3503,7 @@ priv alloc_check_caller_frame: fn() -> I64 {
 
 priv alloc_check_fill: fn(pointer: I64, size: I64) {
     ^at: I64{0}
-    #Unsafe("the freeing caller owns size payload bytes at pointer") {
+    #Raw("the freeing caller owns size payload bytes at pointer") {
         loop wrapping(at + I64{8}) <= size {
             os_store_i64(wrapping(pointer + at), ALLOC_CHECK_POISON)
             at = wrapping(at + I64{8})
@@ -3518,7 +3518,7 @@ priv alloc_check_fill: fn(pointer: I64, size: I64) {
 // A parked block must be exactly as its free left it; any change is a write
 // after free. Returns the first changed byte's offset (-8: the canary), or -1.
 priv alloc_check_damage: fn(pointer: I64) -> I64 {
-    #Unsafe("pointer is a parked checked payload owned by the quarantine; its header, payload and tail stay mapped until retired") {
+    #Raw("pointer is a parked checked payload owned by the quarantine; its header, payload and tail stay mapped until retired") {
         if (os_load_i64(wrapping(pointer - I64{8})) != pointer ~ ALLOC_CHECK_FREED) {
             return I64{-8}
         }
@@ -3545,7 +3545,7 @@ priv alloc_check_inspect: fn(lock: I64, pointer: I64) {
     }
     alloc_unlock(lock)
     if (damage == I64{-8}) { alloc_check_fail(I64{6}, pointer, I64{0}, I64{0}, damage) }
-    #Unsafe("the freed canary proved the checked header") {
+    #Raw("the freed canary proved the checked header") {
         alloc_check_fail(I64{5}, pointer, os_load_i64(wrapping(pointer - I64{32})), os_load_i64(wrapping(pointer - I64{40})), damage)
     }
 }
@@ -3554,7 +3554,7 @@ priv alloc_check_retire: fn(pointer: I64) {
     ^block: I64{0}
     ^size: I64{0}
     ^align: I64{0}
-    #Unsafe("pointer is an inspected parked checked payload; its header still names the enclosing block and layout") {
+    #Raw("pointer is an inspected parked checked payload; its header still names the enclosing block and layout") {
         block = os_load_i64(wrapping(pointer - I64{16}))
         size = os_load_i64(wrapping(pointer - I64{32}))
         align = os_load_i64(wrapping(pointer - I64{40}))
@@ -3639,7 +3639,7 @@ ALLOC_CHECK_TEST_REPORT_CAP: I64{65536}
 priv alloc_check_quarantine_inspect: fn() {
     lock: wrapping(alloc_root + I64{16})
     alloc_lock(lock)
-    #Unsafe("the quarantine lock owns the ring and its counters") {
+    #Raw("the quarantine lock owns the ring and its counters") {
         ring: os_load_i64(wrapping(alloc_root + I64{24}))
         pushes: os_load_i64(wrapping(alloc_root + I64{32}))
         parked: os_load_i64(wrapping(alloc_root + I64{40}))
@@ -3790,7 +3790,7 @@ alloc_check_witness: fn() {
     if (registry != I64{0}) { sync_thread_lock(registry) }
     alloc_check_track_lock()
     ^count: I64{0}
-    #Unsafe("the held quarantine lock guards the live list and its blocks' link words") {
+    #Raw("the held quarantine lock guards the live list and its blocks' link words") {
         ^block: alloc_check_live_head
         loop block != (I64{0}) {
             count = wrapping(count + I64{1})
@@ -3826,7 +3826,7 @@ alloc_check_witness: fn() {
 priv alloc_check_witness_walk: fn(image: I64, bias: I64, registry: I64, sorted: I64, count: I64, root_0: I64, root_1: I64, root_2: I64) {
     marks: wrapping(sorted + wrapping(count * I64{16}))
     stack: wrapping(marks + wrapping(count * I64{8}))
-    #Unsafe("sorted is this walk's fresh mapping of count entries; the held lock guards the list") {
+    #Raw("sorted is this walk's fresh mapping of count entries; the held lock guards the list") {
         ^at: sorted
         ^block: alloc_check_live_head
         loop block != (I64{0}) {
@@ -3840,7 +3840,7 @@ priv alloc_check_witness_walk: fn(image: I64, bias: I64, registry: I64, sorted: 
     ^depth: I64{0}
     ^index: I64{0}
     loop index < count {
-        #Unsafe("index is below count: its entry, its mark and the stack's next slot lie in the walk's mapping, and its block is a live payload of the held list") {
+        #Raw("index is below count: its entry, its mark and the stack's next slot lie in the walk's mapping, and its block is a live payload of the held list") {
             link_state: os_load_i64(wrapping(os_load_i64(wrapping(sorted + (index << I64{4}))) - I64{144}))
             if (link_state == ALLOC_CHECK_LINKED_BEFORE || link_state == ALLOC_CHECK_LINKED_REPORTED) {
                 os_store_i64(wrapping(marks + (index << I64{3})), I64{1})
@@ -3853,13 +3853,13 @@ priv alloc_check_witness_walk: fn(image: I64, bias: I64, registry: I64, sorted: 
     // The list's own head and sentry's bookkeeping root are no references the program holds.
     head: alloc_check_live_head
     saved_sentry: sentry_witness_hide()
-    #Unsafe("the held quarantine lock guards the head, which goes back below") {
+    #Raw("the held quarantine lock guards the head, which goes back below") {
         alloc_check_live_head = I64{0}
     }
     ^headers: I64{0}
     ^entry: I64{0}
     ^segments: I64{0}
-    #Unsafe("image is a read-only private mapping of this executable's ELF64 file; its program header table lies inside it") {
+    #Raw("image is a read-only private mapping of this executable's ELF64 file; its program header table lies inside it") {
         headers = os_load_i64(wrapping(image + I64{32}))
         entry = os_load_i64(wrapping(image + I64{54})) & I64{65535}
         segments = os_load_i64(wrapping(image + I64{56})) & I64{65535}
@@ -3869,7 +3869,7 @@ priv alloc_check_witness_walk: fn(image: I64, bias: I64, registry: I64, sorted: 
         ^kind: I64{0}
         ^start: I64{0}
         ^bytes: I64{0}
-        #Unsafe("each program header lies inside the image's table") {
+        #Raw("each program header lies inside the image's table") {
             header: wrapping(image + wrapping(headers + wrapping(index * entry)))
             kind = os_load_i64(header)
             start = wrapping(os_load_i64(wrapping(header + I64{16})) + bias)
@@ -3881,7 +3881,7 @@ priv alloc_check_witness_walk: fn(image: I64, bias: I64, registry: I64, sorted: 
         }
         index = wrapping(index + I64{1})
     }
-    #Unsafe("the head this walk took from the live list goes back before the list is let go") {
+    #Raw("the head this walk took from the live list goes back before the list is let go") {
         alloc_check_live_head = head
     }
     sentry_witness_restore(saved_sentry)
@@ -3891,7 +3891,7 @@ priv alloc_check_witness_walk: fn(image: I64, bias: I64, registry: I64, sorted: 
         live: wrapping(registry + I64{64})
         ^pairs: I64{0}
         ^rows: I64{0}
-        #Unsafe("the held registry mutex guards its live-TCB list") {
+        #Raw("the held registry mutex guards its live-TCB list") {
             pairs = os_load_i64(live)
             rows = os_load_i64(wrapping(live + I64{16}))
         }
@@ -3899,7 +3899,7 @@ priv alloc_check_witness_walk: fn(image: I64, bias: I64, registry: I64, sorted: 
         loop wrapping(at + I64{1}) < pairs {
             ^first: I64{0}
             ^tcb: I64{0}
-            #Unsafe("at + 1 is below the live-TCB list's length") {
+            #Raw("at + 1 is below the live-TCB list's length") {
                 first = os_load_i64(wrapping(rows + (at << I64{3})))
                 tcb = os_load_i64(wrapping(rows + (wrapping(at + I64{1}) << I64{3})))
             }
@@ -3917,7 +3917,7 @@ priv alloc_check_witness_walk: fn(image: I64, bias: I64, registry: I64, sorted: 
         depth = wrapping(depth - I64{1})
         ^block: I64{0}
         ^size: I64{0}
-        #Unsafe("the stack and index words lie in this walk's mapping") {
+        #Raw("the stack and index words lie in this walk's mapping") {
             entry_at: wrapping(sorted + (os_load_i64(wrapping(stack + (depth << I64{3}))) << I64{4}))
             block = os_load_i64(entry_at)
             size = os_load_i64(wrapping(entry_at + I64{8}))
@@ -3959,7 +3959,7 @@ priv alloc_check_witness_words: fn(sorted: I64, count: I64, start: I64, bytes: I
     end: wrapping(start + bytes)
     loop wrapping(slot + I64{8}) <= end {
         ^word: I64{0}
-        #Unsafe("slot is a word of a loaded writable segment, of a runtime root or TCB, or of a live payload of the held list") {
+        #Raw("slot is a word of a loaded writable segment, of a runtime root or TCB, or of a live payload of the held list") {
             word = os_load_i64(slot)
         }
         reached = alloc_check_witness_reach(sorted, count, word, reached)
@@ -3983,7 +3983,7 @@ priv alloc_check_witness_reach: fn(sorted: I64, count: I64, word: I64, depth: I6
     loop low < high {
         middle: wrapping(low + ((high - low) >> I64{1}))
         ^start: I64{0}
-        #Unsafe("middle is below count, an entry of the witness's index") {
+        #Raw("middle is below count, an entry of the witness's index") {
             start = os_load_i64(wrapping(sorted + (middle << I64{4})))
         }
         if (start <= word) { low = wrapping(middle + I64{1}) } else { high = middle }
@@ -3993,7 +3993,7 @@ priv alloc_check_witness_reach: fn(sorted: I64, count: I64, word: I64, depth: I6
     }
     found: wrapping(low - I64{1})
     marks: wrapping(sorted + wrapping(count * I64{16}))
-    #Unsafe("found is below count; its entry, mark and the stack's next slot lie in the witness's mapping") {
+    #Raw("found is below count; its entry, mark and the stack's next slot lie in the witness's mapping") {
         entry_at: wrapping(sorted + (found << I64{4}))
         if (word >= wrapping(os_load_i64(entry_at) + os_load_i64(wrapping(entry_at + I64{8})))) {
             return depth
@@ -4129,7 +4129,7 @@ priv alloc_check_witness_same_words: fn(first: I64, second: I64) -> Bool {
 }
 
 // Restores unreached marks changed from 0 to 2 by reporting so subsequent
-// extended witness passes (Shared cycles, #Unsafe provenance counts) see every
+// extended witness passes (Shared cycles, #Raw provenance counts) see every
 // unreached block as 0.
 priv alloc_check_witness_restore_marks: fn(sorted: I64, count: I64) {
     marks: wrapping(sorted + wrapping(count * I64{16}))
@@ -4215,7 +4215,7 @@ priv alloc_check_witness_report: fn(image: I64, bias: I64, sorted: I64, count: I
     ^bytes: I64{0}
     ^index: I64{0}
     loop index < count {
-        #Unsafe("index is below count; its entry and mark lie in the witness's mapping") {
+        #Raw("index is below count; its entry and mark lie in the witness's mapping") {
             if (os_load_i64(wrapping(marks + (index << I64{3}))) == I64{0}) {
                 leaked = wrapping(leaked + I64{1})
                 bytes = wrapping(bytes + os_load_i64(wrapping(wrapping(sorted + (index << I64{4})) + I64{8})))
@@ -4236,7 +4236,7 @@ priv alloc_check_witness_report: fn(image: I64, bias: I64, sorted: I64, count: I
     index = I64{0}
     loop index < count && chains < ALLOC_CHECK_WITNESS_CHAINS {
         ^first: I64{0}
-        #Unsafe("index is below count; its entry and mark lie in the witness's mapping") {
+        #Raw("index is below count; its entry and mark lie in the witness's mapping") {
             if (os_load_i64(wrapping(marks + (index << I64{3}))) == I64{0}) { first = os_load_i64(wrapping(sorted + (index << I64{4}))) }
         }
         if (first != I64{0}) {
@@ -4244,7 +4244,7 @@ priv alloc_check_witness_report: fn(image: I64, bias: I64, sorted: I64, count: I
             ^group_bytes: I64{0}
             ^other: index
             loop other < count {
-                #Unsafe("other is below count; its entry and mark lie in the witness's mapping, and its block is a live payload of the held list") {
+                #Raw("other is below count; its entry and mark lie in the witness's mapping, and its block is a live payload of the held list") {
                     mark_at: wrapping(marks + (other << I64{3}))
                     entry_at: wrapping(sorted + (other << I64{4}))
                     if (os_load_i64(mark_at) == I64{0} && alloc_check_witness_same(first, os_load_i64(entry_at))) {
@@ -4351,7 +4351,7 @@ alloc_check_image: fn() -> I64 {
     path: alloc_map_try(I64{4096})
     if (path == I64{0}) { return I64{0} }
     ^image: I64{0}
-    #Unsafe("path is a fresh private page; the image is mapped read-only and only read") {
+    #Raw("path is a fresh private page; the image is mapped read-only and only read") {
         // "/proc/self/exe\0", little-endian.
         os_store_i64(path, I64{7310238724270485551})
         os_store_i64(wrapping(path + I64{8}), I64{111567768086124})
@@ -4378,7 +4378,7 @@ alloc_check_image: fn() -> I64 {
 priv alloc_check_bias: fn(image: I64) -> I64 {
     if (image == I64{0}) { return I64{0} }
     ^phdr_address: I64{0}
-    #Unsafe("image is a read-only private mapping of this executable's ELF64 file; its program header table lies inside it") {
+    #Raw("image is a read-only private mapping of this executable's ELF64 file; its program header table lies inside it") {
         if (os_load_i64(wrapping(image + I64{16})) & I64{65535} != I64{3}) { return I64{0} }
         table: os_load_i64(wrapping(image + I64{32}))
         entry: os_load_i64(wrapping(image + I64{54})) & I64{65535}
@@ -4407,7 +4407,7 @@ priv alloc_check_bias: fn(image: I64) -> I64 {
 priv alloc_check_symbol: fn(image: I64, bias: I64, address: I64) {
     target: wrapping(address - bias)
     if (image != I64{0}) {
-        #Unsafe("image is a read-only private mapping of this executable's ELF64 file; every offset read comes from its own section and symbol tables") {
+        #Raw("image is a read-only private mapping of this executable's ELF64 file; every offset read comes from its own section and symbol tables") {
             sections: wrapping(image + os_load_i64(wrapping(image + I64{40})))
             entry: os_load_i64(wrapping(image + I64{58})) & I64{65535}
             count: os_load_i64(wrapping(image + I64{60})) & I64{65535}
@@ -4450,7 +4450,7 @@ priv alloc_check_chain: fn(image: I64, bias: I64, words: I64, count: I64) {
     ^index: I64{0}
     loop index < count {
         ^address: I64{0}
-        #Unsafe("words lends count readable chain words") {
+        #Raw("words lends count readable chain words") {
             address = os_load_i64(wrapping(words + wrapping(index * I64{8})))
         }
         if (address == I64{0}) {
@@ -4496,7 +4496,7 @@ priv alloc_check_fail: fn(kind: I64, pointer: I64, size: I64, align: I64, offset
         alloc_check_hex(pointer)
         alloc_check_layout(size, align)
         alloc_check_say(rt_static_text(", allocated as"))
-        #Unsafe("the live canary proved the checked header") {
+        #Raw("the live canary proved the checked header") {
             alloc_check_layout(os_load_i64(wrapping(pointer - I64{32})), os_load_i64(wrapping(pointer - I64{40})))
         }
     } else if (kind == I64{4}) {

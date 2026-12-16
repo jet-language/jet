@@ -775,7 +775,7 @@ SemaEffectNode: struct {
     // The name a denial's call chain shows for this function: `name`, or
     // `Owner.name` for a method (its effect key, dotted).
     chain_name: String{""},
-    // The first `#Unsafe` gate this body opens itself outside Core, as
+    // The first `#Raw` gate this body opens itself outside Core, as
     // `file:line` (sema_effect_record_unsafe_gate); "" when it opens none.
     unsafe_site: String{""},
     // The first entry of the declared effect row (E0740's span) and its first
@@ -2013,7 +2013,7 @@ sema_effect_covered_by_other: fn(names: [String], name: String) -> Bool {
 sema_effect_prohibited_diagnostic: fn(node: SemaEffectNode, reached: [String], panic_steps: [String], unsafe_reach: SemaEffectUnsafeReach?) -> Diagnostic {
     reached_list: sema_effect_show(reached)
     // Each prohibited effect keeps its own `!`, as the row is written:
-    // `-[!Time.Wait, !Unsafe]>`, never `-[!Time.Wait, Unsafe]>`.
+    // `-[!Time.Wait, !Raw]>`, never `-[!Time.Wait, Raw]>`.
     declared: [loop effect_name in node.prohibited { "!{effect_name}" }].join(", ")
     span: node.prohibition_span.copy() ?? node.name_span
     reaches_panic: loop effect_name in reached {
@@ -2047,7 +2047,7 @@ SemaEffectDenial: struct {
 // one of the package's functions. A denied Panic names the reachable
 // function where the stop enters the call graph and the chain to it
 // (`panic_steps`) and the three exits, the same as a `-[!Panic]>` row; a
-// denied Unsafe names the gate and the chain to it, as `-[!Unsafe]>` does.
+// denied Unsafe names the gate and the chain to it, as `-[!Raw]>` does.
 sema_effect_package_denied_diagnostic: fn(node: SemaEffectNode, reached: [String], denied: String, panic_steps: [String], unsafe_reach: SemaEffectUnsafeReach?, organization: String) -> Diagnostic {
     reached_list: sema_effect_show(reached)
     reaches_panic: loop effect_name in reached {
@@ -2286,10 +2286,10 @@ sema_effect_state_extra_callers: fn(nodes: [SemaEffectNode], table: ModuleTable)
     extra
 }
 
-// A changeable module storage global whose every write sits inside `#Unsafe`
+// A changeable module storage global whose every write sits inside `#Raw`
 // (and that has at least one such write) is a raw word: it skips the task and
 // `#Export(c)` concurrency checks while purity (`-[]>`) and `#Memo` still see
-// it. A single plain write outside `#Unsafe` makes the global tracked.
+// it. A single plain write outside `#Raw` makes the global tracked.
 sema_effect_raw_storage_words: fn(nodes: [SemaEffectNode]) -> NameTable {
     ^unsafe_written: name_table_sized(8)
     ^unsafe_names: [String]{}
@@ -4532,7 +4532,7 @@ sema_effect_node_ffi_label: fn(node: SemaEffectNode) -> String {
 }
 
 // Whether a function brings the Unsafe fact in itself: outside Core, it
-// opens an `#Unsafe` gate, introduces an `FFI` / library FFI effect, or
+// opens an `#Raw` gate, introduces an `FFI` / library FFI effect, or
 // makes an opaque call (a maximal row), which fails closed. Core's gates are
 // vetted and sealed.
 sema_effect_unsafe_opens: fn(node: SemaEffectNode) -> Bool {
@@ -4588,7 +4588,7 @@ sema_effect_unsafe_gate_text: fn(gate: String) -> String {
     "opens the `#Raw` gate at {gate}"
 }
 
-// An `#Unsafe` gate a body opens (an `#Unsafe` block, an `#Unsafe` function,
+// An `#Raw` gate a body opens (an `#Raw` block, an `#Unsafe` function,
 // a foreign function's gate) records the deny-only Unsafe fact at `span`;
 // callers inherit it through the solved rows. Core's gates record none.
 sema_effect_record_unsafe_gate: fn(nodes: ^[SemaEffectNode], node_index: Int, gate: TUnsafeGate, span: Span) {
@@ -4605,7 +4605,7 @@ sema_effect_unsafe_site: fn(gate: TUnsafeGate) -> String {
     "{sema_effect_source_display(gate.file)}:{gate.line}"
 }
 
-// An `#Unsafe` gate the walk meets records the Unsafe fact on the function it
+// An `#Raw` gate the walk meets records the Unsafe fact on the function it
 // collects for; a lambda's gate is its enclosing function's, as its loops
 // are (SemaEffectWalk.LambdaBody). A flat gate with no span of its own is
 // charged at the function.
@@ -9968,7 +9968,7 @@ sema_effect_region_denied_diagnostic: fn(reached: [String], denied: [String], sp
 }
 
 // The effects an `#On(.Deep)` body reaches, itself or through a call, that act
-// outside the program: every one but `Panic`, `Mem.*` and `Unsafe`, which obey
+// outside the program: every one but `Panic`, `Mem.*` and `Raw`, which obey
 // the function's own denials. `Time.Wait` needs no grant elsewhere, but a deep
 // check may not wait either.
 sema_effect_deep_check_over: fn(inferred: [String]) -> [String] {
@@ -10282,7 +10282,7 @@ sema_effect_solve_slow: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> [[Strin
         if node.maximal {
             sema_effect_set_union(^row, authority_grantable_roots())
             sema_effect_set_add(^row, "Panic")
-            // An opaque call outside Core fails closed for `!Unsafe`.
+            // An opaque call outside Core fails closed for `!Raw`.
             if !module_is_core(node.module_identity) { sema_effect_set_add(^row, AUTHORITY_RAW_ROOT) }
         }
         loop edge in node.call_edges {
@@ -10360,7 +10360,7 @@ sema_effect_solve: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> [[String]] {
         }
         if node.maximal {
             mask |= grantable_mask | panic_mask
-            // An opaque call outside Core fails closed for `!Unsafe`.
+            // An opaque call outside Core fails closed for `!Raw`.
             if !module_is_core(node.module_identity) { mask |= unsafe_mask }
         }
         loop edge in node.call_edges {
@@ -13084,7 +13084,7 @@ priv sema_effect_denied_instance_diagnostic: fn(nodes: [SemaEffectNode], node: S
     denier: nodes[entry.denier]
     target: nodes[entry.target]
     // Each prohibited effect keeps its own `!`, as the row is written:
-    // `-[!Time.Wait, !Unsafe]>`, never `-[!Time.Wait, Unsafe]>`.
+    // `-[!Time.Wait, !Raw]>`, never `-[!Time.Wait, Raw]>`.
     declared: [loop effect_name in denier.prohibited { "!{effect_name}" }].join(", ")
     reaches_panic: loop effect_name in reached {
         if sema_effect_root(effect_name) == "Panic" {

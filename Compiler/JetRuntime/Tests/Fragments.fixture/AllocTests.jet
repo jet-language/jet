@@ -14,14 +14,14 @@
 ^alloc_test_witness: I64{0}
 
 alloc_test_named: fn(name: I64) {
-    #Unsafe("the witnesses run one at a time on the main thread") { alloc_test_witness = name }
+    #Raw("the witnesses run one at a time on the main thread") { alloc_test_witness = name }
 }
 
 alloc_test_require: fn(ok: Bool) {
     if ok {
         return
     }
-    #Unsafe("a failed allocator witness writes three process-static texts to stderr with raw writes, which take no heap, and terminates this isolated test process") {
+    #Raw("a failed allocator witness writes three process-static texts to stderr with raw writes, which take no heap, and terminates this isolated test process") {
         head: rt_static_text("alloc tests: ")
         ^_: os_write_i64(I64{2}, rt_text_data(head), rt_text_len(head))
         ^_: os_write_i64(I64{2}, rt_text_data(alloc_test_witness), rt_text_len(alloc_test_witness))
@@ -42,7 +42,7 @@ priv alloc_test_payload: fn(size: I64, align: I64) {
     alloc_test_require((first & wrapping(align - I64{1})) == I64{0})
     alloc_test_require((second & wrapping(align - I64{1})) == I64{0})
     alloc_test_require(wrapping(first + count) <= second || wrapping(second + count) <= first)
-    #Unsafe("both allocations own count bytes; touching their endpoints must not alias each other or their metadata") {
+    #Raw("both allocations own count bytes; touching their endpoints must not alias each other or their metadata") {
         os_store_u8(first, I64{17})
         os_store_u8(wrapping(first + count - I64{1}), I64{29})
         os_store_u8(second, I64{43})
@@ -101,7 +101,7 @@ alloc_test_reuse: fn() {
     first: jet_rt_alloc(I64{8}, I64{8})
     ^arena: I64{0}
     ^slab: I64{0}
-    #Unsafe("first's private header names its live slab, whose arena word is fixed") {
+    #Raw("first's private header names its live slab, whose arena word is fixed") {
         slab = os_load_i64(wrapping(first - I64{16}))
         arena = os_load_i64(wrapping(slab + I64{40}))
     }
@@ -119,19 +119,19 @@ alloc_test_reuse: fn() {
     // the head, and its live count returns to `resting` after each iteration.
     head: alloc_head(arena, I64{32})
     ^resting: I64{0}
-    #Unsafe("the flushed cache left the slab linked at its class head; its live count and the class cell are stable while this thread is the heap's only user") {
+    #Raw("the flushed cache left the slab linked at its class head; its live count and the class cell are stable while this thread is the heap's only user") {
         resting = os_load_i64(wrapping(slab + I64{24}))
         alloc_test_require(resting >= I64{1} && os_load_i64(head) == slab)
     }
     ^iteration: I64{0}
     loop iteration < (I64{1000}) {
         pointer: jet_rt_alloc(I64{8}, I64{8})
-        #Unsafe("pointer's private header identifies its still-live slab, which must be the same mapping") {
+        #Raw("pointer's private header identifies its still-live slab, which must be the same mapping") {
             alloc_test_require(os_load_i64(wrapping(pointer - I64{16})) == slab)
         }
         jet_rt_free(pointer, I64{8}, I64{8})
         alloc_cache_flush()
-        #Unsafe("no other thread touches the slab or its class list") {
+        #Raw("no other thread touches the slab or its class list") {
             alloc_test_require(os_load_i64(head) == slab && os_load_i64(wrapping(slab + I64{24})) == resting)
         }
         iteration = wrapping(iteration + I64{1})
@@ -144,7 +144,7 @@ alloc_test_reuse: fn() {
 alloc_test_large_reuse: fn() {
     first: jet_rt_alloc(I64{65537}, I64{8})
     ^bytes: I64{0}
-    #Unsafe("first's private header holds its mapping base and length") {
+    #Raw("first's private header holds its mapping base and length") {
         bytes = os_load_i64(wrapping(first - I64{8}))
     }
     class: alloc_large_class(bytes)
@@ -226,7 +226,7 @@ alloc_test_full_slabs: fn() {
     ^count: I64{0}
     loop count < (I64{16}) {
         pointer: jet_rt_alloc(I64{2048}, I64{16})
-        #Unsafe("the test owns the full payload and can read its allocator header; the slab's live count and this thread's cache row hold still while it is the heap's only user") {
+        #Raw("the test owns the full payload and can read its allocator header; the slab's live count and this thread's cache row hold still while it is the heap's only user") {
             slab: os_load_i64(wrapping(pointer - I64{16}))
             if (count == I64{0}) {
                 first_slab = slab
@@ -247,14 +247,14 @@ alloc_test_full_slabs: fn() {
     }
     loop chain != (I64{0}) {
         pointer: chain
-        #Unsafe("the chain word remains readable until its payload is freed") {
+        #Raw("the chain word remains readable until its payload is freed") {
             chain = os_load_i64(pointer)
         }
         jet_rt_free(pointer, I64{2048}, I64{16})
     }
     alloc_cache_flush()
     head: alloc_head(arena, I64{4096})
-    #Unsafe("after all payloads are freed, the arena keeps emptied slabs linked up to ALLOC_RETAINED_EMPTY_SLABS across its classes and the class counts each it keeps; any further empty slab went onto the free-slab stack; a first slab the host's blocks share never empties, so it stays linked") {
+    #Raw("after all payloads are freed, the arena keeps emptied slabs linked up to ALLOC_RETAINED_EMPTY_SLABS across its classes and the class counts each it keeps; any further empty slab went onto the free-slab stack; a first slab the host's blocks share never empties, so it stays linked") {
         retained: os_load_i64(wrapping(head + I64{64}))
         alloc_test_require(retained >= I64{0} && alloc_arena_retained(arena) <= ALLOC_RETAINED_EMPTY_SLABS)
         if (own < I64{15}) {
@@ -286,7 +286,7 @@ alloc_test_slab_stack: fn() {
     ^count: I64{0}
     loop count < (I64{150}) {
         pointer: jet_rt_alloc(I64{2048}, I64{16})
-        #Unsafe("the test owns the full payload and keeps its chain word there") {
+        #Raw("the test owns the full payload and keeps its chain word there") {
             os_store_i64(pointer, chain)
         }
         chain = pointer
@@ -294,7 +294,7 @@ alloc_test_slab_stack: fn() {
     }
     loop chain != (I64{0}) {
         pointer: chain
-        #Unsafe("the chain word remains readable until its payload is freed") {
+        #Raw("the chain word remains readable until its payload is freed") {
             chain = os_load_i64(pointer)
         }
         jet_rt_free(pointer, I64{2048}, I64{16})
@@ -302,7 +302,7 @@ alloc_test_slab_stack: fn() {
     alloc_cache_flush()
     arena: alloc_arena()
     ^stacked: I64{0}
-    #Unsafe("this thread is the heap's only user; the stack word is read once and the stacked slab's link word stays mapped") {
+    #Raw("this thread is the heap's only user; the stack word is read once and the stacked slab's link word stays mapped") {
         // A spill past ALLOC_ARENA_FREE_SLAB_CAP leaves the arena more
         // slabs than it moves, so the stack is never empty after a retire.
         stacked = os_load_i64(wrapping(arena + I64{216}))
@@ -315,7 +315,7 @@ alloc_test_slab_stack: fn() {
     // One slab fewer on the stack and then one more: no spill.
     alloc_slab_retire(arena, taken)
     alloc_unlock(arena)
-    #Unsafe("the retired slab is the stack's top again; its pages were never unmapped") {
+    #Raw("the retired slab is the stack's top again; its pages were never unmapped") {
         alloc_test_require(os_load_i64(wrapping(arena + I64{216})) == stacked)
         alloc_test_require(os_load_i64(wrapping(stacked + I64{8})) == I64{1})
     }
@@ -342,7 +342,7 @@ alloc_test_nullable: fn() {
 // owned (no COW refcount) and release returns true.
 priv alloc_test_count: fn(size: I64) {
     pointer: jet_rt_alloc(size, I64{8})
-    #Unsafe("the test owns this fresh align-8 block and its 16-byte header") {
+    #Raw("the test owns this fresh align-8 block and its 16-byte header") {
         alloc_test_require(os_load_i64(wrapping(pointer - I64{8})) != I64{0})
     }
     alloc_test_require(jet_rt_block_unique(pointer))
@@ -367,7 +367,7 @@ alloc_test_counts: fn() {
 priv alloc_test_zero_mark: fn(size: I64, entry_8: Bool) {
     pointer: jet_rt_alloc(size, I64{8})
     ^at: I64{0}
-    #Unsafe("the test owns this fresh align-8 block of size bytes") {
+    #Raw("the test owns this fresh align-8 block of size bytes") {
         loop at < size {
             os_store_u8(wrapping(pointer + at), I64{165})
             at = wrapping(at + I64{1})
@@ -375,7 +375,7 @@ priv alloc_test_zero_mark: fn(size: I64, entry_8: Bool) {
     }
     jet_rt_block_mark_zero(pointer)
     alloc_test_require(jet_rt_block_unique(pointer))
-    #Unsafe("the test still owns this block") {
+    #Raw("the test still owns this block") {
         alloc_test_require(os_load_u8(pointer) == I64{165} && os_load_u8(wrapping(pointer + size - I64{1})) == I64{165})
     }
     alloc_test_require(jet_rt_block_release(pointer))
@@ -415,7 +415,7 @@ alloc_test_cache: fn() {
     ^count: I64{0}
     loop count < (I64{100}) {
         pointer: jet_rt_alloc(I64{40}, I64{8})
-        #Unsafe("the test owns the payload and keeps its chain word there") {
+        #Raw("the test owns the payload and keeps its chain word there") {
             os_store_i64(pointer, chain)
         }
         chain = pointer
@@ -424,24 +424,24 @@ alloc_test_cache: fn() {
     alloc_test_require(alloc_live_blocks(I64{64}) == wrapping(baseline + I64{100}))
     // Four refills of 32 served the 100 allocations: 28 blocks stay cached.
     ^expected: I64{0}
-    #Unsafe("row is this thread's own cache row") { expected = os_load_i64(wrapping(row + I64{8})) }
+    #Raw("row is this thread's own cache row") { expected = os_load_i64(wrapping(row + I64{8})) }
     alloc_test_require(expected == I64{28})
     loop chain != (I64{0}) {
         pointer: chain
-        #Unsafe("the chain word remains readable until its payload is freed") {
+        #Raw("the chain word remains readable until its payload is freed") {
             chain = os_load_i64(pointer)
         }
         jet_rt_free(pointer, I64{40}, I64{8})
         if (expected >= I64{64}) { expected = wrapping(expected - I64{32}) }
         expected = wrapping(expected + I64{1})
-        #Unsafe("row is this thread's own cache row") {
+        #Raw("row is this thread's own cache row") {
             alloc_test_require(os_load_i64(wrapping(row + I64{8})) == expected)
         }
     }
     alloc_test_require(expected == I64{64})
     alloc_test_require(alloc_live_blocks(I64{64}) == baseline)
     alloc_cache_flush()
-    #Unsafe("after the flush the row is empty") {
+    #Raw("after the flush the row is empty") {
         alloc_test_require(os_load_i64(row) == I64{0} && os_load_i64(wrapping(row + I64{8})) == I64{0})
     }
     alloc_test_require(alloc_live_blocks(I64{64}) == baseline)
@@ -451,7 +451,7 @@ alloc_test_cache: fn() {
 priv alloc_test_row_count: fn(width: I64) -> I64 {
     row: alloc_cache_row(width)
     ^count: I64{0}
-    #Unsafe("row is this thread's own cache row") { count = os_load_i64(wrapping(row + I64{8})) }
+    #Raw("row is this thread's own cache row") { count = os_load_i64(wrapping(row + I64{8})) }
     count
 }
 
@@ -460,7 +460,7 @@ priv alloc_test_row_count: fn(width: I64) -> I64 {
 // holds now.
 priv alloc_test_row_taken: fn(width: I64, pointer: I64) -> I64 {
     alloc_test_require(pointer != I64{0} && pointer & I64{7} == I64{0})
-    #Unsafe("the test owns this fresh align-8 block and its 16-byte header words") {
+    #Raw("the test owns this fresh align-8 block and its 16-byte header words") {
         alloc_test_require(os_load_i64(wrapping(pointer - I64{16})) != I64{0})
         alloc_test_require(os_load_i64(wrapping(pointer - I64{8})) == wrapping(pointer - I64{16}))
     }
@@ -523,7 +523,7 @@ alloc_test_window: fn() {
     if (window == I64{0}) {
         alloc_test_require(thread_rlimit_soft(I64{9}) >= I64{0})
         alloc_test_require(first != I64{0} && alloc_page_region(first) != I64{0})
-        #Unsafe("the region owns its 64 KiB until its release below") {
+        #Raw("the region owns its 64 KiB until its release below") {
             os_store_i64(wrapping(first + I64{65528}), I64{9})
             alloc_test_require(os_load_i64(wrapping(first + I64{65528})) == I64{9})
         }
@@ -537,21 +537,21 @@ alloc_test_window: fn() {
     alloc_test_require(first & wrapping(ALLOC_PAGE_UNIT - I64{1}) == I64{0} && alloc_page_region(first) != I64{0})
     records: wrapping(window + ALLOC_WINDOW_RECORDS)
     alloc_test_require(alloc_page_region(first) == wrapping(records + wrapping(alloc_test_unit(window, first) * ALLOC_REGION_RECORD_BYTES)))
-    #Unsafe("the region owns its 64 KiB until its release below") {
+    #Raw("the region owns its 64 KiB until its release below") {
         os_store_i64(first, I64{7})
         os_store_i64(wrapping(first + I64{65528}), I64{9})
         alloc_test_require(os_load_i64(first) == I64{7} && os_load_i64(wrapping(first + I64{65528})) == I64{9})
     }
     two: jet_rt_mem_region_reserve(I64{65537})
     alloc_test_require(two != I64{0} && two != first && two >= window && two < end)
-    #Unsafe("the region owns its two units until its release below") {
+    #Raw("the region owns its two units until its release below") {
         os_store_i64(wrapping(two + I64{65536}), I64{5})
     }
     jet_rt_mem_region_release(first, I64{65536})
     alloc_test_require(alloc_page_region(first) == I64{0})
     again: jet_rt_mem_region_reserve(I64{100})
     alloc_test_require(again == first && alloc_page_region(again) != I64{0})
-    #Unsafe("the run's pages were dropped at its release, and it stays writable for this region") {
+    #Raw("the run's pages were dropped at its release, and it stays writable for this region") {
         alloc_test_require(os_load_i64(again) == I64{0} && os_load_i64(wrapping(again + I64{65528})) == I64{0})
     }
     jet_rt_mem_region_release(again, I64{100})
@@ -565,7 +565,7 @@ alloc_test_window: fn() {
     alloc_test_require(alloc_page_region(alone) == I64{0})
     back: jet_rt_mem_region_reserve(I64{131072})
     alloc_test_require(back == two)
-    #Unsafe("the region owns its two units until its release below") {
+    #Raw("the region owns its two units until its release below") {
         alloc_test_require(os_load_i64(wrapping(back + I64{65536})) == I64{0})
     }
     jet_rt_mem_region_release(back, I64{131072})
@@ -600,7 +600,7 @@ alloc_test_window_rows: fn() {
     alloc_test_require(row != I64{0} && sync_load(row) == I64{0})
     count: wrapping(ALLOC_WINDOW_ROW_LIMIT + I64{1})
     runs: jet_rt_alloc(wrapping(count * I64{8}), I64{8})
-    #Unsafe("runs holds count words this test owns, and the window's link words stay mapped") {
+    #Raw("runs holds count words this test owns, and the window's link words stay mapped") {
         ^at: I64{0}
         loop at < count {
             run: jet_rt_mem_region_reserve(I64{65536})

@@ -42,7 +42,7 @@ Run a lesson from the repository root, for example `jet run Examples/ErrorsAndEf
 - [EffectSpellings](Effects/EffectSpellings.jet) — One effect list, three spellings: the package's `authority:` row, `#FX(...)` (with `#FX()` as the empty cap), and the arrow row, beside the `State`, `Context.Read` and ambient rows.
 - [EffectTraitBound](Effects/EffectTraitBound.jet) — A trait method may declare an effect upper bound.
 - [EffectTree](Effects/EffectTree.jet) — The ten effect names (`Net`, `FS`, `DB`, …) are tree ROOTS.
-- [FFIBridge](Effects/FFIBridge.jet) — `FFI` is the one root for foreign calls and a kind of `Unsafe`: a granted C call runs, and `-[!Unsafe]>` keeps a function to Jet code.
+- [FFIBridge](Effects/FFIBridge.jet) — `FFI` is the one root for foreign calls and a kind of `Raw`: a granted C call runs, and `-[!Raw]>` keeps a function to Jet code.
 - [FileScope](Effects/FileScope.jet)
 - [FileScopeLinks](Effects/FileScopeLinks.jet) — A file scope refuses every link below its root by default; `links: .InsideRoot` follows a link only while its target stays below the root, and a scope made with `links: .Follow` refuses every call.
 - [GenericRow](Effects/GenericRow.jet) — A generic type's row belongs to each instance: what `Traced` does through its type parameter is charged to the caller that writes `Traced<Parser>`.

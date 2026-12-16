@@ -24,9 +24,9 @@ A foreign bridge is an ordinary Jet package that combines three primitives:
 
 1. **Child `FFI` effect.** The bridge declares a child effect of the Prelude
    root `FFI` effect (`#Effect(parent: FFI) FFI: trait {}`). Because `FFI` is a
-   child of `Unsafe` in the effect hierarchy, calls carrying `<lang>.FFI` or
-   `<lang>.FFI("<lib>")` inherit `FFI` and `Unsafe`: denying `FFI` (`!FFI`) or
-   `Unsafe` (`!Unsafe`) rejects every foreign call regardless of bridge package,
+   child of `Raw` in the effect hierarchy, calls carrying `<lang>.FFI` or
+   `<lang>.FFI("<lib>")` inherit `FFI` and `Raw`: denying `FFI` (`!FFI`) or
+   `Raw` (`!Raw`) rejects every foreign call regardless of bridge package,
    while denying `<lang>.FFI` or `<lang>.FFI("<lib>")` narrows to that package
    or library.
 2. **Pure compile-time expansion (`DSL` + `ExpandItems`).** The bridge defines
@@ -62,7 +62,7 @@ Three reference bridge packages ship under `Jetpack/Bridges/`:
 - **Boundary:** Supervised out-of-process worker isolation
   (`PyExecutionMode.SupervisedWorker`) is the default; in-process CPython
   embedding (`PyExecutionMode.InProcess`) is opt-in via `mode: inprocess`.
-  Generated code scrubs `Unsafe` once inside the bridge wrapper while keeping
+  Generated code scrubs `Raw` once inside the bridge wrapper while keeping
   `python.FFI("<mod>")` visible on every public wrapper and laundering worker
   faults into `PythonError` (`CallFailed`, `WorkerCrashed`, `Timeout`,
   `InvalidResponse`). The sidecar archive and `python3` library are declared via

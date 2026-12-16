@@ -165,7 +165,7 @@ built-in package manager, and more (`jet help --all` lists them all).
 The core library is written in Jet and covers files, processes, networking and
 HTTP, JSON and other formats, time, text, collections, concurrency, terminal
 interfaces and more. Interop with C and C++ goes through checked boundaries.
-Low-level code that needs it can open an `#Unsafe("reason") { … }` block, which
+Low-level code that needs it can open an `#Raw("reason") { … }` block, which
 tools list and audit; nothing outside one can corrupt memory or leak it.
 
 ## Where it's headed

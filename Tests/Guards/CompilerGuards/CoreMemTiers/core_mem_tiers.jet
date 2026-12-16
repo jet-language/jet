@@ -9,9 +9,9 @@
 //   `#Unsafe("…")` functions and members (core_decl_mem_tier_problem);
 // - every row has a probe, a use of the item that the compiler under test
 //   (JET, else `jet` on PATH) checks three ways. With `use core.mem` and no
-//   `#Unsafe`, an Import or Ambient item checks clean and an Audit item is
-//   refused as needing `#Unsafe` (an Audit item inside `#Unsafe("…")`
-//   checks clean). Without the import, the same program (inside `#Unsafe`
+//   `#Raw`, an Import or Ambient item checks clean and an Audit item is
+//   refused as needing `#Raw` (an Audit item inside `#Raw("…")`
+//   checks clean). Without the import, the same program (inside `#Raw`
 //   for an Audit item, so the audit gate is no reason) is refused for an
 //   Import or Audit item and checks clean for an Ambient one.
 use {
@@ -47,7 +47,7 @@ MemTierRow: struct {
 
 // A use of one tiered item: the probe function's signature after `fn` and
 // its body. `kernel` marks an item only the kernel's mapping primitives may
-// call, so even inside `#Unsafe` the checker refuses it with
+// call, so even inside `#Raw` the checker refuses it with
 // RawMemoryOutsideKernel, and nothing else.
 MemTierProbe: struct {
     item: String,
@@ -94,12 +94,12 @@ MEM_TIERS_PROBES: [MemTierProbe]{
     MemTierProbe{item: "replace", signature: "()", body: "^a: \"x\"\nfresh: \"y\"\n_old: mem.replace(^a, ^^fresh)\nprint(a)", kernel: false},
 }
 
-// The diagnostics with which the checker asks for an enclosing `#Unsafe`.
+// The diagnostics with which the checker asks for an enclosing `#Raw`.
 MEM_TIERS_GATE_ERRORS: [String]{"Jet.MemoryOperationOutsideUnsafe", "Jet.UnsafeCallOutsideUnsafe"}
 
 // The probe runs where the checker still disagrees with the table, in table
 // order, as `item form`. Without `use core.mem` the checker accepts the
-// `Ptr<T>` and `Pin<T>` type names and, inside `#Unsafe`, `p.cast<U>()` and
+// `Ptr<T>` and `Pin<T>` type names and, inside `#Raw`, `p.cast<U>()` and
 // `p.add(n)`, where S58 and the table need the discovery gate (`p.offset`
 // and `p.byte_offset` already ask for it with MemoryTierWithoutUse). Each
 // entry is a checker defect to fix, never a tier: the test fails while the
@@ -163,7 +163,7 @@ mem_tiers_probe_problem: fn(rows: [MemTierRow]) -> String {
     "tier rows without a probe: {unprobed.join(",")}; probes of no tier row: {unrowed.join(",")}"
 }
 
-// The probe program: `probe` holds the body, inside `#Unsafe` when `gated`,
+// The probe program: `probe` holds the body, inside `#Raw` when `gated`,
 // after `use core.mem` when `imported` (else with every `mem.` dropped).
 mem_tiers_program: fn(probe: MemTierProbe, imported: Bool, gated: Bool) -> String {
     ^lines: [String]{}
@@ -173,7 +173,7 @@ mem_tiers_program: fn(probe: MemTierProbe, imported: Bool, gated: Bool) -> Strin
     }
     signature: if imported { probe.signature.copy() } else { probe.signature.replace("mem.", "") }
     head: if imported { "use core.mem\n\n" } else { "" }
-    body: if gated { "    #Unsafe(\"the probe is checked, never run\") {{\n{lines.join("\n")}\n    }}" } else { lines.join("\n") }
+    body: if gated { "    #Raw(\"the probe is checked, never run\") {{\n{lines.join("\n")}\n    }}" } else { lines.join("\n") }
     "{head}probe: fn{signature} {{\n{body}\n}}\n\nrun: fn() {{}}\n"
 }
 
@@ -214,7 +214,7 @@ mem_tiers_run_problem: fn(run: MemTierRun, code: Int, output: String) -> String 
     if run.form == "bare" {
         if run.tier == "Audit" {
             if [loop line in errors if mem_tiers_error_is(line, MEM_TIERS_GATE_ERRORS, leaf) { line }].is_empty() {
-                return "{shown}: the checker does not ask for `#Unsafe` around `{leaf}`; it printed:\n{output}"
+                return "{shown}: the checker does not ask for `#Raw` around `{leaf}`; it printed:\n{output}"
             }
             return ""
         }
@@ -225,11 +225,11 @@ mem_tiers_run_problem: fn(run: MemTierRun, code: Int, output: String) -> String 
         if run.kernel {
             others: [loop line in errors if !line.starts_with("Error: Jet.RawMemoryOutsideKernel:") { line }]
             if !others.is_empty() || errors.is_empty() {
-                return "{shown}: inside `#Unsafe` the checker must refuse only the kernel rule:\n{output}"
+                return "{shown}: inside `#Raw` the checker must refuse only the kernel rule:\n{output}"
             }
             return ""
         }
-        if code != 0 { return "{shown}: the checker refused it inside `#Unsafe`:\n{output}" }
+        if code != 0 { return "{shown}: the checker refused it inside `#Raw`:\n{output}" }
         return ""
     }
     if run.tier == "Ambient" {

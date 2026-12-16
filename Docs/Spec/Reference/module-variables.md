@@ -102,4 +102,4 @@ variable pass in either order, in parallel or with `--serial`
 ## Shared state
 
 To share changing state between tasks, keep it in `Shared{…}`; for low-level
-synchronization, use a raw word whose every write sits inside `#Unsafe`.
+synchronization, use a raw word whose every write sits inside `#Raw`.

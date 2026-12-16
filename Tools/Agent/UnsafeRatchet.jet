@@ -1,14 +1,14 @@
 #!/usr/bin/env jet
 // Unsafe-region ratchet and CoreLib unsafe audit.
 //
-// Every user-written `#Unsafe` region in the checkout is one row of the
+// Every user-written `#Raw` region in the checkout is one row of the
 // generated baseline in Docs/Spec/safety.md. Growth fails; a shrink that only
 // removes exact rows rewrites the baseline; `--update` approves any change;
 // `--check` never writes and fails on any difference, shrink included (the
 // lane gate: Tools/Agent/LaneCheck.jet runs it before every check).
 // The CoreLib audit (#4619) then requires every raw operation in `Core/**` to
 // sit inside an audited gate, and every safe abstraction (a plain fn that
-// opens an `#Unsafe` block) to carry a reviewer's proof in the safety.md
+// opens an `#Raw` block) to carry a reviewer's proof in the safety.md
 // registry. A `.jet` directory holds Jet's own project state (generated FFI
 // bindings, build output, staged test projects), never user-written source, so
 // it never moves the baseline.
@@ -76,7 +76,7 @@ LETTER: Regex{\p{L}}
 
 LETTER_OR_NUMBER: Regex{[\p{L}\p{N}]}
 
-// The vetted runtime boundary for signal handlers: an `#Unsafe` region or a
+// The vetted runtime boundary for signal handlers: an `#Raw` region or a
 // call of the typed rt_sigaction wrappers outside these paths may not install
 // a signal handler, whatever the baseline says. The runtime owns the
 // process's signal hub, the image loader sets the loaded program's initial
@@ -92,7 +92,7 @@ SIGNAL_BOUNDARY: ["Compiler/JetRuntime/", "Compiler/JetBackend/Source/Image/Load
 SIGNAL_REGISTRATION: Regex{\b(?:rt_sigaction|sigaction|bsd_signal|sysv_signal|sigset|signal|on_signal|on_interrupt)\s*\(|\b(?:OS_SYS_RT_SIGACTION|SYS_rt_sigaction)\b|\bos_syscall\w*\s*\(\s*(?:I64\s*\{\s*)?13\s*[},]}
 
 // A call of the OS layer's typed rt_sigaction wrappers, which hold their own
-// `#Unsafe` region, so the call registers a handler with none at its site.
+// `#Raw` region, so the call registers a handler with none at its site.
 SIGNAL_WRAPPER_CALL: Regex{\b(?:os_rt_sigaction_i64|os_sigaction_stack_i64|host_sys_rt_sigaction)\s*\(}
 
 // The baseline line for the outside-kernel count, closed by ` -->`.
@@ -824,7 +824,7 @@ identifier_end: fn(source: [U8], start: Int) -> Int {
     index
 }
 
-// The argument list of `#Unsafe(` at `start` and its reason: the first
+// The argument list of `#Raw(` at `start` and its reason: the first
 // positional or `reason:` argument when it is a plain string literal.
 unsafe_arguments_at: fn(source: [U8], start: Int) -> UnsafeArguments? {
     end: skip_balanced(source, start, OPEN_PAREN, CLOSE_PAREN)
@@ -1037,7 +1037,7 @@ locate: fn(source: [U8], cursor: ^LineCursor, index: Int) -> {line: Int, column:
     {line: cursor.line, column: column}
 }
 
-// Every `#Unsafe` region marker in `source`, in source order.
+// Every `#Raw` region marker in `source`, in source order.
 unsafe_markers: fn(source: [U8]) -> [RegionMarker] {
     ^markers: [RegionMarker]{}
     ^index: 0
@@ -1152,7 +1152,7 @@ signal_registrations: fn(source: [U8], file: String, owner: String, out: ^[Regio
 }
 
 format_signals: fn(regions: [Region]) -> String RatchetError! {
-    ^lines: [String]{"unsafe ratchet: #Unsafe regions and typed rt_sigaction calls outside the vetted runtime boundary register a signal handler:"}
+    ^lines: [String]{"unsafe ratchet: #Raw regions and typed rt_sigaction calls outside the vetted runtime boundary register a signal handler:"}
     loop region in regions { lines.push(region_line(region) !! return Err(err)) }
     lines.push("register handlers through core.process.signals, core.process.on_signal or core.sys.on_interrupt; only")
     lines.push("{SIGNAL_BOUNDARY.join(", ")} may install one (SIGNAL_BOUNDARY in Tools/Agent/UnsafeRatchet.jet)")
@@ -1782,7 +1782,7 @@ scan: fn(root: String, signals: ^[Region], memory: ^MemoryScan) -[FS]> Census Ra
 
 // ---------------------------------------------------------------------------
 // CoreLib audit (#4619). Every raw operation in the CoreLib (`Core/**`) must
-// sit inside an audited gate, and a CoreLib function that opens an `#Unsafe`
+// sit inside an audited gate, and a CoreLib function that opens an `#Raw`
 // block without being an `#Unsafe` function itself is a safe abstraction: it
 // discharges the obligation for every caller, so it needs a recorded proof in
 // the safety.md registry. Otherwise a plain public `fn` launders the gate (a
@@ -2060,7 +2060,7 @@ check_corelib: fn(root: String, baseline_text: String) -[FS]> String RatchetErro
     loop row in rows { recorded["{row.file}\t{row.function}"] = true }
     ^problems: [String]{}
     loop violation in current.violations {
-        problems.push("  - {violation.file}:{violation.line}:{violation.column} {violation.operation} outside an audited #Unsafe gate")
+        problems.push("  - {violation.file}:{violation.line}:{violation.column} {violation.operation} outside an audited #Raw gate")
     }
     ^found: [String:Bool]{}
     loop abstraction in current.abstractions {
@@ -2068,12 +2068,12 @@ check_corelib: fn(root: String, baseline_text: String) -[FS]> String RatchetErro
         found[key.copy()] = true
         if recorded.get(key) == None {
             lines: [loop line in abstraction.gates { "{line}" }]
-            problems.push("  - {abstraction.file}:{abstraction.line} fn {abstraction.function} opens #Unsafe at line {lines.join(", ")} but is not an #Unsafe function and has no recorded safe-abstraction proof")
+            problems.push("  - {abstraction.file}:{abstraction.line} fn {abstraction.function} opens #Raw at line {lines.join(", ")} but is not an #Unsafe function and has no recorded safe-abstraction proof")
         }
     }
     loop row in rows {
         if found.get("{row.file}\t{row.function}") == None {
-            problems.push("  - stale safe-abstraction row: {row.file} fn {row.function} no longer opens an #Unsafe block")
+            problems.push("  - stale safe-abstraction row: {row.file} fn {row.function} no longer opens an #Raw block")
         }
     }
     if problems.len() == 0 { return Ok("") }
@@ -2475,7 +2475,7 @@ audited: fn(text: String) -> CoreLibScan {
 }
 
 #Test("blocks and function markers are regions; comments, text and interpolated reasons are not") {
-    source: "// #Unsafe(\"comment\") {{}}\na: fn() {{\n    s: \"#Unsafe(\\\"text\\\") {{}}\"\n    é #Unsafe(\"block \\\"one\\\" {{{{x}}}}\") {{ }}\n}}\n#Unsafe(reason: \"marked\")\n#Inline\nb: fn() {{}}\n#Unsafe(\"x{{y}}\") {{}}\n#[Unsafe(\"grouped\"), Inline] c: fn() {{}}\n#[Unsafe(\"one\"), Unsafe(\"two\")] d: fn() {{}}\n#[Builtin.Role(.Copy), Unsafe(\"dotted\")] e: fn() {{}}\n#Unsafe(\"no body\")\nlet x = 1\n"
+    source: "// #Raw(\"comment\") {{}}\na: fn() {{\n    s: \"#Raw(\\\"text\\\") {{}}\"\n    é #Raw(\"block \\\"one\\\" {{{{x}}}}\") {{ }}\n}}\n#Unsafe(reason: \"marked\")\n#Inline\nb: fn() {{}}\n#Raw(\"x{{y}}\") {{}}\n#[Unsafe(\"grouped\"), Inline] c: fn() {{}}\n#[Unsafe(\"one\"), Unsafe(\"two\")] d: fn() {{}}\n#[Builtin.Role(.Copy), Unsafe(\"dotted\")] e: fn() {{}}\n#Raw(\"no body\")\nlet x = 1\n"
     regions: scanned(source, "a.jet")
     assert_eq(regions.len(), 4)
     assert_eq(regions[0].line, 4)
@@ -2490,7 +2490,7 @@ audited: fn(text: String) -> CoreLibScan {
 }
 
 #Test("nested block comments and unterminated text end the scan cleanly") {
-    regions: scanned("/* outer /* inner */ #Unsafe(\"hidden\") {{}} */\n#Unsafe(\"seen\") {{}}\n\"open", "b.jet")
+    regions: scanned("/* outer /* inner */ #Raw(\"hidden\") {{}} */\n#Raw(\"seen\") {{}}\n\"open", "b.jet")
     assert_eq(regions.len(), 1)
     assert_eq(regions[0].line, 2)
     assert_eq(regions[0].column, 1)
@@ -2502,15 +2502,15 @@ audited: fn(text: String) -> CoreLibScan {
     assert_eq(ungated.violations[0].operation, "POSIX control")
     assert_eq(ungated.violations[0].line, 2)
     assert_eq(ungated.violations[0].column, 5)
-    laundered: audited("fork: fn() -> Int {{\n    #Unsafe(\"child\") {{\n        core.sys.fork()\n    }}\n}}\n")
+    laundered: audited("fork: fn() -> Int {{\n    #Raw(\"child\") {{\n        core.sys.fork()\n    }}\n}}\n")
     assert_eq(laundered.violations.len(), 0)
     assert_eq(laundered.abstractions.len(), 1)
     assert_eq(laundered.abstractions[0].function, "fork")
     assert_eq(laundered.abstractions[0].gates[0], 2)
-    marked: audited("#Unsafe(\"callers fork\")\nfork: fn() -> Int {{\n    #Unsafe(\"child\") {{ core.sys.fork() }}\n    p.*\n}}\n")
+    marked: audited("#Unsafe(\"callers fork\")\nfork: fn() -> Int {{\n    #Raw(\"child\") {{ core.sys.fork() }}\n    p.*\n}}\n")
     assert_eq(marked.violations.len(), 0)
     assert_eq(marked.abstractions.len(), 0)
-    defaults: audited("default_plain: fn(options: Opts = Opts{{}}) {{\n    x\n}}\ndefault_gated: fn(options: Opts = Opts{{}}) {{\n    #Unsafe(\"gate\") {{ q.* }}\n}}\n")
+    defaults: audited("default_plain: fn(options: Opts = Opts{{}}) {{\n    x\n}}\ndefault_gated: fn(options: Opts = Opts{{}}) {{\n    #Raw(\"gate\") {{ q.* }}\n}}\n")
     assert_eq(defaults.abstractions.len(), 1)
     assert_eq(defaults.abstractions[0].function, "default_gated")
     quoted: audited("f: fn() {{ s: \"core.sys.kill(1)\" // p.*\n}}\n")
@@ -2523,17 +2523,17 @@ signals_in: fn(text: String) -> [Region] {
     regions
 }
 
-#Test("an #Unsafe region that registers a signal handler is reported") {
-    ffi: signals_in("main: fn() {{\n    #Unsafe(\"install\") {{\n        sigaction(2, act, 0)\n    }}\n}}\n")
+#Test("an #Raw region that registers a signal handler is reported") {
+    ffi: signals_in("main: fn() {{\n    #Raw(\"install\") {{\n        sigaction(2, act, 0)\n    }}\n}}\n")
     assert_eq(ffi.len(), 1)
     assert_eq(ffi[0].line, 2)
     assert_eq(ffi[0].reason, "install")
     raw: signals_in("#Unsafe(\"raw\")\nhook: fn(a: Opts = Opts{{}}) {{\n    ^_: os_syscall_i64(I64{{13}}, 2, h, 0, 8, 0, 0)\n}}\n")
     assert_eq(raw.len(), 1)
     assert_eq(raw[0].line, 1)
-    quiet: signals_in("main: fn() {{\n    // sigaction(2)\n    #Unsafe(\"read\") {{ x: \"signal(2)\" }}\n    signal(1)\n}}\n")
+    quiet: signals_in("main: fn() {{\n    // sigaction(2)\n    #Raw(\"read\") {{ x: \"signal(2)\" }}\n    signal(1)\n}}\n")
     assert_eq(quiet.len(), 0)
-    declared: signals_in("#[Unsafe(\"abi\"), FFI(c)]\nsigaction: fn(n: Int) -> Int\n\nrun: fn() {{\n    #Unsafe(\"call\") {{ ^_: sigaction(2) }}\n}}\n")
+    declared: signals_in("#[Raw(\"abi\"), FFI(c)]\nsigaction: fn(n: Int) -> Int\n\nrun: fn() {{\n    #Raw(\"call\") {{ ^_: sigaction(2) }}\n}}\n")
     assert_eq(declared.len(), 1)
     assert_eq(declared[0].line, 5)
     typed: signals_in("main: fn() {{\n    // os_rt_sigaction_i64(2)\n    ^_: os_rt_sigaction_i64(I64{{2}}, h, 0, 0, 0, 0)\n}}\n")
@@ -2601,7 +2601,7 @@ inventoried: fn(text: String, file: String) -> [MemoryRow] {
 }
 
 #Test("the memory inventory tags each region with the raw memory actions its code spells") {
-    source: "a: fn(p: Ptr<U8>) {{\n    #Unsafe(\"alloc\") {{ q: alloc_raw(8)\n p.* = 1 }}\n    // free_raw(q)\n    #Unsafe(\"text\") {{ s: \"free_raw(q)\" }}\n}}\n#[Unsafe(\"store\"), FFI(asm)]\nstore: fn(address: Int, value: Int) {{\n    \"\"\"\n    mov qword ptr [{{address}}], {{value}}\n    \"\"\"\n}}\n#[Unsafe(\"abi\"), FFI(c)]\nwrite: fn(fd: Int) -> Int\n"
+    source: "a: fn(p: Ptr<U8>) {{\n    #Raw(\"alloc\") {{ q: alloc_raw(8)\n p.* = 1 }}\n    // free_raw(q)\n    #Raw(\"text\") {{ s: \"free_raw(q)\" }}\n}}\n#[Raw(\"store\"), FFI(asm)]\nstore: fn(address: Int, value: Int) {{\n    \"\"\"\n    mov qword ptr [{{address}}], {{value}}\n    \"\"\"\n}}\n#[Raw(\"abi\"), FFI(c)]\nwrite: fn(fd: Int) -> Int\n"
     ^rows: inventoried(source, "Core/A.jet")
     assert_eq(rows.len(), 4)
     assert_eq(rows[0].line, 2)
@@ -2640,25 +2640,25 @@ inventoried: fn(text: String, file: String) -> [MemoryRow] {
         "}}",
         "^level: 0",
         "f: fn(p: Ptr<U8>, next: ^^Block, key: Secret) {{",
-        "    #Unsafe(\"a\") {{ ^_: os_syscall_i64(I64{{39}}, 0, 0, 0, 0, 0, 0) }}",
-        "    #Unsafe(\"runtime-init runs before any other thread exists\") {{ level = 1 }}",
-        "    #Unsafe(\"the lock is held\") {{ level += 1 }}",
-        "    #Unsafe(\"b\") {{ ^_: rt_ptr<Block>(address).size }}",
-        "    #Unsafe(\"c\") {{ ^_: sys.kill(1, 15) }}",
-        "    #Unsafe(\"d\") {{ ^_: sealing.hkdf(key) }}",
-        "    #Unsafe(\"e\") {{ ^_: __secret_bytes(key) }}",
-        "    #Unsafe(\"f\") {{ ^_: rt.read_all(path) }}",
-        "    #Unsafe(\"g\") {{ ^_: Dyn.Number(text) }}",
-        "    #Unsafe(\"h\") {{ ^_: SQL.raw(text) }}",
-        "    #Unsafe(\"i\") {{ ^_: Html.build(parts) }}",
-        "    #Unsafe(\"j\") {{ consume(next) }}",
-        "    #Unsafe(\"k\") {{ stamp(p) }}",
-        "    #Unsafe(\"l\") {{ }}",
-        "    #Unsafe(\"m\") {{ spin() }}",
-        "    #Unsafe(\"n\") {{ helper(p) }}",
-        "    #Unsafe(\"o\") {{ ^x: 0\n x = 1 }}",
+        "    #Raw(\"a\") {{ ^_: os_syscall_i64(I64{{39}}, 0, 0, 0, 0, 0, 0) }}",
+        "    #Raw(\"runtime-init runs before any other thread exists\") {{ level = 1 }}",
+        "    #Raw(\"the lock is held\") {{ level += 1 }}",
+        "    #Raw(\"b\") {{ ^_: rt_ptr<Block>(address).size }}",
+        "    #Raw(\"c\") {{ ^_: sys.kill(1, 15) }}",
+        "    #Raw(\"d\") {{ ^_: sealing.hkdf(key) }}",
+        "    #Raw(\"e\") {{ ^_: __secret_bytes(key) }}",
+        "    #Raw(\"f\") {{ ^_: rt.read_all(path) }}",
+        "    #Raw(\"g\") {{ ^_: Dyn.Number(text) }}",
+        "    #Raw(\"h\") {{ ^_: SQL.raw(text) }}",
+        "    #Raw(\"i\") {{ ^_: Html.build(parts) }}",
+        "    #Raw(\"j\") {{ consume(next) }}",
+        "    #Raw(\"k\") {{ stamp(p) }}",
+        "    #Raw(\"l\") {{ }}",
+        "    #Raw(\"m\") {{ spin() }}",
+        "    #Raw(\"n\") {{ helper(p) }}",
+        "    #Raw(\"o\") {{ ^x: 0\n x = 1 }}",
         "}}",
-        "#[Unsafe(\"pause\"), FFI(asm)]",
+        "#[Raw(\"pause\"), FFI(asm)]",
         "spin: fn() {{",
         "    \"\"\"",
         "    pause",
@@ -2673,17 +2673,17 @@ inventoried: fn(text: String, file: String) -> [MemoryRow] {
     assert_eq(names.join("; "), "syscall; start-up state; shared state; layout view; process control; crypto expert; secret owner; host leaf; private carrier; unchecked text; DSL hook; ownership transfer; kernel call; no operation; CPU instruction; contract call; other; CPU instruction; raw read/write")
     assert_eq(rows[14].line, 21)
     assert_eq(rows[17].declared, "spin")
-    shell: inventoried("#[Unsafe(\"exec\"), FFI(asm)]\nraw_exec: fn(n: Int) -> Int {{\n    \"\"\"\n    syscall\n    \"\"\"\n}}\n", "Compiler/JetBackend/Source/OS/A.jet")
+    shell: inventoried("#[Raw(\"exec\"), FFI(asm)]\nraw_exec: fn(n: Int) -> Int {{\n    \"\"\"\n    syscall\n    \"\"\"\n}}\n", "Compiler/JetBackend/Source/OS/A.jet")
     assert_eq(memory_action_names(shell[0]), "syscall")
     posix: inventoried("#Unsafe(\"posix\")\npub kill: fn(pid: Int) -> Int {{ sys_rt.kill(pid) }}\n", "Core/Sys/Sys.jet")
     assert_eq(memory_action_names(posix[0]), "process control")
-    expert: inventoried("f: fn() {{ #Unsafe(\"crypto expert: raw key\") {{ ^_: core.crypto.expert.hkdf_sha256_raw(k, s, i, 32) }} }}\n", "Core/A.jet")
+    expert: inventoried("f: fn() {{ #Raw(\"crypto expert: raw key\") {{ ^_: core.crypto.expert.hkdf_sha256_raw(k, s, i, 32) }} }}\n", "Core/A.jet")
     assert(memory_action_names(expert[0]) != "crypto expert")
-    engine: inventoried("use {{\n    ct: __core_crypto_ct\n}}\nf: fn() {{ #Unsafe(\"e\") {{ ^_: ct.poly1305(k, d) }} }}\n", "Core/Crypto/A.jet")
+    engine: inventoried("use {{\n    ct: __core_crypto_ct\n}}\nf: fn() {{ #Raw(\"e\") {{ ^_: ct.poly1305(k, d) }} }}\n", "Core/Crypto/A.jet")
     assert_eq(memory_action_names(engine[0]), "crypto expert")
     ^other_package: MemoryScan{rows: [MemoryRow]{}, globals: [FileGlobal]{}}
     memory_regions("^level: 0\n".bytes(), "Core/B.jet", memory_area("Core/B.jet"), ^other_package)
-    memory_regions("f: fn() {{ #Unsafe(\"lock\") {{ level = 1 }} }}\n".bytes(), "Core/C.jet", memory_area("Core/C.jet"), ^other_package)
+    memory_regions("f: fn() {{ #Raw(\"lock\") {{ level = 1 }} }}\n".bytes(), "Core/C.jet", memory_area("Core/C.jet"), ^other_package)
     other_package.globals[0].package = "Core/B"
     classify_regions(^other_package.rows, other_package.globals)
     assert_eq(memory_action_names(other_package.rows[0]), "other")
@@ -2691,8 +2691,8 @@ inventoried: fn(text: String, file: String) -> [MemoryRow] {
     classify_regions(^other_package.rows, other_package.globals)
     assert_eq(memory_action_names(other_package.rows[0]), "shared state")
     ^wrapped: MemoryScan{rows: [MemoryRow]{}, globals: [FileGlobal]{}}
-    memory_regions("os_kill_i64: fn(pid: I64) -> I64 {{\n    #Unsafe(\"kill\") {{\n        os_syscall_i64(I64{{62}}, pid, 15, 0, 0, 0, 0)\n    }}\n}}\n".bytes(), "Compiler/JetBackend/Source/OS/Linux.jet", OS_LAYER_AREA, ^wrapped)
-    memory_regions("stop: fn() {{ #Unsafe(\"signal\") {{ ^_: os_kill_i64(1) }} }}\n".bytes(), "Compiler/JetRuntime/Source/A.jet", memory_area("Compiler/JetRuntime/Source/A.jet"), ^wrapped)
+    memory_regions("os_kill_i64: fn(pid: I64) -> I64 {{\n    #Raw(\"kill\") {{\n        os_syscall_i64(I64{{62}}, pid, 15, 0, 0, 0, 0)\n    }}\n}}\n".bytes(), "Compiler/JetBackend/Source/OS/Linux.jet", OS_LAYER_AREA, ^wrapped)
+    memory_regions("stop: fn() {{ #Raw(\"signal\") {{ ^_: os_kill_i64(1) }} }}\n".bytes(), "Compiler/JetRuntime/Source/A.jet", memory_area("Compiler/JetRuntime/Source/A.jet"), ^wrapped)
     classify_regions(^wrapped.rows, wrapped.globals)
     assert_eq(wrapped.rows[0].wrapper, "os_kill_i64")
     assert_eq(memory_action_names(wrapped.rows[1]), "syscall")

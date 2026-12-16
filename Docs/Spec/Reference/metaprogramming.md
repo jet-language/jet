@@ -1414,7 +1414,7 @@ all its handlers share it. A build that runs out stops there with E0952, and
 the build publishes nothing: no handler's `meta.add` lands and nothing is
 compiled. Only a program run (`jet eval`, like a built binary) has no budget.
 Code that `meta.add` or `meta.rewrite_body` hands the compiler can't write
-`#Unsafe`: it is never audited where it lands, so the call is refused (E3503)
+`#Raw`: it is never audited where it lands, so the call is refused (E3503)
 and the build publishes nothing. An unsafe operation stays in a function of
 the package's source, with its own `#Unsafe("reason")` block, and the code
 calls that function. A body pasted in through `#{f.body}` is the function's
@@ -1511,7 +1511,7 @@ reflection info records), split from
   type without `build` (a `distinct String`), `Owner.from(text)` runs `parse(text)` at run time
   and returns `Owner String!`, failing with the first error's message (a
   `parse` that itself fails stops the program at the call), and
-  `Owner.raw(text)` skips `parse` and is E0387 outside `#Unsafe`. A literal
+  `Owner.raw(text)` skips `parse` and is E0387 outside `#Raw`. A literal
   adds no failure route to the function it is in: a failure of
   `encode_hole` or `build` stops the program at the literal, as a rejected
   run-time check does. A type that declares
@@ -1780,7 +1780,7 @@ reflection info records), split from
   `group: #[Inline, Scalar]`; it has at least two members and no parameters,
   and expands through the same
   argument, site and duplicate checks as its written members. A member whose
-  Prelude row says `groupable: false` (the gates and refusals `#Unsafe`,
+  Prelude row says `groupable: false` (the gates and refusals `#Raw`,
   `#Impure`, `#Nondeterministic`, `#Allow`, `#Scrub` and `#FX`), a negated
   member, an unregistered marker and another named group cannot be hidden
   inside it (E0400).

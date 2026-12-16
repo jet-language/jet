@@ -40,7 +40,7 @@ Run a lesson from the repository root, for example `jet run Examples/Systems/<Le
 - [FilesProjection](Files/FilesProjection.jet) — Temporary paths make directory, mode, append, and rename operations explicit.
 - [FilesMapAdvise](Files/FilesMapAdvise.jet) — `mapped.advise(advice)` tells the system how a mapped file's bytes will be read (posix_madvise); the bytes stay the same.
 - [FilesMapViews](Files/FilesMapViews.jet) — a mapped file's windows come back from functions inside an Option, a Result, a named pair or a list, each a read view rooted in the caller's map with no copy.
-- [FilesMapWrite](Files/FilesMapWrite.jet) — `#Unsafe files.map_write(path)` stores into a file's pages through `write_at` and `map[i] = byte`, `sync` makes the stores durable (msync), and every other map and writer of the file is refused while it lives.
+- [FilesMapWrite](Files/FilesMapWrite.jet) — `#Raw files.map_write(path)` stores into a file's pages through `write_at` and `map[i] = byte`, `sync` makes the stores durable (msync), and every other map and writer of the file is refused while it lives.
 - [FilesReaderSeek](Files/FilesReaderSeek.jet)
 - [FilesRootedLifecycle](Files/FilesRootedLifecycle.jet) — Rooted file and temporary-resource lifecycle (CORE-F010, SCRIPT-F13).
 - [FilesReserve](Files/FilesReserve.jet) — `writer.allocate(size)` reserves disk space for a file (posix_fallocate) and `reader.advise(advice)` tells the system how the file will be read (posix_fadvise).
@@ -65,14 +65,14 @@ Run a lesson from the repository root, for example `jet run Examples/Systems/<Le
 
 - [EnvOverlay](Process/EnvOverlay.jet)
 - [GitLand](Process/GitLand.jet) — `core.git` runs a script's git blocks as one call each: `w.land(patch, message)` stages a patch and commits exactly its paths, `w.patch_paths(patch)` lists what a patch touches, `w.export(commit, dir)` and `w.drift(dir)` export a commit and compare the tracked files with a tested tree.
-- [OSCPUTime](Process/OSCPUTime.jet) — `core.sys.cpu_time` reads the CPU time of any process; `set_wall_clock` sets the machine's wall clock under `#Unsafe`, which needs privilege.
+- [OSCPUTime](Process/OSCPUTime.jet) — `core.sys.cpu_time` reads the CPU time of any process; `set_wall_clock` sets the machine's wall clock under `#Raw`, which needs privilege.
 - [OSTreeCPUTime](Process/OSTreeCPUTime.jet) — `core.sys.tree_cpu_time` reads the CPU time a process and all its descendants have used, the count a harness bounds a child's whole process tree by.
 - [OSFacts](Process/OSFacts.jet) — System facts live in core.sys; core.sys stays environment vars.
-- [OSIDs](Process/OSIDs.jet) — `core.sys.user_ids` reads the real, effective and saved IDs and `set_user_ids` changes them under `#Unsafe`; `users` and `groups` read /etc/passwd and /etc/group as musl does.
+- [OSIDs](Process/OSIDs.jet) — `core.sys.user_ids` reads the real, effective and saved IDs and `set_user_ids` changes them under `#Raw`; `users` and `groups` read /etc/passwd and /etc/group as musl does.
 - [OSLockMemory](Process/OSLockMemory.jet) — `core.sys.lock_memory` keeps the program's pages in RAM (mlockall) until it ends; without privilege the locked-memory limit may refuse it.
-- [OSMknod](Process/OSMknod.jet) — `core.sys.mknod` makes a character or block device file under `#Unsafe`; only a privileged process may.
+- [OSMknod](Process/OSMknod.jet) — `core.sys.mknod` makes a character or block device file under `#Raw`; only a privileged process may.
 - [OSProcessControl](Process/OSProcessControl.jet)
-- [OSScheduling](Process/OSScheduling.jet) — `core.sys.scheduling` reads a process's CPU policy and `set_scheduling` changes it under `#Unsafe`; real time needs privilege.
+- [OSScheduling](Process/OSScheduling.jet) — `core.sys.scheduling` reads a process's CPU policy and `set_scheduling` changes it under `#Raw`; real time needs privilege.
 - [ProcessAffinity](Process/ProcessAffinity.jet) — `.cpu_affinity(cpus)` runs the child only on the listed CPUs.
 - [ProcessBuilder](Process/ProcessBuilder.jet)
 - [ProcessBytes](Process/ProcessBytes.jet) — A child's pipes carry raw bytes both ways: `stdin.write_bytes` writes every byte, `stdout.read_bytes(limit)` reads up to `limit` and an empty list at the end, and `stdout.chunks(size)` is the loop form.

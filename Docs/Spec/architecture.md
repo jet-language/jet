@@ -63,7 +63,7 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.cli` | Kernel | `Core/CLI/CLI.jet`; `#CLI` and `#Arg` markers, option parsing, and schema records. |
 | `core.compute` | Kernel | `Core/Compute/Compute.jet`; comptime marshals values. |
 | `core.crypto` | Kernel | `Core/Crypto/` owns typed crypto rules; every engine marshals values. |
-| `core.crypto.expert` | Kernel | The audited raw-byte route shares the crypto Prelude symbols; the `#Unsafe` gate is policy, not a second engine implementation. |
+| `core.crypto.expert` | Kernel | The audited raw-byte route shares the crypto Prelude symbols; the `#Raw` gate is policy, not a second engine implementation. |
 | `core.data` | Kernel | `Core/Math/Stats.jet` and `Core/Data/Plot.jet`; comptime marshals values. |
 | `core.data line renderers need groups` | Kernel | `Core/Data/Plot.jet` owns line-renderer argument validation. |
 | `core.data line renderers need options` | Kernel | `Core/Data/Plot.jet` owns line-renderer option validation. |

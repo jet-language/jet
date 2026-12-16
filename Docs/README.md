@@ -28,7 +28,7 @@ strategic guidance document.
 | [Syntax decisions](Spec/syntax-decisions.md) | Ratified syntax and semantics decisions and their rationale |
 | [Architecture](Spec/architecture.md) | Compiler structure, execution tiers, and the self-hosting boundary |
 | [Compiler data](Spec/compiler-data.md) | How the compiler holds its data: id spaces, columns, phase lifetimes, no reference counts |
-| [Safety](Spec/safety.md) | The memory-safety model and audited `#Unsafe` regions |
+| [Safety](Spec/safety.md) | The memory-safety model and audited `#Raw` regions |
 | [Diagnostics](Spec/diagnostics.md) | What every diagnostic must contain |
 | [Standard library API laws](Spec/stdlib-api-laws.md) and [native contract](Spec/core-library-native-contract.md) | Rules every Core API follows |
 | [Release policy](Spec/release-policy.md) | Pre-1.0 compatibility and release rules |

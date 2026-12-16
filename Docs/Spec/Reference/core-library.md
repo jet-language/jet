@@ -90,7 +90,7 @@ Terms such as stream, reader and event are used as
   borrow disjoint fields/indices for writing (`E1101` on overlap), while
   outliving tasks (`E1102`), detached group children (`E1106`), foreign C
   callbacks (`E3203`) and `#Export(c)` functions (`E3219`) are refused unless
-  coordinated through `Shared{...}` (or raw word cells inside `#Unsafe`
+  coordinated through `Shared{...}` (or raw word cells inside `#Raw`
   runtime code). Reading changeable module state reaches `State.Read` and
   changing it `State.Replace`, so a pure `-[]>` function that does either is
   `E0740`; `#Memo` functions cannot do either (`E0938`). A browser
@@ -851,13 +851,13 @@ the bytes fixed against external writes and truncation (`MapKind.Clone`,
 `MapKind.Held`, or `MapKind.Copy` reported by `mapped.kind()`). Reading
 `mapped.bytes` as an owned `[U8]` copies the mapped bytes into a heap list.
 For callers that explicitly require a direct live `MAP_SHARED` mapping without
-clone, read-lease, or copy isolation, `core.files` provides `#Unsafe`
+clone, read-lease, or copy isolation, `core.files` provides `#Raw`
 `map_raw(path: Path | String) -[FS.Read]> MappedFile IOError!`, which exposes
-external writes live and requires every caller to vouch inside `#Unsafe("…")`
+external writes live and requires every caller to vouch inside `#Raw("…")`
 that no external writer modifies or truncates the file while the mapping or
 any view into it is live.
 
-A writable mapping is `#Unsafe`
+A writable mapping is `#Raw`
 `map_write(path: Path | String) -[FS.Read, FS.Replace]> MappedWrite IOError!`, a
 shared writable mapping (`MAP_SHARED`) of an existing file at the length it has
 when mapped. `write_at(offset, bytes)` and `map[i] = byte` store into the
@@ -869,7 +869,7 @@ lives every other map of the file (by any path, in this or another process)
 is refused, and so is this process's writer of its path; closing or dropping
 the map releases the file. A host that cannot share a writable mapping of a
 file (a web page) reports `IOError.Unsupported`. Every caller vouches inside
-`#Unsafe("…")` that no other process truncates or replaces the file while the
+`#Raw("…")` that no other process truncates or replaces the file while the
 map lives: a store or read past a truncated end faults with `SIGBUS`, which
 the fault report names.
 

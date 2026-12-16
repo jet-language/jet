@@ -3077,7 +3077,7 @@ merge under the lattice `read < write < take`:
 - Bindings declared inside the selected block or range are excluded as internal
   locals; explicit copies and compiler-materialized copies stay `read`, while
   moves, `drop`, and `close` report `take`.
-- Effects (`IO`, `FS`, `Net`, `Unsafe`, etc.) are scoped to the
+- Effects (`IO`, `FS`, `Net`, `Raw`, etc.) are scoped to the
   selected statements from direct effect spans and transitive solved callee
   effects, so pure blocks inside an impure function report no effects.
 - `jet inspect footprint FILE:LINE[-LINE] [--json]` prints the inferred reads,
@@ -3780,7 +3780,7 @@ show every rung, each with golden output: `Effects.jet` (no rows),
 `EffectSpellings.jet` shows the three spellings side by side with the
 `State`, `Context.Read` and ambient rows, `EffectLeaves.jet` the
 `Read`/`Add`/`Replace` leaves and `#Repeatable` as `jet inspect rights`
-reports them, and `FFIBridge.jet` the `FFI` root under `!Unsafe`.
+reports them, and `FFIBridge.jet` the `FFI` root under `!Raw`.
 
 A file scope (`files.scope(authority)`) holds the `FS.Read("<root>")` roots
 its authority grants and reaches a path only below one of them. Every held
@@ -3823,18 +3823,18 @@ overwrite or remove it (writing or truncating a file, removing, renaming).
 Sibling leaves never cover each other: `FS.Add` does not cover `FS.Replace`.
 
 `FFI` is the one root for calls into foreign code, and it is a kind of
-`Unsafe`. A binding package declares its language as its own kind of `FFI`
+`Raw`. A binding package declares its language as its own kind of `FFI`
 (`#Effect(parent: FFI)` on `FFI: trait {}`), named through the package like any
 package effect: `c.FFI`, `python.FFI`. Write `python.FFI` once: its place under
-`FFI` and `Unsafe` in the provider tree implies `Unsafe`, so denying `Unsafe`
-(`!Unsafe` or `-[!Unsafe]>`) rejects foreign calls while `FFI` stays grantable.
+`FFI` and `Raw` in the provider tree implies `Raw`, so denying `Raw`
+(`!Raw` or `-[!Raw]>`) rejects foreign calls while `FFI` stays grantable.
 A grant of `FFI` covers every language, a grant of `c.FFI` or `python.FFI`
 covers that language only, and `FFI("<lib>")` or `python.FFI("<lib>")` narrows
 a grant to one library.
 
 The compiler builds in the **machine effects**: `Net`, `FS`, `IO`, `Time`,
 `Rand`, `Env`, `Exec`, `State`, `Context`, `GPU`, `FFI`, `Browser`, `Panic`,
-`Mem`, and `Unsafe`
+`Mem`, and `Raw`
 ([Core/Effects/Providers.jet](../../Core/Effects/Providers.jet) for the swappable
 service traits and [Compiler/Prelude/Effects.jet](../../Compiler/Prelude/Effects.jet)
 for the non-service machine effects). `DB`, `Log`, and `Secret` are Core's
@@ -4041,7 +4041,7 @@ The ambient effects are `Mem.Alloc` and `Panic`: every function may allocate
 and may stop with a panic, so an empty row `-[]>` admits allocation, heap
 copies and panic facts, and no row or grant lists them. They stay visible to
 diagnostics and denial facts, and a denial still refuses them. `Panic`,
-`Mem` (`Mem.Alloc`, `Mem.Rc`, `Mem.Stack`), `Time.Wait` and `Unsafe` are
+`Mem` (`Mem.Alloc`, `Mem.Rc`, `Mem.Stack`), `Time.Wait` and `Raw` are
 deny-only: a policy may refuse them but never grants them. A deny-only entry
 written in a package's `allow` list is refused, with a fix that deletes it;
 it is never turned into a denial or silently dropped. Effects such as `IO`
@@ -4274,7 +4274,7 @@ owns, an unannotated foreign call) lists `FFI`, whose words say the program
 "calls native code, which can do anything". `Exec` reads "starts other
 programs, which this list does not limit". The floor, `IO`, `Mem.Alloc` and
 `Exec.Args`, is never listed, and neither are the deny-only rights (`Panic`,
-`Mem`, `Time.Wait`, `Unsafe`), nor `State` and `Context.Read`, which need
+`Mem`, `Time.Wait`, `Raw`), nor `State` and `Context.Read`, which need
 no grant. The floor covers output, ordinary allocation and argument
 reads, and carries no power the shell has not already given the process. It
 never covers the `Exec` root, which also starts processes. Two more basics
@@ -5989,7 +5989,7 @@ Time: trait {
     substitutes `-[IO]>`).
   - An opaque trait-object handler preserves the trait's effect ceiling so a
     denied effect can never be laundered.
-  - Non-swappable structural/deny-only effects (`Unsafe`, `Panic`, `FFI`,
+  - Non-swappable structural/deny-only effects (`Raw`, `Panic`, `FFI`,
     `Meta.*`, `Mem.Rc`/`Stack`, or any `#Effect(swappable: false)` trait)
     cannot be installed in `#Context` (**E0782**).
 - **Owned vs borrowed handlers and concurrency safety**:
@@ -6429,8 +6429,8 @@ it: a root's `FFI("c")` lends a dependency nothing, and a dependency's library
 calls are granted by its `authority.grants` line, such as
 `grants: { "helper": [FFI("c")] }`, or by a bare `FFI` grant (E1220 otherwise).
 An inline `#FFI(c)` body enters no library and records the bare `FFI`, which
-only a bare `FFI` grant covers. Because `FFI` is a kind of `Unsafe`,
-`deny: [Unsafe]` or a `!Unsafe` cap refuses every foreign call as well. Core's
+only a bare `FFI` grant covers. Because `FFI` is a kind of `Raw`,
+`deny: [Raw]` or a `!Raw` cap refuses every foreign call as well. Core's
 own C bindings are toolchain code whose public functions declare their rows.
 
 A C declaration binds by-value scalars, `String`, `Char`, and C-layout

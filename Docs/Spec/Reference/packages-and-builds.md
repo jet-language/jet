@@ -216,7 +216,7 @@ A `--locked` build refuses a Core other than the locked one with E1365.
 
 A sandbox package compiles to an isolated `wasm32` Component Model module. A native host loads
 and calls it across the Component boundary; the sandbox does not require a
-`#Unsafe` gate. This application-sandbox world is distinct from PATH helpers
+`#Raw` gate. This application-sandbox world is distinct from PATH helpers
 and from the compiler-extension world.
 
 ```jet
@@ -354,7 +354,7 @@ Because foreign C callers may enter from any thread without Jet's structured
 task ownership, an `#Export(c)` function (**E3219**) or foreign C callback
 lambda (**E3203**) cannot directly or transitively read or write an ordinary
 mutable module global. Share cross-thread state across the C boundary through a
-`Shared{…}` holder, or use a raw word whose every write sits inside `#Unsafe`.
+`Shared{…}` holder, or use a raw word whose every write sits inside `#Raw`.
 
 An executable is a native artifact too: it exports its `#Export(c)` functions
 as `jet build --lib` does. Every native artifact links the program entry and the Jet
@@ -1103,7 +1103,7 @@ hash, and concrete key type. Import decrypts into a short-lived
 `WrappedImportPlan<T>` and then reuses native authorization and compare-and-swap
 commit; same-origin imports are idempotent and revoked origins cannot reactivate.
 Secret-dependent open failures collapse to `KeyWrapError.OpenFailed`. Raw
-32-byte import is available only in an audited `#Unsafe` region. Headless
+32-byte import is available only in an audited `#Raw` region. Headless
 mutation requires `jet trust grant vault.write:<repository_uuid>`; source,
 workspace, environment, DAP, and stdin are not write authority.
 

@@ -269,7 +269,7 @@ x64_image_unload: fn(image: X64LoadedImage) {
 loader_c_string: fn(text: String) -> Int {
     address: os_map(text.len() + 1, OS_PROT_READ + OS_PROT_WRITE)
     if os_failed(address) { return 0 }
-    #Unsafe("`address` is the fresh mapping just made, page-rounded past the NUL") {
+    #Raw("`address` is the fresh mapping just made, page-rounded past the NUL") {
         os_copy_in(address, text.bytes())
     }
     address
@@ -537,7 +537,7 @@ x64_image_load: fn(bytes: [U8]) -> X64LoadedImage {
     }
     if failure == "" {
         ^file: 0
-        #Unsafe("a private read-only view of the memfd aliases nothing writable") {
+        #Raw("a private read-only view of the memfd aliases nothing writable") {
             file = os_map_with(0, size, OS_PROT_READ, OS_MAP_PRIVATE, fd, 0)
         }
         if os_failed(file) { failure = "mapping the image file view failed (errno {-file})" } else {
@@ -607,7 +607,7 @@ x64_executable_load: fn(exe: X64Executable) -> X64LoadedImage {
     if failure == "" {
         loop segment in plan.segments {
             if segment.offset + segment.file_size <= exe.image_end {
-                #Unsafe("loader_map_file mapped this segment private and writable at its vaddr above") {
+                #Raw("loader_map_file mapped this segment private and writable at its vaddr above") {
                     loader_patch(exe, segment.vaddr - segment.offset, segment.offset, segment.offset + segment.file_size)
                 }
             }
@@ -629,7 +629,7 @@ loader_reserve: fn(plan: X64Segments) -> String {
     low: plan.low
     high: plan.high
     ^mapped: 0
-    #Unsafe("MAP_FIXED_NOREPLACE never replaces an existing mapping") {
+    #Raw("MAP_FIXED_NOREPLACE never replaces an existing mapping") {
         mapped = os_map_with(low, high - low, OS_PROT_READ + OS_PROT_WRITE, OS_MAP_PRIVATE_ANONYMOUS + OS_MAP_FIXED_NOREPLACE, -1, 0)
     }
     if mapped == -OS_EEXIST {
@@ -672,12 +672,12 @@ loader_map_file: fn(fd: Int, image_at: Int, segment: X64Segment) -> String {
     end: os_page_round(segment.vaddr + segment.file_size)
     if end == start { return "" }
     ^mapped: 0
-    #Unsafe("MAP_FIXED replaces only the image's own reserved pages") {
+    #Raw("MAP_FIXED replaces only the image's own reserved pages") {
         mapped = os_map_with(start, end - start, OS_PROT_READ + OS_PROT_WRITE, OS_MAP_PRIVATE + OS_MAP_FIXED, fd, image_at + segment.offset - segment.vaddr % OS_PAGE_SIZE)
     }
     if os_failed(mapped) { return "mapping the runtime image file failed (errno {-mapped})" }
     if segment.memory_size > segment.file_size {
-        #Unsafe("the bytes lie in the segment's last file page, mapped private and writable above") {
+        #Raw("the bytes lie in the segment's last file page, mapped private and writable above") {
             from: segment.vaddr + segment.file_size
             mem.fill<U8>(mem.Ptr<U8>.from_addr(from), U8{0}, end - from)
         }
@@ -749,24 +749,24 @@ loader_view: fn(image: ^X64LoadedImage, exe: X64Executable, file: Int, memfd: In
     image.file = view
     head: os_page_round(exe.image_end)
     ^mapped: 0
-    #Unsafe("MAP_FIXED replaces only the view's own fresh pages") {
+    #Raw("MAP_FIXED replaces only the view's own fresh pages") {
         mapped = os_map_with(view, head, OS_PROT_READ + OS_PROT_WRITE, OS_MAP_PRIVATE + OS_MAP_FIXED, file, exe.image_at)
     }
     if os_failed(mapped) { return "mapping the runtime image file failed (errno {-mapped})" }
-    #Unsafe("the bytes lie in the view's last image page, mapped private and writable above") {
+    #Raw("the bytes lie in the view's last image page, mapped private and writable above") {
         mem.fill<U8>(mem.Ptr<U8>.from_addr(view + exe.image_end), U8{0}, head - exe.image_end)
     }
-    #Unsafe("the view's image pages are mapped private and writable above") {
+    #Raw("the view's image pages are mapped private and writable above") {
         loader_patch(exe, view, 0, exe.image_end)
     }
     if exe.tail.len() > 0 {
-        #Unsafe("MAP_FIXED replaces only the view's own fresh pages; the memfd is never written again") {
+        #Raw("MAP_FIXED replaces only the view's own fresh pages; the memfd is never written again") {
             mapped = os_map_with(view + exe.tail_at, exe.tail.len(), OS_PROT_READ, OS_MAP_PRIVATE + OS_MAP_FIXED, memfd, 0)
         }
         if os_failed(mapped) { return "mapping the image file view failed (errno {-mapped})" }
     }
     if table.len() > 0 {
-        #Unsafe("MAP_FIXED replaces only the view's own fresh pages past the program part; the table goes to more of them, the ELF header to the view's first page, mapped private and writable above") {
+        #Raw("MAP_FIXED replaces only the view's own fresh pages past the program part; the table goes to more of them, the ELF header to the view's first page, mapped private and writable above") {
             mapped = os_map_with(view + symbols_at, symbols_size, OS_PROT_READ, OS_MAP_PRIVATE + OS_MAP_FIXED, file, exe.image_at + symbols_from)
             if !os_failed(mapped) {
                 mem.list_copy<U8>(mem.Ptr<U8>.from_addr(view + table_at), table, 0, table.len())
@@ -1224,7 +1224,7 @@ x64_process_nap: fn(microseconds: Int) {
     if os_failed(nap) {
         return
     }
-    #Unsafe("the timespec lies in the fresh zeroed page; nanosleep only reads it") {
+    #Raw("the timespec lies in the fresh zeroed page; nanosleep only reads it") {
         os_store_word(nap + 8, microseconds * 1000)
         ^_: Int{os_nanosleep_i64(I64{nap}, I64{0})}
     }
@@ -1504,7 +1504,7 @@ loader_plan: fn(image: X64LoadedImage, launch: X64Launch, fds: [Int], fork: Bool
         return loader_plan_failed(plan, "mapping the launch data failed (errno {-data})")
     }
     plan.data = data
-    #Unsafe("the data page is this plan's own fresh mapping") {
+    #Raw("the data page is this plan's own fresh mapping") {
         os_store_word(data + LOADER_DATA_ALTSTACK + 8, 2)
         name: launch.name.bytes()
         loop k in 0..<15 {
@@ -1517,7 +1517,7 @@ loader_plan: fn(image: X64LoadedImage, launch: X64Launch, fds: [Int], fork: Bool
     }
     plan.executor = executor
     ^protected: 0
-    #Unsafe("`executor` is the one-page read+write mapping just made for it") {
+    #Raw("`executor` is the one-page read+write mapping just made for it") {
         protected = loader_executor_fill(executor)
     }
     if os_failed(protected) {
@@ -1543,7 +1543,7 @@ loader_plan: fn(image: X64LoadedImage, launch: X64Launch, fds: [Int], fork: Bool
         // With handler SIG_ERR, rt_sigaction installs nothing and writes the
         // current action (32 bytes) to the scratch.
         if os_rt_sigaction_i64(I64{signal}, I64{-1}, I64{0}, I64{0}, I64{0}, I64{data + LOADER_DATA_SCRATCH}) == I64{0} {
-            #Unsafe("the scratch's first word is the action rt_sigaction just wrote") {
+            #Raw("the scratch's first word is the action rt_sigaction just wrote") {
                 handler = os_load_word(data + LOADER_DATA_SCRATCH)
             }
         }
@@ -1560,7 +1560,7 @@ loader_plan: fn(image: X64LoadedImage, launch: X64Launch, fds: [Int], fork: Bool
     // The main stack, with a guard page below it.
     stack_size: loader_stack_size()
     ^stack: 0
-    #Unsafe("a fresh anonymous reservation aliases nothing") {
+    #Raw("a fresh anonymous reservation aliases nothing") {
         stack = os_map_with(0, stack_size + OS_PAGE_SIZE, OS_PROT_READ + OS_PROT_WRITE, OS_MAP_PRIVATE_ANONYMOUS + OS_MAP_NORESERVE, -1, 0)
     }
     if os_failed(stack) {
@@ -1582,7 +1582,7 @@ loader_plan: fn(image: X64LoadedImage, launch: X64Launch, fds: [Int], fork: Bool
     ^env_end: 0
     ^env_start: 0
     ^argv: [Int]{}
-    #Unsafe("getrandom fills the 16 stack bytes at `random`, and each string goes below them, in the fresh main stack this plan owns") {
+    #Raw("getrandom fills the 16 stack bytes at `random`, and each string goes below them, in the fresh main stack this plan owns") {
         ^_: Int{os_getrandom_i64(I64{random}, I64{16}, I64{0})}
         at = loader_put_text(at, "x86_64")
         platform = at
@@ -1647,10 +1647,10 @@ loader_plan: fn(image: X64LoadedImage, launch: X64Launch, fds: [Int], fork: Bool
     if sp < stack + OS_PAGE_SIZE + 0x10000 {
         return loader_plan_failed(plan, "the arguments and environment don't fit the main stack")
     }
-    #Unsafe("the words lie in the stack mapping, above its guard page") {
+    #Raw("the words lie in the stack mapping, above its guard page") {
         loop (k, word) in words { os_store_word(sp + k * 8, word) }
     }
-    #Unsafe("the data page's mm-map room is this plan's own") {
+    #Raw("the data page's mm-map room is this plan's own") {
         loader_mm_record(^rows, data + LOADER_DATA_MM, sp, arg_start, env_start, env_start, env_end)
     }
 
@@ -1673,7 +1673,7 @@ loader_plan: fn(image: X64LoadedImage, launch: X64Launch, fds: [Int], fork: Bool
     kept.push(block + plan.plan_size)
     loader_unmap_records(^rows, kept)
     loader_record(^rows, OS_SYS_ARCH_PRCTL, 0x1002, 0, 0, 0, 0, 0, 0)
-    #Unsafe("the block is this plan's own fresh mapping of plan_size bytes") {
+    #Raw("the block is this plan's own fresh mapping of plan_size bytes") {
         os_store_word(block, rows.len() /% 8)
         loop (k, word) in rows { os_store_word(block + 8 + k * 8, word) }
         os_store_word(block + 8 + rows.len() * 8, sp)
@@ -1695,7 +1695,7 @@ x64_image_exec: fn(image: X64LoadedImage, launch: X64Launch) -> String {
         loader_free(plan)
         return confined
     }
-    #Unsafe("the executor's records only reset process state; it then enters the loaded image on its own stack") {
+    #Raw("the executor's records only reset process state; it then enters the loaded image on its own stack") {
         ^_: os_call_address(plan.executor, plan.plan)
     }
     "the image returned to the loader"
@@ -1775,7 +1775,7 @@ loader_spawn_records: fn(rows: [Int], launch: X64Launch) -> X64Spawned {
     }
     plan.executor = executor
     ^protected: 0
-    #Unsafe("`executor` is the one-page read+write mapping just made for it") {
+    #Raw("`executor` is the one-page read+write mapping just made for it") {
         protected = loader_executor_fill(executor)
     }
     if os_failed(protected) {
@@ -1791,7 +1791,7 @@ loader_spawn_records: fn(rows: [Int], launch: X64Launch) -> X64Spawned {
         return X64Spawned{pid: -1, failure: "mapping the launch plan failed (errno {-block})"}
     }
     plan.plan = block
-    #Unsafe("the block is this plan's own fresh mapping of plan_size bytes") {
+    #Raw("the block is this plan's own fresh mapping of plan_size bytes") {
         os_store_word(block, rows.len() /% 8)
         loop (k, word) in rows { os_store_word(block + 8 + k * 8, word) }
     }
@@ -1823,7 +1823,7 @@ loader_fork: fn(plan: LoaderPlan) -> Int {
     ^guard: LOADER_FORKS.guard_edit()
     guard.value += 1
     ^pid: 0
-    #Unsafe("the record block holds its count, then that many records of eight words; madvise only marks whether a fork copies the mappings the child unmaps; the executor's first record forks, and the child runs only the executor and enters the image, whose pages and the plan's it keeps") {
+    #Raw("the record block holds its count, then that many records of eight words; madvise only marks whether a fork copies the mappings the child unmaps; the executor's first record forks, and the child runs only the executor and enters the image, whose pages and the plan's it keeps") {
         count: os_load_word(plan.plan)
         loop k in 0..<count {
             record: plan.plan + 8 + k * 64
@@ -1887,7 +1887,7 @@ x64_confine: fn(scope: EffectScopePaths) -> String {
     page: os_map(OS_PAGE_SIZE, OS_PROT_READ + OS_PROT_WRITE)
     if os_failed(page) { return "mapping the file confinement failed (errno {-page})" }
     ^ruleset: 0
-    #Unsafe("landlock_create_ruleset reads the 8-byte handled-access word at the start of the fresh page") {
+    #Raw("landlock_create_ruleset reads the 8-byte handled-access word at the start of the fresh page") {
         os_store_word(page, read_dir + write_dir)
         ruleset = Int{os_landlock_create_ruleset_i64(I64{page}, I64{8}, I64{0})}
     }
@@ -1897,14 +1897,14 @@ x64_confine: fn(scope: EffectScopePaths) -> String {
     }
     ^failure: ""
     loop path in scope.read {
-        #Unsafe("`page` is this function's fresh scratch page") {
+        #Raw("`page` is this function's fresh scratch page") {
             failure = loader_landlock_allow(ruleset, page, path, read_dir, LOADER_LANDLOCK_READ_FILE, "read")
         }
         if failure != "" { break }
     }
     if failure == "" {
         loop path in scope.write {
-            #Unsafe("`page` is this function's fresh scratch page") {
+            #Raw("`page` is this function's fresh scratch page") {
                 failure = loader_landlock_allow(ruleset, page, path, write_dir, write_file_rights, "write")
             }
             if failure != "" { break }
@@ -1958,7 +1958,7 @@ x64_process_wait: fn(pid: Int) -> Int {
     word: os_map(8, OS_PROT_READ + OS_PROT_WRITE)
     if os_failed(word) { return word }
     ^result: -OS_EINTR
-    #Unsafe("wait4 writes one int status to the fresh page") {
+    #Raw("wait4 writes one int status to the fresh page") {
         loop result == -OS_EINTR { result = Int{os_wait4_i64(I64{pid}, I64{word}, I64{0}, I64{0})} }
         if result == pid { result = os_load_word(word) & 0xffffffff }
     }
@@ -2047,7 +2047,7 @@ loader_exec_block: fn(path: String, argv: [String], env: [String]?) -> LoaderExe
     ^addresses: [Int]{}
     words: block + 16
     envp: words + 8 * (argv.len() + 1)
-    #Unsafe("the bytes below `at` and the two arrays lie in the fresh block mapped above, sized for every string and word") {
+    #Raw("the bytes below `at` and the two arrays lie in the fresh block mapped above, sized for every string and word") {
         at = loader_put_bytes(at, environ.block)
         env_start = at
         loop text in texts {
@@ -2413,7 +2413,7 @@ x64_trace_spawn: fn(path: String, argv: [String], output: String, input: String,
     loader_close(out)
     loader_close(source)
     if trace.pid > 0 {
-        #Unsafe("PTRACE_SETOPTIONS on the helper's own stopped tracee") {
+        #Raw("PTRACE_SETOPTIONS on the helper's own stopped tracee") {
             ^_: x64_trace_call(trace, OS_SYS_PTRACE, LOADER_PTRACE_SETOPTIONS, trace.pid, 0, LOADER_PTRACE_O_EXITKILL | LOADER_PTRACE_O_TRACECLONE, 0, 0)
         }
     }
@@ -2436,7 +2436,7 @@ x64_trace_command: fn(path: String, argv: [String], env: [String]?) -> X64Trace 
     if trace.pid <= 0 { return trace }
     options: LOADER_PTRACE_O_EXITKILL | LOADER_PTRACE_O_TRACESYSGOOD | LOADER_PTRACE_O_TRACEFORK | LOADER_PTRACE_O_TRACEVFORK | LOADER_PTRACE_O_TRACECLONE | LOADER_PTRACE_O_TRACEEXEC
     ^set: 0
-    #Unsafe("PTRACE_SETOPTIONS on the helper's own stopped tracee") {
+    #Raw("PTRACE_SETOPTIONS on the helper's own stopped tracee") {
         set = x64_trace_call(trace, OS_SYS_PTRACE, LOADER_PTRACE_SETOPTIONS, trace.pid, 0, options, 0, 0)
     }
     if os_failed(set) {
@@ -2484,7 +2484,7 @@ loader_trace_start: fn(path: String, argv: [String], env: [String]?, input: Int,
         program_path: I64{exec.path}
         program_argv: I64{exec.argv}
         program_envp: I64{exec.envp}
-        #Unsafe("fork copies this thread alone; the helper and the program it starts make only system calls on words computed before the fork and on the shared scratch page, allocating nothing, so no lock another thread held at the fork can stop them; execve reads the argument block") {
+        #Raw("fork copies this thread alone; the helper and the program it starts make only system calls on words computed before the fork and on the shared scratch page, allocating nothing, so no lock another thread held at the fork can stop them; execve reads the argument block") {
             helper = Int{os_fork_i64()}
             if helper == 0 {
                 // The helper: the program's input, output and errors move to
@@ -2540,7 +2540,7 @@ loader_trace_start: fn(path: String, argv: [String], env: [String]?, input: Int,
     if status & 0xff != 0x7f || (status >> 8) & 0xff != 5 {
         trace.pid = -1
         ^refusal: 0
-        #Unsafe("the program stored its refused PTRACE_TRACEME's result in the shared scratch page before it exited") {
+        #Raw("the program stored its refused PTRACE_TRACEME's result in the shared scratch page before it exited") {
             refusal = Int{os_load_i64(I64{scratch + LOADER_TRACE_REFUSED})}
         }
         trace.refused = -refusal
@@ -2606,7 +2606,7 @@ loader_trace_step: fn(call: I64) -> I64 {
 // the wait failed (-ECHILD once nothing traced is left).
 x64_trace_syscall_step: fn(trace: X64Trace, thread: Int, signal: Int) -> X64TraceStep {
     ^step: X64TraceStep{thread: 0, status: 0, registers: [Int]{}, cpu_ns: 0, peak_rss_bytes: 0}
-    #Unsafe("the helper's step writes the status word, the rusage and the register block of the trace's scratch page, which are read once it answers") {
+    #Raw("the helper's step writes the status word, the rusage and the register block of the trace's scratch page, which are read once it answers") {
         step.thread = x64_trace_call(trace, LOADER_TRACE_STEP, thread, signal, 0, 0, 0, 0)
         if step.thread > 0 {
             step.status = Int{os_load_i64(I64{trace.scratch + LOADER_TRACE_WORD})} & 0xffffffff
@@ -2638,7 +2638,7 @@ LoaderTraceEnds: struct {
 // X64Trace.lifeline).
 loader_trace_ends: fn(trace: ^X64Trace) -> LoaderTraceEnds {
     ^ends: LoaderTraceEnds{channel: 0, lifeline: 0}
-    #Unsafe("socketpair and pipe2 each write their two int descriptors to the trace's scratch word, which is read before the next call") {
+    #Raw("socketpair and pipe2 each write their two int descriptors to the trace's scratch word, which is read before the next call") {
         pair: Int{os_socketpair_i64(I64{LOADER_SOCKET_UNIX}, I64{LOADER_SOCKET_STREAM_CLOEXEC}, I64{0}, I64{trace.scratch + LOADER_TRACE_WORD})}
         ends.channel = if os_failed(pair) { pair } else { Int{os_load_i64(I64{trace.scratch + LOADER_TRACE_WORD})} }
         made: Int{os_pipe2_i64(I64{trace.scratch + LOADER_TRACE_WORD}, I64{LOADER_O_CLOEXEC})}
@@ -2723,7 +2723,7 @@ x64_trace_attach: fn(pid: Int) -> X64Trace {
         lifeline: I64{life}
         input: I64{null}
         program: I64{pid}
-        #Unsafe("fork copies this thread alone; the helper makes only system calls on words computed before the fork and on the shared scratch page, allocating nothing, so no lock another thread held at the fork can stop it") {
+        #Raw("fork copies this thread alone; the helper makes only system calls on words computed before the fork and on the shared scratch page, allocating nothing, so no lock another thread held at the fork can stop it") {
             helper = Int{os_fork_i64()}
             if helper == 0 {
                 // The helper's standard files read and write /dev/null.
@@ -2768,7 +2768,7 @@ x64_trace_attach: fn(pid: Int) -> X64Trace {
 // -ESRCH when it has ended.
 x64_trace_seize: fn(trace: X64Trace, thread: Int) -> Int {
     ^seized: 0
-    #Unsafe("the helper's PTRACE_SEIZE and PTRACE_INTERRUPT of a thread of the program it is to trace") {
+    #Raw("the helper's PTRACE_SEIZE and PTRACE_INTERRUPT of a thread of the program it is to trace") {
         seized = x64_trace_call(trace, OS_SYS_PTRACE, LOADER_PTRACE_SEIZE, thread, 0, LOADER_PTRACE_O_TRACECLONE, 0, 0)
         if !os_failed(seized) {
             seized = x64_trace_call(trace, OS_SYS_PTRACE, LOADER_PTRACE_INTERRUPT, thread, 0, 0, 0, 0)
@@ -2782,7 +2782,7 @@ x64_trace_seize: fn(trace: X64Trace, thread: Int) -> Int {
 // none). False when the kernel refused.
 x64_trace_detach: fn(trace: X64Trace, signal: Int) -> Bool {
     ^result: 0
-    #Unsafe("the helper's PTRACE_DETACH of its own stopped tracee") {
+    #Raw("the helper's PTRACE_DETACH of its own stopped tracee") {
         result = x64_trace_call(trace, OS_SYS_PTRACE, LOADER_PTRACE_DETACH, trace.thread, 0, signal, 0, 0)
     }
     !os_failed(result)
@@ -2796,7 +2796,7 @@ x64_trace_call: fn(trace: X64Trace, number: Int, a1: Int, a2: Int, a3: Int, a4: 
     if trace.channel < 0 { return -LOADER_ESRCH }
     call: I64{trace.scratch + LOADER_TRACE_CALL}
     ^sent: -OS_EINTR
-    #Unsafe("the call's number and arguments fill the first seven words of the trace's call; sendto reads its signal byte") {
+    #Raw("the call's number and arguments fill the first seven words of the trace's call; sendto reads its signal byte") {
         os_store_i64(call, I64{number})
         os_store_i64(call + I64{8}, I64{a1})
         os_store_i64(call + I64{16}, I64{a2})
@@ -2818,7 +2818,7 @@ x64_trace_reply: fn(trace: X64Trace) -> Int {
     if trace.channel < 0 { return -LOADER_ESRCH }
     ^got: -OS_EINTR
     ^result: -LOADER_ESRCH
-    #Unsafe("read writes one byte to the trace's call signal byte; the helper stored the result before it answered") {
+    #Raw("read writes one byte to the trace's call signal byte; the helper stored the result before it answered") {
         loop got == -OS_EINTR {
             got = Int{os_read_i64(I64{trace.channel}, I64{trace.scratch + LOADER_TRACE_CALL + LOADER_TRACE_SIGNAL}, I64{1})}
         }
@@ -2834,7 +2834,7 @@ x64_trace_reply: fn(trace: X64Trace) -> Int {
 x64_trace_wait: fn(trace: X64Trace) -> X64TraceStop {
     ^result: -OS_EINTR
     ^status: 0
-    #Unsafe("the helper's wait4 writes one int status to the trace's scratch word") {
+    #Raw("the helper's wait4 writes one int status to the trace's scratch word") {
         loop result == -OS_EINTR {
             result = x64_trace_call(trace, OS_SYS_WAIT4, -1, trace.scratch + LOADER_TRACE_WORD, LOADER_WAIT_ALL, 0, 0, 0)
         }
@@ -2852,7 +2852,7 @@ x64_trace_wait: fn(trace: X64Trace) -> X64TraceStop {
 x64_trace_wait_now: fn(trace: X64Trace) -> X64TraceStop? {
     ^result: -OS_EINTR
     ^status: 0
-    #Unsafe("the helper's wait4 writes one int status to the trace's scratch word") {
+    #Raw("the helper's wait4 writes one int status to the trace's scratch word") {
         loop result == -OS_EINTR {
             result = x64_trace_call(trace, OS_SYS_WAIT4, -1, trace.scratch + LOADER_TRACE_WORD, LOADER_WAIT_ALL | LOADER_WAIT_NOHANG, 0, 0, 0)
         }
@@ -2874,7 +2874,7 @@ x64_trace_wait_or_input: fn(trace: X64Trace, input: Int) -> X64TraceStop? {
         ^result: -OS_EINTR
         ^status: 0
         ^ready: 0
-        #Unsafe("the helper's wait4 writes one int status to the trace's scratch word; poll reads and writes the one pollfd at LOADER_TRACE_POLL, in the scratch page") {
+        #Raw("the helper's wait4 writes one int status to the trace's scratch word; poll reads and writes the one pollfd at LOADER_TRACE_POLL, in the scratch page") {
             loop result == -OS_EINTR {
                 result = x64_trace_call(trace, OS_SYS_WAIT4, -1, trace.scratch + LOADER_TRACE_WORD, LOADER_WAIT_ALL | LOADER_WAIT_NOHANG, 0, 0, 0)
             }
@@ -2906,7 +2906,7 @@ x64_trace_stop: fn(trace: X64Trace, thread: Int) -> Bool {
 x64_trace_follow_exits: fn(trace: X64Trace, thread: Int, kill: Bool) -> Bool {
     options: LOADER_PTRACE_O_TRACECLONE | LOADER_PTRACE_O_TRACEEXIT | if kill { LOADER_PTRACE_O_EXITKILL } else { 0 }
     ^result: 0
-    #Unsafe("PTRACE_SETOPTIONS on a stopped thread of the helper's own tracee") {
+    #Raw("PTRACE_SETOPTIONS on a stopped thread of the helper's own tracee") {
         result = x64_trace_call(trace, OS_SYS_PTRACE, LOADER_PTRACE_SETOPTIONS, thread, 0, options, 0, 0)
     }
     !os_failed(result)
@@ -2939,7 +2939,7 @@ x64_trace_resume_to_syscall: fn(trace: X64Trace, signal: Int) -> Bool {
 // The PTRACE_CONT-like `request` on the trace's stopped thread.
 x64_trace_go: fn(trace: X64Trace, request: Int, signal: Int) -> Bool {
     ^result: 0
-    #Unsafe("the helper's PTRACE_CONT, PTRACE_SINGLESTEP or PTRACE_SYSCALL on its own stopped tracee") {
+    #Raw("the helper's PTRACE_CONT, PTRACE_SINGLESTEP or PTRACE_SYSCALL on its own stopped tracee") {
         result = x64_trace_call(trace, OS_SYS_PTRACE, request, trace.thread, 0, signal, 0, 0)
     }
     !os_failed(result)
@@ -2948,7 +2948,7 @@ x64_trace_go: fn(trace: X64Trace, request: Int, signal: Int) -> Bool {
 // The stopped program's word at `address`; None when it isn't mapped.
 x64_trace_peek: fn(trace: X64Trace, address: Int) -> I64? {
     ^word: I64?{None}
-    #Unsafe("the helper's PTRACE_PEEKDATA stores the tracee's word to the trace's scratch word") {
+    #Raw("the helper's PTRACE_PEEKDATA stores the tracee's word to the trace's scratch word") {
         if !os_failed(x64_trace_call(trace, OS_SYS_PTRACE, LOADER_PTRACE_PEEKDATA, trace.thread, address, trace.scratch + LOADER_TRACE_WORD, 0, 0)) {
             word = Val(os_load_i64(I64{trace.scratch + LOADER_TRACE_WORD}))
         }
@@ -2959,7 +2959,7 @@ x64_trace_peek: fn(trace: X64Trace, address: Int) -> I64? {
 // Write `word` at `address` of the stopped program, its code included.
 x64_trace_poke: fn(trace: X64Trace, address: Int, word: I64) -> Bool {
     ^result: 0
-    #Unsafe("the helper's PTRACE_POKEDATA writes one word of its own stopped tracee") {
+    #Raw("the helper's PTRACE_POKEDATA writes one word of its own stopped tracee") {
         result = x64_trace_call(trace, OS_SYS_PTRACE, LOADER_PTRACE_POKEDATA, trace.thread, address, Int{word}, 0, 0)
     }
     !os_failed(result)
@@ -2975,7 +2975,7 @@ x64_trace_read: fn(trace: X64Trace, address: Int, count: Int, chunk: Int{OS_PAGE
     loop bytes.len() < count {
         want: if count - bytes.len() < chunk { count - bytes.len() } else { chunk }
         ^got: 0
-        #Unsafe("process_vm_readv reads the two iovecs at LOADER_TRACE_IOV and writes at most `want` bytes from LOADER_TRACE_BYTES, inside the trace's scratch page") {
+        #Raw("process_vm_readv reads the two iovecs at LOADER_TRACE_IOV and writes at most `want` bytes from LOADER_TRACE_BYTES, inside the trace's scratch page") {
             iov: trace.scratch + LOADER_TRACE_IOV
             os_store_word(iov, trace.scratch + LOADER_TRACE_BYTES)
             os_store_word(iov + 8, want)
@@ -3006,7 +3006,7 @@ x64_trace_write: fn(trace: X64Trace, address: Int, bytes: [U8]) -> Bool {
     chunk: OS_PAGE_SIZE - LOADER_TRACE_BYTES
     ^fd: -1
     ^done: 0
-    #Unsafe("the mem file's NUL-terminated path, then each piece of `bytes`, at most `chunk` long, are copied to LOADER_TRACE_BYTES of the trace's scratch page, inside it, and openat and pwrite64 read them there") {
+    #Raw("the mem file's NUL-terminated path, then each piece of `bytes`, at most `chunk` long, are copied to LOADER_TRACE_BYTES of the trace's scratch page, inside it, and openat and pwrite64 read them there") {
         loop (k, byte) in path { os_store_byte(trace.scratch + LOADER_TRACE_BYTES + k, Int{byte}) }
         os_store_byte(trace.scratch + LOADER_TRACE_BYTES + path.len(), 0)
         fd = Int{os_openat_i64(I64{OS_AT_FDCWD}, I64{trace.scratch + LOADER_TRACE_BYTES}, I64{OS_O_RDWR_CLOEXEC}, I64{0})}
@@ -3041,7 +3041,7 @@ x64_trace_permitted: fn(pid: Int) -> Int {
 // kernel's order; None when the kernel refused.
 x64_trace_registers: fn(trace: X64Trace) -> [Int]? {
     ^registers: [Int]?{None}
-    #Unsafe("the helper's PTRACE_GETREGS writes the register block at the start of the trace's scratch page") {
+    #Raw("the helper's PTRACE_GETREGS writes the register block at the start of the trace's scratch page") {
         if !os_failed(x64_trace_call(trace, OS_SYS_PTRACE, LOADER_PTRACE_GETREGS, trace.thread, 0, trace.scratch, 0, 0)) {
             registers = Val([loop k in 0..<X64_TRACE_REGISTERS { Int{os_load_i64(I64{trace.scratch + 8 * k})} }])
         }
@@ -3053,7 +3053,7 @@ x64_trace_registers: fn(trace: X64Trace) -> [Int]? {
 // bytes in the kernel's layout; None when the kernel refused.
 x64_trace_fp_registers: fn(trace: X64Trace) -> [U8]? {
     ^bytes: [U8]{}
-    #Unsafe("the helper's PTRACE_GETFPREGS writes the 512-byte block at LOADER_TRACE_BYTES of the trace's scratch page, inside it, and the block is copied from there") {
+    #Raw("the helper's PTRACE_GETFPREGS writes the 512-byte block at LOADER_TRACE_BYTES of the trace's scratch page, inside it, and the block is copied from there") {
         if !os_failed(x64_trace_call(trace, OS_SYS_PTRACE, LOADER_PTRACE_GETFPREGS, trace.thread, 0, trace.scratch + LOADER_TRACE_BYTES, 0, 0)) {
             if !mem.list_append<U8>(^bytes, mem.Ptr<U8>.from_addr(trace.scratch + LOADER_TRACE_BYTES), X64_TRACE_FP_BYTES) {
                 bytes = [U8]{}
@@ -3069,7 +3069,7 @@ x64_trace_fp_registers: fn(trace: X64Trace) -> [U8]? {
 x64_trace_set_registers: fn(trace: X64Trace, registers: [Int]) -> Bool {
     if registers.len() != X64_TRACE_REGISTERS { return false }
     ^result: 0
-    #Unsafe("the helper's PTRACE_SETREGS reads the register block written at the start of the trace's scratch page") {
+    #Raw("the helper's PTRACE_SETREGS reads the register block written at the start of the trace's scratch page") {
         loop (k, value) in registers { os_store_i64(I64{trace.scratch + 8 * k}, I64{value}) }
         result = x64_trace_call(trace, OS_SYS_PTRACE, LOADER_PTRACE_SETREGS, trace.thread, 0, trace.scratch, 0, 0)
     }
@@ -3081,7 +3081,7 @@ x64_trace_set_registers: fn(trace: X64Trace, registers: [Int]) -> Bool {
 // kernel refused. Each thread has its own.
 x64_trace_debug_register: fn(trace: X64Trace, index: Int) -> Int? {
     ^word: Int?{None}
-    #Unsafe("the helper's PTRACE_PEEKUSER stores one word of its own stopped tracee's user area to the trace's scratch word") {
+    #Raw("the helper's PTRACE_PEEKUSER stores one word of its own stopped tracee's user area to the trace's scratch word") {
         if !os_failed(x64_trace_call(trace, OS_SYS_PTRACE, LOADER_PTRACE_PEEKUSER, trace.thread, LOADER_TRACE_DEBUG_REGISTERS + 8 * index, trace.scratch + LOADER_TRACE_WORD, 0, 0)) {
             word = Val(Int{os_load_i64(I64{trace.scratch + LOADER_TRACE_WORD})})
         }
@@ -3094,7 +3094,7 @@ x64_trace_debug_register: fn(trace: X64Trace, index: Int) -> Int? {
 // control word that enables a register holding none).
 x64_trace_set_debug_register: fn(trace: X64Trace, index: Int, value: Int) -> Bool {
     ^result: 0
-    #Unsafe("the helper's PTRACE_POKEUSER writes one debug register of its own stopped tracee") {
+    #Raw("the helper's PTRACE_POKEUSER writes one debug register of its own stopped tracee") {
         result = x64_trace_call(trace, OS_SYS_PTRACE, LOADER_PTRACE_POKEUSER, trace.thread, LOADER_TRACE_DEBUG_REGISTERS + 8 * index, value, 0, 0)
     }
     !os_failed(result)
@@ -3112,7 +3112,7 @@ x64_trace_of: fn(trace: X64Trace, pid: Int) -> X64Trace {
 // the new thread's or process's pid. None when the kernel refused.
 x64_trace_event_message: fn(trace: X64Trace) -> Int? {
     ^message: Int?{None}
-    #Unsafe("the helper's PTRACE_GETEVENTMSG stores the message to the trace's scratch word") {
+    #Raw("the helper's PTRACE_GETEVENTMSG stores the message to the trace's scratch word") {
         if !os_failed(x64_trace_call(trace, OS_SYS_PTRACE, LOADER_PTRACE_GETEVENTMSG, trace.thread, 0, trace.scratch + LOADER_TRACE_WORD, 0, 0)) {
             message = Val(Int{os_load_i64(I64{trace.scratch + LOADER_TRACE_WORD})})
         }
@@ -3128,7 +3128,7 @@ x64_trace_event_message: fn(trace: X64Trace) -> Int? {
 // address.
 x64_trace_fault_address: fn(trace: X64Trace) -> Int? {
     ^address: Int?{None}
-    #Unsafe("the helper's PTRACE_GETSIGINFO writes the 128-byte siginfo at the start of the trace's scratch page") {
+    #Raw("the helper's PTRACE_GETSIGINFO writes the 128-byte siginfo at the start of the trace's scratch page") {
         if !os_failed(x64_trace_call(trace, OS_SYS_PTRACE, LOADER_PTRACE_GETSIGINFO, trace.thread, 0, trace.scratch, 0, 0)) {
             // si_code is a 32-bit int: one a process sent reads negative.
             code: Int{os_load_i64(I64{trace.scratch + LOADER_SIGINFO_CODE})} & 0xffffffff
@@ -3145,7 +3145,7 @@ x64_trace_fault_address: fn(trace: X64Trace) -> Int? {
 x64_trace_wait_for: fn(trace: X64Trace, thread: Int) -> Int {
     ^result: -OS_EINTR
     ^status: 0
-    #Unsafe("the helper's wait4 writes one int status to the trace's scratch word") {
+    #Raw("the helper's wait4 writes one int status to the trace's scratch word") {
         loop result == -OS_EINTR {
             result = x64_trace_call(trace, OS_SYS_WAIT4, thread, trace.scratch + LOADER_TRACE_WORD, LOADER_WAIT_ALL, 0, 0, 0)
         }
@@ -3168,7 +3168,7 @@ x64_trace_wait_within: fn(trace: X64Trace, thread: Int, milliseconds: Int) -> In
     loop {
         ^result: -OS_EINTR
         ^status: 0
-        #Unsafe("the helper's wait4 writes one int status to the trace's scratch word; nanosleep reads the timespec at LOADER_TRACE_SLEEP, in the scratch page") {
+        #Raw("the helper's wait4 writes one int status to the trace's scratch word; nanosleep reads the timespec at LOADER_TRACE_SLEEP, in the scratch page") {
             loop result == -OS_EINTR {
                 result = x64_trace_call(trace, OS_SYS_WAIT4, thread, trace.scratch + LOADER_TRACE_WORD, LOADER_WAIT_ALL | LOADER_WAIT_NOHANG, 0, 0, 0)
             }
@@ -3207,7 +3207,7 @@ x64_trace_close: fn(trace: ^X64Trace) {
             stop: x64_trace_wait(trace)
             if stop.thread < 0 || (stop.thread == trace.pid && stop.status & 0xff != 0x7f) { break }
             if stop.status & 0xff == 0x7f {
-                #Unsafe("the helper's PTRACE_CONT of a stopped thread of its own tracee, which the kill ends") {
+                #Raw("the helper's PTRACE_CONT of a stopped thread of its own tracee, which the kill ends") {
                     ^_: x64_trace_call(trace, OS_SYS_PTRACE, LOADER_PTRACE_CONT, stop.thread, 0, 0, 0, 0)
                 }
             }
@@ -3366,7 +3366,7 @@ x64_sampler_open: fn(threads: [Int], period_ns: Int) -> X64Sampler {
         sampler.failure = "mapping the sampling event's attributes failed (errno {-attr})"
         return sampler
     }
-    #Unsafe("`attr` is the fresh zeroed page just mapped: the attribute block at its start, the clock's two words at its middle") {
+    #Raw("`attr` is the fresh zeroed page just mapped: the attribute block at its start, the clock's two words at its middle") {
         loader_sampler_origin(^sampler, attr + 2048)
         loader_sampler_attr(attr, period_ns, LOADER_PERF_ATTR_FLAGS)
         loop thread in threads { loader_sampler_add(^sampler, attr, thread, -1) }
@@ -3432,7 +3432,7 @@ x64_sampler_drain: fn(sampler: X64Sampler, into: ^X64Samples) {
     size: LOADER_PERF_RING_PAGES * OS_PAGE_SIZE
     loop sampled in sampler.rings {
         data: sampled.ring + OS_PAGE_SIZE
-        #Unsafe("the ring is this sampler's live shared mapping: its header page, then `size` data bytes the kernel wrote up to data_head, read before data_tail lets it write there again") {
+        #Raw("the ring is this sampler's live shared mapping: its header page, then `size` data bytes the kernel wrote up to data_head, read before data_tail lets it write there again") {
             head: os_load_word(sampled.ring + LOADER_PERF_DATA_HEAD)
             ^at: os_load_word(sampled.ring + LOADER_PERF_DATA_TAIL)
             loop at < head {
@@ -3559,7 +3559,7 @@ x64_sampled_start: fn(path: String, argv: [String], env: [String]?, cpus: [Int],
         return run
     }
     attr: run.command.page + LOADER_COUNTED_ATTR
-    #Unsafe("the attribute block goes to the command's fresh page's attribute words") {
+    #Raw("the attribute block goes to the command's fresh page's attribute words") {
         loader_sampler_attr(attr, period_ns, LOADER_PERF_COMMAND_FLAGS)
         loop cpu in cpus { loader_sampler_add(^run.sampler, attr, run.command.child, cpu) }
     }
@@ -3572,7 +3572,7 @@ x64_sampled_start: fn(path: String, argv: [String], env: [String]?, cpus: [Int],
         run.failure = if run.sampler.failure != "" { "the kernel won't sample it: {run.sampler.failure}" } else { "no CPU is online to sample it on" }
         return run
     }
-    #Unsafe("clock_gettime writes the command's page's read words") {
+    #Raw("clock_gettime writes the command's page's read words") {
         loader_sampler_origin(^run.sampler, run.command.page + LOADER_COUNTED_READ)
     }
     run.failure = loader_command_go(run.command, path)
@@ -3713,7 +3713,7 @@ loader_command_fork: fn(path: String, argv: [String], env: [String]?) -> LoaderC
     }
     ^go: 0
     ^report: 0
-    #Unsafe("each pipe2 writes its two descriptors to the fresh page's status word, which is read before the next") {
+    #Raw("each pipe2 writes its two descriptors to the fresh page's status word, which is read before the next") {
         go = loader_pipe(page + LOADER_COUNTED_STATUS)
         report = loader_pipe(page + LOADER_COUNTED_STATUS)
     }
@@ -3728,7 +3728,7 @@ loader_command_fork: fn(path: String, argv: [String], env: [String]?) -> LoaderC
         program_path: I64{exec.path}
         program_argv: I64{exec.argv}
         program_envp: I64{exec.envp}
-        #Unsafe("fork copies this thread alone; the child makes only system calls on words computed before the fork and on its copy of the page, allocating nothing, so no lock another thread held at the fork can stop it; execve reads the argument block") {
+        #Raw("fork copies this thread alone; the child makes only system calls on words computed before the fork and on its copy of the page, allocating nothing, so no lock another thread held at the fork can stop it; execve reads the argument block") {
             child = Int{os_fork_i64()}
             if child == 0 {
                 loader_counted_child(go_read, go_write, report_read, report_write, words, program_path, program_argv, program_envp)
@@ -3769,7 +3769,7 @@ loader_command_go: fn(command: LoaderCommand, path: String) -> String {
     // The report pipe closes at the child's execve; a failed execve sends
     // its result first.
     ^got: -OS_EINTR
-    #Unsafe("read fills the failed execve's word of the command's page") {
+    #Raw("read fills the failed execve's word of the command's page") {
         loop got == -OS_EINTR {
             got = Int{os_read_i64(I64{command.report}, I64{command.page + LOADER_COUNTED_ERRNO}, I64{8})}
         }
@@ -3797,7 +3797,7 @@ loader_command_reap: fn(command: LoaderCommand, options: Int) -> Int {
 // What the reap of the command (loader_command_reap) wrote to its page.
 loader_command_reaped: fn(command: LoaderCommand) -> LoaderReaped {
     ^reaped: LoaderReaped{status: -1, cpu_ns: 0, peak_rss_bytes: 0}
-    #Unsafe("the command's page holds the wait status and rusage its reap wrote") {
+    #Raw("the command's page holds the wait status and rusage its reap wrote") {
         rusage: command.page + LOADER_COUNTED_RUSAGE
         reaped.status = os_load_word(command.page + LOADER_COUNTED_STATUS) & 0xffffffff
         reaped.cpu_ns = (os_load_word(rusage) + os_load_word(rusage + 16)) * 1000000000 + (os_load_word(rusage + 8) + os_load_word(rusage + 24)) * 1000
@@ -3826,7 +3826,7 @@ x64_counted_run: fn(path: String, argv: [String], env: [String]?) -> X64Counted 
     page: command.page
     ^instructions_fd: 0
     ^cycles_fd: 0
-    #Unsafe("the attributes go to the command's fresh page's attribute words") {
+    #Raw("the attributes go to the command's fresh page's attribute words") {
         instructions_fd = loader_counter_open(page, command.child, LOADER_PERF_COUNT_HW_INSTRUCTIONS, LOADER_PERF_COUNT_FLAGS)
         cycles_fd = loader_counter_open(page, command.child, LOADER_PERF_COUNT_HW_CPU_CYCLES, LOADER_PERF_COUNT_FLAGS)
     }
@@ -3850,7 +3850,7 @@ x64_counted_run: fn(path: String, argv: [String], env: [String]?) -> X64Counted 
     if counted.failure != "" { counted.status = -1 }
     ^instructions: LoaderCount{value: None, scaled: false}
     ^cycles: LoaderCount{value: None, scaled: false}
-    #Unsafe("each read goes to the command's page's read words") {
+    #Raw("each read goes to the command's page's read words") {
         instructions = loader_counter_read(page, instructions_fd)
         cycles = loader_counter_read(page, cycles_fd)
     }
@@ -3931,7 +3931,7 @@ x64_counters_open: fn(pid: Int) -> X64Counters {
         counters.errno = -page
         return counters
     }
-    #Unsafe("the attributes go to the fresh page's attribute words") {
+    #Raw("the attributes go to the fresh page's attribute words") {
         counters.instructions = loader_counter_open(page, pid, LOADER_PERF_COUNT_HW_INSTRUCTIONS, LOADER_PERF_COUNT_TRACED_FLAGS)
         counters.cycles = loader_counter_open(page, pid, LOADER_PERF_COUNT_HW_CPU_CYCLES, LOADER_PERF_COUNT_TRACED_FLAGS)
     }
@@ -3951,7 +3951,7 @@ x64_counters_close: fn(counters: X64Counters, counted: ^X64Counted) {
     }
     ^instructions: LoaderCount{value: None, scaled: false}
     ^cycles: LoaderCount{value: None, scaled: false}
-    #Unsafe("each read goes to the counters' own page's read words") {
+    #Raw("each read goes to the counters' own page's read words") {
         instructions = loader_counter_read(counters.page, counters.instructions)
         cycles = loader_counter_read(counters.page, counters.cycles)
     }

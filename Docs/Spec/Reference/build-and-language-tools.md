@@ -47,10 +47,10 @@ with another value is E2113. `jet run` reads profiles and flags, not
 
 No build option turns a runtime check off. Every list index is checked on O0,
 O1, O2 and `--release`, and an index out of range stops the program; the one
-place a check can go is an `#Unchecked(bounds)` block inside `#Unsafe` (see
+place a check can go is an `#Unchecked(bounds)` block inside `#Raw` (see
 [Unchecked blocks](../spec.md#unchecked-blocks)), the audited `check_removal`
 gate. Jai's `null` and `casts` checks have no row: a
-reference is never null and a raw pointer's validity is the `#Unsafe` author's
+reference is never null and a raw pointer's validity is the `#Raw` author's
 obligation, and a conversion is total or returns an Optional, so there is no check to switch. A profile field, flag or
 `build: fn` call of either name is refused with that law. Example:
 [`Tests/Cases/BuildEntry/build_option_refusals_name_their_law.case`](../../../Tests/Cases/BuildEntry/build_option_refusals_name_their_law.case).
@@ -159,7 +159,7 @@ A deep check is type-checked in every build, kept or not, and it may only
 look. It reads the state around it but never changes it: a write to, a write
 window on, or a move out of a local, parameter, `self` or module binding made
 before the `#On(.Deep)` body is E0517, while a binding the body makes itself
-changes freely. It reaches no effect but `Panic`, `Mem.*` and `Unsafe`,
+changes freely. It reaches no effect but `Panic`, `Mem.*` and `Raw`,
 itself or through any call, lambda or method it reaches: file, network,
 clock, randomness, logging and the rest are E0713. Those three stay under the
 function's own denials, as anywhere else. It never

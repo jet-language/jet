@@ -36,7 +36,7 @@ database rows (a list of `[String:DBValue]` rows or a typed table's `Query`)
 is the L0308 warning: each row costs one more query
 ([Tests/UI/sql_query_in_row_loop.jet](../../../Tests/UI/sql_query_in_row_loop.jet)).
 `SQL.raw(text, omit_where: false)` is the one audited raw-SQL escape: it requires
-an `#Unsafe("…")` region, makes a `Dynamic` statement whose audit survives
+an `#Raw("…")` region, makes a `Dynamic` statement whose audit survives
 transport, and is checked each time it runs; raw text without `WHERE` changes
 every row only with `omit_where: true`
 ([Tests/UI/sql_raw_requires_gate.jet](../../../Tests/UI/sql_raw_requires_gate.jet),
@@ -57,7 +57,7 @@ The expert surface names `xchacha20poly1305_seal/open`,
 `aes256gcm_seal/open`, `ed25519_sign`, `ed25519_verify_strict`, `x25519_raw`,
 `hkdf_sha256_raw`, `argon2id`, `secret_bytes`, `signing_key_bytes`,
 `x25519_secret_bytes`, and `shared_secret_bytes`. Every expert call is
-lexically inside `#Unsafe("reason")`; importing the module does not open that
+lexically inside `#Raw("reason")`; importing the module does not open that
 gate. AEAD authentication failures use `CryptoError.OpenFailed`; X25519 rejects
 an all-zero shared secret. HKDF output is at most 8160 bytes. Argon2id accepts
 8192–262144 KiB, 1–10 iterations, 1–8 lanes, `memory >= 8 * lanes`, and
@@ -73,7 +73,7 @@ Int literal, and a byte argument's length when it is a list literal or a
 fixed-length `[U8#N]` value; expert keys, secrets and public keys are 32
 bytes, Ed25519 signatures 64, AES-GCM nonces 12 and XChaCha20 nonces 24.
 E2702 is considered only once every other check passes: the argument's own
-type error, an expert call's missing `#Unsafe` gate (E0510), an effect error,
+type error, an expert call's missing `#Raw` gate (E0510), an effect error,
 or any other error is reported instead, and the call's own failure
 propagation is not reported beside its E2702. A value only known at run time
 still reaches the operation's own check.
@@ -182,7 +182,7 @@ cwd/home are also `core.sys`. Subprocess execution and exit status live in
 `core.process`. Reading system facts, a process's IDs, CPU policy and time, and
 the user and group databases needs no gate. POSIX process and session control
 (forking, changing user, group, session, or scheduling, signals, waiting, pipes,
-and the wall clock) requires an audited `#Unsafe("...")` region and a host-OS
+and the wall clock) requires an audited `#Raw("...")` region and a host-OS
 target gate. [`Core/Sys/Sys.jet`](../../../Core/Sys/Sys.jet) declares each
 operation with its effect row.
 

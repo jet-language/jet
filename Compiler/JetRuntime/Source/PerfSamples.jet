@@ -708,7 +708,7 @@ perf_samples_start: fn() {
     sides: alloc_map_try(wrapping(wrapping(PERF_SAMPLES_SLOTS + I64{1}) * perf_samples_side_bytes()))
     causal: if ((lenses & PERF_LENS_CAUSAL) != I64{0}) { perf_causal_open(image) } else { I64{0} }
     timers: if (flight) { alloc_map_try(PERF_SAMPLES_TIMER_PAGE) } else { I64{0} }
-    #Unsafe("the observation start runs before the timer whose handler reads these is armed") {
+    #Raw("the observation start runs before the timer whose handler reads these is armed") {
         perf_causal_state = causal
         perf_samples_bias = bias
         perf_samples_image = image
@@ -726,7 +726,7 @@ perf_samples_start: fn() {
     if (status >= I64{0}) {
         // While the descriptor is still -1 the handler returns at once.
         delivery: perf_samples_delivery()
-        #Unsafe("no timer is armed yet, so no handler reads these before they are set") {
+        #Raw("no timer is armed yet, so no handler reads these before they are set") {
             perf_samples_delivery_ns = delivery
             perf_samples_fd = fd
         }
@@ -740,7 +740,7 @@ perf_samples_start: fn() {
         if (status < I64{0}) { status = perf_samples_thread_start() }
     }
     if (status < I64{0}) {
-        #Unsafe("no timer is armed, so no handler reads the descriptor") {
+        #Raw("no timer is armed, so no handler reads the descriptor") {
             perf_samples_fd = I64{-1}
         }
         ^_: os_close_i64(fd)
@@ -754,7 +754,7 @@ perf_samples_start: fn() {
     // The CPU time sampled starts once the sampler is chosen, after the
     // time the choice and its cost's calibration took (perf_precise_cost).
     cpu: perf_samples_process_cpu_ns()
-    #Unsafe("only the exit reads it, and no exit runs before the start returns") {
+    #Raw("only the exit reads it, and no exit runs before the start returns") {
         perf_samples_cpu_start = cpu
     }
     perf_counters_start(buffer, counters)
@@ -816,7 +816,7 @@ perf_samples_thread_cpu: fn() -> I64 { perf_samples_read(I64{3}) }
 // reading (sync_now_ns's).
 perf_samples_read: fn(clock: I64) -> I64 {
     ^scratch: I64{0}
-    #Unsafe("clock_gettime writes the sampler's two words of the thread-owned TCB; no pointer escapes") {
+    #Raw("clock_gettime writes the sampler's two words of the thread-owned TCB; no pointer escapes") {
         scratch = wrapping(os_tls_base_i64() + PERF_SAMPLES_TCB_CLOCK)
         sync_clock_read(clock, scratch)
     }
@@ -976,7 +976,7 @@ perf_samples_timer_drop: fn(id: I64) {
 // thread keeps its timer before it reads the interval, so each timer ends
 // armed at the newest. A timer its thread deleted meanwhile is refused.
 perf_samples_rate: fn(interval_us: I64) {
-    #Unsafe("only the observation writer changes it, under the flight recorder's lock; a starting thread reads it again after it arms") {
+    #Raw("only the observation writer changes it, under the flight recorder's lock; a starting thread reads it again after it arms") {
         perf_samples_interval_us = interval_us
     }
     ^page: perf_samples_timers
@@ -1021,7 +1021,7 @@ perf_system_start: fn(threads: I64, calls: I64) {
     rt_text_store(wrapping(main + I64{16}), if (soft < I64{0}) { I64{0} } else { soft })
     rt_text_store(wrapping(main + I64{24}), time_host_monotonic_i64())
     rt_text_store(main, perf_own_tid())
-    #Unsafe("set once, before the table is published; a host call or spawn that reads perf_system 0 keeps no row") {
+    #Raw("set once, before the table is published; a host call or spawn that reads perf_system 0 keeps no row") {
         perf_threads_fd = threads
         perf_syscalls_fd = calls
         perf_system = table
@@ -1302,7 +1302,7 @@ perf_precise_choose: fn(file: I64, timer: Bool) -> I64 {
     rings: if (timer) { I64{0} } else { alloc_map_try(PERF_PRECISE_TABLE_BYTES) }
     if (rings != I64{0}) {
         max_value: perf_samples_sysctl(rt_static_text("/proc/sys/kernel/perf_event_max_stack"))
-        #Unsafe("the table and the depth are set before the first sampler is armed, so no handler reads them before") {
+        #Raw("the table and the depth are set before the first sampler is armed, so no handler reads them before") {
             perf_precise_rings = rings
             perf_precise_depth = if (max_value == PERF_PARANOID_NONE) { PERF_PRECISE_MAX_STACK } else { max_value }
         }
@@ -1312,14 +1312,14 @@ perf_precise_choose: fn(file: I64, timer: Bool) -> I64 {
                 ibs = wrapping(I64{0} - cycles)
                 pebs = ibs
             } else {
-                #Unsafe("no sampler is armed yet, so no thread reads the source or its period") {
+                #Raw("no sampler is armed yet, so no thread reads the source or its period") {
                     perf_precise_period = cycles
                     perf_precise_source = PERF_PC_IBS_OP
                 }
                 handle = perf_precise_arm(PERF_PC_IBS_OP)
                 if (handle < I64{0}) {
                     ibs = wrapping(I64{0} - handle)
-                    #Unsafe("no sampler is armed yet, so no thread reads the source") {
+                    #Raw("no sampler is armed yet, so no thread reads the source") {
                         perf_precise_source = PERF_PC_PEBS
                     }
                     handle = perf_precise_arm(PERF_PC_PEBS)
@@ -1328,14 +1328,14 @@ perf_precise_choose: fn(file: I64, timer: Bool) -> I64 {
             }
         }
         if (handle < I64{0} && paranoid <= I64{2}) {
-            #Unsafe("no sampler is armed yet, so no thread reads the source") {
+            #Raw("no sampler is armed yet, so no thread reads the source") {
                 perf_precise_source = PERF_PC_TASK_CLOCK
             }
             handle = perf_precise_arm(PERF_PC_TASK_CLOCK)
             if (handle < I64{0}) { task = wrapping(I64{0} - handle) }
         }
         if (handle < I64{0}) {
-            #Unsafe("no sampler is armed, so no handler reads the table") {
+            #Raw("no sampler is armed, so no handler reads the table") {
                 perf_precise_rings = I64{0}
                 perf_precise_source = PERF_PC_TIMER
                 perf_precise_depth = I64{0}
@@ -2574,7 +2574,7 @@ perf_samples_flush: fn(fd: I64) {
     if (sides == I64{0} || perf_samples_buffered == I64{0}) {
         return
     }
-    #Unsafe("the exit and a window's close, under the flight recorder's lock, alone clear it; a handler reads it only while it holds its buffer, which the claims below order") {
+    #Raw("the exit and a window's close, under the flight recorder's lock, alone clear it; a handler reads it only while it holds its buffer, which the claims below order") {
         perf_samples_buffered = I64{0}
     }
     buffer: perf_samples_buffer
@@ -2805,7 +2805,7 @@ PERF_ZONE_SITE_ON: I64{233}
 // other at least once.
 #Export(c) jet_perf_zone_table: fn(table: I64) {
     if (perf_zone_table_first == I64{0}) {
-        #Unsafe("registrations never overlap, since constructors run one at a time, and the fence below orders this store before a turn reads the tables") {
+        #Raw("registrations never overlap, since constructors run one at a time, and the fence below orders this store before a turn reads the tables") {
             perf_zone_table_first = table
         }
     } else if (!perf_zone_tables_add(table)) {
@@ -2849,7 +2849,7 @@ perf_zone_tables_add: fn(table: I64) -> Bool {
     if (tables == I64{0}) {
         tables = alloc_map_try(PERF_ZONE_TABLES_BYTES)
         if (tables == I64{0}) { return false }
-        #Unsafe("registrations never overlap, and a turn reads the page only once it is stored") {
+        #Raw("registrations never overlap, and a turn reads the page only once it is stored") {
             perf_zone_tables = tables
         }
     }
@@ -2864,7 +2864,7 @@ perf_zone_tables_add: fn(table: I64) -> Bool {
 // (perf_zone_clock, perf_zone_task_key). The observation start and its
 // writer call it before they store the zones word or the spans file.
 perf_zone_roots_take: fn() {
-    #Unsafe("the observation start, before the entry, and then its writer store the same roots") {
+    #Raw("the observation start, before the entry, and then its writer store the same roots") {
         perf_zone_clock = time_host_root
         perf_zone_task_key = observe_task_key
     }
@@ -2880,7 +2880,7 @@ perf_zone_roots_take: fn() {
 perf_zones_set: fn(on: I64) {
     perf_zone_roots_take()
     if (perf_zone_lock == I64{0}) {
-        #Unsafe("turns run one at a time, the observation start's before the entry and then its writer's, and a registration reads the code only after the zones word") {
+        #Raw("turns run one at a time, the observation start's before the entry and then its writer's, and a registration reads the code only after the zones word") {
             perf_zone_turn_code = rt_perf_zone_turn_address()
         }
         perf_zone_calibrate()
@@ -2888,12 +2888,12 @@ perf_zones_set: fn(on: I64) {
         sync_store(rings, I64{0})
         lock: jet_rt_alloc(I64{8}, I64{8})
         sync_store(lock, I64{0})
-        #Unsafe("turns run one at a time, the observation start's before the entry and then its writer's, and a zone route reads the rings' head and a registration the lock only after the zones word") {
+        #Raw("turns run one at a time, the observation start's before the entry and then its writer's, and a zone route reads the rings' head and a registration the lock only after the zones word") {
             perf_zone_rings = rings
             perf_zone_lock = lock
         }
     }
-    #Unsafe("turns run one at a time; the lock orders their patches with a registration's") {
+    #Raw("turns run one at a time; the lock orders their patches with a registration's") {
         perf_zones_on = on
     }
     ^_: sync_swap(wrapping(thread_base() + I64{232}), I64{0})
@@ -3043,7 +3043,7 @@ perf_zones_refused: fn() {
 }
 
 #Inline(Always) perf_zone_ticks: fn() -> I64 {
-    #Unsafe("rdtsc only reads the time-stamp counter, which the zones' calibration found invariant and enabled for this process") {
+    #Raw("rdtsc only reads the time-stamp counter, which the zones' calibration found invariant and enabled for this process") {
         return os_rdtsc_i64()
     }
 }
@@ -3060,7 +3060,7 @@ perf_zone_calibrate: fn() {
     before: perf_zone_ticks()
     now: perf_zone_now()
     after: perf_zone_ticks()
-    #Unsafe("the first turn of zones runs alone, before it stores the zones word that every zone route reads first") {
+    #Raw("the first turn of zones runs alone, before it stores the zones word that every zone route reads first") {
         perf_zone_tsc_base = wrapping(before + wrapping(after - before) / I64{2})
         perf_zone_ns_base = now
         perf_zone_tsc = I64{1}
@@ -3094,7 +3094,7 @@ perf_zone_scale: fn() -> I64 {
         ticks = wrapping(wrapping(before + wrapping(after - before) / I64{2}) - perf_zone_tsc_base)
         elapsed = wrapping(now - perf_zone_ns_base)
         if (elapsed >= PERF_ZONE_CALIBRATION_NS) { break }
-        #Unsafe("x86 pause only hints that this thread is waiting in a spin loop") {
+        #Raw("x86 pause only hints that this thread is waiting in a spin loop") {
             os_spin_pause()
         }
     }
@@ -3615,7 +3615,7 @@ perf_samples_heap_write: fn(fd: I64, number: I64, name: I64, frame: I64) {
     ^bytes: I64{0}
     // The output buffer holds each block's key while the walk runs.
     ^block: I64{0}
-    #Unsafe("this thread holds the live list, or is the fork's child, whose copy of it its one thread held") {
+    #Raw("this thread holds the live list, or is the fork's child, whose copy of it its one thread held") {
         block = alloc_check_live_next(I64{0})
     }
     loop block != (I64{0}) {
@@ -3626,7 +3626,7 @@ perf_samples_heap_write: fn(fd: I64, number: I64, name: I64, frame: I64) {
             capacity = wrapping(capacity * I64{2})
         }
         ^size: I64{0}
-        #Unsafe("block is a tracked live payload of the held live list") {
+        #Raw("block is a tracked live payload of the held live list") {
             size = alloc_check_live_size(block)
         }
         perf_samples_heap_key(alloc_check_live_chain(block), out)
@@ -3639,7 +3639,7 @@ perf_samples_heap_write: fn(fd: I64, number: I64, name: I64, frame: I64) {
         rt_text_store(wrapping(group + I64{8}), wrapping(rt_text_word(wrapping(group + I64{8})) + size))
         blocks = wrapping(blocks + I64{1})
         bytes = wrapping(bytes + size)
-        #Unsafe("block is a tracked live payload of the held live list") {
+        #Raw("block is a tracked live payload of the held live list") {
             block = alloc_check_live_next(block)
         }
     }
@@ -3697,7 +3697,7 @@ perf_samples_heap_write: fn(fd: I64, number: I64, name: I64, frame: I64) {
 perf_samples_heap_refs: fn(fd: I64, number: I64, out: I64, used: I64, table: I64, capacity: I64, frame: I64) -> I64 {
     ^count: I64{0}
     ^block: I64{0}
-    #Unsafe("this thread holds the live list, or is the fork's child, whose copy of it its one thread held") {
+    #Raw("this thread holds the live list, or is the fork's child, whose copy of it its one thread held") {
         block = alloc_check_live_next(I64{0})
         loop block != (I64{0}) {
             count = wrapping(count + I64{1})
@@ -3710,7 +3710,7 @@ perf_samples_heap_refs: fn(fd: I64, number: I64, out: I64, used: I64, table: I64
     if (sorted == I64{0}) { return used }
     key: wrapping(sorted + wrapping(count * I64{16}))
     ^at: sorted
-    #Unsafe("this thread holds the live list, or is the fork's child, whose copy of it its one thread held") {
+    #Raw("this thread holds the live list, or is the fork's child, whose copy of it its one thread held") {
         block = alloc_check_live_next(I64{0})
         loop block != (I64{0}) {
             rt_text_store(at, block)
@@ -3721,12 +3721,12 @@ perf_samples_heap_refs: fn(fd: I64, number: I64, out: I64, used: I64, table: I64
     }
     perf_samples_heap_sort(sorted, count)
     ^taken: used
-    #Unsafe("this thread holds the live list, or is the fork's child, whose copy of it its one thread held") {
+    #Raw("this thread holds the live list, or is the fork's child, whose copy of it its one thread held") {
         block = alloc_check_live_next(I64{0})
     }
     loop block != (I64{0}) {
         ^size: I64{0}
-        #Unsafe("block is a tracked live payload of the held live list") {
+        #Raw("block is a tracked live payload of the held live list") {
             size = alloc_check_live_size(block)
         }
         perf_samples_heap_key(alloc_check_live_chain(block), key)
@@ -3752,7 +3752,7 @@ perf_samples_heap_refs: fn(fd: I64, number: I64, out: I64, used: I64, table: I64
         }
         perf_samples_heap_close(at, number, words, PERF_SAMPLES_HEAP_BLOCK)
         taken = wrapping(taken + wrapping(words * I64{8}))
-        #Unsafe("block is a tracked live payload of the held live list") {
+        #Raw("block is a tracked live payload of the held live list") {
             block = alloc_check_live_next(block)
         }
     }
@@ -3783,7 +3783,7 @@ perf_samples_heap_roots: fn(fd: I64, number: I64, out: I64, used: I64, sorted: I
     loop link != (I64{0}) && depth < PERF_SAMPLES_DEPTH {
         address: rt_text_word(wrapping(link + I64{8}))
         ^above: I64{0}
-        #Unsafe("link is a live [saved rbp][return address] pair of this thread's frame pointer chain, above the snapshot's own frames") {
+        #Raw("link is a live [saved rbp][return address] pair of this thread's frame pointer chain, above the snapshot's own frames") {
             above = stack_frame_caller(link)
         }
         if (above == I64{0}) { break }
@@ -3810,7 +3810,7 @@ perf_samples_heap_roots: fn(fd: I64, number: I64, out: I64, used: I64, sorted: I
     depth = I64{0}
     loop link != (I64{0}) && depth < PERF_SAMPLES_DEPTH {
         ^above: I64{0}
-        #Unsafe("link is a live [saved rbp][return address] pair of this thread's frame pointer chain, above the snapshot's own frames") {
+        #Raw("link is a live [saved rbp][return address] pair of this thread's frame pointer chain, above the snapshot's own frames") {
             above = stack_frame_caller(link)
         }
         if (above == I64{0}) { break }
@@ -3842,7 +3842,7 @@ perf_samples_heap_roots: fn(fd: I64, number: I64, out: I64, used: I64, sorted: I
     rt_text_store(wrapping(at + I64{8}), PERF_SAMPLES_ROOT_DATA)
     words = I64{2}
     ^head: I64{0}
-    #Unsafe("this thread holds the live list, or is the fork's child, whose copy of it its one thread held; the head goes back below") {
+    #Raw("this thread holds the live list, or is the fork's child, whose copy of it its one thread held; the head goes back below") {
         head = alloc_check_live_swap(I64{0})
     }
     image: perf_samples_image
@@ -3882,7 +3882,7 @@ perf_samples_heap_roots: fn(fd: I64, number: I64, out: I64, used: I64, sorted: I
             index = wrapping(index + I64{1})
         }
     }
-    #Unsafe("the head this scan took from the live list goes back before the list is let go") {
+    #Raw("the head this scan took from the live list goes back before the list is let go") {
         ^_: alloc_check_live_swap(head)
     }
     perf_samples_heap_close(at, number, words, PERF_SAMPLES_HEAP_ROOT)
@@ -4062,7 +4062,7 @@ perf_samples_alloc_open: fn() {
     }
     rt_text_store(state, table)
     rt_text_store(wrapping(state + I64{8}), PERF_SAMPLES_HEAP_GROUPS)
-    #Unsafe("the observation start runs before the program's entry, whose takes read it") {
+    #Raw("the observation start runs before the program's entry, whose takes read it") {
         perf_alloc_state = state
     }
 }
@@ -4158,7 +4158,7 @@ perf_samples_alloc_write: fn(fd: I64, totals: I64) {
     }
     rt_text_store(totals, rt_text_word(wrapping(state + I64{24})))
     rt_text_store(wrapping(totals + I64{8}), rt_text_word(wrapping(state + I64{32})))
-    #Unsafe("the held quarantine lock guards the count; every take reads it under the lock") {
+    #Raw("the held quarantine lock guards the count; every take reads it under the lock") {
         perf_alloc_state = I64{0}
     }
     alloc_check_track_release()
@@ -4225,7 +4225,7 @@ perf_spans_fd_set: fn(fd: I64) {
     perf_zone_roots_take()
     buffer: jet_rt_alloc(PERF_SPANS_HEADER_BYTES + PERF_SPANS_BUFFER_BYTES, I64{8})
     coll_zero(buffer, PERF_SPANS_HEADER_BYTES)
-    #Unsafe("the observation start runs before the entry, whose span closes read it") {
+    #Raw("the observation start runs before the entry, whose span closes read it") {
         perf_spans_buffer = buffer
         perf_spans_fd = fd
     }
@@ -5006,7 +5006,7 @@ perf_topdown_start: fn(buffer: I64, file: I64) {
         index = wrapping(index + I64{1})
     }
     if (status >= I64{0}) { sync_store(buffer, I64{0}) }
-    #Unsafe("the observation start runs before the exit that reads these") {
+    #Raw("the observation start runs before the exit that reads these") {
         perf_topdown_fd = file
         perf_topdown_count = count
     }
@@ -5021,7 +5021,7 @@ perf_topdown_exit: fn() {
     if (file < I64{0}) {
         return
     }
-    #Unsafe("the exit runs on one thread, after the start set these") { perf_topdown_fd = I64{-1} }
+    #Raw("the exit runs on one thread, after the start set these") { perf_topdown_fd = I64{-1} }
     buffer: perf_samples_buffer
     values: jet_rt_alloc(I64{24}, I64{8})
     ^index: I64{0}
@@ -5606,7 +5606,7 @@ perf_cfi_start: fn(image: I64) {
     }
     total: perf_cfi_sections(image, scratch, table)
     perf_cfi_sort(table, total)
-    #Unsafe("the observation start runs before the timer whose handler reads these is armed") {
+    #Raw("the observation start runs before the timer whose handler reads these is armed") {
         perf_cfi_table = table
         perf_cfi_count = total
         perf_cfi_scratch = scratch
@@ -5791,7 +5791,7 @@ perf_cfi_sort: fn(table: I64, count: I64) {
         if (!perf_samples_in_code(site)) { break }
         rt_text_store(wrapping(slot + wrapping(wrapping(count + I64{1}) * I64{8})), site)
         count = wrapping(count + I64{1})
-        #Unsafe("each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame, so frame stays on the thread's chain") {
+        #Raw("each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame, so frame stays on the thread's chain") {
             frame = stack_frame_caller(frame)
         }
     }
@@ -5905,7 +5905,7 @@ perf_flight_window_open: fn(path: I64) {
         if (fd < I64{0}) {
             return
         }
-        #Unsafe("only the observation writer opens a window, under the flight recorder's lock") {
+        #Raw("only the observation writer opens a window, under the flight recorder's lock") {
             perf_flight_window_fd = fd
         }
     } else {
@@ -5916,7 +5916,7 @@ perf_flight_window_open: fn(path: I64) {
     if (perf_samples_header(fd) != I64{0}) {
         return
     }
-    #Unsafe("only the observation writer opens a window, under the flight recorder's lock; a handler reads the descriptor once, and the buffering only while it holds its buffer (perf_samples_flush)") {
+    #Raw("only the observation writer opens a window, under the flight recorder's lock; a handler reads the descriptor once, and the buffering only while it holds its buffer (perf_samples_flush)") {
         perf_flight_socket = perf_samples_fd
         perf_samples_buffered = if (perf_samples_sides == I64{0}) { I64{0} } else { I64{1} }
         perf_samples_fd = fd
@@ -5927,7 +5927,7 @@ perf_flight_window_open: fn(path: I64) {
     handled: if (buffer == I64{0}) { I64{0} } else { sync_load(perf_samples_tally(buffer, I64{0})) }
     lost: perf_samples_lost()
     opened: perf_zone_now()
-    #Unsafe("only the observation writer opens a window, under the flight recorder's lock") {
+    #Raw("only the observation writer opens a window, under the flight recorder's lock") {
         perf_flight_window_cpu = cpu
         perf_flight_window_handled = handled
         perf_flight_window_lost = lost
@@ -5959,7 +5959,7 @@ perf_flight_window_close: fn() {
     handled: if (buffer == I64{0}) { I64{0} } else { sync_load(perf_samples_tally(buffer, I64{0})) }
     lost: perf_samples_lost()
     perf_samples_rate(PERF_FLIGHT_INTERVAL_US)
-    #Unsafe("only the observation writer and the exit close a window, under the flight recorder's lock; a handler reads the descriptor once") {
+    #Raw("only the observation writer and the exit close a window, under the flight recorder's lock; a handler reads the descriptor once") {
         perf_samples_fd = perf_flight_socket
         perf_flight_window_at = I64{-1}
     }
@@ -6252,7 +6252,7 @@ perf_flight_open: fn() -> I64 {
     // No file of this run's is published yet: the first publication stages
     // one, whatever an earlier process of the same pid left at its path.
     rt_text_store(wrapping(state + PERF_FLIGHT_PUBLISHED), I64{-1})
-    #Unsafe("the observation start runs before the writer and the stop that read it") {
+    #Raw("the observation start runs before the writer and the stop that read it") {
         perf_flight_state = state
     }
     (ends >> I64{32}) & I64{4294967295}
@@ -6971,7 +6971,7 @@ perf_live_open: fn(path: I64) {
             return
         }
         sync_store(wrapping(state + PERF_LIVE_FD), I64{-1})
-        #Unsafe("only the observation writer opens a window, under the flight recorder's lock, and a record reads the state only once it is stored") {
+        #Raw("only the observation writer opens a window, under the flight recorder's lock, and a record reads the state only once it is stored") {
             perf_live_state = state
         }
     }

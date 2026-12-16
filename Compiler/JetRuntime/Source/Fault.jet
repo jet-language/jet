@@ -64,7 +64,7 @@ rt_fault_print: fn(_signal: I64, _info: I64, _context: I64, _backtrace: I64, _im
 // The image's entry passes a `brief` or `off` backtrace before it runs
 // anything else (JetIR ir_entry_function).
 #Export(c) jet_rt_fault_backtrace: fn(mode: I64) {
-    #Unsafe("the image's entry calls this before it starts any other thread") {
+    #Raw("the image's entry calls this before it starts any other thread") {
         fault_backtrace = mode
     }
 }
@@ -83,7 +83,7 @@ fault_frames_full: fn() -> Bool { fault_backtrace == I64{0} }
 // running another entry on the same thread keeps the first stack.
 fault_start: fn() {
     if (fault_main_stack == I64{0}) {
-        #Unsafe("jet_rt_main calls this on the main thread before the entry runs") {
+        #Raw("jet_rt_main calls this on the main thread before the entry runs") {
             fault_main_stack = fault_stack_start()
         }
     }
@@ -148,7 +148,7 @@ priv fault_stack_end: fn(stack: I64) {
     if (stack == I64{0}) {
         return
     }
-    #Unsafe("stack is this thread's registered alternate stack, unused outside a handler; sigaltstack copies its first three words") {
+    #Raw("stack is this thread's registered alternate stack, unused outside a handler; sigaltstack copies its first three words") {
         os_store_i64(wrapping(stack + I64{8}), I64{2})
         ^_: host_sys_sigaltstack(stack, I64{0})
     }
@@ -259,7 +259,7 @@ trace_read_rbp: fn() -> I64 {
     stub: alloc_map_try(I64{4096})
     if (stub == I64{0}) { return I64{0} }
     ^frame: I64{0}
-    #Unsafe("stub is a fresh private page that holds `mov rax, rbp; ret` and becomes read+execute before the call") {
+    #Raw("stub is a fresh private page that holds `mov rax, rbp; ret` and becomes read+execute before the call") {
         os_store_i64(stub, I64{3286796616})
         if (os_mprotect_i64(stub, I64{4096}, I64{5}) == I64{0}) {
             frame = os_call_address_i64(stub, I64{0})
@@ -271,7 +271,7 @@ trace_read_rbp: fn() -> I64 {
 
 priv trace_frame_return: fn(frame: I64) -> I64 {
     ^address: I64{0}
-    #Unsafe("frame is an active caller's [saved rbp][return address] pair on this thread's stack") {
+    #Raw("frame is an active caller's [saved rbp][return address] pair on this thread's stack") {
         address = os_load_i64(wrapping(frame + I64{8}))
     }
     address
@@ -279,7 +279,7 @@ priv trace_frame_return: fn(frame: I64) -> I64 {
 
 priv trace_frame_next: fn(frame: I64) -> I64 {
     ^caller: I64{0}
-    #Unsafe("each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame, so frame stays on this thread's chain") {
+    #Raw("each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame, so frame stays on this thread's chain") {
         caller = stack_frame_caller(frame)
     }
     caller
@@ -331,7 +331,7 @@ trace_image: fn(lines: I64, frame: I64, address: I64, with_function: Bool) -> Bo
     if (image == I64{0}) {
         path: alloc_map_try(I64{4096})
         if (path == I64{0}) { return false }
-        #Unsafe("path is a fresh private page; the executable is mapped read-only and only read") {
+        #Raw("path is a fresh private page; the executable is mapped read-only and only read") {
             // "/proc/self/exe\0", little-endian.
             os_store_i64(path, I64{7310238724270485551})
             os_store_i64(wrapping(path + I64{8}), I64{111567768086124})
@@ -565,7 +565,7 @@ trace_decimal: fn(at: I64, length: I64) -> I64 {
 priv trace_frames: fn(lines: I64, image: I64, bias: I64, start: I64, target: I64, with_function: Bool) -> Bool {
     ^table: I64{0}
     ^table_end: I64{0}
-    #Unsafe("image is a read-only mapping of this executable's ELF64 file; every offset read comes from its own header and section table") {
+    #Raw("image is a read-only mapping of this executable's ELF64 file; every offset read comes from its own header and section table") {
         offset: os_load_i64(wrapping(image + I64{40}))
         entry: trace_u16(wrapping(image + I64{58}))
         count: trace_u16(wrapping(image + I64{60}))
@@ -651,7 +651,7 @@ priv trace_release_callers: fn(image: I64, bias: I64, start: I64, label: I64) {
     ^steps: I64{0}
     loop frame != (I64{0}) && frame & (I64{7}) == (I64{0}) && steps < (I64{64}) {
         ^address: I64{0}
-        #Unsafe("frame is an active caller's [saved rbp][return address] pair on this thread's stack") {
+        #Raw("frame is an active caller's [saved rbp][return address] pair on this thread's stack") {
             address = os_load_i64(wrapping(frame + I64{8}))
         }
         if (address != I64{0}) {
@@ -664,7 +664,7 @@ priv trace_release_callers: fn(image: I64, bias: I64, start: I64, label: I64) {
             trace_hex(linked, digits)
             trap_msg_newline()
         }
-        #Unsafe("each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame, so frame stays on this thread's chain") {
+        #Raw("each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame, so frame stays on this thread's chain") {
             frame = stack_frame_caller(frame)
         }
         steps = wrapping(steps + I64{1})
@@ -739,7 +739,7 @@ priv trace_frame: fn(lines: I64, table: I64, table_end: I64, pc: I64, with_funct
             skip
         }
         ^low: I64{0}
-        #Unsafe("block + 12 is inside this block, which lies in the read-only table") {
+        #Raw("block + 12 is inside this block, which lies in the read-only table") {
             low = os_load_i64(wrapping(block + I64{12}))
         }
         ^cursor: wrapping(block + I64{20})
@@ -846,7 +846,7 @@ trace_cstr_len: fn(at: I64, end: I64) -> I64 {
 
 priv trace_u8: fn(at: I64) -> I64 {
     ^byte: I64{0}
-    #Unsafe("at lies in a mapping the trace reads: the executable's read-only ELF header, program or section table, notes or location table, or the page the host's frames were written to") {
+    #Raw("at lies in a mapping the trace reads: the executable's read-only ELF header, program or section table, notes or location table, or the page the host's frames were written to") {
         byte = os_load_u8(at)
     }
     byte
