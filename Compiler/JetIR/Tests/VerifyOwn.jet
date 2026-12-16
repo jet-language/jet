@@ -21,11 +21,13 @@ use {
         IR_VERIFY_OWN_OVERWRITE,
         IR_VERIFY_OWN_USE_AFTER_MOVE,
         ir_args,
+        ir_else,
         ir_emit,
         ir_end,
         ir_function_bind_name,
         ir_function_new,
         ir_intern_name,
+        ir_intern_text,
         ir_intern_type,
         ir_module_intern_tid,
         ir_module_new,
@@ -371,4 +373,353 @@ priv vo_has_rule: fn(findings: [IRLintFinding], rule: String) -> Bool {
 
     findings: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
     assert_eq(findings.len(), 0)
+}
+
+#Test("verify_own_join_immortal_and_live_accepts_drop_and_catches_leak") {
+    // V1: `join(IMMORTAL, LIVE) -> LIVE` accepts unconditional `Drop` (const-
+    // initialized Int mutated on one branch) and still catches `own.leak` when `Drop` is omitted.
+    { m: ^m, t: t }: vo_module()
+    clone_sym: ir_intern_name(^m, "jet_rt_int_clone")
+
+    ^f_ok: vo_fn(^m, "immortal_live_ok")
+    cond: ir_slot(^f_ok, t.bool, IRSlotKind.Param, ir_intern_name(^m, "cond"), 120)
+    s: ir_slot(^f_ok, t.int, IRSlotKind.Local, ir_intern_name(^m, "rhs_variant_index"), 121)
+    tmp: ir_slot(^f_ok, t.int, IRSlotKind.Temp, -1, 121)
+    owned: ir_slot(^f_ok, t.int, IRSlotKind.Temp, -1, 122)
+    ^_: ir_emit(^f_ok, IROp.Const, tmp, 0, -1, -1, 121)
+    ^_: ir_emit(^f_ok, IROp.Move, s, tmp, -1, -1, 121)
+    ir_open_if(^f_ok, cond, 122)
+    cargs: ir_args(^f_ok, [Int]{s})
+    ^_: ir_emit(^f_ok, IROp.CallRuntime, owned, clone_sym, cargs, 1, 122)
+    ^_: ir_emit(^f_ok, IROp.Drop, -1, s, -1, -1, 122)
+    ^_: ir_emit(^f_ok, IROp.Move, s, owned, -1, -1, 122)
+    ir_end(^f_ok, 123)
+    ^_: ir_emit(^f_ok, IROp.Drop, -1, s, -1, -1, 124)
+    ^_: ir_emit(^f_ok, IROp.Return, -1, -1, -1, -1, 125)
+    ^_: vo_add(^m, f_ok)
+
+    findings_ok: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+    assert_eq(findings_ok.len(), 0)
+
+    ^f_bad: vo_fn(^m, "immortal_live_leak")
+    cond2: ir_slot(^f_bad, t.bool, IRSlotKind.Param, ir_intern_name(^m, "cond"), 130)
+    s2: ir_slot(^f_bad, t.int, IRSlotKind.Local, ir_intern_name(^m, "rhs_variant_index"), 131)
+    tmp2: ir_slot(^f_bad, t.int, IRSlotKind.Temp, -1, 131)
+    owned2: ir_slot(^f_bad, t.int, IRSlotKind.Temp, -1, 132)
+    ^_: ir_emit(^f_bad, IROp.Const, tmp2, 0, -1, -1, 131)
+    ^_: ir_emit(^f_bad, IROp.Move, s2, tmp2, -1, -1, 131)
+    ir_open_if(^f_bad, cond2, 132)
+    cargs2: ir_args(^f_bad, [Int]{s2})
+    ^_: ir_emit(^f_bad, IROp.CallRuntime, owned2, clone_sym, cargs2, 1, 132)
+    ^_: ir_emit(^f_bad, IROp.Drop, -1, s2, -1, -1, 132)
+    ^_: ir_emit(^f_bad, IROp.Move, s2, owned2, -1, -1, 132)
+    ir_end(^f_bad, 133)
+    // Missing: Drop s2
+    ^_: ir_emit(^f_bad, IROp.Return, -1, -1, -1, -1, 134)
+    ^_: vo_add(^m, f_bad)
+
+    findings_bad: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+    assert(vo_has_rule(findings_bad, IR_VERIFY_OWN_LEAK))
+}
+
+#Test("verify_own_post_call_cleanup_preserves_stop_poll_and_catches_prior_leak") {
+    // V5: Post-call `Load`/`Drop`/`jet_rt_free` between `Call dst` and `stop_poll`
+    // excuses `dst` while still catching a leaked prior slot on the stop branch.
+    { m: ^m, t: t }: vo_module()
+    t_ptr: ir_intern_type(^m, "Ptr", IRType{ty: TYPE_ID_POINTER, kind: IRTypeKind.Pointer, size: 8, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: name_empty()})
+    free_sym: ir_intern_name(^m, "jet_rt_free")
+
+    ^f_ok: vo_fn(^m, "post_call_cleanup_ok")
+    a: ir_slot(^f_ok, t.handle, IRSlotKind.Local, ir_intern_name(^m, "a"), 140)
+    arg: ir_slot(^f_ok, t.handle, IRSlotKind.Temp, -1, 141)
+    lend: ir_slot(^f_ok, t.handle, IRSlotKind.Temp, -1, 141)
+    cell: ir_slot(^f_ok, t_ptr, IRSlotKind.Temp, -1, 141)
+    wb: ir_slot(^f_ok, t.word, IRSlotKind.Temp, -1, 142)
+    bytes: ir_slot(^f_ok, t.word, IRSlotKind.Temp, -1, 142)
+    align: ir_slot(^f_ok, t.word, IRSlotKind.Temp, -1, 142)
+    b: ir_slot(^f_ok, t.handle, IRSlotKind.Local, ir_intern_name(^m, "b"), 142)
+    poll: ir_slot(^f_ok, t.bool, IRSlotKind.Temp, -1, 142)
+    ^_: ir_emit(^f_ok, IROp.Call, a, t.make_handle, 0, 0, 140)
+    ^_: ir_emit(^f_ok, IROp.Call, arg, t.make_handle, 0, 0, 141)
+    ^_: ir_emit(^f_ok, IROp.Call, lend, t.make_handle, 0, 0, 141)
+    ^_: ir_emit(^f_ok, IROp.StackAddress, cell, 8, 8, -1, 141)
+    ^_: ir_emit(^f_ok, IROp.Call, b, t.make_handle, 0, 0, 142)
+    // Intervening post-call cleanup ops before stop_poll:
+    ^_: ir_emit(^f_ok, IROp.Load, wb, cell, 0, -1, 142)
+    ^_: ir_emit(^f_ok, IROp.Drop, -1, arg, -1, -1, 142)
+    ^_: ir_emit(^f_ok, IROp.Const, bytes, 16, -1, -1, 142)
+    ^_: ir_emit(^f_ok, IROp.Const, align, 8, -1, -1, 142)
+    fargs: ir_args(^f_ok, [Int]{lend, bytes, align})
+    ^_: ir_emit(^f_ok, IROp.CallRuntime, -1, free_sym, fargs, 3, 142)
+    ^_: ir_emit(^f_ok, IROp.Call, poll, t.stop_poll, 0, 0, 142)
+    ir_open_if(^f_ok, poll, 142)
+    ^_: ir_emit(^f_ok, IROp.Drop, -1, a, -1, -1, 142)
+    ^_: ir_emit(^f_ok, IROp.Return, -1, -1, -1, -1, 142)
+    ir_end(^f_ok, 142)
+    ^_: ir_emit(^f_ok, IROp.Drop, -1, b, -1, -1, 143)
+    ^_: ir_emit(^f_ok, IROp.Drop, -1, a, -1, -1, 144)
+    ^_: ir_emit(^f_ok, IROp.Return, -1, -1, -1, -1, 145)
+    ^_: vo_add(^m, f_ok)
+
+    findings_ok: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+    assert_eq(findings_ok.len(), 0)
+
+    // Negative control: prior slot `a` leaked on stop branch is still caught.
+    ^f_bad: vo_fn(^m, "post_call_cleanup_prior_leak")
+    a2: ir_slot(^f_bad, t.handle, IRSlotKind.Local, ir_intern_name(^m, "a"), 150)
+    b2: ir_slot(^f_bad, t.handle, IRSlotKind.Local, ir_intern_name(^m, "b"), 151)
+    poll2: ir_slot(^f_bad, t.bool, IRSlotKind.Temp, -1, 151)
+    ^_: ir_emit(^f_bad, IROp.Call, a2, t.make_handle, 0, 0, 150)
+    ^_: ir_emit(^f_bad, IROp.Call, b2, t.make_handle, 0, 0, 151)
+    ^_: ir_emit(^f_bad, IROp.Call, poll2, t.stop_poll, 0, 0, 151)
+    ir_open_if(^f_bad, poll2, 151)
+    // Missing: Drop a2
+    ^_: ir_emit(^f_bad, IROp.Return, -1, -1, -1, -1, 151)
+    ir_end(^f_bad, 151)
+    ^_: ir_emit(^f_bad, IROp.Drop, -1, b2, -1, -1, 152)
+    ^_: ir_emit(^f_bad, IROp.Drop, -1, a2, -1, -1, 153)
+    ^_: ir_emit(^f_bad, IROp.Return, -1, -1, -1, -1, 154)
+    ^_: vo_add(^m, f_bad)
+
+    findings_bad: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+    assert(vo_has_rule(findings_bad, IR_VERIFY_OWN_LEAK))
+}
+
+#Test("verify_own_stack_address_offset_copy_bytes_initializes_root") {
+    // V3: `StackAddress` + `Offset` + `CopyBytes` transitions root aggregate
+    // from UNINIT to LIVE (accepts `Drop`, catches missing `Drop`).
+    { m: ^m, t: t }: vo_module()
+
+    ^f_ok: vo_fn(^m, "offset_init_ok")
+    storage: ir_slot(^f_ok, t.box, IRSlotKind.Local, ir_intern_name(^m, "s"), 160)
+    field_addr: ir_slot(^f_ok, t.box, IRSlotKind.Temp, -1, 160)
+    val: ir_slot(^f_ok, t.box, IRSlotKind.Temp, -1, 160)
+    ^_: ir_emit(^f_ok, IROp.StackAddress, storage, 16, 8, -1, 160)
+    ^_: ir_emit(^f_ok, IROp.Call, val, t.make_box, 0, 0, 160)
+    ^_: ir_emit(^f_ok, IROp.Offset, field_addr, storage, 0, -1, 160)
+    ^_: ir_emit(^f_ok, IROp.CopyBytes, -1, field_addr, val, 16, 160)
+    ^_: ir_emit(^f_ok, IROp.Drop, -1, storage, -1, -1, 161)
+    ^_: ir_emit(^f_ok, IROp.Return, -1, -1, -1, -1, 162)
+    ^_: vo_add(^m, f_ok)
+
+    findings_ok: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+    assert_eq(findings_ok.len(), 0)
+
+    ^f_bad: vo_fn(^m, "offset_init_leak")
+    storage2: ir_slot(^f_bad, t.box, IRSlotKind.Local, ir_intern_name(^m, "s"), 170)
+    field_addr2: ir_slot(^f_bad, t.box, IRSlotKind.Temp, -1, 170)
+    val2: ir_slot(^f_bad, t.box, IRSlotKind.Temp, -1, 170)
+    ^_: ir_emit(^f_bad, IROp.StackAddress, storage2, 16, 8, -1, 170)
+    ^_: ir_emit(^f_bad, IROp.Call, val2, t.make_box, 0, 0, 170)
+    ^_: ir_emit(^f_bad, IROp.Offset, field_addr2, storage2, 0, -1, 170)
+    ^_: ir_emit(^f_bad, IROp.CopyBytes, -1, field_addr2, val2, 16, 170)
+    // Missing: Drop storage2
+    ^_: ir_emit(^f_bad, IROp.Return, -1, -1, -1, -1, 171)
+    ^_: vo_add(^m, f_bad)
+
+    findings_bad: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+    assert(vo_has_rule(findings_bad, IR_VERIFY_OWN_LEAK))
+}
+
+#Test("verify_own_copy_bytes_inline_struct_fixup_preserves_source") {
+    // V4: `CopyBytes` followed by inline struct member fixup preserves `src`,
+    // whereas `CopyBytes` without fixup consumes `src` and catches `own.double_drop`.
+    { m: ^m, t: t }: vo_module()
+    str_clone_sym: ir_intern_name(^m, "jet_rt_string_clone_into")
+
+    ^f_ok: vo_fn(^m, "inline_fixup_ok")
+    src: ir_slot(^f_ok, t.box, IRSlotKind.Local, ir_intern_name(^m, "src"), 180)
+    dst: ir_slot(^f_ok, t.box, IRSlotKind.Local, ir_intern_name(^m, "dst"), 181)
+    member_addr: ir_slot(^f_ok, t.string, IRSlotKind.Temp, -1, 181)
+    ^_: ir_emit(^f_ok, IROp.Call, src, t.make_box, 0, 0, 180)
+    ^_: ir_emit(^f_ok, IROp.StackAddress, dst, 16, 8, -1, 181)
+    ^_: ir_emit(^f_ok, IROp.CopyBytes, -1, dst, src, 16, 181)
+    ^_: ir_emit(^f_ok, IROp.Offset, member_addr, dst, 0, -1, 181)
+    rargs: ir_args(^f_ok, [Int]{member_addr, member_addr})
+    ^_: ir_emit(^f_ok, IROp.CallRuntime, -1, str_clone_sym, rargs, 2, 181)
+    ^_: ir_emit(^f_ok, IROp.Drop, -1, dst, -1, -1, 182)
+    ^_: ir_emit(^f_ok, IROp.Drop, -1, src, -1, -1, 183)
+    ^_: ir_emit(^f_ok, IROp.Return, -1, -1, -1, -1, 184)
+    ^_: vo_add(^m, f_ok)
+
+    findings_ok: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+    assert_eq(findings_ok.len(), 0)
+
+    ^f_bad: vo_fn(^m, "missing_fixup_double_drop")
+    src2: ir_slot(^f_bad, t.box, IRSlotKind.Local, ir_intern_name(^m, "src"), 190)
+    dst2: ir_slot(^f_bad, t.box, IRSlotKind.Local, ir_intern_name(^m, "dst"), 191)
+    ^_: ir_emit(^f_bad, IROp.Call, src2, t.make_box, 0, 0, 190)
+    ^_: ir_emit(^f_bad, IROp.StackAddress, dst2, 16, 8, -1, 191)
+    ^_: ir_emit(^f_bad, IROp.CopyBytes, -1, dst2, src2, 16, 191)
+    ^_: ir_emit(^f_bad, IROp.Drop, -1, dst2, -1, -1, 192)
+    ^_: ir_emit(^f_bad, IROp.Drop, -1, src2, -1, -1, 193)
+    ^_: ir_emit(^f_bad, IROp.Return, -1, -1, -1, -1, 194)
+    ^_: vo_add(^m, f_bad)
+
+    findings_bad: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+    assert(vo_has_rule(findings_bad, IR_VERIFY_OWN_DOUBLE_DROP))
+}
+
+#Test("verify_own_box_hand_over_free_vs_clone_has_zero_skew") {
+    // V8: `ir_box_hand_over` (`Load` + `jet_rt_free` on unique vs `clone` + `Drop`
+    // on shared) promotes `payload` to `LIVE` on both branches with zero skew.
+    { m: ^m, t: t }: vo_module()
+    unique_sym: ir_intern_name(^m, "jet_rt_block_unique")
+    free_sym: ir_intern_name(^m, "jet_rt_free")
+    clone_sym: ir_intern_name(^m, "jet_rt_int_clone")
+
+    ^f: vo_fn(^m, "box_hand_over_ok")
+    boxed: ir_slot(^f, t.handle, IRSlotKind.Local, ir_intern_name(^m, "boxed"), 200)
+    payload: ir_slot(^f, t.int, IRSlotKind.Local, ir_intern_name(^m, "payload"), 201)
+    sole: ir_slot(^f, t.bool, IRSlotKind.Temp, -1, 202)
+    bytes: ir_slot(^f, t.word, IRSlotKind.Temp, -1, 203)
+    align: ir_slot(^f, t.word, IRSlotKind.Temp, -1, 203)
+    copied: ir_slot(^f, t.int, IRSlotKind.Temp, -1, 204)
+    ^_: ir_emit(^f, IROp.Call, boxed, t.make_handle, 0, 0, 200)
+    ^_: ir_emit(^f, IROp.Load, payload, boxed, 0, -1, 201)
+    uargs: ir_args(^f, [Int]{boxed})
+    ^_: ir_emit(^f, IROp.CallRuntime, sole, unique_sym, uargs, 1, 202)
+    ir_open_if(^f, sole, 202)
+    ^_: ir_emit(^f, IROp.Const, bytes, 8, -1, -1, 203)
+    ^_: ir_emit(^f, IROp.Const, align, 8, -1, -1, 203)
+    fargs: ir_args(^f, [Int]{boxed, bytes, align})
+    ^_: ir_emit(^f, IROp.CallRuntime, -1, free_sym, fargs, 3, 203)
+    ir_else(^f, 204)
+    cargs: ir_args(^f, [Int]{payload})
+    ^_: ir_emit(^f, IROp.CallRuntime, copied, clone_sym, cargs, 1, 204)
+    ^_: ir_emit(^f, IROp.Move, payload, copied, -1, -1, 204)
+    ^_: ir_emit(^f, IROp.Drop, -1, boxed, -1, -1, 205)
+    ir_end(^f, 206)
+    ^_: ir_emit(^f, IROp.Drop, -1, payload, -1, -1, 207)
+    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 208)
+    ^_: vo_add(^m, f)
+
+    findings: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+    assert_eq(findings.len(), 0)
+}
+
+#Test("verify_own_loop_join_edge_word_guards_multi_break") {
+    // V13: `ir_loop_join` `edge == k` multi-break guard accepts guarded `Drop`
+    // and still catches unguarded `own.branch_skew`.
+    { m: ^m, t: t }: vo_module()
+
+    ^f_ok: vo_fn(^m, "loop_edge_ok")
+    c1: ir_slot(^f_ok, t.bool, IRSlotKind.Param, ir_intern_name(^m, "c1"), 210)
+    c2: ir_slot(^f_ok, t.bool, IRSlotKind.Param, ir_intern_name(^m, "c2"), 210)
+    a: ir_slot(^f_ok, t.handle, IRSlotKind.Local, ir_intern_name(^m, "a"), 211)
+    edge: ir_slot(^f_ok, t.word, IRSlotKind.Temp, -1, 211)
+    live: ir_slot(^f_ok, t.bool, IRSlotKind.Temp, -1, 215)
+    k1: ir_slot(^f_ok, t.word, IRSlotKind.Temp, -1, 215)
+    t1: ir_slot(^f_ok, t.bool, IRSlotKind.Temp, -1, 215)
+    ^_: ir_emit(^f_ok, IROp.Call, a, t.make_handle, 0, 0, 211)
+    ^_: ir_emit(^f_ok, IROp.Const, edge, 0, -1, -1, 211)
+    ^_: ir_open(^f_ok, IROp.Block, 212)
+    ^_: ir_open(^f_ok, IROp.Loop, 212)
+    ir_open_if(^f_ok, c1, 213)
+    ^_: ir_emit(^f_ok, IROp.Drop, -1, a, -1, -1, 213)
+    ^_: ir_emit(^f_ok, IROp.Const, edge, 1, -1, -1, 213)
+    ^_: ir_emit(^f_ok, IROp.Br, -1, 2, -1, -1, 213)
+    ir_end(^f_ok, 213)
+    ir_open_if(^f_ok, c2, 214)
+    ^_: ir_emit(^f_ok, IROp.Const, edge, 2, -1, -1, 214)
+    ^_: ir_emit(^f_ok, IROp.Br, -1, 2, -1, -1, 214)
+    ir_end(^f_ok, 214)
+    ^_: ir_emit(^f_ok, IROp.Br, -1, 1, -1, -1, 214)
+    ir_end(^f_ok, 214)
+    ir_end(^f_ok, 214)
+    ^_: ir_emit(^f_ok, IROp.Const, live, 1, -1, -1, 215)
+    ^_: ir_emit(^f_ok, IROp.Const, k1, 1, -1, -1, 215)
+    ^_: ir_emit(^f_ok, IROp.Eq, t1, edge, k1, -1, 215)
+    ir_open_if(^f_ok, t1, 215)
+    ^_: ir_emit(^f_ok, IROp.Const, live, 0, -1, -1, 215)
+    ir_end(^f_ok, 215)
+    ir_open_if(^f_ok, live, 216)
+    ^_: ir_emit(^f_ok, IROp.Drop, -1, a, -1, -1, 216)
+    ir_end(^f_ok, 216)
+    ^_: ir_emit(^f_ok, IROp.Return, -1, -1, -1, -1, 217)
+    ^_: vo_add(^m, f_ok)
+
+    findings_ok: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+    assert_eq(findings_ok.len(), 0)
+
+    ^f_bad: vo_fn(^m, "loop_edge_skew")
+    c1b: ir_slot(^f_bad, t.bool, IRSlotKind.Param, ir_intern_name(^m, "c1"), 220)
+    c2b: ir_slot(^f_bad, t.bool, IRSlotKind.Param, ir_intern_name(^m, "c2"), 220)
+    a2: ir_slot(^f_bad, t.handle, IRSlotKind.Local, ir_intern_name(^m, "a"), 221)
+    edge2: ir_slot(^f_bad, t.word, IRSlotKind.Temp, -1, 221)
+    ^_: ir_emit(^f_bad, IROp.Call, a2, t.make_handle, 0, 0, 221)
+    ^_: ir_emit(^f_bad, IROp.Const, edge2, 0, -1, -1, 221)
+    ^_: ir_open(^f_bad, IROp.Block, 222)
+    ^_: ir_open(^f_bad, IROp.Loop, 222)
+    ir_open_if(^f_bad, c1b, 223)
+    ^_: ir_emit(^f_bad, IROp.Drop, -1, a2, -1, -1, 223)
+    ^_: ir_emit(^f_bad, IROp.Const, edge2, 1, -1, -1, 223)
+    ^_: ir_emit(^f_bad, IROp.Br, -1, 2, -1, -1, 223)
+    ir_end(^f_bad, 223)
+    ir_open_if(^f_bad, c2b, 224)
+    ^_: ir_emit(^f_bad, IROp.Const, edge2, 2, -1, -1, 224)
+    ^_: ir_emit(^f_bad, IROp.Br, -1, 2, -1, -1, 224)
+    ir_end(^f_bad, 224)
+    ^_: ir_emit(^f_bad, IROp.Br, -1, 1, -1, -1, 224)
+    ir_end(^f_bad, 224)
+    ir_end(^f_bad, 224)
+    // Unguarded drop after multi-break loop must fire own.branch_skew.
+    ^_: ir_emit(^f_bad, IROp.Drop, -1, a2, -1, -1, 225)
+    ^_: ir_emit(^f_bad, IROp.Return, -1, -1, -1, -1, 226)
+    ^_: vo_add(^m, f_bad)
+
+    findings_bad: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+    assert(vo_has_rule(findings_bad, IR_VERIFY_OWN_BRANCH_SKEW))
+}
+
+#Test("verify_own_frame_into_borrowed_vs_init_into_live_and_stop_poll") {
+    // V7 + V5: `*_frame_into` yields BORROWED (0 leaks), while `*_into` yields
+    // LIVE (excused on stop poll, catches missing Drop on continuing path).
+    { m: ^m, t: t }: vo_module()
+    frame_sym: ir_intern_name(^m, "jet_rt_text_trim_frame_into")
+    concat_sym: ir_intern_name(^m, "jet_rt_string_concat_into")
+    hello_key: ir_intern_text(^m, "hello")
+
+    ^f_view: vo_fn(^m, "frame_into_view_ok")
+    src: ir_slot(^f_view, t.string, IRSlotKind.Temp, -1, 230)
+    view: ir_slot(^f_view, t.string, IRSlotKind.Temp, -1, 231)
+    ^_: ir_emit(^f_view, IROp.ConstText, src, hello_key, -1, -1, 230)
+    ^_: ir_emit(^f_view, IROp.StackAddress, view, 24, 8, -1, 231)
+    vargs: ir_args(^f_view, [Int]{view, src})
+    ^_: ir_emit(^f_view, IROp.CallRuntime, -1, frame_sym, vargs, 2, 231)
+    ^_: ir_emit(^f_view, IROp.Return, -1, -1, -1, -1, 232)
+    ^_: vo_add(^m, f_view)
+
+    ^f_into_ok: vo_fn(^m, "init_into_stop_ok")
+    src2: ir_slot(^f_into_ok, t.string, IRSlotKind.Temp, -1, 240)
+    out: ir_slot(^f_into_ok, t.string, IRSlotKind.Temp, -1, 241)
+    poll: ir_slot(^f_into_ok, t.bool, IRSlotKind.Temp, -1, 241)
+    ^_: ir_emit(^f_into_ok, IROp.ConstText, src2, hello_key, -1, -1, 240)
+    ^_: ir_emit(^f_into_ok, IROp.StackAddress, out, 24, 8, -1, 241)
+    cargs: ir_args(^f_into_ok, [Int]{out, src2, src2})
+    ^_: ir_emit(^f_into_ok, IROp.CallRuntime, -1, concat_sym, cargs, 3, 241)
+    ^_: ir_emit(^f_into_ok, IROp.Call, poll, t.stop_poll, 0, 0, 241)
+    ir_open_if(^f_into_ok, poll, 241)
+    ^_: ir_emit(^f_into_ok, IROp.Return, -1, -1, -1, -1, 241)
+    ir_end(^f_into_ok, 241)
+    ^_: ir_emit(^f_into_ok, IROp.Drop, -1, out, -1, -1, 242)
+    ^_: ir_emit(^f_into_ok, IROp.Return, -1, -1, -1, -1, 243)
+    ^_: vo_add(^m, f_into_ok)
+
+    findings_ok: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+    assert_eq(findings_ok.len(), 0)
+
+    ^f_into_leak: vo_fn(^m, "init_into_leak")
+    src3: ir_slot(^f_into_leak, t.string, IRSlotKind.Temp, -1, 250)
+    out2: ir_slot(^f_into_leak, t.string, IRSlotKind.Temp, -1, 251)
+    ^_: ir_emit(^f_into_leak, IROp.ConstText, src3, hello_key, -1, -1, 250)
+    ^_: ir_emit(^f_into_leak, IROp.StackAddress, out2, 24, 8, -1, 251)
+    cargs2: ir_args(^f_into_leak, [Int]{out2, src3, src3})
+    ^_: ir_emit(^f_into_leak, IROp.CallRuntime, -1, concat_sym, cargs2, 3, 251)
+    // Missing: Drop out2
+    ^_: ir_emit(^f_into_leak, IROp.Return, -1, -1, -1, -1, 252)
+    ^_: vo_add(^m, f_into_leak)
+
+    findings_bad: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+    assert(vo_has_rule(findings_bad, IR_VERIFY_OWN_LEAK))
 }

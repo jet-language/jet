@@ -3838,7 +3838,8 @@ ir_pending_windows: fn(p: IRProgram, b: ^IRBuilder, subject: Int, from: Int) {
 ir_pending_load: fn(m: ^IRModule, b: ^IRBuilder, row: IRPending, slot: Int) {
     // An inline Option's payload is its own word (ir_option_payload).
     if ir_option_inline(m, b.f.slot_type[row.subject]) {
-        ir_emit(^b.f, IROp.Move, slot, row.subject, -1, -1, b.line)
+        move_at: ir_emit(^b.f, IROp.Move, slot, row.subject, -1, -1, b.line)
+        b.f.borrow_moves.push(move_at)
         return
     }
     op: if m.types[b.f.slot_type[slot]].kind == .Aggregate { IROp.Offset } else { IROp.Load }
@@ -6476,7 +6477,8 @@ ir_option_is_some: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, value: Int) -> 
 ir_option_payload: fn(m: IRModule, b: ^IRBuilder, value: Int, row: Int) -> Int {
     if !ir_option_inline(m, b.f.slot_type[value]) { return ir_load_at(m, ^b, value, 0, row) }
     slot: ir_temp(m, ^b, row)
-    ir_emit(^b.f, IROp.Move, slot, value, -1, -1, b.line)
+    move_at: ir_emit(^b.f, IROp.Move, slot, value, -1, -1, b.line)
+    b.f.borrow_moves.push(move_at)
     slot
 }
 
@@ -6712,7 +6714,11 @@ ir_native_index: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, position: Int, sp
     kind: ir_kind_of(m, b, position)
     if kind == .Int {
         word_row: ir_word_row(^m)
-        return ir_runtime(^m, ^b, "jet_int_owned_to_i64", [Int]{position}, word_row)
+        guard: ir_guard_operand(^m, p, ^b, position, span)
+        native: ir_runtime(^m, ^b, "jet_int_owned_to_i64", [Int]{position}, word_row)
+        ir_unguard_operands(^b, [Int]{guard})
+        ir_release(m, ^b, position)
+        return native
     }
     pos_row: b.f.slot_type[position]
     if kind == .Word && m.types[pos_row].size == 8 { return position }

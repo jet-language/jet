@@ -4972,6 +4972,7 @@ ir_list_route: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, name: String, input
         walk: ir_walk_open(p, ^m, ^b, list, row)
         next_total: ir_fresh_temp(m, ^b, row)
         ir_emit(^b.f, if product { IROp.Mul } else { IROp.Add }, next_total, total, walk.item, IR_OVERFLOW_TRAP, b.line)
+        ir_emit(^b.f, IROp.Drop, -1, total, -1, -1, b.line)
         ir_emit(^b.f, IROp.Move, total, next_total, -1, -1, b.line)
         b.fresh[next_total] = false
         ir_walk_close(p, ^m, ^b, walk)
@@ -5016,19 +5017,27 @@ ir_list_route: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, name: String, input
         "jet_list_count" -> {
             needle: ir_adapt(^m, p, ^b, inputs[1], row, span)
             if ir_failed(b) { return -1 }
+            needle_guard: if needle != inputs[1] { ir_guard_operand(^m, p, ^b, needle, span) } else { -1 }
             total: ir_fresh_temp(m, ^b, result_row)
             ir_emit(^b.f, IROp.Const, total, 0, -1, -1, b.line)
+            total_guard: ir_guard_operand(^m, p, ^b, total, span)
             one: ir_int_constant(p, ^m, ^b, result_row, 1)
             walk: ir_walk_open(p, ^m, ^b, list, row)
             same: ir_route_equal(^m, p, ^b, walk.item, needle, span)
-            if ir_failed(b) { return -1 }
+            if ir_failed(b) {
+                ir_unguard_operands(^b, [Int]{needle_guard, total_guard})
+                return -1
+            }
             ir_open_if(^b.f, same, b.line)
             next_total: ir_fresh_temp(m, ^b, result_row)
             ir_emit(^b.f, IROp.Add, next_total, total, one, IR_OVERFLOW_TRAP, b.line)
+            ir_emit(^b.f, IROp.Drop, -1, total, -1, -1, b.line)
             ir_emit(^b.f, IROp.Move, total, next_total, -1, -1, b.line)
             b.fresh[next_total] = false
             ir_end(^b.f, b.line)
             ir_walk_close(p, ^m, ^b, walk)
+            ir_unguard_operands(^b, [Int]{needle_guard, total_guard})
+            if needle != inputs[1] { ir_release(m, ^b, needle) }
             return total
         }
         else -> {}
@@ -5056,10 +5065,14 @@ ir_list_route: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, name: String, input
     }
     needle: ir_adapt(^m, p, ^b, inputs[1], row, span)
     if ir_failed(b) { return -1 }
+    needle_guard: if needle != inputs[1] { ir_guard_operand(^m, p, ^b, needle, span) } else { -1 }
     backward: name == "jet_list_last_index_of"
     walk: if backward { ir_walk_back_open(p, ^m, ^b, list, row) } else { ir_walk_open(p, ^m, ^b, list, row) }
     same: ir_route_equal(^m, p, ^b, walk.item, needle, span)
-    if ir_failed(b) { return -1 }
+    if ir_failed(b) {
+        ir_unguard_operands(^b, [Int]{needle_guard})
+        return -1
+    }
     ir_open_if(^b.f, same, b.line)
     if name == "jet_list_contains" { ir_emit(^b.f, IROp.Const, found, 1, -1, -1, b.line) } else if ir_option_inline(m, result_row) {
         // The index is an inline Int: the word itself.
@@ -5072,6 +5085,8 @@ ir_list_route: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, name: String, input
     ir_emit(^b.f, IROp.Br, -1, 2, -1, -1, b.line)
     ir_end(^b.f, b.line)
     if backward { ir_walk_back_close(^b) } else { ir_walk_close(p, ^m, ^b, walk) }
+    ir_unguard_operands(^b, [Int]{needle_guard})
+    if needle != inputs[1] { ir_release(m, ^b, needle) }
     found
 }
 
