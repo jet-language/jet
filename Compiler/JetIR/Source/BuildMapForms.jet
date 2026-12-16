@@ -241,10 +241,17 @@ ir_map_index_assign: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, in
     value_row: ir_value_type(^m, p, args[1]) ?? return ir_fail(^b, span, "map index write of {ir_type_name(m, p, base_ty)}")
     right: ir_value_as(^m, p, ^b, value, value_row, span)
     if ir_failed(b) || right < 0 { return }
-    map: ir_write_base(^m, p, ^b, base, span)
-    if ir_failed(b) || map < 0 { return }
+    ^backs: [IRWriteBack]{}
+    map: ir_write_base_with(^m, p, ^b, base, ^backs, span)
+    if ir_failed(b) || map < 0 {
+        ir_write_backs(^m, p, ^b, backs, span)
+        return
+    }
     key: ir_map_key(^m, p, ^b, base_ty, key_node, span)
-    if key < 0 { return }
+    if key < 0 {
+        ir_write_backs(^m, p, ^b, backs, span)
+        return
+    }
     if op == .Val(binary) {
         current: if started {
             found: ir_map_find(^m, p, ^b, map, key, span)
@@ -252,16 +259,25 @@ ir_map_index_assign: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, in
         } else {
             ir_map_index(^m, p, ^b, map, key, span)
         }
-        if ir_failed(b) { return }
+        if ir_failed(b) {
+            ir_write_backs(^m, p, ^b, backs, span)
+            return
+        }
         site: b.line
         value_type: ir_ty(^m, p, b, value)
         result: ir_binary(^m, p, ^b, binary, ir_assign_overflow(binary), site, args[1], current, right, value_type, span)
         ir_release(m, ^b, right)
         ir_release(m, ^b, current)
-        if ir_failed(b) { return }
-        return ir_map_store(^m, p, ^b, map, key, result, span)
+        if ir_failed(b) {
+            ir_write_backs(^m, p, ^b, backs, span)
+            return
+        }
+        ir_map_store(^m, p, ^b, map, key, result, span)
+        ir_write_backs(^m, p, ^b, backs, span)
+        return
     }
     ir_map_store(^m, p, ^b, map, key, right, span)
+    ir_write_backs(^m, p, ^b, backs, span)
 }
 
 // `^map[key]` (`started`: `^map[key, or: start]`) as a write place: a

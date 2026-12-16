@@ -1328,33 +1328,48 @@ ir_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: 
             return result
         }
     }
-    subject: if mutates { ir_write_base(^m, p, ^b, receiver, span) } else if ir_text_chain_maker(operation, args.len()) != "" { ir_text_chain_subject(^m, p, ^b, receiver) } else { ir_expr(^m, p, ^b, receiver) }
-    if ir_failed(b) { return -1 }
+    ^backs: [IRWriteBack]{}
+    subject: if mutates { ir_write_base_with(^m, p, ^b, receiver, ^backs, span) } else if ir_text_chain_maker(operation, args.len()) != "" { ir_text_chain_subject(^m, p, ^b, receiver) } else { ir_expr(^m, p, ^b, receiver) }
+    if ir_failed(b) {
+        ir_write_backs(^m, p, ^b, backs, span)
+        return -1
+    }
     if subject < 0 {
+        ir_write_backs(^m, p, ^b, backs, span)
         return ir_fail_slot(^b, span, "builtin {ir_builtin_name(operation)} on a Unit receiver")
     }
     // An Iter's items are numbered as they are pulled (ir_lazy_indexed).
     if operation == .Indexed && !type_is_none(ir_iter_element(m, p, receiver_ty)) {
-        return ir_lazy_indexed(^m, p, ^b, ty, subject, span)
+        out: ir_lazy_indexed(^m, p, ^b, ty, subject, span)
+        ir_write_backs(^m, p, ^b, backs, span)
+        return out
     }
     // An inline `[T#N]` receiver: its length is N; any other operation goes
     // through a List copy of it, whose elements a write puts back.
     if ir_fixed_count(m, b.f.slot_type[subject]) == .Val(count) {
         if operation == .LenList {
             int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
+            ir_write_backs(^m, p, ^b, backs, span)
             return ir_int_constant(p, ^m, ^b, int_row, count)
         }
         if operation == .IsEmpty {
             bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+            ir_write_backs(^m, p, ^b, backs, span)
             return ir_int_constant(p, ^m, ^b, bool_row, if count == 0 { 1 } else { 0 })
         }
-        list_row: ir_fixed_list_row(^m, p, b.f.slot_type[subject]) ?? return ir_type_fail(m, p, ^b, span, receiver_ty)
+        list_row: ir_fixed_list_row(^m, p, b.f.slot_type[subject]) ?? {
+            ir_write_backs(^m, p, ^b, backs, span)
+            return ir_type_fail(m, p, ^b, span, receiver_ty)
+        }
         bridge: ir_fixed_bridge(^m, p, ^b, subject, list_row, span)
         result: ir_builtin_on(^m, p, ^b, ty, receiver_ty, operation, bridge, mutates, args, span)
         if mutates { ir_fixed_store_back(^m, p, ^b, subject, bridge) } else { ir_release(m, ^b, bridge) }
+        ir_write_backs(^m, p, ^b, backs, span)
         return result
     }
-    ir_builtin_on(^m, p, ^b, ty, receiver_ty, operation, subject, mutates, args, span)
+    result: ir_builtin_on(^m, p, ^b, ty, receiver_ty, operation, subject, mutates, args, span)
+    ir_write_backs(^m, p, ^b, backs, span)
+    result
 }
 
 // `[T#N].filled(value)` where N is a number parameter (Sema
@@ -2324,21 +2339,34 @@ ir_closure_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, rec
         item: ir_items_element(^m, p, b, source) ?? return ir_fail_slot(^b, span, "closure method {ir_closure_op_name(operation)} on {ir_type_name(m, p, receiver_ty)}")
         return ir_closure_walk_method(^m, p, ^b, ty, source, item, operation, args, span)
     }
-    place: if evaluated >= 0 { evaluated } else if in_place { ir_write_base(^m, p, ^b, receiver, span) } else { ir_expr(^m, p, ^b, receiver) }
-    if ir_failed(b) || place < 0 { return -1 }
+    ^backs: [IRWriteBack]{}
+    place: if evaluated >= 0 { evaluated } else if in_place { ir_write_base_with(^m, p, ^b, receiver, ^backs, span) } else { ir_expr(^m, p, ^b, receiver) }
+    if ir_failed(b) || place < 0 {
+        ir_write_backs(^m, p, ^b, backs, span)
+        return -1
+    }
     // An inline `[T#N]` is lent as a List copy, whose elements an in-place
     // method puts back.
     list: ir_list_operand(^m, p, ^b, place, span)
-    element: ir_list_element(^m, p, b, list) ?? return ir_fail_slot(^b, span, "closure method {ir_closure_op_name(operation)} on {ir_type_name(m, p, receiver_ty)}")
+    element: ir_list_element(^m, p, b, list) ?? {
+        ir_write_backs(^m, p, ^b, backs, span)
+        return ir_fail_slot(^b, span, "closure method {ir_closure_op_name(operation)} on {ir_type_name(m, p, receiver_ty)}")
+    }
     lazy_unique: operation == .Retain || operation == .TryRetain || operation == .Drain || operation == .TryDrain || operation == .ExtractIf || operation == .TryExtractIf
     if in_place && !lazy_unique { ir_make_unique(^m, p, ^b, list) }
     ^operands: [Int]{}
     loop arg in args {
         slot: ir_expr(^m, p, ^b, arg)
-        if ir_failed(b) { return -1 }
+        if ir_failed(b) {
+            ir_write_backs(^m, p, ^b, backs, span)
+            return -1
+        }
         operands.push(slot)
     }
-    if operands.len() == 0 { return ir_fail_slot(^b, span, "closure method without a closure") }
+    if operands.len() == 0 {
+        ir_write_backs(^m, p, ^b, backs, span)
+        return ir_fail_slot(^b, span, "closure method without a closure")
+    }
     parallel: operation == .ParaMap || operation == .ParaFilter || operation == .ParaPartition || operation == .ParaFold
     result: if parallel { ir_closure_parallel(^m, p, ^b, ty, list, element, operation, operands, args, span) } else { ir_closure_list_method(^m, p, ^b, ty, list, element, operation, operands, args, span) }
     // The method only lends its closures, and a fresh receiver it does not
@@ -2348,6 +2376,7 @@ ir_closure_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, rec
         if in_place { ir_fixed_store_back(^m, p, ^b, place, list) } else { ir_release(m, ^b, list) }
     }
     if !in_place { ir_release(m, ^b, place) }
+    ir_write_backs(^m, p, ^b, backs, span)
     result
 }
 
@@ -7341,12 +7370,16 @@ ir_route_call_args: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String
     if declared == .Val(route) {
         loop param in ir_route_carrier_roots(route.params) { list_mut_params.push(route.params[param].kind == .ListMut) }
     }
+    ^backs: [IRWriteBack]{}
     ^slots: [Int]{}
     loop (index, arg) in args {
         ^list_mut: index < list_mut_params.len() && list_mut_params[index]
         if ir_body_node(p, b, arg).kind == .Borrow(_, _) { list_mut = false }
-        slot: if list_mut { ir_write_base(^m, p, ^b, arg, span) } else { ir_expr(^m, p, ^b, arg) }
-        if ir_failed(b) { return -1 }
+        slot: if list_mut { ir_write_base_with(^m, p, ^b, arg, ^backs, span) } else { ir_expr(^m, p, ^b, arg) }
+        if ir_failed(b) {
+            ir_write_backs(^m, p, ^b, backs, span)
+            return -1
+        }
         // A route writes a `^` List argument's buffer in place: a buffer
         // another holder shares is first the argument's own.
         if list_mut { ir_make_unique(^m, p, ^b, slot) }
@@ -7355,12 +7388,17 @@ ir_route_call_args: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String
         }
         if index < borrow_mask.len() && !borrow_mask[index] && ir_untag(m, p, ir_ty(^m, p, b, arg)) == TYPE_ID_INT {
             slots.push(ir_core_native_int(p, ^m, ^b, slot, span))
-            if ir_failed(b) { return -1 }
+            if ir_failed(b) {
+                ir_write_backs(^m, p, ^b, backs, span)
+                return -1
+            }
         } else { slots.push(slot) }
     }
     result: if ir_unit_type(m, p, ty) || ir_never_type(m, p, ty) { TYPE_ID_UNIT } else { ty }
     b.split_armed = split_armed
-    ir_route_declared(^m, p, ^b, symbol, declared, slots, borrow_mask, result, labels, span)
+    out: ir_route_declared(^m, p, ^b, symbol, declared, slots, borrow_mask, result, labels, span)
+    ir_write_backs(^m, p, ^b, backs, span)
+    out
 }
 
 // The route a jet.runtime binding's Jet signature projects onto its runtime
