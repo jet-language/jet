@@ -1,8 +1,8 @@
 // Unified `#Effect` service providers: one name per service (`Time`, `FS`,
 // `Env`, `DB`) across effect rows, ambient calls, and `#Context(...)` installs.
 // Per-operation leaf bounds keep reads (`FS.Read`, `Env.Read`, `DB.Read`)
-// separate from writes (`FS.Replace`, `DB.Replace`), pure fakes discharge real
-// I/O under `-[!Time, !FS, !Env, !DB]>`, forwarding wrappers narrow `FS` to
+// separate from writes (`FS.Replace`, `DB.Replace`), deterministic fakes
+// discharge the services they replace, forwarding wrappers narrow `FS` to
 // `FS.Read`, and uninstalled calls fall back to each service's `default:` host
 // provider.
 use {
@@ -94,13 +94,14 @@ run_with_fakes: fn() -[!Time, !FS, !Env]> String {
     "{first} | {nested} | restored={restored}"
 }
 
-// Shared-backed `MemoryDatabase` discharges `DB` under `-[!DB]>`.
+// Both operations use the same scoped database. Its shared state remains
+// accessible even though the function denies ambient `DB` authority.
 run_with_db_fake: fn() -[!DB]> String {
-    db: MemoryDatabase.new()
-    _: db.put_row("tag", "v1")
     ^tag: ""
-    #Context(DB: db) {
-        tag = read_db_tag("tag")
+    #Context(DB: MemoryDatabase.new()) {
+        if DB.put_row("tag", "v1") {
+            tag = read_db_tag("tag")
+        }
     }
     tag
 }

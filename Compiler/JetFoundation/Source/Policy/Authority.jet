@@ -32,10 +32,6 @@ AUTHORITY_DEFAULT_GRANT_EFFECTS: #run { [String]{"IO", "Mem.Alloc", AUTHORITY_EX
 // The deny-only stop root.
 AUTHORITY_PANIC_ROOT: "Panic"
 
-// jet_foundation.Syntax.EFFECT_LEAF_TIME_WAIT: waiting on the program's own
-// work, a deny-only leaf.
-AUTHORITY_TIME_WAIT_LEAF: "Time.Wait"
-
 // The deny-only root of reaching `#Raw` code outside Core: a `#Raw` scrub,
 // a `-[Raw]>` function, or foreign code (`FFI` is a kind of `Raw`).
 AUTHORITY_RAW_ROOT: "Raw"
@@ -65,12 +61,15 @@ authority_verified_deny_only_roots: fn(roots: [String]) -> [String] {
     roots.copy()
 }
 
-// Whether a single non-bundle right (root, leaf, or bounded form) is
-// deny-only: one of the declared deny-only roots (`Mem`, `Panic`, `Raw`),
-// `Time.Wait`, or a marker-role `Meta` rung.
+// Project deny-only service rights from their declarations once, rather
+// than scanning the full vocabulary on every policy check.
+priv AUTHORITY_DENY_ONLY_SERVICES: #run { [loop row in EFFECT_VOCABULARY_ROWS if row.deny_only { "{row.name}" }] }
+
+// A deny-only root covers its descendants. Service leaves and marker-role
+// rungs do not make their parent deny-only.
 authority_is_deny_only_entry: fn(right: String) -> Bool {
     root: authority_root(right)
-    AUTHORITY_DENY_ONLY_ROOTS.contains(root) || right == AUTHORITY_TIME_WAIT_LEAF || AUTHORITY_META_ROLE_RUNGS.contains(right)
+    AUTHORITY_DENY_ONLY_ROOTS.contains(root) || AUTHORITY_DENY_ONLY_SERVICES.contains(right) || AUTHORITY_META_ROLE_RUNGS.contains(right)
 }
 
 // Whether `name` names a bundle whose members are all deny-only (`Ambient`),
@@ -86,7 +85,7 @@ authority_bundle_is_deny_only: fn(name: String) -> Bool {
 }
 
 // jet_foundation.Authority.is_deny_only: the declared deny-only roots
-// (`Mem`, `Panic`, `Raw`), the `Time.Wait` leaf, the marker-role `Meta`
+// (`Mem`, `Panic`, `Raw`), deny-only service rights, the marker-role `Meta`
 // rungs, and any bundle whose members are all deny-only (`Ambient`) may be
 // refused but never have to be granted, so the application policy never asks
 // for them or writes them into `allow:`.

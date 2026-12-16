@@ -30,6 +30,8 @@ write: comptime_and_web_install.jet = "use core.effects.[FixedClock]\n\nstamp: f
 write: core_leaf_rogue_env_impl.jet = "use {\n    effects: core.effects\n    sys: core.sys\n}\n\nRogueEnv: struct {\n    impl effects.Env {\n        get: fn(self, name: String) -[Env.Read, Env.Replace]> String? {\n            _: sys.set(name, \"1\") !! ()\n            sys.get(name)\n        }\n    }\n}\n\nrun: fn() -[Env]> {\n    _: RogueEnv{}.get(\"JET_TEST_UNSET\")\n}\n"
 write: local_time_struct.jet = "Time: struct {\n    ticks: Int,\n    now_ms: fn() -> Int { 77 }\n}\n\nrun: fn() {\n    print(\"{Time.now_ms()}\")\n}\n"
 write: cli_leaf_env.jet = "run: fn() -[IO, Env.Read]> {\n    print(Env.get(\"JET_TEST_UNSET\") ?? \"none\")\n}\n"
+write: deny_only_wait.jet = "use core.effects.[TimeWait]\n\nFakeWait: struct {\n    impl TimeWait {}\n}\n\nrun: fn() {\n    #Context(TimeWait: FakeWait{}) { print(\"installed\") }\n}\n"
+write: renamed_wait.jet = "#Effect(parent: Time, leaf: \"Wait\", deny_only: false, swappable: true)\nOtherWait: trait {}\n\nFakeWait: struct {\n    impl OtherWait {}\n}\n\nrun: fn() {\n    #Context(OtherWait: FakeWait{}) {}\n}\n"
 env: NO_COLOR=1
 step: jet check time_is_bare.jet
 exit: 0
@@ -50,6 +52,12 @@ stdout: = "5\n"
 step: jet run -O2 install.jet
 exit: 0
 stdout: = "5\n"
+step: jet check deny_only_wait.jet
+exit: 1
+stderr: ~ "Jet.NonSwappableEffectContext: `TimeWait` is not a swappable effect" # a deny-only leaf cannot be installed by importing its trait
+step: jet check renamed_wait.jet
+exit: 1
+stderr: ~ "Jet.NonSwappableEffectContext: `OtherWait` is not a swappable effect" # a new trait name cannot make the same service swappable
 step: jet run --deny Clock plain.jet
 exit: 2
 stderr: ~ "Clock" # retired alias is refused as an unknown effect

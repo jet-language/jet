@@ -51,6 +51,7 @@ rows_fail: fn(message: String) -> CoreRowsError {
 EffectRow: struct {
     name: String,
     irreversible: Bool,
+    deny_only: Bool{false},
     kernel: [String]{[String]{}},
 }
 
@@ -599,17 +600,25 @@ provider_fx_entries: fn(line: String) -> [String] {
     out
 }
 
-provider_is_core_kernel_entry: fn(root_name: String, entry: String) -> Bool {
-    if entry == root_name || entry == "Time.Wait" || entry == "State" || entry == "State.Read" || entry == "State.Replace" {
+// As in the compiler, resolve forward references against all provider rows.
+provider_is_core_kernel_entry: fn(root_name: String, entry: String, groups: [ProviderEffectGroup]) -> Bool {
+    if entry == root_name || entry == "State" || entry == "State.Read" || entry == "State.Replace" {
         return false
+    }
+    if entry.contains(".") {
+        loop group in groups {
+            loop row in group.rows {
+                if row.name == entry { return !row.deny_only }
+            }
+        }
     }
     true
 }
 
 ProviderEffectGroup: struct {
     name: String,
-    is_core: Bool,
-    kernel: [String],
+    has_leaf_kernel: Bool{false},
+    fx: [String],
     rows: [EffectRow],
 }
 
@@ -636,6 +645,7 @@ provider_effect_rows: fn(source: String, path: String) -> {machine: [EffectRow],
             ^parent_name: ""
             ^leaf_name: ""
             ^irreversible: false
+            ^deny_only: Bool?{None}
             loop arg in provider_split_args(effect_args) {
                 colon: arg.find(":") ?? return Err(rows_fail("{place}: malformed `#Effect` argument `{arg}`"))
                 key: byte_slice(arg, 0, colon).trim().copy()
@@ -644,25 +654,18 @@ provider_effect_rows: fn(source: String, path: String) -> {machine: [EffectRow],
                     "parent" -> parent_name = val
                     "leaf" -> leaf_name = val.removeprefix("\"").removesuffix("\"").copy()
                     "irreversible" -> irreversible = val == "true"
+                    "deny_only" -> {
+                        if deny_only != None || (val != "true" && val != "false") {
+                            return Err(rows_fail("{place}: `#Effect` expects a single `deny_only: true` or `deny_only: false`"))
+                        }
+                        deny_only = Val(val == "true")
+                    }
                     else -> {}
                 }
             }
             fx_list: pending_fx ?? [String]{}
             if leaf_name == "" {
-                ^is_core: false
-                loop entry in fx_list {
-                    if provider_is_core_kernel_entry(trait_name, entry) {
-                        is_core = true
-                        break
-                    }
-                }
-                ^kernel: [String]{}
-                if is_core {
-                    loop entry in fx_list {
-                        if entry != trait_name { kernel.push(entry.copy()) }
-                    }
-                }
-                groups.push(ProviderEffectGroup{name: trait_name.copy(), is_core: is_core, kernel: kernel, rows: [EffectRow]{EffectRow{name: trait_name, irreversible: irreversible}}})
+                groups.push(ProviderEffectGroup{name: trait_name.copy(), fx: fx_list, rows: [EffectRow]{EffectRow{name: trait_name, irreversible: irreversible, deny_only: deny_only ?? false}}})
             } else {
                 ^group_at: -1
                 loop (gi, existing) in groups {
@@ -678,11 +681,11 @@ provider_effect_rows: fn(source: String, path: String) -> {machine: [EffectRow],
                         if entry != parent_name && !entry.starts_with("{parent_name}.") { leaf_kernel.push(entry.copy()) }
                     }
                     if leaf_kernel.len() > 0 {
-                        groups[group_at].is_core = true
-                        groups[group_at].kernel = leaf_kernel
+                        groups[group_at].has_leaf_kernel = true
+                        groups[group_at].fx = leaf_kernel
                     }
                 }
-                groups[group_at].rows.push(EffectRow{name: "{parent_name}.{leaf_name}", irreversible: irreversible})
+                groups[group_at].rows.push(EffectRow{name: "{parent_name}.{leaf_name}", irreversible: irreversible, deny_only: deny_only ?? false})
             }
             pending_fx = None
             pending_effect = None
@@ -694,9 +697,14 @@ provider_effect_rows: fn(source: String, path: String) -> {machine: [EffectRow],
     ^machine: [EffectRow]{}
     ^core: [EffectRow]{}
     loop group in groups {
-        if group.is_core {
+        ^is_core: group.has_leaf_kernel
+        loop entry in group.fx {
+            if is_core { break }
+            is_core = provider_is_core_kernel_entry(group.name, entry, groups)
+        }
+        if is_core {
             loop row in group.rows {
-                core.push(EffectRow{name: row.name.copy(), irreversible: row.irreversible, kernel: group.kernel.copy()})
+                core.push(EffectRow{name: row.name.copy(), irreversible: row.irreversible, deny_only: row.deny_only, kernel: [loop k in group.fx if k != group.name { k.copy() }]})
             }
         } else {
             loop row in group.rows { machine.push(row) }
@@ -808,6 +816,17 @@ effect_rows_error: fn(source: String, machine: [EffectRow]?) -> String {
         .Ok(_) -> ""
         .Err(error) -> error.message
     }
+}
+
+#Test("the generated root order follows provider leaf policy, even for forward references") {
+    source: "#FX(Client, Timer.Pause)\n#Effect(parent: Client)\nClient: trait {{}}\n#FX(Timer)\n#Effect(parent: Timer)\nTimer: trait {{}}\n#FX(Timer.Pause)\n#Effect(parent: Timer, leaf: \"Pause\", deny_only: true)\nTimerPause: trait {{}}\n"
+    scan: provider_effect_rows(source, "Providers.jet") !! panic(err.message)
+    assert_eq(effect_names(scan.machine, false), [String]{"Client", "Timer"})
+    grantable: provider_effect_rows(source.replace("deny_only: true", "deny_only: false"), "Providers.jet") !! panic(err.message)
+    assert_eq(effect_names(grantable.machine, false), [String]{"Timer"})
+    assert_eq(effect_names(grantable.core, false), [String]{"Client"})
+    assert(provider_effect_rows(source.replace("deny_only: true", "deny_only: yes"), "Providers.jet") == .Err(_))
+    assert(provider_effect_rows(source.replace("deny_only: true", "deny_only: true, deny_only: false"), "Providers.jet") == .Err(_))
 }
 
 #Test("the effect-root views are current and the effect grammar refuses malformed lines") {

@@ -35,6 +35,8 @@ EffectVocabularyRow: struct {
     // Never held by default nor through a parent: only a package that names
     // it, or an expert effect above it, holds it.
     expert: Bool{false},
+    // A service right that may be denied but never needs a grant.
+    deny_only: Bool{false},
     // What this effect does to kept data: Reads, Adds, or Replaces.
     access: EffectAccess{EffectAccess.Reads},
     // Plain-English action phrase for notices and authority prompts.
@@ -219,6 +221,8 @@ effect_vocabulary_bundle_members: fn(name: String) -> [String]? {
     assert_eq(effect_vocabulary_access("Env"), EffectAccess.Replaces)
     assert_eq(effect_vocabulary_action("Time"), "reads the clock")
     assert_eq(effect_vocabulary_action("Time.Wait"), "waits")
+    assert(authority_denies_any([String]{"Time.Wait"}, "Time.Wait"))
+    assert(!authority_denies_any([String]{"Time.Wait"}, "Time"))
     db_at: effect_vocabulary_row_at(EFFECT_VOCABULARY_ROWS, "DB")
     assert(db_at >= 0)
     assert_eq(EFFECT_VOCABULARY_ROWS[db_at].kernel, [String]{"Net", "FS"})
@@ -228,6 +232,20 @@ effect_vocabulary_bundle_members: fn(name: String) -> [String]? {
     secret_at: effect_vocabulary_row_at(EFFECT_VOCABULARY_ROWS, "Secret")
     assert(secret_at >= 0)
     assert_eq(EFFECT_VOCABULARY_ROWS[secret_at].kernel, [String]{"Env", "FS", "Net"})
+}
+
+#Test("a forward deny-only leaf does not turn its caller into a Core service") {
+    source: "#FX(Client, Timer.Pause, State.Replace)\n#Effect(parent: Client)\nClient: trait {{}}\n#FX(Timer)\n#Effect(parent: Timer)\nTimer: trait {{}}\n#FX(Timer.Pause)\n#Effect(parent: Timer, leaf: \"Pause\", deny_only: true)\nTimerPause: trait {{}}\n"
+    scan: effect_vocabulary_providers_scan(source, "Providers.jet", 0)
+    assert_eq(effect_vocabulary_names(scan.machine_rows, false), [String]{"Client", "Timer"})
+    assert(!scan.machine_rows[1].deny_only && scan.machine_rows[2].deny_only)
+    grantable: effect_vocabulary_providers_scan(source.replace("deny_only: true", "deny_only: false"), "Providers.jet", 0)
+    assert_eq(effect_vocabulary_names(grantable.core_rows, false), [String]{"Client"})
+    assert_eq(grantable.core_rows[0].kernel, [String]{"Timer.Pause", "State.Replace"})
+    mixed: effect_vocabulary_providers_scan("{source}#FX(Store, Timer.Pause, Timer)\n#Effect(parent: Store)\nStore: trait {{}}\n#FX(Store.Flush)\n#Effect(parent: Store, leaf: \"Flush\", deny_only: true)\nStoreFlush: trait {{}}\n", "Providers.jet", 0)
+    assert_eq(effect_vocabulary_names(mixed.core_rows, true), [String]{"Store.Flush"})
+    assert(!mixed.core_rows[0].deny_only && mixed.core_rows[1].deny_only)
+    assert_eq(mixed.core_rows[1].kernel, [String]{"Timer.Pause", "Timer"})
 }
 
 // An effect module's text, the byte where each of its lines starts, and the
@@ -488,8 +506,8 @@ EffectVocabularyProvidersScan: struct {
 
 priv EffectVocabularyProviderGroup: struct {
     name: String,
-    is_core: Bool,
-    kernel: [String],
+    has_leaf_kernel: Bool{false},
+    fx: [String],
     rows: [EffectVocabularyRow],
     decls: [EffectEntry],
 }
@@ -539,12 +557,18 @@ priv effect_vocabulary_fx_entries: fn(line: String) -> [String] {
     out
 }
 
-// Whether an entry in a root `#Effect` trait's `#FX(...)` list marks it as a
-// Core service built on other machine effects (rather than a machine service
-// root whose `#FX` lists only itself, `Time.Wait`, or `State.*`).
-priv effect_vocabulary_is_core_kernel_entry: fn(root_name: String, entry: String) -> Bool {
-    if entry == root_name || entry == "Time.Wait" || entry == "State" || entry == "State.Read" || entry == "State.Replace" {
+// Classify only after collecting all traits: a root can use a deny-only
+// leaf declared later. Unknown entries still have to pass kernel validation.
+priv effect_vocabulary_is_core_kernel_entry: fn(root_name: String, entry: String, groups: [EffectVocabularyProviderGroup]) -> Bool {
+    if entry == root_name || entry == "State" || entry == "State.Read" || entry == "State.Replace" {
         return false
+    }
+    if entry.contains(".") {
+        loop group in groups {
+            loop row in group.rows {
+                if row.name == entry { return !row.deny_only }
+            }
+        }
     }
     true
 }
@@ -584,6 +608,7 @@ effect_vocabulary_providers_scan: fn(source: String, path: String, base: Int) ->
                 ^access: EffectAccess.Reads
                 ^irreversible: false
                 ^expert: false
+                ^deny_only: Bool?{None}
                 ^action: ""
                 loop arg in effect_vocabulary_split_args(effect_args) {
                     colon: textparse.find(arg, ":") ?? build_time_refused("{place}: malformed `#Effect` argument `{arg}`")
@@ -595,6 +620,12 @@ effect_vocabulary_providers_scan: fn(source: String, path: String, base: Int) ->
                         "access" -> access = effect_access_parse(val) ?? build_time_refused("{place}: `#Effect` `access:` `{val}` is not `.Reads`, `.Adds`, or `.Replaces`")
                         "irreversible" -> irreversible = val == "true"
                         "expert" -> expert = val == "true"
+                        "deny_only" -> {
+                            if deny_only != None || (val != "true" && val != "false") {
+                                build_time_refused("{place}: `#Effect` expects a single `deny_only: true` or `deny_only: false`")
+                            }
+                            deny_only = Val(val == "true")
+                        }
                         "action" -> action = effect_vocabulary_unquote(val) ?? build_time_refused("{place}: `#Effect` `action:` must be a quoted string")
                         else -> {}
                     }
@@ -604,22 +635,9 @@ effect_vocabulary_providers_scan: fn(source: String, path: String, base: Int) ->
                     loop existing in groups {
                         if existing.name == trait_name { build_time_refused("{place}: duplicate effect {trait_name}") }
                     }
-                    ^is_core: false
-                    loop entry in fx_list {
-                        if effect_vocabulary_is_core_kernel_entry(trait_name, entry) {
-                            is_core = true
-                            break
-                        }
-                    }
-                    ^kernel: [String]{}
-                    if is_core {
-                        loop entry in fx_list {
-                            if entry != trait_name { kernel.push(entry) }
-                        }
-                    }
-                    row: EffectVocabularyRow{name: "{trait_name}", irreversible: irreversible, kernel: [String]{}, expert: expert, access: access, action: action, parent: ""}
+                    row: EffectVocabularyRow{name: "{trait_name}", irreversible: irreversible, kernel: [String]{}, expert: expert, deny_only: deny_only ?? false, access: access, action: action, parent: ""}
                     decl: EffectEntry{name: "{trait_name}", name_span: trait_span, irreversible: irreversible, span: trait_span, access: access}
-                    groups.push(EffectVocabularyProviderGroup{name: trait_name, is_core: is_core, kernel: kernel, rows: [EffectVocabularyRow]{row}, decls: [EffectEntry]{decl}})
+                    groups.push(EffectVocabularyProviderGroup{name: trait_name, fx: fx_list, rows: [EffectVocabularyRow]{row}, decls: [EffectEntry]{decl}})
                 } else {
                     if parent_name == "" { build_time_refused("{place}: leaf `#Effect` trait `{trait_name}` must name `parent:`") }
                     ^group_at: -1
@@ -640,11 +658,11 @@ effect_vocabulary_providers_scan: fn(source: String, path: String, base: Int) ->
                             if entry != parent_name && !entry.starts_with("{parent_name}.") { leaf_kernel.push(entry) }
                         }
                         if leaf_kernel.len() > 0 {
-                            groups[group_at].is_core = true
-                            groups[group_at].kernel = leaf_kernel
+                            groups[group_at].has_leaf_kernel = true
+                            groups[group_at].fx = leaf_kernel
                         }
                     }
-                    groups[group_at].rows.push(EffectVocabularyRow{name: "{full}", irreversible: irreversible, kernel: [String]{}, expert: expert, access: access, action: action, parent: ""})
+                    groups[group_at].rows.push(EffectVocabularyRow{name: "{full}", irreversible: irreversible, kernel: [String]{}, expert: expert, deny_only: deny_only ?? false, access: access, action: action, parent: ""})
                     groups[group_at].decls.push(EffectEntry{name: full, name_span: trait_span, irreversible: irreversible, span: trait_span, access: access})
                 }
                 pending_fx = None
@@ -660,9 +678,14 @@ effect_vocabulary_providers_scan: fn(source: String, path: String, base: Int) ->
     ^core_rows: [EffectVocabularyRow]{}
     ^core_decls: [EffectEntry]{}
     loop group in groups {
-        if group.is_core {
+        ^is_core: group.has_leaf_kernel
+        loop entry in group.fx {
+            if is_core { break }
+            is_core = effect_vocabulary_is_core_kernel_entry(group.name, entry, groups)
+        }
+        if is_core {
             loop row in group.rows {
-                core_rows.push(EffectVocabularyRow{name: "{row.name}", irreversible: row.irreversible, kernel: [loop k in group.kernel { "{k}" }], expert: row.expert, access: row.access, action: "{row.action}", parent: "{row.parent}"})
+                core_rows.push(EffectVocabularyRow{name: "{row.name}", irreversible: row.irreversible, kernel: [loop k in group.fx if k != group.name { "{k}" }], expert: row.expert, deny_only: row.deny_only, access: row.access, action: "{row.action}", parent: "{row.parent}"})
             }
             loop decl in group.decls { core_decls.push(decl) }
         } else {
