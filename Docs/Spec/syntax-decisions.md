@@ -508,13 +508,13 @@ list is a bounded type or module parameter, and any other annotation is E0856.
 
 ### The `#Task` marker
 
-Branches and task groups have one spelling, the `#Task` marker:
-`#Task { … }` (mode `.All`, the default), `#Task(.Race) { … }`,
-`#Task(.Any) { … }`, and `#Task(.Group) { … }` with `limit:` and `stack:`
-after the mode and an optional `name:` binding for a `Group` parameter. A
-bare `#Task` inside a group body, or in a function that takes a `Group`
-parameter, spawns one child. No `task` keyword remains: `task` is an ordinary name, `#Task` spells every
-spawn, and a task bounds its own wait with a `#Deadline` block.
+`#Task expr`, `#Task { … }` and `#Task ^^name { … }` each start one task
+and return its handle. `task` is an ordinary name. Joining branches always
+takes a mode: `#Task(.All)`, `#Task(.Race)` or `#Task(.Any)`.
+`#Task(.Group) { … }` opens a group, optionally taking `limit:` and `stack:`
+after the mode. A bare spawn joins the innermost lexical group, or the
+function's `Group` parameter when there is no lexical group. Name a group
+to pass it to a helper or select it explicitly with `#Task(group: g)`.
 
 ### Terminal IO and truthful progress
 

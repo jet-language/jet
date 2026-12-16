@@ -1,9 +1,8 @@
-// The `#Task` marker runs concurrent branches and joins them: `#Task { … }`
-// waits for every branch (`.All`, the default), `#Task(.Race) { … }` keeps
-// the first successful result and `#Task(.Any) { … }` the first completed
-// one. `#Task(.Group) { … }` opens a structured task group: inside it a bare
-// `#Task` spawns one child, and the group joins every child at its closing
-// brace. Bind the group, `g: #Task(.Group) { … }`, to pass it to a helper.
+// Bare `#Task` starts one task and returns its handle. `#Task(.All)` waits
+// for every branch, `#Task(.Race)` keeps the first successful result and
+// `#Task(.Any)` the first completed one. `#Task(.Group)` joins its children
+// at the closing brace. Name a group to pass it to a helper or target it
+// from inside another group.
 package: {
     name: "task_marker"
     authority: { allow: [IO, Time] }
@@ -63,5 +62,16 @@ run: fn() {
     print("shared hits: {counter.hits}")
     g: #Task(.Group) {
         report(g, 13)
+        // Cancel before spawning so the outcome cannot depend on scheduling.
+        // Only the explicit target belongs to g; the bare spawn joins here.
+        g.cancel()
+        #Task(.Group) {
+            task: #Task(group: g) square(14)
+            local: #Task square(15)
+            canceled: task.join() == .Err(.Canceled)
+            assert(canceled, "the outer group was already canceled")
+            result: local.join() !! panic("the inner group is still live")
+            assert(result == 225, "the inner child must run")
+        }
     }
 }

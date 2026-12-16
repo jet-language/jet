@@ -429,7 +429,7 @@ callee that also writes it by name, itself or through any function it calls,
 is refused the same way (E0212).
 Inside a lexical `#Task(.Group)`, children borrow sendable globals for reading
 with zero copies and may disjointly write separate globals (conflicts report
-E1101; detaching a child that borrows a global reports E1106); `#Task`,
+E1101; detaching a child that borrows a global reports E1106); `#Task(.All)`,
 `#Task(.Race)`, `#Task(.Any)`, and `.para()` workers borrow sendable globals for
 reading and refuse writes (E1101). Outliving tasks outside a lexical
 `#Task(.Group)` (or spawned through a `Group` parameter) cannot touch a mutable
@@ -3670,7 +3670,7 @@ Error: Jet.DuplicateAccessMarker: `self` has two access markers
 
 The marks outside signatures are a receiver or argument mark at a writing call
 (`^buf.push(x)`, `fill(^xs)`), the changeable-name mark (`^count: 0`), and
-`task ^^name`. A write window is a method, not a mark: `edit:
+`#Task ^^name`. A write window is a method, not a mark: `edit:
 values[2..3].in_place()` binds a window, and `if shape.in_place() == { … }` is
 a match that writes into its subject. `&` and `&&` are only
 operators.
@@ -5406,8 +5406,8 @@ provenance reporting, offline execution, development services, and
 
 ## Concurrency
 
-`task` is a contextual concurrency word (`task: "…"` binds normally). `core.tasks` supplies task control and
-timer helpers, and typed channels use `channel<T>()`.
+`#Task` starts concurrent work; `task` is an ordinary name. `core.tasks`
+supplies task control and timer helpers, and typed channels use `channel<T>()`.
 
 ### Tasks, ownership, and crossing boundaries
 
@@ -5421,7 +5421,7 @@ A task starts zero-parameter work captured from its surrounding scope:
 Copyable captures are copied at closure creation; owned non-copyable captures
 move, so a later use of the owner, or another turn of a loop around the task,
 is **E0121**. A capture the task body moves on (an argument to a `^^`
-parameter, as in `task consume(x)`, a `.move()`, or an unmarked last use) is
+parameter, as in `#Task consume(x)`, a `.move()`, or an unmarked last use) is
 moved too, never copied: the owner already can't use it again (**E0121**), and
 the task frees it once the body moves or drops it. A group child or a
 combinator branch borrows a non-copyable capture instead (see below). A
@@ -5430,7 +5430,7 @@ non-sendable captures report **E1101** or
 **E1102**. A `view` borrow, a struct
 containing `ref` fields, a trait value, a value of a type declared `#Local`
 (or a value that holds one), or a closure with non-sendable captures
-cannot cross. Give ownership to a child with `task ^^name`, make an immutable owned
+cannot cross. Give ownership to a child with `#Task ^^name`, make an immutable owned
 snapshot with `freeze`, or use `Shared` and a lock for deliberate shared
 mutation.
 
@@ -5456,7 +5456,7 @@ values. Mutating methods and write windows report the same E1113 with the
 original freeze location; a control-flow merge preserves the proof only when
 every reaching path carries a frozen value.
 
-`task ^^name { ... }` consumes `name` into the child. Using `name` after child
+`#Task ^^name { ... }` consumes `name` into the child. Using `name` after child
 creation is the ordinary **E0121** use-after-move (a call site likewise
 uses `^` for write arguments and optional `^^name` for whole-name takes).
 `Shared` and `Cell` retain their synchronized and local-only semantics.
@@ -5484,14 +5484,14 @@ by the failure route, as for every `#Linear` value. A failure is
 task body whose element is not a `Result` or `Option` stops the task as a panic
 does: its join reports `.Panicked(reason)` with the error's text.
 
-`task f()` whose call `f()` fails with a typed `T E!` (an `E` other than the
+`#Task f()` whose call `f()` fails with a typed `T E!` (an `E` other than the
 default `Err`) and has no other expected task type is a `Task<T E!>`: the
 call's failure stays in the task's own element and never leaves the spawning
 function, so the call takes no `!` mark. Its join is `(T E!) TaskFailure!` and
 matches `.Ok(.Ok(v))`, `.Ok(.Err(e))`, and `.Err(failure)` directly;
 `h.join() !! …` or `h.join()!` settles the task rail and yields `T E!`.
-`#Task`, `#Task(.Race)`, and `#Task(.Any)` take such branches like any other. A
-call on the default `Err` route and a marked `task f()!` keep passing the
+`#Task(.All)`, `#Task(.Race)`, and `#Task(.Any)` take such branches like any other. A
+call on the default `Err` route and a marked `#Task f()!` keep passing the
 failure out of the body. The example and golden output are
 `Examples/Concurrency/TaskNestedJoin.jet` and `TaskNestedJoin.out`.
 
@@ -6034,7 +6034,7 @@ feeds all four observability surfaces:
   read active frames from the stopped task's context chain and display
   `frames=[outer > inner]`.
 
-Spawned `task { ... }` children inherit their parent's active frame stack at
+Spawned `#Task { ... }` children inherit their parent's active frame stack at
 spawn time by reference without copying. See
 [`Examples/ErrorsAndEffects/Errors/FrameBreadcrumbs.jet`](../../Examples/ErrorsAndEffects/Errors/FrameBreadcrumbs.jet).
 
@@ -6057,8 +6057,10 @@ then `ids.para()`).
 Every form uses one bounded indexed chunk engine. Chunk boundaries are stable;
 worker count does not exceed the written limit or available host parallelism;
 scheduling cannot change result order. `.para().fold(seed_factory, step,
-merge)` creates a fresh accumulator per chunk, steps each chunk in source
-order, and combines partial results with a deterministic adjacent-pair tree.
+merge)` starts a fresh accumulator for each chunk of 64 items (the last
+may be shorter), steps each chunk in source order, and combines partial
+results with a deterministic adjacent-pair tree. A fused fold counts the
+items that survive filtering, not the original input positions.
 Empty input calls the seed factory once. The seed must be an identity for
 `merge`, and `merge` must be associative; without those laws the tree remains
 deterministic but is not a portable parallel reduction. A one-chunk plan runs
@@ -6081,10 +6083,10 @@ while direct or transitive writes to changeable module globals report **E1101**.
 
 ### Structured tasks and combinators
 
-The `#Task` marker writes structured concurrency. `#Task { … }` (mode `.All`,
-the default, also written `#Task(.All) { … }`), `#Task(.Race) { … }` and
-`#Task(.Any) { … }` run branches, each branch starting one child;
-`#Task(.Group) { … }` opens a task group. `task` spawns one child.
+`#Task work()` and `#Task { … }` each start one child and return a `Task<T>`
+handle. Joining branches requires an explicit mode: `#Task(.All) { … }`,
+`#Task(.Race) { … }` or `#Task(.Any) { … }`. Each branch starts one child.
+`#Task(.Group) { … }` opens a task group.
 
 ```jet
 one: #Task work()
@@ -6094,12 +6096,12 @@ winner: (#Task(.Race) { fast(), slow() }) !! panic("every racer failed")
 first: (#Task(.Any) { read_cache(), read_network() }) !! fallback
 ```
 
-`#Task` waits for every branch and fail-fast cancels remaining children.
+`#Task(.All)` waits for every branch and fail-fast cancels remaining children.
 `#Task(.Race)` returns the first successful result and cancels losers.
 `#Task(.Any)` returns the first completed result and cancels the remaining
 children. The combinators consume their children and have no handle-list twin.
 
-`#Task` may name all branches:
+`#Task(.All)` may name all branches:
 
 ```jet
 results: (#Task(.All) {
@@ -6113,10 +6115,10 @@ The named form returns an anonymous named tuple or record. Named and positional
 branches cannot be mixed; that is **E1117**. Child evaluation and assembly
 retain source order. `.Race` and `.Any` remain positional.
 
-`name: #Task(.Group) { ... }` creates a lexical group; the name is optional
-(`#Task(.Group) { ... }`, `#Task(.Group, limit: n) { ... }`) and is needed only to
-pass the handle to a `Group` parameter. `name: #Task(.Group, limit: n)
-{ ... }` limits active children; a limit below one is clamped to one before
+`name: #Task(.Group) { ... }` creates a lexical group. Omit the name unless
+you need to pass the handle to a helper, cancel the group or target it with
+`#Task(group: name)`. `#Task(.Group, limit: n) { ... }` limits active
+children; a limit below one is clamped to one before
 admission. `name: #Task(.Group, stack: bytes) { ... }` gives each child at least
 `bytes` of stack, and the groups and tasks a child opens inherit it unless
 they name their own; every other task gets the system's stack size (the soft
@@ -6125,8 +6127,8 @@ under a finite address-space limit at a hundredth of it; a constant `stack:`
 outside 1 byte to 8 GiB is **E0112**, and a web target refuses any task group
 (so any `stack:`) with **E-WEB-UNSUPPORTED**, since a browser task has no
 thread or stack of its own. Both
-arguments may be given, in either order, at most once each. The group owns and joins every child created in its
-body, and its closing brace waits for all of them however the body is left.
+arguments may be given, in either order, at most once each. The group owns
+its attached children and waits for them however the body is left.
 How the group reads its own block exit decides whether it cancels them
 first: a failure leaving the block (a `return Err(…)` or a `!` propagation
 on the function's `E!` rail) or a stop unwinding it (panic, trap, exit,
@@ -6170,16 +6172,15 @@ handle. A method receiver does not retain the group, and a spawn through a
 
 #### The `#Task` marker
 
-Branches of `#Task`, `#Task(.Race)` and `#Task(.Any)` are separated by commas
-or by lines. `#Task(.Group)` takes `limit:` and `stack:` after the mode
-(`#Task(.Group, limit: 4) { … }`); `g: #Task(.Group) { … }` names the handle
-for a `Group` parameter. Inside a group body, or in a function that takes a
-`Group` parameter, a bare `#Task { … }`, `#Task value` or `#Task ^^name { … }`
-spawns one child exactly as `task` does; an explicit mode there still opens
-branches. Elsewhere a bare `#Task` opens branches, so a `#Task value` or
-`#Task ^^name` spawn with no enclosing group, and any mode other than `.All`,
-`.Race`, `.Any` or `.Group`, is **E0003**. The `#Task` marker is the one
-spelling of branches and groups: `task.` takes only `timeout`.
+Separate branches of `#Task(.All)`, `#Task(.Race)` and `#Task(.Any)` by
+commas or by lines. An unknown mode is **E0003**.
+
+A bare spawn attaches to the innermost lexical group, or to the function's
+`Group` parameter if there is no lexical group. With neither, it starts
+a standalone task. `#Task(group: g)` selects a live named group instead;
+an inactive or non-group target is **E1110**. A child targeting an outer
+group owns its captures rather than borrowing through the inner group's
+shorter lifetime.
 
 ```jet
 both: #Task(.All) { square(3), square(4) } !! panic("#Task failed")
@@ -6208,7 +6209,7 @@ children reaching one place report **E1101**.
 A non-copyable capture, such as a function value or a struct holding one, is
 borrowed the same way and is never taken from its owner: a loop that spawns a
 child calling the same function value on every turn keeps that value. A
-branch of `#Task`, `#Task(.Race)` or `#Task(.Any)` borrows reads the same way
+branch of `#Task(.All)`, `#Task(.Race)` or `#Task(.Any)` borrows reads the same way
 until the combinator returns. A child takes a non-copyable capture it writes,
 or one whose owner the group cannot outlive, as any task does.
 
@@ -6229,7 +6230,7 @@ borrow sendable mutable globals for reading with zero copies and may disjointly
 write separate globals (or provably separate projected places) until the group
 joins; direct or transitive sibling conflicts, or an opener read or write while
 a child holds a global loan, report **E1101**, and detaching a group child that
-borrows a mutable global reports **E1106**. Branches of `#Task`, `#Task(.Race)`,
+borrows a mutable global reports **E1106**. Branches of `#Task(.All)`, `#Task(.Race)`,
 and `#Task(.Any)` may borrow sendable globals for reading while refusing direct or
 transitive writes with **E1101**. A task started outside a lexical `#Task(.Group)`
 (or through a `Group` parameter) can outlive its starter and cannot directly or

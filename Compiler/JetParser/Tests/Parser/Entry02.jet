@@ -1,5 +1,5 @@
 use {
-    jet_foundation.[ASTTables, Binding, Diagnostic, ExprNode, Func, LambdaBody, MARKER_JOB, NameTable, ParseResult, StructDef, TaskForm, Type, TypeAliasDef, ast_expr_field, ast_expr_ident, ast_expr_kind, ast_expr_lambda, ast_expr_list_lit, ast_expr_method_call, ast_expr_str, ast_expr_call_value, ast_expr_tainted, ast_func_marker, ast_name_text, ast_stmt_expr, ast_stmt_kind, module_table, type_failure_inferred_mark]
+    jet_foundation.[ASTTables, Binding, Diagnostic, ExprNode, Func, LambdaBody, MARKER_JOB, NameTable, ParseResult, RuleSite, StructDef, TaskForm, Type, TypeAliasDef, ast_expr_field, ast_expr_ident, ast_expr_kind, ast_expr_lambda, ast_expr_list_lit, ast_expr_method_call, ast_expr_str, ast_expr_call_value, ast_expr_tainted, ast_func_marker, ast_name_text, ast_stmt_expr, ast_stmt_kind, module_table, type_failure_inferred_mark]
     jet_lexer.[
         STRING_PART_INTERPOLATION,
         TOKEN_IDENT,
@@ -80,10 +80,18 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
     assert(second == .Block(_))
 }
 
-// A task body whose one line is a marked block keeps that line a statement,
-// so the block's deadline is installed rather than lost to a value reading.
-#Test("task_body_of_one_marked_block_stays_a_statement") {
+// A task's last line can produce a deadline result, but a sealed marker
+// still runs as a statement.
+#Test("task_tail_preserves_the_deadline_value_block") {
     p: entry02_program("run: fn() {{\n    sleeper: #Task {{\n        #Deadline(40ms) {{\n            wait()\n        }}\n    }}\n}}\n")
+    tables: p.program.tables
+    body: entry02_spawned_body(tables, entry02_binding(tables, entry02_func(p, "run")).init)
+    assert(if body == .Block(statements) { statements.len() == 1 && ast_stmt_kind(tables, statements[0]) == .Expr } else { false })
+    assert_eq(marked_site_targets(p, "Deadline", RuleSite.Block).len(), 1)
+}
+
+#Test("task_body_of_one_sealed_block_stays_a_statement") {
+    p: entry02_program("run: fn() {{\n    job: #Task {{\n        #Reactive {{ refresh() }}\n    }}\n}}\n")
     tables: p.program.tables
     body: entry02_spawned_body(tables, entry02_binding(tables, entry02_func(p, "run")).init)
     assert(if body == .Block(statements) { statements.len() == 1 && ast_stmt_kind(tables, statements[0]) == .Marked } else { false })
@@ -319,10 +327,10 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
 }
 
 #Test("control_law_formats_canonical_forms_idempotently") {
-    src: "Exchange: Protocol{{\n    client: Hello(id: Int)\n    server: Ready()\n}}\n\nclassify: fn(score: Int) -> Grade {{\nif {{\n    score >= 90 -> .A\n    score >= 80 -> .B\n    else -> .C\n}}\n}}\n\nnotify: fn(ready: Bool) -[Net]> {{\n    if ready {{ send() }} else {{ skip() }}\n    loop item in items {{ audit(item) }}\n    outer: loop {{\n        skip(outer)\n    }}\n    group: #Task(.Group) {{\n        task fetch()\n    }}\n    #FX(authority: FS, Net) {{\n        use_caps(caps)\n    }}\n}}\n"
+    src: "Exchange: Protocol{{\n    client: Hello(id: Int)\n    server: Ready()\n}}\n\nclassify: fn(score: Int) -> Grade {{\nif {{\n    score >= 90 -> .A\n    score >= 80 -> .B\n    else -> .C\n}}\n}}\n\nnotify: fn(ready: Bool) -[Net]> {{\n    if ready {{ send() }} else {{ skip() }}\n    loop item in items {{ audit(item) }}\n    outer: loop {{\n        skip(outer)\n    }}\n    group: #Task(.Group) {{\n        #Task fetch()\n    }}\n    #FX(authority: FS, Net) {{\n        use_caps(caps)\n    }}\n}}\n"
     once: entry02_format(src)
     loop expected in
-        ["classify: fn(score: Int) -> Grade {{", "score >= 90 -> .A", "notify: fn(ready: Bool) -[Net]> {{", "if ready {{ send() }} else {{ skip() }}", "loop item in items {{ audit(item) }}", "skip(outer)", "task fetch()", "#FX(authority: FS, Net)"] {
+        ["classify: fn(score: Int) -> Grade {{", "score >= 90 -> .A", "notify: fn(ready: Bool) -[Net]> {{", "if ready {{ send() }} else {{ skip() }}", "loop item in items {{ audit(item) }}", "skip(outer)", "#Task fetch()", "#FX(authority: FS, Net)"] {
         assert(once.contains(expected))
     }
     assert(once == entry02_format(once))

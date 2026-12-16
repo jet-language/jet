@@ -1,7 +1,7 @@
 // `xs.para(limit: n)` runs one List adapter over at most n workers, and the
 // fused `xs.lazy().para(limit: n)` plane runs every `.map` / `.filter` stage
 // of an item in one pass before `.to_list()` or `.fold`. 130 items make
-// chunks of 64, 64 and 2; each result equals its sequential spelling.
+// input chunks of 64, 64 and 2 for an unfiltered fold.
 run: fn() {
     ^items: [Int]{}
     loop i in 0..<130 { items.push(i) }
@@ -20,4 +20,11 @@ run: fn() {
     print("fused to_list: {fused.len()} {fused.first()} {fused.last()} {fused == serial}")
     fused_total: items.lazy().para(limit: 2).map(fn(n: Int) { n * 3 }).filter(fn(n: Int) { n % 2 == 0 }).fold(fn() { 0 }, fn(acc: Int, n: Int) { acc + n }, fn(left: Int, right: Int) { left + right })
     print("fused fold: {fused_total} {fused_total == serial.sum()}")
+
+    // The 65 survivors form two chunks, not three input ranges. Subtraction
+    // exposes the split: (0 + 2 + ... + 126) - 128, at every worker limit.
+    loop limit in [Int]{1, 2, 8} {
+        shape: items.lazy().para(limit: limit).filter(fn(n: Int) { n % 2 == 0 }).fold(fn() { 0 }, fn(acc: Int, n: Int) { acc + n }, fn(left: Int, right: Int) { left - right })
+        assert(shape == 3904, "fold must chunk survivors, not input ranges")
+    }
 }
