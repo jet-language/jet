@@ -13,7 +13,6 @@ use {
         DeriveBodyItem,
         EffectRowEntry,
         EnumLitArg,
-        FactDecl,
         Func,
         ImplConstValue,
         ImplDef,
@@ -22,10 +21,10 @@ use {
         Marker,
         MarkerCallArg,
         MarkerHook,
-        MarkerDecl,
-        MarkerDeclParam,
         NamedType,
         Param,
+        RoleImpl,
+        RoleParam,
         Span,
         StructDef,
         TextEdit,
@@ -122,7 +121,7 @@ parser_parse_marker_impl: fn(state: ^JetParserState, value: ^StructDef) {
     }
     trait_token: parser_bump(^state)
     parser_expect(^state, TOKEN_LBRACE, "`{{` to open the `impl Marker` body")
-    ^declaration: MarkerDecl{name: value.name, name_span: value.name_span, is_pub: value.is_pub, is_package_pub: value.is_package_pub, params: [MarkerDeclParam]{}, body: None, span: value.name_span}
+    ^declaration: RoleImpl{name: value.name, name_span: value.name_span, is_pub: value.is_pub, is_package_pub: value.is_package_pub, params: [RoleParam]{}, body: None, span: value.name_span}
     ^constants: [ImplConstValue]{}
     ^expand_span: Span?{None}
     loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF && !parser_aborting(^state) {
@@ -184,7 +183,7 @@ parser_parse_marker_impl: fn(state: ^JetParserState, value: ^StructDef) {
 // `reject(value, at: part)` in it ends the rule with that finding
 // (sema_call_check_marker_reject). The formatter prints it as written
 // (jfmt_fmt_marker_check).
-parser_parse_marker_check: fn(state: ^JetParserState, value: ^StructDef, declaration: ^MarkerDecl) {
+parser_parse_marker_check: fn(state: ^JetParserState, value: ^StructDef, declaration: ^RoleImpl) {
     ^method: parser_parse_type_method(^state)
     signature: Span{start: method.span.start, end: method.name_span.end}
     ^shaped: (method.params.len() == 2 || method.params.len() == 3) && method.return_type == None && method.type_params.len() == 0 && method.declared_effects == None && !method.is_comptime
@@ -221,7 +220,7 @@ parser_parse_marker_check: fn(state: ^JetParserState, value: ^StructDef, declara
 // `first` (sema_call_rule_batch_expression). It is the marker struct's
 // method `row`, kept with `check` in the `impl Marker` block
 // (Func.marker_check).
-parser_parse_marker_row: fn(state: ^JetParserState, value: ^StructDef, declaration: ^MarkerDecl) {
+parser_parse_marker_row: fn(state: ^JetParserState, value: ^StructDef, declaration: ^RoleImpl) {
     ^method: parser_parse_type_method(^state)
     signature: Span{start: method.span.start, end: method.name_span.end}
     ^shaped: method.params.len() == 2 && method.return_type == Val(Type.Option{inner: Type.String}) && method.type_params.len() == 0 && method.declared_effects == None && !method.is_comptime
@@ -254,7 +253,7 @@ parser_parse_marker_row: fn(state: ^JetParserState, value: ^StructDef, declarati
 // marker struct's method `wrap`, so the lowered call resolves as an inherent method
 // (Func.marker_check keeps it out of the `Marker` trait's members). The
 // formatter prints it as written (jfmt_fmt_marker_check).
-parser_parse_marker_wrap: fn(state: ^JetParserState, value: ^StructDef, declaration: ^MarkerDecl) {
+parser_parse_marker_wrap: fn(state: ^JetParserState, value: ^StructDef, declaration: ^RoleImpl) {
     ^method: parser_parse_type_method(^state)
     signature: Span{start: method.span.start, end: method.name_span.end}
     ^shaped: method.params.len() == 2 && method.return_type != None && !method.is_comptime
@@ -284,7 +283,7 @@ parser_parse_marker_wrap: fn(state: ^JetParserState, value: ^StructDef, declarat
 // (sema_rule_lowered_call). Validation stays in `check`, which hears the
 // call first. It is the marker struct's method `lower`, kept with `check`
 // in the `impl Marker` block (Func.marker_check).
-parser_parse_marker_lower: fn(state: ^JetParserState, value: ^StructDef, declaration: ^MarkerDecl) {
+parser_parse_marker_lower: fn(state: ^JetParserState, value: ^StructDef, declaration: ^RoleImpl) {
     ^method: parser_parse_type_method(^state)
     signature: Span{start: method.span.start, end: method.name_span.end}
     ^shaped: method.params.len() == 2 && method.return_type == Val(Type.Option{inner: Type.Named{name: "Code"}}) && method.type_params.len() == 0 && method.declared_effects == None && !method.is_comptime
@@ -315,7 +314,7 @@ parser_marker_rule_param: fn(param: Param, name: Name, ty: Type?) -> Bool {
 
 // `check` takes `first` only beside `row`, and `row` is only written beside
 // such a `check` (E0907).
-parser_check_marker_pairing: fn(state: ^JetParserState, methods: [Func], declaration: MarkerDecl) {
+parser_check_marker_pairing: fn(state: ^JetParserState, methods: [Func], declaration: RoleImpl) {
     loop method in methods {
         if !method.marker_check || !parser_name_is(state, method.name, "check") { skip }
         if method.params.len() == 3 && declaration.pairs == None {
@@ -334,7 +333,7 @@ parser_check_marker_pairing: fn(state: ^JetParserState, methods: [Func], declara
 // `name: value` in `impl Marker`: a `Marker` constant, also kept as the
 // `$name` fact the marker rules read; the marker's `group: #[…]`; or its
 // `companion: [Rule, .Site]`, which names a rule and so is no constant value.
-parser_parse_marker_setting: fn(state: ^JetParserState, declaration: ^MarkerDecl, constants: ^[ImplConstValue]) {
+parser_parse_marker_setting: fn(state: ^JetParserState, declaration: ^RoleImpl, constants: ^[ImplConstValue]) {
     name_token: parser_bump(^state)
     parser_bump(^state)
     key: parser_value(state, name_token)
@@ -361,7 +360,7 @@ parser_parse_marker_setting: fn(state: ^JetParserState, declaration: ^MarkerDecl
             return
         }
     }
-    declaration.params.push(MarkerDeclParam{name: parser_intern(^state, fact), name_span: name_token.span.copy(), ty: None, value: Val(parsed.expr.copy()), variadic: false})
+    declaration.params.push(RoleParam{name: parser_intern(^state, fact), name_span: name_token.span.copy(), ty: None, value: Val(parsed.expr.copy()), variadic: false})
 }
 
 // `expand: fn(self, target: Target) { … }`: the marker's template, which the
@@ -369,7 +368,7 @@ parser_parse_marker_setting: fn(state: ^JetParserState, declaration: ^MarkerDecl
 // template is `expand: fn(target: Target) { … }`: a derive request carries
 // no data, so it has no `self`. A row written before the body,
 // `-[Meta.Generate]>` or `-[]>`, narrows the template's.
-parser_parse_marker_expand: fn(state: ^JetParserState, declaration: ^MarkerDecl) -> Span {
+parser_parse_marker_expand: fn(state: ^JetParserState, declaration: ^RoleImpl) -> Span {
     block: if declaration.is_derive { "`impl {parser_name_text(state, declaration.name)}.Derive`" } else { "`impl Marker`" }
     contract: if declaration.is_derive { "Derive" } else { "Marker" }
     written: if declaration.is_derive { "expand: fn(target: Target)" } else { "expand: fn(self, target: Target)" }
@@ -443,8 +442,8 @@ parser_parse_derive_impl: fn(state: ^JetParserState, modifiers: ParsedItemModifi
     enum_lit_id: parser_node_id(^state)
     sites: ast_add_expr_enum_lit(^state.ast[0], name_empty(), NAME_TYPE, Val(name_token.span), [EnumLitArg]{}, true, name_token.span, enum_lit_id)
     list_lit_id: parser_node_id(^state)
-    setting: MarkerDeclParam{name: NAME_DOLLAR_SITES, name_span: name_token.span.copy(), ty: None, value: Val(ast_add_expr_list_lit(^state.ast[0], [ExprNode]{sites}, name_token.span, list_lit_id)), variadic: false}
-    ^declaration: MarkerDecl{name: parser_intern(^state, name), name_span: name_token.span.copy(), params: [MarkerDeclParam]{setting}, body: None, is_derive: true, span: start.span.copy()}
+    setting: RoleParam{name: NAME_DOLLAR_SITES, name_span: name_token.span.copy(), ty: None, value: Val(ast_add_expr_list_lit(^state.ast[0], [ExprNode]{sites}, name_token.span, list_lit_id)), variadic: false}
+    ^declaration: RoleImpl{name: parser_intern(^state, name), name_span: name_token.span.copy(), params: [RoleParam]{setting}, body: None, is_derive: true, span: start.span.copy()}
     loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF && !parser_aborting(^state) {
         parser_skip_semicolons(^state)
         if parser_current_kind(^state) == TOKEN_RBRACE { break }
@@ -552,15 +551,15 @@ parser_join_derive_visibility: fn(items: ^[Item]) {
 parser_finish_marker_struct: fn(state: ^JetParserState, value: ^StructDef) {
     ^declaration: value.marker.copy() ?? return
     settings: declaration.params.len()
-    ^params: [MarkerDeclParam]{}
+    ^params: [RoleParam]{}
     loop (index, field) in value.fields {
         if index == value.fields.len() - 1 && field.default == None {
             if field.ty == .List(element) {
-                params.push(MarkerDeclParam{name: field.name, name_span: field.name_span, ty: Val(element.copy()), value: None, variadic: true})
+                params.push(RoleParam{name: field.name, name_span: field.name_span, ty: Val(element.copy()), value: None, variadic: true})
                 skip
             }
         }
-        params.push(MarkerDeclParam{name: field.name, name_span: field.name_span, ty: Val(field.ty.copy()), value: field.default.copy(), variadic: false})
+        params.push(RoleParam{name: field.name, name_span: field.name_span, ty: Val(field.ty.copy()), value: field.default.copy(), variadic: false})
     }
     loop setting in declaration.params { params.push(setting) }
     if declaration.group != None && (value.fields.len() > 0 || settings > 0 || declaration.body != None) {
@@ -585,7 +584,7 @@ parser_parse_fact_impl: fn(state: ^JetParserState, value: ^StructDef) {
     }
     parser_bump(^state)
     parser_expect(^state, TOKEN_LBRACE, "`{{` to open the `impl Fact` body")
-    ^params: [MarkerDeclParam]{}
+    ^params: [RoleParam]{}
     loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF && !parser_aborting(^state) {
         parser_skip_semicolons(^state)
         if parser_current_kind(^state) == TOKEN_RBRACE { break }
@@ -599,13 +598,13 @@ parser_parse_fact_impl: fn(state: ^JetParserState, value: ^StructDef) {
         parser_bump(^state)
         parsed: parser_parse_expression(^state, 1, 0)
         parser_finish_data_member(^state, "setting")
-        params.push(MarkerDeclParam{name: name_token.decoded.copy(), name_span: name_token.span.copy(), ty: None, value: Val(parsed.expr.copy()), variadic: false})
+        params.push(RoleParam{name: name_token.decoded.copy(), name_span: name_token.span.copy(), ty: None, value: Val(parsed.expr.copy()), variadic: false})
     }
     parser_expect(^state, TOKEN_RBRACE, "`}}` to close the `impl Fact` body")
     if repeated {
         return
     }
-    value.fact = Val(FactDecl{name: value.name, name_span: value.name_span, params: params, span: start.span.copy()})
+    value.fact = Val(RoleImpl{name: value.name, name_span: value.name_span, params: params, span: start.span.copy()})
 }
 
 // A fact plane is a field-less struct whose one member is its `impl Fact`

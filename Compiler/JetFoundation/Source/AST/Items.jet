@@ -257,7 +257,9 @@ EffectAccess: enum {
     Replaces,
 }
 
-EffectDecl: struct {
+// One effect name declared by a struct's or enum's `impl Effect` block (the
+// type itself, or a case `T.Case` of an enum family).
+EffectEntry: struct {
     name: String,
     name_span: Span,
     irreversible: Bool,
@@ -277,21 +279,24 @@ EffectImpl: struct {
     irreversible: ExprNode?,
     method_span: Span?,
     parent: NamedSpan?{None},
-    decls: [EffectDecl],
+    decls: [EffectEntry],
     expert: ExprNode?{None},
     expert_span: Span?{None},
     access: ExprNode?{None},
     access_span: Span?{None},
 }
 
-MarkerDecl: struct {
+// The role metadata attached to a struct's `impl Marker { … }` or `impl Fact
+// { … }` block, or an `impl Trait.Derive { … }` block. One shared record
+// covers all three role impls so no parallel declaration struct exists.
+RoleImpl: struct {
     name: Name,
     name_span: Span,
     is_pub: Bool{false},
     is_package_pub: Bool{false},
     group: [Marker]?{None},
-    params: [MarkerDeclParam],
-    body: [DeriveBodyItem]?,
+    params: [RoleParam],
+    body: [DeriveBodyItem]?{None},
     // The effect row written on `expand`, `-[…]>`, and its span. None: the
     // row of `Marker.expand`, `Meta.Generate`.
     row: [EffectRowEntry]?{None},
@@ -325,19 +330,13 @@ MarkerDecl: struct {
     span: Span,
 }
 
-MarkerDeclParam: struct {
+// One parameter or setting of a `RoleImpl` (`impl Marker` or `impl Fact`).
+RoleParam: struct {
     name: Name,
     name_span: Span,
     ty: Type?,
     value: ExprNode?,
     variadic: Bool,
-}
-
-FactDecl: struct {
-    name: Name,
-    name_span: Span,
-    params: [MarkerDeclParam],
-    span: Span,
 }
 
 // A module. One declaration covers every module a source writes; the parts
@@ -1036,7 +1035,7 @@ StructDef: struct {
     // A marker type's `impl Marker { … }` block: the marker the struct declares
     // (its fields first, then the block's settings), where the block starts and
     // the span of its `expand: fn` template.
-    marker: MarkerDecl?{None},
+    marker: RoleImpl?{None},
     marker_span: Span?{None},
     marker_expand_span: Span?{None},
     effect_impl: EffectImpl?{None},
@@ -1044,7 +1043,7 @@ StructDef: struct {
     tag: TagDef?{None},
     // A fact plane's `impl Fact { … }` block: the plane the field-less struct
     // declares.
-    fact: FactDecl?{None},
+    fact: RoleImpl?{None},
     // The type's `#FX(…)` cap; the marker stays in `type_markers`.
     cap: ModuleCap?{None},
     // The span of the inline `name: module { … }` that declared the struct
@@ -1331,7 +1330,7 @@ ImplDef: struct {
     type_params: [TypeParam]{[TypeParam]{}},
     // `impl Trait.Derive { expand: fn(target: Target) { … } }`: the derive
     // provider attached to this impl block; None for ordinary impl blocks.
-    derive: MarkerDecl?{None},
+    derive: RoleImpl?{None},
     // Hygienic defining module and site-local names for generated impls.
     definition_module: String{""},
     site_names: [String]{[String]{}},
@@ -1716,7 +1715,7 @@ ast_role_impl_in: fn(blocks: [TraitImplBlock], role: Name) -> TraitImplBlock? {
 
 // Wraps canonical Prelude effect declarations in an unnamed struct carrier so
 // registration sees the effect vocabulary without introducing a type name.
-ast_canonical_effect_item: fn(decls: [EffectDecl]) -> Item {
+ast_canonical_effect_item: fn(decls: [EffectEntry]) -> Item {
     empty_span: Span{start: 0, end: 0}
     Item.Struct{
         value: StructDef{

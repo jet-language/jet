@@ -7,13 +7,12 @@ use {
     jet_foundation.[
         DIAGNOSTIC_ERROR,
         EFFECT_CANONICAL_MODULE,
-        EffectDecl,
+        EffectEntry,
         FACT_SOURCE,
-        FactDecl,
         Item,
         MARKER_SOURCE,
-        MarkerDecl,
         ParseResult,
+        RoleImpl,
         TagDef,
         ast_module_is_code,
         ast_name_text,
@@ -35,11 +34,11 @@ use {
 
 // The parser's own records of one source, gathered as the index walks it.
 RoleIndexRecords: struct {
-    markers: [MarkerDecl],
-    derives: [MarkerDecl],
+    markers: [RoleImpl],
+    derives: [RoleImpl],
     tags: [TagDef],
-    facts: [FactDecl],
-    effects: [EffectDecl],
+    facts: [RoleImpl],
+    effects: [EffectEntry],
 }
 
 role_index_parsed: fn(label: String, source: String) -> ParseResult {
@@ -50,29 +49,37 @@ role_index_parsed: fn(label: String, source: String) -> ParseResult {
     parsed
 }
 
-role_index_records: fn(items: [Item]) -> RoleIndexRecords {
-    ^records: RoleIndexRecords{markers: [MarkerDecl]{}, derives: [MarkerDecl]{}, tags: [TagDef]{}, facts: [FactDecl]{}, effects: [EffectDecl]{}}
-    role_index_records_add(items, ^records)
+role_index_records: fn(items: ^^[Item]) -> RoleIndexRecords {
+    ^records: RoleIndexRecords{markers: [RoleImpl]{}, derives: [RoleImpl]{}, tags: [TagDef]{}, facts: [RoleImpl]{}, effects: [EffectEntry]{}}
+    role_index_records_add(^^items, ^records)
     records
 }
 
-role_index_records_add: fn(items: [Item], records: ^RoleIndexRecords) {
-    loop item in items {
-        if item == .Struct(definition) {
-            if definition.marker == .Val(declared) { records.markers.push(declared) }
-            if definition.tag == .Val(declared) { records.tags.push(declared) }
-            if definition.fact == .Val(declared) { records.facts.push(declared) }
-            if definition.effect_impl == .Val(declared) {
-                loop effect in declared.decls { records.effects.push(effect) }
+role_index_records_add: fn(items: ^^[Item], records: ^RoleIndexRecords) {
+    loop item in items.move() {
+        if item.move() == {
+            .Struct(definition) -> {
+                if definition.marker.move() == .Val(declared) { records.markers.push(declared) }
+                if definition.tag.move() == .Val(declared) { records.tags.push(declared) }
+                if definition.fact.move() == .Val(declared) { records.facts.push(declared) }
+                if definition.effect_impl.move() == .Val(declared) {
+                    loop effect in declared.decls.move() { records.effects.push(effect) }
+                }
             }
-        } else if item == .Enum(definition) {
-            if definition.effect_impl == .Val(declared) {
-                loop effect in declared.decls { records.effects.push(effect) }
+            .Enum(definition) -> {
+                if definition.effect_impl.move() == .Val(declared) {
+                    loop effect in declared.decls.move() { records.effects.push(effect) }
+                }
             }
-        } else if item == .Impl(definition) {
-            if definition.derive == .Val(declared) { records.derives.push(declared) }
-        } else if item == .Module(definition) && ast_module_is_code(definition) && definition.body == .Val(inner) {
-            role_index_records_add(inner, ^records)
+            .Impl(definition) -> {
+                if definition.derive.move() == .Val(declared) { records.derives.push(declared) }
+            }
+            .Module(definition) -> {
+                if ast_module_is_code(definition) && definition.body.move() == .Val(inner) {
+                    role_index_records_add(^^inner, ^records)
+                }
+            }
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
         }
     }
 }
@@ -115,9 +122,9 @@ role_index_require: fn(label: String, parsed: ParseResult, index: SemaRoleIndex,
 }
 
 role_index_require_source: fn(label: String, source: String) -> RoleIndexRecords {
-    parsed: role_index_parsed(label, source)
+    ^parsed: role_index_parsed(label, source)
     index: sema_role_index_build(parsed.names, parsed.program.items)
-    records: role_index_records(parsed.program.items)
+    records: role_index_records(parsed.program.items.move())
     role_index_require(label, parsed, index, records)
     records
 }
@@ -144,7 +151,8 @@ role_index_require_source: fn(label: String, source: String) -> RoleIndexRecords
 #Test("the role index reads every Prelude and lazy Core derive as the parser records it") {
     prelude: role_index_require_source("Prelude/Derives.jet", SEMA_PRELUDE_DERIVE_SOURCE)
     assert(prelude.derives.len() > 0, "Prelude/Derives.jet declares no derive")
-    lazy: role_index_require_source("Core/Encoding/Codable.jet", #run embed_file("toolchain:Core/Encoding/Codable.jet"))
+    lazy_source: #run embed_file("toolchain:Core/Encoding/Codable.jet")
+    lazy: role_index_require_source("Core/Encoding/Codable.jet", lazy_source)
     assert(lazy.derives.len() > 0, "Core/Encoding/Codable.jet declares no derive")
 }
 
@@ -167,9 +175,9 @@ role_index_require_source: fn(label: String, source: String) -> RoleIndexRecords
     }
 }
 `
-    parsed: role_index_parsed("the Limit marker", source)
+    ^parsed: role_index_parsed("the Limit marker", source)
     index: sema_role_index_build(parsed.names, parsed.program.items)
-    role_index_require("the Limit marker", parsed, index, role_index_records(parsed.program.items))
+    role_index_require("the Limit marker", parsed, index, role_index_records(parsed.program.items.move()))
     view: sema_role_index_marker(parsed.names, index, "Limit") ?? panic("the index holds no `Limit` marker")
     assert(view.check != None, "the `check` rule is read from the struct's rule method")
     names: [loop param in view.params { ast_name_text(parsed.names, param.name) }]
@@ -189,10 +197,10 @@ role_index_require_source: fn(label: String, source: String) -> RoleIndexRecords
     }
 }
 `
-    parsed: role_index_parsed("the Store family", source)
+    ^parsed: role_index_parsed("the Store family", source)
     index: sema_role_index_build(parsed.names, parsed.program.items)
-    role_index_require("the Store family", parsed, index, role_index_records(parsed.program.items))
-    names: [loop effect in sema_role_index_effects(index) { effect.name }]
+    role_index_require("the Store family", parsed, index, role_index_records(parsed.program.items.move()))
+    names: [loop effect in sema_role_index_effects(index) { effect.name.move() }]
     assert_eq(names, [String]{"Store", "Store.Read", "Store.Write"})
     write: sema_role_index_effect(index, "Store.Write") ?? panic("the index holds no `Store.Write`")
     assert(write.irreversible, "`Store.Write` is irreversible")

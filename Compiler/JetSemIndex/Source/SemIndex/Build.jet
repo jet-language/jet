@@ -467,10 +467,7 @@ semindex_method_fact: fn(ctx: SemWalk, owner: String, function: Func, origin: St
     fn_name: ast_name_text(ctx.ast_names, function.name)
     identity: semindex_callable_identity(ctx.scope_identity, Val(owner), fn_name)
     kind: semindex_callable_kind(ctx.ast_names, ctx.tables, function, ctx.source)
-    ^signature: ""
-    if kind == .Function(callable) {
-        signature = semindex_fn_signature(fn_name, callable, function.return_view_provenance)
-    }
+    signature: if kind == .Function(callable) { semindex_fn_signature(fn_name, callable, function.return_view_provenance) } else { "" }
     semindex_member(ctx, owner, fn_name, identity, "method", origin, origin_trait, signature, function.name_span)
 }
 
@@ -841,14 +838,14 @@ semindex_written_returns: fn(doc_module: JetDriverDocModule) -> [Int:Span] {
 // The checked type of every let-bound local in the module's checked bodies,
 // keyed by name and name span (sema gives the checked local its binding's
 // name span). A generic body's instances share spans and keep the first.
-semindex_local_types: fn(doc_module: JetDriverDocModule, interner: Interner) -> [String:Type] {
+semindex_local_types: fn(doc_module: JetDriverDocModule, interner_value: Interner) -> [String:Type] {
     ^types: [String:Type]{}
     loop function in doc_module.functions {
         if function.synthetic { skip }
         loop statement in function.tree.stmts {
             if statement == .Let(local, _, _, _) {
                 key: semindex_local_type_key(local.name, local.span)
-                if types.get(key) == None { types[key] = type_syntax(interner, local.ty) }
+                if types.get(key) == None { types[key] = type_syntax(interner_value, local.ty) }
             }
         }
     }
@@ -865,7 +862,7 @@ semindex_item_head: fn(item: Item) -> {name: String, span: Span} {
         .Struct(x) -> {
             if {
                 x.tag != None -> {name: "Tag", span: x.span}
-                x.fact != None -> {name: "FactDecl", span: x.span}
+                x.fact != None -> {name: "Fact", span: x.span}
                 else -> {name: "Struct", span: x.span}
             }
         }
@@ -875,7 +872,7 @@ semindex_item_head: fn(item: Item) -> {name: String, span: Span} {
         .UnitFamily(x) -> {name: "UnitFamily", span: x.span}
         .Trait(x) -> {name: "Trait", span: x.span}
         .Impl(x) -> {
-            if x.derive != None { {name: "MarkerDecl", span: x.span} } else { {name: "Impl", span: x.span} }
+            if x.derive != None { {name: "Derive", span: x.span} } else { {name: "Impl", span: x.span} }
         }
         .Const(x) -> {name: "Const", span: x.span}
         .Test(x) -> {name: "Test", span: x.span}
@@ -3703,7 +3700,7 @@ semindex_collect_instance_application_defs: fn(items: [Item], module_path: Strin
 // Without `effects` the index has no effect rows (semindex_effects, whose
 // witness search is most of a large program's index cost), for a reader of
 // its definitions alone.
-semindex_build: fn(modules: [JetDriverDocModule], interner: Interner, effect_projection: SemEffectProjection, effects: Bool{true}, name_ledger: NameLedger?{None}) -> SemIndex {
+semindex_build: fn(modules: [JetDriverDocModule], interner_value: Interner, effect_projection: SemEffectProjection, effects: Bool{true}, name_ledger: NameLedger?{None}) -> SemIndex {
     ^db: semindex_db()
     db.declarations = semindex_declarations(modules)
     db.module_paths = semindex_module_paths(modules)
@@ -3721,8 +3718,8 @@ semindex_build: fn(modules: [JetDriverDocModule], interner: Interner, effect_pro
         }
         ^ctx: semindex_walk(doc_module)
         ctx.written_returns = semindex_written_returns(doc_module)
-        ctx.local_types = semindex_local_types(doc_module, interner)
-        ctx.local_stages = semindex_local_stages(doc_module, summaries, stage_rows, interner, name_ledger)
+        ctx.local_types = semindex_local_types(doc_module, interner_value)
+        ctx.local_stages = semindex_local_stages(doc_module, summaries, stage_rows, interner_value, name_ledger)
         first_node: db.nodes.len()
         loop item in doc_module.items { semindex_item(item, ^db, ^ctx, modules) }
         semindex_type_refs(^db, doc_module, modules, first_node, first_refs.get(doc_module.path) ?? 0, ctx.scope_identity, name_ledger)
