@@ -9,7 +9,10 @@
 // `fold`, `map`, `filter` and `flat_map`) sees the entries in ascending key
 // order, matching the retired IR carrier. A missing key read by `m[key]` or
 // `swap` stops with "the map has no entry for key <key>".
-use mem: core.mem
+use {
+    builtin: jet_builtins
+    mem: core.mem
+}
 
 priv key_order: fn<K>(a: K, b: K) -> Ordering {
     cmp: mem.__key_compare<K>(a, b)
@@ -358,17 +361,16 @@ priv HashMapTable: struct<K, V> {
         mask: cap - 1
         ^idx: h & mask
         loop {
-            w: self.slots.trailer_get(idx)
-            if w == U64{0} {
-                return mem.HashProbe{bucket: -1, entry: -1, insert_bucket: idx}
+            hit: self.slots.scan_hash(h, idx, mask)
+            if hit < 0 {
+                return mem.HashProbe{bucket: -1, entry: -1, insert_bucket: -(hit + 1)}
             }
-            if mem.table_word_hash(w) == h {
-                pos: mem.table_word_pos(w)
-                if self.slots.with_at<Bool>(pos, fn(entry: HashMapEntry<K, V>) -> Bool { mem.__key_equal<K>(entry.key, key) }) {
-                    return mem.HashProbe{bucket: idx, entry: pos, insert_bucket: idx}
-                }
+            w: self.slots.trailer_get(hit)
+            pos: Int{w & U64{4294967295}} - 1
+            if self.slots.with_at<Bool>(pos, fn(entry: HashMapEntry<K, V>) -> Bool { mem.__key_equal<K>(entry.key, key) }) {
+                return mem.HashProbe{bucket: hit, entry: pos, insert_bucket: hit}
             }
-            idx = (idx + 1) & mask
+            idx = (hit + 1) & mask
         }
     }
 
@@ -388,22 +390,11 @@ priv HashMapTable: struct<K, V> {
             entry: self.slots.pop_last() ?? break
             h: entry.hash
             pos: next.push(^^entry)
-            ^b: h & mask
-            loop next.trailer_get(b) != U64{0} {
-                b = (b + 1) & mask
-            }
-            next.trailer_set(b, mem.table_word(h, pos))
+            b: next.find_empty_bucket(h & mask, mask)
+            next.trailer_set(b, (U64{h} << U64{32}) | U64{pos + 1})
         }
         self.slots = next.move()
         true
-    }
-
-    priv ensure_room: fn(^self) {
-        cap: self.slots.index_len()
-        if cap == 0 || self.slots.len() >= self.slots.capacity() {
-            target: if cap == 0 { 8 } else { cap * 2 }
-            self.rehash(target)
-        }
     }
 
     // Whether inserting `key` needs no block or its growth's block was
@@ -423,7 +414,7 @@ priv HashMapTable: struct<K, V> {
         loop {
             w: self.slots.trailer_get(scan)
             if w == U64{0} { break }
-            home: mem.table_word_hash(w) & mask
+            home: Int{w >> U64{32}} & mask
             if ((empty - home + cap) & mask) < ((scan - home + cap) & mask) {
                 self.slots.trailer_set(empty, w)
                 empty = scan
@@ -436,8 +427,8 @@ priv HashMapTable: struct<K, V> {
         removed: self.slots.swap_pop(pos)
         if pos < last {
             moved_h: self.slots.with_at<Int>(pos, fn(entry: HashMapEntry<K, V>) -> Int { entry.hash })
-            old_word: mem.table_word(moved_h, last)
-            new_word: mem.table_word(moved_h, pos)
+            old_word: (U64{moved_h} << U64{32}) | U64{last + 1}
+            new_word: (U64{moved_h} << U64{32}) | U64{pos + 1}
             ^b: moved_h & mask
             loop {
                 if self.slots.trailer_get(b) == old_word {
@@ -457,15 +448,26 @@ priv HashMapTable: struct<K, V> {
 
     insert: fn(^self, key: ^^K, value: ^^V) -> V? {
         h: mem.table_hash<K>(key)
+        cap: self.slots.index_len()
+        if cap == 0 {
+            self.rehash(8)
+            pos: self.slots.push(HashMapEntry<K, V>{key: key.move(), value: value.move(), hash: h})
+            self.slots.trailer_set(h & 7, (U64{h} << U64{32}) | U64{pos + 1})
+            return None
+        }
         found: self.probe(key, h)
         if found.entry >= 0 {
             old: self.slots.replace_at(found.entry, HashMapEntry<K, V>{key: key.move(), value: value.move(), hash: h})
             return Val(old.value)
         }
-        self.ensure_room()
-        placed: self.probe(key, h)
+        ^bucket: found.insert_bucket
+        if self.slots.len() >= self.slots.capacity() {
+            self.rehash(cap * 2)
+            mask: self.slots.index_len() - 1
+            bucket = self.slots.find_empty_bucket(h & mask, mask)
+        }
         pos: self.slots.push(HashMapEntry<K, V>{key: key.move(), value: value.move(), hash: h})
-        self.slots.trailer_set(placed.insert_bucket, mem.table_word(h, pos))
+        self.slots.trailer_set(bucket, (U64{h} << U64{32}) | U64{pos + 1})
         None
     }
 
@@ -479,10 +481,25 @@ priv HashMapTable: struct<K, V> {
 
     add_new: fn(^self, key: ^^K, value: ^^V) -> Bool {
         h: mem.table_hash<K>(key)
-        if self.probe(key, h).entry >= 0 {
+        cap: self.slots.index_len()
+        if cap == 0 {
+            self.rehash(8)
+            pos: self.slots.push(HashMapEntry<K, V>{key: key.move(), value: value.move(), hash: h})
+            self.slots.trailer_set(h & 7, (U64{h} << U64{32}) | U64{pos + 1})
+            return true
+        }
+        found: self.probe(key, h)
+        if found.entry >= 0 {
             return false
         }
-        _: self.insert(^^key, ^^value)
+        ^bucket: found.insert_bucket
+        if self.slots.len() >= self.slots.capacity() {
+            self.rehash(cap * 2)
+            mask: self.slots.index_len() - 1
+            bucket = self.slots.find_empty_bucket(h & mask, mask)
+        }
+        pos: self.slots.push(HashMapEntry<K, V>{key: key.move(), value: value.move(), hash: h})
+        self.slots.trailer_set(bucket, (U64{h} << U64{32}) | U64{pos + 1})
         true
     }
 

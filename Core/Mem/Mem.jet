@@ -1052,6 +1052,41 @@ priv TableSlots: struct<E> {
         }
     }
 
+    // Scans the open-addressing trailer from `start` (mod `mask + 1`) for the
+    // first empty bucket (returning `-(bucket + 1)`) or bucket whose upper
+    // 32-bit hash equals `h` (returning `bucket`).
+    scan_hash: fn(self, h: Int, start: Int, mask: Int) -> Int {
+        if self.buf == .Val(buf) {
+            #Unsafe("`start` and every masked index lie in `0..<index_words` inside the trailer") {
+                base: buf.trailer().cast<U64>()
+                ^idx: start
+                loop {
+                    w: __ptr_offset<U64>(base, idx).*
+                    if w == U64{0} { return -(idx + 1) }
+                    if Int{w >> U64{32}} == h { return idx }
+                    idx = (idx + 1) & mask
+                }
+            }
+        }
+        -1
+    }
+
+    // Scans the open-addressing trailer from `start` (mod `mask + 1`) for the
+    // first empty bucket.
+    find_empty_bucket: fn(self, start: Int, mask: Int) -> Int {
+        if self.buf == .Val(buf) {
+            #Unsafe("`start` and every masked index lie in `0..<index_words` inside the trailer") {
+                base: buf.trailer().cast<U64>()
+                ^idx: start
+                loop {
+                    if __ptr_offset<U64>(base, idx).* == U64{0} { return idx }
+                    idx = (idx + 1) & mask
+                }
+            }
+        }
+        0
+    }
+
     clear: fn(^self) {
         n: self.count
         iw: self.index_words
