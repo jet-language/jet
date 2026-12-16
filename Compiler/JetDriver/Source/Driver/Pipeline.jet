@@ -7590,7 +7590,7 @@ priv jet_driver_layer0_eligible: fn(request: JetDriverCompileRequest, preloaded:
     if request.eval_ask != None || request.every_core_body || request.core_seal || request.core_tests != "" || request.rooted_source != "" || request.recheck_verify {
         return false
     }
-    if checked_projection || capture.budget || capture.stop_before_lowering || kg.enabled || request.compiler_events || request.settled_projection != None {
+    if checked_projection || capture.budget || capture.stop_before_lowering || kg.skip.len() > 0 || request.compiler_events || request.settled_projection != None {
         return false
     }
     if preloaded.len() > 0 || request.preloaded.len() > 0 { return false }
@@ -7599,6 +7599,33 @@ priv jet_driver_layer0_eligible: fn(request: JetDriverCompileRequest, preloaded:
     }
     if request.schema_snapshots != None || request.external_gate_entries.len() > 0 { return false }
     true
+}
+
+priv jet_driver_layer0_save_eligible: fn(result: JetDriverCompileResult, capture: JetDriverCheckedProjectionCapture) -> Bool {
+    if capture.inc_check_tainted || !result.complete || result.keep_going_rows.len() > 0 { return false }
+    if jet_driver_has_errors(result.diagnostics) || jet_driver_has_errors(result.advice) { return false }
+    if result.internal_problem != None || result.failed_stage != None || result.soft_stop || result.exit_code != None { return false }
+    if result.comptime_stdout != "" || result.comptime_stderr != "" || result.comptime_debug_trace != "" || result.typed_goals || result.deferred_entries.len() > 0 { return false }
+    loop cr in result.co_root_reports {
+        if jet_driver_has_errors(cr.diagnostics) || jet_driver_has_errors(cr.advice) { return false }
+    }
+    true
+}
+
+priv jet_driver_layer0_drain_inputs: fn(l0_rx: Receiver<JetDriverComptimeInputRecord>, orig_log: Sender<JetDriverComptimeInputRecord>?) -> [JetDriverComptimeInputRecord] {
+    ^l0_inputs: [JetDriverComptimeInputRecord]{}
+    loop {
+        if l0_rx.try_receive() == {
+            .Val(rec) -> {
+                if orig_log == .Val(orig) {
+                    orig.send(JetDriverComptimeInputRecord{path: "{rec.path}", file: "{rec.file}", sha256: "{rec.sha256}", glob: "{rec.glob}"}) !! ()
+                }
+                l0_inputs.push(rec)
+            }
+            .None -> break
+        }
+    }
+    l0_inputs.move()
 }
 
 jet_driver_compile: fn(owned_request: ^^JetDriverCompileRequest) -> JetDriverCompileResult Err! {
@@ -7615,24 +7642,13 @@ jet_driver_compile: fn(owned_request: ^^JetDriverCompileRequest) -> JetDriverCom
             return cached_result
         }
         if request.trace_sink == .Val(sink) { sink.progress("counters.inc.check_miss", 1, -1) }
-        orig_log: request.comptime_input_log.copy()
+        orig_log: replace(^request.comptime_input_log, None)
         { sender: l0_tx, receiver: l0_rx }: channel<JetDriverComptimeInputRecord>()
         request.comptime_input_log = Val(l0_tx)
         result: jet_driver_compile_stages(request, ^preloaded, ^kg, false, ^capture, true)!
-        ^l0_inputs: [JetDriverComptimeInputRecord]{}
-        loop {
-            if l0_rx.try_receive() == {
-                .Val(rec) -> {
-                    if orig_log == .Val(orig) {
-                        orig.send(JetDriverComptimeInputRecord{path: "{rec.path}", file: "{rec.file}", sha256: "{rec.sha256}", glob: "{rec.glob}"}) !! ()
-                    }
-                    l0_inputs.push(rec)
-                }
-                .None -> break
-            }
-        }
+        l0_inputs: jet_driver_layer0_drain_inputs(l0_rx, orig_log)
         request.comptime_input_log = orig_log.move()
-        if !capture.inc_check_tainted && result.complete && result.diagnostics.len() == 0 && result.advice.len() == 0 && result.internal_problem == None && result.failed_stage == None && !result.soft_stop && result.exit_code == None && result.comptime_stdout == "" && result.comptime_stderr == "" && result.comptime_debug_trace == "" && !result.typed_goals && result.deferred_entries.len() == 0 && result.generated_source_files.len() == 0 {
+        if jet_driver_layer0_save_eligible(result, capture) {
             jet_inc_check_try_save(request.incremental_dir, layer0_key, result, l0_inputs)
         }
         return result
@@ -7782,6 +7798,36 @@ jet_driver_compile_keep_going: fn(owned_request: ^^JetDriverCompileRequest, opti
     ^preloaded: compiler_take_rows<JetDriverPreloaded>(^request.preloaded)
     ^kg: jet_driver_keep_going_log(Val(options))
     ^capture: JetDriverCheckedProjectionCapture{}
+    layer0_key: if jet_driver_layer0_eligible(request, preloaded, kg, false, capture) { jet_inc_check_key(request) } else { "" }
+    if layer0_key != "" {
+        if jet_inc_check_try_load(request, layer0_key) == .Val(cached_result) {
+            if request.trace_sink == .Val(sink) { sink.progress("counters.inc.check_hit", 1, -1) }
+            if request.eval_config.native == .Val(session) { jet_eval_native_session_close(session) }
+            jet_driver_trace_released(request.trace_sink)
+            return cached_result
+        }
+        if request.trace_sink == .Val(sink) { sink.progress("counters.inc.check_miss", 1, -1) }
+        orig_log: replace(^request.comptime_input_log, None)
+        { sender: l0_tx, receiver: l0_rx }: channel<JetDriverComptimeInputRecord>()
+        request.comptime_input_log = Val(l0_tx)
+        ^result: jet_driver_compile_stages(request, ^preloaded, ^kg, false, ^capture, true)!
+        l0_inputs: jet_driver_layer0_drain_inputs(l0_rx, orig_log)
+        request.comptime_input_log = orig_log.move()
+        jet_driver_trace_keep_going_begin(request.trace_sink)
+        if result.internal_problem == .Val(problem) {
+            jet_driver_keep_going_row(^kg, "internal", "-", "ICE", problem, "-")
+        }
+        if result.internal_problem == None {
+            result.internal_problem = jet_driver_keep_going_faults(kg)
+        }
+        jet_driver_keep_going_diagnostics(^kg, "final", result.diagnostics)
+        result.keep_going_rows = kg.rows.move()
+        jet_driver_trace_keep_going_end(request.trace_sink, result.keep_going_rows.len())
+        if jet_driver_layer0_save_eligible(result, capture) {
+            jet_inc_check_try_save(request.incremental_dir, layer0_key, result, l0_inputs)
+        }
+        return result
+    }
     ^result: jet_driver_compile_stages(request, ^preloaded, ^kg, false, ^capture)!
     jet_driver_trace_keep_going_begin(request.trace_sink)
     if result.internal_problem == .Val(problem) {

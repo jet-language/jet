@@ -630,7 +630,7 @@ sema_call_method_owner_type: fn(type_table: Interner, type_delta: ^[InternerDelt
 
 // A local declaration's method: its id is the key the graph registered, or
 // the snapshot's table interned (sema_register_item).
-sema_call_method_candidate_from_func: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, func: Func, module_name: String, owner_name: String, owner_type: TypeID, trait_name: String?, type_args: [TypeID], fallback_source_file: String, fallback_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment], program: SemaProgramTables) -> SemaCallMethodCandidate? {
+sema_call_method_candidate_from_func: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, func: Func, module_name: String, owner_name: String, owner_type: TypeID, trait_name: String?, type_args: [TypeID], fallback_source_file: String, fallback_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment], program: SemaProgramTables, caller: Int{-1}, lexical_generic_params: [TGenericParam]{[TGenericParam]{}}) -> SemaCallMethodCandidate? {
     if func.params.len() == 0 || func.params[0].name != NAME_SELF { return None }
     key: symbol_key_text(SymbolKind.Function, module_name, owner_name, ast_over_name_text(program.registration_graph.interner.names, own, func.name))
     symbol: sema_symbol_find(program, key) ?? symbol_none()
@@ -650,7 +650,7 @@ sema_call_method_candidate_from_func: fn(type_delta: ^[InternerDelta], tables: A
     generic_substitutions: sema_inference_bindings_for_type_args(generic_params, type_args)
     if func.type_params.len() > 0 && type_args.len() > 0 {
         if type_args.len() != func.type_params.len() { return None }
-        signature = sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, signature, generic_substitutions)
+        signature = sema_projection_substitute_and_normalize(^type_delta, program.registration_graph, caller, signature, generic_substitutions, lexical_generic_params)
     }
 
     mangled: trait_name == None
@@ -680,9 +680,9 @@ sema_call_method_candidate_from_func: fn(type_delta: ^[InternerDelta], tables: A
     }
 }
 
-sema_call_append_local_methods: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, output: ^[SemaCallMethodCandidate], methods: [Func], module_name: String, owner_name: String, owner_type: TypeID, trait_name: String?, type_args: [TypeID], fallback_source_file: String, fallback_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment], program: SemaProgramTables) {
+sema_call_append_local_methods: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, output: ^[SemaCallMethodCandidate], methods: [Func], module_name: String, owner_name: String, owner_type: TypeID, trait_name: String?, type_args: [TypeID], fallback_source_file: String, fallback_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment], program: SemaProgramTables, caller: Int{-1}, lexical_generic_params: [TGenericParam]{[TGenericParam]{}}) {
     loop method in methods {
-        if sema_call_method_candidate_from_func(^type_delta, tables, own, method, module_name, owner_name, owner_type, trait_name, type_args, fallback_source_file, fallback_origin, source_segments, program) == .Val(candidate_value) {
+        if sema_call_method_candidate_from_func(^type_delta, tables, own, method, module_name, owner_name, owner_type, trait_name, type_args, fallback_source_file, fallback_origin, source_segments, program, caller, lexical_generic_params) == .Val(candidate_value) {
             output.push(candidate_value)
         }
     }
@@ -690,21 +690,22 @@ sema_call_append_local_methods: fn(type_delta: ^[InternerDelta], tables: ASTTabl
 
 sema_call_local_method_candidates: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, method: String, owner_type_args: [TypeID], type_args: [TypeID]) -> [SemaCallMethodCandidate] {
     module_name: sema_scope_environment_module_text(environment, program)
+    local_caller: sema_type_module_row(program.registration_graph, environment.module_identity)
     ^candidates: [SemaCallMethodCandidate]{}
     seg_guard: environment.source_segments.guard_read()
     loop declaration_index in 0..<environment.declarations.len() {
         if environment.declarations[declaration_index].item == {
             .Struct(value) -> {
                 owner_type: sema_call_method_owner_type(program.registration_graph.interner, ^type_delta, ast_over_name_text(program.registration_graph.interner.names, own, value.name), owner_type_args)
-                sema_call_append_local_methods(^type_delta, tables, own, ^candidates, value.methods, module_name, ast_over_name_text(program.registration_graph.interner.names, own, value.name), owner_type, None, type_args, environment.source_file, environment.source_origin, seg_guard.value, program)
+                sema_call_append_local_methods(^type_delta, tables, own, ^candidates, value.methods, module_name, ast_over_name_text(program.registration_graph.interner.names, own, value.name), owner_type, None, type_args, environment.source_file, environment.source_origin, seg_guard.value, program, local_caller, environment.generic_params)
             }
             .Enum(value) -> {
                 owner_type: sema_call_method_owner_type(program.registration_graph.interner, ^type_delta, ast_over_name_text(program.registration_graph.interner.names, own, value.name), owner_type_args)
-                sema_call_append_local_methods(^type_delta, tables, own, ^candidates, value.methods, module_name, ast_over_name_text(program.registration_graph.interner.names, own, value.name), owner_type, None, type_args, environment.source_file, environment.source_origin, seg_guard.value, program)
+                sema_call_append_local_methods(^type_delta, tables, own, ^candidates, value.methods, module_name, ast_over_name_text(program.registration_graph.interner.names, own, value.name), owner_type, None, type_args, environment.source_file, environment.source_origin, seg_guard.value, program, local_caller, environment.generic_params)
             }
             .Impl(value) -> {
                 owner_type: sema_call_method_owner_type(program.registration_graph.interner, ^type_delta, ast_over_name_text(program.registration_graph.interner.names, own, value.type_name), owner_type_args)
-                sema_call_append_local_methods(^type_delta, tables, own, ^candidates, value.methods, module_name, ast_over_name_text(program.registration_graph.interner.names, own, value.type_name), owner_type, (if value.trait_name != name_empty() { Val(ast_over_name_text(program.registration_graph.interner.names, own, value.trait_name)) } else { None }), type_args, environment.source_file, environment.source_origin, seg_guard.value, program)
+                sema_call_append_local_methods(^type_delta, tables, own, ^candidates, value.methods, module_name, ast_over_name_text(program.registration_graph.interner.names, own, value.type_name), owner_type, (if value.trait_name != name_empty() { Val(ast_over_name_text(program.registration_graph.interner.names, own, value.trait_name)) } else { None }), type_args, environment.source_file, environment.source_origin, seg_guard.value, program, local_caller, environment.generic_params)
             }
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
@@ -790,10 +791,10 @@ sema_call_method_candidate_ready: fn(type_table: Interner, type_delta: [Interner
     true
 }
 
-sema_call_method_candidate_with_inference: fn(type_table: Interner, type_delta: ^[InternerDelta], candidate: SemaCallMethodCandidate, result: SemaInferenceResult) -> SemaCallMethodCandidate? {
+sema_call_method_candidate_with_inference: fn(graph: SemaRegistrationGraph, type_delta: ^[InternerDelta], caller: Int, lexical_generic_params: [TGenericParam], candidate: SemaCallMethodCandidate, result: SemaInferenceResult) -> SemaCallMethodCandidate? {
     if !result.complete { return None }
     ^specialized: candidate
-    specialized.signature = sema_inference_substitute_type_bindings(type_table, ^type_delta, candidate.signature, result.substitutions)
+    specialized.signature = sema_projection_substitute_and_normalize(^type_delta, graph, caller, candidate.signature, result.substitutions, lexical_generic_params)
     specialized.type_args = result.type_args.copy()
     specialized.generic_substitutions = result.substitutions.copy()
     specialized.generic_evidence = result.evidence.copy()
@@ -808,7 +809,7 @@ sema_call_infer_method_candidate_from_types: fn(type_delta: ^[InternerDelta], ca
     caller_package: program.registration_graph.package_identity
     ^context: sema_inference_context(caller_module, caller_package, candidate.generic_params, environment.generic_params, expected)
     result: sema_infer_callable(^type_delta, program.registration_graph, ^context, parameter_types, return_type, arg_types, candidate.type_args, span, ^diagnostics) ?? return None
-    sema_call_method_candidate_with_inference(program.registration_graph.interner, ^type_delta, candidate, result)
+    sema_call_method_candidate_with_inference(program.registration_graph, ^type_delta, sema_type_module_row(program.registration_graph, caller_module), environment.generic_params, candidate, result)
 }
 
 sema_call_collect_method_inference_facts: fn(type_delta: ^[InternerDelta], tables: ASTTables, candidate: SemaCallMethodCandidate, receiver_value: TExpr, params: [SemaCallParam], binding: SemaCallBinding, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaCallInferenceFacts {
@@ -865,7 +866,7 @@ sema_call_lambda_open_returns: fn(type_delta: ^[InternerDelta], tables: ASTTable
         if slot < 0 || slot >= params.len() || !(ast_over_expr_kind(tables, check.tables_own, args[index].expr) == .Lambda) || sema_call_lambda_params_written(tables, check.tables_own, args[index].expr) { skip }
         declared: sema_call_parameter_type(program.registration_graph.interner, type_delta, params[slot])
         if type_is_none(declared) { skip }
-        required: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, declared, bindings)
+        required: sema_projection_substitute_and_normalize(^type_delta, program.registration_graph, sema_type_module_row(program.registration_graph, caller_module), declared, bindings, environment.generic_params)
         if types_view(program.registration_graph.interner, type_delta, required) == .Fn(required_params, required_ret, bound, _, _, _) {
             ret: required_ret
             if type_is_none(ret) { skip }

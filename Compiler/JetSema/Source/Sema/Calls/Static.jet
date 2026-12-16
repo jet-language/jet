@@ -301,7 +301,7 @@ sema_call_static_function_target: fn(type_delta: ^[InternerDelta], symbol: Symbo
     }
     ^context: sema_inference_context(environment.module_identity, environment.package_identity, generic_params, environment.generic_params, type_none())
     result: sema_infer_validate_explicit(^type_delta, program.registration_graph, ^context, type_args, span, ^check.diagnostics) ?? return None
-    specialized: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, signature, result.substitutions)
+    specialized: sema_projection_substitute_and_normalize(^type_delta, program.registration_graph, sema_type_module_row(program.registration_graph, environment.module_identity), signature, result.substitutions, environment.generic_params)
     Val(SemaCallDirectTarget{symbol: symbol.copy(), signature: specialized, type_args: result.type_args.copy(), generic_params: generic_params.copy(), generic_substitutions: result.substitutions.copy(), generic_evidence: result.evidence.copy()})
 }
 
@@ -489,7 +489,8 @@ sema_call_static_append_registered: fn(type_delta: ^[InternerDelta], tables: AST
     if function.impl_conditions.len() > 0 {
         sema_expr_impl_conditions_check(^type_delta, graph, function, resolved_owner.substitutions, environment.generic_params, span, ^check.diagnostics)
     }
-    owner_type: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, nominal.ty, resolved_owner.substitutions)
+    static_caller: sema_type_module_row(graph, environment.module_identity)
+    owner_type: sema_projection_substitute_and_normalize(^type_delta, graph, static_caller, nominal.ty, resolved_owner.substitutions, environment.generic_params)
     if (owner_name == "Tally" || owner_name == "Set") && types_view(program.registration_graph.interner, type_delta, owner_type) == .Apply(_, elem_args) {
         if elem_args.len() == 1 && !sema_type_hashable(^type_delta, tables, check.tables_own, environment, program, elem_args[0]) {
             element_name: type_name(types_syntax(program.registration_graph.interner, type_delta, elem_args[0]))
@@ -515,7 +516,7 @@ sema_call_static_append_registered: fn(type_delta: ^[InternerDelta], tables: AST
             }
         }
     }
-    substituted_sig: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, target.signature, resolved_owner.substitutions)
+    substituted_sig: sema_projection_substitute_and_normalize(^type_delta, graph, static_caller, target.signature, resolved_owner.substitutions, environment.generic_params)
     target.signature = if owner_name == "Map" && module_is_core(owner_module) && environment.module_identity != owner_module { sema_type_canonicalize_core_map(program.registration_graph.interner, ^type_delta, substituted_sig) } else { substituted_sig }
     reference: TMethodRef{symbol: function.symbol.id, name: function.symbol.name.copy(), mangled: true, trait_owner: None, operator_identity: None}
     output.push(SemaStaticMethodTarget{owner_name: owner_name.copy(), owner_type: owner_type, method: reference, target: target, function: Val(function.declaration.copy())})
@@ -645,8 +646,9 @@ sema_call_static_local_target: fn(type_delta: ^[InternerDelta], tables: ASTTable
     fn_bound_module: sema_definition_module_id(program.registration_graph, function.definition_module, environment.module_identity)
     ^target: sema_call_static_function_target(^type_delta, method_symbol, signature, sema_inference_type_params(program.registration_graph.interner.names, function.type_params, fn_bound_module), type_args, program, environment, ^check, span) ?? return None
     owner_result: sema_call_static_owner_resolution(^type_delta, tables, sema_call_static_unshadowed_params(^^owner_params, target.generic_params, owner_type_args), target.generic_params, owner_type_args, target.signature, args, expected, program, environment, ^check, span) ?? return None
-    owner_type: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, declared_owner, owner_result.substitutions)
-    target.signature = sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, target.signature, owner_result.substitutions)
+    local_caller: sema_type_module_row(program.registration_graph, environment.module_identity)
+    owner_type: sema_projection_substitute_and_normalize(^type_delta, program.registration_graph, local_caller, declared_owner, owner_result.substitutions, environment.generic_params)
+    target.signature = sema_projection_substitute_and_normalize(^type_delta, program.registration_graph, local_caller, target.signature, owner_result.substitutions, environment.generic_params)
     reference: TMethodRef{symbol: method_symbol.id.copy(), name: sema_name_text(program, check.context, function.name), mangled: true, trait_owner: None, operator_identity: None}
     Val(SemaStaticMethodTarget{owner_name: owner_name.copy(), owner_type: owner_type, method: reference, target: target, function: Val(function.copy())})
 }

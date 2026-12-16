@@ -363,14 +363,15 @@ sema_expr_operator_nominal_candidates: fn(type_delta: ^[InternerDelta], graph: S
     if !owner_inference.complete || !owner_inference.compatible {
         return
     }
-    owner_type: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, nominal.ty, owner_inference.substitutions)
+    op_caller: sema_type_module_row(graph, caller_module)
+    owner_type: sema_projection_substitute_and_normalize(^type_delta, graph, op_caller, nominal.ty, owner_inference.substitutions, environment.generic_params)
     reader_type: sema_expr_operator_reader_type(^type_delta, graph, nominal.ty, owner_module, nominal.generic_params, [SemaRegistrationGenericParam]{})
-    receiver_owner: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, reader_type, owner_inference.substitutions)
+    receiver_owner: sema_projection_substitute_and_normalize(^type_delta, graph, op_caller, reader_type, owner_inference.substitutions, environment.generic_params)
     // An impl with no authored right-hand type takes the owner itself as the
     // receiver spells it: a canonical receiver (`core.math.Point2<Float,
     // World>`) meets the owner resolved in its module, like an authored
     // `Delta2<T, Space>`.
-    self_rhs: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, inference_ty, owner_inference.substitutions)
+    self_rhs: sema_projection_substitute_and_normalize(^type_delta, graph, op_caller, inference_ty, owner_inference.substitutions, environment.generic_params)
     // Only this module's impls declaring `trait_name` can pass
     // sema_expr_operator_nominal_impl_candidates: with the registration
     // index built they are read from the trait-name rows (module/row order,
@@ -409,7 +410,7 @@ sema_expr_operator_nominal_impl_candidates: fn(type_delta: ^[InternerDelta], gra
     ^qualified_rhs: self_rhs
     if !type_is_none(implementation.operator_rhs) {
         resolved_rhs: sema_type_resolve_declared(^type_delta, graph, implementation.operator_rhs, implementation.source_module_identity)
-        qualified_rhs = sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, resolved_rhs, substitutions)
+        qualified_rhs = sema_projection_substitute_and_normalize(^type_delta, graph, sema_type_module_row(graph, caller_module), resolved_rhs, substitutions, environment.generic_params)
     }
     if !sema_expr_operator_rhs_matches(program.registration_graph.interner, type_delta, qualified_rhs, rhs_type) {
         return
@@ -452,7 +453,7 @@ sema_expr_operator_block_methods: fn(type_delta: ^[InternerDelta], graph: SemaRe
     // impl rows, with the owner's parameters kept.
     operator_rhs_id: if block.operator_rhs == .Val(written) { types_intern_syntax(graph.interner, ^type_delta, written) } else { type_none() }
     member_type: sema_type_resolve_member_type(^type_delta, graph, nominal, type_or(operator_rhs_id, nominal.ty))
-    block_rhs: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, member_type, substitutions)
+    block_rhs: sema_projection_substitute_and_normalize(^type_delta, graph, sema_type_module_row(graph, caller_module), member_type, substitutions, environment.generic_params)
     if !sema_expr_operator_rhs_matches(program.registration_graph.interner, type_delta, block_rhs, rhs_type) {
         return
     }
@@ -517,7 +518,7 @@ sema_expr_operator_function_candidate: fn(type_delta: ^[InternerDelta], graph: S
         return
     }
     reader: sema_expr_operator_reader_type(^type_delta, graph, function.signature, signature_module, owner_generics, function.generic_params)
-    specialized: if substitutions == .Val(bindings) { sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, reader, bindings) } else { reader }
+    specialized: if substitutions == .Val(bindings) { sema_projection_substitute_and_normalize(^type_delta, graph, sema_type_module_row(graph, caller_module), reader, bindings, environment.generic_params) } else { reader }
     candidate: sema_expr_operator_candidate_from_function(^type_delta, function, specialized, program.registration_graph, owner_type, receiver_owner, trait_symbol, trait_name, method, rhs, span, caller_module, caller_package, environment.generic_params, ^diagnostics) ?? return
     loop existing in candidates {
         if existing.candidate.method.symbol == candidate.method.symbol && existing.candidate.method.operator_identity == candidate.method.operator_identity {

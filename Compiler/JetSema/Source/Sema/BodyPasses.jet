@@ -488,10 +488,10 @@ priv SemaStreamSharedInputs: struct {
     args: SemaStreamFinishArgs,
 }
 
-priv sema_body_part_init: fn(shared_prog: Shared<SemaBodyProgramShared>, type_delta: ^[InternerDelta], light: SemaScopeTable, module_index: Int) -> {part: SemaBodyPart, apart: Bool} {
+priv sema_body_part_init: fn(shared_prog: Shared<SemaBodyProgramShared>, type_delta: ^[InternerDelta], light: SemaScopeTable, module_index_value: Int) -> {part: SemaBodyPart, apart: Bool} {
     prog_guard: shared_prog.guard_read()
     part: SemaBodyPart{scopes: sema_scope_light_copy(prog_guard.value.program.registration_graph.interner, ^type_delta, light), bodies: [SemaClaimedBody]{}}
-    apart: sema_check_body_demand_apart(prog_guard.value.program, module_index)
+    apart: sema_check_body_demand_apart(prog_guard.value.program, module_index_value)
     {part: part.move(), apart: apart}
 }
 
@@ -567,11 +567,11 @@ sema_check_body_item: fn(shared_env: Shared<SemaScopeEnvironment>, shared_prog: 
 // captures each Core function's check with its demand (CoreBodies.jet), or
 // when capturing a user module for the opt-in incremental cache.
 // Elsewhere the threads record it in the graph's shared rows.
-sema_check_body_demand_apart: fn(program: SemaProgramTables, module_index: Int{-1}) -> Bool {
+sema_check_body_demand_apart: fn(program: SemaProgramTables, module_index_value: Int{-1}) -> Bool {
     graph: program.registration_graph
     if graph.core_seal { return true }
-    if module_index >= 0 {
-        return module_index < graph.inc_capture_modules.len() && graph.inc_capture_modules[module_index]
+    if module_index_value >= 0 {
+        return module_index_value < graph.inc_capture_modules.len() && graph.inc_capture_modules[module_index_value]
     }
     loop flag in graph.inc_capture_modules {
         if flag { return true }
@@ -704,10 +704,10 @@ sema_check_body_stream_threads: fn(tokens: SemaStreamTokens, notes: Sender<SemaS
     held + sema_check_body_stream_take(tokens, wanted - held)
 }
 
-priv sema_check_stream_demand_apart: fn(shared: Shared<SemaStreamSharedInputs>, module_index: Int) -> Bool {
+priv sema_check_stream_demand_apart: fn(shared: Shared<SemaStreamSharedInputs>, module_index_value: Int) -> Bool {
     stream_guard: shared.guard_read()
     prog_guard: stream_guard.value.program_shared.guard_read()
-    sema_check_body_demand_apart(prog_guard.value.program, module_index)
+    sema_check_body_demand_apart(prog_guard.value.program, module_index_value)
 }
 
 priv sema_check_stream_module_prep_shared: fn(type_delta: ^[InternerDelta], shared: Shared<SemaStreamSharedInputs>, module_index_value: Int, tops: Int, view_jobs: [Int]?, kind: SemaWaveKind) -> {prep: SemaStreamModulePrep, services: SemaHostServices, program_shared: Shared<SemaBodyProgramShared>} {
@@ -1465,9 +1465,7 @@ sema_check_body_stream: fn(type_delta: ^[InternerDelta], pass: ^SemaCheckPass, h
         started: slot_starts.pop() ?? None
         ^inc_body: SemaCoreBodies?{None}
         if parallel_finish && row.can_finish && row.module_index >= 0 && row.module_index < core_cache.inc_bodies.len() {
-            if core_cache.inc_bodies[row.module_index] == .Val(file) {
-                inc_body = Val(file.copy())
-            }
+            inc_body = replace(^core_cache.inc_bodies[row.module_index], None)
         }
         waiting.push(SemaStreamModuleWork{slot: scanned.len(), module_index: row.module_index, jobs: row.jobs.move(), order: row.order.move(), tops: row.tops, top_work: row.top_work, body_work: row.body_work, job_count: row.job_count, fanout: 0, can_finish: row.can_finish, view_jobs: view, started: started, inc_body: inc_body.move()})
     }

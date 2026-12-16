@@ -510,10 +510,10 @@ sema_call_direct_target_generic_ready: fn(type_table: Interner, type_delta: [Int
     true
 }
 
-sema_call_direct_target_with_inference: fn(type_table: Interner, type_delta: ^[InternerDelta], target: SemaCallDirectTarget, result: SemaInferenceResult) -> SemaCallDirectTarget? {
+sema_call_direct_target_with_inference: fn(graph: SemaRegistrationGraph, type_delta: ^[InternerDelta], caller: Int, lexical_generic_params: [TGenericParam], target: SemaCallDirectTarget, result: SemaInferenceResult) -> SemaCallDirectTarget? {
     if !result.complete { return None }
     ^specialized: target
-    specialized.signature = sema_inference_substitute_type_bindings(type_table, ^type_delta, target.signature, result.substitutions)
+    specialized.signature = sema_projection_substitute_and_normalize(^type_delta, graph, caller, target.signature, result.substitutions, lexical_generic_params)
     specialized.type_args = result.type_args.copy()
     specialized.generic_substitutions = result.substitutions.copy()
     specialized.generic_evidence = result.evidence.copy()
@@ -528,7 +528,7 @@ sema_call_infer_direct_target_from_types: fn(type_delta: ^[InternerDelta], targe
     caller_package: program.registration_graph.package_identity
     ^context: sema_inference_context(caller_module, caller_package, target.generic_params, environment.generic_params, expected)
     result: sema_infer_callable(^type_delta, program.registration_graph, ^context, parameter_types, return_type, arg_types, target.type_args, span, ^diagnostics) ?? return None
-    sema_call_direct_target_with_inference(program.registration_graph.interner, ^type_delta, target, result)
+    sema_call_direct_target_with_inference(program.registration_graph, ^type_delta, sema_type_module_row(program.registration_graph, caller_module), environment.generic_params, target, result)
 }
 
 sema_call_direct_target_from_registration: fn(type_delta: ^[InternerDelta], function: SemaRegistrationFunction, graph: SemaRegistrationGraph, caller_module_identity: ModuleID, caller_package_identity: String, lexical_generic_params: [TGenericParam], type_args: [TypeID], span: Span, diagnostics: ^[Diagnostic]) -> SemaCallDirectTarget? {
@@ -552,7 +552,7 @@ sema_call_direct_target_from_registration: fn(type_delta: ^[InternerDelta], func
     }
     ^context: sema_inference_context(caller_module_identity, caller_package_identity, generic_params, lexical_generic_params, type_none())
     result: sema_infer_validate_explicit(^type_delta, graph, ^context, type_args, span, ^diagnostics) ?? return None
-    signature: sema_inference_substitute_type_bindings(graph.interner, ^type_delta, function.signature, result.substitutions)
+    signature: sema_projection_substitute_and_normalize(^type_delta, graph, sema_type_module_row(graph, caller_module_identity), function.signature, result.substitutions, lexical_generic_params)
     SemaCallDirectTarget{symbol: function.symbol.copy(), signature: signature, type_args: result.type_args.copy(), generic_params: generic_params, generic_substitutions: result.substitutions.copy(), generic_evidence: result.evidence.copy()}
 }
 
@@ -573,7 +573,7 @@ sema_call_method_candidate_from_registration: fn(type_delta: ^[InternerDelta], s
     }
     ^context: sema_inference_context(caller_module_identity, caller_package_identity, generic_params, lexical_generic_params, type_none())
     result: sema_infer_validate_explicit(^type_delta, graph, ^context, type_args, span, ^diagnostics) ?? return None
-    substituted: sema_inference_substitute_type_bindings(graph.interner, ^type_delta, signature, result.substitutions)
+    substituted: sema_projection_substitute_and_normalize(^type_delta, graph, sema_type_module_row(graph, caller_module_identity), signature, result.substitutions, lexical_generic_params)
     SemaCallMethodCandidate{method: method.copy(), signature: substituted, receiver_type: receiver_type, receiver_convention: receiver_convention, receiver_offset: receiver_offset, type_args: result.type_args.copy(), generic_params: generic_params, generic_substitutions: result.substitutions.copy(), generic_evidence: result.evidence.copy()}
 }
 

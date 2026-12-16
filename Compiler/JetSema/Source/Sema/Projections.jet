@@ -382,7 +382,8 @@ priv sema_projection_builtin_scalar_assoc: fn(type_table: Interner, type_delta: 
 // nominal (`MapIter<Count, Int>`), paired with the nominal's generic param names.
 priv sema_projection_owner_bindings: fn(type_table: Interner, type_delta: [InternerDelta], nominal: SemaRegistrationNominal, owner_ty: TypeID) -> [SemaInferenceBinding] {
     ^bindings: [SemaInferenceBinding]{}
-    if types_view(type_table, type_delta, owner_ty) == .Apply(_, args) {
+    unwrapped: sema_expr_unwrap_tag(type_table, type_delta, owner_ty)
+    if types_view(type_table, type_delta, unwrapped) == .Apply(_, args) {
         if args.len() == nominal.generic_params.len() {
             loop index in 0..<args.len() {
                 bindings.push(SemaInferenceBinding{name: "{nominal.generic_params[index].name}", ty: args[index], source: "owner type argument"})
@@ -392,7 +393,7 @@ priv sema_projection_owner_bindings: fn(type_table: Interner, type_delta: [Inter
     bindings
 }
 
-priv sema_projection_lookup_concrete_nominal: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, caller: Int, nominal: SemaRegistrationNominal, owner_ty: TypeID, member: String, depth: Int) -> SemaProjectionLookup {
+priv sema_projection_lookup_concrete_nominal: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, caller: Int, nominal: SemaRegistrationNominal, owner_ty: TypeID, member: String, depth: Int, lexical_generic_params: [TGenericParam]{[TGenericParam]{}}) -> SemaProjectionLookup {
     owner_bindings: sema_projection_owner_bindings(graph.interner, type_delta, nominal, owner_ty)
     owner_generics: [loop param in nominal.generic_params { TGenericParam{name: "{param.name}", bounds: [SymbolID]{}} }]
     ^found_traits: [SymbolID]{}
@@ -457,7 +458,7 @@ priv sema_projection_lookup_concrete_nominal: fn(type_delta: ^[InternerDelta], g
             }
             if type_is_none(resolved_id) { skip }
             if owner_bindings.len() > 0 {
-                resolved_id = sema_projection_substitute_and_normalize(^type_delta, graph, caller, resolved_id, owner_bindings, [TGenericParam]{}, depth + 1)
+                resolved_id = sema_projection_substitute_and_normalize(^type_delta, graph, caller, resolved_id, owner_bindings, lexical_generic_params, depth + 1)
             }
             found_traits.push(trait_id)
             found_names.push(trait_name)
@@ -514,7 +515,7 @@ priv sema_projection_lookup_concrete_nominal: fn(type_delta: ^[InternerDelta], g
             }
             if type_is_none(resolved_id) { skip }
             if owner_bindings.len() > 0 {
-                resolved_id = sema_projection_substitute_and_normalize(^type_delta, graph, caller, resolved_id, owner_bindings, [TGenericParam]{}, depth + 1)
+                resolved_id = sema_projection_substitute_and_normalize(^type_delta, graph, caller, resolved_id, owner_bindings, lexical_generic_params, depth + 1)
             }
             found_traits.push(trait_id)
             found_names.push(trait_name)
@@ -533,7 +534,7 @@ priv sema_projection_lookup_concrete_nominal: fn(type_delta: ^[InternerDelta], g
 // `MapIter<Counter, Int>`, etc.). Reuses impl rows, inline trait blocks,
 // inferred failure associated types (`Iterator.Error`), and generic owner
 // substitution. Deduplicates by declaring trait identity and detects ambiguity.
-sema_projection_lookup_concrete: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, caller: Int, owner_ty: TypeID, member: String, depth: Int) -> SemaProjectionLookup {
+sema_projection_lookup_concrete: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, caller: Int, owner_ty: TypeID, member: String, depth: Int, lexical_generic_params: [TGenericParam]{[TGenericParam]{}}) -> SemaProjectionLookup {
     if depth > SEMA_PROJECTION_MAX_DEPTH { return SemaProjectionLookup.Missing }
     scalar_assoc: sema_projection_builtin_scalar_assoc(graph.interner, type_delta, owner_ty, member)
     if !type_is_none(scalar_assoc) {
@@ -542,7 +543,7 @@ sema_projection_lookup_concrete: fn(type_delta: ^[InternerDelta], graph: SemaReg
         return SemaProjectionLookup.Resolved{ty: scalar_assoc, trait_id: tid, trait_name: "Add"}
     }
     nominal_row: sema_type_resolve_nominal_row_at(^type_delta, graph, owner_ty, caller) ?? return SemaProjectionLookup.Missing
-    sema_projection_lookup_concrete_nominal(^type_delta, graph, caller, graph.modules[nominal_row.module_index].nominals[nominal_row.row], owner_ty, member, depth)
+    sema_projection_lookup_concrete_nominal(^type_delta, graph, caller, graph.modules[nominal_row.module_index].nominals[nominal_row.row], owner_ty, member, depth, lexical_generic_params)
 }
 
 // Normalizes one dotted projection path `name` (such as `S.Item`, `S.Item.Rhs`,
@@ -569,7 +570,7 @@ sema_projection_resolve_path: fn(type_delta: ^[InternerDelta], graph: SemaRegist
             }
             cur_rank: sema_projection_term_rank(graph.interner, type_delta, current, generic_params)
             if cur_rank == 0 {
-                concrete: sema_projection_lookup_concrete(^type_delta, graph, caller, current, member, depth + 1)
+                concrete: sema_projection_lookup_concrete(^type_delta, graph, caller, current, member, depth + 1, generic_params)
                 if concrete == {
                     .Resolved(ty, _, _) -> {
                         current = ty
@@ -619,7 +620,7 @@ sema_projection_resolve_path: fn(type_delta: ^[InternerDelta], graph: SemaRegist
             ^prefix_text: prefix
             loop idx in split_at..<segments.len() {
                 member: segments[idx]
-                concrete: sema_projection_lookup_concrete(^type_delta, graph, caller, current, member, depth + 1)
+                concrete: sema_projection_lookup_concrete(^type_delta, graph, caller, current, member, depth + 1, generic_params)
                 if concrete == {
                     .Resolved(ty, _, _) -> {
                         current = ty
@@ -810,7 +811,7 @@ sema_projection_substitute_and_normalize: fn(type_delta: ^[InternerDelta], graph
                         proj_ty: types_make(graph.interner, ^type_delta, TypeView.Named{name: "{proj_name}"})
                         current = sema_projection_normalize_named(^type_delta, graph, caller, proj_name, proj_ty, lexical_generic_params)
                     } else {
-                        looked: sema_projection_lookup_concrete(^type_delta, graph, caller, current, member, depth + 1)
+                        looked: sema_projection_lookup_concrete(^type_delta, graph, caller, current, member, depth + 1, lexical_generic_params)
                         if looked == .Resolved(next_ty, _, _) {
                             current = sema_type_resolve_declared_recursive(^type_delta, graph, next_ty, caller, lexical_generic_params)
                         } else {
@@ -893,6 +894,11 @@ sema_projection_substitute_and_normalize: fn(type_delta: ^[InternerDelta], graph
         }
         .Int | .Float | .Bool | .String | .Char | .Never | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> ty
     }
+}
+
+sema_projection_substitute_type: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, caller: Int, ty: TypeID, names: [String], actuals: [TypeID], lexical_generic_params: [TGenericParam]) -> TypeID {
+    bindings: [loop index in 0..<names.len() if index < actuals.len() { SemaInferenceBinding{name: "{names[index]}", ty: actuals[index], source: "specialization"} }]
+    sema_projection_substitute_and_normalize(^type_delta, graph, caller, ty, bindings, lexical_generic_params)
 }
 
 // Rewrites dotted projection roots (`S.Item` -> `S#callee.Item`) when

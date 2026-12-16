@@ -546,7 +546,7 @@ SemaStructFieldFact: struct {
 sema_expression_struct_field_fact: fn(type_delta: ^[InternerDelta], field: Field, owner: Symbol, names: [String], args: [TypeID], environment: SemaScopeEnvironment, program: SemaProgramTables, context: ^SemaCheckContext) -> SemaStructFieldFact {
     ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, field.ty)
     owner_type: sema_expression_field_owner_type(^type_delta, environment, program, owner.module_identity, ty_id, names)
-    field_ty: sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, owner_type, names, args)
+    field_ty: sema_projection_substitute_type(^type_delta, program.registration_graph, sema_type_module_row(program.registration_graph, environment.module_identity), owner_type, names, args, environment.generic_params)
     owner_key: sema_program_symbol_key(program, owner.id)
     field_id: sema_symbol_id(program, ^context, SymbolKind.Field, sema_scope_module_text(environment, program, owner.module_identity), owner_key, sema_name_text(program, context, field.name))
     symbol: Symbol{id: field_id, kind: SymbolKind.Field, name: sema_name_text(program, context, field.name), module_identity: owner.module_identity, owner: Val(owner_key), span: field.name_span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, field_ty)), visibility: if field.is_pub { 2 } else if field.is_package_pub { 1 } else { 0 }}
@@ -665,7 +665,7 @@ sema_expression_struct_field_inferred: fn(type_delta: ^[InternerDelta], tables: 
     names: [loop parameter in type_params { parameter.name }]
     ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, field.ty)
     owner_type: sema_expression_field_owner_type(^type_delta, environment, program, owner.module_identity, ty_id, [loop _n in names { sema_name_text(program, check.context, _n) }])
-    declared: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, owner_type, bindings)
+    declared: sema_projection_substitute_and_normalize(^type_delta, program.registration_graph, sema_type_module_row(program.registration_graph, environment.module_identity), owner_type, bindings, environment.generic_params)
     open: [loop parameter in type_params if sema_inference_binding_at(bindings, sema_name_text(program, check.context, parameter.name)) == None && sema_inference_type_mentions_param(program.registration_graph.interner, type_delta, declared, sema_name_text(program, check.context, parameter.name)) { parameter.copy() }]
     if open.len() == 0 {
         name_texts: [loop _n in names { sema_name_text(program, check.context, _n) }]
@@ -1539,7 +1539,7 @@ sema_expression_enum_literal: fn(type_delta: ^[InternerDelta], tables: ASTTables
             }
             generic_name_texts: [loop _n in generic_names { sema_name_text(program, check.context, _n) }]
             owner_type: sema_expression_field_owner_type(^type_delta, environment, program, owner.module_identity, raw_ty, generic_name_texts)
-            field_ty: sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, owner_type, generic_name_texts, generic_args)
+            field_ty: sema_projection_substitute_type(^type_delta, program.registration_graph, sema_type_module_row(program.registration_graph, environment.module_identity), owner_type, generic_name_texts, generic_args, environment.generic_params)
             sema_copy_site_check_field(^type_delta, tables, payload_expr, "the variant payload", program, environment, ^check)
             diagnostic_start: check.diagnostics.len()
             checked_value: sema_check_expression(^type_delta, tables, payload_expr, field_ty, program, environment, ^check)
@@ -1610,7 +1610,7 @@ sema_expression_enum_literal: fn(type_delta: ^[InternerDelta], tables: ASTTables
             generic_name_texts2: [loop _n in generic_names { sema_name_text(program, check.context, _n) }]
             ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
             owner_type2: sema_expression_field_owner_type(^type_delta, environment, program, owner.module_identity, ty_id, generic_name_texts2)
-            payload_ty: sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, owner_type2, generic_name_texts2, generic_args)
+            payload_ty: sema_projection_substitute_type(^type_delta, program.registration_graph, sema_type_module_row(program.registration_graph, environment.module_identity), owner_type2, generic_name_texts2, generic_args, environment.generic_params)
             sema_copy_site_check_field(^type_delta, tables, payload_expr, "the variant payload", program, environment, ^check)
             diagnostic_start: check.diagnostics.len()
             checked: sema_check_expression(^type_delta, tables, payload_expr, payload_ty, program, environment, ^check) ?? {
@@ -1671,7 +1671,7 @@ sema_expression_enum_literal: fn(type_delta: ^[InternerDelta], tables: ASTTables
                 generic_name_texts3: [loop _n in generic_names { sema_name_text(program, check.context, _n) }]
                 ty_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, fields[found].ty)
                 owner_type3: sema_expression_field_owner_type(^type_delta, environment, program, owner.module_identity, ty_id2, generic_name_texts3)
-                field_ty: sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, owner_type3, generic_name_texts3, generic_args)
+                field_ty: sema_projection_substitute_type(^type_delta, program.registration_graph, sema_type_module_row(program.registration_graph, environment.module_identity), owner_type3, generic_name_texts3, generic_args, environment.generic_params)
                 sema_copy_site_check_field(^type_delta, tables, payload_expr, "the variant payload", program, environment, ^check)
                 diagnostic_start: check.diagnostics.len()
                 checked_value: sema_check_expression(^type_delta, tables, payload_expr, field_ty, program, environment, ^check)
@@ -1877,12 +1877,13 @@ sema_expression_enum_constructor_signature: fn(type_delta: ^[InternerDelta], pat
     if generic_args.len() != generic_names.len() { return None }
     ^labels: [String]{}
     ^params: [TypeID]{}
+    ctor_caller: sema_type_module_row(program.registration_graph, environment.module_identity)
     loop shared in enum_def.fields {
         labels.push(sema_name_text(program, check.context, shared.name))
         generic_name_texts: [loop _n in generic_names { sema_name_text(program, check.context, _n) }]
         ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, shared.ty)
         owner_type: sema_expression_field_owner_type(^type_delta, environment, program, owner.module_identity, ty_id, generic_name_texts)
-        params.push(sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, owner_type, generic_name_texts, generic_args))
+        params.push(sema_projection_substitute_type(^type_delta, program.registration_graph, ctor_caller, owner_type, generic_name_texts, generic_args, environment.generic_params))
     }
     if variant.payload == {
         .Unit -> {
@@ -1894,7 +1895,7 @@ sema_expression_enum_constructor_signature: fn(type_delta: ^[InternerDelta], pat
             generic_name_texts2: [loop _n in generic_names { sema_name_text(program, check.context, _n) }]
             ty_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
             owner_type2: sema_expression_field_owner_type(^type_delta, environment, program, owner.module_identity, ty_id2, generic_name_texts2)
-            params.push(sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, owner_type2, generic_name_texts2, generic_args))
+            params.push(sema_projection_substitute_type(^type_delta, program.registration_graph, ctor_caller, owner_type2, generic_name_texts2, generic_args, environment.generic_params))
         }
         .Named(fields) -> {
             loop field in fields {
@@ -1902,7 +1903,7 @@ sema_expression_enum_constructor_signature: fn(type_delta: ^[InternerDelta], pat
                 generic_name_texts3: [loop _n in generic_names { sema_name_text(program, check.context, _n) }]
                 ty_id3: types_intern_syntax(program.registration_graph.interner, ^type_delta, field.ty)
                 owner_type3: sema_expression_field_owner_type(^type_delta, environment, program, owner.module_identity, ty_id3, generic_name_texts3)
-                params.push(sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, owner_type3, generic_name_texts3, generic_args))
+                params.push(sema_projection_substitute_type(^type_delta, program.registration_graph, ctor_caller, owner_type3, generic_name_texts3, generic_args, environment.generic_params))
             }
         }
     }

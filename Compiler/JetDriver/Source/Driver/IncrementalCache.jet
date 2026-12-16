@@ -28,6 +28,7 @@ use {
         body_codec_get_list_type,
         body_codec_get_list_u8,
         body_codec_get_program,
+        body_codec_get_span,
         body_codec_get_string,
         body_codec_get_tcomptimevalue,
         body_codec_get_typeid,
@@ -52,6 +53,7 @@ use {
         body_codec_put_policydeclaration,
         body_codec_put_policykey,
         body_codec_put_program,
+        body_codec_put_span,
         body_codec_put_string,
         body_codec_put_tcomptimevalue,
         body_codec_put_type,
@@ -65,6 +67,13 @@ use {
         ContractClause,
         DeclID,
         Diagnostic,
+        DiagnosticCause,
+        DiagnosticCryptoMisuseReason,
+        DiagnosticFixApplicability,
+        DiagnosticLabel,
+        DiagnosticNoFixReason,
+        DiagnosticOrigin,
+        DiagnosticStructured,
         EffectRowEntry,
         EnumDef,
         ExprNode,
@@ -88,6 +97,7 @@ use {
         StructDef,
         SymbolID,
         TComptimeValue,
+        TextEdit,
         TraitDef,
         TraitImplBlock,
         Type,
@@ -97,6 +107,8 @@ use {
         ast_name_text,
         ast_program,
         compiler_take_rows,
+        diagnostic_origin,
+        diagnostic_source_text_string,
         foundation_byte_text,
         interner_empty,
         module_text,
@@ -107,6 +119,7 @@ use {
         name_table_sized,
         sha256_hex,
         sha256_hex_of_bytes,
+        source_file_id,
         type_intern_syntax,
         type_syntax,
     ]
@@ -145,7 +158,7 @@ JET_INC_COMPTIME_VERSION: 2
 
 JET_INC_CHECK_MAGIC: "JTCHK1"
 
-JET_INC_CHECK_VERSION: 1
+JET_INC_CHECK_VERSION: 2
 
 // Parsed-unit payload read from disk in step 1 (parallel) before step 2
 // interns `strings` into `compilation_names` in deterministic wave order and
@@ -2169,7 +2182,7 @@ jet_inc_check_key: fn(request: JetDriverCompileRequest) -[FS.Read]> String {
         if cs.text.text == .Val(t) {
             body_codec_put_int(^kbuf, 1)
             body_codec_put_string(^kbuf, sha256_hex(t))
-        } else if core_builtin_bound && cs.text.file == cs.path {
+        } else if core_builtin_bound {
             body_codec_put_int(^kbuf, 2)
         } else {
             src: cs.try_source() ?? return ""
@@ -2180,15 +2193,377 @@ jet_inc_check_key: fn(request: JetDriverCompileRequest) -[FS.Read]> String {
     sha256_hex_of_bytes(kbuf.bytes)
 }
 
-// Encodes a clean `JetDriverCompileMode.Check` outcome and its recorded
-// comptime inputs into a Layer 0 receipt blob. Returns empty bytes fail-closed
-// if any diagnostic, advice, internal problem, output, or partial state exists.
+priv jet_inc_put_opt_int: fn(out: ^BodyCodecOut, value: Int?) {
+    if value == .Val(v) {
+        body_codec_put_bool(^out, true)
+        body_codec_put_int(^out, v)
+    } else {
+        body_codec_put_bool(^out, false)
+    }
+}
+
+priv jet_inc_get_opt_int: fn(bytes: [U8], input: ^BodyCodecIn) -> Int? {
+    if body_codec_get_bool(bytes, ^input) { Val(body_codec_get_int(bytes, ^input)) } else { None }
+}
+
+priv jet_inc_get_opt_string: fn(bytes: [U8], input: ^BodyCodecIn) -> String? {
+    if body_codec_get_bool(bytes, ^input) { Val(body_codec_get_string(bytes, ^input)) } else { None }
+}
+
+priv jet_inc_put_opt_span: fn(out: ^BodyCodecOut, value: Span?) {
+    if value == .Val(sp) {
+        body_codec_put_bool(^out, true)
+        body_codec_put_span(^out, sp)
+    } else {
+        body_codec_put_bool(^out, false)
+    }
+}
+
+priv jet_inc_get_opt_span: fn(bytes: [U8], input: ^BodyCodecIn) -> Span? {
+    if body_codec_get_bool(bytes, ^input) { Val(body_codec_get_span(bytes, ^input)) } else { None }
+}
+
+priv jet_inc_put_text_edit: fn(out: ^BodyCodecOut, edit: TextEdit) {
+    body_codec_put_span(^out, edit.span)
+    body_codec_put_string(^out, edit.new_text)
+    jet_inc_put_opt_string(^out, edit.path)
+}
+
+priv jet_inc_get_text_edit: fn(bytes: [U8], input: ^BodyCodecIn) -> TextEdit {
+    span: body_codec_get_span(bytes, ^input)
+    new_text: body_codec_get_string(bytes, ^input)
+    path: jet_inc_get_opt_string(bytes, ^input)
+    TextEdit{span: span, new_text: new_text, path: path}
+}
+
+priv jet_inc_put_origin: fn(out: ^BodyCodecOut, origin: DiagnosticOrigin?) {
+    if origin == .Val(orig) {
+        body_codec_put_bool(^out, true)
+        body_codec_put_string(^out, orig.display)
+        body_codec_put_string(^out, orig.path)
+        body_codec_put_string(^out, diagnostic_source_text_string(orig.text))
+    } else {
+        body_codec_put_bool(^out, false)
+    }
+}
+
+priv jet_inc_get_origin: fn(bytes: [U8], input: ^BodyCodecIn) -> DiagnosticOrigin? {
+    if !body_codec_get_bool(bytes, ^input) { return None }
+    display: body_codec_get_string(bytes, ^input)
+    path: body_codec_get_string(bytes, ^input)
+    source: body_codec_get_string(bytes, ^input)
+    Val(diagnostic_origin(display, path, source))
+}
+
+priv jet_inc_put_diagnostic: fn(out: ^BodyCodecOut, diag: Diagnostic) -> Bool {
+    if diag.fix_calls != None { return false }
+    moment_tag: if diag.moment == {
+        .Compile -> 0
+        .Run -> 1
+        .Test -> 2
+        .Tool -> 3
+    }
+    body_codec_put_int(^out, moment_tag)
+    body_codec_put_int(^out, diag.severity)
+    body_codec_put_string(^out, diag.code)
+    jet_inc_put_opt_span(^out, diag.span)
+    jet_inc_put_opt_string(^out, diag.source_path)
+    jet_inc_put_opt_int(^out, diag.source_offset)
+    jet_inc_put_opt_int(^out, diag.source_start)
+    jet_inc_put_origin(^out, diag.origin)
+    body_codec_put_count(^out, diag.cause.len())
+    loop c in diag.cause {
+        body_codec_put_string(^out, c.code)
+        jet_inc_put_opt_span(^out, c.span)
+        jet_inc_put_origin(^out, c.origin)
+    }
+    body_codec_put_count(^out, diag.labels.len())
+    loop lbl in diag.labels {
+        body_codec_put_span(^out, lbl.span)
+        body_codec_put_string(^out, lbl.message)
+    }
+    body_codec_put_string(^out, diag.what)
+    body_codec_put_string(^out, diag.why)
+    body_codec_put_string(^out, diag.fix)
+    if diag.edit == .Val(ed) {
+        body_codec_put_bool(^out, true)
+        jet_inc_put_text_edit(^out, ed)
+    } else {
+        body_codec_put_bool(^out, false)
+    }
+    body_codec_put_count(^out, diag.fix_edits.len())
+    loop ed in diag.fix_edits { jet_inc_put_text_edit(^out, ed) }
+    app_tag: if diag.applicability == {
+        .None -> 0
+        .Val(.Safe) -> 1
+        .Val(.Suggested) -> 2
+    }
+    body_codec_put_int(^out, app_tag)
+    safety_tag: if diag.safety == {
+        .None -> 0
+        .Val(.Formatting) -> 1
+        .Val(.BehaviorPreserving) -> 2
+        .Val(.APIChanging) -> 3
+        .Val(.NeedsReview) -> 4
+        .Val(.TargetChanging) -> 5
+    }
+    body_codec_put_int(^out, safety_tag)
+    if diag.no_fix_reason == .Val(nfr) {
+        body_codec_put_bool(^out, true)
+        nfr_tag: if nfr.kind == {
+            .Design -> 0
+            .Behavior -> 1
+            .Ambiguous -> 2
+        }
+        body_codec_put_int(^out, nfr_tag)
+        jet_inc_put_opt_string(^out, nfr.next)
+    } else {
+        body_codec_put_bool(^out, false)
+    }
+    jet_inc_put_opt_string(^out, diag.detail)
+    if diag.structured == {
+        .None -> body_codec_put_int(^out, 0)
+        .Val(.SuggestedEdits(edits)) -> {
+            body_codec_put_int(^out, 1)
+            body_codec_put_count(^out, edits.len())
+            loop ed in edits { jet_inc_put_text_edit(^out, ed) }
+        }
+        .Val(.CryptoMisuse(reason, operation, expected, actual)) -> {
+            body_codec_put_int(^out, 2)
+            rtag: if reason == {
+                .InvalidLength -> 0
+                .NonceLength -> 1
+                .OutputLength -> 2
+                .SaltLength -> 3
+                .MemoryCost -> 4
+                .IterationCount -> 5
+                .LaneCount -> 6
+                .MemoryTimeCost -> 7
+                .RawNonce -> 8
+                .RawAlgorithm -> 9
+                .DeterministicEntropy -> 10
+            }
+            body_codec_put_int(^out, rtag)
+            body_codec_put_string(^out, operation)
+            jet_inc_put_opt_string(^out, expected)
+            jet_inc_put_opt_int(^out, actual)
+        }
+        .Val(.RuntimeHostFault(stdout)) -> {
+            body_codec_put_int(^out, 3)
+            body_codec_put_string(^out, stdout)
+        }
+        .Val(.BuildError(_)) -> return false
+    }
+    jet_inc_put_opt_string(^out, diag.denial_kind)
+    body_codec_put_list_string(^out, diag.call_chain)
+    body_codec_put_list_string(^out, diag.scope_chain)
+    jet_inc_put_opt_string(^out, diag.nearest_granting_scope)
+    jet_inc_put_opt_int(^out, diag.outside_signal)
+    true
+}
+
+priv jet_inc_get_diagnostic: fn(bytes: [U8], input: ^BodyCodecIn) -> Diagnostic? {
+    moment_tag: body_codec_get_int(bytes, ^input)
+    moment: if moment_tag == 0 {
+        DiagnosticMoment.Compile
+    } else if moment_tag == 1 {
+        DiagnosticMoment.Run
+    } else if moment_tag == 2 {
+        DiagnosticMoment.Test
+    } else if moment_tag == 3 {
+        DiagnosticMoment.Tool
+    } else {
+        input.failed = true
+        return None
+    }
+    severity: body_codec_get_int(bytes, ^input)
+    code: body_codec_get_string(bytes, ^input)
+    span: jet_inc_get_opt_span(bytes, ^input)
+    source_path: jet_inc_get_opt_string(bytes, ^input)
+    source_offset: jet_inc_get_opt_int(bytes, ^input)
+    source_start: jet_inc_get_opt_int(bytes, ^input)
+    origin: jet_inc_get_origin(bytes, ^input)
+    cause_count: body_codec_get_count(bytes, ^input, 1)
+    ^cause: [DiagnosticCause]{}
+    loop _ in 0..<cause_count {
+        c_code: body_codec_get_string(bytes, ^input)
+        c_span: jet_inc_get_opt_span(bytes, ^input)
+        c_origin: jet_inc_get_origin(bytes, ^input)
+        cause.push(DiagnosticCause{code: c_code, span: c_span, origin: c_origin})
+    }
+    label_count: body_codec_get_count(bytes, ^input, 1)
+    ^labels: [DiagnosticLabel]{}
+    loop _ in 0..<label_count {
+        l_span: body_codec_get_span(bytes, ^input)
+        l_msg: body_codec_get_string(bytes, ^input)
+        labels.push(DiagnosticLabel{span: l_span, message: l_msg})
+    }
+    what: body_codec_get_string(bytes, ^input)
+    why: body_codec_get_string(bytes, ^input)
+    fix: body_codec_get_string(bytes, ^input)
+    edit: if body_codec_get_bool(bytes, ^input) { Val(jet_inc_get_text_edit(bytes, ^input)) } else { None }
+    fe_count: body_codec_get_count(bytes, ^input, 1)
+    ^fix_edits: [TextEdit]{}
+    loop _ in 0..<fe_count { fix_edits.push(jet_inc_get_text_edit(bytes, ^input)) }
+    app_tag: body_codec_get_int(bytes, ^input)
+    applicability: if app_tag == 0 {
+        None
+    } else if app_tag == 1 {
+        Val(DiagnosticFixApplicability.Safe)
+    } else if app_tag == 2 {
+        Val(DiagnosticFixApplicability.Suggested)
+    } else {
+        input.failed = true
+        return None
+    }
+    safety_tag: body_codec_get_int(bytes, ^input)
+    safety: if safety_tag == 0 {
+        None
+    } else if safety_tag == 1 {
+        Val(DiagnosticFixSafety.Formatting)
+    } else if safety_tag == 2 {
+        Val(DiagnosticFixSafety.BehaviorPreserving)
+    } else if safety_tag == 3 {
+        Val(DiagnosticFixSafety.APIChanging)
+    } else if safety_tag == 4 {
+        Val(DiagnosticFixSafety.NeedsReview)
+    } else if safety_tag == 5 {
+        Val(DiagnosticFixSafety.TargetChanging)
+    } else {
+        input.failed = true
+        return None
+    }
+    no_fix_reason: if body_codec_get_bool(bytes, ^input) {
+        nfr_tag: body_codec_get_int(bytes, ^input)
+        kind: if nfr_tag == 0 {
+            DiagnosticNoFix.Design
+        } else if nfr_tag == 1 {
+            DiagnosticNoFix.Behavior
+        } else if nfr_tag == 2 {
+            DiagnosticNoFix.Ambiguous
+        } else {
+            input.failed = true
+            return None
+        }
+        next: jet_inc_get_opt_string(bytes, ^input)
+        Val(DiagnosticNoFixReason{kind: kind, next: next})
+    } else {
+        None
+    }
+    detail: jet_inc_get_opt_string(bytes, ^input)
+    struct_tag: body_codec_get_int(bytes, ^input)
+    structured: if struct_tag == 0 {
+        None
+    } else if struct_tag == 1 {
+        se_count: body_codec_get_count(bytes, ^input, 1)
+        ^se: [TextEdit]{}
+        loop _ in 0..<se_count { se.push(jet_inc_get_text_edit(bytes, ^input)) }
+        Val(DiagnosticStructured.SuggestedEdits{edits: se.move()})
+    } else if struct_tag == 2 {
+        rtag: body_codec_get_int(bytes, ^input)
+        reason: if rtag == 0 {
+            DiagnosticCryptoMisuseReason.InvalidLength
+        } else if rtag == 1 {
+            DiagnosticCryptoMisuseReason.NonceLength
+        } else if rtag == 2 {
+            DiagnosticCryptoMisuseReason.OutputLength
+        } else if rtag == 3 {
+            DiagnosticCryptoMisuseReason.SaltLength
+        } else if rtag == 4 {
+            DiagnosticCryptoMisuseReason.MemoryCost
+        } else if rtag == 5 {
+            DiagnosticCryptoMisuseReason.IterationCount
+        } else if rtag == 6 {
+            DiagnosticCryptoMisuseReason.LaneCount
+        } else if rtag == 7 {
+            DiagnosticCryptoMisuseReason.MemoryTimeCost
+        } else if rtag == 8 {
+            DiagnosticCryptoMisuseReason.RawNonce
+        } else if rtag == 9 {
+            DiagnosticCryptoMisuseReason.RawAlgorithm
+        } else if rtag == 10 {
+            DiagnosticCryptoMisuseReason.DeterministicEntropy
+        } else {
+            input.failed = true
+            return None
+        }
+        operation: body_codec_get_string(bytes, ^input)
+        expected: jet_inc_get_opt_string(bytes, ^input)
+        actual: jet_inc_get_opt_int(bytes, ^input)
+        Val(DiagnosticStructured.CryptoMisuse{reason: reason, operation: operation, expected: expected, actual: actual})
+    } else if struct_tag == 3 {
+        stdout: body_codec_get_string(bytes, ^input)
+        Val(DiagnosticStructured.RuntimeHostFault{stdout: stdout})
+    } else {
+        input.failed = true
+        return None
+    }
+    denial_kind: jet_inc_get_opt_string(bytes, ^input)
+    call_chain: body_codec_get_list_string(bytes, ^input)
+    scope_chain: body_codec_get_list_string(bytes, ^input)
+    nearest_granting_scope: jet_inc_get_opt_string(bytes, ^input)
+    outside_signal: jet_inc_get_opt_int(bytes, ^input)
+    if input.failed { return None }
+    Val(Diagnostic{
+        moment: moment,
+        severity: severity,
+        code: code,
+        span: span,
+        source_path: source_path,
+        source_offset: source_offset,
+        source_start: source_start,
+        origin: origin,
+        cause: cause.move(),
+        labels: labels.move(),
+        what: what,
+        why: why,
+        fix: fix,
+        edit: edit,
+        fix_edits: fix_edits.move(),
+        fix_calls: None,
+        applicability: applicability,
+        safety: safety,
+        no_fix_reason: no_fix_reason,
+        detail: detail,
+        structured: structured,
+        denial_kind: denial_kind,
+        call_chain: call_chain,
+        scope_chain: scope_chain,
+        nearest_granting_scope: nearest_granting_scope,
+        outside_signal: outside_signal,
+    })
+}
+
+priv jet_inc_put_diagnostics: fn(out: ^BodyCodecOut, items: [Diagnostic]) -> Bool {
+    body_codec_put_count(^out, items.len())
+    loop item in items {
+        if !jet_inc_put_diagnostic(^out, item) { return false }
+    }
+    true
+}
+
+priv jet_inc_get_diagnostics: fn(bytes: [U8], input: ^BodyCodecIn) -> [Diagnostic]? {
+    count: body_codec_get_count(bytes, ^input, 1)
+    ^items: [Diagnostic]{}
+    loop _ in 0..<count {
+        diag: jet_inc_get_diagnostic(bytes, ^input) ?? return None
+        items.push(diag)
+    }
+    if input.failed { return None }
+    Val(items.move())
+}
+
+// Encodes an error-free `JetDriverCompileMode.Check` outcome (including
+// warning-only diagnostics, advice, and generated source files) and its
+// recorded comptime inputs into a Layer 0 receipt blob. Returns empty bytes
+// fail-closed if any error diagnostic, internal problem, output, or partial
+// state exists.
 jet_inc_check_encode: fn(result: JetDriverCompileResult, inputs: [JetDriverComptimeInputRecord]) -> [U8] {
-    if !result.complete || result.diagnostics.len() > 0 || result.advice.len() > 0 || result.internal_problem != None || result.failed_stage != None || result.soft_stop || result.exit_code != None || result.comptime_stdout != "" || result.comptime_stderr != "" || result.comptime_debug_trace != "" || result.typed_goals || result.deferred_entries.len() > 0 || result.generated_source_files.len() > 0 {
+    if !result.complete || result.keep_going_rows.len() > 0 || jet_driver_has_errors(result.diagnostics) || jet_driver_has_errors(result.advice) || result.internal_problem != None || result.failed_stage != None || result.soft_stop || result.exit_code != None || result.comptime_stdout != "" || result.comptime_stderr != "" || result.comptime_debug_trace != "" || result.typed_goals || result.deferred_entries.len() > 0 {
         return [U8]{}
     }
     loop cr in result.co_root_reports {
-        if cr.diagnostics.len() > 0 || cr.advice.len() > 0 {
+        if jet_driver_has_errors(cr.diagnostics) || jet_driver_has_errors(cr.advice) {
             return [U8]{}
         }
     }
@@ -2212,11 +2587,20 @@ jet_inc_check_encode: fn(result: JetDriverCompileResult, inputs: [JetDriverCompt
     body_codec_put_string(^out, result.package_identity)
     body_codec_put_string(^out, result.entry_module_identity)
     body_codec_put_list_string(^out, result.run_member_paths)
+    if !jet_inc_put_diagnostics(^out, result.diagnostics) { return [U8]{} }
+    if !jet_inc_put_diagnostics(^out, result.advice) { return [U8]{} }
+    body_codec_put_count(^out, result.generated_source_files.len())
+    loop gf in result.generated_source_files {
+        body_codec_put_string(^out, gf.path)
+        body_codec_put_string(^out, gf.source)
+    }
     body_codec_put_count(^out, result.co_root_reports.len())
     loop cr in result.co_root_reports {
         body_codec_put_string(^out, cr.package_identity)
         body_codec_put_string(^out, cr.entry_path)
         body_codec_put_list_string(^out, cr.run_member_paths)
+        if !jet_inc_put_diagnostics(^out, cr.diagnostics) { return [U8]{} }
+        if !jet_inc_put_diagnostics(^out, cr.advice) { return [U8]{} }
     }
     body_codec_put_count(^out, dedup_inputs.len())
     loop rec in dedup_inputs {
@@ -2237,18 +2621,29 @@ jet_inc_check_decode: fn(bytes: [U8]) -> {result: JetDriverCompileResult, inputs
     package_identity: body_codec_get_string(bytes, ^input)
     entry_module_identity: body_codec_get_string(bytes, ^input)
     run_member_paths: body_codec_get_list_string(bytes, ^input)
+    diagnostics: jet_inc_get_diagnostics(bytes, ^input) ?? return None
+    advice: jet_inc_get_diagnostics(bytes, ^input) ?? return None
+    gen_count: body_codec_get_count(bytes, ^input, 1)
+    ^gen_files: [SourceFile]{}
+    loop _ in 0..<gen_count {
+        g_path: body_codec_get_string(bytes, ^input)
+        g_source: body_codec_get_string(bytes, ^input)
+        gen_files.push(SourceFile{id: source_file_id(g_path), path: g_path, source: g_source})
+    }
     co_count: body_codec_get_count(bytes, ^input, 1)
     ^co_reports: [JetDriverRootReport]{}
     loop _ in 0..<co_count {
         cr_pkg: body_codec_get_string(bytes, ^input)
         cr_entry: body_codec_get_string(bytes, ^input)
         cr_runs: body_codec_get_list_string(bytes, ^input)
+        cr_diags: jet_inc_get_diagnostics(bytes, ^input) ?? return None
+        cr_adv: jet_inc_get_diagnostics(bytes, ^input) ?? return None
         co_reports.push(JetDriverRootReport{
             package_identity: cr_pkg,
             entry_path: cr_entry,
             run_member_paths: cr_runs,
-            diagnostics: [Diagnostic]{},
-            advice: [Diagnostic]{},
+            diagnostics: cr_diags,
+            advice: cr_adv,
         })
     }
     in_count: body_codec_get_count(bytes, ^input, 1)
@@ -2263,9 +2658,10 @@ jet_inc_check_decode: fn(bytes: [U8]) -> {result: JetDriverCompileResult, inputs
     if input.failed || input.at != input.end { return None }
     Val({
         result: JetDriverCompileResult{
-            diagnostics: [Diagnostic]{},
+            diagnostics: diagnostics,
+            advice: advice,
             co_root_reports: co_reports.move(),
-            generated_source_files: [SourceFile]{},
+            generated_source_files: gen_files.move(),
             package_identity: package_identity,
             entry_module_identity: entry_module_identity,
             comptime_stdout: "",
@@ -2433,8 +2829,17 @@ jet_inc_check_try_save: fn(cache_dir: String, key: String, result: JetDriverComp
 }
 
 #Test("incremental Layer 0 clean-check receipt roundtrips cleanly and fails closed on dirty or corrupt data") {
+    warn: Diagnostic{
+        severity: 2,
+        code: "W0001",
+        span: Val(Span{start: 0, end: 4}),
+        source_path: Val("main.jet"),
+        what: "sample warning",
+        why: "warning only",
+        fix: "keep or silence",
+    }
     clean: JetDriverCompileResult{
-        diagnostics: [Diagnostic]{},
+        diagnostics: [Diagnostic]{warn},
         co_root_reports: [JetDriverRootReport]{
             JetDriverRootReport{
                 package_identity: "pkg/sub",
@@ -2444,7 +2849,9 @@ jet_inc_check_try_save: fn(cache_dir: String, key: String, result: JetDriverComp
                 advice: [Diagnostic]{},
             },
         },
-        generated_source_files: [SourceFile]{},
+        generated_source_files: [SourceFile]{
+            SourceFile{id: source_file_id("jet/effects.jet"), path: "jet/effects.jet", source: "// effects"},
+        },
         package_identity: "pkg/root",
         entry_module_identity: "pkg/root::main",
         comptime_stdout: "",
@@ -2461,7 +2868,7 @@ jet_inc_check_try_save: fn(cache_dir: String, key: String, result: JetDriverComp
         JetDriverComptimeInputRecord{path: "asset.txt", file: "/tmp/asset.txt", sha256: sha256_hex("abc"), glob: ""},
     }
     encoded: jet_inc_check_encode(clean, inputs)
-    assert(encoded.len() > 0, "clean check result must encode")
+    assert(encoded.len() > 0, "warning-only check result with generated sources must encode")
     assert(jet_inc_check_decode([U8]{U8{1}, U8{2}, U8{3}}) == None, "corrupt check receipt must fail closed")
     assert(jet_inc_check_decode(encoded.slice(0, encoded.len() - 3)) == None, "truncated check receipt must fail closed")
     if jet_inc_check_decode(encoded) == .Val(decoded) {
@@ -2469,6 +2876,11 @@ jet_inc_check_try_save: fn(cache_dir: String, key: String, result: JetDriverComp
         assert_eq(decoded.result.package_identity, "pkg/root")
         assert_eq(decoded.result.entry_module_identity, "pkg/root::main")
         assert_eq(decoded.result.run_member_paths, [String]{"main.jet"})
+        assert_eq(decoded.result.diagnostics.len(), 1)
+        assert_eq(decoded.result.diagnostics[0].code, "W0001")
+        assert_eq(decoded.result.diagnostics[0].what, "sample warning")
+        assert_eq(decoded.result.generated_source_files.len(), 1)
+        assert_eq(decoded.result.generated_source_files[0].path, "jet/effects.jet")
         assert_eq(decoded.result.co_root_reports.len(), 1)
         assert_eq(decoded.result.co_root_reports[0].package_identity, "pkg/sub")
         assert_eq(decoded.inputs.len(), 1)
@@ -2481,6 +2893,9 @@ jet_inc_check_try_save: fn(cache_dir: String, key: String, result: JetDriverComp
     assert_eq(jet_inc_check_encode(dirty, inputs).len(), 0)
     dirty.comptime_stdout = ""
     dirty.internal_problem = Val("boom")
+    assert_eq(jet_inc_check_encode(dirty, inputs).len(), 0)
+    dirty.internal_problem = None
+    dirty.diagnostics.push(Diagnostic{severity: 1, code: "E0001", what: "err", why: "why", fix: "fix"})
     assert_eq(jet_inc_check_encode(dirty, inputs).len(), 0)
 }
 

@@ -5850,14 +5850,14 @@ priv WebFormRule: struct {
                 }, at: model_arg)
             }
             model_name: model_expr.text.copy()
-            model_info: model_arg.type.type_info() ?? {
+            model_info: model_expr.type.type_info() ?? {
                 reject(WebFormRuleError{
                     what_text: "web.form model `{model_name}` is not a declared struct",
                     why_text: "the form field set must come from the model's declared fields",
                     fix_text: "declare `{model_name}: struct {{ ... }}` before constructing the form",
                 }, at: model_arg)
             }
-            if model_arg.type.kind != .Struct {
+            if model_expr.type.kind != .Struct {
                 reject(WebFormRuleError{
                     what_text: "web.form model `{model_name}` is not a declared struct",
                     why_text: "the form field set must come from the model's declared fields",
@@ -5917,15 +5917,15 @@ priv WebFormRule: struct {
             model_expr: model_arg.expr ?? return None
             action_expr: action_arg.expr ?? return None
             if model_expr.kind != .Name || action_expr.kind != .Name { return None }
-            model_info: model_arg.type.type_info() ?? return None
-            if model_arg.type.kind != .Struct || !web_form_has_marker(model_info.markers) { return None }
+            model_info: model_expr.type.type_info() ?? return None
+            if model_expr.type.kind != .Struct || !web_form_has_marker(model_info.markers) { return None }
             action_info: action_arg.function ?? return None
             if action_info.signature.params.len() != 1 || action_info.signature.params[0].type.identity != model_info.identity.identity {
                 return None
             }
             model_name: model_expr.text.copy()
             action_name: action_expr.text.copy()
-            model_ty: model_arg.type.name.copy()
+            model_ty: model_expr.type.name.copy()
             ^specs: [Code]{}
             loop field in model_info.fields {
                 kind: web_form_field_kind(field.type) ?? return None
@@ -5952,7 +5952,7 @@ priv WebFormRule: struct {
             }
             Val(#code {
                 __web_form(#{model_name}, #{action_name})
-                forms.__typed_derived<#{model_ty}>(forms.__input_derived(#{model_name}, #{specs_code}, #{model_ty}.reflect().predicates()), #{action_name})
+                forms.__typed_derived<#{model_ty}>(forms.__input_derived(#{model_name}, #{specs_code}, #{model_expr}.reflect().predicates()), #{action_name})
             })
         }
     }
@@ -7221,7 +7221,7 @@ priv web_route_binding: fn(method: String, info: FunctionInfo) -> String {
     parts.join(";")
 }
 
-priv web_handler_adapter_code: fn(method: String, handler_name: String, info: FunctionInfo) -> Code {
+priv web_handler_adapter_code: fn(method: String, handler_name: String, handler_expr: ExprInfo, info: FunctionInfo) -> Code {
     server: method == "action" || method == "form" || method == "data"
     ^decodes: [Code]{}
     ^handler_args: [Code]{}
@@ -7246,11 +7246,10 @@ priv web_handler_adapter_code: fn(method: String, handler_name: String, info: Fu
         }
         handler_args.push(#code { __ident(#{local}) })
     }
-    callee_code: #code { __ident(#{handler_name}) }
     direct_call: if handler_args.len() == 0 {
-        #code { #{callee_code}() }
+        #code { (#{handler_expr})() }
     } else {
-        #code { #{callee_code}(#{handler_args}) }
+        #code { (#{handler_expr})(#{handler_args}) }
     }
     fkind: web_handler_failure_kind(info)
     if fkind == 2 {
@@ -7316,9 +7315,10 @@ priv web_route_table_lower_handler: fn(call: CompilerCall) -> Code? {
     boundary: method == "pending" || method == "not_found" || method == "error"
     handler_index: if boundary { 0 } else { 1 }
     handler_arg: call.args[handler_index]
+    handler_expr: handler_arg.expr ?? return None
     handler_name: web_handler_arg_name(handler_arg) ?? return None
     handler_info: handler_arg.function.copy() ?? return None
-    adapter: web_handler_adapter_code(method, handler_name, handler_info)
+    adapter: web_handler_adapter_code(method, handler_name, handler_expr, handler_info)
     if method == {
         "route" | "page" | "layout" -> {
             path_expr: call.args[0].expr ?? return None
