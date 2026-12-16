@@ -1160,10 +1160,6 @@ Live: struct<T, E> {
 
 // Runtime hooks that higher layers (`app`) may install without creating a
 // cyclic dependency from `core.reactive` back to `app`.
-priv live_default_caller: fn() -[State]> String { "" }
-priv live_default_on_read: fn(_id: Int) -[State]> {}
-priv live_default_on_run_begin: fn(_caller: String) -[State]> {}
-
 priv LiveHookThunkOwner: struct {
     handle: Int,
 
@@ -1203,29 +1199,29 @@ priv LiveRunEndThunk: struct {
 }
 
 priv LiveHooks: struct {
-    caller_tag: fn() -[State]> String,
-    on_read: fn(Int) -[State]>,
+    caller_tag: (fn() -[State]> String)?,
+    on_read: (fn(Int) -[State]>)?,
     on_wake: LiveWakeThunk?,
-    on_run_begin: fn(String) -[State]>,
+    on_run_begin: (fn(String) -[State]>)?,
     on_run_end: LiveRunEndThunk?,
 }
 
 priv LIVE_HOOKS: Shared{LiveHooks{
-    caller_tag: live_default_caller,
-    on_read: live_default_on_read,
+    caller_tag: None,
+    on_read: None,
     on_wake: None,
-    on_run_begin: live_default_on_run_begin,
+    on_run_begin: None,
     on_run_end: None,
 }}
 
 priv live_hook_caller_tag: fn() -[State]> String {
     held: LIVE_HOOKS.guard_read()
-    held.value.caller_tag()
+    if held.value.caller_tag == .Val(f) { f() } else { "" }
 }
 
 priv live_hook_on_read: fn(id: Int) -[State]> {
     held: LIVE_HOOKS.guard_read()
-    held.value.on_read(id)
+    if held.value.on_read == .Val(f) { f(id) }
 }
 
 priv live_hook_on_wake: fn(ids: [Int]) -[State]> {
@@ -1238,7 +1234,7 @@ priv live_hook_on_wake: fn(ids: [Int]) -[State]> {
 
 priv live_hook_on_run_begin: fn(caller: String) -[State]> {
     held: LIVE_HOOKS.guard_read()
-    held.value.on_run_begin(caller)
+    if held.value.on_run_begin == .Val(f) { f(caller) }
 }
 
 priv live_hook_on_run_end: fn(id: Int, caller: String, asked: [String]) -[State]> {
@@ -1285,10 +1281,10 @@ priv(package) live_hooks: module {
 
         ^held: LIVE_HOOKS.guard_edit()
         held.value = LiveHooks{
-            caller_tag: caller_tag.move(),
-            on_read: on_read.move(),
+            caller_tag: Val(caller_tag.move()),
+            on_read: Val(on_read.move()),
             on_wake: Val(wake_thunk),
-            on_run_begin: on_run_begin.move(),
+            on_run_begin: Val(on_run_begin.move()),
             on_run_end: Val(run_end_thunk),
         }
     }
