@@ -1290,13 +1290,13 @@ SemaStreamModuleScan: struct {
     can_finish: Bool,
 }
 
-sema_check_body_stream_scan_range: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, selected: [Int], args: SemaStreamFinishArgs, kind: SemaWaveKind, method_job_bytes: Int, from: Int, to: Int) -> [SemaStreamModuleScan] {
+sema_check_body_stream_scan_range: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, selected: [Int], comptime_rows: SemaComptimeFunctionRows, kind: SemaWaveKind, method_job_bytes: Int, from: Int, to: Int) -> [SemaStreamModuleScan] {
     ^type_delta: [InternerDelta]{}
     ^out: [SemaStreamModuleScan]{}
     loop pos in from..<to {
         module_index_value: selected[pos]
         ^weights: [Int]{}
-        module_jobs: sema_check_module_jobs(program, module_index_value, args.comptime_rows, ^weights)
+        module_jobs: sema_check_module_jobs(program, module_index_value, comptime_rows, ^weights)
         ^method_bytes: 0
         wave_methods: if kind != SemaWaveKind.Modules { sema_check_registered_wave_method_jobs(^type_delta, environment, program, module_index_value, ^method_bytes) } else { 0 }
         scope_rows: sema_check_registered_module_scope_rows(environment, program, module_index_value)
@@ -1324,32 +1324,32 @@ sema_check_body_stream_scan_range: fn(environment: SemaScopeEnvironment, program
     out
 }
 
-sema_check_body_stream_scan_parts: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, selected: [Int], args: SemaStreamFinishArgs, kind: SemaWaveKind, method_job_bytes: Int, from: Int, workers: Int) -> [[SemaStreamModuleScan]] Err! {
+sema_check_body_stream_scan_parts: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, selected: [Int], comptime_rows: SemaComptimeFunctionRows, kind: SemaWaveKind, method_job_bytes: Int, from: Int, workers: Int) -> [[SemaStreamModuleScan]] Err! {
     ^done: [[SemaStreamModuleScan]]{}
     n: selected.len()
     lo: from * n /% workers
     hi: (from + 1) * n /% workers
     if from + 1 >= workers {
-        done.push(sema_check_body_stream_scan_range(environment, program, selected, args, kind, method_job_bytes, lo, hi))
+        done.push(sema_check_body_stream_scan_range(environment, program, selected, comptime_rows, kind, method_job_bytes, lo, hi))
         return done
     }
     sema_stream_scan_group: #Task(.Group) {
-        head: #Task sema_check_body_stream_scan_range(environment, program, selected, args, kind, method_job_bytes, lo, hi)
-        rest: sema_check_body_stream_scan_parts(^type_delta, environment, program, selected, args, kind, method_job_bytes, from + 1, workers)!
+        head: #Task sema_check_body_stream_scan_range(environment, program, selected, comptime_rows, kind, method_job_bytes, lo, hi)
+        rest: sema_check_body_stream_scan_parts(^type_delta, environment, program, selected, comptime_rows, kind, method_job_bytes, from + 1, workers)!
         done.push(compiler_threads_joined(head))
         loop part in rest.move() { done.push(part) }
     }
     done
 }
 
-sema_check_body_stream_scan: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, selected: [Int], args: SemaStreamFinishArgs, kind: SemaWaveKind, method_job_bytes: Int, threads: CompilerThreads) -> [SemaStreamModuleScan] Err! {
+sema_check_body_stream_scan: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, selected: [Int], comptime_rows: SemaComptimeFunctionRows, kind: SemaWaveKind, method_job_bytes: Int, threads: CompilerThreads) -> [SemaStreamModuleScan] Err! {
     ^max_workers: compiler_threads_limit(threads)
     cap: selected.len() /% 32
     if max_workers > cap { max_workers = cap }
     if max_workers <= 1 {
-        return sema_check_body_stream_scan_range(environment, program, selected, args, kind, method_job_bytes, 0, selected.len())
+        return sema_check_body_stream_scan_range(environment, program, selected, comptime_rows, kind, method_job_bytes, 0, selected.len())
     }
-    ^parts: sema_check_body_stream_scan_parts(^type_delta, environment, program, selected, args, kind, method_job_bytes, 0, max_workers)!
+    ^parts: sema_check_body_stream_scan_parts(^type_delta, environment, program, selected, comptime_rows, kind, method_job_bytes, 0, max_workers)!
     parts.reverse()
     ^out: [SemaStreamModuleScan]{}
     loop parts.len() > 0 {
@@ -1374,8 +1374,7 @@ sema_check_body_stream: fn(type_delta: ^[InternerDelta], pass: ^SemaCheckPass, h
         kind == SemaWaveKind.Derive -> SEMA_DERIVE_JOB_BYTES
         else -> 0
     }
-    args: SemaStreamFinishArgs{values: values.copy(), comptime_functions: comptime_functions.copy(), comptime_rows: comptime_rows.copy(), pending_obligations: pending_obligations, services: sema_host_services(host_hooks)}
-    ^scanned: sema_check_body_stream_scan(^type_delta, pass.environment, pass.program, selected, args, kind, method_job_bytes, threads)!
+    ^scanned: sema_check_body_stream_scan(^type_delta, pass.environment, pass.program, selected, comptime_rows, kind, method_job_bytes, threads)!
     ^job_count: 0
     ^body_work: 0
     ^scope_rows: 0
@@ -1475,6 +1474,7 @@ sema_check_body_stream: fn(type_delta: ^[InternerDelta], pass: ^SemaCheckPass, h
     // prepare them in their own copies of its copy.
     // copy: the preparations' pass environment, apart from the lead's.
     prep_environment: pass.environment.copy()
+    args: SemaStreamFinishArgs{values: values.copy(), comptime_functions: comptime_functions.copy(), comptime_rows: comptime_rows.copy(), pending_obligations: pending_obligations, services: sema_host_services(host_hooks)}
     sema_check_body_stream_lead(^type_delta, ^pass.environment, prep_environment, pass.program, pass.memory_plan, host_hooks, ^core_cache, args, kind, tokens, ^stream, phase, trace_sink, ^modules, ^checked_functions)
     if parallel_finish {
         sema_check_body_stream_collect(prep_environment, pass.program, ^stream, slot_of_orig, phase, trace_sink, ^modules, ^checked_functions)
