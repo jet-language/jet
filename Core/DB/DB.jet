@@ -941,26 +941,31 @@ priv SQLClassMismatch: struct {
     }
 }
 
-// The text of the SQL literal `call` hands its method, each hole as the `?`
-// it binds; None when that argument is no literal.
-priv sql_written_text: fn(call: CompilerCall) -> String? {
+// Recover the literal's parts as SQL.parse sees them. A hole may be a
+// table or column name, not a parameter; replacing it with `?` can turn a
+// checked statement into invalid SQL and lose its class.
+priv sql_written_facts: fn(call: CompilerCall) -> sql_syntax.SQLStatementFacts? {
     if call.args.len() == 0 { return None }
-    parts: call.args[call.args.len() - 1].written ?? return None
-    ^text: ""
-    loop part in parts {
+    written: call.args[call.args.len() - 1].written ?? return None
+    if written.len() == 1 {
+        if written[0] == .Text(text) { return sql_text_facts(text) }
+    }
+    ^parts: [String]{""}
+    loop part in written {
         if part == {
-            .Text(run) -> { text = "{text}{run}" }
-            .Hole(_, _) -> { text = "{text}?" }
+            .Text(run) -> { parts[parts.len() - 1] = run.copy() }
+            .Hole(_, _) -> { parts.push("") }
         }
     }
-    Val(text)
+    checked: sql_syntax.sql_check_parts(parts) !! return None
+    Val(checked.facts.move())
 }
 
 // The class misuse of the literal `call` hands its method: None when the call
 // spells no literal, the checker refuses it (`SQL.DSL.parse` reports that
 // where it is written) or the method takes its class.
 priv sql_route_misuse: fn(call: CompilerCall) -> SQLClassMismatch? {
-    facts: sql_text_facts(sql_written_text(call) ?? return None) ?? return None
+    facts: sql_written_facts(call) ?? return None
     class: sql_class_from_code(facts.class)
     route: call.name.text
     takes: if route == {
@@ -1005,8 +1010,12 @@ priv SQLQueryInRowLoop: struct {
     loop function in round.functions {
         if function.recorded.len() == 0 { skip }
         loop call in function.recorded {
-            if call.loops.len() == 0 || call.name.text == "execute" || !sql_loops_over_rows(call.loops) { skip }
-            facts: sql_text_facts(sql_written_text(call) ?? skip) ?? skip
+            if call.loops.len() == 0 { skip }
+            if call.name.text != "query" && call.name.text != "query_one" && call.name.text != "live" { skip }
+            receiver: call.receiver ?? skip
+            if receiver.type.identity != "core.db.Store" && receiver.type.identity != "core.db.DBScope" { skip }
+            if !sql_loops_over_rows(call.loops) { skip }
+            facts: sql_written_facts(call) ?? skip
             if facts.class == sql_syntax.SQL_CLASS_QUERY { found.push(reject(SQLQueryInRowLoop{}, at: call.name)) }
         }
     }
