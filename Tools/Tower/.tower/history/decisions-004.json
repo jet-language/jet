@@ -24012,6 +24012,559 @@
       "outcome": "A",
       "ratifiedAt": "2026-12-07",
       "retiredAt": "2026-12-15T22:44:27.066Z"
+    },
+    {
+      "id": "D-EFFECT-CLASS1",
+      "cardId": "c028o7uk",
+      "group": "language",
+      "title": "Effect safety classes: Read, Add, and Replace leaves with checked #Repeatable",
+      "situation": "Jet's effect rows tell you whether a function touches files or a database, but one broad `Write` leaf covers appending, overwriting, and deleting alike. Because of that, the compiler cannot stop a GET route from deleting a file, stop a retried job from double-appending a log, or let an agent create files without overwriting existing ones. This vote adds three checked safety classes—`Read`, `Add`, and `Replace`—directly to effect leaves alongside checked `#Repeatable` marks for safe retries. We recommend Option A: split `Write` into `Add` and `Replace` with compiler-checked repeatability and automatic migration, giving routes, retries, previews, and agent tools one checked source of truth.",
+      "gist": "Should effect leaves classify `Read`, `Add`, and `Replace` with checked `#Repeatable` marks for safe retries?",
+      "lesson": "Knowing that a function uses `FS` does not say if it only reads, only adds new data, or overwrites and deletes existing data—nor whether calling it twice is safe. Splitting write leaves into `Add` and `Replace` and checking `#Repeatable` lets HTTP routes, retries, previews, and agent tools enforce safety automatically.",
+      "explainer": "",
+      "story": "Priya runs a notes API with scheduled jobs and AI tool endpoints. Today nothing stops a `GET /reset` handler from deleting files, or a retried job from appending duplicate journal lines. She wants the compiler to catch both bugs automatically without hand-maintained hint annotations.",
+      "inWild": "// MCP: tools hand-write safety hints that no compiler checks\n{\"name\": \"save_note\",\n \"annotations\": {\"readOnlyHint\": false, \"destructiveHint\": true, \"idempotentHint\": true}}",
+      "detail": "This ballot adapts greenfield proposal P7 (Docs/Proposals/2026-11-24-greenfield-language.md, Part 2 lines 401-413) to Jet.\n\nWhy three classes plus repeatability. Two distinct questions govern safety: what an operation does to kept data (`Reads`, `Adds`, or `Replaces`), and whether calling it twice is safe (`#Repeatable`). Real programs need every combination. Overwriting a file `Replaces` data yet is repeatable; appending to a log `Adds` data yet is not repeatable. Sending email `Adds` data and is neither repeatable nor undoable (`irreversible` stays its own fact for `#Transact`, E0746).\n\nHow Option A engineers away every downside from the earlier draft:\n\n1. Zero manual row-rewrite pain. Because Jet already infers exact effect rows, one `jet migrate` pass inspects each function body. It upgrades existing `FS.Write` and `DB.Write` rows (~860 sites) to the exact tighter leaf (`FS.Add`, `FS.Replace`, or both) automatically. Bare root grants (`-[FS]>`, `-[DB]>`) continue to cover all leaves unchanged.\n\n2. Checked repeatability—not blind trust. Every `Reads` operation is automatically repeatable. Composition of pure code, reads, and `#Repeatable(key: ...)` key-guarded delivery (D-SERVICE-DELIVERY1) is proved automatically by sema. Only leaf OS or network primitives carry an audited `#Repeatable(\"reason\")` mark, just like `#Unsafe(\"reason\")`. Any user function marked `#Repeatable` that calls a non-repeatable operation without a key fails to compile.\n\n3. Zero blind spots across packages and jobs. Package-defined effects declare their access class (`Reads`, `Adds`, `Replaces`). Sema verifies that a package effect never claims a weaker class than the machine effects its body calls. `#Server.Get`/`Put`/`Delete`, `#App.Job`, `core.jobs` workers, workflows, previews, and MCP schemas all read this one checked fact (I8).\n\nResearch evidence. HTTP RFC 9110 separates safe (`GET`/`HEAD`) and idempotent (`PUT`/`DELETE`) methods. MCP tool annotations expose `readOnlyHint`, `destructiveHint`, and `idempotentHint`, but in both ecosystems they are unchecked conventions that drift. Checking them from Jet's effect system eliminates that drift.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Read / Add / Replace leaves + checked #Repeatable",
+          "detail": "Every effect leaf declares `Reads`, `Adds`, or `Replaces` (`FS.Read`, `FS.Add`, `FS.Replace`; same for `DB`, `Net`, `Env`). Reads are auto-repeatable; leaf primitives carry audited `#Repeatable(\"reason\")`; routes, jobs, workflows, previews, and package effects are all compiler-checked.",
+          "technical": "Adds `EffectAccess` (`.Reads`, `.Adds`, `.Replaces`) to `Effect` (`Compiler/Prelude/Effects.jet`, `Core/Effects/Effects.jet`) and splits `Write` leaves into `Add` and `Replace`. One `jet migrate` rewrite infers exact `Add`/`Replace` leaves at existing `FS.Write`/`DB.Write` sites.\n\nSema computes a function's access class as the maximum leaf in its row and verifies package-defined effects against their underlying calls. It checks `#Repeatable` and `#Repeatable(key:)` across functions, `#Server.*` routes (`Get`/`Head`/`Options` forbid writes unless `side_adds`; `Put`/`Delete` require repeatable), `#App.Job`, `core.jobs` workers, and workflows. Hand-coded leaf lists in `Calls.jet` are deleted.",
+          "code": "#Repeatable(\"overwriting a path with the same bytes is idempotent\")\nwrite: fn(path: Path, text: String) -[FS.Replace]> IOError! { … }\n\n#Server.Get(\"/reset\")\nreset: fn(self) -> HTTPResponse HTTPError! {\n    files.remove(\"old.txt\")?   // compile error: GET reaches FS.Replace\n}"
+        },
+        {
+          "key": "B",
+          "name": "Keep one Write leaf; add separate access markers",
+          "detail": "Keep `FS.Write` and `DB.Write` unchanged and attach a separate `#Access(.Adds | .Replaces)` marker beside effect rows on Core operations.",
+          "technical": "Adds a parallel inference pass for `#Access` alongside effect rows without renaming `FS.Write` or `DB.Write`. Cannot grant add-only capability (`FS.Add` without `FS.Replace`) in package policies or agent permissions, and forces users to read two parallel capability systems.",
+          "code": "#Access(.Replaces) #Repeatable(\"overwrite\")\nwrite: fn(path: Path, text: String) -[FS.Write]> IOError! { … }\n#Access(.Adds)\nappend: fn(path: Path, text: String) -[FS.Write]> IOError! { … }"
+        },
+        {
+          "key": "C",
+          "name": "Keep Read/Write and hand-written boundary hints",
+          "detail": "Leave effect leaves as `Read`/`Write` and let routes and MCP tools write manual hints like `reads_only: true`.",
+          "technical": "No compiler effect changes; routes and tools attach unchecked metadata fields matching MCP hints. Code changes silently invalidate hints without any compile error.",
+          "code": "#Server.Get(\"/reset\", reads_only: true)\nreset: fn(self) -> HTTPResponse HTTPError! {\n    files.remove(\"old.txt\")?   // compiles: hint is unchecked\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "MCP",
+          "note": "MCP asks every tool to declare `readOnlyHint`, `destructiveHint`, and `idempotentHint` by hand with no static verification.",
+          "code": "{\"annotations\": {\"readOnlyHint\": false, \"destructiveHint\": true, \"idempotentHint\": true}}"
+        },
+        {
+          "lang": "HTTP (RFC 9110)",
+          "note": "HTTP defines GET as safe and PUT/DELETE as idempotent, but servers cannot statically check handler bodies against those rules.",
+          "code": "// GET must not mutate state; PUT/DELETE must be idempotent"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "Option A puts safety classes right in the effect rows Jet already checks and grants, enforces repeatability across routes and jobs, and migrates existing `Write` rows automatically.",
+        "gains": [
+          "GET routes cannot delete files and retried jobs cannot double-append.",
+          "Agents can be granted `FS.Add` without `FS.Replace`.",
+          "Package effects and jobs are compiler-checked with no blind spots.",
+          "One automated migration upgrades existing `Write` rows precisely."
+        ],
+        "losses": [],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "Cannot grant add-only access and duplicates effect inference in a second system."
+          },
+          {
+            "key": "C",
+            "reason": "Manual hints silently go stale and let destructive bugs compile."
+          }
+        ],
+        "tradeoff": "Checked safety classes and repeatability in one effect system, with automated migration and zero lasting downsides."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude Opus. Adversarial model family: Claude Opus. Fresh agent: ReviewEffectClass1. The review verified all examples, separated access from repeatability and irreversibility, and checked route, retry, and job coverage (Docs/Audits/2026-11-25-effect-access-review.md)."
+      },
+      "checkInstructions": "On dev, read Compiler/Prelude/Effects.jet:1-70, Core/Effects/Effects.jet and Core/Compiler/Meta.jet:20-43 for today's leaves and their irreversible, expert and parent facts. Read Compiler/JetFoundation/Source/Registry/EffectVocabulary.jet:264-462 for the one-line fact scanner, and Compiler/JetSema/Source/Sema/Effects/Checks.jet:1095-1131 and 6850-6883 for the two irreversible readers and E0746. Read Compiler/JetFoundation/Source/CoreDeclarations/Calls.jet:421-532 for the hand table of Core calls.\n\nFor the sites that guess or rerun today, read Core/HTTP/Client.jet:212-217 and 394-412, Core/Web/Web.jet:2716-2731 and 3087-3107, and Core/App/App.jet:123-153, 887-905 and 3122. Read Tests/Cases/WebApp/AssigneePushIsSentAfterCommitOnly.fixture/main.jet:75 for a retried job that sends. Then read Core/Jobs/Jobs.jet:31-33, 200-227 and 400, and Core/Service/Service.jet:618-621, 680 and 725, where no handler body is registered.\n\nFor the leaves that split, read Core/Files/Files.jet:181-200, 612, 1211-1231, 1747-1841 and 2999, Core/DB/DB.jet:969-977, 1072-1077 and 1213-1278, and Core/Sys/Sys.jet:64-92. Read Compiler/JetSema/Source/Sema/Calls/Live.jet:466-497, Compiler/JetFoundation/Source/Policy/Authority.jet:288-321 and Docs/Spec/spec.md:3207-3217.\n\nTo probe on jet a0.0.46, copy the notes.jet part of option A's code into a scratch directory. Drop #Repeatable and the two reflect lines, and run jet check; it passes. Then add a match with else to an enum method, or a ?? {} fallback, and see Jet.ClosedSetElse and Jet.InvalidStatement. Put a call to a function with the Net effect inside an on_commit closure in #Transact to see E0746 refuse it.\n\nRun `node Tools/Tower/tower.mjs card show 7035 --json` and `card show 7007 --json`. Then run `decision show` with --json for D-HONEST-SIG2, D-MARK-REPEAT1, D-HTTP-CLIENT2 and D-SERVICE-DELIVERY1, the facts this builds on and amends.",
+      "surface": {
+        "gist": "Should effect leaves classify `Read`, `Add`, and `Replace` with compiler-checked `#Repeatable` marks?",
+        "lesson": "One `Write` leaf hides the difference between appending, overwriting, and deleting, and says nothing about safe retries. Splitting `Write` into `Add` and `Replace` plus checked `#Repeatable` lets routes, retries, previews, and agents enforce safety automatically.",
+        "trio": {
+          "current": {
+            "note": "One `Write` leaf lets a GET route delete files and a retried job double-append.",
+            "code": "#Server.Get(\"/reset\")\nreset: fn(self) -> HTTPResponse HTTPError! {\n    files.remove(\"old.txt\")?   // FS.Write: compiles!\n}"
+          },
+          "wild": {
+            "lang": "MCP",
+            "note": "MCP tools hand-write safety hints that no compiler checks.",
+            "code": "{\"annotations\": {\"readOnlyHint\": false,\n  \"destructiveHint\": true, \"idempotentHint\": true}}"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Read / Add / Replace + checked #Repeatable",
+            "gist": "Leaves classify access; reads auto-repeat; primitives audit `#Repeatable`.",
+            "gains": [
+              "Catches destructive GETs and unsafe retries at compile time.",
+              "Grants `FS.Add` to agents without `FS.Replace`.",
+              "Migrates `Write` rows automatically; checks packages and jobs."
+            ],
+            "losses": [],
+            "proposed": {
+              "code": "#Repeatable(\"same path overwrite is idempotent\")\nwrite: fn(p: Path, s: String) -[FS.Replace]> IOError! { … }\n#Server.Get(\"/reset\")\nreset: fn(self) -> HTTPResponse HTTPError! {\n    files.remove(\"old.txt\")?   // error: GET reaches FS.Replace\n}"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Keep Write; add separate #Access markers",
+            "gist": "Leave `FS.Write` alone and track access in a second marker system.",
+            "gains": [
+              "Existing `Write` rows stay unchanged."
+            ],
+            "losses": [
+              "Cannot grant add-only access without replace.",
+              "Two parallel capability systems to learn."
+            ],
+            "proposed": {
+              "code": "#Access(.Replaces) #Repeatable(\"overwrite\")\nwrite: fn(p: Path, s: String) -[FS.Write]> IOError! { … }"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Keep Read/Write + manual boundary hints",
+            "gist": "Write unchecked hints on routes and agent tools by hand.",
+            "gains": [
+              "No compiler changes needed."
+            ],
+            "losses": [
+              "Hints silently lie when code changes."
+            ],
+            "proposed": {
+              "code": "#Server.Get(\"/reset\", reads_only: true)\nreset: fn(self) -> HTTPResponse HTTPError! {\n    files.remove(\"old.txt\")?   // compiles silently\n}"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "One checked effect system catches destructive GETs, unsafe retries, and overly broad agent grants, with automated migration.",
+          "gains": [
+            "Routes, retries, jobs, previews, and tools share one checked truth.",
+            "Existing `Write` rows upgrade automatically to exact leaves."
+          ],
+          "losses": [],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "Blocks add-only grants and doubles the capability surface."
+            },
+            {
+              "key": "C",
+              "reason": "Manual hints drift from reality and miss real bugs."
+            }
+          ],
+          "tradeoff": "Checked safety classes and repeatability in one effect system with zero lasting downsides."
+        }
+      },
+      "reports": [
+        {
+          "title": "Greenfield language proposal, item P7",
+          "path": "Docs/Proposals/2026-11-24-greenfield-language.md",
+          "note": "Part 2, P7 proposes safety classes on effect leaves for routes, retries, previews, and tools."
+        },
+        {
+          "title": "Effect access review",
+          "path": "Docs/Audits/2026-11-25-effect-access-review.md",
+          "note": "Adversarial review verifying access classes, repeatability rules, and boundary checks."
+        }
+      ],
+      "draftedBy": "Pip",
+      "reviewedBy": "ReviewEffectClass1",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-11-25T21:07:55.154Z",
+      "outcome": "A",
+      "ratifiedAt": "2026-11-26",
+      "retiredAt": "2026-12-16T12:58:28.761Z"
+    },
+    {
+      "id": "D-REPEATABLE-HOME1",
+      "cardId": "c028o7uk",
+      "group": "other",
+      "title": "Keep repeatability on operations (#Repeatable) with a generated audit report, not coarse effect-leaf flags",
+      "situation": "Repeatability ensures running an operation twice leaves kept data identical to running it once, which `#Retry` and retried `#App.Job` handlers rely on. The ratified model marks primitive operations `#Repeatable(\"reason\")` or keys them with `#Repeatable(key: ...)`, and infers read-only compositions automatically. Storing one boolean on each effect leaf instead would lump idempotent value sets (`PUT`) together with non-repeatable increments (`POST`) under `Net.Replace` or `DB.Replace`. We must decide whether to keep operation-level facts plus a generated audit census, use coarse effect-leaf flags, or split effect leaves further.",
+      "gist": "Should repeatability remain a per-operation `#Repeatable` fact with a generated census, or move onto effect leaves?",
+      "lesson": "An effect leaf tells you what resource kind is touched; `#Repeatable` tells you whether a specific operation is safe to run twice. Operation facts keep that distinction sharp without inflating the capability vocabulary.",
+      "explainer": "Read-only operations are automatically repeatable, keyed operations use `#Repeatable(key: ...)`, and leaf primitives audit with `#Repeatable(\"reason\")` (feeding `D-RETRY-GUARD1` alongside proven `db.transaction` rollback). A generated `jet inspect repeatable` census exposes every unreviewed Core boundary without creating a second semantic flag.",
+      "story": "Lena needs both setting a database counter to five and incrementing it. Both use the same database write leaf, but only the first leaves the same row after repetition. She wants the distinction checked without inventing a separate permission system.",
+      "inWild": "RFC 9110 section 9.2.2 defines idempotency by the intended server effect, explicitly allowing different responses. PUT and DELETE are idempotent; POST has no universal idempotency guarantee. Source: https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.2. This supports separating state effects from return/error behavior, not automatic proof of arbitrary handlers.",
+      "detail": "Authority checked read-only: `node Tools/Tower/tower.mjs decision show D-EFFECT-CLASS1` returned status ratified, outcome A; options[A].detail says reads are automatic and primitives carry audited reasons. Docs/Spec/spec.md:3927-3935 and Docs/Spec/Reference/core-library.md:715-723 describe that split. Registry: Compiler/JetFoundation/Data/Syntax/PackageFiles.jet:167-170 defines the kept-data meaning. A introduces no negative marker.\n\nImplementation: Compiler/JetSema/Source/Sema/Effects/Checks.jet:11489-11505 treats any repeatable specification as a promise and otherwise checks read-only rows. :11849-11863 distinguishes keys, trusted reasons and checked bodies; :11876-11925 checks untrusted callees/direct effects. The reason is an audited trust boundary, not a machine proof of SQL semantics. Effect definitions at Compiler/Prelude/Effects.jet:30-56 and Core/Effects/Effects.jet:15-34 classify access, not repeatability.\n\nCore source census: Core/Files/Files.jet:2206,2221,3006,3022,3039,3055,3071,4957 has eight marks; Core/Sys/Sys.jet:96,109 has two. A source search found none in Core/DB or Core/Net. Files.rename at :3155 and move at :4829 are unmarked, but failure on the second call does NOT prove non-repeatability: remove's reason at :3022 expressly permits NotFound on repetition. The draft's write/rename counterexample was invalid.\n\nA better semantic example is Core/DB/DB.jet:1649's arbitrary-SQL execute door: setting a counter and incrementing it are different operations under DB.Replace. Table.put at :1955-1971 also invokes row policies; delete at :1975-2000 includes bookkeeping. Neither should receive an unconditional mark merely from its name.\n\nIndependent b19 checks: repeatable_db.jet:1-4 and repeatable_rename.jet:1-4 each failed with Jet.RepeatableReachesNonRepeatable. repeatable_write.jet:1-4 and operation_fact.jet:1-5 checked clean. The synthetic PUT/DB.Replace fixture put_db.jet:1-12 also checked clean; it does not establish actual Table.put behavior. These are checker results, not execution of SQL or an audit of Table.put. Proposed signatures below are design sketches, not executable Core replacements. Commands and limits are in the audit.\n\nOption pruning: mixed leaf-defaults plus operation-overrides (earlier Option C) violated I8 by creating two competing declaration sites with precedence rules when a generated census solves discoverability without another mechanism. Cross-link: feeds `D-RETRY-GUARD1` (`FunctionInfo.repeatable` backs both `#App.Job` and `#Retry` replay guards cleanly).",
+      "options": [
+        {
+          "key": "A",
+          "name": "Per-operation #Repeatable facts plus a generated review census",
+          "detail": "Keep `#Repeatable` and `#Repeatable(key: ...)` on functions and methods, with read-only operations inferred repeatable automatically. Generate one compiler-driven census listing every mutating Core boundary and its review status so nothing goes un-audited, without duplicating semantic truth into effect leaves.",
+          "technical": "Matches `Checks.jet:11835-11932` and `D-EFFECT-CLASS1=A`. Preserves distinct repeatability for `PUT` vs `POST` or `SET x = 1` vs `SET x = x + 1` under the same effect leaf, and feeds `D-RETRY-GUARD1` directly.",
+          "code": "#Repeatable(\"idempotent overwrite by primary key\")\nput_profile: fn(id: Int, name: String) -[DB.Replace]> { ... }\n#Repeatable\nsave: fn(id: Int) -[DB.Replace]> { put_profile(id, \"ada\") }"
+        },
+        {
+          "key": "B",
+          "name": "Conservative boolean per effect leaf",
+          "detail": "Replace per-operation `#Repeatable` promises with one boolean on each effect leaf (`DB.Replace: repeatable = false`). Safe when conservative, but blocks genuinely repeatable writes unless every caller adds manual idempotency keys.",
+          "technical": "Amends `D-EFFECT-CLASS1`. Any mixed effect family (`Net.Replace`, `DB.Replace`, `FS.Replace`) must declare `false`, rejecting safe idempotent setters without keys.",
+          "code": "// Effect leaf DB.Replace = false -> even idempotent PUT requires manual key"
+        },
+        {
+          "key": "C",
+          "name": "Split effect leaves into repeatable and non-repeatable sub-leaves",
+          "detail": "Split every mixed effect leaf (such as `DB.Replace` or `Net.Replace`) into separate repeatable and accumulating leaves so one boolean per leaf is exact.",
+          "technical": "Enlarges the effect capability vocabulary across `Effects.jet`, `Core/Effects/Effects.jet`, policies, and SQL analysis just to mirror operation semantics.",
+          "code": "// Requires new leaves like DB.Set vs DB.Accumulate across all policies"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "HTTP RFC 9110",
+          "note": "Idempotency concerns intended state effects; responses can differ.",
+          "code": "PUT /profiles/7\nDELETE /profiles/7"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "rec": "A",
+        "why": "Keeps capability effects separate from idempotency promises, avoids bloating effect leaves, and solves audit visibility with a generated census.",
+        "gains": [
+          "Distinguishes idempotent writes from accumulations under one leaf.",
+          "One existing `#Repeatable` mechanism; zero effect bloat.",
+          "Generated census surfaces unreviewed Core boundaries."
+        ],
+        "losses": [
+          {
+            "loss": "Primitive `#Repeatable(\"reason\")` promises still require human audit.",
+            "mitigation": "Cover every audited boundary with kept-data regression tests and require census completion."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "Conservative leaf flags block legitimate idempotent writes under mixed leaves."
+          },
+          {
+            "key": "C",
+            "reason": "Duplicates operation semantics into a much larger effect-leaf hierarchy."
+          }
+        ],
+        "tradeoff": "Per-primitive audit maintenance instead of coarse rejections or doubled effect vocabularies."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: OpenAI GPT. Fresh agent: ReviewL6896Ballots. Repaired the invalid rename argument and leaf-option strawman, exposed trusted reasons and added refined leaves; agree with A without automatic Table or HTTP annotations."
+      },
+      "checkInstructions": "See the adjacent audit for independent b19 results and source citations. A's census and the Core boundary audits are not implemented. Do not claim that marking Table.put or an HTTP PUT client is automatically sound, or that a reason string proves semantics. Any change to leaf authority must explicitly amend D-EFFECT-CLASS1 and migrate reflection, callers and tools.",
+      "surface": {
+        "gist": "Keep repeatability on operations (`#Repeatable`) with a generated census, or move it onto effect leaves?",
+        "lesson": "Effect leaves describe capability access; `#Repeatable` describes operation idempotency. Keeping them separate avoids lumping safe overwrites with unsafe increments.",
+        "trio": {
+          "current": {
+            "note": "Current Jet uses #Repeatable on functions and infers reads.",
+            "code": "#Repeatable(\"overwrites row by key\")\nput_user: fn(id: Int, name: String) -[DB.Replace]> { ... }"
+          },
+          "wild": {
+            "lang": "HTTP RFC 9110",
+            "note": "HTTP assigns idempotency to methods (PUT/DELETE), not to network capability.",
+            "code": "PUT /profiles/7\nDELETE /profiles/7"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Operations + audit census",
+            "gist": "Keep #Repeatable on operations; generate one review census.",
+            "gains": [
+              "Exact precision for idempotent writes",
+              "Zero new effect leaves or markers",
+              "Generated census finds unreviewed boundaries"
+            ],
+            "losses": [
+              "Primitive promises still need human audit"
+            ],
+            "proposed": {
+              "code": "#Repeatable(\"idempotent key overwrite\")\nput_user: fn(id: Int, name: String) -[DB.Replace]> { ... }"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Universal leaf flags",
+            "gist": "One conservative repeatable flag on each effect leaf.",
+            "gains": [
+              "Single flag per effect leaf"
+            ],
+            "losses": [
+              "Mixed leaves reject safe idempotent writes"
+            ],
+            "proposed": {
+              "code": "// DB.Replace = false -> safe overwrites forced to add keys"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Split effect leaves",
+            "gist": "Subdivide mixed leaves into repeatable and accumulating kinds.",
+            "gains": [
+              "Uniform per-leaf repeatability"
+            ],
+            "losses": [
+              "Enlarges effect vocabulary and policies"
+            ],
+            "proposed": {
+              "code": "// Splits DB.Replace into set-like vs accumulate-like leaves"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Preserves per-operation precision with zero capability bloat while solving discoverability via a generated audit census.",
+          "gains": [
+            "Exact idempotency precision",
+            "No effect vocabulary bloat",
+            "Generated audit visibility"
+          ],
+          "losses": [
+            {
+              "loss": "Audited primitive promises remain human-verified.",
+              "mitigation": "Pair every audited `#Repeatable(\"reason\")` with kept-data tests tracked in the census."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "Coarsely rejects safe idempotent writes on mixed leaves."
+            },
+            {
+              "key": "C",
+              "reason": "Inflates every effect policy just to duplicate operation semantics."
+            }
+          ],
+          "tradeoff": "Auditing primitive operations for exact precision without bloating effects."
+        }
+      },
+      "designAway": [
+        {
+          "loss": "Per-operation `#Repeatable` facts across Core files can be hard to audit together.",
+          "attempts": [
+            "Move repeatability onto coarse effect leaves (loses precision).",
+            "Generate one compiler census of all mutating Core boundaries and verify coverage."
+          ],
+          "resolution": "One generated audit report solves visibility without distorting effect permissions."
+        }
+      ],
+      "draftedBy": "main",
+      "reviewedBy": "ReviewL6896Ballots",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-12-04T23:03:20.432Z",
+      "outcome": "A",
+      "ratifiedAt": "2026-12-07",
+      "retiredAt": "2026-12-16T12:58:28.761Z"
+    },
+    {
+      "id": "D-RETRY-GUARD1",
+      "cardId": "c028o7uk",
+      "group": "other",
+      "title": "Require repeatability on retries while automatically exempting proven atomic rollback boundaries",
+      "situation": "When a retried job or `#Retry` block fails and runs again, unguarded side effects can duplicate writes or corrupt state. Checking only `irreversible` effects misses non-transactional database writes and module state. Yet demanding manual `#Repeatable(key: ...)` keys on every insert forces needless boilerplate inside an atomic `db.transaction` that rolls back on failure. We must decide whether to exempt proven rollback boundaries, demand keys everywhere, or keep irreversible-only checks.",
+      "gist": "Should retries guard non-repeatable work while exempting proven rollback blocks (`db.transaction`, `#Transact`), or demand keys everywhere?",
+      "lesson": "An effect name like `DB.Add` does not prove rollback on its own, because bare queries commit immediately. An explicit `db.transaction` or `#Transact` scope DOES prove rollback for its contained state, letting safe inserts skip redundant keys without relaxing guarantees outside the boundary.",
+      "explainer": "All non-repeatable work in a retried `#App.Job` or `#Retry` still requires `#Repeatable`, `#Repeatable(key: ...)`, or `at_least_once: true` — EXCEPT operations enclosed in a proven attempt-local atomic rollback boundary (`db.transaction { ... }` or `#Transact { ... }`) whose body introduces no escaping non-repeatable work (tasks, `Net`, `FS`, `Exec`, un-transacted `State`).",
+      "story": "Omar's job updates a database and a module counter, then sends a receipt. A failed run may roll back the joined database transaction, but not the counter or email. He needs a rule that checks the escaping work without pretending that every database operation is protected.",
+      "inWild": "Stripe API v1 stores a request's status and body once endpoint execution begins and returns it for retries with the same idempotency key, including 500 results. Keys may be pruned after at least 24 hours. Source: https://docs.stripe.com/api/idempotent_requests (API v1 paragraphs). This illustrates both the value and the limits of deduplication; a key alone is not a multi-store transaction.",
+      "detail": "Current contract: Docs/Spec/spec.md:3927-3937 and Docs/Spec/Reference/core-library.md:715-721 require guards for reached irreversible calls in retried App jobs, with explicit at_least_once opt-in. Compiler/JetSema/Source/Sema/Effects/Checks.jet:11788-11829 walks irreversible work, skipping repeatable/deferred callees; :11930-11991 emits E0780. Compiler/Prelude/Effects.jet:30-54 declares Net/FS write leaves irreversible; Core/Effects/Effects.jet:10-34 declares DB access classes without irreversibility.\n\nState.Replace is a mutating effect at Compiler/Prelude/Effects.jet:99-113, not a database rollback guarantee. Route exclusions at Docs/Spec/spec.md:3948-3950 must not be copied wholesale into retry analysis.\n\nRuntime source, not runtime verification: Core/App/App.jet:2208-2233 describes task-local transactions and already says job keys travel as deliveries. :9156-9189 implements job_attempt: durable jobs call transactions.deliver with job:{key}, then run and end their transaction. Core/DB/DB.jet:2983-3023 joins stores and checks deliveries. Therefore the draft's 'jobs do not record keys' claim was false.\n\nAlso, Core/App/App.jet:2519-2555 does not retry any later store commit failure: once the first commit succeeds, later failures are ignored by this loop. That is a completion/atomicity risk, not proof that such a failure triggers a duplicate retry.\n\nA repeated delivery stops the whole call: Core/DB/DB.jet:2986-3002 marks it repeated, and Core/App/App.jet:9180-9184 drops it. It does not skip one store and continue the rest as the draft promised. Delivery records are bounded by Core/DB/DB.jet:3047-3065's retention policy. Neither source inspection nor jet check proves exactly-once execution, failure recovery or cross-store completion.\n\nIndependent b19 checks: retry_db.jet:1-7 and retry_state.jet:1-8 checked clean; retry_net.jet:1-7 failed with Jet.RetryReachesUnkeyedIrreversible at :5:47. These effect-row fixtures establish the current guard's distinction, not delivery behavior or rollback. The audit gives commands and probe limits.\n\nCross-ballot scope (`#Retry` and `#App.Job`): `Compiler/JetSema/Source/Sema/Effects/Checks.jet:11933-11995` currently applies `E0780` to retried `#App.Job` bodies, while `Core/Retry/Retry.jet:31-59` now provides `#Retry` wraps. Apply the selected rule uniformly across both retry surfaces via `#Repeatable` (`D-REPEATABLE-HOME1`) so Jet keeps one replay-safety check (I8).",
+      "options": [
+        {
+          "key": "A",
+          "name": "Guard non-repeatable work; auto-exempt proven rollback scopes",
+          "detail": "Require `#Repeatable`, `#Repeatable(key: ...)`, or `at_least_once: true` on non-repeatable operations in retried code (bare `DB`, `State.Replace`, child tasks, `Net`, `FS`, `Exec`). Exempt work proven inside a single-attempt atomic rollback scope (`db.transaction` for DB operations, `#Transact` for `Shared` memory) when it holds no escaping non-transactional writes. Rollback boundaries automatically cancel uncommitted writes on attempt failure, removing redundant key boilerplate without ever guessing rollback from `DB.Add` alone.",
+          "technical": "Upgrades `Checks.jet:11933-11995` from `irreversible`-only to full non-repeatable reachability (`E0780`), while marking `db.transaction` / `#Transact` closure scopes with an attempt-local rollback proof (`!escapes_non_transactional`). Works seamlessly with `Err.as_transient()` (`D-ERR-TRANSIENT-MARK1`), `#Retry`, and `#Deadline` (`D-DEADLINE-TIGHTEN1`).",
+          "code": "#App.Job(retries: 3)\nprocess_order: fn(id: Int) -[DB, Time.Wait]> Err! {\n    db.transaction(scope, \"order\", fn(tx) {\n        tx.insert(Order{id: id})! // proven rollback boundary: no key needed\n    })!\n}"
+        },
+        {
+          "key": "B",
+          "name": "Guard every non-repeatable operation with zero rollback exemptions",
+          "detail": "Require `#Repeatable`, `#Repeatable(key: ...)`, or `at_least_once: true` on every non-repeatable write reachable from a retry, even `DB.Add` inside `db.transaction`. Simpler checker logic, at the cost of forcing manual keys on ordinary rollback-safe transactional inserts.",
+          "technical": "Uniform reachability check (`sema_effect_node_is_repeatable`) with zero transaction-scope awareness.",
+          "code": "#App.Job(retries: 3)\nprocess_order: fn(id: Int) -[DB, Time.Wait]> Err! {\n    insert_keyed(id)! // must wrap even inside db.transaction\n}"
+        },
+        {
+          "key": "C",
+          "name": "Keep current irreversible-only checking",
+          "detail": "Retain today’s check that only flags `irreversible` effects (`Net.Add`, `FS.Add`, `Exec.Exit`) in retried jobs, leaving bare non-transactional `DB.Add` and module-state mutations unchecked.",
+          "technical": "Unchanged `Checks.jet:11933-11995`; leaves non-transactional retry duplicates undiagnosed.",
+          "code": "db.insert(row)! // allowed bare in retried job today without transaction or key"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Stripe API v1",
+          "note": "The server stores a keyed result; retention and partial-failure behavior are part of the contract.",
+          "code": "Idempotency-Key: charge-42"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "rec": "A",
+        "why": "Protects every non-repeatable operation across `DB`, `State`, tasks, and external I/O while engineering away needless key ceremony inside proven `db.transaction` / `#Transact` rollback scopes.",
+        "gains": [
+          "Zero redundant key boilerplate inside `db.transaction` and `#Transact`.",
+          "Catches un-transacted DB writes, module state, and escaping tasks.",
+          "Never blindly trusts bare `DB` effect names without an actual transaction."
+        ],
+        "losses": [
+          {
+            "loss": "Escaping work inside a transaction still forces keys or extraction.",
+            "mitigation": "Keep HTTP/FS sends outside `db.transaction` or enqueue them via the transactional outbox."
+          },
+          {
+            "loss": "Bare non-transactional writes in existing retried jobs need migration.",
+            "mitigation": "Wrap grouped writes in `db.transaction` or add `#Repeatable(key: ...)`."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "Forces unnecessary key wrappers on ordinary rollback-safe `db.transaction` inserts."
+          },
+          {
+            "key": "C",
+            "reason": "Allows silent duplicate DB rows and stale module state outside transactions."
+          }
+        ],
+        "tradeoff": "Tracking explicit transaction rollback scopes in the checker instead of forcing keys everywhere or skipping DB/State checks."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: OpenAI GPT. Fresh agent: ReviewL6896Ballots. Rejected the original recommendation's false missing-key and per-store-resume claims, restored a rollback-proof alternative and recommend the former uniform option as A."
+      },
+      "checkInstructions": "See the audit for actual b19 checker output. No job was executed and no crash/rollback or multi-store behavior was runtime-tested. Acceptance for A or B must cover same-task and child-task writes, application state, indirect/package effects, guards and opt-outs. B additionally needs rollback provenance and deterministic failure-injection evidence. Do not post the former exactly-once, per-store skip/resume, or missing-job-key claims.",
+      "surface": {
+        "gist": "Should retries guard all non-repeatable work while automatically exempting proven `db.transaction` rollback scopes?",
+        "lesson": "A bare database write commits at once and is unsafe to retry, whereas an explicit `db.transaction` rolls back on failure. Proving the transaction boundary eliminates redundant key boilerplate safely.",
+        "trio": {
+          "current": {
+            "note": "Today retry guards check only irreversible effects, missing bare DB inserts and module state.",
+            "code": "db.insert(row)! // un-transacted insert allowed in retried job"
+          },
+          "wild": {
+            "lang": "Stripe + Postgres",
+            "note": "Transactions roll back local inserts; external APIs still need idempotency keys.",
+            "code": "BEGIN; INSERT INTO orders ...; ROLLBACK; -- safe without key"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Guard + proven rollback scopes",
+            "gist": "Require repeatability everywhere except inside clean db.transaction / #Transact.",
+            "gains": [
+              "No redundant keys inside db.transaction or #Transact",
+              "Catches bare DB writes, module state, and tasks",
+              "Integrates with #Retry and Err.as_transient()"
+            ],
+            "losses": [
+              "Mixed external I/O inside a transaction needs outbox/keys",
+              "Bare mutating retries must add transaction or key"
+            ],
+            "proposed": {
+              "code": "#App.Job(retries: 3)\nrun_order: fn(id: Int) -[DB, Time.Wait]> Err! {\n    db.transaction(scope, \"order\", fn(tx) { tx.insert(id)! })!\n}"
+            }
+          },
+          {
+            "key": "B",
+            "name": "No rollback exemptions",
+            "gist": "Demand #Repeatable or keys even inside db.transaction.",
+            "gains": [
+              "Simpler checker without transaction tracking"
+            ],
+            "losses": [
+              "Forces manual keys on rollback-safe inserts"
+            ],
+            "proposed": {
+              "code": "// Even inside db.transaction, insert must carry #Repeatable(key: ...)"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Keep irreversible-only check",
+            "gist": "Leave bare DB writes and module state unchecked on retry.",
+            "gains": [
+              "Zero migration for existing jobs"
+            ],
+            "losses": [
+              "Duplicate bare DB writes and dirty module state"
+            ],
+            "proposed": {
+              "code": "db.insert(row)! // no transaction or key checked"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Closes real bare-write and state retry bugs while letting `db.transaction` and `#Transact` skip redundant idempotency keys.",
+          "gains": [
+            "Zero key noise inside transactions",
+            "Covers DB, State, and task escapes",
+            "Works cleanly with #Retry"
+          ],
+          "losses": [
+            {
+              "loss": "External side effects inside a transaction still need keys.",
+              "mitigation": "Move external calls outside transactions or enqueue via the transactional outbox."
+            },
+            {
+              "loss": "Bare non-transactional retried writes must migrate.",
+              "mitigation": "Wrap them in `db.transaction` or supply a stable `#Repeatable(key: ...)`."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "Penalizes normal transactional code with manual idempotency keys."
+            },
+            {
+              "key": "C",
+              "reason": "Silently allows duplicate DB inserts and dirty state on retries."
+            }
+          ],
+          "tradeoff": "Explicit transaction-scope proving in exchange for zero key boilerplate inside safe rollbacks."
+        }
+      },
+      "designAway": [
+        {
+          "loss": "Guarding every non-repeatable call forces manual keys on inserts already rolled back by `db.transaction`.",
+          "attempts": [
+            "Exempt `DB.Add` blindly by effect name (unsafe for bare un-transacted inserts).",
+            "Prove attempt-local rollback directly from `db.transaction { ... }` and `#Transact { ... }` scopes with no escaping effects."
+          ],
+          "resolution": "Transactional inserts need zero extra keys while un-transacted DB writes and module state remain strictly guarded."
+        }
+      ],
+      "draftedBy": "main",
+      "reviewedBy": "ReviewL6896Ballots",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-12-04T23:03:22.662Z",
+      "outcome": "A",
+      "ratifiedAt": "2026-12-07",
+      "retiredAt": "2026-12-16T12:58:28.761Z"
     }
   ]
 }
