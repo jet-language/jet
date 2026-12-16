@@ -2228,6 +2228,13 @@ sema_effect_check_state: fn(nodes: [SemaEffectNode], inputs: [SemaEffectModuleIn
     }
 }
 
+// Direct storage accesses and the named bounds of erased calls seed the
+// same deny-only set. Unnamed bounds travel separately as touches_unknown.
+priv sema_effect_seed_touch: fn(names: ^[String], pending: ^[SemaEffectPending], raw_words: NameTable, index: Int, name: String) {
+    if name_find(raw_words, name) != None { return }
+    if sema_effect_set_add(^names, name) { pending.push(SemaEffectPending{node: index, name: name.copy()}) }
+}
+
 // Each node's touch set (TEffectFacts.touches): the tracked module variables
 // (changeable storage bindings that are not raw words) it reads or writes
 // itself, then every one a function it calls or takes as a value touches,
@@ -2239,12 +2246,14 @@ sema_effect_solve_touches: fn(nodes: [SemaEffectNode], callers: [[Int]], extra_c
     loop (index, node) in nodes {
         rare: node.rare ?? skip
         loop write in rare.module_writes {
-            if !write.storage || name_find(raw_words, write.name) != None { skip }
-            if sema_effect_set_add(^touches[index], write.name) { pending.push(SemaEffectPending{node: index, name: write.name.copy()}) }
+            if write.storage { sema_effect_seed_touch(^touches[index], ^pending, raw_words, index, write.name) }
         }
         loop read in rare.module_reads {
-            if !read.storage || name_find(raw_words, read.name) != None { skip }
-            if sema_effect_set_add(^touches[index], read.name) { pending.push(SemaEffectPending{node: index, name: read.name.copy()}) }
+            if read.storage { sema_effect_seed_touch(^touches[index], ^pending, raw_words, index, read.name) }
+        }
+        loop erased in rare.erased_calls {
+            loop name in erased.reads { sema_effect_seed_touch(^touches[index], ^pending, raw_words, index, name) }
+            loop name in erased.writes { sema_effect_seed_touch(^touches[index], ^pending, raw_words, index, name) }
         }
     }
     ^cursor: 0
