@@ -51,7 +51,7 @@
 // prints (`ir.build`), and every compile-time batch and the comptime entry
 // program are linted before their x86-64 compile (`eval.batch`,
 // `eval.entry`, JetEval Native.jet).
-use jet_foundation.[BUILTIN_STATIC_ROWS, CompilerThreads, FunctionCallMetadata, IR_RUNTIME_HANDLES, Name, Type, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_transfer_rows, effect_vocabulary_enum_names, effect_vocabulary_list_view_count, effect_vocabulary_lowered, ir_key_index, ir_key_index_keys, ir_key_row, name_column_table, name_count, name_find, name_intern, type_name, TypeID, type_is_none]
+use jet_foundation.[BUILTIN_STATIC_ROWS, CompilerThreads, FunctionCallMetadata, IR_RUNTIME_HANDLES, Name, Type, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_transfer_rows, effect_vocabulary_enum_names, effect_vocabulary_list_view_count, effect_vocabulary_lowered, name_column_table, name_count, name_find, name_intern, type_name, TypeID, type_is_none]
 use jet_timing_check.[timing_check_ir]
 
 // One finding. `function` is "name [key]" ("-" for a module row), `key`
@@ -69,15 +69,13 @@ IRLintFinding: struct {
 // name, parameter slot rows (params[param_start[i]..<param_start[i + 1]])
 // and result row (a Call is checked against them while the optimizer has
 // the bodies out, and a lint thread's module holds no functions), the
-// module's name and data row counts, per name row the IR_RUNTIME_ROUTES row
-// whose export it names (-1: none), per type row its kind bit and the
+// module's name and data row counts, per type row its kind bit and the
 // module function its drop names (-1: a runtime routine, or no drop), per
 // data row what a ConstText reads there and per name row what a
 // ConstBigInt reads there (IR_LINT_ROW_*; unchecked for a row none read
 // when the context was made). `modes` (ir_lint_modes) and `typings` are
 // IR_LINT_OPS's per-opcode field roles in one Int and typing rules: the
-// per-instruction checks read them in place of the rows. What a CallRuntime
-// of each route row passes is the same for every module (IR_LINT_ROUTES).
+// per-instruction checks read them in place of the rows.
 IRLintContext: struct {
     param_start: [Int],
     params: [Int],
@@ -86,7 +84,6 @@ IRLintContext: struct {
     function_names: [Name],
     names: Int,
     data: Int,
-    name_routes: [Int],
     kind_bits: [Int],
     drop_functions: [Int],
     data_texts: [Int],
@@ -171,12 +168,11 @@ IR_LINT_SSA: "ssa.form"
 
 IR_LINT_CORE_ARITY: "core.arity"
 
-// The route lint's gaps (ir_lint_route_gaps): a Core call row whose symbol
-// no runtime route carries, and a route or handle helper a runtime does not
-// export.
+// The route lint's gaps (ir_lint_route_gaps): a Prelude static whose symbol
+// the runtime does not export, and a runtime handle helper a runtime lacks.
 IR_LINT_CORE_ROUTE: "core.route"
 
-IR_LINT_ROUTE_EXPORT: "route.export"
+IR_LINT_HANDLE_EXPORT: "handle.export"
 
 // The row standing for a function's findings past IR_LINT_FUNCTION_LIMIT.
 IR_LINT_MORE: "more"
@@ -517,10 +513,6 @@ ir_lint_context: fn(m: IRModule) -> IRLintContext {
     }
     param_start.push(params.len())
     name_rows: name_count(m.names)
-    ^name_routes: [Int]{}
-    loop id in 0..<name_rows {
-        name_routes.push(ir_key_row(IR_LINT_EXPORT_KEYS, IR_LINT_EXPORT_ROWS, ir_name_at(m, id)) ?? -1)
-    }
     ^kind_bits: [Int]{}
     ^drop_functions: [Int]{}
     loop ty in m.types {
@@ -533,12 +525,12 @@ ir_lint_context: fn(m: IRModule) -> IRLintContext {
     ^name_decimals: [Int]{}
     loop _ in 0..<name_rows { name_decimals.push(IR_LINT_ROW_UNCHECKED) }
     ir_lint_static_rows(m, ^data_texts, ^name_decimals)
-    IRLintContext{param_start: param_start.move(), params: params.move(), results: results.move(), function_names: function_names.move(), names: name_rows, data: data_rows, name_routes: name_routes.move(), kind_bits: kind_bits.move(), drop_functions: drop_functions.move(), data_texts: data_texts.move(), name_decimals: name_decimals.move(), modes: ir_lint_modes(), typings: ir_lint_typings(), marked: marked.move()}
+    IRLintContext{param_start: param_start.move(), params: params.move(), results: results.move(), function_names: function_names.move(), names: name_rows, data: data_rows, kind_bits: kind_bits.move(), drop_functions: drop_functions.move(), data_texts: data_texts.move(), name_decimals: name_decimals.move(), modes: ir_lint_modes(), typings: ir_lint_typings(), marked: marked.move()}
 }
 
 // The empty context: a module with no functions, names, data or types.
 ir_lint_context_none: fn() -> IRLintContext {
-    IRLintContext{param_start: [Int]{0}, params: [Int]{}, results: [Int]{}, function_names: [Name]{}, names: 0, data: 0, name_routes: [Int]{}, kind_bits: [Int]{}, drop_functions: [Int]{}, data_texts: [Int]{}, name_decimals: [Int]{}, modes: [Int]{}, typings: [IRLintTyping]{}}
+    IRLintContext{param_start: [Int]{0}, params: [Int]{}, results: [Int]{}, function_names: [Name]{}, names: 0, data: 0, kind_bits: [Int]{}, drop_functions: [Int]{}, data_texts: [Int]{}, name_decimals: [Int]{}, modes: [Int]{}, typings: [IRLintTyping]{}}
 }
 
 // What each data row a ConstText of `m` reads and each name row a
@@ -1239,9 +1231,14 @@ ir_lint_typing: fn(m: IRModule, context: IRLintContext, f: IRFunction, at: Int, 
         }
         .Call -> { ir_lint_call(m, context, f, at, pass, ^out) }
         .Route -> {
-            route: context.name_routes[a]
-            if route >= 0 && !ir_lint_route_sound(context, route, f, at) {
-                ir_lint_route(m, IR_RUNTIME_ROUTES[route], f, at, pass, ^out)
+            symbol: ir_name_at(m, a)
+            if symbol.ends_with("_into") {
+                if f.c[at] == 0 {
+                    out.push(ir_lint_at(f, at, pass, IR_LINT_ROUTE, "{symbol} needs its output String cell"))
+                }
+                if dst >= 0 {
+                    out.push(ir_lint_at(f, at, pass, IR_LINT_ROUTE, "{symbol} answers no value, written to s{dst}"))
+                }
             }
         }
         .Return -> {
@@ -1482,179 +1479,6 @@ ir_lint_param_words: fn(carrier: IRRouteCarrier) -> Int {
     }
 }
 
-// The out words the result item tree at row `at` of `carriers` takes: an
-// Option its tag and its payload's, a List its data and length, a Tuple its
-// items', any other one.
-ir_lint_out_words: fn(carriers: [IRRouteCarrier], at: Int) -> Int {
-    if carriers[at].kind == {
-        .Option -> 1 + ir_lint_out_words(carriers, at + 1)
-        .List | .Frozen -> 2
-        .Tuple -> {
-            ^words: 0
-            loop item in ir_route_carrier_items(carriers, at) { words += ir_lint_out_words(carriers, item) }
-            words
-        }
-        .Word | .Flag | .Float | .Text | .Unit | .Handle | .HandleMut | .ListMut | .Tag | .Callback -> 1
-    }
-}
-
-// The out pointers a route's result adds after its parameters' words, and
-// whether the call writes a result slot.
-ir_lint_result_words: fn(route: IRRoute) -> {words: Int, value: Bool} {
-    if route.result == {
-        .Plain -> {
-            if route.results[0].kind == .Unit { return {words: 0, value: false} }
-            if route.results[0].kind == .List { return {words: 1, value: true} }
-            {words: 0, value: true}
-        }
-        .Option -> {
-            some: route.results[0].kind
-            {words: if some == .List || some == .Frozen || some == .Tuple { ir_lint_out_words(route.results, 0) } else { 1 }, value: true}
-        }
-        .Result -> {
-            err: ir_route_result_err(route.results)
-            ok_words: if route.results[0].kind == .Unit { 0 } else { ir_lint_out_words(route.results, 0) }
-            err_words: if route.results[err].kind == .Unit { 0 } else { ir_lint_out_words(route.results, err) }
-            {words: ok_words + err_words, value: true}
-        }
-        .Tuple -> {
-            ^words: 0
-            loop item in ir_route_carrier_roots(route.results) { words += ir_lint_out_words(route.results, item) }
-            {words: words, value: false}
-        }
-    }
-}
-
-// The value cell a route's String result takes before its parameters: one
-// word when its `_into` export writes a plain String (Build.jet
-// ir_runtime_text), else none.
-ir_lint_lead_words: fn(route: IRRoute) -> Int {
-    if !route.export.ends_with("_into") { return 0 }
-    if route.result == .Plain && route.results[0].kind == .Text { 1 } else { 0 }
-}
-
-// The slot kinds a parameter word of `carrier` holds: Word an Int or a
-// fixed-width word, Flag a Bool, Float a Float, Text a String value's
-// address (an Aggregate) or the Word IR_LINT_TEXT admits, Tag a Word; 0 for
-// any.
-ir_lint_carrier_kinds: fn(carrier: IRRouteCarrier) -> Int {
-    if carrier.kind == {
-        .Word -> IR_LINT_INT + IR_LINT_WORD
-        .Flag -> IR_LINT_BOOL
-        .Float -> IR_LINT_FLOAT
-        .Text -> IR_LINT_TEXT
-        .Tag -> IR_LINT_WORD
-        .Unit | .Handle | .HandleMut | .List | .ListMut | .Frozen | .Option | .Tuple | .Callback -> 0
-    }
-}
-
-// Per IR_RUNTIME_ROUTES row: the words a CallRuntime of it passes
-// (`words`), its result flags (`flags`: 1 it answers a value, 2 that value
-// is Plain), and per parameter word with a kind check its position and
-// kinds (`positions`/`kinds` from `param_start[row]` to
-// `param_start[row + 1]`).
-IRLintRoutes: struct {
-    words: [Int],
-    flags: [Int],
-    param_start: [Int],
-    positions: [Int],
-    kinds: [Int],
-}
-
-// The route rows every lint reads, made at build time: each lint context
-// would otherwise make them again, and a debugger's evaluation makes one
-// per expression.
-IR_LINT_ROUTES: #run ir_lint_route_rows()
-
-// The IR_RUNTIME_ROUTES row of each export, indexed for halving search
-// (ir_key_row), which IRLintContext.name_routes reads. Two rows that share
-// an export pass the same words (the native bit set's routes), so the
-// first one stands for both.
-IR_LINT_EXPORT_ROWS: #run ir_key_index(ir_lint_route_exports())
-
-IR_LINT_EXPORT_KEYS: #run ir_key_index_keys(ir_lint_route_exports(), IR_LINT_EXPORT_ROWS)
-
-ir_lint_route_exports: fn() -> [String] {
-    [loop route in IR_RUNTIME_ROUTES { "{route.export}" }]
-}
-
-ir_lint_route_rows: fn() -> IRLintRoutes {
-    ^rows: IRLintRoutes{words: [Int]{}, flags: [Int]{}, param_start: [Int]{}, positions: [Int]{}, kinds: [Int]{}}
-    loop route in IR_RUNTIME_ROUTES {
-        rows.param_start.push(rows.kinds.len())
-        ^position: ir_lint_lead_words(route)
-        loop param in ir_route_carrier_roots(route.params) {
-            kinds: ir_lint_carrier_kinds(route.params[param])
-            if kinds != 0 {
-                rows.positions.push(position)
-                rows.kinds.push(kinds)
-            }
-            position += ir_lint_param_words(route.params[param])
-        }
-        result: ir_lint_result_words(route)
-        rows.words.push(position + result.words)
-        plain: if route.result == .Plain { 2 } else { 0 }
-        rows.flags.push((if result.value { 1 } else { 0 }) + plain)
-    }
-    rows.param_start.push(rows.kinds.len())
-    rows
-}
-
-// Whether a CallRuntime at `at` of route row `route` passes every check of
-// ir_lint_route, read from IR_LINT_ROUTES.
-ir_lint_route_sound: fn(context: IRLintContext, route: Int, f: IRFunction, at: Int) -> Bool {
-    if f.c[at] != IR_LINT_ROUTES.words[route] { return false }
-    start: f.b[at]
-    loop k in IR_LINT_ROUTES.param_start[route]..<IR_LINT_ROUTES.param_start[route + 1] {
-        if IR_LINT_ROUTES.kinds[k] & context.kind_bits[f.slot_type[f.args[start + IR_LINT_ROUTES.positions[k]]]] == 0 {
-            return false
-        }
-    }
-    dst: f.dst[at]
-    if dst < 0 { return true }
-    flags: IR_LINT_ROUTES.flags[route]
-    flags & 1 != 0 && (flags != 1 || context.kind_bits[f.slot_type[dst]] == IR_LINT_WORD)
-}
-
-// A CallRuntime of `route`'s export: a plain String result's value cell,
-// its parameters' words then its result's out pointers, each parameter word
-// of its carrier's kind, and a result slot only when the route answers a
-// value (a List's length, an Option's or Result's tag word).
-ir_lint_route: fn(m: IRModule, route: IRRoute, f: IRFunction, at: Int, pass: String, out: ^[IRLintFinding]) {
-    lead: ir_lint_lead_words(route)
-    params: ir_route_carrier_roots(route.params)
-    ^words: lead
-    loop param in params { words += ir_lint_param_words(route.params[param]) }
-    result: ir_lint_result_words(route)
-    expected: words + result.words
-    count: f.c[at]
-    if count != expected {
-        out.push(ir_lint_at(f, at, pass, IR_LINT_ROUTE, "{route.export} with {count} words, not {expected} ({params.len()} carriers, {result.words} out)"))
-        return
-    }
-    start: f.b[at]
-    ^position: lead
-    loop (index, param) in params {
-        kinds: ir_lint_carrier_kinds(route.params[param])
-        if kinds != 0 {
-            slot: f.args[start + position]
-            kind: ir_lint_kind(m, f, slot)
-            if kinds & ir_lint_kind_bit(kind) == 0 {
-                out.push(ir_lint_at(f, at, pass, IR_LINT_ROUTE, "{route.export} parameter {index} ({ir_route_carrier_text(route.params, param)}) is s{slot} of {ir_kind_name(kind)}"))
-            }
-        }
-        position += ir_lint_param_words(route.params[param])
-    }
-    dst: f.dst[at]
-    if !result.value && dst >= 0 {
-        out.push(ir_lint_at(f, at, pass, IR_LINT_ROUTE, "{route.export} answers no value, written to s{dst}"))
-    }
-    plain: route.result == .Plain
-    if result.value && dst >= 0 && !plain && ir_lint_kind(m, f, dst) != .Word {
-        out.push(ir_lint_at(f, at, pass, IR_LINT_ROUTE, "{route.export} tag word written to s{dst} of {ir_kind_name(ir_lint_kind(m, f, dst))}"))
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Structured control.
 
@@ -1727,12 +1551,12 @@ ir_lint_core_routes: fn() -> [IRLintFinding] {
     [IRLintFinding]{}
 }
 
-// The route lint: every R4 gap (a Core call a program cannot reach in the
-// runtime) in one run, against `exports`, a runtime's export list (the
+// The route lint: every gap (a Prelude static or runtime handle helper the
+// runtime lacks) in one run, against `exports`, a runtime's export list (the
 // `runtime.exports` of its pack). The rows are each Prelude static whose
-// symbol no runtime route carries (core.route), each route whose export the
-// runtime lacks and each runtime handle helper (`jet_rt_handle_<verb>_<atom>`,
-// drop and the verbs its row claims) the runtime lacks (route.export).
+// symbol the runtime does not export (core.route) and each runtime handle
+// helper (`jet_rt_handle_<verb>_<atom>`, drop and the verbs its row claims)
+// the runtime lacks (handle.export).
 ir_lint_route_gaps: fn(exports: [String]) -> [IRLintFinding] {
     ^out: ir_lint_core_routes()
     ^exported: name_column_table(exports.len())
@@ -1749,17 +1573,11 @@ ir_lint_route_gaps: fn(exports: [String]) -> [IRLintFinding] {
             if rooted && path == "JetAtomicWord" && row.method == "new" { skip }
             symbol: if rooted && path == "JetAuthority" { "jet_authority_{row.method}" } else { "{path}.{row.method}" }
             name: ir_route_symbol(symbol)
-            if ir_route_builder_lowered(name) || ir_environment_route(name) != None || ir_runtime_route(name) != None {
+            if ir_route_builder_lowered(name) || ir_runtime_exports(name) {
                 skip
             }
-            out.push(IRLintFinding{function: "{row.owner}.{row.method}", key: "", pass: "core.statics", rule: IR_LINT_CORE_ROUTE, message: "{row.owner}.{row.method} names {name}, which no runtime route carries"})
+            out.push(IRLintFinding{function: "{row.owner}.{row.method}", key: "", pass: "core.statics", rule: IR_LINT_CORE_ROUTE, message: "{row.owner}.{row.method} names {name}, which the runtime does not export"})
         }
-    }
-    loop route in IR_RUNTIME_ROUTES {
-        if ir_route_builder_lowered(route.symbol) || name_find(exported, route.export) != None {
-            skip
-        }
-        out.push(IRLintFinding{function: route.symbol.copy(), key: "", pass: "route.table", rule: IR_LINT_ROUTE_EXPORT, message: "route {route.symbol}: the runtime exports no `{route.export}`"})
     }
     ^missing: name_column_table()
     loop handle in IR_RUNTIME_HANDLES {
@@ -1771,7 +1589,7 @@ ir_lint_route_gaps: fn(exports: [String]) -> [IRLintFinding] {
                 skip
             }
             ^_: name_intern(^missing, symbol)
-            out.push(IRLintFinding{function: handle.jet_name.copy(), key: "", pass: "route.table", rule: IR_LINT_ROUTE_EXPORT, message: "handle {handle.jet_name}: the runtime exports no `{symbol}`"})
+            out.push(IRLintFinding{function: handle.jet_name.copy(), key: "", pass: "route.table", rule: IR_LINT_HANDLE_EXPORT, message: "handle {handle.jet_name}: the runtime exports no `{symbol}`"})
         }
     }
     out
