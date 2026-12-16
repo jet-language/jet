@@ -1492,7 +1492,7 @@ ir_types_alike: fn(a: IRType, b: IRType) -> Bool {
 // or a value with a runtime clone; never one that closes.
 ir_place_borrow_type: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, span: Span) -> Bool {
     row: b.f.slot_type[slot]
-    if ir_close_glue(^m, p, ^b, row, false, span) >= 0 || ir_failed(b) { return false }
+    if ir_has_observable_close(^m, p, row) { return false }
     if m.types[row].drop.id == U32{0} { return true }
     if m.types[row].kind == .Aggregate { return ir_name(m, m.types[row].drop) == ir_drop_key(m, row) }
     m.types[row].clone.id != U32{0}
@@ -8720,7 +8720,8 @@ ir_or_fallback: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, value:
         payload: if view_box { ir_view_result_payload(^m, p, ^b, subject, payload_row) } else if owned_subject { ir_box_take(^m, p, ^b, subject, offset, payload_row) } else if is_result { ir_load_at(m, ^b, subject, offset, payload_row) } else { ir_option_payload(m, ^b, subject, payload_row) }
         if {
             lends && payload >= 0 && b.f.slot_type[payload] == b.f.slot_type[result] && ir_place_borrow_type(^m, p, ^b, payload, span) -> {
-                ir_emit(^b.f, IROp.Move, result, payload, -1, -1, b.line)
+                move_at: ir_emit(^b.f, IROp.Move, result, payload, -1, -1, b.line)
+                b.f.borrow_moves.push(move_at)
                 lent = true
             }
             result >= 0 && payload >= 0 -> {

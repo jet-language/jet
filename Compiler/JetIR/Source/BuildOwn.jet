@@ -38,6 +38,16 @@ ir_table_slots_element: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
     type_none()
 }
 
+// The header type `H` of Core's `core.mem.RawTableBuf<H, E>` aggregate, or none.
+ir_raw_table_buf_header: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
+        if (name == "RawTableBuf" || name.ends_with(".RawTableBuf")) && args.len() == 2 {
+            return args[0]
+        }
+    }
+    type_none()
+}
+
 // Whether a byte copy of a value of type row `row` still shares something
 // with its source: a counted buffer (retained), a value with a runtime
 // clone, or a recursive edge's wrapper box, which is its holder's own. A
@@ -1677,6 +1687,69 @@ ir_close_parts_reach: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
         m.close_free[row] = true
         loop free in visited { m.close_free[free] = true }
     }
+    false
+}
+
+priv ir_observable_close_set: fn(m: ^IRModule, row: Int, mark: U8) {
+    if row < 0 { return }
+    loop m.observable_close.len() <= row { m.observable_close.push(U8{0}) }
+    m.observable_close[row] = mark
+}
+
+// Whether closing a value of type row `row` runs any user or handle Close
+// beyond Core's memory-kernel table buffers (`TableSlots<E>`, `RawTableBuf<H, E>`),
+// whose own Close only releases heap storage and drops their elements. Used by
+// `ir_place_borrow_type` so read-only place-borrows of `Map`/`Set` and structs
+// holding them alias in place instead of deep-cloning, while still rejecting
+// maps/sets whose keys or values have an observable Close.
+ir_has_observable_close: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
+    if row >= 0 && row < m.observable_close.len() {
+        cached: m.observable_close[row]
+        if cached == U8{1} { return false }
+        if cached == U8{2} { return true }
+    }
+    if m.close_free.get(row) != None && ir_close_method(m, p, row) < 0 {
+        ir_observable_close_set(^m, row, U8{1})
+        return false
+    }
+    ^seen: [Int:Bool]{}
+    ^visited: [Int]{}
+    ^pending: [Int]{row}
+    loop pending.len() > 0 {
+        cur: pending.pop() ?? break
+        if seen.get(cur) != None { skip }
+        seen[cur] = true
+        if cur >= 0 && cur < m.observable_close.len() {
+            cached: m.observable_close[cur]
+            if cached == U8{2} {
+                ir_observable_close_set(^m, row, U8{2})
+                return true
+            }
+            if cached == U8{1} { skip }
+        }
+        if m.close_free.get(cur) != None && ir_close_method(m, p, cur) < 0 { skip }
+        ty: ir_row_ty(m, p, cur)
+        table_elem: ir_table_slots_element(m, p, ty)
+        if !type_is_none(table_elem) {
+            visited.push(cur)
+            if ir_value_type(^m, p, table_elem) == .Val(elem_row) { pending.push(elem_row) }
+            skip
+        }
+        raw_hdr: ir_raw_table_buf_header(m, p, ty)
+        if !type_is_none(raw_hdr) {
+            visited.push(cur)
+            if ir_value_type(^m, p, raw_hdr) == .Val(hdr_row) { pending.push(hdr_row) }
+            skip
+        }
+        if ir_close_method(m, p, cur) >= 0 || ir_close_holds_handle(^m, p, cur) {
+            ir_observable_close_set(^m, row, U8{2})
+            return true
+        }
+        visited.push(cur)
+        loop next_row in ir_close_part_rows(^m, p, cur) { pending.push(next_row) }
+    }
+    ir_observable_close_set(^m, row, U8{1})
+    loop free in visited { ir_observable_close_set(^m, free, U8{1}) }
     false
 }
 
