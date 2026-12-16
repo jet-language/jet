@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7089,
-    "rev": 118545,
+    "rev": 118549,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -28470,8 +28470,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-08T18:43:54.516Z",
-      "updated": "2026-12-16T12:17:23.327Z",
-      "updatedBy": "Orchestrator",
+      "updated": "2026-12-16T22:20:18.786Z",
+      "updatedBy": "owner",
       "criteriaLastN": 9
     },
     {
@@ -45013,6 +45013,42 @@
               "unsafe"
             ]
           }
+        },
+        {
+          "n": 13,
+          "text": "Data/Syntax registry entry updated",
+          "status": "open",
+          "metBy": null,
+          "verifiedBy": null,
+          "evidence": "",
+          "at": "2026-12-16T22:20:21.229Z"
+        },
+        {
+          "n": 14,
+          "text": "syntax-decisions.md log entry",
+          "status": "open",
+          "metBy": null,
+          "verifiedBy": null,
+          "evidence": "",
+          "at": "2026-12-16T22:20:21.229Z"
+        },
+        {
+          "n": 15,
+          "text": "editor grammars regenerated (jet self devtools grammars)",
+          "status": "open",
+          "metBy": null,
+          "verifiedBy": null,
+          "evidence": "",
+          "at": "2026-12-16T22:20:21.229Z"
+        },
+        {
+          "n": 16,
+          "text": "snapshots re-blessed",
+          "status": "open",
+          "metBy": null,
+          "verifiedBy": null,
+          "evidence": "",
+          "at": "2026-12-16T22:20:21.229Z"
         }
       ],
       "refs": [
@@ -45024,9 +45060,9 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-15T11:29:21.054Z",
-      "updated": "2026-12-16T20:48:36.844Z",
-      "updatedBy": "Pip",
-      "criteriaLastN": 12
+      "updated": "2026-12-16T22:20:21.229Z",
+      "updatedBy": "owner",
+      "criteriaLastN": 16
     },
     {
       "id": "c0p9v5z5",
@@ -105413,6 +105449,13 @@
           "detail": "Keep ProcessSpec unchanged with only under(authority), and add mount_read, mount_write, and sandbox_path directly on Authority. One Authority value then carries host permissions, guest mount paths, and pre-argv translation. Callers still use process.sandbox_status() for readiness.",
           "technical": "Zero new methods land on ProcessSpec, and one Authority value captures rights and mounts for reuse across commands. However, Authority is shared with files.scope and core.plugin, neither of which has an OS mount namespace. Passing a mount-annotated Authority to in-process file scopes or plugins must either silently drop mount targets or fail at runtime.",
           "code": "use process: core.process\n\ncompile: fn() -[FS, Env, Exec, Time.Wait]> ProcessReceipt IOError! {\n    status: process.sandbox_status()\n    // => SandboxStatus{available: true, backend: \"...\", policy: \"...\", reason: \"\"}\n\n    auth: Authority.from_rights([\n        \"FS.Read(\\\"/proj/src\\\")\",\n        \"FS(\\\"/proj/out\\\")\",\n        \"FS.Read(\\\"/opt/cc\\\")\",\n        \"Exec(\\\"/opt/cc/bin/cc\\\")\",\n    ])\n        .mount_read(\"/proj/src\", \"/work/source\")\n        .mount_write(\"/proj/out\", \"/work/output\")\n        .mount_read(\"/opt/cc\", \"/opt/cc\")\n    in_c: auth.sandbox_path(\"/proj/src/a.c\")!   // translated before process.cmd\n    out_o: auth.sandbox_path(\"/proj/out/a.o\")!\n    spec: process.cmd([\"/opt/cc/bin/cc\", \"-c\", in_c, \"-o\", out_o])\n        .cwd(auth.sandbox_path(\"/proj/src\")!)\n        .under(auth)\n    plan: spec.plan()!\n    spec.run()!   // files.scope(auth) has no mount table for target paths\n}"
+        },
+        {
+          "key": "D",
+          "name": "Reusable ProcessSandbox policy with auto-mount from Authority and optional remap",
+          "detail": "Add a reusable ProcessSandbox value carrying Authority, optional path remaps, and limits, passed to ProcessSpec.under(sandbox). Every directory granted in Authority auto-mounts at its canonical path with its granted read or write mode. Optional .remap(host, as: guest) remaps paths for hermetic tools while inheriting RO/RW from Authority and failing closed on ungranted paths. Beginners keep process.cmd(tool).under(Authority.workspace()) unchanged.",
+          "technical": "ProcessSandbox wraps Authority + optional .remap(host_path, as: guest_path) + .guest_path(host_path) + process.sandbox_status(). ProcessSpec.under accepts Authority (beginners) or ProcessSandbox (build tools and multi-command pipelines, working uniformly with process.run_all). Auto-mounting granted Authority directories eliminates repeating paths and RO/RW modes; .remap strictly checks Authority coverage and inherits its mode.",
+          "code": "sandbox: process.sandbox(auth).remap(\"/proj/src\", as: \"/work/src\")\nin_c: sandbox.guest_path(\"/proj/src/a.c\")!\nprocess.cmd([\"cc\", \"-c\", in_c]).under(sandbox).run()!\nprocess.cmd([\"tool\"]).under(Authority.workspace()).run()!"
         }
       ],
       "comparisons": [
@@ -105432,44 +105475,35 @@
           "code": "builder.preopened_dir(\"/proj/src\", \"/work/source\", FsPerms::ReadOnly)?;"
         }
       ],
-      "rec": "A",
+      "rec": "D",
       "recommendation": {
-        "rec": "A",
-        "why": "Option A gives beginners and build tools one ProcessSpec pipeline and one policy engine with pre-argv path translation, without splitting runners or leaking OS mount paths into Authority. Keeping only mount_read and mount_write in Core also eliminates hidden RO-versus-RW defaults.",
+        "rec": "D",
+        "why": "Auto-mounting granted Authority directories removes path and RO/RW duplication, ProcessSandbox gives multi-command reuse and pre-argv translation without a second runner, and Authority stays portable.",
         "gains": [
-          "One policy engine serves package builds, compiler probes, agent executors, and user apps.",
-          "Pre-argv sandbox_path translation works cleanly on both mount-namespace and non-virtualizing hosts.",
-          "Authority stays a clean rights token shared across core.process, files.scope, and core.plugin."
+          "Zero path or RO/RW duplication: granted Authority directories mount automatically.",
+          "One reusable ProcessSandbox works across multiple commands and process.run_all with one runner.",
+          "Beginners keep process.cmd(tool).under(Authority.workspace()) with zero ceremony."
         ],
-        "losses": [
-          {
-            "loss": "One ProcessSpec binds one command, unlike a reusable Sandbox.",
-            "mitigation": "Callers clone a base spec or wrap mounts in a small helper function for multiple commands."
-          },
-          {
-            "loss": "Mounted host paths appear in both Authority and mount calls.",
-            "mitigation": "Keeping rights separate prevents hidden elevation, and ungranted mounts fail before spawn with PermissionDenied."
-          },
-          {
-            "loss": "ProcessSpec gains two mount methods and one path lookup.",
-            "mitigation": "Beginners only call under with workspace authority; mount methods stay optional on the same builder."
-          }
-        ],
+        "losses": [],
         "whyNot": [
           {
+            "key": "A",
+            "reason": "Requires repeating host paths and RO/RW modes in mount calls and lacks multi-command reuse without cloning."
+          },
+          {
             "key": "B",
-            "reason": "A reusable Sandbox builder helps multi-command runs. However, it splits command options across two types and adds a second runner beside spec.under(policy), complicating batch pools like process.run_all."
+            "reason": "Splits launch options across a second runner beside ProcessSpec.under."
           },
           {
             "key": "C",
-            "reason": "Storing OS mount paths inside Authority leaks Linux mount-namespace layout into a rights token shared with files.scope and portable plugins, which have no mount table."
+            "reason": "Leaks OS mount tables into portable Authority values shared with files.scope and plugins."
           }
         ],
-        "tradeoff": "Adding mount and path-lookup methods to ProcessSpec and cloning or wrapping for multi-command reuse in exchange for one sandbox runner, one policy engine, and a clean Authority type."
+        "tradeoff": "Adds one small reusable ProcessSandbox value in exchange for eliminating path duplication, RO/RW drift, and runner fragmentation."
       },
       "hybrid": null,
       "ballotMode": "short",
-      "shortAuthorizedBy": null,
+      "shortAuthorizedBy": "owner",
       "ballotProcessVersion": 5,
       "reviewPasses": null,
       "checkInstructions": "Confirm Jetpack/Foundation/Source/NativeSandbox.jet is deleted as a second engine. Verify Jetpack/Store/Source/Build/Executor.jet, Jetpack/Recipe/Source/Build/RecipeRun.jet, and Jetpack/Environment/Source/RuntimePolicy/SandboxStatus.jet migrate to core.process. Confirm Jetpack/Foundation/Source/SandboxPolicy.jet reads backend identity from process.sandbox_status() without allowing unsandboxed execution.\n\nRun jet test Compiler --profile cases --filter Authority/sandbox_policy_single_home on every applicable tier. Test Authority.workspace(), single-file and folder mount_read, folder mount_write, and read-only submounts inside writable trees. Verify pre-argv sandbox_path resolution and matching policy_digest between ProcessPlan and ProcessReceipt.\n\nVerify fail-closed errors before spawn. Mounting an ungranted path or using FS.Add/FS.Replace alone for mount_write returns PermissionDenied. Mounts without under(auth), symlink sources, duplicate or reserved targets, writable mounts inside read-only mounts, and isolate()/bind() with under() return InvalidInput. Both run() and non-detached spawn() refuse Inherit, Stream, and terminal(); missing backends and web return Unsupported.",
@@ -105537,40 +105571,45 @@
             "proposed": {
               "code": "compile: fn() -[FS, Env, Exec, Time.Wait]> ProcessReceipt IOError! {\n    auth: Authority.from_rights([\"FS.Read(\\\"/proj/src\\\")\",\n        \"FS(\\\"/proj/out\\\")\", \"FS.Read(\\\"/opt/cc\\\")\", \"Exec(\\\"/opt/cc/bin/cc\\\")\"])\n        .mount_read(\"/proj/src\", \"/work/source\")\n        .mount_write(\"/proj/out\", \"/work/output\")\n        .mount_read(\"/opt/cc\", \"/opt/cc\")\n    in_c: auth.sandbox_path(\"/proj/src/a.c\")!   // translated before process.cmd\n    out_o: auth.sandbox_path(\"/proj/out/a.o\")!\n    spec: process.cmd([\"/opt/cc/bin/cc\", \"-c\", in_c, \"-o\", out_o])\n        .cwd(auth.sandbox_path(\"/proj/src\")!).under(auth)\n    spec.run()!   // files.scope(auth) has no mount table for target paths\n}"
             }
+          },
+          {
+            "key": "D",
+            "name": "Reusable ProcessSandbox with auto-mount",
+            "gist": "Auto-mount granted Authority directories; optional .remap(host, as: guest); reusable across commands in .under(sandbox).",
+            "gains": [
+              "No repeated paths or RO/RW modes.",
+              "One reusable sandbox policy across multiple commands and process.run_all.",
+              "Authority stays portable for file scopes and plugins."
+            ],
+            "losses": [],
+            "proposed": {
+              "code": "sandbox: process.sandbox(auth).remap(\"/proj/src\", as: \"/work/src\")\nin_c: sandbox.guest_path(\"/proj/src/a.c\")!\nprocess.cmd([\"cc\", \"-c\", in_c]).under(sandbox).run()!"
+            }
           }
         ],
         "recommendation": {
-          "rec": "A",
-          "why": "One ProcessSpec pipeline serves workspaces and builds while keeping Authority pure for file scopes and plugins.",
+          "rec": "D",
+          "why": "Auto-mounting granted Authority directories eliminates duplication while keeping one runner and portable Authority.",
           "gains": [
-            "One policy engine backs builds, probes, and user apps.",
-            "Pre-argv path lookup works without hardcoded guest paths."
+            "Zero repeated paths or RO/RW flags.",
+            "Reusable across commands and batch pools via .under(sandbox)."
           ],
-          "losses": [
-            {
-              "loss": "One ProcessSpec binds one command, unlike a reusable Sandbox.",
-              "mitigation": "Callers clone a base spec or wrap mounts in a small helper function for multiple commands."
-            },
-            {
-              "loss": "Mounted host paths appear in both Authority and mount calls.",
-              "mitigation": "Keeping rights separate prevents hidden elevation, and ungranted mounts fail before spawn with PermissionDenied."
-            },
-            {
-              "loss": "ProcessSpec gains two mount methods and one path lookup.",
-              "mitigation": "Beginners only call under with workspace authority; mount methods stay optional on the same builder."
-            }
-          ],
+          "losses": [],
           "whyNot": [
             {
+              "key": "A",
+              "reason": "Repeats host paths and RO/RW modes and binds one command per spec."
+            },
+            {
               "key": "B",
-              "reason": "A second Sandbox runner splits process options and duplicates plan, run, spawn, and batch pools."
+              "reason": "Adds a second runner beside ProcessSpec.under."
             },
             {
               "key": "C",
-              "reason": "Mount targets on Authority leak OS mount layout into file scopes and portable plugins."
+              "reason": "Leaks Linux mount layout into portable Authority."
             }
           ],
-          "tradeoff": "Extra spec methods and cloning for reuse in exchange for one runner and clean Authority."
+          "tradeoff": "One small ProcessSandbox policy value eliminates path duplication, mode drift, and runner split."
         }
       },
       "designAway": [
@@ -105626,8 +105665,11 @@
       "draftedBy": "Orchestrator",
       "reviewedBy": "590502ab (jet-verify)",
       "draft": false,
-      "status": "open",
-      "created": "2026-12-16T12:17:20.286Z"
+      "status": "ratified",
+      "created": "2026-12-16T12:17:20.286Z",
+      "outcome": "D",
+      "comment": "Owner ratified ProcessSandbox with auto-mount from Authority, optional .remap, and single .under runner",
+      "ratifiedAt": "2026-12-16"
     },
     {
       "id": "D-STARTUP-MARKER1",
@@ -105655,6 +105697,13 @@
           "detail": "Label the order and put any names in a list labelled if_linked. RuntimeInit(order: 0) schedules an unconditional call at order zero. Bare RuntimeInit marks a direct entry without scheduling a call. RuntimeInit() is invalid.",
           "technical": "Proposed Prelude marker shape:\n\n```jet\nRuntimeInit: struct {\n    order: Int{none},\n    if_linked: Value{[]},\n    impl Marker { sites: [.Function], groupable: false }\n}\n```\n\nUse the labels shown. Distinguish omission from a written argument. Require a nonempty bracketed list of storage names when supplied. Value alone does not check that. A defaulted list would not form a variadic tail under MarkerSource.jet:marker_source_declaration.",
           "code": "// Scheduled clock setup\n#[Export(c), RuntimeInit(order: 4, if_linked: [time_host_root])]\njet_rt_time_host_init: fn() {\n// Separate direct restart entry\n#[Export(c), RuntimeInit]\njet_rt_host_restart: fn(argc: I64, argv: I64, envp: I64) -> I64 {"
+        },
+        {
+          "key": "C",
+          "name": "Startup with positional order, labeled if_linked guards, and bare direct entry",
+          "detail": "Write the priority number first, label any link guards as if_linked: [...], and write bare Startup for direct host-called entries that are not scheduled. Startup(0) schedules an unconditional call at order zero. Startup(if_linked: [...]) without an order is rejected.",
+          "technical": "Proposed Prelude marker shape:\n\n```jet\nStartup: struct {\n    order: Int{none},\n    if_linked: [Ident]{[]},\n    impl Marker { sites: [.Function], groupable: false }\n}\n```\n\nBecause every field has a default and there is no un-defaulted variadic tail, bare #Startup is valid without empty parentheses. Positional order keeps priorities scannable, while if_linked: [...] makes link guards unmistakable.",
+          "code": "#[Export(c), Startup(4, if_linked: [time_host_root])]\njet_rt_time_host_init: fn() {\n#[Export(c), Startup(0)]\njet_rt_alloc_init: fn() {\n#[Export(c), Startup]\njet_rt_host_restart: fn(argc: I64, argv: I64, envp: I64) -> I64 {"
         }
       ],
       "comparisons": [
@@ -105664,27 +105713,27 @@
           "code": "__attribute__((constructor(104))) static void init_clock(void) { }"
         }
       ],
-      "rec": "A",
+      "rec": "C",
       "recommendation": {
-        "rec": "A",
-        "why": "The number stands out from the names. Keeping them together makes it easy to compare the order across functions, especially when several names follow.",
+        "rec": "C",
+        "why": "Keeps priority numbers immediately scannable like Option A, makes link guards self-documenting with if_linked: [...] like Option B, and allows clean bare #Startup with no empty-parens wart.",
         "gains": [
-          "The order stays close to the function name.",
-          "Empty parentheses distinguish direct entry from priority zero."
+          "Priority number stays first and scannable across all hooks.",
+          "if_linked: [...] prevents mistaking link guards for function arguments.",
+          "Bare #Startup marks direct entries cleanly without empty parentheses."
         ],
-        "losses": [
-          {
-            "loss": "A reader may mistake the names for arguments passed to the function.",
-            "mitigation": "Show a two-name example in marker help and explain why either name can keep a call."
-          }
-        ],
+        "losses": [],
         "whyNot": [
           {
+            "key": "A",
+            "reason": "Bare #Startup was invalid (requiring Startup()) and positional guard names looked like function arguments."
+          },
+          {
             "key": "B",
-            "reason": "Labels explain the condition, but repeat the same words and brackets on every guarded function."
+            "reason": "Repeats order: label across every scheduled hook."
           }
         ],
-        "tradeoff": "Choose shorter declarations over spelling out the condition at each use."
+        "tradeoff": "No remaining downside: combines A's scannability with B's clarity and clean bare #Startup."
       },
       "hybrid": null,
       "ballotMode": "full",
@@ -105738,35 +105787,51 @@
             "proposed": {
               "code": "// Scheduled clock setup\n#[Export(c), RuntimeInit(order: 4, if_linked: [time_host_root])]\njet_rt_time_host_init: fn() {\n// Separate direct restart entry\n#[Export(c), RuntimeInit]\njet_rt_host_restart: fn(argc: I64, argv: I64, envp: I64) -> I64 {"
             }
+          },
+          {
+            "key": "C",
+            "name": "Startup(order, if_linked: [...]) + bare Startup",
+            "gist": "Put priority first, label guards with if_linked: [...], and write bare #Startup for direct entries.",
+            "gains": [
+              "Priority number stays first and scannable.",
+              "if_linked: [...] clearly names dead-code guards.",
+              "Bare #Startup works without empty parentheses."
+            ],
+            "losses": [],
+            "proposed": {
+              "code": "#[Export(c), Startup(4, if_linked: [time_host_root])]\njet_rt_time_host_init: fn() {\n#[Export(c), Startup]\njet_rt_host_restart: fn(argc: I64, argv: I64, envp: I64) -> I64 {"
+            }
           }
         ],
         "recommendation": {
-          "rec": "A",
-          "why": "The number stands out from the names. Keeping them together makes it easy to compare the order across functions, especially when several names follow.",
+          "rec": "C",
+          "why": "Scannable positional order, unmistakable if_linked guards, and clean bare #Startup.",
           "gains": [
-            "The order stays close to the function name.",
-            "Empty parentheses distinguish direct entry from priority zero."
+            "Priority stays first and scannable.",
+            "Bare #Startup works cleanly with no empty-parens wart."
           ],
-          "losses": [
-            {
-              "loss": "A reader may mistake the names for arguments passed to the function.",
-              "mitigation": "Show a two-name example in marker help and explain why either name can keep a call."
-            }
-          ],
+          "losses": [],
           "whyNot": [
             {
+              "key": "A",
+              "reason": "Forbids bare #Startup and makes guards look like arguments."
+            },
+            {
               "key": "B",
-              "reason": "Labels explain the condition, but repeat the same words and brackets on every guarded function."
+              "reason": "Repeats order: on every scheduled hook."
             }
           ],
-          "tradeoff": "Choose shorter declarations over spelling out the condition at each use."
+          "tradeoff": "Zero remaining downside: combines A's scannability with B's clarity and bare #Startup."
         }
       },
       "draftedBy": "Pip",
       "reviewedBy": "AstraStartupWrap",
       "draft": false,
-      "status": "open",
-      "created": "2026-12-16T20:22:28.713Z"
+      "status": "ratified",
+      "created": "2026-12-16T20:22:28.713Z",
+      "outcome": "C",
+      "comment": "Owner ratified #Startup / #Startup(N) / #Startup(N, if_linked: [...]) with fixed defaulted fields",
+      "ratifiedAt": "2026-12-16"
     }
   ],
   "questions": [
@@ -107691,6 +107756,90 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-12-16T22:20:21.229Z",
+      "by": "owner",
+      "action": "decision.ratify",
+      "ref": "D-STARTUP-MARKER1",
+      "note": "C"
+    },
+    {
+      "at": "2026-12-16T22:20:21.229Z",
+      "by": "owner",
+      "action": "card.over-limit",
+      "ref": "c07py9jv",
+      "note": "16 criteria, soft limit 6: the standard syntax ratification chores"
+    },
+    {
+      "at": "2026-12-16T22:20:21.229Z",
+      "by": "owner",
+      "action": "card.criteria-add",
+      "ref": "c07py9jv",
+      "note": "#16 snapshots re-blessed"
+    },
+    {
+      "at": "2026-12-16T22:20:21.229Z",
+      "by": "owner",
+      "action": "card.over-limit",
+      "ref": "c07py9jv",
+      "note": "15 criteria, soft limit 6: the standard syntax ratification chores"
+    },
+    {
+      "at": "2026-12-16T22:20:21.229Z",
+      "by": "owner",
+      "action": "card.criteria-add",
+      "ref": "c07py9jv",
+      "note": "#15 editor grammars regenerated (jet self devtools grammars)"
+    },
+    {
+      "at": "2026-12-16T22:20:21.229Z",
+      "by": "owner",
+      "action": "card.over-limit",
+      "ref": "c07py9jv",
+      "note": "14 criteria, soft limit 6: the standard syntax ratification chores"
+    },
+    {
+      "at": "2026-12-16T22:20:21.229Z",
+      "by": "owner",
+      "action": "card.criteria-add",
+      "ref": "c07py9jv",
+      "note": "#14 syntax-decisions.md log entry"
+    },
+    {
+      "at": "2026-12-16T22:20:21.229Z",
+      "by": "owner",
+      "action": "card.over-limit",
+      "ref": "c07py9jv",
+      "note": "13 criteria, soft limit 6: the standard syntax ratification chores"
+    },
+    {
+      "at": "2026-12-16T22:20:21.229Z",
+      "by": "owner",
+      "action": "card.criteria-add",
+      "ref": "c07py9jv",
+      "note": "#13 Data/Syntax registry entry updated"
+    },
+    {
+      "at": "2026-12-16T22:20:18.786Z",
+      "by": "owner",
+      "action": "decision.ratify",
+      "ref": "D-SANDBOX-API1",
+      "note": "D"
+    },
+    {
+      "at": "2026-12-16T22:20:16.331Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-STARTUP-MARKER1",
+      "note": ""
+    },
+    {
+      "at": "2026-12-16T22:20:14.425Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-SANDBOX-API1",
+      "note": ""
+    },
     {
       "at": "2026-12-16T22:09:32.593Z",
       "by": "Orchestrator",
