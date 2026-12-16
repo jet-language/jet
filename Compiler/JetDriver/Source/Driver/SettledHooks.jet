@@ -64,8 +64,8 @@ JET_DRIVER_SETTLED_KEY: "settled."
 jet_driver_settled_functions: fn(registration: SemaRegistrationGraph, graph: SemaGraphResult) -> TComptimeValue {
     ^reflected: [InternerDelta]{}
     ^listed: TComptimeValue.List{values: jet_eval_compiler_services_functions(registration, graph, ^reflected, methods: true, root_only: true, tests: true)}
-    sema_comptime_reflection_drop_types(^listed, ^reflected)
-    sema_fact_declared_value(listed)
+    jet_driver_settled_records(^listed, ^reflected)
+    listed
 }
 
 // The settled round's `types`: the TypeInfo of each struct, enum and distinct
@@ -74,8 +74,20 @@ jet_driver_settled_functions: fn(registration: SemaRegistrationGraph, graph: Sem
 jet_driver_settled_types: fn(registration: SemaRegistrationGraph) -> TComptimeValue {
     ^reflected: [InternerDelta]{}
     ^listed: TComptimeValue.List{values: jet_eval_compiler_services_types(registration, ^reflected, root_only: true)}
+    jet_driver_settled_records(^listed, ^reflected)
+    listed
+}
+
+// Drop transient handles across the same list as before, then replace each
+// producer row with its declared value before folding the next. Only one row
+// needs both representations live, not two complete reflection lists.
+jet_driver_settled_records: fn(listed: ^TComptimeValue, reflected: ^[InternerDelta]) {
     sema_comptime_reflection_drop_types(^listed, ^reflected)
-    sema_fact_declared_value(listed)
+    if listed.in_place() == .List(rows) {
+        loop index in 0..<rows.len() {
+            rows[index] = sema_fact_declared_value(rows[index])
+        }
+    }
 }
 
 // One `#On(compiler.settled)` hook: its module, its name, its path
@@ -203,10 +215,11 @@ jet_driver_settled_hooks: fn(
         hooks = jet_driver_settled_runnable_hooks(^^hooks, checked, diagnostics)
     }
     if hooks.len() == 0 { return JetDriverSettledRun{registration: registration.move(), internal_problem: None} }
-    // One round for every hook: each hook's item takes its own copy.
-    round: jet_driver_settled_round(checked, registration)
+    // The first item's prepared local owns the round. Only additional hooks
+    // need a separate value; keep no extra round beside the run's queue.
     ^sources: [SemaComptimeItemSource]{}
     loop hook in hooks {
+        round: if sources.len() == 0 { jet_driver_settled_round(checked, registration) } else { sources[0].prepared[0].value.copy() }
         call: jet_driver_settled_call(^registration, hook.name) ?? {
             return JetDriverSettledRun{registration: registration.move(), internal_problem: if had_prior_errors { None } else { Val("the call of the settled hook `{hook.name}` did not parse") }}
         }
@@ -217,14 +230,14 @@ jet_driver_settled_hooks: fn(
             name: "{hook.name}",
             source_file: hook.file.copy(),
             kind: SemaComptimeItemKind.BodyExpression,
-            expression: call.expression.copy(),
+            expression: call.expression.move(),
             tables: [ASTTables]{call.tables.move()},
             expected_type: hook.answer.copy(),
             span: hook.span.copy(),
             dependencies: [String]{},
             dsl: [SemaDSLEvaluation]{},
             prepared: [SemaComptimePreparedLocal]{
-                SemaComptimePreparedLocal{name: JET_DRIVER_SETTLED_ROUND_LOCAL, ty: hook.round.copy(), value: round.copy(), span: hook.span.copy()},
+                SemaComptimePreparedLocal{name: JET_DRIVER_SETTLED_ROUND_LOCAL, ty: hook.round.copy(), value: round.move(), span: hook.span.copy()},
             },
         })
     }
