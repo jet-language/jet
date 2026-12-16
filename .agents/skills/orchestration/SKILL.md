@@ -73,14 +73,17 @@ suspended near a deadline, after a crash, or for a release:
   workers editing strictly disjoint files share one worktree (avoiding worktree
   explosion) and deliver complete code, targeted single-file checks, and crisp
   wiring handoffs without running compiler builds or unfiltered suites.
-- **Priority-0 `dev` landing — small closer batches, isolated mega-waves (3-stage verification):**
+- **Priority-0 `dev` landing — balanced closer bundles, isolated mega-waves (3-stage verification):**
   Never launch multiple branch integrators concurrently fighting over the single
   global compiler build lock while `dev` starves and zero cards close on Tower.
-  **Never bundle small ready-to-close surgical cards into a multi-thousand-file
-  or syntax-bootstrapping mega-wave:** flush small closer batches (2–5 ready
-  cards, single-stage build) first so cards close continuously, and run
-  mega-refactors in their own isolated batch. After rebuilding the compiler
-  **once**, verify in three stages:
+  **Optimize batch size against build/test wall clock:** balance between
+  monoliths (which compound failures and stall all closures) and
+  over-fragmentation (which burns wall clock repeating identical compiler builds
+  and verification sweeps). Group ready, compatible cards into appropriately
+  scoped bundles that amortize build/verify cost while still closing cards
+  steadily, and keep multi-thousand-file or syntax-bootstrapping mega-waves in
+  their own isolated batch. After rebuilding the compiler **once**, verify in
+  three stages:
   1. **Zero-token mechanical pre-flight:** Check live Tower open ballots and run
      every landed card's named cases, UI snapshots, goldens, `.case` syntax
      checks (`# reason` and adjacent `unset:`), and ledger grep first. Bounce

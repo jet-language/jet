@@ -143,9 +143,14 @@ A violation stops the affected work until fixed at the root.
   outside the repo (`Tools/Agent/roots.env`). At most one heavy job (compiler
   build, full suite, timed benchmark, release admit) runs at a time, serialized
   by an atomic `mkdir` lock (never `flock` in agent shells; never lock read-only
-  `jet check` or file sweeps). `dev` integration is Priority 0: small closer
-  batches (2–5 ready cards, one build), never bundled into a mega-wave. Never
-  let the scratch disk pass 75% full; delete scratch once its work lands.
+  `jet check` or file sweeps). `dev` integration is Priority 0. Batch sizing is
+  an explicit wall-clock optimization problem between monoliths (which compound
+  breakage and stall closures) and over-fragmentation (which burns wall clock
+  repeating compiler builds and verification passes): group ready cards into
+  appropriately scoped bundles (typically 2–5 ready cards, or more when tightly
+  coupled under one rebuild) that amortize build/test cost while delivering
+  steady card closures, and isolate mega-refactors. Never let the scratch disk
+  pass 75% full; delete scratch once its work lands.
 
 ## Workflow and verification
 
