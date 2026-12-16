@@ -53,7 +53,7 @@
   "return"
 ] @keyword.control
 
-; keyword.declaration: Context Impure Reactive Scrub Test Todo Transact Unsafe as distinct enum fn impl module priv rust struct trait use
+; keyword.declaration: Context Impure Raw Reactive Scrub Test Todo Transact as distinct enum fn impl module priv struct trait use
 [
   "enum"
   "fn"
@@ -76,7 +76,7 @@
   "true"
 ] @constant.builtin
 
-; type.builtin: () BTreeMap Bits Bool Budget BudgetApplies Bytes Cache Char Complex Complex32 Computed Condition DBValue Decimal Derived Duration Dyn Effect EncodingError Err F32 F64 Float HashMap I16 I32 I64 I8 ID IOError Instant Int Iter Key Measurement MemoStats PriorityQueue Ptr Queue Rank Receiver Sender Set Shared Shared.Weak SharedGuard SharedRevisionError SharedSnapshot Signal Slots Stream String Task TaskFailure U16 U32 U64 U8 UTF8Error ViewIter
+; type.builtin: () BTreeMap Bits Bool Budget BudgetApplies Bytes Cache Char Complex Complex32 Computed Condition DBValue Decimal Derived Duration Dyn Effect EncodingError Err F32 F64 Float HashMap I16 I32 I64 I8 ID IOError Instant Int Iter Key Lineage Measurement MemoStats PriorityQueue Ptr Queue Rank Receiver Sender Set Shared Shared.Weak SharedGuard SharedRevisionError SharedSnapshot Signal Slots Stream String Task TaskFailure U16 U32 U64 U8 UTF8Error ViewIter
 [
   "Bool"
   "Char"
@@ -97,7 +97,7 @@
 ] @type.builtin
 
 ; builtin: assert assert_eq channel input join print
-; marker.rule: ABI Allow Arg As CLI CatchAll Check Codable Commutative Comparable Context ContextKey Copy Credential Deadline Debug Defer Deprecated DevPanel Dir Display Doc Effect Equatable Error EveryField Export FFI FX Frame HTML Import Impure Inline Input Interrupt Job Kernel Layout Linear Live Local MaxDepth Memo Meta MustUse NoPrelude Nondeterministic Numeric Off On Once Open PII Patchable Persist Policy Post Pre Reactive Receipt Recorded Redact Region Rename Repeatable Retry Root Runtime SQL Scalar Scrub Secret Shared Shield Specified Static StepLimit Target Task Test Through Todo Track Transact Unchecked Undo UnitFamily Unsafe Waive
+; marker.rule: ABI Allow Arg As CLI CatchAll Check Codable Commutative Comparable Context ContextKey Copy Credential Deadline Debug Defer Deprecated DevPanel Dir Display Doc Effect Equatable Error EveryField Export FFI FX Frame HTML Import Impure Inline Input Interrupt Job Kernel Layout Linear Live Local MaxDepth Memo Meta MustUse NoPrelude Nondeterministic Numeric Off On Once Open PII Patchable Persist Policy Post Pre Raw Reactive Receipt Recorded Redact Region Rename Repeatable Retry Root Runtime SQL Scalar Scrub Secret Shared Shield Specified Static StepLimit Target Task Test Through Todo Track Transact Unchecked Undo UnitFamily Unsafe Waive
 ; take: ^^
 ; sigil: # $ ... : :> <: ^
 ; operator: ! != % %% %%= %= & && &= &~ &~= * *= + += - -= -> .. ..< .[ / /% /%= /= < << <<= <= <=> <> == > >= >> >>= ? ?. ?? | |= |> || ~ ~=
