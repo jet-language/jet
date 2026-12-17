@@ -73,14 +73,17 @@ suspended near a deadline, after a crash, or for a release:
   workers editing strictly disjoint files share one worktree (avoiding worktree
   explosion) and deliver complete code, targeted single-file checks, and crisp
   wiring handoffs without running compiler builds or unfiltered suites.
-- **Priority-0 `dev` landing — small closer batches, isolated mega-waves (3-stage verification):**
+- **Priority-0 `dev` landing — balanced closer bundles, isolated mega-waves (3-stage verification):**
   Never launch multiple branch integrators concurrently fighting over the single
   global compiler build lock while `dev` starves and zero cards close on Tower.
-  **Never bundle small ready-to-close surgical cards into a multi-thousand-file
-  or syntax-bootstrapping mega-wave:** flush small closer batches (2–5 ready
-  cards, single-stage build) first so cards close continuously, and run
-  mega-refactors in their own isolated batch. After rebuilding the compiler
-  **once**, verify in three stages:
+  **Optimize batch size against build/test wall clock:** balance between
+  monoliths (which compound failures and stall all closures) and
+  over-fragmentation (which burns wall clock repeating identical compiler builds
+  and verification sweeps). Group ready, compatible cards into appropriately
+  scoped bundles that amortize build/verify cost while still closing cards
+  steadily, and keep multi-thousand-file or syntax-bootstrapping mega-waves in
+  their own isolated batch. After rebuilding the compiler **once**, verify in
+  three stages:
   1. **Zero-token mechanical pre-flight:** Check live Tower open ballots and run
      every landed card's named cases, UI snapshots, goldens, `.case` syntax
      checks (`# reason` and adjacent `unset:`), and ledger grep first. Bounce
@@ -103,6 +106,24 @@ suspended near a deadline, after a crash, or for a release:
   shells (embedded shells leak FDs and deadlock siblings), never wrap read-only
   `jet check` or file sweeps in the build lock, and never overwrite a running
   lock script in-place (always replace via atomic `mv`).
+- **Pre-build & fast-iteration gates (durable anti-bottleneck rules).**
+  1. *Targeted package pre-check before full rebuild:* Before launching any full
+     `jet build Compiler/JetCLI` rebuild, run `jet check --keep-going` on the
+     modified packages first (15–30 s) and clear every compile error so full
+     builds never burn 4–8 minutes discovering 1-line typos or dependency
+     cycles.
+  2. *Pre-build criterion audit:* Before building a closeout candidate for a
+     card, run a read-only adversarial code audit against the exact Tower
+     criterion text so source-visible gaps (leftover hardcoded names, unmigrated
+     rows, missing web-execution assertions) are fixed *before* the build and
+     proof sweep instead of bouncing afterward.
+  3. *Reuse packed runtime on frontend-only rebuilds & sweep whole workspaces:*
+     When a bootstrap or compiler iteration touches only frontend packages (no
+     edits under `JetRuntime/`, `Core/`, `JetIR/`, `JetBackend/`, `JetWeb/`, or
+     `JetWasm/`), reuse the existing packed runtime directory and only rebuild
+     `jet-bare` + re-embed (cutting rebuild wall clock in half). Always sweep
+     the entire affected workspace with `--keep-going` to collect all remaining
+     errors in one pass rather than iterating one package at a time.
 - Never call an unrun runtime, tier, diagnostic, snapshot, or golden criterion
   green.
 

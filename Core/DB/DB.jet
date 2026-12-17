@@ -2918,7 +2918,7 @@ Store: struct {
         /// (row_int(rows[0], "two") !! 0) // => 2
         /// ```
         #[Recorded, SQLRoute] query: fn(self, sql: SQL) -[DB.Read, State]> [[String:DBValue]] DBError! {
-            rows: effects.DB.query(self.all_rows(), sql)!
+            rows: provider_query(self.all_rows(), sql)!
             Ok(rows)
         }
 
@@ -2942,7 +2942,7 @@ Store: struct {
         /// changed // => 2
         /// ```
         #SQLRoute execute: fn(self, sql: SQL) -[DB.Replace, State]> Int DBError! {
-            changed: effects.DB.execute(self.all_rows(), sql)!
+            changed: provider_execute(self.all_rows(), sql)!
             Ok(changed)
         }
 
@@ -2962,7 +2962,8 @@ Store: struct {
 
     /// Runs a typed `SQLQuery` and returns every row.
     query_typed: fn(self, sql: SQLQuery) -[DB.Read, State]> [[String:DBValue]] DBError! {
-        effects.DB.query(self.all_rows(), sql.as_sql())!
+        rows: provider_query(self.all_rows(), sql.as_sql())!
+        Ok(rows)
     }
 
     /// Runs a typed `SQLQuery` and returns the first row, or `None`.
@@ -2973,17 +2974,20 @@ Store: struct {
     /// Runs a typed `SQLMutation` (including an unfiltered mutation converted
     /// via `.allow_purge("reason")`) and answers how many rows it changed.
     execute_mutation: fn(self, sql: SQLMutation) -[DB.Replace, State]> Int DBError! {
-        effects.DB.execute(self.all_rows(), sql.as_sql())!
+        changed: provider_execute(self.all_rows(), sql.as_sql())!
+        Ok(changed)
     }
 
     /// Runs an audited `SQLDynamic` reading query and returns its rows.
     query_dynamic: fn(self, sql: SQLDynamic) -[DB.Read, State]> [[String:DBValue]] DBError! {
-        effects.DB.query(self.all_rows(), sql.as_sql())!
+        rows: provider_query(self.all_rows(), sql.as_sql())!
+        Ok(rows)
     }
 
     /// Runs an audited `SQLDynamic` write statement and answers how many rows it changed.
     execute_dynamic: fn(self, sql: SQLDynamic) -[DB.Replace, State]> Int DBError! {
-        effects.DB.execute(self.all_rows(), sql.as_sql())!
+        changed: provider_execute(self.all_rows(), sql.as_sql())!
+        Ok(changed)
     }
 
     // One line: where the database lives and whether it is still open.
@@ -3040,7 +3044,10 @@ DBScope: struct {
         }
         scope: self.copy()
         query: sql.copy()
-        Ok(reactive.live_registry.bind<[[String:DBValue]], DBError>(source_name, key, fn() { effects.DB.query(scope, query)! }))
+        Ok(reactive.live_registry.bind<[[String:DBValue]], DBError>(source_name, key, fn() {
+            rows: provider_query(scope, query)!
+            Ok(rows)
+        }))
     }
 
     /// Closes the scope's connection; whether it was open.
@@ -3063,7 +3070,7 @@ DBScope: struct {
         /// rows.len() // => 1
         /// ```
         #[Recorded, SQLRoute] query: fn(self, sql: SQL) -[DB.Read, State]> [[String:DBValue]] DBError! {
-            rows: effects.DB.query(self, sql)!
+            rows: provider_query(self, sql)!
             Ok(rows)
         }
 
@@ -3090,7 +3097,10 @@ DBScope: struct {
         /// changed: scope.execute(SQL{INSERT INTO notes (body) VALUES ('milk')}) !! panic("{err:Debug}")
         /// changed // => 1
         /// ```
-        #SQLRoute execute: fn(self, sql: SQL) -[DB.Replace, State]> Int DBError! { changed: effects.DB.execute(self, sql)!; Ok(changed) }
+        #SQLRoute execute: fn(self, sql: SQL) -[DB.Replace, State]> Int DBError! {
+            changed: provider_execute(self, sql)!
+            Ok(changed)
+        }
 
         /// Opens a transaction on the scope's connection.
         ///
@@ -3109,7 +3119,8 @@ DBScope: struct {
 
     /// Runs a typed `SQLQuery` under this scope's policy and returns its rows.
     query_typed: fn(self, sql: SQLQuery) -[DB.Read, State]> [[String:DBValue]] DBError! {
-        effects.DB.query(self, sql.as_sql())!
+        rows: provider_query(self, sql.as_sql())!
+        Ok(rows)
     }
 
     /// Runs a typed `SQLQuery` under this scope's policy and returns the first row, or `None`.
@@ -3119,17 +3130,20 @@ DBScope: struct {
 
     /// Runs a typed `SQLMutation` under this scope's policy and answers how many rows it changed.
     execute_mutation: fn(self, sql: SQLMutation) -[DB.Replace, State]> Int DBError! {
-        effects.DB.execute(self, sql.as_sql())!
+        changed: provider_execute(self, sql.as_sql())!
+        Ok(changed)
     }
 
     /// Runs an audited `SQLDynamic` reading query under this scope's policy.
     query_dynamic: fn(self, sql: SQLDynamic) -[DB.Read, State]> [[String:DBValue]] DBError! {
-        effects.DB.query(self, sql.as_sql())!
+        rows: provider_query(self, sql.as_sql())!
+        Ok(rows)
     }
 
     /// Runs an audited `SQLDynamic` write statement under this scope's policy.
     execute_dynamic: fn(self, sql: SQLDynamic) -[DB.Replace, State]> Int DBError! {
-        effects.DB.execute(self, sql.as_sql())!
+        changed: provider_execute(self, sql.as_sql())!
+        Ok(changed)
     }
 }
 
@@ -4724,31 +4738,35 @@ priv table_decode: fn<T: Decode>(stored: [String:DBValue]) -> T DBError! {
 // The in-memory databases opened so far, which name each one's store.
 priv DB_MEMORY_OPENED: Shared{0}
 
-// The default provider's key/value service shares one process-local
-// connection. Bind both inputs as data, never as SQL text.
-priv DB_PROVIDER_ROWS: Shared{DBDriver?{None}}
-
-priv provider_get_row: fn(key: String) -> String? {
-    ^guard: DB_PROVIDER_ROWS.guard_edit()
-    if guard.value.in_place() == .Val(driver) {
-        rows: __driver_query(^driver, "SELECT v FROM kv WHERE k = ?", [DBValue]{DBValue.Text(key.copy())}) !! return None
-        if rows.len() != 0 { return Val(row_text(rows[0], "v") !! return None) }
-    }
-    None
+// Keep the scoped connection, bindings and typed result on this side of
+// the provider boundary. A provider may decline an operation, but cannot
+// replay it (even a query can write via RETURNING).
+priv provider_query: fn(scope: DBScope, sql: SQL) -[DB.Read, State]> [[String:DBValue]] DBError! {
+    ^rows: [[String:DBValue]]?{None}
+    ^failure: DBError?{None}
+    effects.DB.query(memory_scope(scope), sql.text, fn(^rows, ^failure) {
+        if rows != None || failure != None { return }
+        if scope_query(scope, sql, false) == {
+            .Ok(found) -> { rows = Val(found) }
+            .Err(error) -> { failure = Val(error) }
+        }
+    })
+    found: rows ?? return Err(failure ?? DBError.Denied)
+    Ok(found)
 }
 
-priv provider_put_row: fn(key: String, value: String) -> Bool {
-    ^guard: DB_PROVIDER_ROWS.guard_edit()
-    if guard.value == None {
-        ^connection: __driver_open(":memory:") ?? return false
-        _: __driver_execute(^connection, "CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)", [DBValue]{}) !! return false
-        guard.value = Val(connection.move())
-    }
-    if guard.value.in_place() == .Val(driver) {
-        changed: __driver_execute(^driver, "INSERT OR REPLACE INTO kv VALUES (?, ?)", [DBValue]{DBValue.Text(key.copy()), DBValue.Text(value.copy())}) !! return false
-        return changed > 0
-    }
-    false
+priv provider_execute: fn(scope: DBScope, sql: SQL) -[DB.Replace, State]> Int DBError! {
+    ^changed: Int?{None}
+    ^failure: DBError?{None}
+    effects.DB.execute(memory_scope(scope), sql.text, fn(^changed, ^failure) {
+        if changed != None || failure != None { return }
+        if scope_execute(scope, sql, false) == {
+            .Ok(count) -> { changed = Val(count) }
+            .Err(error) -> { failure = Val(error) }
+        }
+    })
+    count: changed ?? return Err(failure ?? DBError.Denied)
+    Ok(count)
 }
 
 priv memory_scope: fn(scope: DBScope) -> Bool {
@@ -4790,7 +4808,15 @@ priv db_open: fn(path: String, failure: String) -> Store {
 /// closed // => true
 /// kept // => true
 /// ```
-open: fn(path: String) -[DB.Read, State]> Store { effects.DB.open(path) }
+open: fn(path: String) -[DB.Read, State]> Store {
+    ^opened: Store?{None}
+    effects.DB.open(path, fn(^opened, selected: String) {
+        if opened != None { return }
+        failure: if selected == ":memory:" { "in-memory database open failed" } else { "database open failed" }
+        opened = Val(db_open(selected, failure))
+    })
+    opened ?? panic("database open failed")
+}
 
 /// A database that lives in memory and ends when it closes.
 ///
@@ -4799,7 +4825,7 @@ open: fn(path: String) -[DB.Read, State]> Store { effects.DB.open(path) }
 /// rows: store.query(SQL{SELECT 1 AS one}) !! panic("{err:Debug}")
 /// rows.len() // => 1
 /// ```
-open_memory: fn() -[DB.Read, State]> Store { effects.DB.open(":memory:") }
+open_memory: fn() -[DB.Read, State]> Store { open(":memory:") }
 
 // A `begin` waits for a call's transaction on the connection to end first
 // (`db_free`); a call is one transaction already, so it can't begin one.
@@ -5729,7 +5755,7 @@ priv scope_query: fn(scope: DBScope, sql: SQL, allow_schema: Bool) -> [[String:D
 
 // The first row `sql` reads through `scope`, or None when it reads none.
 priv scope_query_one: fn(scope: DBScope, sql: SQL) -> [String:DBValue]? DBError! {
-    ^rows: effects.DB.query(scope, sql) !! return Err(err)
+    ^rows: provider_query(scope, sql) !! return Err(err)
     if rows.len() == 0 { return Ok(None) }
     first: rows.remove(0, .Slot) ?? panic("database first row disappeared")
     Ok(Val(first))
@@ -6295,7 +6321,7 @@ transaction: fn(scope: DBScope, name: String, steps: [SQL]) -[DB, Time.Wait, Sta
 priv transaction_steps: fn(scope: DBScope, steps: [SQL]) -> Int DBError! {
     ^done: 0
     loop sql in steps {
-        _: effects.DB.execute(scope, sql) !! return Err(err)
+        _: provider_execute(scope, sql) !! return Err(err)
         done += 1
     }
     Ok(done)

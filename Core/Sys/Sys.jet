@@ -121,7 +121,8 @@ get: fn(var_name: String) -[Env.Read]> String? { effects.Env.get(var_name) }
 set: fn(var_name: String, value: String) -[Env.Replace]> EnvError! {
     validate_env_name(var_name)!
     if has_nul(value) { return Err(EnvError.InvalidValue) }
-    effects.Env.set(var_name, value)!
+    if !effects.Env.set(var_name, value) { return Err(EnvError.InvalidValue) }
+    Ok()
 }
 
 #Test("set refuses an invalid name or value as an EnvError and leaves the variable alone") {
@@ -141,7 +142,7 @@ set: fn(var_name: String, value: String) -[Env.Replace]> EnvError! {
 #Repeatable("removing a variable twice leaves the environment as removing it once")
 unset: fn(var_name: String) -[Env.Replace]> Bool EnvError! {
     validate_env_name(var_name)!
-    removed: effects.Env.remove(var_name)!
+    removed: effects.Env.remove(var_name) ?? return Err(EnvError.InvalidName)
     Ok(removed)
 }
 
@@ -173,7 +174,7 @@ environment: fn() -[Env.Read]> [String:String] {
 
 // Immutable host bytes are not the logical process environment.
 priv __startup_env: fn() -> [{name: [U8], value: [U8]}] {
-    env_columns(sys_rt.startup_env_columns())
+    effects.env_columns(sys_rt.startup_env_columns())
 }
 
 // Keep raw names and values together so vars can diagnose non-Unicode data.
@@ -193,16 +194,6 @@ priv context_dir_current: fn() -> String {
 priv context_env_current: fn() -> [String:String] { environment() }
 
 priv __env_present: fn(var_name: String) -[Env.Read]> Bool { effects.Env.present(var_name) }
-
-priv env_columns: fn(columns: [[U8]]) -> [{name: [U8], value: [U8]}] {
-    ^entries: [{name: [U8], value: [U8]}]{}
-    ^index: 0
-    loop index < columns.len() {
-        entries.push({name: columns[index].copy(), value: columns[index + 1].copy()})
-        index += 2
-    }
-    entries
-}
 
 // Prepare the child environment entirely in source. Explicit sets are applied
 // in order, then every removal.
