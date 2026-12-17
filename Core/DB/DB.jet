@@ -4742,30 +4742,28 @@ priv DB_MEMORY_OPENED: Shared{0}
 // the provider boundary. A provider may decline an operation, but cannot
 // replay it (even a query can write via RETURNING).
 priv provider_query: fn(scope: DBScope, sql: SQL) -[DB.Read, State]> [[String:DBValue]] DBError! {
-    ^rows: [[String:DBValue]]?{None}
-    ^failure: DBError?{None}
-    effects.DB.query(memory_scope(scope), sql.text, fn(^rows, ^failure) {
-        if rows != None || failure != None { return }
-        if scope_query(scope, sql, false) == {
-            .Ok(found) -> { rows = Val(found) }
-            .Err(error) -> { failure = Val(error) }
-        }
+    outcome: Shared{([[String:DBValue]] DBError!)?{None}}
+    effects.DB.query(memory_scope(scope), sql.text, fn() {
+        ^guard: outcome.guard_edit()
+        if guard.value != None { return }
+        guard.value = Val(scope_query(scope, sql, false))
     })
-    found: rows ?? return Err(failure ?? DBError.Denied)
+    ^guard: outcome.guard_edit()
+    result: guard.value.take() ?? return Err(DBError.Denied)
+    found: result!
     Ok(found)
 }
 
 priv provider_execute: fn(scope: DBScope, sql: SQL) -[DB.Replace, State]> Int DBError! {
-    ^changed: Int?{None}
-    ^failure: DBError?{None}
-    effects.DB.execute(memory_scope(scope), sql.text, fn(^changed, ^failure) {
-        if changed != None || failure != None { return }
-        if scope_execute(scope, sql, false) == {
-            .Ok(count) -> { changed = Val(count) }
-            .Err(error) -> { failure = Val(error) }
-        }
+    outcome: Shared{(Int DBError!)?{None}}
+    effects.DB.execute(memory_scope(scope), sql.text, fn() {
+        ^guard: outcome.guard_edit()
+        if guard.value != None { return }
+        guard.value = Val(scope_execute(scope, sql, false))
     })
-    count: changed ?? return Err(failure ?? DBError.Denied)
+    ^guard: outcome.guard_edit()
+    result: guard.value.take() ?? return Err(DBError.Denied)
+    count: result!
     Ok(count)
 }
 
