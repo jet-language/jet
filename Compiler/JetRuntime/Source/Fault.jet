@@ -247,26 +247,32 @@ trace_text: fn() -> I64 {
 trace_walk: fn(lines: I64, with_function: Bool) -> Bool {
     hosted: trace_host(lines, with_function)
     if (hosted >= I64{0}) { return hosted == I64{1} }
-    frame: trace_read_rbp()
-    if (frame == I64{0}) { return false }
-    trace_image(lines, frame, I64{0}, with_function)
+    stub: trace_frame_stub()
+    if (stub == I64{0}) { return false }
+    ^frame: I64{0}
+    #Raw("the executable trace stub only copies this frame's rbp to rax and returns") {
+        frame = os_call_address_i64(stub, I64{0})
+    }
+    // Keep this frame live: a tail jump to trace_image would retire it.
+    found: frame != I64{0} && trace_image(lines, frame, I64{0}, with_function)
+    trace_unmap(stub, I64{4096})
+    found
 }
 
-// Read the caller's frame pointer via a four-byte `mov rax, rbp; ret` stub on
-// an untracked page. Because this is a helper function, its rbp points to its
-// own frame, and stack_frame_caller(frame) steps to the caller's frame.
-trace_read_rbp: fn() -> I64 {
+// Prepare the four-byte `mov rax, rbp; ret` stub on an untracked page.
+// Each walker calls it directly: returning rbp from a helper would leave
+// the walk starting in a frame that the next call can already reuse.
+priv trace_frame_stub: fn() -> I64 {
     stub: alloc_map_try(I64{4096})
     if (stub == I64{0}) { return I64{0} }
-    ^frame: I64{0}
     #Raw("stub is a fresh private page that holds `mov rax, rbp; ret` and becomes read+execute before the call") {
         os_store_i64(stub, I64{3286796616})
         if (os_mprotect_i64(stub, I64{4096}, I64{5}) == I64{0}) {
-            frame = os_call_address_i64(stub, I64{0})
+            return stub
         }
     }
     trace_unmap(stub, I64{4096})
-    frame
+    I64{0}
 }
 
 priv trace_frame_return: fn(frame: I64) -> I64 {
@@ -291,7 +297,13 @@ priv trace_frame_next: fn(frame: I64) -> I64 {
 // compiler.
 trace_capture_addresses: fn(out: I64, limit: I64) -> I64 {
     if (out == I64{0} || limit <= I64{0}) { return I64{0} }
-    ^frame: trace_read_rbp()
+    stub: trace_frame_stub()
+    if (stub == I64{0}) { return I64{0} }
+    ^frame: I64{0}
+    #Raw("the executable trace stub only copies this frame's rbp to rax and returns") {
+        frame = os_call_address_i64(stub, I64{0})
+    }
+    trace_unmap(stub, I64{4096})
     ^count: I64{0}
     ^steps: I64{0}
     loop frame != (I64{0}) && frame & (I64{7}) == (I64{0}) && count < limit && steps < (I64{4096}) {
