@@ -36,6 +36,7 @@ use {
         TPanicLocal,
         TTypeDef,
         TWebParamReconstruction,
+        TYPE_ID_I64,
         TYPE_ID_INT,
         TYPE_ID_UNIT,
         Type,
@@ -121,6 +122,28 @@ priv tgr_fn_body: fn(name: String, key: String, params: [BodyParameter], ret: Ty
     }
 }
 
+// This synthetic program has no Core bodies. Supply the Core.Mem call
+// signatures used when lowering the bounded cache and its reset.
+priv tgr_memo_role: fn(role: String, names: [String], ret: TypeID) -> FnBody {
+    span: Span{start: 0, end: 1}
+    ^params: [BodyParameter]{}
+    loop name in names {
+        local: TLocal{name: name.copy(), symbol_id: None, span: span, ty: TYPE_ID_I64, generated: false, deref: false, address_lifetime: None, persist_key: None, persist_ty: type_none(), mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
+        params.push(BodyParameter{local: local, name: name.copy(), span: span, ty: TYPE_ID_I64, convention: AccessConvention.Read, public_label: name.copy(), zone: ParamZone.Either, default: None, variadic: false})
+    }
+    ^tree: body_tree_new()
+    ^body: [Int]{}
+    if ret == TYPE_ID_I64 {
+        tree.nodes.push(BodyNode{id: 1, kind: NodeKind.IntLit{value: 0, width: None}, span: span})
+        tree.expr_types.push(TExprType{id: 1, ty: ret})
+        tree.stmts.push(StmtKind.Return{value: Val(1), span: span})
+        body.push(0)
+    }
+    ^function: tgr_fn_body(role, "function:demo.{role}", params, ret, body, ^^tree, false)
+    function.role = role.copy()
+    function
+}
+
 priv tgr_storage_def: fn(key: String, name: String, ty: TypeID, value: TComptimeValue, shared_holder: Bool) -> TConstantDef {
     TConstantDef{
         module_identity: module_none(),
@@ -171,7 +194,6 @@ priv tgr_build: fn(as_tests: Bool) -> IRBuildResult {
 
     memo_decl: decl_table_add(^decls, Symbol{id: memo_sym, kind: SymbolKind.Function, name: "cost", module_identity: module_none(), owner: None, span: span, ty: None, visibility: 0})
     _: decl_table_add(^decls, Symbol{id: entry_sym, kind: SymbolKind.Function, name: "test_one", module_identity: module_none(), owner: None, span: span, ty: None, visibility: 0})
-    decl_table_index(^decls)
 
     // #Memo(16) cost: fn(x: Int) -[]> Int { return x }
     x_local: TLocal{name: "x", symbol_id: None, span: span, ty: TYPE_ID_INT, generated: false, deref: false, address_lifetime: None, persist_key: None, persist_ty: type_none(), mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
@@ -264,7 +286,18 @@ priv tgr_build: fn(as_tests: Bool) -> IRBuildResult {
         tgr_storage_def(cell_key, "cell", shared_int_tid, TComptimeValue.Int{value: 10}, false),
         tgr_storage_def(counter_key, "counter", shared_int_tid, TComptimeValue.Int{value: 0}, true),
     }
-    functions: [FnBody]{memo_fn, entry_fn}
+    functions: [FnBody]{
+        memo_fn, entry_fn,
+        tgr_memo_role("MemoHitPromote", [String]{"cell", "index"}, type_none()),
+        tgr_memo_role("MemoFileEntry", [String]{"cell", "entry", "bound"}, TYPE_ID_I64),
+        tgr_memo_role("MemoResetFree", [String]{"entries"}, type_none()),
+    }
+    loop function in functions {
+        if function.role == "" { skip }
+        sym: symbol_intern(^symbols, function.key)
+        _: decl_table_add(^decls, Symbol{id: sym, kind: SymbolKind.Function, name: function.name.copy(), module_identity: module_none(), owner: None, span: span, ty: None, visibility: 0})
+    }
+    decl_table_index(^decls)
     type_defs: [TTypeDef]{}
     impls: [TImplDef]{}
     sources: IRSourceTexts{}
@@ -349,6 +382,7 @@ priv tgr_fn_calls_fn: fn(m: IRModule, fn_id: Int, target_id: Int) -> Bool {
 
 #Test("global_reset_shipped_build_has_zero_test_reset_overhead") {
     built: tgr_build(false)
+    loop failure in built.failures { panic("{failure.key}: {failure.message}") }
     assert_eq(built.failures.len(), 0)
     ^m: built.program.move()
     assert(!m.test_reset)
@@ -365,6 +399,7 @@ priv tgr_fn_calls_fn: fn(m: IRModule, fn_id: Int, target_id: Int) -> Bool {
 #Test("global_reset_test_build_emits_reset_and_compiles_o0_o1_o2") {
     loop level in ([Int]{0, 1, 2}) {
         built: tgr_build(true)
+        loop failure in built.failures { panic("{failure.key}: {failure.message}") }
         assert_eq(built.failures.len(), 0)
         ^m: built.program.move()
         reset_id: tgr_find_fn(m, "jet_ir_test_reset") ?? panic("expected jet_ir_test_reset in test build")
@@ -378,6 +413,8 @@ priv tgr_fn_calls_fn: fn(m: IRModule, fn_id: Int, target_id: Int) -> Bool {
         assert(tgr_fn_calls_runtime(m, reset_id, "jet_rt_memo_lock"))
         assert(tgr_fn_calls_runtime(m, reset_id, "jet_rt_free"))
         assert(tgr_fn_calls_runtime(m, reset_id, "jet_rt_memo_unlock"))
+        free_id: tgr_find_fn(m, "function:demo.MemoResetFree") ?? panic("missing memo reset helper")
+        assert(tgr_fn_calls_fn(m, reset_id, free_id))
         assert(tgr_fn_has_op(m, reset_id, IROp.Drop))
 
         pre_lint: ir_lint_module(^m, "pre-opt", compiler_threads_single())
