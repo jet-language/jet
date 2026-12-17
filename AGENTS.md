@@ -34,9 +34,11 @@ idea, name its flaws and engineer concrete alternatives.
 
 Unless the owner directs specific work, take the largest Pareto gain first,
 even when it is architectural or hard: rank candidates by measured share of the
-gap (a `jet perf` profile where possible), skip tail items worth under a tenth
-of the largest open one unless they unblock it, and re-rank when a measurement
-disproves an estimate.
+gap (a `jet perf` profile where possible) and re-rank when a measurement
+disproves an estimate. **Hard rule — zero tail optimizations:** never spend
+work on tail optimizations (items worth under a tenth of the largest open gap)
+unless the owner explicitly requests one or zero Pareto improvements remain
+verified first.
 
 ## Repository layout
 
@@ -141,16 +143,21 @@ A violation stops the affected work until fixed at the root.
   not spawn workers.
 - **Machine safety and Priority-0 landing:** build output and scratch stay
   outside the repo (`Tools/Agent/roots.env`). At most one heavy job (compiler
-  build, full suite, timed benchmark, release admit) runs at a time, serialized
-  by an atomic `mkdir` lock (never `flock` in agent shells; never lock read-only
-  `jet check` or file sweeps). `dev` integration is Priority 0. Batch sizing is
-  an explicit wall-clock optimization problem between monoliths (which compound
-  breakage and stall closures) and over-fragmentation (which burns wall clock
-  repeating compiler builds and verification passes): group ready cards into
-  appropriately scoped bundles (typically 2–5 ready cards, or more when tightly
-  coupled under one rebuild) that amortize build/test cost while delivering
-  steady card closures, and isolate mega-refactors. Never let the scratch disk
-  pass 75% full; delete scratch once its work lands.
+  build, full suite, timed benchmark, release admit, or large `jet check`) runs
+  at a time, serialized by an atomic `mkdir` lock (never `flock` in agent
+  shells; never lock read-only small file sweeps). Leave interactive CPU and RAM
+  headroom so the host desktop never freezes or swaps: run background compiler
+  and test jobs at low priority (`nice -n 15 ionice -c 3`), keep ample RAM free
+  (never overlap multiple multi-gigabyte `jet check`/`jet build` jobs or
+  unserialized workspace test fanouts), and cap threads below host saturation.
+  `dev` integration is Priority 0. Batch sizing is an explicit wall-clock
+  optimization problem between monoliths (which compound breakage and stall
+  closures) and over-fragmentation (which burns wall clock repeating compiler
+  builds and verification passes): group ready cards into appropriately scoped
+  bundles (typically 2–5 ready cards, or more when tightly coupled under one
+  rebuild) that amortize build/test cost while delivering steady card closures,
+  and isolate mega-refactors. Never let the scratch disk pass 75% full; delete
+  scratch once its work lands.
 
 ## Workflow and verification
 
