@@ -1,14 +1,23 @@
-use files: core.files
+use {
+    files: core.files
+    core.effects.[HostFS]
+}
 
 io_kind: fn(err: IOError) -> String {
-    if err == {
-        .PermissionDenied(_, _) -> "permission_denied"
-        .InvalidInput(_, _) -> "invalid_input"
-        else -> "other"
-    }
+    if err == .PermissionDenied(_) { return "permission_denied" }
+    if err == .InvalidInput(_) { return "invalid_input" }
+    "other"
 }
 
 check_comptime_policy: fn() -> String {
+    ^verdict: ""
+    #Context(FS: HostFS{}) {
+        verdict = check_scoped_reads()
+    }
+    verdict
+}
+
+check_scoped_reads: fn() -> String {
     scope: files.scope(Authority.from_rights(["FS.Read(\"root\")"]))
     inside: scope.read("inside.txt") !! "err"
     outside: if scope.read("../outside.txt") == {
@@ -23,10 +32,11 @@ check_comptime_policy: fn() -> String {
     "comptime:inside={inside},outside={outside},follow={follow}"
 }
 
-COMPTIME_VERDICT: #run check_comptime_policy()
-
 run: fn() {
-    print(COMPTIME_VERDICT)
+    #Impure("read the scoped fixture files during compilation") {
+        verdict: #run check_comptime_policy()
+        print(verdict)
+    }
     cwd: files.cwd() !! panic("cwd")
     root: "{cwd}/root"
     grant: Authority.from_rights(["FS.Read(\"{root}\")"])

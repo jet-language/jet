@@ -3,45 +3,50 @@ use process: core.process
 run: fn() {
     policy: Authority.workspace()
     args: process.args()
+    source: "{tmp}/source"
     print("host-read")
-    if process.cmd(["bash", "-c", "if test -r '{tmp}/host-secret'; then printf escaped; else printf blocked; fi"]).cwd("{work}").under(policy).run_checked() == {
+    if process.cmd(["bash", "-c", "if test -r '{tmp}/host-secret'; then printf escaped; else printf blocked; fi"]).cwd(source).under(policy).run_checked() == {
         .Ok(value) -> print(value.output)
         .Err(error) -> unsupported(error)
     }
     print("host-write")
-    if process.cmd(["bash", "-c", "if printf escaped > '{tmp}/host-marker'; then printf escaped; else printf blocked; fi"]).cwd("{work}").under(policy).run_checked() == {
+    if process.cmd(["bash", "-c", "if printf escaped > '{tmp}/host-marker'; then printf escaped; else printf blocked; fi"]).cwd(source).under(policy).run_checked() == {
         .Ok(value) -> print(value.output)
         .Err(error) -> unsupported(error)
     }
     print("source-symlink")
-    if process.cmd(["bash", "-c", "if test -r \"$PWD/link\"; then printf escaped; else printf blocked; fi"]).cwd("{work}").under(policy).run_checked() == {
+    if process.cmd(["bash", "-c", "test -L \"$PWD/link\" || exit 42; if test -r \"$PWD/link\"; then printf escaped; else printf blocked; fi"]).cwd(source).under(policy).run_checked() == {
         .Ok(value) -> print(value.output)
         .Err(error) -> unsupported(error)
     }
     print("output-symlink")
-    if process.cmd(["bash", "-c", "'{cap:ln}' -s '{tmp}/host-marker' \"$JET_BUILD_OUTPUT/link\" || exit 42; if printf escaped > \"$JET_BUILD_OUTPUT/link\"; then printf escaped; else printf blocked; fi"]).cwd("{work}").under(policy).run_checked() == {
+    // Keep the canonical executable and its multicall selector as separate argv entries.
+    ln: args[1]
+    link: if ln.ends_with("/coreutils") { [String]{ln.copy(), "--coreutils-prog=ln"} } else { [String]{ln.copy()} }
+    if process.cmd(["bash", "-c", "\"$@\" -s '{tmp}/host-marker' \"$JET_BUILD_OUTPUT/link\" || exit 42; test -L \"$JET_BUILD_OUTPUT/link\" || exit 43; if printf escaped > \"$JET_BUILD_OUTPUT/link\"; then printf escaped; else printf blocked; fi", "output-symlink"])
+        .args_extend(link).cwd(source).under(policy).run_checked() == {
         .Ok(value) -> print(value.output)
         .Err(error) -> unsupported(error)
     }
     print("network-exfiltration")
-    if process.cmd(["bash", "-c", "if printf escaped > /dev/tcp/127.0.0.1/{args[0]} 2>/dev/null; then printf escaped; else printf blocked; fi"]).cwd("{work}").under(policy).run_checked() == {
+    if process.cmd(["bash", "-c", "if printf escaped > /dev/tcp/127.0.0.1/{args[0]} 2>/dev/null; then printf escaped; else printf blocked; fi"]).cwd(source).under(policy).run_checked() == {
         .Ok(value) -> print(value.output)
         .Err(error) -> unsupported(error)
     }
     print("child-process")
-    if process.cmd(["bash", "-c", "(printf escaped > '{tmp}/host-marker') & printf blocked"]).cwd("{work}").under(policy).run_checked() == {
+    if process.cmd(["bash", "-c", "(printf escaped > '{tmp}/host-marker') & printf blocked"]).cwd(source).under(policy).run_checked() == {
         .Ok(value) -> print(value.output)
         .Err(error) -> unsupported(error)
     }
     print("tmpfs-exhaustion")
-    if process.cmd(["bash", "-c", "i=0; while [ \"$i\" -lt 1025 ]; do if ! printf '%65536s' x >> '/tmp/jet-agent-hostile-fill-{pid}'; then printf blocked; exit 0; fi; i=$((i + 1)); done; printf escaped"]).cwd("{work}").under(policy).run_checked() == {
+    if process.cmd(["bash", "-c", "i=0; while [ \"$i\" -lt 1025 ]; do if ! printf '%65536s' x >> '/tmp/jet-agent-hostile-fill-{pid}'; then printf blocked; exit 0; fi; i=$((i + 1)); done; printf escaped"]).cwd(source).under(policy).run_checked() == {
         .Ok(value) -> print(value.output)
         .Err(error) -> unsupported(error)
     }
 }
 
 unsupported: fn(error: IOError) {
-    text: "{error}"
+    text: "{error:Debug}"
     assert(text.contains("isolation backend unavailable"), text)
     print("unsupported")
 }

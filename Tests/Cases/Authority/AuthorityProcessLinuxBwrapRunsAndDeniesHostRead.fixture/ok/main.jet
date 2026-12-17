@@ -1,20 +1,24 @@
-use process: core.process
+use {
+    files: core.files
+    process: core.process
+}
 
 run: fn() {
     policy: Authority.workspace()
-    spec: process.cmd(["printf", "sandboxed"]).cwd("/tmp").under(policy)
+    spec: process.cmd(["sh", "-c", "printf sandboxed"])
+        .cwd(files.cwd() !! panic("case directory: {err}"))
+        .under(policy)
     if spec.plan() == {
         .Ok(plan) -> {
-            if {
-                plan.backend == "linux-namespaces" -> {
-                    if spec.run_checked() == {
-                        .Ok(value) -> { print(value.output) }
-                        .Err(_) -> print("denied")
-                    }
-                }
-                else -> print("wrong-backend")
-            }
+            assert(plan.backend == "linux-namespaces")
+            receipt: spec.run_checked() !! panic("sandbox launch failed: {err:Debug}")
+            assert(receipt.backend == plan.backend)
+            print(receipt.output)
         }
-        .Err(_) -> print("refused")
+        .Err(error) -> {
+            text: "{error:Debug}"
+            assert(text.contains("isolation backend unavailable"), text)
+            print("refused")
+        }
     }
 }

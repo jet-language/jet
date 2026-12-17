@@ -1,9 +1,22 @@
-use process: core.process
+use {
+    files: core.files
+    process: core.process
+}
 
 run: fn() {
     policy: Authority.workspace()
-    if process.cmd(["sh", "-c", "if test -r /etc/passwd; then exit 41; else exit 0; fi"]).cwd("/tmp").under(policy).run_checked() == {
-        .Ok(_) -> { print("blocked") }
-        .Err(_) -> print("escaped")
+    spec: process.cmd(["sh", "-c", "if test -r /etc/passwd; then exit 41; else exit 0; fi"])
+        .cwd(files.cwd() !! panic("case directory: {err}"))
+        .under(policy)
+    if spec.run_checked() == {
+        .Ok(receipt) -> {
+            assert(receipt.backend == "linux-namespaces")
+            print("blocked")
+        }
+        .Err(error) -> {
+            text: "{error:Debug}"
+            assert(text.contains("isolation backend unavailable"), text)
+            print("refused")
+        }
     }
 }

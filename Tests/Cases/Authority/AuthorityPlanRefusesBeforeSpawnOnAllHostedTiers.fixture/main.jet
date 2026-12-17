@@ -1,15 +1,20 @@
 use {
     process: core.process
-    core.process.[args]
+    files: core.files
 }
 
-// The marker path is the first argument, inside the case's work directory.
 run: fn() {
-    marker: args()[0].copy()
     policy: Authority.workspace()
-    spec: process.cmd(["sh", "-c", "printf spawned > {marker}"]).cwd("/").under(policy)
+    // A mistaken launch must leave evidence even with a read-only source mount.
+    spec: process.cmd(["sh", "-c", "if test -n \"$JET_BUILD_OUTPUT\"; then cd \"$JET_BUILD_OUTPUT\" || exit 42; fi; printf spawned > plan-marker"])
+        .cwd(files.cwd() !! panic("case directory: {err}"))
+        .under(policy)
     if spec.plan() == {
         .Ok(_) -> { print("spawned") }
-        .Err(_) -> print("refused")
+        .Err(error) -> {
+            text: "{error:Debug}"
+            assert(text.contains("isolation backend unavailable"), text)
+            print("refused")
+        }
     }
 }

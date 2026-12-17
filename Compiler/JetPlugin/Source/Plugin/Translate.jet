@@ -1,9 +1,9 @@
 // The translator: each validated guest function becomes one JetIR function
 // `(instance, params…) -> result` over the runtime instance record
 // (PluginHost.jet PG_INST_*). A function with several results returns the
-// first and takes a hidden out area after the instance, one word per further
-// result, that it fills on return. Operand-stack values are fresh slots, wasm
-// blocks are IR Blocks, Loops and Ifs whose label values cross in slots.
+// first directly and writes the rest into private words at the end of the
+// instance's globals. Operand-stack values are fresh slots, wasm blocks are
+// IR Blocks, Loops and Ifs whose label values cross in slots.
 // Every memory access is bounds-checked against the instance's memory
 // record; a trap records itself in the instance and returns, and each
 // caller adds its frame on the way out. Fuel is spent at function entry and
@@ -211,6 +211,7 @@ PlugKit: struct {
     base: Int,
     thunk_base: Int,
     dispatch_base: Int,
+    result_base: Int,
 }
 
 // One instantiated module's view of the flat instance: its types and their
@@ -242,10 +243,9 @@ PlugFrame: struct {
     has_else: Bool,
 }
 
-// One function's translation state. `out` is the hidden out area of a
-// function with several results (-1 for one or none). `flags` maps an i32
-// slot made from a comparison to the Bool it came from, so a branch on it
-// tests the Bool. `dead` is set after an unconditional transfer until the
+// One function's translation state. `result_base` is the first private
+// globals word. `flags` maps a comparison's i32 slot back to its Bool so a
+// branch tests the Bool. `dead` is set after an unconditional transfer until the
 // enclosing block's else or end (`skip` counts the blocks opened meanwhile).
 PlugCx: struct {
     f: IRFunction,
@@ -253,7 +253,7 @@ PlugCx: struct {
     names: [String:Int],
     fid: Int,
     inst: Int,
-    out: Int,
+    result_base: Int,
     locals: [Int],
     stack: [Int],
     frames: [PlugFrame],
@@ -328,24 +328,24 @@ PlugCx: struct {
         dst
     }
 
-    // The out area a call to a function of type `ty` passes after the
-    // instance: one frame word per result past the first, or -1.
-    out_area: fn(^self, ty: WasmFuncType) -> Int {
-        if ty.results.len() < 2 { return -1 }
-        area: self.temp(self.rows.word)
-        self.emit(IROp.StackAddress, area, 8 * (ty.results.len() - 1), 8, -1)
-        area
+    // A guest callee cannot dereference a caller's stack pointer. Use fixed
+    // offsets from the verified globals base instead. Even recursive calls
+    // can share these words: only the epilogue writes them and the caller
+    // copies them to fresh slots before making another call.
+    result_offset: fn(self, k: Int) -> Int {
+        (self.result_base + k - 1) * 8
     }
 
-    // Pushes a finished call's results: `first` as returned, the rest read
-    // back from its out area.
-    push_results: fn(^self, ty: WasmFuncType, first: Int, area: Int) {
+    push_results: fn(^self, ty: WasmFuncType, first: Int) {
         if ty.results.len() == 0 {
             return
         }
         self.push(first)
+        if ty.results.len() == 1 { return }
+        globals: self.load(self.rows.word, self.inst, PLUG_INST_GLOBALS)
         loop k in 1..<ty.results.len() {
-            value: self.load(plug_row(self.rows, ty.results[k]), area, (k - 1) * 8)
+            offset: self.result_offset(k)
+            value: self.load(plug_row(self.rows, ty.results[k]), globals, offset)
             self.push(value)
         }
     }
@@ -565,8 +565,12 @@ PlugCx: struct {
             one: self.word(1)
             less: self.op2(IROp.Sub, self.rows.word, left, one)
             self.store(self.inst, PLUG_INST_DEPTH, less)
-            loop k in 1..<frame.result_slots.len() {
-                self.store(self.out, (k - 1) * 8, frame.result_slots[k])
+            if frame.result_slots.len() > 1 {
+                globals: self.load(self.rows.word, self.inst, PLUG_INST_GLOBALS)
+                loop k in 1..<frame.result_slots.len() {
+                    offset: self.result_offset(k)
+                    self.store(globals, offset, frame.result_slots[k])
+                }
             }
             self.emit(IROp.Return, -1, if frame.result_slots.len() > 0 { frame.result_slots[0] } else { -1 }, -1, -1)
             self.dead = true
@@ -625,25 +629,10 @@ plug_translate: fn(m: ^IRModule, kit: PlugKit, scope: PlugScope, fid: Int, ty: W
         return Err(WasmError.new("function {fid}: local count exceeds the guest frame safety cap", code.start))
     }
     rows: kit.rows
-    ^cx: PlugCx{
-        f: ir_hashed_function(^m, "plugin.wasm", "#plugin.wasm<{kit.artifact}>#{fid}", "jet_ir_plugin_", "", 0),
-        rows: rows,
-        names: kit.names.copy(),
-        fid: fid,
-        inst: 0,
-        out: -1,
-        locals: [Int]{},
-        stack: [Int]{},
-        frames: [PlugFrame]{},
-        flags: [Int:Int]{},
-        dead: false,
-        skip: 0,
-        dummy: -1,
-        at: code.start,
-    }
+    ^cx: plug_cx(kit, ir_hashed_function(^m, "plugin.wasm", "#plugin.wasm<{kit.artifact}>#{fid}", "jet_ir_plugin_", "", 0), fid)
+    cx.at = code.start
     cx.f.result = if ty.results.len() > 0 { plug_row(rows, ty.results[0]) } else { -1 }
     cx.inst = ir_slot(^cx.f, rows.word, IRSlotKind.Param, -1, 0)
-    if ty.results.len() > 1 { cx.out = ir_slot(^cx.f, rows.word, IRSlotKind.Param, -1, 0) }
     loop param in ty.params {
         slot: ir_slot(^cx.f, plug_row(rows, param), IRSlotKind.Param, -1, 0)
         cx.locals.push(slot)
@@ -749,13 +738,11 @@ plug_op: fn(cx: ^PlugCx, kit: PlugKit, scope: PlugScope, code: WasmCode, k: Int)
             ty: scope.callee_types[a]
             args: cx.pops(ty.params.len())
             ^all: [Int]{cx.inst}
-            area: cx.out_area(ty)
-            if area >= 0 { all.push(area) }
             loop arg in args { all.push(arg) }
             row: if ty.results.len() > 0 { plug_row(rows, ty.results[0]) } else { -1 }
             result: cx.call(kit.base + scope.funcs[a], all, row)
             cx.check(true)
-            cx.push_results(ty, result, area)
+            cx.push_results(ty, result)
         }
         op == WASM_OP_CALL_INDIRECT -> {
             ty: scope.types[a]
@@ -768,13 +755,11 @@ plug_op: fn(cx: ^PlugCx, kit: PlugKit, scope: PlugScope, code: WasmCode, k: Int)
             target: cx.rt("jet_plugin_table_fid", [Int]{cx.inst, table, index, sig, fid, at}, rows.word)
             cx.check(false)
             ^all: [Int]{cx.inst, target}
-            area: cx.out_area(ty)
-            if area >= 0 { all.push(area) }
             loop arg in args { all.push(arg) }
             row: if ty.results.len() > 0 { plug_row(rows, ty.results[0]) } else { -1 }
             result: cx.call(kit.dispatch_base + scope.type_sigs[a], all, row)
             cx.check(true)
-            cx.push_results(ty, result, area)
+            cx.push_results(ty, result)
         }
         op == WASM_OP_DROP -> { _: cx.pop() }
         op == WASM_OP_SELECT || op == WASM_OP_SELECT_T -> {
@@ -1285,7 +1270,7 @@ plug_cx: fn(kit: PlugKit, f: ^^IRFunction, fid: Int) -> PlugCx {
         names: kit.names.copy(),
         fid: fid,
         inst: 0,
-        out: -1,
+        result_base: kit.result_base,
         locals: [Int]{},
         stack: [Int]{},
         frames: [PlugFrame]{},
@@ -1309,8 +1294,6 @@ plug_thunk: fn(m: ^IRModule, kit: PlugKit, fid: Int, ty: WasmFuncType) -> IRFunc
     area: ir_slot(^cx.f, rows.word, IRSlotKind.Param, -1, 0)
     cx.dummy = cx.word(0)
     ^all: [Int]{cx.inst}
-    extra: cx.out_area(ty)
-    if extra >= 0 { all.push(extra) }
     loop (k, param) in ty.params {
         wide: cx.load(if param == WASM_F32 { rows.f64 } else { plug_row(rows, param) }, area, k * 8)
         value: if param == WASM_F32 { cx.demote(wide) } else { wide }
@@ -1341,10 +1324,6 @@ plug_dispatcher: fn(m: ^IRModule, kit: PlugKit, sig: Int, ty: WasmFuncType, targ
     cx.inst = ir_slot(^cx.f, rows.word, IRSlotKind.Param, -1, 0)
     target: ir_slot(^cx.f, rows.word, IRSlotKind.Param, -1, 0)
     ^all: [Int]{cx.inst}
-    if ty.results.len() > 1 {
-        out: ir_slot(^cx.f, rows.word, IRSlotKind.Param, -1, 0)
-        all.push(out)
-    }
     loop param in ty.params {
         slot: ir_slot(^cx.f, plug_row(rows, param), IRSlotKind.Param, -1, 0)
         all.push(slot)

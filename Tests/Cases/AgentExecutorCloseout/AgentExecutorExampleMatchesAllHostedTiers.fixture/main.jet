@@ -13,21 +13,27 @@ run: fn() -[Exec, IO, Time.Wait]> {
     program: args[0]
     assert(program.starts_with("/") && !program.contains("\"") && !program.contains("\n"))
     policy: Authority.from_rights(["Exec(\"{program}\")"])
-    spec: process.cmd(["printf", "agent-safe"])
+    // Canonicalizing a multicall printf loses its applet name in argv[0].
+    argv: if program.ends_with("/coreutils") {
+        [String]{program.copy(), "--coreutils-prog=printf", "agent-safe"}
+    } else {
+        [String]{program.copy(), "agent-safe"}
+    }
+    spec: process.cmd(argv)
         .stdout(.Capture)
         .stderr(.Capture)
         .under(policy)
     if spec.plan() == {
         .Ok(plan) -> {
             assert(plan.executable_identity == program)
-            receipt: process.run_spec(spec) !! panic("agent receipt")
+            receipt: process.run_spec(spec) !! panic("agent receipt: {err:Debug}")
             assert(receipt.success && receipt.executable_identity == program)
             print(receipt.output)
             print(plan.policy_digest == receipt.policy_digest)
             print(receipt.redacted)
         }
         .Err(error) -> {
-            text: "{error}"
+            text: "{error:Debug}"
             assert(text.contains("isolation backend unavailable"), text)
             print("unsupported")
         }
