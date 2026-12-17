@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7090,
-    "rev": 118564,
+    "rev": 118571,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -49707,7 +49707,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-12-17T01:49:40.414Z",
-      "updated": "2026-12-17T01:50:06.237Z",
+      "updated": "2026-12-17T02:30:12.929Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 3
     }
@@ -105888,6 +105888,191 @@
       "outcome": "C",
       "comment": "Owner ratified #Startup / #Startup(N) / #Startup(N, if_linked: [...]) with fixed defaulted fields",
       "ratifiedAt": "2026-12-16"
+    },
+    {
+      "id": "D-GLOBIMPORT2",
+      "cardId": "c0zpcb8w",
+      "group": "syntax",
+      "title": "Whole-module imports and prefix stutter",
+      "situation": "Large files repeat dozens of selective import names. One CLI request module spends 89 lines listing driver and foundation imports because many exports repeat their package name. Wildcard imports were previously rejected, and the owner asked to reopen that choice alongside structural prefix-stutter cleanup.",
+      "gist": "Should Jet allow one import to bring every public name into scope?",
+      "lesson": "Big selective import blocks happen when exports repeat their package prefix and call sites want short names. Removing prefix stutter shrinks imports under every option; this ballot decides whether Jet also adds wildcard imports.",
+      "explainer": "Jet already lets a file import a module in one line (`use driver: jet_driver`). Today, many compiler exports repeat their package prefix (`JetDriverCompileRequest`, `jet_driver_compile`), so qualified calls stutter (`driver.jet_driver_compile`). Card #7089 removes that prefix stutter under every option. This ballot decides whether qualified module imports stay the only bulk form, or whether Jet also lifts E0612 to allow `use module.*` with strict lookup-time ambiguity errors.",
+      "story": "Opening Request.jet hits 89 lines of driver and foundation names before line one of logic. I want a one-line module import with short call sites and no manual import list maintenance.",
+      "inWild": "// Illustrative qualified form against current prefixed names:\nuse driver: jet_driver\nrun_check: fn(req: ^^driver.JetDriverCompileRequest) -> driver.JetDriverCompileResult Err! {\n    driver.jet_driver_compile(req)!\n}",
+      "detail": "Shared cleanup on #7089 c1-c2 runs under every option. A public-export tidy lint rejects redundant package-prefix stutter and offers rename auto-fix guidance after collision checks. Selective imports (`use m.[a, b]`) and aliases stay valid under all options. Docs/Spec/spec.md:5228 distinguishes whole-program checking from reachability lowering.\n\nOptions B and C use proposal-only `.*` syntax (E0612 today at Items.jet:815-820). Expansion opens directly accessible members and explicit re-exports without recursive flattening or implicit re-export. Trait, impl, and extension lookup work and count as uses. Duplicate paths to one declaration do not collide.\n\nAmbiguity fails at lookup time across open modules, locals, explicit imports, and prelude names. The error names both origins and suggests qualification. Incremental tracking stores resolved hits and negative misses per open module. Adding an unrelated export does not recheck callers, while adding a colliding name rechecks affected callers.\n\nUnused-import pruning (D-STRUCT-LIVE1) emits one L0103 warning if a glob contributes zero uses, and auto-pruning removes a glob only when safe. Root Core imports (D-CORE-ROOT-USE1) keep `use core` explicit and preserve shadow checks for `core.*` and `core.math.*`. Under B, both `use_wildcard_rejected` and `wildcard_import_rejected` migrate to acceptance tests. Under C, both snapshots stay E0612 for external and Core targets and gain workspace-path pass tests.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Keep E0612 and use qualified one-line module imports",
+          "detail": "Keep D-GLOBIMPORT1's ban on `use module.*` (E0612). Pair #7089's stutter-free export names with one-line qualified imports (`use driver: jet_driver`). Keep selective `use m.[a, b]` for frequent or conflicting names. Qualification isolates callers from newly added library members (alias shadowing still triggers L0538) and preserves one canonical mechanism (I8).",
+          "code": "// Valid Jet after #7089 prefix-stutter cleanup:\nuse driver: jet_driver\nrun_check: fn(req: ^^driver.CompileRequest) -> driver.CompileResult Err! {\n    driver.compile(req)!\n}"
+        },
+        {
+          "key": "B",
+          "name": "Allow `use module.*` everywhere with lookup-time ambiguity errors",
+          "detail": "Lift E0612 so any module can open its directly accessible exports with `use jet_driver.*` (proposal-only; qualified `use driver: jet_driver` stays available). Any collision at lookup time against another glob, local, explicit import, or prelude name is a hard error naming both origins. Per-name hit/miss tracking avoids rechecking callers when an unrelated export is added.",
+          "code": "// Proposal-only `.*` syntax (E0612 today):\nuse jet_driver.*\nrun_check: fn(req: ^^CompileRequest) -> CompileResult Err! {\n    compile(req)!\n}"
+        },
+        {
+          "key": "C",
+          "name": "Allow `use module.*` only for declared workspace path dependencies",
+          "detail": "Allow `use jet_driver.*` (proposal-only; qualified imports stay available) with the same lookup-time ambiguity rules only when the target is a declared workspace member reached by a path dependency. Keep E0612 for external dependencies and `core.*` (and reject `.*` across published boundaries; external selective imports still work). Protects external upgrades at the cost of a two-tier import rule (I8 tension).",
+          "code": "// Proposal-only `.*` syntax for workspace path deps (E0612 today):\nuse jet_driver.*\nrun_check: fn(req: ^^CompileRequest) -> CompileResult Err! {\n    compile(req)!\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Go",
+          "note": "Qualified module imports are the default idiom (`driver.Compile`). The Go spec also permits dot imports (`import . \"pkg\"`), though linters discourage them (go.dev/ref/spec#Import_declarations).",
+          "code": "import \"driver\"\ndriver.Compile(req)"
+        },
+        {
+          "lang": "Jai",
+          "note": "Jai is known for `#import \"Module\"` bringing module exports into unqualified scope, with optional named namespaces for disambiguation (no public official spec URL).",
+          "code": "#import \"Driver\";\ncompile(req);"
+        },
+        {
+          "lang": "Rust",
+          "note": "Allows `use foo::*;` syntactically, while style guides and Clippy's opt-in pedantic `wildcard_imports` lint limit globs mainly to preludes and tests (doc.rust-lang.org/reference/items/use-declarations.html).",
+          "code": "use driver::*;"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "rec": "A",
+        "why": "Card #7089 removes prefix stutter under every option. Option A keeps name origins explicit via qualifiers or import lists, protects upgrades, and preserves one import mechanism (I8).",
+        "gains": [
+          "Every imported name is traceable from its call-site qualifier or explicit import list without LSP lookup.",
+          "New exports in dependencies cannot collide with unqualified names in callers.",
+          "Preserves one canonical import mechanism (I8) and keeps E0612 unchanged."
+        ],
+        "losses": [
+          {
+            "loss": "Call sites still write a short module qualifier (`driver.compile`).",
+            "mitigation": "Short aliases (`use drv: jet_driver`) and selective imports (`use jet_driver.[compile]`) remain available for hot names."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "Hides owning modules in large files and lets an upstream library break callers when adding a common name like `Error` or `Config`."
+          },
+          {
+            "key": "C",
+            "reason": "Splits imports into two rules depending on workspace membership, creating an I8 seam and friction when extracting a package."
+          }
+        ],
+        "tradeoff": "Explicit short qualifiers with clear provenance and upgrade isolation (A) versus bare unqualified calls with lookup-time ambiguity checks (B)."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Gemini Neon. Adversarial model family: OpenAI Astra 6.3. Fresh agent: rev-d-globimport2. Two review passes checked syntax separation, call contracts, ambiguity rules, edge cases, peer accuracy, and Tower limits. Every finding was applied."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should Jet allow one import to bring every public name into scope?",
+        "lesson": "Removing prefix stutter shrinks imports under every option; this choice decides whether Jet also allows `use module.*`.",
+        "trio": {
+          "current": {
+            "note": "Illustrative qualified call against today's prefixed exports (and `use module.*` fails with E0612).",
+            "code": "use driver: jet_driver\nrun_check: fn(req: ^^driver.JetDriverCompileRequest) -> driver.JetDriverCompileResult Err! {\n    driver.jet_driver_compile(req)!\n}"
+          },
+          "proposed": {
+            "note": "Option A (recommended): keep E0612 and drop prefix stutter so one-line qualified imports read cleanly.",
+            "code": "use driver: jet_driver\nrun_check: fn(req: ^^driver.CompileRequest) -> driver.CompileResult Err! {\n    driver.compile(req)!\n}"
+          },
+          "wild": {
+            "lang": "Go",
+            "note": "Go defaults to concise qualified module imports (dot imports exist in the spec but are discouraged).",
+            "code": "import \"driver\"\ndriver.Compile(req)"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Keep E0612 + qualified one-line module imports",
+            "gist": "Drop prefix stutter on #7089 and keep `use driver: jet_driver` qualified.",
+            "gains": [
+              "Explicit provenance via qualifier or import list",
+              "Dependency member additions cannot collide",
+              "One canonical import mechanism (I8)"
+            ],
+            "losses": [
+              "Short qualifier at call sites (`driver.compile`)"
+            ],
+            "proposed": {
+              "code": "use driver: jet_driver\nrun_check: fn(req: ^^driver.CompileRequest) -> driver.CompileResult Err! {\n    driver.compile(req)!\n}"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Allow `use module.*` everywhere (proposal-only)",
+            "gist": "Lift E0612 with lookup-time ambiguity errors and per-name incremental tracking.",
+            "gains": [
+              "One-line import with bare unqualified calls",
+              "No silent shadowing on lookup collision"
+            ],
+            "losses": [
+              "Owning module is hidden without LSP",
+              "Upstream name additions can break callers"
+            ],
+            "proposed": {
+              "code": "// Proposal-only `.*` (E0612 today):\nuse jet_driver.*\nrun_check: fn(req: ^^CompileRequest) -> CompileResult Err! {\n    compile(req)!\n}"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Allow `use module.*` for workspace path deps only (proposal-only)",
+            "gist": "Permit `.*` inside one workspace while keeping E0612 for external and Core modules.",
+            "gains": [
+              "Bare calls inside one workspace",
+              "Shields against external library upgrades"
+            ],
+            "losses": [
+              "Two different import rules (I8 tension)",
+              "Publishing a workspace package requires rewriting imports"
+            ],
+            "proposed": {
+              "code": "// Proposal-only workspace `.*` (E0612 today):\nuse jet_driver.*\nrun_check: fn(req: ^^CompileRequest) -> CompileResult Err! {\n    compile(req)!\n}"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Card #7089 removes prefix stutter under every option. Option A keeps provenance explicit, protects upgrades, and preserves one import mechanism (I8).",
+          "gains": [
+            "Explicit provenance via qualifier or import list",
+            "Upgrade-safe under new library exports",
+            "One canonical import mechanism (I8)"
+          ],
+          "losses": [
+            {
+              "loss": "Short module prefix at call sites",
+              "mitigation": "Aliases and selective imports stay available for frequent names."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "Hides name provenance and lets upstream additions collide with callers."
+            },
+            {
+              "key": "C",
+              "reason": "Creates two import rules based on workspace membership (I8)."
+            }
+          ],
+          "tradeoff": "Explicit short qualifiers with upgrade safety (A) versus bare unqualified calls (B)."
+        }
+      },
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "Astra 6.3 Reviewer",
+      "draft": false,
+      "status": "open",
+      "created": "2026-12-17T02:25:22.917Z"
     }
   ],
   "questions": [
@@ -107812,6 +107997,55 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-12-17T02:30:12.929Z",
+      "by": "Orchestrator",
+      "action": "decision.post",
+      "ref": "D-GLOBIMPORT2",
+      "note": "reviewed by Astra 6.3 Reviewer"
+    },
+    {
+      "at": "2026-12-17T02:30:11.709Z",
+      "by": "Astra 6.3 Reviewer",
+      "action": "decision.review",
+      "ref": "D-GLOBIMPORT2",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-17T02:30:09.806Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-GLOBIMPORT2",
+      "note": "review cleared by the edit"
+    },
+    {
+      "at": "2026-12-17T02:30:01.016Z",
+      "by": "Astra 6.3 Reviewer",
+      "action": "decision.review",
+      "ref": "D-GLOBIMPORT2",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-17T02:29:41.083Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-GLOBIMPORT2",
+      "note": ""
+    },
+    {
+      "at": "2026-12-17T02:28:45.501Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-GLOBIMPORT2",
+      "note": ""
+    },
+    {
+      "at": "2026-12-17T02:25:22.917Z",
+      "by": "Orchestrator",
+      "action": "decision.add",
+      "ref": "D-GLOBIMPORT2",
+      "note": "Whole-module imports and prefix stutter (draft)"
+    },
     {
       "at": "2026-12-17T01:54:46.849Z",
       "by": "Orchestrator",
