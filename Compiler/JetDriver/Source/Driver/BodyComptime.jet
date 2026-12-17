@@ -7,6 +7,7 @@ use {
         Diagnostic,
         FnBody,
         ModuleTable,
+        NameTable,
         compiler_take_rows,
         comptime_value_remap_types,
         delta_has_rows,
@@ -16,7 +17,9 @@ use {
         name_find,
         name_index,
         name_intern,
+        name_table_sized,
         TComptimeValue,
+        TTypeDef,
         type_id_remap,
     ]
     jet_sema.[
@@ -55,6 +58,8 @@ use {
         sema_comptime_function_diagnostics,
         sema_comptime_local_values_ahead,
         sema_comptime_graph_apply_values,
+        sema_function_memory_plan_new,
+        sema_pass_facts_new,
         sema_run_default_aliases_land,
         sema_run_default_cache_merge,
         sema_run_default_dedup_add,
@@ -561,7 +566,7 @@ jet_driver_comptime_body_pass: fn(
         body_impls += checked.declarations.impls.len()
     }
     reuse_staging: carried_staging.len() > 0 && carried_staging[0].staged && carried_staging[0].module_count == current_graph.modules.len() && carried_staging[0].type_count == body_types && carried_staging[0].impl_count == body_impls && values.len() >= carried_staging[0].landed
-    lent_declared: if reuse_staging { [SemaGraphModuleResult]{} } else { compiler_take_rows<SemaGraphModuleResult>(^current_graph.modules) }
+    lent_declared: if reuse_staging { [SemaGraphModuleResult]{} } else { replace(^current_graph.modules, [SemaGraphModuleResult]{}) }
     if !reuse_staging { carried_staging = [JetDriverComptimeStaging]{} }
     ^run: jet_driver_run_comptime_carried(registration, lent_declared, None, run_sources, values, functions, request, ^run_diagnostics, ^memory_plan, ^carried_staging, ^core_cache)!
     if !reuse_staging { current_graph.modules = run.declared.move() }
@@ -891,7 +896,7 @@ jet_driver_validate_dsl: fn(
     ^trace: initial_trace.move()
     ^memory_plan: [SemaFunctionMemoryPlan]{}
     ^run_diagnostics: [Diagnostic]{}
-    lent_declared: compiler_take_rows<SemaGraphModuleResult>(^checked_graph.modules)
+    lent_declared: replace(^checked_graph.modules, [SemaGraphModuleResult]{})
     ^run: jet_driver_run_comptime(
         registration,
         lent_declared,
@@ -1102,7 +1107,7 @@ jet_driver_land_local_values: fn(
             body_impls += checked.declarations.impls.len()
         }
         reuse_staging: landing.staging.len() > 0 && landing.staging[0].staged && landing.staging[0].module_count == bodies.modules.len() && landing.staging[0].type_count == body_types && landing.staging[0].impl_count == body_impls && values.len() >= landing.staging[0].landed
-        lent_declared: if reuse_staging { [SemaGraphModuleResult]{} } else { compiler_take_rows<SemaGraphModuleResult>(^bodies.modules) }
+        lent_declared: if reuse_staging { [SemaGraphModuleResult]{} } else { replace(^bodies.modules, [SemaGraphModuleResult]{}) }
         if !reuse_staging { landing.staging = [JetDriverComptimeStaging]{} }
         ^run: jet_driver_run_comptime_carried(
             registration,
@@ -1160,12 +1165,33 @@ jet_driver_dirty_module_add: fn(dirty: ^[Int], seen: ^[Int:Bool], module_index: 
     dirty.push(module_index)
 }
 
+priv jet_driver_module_has_rule_held: fn(graph_module: SemaGraphModuleResult) -> Bool {
+    loop source in graph_module.comptime_body_sources {
+        if source.rule_held { return true }
+    }
+    false
+}
+
+priv jet_driver_body_comptime_open: fn(bodies: SemaFinalizeBodies, stage: SemaComptimeDeclarationStage, functions: [SemaComptimeFunctionResult]) -> Bool {
+    if !bodies.complete || sema_local_values_blocked(stage.diagnostics) { return false }
+    loop graph_module in bodies.modules {
+        if sema_local_values_blocked(graph_module.diagnostics) || graph_module.faults.len() > 0 || graph_module.incomplete_reasons.len() > 0 {
+            return false
+        }
+        if !graph_module.complete && !jet_driver_module_has_rule_held(graph_module) {
+            return false
+        }
+    }
+    ^function_diagnostics: [Diagnostic]{}
+    sema_comptime_function_diagnostics(functions, ^function_diagnostics) && !sema_local_values_blocked(function_diagnostics)
+}
+
 // Lands non-local body comptime sites (`#run` parameter defaults, `#Check` /
-// `#Lower` call rules, and any local site left unspliced) directly onto
-// unstamped `bodies.modules` before `sema_finalize_program`, rechecking only
-// the dirty modules that actually changed (and zero modules for accepted
-// non-lowering rules). Returns the moved registration graph with no staged
-// trail edits remaining.
+// `#Lower` call rules including `rule_held` sites, and any local site left
+// unspliced) directly onto unstamped `bodies.modules` before
+// `sema_finalize_program`, rechecking only the dirty modules that actually
+// changed (and zero modules for accepted non-lowering non-held rules).
+// Returns the moved registration graph with no staged trail edits remaining.
 jet_driver_land_body_comptime: fn(
     graph: ^^SemaRegistrationGraph,
     bodies: ^SemaFinalizeBodies,
@@ -1181,7 +1207,7 @@ jet_driver_land_body_comptime: fn(
     dirtied: ^Bool,
 ) -> SemaRegistrationGraph Err! {
     ^registration: graph.move()
-    if !jet_driver_local_values_open(bodies, stage, functions) { return registration }
+    if !jet_driver_body_comptime_open(bodies, stage, functions) { return registration }
     ^tried: SemaComptimeKeySet{}
     ^default_cache: SemaRunDefaultCache{}
     ^pass: 0
@@ -1197,7 +1223,6 @@ jet_driver_land_body_comptime: fn(
             landing.stopped = false
             break
         }
-        if sema_call_rules_held(pending) { break }
         ^again: false
         loop source in pending {
             if !sema_comptime_key_set_add(^tried, source.module_identity, source.key) {
@@ -1262,7 +1287,7 @@ jet_driver_land_body_comptime: fn(
                 dirtied = true
                 ^ok_dirty: true
                 loop m in dirty_modules {
-                    if !bodies.modules[m].complete || sema_local_values_blocked(bodies.modules[m].diagnostics) {
+                    if sema_local_values_blocked(bodies.modules[m].diagnostics) || bodies.modules[m].faults.len() > 0 || bodies.modules[m].incomplete_reasons.len() > 0 || (!bodies.modules[m].complete && !jet_driver_module_has_rule_held(bodies.modules[m])) {
                         ok_dirty = false
                         break
                     }
@@ -1284,7 +1309,7 @@ jet_driver_land_body_comptime: fn(
             body_impls += checked.declarations.impls.len()
         }
         reuse_staging: landing.staging.len() > 0 && landing.staging[0].staged && landing.staging[0].module_count == bodies.modules.len() && landing.staging[0].type_count == body_types && landing.staging[0].impl_count == body_impls && values.len() >= landing.staging[0].landed
-        lent_declared: if reuse_staging { [SemaGraphModuleResult]{} } else { compiler_take_rows<SemaGraphModuleResult>(^bodies.modules) }
+        lent_declared: if reuse_staging { [SemaGraphModuleResult]{} } else { replace(^bodies.modules, [SemaGraphModuleResult]{}) }
         if !reuse_staging { landing.staging = [JetDriverComptimeStaging]{} }
         jet_driver_trace_body_begin(request.trace_sink, "comptime.body.run", run_sources, pass)
         ^run: jet_driver_run_comptime_carried(
@@ -1331,8 +1356,9 @@ jet_driver_land_body_comptime: fn(
                 }
             }
         }
-        // Classify landed rule answers: only rules that lowered or rejected
-        // dirty their module; accepted non-lowering rules strip cleanly.
+        // Classify landed rule answers: rules that lowered, rejected, or held
+        // ordinary call errors (`rule_held`) dirty their module; accepted
+        // non-lowering non-held rules strip cleanly.
         ^dirty_rule_keys: SemaComptimeKeySet{}
         loop vi in old_values_len..<next_values.len() {
             if next_values[vi].value == .Present(_) || next_values[vi].value == .Struct(_, _) {
@@ -1343,7 +1369,7 @@ jet_driver_land_body_comptime: fn(
         ^dirty_modules: [Int]{}
         ^dirty_seen: [Int:Bool]{}
         loop source in pending {
-            if source.rule == None || sema_comptime_key_set_has(dirty_rule_keys, source.module_identity, source.key) {
+            if source.rule == None || source.rule_held || sema_comptime_key_set_has(dirty_rule_keys, source.module_identity, source.key) {
                 if sema_registration_module_index(registration, source.module_identity) == .Val(m) && m < bodies.modules.len() {
                     jet_driver_dirty_module_add(^dirty_modules, ^dirty_seen, m)
                 }
@@ -1401,18 +1427,18 @@ jet_driver_land_body_comptime: fn(
                 if dirty_seen.get(m) != None || bodies.modules[m].comptime_body_sources.len() == 0 { skip }
                 ^has_accepted: false
                 loop source in bodies.modules[m].comptime_body_sources {
-                    if source.rule != None && sema_comptime_key_set_has(accepted_rule_keys, source.module_identity, source.key) {
+                    if source.rule != None && !source.rule_held && sema_comptime_key_set_has(accepted_rule_keys, source.module_identity, source.key) {
                         has_accepted = true
                         break
                     }
                 }
                 if !has_accepted { skip }
                 ^kept_sources: [SemaComptimeBodySource]{}
-                ^taken_sources: compiler_take_rows<SemaComptimeBodySource>(^bodies.modules[m].comptime_body_sources)
+                ^taken_sources: replace(^bodies.modules[m].comptime_body_sources, [SemaComptimeBodySource]{})
                 taken_sources.reverse()
                 loop taken_sources.len() > 0 {
                     source: taken_sources.pop() ?? break
-                    if source.rule != None && sema_comptime_key_set_has(accepted_rule_keys, source.module_identity, source.key) {
+                    if source.rule != None && !source.rule_held && sema_comptime_key_set_has(accepted_rule_keys, source.module_identity, source.key) {
                         skip
                     }
                     kept_sources.push(source)
@@ -1426,7 +1452,7 @@ jet_driver_land_body_comptime: fn(
         dirtied = true
         ^ok_dirty: true
         loop m in dirty_modules {
-            if !bodies.modules[m].complete || sema_local_values_blocked(bodies.modules[m].diagnostics) {
+            if sema_local_values_blocked(bodies.modules[m].diagnostics) || bodies.modules[m].faults.len() > 0 || bodies.modules[m].incomplete_reasons.len() > 0 || (!bodies.modules[m].complete && !jet_driver_module_has_rule_held(bodies.modules[m])) {
                 ok_dirty = false
                 break
             }
@@ -1447,19 +1473,31 @@ JetDriverLentFacts: struct {
     values_carried: Bool{false},
     body_values: SemaComptimeBodyValues{SemaComptimeBodyValues{}},
     constant_values: [U32:TComptimeValue]{[U32:TComptimeValue]{}},
+    checked_types_carried: Bool{false},
+    checked_types: [TTypeDef]{[TTypeDef]{}},
+    checked_type_names: NameTable{name_table_sized(4)},
+    checked_type_name_rows: [[Int]]{[[Int]]{}},
+    has_computed_fields: Bool{false},
 }
 
 // Moves the facts out of `carried` (sema_finalize_pass_close) for a
 // comptime run. An empty `carried` lends nothing: an empty slot and None.
 jet_driver_carried_lend: fn(carried: ^[SemaPassFacts]) -> JetDriverLentFacts {
     ^lent: JetDriverLentFacts{memory_plan: [SemaFunctionMemoryPlan]{}, graph_facts: None, fixed_length_write_params: [SemaWindowParam]{}}
-    facts: carried.pop() ?? return lent
+    if carried.len() == 0 { return lent }
+    facts: replace(^carried[0], sema_pass_facts_new())
+    carried.clear()
     lent.memory_plan.push(facts.memory_plan.move())
     lent.graph_facts = Val(SemaComptimeGraphFacts{boxed_edges: facts.boxed_edges.move(), copy_facts: facts.copy_facts.move()})
     lent.fixed_length_write_params = facts.fixed_length_write_params.move()
     lent.values_carried = facts.values_carried
     lent.body_values = facts.body_values.move()
     lent.constant_values = facts.constant_values.move()
+    lent.checked_types_carried = facts.checked_types_carried
+    lent.checked_types = facts.checked_types.move()
+    lent.checked_type_names = facts.checked_type_names.move()
+    lent.checked_type_name_rows = facts.checked_type_name_rows.move()
+    lent.has_computed_fields = facts.has_computed_fields
     lent
 }
 
@@ -1468,9 +1506,11 @@ jet_driver_carried_lend: fn(carried: ^[SemaPassFacts]) -> JetDriverLentFacts {
 // run hands back on every exit.
 jet_driver_carried_return: fn(carried: ^[SemaPassFacts], lent: ^^JetDriverLentFacts, returned: ^^SemaComptimeGraphFacts) {
     ^owned: lent.move()
-    plan: owned.memory_plan.pop() ?? return
+    if owned.memory_plan.len() == 0 { return }
+    plan: replace(^owned.memory_plan[0], sema_function_memory_plan_new())
+    owned.memory_plan.clear()
     graph_facts: returned.move()
-    carried.push(SemaPassFacts{memory_plan: plan.move(), fixed_length_write_params: owned.fixed_length_write_params.move(), boxed_edges: graph_facts.boxed_edges.move(), copy_facts: graph_facts.copy_facts.move(), values_carried: owned.values_carried, body_values: owned.body_values.move(), constant_values: owned.constant_values.move()})
+    carried.push(SemaPassFacts{memory_plan: plan.move(), fixed_length_write_params: owned.fixed_length_write_params.move(), boxed_edges: graph_facts.boxed_edges.move(), copy_facts: graph_facts.copy_facts.move(), values_carried: owned.values_carried, body_values: owned.body_values.move(), constant_values: owned.constant_values.move(), checked_types_carried: owned.checked_types_carried, checked_types: owned.checked_types.move(), checked_type_names: owned.checked_type_names.move(), checked_type_name_rows: owned.checked_type_name_rows.move(), has_computed_fields: owned.has_computed_fields})
 }
 
 // Whether the body half of a finalization (`bodies`) over the declaration

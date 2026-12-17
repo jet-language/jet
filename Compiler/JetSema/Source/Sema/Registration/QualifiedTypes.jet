@@ -264,22 +264,31 @@ priv sema_registration_qualified_types_for: fn(type_delta: ^[InternerDelta], gra
 }
 
 sema_registration_qualified_function_types: fn(graph: SemaRegistrationGraph, type_delta: ^[InternerDelta], functions: [SemaRegistrationFunction], jobs: SemaQualifiedJobs, source: Int, slots: ^[TypeID]) {
-    type_table: graph.interner
     identity: graph.modules[source].module_identity
+    has_keys: jobs.keys[source].types.len() > 0
     loop function in functions {
         def_mod: function.declaration.definition_module
-        if def_mod != "" {
-            gparams: [loop tp in function.declaration.type_params { TGenericParam{name: ast_name_text(type_table.names, tp.name), bounds: [SymbolID]{}} }]
-            sig_res: sema_type_resolve_declared_with_generics(^type_delta, graph, function.signature, identity, gparams, def_mod, function.declaration.site_names)
-            slots.push(if !type_identity_equal(types_syntax(type_table, type_delta, sig_res), types_syntax(type_table, type_delta, function.signature)) { sig_res } else { type_none() })
-            loop parameter in function.parameters {
-                p_res: sema_type_resolve_declared_with_generics(^type_delta, graph, parameter.ty, identity, gparams, def_mod, function.declaration.site_names)
-                slots.push(if !type_identity_equal(types_syntax(type_table, type_delta, p_res), types_syntax(type_table, type_delta, parameter.ty)) { p_res } else { type_none() })
+        if {
+            def_mod != "" -> {
+                gparams: [loop tp in function.declaration.type_params { TGenericParam{name: ast_name_text(graph.interner.names, tp.name), bounds: [SymbolID]{}} }]
+                sig_res: sema_type_resolve_declared_with_generics(^type_delta, graph, function.signature, identity, gparams, def_mod, function.declaration.site_names)
+                slots.push(if !type_identity_equal(types_syntax(graph.interner, type_delta, sig_res), types_syntax(graph.interner, type_delta, function.signature)) { sig_res } else { type_none() })
+                loop parameter in function.parameters {
+                    p_res: sema_type_resolve_declared_with_generics(^type_delta, graph, parameter.ty, identity, gparams, def_mod, function.declaration.site_names)
+                    slots.push(if !type_identity_equal(types_syntax(graph.interner, type_delta, p_res), types_syntax(graph.interner, type_delta, parameter.ty)) { p_res } else { type_none() })
+                }
             }
-        } else {
-            slots.push(sema_registration_canonical_type(type_table, ^type_delta, function.signature, jobs.keys[source]))
-            loop parameter in function.parameters {
-                slots.push(sema_registration_canonical_type(type_table, ^type_delta, parameter.ty, jobs.keys[source]))
+            !has_keys -> {
+                slots.push(type_none())
+                loop _ in 0..<function.parameters.len() {
+                    slots.push(type_none())
+                }
+            }
+            else -> {
+                slots.push(sema_registration_canonical_type(graph.interner, ^type_delta, function.signature, jobs.keys[source]))
+                loop parameter in function.parameters {
+                    slots.push(sema_registration_canonical_type(graph.interner, ^type_delta, parameter.ty, jobs.keys[source]))
+                }
             }
         }
     }

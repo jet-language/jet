@@ -245,20 +245,19 @@ SemaKeyByMigration: struct {
 // different modules, or in Core.
 sema_key_by_migration: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, graph: SemaRegistrationGraph, written: SemaWrittenOrder) -> SemaKeyByMigration? {
     if written.row.module_index != written.module_index { return None }
-    home: graph.modules[written.module_index]
-    if module_is_core(home.module_identity) { return None }
+    if module_is_core(graph.modules[written.module_index].module_identity) { return None }
     span: written.span ?? return None
-    indent: sema_key_by_line_indent(home.source, span.start)
+    indent: sema_key_by_line_indent(graph.modules[written.module_index].source, span.start)
     if written.impl_index == .Val(index) {
-        declaration: home.impls[index].declaration
-        loop item in home.program.items {
+        declaration: graph.modules[written.module_index].impls[index].declaration
+        loop item in graph.modules[written.module_index].program.items {
             if item == .Impl(definition) && definition.span == declaration.span {
                 return sema_key_by_migration_of(^type_delta, tables, own, graph, written, definition.methods, "impl {sema_graph_name_text(graph, declaration.type_name)}.KeyBy", indent)
             }
         }
         return sema_key_by_migration_of(^type_delta, tables, own, graph, written, declaration.methods, "impl {sema_graph_name_text(graph, declaration.type_name)}.KeyBy", indent)
     }
-    loop item in home.program.items {
+    loop item in graph.modules[written.module_index].program.items {
         loop block in sema_registration_item_trait_blocks(item) {
             if block.span == written.span {
                 return sema_key_by_migration_of(^type_delta, tables, own, graph, written, block.methods, "impl KeyBy", indent)
@@ -272,14 +271,13 @@ sema_key_by_migration: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: 
 // `head` opens.
 sema_key_by_migration_of: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, graph: SemaRegistrationGraph, written: SemaWrittenOrder, methods: [Func], head: String, indent: String) -> SemaKeyByMigration? {
     span: written.span ?? return None
-    home: graph.modules[written.module_index]
     ^fields: [Int]{}
     path: sema_key_by_written_path(^type_delta, tables, own, graph, written.row, methods, ^fields) ?? return sema_key_by_rule_migration(^type_delta, graph, written, methods, head, indent)
     type_span: sema_key_by_field_type_span(graph, path.last) ?? return None
-    key_text: foundation_byte_text(home.source.bytes(), path.span.start, path.span.end)
-    type_text: foundation_byte_text(home.source.bytes(), type_span.start, type_span.end)
+    key_text: foundation_byte_text(graph.modules[written.module_index].source.bytes(), path.span.start, path.span.end)
+    type_text: foundation_byte_text(graph.modules[written.module_index].source.bytes(), type_span.start, type_span.end)
     if key_text == "" || type_text == "" { return None }
-    edit: sema_source_edit_at(home.source_segments, TextEdit{span: span, new_text: sema_key_by_block(head, indent, type_text, key_text)}) ?? return None
+    edit: sema_source_edit_at(graph.modules[written.module_index].source_segments, TextEdit{span: span, new_text: sema_key_by_block(head, indent, type_text, key_text)}) ?? return None
     Val(SemaKeyByMigration{edit: edit, calls: None})
 }
 
@@ -297,28 +295,26 @@ sema_key_by_rule_migration: fn(type_delta: ^[InternerDelta], graph: SemaRegistra
         return None
     }
     span: written.span ?? return None
-    home: graph.modules[written.module_index]
-    nominal: home.nominals[written.row.row]
-    if sema_key_by_writes_compare(^type_delta, graph, nominal) { return None }
-    loop method in nominal.methods {
+    if sema_key_by_writes_compare(^type_delta, graph, graph.modules[written.module_index].nominals[written.row.row]) { return None }
+    loop method in graph.modules[written.module_index].nominals[written.row.row].methods {
         if sema_graph_name_is(graph, method.declaration.name, "equal_by_rule") { return None }
     }
     ^types: [String]{}
     ^reads: [String]{}
-    if !sema_key_by_all_fields(graph.interner.names, home.source, nominal, ^types, ^reads) { return None }
+    if !sema_key_by_all_fields(graph.interner.names, graph.modules[written.module_index].source, graph.modules[written.module_index].nominals[written.row.row], ^types, ^reads) { return None }
     joined_types: types.join(", ")
     joined_reads: reads.join(", ")
     key_type: if types.len() == 1 { joined_types } else { "({joined_types})" }
     key_value: if reads.len() == 1 { joined_reads } else { "({joined_reads})" }
-    symbol: sema_key_by_method_symbol(home, nominal, methods[0]) ?? return None
+    symbol: sema_key_by_method_symbol(graph.modules[written.module_index], graph.modules[written.module_index].nominals[written.row.row], methods[0]) ?? return None
     method: methods[0]
-    source_bytes: home.source.bytes()
+    source_bytes: graph.modules[written.module_index].source.bytes()
     renamed: "{foundation_byte_text(source_bytes, method.span.start, method.name_span.start)}equal_by_rule{foundation_byte_text(source_bytes, method.name_span.end, method.span.end)}"
     block: sema_key_by_block(head, indent, key_type, key_value)
     // A top-level impl keeps the method in an `impl` of its own; a block in
     // the type's body leaves it one level out, beside the block.
-    text: if written.impl_index == .Val(index) { "{block}\n\n{indent}impl {sema_graph_name_text(graph, home.impls[index].declaration.type_name)} {{\n{indent}    {renamed}\n{indent}}}" } else { "{block}\n\n{indent}{sema_key_by_dedent(renamed)}" }
-    edit: sema_source_edit_at(home.source_segments, TextEdit{span: span, new_text: text}) ?? return None
+    text: if written.impl_index == .Val(index) { "{block}\n\n{indent}impl {sema_graph_name_text(graph, graph.modules[written.module_index].impls[index].declaration.type_name)} {{\n{indent}    {renamed}\n{indent}}}" } else { "{block}\n\n{indent}{sema_key_by_dedent(renamed)}" }
+    edit: sema_source_edit_at(graph.modules[written.module_index].source_segments, TextEdit{span: span, new_text: text}) ?? return None
     Val(SemaKeyByMigration{edit: edit, calls: Val(DiagnosticCallRewrite{symbol: symbol, method: "equal_by_rule"})})
 }
 
@@ -426,15 +422,14 @@ sema_call_rewrite_edit: fn(graph: SemaRegistrationGraph, module_identity: Module
     detail: fact.detail ?? return None
     site: detail.operator ?? return None
     row: sema_registration_module_index(graph, module_identity) ?? return None
-    home: graph.modules[row]
-    receiver: foundation_byte_text(home.source.bytes(), site.receiver.start, site.receiver.end)
-    argument: foundation_byte_text(home.source.bytes(), site.argument.start, site.argument.end)
+    receiver: foundation_byte_text(graph.modules[row].source.bytes(), site.receiver.start, site.receiver.end)
+    argument: foundation_byte_text(graph.modules[row].source.bytes(), site.argument.start, site.argument.end)
     if receiver == "" || argument == "" { return None }
     called: if site.bare { receiver } else { "({receiver})" }
     negation: if site.negated { "!" } else { "" }
     start: if site.receiver.start < site.argument.start { site.receiver.start } else { site.argument.start }
     end: if site.receiver.end > site.argument.end { site.receiver.end } else { site.argument.end }
-    sema_source_edit_at(home.source_segments, TextEdit{span: Span{start: start, end: end}, new_text: "{negation}{called}.{method}({argument})"})
+    sema_source_edit_at(graph.modules[row].source_segments, TextEdit{span: Span{start: start, end: end}, new_text: "{negation}{called}.{method}({argument})"})
 }
 
 // A stored field `field` of the struct at `row`.

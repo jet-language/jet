@@ -528,7 +528,16 @@ sema_user_template_register: fn(type_delta: ^[InternerDelta], graph: ^SemaRegist
         codecs: sema_lazy_derive_graph_codecs(^type_delta, graph, generated)
         sema_registration_flush_delta(^graph, ^type_delta)
         decode_shape: graph.decode_shape
-        sema_lazy_derive_register_module(local_types, ^local_delta, ^graph.interner.names, ^graph.modules[module_index].program.tables, ^generated, codecs, decode_shape)
+        cached_providers: replace(^graph.lazy_providers, None)
+        if cached_providers == {
+            .Val(providers) -> {
+                sema_lazy_derive_register_module_with(local_types, ^local_delta, ^graph.interner.names, ^graph.modules[module_index].program.tables, ^generated, codecs, providers)
+            }
+            .None -> {
+                sema_lazy_derive_register_module(local_types, ^local_delta, ^graph.interner.names, ^graph.modules[module_index].program.tables, ^generated, codecs, decode_shape)
+            }
+        }
+        graph.lazy_providers = cached_providers.move()
         sema_registration_expand_impl_self(graph.interner, ^type_delta, graph.interner.names, ^generated)
         row_text: module_text(graph.module_table, graph.modules[module_index].module_identity)
         // The row leaves the graph while the generated items register into
@@ -743,9 +752,7 @@ sema_user_rule_body: fn(tables: ASTTables, graph: SemaRegistrationGraph, module_
     definition_module: if resolved.declaring_module_identity == module_identity { "" } else { module_text(graph.module_table, resolved.declaring_module_identity) }
     ^origin: SemaTemplateOrigin?{None}
     if build_debug_on() {
-        declaring: graph.modules[index]
-        // copy: the literal holds its own `declaring.source_file`; `declaring` is used again below; the literal holds its own `marker.name`; the caller keeps `marker`.
-        origin = Val(SemaTemplateOrigin{file: declaring.source_file.copy(), line_starts: parser_line_starts(declaring.source.bytes()), rule: sema_graph_name_text(graph, marker.name.copy())})
+        origin = Val(SemaTemplateOrigin{file: graph.modules[index].source_file.copy(), line_starts: parser_line_starts(graph.modules[index].source.bytes()), rule: sema_graph_name_text(graph, marker.name.copy())})
     }
     reserved_pastes: module_is_core(resolved.declaring_module_identity)
     ^receiver_delta: [InternerDelta]{}
@@ -1144,8 +1151,7 @@ priv sema_user_rule_collect_fields: fn(graph: SemaRegistrationGraph, ast_names: 
 // `tables`, the module's chunk, which `imports` copies each rule's template
 // into once (sema_user_rule_expand); the generated items join `generated`.
 sema_user_rule_collect_module: fn(graph: SemaRegistrationGraph, ast_names: ^NameTable, reports_by_module: [[SemaDeriveReport]], module_index: Int, tables: ^ASTTables, imports: ^SemaDeriveImports, generated: ^[Item], diagnostics: ^[Diagnostic]) {
-    items: graph.modules[module_index].program.items
-    loop item in items {
+    loop item in graph.modules[module_index].program.items {
         if item == {
             .Struct(definition) -> {
                 ^type_info: CtValue?{None}
@@ -1196,7 +1202,7 @@ sema_user_rule_collect_module: fn(graph: SemaRegistrationGraph, ast_names: ^Name
     }
     // Function-site rules see a FunctionInfo and may emit any top-level item.
     ^registry: SemaScopeMembersMarkerRegistry?{None}
-    loop item in items {
+    loop item in graph.modules[module_index].program.items {
         if item == .Func(function) {
             loop marker in function.markers {
                 if marker.negated { skip }
@@ -1213,7 +1219,7 @@ sema_user_rule_collect_module: fn(graph: SemaRegistrationGraph, ast_names: ^Name
     }
     // Impl-site rules (a top-level `impl`, or one written inside a struct's or
     // an enum's body) see the implementing type's TypeInfo.
-    loop item in items {
+    loop item in graph.modules[module_index].program.items {
         if item == {
             .Impl(implementation) -> {
                 sema_user_rule_collect_impl(graph, ^ast_names, reports_by_module, module_index, ^tables, ^imports, sema_graph_name_text(graph, implementation.type_name), implementation.markers, ^generated, ^diagnostics)
@@ -1234,24 +1240,24 @@ sema_user_rule_collect_module: fn(graph: SemaRegistrationGraph, ast_names: ^Name
     // Registration has already replaced each error conversion with its
     // checked routine and kept the conversion's markers as Impl-site facts
     // on its source type's span (FailureLaw.jet), the only Impl-site facts.
-    source: graph.modules[module_index].source
-    source_bytes: source.bytes()
-    loop fact in graph.modules[module_index].program.rule_facts {
-        if fact.site != (Val(RuleSite.Impl)) || fact.marker.negated { skip }
-        span: fact.target ?? skip
-        if span.start < 0 || span.end < span.start || span.end > source_bytes.len() { skip }
-        from_ty: String.from_bytes(source_bytes[span.start..<span.end]) !! skip
-        ^type_info: CtValue?{None}
-        sema_user_rule_collect_impl_marker(graph, ^ast_names, reports_by_module, module_index, ^tables, ^imports, from_ty, fact.marker, ^type_info, ^generated, ^diagnostics)
+    if graph.modules[module_index].program.rule_facts.len() > 0 {
+        source_bytes: graph.modules[module_index].source.bytes()
+        loop fact in graph.modules[module_index].program.rule_facts {
+            if fact.site != (Val(RuleSite.Impl)) || fact.marker.negated { skip }
+            span: fact.target ?? skip
+            if span.start < 0 || span.end < span.start || span.end > source_bytes.len() { skip }
+            from_ty: String.from_bytes(source_bytes[span.start..<span.end]) !! skip
+            ^type_info: CtValue?{None}
+            sema_user_rule_collect_impl_marker(graph, ^ast_names, reports_by_module, module_index, ^tables, ^imports, from_ty, fact.marker, ^type_info, ^generated, ^diagnostics)
+        }
     }
     // A `.Block` rule receives the text inside Jet's closed braces as its
     // `target` value. The rule body can check that text and emit ordinary Jet
     // items through the same typed path as a type or function rule (declared
     // text blocks).
-    block_spans: graph.modules[module_index].program.block_spans
-    if block_spans.len() > 0 {
+    if graph.modules[module_index].program.block_spans.len() > 0 {
         ^blocks: [SemaUserTextBlock]{}
-        loop item in items { sema_user_text_blocks_in_item(graph.interner.names, graph.modules[module_index].program.tables, item, source, block_spans, ^blocks) }
+        loop item in graph.modules[module_index].program.items { sema_user_text_blocks_in_item(graph.interner.names, graph.modules[module_index].program.tables, item, graph.modules[module_index].source, graph.modules[module_index].program.block_spans, ^blocks) }
         loop block in blocks {
             block_name_id: name_find(graph.interner.names, block.name) ?? skip
             marker: Marker{name: block_name_id, negated: false, name_span: block.span.copy(), args: [MarkerCallArg]{}, arg_labels: [CallLabel?]{}, span: block.span.copy(), ct: None}
@@ -1275,8 +1281,7 @@ sema_user_rule_collect_type: fn(graph: SemaRegistrationGraph, ast_names: ^NameTa
         info: type_info.copy() ?? skip
         expanded: sema_user_rule_expand(graph, ^ast_names, ^tables, ^imports, rule, info, marker.span, ^diagnostics) ?? skip
         if !sema_user_rule_row_admits(rule, sema_graph_name_text(graph, marker.name), marker.span, expanded, ^diagnostics) { skip }
-        items: graph.modules[module_index].program.items
-        sema_user_rule_accept(^ast_names, items, sema_graph_name_text(graph, marker.name), Val(owner), owner_span, ^^expanded, ^generated, ^diagnostics)
+        sema_user_rule_accept(^ast_names, graph.modules[module_index].program.items, sema_graph_name_text(graph, marker.name), Val(owner), owner_span, ^^expanded, ^generated, ^diagnostics)
     }
 }
 
@@ -1294,8 +1299,7 @@ sema_user_rule_collect_member: fn(graph: SemaRegistrationGraph, ast_names: ^Name
         info: sema_user_template_member_info(type_info, list, member, at) ?? sema_user_template_handle(graph.interner.names, kind, member)
         expanded: sema_user_rule_expand(graph, ^ast_names, ^tables, ^imports, rule, info, marker.span, ^diagnostics, owner: type_info) ?? skip
         if !sema_user_rule_row_admits(rule, sema_graph_name_text(graph, marker.name), marker.span, expanded, ^diagnostics) { skip }
-        items: graph.modules[module_index].program.items
-        sema_user_rule_accept(^ast_names, items, sema_graph_name_text(graph, marker.name), None, marker.span, ^^expanded, ^generated, ^diagnostics)
+        sema_user_rule_accept(^ast_names, graph.modules[module_index].program.items, sema_graph_name_text(graph, marker.name), None, marker.span, ^^expanded, ^generated, ^diagnostics)
     }
 }
 
@@ -1315,13 +1319,11 @@ sema_user_rule_collect_code_module: fn(graph: SemaRegistrationGraph, ast_names: 
         info: module_info ?? skip
         expanded: sema_user_rule_expand(graph, ^ast_names, ^tables, ^imports, rule, info, marker.span, ^diagnostics) ?? skip
         if !sema_user_rule_row_admits(rule, sema_graph_name_text(graph, marker.name), marker.span, expanded, ^diagnostics) { skip }
-        items: graph.modules[module_index].program.items
-        sema_user_rule_accept(^ast_names, items, sema_graph_name_text(graph, marker.name), None, marker.span, ^^expanded, ^generated, ^diagnostics)
+        sema_user_rule_accept(^ast_names, graph.modules[module_index].program.items, sema_graph_name_text(graph, marker.name), None, marker.span, ^^expanded, ^generated, ^diagnostics)
     }
 }
 
 sema_user_template_module_info: fn(graph: SemaRegistrationGraph, module_index: Int, code_module: ModuleDef) -> CtValue? {
-    module_row: graph.modules[module_index]
     ^registry: SemaScopeMembersMarkerRegistry?{None}
     ^types: [CtValue]{}
     ^functions: [CtValue]{}
@@ -1335,7 +1337,7 @@ sema_user_template_module_info: fn(graph: SemaRegistrationGraph, module_index: I
                     types.push(sema_user_template_type_info(graph, module_index, sema_graph_name_text(graph, definition.name)) ?? sema_user_template_handle(graph.interner.names, "TypeInfo", sema_graph_name_text(graph, definition.name)))
                 }
                 .Func(function) -> {
-                    function_markers: sema_user_template_written_markers(graph, module_row.module_identity, module_row.program, function.markers, ^registry) ?? return None
+                    function_markers: sema_user_template_written_markers(graph, graph.modules[module_index].module_identity, graph.modules[module_index].program, function.markers, ^registry) ?? return None
                     if sema_user_template_function_info(graph, module_index, function, function_markers) == .Val(info) {
                         functions.push(info)
                     }
@@ -1344,14 +1346,14 @@ sema_user_template_module_info: fn(graph: SemaRegistrationGraph, module_index: I
             }
         }
     }
-    written: sema_user_template_written_markers(graph, module_row.module_identity, module_row.program, code_module.markers, ^registry) ?? return None
+    written: sema_user_template_written_markers(graph, graph.modules[module_index].module_identity, graph.modules[module_index].program, code_module.markers, ^registry) ?? return None
     markers: sema_user_template_ct_values(graph.interner, [InternerDelta]{}, written) ?? return None
-    comments: sema_comptime_reflection_comments(sema_comptime_reflection_source(module_row.source, module_row.source_file), code_module.span.start, code_module.span.end)
+    comments: sema_comptime_reflection_comments(sema_comptime_reflection_source(graph.modules[module_index].source, graph.modules[module_index].source_file), code_module.span.start, code_module.span.end)
     Val(CtValue.Struct{
         type_name: "ModuleInfo",
         fields: [NamedCtValue]{
             NamedCtValue{name: "name", value: CtValue.Str{value: sema_graph_name_text(graph, code_module.name)}},
-            NamedCtValue{name: "identity", value: CtValue.Str{value: "{module_row.module_name}.{sema_graph_name_text(graph, code_module.name)}"}},
+            NamedCtValue{name: "identity", value: CtValue.Str{value: "{graph.modules[module_index].module_name}.{sema_graph_name_text(graph, code_module.name)}"}},
             NamedCtValue{name: "types", value: CtValue.List{values: types}},
             NamedCtValue{name: "functions", value: CtValue.List{values: functions}},
             NamedCtValue{name: "markers", value: CtValue.List{values: markers}},
@@ -1371,12 +1373,11 @@ sema_user_template_package_info: fn(graph: SemaRegistrationGraph) -> CtValue? {
     ^types: [CtValue]{}
     ^functions: [CtValue]{}
     loop module_index in 0..<graph.modules.len() {
-        module_row: graph.modules[module_index]
-        if module_row.package_identity != graph.package_identity { skip }
+        if graph.modules[module_index].package_identity != graph.package_identity { skip }
         ^registry: SemaScopeMembersMarkerRegistry?{None}
         ^module_types: [CtValue]{}
         ^module_functions: [CtValue]{}
-        loop item in module_row.program.items {
+        loop item in graph.modules[module_index].program.items {
             if item == {
                 .Struct(definition) -> {
                     module_types.push(sema_user_template_type_info(graph, module_index, sema_graph_name_text(graph, definition.name)) ?? return None)
@@ -1389,7 +1390,7 @@ sema_user_template_package_info: fn(graph: SemaRegistrationGraph) -> CtValue? {
                 }
                 .Func(function) -> {
                     if function.name == NAME_BUILD { skip }
-                    markers: sema_user_template_written_markers(graph, module_row.module_identity, module_row.program, function.markers, ^registry) ?? return None
+                    markers: sema_user_template_written_markers(graph, graph.modules[module_index].module_identity, graph.modules[module_index].program, function.markers, ^registry) ?? return None
                     module_functions.push(sema_user_template_function_info(graph, module_index, function, markers) ?? return None)
                 }
                 .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
@@ -1399,13 +1400,13 @@ sema_user_template_package_info: fn(graph: SemaRegistrationGraph) -> CtValue? {
         types.extend(module_types.copy())
         // copy: as above, for the functions.
         functions.extend(module_functions.copy())
-        comments: sema_comptime_reflection_written_comments(sema_comptime_reflection_source(module_row.source, module_row.source_file), module_row.source_segments)
+        comments: sema_comptime_reflection_written_comments(sema_comptime_reflection_source(graph.modules[module_index].source, graph.modules[module_index].source_file), graph.modules[module_index].source_segments)
         modules.push(
             CtValue.Struct{
                 type_name: "ModuleInfo",
                 fields: [NamedCtValue]{
-                    NamedCtValue{name: "name", value: CtValue.Str{value: module_row.module_name.copy()}},
-                    NamedCtValue{name: "identity", value: CtValue.Str{value: module_row.module_name.copy()}},
+                    NamedCtValue{name: "name", value: CtValue.Str{value: graph.modules[module_index].module_name.copy()}},
+                    NamedCtValue{name: "identity", value: CtValue.Str{value: graph.modules[module_index].module_name.copy()}},
                     NamedCtValue{name: "types", value: CtValue.List{values: module_types}},
                     NamedCtValue{name: "functions", value: CtValue.List{values: module_functions}},
                     NamedCtValue{name: "markers", value: CtValue.List{values: [CtValue]{}}},
@@ -1525,8 +1526,7 @@ priv sema_user_rule_collect_impl_marker: fn(graph: SemaRegistrationGraph, ast_na
     info: type_info.copy() ?? return
     expanded: sema_user_rule_expand(graph, ^ast_names, ^tables, ^imports, rule, info, marker.span, ^diagnostics) ?? return
     if !sema_user_rule_row_admits(rule, sema_graph_name_text(graph, marker.name), marker.span, expanded, ^diagnostics) { return }
-    items: graph.modules[module_index].program.items
-    sema_user_rule_accept(^ast_names, items, sema_graph_name_text(graph, marker.name), Val(type_name_value), marker.span, ^^expanded, ^generated, ^diagnostics)
+    sema_user_rule_accept(^ast_names, graph.modules[module_index].program.items, sema_graph_name_text(graph, marker.name), Val(type_name_value), marker.span, ^^expanded, ^generated, ^diagnostics)
 }
 
 // One impl's markers: each rule body runs over the implementing type's
@@ -1794,18 +1794,16 @@ priv sema_user_tier_scan_module: fn(graph: SemaRegistrationGraph, module_index: 
     ^problems: [Diagnostic]{}
     ^has_rule_body: false
     ^has_wrap: false
-    ast_names: graph.interner.names
-    tables: graph.modules[module_index].program.tables
-    loop declared_row in sema_marker_module_declarations(ast_names, graph.modules[module_index].program.items, "", false) {
+    loop declared_row in sema_marker_module_declarations(graph.interner.names, graph.modules[module_index].program.items, "", false) {
         declaration: declared_row.declaration
         if declaration.body != None { has_rule_body = true }
         if declaration.wrap != None { has_wrap = true }
         loop param in declaration.params {
-            if !sema_marker_checking_setting(ast_name_text(ast_names, param.name)) { skip }
-            key: ast_name_text(ast_names, param.name).slice(1, ast_name_text(ast_names, param.name).len())
-            problems.push(sema_error("E0936", param.name_span, "`{key}` changes how the compiler checks code, so `{ast_name_text(ast_names, declaration.name)}` can't set it", "a package marker may read its target, add checked items and reject code; only Jet's Prelude markers change checking settings", "remove `{key}: …` from `{ast_name_text(ast_names, declaration.name)}`'s `impl Marker` block"))
+            if !sema_marker_checking_setting(ast_name_text(graph.interner.names, param.name)) { skip }
+            key: ast_name_text(graph.interner.names, param.name).slice(1, ast_name_text(graph.interner.names, param.name).len())
+            problems.push(sema_error("E0936", param.name_span, "`{key}` changes how the compiler checks code, so `{ast_name_text(graph.interner.names, declaration.name)}` can't set it", "a package marker may read its target, add checked items and reject code; only Jet's Prelude markers change checking settings", "remove `{key}: …` from `{ast_name_text(graph.interner.names, declaration.name)}`'s `impl Marker` block"))
         }
-        sema_marker_rules_wrap_declaration_check(ast_names, tables, declaration, ^problems)
+        sema_marker_rules_wrap_declaration_check(graph.interner.names, graph.modules[module_index].program.tables, declaration, ^problems)
     }
     SemaUserTierScan{problems: problems.move(), has_rule_body: has_rule_body, has_wrap: has_wrap}
 }
@@ -2260,14 +2258,13 @@ sema_user_wrap_collect: fn(type_delta: ^[InternerDelta], graph: SemaRegistration
     scope_index: sema_registration_module_index(graph, scope_identity) ?? return
     marker_name: sema_graph_name_text(graph, declaration.name)
     if !sema_user_marker_charge(graph, declaring_index, META_WRAP, marker_name, marker.span, ^diagnostics) { return }
-    tables: graph.modules[scope_index].program.tables
     // Arguments that do not bind are the marker check's E0930 at the use.
-    ^application: sema_marker_rules_wrap_application(graph.interner, ^type_delta, graph.interner.names, tables, tables, marker, declaration, resolved.declaring_module_identity) ?? return
+    ^application: sema_marker_rules_wrap_application(graph.interner, ^type_delta, graph.interner.names, graph.modules[scope_index].program.tables, graph.modules[scope_index].program.tables, marker, declaration, resolved.declaring_module_identity) ?? return
     application.fails = sema_user_wrap_call_fails(graph, declaring_index, marker_name)
     application.once = sema_marker_rules_wrap_call_once(graph, declaring_index, marker_name)
     copied: scope_index != target_index
     if copied {
-        application.fields = [loop field in application.fields { SemaMarkerWrapField{name: field.name.copy(), values: [loop value in field.values { ast_copy_expr(tables, tables, value, ^scratch) }], flag: field.flag, list: field.list} }]
+        application.fields = [loop field in application.fields { SemaMarkerWrapField{name: field.name.copy(), values: [loop value in field.values { ast_copy_expr(graph.modules[scope_index].program.tables, graph.modules[scope_index].program.tables, value, ^scratch) }], flag: field.flag, list: field.list} }]
     }
     uses.push(SemaUserWrapUse{application: application, copied: copied})
 }

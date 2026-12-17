@@ -21,6 +21,7 @@ use jet_foundation.[
     TTestFact,
     Type,
     compiler_take_rows,
+    module_none,
     TypeID,
 ]
 
@@ -137,42 +138,53 @@ SemaCheckedFacts: struct {
 // its own thread. The nominals stay, with the positions that index them. The
 // modules pop off whole and go back in order, so no fact moves one at a time
 // and none drops here.
+sema_graph_module_result_empty: fn() -> SemaGraphModuleResult {
+    SemaGraphModuleResult{
+        module_identity: module_none(),
+        module_name: "",
+        package_identity: "",
+        module_path: "",
+        source_file: "",
+        declarations: TDeclarationFacts{type_defs: [TTypeDef]{}, traits: [TTraitDef]{}, impls: [TImplDef]{}, constants: [TConstantDef]{}, core_builtin_owners: [TCoreBuiltinOwner]{}},
+        functions: [FnBody]{},
+        nominals: [SemaRegistrationNominal]{},
+        constants: [SemaRegistrationConstant]{},
+        impls: [SemaRegistrationImpl]{},
+        exports: [SemaRegistrationExport]{},
+        imports: [SemaRegistrationImport]{},
+        foreign_functions: [SemaCheckedForeignFunction]{},
+        foreign_providers: [SemaCheckedForeignProvider]{},
+        call_facts: [SemaCallSiteFact]{},
+        name_references: [SemaNameReferenceFact]{},
+        comptime_requests: [SemaComptimeRequest]{},
+        comptime_body_sources: [SemaComptimeBodySource]{},
+        generic_crossing_facts: [SemaGenericCrossingFacts]{},
+        exact_int_reachable: false,
+        copy_events: [SemaCopyEvent]{},
+        diagnostics: [Diagnostic]{},
+        complete: true,
+    }
+}
+
 sema_graph_modules_take_checked_facts: fn(modules: ^[SemaGraphModuleResult]) -> [SemaCheckedFacts] {
     ^taken: [SemaCheckedFacts]{}
-    ^kept: [SemaGraphModuleResult]{}
-    loop {
-        ^graph_module: modules.pop() ?? break
+    taken.try_reserve(modules.len()) !! ()
+    loop i in 0..<modules.len() {
         taken.push(
             SemaCheckedFacts{
-                name_references: graph_module.name_references.move(),
-                call_facts: graph_module.call_facts.move(),
-                comptime_requests: graph_module.comptime_requests.move(),
-                comptime_body_sources: graph_module.comptime_body_sources.move(),
-                generic_crossing_facts: graph_module.generic_crossing_facts.move(),
-                copy_events: graph_module.copy_events.move(),
-                failure_facts: graph_module.failure_facts.move(),
-                impls: graph_module.impls.move(),
-                exports: graph_module.exports.move(),
-                imports: graph_module.imports.move(),
+                name_references: replace(^modules[i].name_references, [SemaNameReferenceFact]{}),
+                call_facts: replace(^modules[i].call_facts, [SemaCallSiteFact]{}),
+                comptime_requests: replace(^modules[i].comptime_requests, [SemaComptimeRequest]{}),
+                comptime_body_sources: replace(^modules[i].comptime_body_sources, [SemaComptimeBodySource]{}),
+                generic_crossing_facts: replace(^modules[i].generic_crossing_facts, [SemaGenericCrossingFacts]{}),
+                copy_events: replace(^modules[i].copy_events, [SemaCopyEvent]{}),
+                failure_facts: replace(^modules[i].failure_facts, [SemaFunctionFailureFacts]{}),
+                impls: replace(^modules[i].impls, [SemaRegistrationImpl]{}),
+                exports: replace(^modules[i].exports, [SemaRegistrationExport]{}),
+                imports: replace(^modules[i].imports, [SemaRegistrationImport]{}),
             },
         )
-        graph_module.name_references = [SemaNameReferenceFact]{}
-        graph_module.call_facts = [SemaCallSiteFact]{}
-        graph_module.comptime_requests = [SemaComptimeRequest]{}
-        graph_module.comptime_body_sources = [SemaComptimeBodySource]{}
-        graph_module.generic_crossing_facts = [SemaGenericCrossingFacts]{}
-        graph_module.copy_events = [SemaCopyEvent]{}
-        graph_module.failure_facts = [SemaFunctionFailureFacts]{}
-        graph_module.impls = [SemaRegistrationImpl]{}
-        graph_module.exports = [SemaRegistrationExport]{}
-        graph_module.imports = [SemaRegistrationImport]{}
-        kept.push(graph_module)
     }
-    loop {
-        graph_module: kept.pop() ?? break
-        modules.push(graph_module)
-    }
-    taken.reverse()
     taken
 }
 

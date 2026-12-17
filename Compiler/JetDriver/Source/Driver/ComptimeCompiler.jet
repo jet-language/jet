@@ -188,6 +188,7 @@ jet_driver_entry_root_sources: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -
     ^held: [JetDriverAuthorizedSourceFile]{}
     loop root in snapshot.roots {
         if root.identity != snapshot.entry_root_identity { skip }
+        held.try_reserve(held.len() + root.files.len()) !! ()
         loop file in root.files {
             if file.relative_path == JET_DRIVER_COMPILER_SOURCE_FILE || file.relative_path == "package.jet" {
                 skip
@@ -200,33 +201,36 @@ jet_driver_entry_root_sources: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -
 }
 
 priv jet_driver_compiler_authorized_dirs: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> [JetDriverAuthorizedDirectory] {
+    ^total: 0
+    loop root in snapshot.roots { total += root.directories.len() }
     ^dirs: [JetDriverAuthorizedDirectory]{}
+    dirs.try_reserve(total) !! ()
     loop root in snapshot.roots {
         loop dir in root.directories {
-            entries: [loop e in dir.entries {
-                JetDriverAuthorizedDirectoryEntry{
-                    name: "{e.name}",
-                    path: "{e.path}",
+            ^entries: [JetDriverAuthorizedDirectoryEntry]{}
+            entries.try_reserve(dir.entries.len()) !! ()
+            loop e in dir.entries {
+                entries.push(JetDriverAuthorizedDirectoryEntry{
+                    name: e.name.copy(),
+                    path: e.path.copy(),
                     is_directory: e.is_directory,
                     name_is_unicode: e.name_is_unicode,
-                }
-            }]
-            dirs.push(JetDriverAuthorizedDirectory{path: "{dir.path}", entries: entries})
+                })
+            }
+            dirs.push(JetDriverAuthorizedDirectory{path: dir.path.copy(), entries: entries.move()})
         }
     }
     dirs
 }
 
 priv jet_driver_compiler_authorized_files: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> [JetDriverAuthorizedSourceFile] {
+    ^total: 0
+    loop root in snapshot.roots { total += root.files.len() }
     ^files: [JetDriverAuthorizedSourceFile]{}
+    files.try_reserve(total) !! ()
     loop root in snapshot.roots {
         loop f in root.files {
-            files.push(JetDriverAuthorizedSourceFile{
-                path: "{f.path}",
-                relative_path: "{f.relative_path}",
-                identity: "{f.identity}",
-                source: "{f.source}",
-            })
+            files.push(f.copy())
         }
     }
     files
@@ -241,31 +245,30 @@ jet_driver_comptime_compiler_for: fn(request: JetDriverCompileRequest) -> JetEva
 // build facts (permission purposes and per-module/function target ceilings).
 jet_driver_comptime_compiler_for_graph: fn(request: JetDriverCompileRequest, graph: SemaRegistrationGraph) -> JetEvalCompilerQueryHost {
     web: target_os_name(TTargetOS.Web)
-    purposes: [loop p in graph.build_facts.purposes { "{p}" }]
+    purposes: [loop p in graph.build_facts.purposes { p.copy() }]
     ^module_targets: [String: String]{}
     ^file_targets: [String: String]{}
     ^function_targets: [String: String]{}
     loop mod_row in graph.modules {
-        source: mod_row.program
         ^mod_target: ""
-        if source.web_target_ceiling == .Val(bucket) {
+        if mod_row.program.web_target_ceiling == .Val(bucket) {
             mod_target = sema_web_bucket_name(bucket)
-        } else if (source.default_target ?? "") == "web" {
-            mod_target = "{web}"
+        } else if (mod_row.program.default_target ?? "") == "web" {
+            mod_target = web.copy()
         }
         if mod_target != "" {
-            module_targets["{mod_row.module_name}"] = "{mod_target}"
+            module_targets[mod_row.module_name.copy()] = mod_target.copy()
             if mod_row.source_file != "" {
-                file_targets["{mod_row.source_file}"] = "{mod_target}"
+                file_targets[mod_row.source_file.copy()] = mod_target.copy()
             }
         }
-        loop item in source.items {
+        loop item in mod_row.program.items {
             if item == .Func(function) && function.web_marker == .Val(marker) {
                 fn_target: if marker == .JS { "JS" } else { "Wasm" }
                 fn_name: ast_name_text(graph.interner.names, function.name)
-                function_targets["{mod_row.module_name}|{fn_name}"] = "{fn_target}"
+                function_targets["{mod_row.module_name}|{fn_name}"] = fn_target.copy()
                 if mod_row.source_file != "" {
-                    function_targets["{mod_row.source_file}|{fn_name}"] = "{fn_target}"
+                    function_targets["{mod_row.source_file}|{fn_name}"] = fn_target
                 }
             }
         }

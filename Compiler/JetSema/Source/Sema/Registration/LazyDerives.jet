@@ -119,7 +119,7 @@ SemaLazyDeriveProviders: struct {
     decode_shape: SemaDecodeShape{SemaDecodeShape.FieldList},
 }
 
-priv sema_lazy_derive_load_providers: fn(ast_names: ^NameTable, decode_shape: SemaDecodeShape) -> SemaLazyDeriveProviders {
+sema_lazy_derive_load_providers: fn(ast_names: ^NameTable, decode_shape: SemaDecodeShape) -> SemaLazyDeriveProviders {
     ^remap: [Name]{}
     remap.try_reserve(SEMA_LAZY_DERIVE_WORDS.len()) !! ()
     loop word in SEMA_LAZY_DERIVE_WORDS {
@@ -156,14 +156,29 @@ priv sema_lazy_method_body: fn(generated: SemaLazyDeriveBody, name: String) -> [
     [StmtNode]{}
 }
 
+priv sema_lazy_items_have_nominal: fn(items: [Item]) -> Bool {
+    loop item in items {
+        if item == {
+            .Struct(_) | .Enum(_) | .Distinct(_) -> return true
+            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        }
+    }
+    false
+}
+
 // ---------------------------------------------------------------------------
 // Header-only registration driven by `impl Trait.Derive { lazy: true, ... }`.
 
 sema_lazy_derive_register_module: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, items: ^[Item], foreign: SemaCodecNames, decode_shape: SemaDecodeShape) {
+    if !sema_lazy_items_have_nominal(items) { return }
+    providers: sema_lazy_derive_load_providers(^ast_names, decode_shape)
+    sema_lazy_derive_register_module_with(type_table, ^type_delta, ^ast_names, ^tables, ^items, foreign, providers)
+}
+
+sema_lazy_derive_register_module_with: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, items: ^[Item], foreign: SemaCodecNames, providers: SemaLazyDeriveProviders) {
+    if !providers.loaded || !sema_lazy_items_have_nominal(items) { return }
     sema_schema_mark_published(ast_names, tables, ^items)
     facts: sema_derive_item_index(ast_names, items)
-    providers: sema_lazy_derive_load_providers(^ast_names, decode_shape)
-    if !providers.loaded { return }
     ^auto_tables: [NameTable]{}
     loop provider in providers.providers {
         if provider.auto_derive {
@@ -190,7 +205,7 @@ sema_lazy_derive_register_module: fn(type_table: Interner, type_delta: ^[Interne
             target_info: sema_lazy_target_info(type_table, ^type_delta, ast_names, tables, items, index, facts, ^expr_handles) ?? skip
             span: sema_lazy_item_derive_span(ast_names, items[index], trait_name)
             expanded: sema_lazy_run_provider(type_table, ^type_delta, ^ast_names, ^tables, ^imports, providers, p_idx, decl_name, ^^target_info, ^^expr_handles, headers_only: true) ?? skip
-            sema_lazy_collect_registered(type_table, ^type_delta, ^ast_names, ^items, index, decl_name, trait_name, span, decode_shape, ^^expanded, ^generated)
+            sema_lazy_collect_registered(type_table, ^type_delta, ^ast_names, ^items, index, decl_name, trait_name, span, providers.decode_shape, ^^expanded, ^generated)
         }
     }
     loop item in generated.move() { items.push(item) }
@@ -950,19 +965,18 @@ sema_codec_demand_take: fn(demand: ^SemaCodecDemand) -> [SemaCodecWant] {
 }
 
 sema_codec_demand_call: fn(type_delta: [InternerDelta], program: SemaProgramTables, callee: SymbolID?, value: TExpr, return_type: TypeID) {
-    graph: program.registration_graph
-    if graph.codec_method_rows.len() == 0 { return }
+    if program.registration_graph.codec_method_rows.len() == 0 { return }
     if callee == .Val(id) {
-        if graph.codec_method_rows.get(id.id) == .Val(found) {
-            trait_name: graph.modules[found.module_index].impls[found.row].trait_name ?? return
-            if sema_codec_demand_tx(graph).try_send(SemaCodecWant{trait_name: "{trait_name}", type_name: "{graph.modules[found.module_index].impls[found.row].target_type_name}"}) == .Err(_) {}
+        if program.registration_graph.codec_method_rows.get(id.id) == .Val(found) {
+            trait_name: program.registration_graph.modules[found.module_index].impls[found.row].trait_name ?? return
+            if sema_codec_demand_tx(program.registration_graph).try_send(SemaCodecWant{trait_name: "{trait_name}", type_name: "{program.registration_graph.modules[found.module_index].impls[found.row].target_type_name}"}) == .Err(_) {}
             return
         }
     }
     if value.kind == .MethodCall(receiver, method, _, _) {
         trait_name: owned_trait_codec_of_verb(method.name) ?? return
         demanded: if owned_trait_codec_reads_self(trait_name) { receiver.ty } else { return_type }
-        sema_codec_demand_type(graph, type_delta, trait_name, demanded)
+        sema_codec_demand_type(program.registration_graph, type_delta, trait_name, demanded)
     }
 }
 
@@ -984,11 +998,7 @@ sema_codec_generated_position: fn(graph: SemaRegistrationGraph, module_index: In
 }
 
 priv sema_lazy_clone_name_table: fn(src: NameTable) -> NameTable {
-    ^dst: name_table_sized(src.texts.len() + 16)
-    loop idx in 1..<src.texts.len() {
-        ^_: name_intern(^dst, src.texts[idx])
-    }
-    dst
+    src.copy()
 }
 
 sema_codec_generated_body: fn(type_delta: ^[InternerDelta], tables: ^ASTTables, delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, row: Int, position: Int, method: String) -> [StmtNode]? {
@@ -1299,11 +1309,10 @@ sema_derive_demand_drain: fn(graph: SemaRegistrationGraph) -> [String] {
 }
 
 sema_derive_demand_call: fn(program: SemaProgramTables, callee: SymbolID?) {
-    graph: program.registration_graph
-    if graph.derive_method_rows.len() == 0 { return }
+    if program.registration_graph.derive_method_rows.len() == 0 { return }
     id: callee.copy() ?? return
-    if graph.derive_method_rows.get(id.id) == None { return }
-    if sema_derive_demand_tx(graph).try_send(symbol_table_key(graph.symbols, id)) == .Err(_) {}
+    if program.registration_graph.derive_method_rows.get(id.id) == None { return }
+    if sema_derive_demand_tx(program.registration_graph).try_send(symbol_table_key(program.registration_graph.symbols, id)) == .Err(_) {}
 }
 
 sema_derive_demand_type: fn(graph: SemaRegistrationGraph, type_delta: [InternerDelta], ty: TypeID) {

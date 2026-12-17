@@ -1489,14 +1489,12 @@ sema_collect_comptime_declarations: fn(type_delta: ^[InternerDelta], graph: ^^Se
     every_module: [loop mod_idx in 0..<module_count { mod_idx }]
     ^checks: sema_check_declaration_modules(^type_delta, pass_environment, ^initial_program, every_module, [SemaComptimeItemValue]{}, true, threads)!
     ^pass_program: initial_program.move()
-    checks.reverse()
-    ^module_index_value: 0
-    loop checks.len() > 0 {
-        check: checks.pop() ?? break
-        checked: check.module_result.move()
+    loop module_index_value in 0..<checks.len() {
+        items_scanned: checks[module_index_value].items_scanned
+        checked: replace(^checks[module_index_value].module_result, sema_graph_module_result_empty())
         if trace_sink == .Val(sink) {
             sema_comptime_trace_module_begin(sink, pass_program, module_index_value, module_count)
-            sink.progress("counters.sema.check.items_scanned", check.items_scanned, -1)
+            sink.progress("counters.sema.check.items_scanned", items_scanned, -1)
             sink.progress("counters.sema.check.functions_checked", 0, -1)
             sink.progress("counters.sema.check.method_jobs", 0, -1)
             sink.progress("counters.sema.check.impl_rows_scanned", 0, -1)
@@ -1504,10 +1502,10 @@ sema_collect_comptime_declarations: fn(type_delta: ^[InternerDelta], graph: ^^Se
         }
         loop diagnostic in checked.diagnostics { diagnostics.push(diagnostic) }
         if !checked.complete { complete = false }
-        modules.push(checked)
-        module_index_value += 1
+        modules.push(^^checked)
     }
-    sema_merge_module_type_deltas(^pass_program.registration_graph, ^modules, threads)
+    checks.clear()
+    sema_merge_module_type_deltas(^pass_program.registration_graph, ^modules, threads, trace_sink: trace_sink)
     ^sources: sema_comptime_collect_all_module_sources(^pass_program, module_count, threads)!
     if type_delta.len() > 0 { ^_: type_delta.pop() }
     ^has_dsl: false
@@ -1550,7 +1548,7 @@ sema_collect_comptime_declarations: fn(type_delta: ^[InternerDelta], graph: ^^Se
     // The name facts only read the graph: the pass's facts of it stand.
     graph_facts: SemaComptimeGraphFacts{boxed_edges: pass_program.boxed_edges.move(), copy_facts: pass_program.copy_facts.move()}
     names: sema_name_facts_empty()
-    ^returned: pass_graph
+    ^returned: pass_graph.move()
     // The bodies that reach a declaration a misspelled member type left
     // unusable are skipped; every other body is checked.
     if sema_has_error_since(diagnostics, 0) {
@@ -1561,8 +1559,8 @@ sema_collect_comptime_declarations: fn(type_delta: ^[InternerDelta], graph: ^^Se
         imports: imports.move(),
         package_policies: package_policies.copy(),
         names: names.move(),
-        sources: sources,
-        diagnostics: diagnostics,
+        sources: sources.move(),
+        diagnostics: diagnostics.move(),
         complete: complete,
         graph: Val(returned.move()),
         graph_facts: Val(graph_facts.move()),
@@ -1595,11 +1593,12 @@ sema_comptime_modules_with_values: fn(type_delta: ^[InternerDelta], programs: ^[
     every_module: [loop mod_idx in 0..<module_count { mod_idx }]
     ^checks: sema_check_declaration_modules(^type_delta, environment, ^programs[0], every_module, values, true, threads)!
     ^modules: [SemaGraphModuleResult]{}
-    checks.reverse()
-    loop checks.len() > 0 {
-        check: checks.pop() ?? break
-        modules.push(check.module_result.move())
+    modules.try_reserve(checks.len()) !! ()
+    loop i in 0..<checks.len() {
+        checked: replace(^checks[i].module_result, sema_graph_module_result_empty())
+        modules.push(^^checked)
     }
+    checks.clear()
     modules
 }
 

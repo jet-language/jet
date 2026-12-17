@@ -242,13 +242,18 @@ ir_optimize_module: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThr
     fn_count: functions.len()
     if trace_sink == .Val(sink) { sink.begin("ir.opt.prepare", "", -1, -1) }
     ^keys: [String]{}
+    keys.try_reserve(fn_count) !! ()
     loop f in functions { keys.push(ir_name(m, f.key)) }
     // Before the call graph: the `#unique<..>` calls this moves into callers
     // are edges of it.
     if ir_opt_enabled(options, "unique") {
+        if trace_sink == .Val(sink) { sink.begin("ir.opt.unique", "", -1, -1) }
         report.unique_hoisted += ir_opt_unique_to_callers(m, ^functions, keys, ^report.steps, threads)
+        if trace_sink == .Val(sink) { sink.end("ir.opt.unique", fn_count) }
     }
+    if trace_sink == .Val(sink) { sink.begin("ir.opt.prepare_calls", "", -1, -1) }
     ^weights: [Int]{}
+    weights.try_reserve(fn_count) !! ()
     loop f in functions { weights.push(1 + f.op.len()) }
     glue: if ir_opt_enabled(options, "glue") { ir_opt_glue_table(m) } else { [Int]{} }
     light: ir_opt_glue_light(m, functions, glue)
@@ -256,9 +261,11 @@ ir_optimize_module: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThr
     ^calls: OptCalls{start: [Int]{}, to: [Int]{}}
     report.direct_calls += ir_opt_prepare(^functions, weights, glue, light, routines, threads, ^calls)
     order: ir_opt_bottom_up(calls)
+    if trace_sink == .Val(sink) { sink.end("ir.opt.prepare_calls", fn_count) }
     // Before `entry`, whose guard then stays in front of the loop. The call
     // graph stays: a function this rewrites stays recursive, and a guarded
     // call is still the same call.
+    if trace_sink == .Val(sink) { sink.begin("ir.opt.accumulate_entry", "", -1, -1) }
     if ir_opt_enabled(options, "accumulate") {
         ir_opt_accumulate(^m, ^functions, order.recursive, keys)
     }
@@ -267,13 +274,14 @@ ir_optimize_module: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThr
     }
     sites: ir_opt_call_sites(calls)
     if level >= 1 { ir_opt_mark_cold(^functions, keys, calls) }
+    if trace_sink == .Val(sink) { sink.end("ir.opt.accumulate_entry", fn_count) }
     if trace_sink == .Val(sink) { sink.end("ir.opt.prepare", fn_count) }
     ^total: 0
     loop weight in weights { total += weight }
     workers: compiler_threads_admit(threads, functions.len(), total, IR_OPT_MIN_INSTRUCTIONS_PER_THREAD, 0, 0)
     if trace_sink == .Val(sink) { sink.begin("ir.opt.scheduled", "", -1, -1) }
     if workers > 1 {
-        ir_opt_scheduled(^m, ^functions, keys, order, sites, calls, weights, options, lint, workers, ^report)
+        ir_opt_scheduled(^m, ^functions, keys, order, sites, calls, weights, options, lint, workers, ^report, trace_sink)
     } else {
         ^view: ir_opt_lend(^m)
         ir_opt_serial_flat(view, ^functions, keys, order.recursive, sites, options, lint, order.order, ^report)
@@ -284,6 +292,7 @@ ir_optimize_module: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThr
         ir_opt_version_entries(^m, ^functions, options, entry_lint, threads, ^report)
     }
     if level >= 1 && ir_opt_enabled(options, "reduce") {
+        if trace_sink == .Val(sink) { sink.begin("ir.opt.reduce", "", -1, -1) }
         reduced: ir_opt_reduce_module(^m, ^functions, threads, ^report)
         if options.verify && reduced.len() > 0 {
             // The leaf is new: IR Lint reads its signature from the module,
@@ -293,6 +302,7 @@ ir_optimize_module: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThr
             compiler_transfer_rows<IRFunction>(^functions, ^m.functions)
             loop id in reduced { ^_: ir_opt_lint(m, entry_lint, functions[id], "reduce", ^report) }
         }
+        if trace_sink == .Val(sink) { sink.end("ir.opt.reduce", fn_count) }
     }
     if level >= 1 {
         do_licm: ir_opt_enabled(options, "licm")
@@ -310,7 +320,11 @@ ir_optimize_module: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThr
             loop id in split { ^_: ir_opt_lint(m, entry_lint, functions[id], "split", ^report) }
         }
     }
-    if ir_opt_enabled(options, "stops") { ir_opt_stop_facts(m, ^functions, threads) }
+    if ir_opt_enabled(options, "stops") {
+        if trace_sink == .Val(sink) { sink.begin("ir.opt.stops", "", -1, -1) }
+        ir_opt_stop_facts(m, ^functions, threads)
+        if trace_sink == .Val(sink) { sink.end("ir.opt.stops", fn_count) }
+    }
     if ir_opt_enabled(options, "fold") {
         if trace_sink == .Val(sink) { sink.begin("ir.opt.fold", "", -1, -1) }
         ^_: ir_opt_fold_identical(^m, ^functions, threads)
@@ -371,8 +385,14 @@ ir_opt_module_start: fn(m: ^IRModule, options: IROptOptions, threads: CompilerTh
     }
     if trace_sink == .Val(sink) { sink.begin("ir.opt.start", "", -1, -1) }
     ir_opt_dump(m, ir_opt_dump_names(options), "before", ^report)
-    if ir_opt_enabled(options, "retslot") { ^_: ir_opt_return_slots(^m, threads) }
+    if ir_opt_enabled(options, "retslot") {
+        if trace_sink == .Val(sink) { sink.begin("ir.opt.retslot", "", -1, -1) }
+        ^_: ir_opt_return_slots(^m, threads)
+        if trace_sink == .Val(sink) { sink.end("ir.opt.retslot", m.functions.len()) }
+    }
+    if trace_sink == .Val(sink) { sink.begin("ir.opt.inline_marked", "", -1, -1) }
     ir_opt_inline_marked_module(^m, ^report, threads)
+    if trace_sink == .Val(sink) { sink.end("ir.opt.inline_marked", m.functions.len()) }
     if trace_sink == .Val(sink) { sink.end("ir.opt.start", m.functions.len()) }
     report
 }
@@ -756,6 +776,7 @@ IROptCells: struct {
     slot: [Int],
     cells: [Shared<[IRFunction]>],
     flat: [IRFunction]{[IRFunction]{}},
+    summaries: [IROptCalleeSummary]{[IROptCalleeSummary]{}},
 }
 
 // Each body moves into a lock-guarded cell of its own, at its function's
@@ -806,15 +827,22 @@ ir_opt_serial: fn(view: IRModule, bodies: IROptCells, keys: [String], recursive:
 ir_opt_serial_flat: fn(view: IRModule, functions: ^[IRFunction], keys: [String], recursive: [Bool], sites: [Int], options: IROptOptions, lint: IRLintContext, ids: [Int], report: ^IROptReport) {
     count: functions.len()
     if count == 0 { return }
+    poll: ir_keyed_function(view, IR_STOP_POLL_KEY) ?? -2
+    trap: ir_keyed_function(view, IR_STOP_TRAP_KEY) ?? -2
+    turn: ir_keyed_function(view, IR_STOP_TURN_KEY) ?? -2
+    trace_name: ir_interned_name(view, "jet_rt_context_trace_into") ?? -2
     compiler_apply_order<IRFunction>(^functions, ids)
     functions.reverse()
-    ^bodies: IROptCells{slot: ([loop _ in 0..<count { -1 }]), cells: [Shared<[IRFunction]>]{}, flat: [IRFunction]{}}
+    ^bodies: IROptCells{slot: ([loop _ in 0..<count { -1 }]), cells: [Shared<[IRFunction]>]{}, flat: [IRFunction]{}, summaries: [IROptCalleeSummary]{}}
     bodies.flat.try_reserve(count) !! ()
+    bodies.summaries.try_reserve(count) !! ()
     loop id in ids {
         body: functions.pop() ?? break
         optimized: ir_opt_function(view, bodies, keys, body, recursive, sites, options, lint, ^report)
+        summary: if options.inline == .Marked || recursive[id] || sites[id] == 0 { ir_opt_callee_summary_none() } else { ir_opt_callee_summary(view, optimized, poll, trap, turn, trace_name) }
         bodies.slot[id] = bodies.flat.len()
         bodies.flat.push(optimized)
+        bodies.summaries.push(summary)
     }
     compiler_apply_order<IRFunction>(^bodies.flat, bodies.slot)
     compiler_transfer_rows<IRFunction>(^functions, ^bodies.flat)
@@ -1304,34 +1332,86 @@ ir_opt_callee_edges: fn(calls: OptCalls, recursive: [Bool], callee_start: ^[Int]
     callee_start.push(callees.len())
 }
 
+// Pruned inlining-dependency edges for `ir_opt_scheduled`: excludes callees
+// that auto-inlining can never inline (`asm`, host providers, `IR_LAST_OWNER`,
+// recursive callees), entry-wrapper callers, and all edges under `.Marked`.
+// Marks `has_caller[callee]` for every callee that retains at least one edge.
+priv ir_opt_scheduled_edges: fn(m: IRModule, functions: [IRFunction], keys: [String], calls: OptCalls, recursive: [Bool], inline_mode: IROptInline, callee_start: ^[Int], callees: ^[Int], has_caller: ^[Bool]) {
+    count: calls.start.len() - 1
+    callee_start.try_reserve(count + 1) !! ()
+    has_caller.try_reserve(count) !! ()
+    loop _ in 0..<count { has_caller.push(false) }
+    if inline_mode == .Marked {
+        loop _ in 0..<(count + 1) { callee_start.push(0) }
+        return
+    }
+    ^can_inline: [Bool]{}
+    can_inline.try_reserve(count) !! ()
+    loop id in 0..<count {
+        eligible: !recursive[id] && !functions[id].asm && functions[id].host_symbol == name_empty() && !(functions[id].source_file == name_empty() && ir_name(m, functions[id].name) == IR_LAST_OWNER)
+        can_inline.push(eligible)
+    }
+    ^seen: ([loop _ in 0..<count { -1 }])
+    loop id in 0..<count {
+        callee_start.push(callees.len())
+        if keys[id].ends_with(IR_ENTRY_WRAPPER_SUFFIX) { skip }
+        loop k in calls.start[id]..<calls.start[id + 1] {
+            callee: calls.to[k]
+            if callee == id || !can_inline[callee] || seen[callee] == id { skip }
+            seen[callee] = id
+            callees.push(callee)
+            has_caller[callee] = true
+        }
+    }
+    callee_start.push(callees.len())
+}
+
 // Lock-free levelized topological optimization on `workers` threads:
-// computes topological depth `level[id]` over `callee_start`/`callees` so
-// every non-recursive callee of every function in level `lvl` is already
-// finalized and immutable in `flow.bodies.flat` before level `lvl` starts.
-// Each level with enough work fans out across `lvl_workers` LPT-balanced
-// buckets inside `#Task(.Group)` borrowing `flow` immutably in place (zero
-// `Shared` cells, zero mutexes, zero channels, 1 `IROptReport` per worker
-// per level). Report rows are tagged with each function's `order.order` rank
-// and stably ordered at the end so every body and report row is bit-identical
-// to the single-threaded bottom-up walk for any thread count.
-ir_opt_scheduled: fn(m: ^IRModule, functions: ^[IRFunction], keys: ^^[String], order: OptOrder, sites: ^^[Int], calls: OptCalls, weights: [Int], options: IROptOptions, lint: ^^IRLintContext, workers: Int, report: ^IROptReport) {
+// computes topological depth `level[id]` over the pruned inlining-dependency
+// DAG so every potentially inlinable callee of every function in level `lvl`
+// is already finalized and immutable in `flow.bodies.flat` (with its
+// precomputed `IROptCalleeSummary`) before level `lvl` starts. Functions with
+// no inlining dependents (`!has_caller[id]`) are deferred to one final
+// LPT-balanced wave so giant top-level/recursive functions never stall
+// interior level barriers. Report rows are tagged with each function's
+// `order.order` rank and stably ordered at the end so every body and report
+// row is bit-identical to the single-threaded bottom-up walk for any thread
+// count.
+ir_opt_scheduled: fn(m: ^IRModule, functions: ^[IRFunction], keys: ^^[String], order: OptOrder, sites: ^^[Int], calls: OptCalls, weights: [Int], options: IROptOptions, lint: ^^IRLintContext, workers: Int, report: ^IROptReport, trace_sink: CompilerTraceSink?{None}) {
     count: functions.len()
     if count == 0 { return }
     ^callee_start: [Int]{}
     ^callees: [Int]{}
-    ir_opt_callee_edges(calls, order.recursive, ^callee_start, ^callees)
+    ^has_caller: [Bool]{}
+    ir_opt_scheduled_edges(m, functions, keys, calls, order.recursive, options.inline, ^callee_start, ^callees, ^has_caller)
     ^ranks: ([loop _ in 0..<count { 0 }])
     loop pos in 0..<order.order.len() { ranks[order.order[pos]] = pos }
     ^level: ([loop _ in 0..<count { 0 }])
-    ^max_level: 0
+    ^max_interior: -1
+    ^deferred_fns: 0
     loop id in order.order {
+        if !has_caller[id] {
+            deferred_fns += 1
+            skip
+        }
         ^depth: 0
         loop k in callee_start[id]..<callee_start[id + 1] {
             callee_depth: level[callees[k]] + 1
             if callee_depth > depth { depth = callee_depth }
         }
         level[id] = depth
-        if depth > max_level { max_level = depth }
+        if depth > max_interior { max_interior = depth }
+    }
+    final_level: max_interior + 1
+    if deferred_fns > 0 {
+        loop id in 0..<count {
+            if !has_caller[id] { level[id] = final_level }
+        }
+    }
+    max_level: if {
+        deferred_fns > 0 -> final_level
+        max_interior >= 0 -> max_interior
+        else -> 0
     }
     ^level_ids: [[Int]]{}
     ^level_funcs: [[IRFunction]]{}
@@ -1353,14 +1433,23 @@ ir_opt_scheduled: fn(m: ^IRModule, functions: ^[IRFunction], keys: ^^[String], o
         level_ids[lvl].reverse()
         level_funcs[lvl].reverse()
     }
+    poll: ir_keyed_function(m, IR_STOP_POLL_KEY) ?? -2
+    trap: ir_keyed_function(m, IR_STOP_TRAP_KEY) ?? -2
+    turn: ir_keyed_function(m, IR_STOP_TURN_KEY) ?? -2
+    trace_name: ir_interned_name(m, "jet_rt_context_trace_into") ?? -2
     ^flow: IROptFlow{
         view: ir_opt_lend(^m),
-        bodies: IROptCells{slot: ([loop _ in 0..<count { -1 }]), cells: [Shared<[IRFunction]>]{}, flat: [IRFunction]{}},
+        bodies: IROptCells{slot: ([loop _ in 0..<count { -1 }]), cells: [Shared<[IRFunction]>]{}, flat: [IRFunction]{}, summaries: [IROptCalleeSummary]{}},
         keys: keys.move(),
         sites: sites.move(),
         lint: lint.move(),
+        poll: poll,
+        trap: trap,
+        turn: turn,
+        trace_name: trace_name,
     }
     flow.bodies.flat.try_reserve(count) !! ()
+    flow.bodies.summaries.try_reserve(count) !! ()
     ^sched_report: ir_opt_report(options.level)
     ^all_inline_ranks: [Int]{}
     ^all_reduction_ranks: [Int]{}
@@ -1368,11 +1457,14 @@ ir_opt_scheduled: fn(m: ^IRModule, functions: ^[IRFunction], keys: ^^[String], o
     ^all_text_ranks: [Int]{}
     ^all_dump_ranks: [Int]{}
     ^all_lint_ranks: [Int]{}
+    ^serial_levels: 0
+    ^serial_fns: 0
     loop lvl in 0..<(max_level + 1) {
         cur_ids: compiler_take_rows<Int>(^level_ids[lvl])
         ^cur_funcs: compiler_take_rows<IRFunction>(^level_funcs[lvl])
         lvl_count: cur_ids.len()
         if lvl_count == 0 { skip }
+        summarize: lvl <= max_interior
         ^lvl_weights: [Int]{}
         lvl_weights.try_reserve(lvl_count) !! ()
         ^lvl_work: 0
@@ -1381,10 +1473,12 @@ ir_opt_scheduled: fn(m: ^IRModule, functions: ^[IRFunction], keys: ^^[String], o
             lvl_weights.push(w)
             lvl_work += w
         }
-        ^lvl_workers: if lvl_count < 4 || lvl_work < IR_OPT_MIN_INSTRUCTIONS_PER_THREAD { 1 } else { lvl_work /% IR_OPT_MIN_INSTRUCTIONS_PER_THREAD }
+        ^lvl_workers: if lvl_count < 2 || lvl_work < 512 { 1 } else { (lvl_work + 511) /% 512 }
         if lvl_workers > workers { lvl_workers = workers }
         if lvl_workers > lvl_count { lvl_workers = lvl_count }
         if lvl_workers <= 1 {
+            serial_levels += 1
+            serial_fns += lvl_count
             cur_funcs.reverse()
             loop id in cur_ids {
                 body: cur_funcs.pop() ?? break
@@ -1396,8 +1490,10 @@ ir_opt_scheduled: fn(m: ^IRModule, functions: ^[IRFunction], keys: ^^[String], o
                 dumps_before: sched_report.dumps.len()
                 lint_before: sched_report.lint.len()
                 optimized: ir_opt_function(flow.view, flow.bodies, flow.keys, body, order.recursive, flow.sites, options, flow.lint, ^sched_report)
+                summary: if summarize { ir_opt_callee_summary(flow.view, optimized, flow.poll, flow.trap, flow.turn, flow.trace_name) } else { ir_opt_callee_summary_none() }
                 flow.bodies.slot[id] = flow.bodies.flat.len()
                 flow.bodies.flat.push(optimized)
+                flow.bodies.summaries.push(summary)
                 loop _ in inlines_before..<sched_report.inlines.len() { all_inline_ranks.push(rank) }
                 loop _ in reductions_before..<sched_report.reductions.len() { all_reduction_ranks.push(rank) }
                 loop _ in steps_before..<sched_report.steps.len() { all_step_ranks.push(rank) }
@@ -1428,14 +1524,18 @@ ir_opt_scheduled: fn(m: ^IRModule, functions: ^[IRFunction], keys: ^^[String], o
             bucket_ids[b].push(cur_ids[pos])
             bucket_funcs[b].push(f)
         }
-        ^done: ir_opt_level_threads(flow, order.recursive, ranks, options, ^bucket_ids, ^bucket_funcs, 0)
+        ^done: ir_opt_level_threads(flow, order.recursive, ranks, options, summarize, ^bucket_ids, ^bucket_funcs, 0)
         loop part_idx in 0..<done.len() {
             ^part_funcs: compiler_take_rows<IRFunction>(^done[part_idx].functions)
+            ^part_summaries: compiler_take_rows<IROptCalleeSummary>(^done[part_idx].summaries)
             part_funcs.reverse()
+            part_summaries.reverse()
             loop id in done[part_idx].ids {
                 opt_body: part_funcs.pop() ?? break
+                opt_summary: part_summaries.pop() ?? ir_opt_callee_summary_none()
                 flow.bodies.slot[id] = flow.bodies.flat.len()
                 flow.bodies.flat.push(opt_body)
+                flow.bodies.summaries.push(opt_summary)
             }
             ir_opt_report_add(^sched_report, ^done[part_idx].report)
             all_inline_ranks.extend(compiler_take_rows<Int>(^done[part_idx].inline_ranks))
@@ -1445,6 +1545,10 @@ ir_opt_scheduled: fn(m: ^IRModule, functions: ^[IRFunction], keys: ^^[String], o
             all_dump_ranks.extend(compiler_take_rows<Int>(^done[part_idx].dump_ranks))
             all_lint_ranks.extend(compiler_take_rows<Int>(^done[part_idx].lint_ranks))
         }
+    }
+    if trace_sink == .Val(sink) {
+        sink.progress("counters.ir.opt.scheduled_levels", max_level + 1, serial_levels)
+        sink.progress("counters.ir.opt.scheduled_serial_fns", serial_fns, deferred_fns)
     }
     ir_opt_lend_into(^m, ^flow.view)
     compiler_apply_order<IRFunction>(^flow.bodies.flat, flow.bodies.slot)
@@ -1460,14 +1564,19 @@ ir_opt_scheduled: fn(m: ^IRModule, functions: ^[IRFunction], keys: ^^[String], o
 
 // What every optimizing worker reads immutably in place during a topological
 // level wave: the lent module rows (ir_opt_lend), the already-finalized
-// lower-level bodies (`bodies.flat`), the function keys, the direct call
-// site counts, and the IR Lint context.
+// lower-level bodies (`bodies.flat`) and their precomputed summaries, the
+// function keys, the direct call site counts, the IR Lint context, and the
+// pre-resolved stop/trace ids for computing new summaries.
 IROptFlow: struct {
     view: IRModule,
     bodies: IROptCells,
     keys: [String],
     sites: [Int],
     lint: IRLintContext,
+    poll: Int,
+    trap: Int,
+    turn: Int,
+    trace_name: Int,
 }
 
 // One worker's owned input bucket for a topological level wave.
@@ -1482,6 +1591,7 @@ IROptLevelBucket: struct {
 IROptLevelDone: struct {
     ids: [Int],
     functions: [IRFunction],
+    summaries: [IROptCalleeSummary],
     report: IROptReport,
     inline_ranks: [Int],
     reduction_ranks: [Int],
@@ -1491,33 +1601,35 @@ IROptLevelDone: struct {
     lint_ranks: [Int],
 }
 
-priv ir_opt_level_threads: fn(flow: IROptFlow, recursive: [Bool], ranks: [Int], options: IROptOptions, bucket_ids: ^[[Int]], bucket_funcs: ^[[IRFunction]], at: Int) -> [IROptLevelDone] {
+priv ir_opt_level_threads: fn(flow: IROptFlow, recursive: [Bool], ranks: [Int], options: IROptOptions, summarize: Bool, bucket_ids: ^[[Int]], bucket_funcs: ^[[IRFunction]], at: Int) -> [IROptLevelDone] {
     ^done: [IROptLevelDone]{}
     if at >= bucket_ids.len() { return done }
     if at == bucket_ids.len() - 1 {
         last_bucket: IROptLevelBucket{ids: compiler_take_rows<Int>(^bucket_ids[at]), functions: compiler_take_rows<IRFunction>(^bucket_funcs[at])}
-        done.push(ir_opt_level_chunk(flow, recursive, ranks, options, last_bucket))
+        done.push(ir_opt_level_chunk(flow, recursive, ranks, options, summarize, last_bucket))
         return done
     }
     head_bucket: IROptLevelBucket{ids: compiler_take_rows<Int>(^bucket_ids[at]), functions: compiler_take_rows<IRFunction>(^bucket_funcs[at])}
     ir_opt_level_group: #Task(.Group) {
         head: #Task ^^head_bucket {
-            ir_opt_level_chunk(flow, recursive, ranks, options, head_bucket)
+            ir_opt_level_chunk(flow, recursive, ranks, options, summarize, head_bucket)
         }
-        rest: ir_opt_level_threads(flow, recursive, ranks, options, ^bucket_ids, ^bucket_funcs, at + 1)
+        rest: ir_opt_level_threads(flow, recursive, ranks, options, summarize, ^bucket_ids, ^bucket_funcs, at + 1)
         done.push(compiler_threads_joined(head))
         loop item in rest.move() { done.push(item) }
     }
     done
 }
 
-priv ir_opt_level_chunk: fn(flow: IROptFlow, recursive: [Bool], ranks: [Int], options: IROptOptions, owned_bucket: ^^IROptLevelBucket) -> IROptLevelDone {
+priv ir_opt_level_chunk: fn(flow: IROptFlow, recursive: [Bool], ranks: [Int], options: IROptOptions, summarize: Bool, owned_bucket: ^^IROptLevelBucket) -> IROptLevelDone {
     ^bucket: owned_bucket.move()
     ids: compiler_take_rows<Int>(^bucket.ids)
     ^funcs: compiler_take_rows<IRFunction>(^bucket.functions)
     funcs.reverse()
     ^out_funcs: [IRFunction]{}
+    ^out_summaries: [IROptCalleeSummary]{}
     out_funcs.try_reserve(ids.len()) !! ()
+    out_summaries.try_reserve(ids.len()) !! ()
     ^part_report: ir_opt_report(options.level)
     ^inline_ranks: [Int]{}
     ^reduction_ranks: [Int]{}
@@ -1535,7 +1647,9 @@ priv ir_opt_level_chunk: fn(flow: IROptFlow, recursive: [Bool], ranks: [Int], op
         dumps_before: part_report.dumps.len()
         lint_before: part_report.lint.len()
         optimized: ir_opt_function(flow.view, flow.bodies, flow.keys, body, recursive, flow.sites, options, flow.lint, ^part_report)
+        summary: if summarize { ir_opt_callee_summary(flow.view, optimized, flow.poll, flow.trap, flow.turn, flow.trace_name) } else { ir_opt_callee_summary_none() }
         out_funcs.push(optimized)
+        out_summaries.push(summary)
         loop _ in inlines_before..<part_report.inlines.len() { inline_ranks.push(rank) }
         loop _ in reductions_before..<part_report.reductions.len() { reduction_ranks.push(rank) }
         loop _ in steps_before..<part_report.steps.len() { step_ranks.push(rank) }
@@ -1546,6 +1660,7 @@ priv ir_opt_level_chunk: fn(flow: IROptFlow, recursive: [Bool], ranks: [Int], op
     IROptLevelDone{
         ids: ids.move(),
         functions: out_funcs.move(),
+        summaries: out_summaries.move(),
         report: part_report,
         inline_ranks: inline_ranks.move(),
         reduction_ranks: reduction_ranks.move(),
