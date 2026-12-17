@@ -17,8 +17,8 @@
 // Each armed wait names its holders: a join the joined task until it
 // finishes; an edit, Condition reacquire, or transaction commit the task
 // holding the Shared value's edit permit (its writer word, Shared.jet) and
-// every armed task holding one of its read permits (readHolds232 /
-// readHeld240..264 on Control272); a read the edit-permit holder and every
+// every armed task holding one of its read permits (overflow head at 232,
+// inline slots at 240..264 on Control272); a read the edit-permit holder and every
 // armed queued writer ahead of it; a receive every task holding one of the
 // channel's Senders (Channel.jet channel_senders) while the channel is empty
 // and the sender ledger accounts for every Sender; a full-channel send every
@@ -62,8 +62,10 @@ WAIT_CYCLE_LOCK: I64{264}
 // The most tasks a walk follows.
 WAIT_CYCLE_STEPS: I64{4096}
 
-// Control272 read-permit hold slots (up to 4 cells; -1 = lost).
-WAIT_CYCLE_READ_HOLDS_MAX: I64{4}
+// Control272 starts zeroed: four inline cells and a list of [cell, next].
+WAIT_CYCLE_READ_INLINE: I64{4}
+
+WAIT_CYCLE_READ_NODE_BYTES: I64{16}
 
 // The scheduler owns this word list. Its waitLock264 covers both spawned
 // tasks and the main task control, including growth and both holder scans.
@@ -100,34 +102,69 @@ wait_cycle_armed_remove: fn(control: I64) {
     }
 }
 
-// Records a Shared read permit held by `control` on `cell` (up to 4 cells;
-// overflow marks readHolds232 as -1 "lost", yielding only false negatives).
+// Only the task mutates its holds. It may acquire while still armed, under
+// the cell mutex: publish one slot or a fully initialized node, never take
+// waitLock here. The walk scans only armed controls under waitLock; leaving
+// the wait takes that lock before the task can release a permit and free a
+// node (including guard drops on unwind).
+wait_cycle_read_slot: fn(control: I64, cell: I64) -> I64 {
+    ^at: I64{0}
+    loop at < WAIT_CYCLE_READ_INLINE {
+        slot: wrapping(control + I64{240} + at * I64{8})
+        if (sync_load(slot) == cell) { return slot }
+        at += I64{1}
+    }
+    I64{0}
+}
+
 wait_cycle_read_hold_add: fn(control: I64, cell: I64) {
     if (control == I64{0}) { return }
-    count: sync_load(wrapping(control + I64{232}))
-    if (count < I64{0}) { return }
-    if (count >= WAIT_CYCLE_READ_HOLDS_MAX) {
-        sync_store(wrapping(control + I64{232}), I64{-1})
+    slot: wait_cycle_read_slot(control, I64{0})
+    if (slot != I64{0}) {
+        sync_store(slot, cell)
         return
     }
-    sync_store(wrapping(control + I64{240} + count * I64{8}), cell)
-    sync_store(wrapping(control + I64{232}), count + I64{1})
+    head: wrapping(control + I64{232})
+    node: jet_rt_alloc(WAIT_CYCLE_READ_NODE_BYTES, I64{8})
+    sync_store(node, cell)
+    sync_store(wrapping(node + I64{8}), sync_load(head))
+    sync_store(head, node)
 }
 
 wait_cycle_read_hold_remove: fn(control: I64, cell: I64) {
     if (control == I64{0}) { return }
-    count: sync_load(wrapping(control + I64{232}))
-    if (count <= I64{0}) { return }
-    ^at: I64{0}
-    loop at < count {
-        if (sync_load(wrapping(control + I64{240} + at * I64{8})) == cell) {
-            last: count - I64{1}
-            sync_store(wrapping(control + I64{240} + at * I64{8}), sync_load(wrapping(control + I64{240} + last * I64{8})))
-            sync_store(wrapping(control + I64{232}), last)
-            return
+    slot: wait_cycle_read_slot(control, cell)
+    ^link: wrapping(control + I64{232})
+    ^node: sync_load(link)
+    if (slot != I64{0}) {
+        // Fill a vacated inline slot from the head when there is overflow.
+        sync_store(slot, if (node == I64{0}) { I64{0} } else { sync_load(node) })
+    } else {
+        loop node != I64{0} && sync_load(node) != cell {
+            link = wrapping(node + I64{8})
+            node = sync_load(link)
         }
+    }
+    if (node != I64{0}) {
+        sync_store(link, sync_load(wrapping(node + I64{8})))
+        jet_rt_free(node, WAIT_CYCLE_READ_NODE_BYTES, I64{8})
+    }
+}
+
+// Match permits, not distinct cells: a task may hold several reads of one.
+wait_cycle_read_count: fn(control: I64, cell: I64) -> I64 {
+    ^count: I64{0}
+    ^at: I64{0}
+    loop at < WAIT_CYCLE_READ_INLINE {
+        if (sync_load(wrapping(control + I64{240} + at * I64{8})) == cell) { count += I64{1} }
         at += I64{1}
     }
+    ^node: sync_load(wrapping(control + I64{232}))
+    loop node != I64{0} {
+        if (sync_load(node) == cell) { count += I64{1} }
+        node = sync_load(wrapping(node + I64{8}))
+    }
+    count
 }
 
 wait_cycle_lock: fn() -> I64 {
@@ -261,23 +298,11 @@ wait_cycle_shared_holders: fn(member: I64, cell: I64, kind: I64, walk: I64, text
         ^at: I64{0}
         loop known && at < armed_count {
             other: sync_load(wrapping(entries + at * I64{8}))
-            holds: sync_load(wrapping(other + I64{232}))
-            if (holds < I64{0}) {
-                known = false
-            } else if (holds > I64{0}) {
-                ^matched_here: I64{0}
-                ^slot: I64{0}
-                loop slot < holds {
-                    if (sync_load(wrapping(other + I64{240} + slot * I64{8})) == cell) {
-                        matched_here += I64{1}
-                    }
-                    slot += I64{1}
-                }
-                if (matched_here > I64{0}) {
-                    found_reads += matched_here
-                    if (other == member || sync_load(wrapping(other + I64{184})) != I64{0} || !wait_cycle_walk_add(holders, other)) {
-                        known = false
-                    }
+            matched_here: wait_cycle_read_count(other, cell)
+            if (matched_here > I64{0}) {
+                found_reads += matched_here
+                if (other == member || sync_load(wrapping(other + I64{184})) != I64{0} || !wait_cycle_walk_add(holders, other)) {
+                    known = false
                 }
             }
             at += I64{1}
