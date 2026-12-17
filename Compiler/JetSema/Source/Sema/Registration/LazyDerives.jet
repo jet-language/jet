@@ -202,7 +202,7 @@ sema_lazy_derive_register_module_with: fn(type_table: Interner, type_delta: ^[In
             auto_hit: provider.auto_derive && name_find(auto_tables[p_idx], decl_name) != None
             if !explicit && !auto_hit { skip }
             ^expr_handles: [ExprNode]{}
-            target_info: sema_lazy_target_info(type_table, ^type_delta, ast_names, tables, items, index, facts, ^expr_handles) ?? skip
+            target_info: sema_lazy_target_info(type_table, ^type_delta, ast_names, tables, items, index, ^expr_handles) ?? skip
             span: sema_lazy_item_derive_span(ast_names, items[index], trait_name)
             expanded: sema_lazy_run_provider(type_table, ^type_delta, ^ast_names, ^tables, ^imports, providers, p_idx, decl_name, ^^target_info, ^^expr_handles, headers_only: true) ?? skip
             sema_lazy_collect_registered(type_table, ^type_delta, ^ast_names, ^items, index, decl_name, trait_name, span, providers.decode_shape, ^^expanded, ^generated)
@@ -642,7 +642,7 @@ priv sema_lazy_module_structs: fn(type_table: Interner, type_delta: ^[InternerDe
     out
 }
 
-priv sema_lazy_target_info: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], position: Int, facts: SemaDeriveItemIndex, expr_handles: ^[ExprNode]) -> CtValue? {
+priv sema_lazy_target_info: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], position: Int, expr_handles: ^[ExprNode]) -> CtValue? {
     heads: sema_lazy_local_heads(type_table, ^type_delta, ast_names, items)
     if items[position] == {
         .Struct(definition) -> {
@@ -781,12 +781,9 @@ priv sema_lazy_run_provider: fn(type_table: Interner, type_delta: ^[InternerDelt
     sema_derive_expand_scoped(type_table, ^type_delta, ^ast_names, ^tables, imports.templates[row].body, scope, [SemaDeriveReport]{}, None, "", ^ignored, None, true, "", expr_handles.move(), providers.decode_shape, headers_only)
 }
 
-priv sema_lazy_expand_demanded: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, imports: ^SemaDeriveImports, providers: SemaLazyDeriveProviders, items: [Item], position: Int, trait_name: String) -> SemaLazyDeriveBody? {
+priv sema_lazy_expand_demanded: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, imports: ^SemaDeriveImports, providers: SemaLazyDeriveProviders, declaration: Item, trait_name: String, target_info: ^^CtValue, expr_handles: ^^[ExprNode]) -> SemaLazyDeriveBody? {
     provider_index: sema_lazy_find_provider(providers, trait_name) ?? return None
-    decl_name: sema_lazy_item_name(ast_names, items[position]) ?? return None
-    facts: sema_derive_item_index(ast_names, items)
-    ^expr_handles: [ExprNode]{}
-    target_info: sema_lazy_target_info(type_table, ^type_delta, ast_names, tables, items, position, facts, ^expr_handles) ?? return None
+    decl_name: sema_lazy_item_name(ast_names, declaration) ?? return None
     expanded: sema_lazy_run_provider(type_table, ^type_delta, ^ast_names, ^tables, ^imports, providers, provider_index, decl_name, ^^target_info, ^^expr_handles, headers_only: false) ?? return None
     ^methods: [SemaLazyMethodBody]{}
     loop item in expanded.move() {
@@ -796,7 +793,7 @@ priv sema_lazy_expand_demanded: fn(type_table: Interner, type_delta: ^[InternerD
             }
         }
     }
-    wire: sema_lazy_item_wire_types(type_table, ^type_delta, ast_names, items[position])
+    wire: sema_lazy_item_wire_types(type_table, ^type_delta, ast_names, declaration)
     Val(SemaLazyDeriveBody{methods: methods.move(), wire: wire.move()})
 }
 
@@ -1006,11 +1003,15 @@ sema_codec_generated_body: fn(type_delta: ^[InternerDelta], tables: ^ASTTables, 
     ^own_names: sema_lazy_clone_name_table(graph.interner.names)
     base_len: own_names.texts.len()
     ^imports: SemaDeriveImports{}
+    // Markers and defaults belong to the declaring module. The output
+    // overlay only indexes nodes generated during provider expansion.
+    ^expr_handles: [ExprNode]{}
+    target_info: sema_lazy_target_info(graph.interner, ^type_delta, own_names, graph.modules[module_index].program.tables, graph.modules[module_index].program.items, position, ^expr_handles) ?? return None
     generated: (if graph.lazy_providers == .Val(cached) {
-        sema_lazy_expand_demanded(graph.interner, ^type_delta, ^own_names, ^tables, ^imports, cached, graph.modules[module_index].program.items, position, trait_name)
+        sema_lazy_expand_demanded(graph.interner, ^type_delta, ^own_names, ^tables, ^imports, cached, graph.modules[module_index].program.items[position], trait_name, ^^target_info, ^^expr_handles)
     } else {
         providers: sema_lazy_derive_load_providers(^own_names, graph.decode_shape)
-        sema_lazy_expand_demanded(graph.interner, ^type_delta, ^own_names, ^tables, ^imports, providers, graph.modules[module_index].program.items, position, trait_name)
+        sema_lazy_expand_demanded(graph.interner, ^type_delta, ^own_names, ^tables, ^imports, providers, graph.modules[module_index].program.items[position], trait_name, ^^target_info, ^^expr_handles)
     }) ?? return None
     if own_names.texts.len() > base_len {
         if delta.len() == 0 { delta.push(interner_fork_delta(graph.interner)) }
@@ -1069,7 +1070,9 @@ sema_codec_fill_demanded: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrat
                 declaration: sema_codec_position(position_names, positions, module_index, type_name_value, "") ?? skip
                 local_types: interner()
                 ^local_delta: [InternerDelta]{}
-                generated: (if providers == .Val(embedded) { sema_lazy_expand_demanded(local_types, ^local_delta, ^graph.interner.names, ^graph.modules[module_index].program.tables, ^graph.modules[module_index].derive_imports, embedded, graph.modules[module_index].program.items, declaration, trait_name) } else { None }) ?? skip
+                ^expr_handles: [ExprNode]{}
+                target_info: sema_lazy_target_info(local_types, ^local_delta, graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].program.items, declaration, ^expr_handles) ?? skip
+                generated: (if providers == .Val(embedded) { sema_lazy_expand_demanded(local_types, ^local_delta, ^graph.interner.names, ^graph.modules[module_index].program.tables, ^graph.modules[module_index].derive_imports, embedded, graph.modules[module_index].program.items[declaration], trait_name, ^^target_info, ^^expr_handles) } else { None }) ?? skip
                 sema_codec_set_body(^graph, module_index, row, generated, sema_codec_position(position_names, positions, module_index, type_name_value, trait_name))
                 trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.CodecBody, a: module_index, b: row})
                 if !modules.contains(module_index) { modules.push(module_index) }

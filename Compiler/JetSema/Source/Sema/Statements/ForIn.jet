@@ -284,6 +284,20 @@ sema_stmt_for_in_method_key: fn(implementation: SemaForInTraitImpl, name: String
     None
 }
 
+// Runtime handles have no nominal row. Resolve the registered target key
+// only among the Core source owners used by method lookup.
+priv sema_stmt_for_in_handle_identity: fn(graph: SemaRegistrationGraph, handle_name: String) -> String? {
+    owners: sema_registration_source_impl_owners(graph, handle_name) ?? return None
+    loop owner in owners {
+        loop implementation in graph.modules[owner].impls {
+            if implementation.target_type_name == handle_name && implementation.trait_name == (Val("Iterable")) {
+                return Val(implementation.target_identity_key.copy())
+            }
+        }
+    }
+    None
+}
+
 sema_stmt_for_in_trait_impl: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, trait_name: String, identity: String) -> SemaForInTraitImpl? {
     ^found: SemaForInTraitImpl?{None}
     loop module_index in 0..<graph.modules.len() {
@@ -416,7 +430,7 @@ sema_stmt_for_in_iterable_fact: fn(type_delta: ^[InternerDelta], tables: ASTTabl
         }
     } else if types_view(graph.interner, type_delta, collection_type) == .Apply(handle_name, handle_args) {
         if RUNTIME_GENERIC_HANDLES.contains(handle_name) && handle_args.len() == 1 {
-            collection_identity = handle_name
+            collection_identity = sema_stmt_for_in_handle_identity(graph, handle_name) ?? return None
             owner_param_names.push("T")
         }
     }

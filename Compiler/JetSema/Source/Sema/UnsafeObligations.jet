@@ -1,5 +1,6 @@
 // Read-only unsafe inspection over module rows.
 use jet_foundation.[ast_module_is_code, Diagnostic, marker_is_raw_spelling, RuleSite, Span, Call, CallArg, Field, Func, ImplDef, Item, Program, Type, GateSet, PolicyDeclaration, PolicyKey, PolicyScope, PolicyValue, policy_resolve_with_gates, policy_default_gate_value, policy_gate_allows, policy_gate_forbidding, policy_scope_name, policy_value_display, type_nominal_heads_equal, ASTTables, ExprNode, StmtNode, ast_expr_binary, ast_expr_call, ast_expr_call_value, ast_expr_compare_chain, ast_expr_copy, ast_expr_deref, ast_expr_enum_lit, ast_expr_err, ast_expr_field, ast_expr_ident, ast_expr_if, ast_expr_index, ast_expr_int, ast_expr_kind, ast_expr_list_lit, ast_expr_map_lit, ast_expr_method_call, ast_expr_ok, ast_expr_opt_field, ast_expr_or_fallback, ast_expr_paren, ast_expr_pattern_test, ast_expr_pipe, ast_expr_place, ast_expr_present, ast_expr_ptr_from_addr, ast_expr_range, ast_expr_raw_of, ast_expr_slice, ast_expr_spread, ast_expr_str, ast_expr_struct_lit, ast_expr_tainted, ast_expr_try, ast_expr_tuple_lit, ast_expr_typed_lit, ast_expr_unary, ast_stmt_assign, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_defer, ast_stmt_defer_close, ast_stmt_expr, ast_stmt_kind, ast_stmt_loop, ast_stmt_marked, ast_stmt_return, ast_stmt_scope_member, ast_stmt_switch, ast_stmt_task_group, ast_stmt_val, ast_stmt_emit, ast_lvalue, TypeID, Interner, InternerDelta, types_intern_syntax, types_view, NAME_SELF, NameTable, ast_name_is, ast_name_text, name_empty, ast_view_owned]
+use jet_foundation.[ast_expr_lambda]
 
 SemaGateModule: struct {
     source: String,
@@ -483,9 +484,21 @@ sema_unsafe_kernel_function: fn(type_table: Interner, type_delta: ^[InternerDelt
     // origins[i]: the index in `names` of the parameter or field names[i] comes from.
     ^origins: [Int]{}
     loop index in 0..<names.len() { origins.push(index) }
+    // A marked value block's locals are inside the parser's synthetic
+    // lambda, not in the enclosing function's statement walk.
+    ^value_bodies: [[StmtNode]]{}
+    loop gate in result.gates {
+        if gate.source != source || gate.span.start < function.span.start || gate.span.end > function.span.end { skip }
+        marked: sema_user_wrap_marked_value(tables, gate.span) ?? skip
+        body: sema_unsafe_value_body(tables, marked) ?? skip
+        value_bodies.push(body)
+    }
     loop {
         known: names.len()
         sema_unsafe_address_locals(type_table, ^type_delta, ast_names, tables, function.body, ^names, ^origins)
+        loop body in value_bodies {
+            sema_unsafe_address_locals(type_table, ^type_delta, ast_names, tables, body, ^names, ^origins)
+        }
         if names.len() == known { break }
     }
     ^reported: [Int]{}
@@ -877,22 +890,45 @@ sema_unsafe_visit_function: fn(type_table: Interner, type_delta: ^[InternerDelta
     sema_unsafe_visit_rule_gates(type_table, ^type_delta, ast_names, program, function.span, source, declarations, gates, ^result)
 }
 
+// Only unwrap the parser's inline value block, never an ordinary closure.
+// Keep the final expression in the sequence so it is inspected as well.
+priv sema_unsafe_value_body: fn(tables: ASTTables, marked: ExprNode) -> [StmtNode]? {
+    if !sema_expr_is_inline_value_block(tables, marked) { return None }
+    ^value: marked
+    loop ast_expr_kind(tables, value) == .Paren { value = ast_expr_paren(tables, value).value }
+    call: ast_expr_call_value(tables, value)
+    lambda: ast_expr_lambda(tables, call.callee).lambda
+    if lambda.body == .Block(body) { return Val(body.copy()) }
+    None
+}
+
 priv sema_unsafe_visit_rule_gates: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, program: Program, scope_span: Span, source: String, declarations: [PolicyDeclaration], gates: GateSet, result: ^UnsafeInspection) {
-    loop application in program.rule_facts {
+    // The parser records inner rules first. Visit enclosing value blocks
+    // first so their nested statement gates are not also rebuilt as empty.
+    ^index: program.rule_facts.len()
+    loop index > 0 {
+        index -= 1
+        application: program.rule_facts[index]
         if application.site != (Val(RuleSite.Block)) && application.site != (Val(RuleSite.Expression)) { skip }
         if !marker_is_raw_spelling(ast_name_text(ast_names, application.marker.name)) { skip }
         target: application.target ?? skip
         if target.start < scope_span.start || target.end > scope_span.end { skip }
         ^already: false
         loop existing in result.gates {
-            if existing.span.start == target.start && existing.span.end == target.end {
+            if existing.source == source && existing.span.start == target.start && existing.span.end == target.end {
                 already = true
                 break
             }
         }
         if already { skip }
         unsafe_arg: sema_marked_unsafe_reason(ast_names, program.tables, program.tables, application.marker)
-        sema_unsafe_visit_gate(type_table, ^type_delta, ast_names, program.tables, target, target, false, unsafe_arg.reason, unsafe_arg.has_reason_expr, [StmtNode]{}, source, declarations, gates, ^result)
+        ^operand: sema_user_wrap_marked_value(program.tables, target)
+        ^body: [StmtNode]{}
+        if operand == .Val(marked) && sema_unsafe_value_body(program.tables, marked) == .Val(statements) {
+            body = statements
+            operand = None
+        }
+        sema_unsafe_visit_gate(type_table, ^type_delta, ast_names, program.tables, target, target, false, unsafe_arg.reason, unsafe_arg.has_reason_expr, body, source, declarations, gates, ^result, operand: operand)
     }
 }
 
@@ -937,7 +973,7 @@ sema_unsafe_nested_gates: fn(type_table: Interner, type_delta: ^[InternerDelta],
     }
 }
 
-sema_unsafe_visit_gate: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, target: Span, span: Span, _is_function: Bool, reason: String?, _source_has_reason: Bool, body: [StmtNode], source: String, declarations: [PolicyDeclaration], gates: GateSet, result: ^UnsafeInspection) {
+sema_unsafe_visit_gate: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, target: Span, span: Span, _is_function: Bool, reason: String?, _source_has_reason: Bool, body: [StmtNode], source: String, declarations: [PolicyDeclaration], gates: GateSet, result: ^UnsafeInspection, operand: ExprNode?{None}) {
     ^outer: [PolicyDeclaration]{}
     ^site: [PolicyDeclaration]{}
     loop declaration in declarations {
@@ -974,6 +1010,11 @@ sema_unsafe_visit_gate: fn(type_table: Interner, type_delta: ^[InternerDelta], a
     }
     ^gate: UnsafeGateInspection{source: source.copy(), span: span, reason: reason.copy(), mode: sema_unsafe_mode(value), provenance: provenance, operations: []}
     sema_unsafe_scan_sequence(type_table, ^type_delta, ast_names, tables, body, ^gate)
+    if operand == .Val(expression) {
+        ^operations: [SemaUnsafeOperation]{}
+        sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, expression, ^operations)
+        sema_unsafe_discharge(^^operations, ^gate)
+    }
     result.gates.push(gate)
     sema_unsafe_nested_gates(type_table, ^type_delta, ast_names, tables, body, source, declarations, gates, ^result)
 }
