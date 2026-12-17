@@ -39,6 +39,7 @@ use {
         ast_module_is_instance,
         ASTTables,
         AST_NODE_GENERATED,
+        BindName,
         BindPattern,
         Binding,
         C_MODULE_ROOT,
@@ -275,6 +276,7 @@ use {
         name_table_compilation,
         name_table_sized,
         name_text,
+        pattern_binding_names,
         sema_casing_pascal_words,
         type_name,
         type_written_head,
@@ -1078,6 +1080,42 @@ sema_inline_rewrite_optional_type: fn(rewrite: SemaInlineRewrite, ty: Type?) -> 
     }
 }
 
+// Named payload literals keep the case (possibly grouped) in the type
+// spelling. Lift only the owner, leaving case lookup to the constructor
+// checker. An exact type path always wins over a shorter owner.
+sema_inline_variant_name: fn(rewrite: ^SemaInlineRewrite, path: String, span: Span) -> String? {
+    if !path.contains(".") || sema_inline_type_of(rewrite.types, path) != None || sema_inline_target_of(rewrite.qualified, path) != None { return None }
+    parts: path.split(".").to_list()
+    if sema_inline_is_local(rewrite, parts[0]) { return None }
+    ^separator: parts.len() - 1
+    loop separator > 0 {
+        owner: parts.slice(0, separator).join(".")
+        if sema_inline_type_of(rewrite.types, owner) == .Val(.Named(mapped)) {
+            sema_inline_private_type(^rewrite, owner, span)
+            suffix: parts.slice(separator, parts.len()).join(".")
+            return Val("{mapped}.{suffix}")
+        }
+        if sema_inline_target_of(rewrite.qualified, owner) == .Val(target) {
+            suffix: parts.slice(separator, parts.len()).join(".")
+            return Val("{target.module_alias}.{target.member}.{suffix}")
+        }
+        separator -= 1
+    }
+    None
+}
+
+sema_inline_rewrite_literal_head: fn(rewrite: ^SemaInlineRewrite, head: Type?, span: Span) -> Type? {
+    if head == .Val(ty) {
+        sema_inline_private_types(^rewrite, ty, span)
+        if sema_inline_variant_name(^rewrite, type_written_head(ty), span) == .Val(mapped) {
+            if ty == .Apply(_, args) { return Val(Type.Apply{name: mapped, args: sema_inline_rewrite_types(rewrite, args)}) }
+            return Val(Type.Named{name: mapped})
+        }
+        return Val(sema_inline_rewrite_type(rewrite, ty))
+    }
+    None
+}
+
 sema_inline_rewrite_exprs: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite: ^SemaInlineRewrite, expressions: [ExprNode]) -> [ExprNode] {
     mapped: [loop expression in expressions { sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, expression) }]
     mapped
@@ -1614,7 +1652,10 @@ sema_inline_rewrite_expr: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite:
             span: binary_view.span
             node: binary_view.id
             binary_left: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, left)
+            saved: rewrite.locals.len()
+            if op == .And { sema_inline_declare_condition(ast_names, tables, ^rewrite, left) }
             binary_right: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, right)
+            sema_inline_restore_locals(^rewrite, saved)
             return ast_add_expr_binary(^tables, op, binary_left, binary_right, span, node)
         }
         .CompareChain -> {
@@ -1797,19 +1838,14 @@ sema_inline_rewrite_expr: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite:
             node: ast_expr_struct_lit(tables, expression).id
             ^mapped_name: type_name_value
             ^mapped_ns: import_ns
-            ^resolved: Type?{None}
-            if import_ns != name_empty() {
-                namespace: ast_name_text(ast_names, import_ns)
-                resolved = sema_inline_type_of(rewrite.types, "{namespace}.{ast_name_text(ast_names, type_name_value)}")
-            }
-            if resolved == None { resolved = sema_inline_type_of(rewrite.types, ast_name_text(ast_names, type_name_value)) }
-            if resolved == .Val(.Named(name)) {
-                if import_ns != name_empty() {
-                    namespace: ast_name_text(ast_names, import_ns)
-                    sema_inline_private_type(^rewrite, "{namespace}.{ast_name_text(ast_names, type_name_value)}", span)
-                } else { sema_inline_private_type(^rewrite, ast_name_text(ast_names, type_name_value), span) }
-                interned_name_1795_0: name_intern(^ast_names, name)
-                mapped_name = interned_name_1795_0
+            leaf: ast_name_text(ast_names, type_name_value)
+            path: if import_ns == name_empty() { leaf } else { "{ast_name_text(ast_names, import_ns)}.{leaf}" }
+            if sema_inline_type_of(rewrite.types, path) == .Val(.Named(name)) {
+                sema_inline_private_type(^rewrite, path, span)
+                mapped_name = name_intern(^ast_names, name)
+                mapped_ns = name_empty()
+            } else if sema_inline_variant_name(^rewrite, path, span) == .Val(variant_name) {
+                mapped_name = name_intern(^ast_names, variant_name)
                 mapped_ns = name_empty()
             } else if import_ns != name_empty() {
                 ns_text: ast_name_text(ast_names, import_ns)
@@ -1832,9 +1868,9 @@ sema_inline_rewrite_expr: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite:
             body: typed_lit_view.body
             span: typed_lit_view.span
             node: typed_lit_view.id
-            if head == .Val(ty) { sema_inline_private_types(^rewrite, ty, span) }
+            mapped_head: sema_inline_rewrite_literal_head(^rewrite, head, span)
             typed_lit_body: sema_inline_rewrite_typed_body(^ast_names, ^tables, ^rewrite, body)
-            return ast_add_expr_typed_lit(^tables, sema_inline_rewrite_optional_type(rewrite, head), typed_lit_body, span, node)
+            return ast_add_expr_typed_lit(^tables, mapped_head, typed_lit_body, span, node)
         }
         .EnumLit -> {
             type_name_value: ast_expr_enum_lit(tables, expression).type_name
@@ -1926,6 +1962,7 @@ sema_inline_rewrite_expr: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite:
             node: ast_expr_if(tables, expression).id
             mapped_cond: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, cond)
             saved: rewrite.locals.len()
+            sema_inline_declare_condition(ast_names, tables, ^rewrite, cond)
             mapped_then_body: sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, then_body)
             mapped_then_value: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, then_value)
             sema_inline_restore_locals(^rewrite, saved)
@@ -1994,6 +2031,31 @@ sema_inline_rewrite_expr: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite:
     expression.copy()
 }
 
+sema_inline_declare_names: fn(ast_names: NameTable, rewrite: ^SemaInlineRewrite, names: [BindName]) {
+    loop field in names {
+        if field.rename == {
+            .Val(rename) -> { rewrite.locals.push(ast_name_text(ast_names, rename.name)) }
+            .None -> rewrite.locals.push(ast_name_text(ast_names, field.name))
+        }
+    }
+}
+
+// A successful pattern shadows sibling members only on the matched path.
+sema_inline_declare_condition: fn(ast_names: NameTable, tables: ASTTables, rewrite: ^SemaInlineRewrite, cond: ExprNode) {
+    if ast_expr_kind(tables, cond) == .PatternTest {
+        pattern: ast_expr_pattern_test(tables, cond).pattern
+        sema_inline_declare_names(ast_names, ^rewrite, pattern_binding_names(tables, tables, pattern))
+    } else if ast_expr_kind(tables, cond) == .Paren {
+        sema_inline_declare_condition(ast_names, tables, ^rewrite, ast_expr_paren(tables, cond).value)
+    } else if ast_expr_kind(tables, cond) == .Binary {
+        binary: ast_expr_binary(tables, cond)
+        if binary.op == .And {
+            sema_inline_declare_condition(ast_names, tables, ^rewrite, binary.left)
+            sema_inline_declare_condition(ast_names, tables, ^rewrite, binary.right)
+        }
+    }
+}
+
 sema_inline_declare_binding: fn(ast_names: NameTable, rewrite: ^SemaInlineRewrite, binding: Binding) {
     rewrite.locals.push(ast_name_text(ast_names, binding.name))
     if binding.pattern == .Val(pattern) {
@@ -2003,12 +2065,7 @@ sema_inline_declare_binding: fn(ast_names: NameTable, rewrite: ^SemaInlineRewrit
             .Tuple(elements, _) -> elements
             .Refutable(_, _, bound, _) -> bound
         }
-        loop field in names {
-            if field.rename == {
-                .Val(rename) -> { rewrite.locals.push(ast_name_text(ast_names, rename.name)) }
-                .None -> rewrite.locals.push(ast_name_text(ast_names, field.name))
-            }
-        }
+        sema_inline_declare_names(ast_names, ^rewrite, names)
     }
 }
 
@@ -2175,6 +2232,7 @@ sema_inline_rewrite_arms: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite:
     mapped: [loop arm in arms {
         saved: rewrite.locals.len()
         cond: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, arm.cond)
+        sema_inline_declare_condition(ast_names, tables, ^rewrite, arm.cond)
         body: sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, arm.body)
         sema_inline_restore_locals(^rewrite, saved)
         SwitchArm{cond: cond, body: body, span: arm.span, through: arm.through.copy()}
@@ -2310,7 +2368,10 @@ sema_inline_rewrite_stmt: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite:
                 }
                 .While(cond) -> {
                     while_cond: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, cond)
+                    saved: rewrite.locals.len()
+                    sema_inline_declare_condition(ast_names, tables, ^rewrite, cond)
                     while_body: sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
+                    sema_inline_restore_locals(^rewrite, saved)
                     ast_add_stmt_loop(^tables, LoopHead.While{cond: while_cond}, while_body, span, arrow_body, label)
                 }
                 .For(var, var_span, var2, kind, auto_vectorization) -> {
@@ -2541,6 +2602,16 @@ sema_inline_rewrite_impl_constants: fn(ast_names: ^NameTable, tables: ^ASTTables
     [loop constant in constants { ImplConstValue{name: constant.name, name_span: constant.name_span, value: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, constant.value), span: constant.span} }]
 }
 
+// A default constructs values in the same module scope as its field type.
+sema_inline_rewrite_declared_fields: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite: ^SemaInlineRewrite, fields: ^[Field]) {
+    loop index in 0..<fields.len() {
+        fields[index].ty = sema_inline_rewrite_type(rewrite, fields[index].ty)
+        fields[index].default = sema_inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, fields[index].default)
+        fields[index].computed = sema_inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, fields[index].computed)
+        sema_inline_rewrite_markers(^ast_names, ^tables, ^rewrite, ^fields[index].serde_markers)
+    }
+}
+
 // Struct specialization with the module alias.
 sema_inline_rewrite_struct: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite: ^SemaInlineRewrite, definition: StructDef, alias: String) -> StructDef {
     ^updated: definition
@@ -2554,11 +2625,7 @@ sema_inline_rewrite_struct: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrit
     interned_name_2639_0: name_intern(^ast_names, sema_inline_type_name(alias, ast_name_text(ast_names, definition.name)))
     if alias != "" { updated.name = interned_name_2639_0 }
     sema_inline_rewrite_type_params(rewrite, ^updated.type_params)
-    loop field_index in 0..<updated.fields.len() {
-        updated.fields[field_index].ty = sema_inline_rewrite_type(rewrite, updated.fields[field_index].ty)
-        updated.fields[field_index].computed = sema_inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, updated.fields[field_index].computed)
-        sema_inline_rewrite_markers(^ast_names, ^tables, ^rewrite, ^updated.fields[field_index].serde_markers)
-    }
+    sema_inline_rewrite_declared_fields(^ast_names, ^tables, ^rewrite, ^updated.fields)
     updated.methods = sema_inline_rewrite_funcs(^ast_names, ^tables, ^rewrite, definition.methods)
     sema_inline_rewrite_trait_blocks(^ast_names, ^tables, ^rewrite, ^updated.trait_impls)
     sema_inline_rewrite_markers(^ast_names, ^tables, ^rewrite, ^updated.serde_markers)
@@ -2573,9 +2640,7 @@ sema_inline_rewrite_enum: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite:
     interned_name_2657_0: name_intern(^ast_names, sema_inline_type_name(alias, ast_name_text(ast_names, definition.name)))
     if alias != "" { updated.name = interned_name_2657_0 }
     sema_inline_rewrite_type_params(rewrite, ^updated.type_params)
-    loop field_index in 0..<updated.fields.len() {
-        sema_inline_rewrite_markers(^ast_names, ^tables, ^rewrite, ^updated.fields[field_index].serde_markers)
-    }
+    sema_inline_rewrite_declared_fields(^ast_names, ^tables, ^rewrite, ^updated.fields)
     loop variant_index in 0..<updated.variants.len() {
         updated.variants[variant_index].payload = if updated.variants[variant_index].payload == {
             .Unit -> VariantPayload.Unit
@@ -4071,6 +4136,56 @@ sema_inline_test_run_call: fn(ast_names: NameTable, source: String) -[]> {callee
             assert(sema_inline_module_lowered(definition), ast_name_text(parsed.names, definition.name))
         }
     }
+}
+
+#Test("inline payload literals lift the owner, not the case or an unrelated file alias") {
+    ^rewrite: sema_inline_rewrite_empty()
+    sema_inline_type_put(^rewrite.types, "geo.Shape", Type.Named{name: "M3GeoShape"})
+    sema_inline_type_put(^rewrite.types, "Shape", Type.Named{name: "M3GeoShape"})
+    span: Span{start: 0, end: 1}
+    ^test_names: name_table_compilation()
+    ^tables: ast_tables()
+    literal: ast_add_expr_typed_lit(^tables, Val(Type.Named{name: "geo.Shape.Circle"}), TypedLitBody.Empty, span, 1)
+    ^fields: [Field]{Field{
+        is_pub: false, is_package_pub: false, name: name_intern(^test_names, "first"), name_span: span,
+        ty: Type.Named{name: "Shape"}, ty_span: span, serde_markers: [Marker]{}, redact: false,
+        computed: None, default: Val(literal), default_ct: None,
+    }}
+    sema_inline_rewrite_declared_fields(^test_names, ^tables, ^rewrite, ^fields)
+    assert(type_written_head(fields[0].ty) == "M3GeoShape")
+    if fields[0].default == .Val(value) && ast_expr_typed_lit(tables, value).head == .Val(ty) {
+        assert(type_written_head(ty) == "M3GeoShape.Circle")
+    } else { panic("lost the default literal head") }
+    bare: ast_add_expr_struct_lit(^tables, name_intern(^test_names, "Shape.Circle"), [Type]{}, name_empty(), name_empty(), [ExprField]{}, false, span, 2)
+    mapped: sema_inline_rewrite_expr(^test_names, ^tables, ^rewrite, bare)
+    assert(ast_name_text(test_names, ast_expr_struct_lit(tables, mapped).type_name) == "M3GeoShape.Circle")
+    assert(sema_inline_variant_name(^rewrite, "other.Shape.Circle", span) == None)
+    sema_inline_target_put(^rewrite.qualified, "Imported", SemaInlineTarget{module_alias: "other", member: "Box", qualified: true})
+    applied: Type.Apply{name: "Imported.Full", args: [Type]{Type.Named{name: "Shape"}}}
+    if sema_inline_rewrite_literal_head(^rewrite, Val(applied), span) == .Val(.Apply(owner, args)) {
+        assert(owner == "other.Box.Full")
+        assert(type_written_head(args[0]) == "M3GeoShape")
+    } else { panic("lost the applied owner") }
+    sema_inline_type_put(^rewrite.types, "geo.Shape.Circle", Type.Named{name: "Exact"})
+    assert(sema_inline_variant_name(^rewrite, "geo.Shape.Circle", span) == None)
+}
+
+#Test("a pattern binding shadows an inline sibling only in the matching branch") {
+    ^rewrite: sema_inline_rewrite_empty()
+    rewrite.sibling_module = "geo"
+    ^_: name_intern(^rewrite.siblings, "list")
+    ^test_names: name_table_compilation()
+    ^tables: ast_tables()
+    span: Span{start: 0, end: 1}
+    local: name_intern(^test_names, "list")
+    subject: ast_add_expr_ident(^tables, name_intern(^test_names, "items"), span, 1)
+    pattern: ast_add_pattern_present(^tables, local, span, None, span)
+    cond: ast_add_expr_pattern_test(^tables, subject, pattern, span, 2)
+    ident: ast_add_expr_ident(^tables, local, span, 3)
+    branch: ast_add_expr_if(^tables, cond, [StmtNode]{}, ident, [StmtNode]{}, ident, span, 4)
+    mapped: sema_inline_rewrite_expr(^test_names, ^tables, ^rewrite, branch)
+    assert(ast_expr_ident(tables, ast_expr_if(tables, mapped).then_value).name == local)
+    assert(ast_name_text(test_names, ast_expr_ident(tables, ast_expr_if(tables, mapped).else_value).name) == sema_inline_member_name("geo", "list"))
 }
 
 #Test("a dotted arm and a struct pattern head name an inline module type as type position does") {
