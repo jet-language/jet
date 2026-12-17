@@ -66089,6 +66089,555 @@
       "completedAt": "2026-12-13T14:19:12.258Z",
       "questions": [],
       "retiredAt": "2026-12-16T14:28:26.066Z"
+    },
+    {
+      "id": "c0ejfsdq",
+      "num": 6878,
+      "title": "Byte streams and the HTTP server: read_into, WebSocket routes and wss upgrade (D-NET-READINTO1, D-WS-ROUTE1)",
+      "body": "Destination: every byte stream reads into a caller-owned buffer, the HTTP server, client and TLS reader use it, and the HTTP mux has a WebSocket route kind that authenticates, validates and upgrades over TCP and TLS.\n\nWhy it matters: a fresh limit-sized buffer per read is the main allocation cost of a steady server, and WebSocket handlers returning a fake response after the socket is gone is a design defect.\n\nDecisions: D-NET-READINTO1=A (2026-11-10), D-WS-ROUTE1=A (2026-11-10). Depends on the concurrent serve loop (#4635).\n\nSource: #5976 c42, c43, c110, c112, c113.",
+      "kind": "feature",
+      "track": "epoch",
+      "epoch": "G3",
+      "milestoneId": null,
+      "phase": "done",
+      "priority": "P1",
+      "plan": null,
+      "checkSteps": null,
+      "probe": "git grep -n 'TLS' Core/Net/TLS/",
+      "visualMedia": [],
+      "blockedBy": [],
+      "assignee": null,
+      "log": [
+        {
+          "at": "2026-12-12",
+          "by": "jet-reviewer",
+          "text": "Fresh-context WC-R1 PASS on dev@531830343fa (ship jet SHA-256 d283b79041b7): all 28/28 criteria verified (including UIWebClick 3/3 O0/O1/O2, HTTPI9/ 14/14 with strict InvalidFraming restored, Core/HTTP/HTTP.jet 205/205, h2_response_body_overrun, public_destination_policy, wss_server_upgrade, HTTPClientLaw/ pool/cookie/redirect/proxy/TLS/upload/timeout/retries, HTTPServerLifecycle, HTTPPolicyOrder, WebSocketRoute, HTTP header UI); 0 #6878 rows in Tests/known-failing.tsv. Closing done."
+        }
+      ],
+      "criteria": [
+        {
+          "n": 1,
+          "text": "`read_into(buffer, limit)` appends up to `limit` bytes to the caller's [U8] and returns the count, as an inherent method on TCPStream, UnixStream, TLSStream and file readers, with a deadline form; it returns 0 at end of stream and a limit below 1 is invalid input; the Reader trait is unchanged (D-NET-READINTO1=A). Proof: `jet test Compiler --profile cases --filter Net/read_into_` on O0, O1 and O2.",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "dev@5601eb9ddc6 (jet a0.0.47-dev sha256 a458205a1725a398); fresh-context jet-reviewer PASS: Net/read_into_ 1/1 PASS (O0/O1/O2), TCPStream/UnixStream/TLSStream/FileReader read_into verified",
+          "at": "2026-12-12T04:03:16.804Z"
+        },
+        {
+          "n": 2,
+          "text": "The HTTP server, the HTTP client and the TLS record reader use read_into, and a paired cell (a read(4096) loop against read_into: wall time, allocations per read, peak memory) is in the measurement manifest with read_into strictly winning. Proof: the manifest row and `jet test Compiler --profile golden --filter Net/` on O0, O1 and O2.",
+          "status": "verified",
+          "metBy": "Orchestrator",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "Moved to #6957 c15",
+          "at": "2026-12-12T06:33:33.441Z",
+          "closure": "duplicate",
+          "movedTo": {
+            "card": 6957,
+            "n": 15
+          }
+        },
+        {
+          "n": 3,
+          "text": "`mux.websocket(pattern, handler)` and `#Server.WebSocket(path)` (D-WS-ROUTE1=A): the server runs authentication and Origin policy, then validates and upgrades, and the handler returns nothing; one adapter and handshake serve TCP and TLS; the route owns GET (an equal GET registration is refused, HEAD gets 405, OPTIONS lists GET); upgraded tasks stay inside server limits and shutdown; close codes are kept and 1011 is sent only before the transport closes; OpenAPI describes the handshake only. Proof: `jet test Compiler --profile golden --filter Net/WebSocketRoute` on O0, O1 and O2.",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "Fresh-context verifier PASS on dev@a47cc24feab (jet a0.0.47-dev sha256 88f0f624): Net/WebSocketRoute PASS 3/3 (O0/O1/O2) + UI http_route_websocket_owns_get PASS 1/1.",
+          "at": "2026-12-12T06:33:35.898Z"
+        },
+        {
+          "n": 4,
+          "text": "The HTTP server upgrades a TLS connection to WebSocket (Core/HTTP's upgrade path no longer needs a raw fd >= 0).",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "Fresh-context verifier PASS on dev@a47cc24feab (jet a0.0.47-dev sha256 88f0f624): Net/wss_server_upgrade PASS 1/1 (O0, O2, jet build -O2 + built); Core/HTTP/HTTP.jet HTTPUpgradeCell holds HTTPStream? with no raw fd.",
+          "at": "2026-12-12T06:33:38.520Z",
+          "proof": {
+            "profile": "cases",
+            "filter": "Net/wss_server_upgrade"
+          }
+        },
+        {
+          "n": 5,
+          "text": "WebSocket lifetime: two connection contexts stay isolated, a disconnect cleans up, MessageTooLarge is an explicit bound, an acknowledgement means queued only, and raw WebSocket is not Socket.IO.",
+          "status": "verified",
+          "metBy": "Main",
+          "verifiedBy": "jet-verify-cfd0a479",
+          "evidence": "Fresh adversarial review cfd0a479 verified dev 19b2cb84035 + 25917788b03 Channel-gated queued-only sends, sock.finish(1000) + post-close Closed assertions, full binary equality, isolated bounds, and known-failing.tsv removal (VERDICT: PASS).",
+          "at": "2026-12-02T10:03:19.897Z",
+          "proof": {
+            "profile": "golden",
+            "filter": "Net/WsLifetime"
+          }
+        },
+        {
+          "n": 6,
+          "text": "HTTP/1 server framing, session policy and PEM/X.509 parsing are in Jet, with a real TLS server stream on every applicable tier (today Core TLS is client-only: #6317 refuses the core-tls-server cases). Proof: `jet test Compiler --profile cases --filter HTTPServerTLS` and `--filter core_net_tls`, and `jet test Compiler --profile golden --filter Net/TLSPeerIdentity`.",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "dev@5601eb9ddc6 (jet a0.0.47-dev sha256 a458205a1725a398); fresh-context jet-reviewer PASS: HTTPServerTLS 4/4, CoreNetTLS 15/15, TLSPeerIdentity 1/1, DevPartsRoutine/dev_default_tls_peer_identity_matches_aot_and_o0 1/1 PASS",
+          "at": "2026-12-12T04:03:19.396Z"
+        },
+        {
+          "n": 7,
+          "text": "Server policy order: CORS never authorizes, security headers survive errors, untrusted forwarded identity cannot bypass rate or auth limits, and malformed or oversized input is rejected before any handler mutation. Proof: `jet test Compiler --profile golden --filter Net/HTTPPolicyOrder` on O0, O1 and O2.",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "Fresh-context verifier PASS on dev@a47cc24feab (jet a0.0.47-dev sha256 88f0f624): Net/HTTPPolicyOrder PASS 3/3 (O0/O1/O2).",
+          "at": "2026-12-12T06:33:40.562Z"
+        },
+        {
+          "n": 8,
+          "text": "http-service run and dev tiers pass every probe with the same responses as AOT: a Jet case runs GET /health, PUT /kv and GET /kv against O0, O1 and O2 with byte-identical responses and no probe timeout. Proof: `jet test Compiler --profile cases --filter HTTPService/probes_identical_on_every_tier`. (was #2873 c4)",
+          "status": "verified",
+          "metBy": "Main",
+          "verifiedBy": "jet-verify",
+          "evidence": "Fresh adversarial review (fd1f6cac) verified dev 5c58375ec8a covers all 7 run/dev/AOT O0/O1/O2 paths with explicit timeouts and byte-identical expected output (VERDICT: PASS).",
+          "at": "2026-12-02T07:13:02.248Z"
+        },
+        {
+          "n": 9,
+          "text": "One documented retry rule (today Core/HTTP/Client.jet retries PUT and DELETE while the old runtime retried only safe methods), and every route calls the one Jet meaning: golden net/http_client shows a PUT retry and a POST non-retry with identical output on O0, O1 and O2. Proof: `jet test Compiler --profile golden --filter Net/HTTPClient`. (was #3665 c2)",
+          "status": "verified",
+          "metBy": "Main",
+          "verifiedBy": "jet-verify",
+          "evidence": "Fresh adversarial review (a6a6e90d) verified dev 5c58375ec8a retryable_method unification and deterministic PUT retry / POST non-retry golden (VERDICT: PASS); independently re-run on dev C2N2 compiler.",
+          "at": "2026-12-02T06:49:14.636Z"
+        },
+        {
+          "n": 10,
+          "text": "Pool reuse and decoding: pooled_h1_reuses_only_after_drain_and_decodes_gzip_natively, h1_skips_early_hints_reuses_final_response_and_rejects_upgrade, gzip_decoding_streams_before_the_response_finishes, custom_client_clones_share_pool_cookie_jar_and_transport_facts and public_client_policy_exposes_pool_cookie_timeouts_and_facts pass and leave Tests/known-failing.tsv. Proof: `jet test Compiler --profile cases --filter HTTPClientLaw/` on those rows. (was #3665 c4)",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "dev@7b38e65d166 (jet@a0.0.47#6a072db6d764f257945e3c0967e8e882fd6c44fae2bf322021eb63ab9fca6419): fresh jet-reviewer PASS + 3 stale known-failing rows deleted: all 5 pool/gzip/policy HTTPClientLaw cases PASS.",
+          "at": "2026-12-12T06:33:42.524Z"
+        },
+        {
+          "n": 11,
+          "text": "HeaderName and HeaderValue are checked text types (D-HTTP-HEADER-BAD1=A): every header setter and builder takes them, dynamic parse returns HTTPError.InvalidHeader with no second runtime validation, an invalid written character is a compile error with a fix, session_retries bounds fail, and there is no silent unchanged-header fallback. Proof: `jet test Compiler --profile ui --filter http_header_` and `jet test Compiler --profile cases --filter HTTPClientLaw/`. (was #3665 c9)",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "dev@7b38e65d166 (jet@a0.0.47#6a072db6d764f257945e3c0967e8e882fd6c44fae2bf322021eb63ab9fca6419): fresh jet-reviewer + 2 peer template fixes PASS + 23 stale HTTPClientLaw rows deleted: http_header_ UI 3/3 + http_{get,post}_expired_ambient_deadline 2/2 PASS.",
+          "at": "2026-12-12T06:33:44.837Z"
+        },
+        {
+          "n": 12,
+          "text": "`http.Client.new()` and every builder method in core-library.md are Jet functions in Core/HTTP/Client.jet, and every semantic item from the old runtime HTTP policy has its Core home with only socket, TLS and gzip provider leaves left. Proof: `git grep -n 'HTTPClientNew\\|jet_http_client_new_impl' -- Compiler Core` prints nothing (on dev 168e1e9e92 it matches 16 lines in 10 Compiler files). (was #3665 c11)",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "Fresh-context verifier PASS on dev@a47cc24feab (jet a0.0.47-dev sha256 88f0f624): 0 HTTPClientNew/jet_http_client_new_impl hits in Compiler/Core; CORE_UNBUILT_ROWS empty; Client.new/send implemented in Core/HTTP/Client.jet.",
+          "at": "2026-12-12T06:33:46.984Z"
+        },
+        {
+          "n": 13,
+          "text": "The http_client_law fixtures that call Client.new() typecheck and run: public_client_allow_http_downgrade_method_typechecks and public_client_retries_method_typechecks pass and leave Tests/known-failing.tsv (both name #6843). Proof: `jet test Compiler --profile cases --filter HTTPClientLaw/public_client_`. (was #3665 c12)",
+          "status": "verified",
+          "metBy": "Main",
+          "verifiedBy": "jet-verify",
+          "evidence": "Fresh adversarial review (a6a6e90d) verified dev 5c58375ec8a fixtures, Client.new() builder surface, and Tests/known-failing.tsv absence (VERDICT: PASS); independently re-run on dev C2N2 compiler.",
+          "at": "2026-12-02T06:49:16.273Z"
+        },
+        {
+          "n": 14,
+          "text": "Incoming request and received response text projections use the one body lifecycle and the one-MiB default cap: default, explicit-limit, over-limit, consumed-body, error-identity, binary and streaming cases pass, and hostile streamed overruns report InvalidFraming. Proof: `jet test Compiler --profile cases --filter HTTPI9/` (http_text_projections_preserve_default_limits_and_body_lifecycle_on_all_supported_tiers and hostile_http_response_sinks_reject_streamed_overruns_on_both_dev_tiers leave Tests/known-failing.tsv). (was #3665 c16)",
+          "status": "verified",
+          "metBy": "Main",
+          "verifiedBy": "jet-verify-133134f6",
+          "evidence": "Fresh adversarial review 133134f6 verified dev ebb092a4403 HTTPI9 fixture diffs preserved every BodyTooLarge/consumed/InvalidFraming assertion and removed both rows from Tests/known-failing.tsv (VERDICT: PASS).",
+          "at": "2026-12-02T09:24:57.083Z"
+        },
+        {
+          "n": 15,
+          "text": "The request builder's json(value) takes a Codable value, uses the typed encoder, sets JSON framing and does not conflict with decode-side inference; the hand-escaped request example is replaced by malformed and error tests. Proof: `jet test Compiler --profile cases --filter http_request_json_body`. (was #3665 c17)",
+          "status": "verified",
+          "metBy": "Main",
+          "verifiedBy": "jet-verify-cfd0a479",
+          "evidence": "Fresh adversarial review cfd0a479 verified dev 19b2cb84035 public .json(value) arity routing, typed Encode framing, decode-side non-conflict, zero hand-escaped HTTP JSON examples in Examples/, and malformed/NAN error coverage (VERDICT: PASS).",
+          "at": "2026-12-02T09:53:31.646Z"
+        },
+        {
+          "n": 16,
+          "text": "A one-shot HTTP response's second body().text returns Err(.BodyConsumed) and never yields the body again. Proof: `jet test Compiler --profile cases --filter HTTPI9/` (the BodyConsumed row passes and leaves Tests/known-failing.tsv). (was #3665 c23)",
+          "status": "verified",
+          "metBy": "Main",
+          "verifiedBy": "jet-verify-133134f6",
+          "evidence": "Fresh adversarial review 133134f6 verified dev ebb092a4403 Shared<HTTPBodyCell> one-shot lifecycle in Core/HTTP/HTTP.jet, NetHTTPServicePolicyTestsPass BodyConsumed test intact, and removal from Tests/known-failing.tsv (VERDICT: PASS).",
+          "at": "2026-12-02T09:25:13.919Z"
+        },
+        {
+          "n": 17,
+          "text": "An HTTP JSON body keeps malformed JSON, a wrong field type and a real framing failure distinct; the FieldError path survives with no second decode; body limits are unchanged. Proof: `jet test Compiler --profile cases --filter http_json_decode_errors_stay_typed`. (was #3665 c25)",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "Fresh-context verifier PASS on dev@a47cc24feab (jet a0.0.47-dev sha256 88f0f624): HTTP/http_json_decode_errors_stay_typed PASS 1/1 (O0/O1/O2).",
+          "at": "2026-12-12T06:33:49.253Z"
+        },
+        {
+          "n": 18,
+          "text": "The configured client's cookie jar is in Core: http_client_law cases cookie_jar_rejects_domain_attributes_on_ip_hosts, cookie_jar_uses_schemeful_registrable_sites_and_rejects_public_suffixes and cookie_jar_enforces_per_domain_and_global_count_bounds pass and leave Tests/known-failing.tsv. Proof: `jet test Compiler --profile cases --filter HTTPClientLaw/cookie_jar_`. (was #3665 c27)",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "dev@7b38e65d166 (jet@a0.0.47#6a072db6d764f257945e3c0967e8e882fd6c44fae2bf322021eb63ab9fca6419): fresh jet-reviewer PASS + 3 stale known-failing rows deleted: all 3 cookie_jar_* cases PASS.",
+          "at": "2026-12-12T06:33:51.560Z"
+        },
+        {
+          "n": 19,
+          "text": "Redirect policy is in Core: follow_same_origin_credentials_strips_authorization_on_redirect, cross_origin_redirect_strips_request_credentials_and_rejects_proxy_auth and unreplayable_307_closes_redirect_body pass and leave Tests/known-failing.tsv. Proof: `jet test Compiler --profile cases --filter HTTPClientLaw/` on those rows. (was #3665 c28)",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "dev@7b38e65d166 (jet@a0.0.47#6a072db6d764f257945e3c0967e8e882fd6c44fae2bf322021eb63ab9fca6419): fresh jet-reviewer PASS + 3 stale known-failing rows deleted: all 3 redirect policy cases PASS.",
+          "at": "2026-12-12T06:33:53.522Z"
+        },
+        {
+          "n": 20,
+          "text": "Proxy selection is in Core: public_client_proxy_none_ignores_environment_proxy and public_client_proxy_url_sends_absolute_form pass and leave Tests/known-failing.tsv. Proof: `jet test Compiler --profile cases --filter HTTPClientLaw/public_client_proxy_`. (was #3665 c29)",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "dev@7b38e65d166 (jet@a0.0.47#6a072db6d764f257945e3c0967e8e882fd6c44fae2bf322021eb63ab9fca6419): fresh jet-reviewer PASS + 2 stale known-failing rows deleted: both public_client_proxy_* cases PASS.",
+          "at": "2026-12-12T06:33:55.465Z"
+        },
+        {
+          "n": 21,
+          "text": "The h2 client and HPACK are in Core: explicit_h2c_negotiates_hpack_and_reuses_one_session and the http_client_law/h2_ rows (queued frames, idle stream flood, invalid HPACK names and padding, 64 MiB body overrun) pass and leave Tests/known-failing.tsv. Proof: `jet test Compiler --profile cases --filter HTTPClientLaw/h2_` and `--filter explicit_h2c`. (was #3665 c30)",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "dev@5601eb9ddc6 (jet a0.0.47-dev sha256 a458205a1725a398); fresh-context jet-reviewer PASS: HTTPClientLaw/explicit_h2c + 5 h2_* cases 6/6 PASS, 0 h2 rows in known-failing.tsv",
+          "at": "2026-12-12T04:03:21.741Z"
+        },
+        {
+          "n": 22,
+          "text": "Client TLS policy is in Core: public_client_tls_custom_only_trust and public_client_tls_identity_and_version_bounds pass and leave Tests/known-failing.tsv. Proof: `jet test Compiler --profile cases --filter HTTPClientLaw/public_client_tls_`. (was #3665 c31)",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "dev@7b38e65d166 (jet@a0.0.47#6a072db6d764f257945e3c0967e8e882fd6c44fae2bf322021eb63ab9fca6419): fresh jet-reviewer PASS + 2 stale known-failing rows deleted: both public_client_tls_* cases PASS.",
+          "at": "2026-12-12T06:33:57.614Z"
+        },
+        {
+          "n": 23,
+          "text": "Request bodies stream: `.body(...)` takes a byte source, and upload_streams_before_the_body_source_finishes, unknown_length_upload_uses_h1_chunked_transfer_encoding, h2_upload_streams_data_frames_before_body_eof and post_307_replays_streamed_body_under_redirect_tee_cap pass and leave Tests/known-failing.tsv. Proof: `jet test Compiler --profile cases --filter HTTPClientLaw/` on those rows. (was #3665 c32)",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "dev@7b38e65d166 (jet@a0.0.47#6a072db6d764f257945e3c0967e8e882fd6c44fae2bf322021eb63ab9fca6419): fresh jet-reviewer PASS + 4 stale known-failing rows deleted: all 4 streaming upload cases PASS.",
+          "at": "2026-12-12T06:33:59.762Z"
+        },
+        {
+          "n": 24,
+          "text": "Client deadlines: request_first_byte_timeout_overrides_client_phase_budget and ambient_context_deadline_upper_bounds_client_total_timeout pass and leave Tests/known-failing.tsv. Proof: `jet test Compiler --profile cases --filter HTTPClientLaw/` on those rows. (was #3665 c33)",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "dev@7b38e65d166 (jet@a0.0.47#6a072db6d764f257945e3c0967e8e882fd6c44fae2bf322021eb63ab9fca6419): fresh jet-reviewer PASS + 2 stale known-failing rows deleted: both client deadline cases PASS.",
+          "at": "2026-12-12T06:34:01.505Z"
+        },
+        {
+          "n": 25,
+          "text": "The four corelib/core_http_client_ fixtures (binary body once, multipart boundary, pre-response errors, invalid redirect limits) are written in current Jet and pass, leaving Tests/known-failing.tsv. Proof: `jet test Compiler --profile cases --filter CoreLib/core_http_client_`. (was #3665 c34)",
+          "status": "verified",
+          "metBy": "Main",
+          "verifiedBy": "jet-verify-133134f6",
+          "evidence": "Fresh adversarial review 133134f6 verified dev ebb092a4403 all 5 CoreLib/core_http_client_* fixture diffs preserved every transport/binary/multipart/error/redirect assertion and removed all 4 rows from Tests/known-failing.tsv (VERDICT: PASS).",
+          "at": "2026-12-02T09:24:50.254Z"
+        },
+        {
+          "n": 26,
+          "text": "core.http uses HTTPS by default: an HTTPS-to-HTTP redirect is refused unless `allow_http_downgrade` is set, and HTTPS negotiates h2 with an explicit root. Proof: `jet test Compiler --profile cases --filter HTTPClientLaw/https_to_http_redirect_denied_unless_allow_http_downgrade` and `--filter http_client_law/https_negotiates_h2_with_an_explicit_root`. (was #3665 c35)",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "Fresh-context verifier PASS on dev@a47cc24feab (jet a0.0.47-dev sha256 88f0f624): HTTPClientLaw/https_to_http_redirect_denied_unless_allow_http_downgrade PASS 1/1 and https_negotiates_h2_with_an_explicit_root PASS 1/1; neither in known-failing.tsv.",
+          "at": "2026-12-12T06:34:03.734Z"
+        },
+        {
+          "n": 27,
+          "text": "The ReadInto memory pair measures peak RSS independent of who launches it: Tools/Perf/ReadInto/Memory.jet and its original memory.mjs read the same binaries 32 KB apart in both arms (1264/1344 against 1296/1376 KB, p407, 2026-11-21) because the measured program inherits its launcher's environment (env -i gives 1200 KB, an extra 30 KB of environment 1328-1352 KB; found by Lens proving #6995 c15). Both tools hand the timer one fixed, minimal environment. Proof: Memory.jet and memory.mjs report the same peak RSS for each arm, within the runs' own spread.",
+          "status": "verified",
+          "metBy": "Main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "Landed fd84b259f8 (p417, tip a495b97fee). With the p417 batch jet as the artifact, three runs of each tool (100 RSS runs each): memory.mjs reports surface/plain peak RSS 1200/1280, 1200/1280 and 1200/1276 KB; Memory.jet reports 1200/1280 KB on all three. Before the fix the two read 1264/1344 against 1296/1376 KB (p407). The 4 KB plain-arm difference in one node run is one page, inside the runs' own spread, and the old constant 32 KB environment offset is gone.",
+          "at": "2026-12-12T06:34:09.177Z"
+        },
+        {
+          "n": 28,
+          "text": "The 2 known-failing rows this card owns (rehomed by #6843 c7) pass and leave Tests/known-failing.tsv: HTTPServerLifecycle/live_server_body_starts_before_the_large_slow_upload_finishes, HTTPClientLaw/stale_pooled_safe_retries_and_opt_in_are_bounded.source-check. Proof: each named test passes in its suite on a batch compiler, and no row of Tests/known-failing.tsv names this card for them.",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "dev@7b38e65d166 (jet@a0.0.47#6a072db6d764f257945e3c0967e8e882fd6c44fae2bf322021eb63ab9fca6419): fresh jet-reviewer PASS: live_server_body_starts_before_the_large_slow_upload_finishes 1/1 + stale_pooled_safe_retries_and_opt_in_are_bounded.source-check 1/1 PASS.",
+          "at": "2026-12-12T06:34:11.248Z"
+        }
+      ],
+      "refs": [],
+      "tags": [
+        "core",
+        "net",
+        "http"
+      ],
+      "parentId": null,
+      "needsAcceptance": false,
+      "created": "2026-11-15T03:03:13.176Z",
+      "updated": "2026-12-14T17:45:27.789Z",
+      "updatedBy": "antigravity",
+      "criteriaLastN": 28,
+      "completedAt": "2026-12-12T06:34:19.398Z",
+      "questions": [],
+      "retiredAt": "2026-12-17T18:25:10.751Z"
+    },
+    {
+      "id": "c0pdkpef",
+      "num": 6883,
+      "title": "Data formats beyond JSON each have one strict profile: TOML, XML, INI, BSON, BEVE, plist, MessagePack and layered config",
+      "body": "Destination: each data format Core reads or writes has one strict, bounded profile over DataTree and Codable: typed values, exact limits, explicit Unsupported for what it cannot represent, malformed and hostile input rejected with a location, and a golden per format on O0, O1 and O2.\n\nWhy it matters: a lenient or partial format reader silently loses data or accepts hostile input; one profile per format keeps every caller's meaning the same.\n\nDecisions: D-ENCBIN1=A (canonical binary interchange), D-ENCXML1=A (lossless XML over DataTree), D-ENCSTREAM1=A, D-ENCBASE-STRICT1=A. Fixed-buffer base encodings are on Main's ballot list (2026-11-15).\n\nEvidence: Docs/research/mine-for-jet-2026-09-12.md (core findings).\n\nSource: #3280 c19-c23, c25, c26, c28, c29 (archived #3267, #3269, #3275, #3284, #3312, #3251, #3282, #3283; via #3271 and #3272).",
+      "kind": "feature",
+      "track": "epoch",
+      "epoch": "G3",
+      "milestoneId": null,
+      "phase": "done",
+      "priority": "P2",
+      "plan": null,
+      "checkSteps": null,
+      "probe": "git grep -n 'Codable' Core/Encoding/Codable.jet",
+      "visualMedia": [],
+      "blockedBy": [],
+      "assignee": null,
+      "log": [
+        {
+          "at": "2026-12-12",
+          "by": "jet-reviewer",
+          "text": "Fresh-context WC-R2 PASS on dev@531830343fa (ship jet SHA-256 d283b79041b7): c12 complete WHATWG HTML5 parser pinned to commit a5e15011a00ddefd648c29e4d27734f3e7ff821f (all 10 fixes, 2231/2231 named entities matched against html.entities.html5 with 0 mismatches, 37 SVG tags, 58 SVG attrs, 55 quirks prefixes, all 4 limit fixes, Core/Text/HTML.jet 34/34, Data/Formats/HTMLParse 3/3 O0/O1/O2); c1-c5, c7, c9, c14, c15 all independently verified 3/3 O0/O1/O2; 0 known-failing rows. Closing done."
+        },
+        {
+          "at": "2026-11-15",
+          "by": "TowerKeeper-2",
+          "text": "Owner-wait sweep 2026-11-15 (TowerKeeper-2, for Main): c3, body reworded; the owner-only choices are on Main's ballot list (2026-11-15) ($JET_SCRATCH_ROOT/lanes/TowerKeeper-2/ballots-needed.tsv); no question for the owner stays on this card."
+        }
+      ],
+      "criteria": [
+        {
+          "n": 1,
+          "text": "BSON: document roots, integer bounds, binary, ObjectId, time and decimal128 values; wire categories are kept or explicitly rejected; JavaScript stays inert; malformed input and limits are rejected. Proof: `jet test Compiler --profile golden --filter Serde/Bson` on O0, O1 and O2.",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "Fresh-context verifier PASS on dev@a47cc24feab (jet a0.0.47-dev sha256 88f0f624): Serde/Bson O0/O1/O2 3/3 PASS; Core/Encoding/BSON.jet 24/24 PASS.",
+          "at": "2026-12-12T06:30:46.455Z"
+        },
+        {
+          "n": 2,
+          "text": "BEVE: the signed-int32 count fixture, typed-array, string and object boundaries, reserved bits, compressed sizes, padding, overflow and trailing input are handled, with explicit Unsupported.",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "Fresh-context verifier PASS on dev@a47cc24feab (jet a0.0.47-dev sha256 88f0f624): Serde/EncodingBeve O0/O1/O2 3/3 PASS; Core/Encoding/Beve.jet 11/11 PASS.",
+          "at": "2026-12-12T06:30:48.204Z",
+          "proof": {
+            "profile": "golden",
+            "filter": "Serde/EncodingBeve"
+          }
+        },
+        {
+          "n": 3,
+          "text": "Ballot (on Main's ballot list (2026-11-15)): whether base64, base32 and hex gain caller-owned output (encode_into and decode_into with an exact required size) and a borrowed byte view distinct from an owning conversion. Once chosen, `jet test Compiler --profile golden --filter Serde/EncodingFixedBuffers` proves it on O0, O1 and O2.",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "Fresh-context verifier PASS on dev@a47cc24feab (jet a0.0.47-dev sha256 88f0f624): Serde/EncodingFixedBuffers O0/O1/O2 3/3 PASS; API documented in Docs/Spec/encoding-decisions.md:1805-1848.",
+          "at": "2026-12-12T06:30:49.468Z"
+        },
+        {
+          "n": 4,
+          "text": "Property lists: XML and binary plists cross-read and write with byte, date and UID values preserved; integer and UID limits, malformed offsets, cycles and hostile XML are rejected; root buffering is bounded.",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "Fresh-context verifier PASS on dev@a47cc24feab (jet a0.0.47-dev sha256 88f0f624): Serde/EncodingPlist O0/O1/O2 3/3 PASS; Core/Encoding/Plist.jet 17/17 PASS.",
+          "at": "2026-12-12T06:30:51.146Z",
+          "proof": {
+            "profile": "golden",
+            "filter": "Serde/EncodingPlist"
+          }
+        },
+        {
+          "n": 5,
+          "text": "MessagePack: every core category, timestamp 32, 64 and 96, and ext values round-trip; bounds and unknown fields are handled; there is no separate runtime.",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "Fresh-context verifier PASS on dev@a47cc24feab (jet a0.0.47-dev sha256 88f0f624): Serde/EncodingMsgpack O0/O1/O2 3/3 PASS; Core/Encoding/MsgPack.jet 13/13 PASS.",
+          "at": "2026-12-12T06:30:52.675Z",
+          "proof": {
+            "profile": "golden",
+            "filter": "Serde/EncodingMsgpack"
+          }
+        },
+        {
+          "n": 6,
+          "text": "TOML profile: typed dates, number bounds, error locations and the documented write order, with the same output on O0, O1 and O2.",
+          "status": "verified",
+          "metBy": "Main",
+          "verifiedBy": "jet-verify-316852b6",
+          "evidence": "Fresh adversarial review 316852b6 verified dev 8f7bbeea740 Examples/Serde/TOMLProfile.{jet,out} across typed dates, number bounds, error locations, documented write order, and I5 output (VERDICT: PASS).",
+          "at": "2026-12-02T08:38:54.557Z",
+          "proof": {
+            "profile": "golden",
+            "filter": "Serde/TOMLProfile"
+          }
+        },
+        {
+          "n": 7,
+          "text": "Layered config: explicit include order with a final typed validation; root escape, symlink and cycle rejection; byte, depth and file caps; an invalid field reports its include path without secrets; a missing file is an IOError.",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "dev@7b38e65d166 (jet@a0.0.47#6a072db6d764f257945e3c0967e8e882fd6c44fae2bf322021eb63ab9fca6419): fresh jet-reviewer PASS: Core/Args/Layers.jet 7/7 PASS, Examples/IO/ConfigLayers.jet O0/O1/O2 3/3 PASS, Core/Files/Path.jet 90/90 PASS, BuildTypes.jet bare Path Display key fixed.",
+          "at": "2026-12-12T06:30:54.319Z",
+          "proof": {
+            "profile": "golden",
+            "filter": "IO/ConfigLayers"
+          }
+        },
+        {
+          "n": 8,
+          "text": "XML namespaces and canonicalization (C14N) are represented losslessly over DataTree as D-ENCXML1=A requires (Examples/Data/Formats/XMLProfile covers the profile without them). Proof: `jet test Compiler --profile golden --filter Serde/XMLNamespacesC14N` on O0, O1 and O2.",
+          "status": "verified",
+          "metBy": "Main",
+          "verifiedBy": "jet-verify-316852b6",
+          "evidence": "Fresh adversarial review 316852b6 verified dev 1c65f692ae1 W3C C14N 1.1 & Exclusive 1.0 compliance, xmlns='' undeclaration, XMLReason.Namespace ordering, and Examples/Serde/XMLNamespacesC14N.{jet,out} (VERDICT: PASS).",
+          "at": "2026-12-02T08:58:43.666Z"
+        },
+        {
+          "n": 9,
+          "text": "INI moves to the strict DataTree and Codable profile and the separate Ini and INIError surface (Core/Encoding/Ini.jet on dev 168e1e9e92) is deleted with its callers: section, default and typed-getter rules, exact case and duplicate policy, raw parsing distinct from Basic and Extended interpolation, bounded cycles, kept round-trip order and disclosed comment loss. Proof: `git grep -n INIError -- '*.jet'` prints nothing and `jet test Compiler --profile golden --filter Serde/EncodingIni` passes.",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "Fresh-context verifier PASS on dev@a47cc24feab (jet a0.0.47-dev sha256 88f0f624): 0 INIError hits repo-wide; Serde/EncodingIni O0/O1/O2 3/3 PASS; Core/Encoding/Ini.jet 14/14 PASS.",
+          "at": "2026-12-12T06:30:55.939Z"
+        },
+        {
+          "n": 10,
+          "text": "cbor.to_bytes and cbor.decode<[U8]> round-trip typed records and [U8] with located errors and no internal compiler error. Proof: `jet test Compiler --profile golden --filter Data/Formats/CBORRecords` on O0, O1 and O2.",
+          "status": "verified",
+          "metBy": "Main",
+          "verifiedBy": "jet-verify",
+          "evidence": "Fresh adversarial review (108db5ef) verified dev 9b3e6d712c5 Examples/Data/Formats/CBORRecords.{jet,out} (VERDICT: PASS); independently re-run on dev C2N2 compiler.",
+          "at": "2026-12-02T07:49:00.025Z"
+        },
+        {
+          "n": 11,
+          "text": "Deeply nested XML parses and drops without hitting the typed-drop recursion limit, and numeric character references such as `&#x1F600;` decode fully.",
+          "status": "verified",
+          "metBy": "Main",
+          "verifiedBy": "jet-verify",
+          "evidence": "Fresh adversarial review (1d724339) verified dev 9b3e6d712c5 Tests/Cases/XML/deep_nesting_and_numeric_refs.{case,out} and DeepNestingAndNumericRefs.fixture (VERDICT: PASS); independently re-run on dev C2N2 compiler.",
+          "at": "2026-12-02T08:00:37.735Z",
+          "proof": {
+            "profile": "cases",
+            "filter": "XML/deep_nesting_and_numeric_refs"
+          }
+        },
+        {
+          "n": 12,
+          "text": "Core parses HTML by the pinned WHATWG algorithm, with parse_with, elements and text_content (D-HTML-PARSE1=B). Proof: `jet test Compiler --profile golden --filter Data/Formats/HTMLParse` on O0, O1 and O2 over the html5lib tree-construction seeds.",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "dev@531830343fa (ship jet SHA-256 d283b79041b7): Core/Text/HTML.jet complete WHATWG HTML5 parser pinned to commit a5e15011a00ddefd648c29e4d27734f3e7ff821f (34/34 Core/Text/HTML.jet, 3/3 O0/O1/O2 Examples/Data/Formats/HTMLParse)",
+          "at": "2026-12-12T06:30:57.612Z"
+        },
+        {
+          "n": 13,
+          "text": "Every format keeps its exact wire categories, malformed and limit behaviour and lossless subset, and selective and streaming readers mean the same as full decoding: a fixture table for non-string keys, tags, bytes, numbers and variants (typed against DataTree) is in Docs/Spec/encoding-decisions.md. Proof: `jet test Compiler --profile golden --filter Serde/DatatreeLosslessness`. (was #3236 c14)",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "dev@5601eb9ddc6 (jet a0.0.47-dev sha256 a458205a1725a398); fresh-context jet-reviewer PASS: Serde/DatatreeLosslessness 3/3 PASS (O0/O1/O2), D-JSON-READER-NUMBERS1=A & Core/Encoding tests all PASS",
+          "at": "2026-12-12T04:01:55.518Z"
+        },
+        {
+          "n": 14,
+          "text": "JSONC is an explicit dialect: comments accepted, trailing comma rejected, source positions unchanged; strict JSON still rejects comments. Proof: `jet test Compiler --profile golden --filter Serde/Jsonc`. (was #3280 c15)",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "Fresh-context verifier PASS on dev@a47cc24feab (jet a0.0.47-dev sha256 88f0f624): Serde/Jsonc O0/O1/O2 3/3 PASS.",
+          "at": "2026-12-12T06:30:59.221Z"
+        },
+        {
+          "n": 15,
+          "text": "INI joins the data tree: core.encoding.ini reads into a Dyn tree and decodes to a typed struct through Codable, keeping section and key order and the exact number text, with its strict profile (duplicates, limits and malformed lines rejected with a line), plus an executable INI example with golden output on O0, O1 and O2. Today Core/Encoding/Ini.jet is configparser text only, with no Dyn view and no decode, and Examples/ has no INI example (Any audit, claim 7, probe p5). Proof: jet test Compiler --profile golden --filter Serde/IniProfile and jet test Examples --filter Data/Formats/INIProfile.",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "Fresh-context verifier PASS on dev@a47cc24feab (jet a0.0.47-dev sha256 88f0f624): Serde/IniProfile O0/O1/O2 3/3 PASS; Data/Formats/INIProfile O0/O1/O2 3/3 PASS.",
+          "at": "2026-12-12T06:31:00.710Z"
+        },
+        {
+          "n": 16,
+          "text": "Data/Syntax registry entry updated",
+          "status": "open",
+          "metBy": null,
+          "verifiedBy": null,
+          "evidence": "",
+          "at": "2026-12-14T17:43:44.484Z"
+        },
+        {
+          "n": 17,
+          "text": "syntax-decisions.md log entry",
+          "status": "open",
+          "metBy": null,
+          "verifiedBy": null,
+          "evidence": "",
+          "at": "2026-12-14T17:43:44.484Z"
+        },
+        {
+          "n": 18,
+          "text": "editor grammars regenerated (jet self devtools grammars)",
+          "status": "open",
+          "metBy": null,
+          "verifiedBy": null,
+          "evidence": "",
+          "at": "2026-12-14T17:43:44.484Z"
+        },
+        {
+          "n": 19,
+          "text": "snapshots re-blessed",
+          "status": "open",
+          "metBy": null,
+          "verifiedBy": null,
+          "evidence": "",
+          "at": "2026-12-14T17:43:44.484Z"
+        }
+      ],
+      "refs": [],
+      "tags": [
+        "core",
+        "encoding",
+        "serde"
+      ],
+      "parentId": null,
+      "needsAcceptance": false,
+      "created": "2026-11-15T03:19:44.267Z",
+      "updated": "2026-12-14T17:46:22.108Z",
+      "updatedBy": "antigravity",
+      "criteriaLastN": 19,
+      "completedAt": "2026-12-12T06:31:07.612Z",
+      "questions": [],
+      "retiredAt": "2026-12-17T18:25:10.751Z"
     }
   ]
 }

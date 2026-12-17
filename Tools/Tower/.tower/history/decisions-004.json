@@ -25585,6 +25585,1163 @@
       "outcome": "A",
       "ratifiedAt": "2026-12-07",
       "retiredAt": "2026-12-16T14:28:26.067Z"
+    },
+    {
+      "id": "D-PQ-TLS-SURFACE1",
+      "cardId": "c0ejfsdq",
+      "group": "api",
+      "title": "Hybrid post-quantum key exchange in Jet's TLS",
+      "situation": "TLS protects every HTTPS connection a Jet program makes or serves. Traffic recorded today could be decrypted later by a large quantum computer, because Jet's TLS offers only classical key exchange. Chrome, Firefox and Cloudflare already default to a hybrid exchange that resists this attack. Your June ruling said to ship classical only for now, and to approve any new ML-KEM code yourself. This vote decides whether Jet builds the hybrid exchange, whether it is on by default, and what a connection reports. We recommend building it, turning it on by default once the interop test battery passes, and reporting both the tier and the exact exchange.",
+      "gist": "Should Jet's TLS add hybrid post-quantum key exchange, on by default, and report which exchange each connection used?",
+      "lesson": "Key exchange is how two machines agree on a secret. A hybrid exchange mixes a classical method with the post-quantum ML-KEM, so traffic recorded today stays safe later. You choose only a protection tier; audits see the exact algorithm.",
+      "explainer": "",
+      "story": "Mei runs a clinic portal on Jet. Patient records cross the network every day, and someone could record that traffic now and decrypt it in ten years. She wants protection without learning algorithm names, and an audit log that shows what each connection used.",
+      "inWild": "Go 1.24: X25519MLKEM768 is on by default; GODEBUG=tlsmlkem=0 turns it off.\nhttps://go.dev/doc/go1.24\nChrome, Firefox and Cloudflare already use the hybrid exchange by default.",
+      "detail": "A and B amend D-PQCRYPTO1=A (2026-06-28), which said to ship classical only and called post-quantum work far-horizon. Choosing A or B is also the owner approval that ruling requires for new ML-KEM code. Jet writes ML-KEM itself, so no outside library is added (invariant I6). The ruling also named a post-quantum-only tier; it is not added here and needs its own ballot. C keeps that ruling unchanged.\n\nA keeps D-TLS1=A (2026-07-05): Jet-written crypto becomes a default only after an explicit security gate. Here the gate is an interop test battery against rustls and OpenSSL, with hybrid-only, classical-only and forced-retry test servers. Until it passes, the hybrid tier ships available but not default, exactly as in B.\n\nShape: an opaque tier enum, CryptoTier, because #Hybrid is not a registered marker. Client and server configs take tier: CryptoTier{.Hybrid}, and .Classic is the off switch. TLSPeerIdentity gains a read-only tier and the exact key-exchange name beside its existing cipher_suite String. D-PQCRYPTO1 asks for tiers rather than raw algorithm names; that is read as applying to what users choose, not to what a connection reports.\n\nThe client sends both the X25519MLKEM768 and the classical X25519 key share, so a classical-only server needs no extra round trip. The first message grows about 1.2 KB, which can split it across two packets. One policy_groups(tier) replaces the duplicate group lists in Core/Net/TLS.jet line 1531 and Core/Net/DTLS.jet line 987. DTLS 1.2 stays classical, because the hybrid groups are defined only for TLS 1.3.\n\nML-KEM follows FIPS 203 in a private Core part, like Core/Crypto/LMS.jet, with constant-time code and the standard test vectors on every tier.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Hybrid by default",
+          "detail": "Jet builds the hybrid exchange and turns it on by default for clients and servers once the interop test battery passes. A .Classic setting is the off switch. Each connection reports its tier and the exact exchange it used.",
+          "technical": "CryptoTier{.Classic, .Hybrid} on client and server configs, default .Hybrid after the D-TLS1 gate. X25519MLKEM768 plus an X25519 share in ClientHello. TLSPeerIdentity gains tier and key_exchange.",
+          "code": "^conn: tls.client(tcp, server_name: \"shop.example\")!\npeer: conn.peer_identity()\nprint(\"{peer.tier} {peer.key_exchange}\")   // Hybrid X25519MLKEM768\ncfg: tls.ClientConfig{tier: .Classic}   // off switch"
+        },
+        {
+          "key": "B",
+          "name": "Hybrid on request",
+          "detail": "Jet builds the hybrid exchange but leaves it off by default, so a program opts in with .Hybrid. Connections report tier and exchange as in A. Nothing changes for programs that do nothing.",
+          "technical": "Same types as A, with tier defaulting to .Classic. The D-TLS1 gate is not needed for the default, because the default stays classical.",
+          "code": "cfg: tls.ClientConfig{tier: .Hybrid}\n^conn: tls.client(tcp, server_name: \"shop.example\", config: cfg)!"
+        },
+        {
+          "key": "C",
+          "name": "Not now",
+          "detail": "Jet keeps classical key exchange only, as the June ruling says. No new cryptographic code is added, and recorded traffic stays exposed to a future quantum computer.",
+          "technical": "No change: policy_groups stays x25519, P-256 and P-384.",
+          "code": "// unchanged: classical groups only\n^conn: tls.client(tcp, server_name: \"shop.example\")!"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Go",
+          "note": "Go 1.24 enables X25519MLKEM768 by default when CurvePreferences is unset. See https://go.dev/doc/go1.24.",
+          "code": "cfg.CurvePreferences = []tls.CurveID{tls.X25519} // classical only"
+        },
+        {
+          "lang": "Cloudflare",
+          "note": "Cloudflare serves hybrid post-quantum key agreement by default. See https://blog.cloudflare.com/pq-2024/.",
+          "code": "key_share: X25519MLKEM768, X25519"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "Browsers already send hybrid by default, so A protects Jet traffic with no setting. The default flips only after the interop battery passes, keeping your HTTPS gate.",
+        "gains": [
+          "Safe against record-now, decrypt-later attacks by default.",
+          "Audits see the exact exchange each connection used."
+        ],
+        "losses": [
+          {
+            "loss": "A larger first message may trip old network boxes.",
+            "mitigation": "The .Classic setting turns it off; the client also sends a classical share."
+          },
+          {
+            "loss": "New cryptographic code joins Core.",
+            "mitigation": "Constant-time code, standard vectors on every tier, interop tests against established stacks."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B leaves most programs exposed, since few will ask."
+          },
+          {
+            "key": "C",
+            "reason": "C leaves traffic readable later and Jet behind every major browser."
+          }
+        ],
+        "tradeoff": "A slightly bigger handshake buys protection for traffic recorded today."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude Opus. Adversarial model family: Claude Opus. Fresh agent: opus-rev-g3-ballot-jsons-cd. The review found the detail tied ML-KEM approval to the dependency invariant and silently dropped the ruling's post-quantum-only tier. Both are now stated plainly, and the DTLS reason now says hybrid groups exist only for TLS 1.3."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should Jet's TLS add hybrid post-quantum key exchange, on by default, and report which exchange each connection used?",
+        "lesson": "Key exchange is how two machines agree on a secret. A hybrid exchange mixes a classical method with the post-quantum ML-KEM, so traffic recorded today stays safe later. You choose only a protection tier; audits see the exact algorithm.",
+        "trio": {
+          "current": {
+            "note": "Jet offers only classical key exchange. A connection reports its cipher suite but not its key exchange.",
+            "code": "^conn: tls.client(tcp, server_name: \"shop.example\")!\npeer: conn.peer_identity()\nprint(peer.cipher_suite)   // no key exchange shown\n// offered groups: x25519, P-256, P-384"
+          },
+          "wild": {
+            "lang": "Go",
+            "note": "Go 1.24 made the hybrid exchange the default, with one off setting: https://go.dev/doc/go1.24.",
+            "code": "cfg := &tls.Config{} // X25519MLKEM768 on by default\n// classical only:\ncfg.CurvePreferences = []tls.CurveID{tls.X25519}"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Hybrid by default",
+            "gist": "Build it, on by default once interop tests pass.",
+            "gains": [
+              "Recorded traffic stays safe against future quantum attacks.",
+              "Matches what major browsers already send."
+            ],
+            "losses": [
+              "The first message grows about 1.2 KB.",
+              "Some old network boxes may drop the bigger message."
+            ],
+            "proposed": {
+              "code": "// Before: classical only\n// After (proposed): hybrid by default\n^conn: tls.client(tcp, server_name: \"shop.example\")!\npeer: conn.peer_identity()\nprint(\"{peer.tier} {peer.key_exchange}\")   // Hybrid X25519MLKEM768\ncfg: tls.ClientConfig{tier: .Classic}   // off switch"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Hybrid on request",
+            "gist": "Build it, but leave it off until a program asks.",
+            "gains": [
+              "Nothing changes for programs that do nothing."
+            ],
+            "losses": [
+              "Most programs stay exposed to record-now, decrypt-later attacks."
+            ],
+            "proposed": {
+              "code": "cfg: tls.ClientConfig{tier: .Hybrid}\n^conn: tls.client(tcp, server_name: \"shop.example\", config: cfg)!"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Not now",
+            "gist": "Keep classical only, as the June ruling says.",
+            "gains": [
+              "No new cryptographic code to audit."
+            ],
+            "losses": [
+              "Traffic recorded today could be read later."
+            ],
+            "proposed": {
+              "code": "// unchanged: classical groups only\n^conn: tls.client(tcp, server_name: \"shop.example\")!"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Browsers already send hybrid by default, so A protects Jet traffic with no setting. The default flips only after the interop battery passes, keeping your HTTPS gate.",
+          "gains": [
+            "Safe against record-now, decrypt-later attacks by default.",
+            "Audits see the exact exchange each connection used."
+          ],
+          "losses": [
+            {
+              "loss": "A larger first message may trip old network boxes.",
+              "mitigation": "The .Classic setting turns it off; the client also sends a classical share."
+            },
+            {
+              "loss": "New cryptographic code joins Core.",
+              "mitigation": "Constant-time code, standard vectors on every tier, interop tests against established stacks."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B leaves most programs exposed, since few will ask."
+            },
+            {
+              "key": "C",
+              "reason": "C leaves traffic readable later and Jet behind every major browser."
+            }
+          ],
+          "tradeoff": "A slightly bigger handshake buys protection for traffic recorded today."
+        }
+      },
+      "draftedBy": "antigravity",
+      "reviewedBy": "opus-rev-g3-ballot-jsons-cd",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-12-14T17:45:22.416Z",
+      "outcome": "A",
+      "comment": "Hybrid PQ TLS key exchange on by default once interop passes, .Classic opt-out, negotiated tier reporting.",
+      "ratifiedAt": "2026-12-14",
+      "retiredAt": "2026-12-17T18:25:10.751Z"
+    },
+    {
+      "id": "D-JSON-READER-NUMBERS1",
+      "cardId": "c0pdkpef",
+      "group": "other",
+      "title": "Lossless JSON numbers: which stream writers accept their spelling?",
+      "situation": "JSON numbers must keep their spelling when read, but the public stream reader currently turns 1.50 into Float(1.5). It also refuses 1e400, although whole-value parsing accepts it exactly. This matters to programs filtering data without changing its numbers. The reader repair is already required; this ballot chooses what writers accept afterward. We recommend A: ordinary JSON writes validated number spellings, while canonical JSON and CBOR remain strict. Four independent questions below settle error parity, XML lexical evidence, TOML integer range and the proof required by the card.",
+      "gist": "After readers preserve JSON numbers, which writers should accept their spelling?",
+      "lesson": "Keeping a number's spelling, keeping its mathematical value and rounding it into a Float are different promises.",
+      "explainer": "All options repair JSON and JSONL readers to emit validated `Number(text)` events, including small integers.\n\nMain writer choice: A writes validated `Number` tokens in ordinary JSON only; B keeps event writers strict; C converts across canonical JSON and CBOR too.\n\nQ2–Q5 choices (A recommended on each): Q2 sets exact fault parity; Q3 keeps text/byte XML carriers matched per mode. Q4 keeps wide TOML numbers until typed decode; Q5 keeps the full multi-format proof.",
+      "story": "Priya filters a log containing order id 18446744073709551617 and price 1.50. Converting the id to binary64 loses a unit; converting the price loses its spelling. A preserves both number tokens through an ordinary JSON pipe. It does not preserve whitespace or string escape spelling. Canonical JSON or CBOR output still needs an explicit numeric conversion or a different writer policy.",
+      "inWild": "Go's Decoder.UseNumber retains json.Number text, and its encoder validates that text before writing it. Go also has a compatibility exception for an empty Number, which Jet should not copy.\n\nserde_json's arbitrary_precision feature stores Number as a String. Its current source documents positive-exponent normalization: 1e140 becomes 1e+140. Arbitrary precision therefore does not promise identical spelling.\n\nsimdjson exposes raw_json_token as a borrowed string_view for callers needing numbers beyond its usual machine types. Its buffer lifetime and validation obligations differ from Jet's owned, validated event.\n\nRFC 8259 section 6 permits implementation range and precision limits. It does not require lexical preservation; Jet's ratified rule supplies that stronger promise.\n\nThese are inspected primary-source comparisons, not locally executed foreign-language probes. URLs and precise qualifications are in the audit.",
+      "detail": "AUTHORITY AND ANSWER FORMAT\n\nD-DATATREE-RULES1 is ratified A. Docs/Spec/encoding-decisions.md:216–219 requires Number(String) to retain parsed JSON spelling and the incremental reader to expose that lexical event. Typed decoding converts at its destination boundary. The old split-by-printable-Float option contradicts that baseline and has been removed, not offered as an equivalent implementation.\n\nAnswer independently: main A/B/C; Q2 A/B; Q3 A/B; Q4 A/B; Q5 A/B. Recommended: main A, Q2 A, Q3 A, Q4 A, Q5 A. No answer is inferred from another. A posting must preserve these five questions and record five explicit outcomes. They concern the same #6883 c13 losslessness proof, not five unrelated features.\n\nCURRENT CODE AND EXECUTED EVIDENCE\n\nIn repository source (`dev` tree), `Core/Encoding/JSON.jet:339-361` constructs both public readers through Stream.json_reader. Stream.jet:599–637 converts ordinary reader numbers to Int or Float; the typed path instead retains their String. Stream.jet:703 also has an untyped small-integer fast path. Remove both numeric coercion paths, not just Float.parse. JSONL.jet:105–111 similarly selects untyped record parsing.\n\nNarrow b19 probes confirmed public reader events Int(2), Float(1.5), then refusal at 1e400. json.events(json.parse(...)) instead returned Number for 2, 1.50, 1e400, -0 and 18446744073709551617. Whole-value JSON re-emitted 1.50 unchanged. Existing JSONNumberEvents writer probes passed, confirming today's Number refusal. These results describe the current binary, not the pending patch.\n\nThe draft used 18446744073709551616 as a rounding example. That power of two is exactly representable in binary64; the adjacent integer 18446744073709551617 is not. Both Float.parse calls re-encoded as 1.8446744073709552e19. Changed spelling alone is not proof of changed mathematical value. Likewise, 1.50 is exactly representable as 1.5; an exact-value conversion must not call it inexact merely because its spelling changes.\n\nJSON.jet:700–710 projects existing Dyn.Int and Dyn.Float to their corresponding events and Dyn.Number to Number. The new reader rule covers parsed JSON numbers, not every programmatically constructed tree or CBOR number. Keep those distinctions. No new DataEvent.exact or rounded API is needed: use existing checked typed decoding or Float parsing at an explicit consumer boundary.\n\nWRITER CHOICES AND THEIR AUTHORITY\n\nStream.jet:1504 rejects Number in ordinary JSON; CBORStream.jet:575–577 rejects it to avoid implicit rounding. JSONNumberEvents exercises ordinary JSON, canonical JSON and CBOR refusals. Whole-value JSON.jet writes Number text directly; it is not evidence that caller-built text has already been grammar-checked.\n\nWhole-value canonical JSON converts integer spellings only when their value is exactly representable in binary64. Other number spellings undergo finite binary64 conversion and may round. Whole-value CBOR tries checked Int conversion before Float conversion and chooses its preferred float width. Executed CBOR output for 1.50 used float16, not float64. A wide integer used bignum tag 2. Thus 'every fraction becomes a float64 wire value' was false.\n\nC is an explicit writer-policy expansion, not a consequence already ratified by the reader rule. D-ENCSTREAM-SURFACE1=A rejects streaming bignums; the later CBOR surface law also requires one engine and mapping across modes. Selecting C must reconcile those statements, supported tags, reader/writer closure and limits in the decision log. It must not let Number bypass an Int restriction for the same value. A/B do not claim those existing CBOR discrepancies are solved.\n\nQ2 — DO FULL AND STREAM READS REPORT THE SAME FAULT?\n\nA, recommended: identical input, effective limits and complete consumption produce the same first wire failure after the ratified format-to-EncodingError projection. Compare kind, byte position, available line/column, path and reason. Share reason construction and path semantics; wording can evolve in both routes together. A stream may have yielded a valid prefix before failing; full parsing must not return a partial tree. Source I/O errors have no in-memory parse counterpart.\n\nB: allow different human wording and path syntax, but require the same fault category and source position. Normalize paths to the same structural location for comparison; do not discard them. This costs weaker diagnostic consistency and requires an explicit c13 interpretation/amendment. It cannot override CBOR's or XML's already-ratified field-by-field error projection. Neither option makes distinct configured resource ceilings pretend to be the same limit.\n\nQ3 — MUST XML RAW TEXT AND RAW BYTES LOOK IDENTICAL?\n\nA, recommended: keep D-ENCXML1=A's one XMLLexical schema with its text and byte lexical carriers. Compare like input modes: reader bytes against parse_bytes, with matching encoding, BOM and policies. Compare text parsing through decoded semantics and its own String roundtrip, not raw-object equality against byte input. Preserve all attribute parts, references, namespace order and token evidence. Fold/unfold remains deep-equal, including evidence, within the same representation.\n\nB: explicitly amend D-ENCXML1 so every parse uses one byte-only lexical carrier; delete raw_text and migrate every parser, event, renderer, snapshot and consumer together. Text input records its UTF-8 encoding, not hypothetical original file bytes. This removes cross-mode carrier differences but expands retained Array<Int> evidence and requires a schema cutover. Charge that representation before retention. No parallel old schema, lossy normalization or compatibility alias remains.\n\nQ4 — MUST TOML REJECT INTEGERS OUTSIDE SIGNED 64 BITS?\n\nA, recommended: retain exact wide Number values in the tree; bounded typed destinations reject out-of-range values at decoding. TOML 1.0 says signed 64-bit integers SHOULD be handled losslessly and requires an error when a value cannot be represented losslessly. It does not impose an unconditional maximum on a wider exact representation. A signed-64-bit cutoff is therefore a separate profile choice. This choice promises numeric value preservation, not preservation of TOML base prefixes or underscores.\n\nB: choose a stricter signed-64-bit Jet TOML profile. Check positive and negative boundaries in every parse, duplicate-permitting parse, typed route and encoder; reject wider integer values before producing a tree or wire output. Update the documented profile and affected assertions together. The benefit is a simple common-width contract; the cost is rejecting currently representable data. This is a public policy change, not a necessary standards-conformance fix.\n\nQ5 — WHAT EVIDENCE MAY CLOSE c13?\n\nA, recommended: retain c13's full scope. Extend Serde/DatatreeLosslessness with each format's actual categories, a representative malformed/truncated input where its grammar can reject one, and an applicable resource limit. State explicitly when a category or limit is absent; do not invent a public knob. Add successful and failing parity rows for every public streaming/selective route, including JSONL, CSV and XML, not only JSON and CBOR. Numeric cases cannot be omitted from JSON parity.\n\nB: explicitly amend c13 to allow the golden category/parity matrix plus named, executed format-module suites for malformed and limit coverage. Publish the exact coverage mapping and commands; missing module coverage still blocks closure. This keeps the golden smaller, but the owner must inspect multiple evidence sources. The pending handoff's assertion that other tests already suffice is not that proof. Neither choice accepts 'after build' as a passing result.\n\nIMPLEMENTATION AND CUTOVER\n\nAll options remove typed_numbers and the untyped integer fast path, retaining validated numeric token storage with allocation accounting. Migrate every internal caller, including Core/Files/Data.jet, public JSON/JSONL readers, duplicate-permitting reads, examples, doctests and event goldens together. Preserve programmatic Int/Float events. Replace changed writer-refusal assertions according to the selected writer policy; retain invalid-token, canonical and CBOR refusal coverage wherever it still applies.\n\nThe supplied 6883-h patch is pending evidence, not an executed c13 proof. Its JSON parity input deliberately has no numbers, its stop helper omits path/reason, and its XML comparison keeps only an outline. Those rows cannot establish the stronger properties discussed here. Implement the selected questions, expand their real boundary cases, build once through the main integration lane, and run the named focused proof before claiming c13 met.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Preserve tokens in ordinary JSON output",
+          "detail": "Ordinary JSON writers accept a validated Number spelling unchanged. Canonical JSON and CBOR stream writers keep their current refusal. A JSON pipe preserves its numeric tokens without implicitly choosing another format's numeric conversion policy. JSONL's whole-record JSON output follows the same token-validation law.",
+          "technical": "Share one JSON number-grammar validator across readers and accepted writer paths. Require exactly one token, with no whitespace, leading plus, invalid leading zero, NaN, Infinity or empty text. Validate before accepting the event or emitting its prefix. Charge token, total-output and retained allocation limits. Ordinary JSON write_tree follows this rule; canonical write_tree does not bypass refusal. No mode flag or compatibility path is added.",
+          "code": "// Proposed ordinary JSON pipe:\n// [2,1.50,1e400,-0] -> [2,1.50,1e400,-0]\nloop event in reader { writer.write(event)! }\n// Proposed canonical JSON / CBOR: Number still refused.\n// Whitespace and string escape spelling are not preserved."
+        },
+        {
+          "key": "B",
+          "name": "Keep event writers strict",
+          "detail": "Readers retain every number spelling, but JSON/CBOR event writers still refuse Number. Programs choose existing checked numeric conversions explicitly before writing Int or Float. This adds no conversion API or hidden rounding, but even a simple JSON event pipe stops on its first number.",
+          "technical": "Keep one canonical reader representation and current event-writer restrictions. JSONL remains a whole-record tree writer, not a DataEvent writer. Typed conversion may reject range or precision according to its existing contract; Float conversion may round. Check its result locally and construct the chosen event explicitly. Do not add exact()/rounded() aliases, a reader flag, or a special write_tree bypass. Whole-value JSON output remains available, at the cost of retaining a tree.",
+          "code": "// Proposed reader output:\n// [2,1.50,1e400] -> Number(\"2\"), Number(\"1.50\"), Number(\"1e400\")\n// JSON/CBOR event writers refuse these Number events.\n// JSONL remains a whole-record writer.\n// Existing typed decoding or Float parsing is an explicit caller decision."
+        },
+        {
+          "key": "C",
+          "name": "Unify whole-value and stream numeric output",
+          "detail": "Accept Number in every writer using that format's whole-value numeric conversion. Ordinary JSON preserves tokens; canonical JSON and CBOR may change spelling or round. This is useful for format conversion, but explicitly broadens the stream contract and may expand CBOR's supported subset.",
+          "technical": "Share validated conversion and encoding routines, not copied algorithms. Canonical JSON preserves its finite/exact-integer restrictions; fractional and exponent forms use its existing binary64 semantics. CBOR tries checked Int then finite Float and uses preferred widths. Reconcile bignum support for direct Int, converted Number, readers and writers together. Amend the conflicting stream subset explicitly and enforce bounded tag payloads. Keep no alternate strict writer, legacy flag or special Number bypass.",
+          "code": "// Proposed Number(\"1.50\"):\n// ordinary JSON -> 1.50\n// canonical JSON -> 1.5\n// CBOR -> preferred encoding of numeric 1.5\n// Number(\"1e400\"): ordinary JSON accepts; finite-only conversions refuse."
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Go encoding/json",
+          "note": "UseNumber and validated Number output support A's ordinary JSON design. Go's empty-Number-to-zero compatibility exception is unsuitable for Jet's greenfield cutover.",
+          "code": "dec.UseNumber()\n// Number text is validated before encoding.\n// Jet proposal: empty text rejects; never silently means zero."
+        },
+        {
+          "lang": "Rust serde_json",
+          "note": "arbitrary_precision stores a textual Number, but current source documents 1e140 becoming 1e+140. Exact numeric storage is not automatically exact token spelling.",
+          "code": "// Documentation/source comparison, not a local Rust run:\n// arbitrary_precision Number uses String storage.\n// Positive exponent spelling may be normalized."
+        },
+        {
+          "lang": "C++ simdjson",
+          "note": "raw_json_token provides a borrowed view for custom numeric handling beyond machine types. Jet's retained event must instead own its lifetime and enforce its validation and allocation law.",
+          "code": "// Documentation comparison, not a local C++ run:\nstd::string_view token = obj[\"value\"].raw_json_token();"
+        },
+        {
+          "lang": "RFC 8259 section 6",
+          "note": "The standard permits range and precision limits and identifies large magnitudes as interoperability risks. Jet's exact-token requirement is an additional owner decision.",
+          "code": "// Valid JSON grammar does not imply binary64 representability:\n// 1e400\n// 18446744073709551617"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "rec": "A",
+        "why": "A makes ordinary JSON pipes preserve numeric tokens without introducing implicit cross-format conversion. The reader baseline applies equally to B and C; it is not a special argument for A. Independently recommend Q2 A, Q3 A, Q4 A and Q5 A.",
+        "gains": [
+          "Ordinary JSON pipes preserve every valid numeric token, including wide integers and huge exponents.",
+          "No new conversion API, reader mode or hidden Float conversion.",
+          "Canonical JSON and CBOR policy changes are not bundled into the reader repair."
+        ],
+        "losses": [
+          {
+            "loss": "Numeric event consumers change, and token storage needs validation.",
+            "mitigation": "Reuse validated buffers inside allocation limits and migrate writer-refusal and consumer tests together."
+          },
+          {
+            "loss": "Canonical JSON and CBOR pipes still need explicit numeric conversion.",
+            "mitigation": "Use existing checked conversions, or choose C with its stated rounding and subset amendment."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "It has the smallest writer change and strongest refusal boundary, but a plain JSON pipe stops on every number unless its caller converts or retains a tree."
+          },
+          {
+            "key": "C",
+            "reason": "It gives broader whole-value parity, but introduces writer-triggered rounding and requires a genuine CBOR subset reconciliation. Those costs are not required by the lexical reader rule."
+          }
+        ],
+        "tradeoff": "A accepts validated lexical output for ordinary JSON while leaving explicit conversion work at canonical and cross-format boundaries."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: ReviewCopiesPolicy. Removed the ratification-breaking split, duplicate conversion APIs, false precision claims and unapproved writer expansion; added the ordinary-JSON-only option and independent Q2–Q5 choices. Checked Tower, code, specifications and primary prior art, executed narrow Jet probes, and kept pending golden evidence separate from observed behavior."
+      },
+      "checkInstructions": "Run the read-only ballot gate. Read the adjacent audit for the precise probe commands, outcomes and primary sources; the pending losslessness golden has not been run by this reviewer.\n\nImplementation acceptance: compare parsed JSON events and reader events for small integers, 1.50, 0.1, 1e2, 1E+2, -0, -0.0, 18446744073709551617, 1e400 and 1e-4000. Split tokens at every boundary. Exercise duplicate-permitting, JSONL and selective routes to complete consumption. Preserve typed destination conversion behavior; never confuse spelling equality with mathematical exactness.\n\nFor A, test valid spelling retention and caller-built invalid tokens, item/total/allocation boundaries, sticky terminal errors, and no output for a rejected event. Earlier accepted bytes may already be visible. Verify canonical JSON and CBOR still refuse Number, and migrate affected examples and assertions without weakening their coverage. For C, additionally prove conversion parity, bignum closure and the explicit subset amendment.\n\nRecord independent Q2–Q5 outcomes. Match byte input, effective format limits and error projections before comparing routes. Test XML attributes/references and supported encodings, TOML signed boundaries and wide values, and every format's named malformed/limit evidence. Run only the focused Serde/DatatreeLosslessness proof and directly affected module/caller cases after integration.",
+      "surface": {
+        "gist": "Which stream writers should accept the number spellings that JSON readers must preserve?",
+        "lesson": "Token spelling, exact mathematical value, and rounded Float differ. Main vote picks writers; Q2–Q5 independently settle fault parity, XML carriers, wide TOML integers, and proof scope.",
+        "trio": {
+          "current": {
+            "note": "Public JSON stream reader coerces numbers to Int or Float, while whole-value events keep spelling.",
+            "code": "// json.reader: Int(2), Float(1.5); 1e400 fails\n// parsed-tree events: Number(\"2\"), Number(\"1.50\"), Number(\"1e400\")\n// JSON/CBOR stream writers refuse Number today."
+          },
+          "wild": {
+            "lang": "Go encoding/json",
+            "note": "UseNumber preserves text and re-validates on write (skipping Go empty-string zero fallback).",
+            "code": "dec.UseNumber()\n// Number(\"1.50\") validates and emits as 1.50."
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Preserve ordinary JSON tokens",
+            "gist": "Ordinary JSON writers emit validated Number tokens; canonical JSON and CBOR stay strict.",
+            "gains": [
+              "Streaming JSON pipes keep exact numbers",
+              "Shares reader validator without new API"
+            ],
+            "losses": [
+              "Canonical and CBOR pipes still convert",
+              "Token validation and memory checks stay"
+            ],
+            "proposed": {
+              "code": "loop event in reader { writer.write(event)! }\n// [2,1.50,1e400,-0] -> [2,1.50,1e400,-0]\n// Canonical JSON and CBOR writers still refuse Number."
+            }
+          },
+          {
+            "key": "B",
+            "name": "Keep event writers strict",
+            "gist": "Readers preserve spelling, but all event writers still reject Number.",
+            "gains": [
+              "Zero writer expansion or silent rounding"
+            ],
+            "losses": [
+              "Ordinary JSON stream pipes fail on numbers"
+            ],
+            "proposed": {
+              "code": "// Number(\"1.50\") -> writer refusal\n// Caller converts to Int or Float explicitly first."
+            }
+          },
+          {
+            "key": "C",
+            "name": "Unify numeric writer conversion",
+            "gist": "Every writer accepts Number using its whole-value conversion rule and subset amendment.",
+            "gains": [
+              "Whole-value and stream writer parity"
+            ],
+            "losses": [
+              "Canonical and CBOR writes can round",
+              "Requires CBOR subset reconciliation"
+            ],
+            "proposed": {
+              "code": "// Number(\"1.50\") -> JSON 1.50; canonical 1.5\n// CBOR uses checked Int then preferred float encoding."
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Recommend A (ordinary JSON tokens) plus A on Q2–Q5: full fault parity, mode-matched XML carriers, wide TOML numbers, and full proof.",
+          "gains": [
+            "Ordinary JSON pipes keep numeric tokens without hidden rounding"
+          ],
+          "losses": [
+            {
+              "loss": "Canonical JSON and CBOR pipes still need explicit conversion.",
+              "mitigation": "Use existing checked conversions, or pick C with its stated rounding cost."
+            },
+            {
+              "loss": "Caller-crafted Number text needs validation and memory budgets.",
+              "mitigation": "Share the reader grammar check before prefix emission within active item bounds."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "Strict, but breaks ordinary streaming JSON pipes."
+            },
+            {
+              "key": "C",
+              "reason": "Broader parity adds writer rounding and CBOR subset churn."
+            }
+          ],
+          "tradeoff": "Preserve validated number spellings in ordinary JSON streams while keeping canonical/binary conversions explicit."
+        }
+      },
+      "designAway": [
+        {
+          "loss": "All options retain a String for every parsed JSON number and change event consumers.",
+          "attempts": [
+            "Reuse the owned validated token buffer rather than parsing and copying it again.",
+            "Remove the untyped small-integer path and typed_numbers flag completely.",
+            "Migrate every caller and mutable event assertion in one cutover."
+          ],
+          "resolution": "Retained token memory is a real cost and must stay inside item/allocation budgets. Typed decoding remains the ordinary destination-conversion path."
+        },
+        {
+          "loss": "B makes ordinary numeric JSON pipes stop, although whole-value JSON output works.",
+          "attempts": [
+            "Use existing explicit conversions for genuinely numeric transformations.",
+            "Use whole-value output when retaining a tree is acceptable.",
+            "Offer A when unmodified numeric tokens should pass through."
+          ],
+          "resolution": "The stop is intentional and remains B's usability cost. Adding a special tree-writing escape or a duplicate conversion API would not remove that tradeoff honestly."
+        },
+        {
+          "loss": "A accepts caller-built numeric text, which can be malformed or oversized.",
+          "attempts": [
+            "Validate the full token using the shared grammar routine before output.",
+            "Check item, total and allocator budgets before retention or emission.",
+            "Retain terminal-error and no-rejected-event-output coverage."
+          ],
+          "resolution": "Validation is required work, but no numeric conversion or extra token copy is needed. A previously emitted valid prefix is not rolled back."
+        },
+        {
+          "loss": "A leaves canonical JSON and CBOR pipes requiring explicit conversion.",
+          "attempts": [
+            "Explain that canonicalization and cross-format conversion are not spelling-preserving operations.",
+            "Use existing checked conversions at the consumer boundary.",
+            "Offer C as the explicit broader writer-policy end state."
+          ],
+          "resolution": "This inconvenience remains. A deliberately avoids silently broadening a ratified subset or adding implicit rounding merely to make every pipe run."
+        },
+        {
+          "loss": "C allows writer-triggered conversion and requires a CBOR subset amendment.",
+          "attempts": [
+            "Share conversion rules with whole-value encoding.",
+            "Apply supported-value rules equally to direct Int and converted Number.",
+            "Reconcile readers, writers, limits and decision text in the same change."
+          ],
+          "resolution": "Rounding and subset expansion remain explicit public costs. Do not label them already approved or keep parallel strict and permissive mechanisms."
+        },
+        {
+          "loss": "Q2–Q5 can hide unfinished proof behind a main-number decision.",
+          "attempts": [
+            "Require separate recorded answers for diagnostics, XML, TOML and proof scope.",
+            "Identify the ratified law each alternative keeps or amends.",
+            "Require executed coverage, not a promised post-build result."
+          ],
+          "resolution": "The questions remain independent and visible. No main-option vote or passing payload gate closes c13."
+        }
+      ],
+      "draftedBy": "main",
+      "reviewedBy": "ReviewCopiesPolicy",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-12-04T23:58:17.808Z",
+      "outcome": "A",
+      "ratifiedAt": "2026-12-07",
+      "retiredAt": "2026-12-17T18:25:10.751Z"
+    },
+    {
+      "id": "D-CODABLE-CLASH1",
+      "cardId": "c0pdkpef",
+      "group": "diagnostics",
+      "title": "One clear error when a generated Codable method clashes with a user method",
+      "situation": "When a type is marked Codable, Jet writes its save and load methods for you. If the type already has a method with the same name, today you get two confusing errors: a duplicate definition and an ambiguous call. Neither says that the clash came from generated code, and neither says how to fix it. A newcomer adding Codable to an existing type can lose an hour here. The vote decides how Jet reports this clash. We recommend one registered error at your method that lists three fixes: opt out of Codable, write the codec by hand, or rename the method.",
+      "gist": "When a generated Codable method clashes with yours, should Jet report one clear error that lists the fixes?",
+      "lesson": "The Codable marker asks Jet to write a type's save and load methods for you. Jet keeps one name space for a type's methods, so a generated method can collide with one you wrote. This vote decides whether that collision gets one dedicated error with fixes, or whether methods from different traits get separate name spaces.",
+      "explainer": "",
+      "story": "Omar adds Codable to a User type that already has his own encode method for a legacy format. The build prints a duplicate-definition error and an ambiguous-call error. Neither mentions Codable, so he hunts through his own code first.",
+      "inWild": "// Rust reports one dedicated error when a derived impl collides with a hand impl.\n// https://doc.rust-lang.org/error_codes/E0119.html\n#[derive(Clone)]\nstruct User { name: String }\nimpl Clone for User { fn clone(&self) -> Self { todo!() } }\n// error[E0119]: conflicting implementations of trait `Clone` for type `User`",
+      "detail": "Today. A Codable type whose own method shares a name with a generated member reports a duplicate definition plus an ambiguous call. Both errors come from the general rules and neither names the marker.\n\nUnder A. One new registered error fires at the user's method. Its text names the generated member and the marker that generated it, and lists three fixes. The fixes are opting the type out with the not-Codable marker, writing the codec by hand, or renaming the method. The error gets a code, what, why and fix text, and a UI snapshot.\n\nEdge case A must cover. A clash that appears only because an imported extension adds a method. Under A the same error fires and names the import that brought the method in. It needs its own UI snapshot.\n\nWhy not B. Separate name spaces per trait would be a language change. The spec keeps one name per member: a duplicate method name is E0105, and only a field and a method may share a name. B would amend that rule for every trait, not only for Codable.\n\nEvidence. Docs/Spec/spec.md lines 1029-1039 state the one-name rule and E0105. Card #6877 criterion c20. No earlier ruling changes under A.",
+      "options": [
+        {
+          "key": "A",
+          "name": "One dedicated error with fixes",
+          "detail": "Keep one name space for a type's methods. When a generated member collides with a user method, report one registered error at the user's method. It names the marker and lists three fixes: opt out, write the codec by hand, or rename.",
+          "technical": "Sema detects the collision while synthesising the Codable members and reports one new registered diagnostic instead of the generic duplicate-definition and ambiguous-call pair. It also covers a method added by an imported extension.",
+          "code": "#Codable\nUser: struct {\n    name: String,\n    encode: fn(self) -> String { self.name.copy() }\n}\n// error: `encode` clashes with the method #Codable generates for User\n//   fix: add #!Codable, write the codec by hand, or rename `encode`"
+        },
+        {
+          "key": "B",
+          "name": "Separate name spaces per trait",
+          "detail": "Let a generated trait method and a user method share a name, with calls picking one by trait. No error fires. This is a language change that breaks the one-name-per-member rule for every trait.",
+          "technical": "Member lookup becomes trait-qualified, and an unqualified call to a shared name needs a disambiguation rule. The spec's E0105 rule is amended for all traits.",
+          "code": "#Codable\nUser: struct {\n    name: String,\n    encode: fn(self) -> String { self.name.copy() }   // allowed beside the generated encode\n}\n// a call must now say which encode it means"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust",
+          "note": "Rust refuses a derived impl that collides with a hand-written impl through one dedicated error. Source: https://doc.rust-lang.org/error_codes/E0119.html.",
+          "code": "#[derive(Clone)]\nstruct User { name: String }\nimpl Clone for User { fn clone(&self) -> Self { todo!() } }"
+        },
+        {
+          "lang": "Swift",
+          "note": "Swift skips synthesis when the type already declares the requirement, so the hand method wins silently. Source: https://developer.apple.com/documentation/foundation/encoding-and-decoding-custom-types.",
+          "code": "struct User: Codable {\n    func encode(to encoder: Encoder) throws { }\n}"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "One error at the user's method says what clashed, why, and three ways out. It keeps the one-name rule, so no language change is needed.",
+        "gains": [
+          "The error names the marker that caused the clash.",
+          "Every fix is listed where the user is looking."
+        ],
+        "losses": [
+          {
+            "loss": "A user who wants both methods must rename one.",
+            "mitigation": "The error lists the rename and the hand-written codec as fixes, so the user picks without searching."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B changes the one-name rule for every trait to remove one error, and makes plain calls ambiguous."
+          }
+        ],
+        "tradeoff": "Users rename or opt out instead of keeping two methods with one name."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: Claude Opus. Fresh agent: opus-rev-g3-ballot-jsons-ab. PASS after fixing the encode bodies to self.name.copy() instead of a bare field. Matches sheet item 4, and B is framed as a language change against E0105."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "When a generated Codable method clashes with yours, should Jet report one clear error that lists the fixes?",
+        "lesson": "The Codable marker asks Jet to write a type's save and load methods. A type has one name space for its methods, so a generated method can collide with one you wrote. Today that collision shows two confusing errors that never mention Codable.",
+        "trio": {
+          "current": {
+            "note": "Today the clash prints a duplicate definition and an ambiguous call, neither naming Codable.",
+            "code": "#Codable\nUser: struct {\n    name: String,\n    encode: fn(self) -> String { self.name.copy() }\n}"
+          },
+          "wild": {
+            "lang": "Rust",
+            "note": "Rust gives one dedicated error when a derived impl collides. See https://doc.rust-lang.org/error_codes/E0119.html.",
+            "code": "#[derive(Clone)]\nstruct User { name: String }\nimpl Clone for User { fn clone(&self) -> Self { todo!() } }"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "One dedicated error with fixes",
+            "gist": "Report one error at your method that names Codable and lists three fixes.",
+            "gains": [
+              "Says what clashed and how to fix it.",
+              "No language change."
+            ],
+            "losses": [
+              "Two methods cannot share one name."
+            ],
+            "proposed": {
+              "code": "// error: `encode` clashes with the method #Codable generates\n//   fix: add #!Codable, write the codec by hand, or rename"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Separate name spaces per trait",
+            "gist": "Let generated and hand-written methods share a name, chosen by trait.",
+            "gains": [
+              "Both methods can keep their names."
+            ],
+            "losses": [
+              "Changes the one-name rule for every trait.",
+              "Plain calls to a shared name become ambiguous."
+            ],
+            "proposed": {
+              "code": "encode: fn(self) -> String { self.name.copy() }   // allowed beside the generated encode\n// each call must say which encode it means"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "One error at your method says what clashed and lists three ways out. It keeps the one-name rule, so no language change is needed.",
+          "gains": [
+            "The error names the marker that caused the clash."
+          ],
+          "losses": [
+            {
+              "loss": "A user who wants both methods must rename one.",
+              "mitigation": "The error lists renaming and a hand-written codec as fixes."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B changes a language rule for every trait to remove one error."
+            }
+          ],
+          "tradeoff": "Users rename or opt out instead of keeping two methods with one name."
+        }
+      },
+      "draftedBy": "antigravity",
+      "reviewedBy": "opus-rev-g3-ballot-jsons-ab",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-12-14T17:43:31.624Z",
+      "outcome": "A",
+      "comment": "One method namespace with single clear error naming #Codable and 3 fixes on clash.",
+      "ratifiedAt": "2026-12-14",
+      "retiredAt": "2026-12-17T18:25:10.751Z"
+    },
+    {
+      "id": "D-CODABLE-ENUM-SPELL1",
+      "cardId": "c0pdkpef",
+      "group": "syntax",
+      "title": "Enum wire options in one Codable marker, with labelled adjacent keys",
+      "situation": "Jet can save an enum, a type that is one of several named cases, to formats such as JSON. Three earlier rulings decided how adjacent tags, unknown future cases and old case names behave, but each picked its own marker spelling. Only the adjacent form is built, and it takes two unlabelled strings, so swapping them still compiles and silently flips the saved format. A team reading stored messages would then decode every one of them wrongly. The vote decides spelling only, and every behaviour those rulings set carries forward unchanged. We recommend putting every option inside the one Codable marker, finding the catch-all case from its payload, and labelling the two adjacent keys.",
+      "gist": "Should every enum wire option live in the one Codable marker, with labelled adjacent keys?",
+      "lesson": "An enum is a value that is one of several named cases. When Jet saves one to JSON, options choose where the case name goes, whether unknown future cases are kept, and which old names are still accepted. Today those options use three different marker spellings from three rulings. This vote picks one spelling, and what each option does stays exactly as ruled.",
+      "explainer": "",
+      "story": "Priya renames the Read command but must still accept old messages that say legacy-read. While editing, she swaps the two strings in the adjacent tag by mistake. The build passes, and every message the service saves changes shape.",
+      "inWild": "// Rust serde keeps every enum wire option in one attribute family.\n// https://serde.rs/enum-representations.html and https://serde.rs/variant-attrs.html\n#[derive(Serialize, Deserialize)]\n#[serde(tag = \"t\", content = \"c\")]\nenum Command { Start, #[serde(alias = \"reader\")] Read, #[serde(other)] Unknown }",
+      "detail": "Scope. This ballot changes spelling only. It supersedes the marker spelling of the three rulings on adjacent tags, unknown cases and wire aliases. Their behaviour carries forward word for word, including every refusal listed below. Only the adjacent form is built today. The catch-all and aliases have no code yet, so the only user-facing migration is the adjacent key labels.\n\nRules under A and B. A case whose only payload is UnknownVariant<Self> is the catch-all. UnknownVariant of another enum is ordinary data, so a relay enum may carry another enum's kept-back value. A catch-all is allowed with external, internal and adjacent tags. With a rename plus aliases, the renamed name is written and the aliases are only read.\n\nRefused under A and B, each with its own registered error and snapshot. Two catch-all cases. UnknownVariant<Self> inside a named payload or nested deeper. A catch-all on an untagged enum. Aliases on the catch-all case. The aliases option on the type instead of a case. An alias equal to another case's name or alias. The same alias listed twice, or an alias equal to its own case's saved name. Aliases on an untagged enum. Aliases on an enum that is not Codable.\n\nWhy key and not tag. The earlier draft spelled the first label tag, which would read tag: .Adjacent(tag: ...). The label key avoids that repetition. Under A, key and content are new label names, and Codable on an enum case is a new marker position. Both go into the syntax registry before any build.\n\nCutover under A. The adjacent golden example and the adjacent content-collision UI snapshot migrate to the labelled form. The wave-a validation fixture rows that already name DecodeAliases are rewritten. The cutover gate is zero hits for DecodeAliases or a bare Unknown marker.\n\nEvidence. Core/Compiler/Lang.jet:38-47 holds CodableTag with an unlabelled Adjacent case. Core/Encoding/Codable.jet:75-103 holds the codec options. Examples/Serde/EnumAdjacent.jet and Tests/UI/enum_adjacent_content_collides are the built adjacent form. Tests/Fixtures/Encoding/wave-a-validation.tsv:28-30 names DecodeAliases. Card #6877 criteria c8 to c10.\n\nLineage. Supersedes D-ENUM-ADJACENT1, D-ENUM-UNKNOWN1 and D-ENUM-WIREALIAS1 for their spelling parts only. D-CODABLE-OPTIONS1 already placed codec options under Codable; this ballot applies that to enums. Option C keeps the three rulings' own marker spellings and supersedes nothing. Option D keeps those markers too and supersedes only the adjacent ruling's unlabelled keys.",
+      "options": [
+        {
+          "key": "A",
+          "name": "One marker, labelled keys",
+          "detail": "Every enum wire option goes inside the Codable marker. The catch-all case is the one whose only payload is UnknownVariant<Self>, so it needs no marker of its own. Aliases sit on the case they belong to. The adjacent form names its two keys, so a swap is visible in the source.",
+          "technical": "CodableTag.Adjacent gains the labels key and content. Codable becomes legal on enum cases for aliases. Sema recognises the catch-all from its payload type and registers one error per refusal listed in the detail.",
+          "code": "#Codable(tag: .Adjacent(key: \"t\", content: \"c\"))\nCommand: enum {\n    Start,\n    Stop(reason: String),\n    #Codable(aliases: [\"legacy-read\", \"reader\"]) Read,   // accepted on load, never written\n    Retained(UnknownVariant<Command>),                   // this payload makes it the catch-all\n}"
+        },
+        {
+          "key": "B",
+          "name": "One marker, unlabelled keys",
+          "detail": "The same as A, except the adjacent form keeps today's two unlabelled strings. Nothing built migrates. Swapping the two strings still compiles and silently flips the saved format.",
+          "technical": "Identical to A except CodableTag.Adjacent keeps two positional String fields.",
+          "code": "#Codable(tag: .Adjacent(\"t\", \"c\"))\nCommand: enum {\n    Start,\n    #Codable(aliases: [\"legacy-read\", \"reader\"]) Read,\n    Retained(UnknownVariant<Command>),\n}"
+        },
+        {
+          "key": "C",
+          "name": "Separate markers as ruled",
+          "detail": "Keep each ruling's own spelling: an Unknown marker on the catch-all case and a DecodeAliases marker on aliased cases, beside Codable on the type. The adjacent form stays unlabelled. Three markers do the work of one, and the catch-all marker repeats what its payload type already says.",
+          "technical": "Registers Unknown and DecodeAliases as case-site markers next to Codable. The built adjacent form is unchanged. This is a sketch of the ruled spellings in current syntax and has not been compiled.",
+          "code": "#Codable(tag: .Adjacent(\"t\", \"c\"))\nCommand: enum {\n    Start,\n    #DecodeAliases(\"legacy-read\", \"reader\") Read,\n    #Unknown Retained(UnknownVariant<Command>),\n}"
+        },
+        {
+          "key": "D",
+          "name": "Separate markers, labelled keys",
+          "detail": "Keep each ruling's own markers as in C: Unknown on the catch-all case and DecodeAliases on aliased cases. The adjacent form names its two keys as in A, so a swap is visible in the source.",
+          "technical": "As C, except CodableTag.Adjacent gains the labels key and content, so the adjacent golden and UI snapshot migrate as in A. This is a sketch of the ruled spellings in current syntax and has not been compiled.",
+          "code": "#Codable(tag: .Adjacent(key: \"t\", content: \"c\"))\nCommand: enum {\n    Start,\n    #DecodeAliases(\"legacy-read\", \"reader\") Read,\n    #Unknown Retained(UnknownVariant<Command>),\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust (serde)",
+          "note": "Serde spells adjacent tags, aliases and the catch-all case as one attribute family with named keys. Sources: https://serde.rs/enum-representations.html and https://serde.rs/variant-attrs.html.",
+          "code": "#[serde(tag = \"t\", content = \"c\")]\nenum Command { #[serde(alias = \"reader\")] Read, #[serde(other)] Unknown }"
+        },
+        {
+          "lang": "Swift",
+          "note": "Swift Codable has no built-in adjacent or catch-all form, so programs write a hand codec with CodingKeys. Source: https://developer.apple.com/documentation/foundation/encoding-and-decoding-custom-types.",
+          "code": "enum CodingKeys: String, CodingKey { case t, c }"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "One marker covers every enum wire option, and the payload type already marks the catch-all. Named adjacent keys stop a silent swap that would change every saved message.",
+        "gains": [
+          "One spelling to learn and check for every enum wire option.",
+          "The adjacent keys are named, so a swap is visible in review."
+        ],
+        "losses": [
+          {
+            "loss": "Codable becomes legal on enum cases, a new marker position.",
+            "mitigation": "The position is recorded in the syntax registry before any build, and each misuse gets its own registered error."
+          },
+          {
+            "loss": "One built golden example and one UI snapshot migrate.",
+            "mitigation": "Both move in the same change, and the cutover gate proves no old spelling remains."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B keeps two same-typed strings, so a swap still compiles and silently flips every saved message."
+          },
+          {
+            "key": "C",
+            "reason": "C needs three markers for one job, and the catch-all marker repeats what the payload type already says."
+          },
+          {
+            "key": "D",
+            "reason": "D labels the keys but still needs three markers, and one repeats what the payload says."
+          }
+        ],
+        "tradeoff": "One new marker position buys a single spelling and named adjacent keys; behaviour stays exactly as already ruled."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: Claude Opus. Fresh agent: opus-rev-g3-ballot-jsons-ab. PASS: carries every refusal from sheet items 1 and 1b and supersedes the spelling only. After review option D pairs separate markers with labelled keys, so every answer pair on the sheet has an option."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should every enum wire option live in the one Codable marker, with labelled adjacent keys?",
+        "lesson": "An enum value is one of several named cases. When Jet saves one to JSON, options set where the case name goes, whether unknown cases are kept, and which old names still load. Three rulings gave them three marker spellings; this vote picks one, and behaviour stays as ruled.",
+        "trio": {
+          "current": {
+            "note": "Only the adjacent form is built. Its two keys are unlabelled strings, so a swap compiles.",
+            "code": "#Codable(tag: .Adjacent(\"t\", \"c\"))\nShape: enum { Empty, Square(Int) }"
+          },
+          "wild": {
+            "lang": "Rust (serde)",
+            "note": "Serde keeps enum wire options in one attribute family. See https://serde.rs/enum-representations.html.",
+            "code": "#[serde(tag = \"t\", content = \"c\")]\nenum Command { #[serde(alias = \"reader\")] Read, #[serde(other)] Unknown }"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "One marker, labelled keys",
+            "gist": "All options live in Codable; the payload identifies the catch-all.",
+            "gains": [
+              "One spelling for every enum wire option.",
+              "Swapped adjacent keys are visible."
+            ],
+            "losses": [
+              "Codable gains a new position on enum cases."
+            ],
+            "proposed": {
+              "code": "#Codable(tag: .Adjacent(key: \"t\", content: \"c\"))\nCommand: enum {\n    #Codable(aliases: [\"reader\"]) Read,\n    Retained(UnknownVariant<Command>),\n}"
+            }
+          },
+          {
+            "key": "B",
+            "name": "One marker, unlabelled keys",
+            "gist": "As A, but adjacent keys stay plain strings.",
+            "gains": [
+              "Nothing already built has to migrate."
+            ],
+            "losses": [
+              "Swapping the two strings compiles and flips the saved format."
+            ],
+            "proposed": {
+              "code": "#Codable(tag: .Adjacent(\"t\", \"c\"))\nCommand: enum {\n    #Codable(aliases: [\"reader\"]) Read,\n    Retained(UnknownVariant<Command>),\n}"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Separate markers as ruled",
+            "gist": "Keep each ruling's own marker for unknown cases and aliases.",
+            "gains": [
+              "No Codable marker on enum cases."
+            ],
+            "losses": [
+              "Three marker spellings for one job.",
+              "The catch-all marker repeats its payload type."
+            ],
+            "proposed": {
+              "code": "#Codable(tag: .Adjacent(\"t\", \"c\"))\nCommand: enum {\n    #DecodeAliases(\"reader\") Read,\n    #Unknown Retained(UnknownVariant<Command>),\n}"
+            }
+          },
+          {
+            "key": "D",
+            "name": "Separate markers, labelled keys",
+            "gist": "As C, but label the adjacent keys.",
+            "gains": [
+              "Swapped adjacent keys are visible."
+            ],
+            "losses": [
+              "Three marker spellings for one job."
+            ],
+            "proposed": {
+              "code": "#Codable(tag: .Adjacent(key: \"t\", content: \"c\"))\nCommand: enum {\n    #DecodeAliases(\"reader\") Read,\n    #Unknown Retained(UnknownVariant<Command>),\n}"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "One marker covers every wire option; the payload already marks the catch-all. Named keys stop a silent saved-format swap.",
+          "gains": [
+            "Behaviour stays exactly as already ruled."
+          ],
+          "losses": [
+            {
+              "loss": "Codable becomes legal on enum cases.",
+              "mitigation": "The position is registered first, and each misuse gets its own error."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B keeps a swap that compiles and flips every saved message."
+            },
+            {
+              "key": "C",
+              "reason": "C needs three markers, one repeating the payload."
+            },
+            {
+              "key": "D",
+              "reason": "D labels the keys but keeps C's three markers and the repeated payload."
+            }
+          ],
+          "tradeoff": "One new marker position buys a single spelling and named keys."
+        }
+      },
+      "draftedBy": "antigravity",
+      "reviewedBy": "opus-rev-g3-ballot-jsons-ab",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-12-14T17:43:39.256Z",
+      "outcome": "A",
+      "comment": "All enum wire options inside #Codable, UnknownVariant<Self> catch-all, labelled adjacent keys.",
+      "ratifiedAt": "2026-12-14",
+      "retiredAt": "2026-12-17T18:25:10.751Z"
+    },
+    {
+      "id": "D-CODEC-OUTPUT-BUDGET1",
+      "cardId": "c0pdkpef",
+      "group": "api",
+      "title": "Output caps and the over-cap error for decompression",
+      "situation": "Decompression turns a small download into a large output, so a hostile file can try to exhaust memory or disk. Core's one-shot calls already stop at 64 MiB, and its streaming readers already work in bounded memory. When output passes a cap, though, Core reports \"unsupported\", which wrongly suggests Jet cannot read the format. A program cannot tell a size cap from a missing feature, so it shows users the wrong fix. This vote sets whether streams take an optional cap and what a passed cap is called. We recommend an optional stream cap with no default, and one \"limit\" error wherever output or memory passes its cap.",
+      "gist": "Should decompression streams take an optional output cap, and every passed cap report \"limit\" instead of \"unsupported\"?",
+      "lesson": "Decompressing can turn a small file into a huge one. Jet already keeps memory bounded while it streams, but it reports a passed size cap as unsupported. This vote sets whether streams take a cap and what a passed cap is called. Then programs can tell a size problem from a missing feature.",
+      "explainer": "",
+      "story": "Omar's build tool downloads a 2 GiB package and streams it to disk. Another user feeds it a tiny file that expands without end. Omar wants the big download to just work, and the bomb to fail with an error that says \"too big\", not \"format not supported\".",
+      "inWild": "Python: chunk = zlib.decompressobj().decompress(data, max_length=65536)\nhttps://docs.python.org/3/library/zlib.html\nGo: limited := io.LimitReader(gzipReader, maxBytes)\nhttps://pkg.go.dev/io#LimitReader",
+      "detail": "Choosing A or B amends D-CORE-CODECSTREAM1=A twice. Its line that the file codecs keep their error enums gains a Limit case. Its technical rule that a frame whose window exceeds max_window is IOError.Unsupported becomes IOError.ResourceLimit(.Memory). A frame that needs a dictionary stays Unsupported, because that really is a missing feature.\n\nA and B also amend D-CORE-ARCHIVE-BOUND1=A (2026-09-24), which kept core.archive.decompress as the 64 MiB call while preserving its old Unsupported error for oversize output. Under A or B that overrun reports ArchiveError.Limit, the case the same ruling added for the bounded call. Today the archive budget checks still return Unsupported (Core/Archive/Archive.jet lines 138 and 170). C amends nothing.\n\nShape under A: streaming decoder() and reader() take an optional max_output_bytes, absent by default, built on the existing private bounded_decoder(limit). One-shot calls keep the 64 MiB cap. Passing a stream cap reports IOError.ResourceLimit(.Output), which already exists; only its debug text changes. GzipFileError and ZstdFileError gain Limit for one-shot overruns. A cap of zero is not an opt-out; no cap is the absent value.\n\nNot voted here: D-CORE-CODECSTREAM1=A promises that gzip.reader borrows its source, so the caller can still read its byte count or hash afterwards. The readers take ownership today (Core/Compress/Gzip.jet line 456, Core/Compress/Zstd.jet line 1221). That is a defect against a ratified ruling, so it gets its own defect card, not a vote. Jetpack's xz download hash check depends on its fix.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Optional cap, one name",
+          "detail": "Streaming decompression accepts an optional output cap and has none by default, since its memory use is already bounded. One-shot decompression keeps its 64 MiB cap. Every passed cap reports a limit error, and an oversized zstd window reports a memory limit. Unsupported then means only a format feature Jet does not implement.",
+          "technical": "decoder() and reader() gain max_output_bytes: Int? with no default value. Over-cap in readers is IOError.ResourceLimit(.Output). GzipFileError and ZstdFileError gain Limit, and core.archive.decompress reports ArchiveError.Limit. A zstd window over max_window is IOError.ResourceLimit(.Memory).",
+          "code": "zstd.decompress(big) == .Err(.Limit)\n^reader: zstd.reader(file, max_output_bytes: 1000000000)\n// past the cap: IOError.ResourceLimit(.Output)\n// window too large: IOError.ResourceLimit(.Memory)"
+        },
+        {
+          "key": "B",
+          "name": "Default stream cap",
+          "detail": "Everything in A, but streams stop at a default output cap unless the caller raises it. A forgotten cap cannot fill a disk, but every large download fails until its caller sets a bigger number.",
+          "technical": "max_output_bytes defaults to 64 MiB on decoder() and reader(), matching the one-shot cap. The same Limit and ResourceLimit names as A.",
+          "code": "^reader: zstd.reader(file)   // stops at the default cap\n^big: zstd.reader(other, max_output_bytes: 4000000000)"
+        },
+        {
+          "key": "C",
+          "name": "Keep unsupported",
+          "detail": "Streams take an optional cap with no default, as in A, but every passed cap keeps reporting unsupported, exactly as the approved rulings say. No ruling changes, and a size cap still looks like a missing feature.",
+          "technical": "max_output_bytes as in A. Over-cap stays IOError.Unsupported in readers and the Unsupported case in the file-error enums. The zstd window rule is unchanged.",
+          "code": "^reader: zstd.reader(file, max_output_bytes: 1000000000)\n// past the cap: IOError.Unsupported, as today"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Python",
+          "note": "zlib caps each decompress call with max_length and keeps the rest pending. See https://docs.python.org/3/library/zlib.html.",
+          "code": "chunk = d.decompress(data, max_length=65536)"
+        },
+        {
+          "lang": "Go",
+          "note": "io.LimitReader caps any stream, but it stops silently instead of raising a typed error. See https://pkg.go.dev/io#LimitReader.",
+          "code": "limited := io.LimitReader(r, maxBytes)"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "A cap belongs where output is stored, and memory is already bounded while streaming. One name for a passed cap lets programs show the right fix and keeps unsupported honest.",
+        "gains": [
+          "One error name for one fact.",
+          "Big downloads need no setting."
+        ],
+        "losses": [
+          {
+            "loss": "An uncapped stream can fill a disk.",
+            "mitigation": "A caller that stores output sets a cap, and the reference docs say so."
+          },
+          {
+            "loss": "Two approved codec rulings are amended.",
+            "mitigation": "The ballot names each amended line, and nothing else in them changes."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B makes ordinary large downloads fail by default, though only callers that store output risk filling a disk."
+          },
+          {
+            "key": "C",
+            "reason": "C keeps a size cap looking like a missing feature, so users chase the wrong fix."
+          }
+        ],
+        "tradeoff": "Disk safety for stored output is the caller's explicit cap, not a hidden default."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude Opus. Adversarial model family: Claude Opus. Fresh agent: opus-rev-g3-ballot-jsons-cd. The review checked the cited lines and rulings against the source and found that B's why-not blamed memory, which streams already bound, instead of disk use. That reason now names disk use, and the reader-ownership defect stays outside this vote."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should decompression streams take an optional output cap, and every passed cap report \"limit\" instead of \"unsupported\"?",
+        "lesson": "Decompressing can turn a small file into a huge one. Jet bounds streaming memory but calls a passed size cap unsupported. This vote decides whether streams take a cap and what a passed cap reports, so programs can tell size problems from missing features.",
+        "trio": {
+          "current": {
+            "note": "One-shot calls stop at 64 MiB as unsupported; streams lack an output cap; oversized zstd windows are also unsupported.",
+            "code": "zstd.decompress(big) == .Err(.Unsupported)   // over 64 MiB\n^reader: zstd.reader(file)   // no output cap\n// window over 128 MiB: IOError.Unsupported"
+          },
+          "wild": {
+            "lang": "Python",
+            "note": "Python's zlib caps each call with max_length, keeping the rest pending: https://docs.python.org/3/library/zlib.html.",
+            "code": "d = zlib.decompressobj()\nchunk = d.decompress(data, max_length=65536)\nrest = d.unconsumed_tail"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Optional cap, one name",
+            "gist": "Streams take an optional cap, and every passed cap reports limit.",
+            "gains": [
+              "A 2 GiB package download streams with no setting.",
+              "Programs tell size caps from missing features."
+            ],
+            "losses": [
+              "An uncapped stream can still fill a disk.",
+              "Amends two approved codec rulings."
+            ],
+            "proposed": {
+              "code": "zstd.decompress(big) == .Err(.Unsupported)   // before\nzstd.decompress(big) == .Err(.Limit)         // after (proposed)\n^reader: zstd.reader(file, max_output_bytes: 1000000000)\n// past the cap: IOError.ResourceLimit(.Output)\n// window too large: IOError.ResourceLimit(.Memory)"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Default stream cap",
+            "gist": "As A, but streams stop at a default cap unless raised.",
+            "gains": [
+              "A forgotten cap cannot fill a disk."
+            ],
+            "losses": [
+              "Large downloads fail until callers raise the cap."
+            ],
+            "proposed": {
+              "code": "^reader: zstd.reader(file)   // stops at the default cap\n^big: zstd.reader(other, max_output_bytes: 4000000000)"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Keep unsupported",
+            "gist": "As A, but passed caps still report unsupported.",
+            "gains": [
+              "No approved ruling changes."
+            ],
+            "losses": [
+              "Size caps still look like missing features."
+            ],
+            "proposed": {
+              "code": "^reader: zstd.reader(file, max_output_bytes: 1000000000)\n// past the cap: IOError.Unsupported, as today"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Caps belong where output is stored; streaming memory is already bounded. One name for a passed cap shows the right fix and keeps unsupported honest.",
+          "gains": [
+            "One error name for one fact.",
+            "Big downloads need no setting."
+          ],
+          "losses": [
+            {
+              "loss": "An uncapped stream can fill a disk.",
+              "mitigation": "Callers storing output set a cap, as the reference docs say."
+            },
+            {
+              "loss": "Two approved codec rulings are amended.",
+              "mitigation": "The ballot names each amended line; nothing else changes."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B fails big downloads by default, yet only stored output risks a full disk."
+            },
+            {
+              "key": "C",
+              "reason": "C keeps size caps looking like missing features, misleading the fix."
+            }
+          ],
+          "tradeoff": "Stored-output disk safety is the caller's explicit cap, not a hidden default."
+        }
+      },
+      "draftedBy": "antigravity",
+      "reviewedBy": "opus-rev-g3-ballot-jsons-cd",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-12-14T17:43:47.314Z",
+      "outcome": "A",
+      "comment": "64 MiB one-shot cap, optional streaming cap (none default), proper Limit error.",
+      "ratifiedAt": "2026-12-14",
+      "retiredAt": "2026-12-17T18:25:10.751Z"
+    },
+    {
+      "id": "D-XZ-DECODE1",
+      "cardId": "c0pdkpef",
+      "group": "api",
+      "title": "xz decompression in Core",
+      "situation": "Nix binary caches serve many store objects as xz files. Jet's own package manager refuses every .nar.xz download today, because Core cannot decompress xz. So a project that needs one of those objects cannot install it through Jet at all. This vote decides whether Core adds xz decompression, and whether it also adds compression. We recommend decode-only xz, written in Jet with the same shape and limits as zstd, and no bzip2 until a measured need appears.",
+      "gist": "Should Core add xz decompression only, so Jet's package manager can stop refusing .nar.xz downloads?",
+      "lesson": "xz is a common compression format for software downloads, including Nix caches. Reading it needs only a decoder; writing it needs a much larger encoder. This vote sets how much of xz Core carries.",
+      "explainer": "",
+      "story": "Lena adds a Nix package to her project. The cache serves it as a .nar.xz file, and Jetpack stops with \"compression is not enabled\". She cannot finish the install without leaving Jet's tools.",
+      "inWild": "Python: with lzma.open(\"pkg.nar.xz\") as f: data = f.read()\nhttps://docs.python.org/3/library/lzma.html",
+      "detail": "Decoding covers LZMA2, CRC32, CRC64 and SHA-256 integrity checks, and multi-stream input. Optional BCJ filters that Jet does not implement report Unsupported honestly. No outside library is used, which keeps invariant I6, and memory stays bounded as in zstd, which keeps invariant I1.\n\nThe Jetpack refusal of .Xz objects in Jetpack/Store/Source/NixCache/NixClosureAdmission.jet lines 233-235 is deleted in the same batch. bzip2 stays refused until measurement shows Nix caches still serve it in real use; NarInfo.jet line 198 is the trigger point.\n\nJetpack keeps its download hash check through the xz reader only once the reader-ownership defect noted on D-CODEC-OUTPUT-BUDGET1 is fixed, because today the readers consume their source.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Decode only",
+          "detail": "Core adds core.compress.xz with a decoder, a streaming reader and a one-shot call, in the same shape and with the same limits as zstd. There is no encoder. Jetpack stops refusing .nar.xz cache objects.",
+          "technical": "core.compress.xz: decoder(), reader(input), decompress(data). LZMA2 with CRC32, CRC64 and SHA-256 checks, and multi-stream input. BCJ filters report Unsupported. Errors and caps follow D-CODEC-OUTPUT-BUDGET1.",
+          "code": "use { xz: core.compress.xz }\n^reader: xz.reader(file)\nloop {\n    piece: reader.read_bytes(65536)!\n    if piece.len() == 0 { break }\n    out.write(piece)!\n}"
+        },
+        {
+          "key": "B",
+          "name": "Decode and encode",
+          "detail": "Everything in A, plus an xz encoder. Programs could write xz files, but nobody has asked for that, and an encoder is much larger than a decoder.",
+          "technical": "Adds xz.compress(data) and a streaming writer with an LZMA2 encoder and match finder.",
+          "code": "^reader: xz.reader(file)\npacked: xz.compress(data)!"
+        },
+        {
+          "key": "C",
+          "name": "Neither",
+          "detail": "Core stays without xz, and Jetpack keeps refusing xz cache objects. A package could add a decoder later, but each package would bring its own.",
+          "technical": "No change; the .Xz refusal in NixClosureAdmission.jet stays.",
+          "code": "if compression == .Xz || compression == .Bzip2 {\n    return Err(NixCacheError.new(.UnsupportedCompression, \"…\"))\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Python",
+          "note": "The standard lzma module reads and writes xz. See https://docs.python.org/3/library/lzma.html.",
+          "code": "data = lzma.open(\"pkg.nar.xz\").read()"
+        },
+        {
+          "lang": "Nix",
+          "note": "Nix binary caches label each object with its compression in the narinfo file. See https://nixos.org/manual/nix/stable/.",
+          "code": "Compression: xz"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "Jet's own package manager needs to read xz, and nothing needs to write it. Decode-only gives that with the safety and limits zstd already has.",
+        "gains": [
+          "Jetpack stops refusing xz cache objects.",
+          "One decoder shape for zstd and xz."
+        ],
+        "losses": [
+          {
+            "loss": "Jet cannot write xz.",
+            "mitigation": "Add an encoder only when a measured need appears, on its own ballot."
+          },
+          {
+            "loss": "bzip2 cache objects stay refused.",
+            "mitigation": "Add bzip2 when measurements show Nix caches still serve it in real use."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B adds a large encoder that no user has asked for."
+          },
+          {
+            "key": "C",
+            "reason": "C leaves Jet's own package manager unable to install common cache objects."
+          }
+        ],
+        "tradeoff": "Core reads xz but never writes it until a real need appears."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude Opus. Adversarial model family: Claude Opus. Fresh agent: opus-rev-g3-ballot-jsons-cd. The review confirmed the Jetpack refusal lines, the bzip2 default in the narinfo parser and the zstd reader shape the example copies, and found no gate or accuracy gap. The download hash check still depends on the separately carded reader-ownership fix."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should Core add xz decompression only, so Jet's package manager can stop refusing .nar.xz downloads?",
+        "lesson": "xz is a common compression format for software downloads, including Nix caches. Reading it needs only a decoder; writing it needs a much larger encoder. This vote sets how much of xz Core carries.",
+        "trio": {
+          "current": {
+            "note": "Jet's package manager refuses xz and bzip2 cache objects outright.",
+            "code": "if compression == .Xz || compression == .Bzip2 {\n    return Err(NixCacheError.new(.UnsupportedCompression, \"Nix cache compression is not enabled for this admission path\"))\n}"
+          },
+          "wild": {
+            "lang": "Python",
+            "note": "Python's standard lzma module reads and writes xz. See https://docs.python.org/3/library/lzma.html.",
+            "code": "import lzma\nwith lzma.open(\"pkg.nar.xz\") as f:\n    data = f.read()"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Decode only",
+            "gist": "Core reads xz with the shape and limits of zstd, and has no encoder.",
+            "gains": [
+              "Jetpack installs xz cache objects.",
+              "Bounded memory and typed errors, like zstd.",
+              "No outside library."
+            ],
+            "losses": [
+              "Jet cannot write xz files."
+            ],
+            "proposed": {
+              "code": "^reader: xz.reader(file)   // proposed core.compress.xz; .Xz is refused today\nloop {\n    piece: reader.read_bytes(65536)!\n    if piece.len() == 0 { break }\n    out.write(piece)!\n}"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Decode and encode",
+            "gist": "Core reads and writes xz.",
+            "gains": [
+              "Programs can produce xz files."
+            ],
+            "losses": [
+              "Adds a large encoder nobody has asked for."
+            ],
+            "proposed": {
+              "code": "^reader: xz.reader(file)\npacked: xz.compress(data)!"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Neither",
+            "gist": "Core stays without xz; a package may add it later.",
+            "gains": [
+              "No new Core code."
+            ],
+            "losses": [
+              "Jetpack keeps refusing xz cache objects."
+            ],
+            "proposed": {
+              "code": "// unchanged: .Xz stays refused\nreturn Err(NixCacheError.new(.UnsupportedCompression, \"…\"))"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Jet's own package manager needs to read xz, and nothing needs to write it. Decode-only gives that with the safety and limits zstd already has.",
+          "gains": [
+            "Jetpack stops refusing xz cache objects.",
+            "One decoder shape for zstd and xz."
+          ],
+          "losses": [
+            {
+              "loss": "Jet cannot write xz.",
+              "mitigation": "Add an encoder only when a measured need appears, on its own ballot."
+            },
+            {
+              "loss": "bzip2 cache objects stay refused.",
+              "mitigation": "Add bzip2 when measurements show Nix caches still serve it in real use."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B adds a large encoder that no user has asked for."
+            },
+            {
+              "key": "C",
+              "reason": "C leaves Jet's own package manager unable to install common cache objects."
+            }
+          ],
+          "tradeoff": "Core reads xz but never writes it until a real need appears."
+        }
+      },
+      "draftedBy": "antigravity",
+      "reviewedBy": "opus-rev-g3-ballot-jsons-cd",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-12-14T17:46:16.622Z",
+      "outcome": "A",
+      "comment": "Decode-only core.compress.xz matching zstd shape/limits so Jetpack accepts .nar.xz objects.",
+      "ratifiedAt": "2026-12-14",
+      "retiredAt": "2026-12-17T18:25:10.751Z"
     }
   ]
 }
