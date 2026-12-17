@@ -4741,30 +4741,44 @@ priv DB_MEMORY_OPENED: Shared{0}
 // Keep the scoped connection, bindings and typed result on this side of
 // the provider boundary. A provider may decline an operation, but cannot
 // replay it (even a query can write via RETURNING).
+priv ProviderQueryBox: struct {
+    rows: [[String:DBValue]]?
+    failure: DBError?
+}
+
+priv ProviderExecuteBox: struct {
+    changed: Int?
+    failure: DBError?
+}
+
 priv provider_query: fn(scope: DBScope, sql: SQL) -[DB.Read, State]> [[String:DBValue]] DBError! {
-    outcome: Shared{([[String:DBValue]] DBError!)?{None}}
+    outcome: Shared{ProviderQueryBox{rows: None, failure: None}}
     effects.DB.query(memory_scope(scope), sql.text, fn() {
         ^guard: outcome.guard_edit()
-        if guard.value != None { return }
-        guard.value = Val(scope_query(scope, sql, false))
+        if guard.value.rows != None || guard.value.failure != None { return }
+        if scope_query(scope, sql, false) == {
+            .Ok(found) -> { guard.value.rows = Val(found) }
+            .Err(error) -> { guard.value.failure = Val(error) }
+        }
     })
     ^guard: outcome.guard_edit()
-    result: guard.value.take() ?? return Err(DBError.Denied)
-    found: result!
-    Ok(found)
+    if guard.value.rows.take() == .Val(found) { return Ok(found) }
+    Err(guard.value.failure.take() ?? DBError.Denied)
 }
 
 priv provider_execute: fn(scope: DBScope, sql: SQL) -[DB.Replace, State]> Int DBError! {
-    outcome: Shared{(Int DBError!)?{None}}
+    outcome: Shared{ProviderExecuteBox{changed: None, failure: None}}
     effects.DB.execute(memory_scope(scope), sql.text, fn() {
         ^guard: outcome.guard_edit()
-        if guard.value != None { return }
-        guard.value = Val(scope_execute(scope, sql, false))
+        if guard.value.changed != None || guard.value.failure != None { return }
+        if scope_execute(scope, sql, false) == {
+            .Ok(count) -> { guard.value.changed = Val(count) }
+            .Err(error) -> { guard.value.failure = Val(error) }
+        }
     })
     ^guard: outcome.guard_edit()
-    result: guard.value.take() ?? return Err(DBError.Denied)
-    count: result!
-    Ok(count)
+    if guard.value.changed.take() == .Val(count) { return Ok(count) }
+    Err(guard.value.failure.take() ?? DBError.Denied)
 }
 
 priv memory_scope: fn(scope: DBScope) -> Bool {
