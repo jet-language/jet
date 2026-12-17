@@ -72,6 +72,7 @@ use {
         ast_name_text,
         ast_over_name_text,
         ast_tables,
+        atomic_carrier_named,
         boundary_head_carrier_module,
         boundary_head_owner_module,
         build_time_refused,
@@ -1418,6 +1419,7 @@ sema_type_core_leaf_candidates: fn(graph: SemaRegistrationGraph, name: String, c
         nominal_kind: graph.modules[row.module_index].nominals[row.row].kind
         if nominal_kind == SemaRegistrationNominalKind.Trait || nominal_kind == SemaRegistrationNominalKind.TypeAlias { skip }
         if !core_module_has_type(graph.modules[row.module_index].module_name, name) { skip }
+        if graph.modules[row.module_index].module_name == "core.mem" && !sema_type_mem_visible(graph, caller, name) { skip }
         ^candidate: SemaTypeCoreLeafCandidate{row: row, alias: "", position: -1}
         sema_type_caller_import_of(graph, caller, row.module_index, ^candidate)
         candidates.push(candidate)
@@ -2048,27 +2050,43 @@ sema_type_bare_generic_params: fn(type_delta: ^[InternerDelta], graph: SemaRegis
     Val(params)
 }
 
+// Loading core.mem for another declaration does not open the discovery
+// gate. A plain import binds the module through `core`; an aliased import
+// can point directly at its loaded source row.
+sema_type_mem_visible: fn(graph: SemaRegistrationGraph, caller: Int, name: String) -> Bool {
+    if atomic_carrier_named(name) || graph.modules[caller].module_name == "core.mem" { return true }
+    loop import in graph.modules[caller].imports {
+        if sema_registration_file_import_taken_over(graph.interner.names, graph.modules[caller], import) { skip }
+        if module_text(graph.module_table, import.target_module_identity) == "core.mem" { return true }
+        if sema_registration_module_index(graph, import.target_module_identity) == .Val(target) {
+            if graph.modules[target].module_name == "core.mem" { return true }
+        }
+        loop binding in import.bindings {
+            if module_text(graph.module_table, binding.target_module_identity) == "core.mem" { return true }
+        }
+    }
+    false
+}
+
+// Check the written head, not the inferred type. A local declaration or
+// generic parameter still shadows the Core type.
+sema_type_check_mem_head: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, caller: Int, name: String, span: Span, generic_names: [String], diagnostics: ^[Diagnostic]) {
+    if caller < 0 || name.contains(".") || generic_names.contains(name) { return }
+    if name != "Ptr" && !core_type_modules(name).contains("core.mem") { return }
+    if sema_type_mem_visible(graph, caller, name) || sema_type_graph_lookup_symbol_at(^type_delta, graph, caller, name) != None { return }
+    diagnostics.push(sema_error("E3102", span, "`{name}` is part of the low-level tier", "naming `{name}` needs the discovery gate", "add `use core.mem` and write `mem.{name}`"))
+}
+
 // E0104 at each generic type `ty` writes bare (`b: Box` for `Box: struct<T>`):
 // a type position names one instance, so it spells the type arguments.
 sema_type_bare_generic_names: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, caller: Int, ty: TypeID, span: Span, generic_names: [String], diagnostics: ^[Diagnostic]) {
-    // Ptr and Pin are not ambient compiler carriers. A local type with
-    // the same name still resolves normally, as does a generic parameter.
-    if caller >= 0 && types_view(graph.interner, type_delta, ty) == .Apply(name, _) && (name == "Ptr" || name == "Pin") && !generic_names.contains(name) && sema_type_graph_lookup_symbol_at(^type_delta, graph, caller, name) == None {
-        ^imported: graph.modules[caller].module_name == "core.mem"
-        loop import in graph.modules[caller].imports {
-            if sema_registration_file_import_taken_over(graph.interner.names, graph.modules[caller], import) { skip }
-            if module_text(graph.module_table, import.target_module_identity) == "core.mem" { imported = true }
-            loop binding in import.bindings {
-                if module_text(graph.module_table, binding.target_module_identity) == "core.mem" { imported = true }
-            }
-        }
-        if !imported {
-            diagnostics.push(sema_error("E3102", span, "`{name}` is part of the low-level tier", "naming `{name}` needs the discovery gate", "add `use core.mem` and write `mem.{name}`"))
-        }
+    if types_view(graph.interner, type_delta, ty) == .Apply(name, _) {
+        sema_type_check_mem_head(^type_delta, graph, caller, name, span, generic_names, ^diagnostics)
     }
     if types_view(graph.interner, type_delta, ty) == {
         .Named(_) | .Never -> {
             name: type_written_head(types_syntax(graph.interner, type_delta, ty))
+            sema_type_check_mem_head(^type_delta, graph, caller, name, span, generic_names, ^diagnostics)
             if sema_type_bare_generic_params(^type_delta, graph, caller, name, generic_names) == .Val(params) {
                 example: [loop _ in params { "Int" }]
                 diagnostics.push(sema_error("E0104", span, "`{name}` needs its type arguments", "`{name}<{params.join(", ")}>` is generic, and a type position names one of its instances", "write the types it holds, as in `{name}<{example.join(", ")}>`"))
@@ -3160,6 +3178,9 @@ sema_type_graph_scan_type_owners: fn(type_delta: ^[InternerDelta], graph: SemaRe
         if caller_is_core && !module_is_core(owner_row.module_identity) { skip }
         nominal: owner_row.nominals[owner.row]
         if nominal.symbol.name != name { skip }
+        // A unique loaded owner is not an import. Explicitly bound names
+        // already resolved before this fallback.
+        if owner_row.module_name == "core.mem" && module_is_core(owner_row.module_identity) && !sema_type_mem_visible(graph, caller_index, name) { skip }
         // A carrier's declaration (`priv ProcessChild: struct {}` in Core's
         // builtins door) is never what its bare name means: the checker types
         // the carrier itself (builtin_carrier_declaration).

@@ -4629,9 +4629,9 @@ only its caller can make. The operators `*x` and `p.*` fall under the same
 rule. Every other item is import-gated: it owns its storage (`Arena`, `Bump`,
 `Pool`, `Fixed`, `Region`, `Block`, `Atomic`), works only through checked
 places (`Pin`, `pin`, `swap`, `replace`, `stream_store`), or is an inert name
-or value (`Ptr`, `address_of`, `AllocError`, `CSize`, `Allocator`). `Atomic<T>`
-is also the prelude's lock-free state holder and is reachable without the
-import.
+or value (`Ptr`, `address_of`, `AllocError`, `CSize`, `Allocator`). The prelude
+also exposes the lock-free state holder `Atomic<T>` and the checked-place
+operations `swap` and `replace` without the import.
 
 ### Pointer operations and lifetime sentries
 

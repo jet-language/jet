@@ -4103,7 +4103,7 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
       "file": "Compiler/JetRuntime/Source/HostSyscalls.jet",
       "line": 510,
       "column": 5,
-      "reason": "capset reads this thread's 8-byte Linux v3 header followed by two zero capability records"
+      "reason": "capset reads this thread's 8-byte Linux v3 header followed by 24 zero bytes clearing the effective, permitted and inheritable sets"
     },
     {
       "package": "Compiler",
@@ -12655,7 +12655,7 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Source/HostSyscalls.jet | 492:5 | "open_tree clones the single mount at the source O_PATH descriptor using AT_EMPTY_PATH" |
 | Compiler | Compiler/JetRuntime/Source/HostSyscalls.jet | 498:5 | "move_mount attaches the private restricted tree at the pinned guest target, both empty paths" |
 | Compiler | Compiler/JetRuntime/Source/HostSyscalls.jet | 504:5 | "chroot reads the NUL-terminated dot path in the private tmpfs before the child resets cwd" |
-| Compiler | Compiler/JetRuntime/Source/HostSyscalls.jet | 510:5 | "capset reads this thread's 8-byte Linux v3 header followed by two zero capability records" |
+| Compiler | Compiler/JetRuntime/Source/HostSyscalls.jet | 510:5 | "capset reads this thread's 8-byte Linux v3 header followed by 24 zero bytes clearing the effective, permitted and inheritable sets" |
 | Compiler | Compiler/JetRuntime/Source/HostTiming.jet | 28:9 | "the probe answer is fixed for the process; a racing probe stores the same word" |
 | Compiler | Compiler/JetRuntime/Source/Int.jet | 481:13 | "the final owner has reached zero; the remaining shared hazard domain decides immediate free or retirement" |
 | Compiler | Compiler/JetRuntime/Source/LeafCheck.jet | 28:5 | "idempotent process-wide fault-injection slot install" |

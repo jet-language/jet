@@ -1,6 +1,6 @@
 // The memory kernel's single home. Core's kernel file (Core/Mem/Mem.jet, the
 // `Mem` entry of Core's `policy.memory`) declares each raw memory primitive
-// exactly once, with its precondition stated in the `#Raw` gate it opens,
+// exactly once, with a Raw duty and a documented caller precondition,
 // and each item of the table seam Core's tables store through (MKSH_SEAM)
 // exactly once. No other compiler, Core or Jetpack source declares one of
 // those names, every `.Kernel([...])` a shipped package names is a real file
@@ -105,22 +105,22 @@ mksh_kernel_entries: fn(manifest: String) -> [String] {
     entries
 }
 
-// The markers a declaration at `lines[index]` carries, as one text with the
-// line breaks and indentation gone: the declaration line itself, where a
-// marker may lead, and the marker lines right above it: `#…` lines, a
-// wrapped group's inner lines and its closing `]` or `)`. A gate reads the
-// same however its markers are laid out.
-mksh_gate: fn(lines: [String], index: Int) -> String {
-    ^gate: lines[index].trim()
+// A primitive passes its Raw duty to the caller. Its contract must sit
+// immediately above the declaration, including any stacked or wrapped markers.
+mksh_has_contract: fn(lines: [String], index: Int) -> Bool {
+    signature: lines[index].partition("//").head.partition("{{").head
+    if !signature.contains(") -[Raw]>") { return false }
     ^above: index - 1
     loop above >= 0 {
         line: lines[above]
-        marker: line.starts_with("#") || line.starts_with(" ") || line.starts_with("\t") || line.starts_with("]") || line.starts_with(")")
-        if !marker { break }
-        gate = "{line.trim()}{gate}"
+        if line.starts_with("/// Caller guarantees:") {
+            return !line.partition("/// Caller guarantees:").tail.trim().is_empty()
+        }
+        if line.trim().is_empty() || line.contains(": fn") { break }
+        if !(line.starts_with("#") || line.starts_with(" ") || line.starts_with("\t") || line.starts_with("]") || line.starts_with(")")) { break }
         above -= 1
     }
-    gate
+    false
 }
 
 // The kernel declarations of `source`, one finding per primitive that is not
@@ -134,13 +134,13 @@ mksh_home_findings: fn(source: String) -> [String] {
         loop index in 0..<lines.len() {
             if !mksh_declares(lines[index], primitive.name) { skip }
             count += 1
-            if mksh_gate(lines, index).contains("Unsafe(\"") { gated = true }
+            if mksh_has_contract(lines, index) { gated = true }
         }
         if count != 1 {
             findings.push("{MKSH_KERNEL}: `{primitive.name}` ({primitive.action}) is declared {count} times; the kernel declares each primitive once")
         }
         if count == 1 && !gated {
-            findings.push("{MKSH_KERNEL}: `{primitive.name}` ({primitive.action}) states no precondition; declare it behind `#Raw(\"…\")`")
+            findings.push("{MKSH_KERNEL}: `{primitive.name}` ({primitive.action}) needs a `-[Raw]>` duty and a nonempty `/// Caller guarantees:` precondition")
         }
     }
     findings
@@ -225,7 +225,7 @@ mksh_seam_findings: fn(source: String) -> [String] {
 }
 
 #Test("the single-home census reads declarations, not mentions") {
-    assert(mksh_declares("#Unsafe(\"why\") alloc_raw: fn(size: Int) -> Int", "alloc_raw"))
+    assert(mksh_declares("#Builtin.Role(.InlineAllocRaw) alloc_raw: fn(size: Int) -[Raw]> Int", "alloc_raw"))
     assert(mksh_declares("window: fn<T, O>(owner: O) -> View<T>", "window"))
     assert(!mksh_declares("ir_core_alloc_raw: fn(m: ^IRModule) -> Int", "alloc_raw"))
     assert(!mksh_declares("    copy: fn(self) -> Int", "copy"))
@@ -243,26 +243,28 @@ mksh_seam_findings: fn(source: String) -> [String] {
         "{MKSH_KERNEL}: `__type_align` (layout query) is declared 2 times; the kernel declares each table seam item once",
         "{MKSH_KERNEL}: `__hash_key` (key hash) is declared 0 times; the kernel declares each table seam item once",
     })
-    // A gate reads the same on the declaration's line, on its own line above
-    // it, and wrapped as a marker group; a comment or another item above ends
-    // the markers.
+    contract: "/// Caller guarantees: p names live storage"
+    primitive: "free_raw: fn(p: Int) -[Raw]> {{"
     gated: [String]{
-        "#Unsafe(\"why\") free_raw: fn(p: Int) {{",
-        "#Unsafe(\"why\")\nfree_raw: fn(p: Int) {{",
-        "#[Inline(Always), Unsafe(\"why\")]\nfree_raw: fn(p: Int) {{",
-        "#[\n    Inline(Always),\n    Unsafe(\"why\"),\n]\nfree_raw: fn(p: Int) {{",
-        "#Unsafe(\n    \"why\"\n)\nfree_raw: fn(p: Int) {{",
+        "{contract}\n{primitive}",
+        "{contract}\n#Builtin.Role(.InlineFreeRaw) {primitive}",
+        "{contract}\n#Inline(Always)\n{primitive}",
+        "{contract}\n#[\n    Inline(Always),\n]\n{primitive}",
     }
     loop source in gated {
         lines: source.split("\n").to_list()
-        assert(mksh_gate(lines, lines.len() - 1).contains("Unsafe(\""), "the gate of: {source}")
+        assert(mksh_has_contract(lines, lines.len() - 1), "the contract of: {source}")
     }
     ungated: [String]{
-        "#Unsafe(\"why\")\nother: fn() {{}}\n\nfree_raw: fn(p: Int) {{",
-        "#Unsafe(\"why\")\n// note\nfree_raw: fn(p: Int) {{",
+        primitive.copy(),
+        "/// Caller guarantees:   \n{primitive}",
+        "{contract}\nother: fn() {{}}\n{primitive}",
+        "{contract}\n// note\n{primitive}",
+        "{contract}\nfree_raw: fn(p: Int) {{}}",
+        "{contract}\nfree_raw: fn(p: Int) {{}} // ) -[Raw]>",
     }
     loop source in ungated {
         lines: source.split("\n").to_list()
-        assert(!mksh_gate(lines, lines.len() - 1).contains("Unsafe(\""), "no gate in: {source}")
+        assert(!mksh_has_contract(lines, lines.len() - 1), "no contract in: {source}")
     }
 }

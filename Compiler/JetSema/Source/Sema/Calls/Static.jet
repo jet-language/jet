@@ -491,7 +491,8 @@ sema_call_static_append_registered: fn(type_delta: ^[InternerDelta], tables: AST
     }
     static_caller: sema_type_module_row(graph, environment.module_identity)
     owner_type: sema_projection_substitute_and_normalize(^type_delta, graph, static_caller, nominal.ty, resolved_owner.substitutions, environment.generic_params)
-    if (owner_name == "Tally" || owner_name == "Set") && types_view(program.registration_graph.interner, type_delta, owner_type) == .Apply(_, elem_args) {
+    owner_role: sema_core_nominal_role(graph, owner_module, nominal)
+    if (owner_role == "TallyStorage" || owner_role == "SetStorage") && types_view(program.registration_graph.interner, type_delta, owner_type) == .Apply(_, elem_args) {
         if elem_args.len() == 1 && !sema_type_hashable(^type_delta, tables, check.tables_own, environment, program, elem_args[0]) {
             element_name: type_name(types_syntax(program.registration_graph.interner, type_delta, elem_args[0]))
             if sema_comparability_written_order_of(^type_delta, tables, check.tables_own, environment, program, elem_args[0]) == .Val(written) {
@@ -500,8 +501,8 @@ sema_call_static_append_registered: fn(type_delta: ^[InternerDelta], tables: AST
                 check.diagnostics.push(sema_error("E0506", span, "`{owner_name}<{element_name}>` is not valid — `{element_name}` is not hashable", "{owner_name} elements must implement Hash and Eq; use Int, Bool, String, Char, or a named type", "change the element type to a hashable type, or use a `[{element_name}]` list instead"))
             }
         }
-        if owner_name == "Set" && function.symbol.name == "from_bits" && elem_args.len() == 1 {
-            if !sema_call_set_bits_ready(^type_delta, elem_args[0], "Set.from_bits", span, program, environment, ^check) {
+        if owner_role == "SetStorage" && function.symbol.name == "from_bits" && elem_args.len() == 1 {
+            if !sema_call_set_bits_ready(^type_delta, elem_args[0], "{owner_name}.from_bits", span, program, environment, ^check) {
                 return
             }
         }
@@ -1808,8 +1809,9 @@ sema_call_try_static_method: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         sema_call_ui_shortcut_cmd_key(program.registration_graph.interner.names, tables, check.tables_own, args[0], ^check.diagnostics)
     }
 
-    if type_name_value == "Slots" && module_is_core(owner_symbol.module_identity) && static_args.len() == 2 && method == "new" {
-        return sema_call_try_builtin_static(^type_delta, tables, "Slots", "", method, static_args, type_args, args, span, expected, program, environment, ^check)
+    if type_name_value == "Slots" && module_is_core(owner_symbol.module_identity) && static_args.len() == 2 {
+        builtin: sema_call_try_builtin_static(^type_delta, tables, type_name_value, "", method, static_args, type_args, args, span, expected, program, environment, ^check)
+        if builtin.handled { return builtin }
     }
 
     diagnostics_before: check.diagnostics.len()
