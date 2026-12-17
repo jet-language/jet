@@ -561,8 +561,7 @@ region after the author states the invariant. Function-site `#Raw` is accepted
 only as a foreign-ABI vouch paired with `#Import(lang)` or `#FFI(lang)`;
 writing `#Raw` on a regular Jet function is E3115. Closures, lambdas, and
 spawned tasks never inherit a surrounding `#Raw` scrubber. Package
-policy uses `policy.raw` with `.GateOnly` and `.Forbid` (removing the retired
-per-site obligation assertions).
+policy uses `policy.raw` with `.GateOnly` and `.Forbid`.
 
 **D-ESCAPE-REASONS1=A — Mandatory non-blank escape reasons and empty recovery**:
 the seven escape hatches (`#Impure("…")`, `#Allow(…, "…")`, `#Raw("…")`,
