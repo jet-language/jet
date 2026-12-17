@@ -17,6 +17,10 @@ PARALLEL_WORKER_BYTES: I64{144}
 // workers than any host has, so it gets the available ones.
 PARALLEL_EVERY_WORKER: U64{1073741824}
 
+// Below this grain, run even an explicitly limited walk on the caller:
+// scheduling workers can cost more than a whole short, cheap kernel.
+PARALLEL_MIN_ITEMS: I64{16}
+
 parallel_limit: fn(limit: I64, cap: I64) -> I64 {
     // An optional i64 count accepts zero, rejects negative/too-wide.
     if int_negative(limit) || !int_fits(limit, U64{9223372036854775807}) { return cap }
@@ -26,7 +30,7 @@ parallel_limit: fn(limit: I64, cap: I64) -> I64 {
 
 // Items per chunk: the items spread over `limited` workers, at most 64. A
 // `.para()` map, filter or partition passes its `limit` or more workers than
-// the host has, so a short list of costly items still reaches every worker.
+// the host has, so above the serial threshold it can reach every worker.
 // A fold keeps exactly 64 (`fixed`): its per-chunk seeds and merge tree are
 // built on 64-item chunks whatever its worker count; a negative limit reads
 // as every worker on 64-item chunks too.
@@ -114,23 +118,23 @@ parallel_raise: fn(record: I64) {
 }
 
 // `length` is the item count, or `-1 - n` for `n` items cut into exactly
-// 64-item chunks (a fold's merge tree); in both forms `limit` alone bounds
-// the workers, so a fold's grouping is the same at every worker count.
+// 64-item chunks (a fold's merge tree). Running serially changes the
+// worker count, never a fold's grouping.
 #Export(c) jet_rt_native_para_walk: fn(walk_length: I64, limit: I64, env: I64, invoke: I64) {
     fixed: walk_length < I64{0}
     length: if fixed { I64{-1} - walk_length } else { walk_length }
     if (length == I64{0}) {
         return
     }
-    serving: comptime_serving()
-    cap: if serving { I64{1} } else { scheduler_available_parallelism(I64{1}) }
+    serial: length < PARALLEL_MIN_ITEMS || comptime_serving()
+    cap: if serial { I64{1} } else { scheduler_available_parallelism(I64{1}) }
     if (jet_rt_session_propagate() != I64{0}) {
         return
     }
-    // Parked items hold no carrier, so an explicit `limit` is not cut to the
-    // available parallelism: it alone bounds the items in flight.
+    // Above the serial cutoff an explicit `limit` can exceed available
+    // parallelism: parked items hold no carrier.
     every: int_negative(limit) || !int_fits(limit, PARALLEL_EVERY_WORKER - U64{1})
-    limited: if (serving || every) { parallel_limit(limit, cap) } else { parallel_limit(limit, length) }
+    limited: if (serial || every) { parallel_limit(limit, cap) } else { parallel_limit(limit, length) }
     size: parallel_chunk_size(length, limit, limited, fixed)
     chunks: length / size + (if (length % size == I64{0}) { I64{0} } else { I64{1} })
     count: if limited < chunks { limited } else { chunks }

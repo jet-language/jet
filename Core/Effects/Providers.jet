@@ -1274,6 +1274,8 @@ HostEnvironment: struct {
 
 // The literal supplies the initial map. On the first edit, take a private
 // copy; subsequent reads and edits through this provider share that map.
+// A busy writer can refuse an edit, but a read must never mistake contention
+// for a missing name or resurrect a removed name from the initial map.
 MemoryEnvironment: struct {
     vars: [String:String],
     changes: Shared<[String:String]?>{Shared{[String:String]?{None}}},
@@ -1289,20 +1291,23 @@ MemoryEnvironment: struct {
         /// environment.get("SHELL") ?? "unset" // => unset
         /// ```
         get: fn(self, name: String) -> String? {
-            guard: self.changes.guard_read()
-            if guard.value == .Val(current) { return current.get(name) }
+            if self.changes.try_guard_read() == .Val(guard) {
+                if guard.value == .Val(current) { return current.get(name) }
+                return self.vars.get(name)
+            }
+            if self.changes.capture().value() == .Val(current) { return current.get(name) }
             self.vars.get(name)
         }
 
         set: fn(self, name: String, value: String) -> Bool {
-            ^guard: self.changes.guard_edit()
+            ^guard: self.changes.try_guard_edit() ?? return false
             if guard.value == None { guard.value = Val(self.vars.copy()) }
             if guard.value.in_place() == .Val(current) { current[name.copy()] = value.copy() }
             true
         }
 
         remove: fn(self, name: String) -> Bool? {
-            ^guard: self.changes.guard_edit()
+            ^guard: self.changes.try_guard_edit() ?? return None
             if guard.value == None { guard.value = Val(self.vars.copy()) }
             if guard.value.in_place() == .Val(current) { return Val(current.remove(name) != None) }
             Val(false)
@@ -1310,8 +1315,7 @@ MemoryEnvironment: struct {
 
         entries: fn(self) -> [{name: [U8], value: [U8]}] {
             ^result: [{name: [U8], value: [U8]}]{}
-            guard: self.changes.guard_read()
-            current: if guard.value == .Val(overlay) { overlay.copy() } else { self.vars.copy() }
+            current: self.changes.capture().value() ?? self.vars.copy()
             loop (name, value) in current {
                 result.push({name: name.bytes(), value: value.bytes()})
             }
@@ -1481,6 +1485,8 @@ DB: trait {
     open: fn(self, path: String, connect: fn(String)) -[DB.Read, State]>,
     query: fn(self, memory: Bool, sql: String, read: fn()) -[DB.Read, State]>,
     execute: fn(self, memory: Bool, sql: String, write: fn()) -[DB.Replace, State]>,
+    migrate: fn(self, memory: Bool, name: String, apply: fn()) -[DB.Read, DB.Add, DB.Replace, DB.Schema, State]> {}
+    close: fn(self, memory: Bool, shutdown: fn()) -[DB.Read, State.Replace]> {}
     get_row: fn(self, key: String) -[DB.Read, State]> String?,
     put_row: fn(self, key: String, value: String) -[DB.Read, DB.Replace, State]> Bool,
 }
@@ -1517,6 +1523,14 @@ HostDatabase: struct {
 
         execute: fn(self, memory: Bool, sql: String, write: fn()) -[DB.Replace, State]> {
             write()
+        }
+
+        migrate: fn(self, memory: Bool, name: String, apply: fn()) -[DB.Read, DB.Add, DB.Replace, DB.Schema, State]> {
+            apply()
+        }
+
+        close: fn(self, memory: Bool, shutdown: fn()) -[DB.Read, State.Replace]> {
+            shutdown()
         }
 
         /// Reads a key from the process-local database.
@@ -1578,6 +1592,14 @@ MemoryDatabase: struct {
 
         execute: fn(self, memory: Bool, sql: String, write: fn()) {
             if memory { write() }
+        }
+
+        migrate: fn(self, memory: Bool, name: String, apply: fn()) {
+            if memory { apply() }
+        }
+
+        close: fn(self, memory: Bool, shutdown: fn()) {
+            if memory { shutdown() }
         }
 
         /// The row stored at `key`, if any.

@@ -53,8 +53,7 @@ use {
         PolicyDeclaration,
         PolicyKey,
         PolicyScope,
-        marker_registered,
-        registration_marker_rule,
+        TAppliedRule,
         runtime_marker_mode,
         pipe_value_is_name,
         pipe_value_name,
@@ -1358,10 +1357,6 @@ parser_parse_prefix: fn(state: ^JetParserState, depth: Int, allow_struct_lit: Bo
         interned_name_1359_0: parser_intern(^state, ident_name)
         return ParsedExpr{expr: ast_add_expr_ident(^state.ast[0], interned_name_1359_0, span, ident_id_3), span: span}
     }
-    // `#Task { … }`, `#Task(.Race) { … }`, and a group child `#Task value`.
-    if kind == TOKEN_HASH && parser_task_marker_ahead(^state) {
-        return parser_parse_task_marker(^state, depth + 1)
-    }
     // One marker read at expression position: the marker name is read first,
     // then classified. Any name without its own value meaning is a declared tag
     // applied to the value after it. `#[A, B] value` is `#A #B value`.
@@ -1507,7 +1502,16 @@ parser_parse_marker_value: fn(state: ^JetParserState, depth: Int, allow_struct_l
         name_end = segment.span.end
     }
     ^head_span: Span{start: hash.span.start, end: name_end}
-    if parser_marker_is_build_switch(name) {
+    resolved: parser_marker_rule_at(state, name, hash.span.start)
+    // Only a bare name has a two-token head behind the cursor. Classify
+    // the target just as at statement position before lowering a value.
+    if name_end == first.span.end && hash.span.end == first.span.start {
+        if parser_marker_lowering(^state, -2, resolved) == {
+            .TaskValue | .TaskGroup -> return parser_parse_task_marker(^state, depth, hash, first)
+            .Ordinary -> {}
+        }
+    }
+    if parser_marker_is_build_switch(resolved) {
         fix: if name == MARKER_ON { "put it before the statement: `#On(.Deep) <statement>`" } else { "put it before the statement: `#Off <statement>` or `#Off(.Release) <statement>`" }
         parser_add_fatal_code(^state, "E0343", head_span, "`#{name}` does not produce a value", "statement switch attributes control a whole statement; expressions must still produce values in every build", fix)
         unit_id_2: parser_node_id(^state)
@@ -1551,7 +1555,7 @@ parser_parse_marker_value: fn(state: ^JetParserState, depth: Int, allow_struct_l
     // name, or one given arguments, applies to the expression site, where sema
     // reports it from the shared applied-rule vocabulary (E0927) like every
     // other unknown or misplaced marker.
-    if !parser_starts_expression(parser_current_kind(^state)) && parser_current_kind(^state) != TOKEN_KW_FN && (applied || !marker_registered(name)) {
+    if !parser_starts_expression(parser_current_kind(^state)) && parser_current_kind(^state) != TOKEN_KW_FN && (applied || resolved == None) {
         state.statement_rules.push(AppliedRuleApplication{marker: marker.move(), target: Val(head_span), site: Val(RuleSite.Expression)})
         unit_id_4: parser_node_id(^state)
         return ParsedExpr{expr: ast_add_expr_unit(^state.ast[0], head_span, unit_id_4), span: head_span}
@@ -1574,7 +1578,7 @@ parser_parse_marker_value: fn(state: ^JetParserState, depth: Int, allow_struct_l
     // application's target, so sema finds exactly the value a wrap marker
     // wraps, and the formatter prints the marker before it.
     marked_block: block || parser_marked_block_at(state, inner.span)
-    if applied || marked_block || parser_registered_non_tag_marker(name) {
+    if applied || marked_block || parser_registered_non_tag_marker(resolved) {
         site: if marked_block { RuleSite.Block } else { RuleSite.Expression }
         if marked_block {
             if name == {
@@ -1601,10 +1605,10 @@ parser_parse_marker_value: fn(state: ^JetParserState, depth: Int, allow_struct_l
     ParsedExpr{expr: ast_add_expr_tainted(^state.ast[0], inner.expr.move(), marker.name, span, tainted_id), span: span}
 }
 
-// Whether `name` is a registered Prelude marker that is not a value tag
+// Whether the resolved Prelude marker is not a value tag
 // (built-in value tags declare `.TypeUse` in their `sites` row).
-priv parser_registered_non_tag_marker: fn(name: String) -> Bool {
-    rule: registration_marker_rule(name) ?? return false
+priv parser_registered_non_tag_marker: fn(resolved: TAppliedRule?) -> Bool {
+    rule: resolved.copy() ?? return false
     !rule.sites.contains("TypeUse")
 }
 
@@ -2313,7 +2317,7 @@ parser_parse_task_spawn_body: fn(state: ^JetParserState, depth: Int, head: Span,
     saved_blocks: state.block_spans.len()
     saved_else_arms: state.else_arms.len()
     open: parser_bump(^state)
-    if parser_marked_statement_ahead(^state) {
+    if parser_marked_statement_ahead(^state) && parser_marker_lowering_ahead(^state, 0) != .TaskValue {
         parser_rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
         marked: parser_parse_callable_body(^state, true, false)
         return ParsedExpr{expr: parser_task_spawn(^state, head, take_names, LambdaBody.Block{body: marked.statements.copy()}, marked.span, group), span: parser_cover(head, marked.span)}
@@ -2332,11 +2336,6 @@ parser_parse_task_spawn_body: fn(state: ^JetParserState, depth: Int, head: Span,
     ParsedExpr{expr: parser_task_spawn(^state, head, take_names, LambdaBody.Block{body: block.statements.copy()}, block.span, group), span: parser_cover(head, block.span)}
 }
 
-// Whether the tokens ahead open the `#Task` marker.
-parser_task_marker_ahead: fn(state: ^JetParserState) -> Bool {
-    parser_current_kind(^state) == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_value_at(^state, 1) == "Task" && parser_current(^state).span.end == parser_lookahead(^state, 1).span.start
-}
-
 // `#Task value`, `#Task { … }` and `#Task ^^name { … }` start one task and
 // return its `Task<T>`; inside a task-group body or a function taking a
 // `Group` the child joins the innermost group, and `#Task(group: g)` names
@@ -2344,9 +2343,7 @@ parser_task_marker_ahead: fn(state: ^JetParserState) -> Bool {
 // branches: every result (fail-fast), the first success, or the first
 // completion. The group form `#Task(.Group …)` is a statement
 // (parser_parse_task_marker_group).
-parser_parse_task_marker: fn(state: ^JetParserState, depth: Int) -> ParsedExpr {
-    hash: parser_bump(^state)
-    word: parser_bump(^state)
+parser_parse_task_marker: fn(state: ^JetParserState, depth: Int, hash: Token, word: Token) -> ParsedExpr {
     ^head: parser_cover(hash.span, word.span)
     ^mode: ""
     ^group_target: Token?{None}

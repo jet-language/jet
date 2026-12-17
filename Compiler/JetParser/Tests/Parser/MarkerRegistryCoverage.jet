@@ -1,12 +1,11 @@
-// Marker registry coverage over the canonical marker source
-// (`Compiler/Prelude/Markers.jet`). Check every declared and undeclared
-// site through the parser and builtin site checker, then walk one legal
-// spelling per row through formatting and reflection.
+// Check every declared and undeclared site of the Prelude catalog and of
+// Core's source declarations. Also walk one legal spelling per Prelude row
+// through formatting and reflection.
 use {
-    jet_foundation.[AppliedRuleApplication, CORE_FORMAT_NAMES, CallLabel, Diagnostic, InternerDelta, Marker, MarkerCallArg, RuleSite, SemaNameCase, Span, TAppliedRule, TAppliedRuleArgKind, TAppliedRuleArgumentMenu, TAppliedRuleCatalog, ast_name_text, ast_tables, foundation_core_argument_menus, registration_marker_rules, rule_arg_declaration, sema_casing_has_case]
+    jet_foundation.[AppliedRuleApplication, CORE_BARE_MARKERS, CORE_FORMAT_NAMES, CallLabel, CoreDeclarationFile, Diagnostic, InternerDelta, Marker, MarkerCallArg, ParseResult, RuleSite, SemaNameCase, Span, TAppliedRule, TAppliedRuleArgKind, TAppliedRuleArgumentMenu, TAppliedRuleCatalog, TaskForm, ast_expr_kind, ast_expr_method_call, ast_expr_tainted, ast_name_text, ast_stmt_expr, ast_stmt_kind, ast_stmt_val, ast_tables, core_module_source_path, foundation_core_argument_menus, registration_marker_rules, rule_arg_declaration, sema_casing_has_case, task_form_of]
     jet_lexer.[lex]
-    jet_parser.[jet_format_source, parse_source]
-    jet_sema.[MARKER_RULE_SITES, SemaScopeMembersMarkerRegistry, SemaScopeMembersMarkerRule, sema_comptime_reflection_marker_rule, sema_graph_intern_name, sema_marker_module_check_builtin_sites, sema_marker_rules_applications, sema_marker_rules_build_catalog, sema_registration_graph_snapshot, sema_scope_members_registry_add_applied_catalog]
+    jet_parser.[jet_format_source, parse_generated_source, parse_source]
+    jet_sema.[MARKER_RULE_SITES, SemaScopeMembersMarkerRegistry, SemaScopeMembersMarkerRule, sema_comptime_reflection_marker_rule, sema_graph_intern_name, sema_marker_module_check_builtin_sites, sema_marker_module_declarations, sema_marker_rules_applications, sema_marker_rules_applied_row, sema_marker_rules_build_catalog, sema_marker_rules_validate_sites, sema_registration_graph_snapshot, sema_scope_members_registry_add_applied_catalog, sema_scope_members_registry_add_declaration]
 }
 
 // The applied-rule catalog the checker builds (MarkerModules.jet
@@ -57,6 +56,8 @@ mrc_spelling: fn(rule: TAppliedRule, menus: [TAppliedRuleArgumentMenu]) -> Strin
     if rule.name == "Policy" { return "#Policy(explicit_units)" }
     if rule.name == "Runtime" { return "#Runtime(.NoEager)" }
     if rule.name == "Allow" { return "#Allow(Jet.FloatMoney, \"coverage\")" }
+    if rule.name == "Retry" { return "#Retry(3)" }
+    if rule.name == "ABI" { return "#ABI(C)" }
     if !mrc_arguments_required(rule) { return "#{rule.name}" }
     if rule.name == "UnitFamily" { return "#UnitFamily(Length, dimension)" }
     ^args: [String]{}
@@ -92,19 +93,21 @@ mrc_program_at: fn(marker: String, rule: TAppliedRule, site: String) -> String? 
             return Val("{marker}\n")
         }
         "File" -> {
-            if marker.starts_with("#NoPrelude") {
-                return Val("#NoPrelude\nuse io: core.term\nrun: fn() {{\n    io.print(\"ok\")\n}}\n")
+            if rule.name == "NoPrelude" || rule.name == "HTML" {
+                return Val("{marker}\nuse io: core.term\nrun: fn() {{\n    io.print(\"ok\")\n}}\n")
             } else { return Val("{marker}\nrun: fn() {{\n    print(\"ok\")\n}}\n") }
         }
         // A dotted user module needs a declared namespace (E0960), so the
         // smallest module is `lib: module`.
         "Module" -> {
+            if rule.name == "Target" { return Val("#Target(OS.Linux) lib: module {{}}\n") }
             if marker.starts_with("#Import") {
                 return Val("{marker} c.demo: module {{\n}}\n\nrun: fn() {{\n    print(\"ok\")\n}}\n")
             }
             return Val("{marker} lib: module {{\n}}\n\nrun: fn() {{\n    print(\"ok\")\n}}\n")
         }
         "Function" -> {
+            if rule.name == "Target" { return Val("#Target(OS.Linux)\nhelper: fn() {{}}\n") }
             if marker.starts_with("#Scrub") {
                 return Val("#FX(!IO)\nX: struct {{\n    impl Marker {{\n        sites: [.TypeUse]\n    }}\n}}\n{marker} helper: fn(raw: #X String) -[]> String {{ return raw.copy() }}\n\nrun: fn() {{\n}}\n")
             }
@@ -183,12 +186,83 @@ mrc_render: fn(diagnostics: [Diagnostic]) -> [String] {
     diagnostics.map(fn(diagnostic) { "{diagnostic.code}: {diagnostic.what}" })
 }
 
+#Test("shadowed_task_and_off_keep_their_declared_sites") {
+    source: "run: fn() {{\n    a: #Off(1) 2\n    b: #Task(1) 2\n    #Task(.Group) {{ print(\"ok\") }}\n    g: #Task(.Group) {{ 1 }}\n    #On(.Deep) #Off(1) work()\n}}\nOff: struct {{\n    n: Int,\n    impl Marker {{ sites: [.Expression] }}\n}}\nTask: struct {{\n    mode: Value,\n    impl Marker {{ sites: [.Expression, .Block] }}\n}}\n"
+    parsed: parser_test_parsed(source)
+    ^off_values: 0
+    ^task_values: 0
+    ^task_blocks: 0
+    loop application in sema_marker_rules_applications(parsed.names, parsed.program) {
+        if application.target == None { skip }
+        name: ast_name_text(parsed.names, application.marker.name)
+        if name == "Off" && application.site == Val(RuleSite.Expression) { off_values += 1 }
+        if name == "Task" && application.site == Val(RuleSite.Expression) { task_values += 1 }
+        if name == "Task" && application.site == Val(RuleSite.Block) { task_blocks += 1 }
+    }
+    assert_eq(off_values, 2)
+    assert_eq(task_values, 1)
+    assert_eq(task_blocks, 2)
+}
+
+mrc_site: fn(name: String) -> RuleSite {
+    loop row in MARKER_RULE_SITES {
+        if row.name == name { return row.site.copy() }
+    }
+    panic("unknown marker site {name}")
+}
+
+// Some projections consume the marker rather than retaining an application.
+// Require the corresponding node at the fixture's actual target.
+mrc_projected: fn(parsed: ParseResult, name: String, site: RuleSite) -> Bool {
+    tables: parsed.program.tables
+    loop item in parsed.program.items {
+        if item == .Const(definition) && site == .Declaration && name == "Persist" {
+            if definition.is_persist && definition.persist_span != None { return true }
+        }
+        if item == .Module(definition) && definition.foreign == .Val(foreign) {
+            if site == .Module && name == "Import" { return true }
+            if site == .Function && name == "ABI" {
+                loop function in foreign.functions {
+                    if function.abi == .Val(abi) && ast_name_text(parsed.names, abi.name) == "C" { return true }
+                }
+            }
+        }
+        if item == .Func(function) {
+            loop statement in function.body {
+                initializer: site == .Expression && ast_stmt_kind(tables, statement) == .Val
+                block: site == .Block && name == "Task" && ast_stmt_kind(tables, statement) == .Expr
+                if !initializer && !block { skip }
+                value: if initializer { ast_stmt_val(tables, statement).binding.init } else { ast_stmt_expr(tables, statement).expr }
+                kind: ast_expr_kind(tables, value)
+                if name == "Todo" && kind == .Todo { return true }
+                if site == .Expression && name != "Task" && kind == .Tainted && ast_name_text(parsed.names, ast_expr_tainted(tables, value).tag) == name { return true }
+                if name == "Task" && kind == .MethodCall {
+                    call: ast_expr_method_call(tables, value)
+                    if task_form_of(tables, ast_tables(), call.receiver, call.method) == Val(TaskForm.Spawn) { return true }
+                }
+            }
+        }
+    }
+    false
+}
+
+MRCSiteCheck: struct {
+    site: RuleSite,
+    refusal: Bool{false},
+    standalone: Bool{false},
+    core: Bool{false},
+}
+
 // A legal site must pass vocabulary and site validation. At an illegal
 // site require E0355 on the exact application, not a sibling in the fixture.
-mrc_site_failures: fn(source: String, registry: SemaScopeMembersMarkerRegistry, name: String, attachment: RuleSite?, refusal: RuleSite?) -> [String] {
-    lexed: lex(source.bytes())
-    if !lexed.diagnostics.is_empty() { return mrc_render(lexed.diagnostics) }
-    ^parsed: parse_source(source.bytes())
+mrc_site_failures: fn(source: String, registry: SemaScopeMembersMarkerRegistry, name: String, check: MRCSiteCheck) -> [String] {
+    expected: check.site
+    generated: check.core && name.starts_with("__")
+    if !generated {
+        lexed: lex(source.bytes())
+        if !lexed.diagnostics.is_empty() { return mrc_render(lexed.diagnostics) }
+    }
+    ^parsed: if generated { parse_generated_source(source.bytes()) } else { parse_source(source.bytes()) }
     ^rejected: [String]{}
     loop diagnostic in parsed.diagnostics {
         if diagnostic.code == "E0927" || diagnostic.code == "E0355" {
@@ -197,26 +271,38 @@ mrc_site_failures: fn(source: String, registry: SemaScopeMembersMarkerRegistry, 
     }
     // As in package loading, give the standalone parsed marker its external
     // target. Require exactly one matching fact, never a vacuous acceptance.
-    if attachment == .Val(site) {
+    if check.standalone || expected == .Package {
         ^facts: [AppliedRuleApplication]{}
         loop fact in parsed.program.rule_facts {
             if ast_name_text(parsed.names, fact.marker.name) == name {
-                facts.push(AppliedRuleApplication{marker: fact.marker.copy(), target: Val(Span{start: 0, end: 0}), site: Val(site)})
+                facts.push(AppliedRuleApplication{marker: fact.marker.copy(), target: Val(Span{start: 0, end: 0}), site: Val(expected)})
             }
         }
         if facts.len() != 1 { return ["expected one standalone application of #{name}, found {facts.len()}"] }
         parsed.program.rule_facts = facts.move()
     }
     ^site_diags: [Diagnostic]{}
-    sema_marker_module_check_builtin_sites(parsed.names, registry, parsed.program, ^site_diags)
-    if refusal == .Val(expected) {
-        loop application in sema_marker_rules_applications(parsed.names, parsed.program) {
-            if application.site != Val(expected) || ast_name_text(parsed.names, application.marker.name) != name { skip }
+    if check.core {
+        sema_marker_rules_validate_sites(parsed.names, registry, parsed.program, ^site_diags)
+    } else {
+        sema_marker_module_check_builtin_sites(parsed.names, registry, parsed.program, ^site_diags)
+    }
+    ^attached: false
+    loop application in sema_marker_rules_applications(parsed.names, parsed.program) {
+        if application.site != Val(expected) || ast_name_text(parsed.names, application.marker.name) != name { skip }
+        if application.target != None || expected == .File || expected == .Module { attached = true }
+        if check.refusal {
+            span: if check.core { application.marker.name_span } else { application.marker.span }
             loop diagnostic in site_diags {
-                if diagnostic.code == "E0355" && diagnostic.span == Val(application.marker.span) { return [String]{} }
+                if diagnostic.code == "E0355" && diagnostic.span == Val(span) { return [String]{} }
             }
         }
+    }
+    if check.refusal {
         return ["expected E0355 on #{name}, got {mrc_render(parsed.diagnostics).join("; ")}; {mrc_render(site_diags).join("; ")}"]
+    }
+    if !attached && (check.core || !mrc_projected(parsed, name, expected)) {
+        rejected.push("missing application of #{name}: {mrc_render(parsed.diagnostics).join("; ")}")
     }
     loop diagnostic in site_diags {
         if diagnostic.code == "E0927" || diagnostic.code == "E0355" {
@@ -226,19 +312,24 @@ mrc_site_failures: fn(source: String, registry: SemaScopeMembersMarkerRegistry, 
     rejected
 }
 
+#Test("task_on_a_statement_or_local_binding_reaches_site_validation") {
+    registry: mrc_registry(mrc_catalog())
+    statement: mrc_site_failures("run: fn() {{ #Task return }}\n", registry, "Task", MRCSiteCheck{site: RuleSite.Statement, refusal: true})
+    binding: mrc_site_failures("run: fn() {{ #Task value: 1 }}\n", registry, "Task", MRCSiteCheck{site: RuleSite.Declaration, refusal: true})
+    assert_eq(statement.join("\n"), "")
+    assert_eq(binding.join("\n"), "")
+}
+
 // Force an unambiguous target even for rules that can head a file, open a
 // declaration or produce an expression by themselves.
 mrc_undeclared_program_at: fn(marker: String, rule: TAppliedRule, site: String) -> String? {
     if site == "File" { return Val("#[NoPrelude, {marker.slice(1..<marker.len())}]\n") }
     if site == "Statement" {
-        // A touching task head opens the task expression grammar; a
-        // space after the hash is a comment error. Use the list parser
-        // to force a statement application (E0999 alone cannot pass).
-        head: if rule.name == "Task" { "#[{marker.slice(1..<marker.len())}]" } else { marker.copy() }
+        // Keep expression-capable heads separate from the next statement.
         if rule.sites.contains("Expression") && rule.sites.len() > 1 {
-            return Val("run: fn() {{\n    {head}\n    return\n}}\n")
+            return Val("run: fn() {{\n    {marker}\n    return\n}}\n")
         }
-        return Val("run: fn() {{\n    {head} return\n}}\n")
+        return Val("run: fn() {{\n    {marker} return\n}}\n")
     }
     item: site == "Module" || site == "Function" || site == "Type" || site == "Trait" || site == "Constant" || site == "Test" || site == "Declaration"
     ^head: marker.copy()
@@ -279,8 +370,7 @@ mrc_undeclared_program_at: fn(marker: String, rule: TAppliedRule, site: String) 
                 ghosts.push("`{marker}` has no coverage template for declared site {site}")
                 skip
             }
-            attachment: if site == "Package" { Val(RuleSite.Package) } else { None }
-            rejected: mrc_site_failures(source, registry, rule.name, attachment, None)
+            rejected: mrc_site_failures(source, registry, rule.name, MRCSiteCheck{site: mrc_site(site)})
             if !rejected.is_empty() {
                 ghosts.push("`{marker}` is rejected at declared site {site}: {rejected.join("; ")}")
             }
@@ -305,13 +395,12 @@ mrc_undeclared_program_at: fn(marker: String, rule: TAppliedRule, site: String) 
                 unrejected.push("`{marker}` has no coverage template for undeclared site {site.name}")
                 skip
             }
-            ^attachment: RuleSite?{None}
             // Identifier-only heads cannot carry a sign. Exercise the
             // unsigned name there too, then check the signed application.
             signed: marker.starts_with("#!") && (site.site == .Arm || site.site == .TypeUse || site.site == .Expression)
             if signed {
                 unsigned: mrc_program_at("#{rule.name}", rule, site.name) ?? panic("missing unsigned marker template")
-                failures: mrc_site_failures(unsigned, registry, rule.name, None, Val(site.site))
+                failures: mrc_site_failures(unsigned, registry, rule.name, MRCSiteCheck{site: site.site, refusal: true})
                 if !failures.is_empty() { unrejected.push("unsigned #{rule.name} at {site.name}: {failures.join("; ")}") }
             }
             // These value-position errors stop parsing before an application
@@ -325,11 +414,10 @@ mrc_undeclared_program_at: fn(marker: String, rule: TAppliedRule, site: String) 
                 } ?? false
                 if !refused { unrejected.push("`{marker}` did not trigger {code} in expression position") }
             }
-            if site.site == .Package || signed || value_error {
+            if signed || value_error {
                 source = mrc_program_at(marker, rule, "Package") ?? panic("missing standalone marker template")
-                attachment = Val(site.site)
             }
-            failures: mrc_site_failures(source, registry, rule.name, attachment, Val(site.site))
+            failures: mrc_site_failures(source, registry, rule.name, MRCSiteCheck{site: site.site, refusal: true, standalone: signed || value_error})
             if !failures.is_empty() {
                 unrejected.push("`{marker}` at undeclared site {site.name}: {failures.join("; ")}")
             }
@@ -338,6 +426,81 @@ mrc_undeclared_program_at: fn(marker: String, rule: TAppliedRule, site: String) 
         if checked == 0 { unrejected.push("`{marker}` exercised no undeclared site") }
     }
     assert_eq(unrejected.join("\n"), "")
+}
+
+// Bare imports are only a subset. Discover even private declarations in
+// Core's own sources; let the parser, not the text filter, identify them.
+MRC_CORE_SOURCES: #run {
+    ^files: [CoreDeclarationFile]{}
+    loop path in find("toolchain:Core/**/*.jet") {
+        text: embed_file("toolchain:{path}")
+        if text.contains("Marker") {
+            files.push(CoreDeclarationFile{path: path.copy(), text: text})
+        }
+    }
+    files
+}
+
+mrc_core_sites: fn(path: String, registry: SemaScopeMembersMarkerRegistry, rule: TAppliedRule, failures: ^[String]) {
+    marker: mrc_spelling(rule, registry.argument_menus)
+    if rule.sites.is_empty() { failures.push("{path}: {marker} declares no sites") }
+    loop declared in rule.sites { ^_: mrc_site(declared) }
+    loop site in MARKER_RULE_SITES {
+        refusal: !rule.sites.contains(site.name)
+        // Arm and type-tag heads require PascalCase, even in generated
+        // code. Give a reserved compiler name its external target there.
+        standalone: rule.name.starts_with("__") && (site.site == .Arm || site.site == .TypeUse)
+        fixture: if {
+            standalone -> mrc_program_at(marker, rule, "Package")
+            // Bare source markers with an operand are value tags, not
+            // applications. A marker alone still records the expression site.
+            refusal && site.site == .Expression -> Val("run: fn() {{\n    value: {marker}\n}}\n")
+            refusal -> mrc_undeclared_program_at(marker, rule, site.name)
+            else -> mrc_program_at(marker, rule, site.name)
+        }
+        source: fixture ?? {
+            failures.push("{path}: {marker} has no template for {site.name}")
+            skip
+        }
+        errors: mrc_site_failures(source, registry, rule.name, MRCSiteCheck{site: site.site, refusal: refusal, standalone: standalone, core: true})
+        if !errors.is_empty() { failures.push("{path}: {marker} at {site.name}: {errors.join("; ")}") }
+    }
+}
+
+#Test("every_core_marker_attaches_only_at_its_declared_sites") {
+    catalog: mrc_catalog()
+    graph: sema_registration_graph_snapshot()
+    ^covered: [String]{}
+    ^failures: [String]{}
+    loop file in MRC_CORE_SOURCES {
+        parsed: parse_generated_source(file.text.bytes())
+        loop diagnostic in parsed.diagnostics {
+            if diagnostic.severity == 1 { failures.push("{file.path}: {diagnostic.code}: {diagnostic.what}") }
+        }
+        ^type_delta: [InternerDelta]{}
+        loop row in sema_marker_module_declarations(parsed.names, parsed.program.items, "", false) {
+            if row.declaration.is_derive { skip }
+            // Keep declarations with the same spelling in different modules
+            // independent (for example the two different Job site sets).
+            ^registry: mrc_registry(catalog)
+            if !sema_scope_members_registry_add_declaration(graph.interner, ^type_delta, parsed.names, ^registry, parsed.program.tables, row.declaration) {
+                failures.push("{file.path}: cannot register #{row.name}")
+                skip
+            }
+            rule: sema_marker_rules_applied_row(graph.interner, ^type_delta, parsed.names, parsed.program.tables, row.declaration, file.text) ?? {
+                failures.push("{file.path}: cannot read #{row.name}")
+                skip
+            }
+            mrc_core_sites(file.path, registry, rule, ^failures)
+            covered.push("{file.path}:{row.name}")
+        }
+    }
+    assert(!covered.is_empty(), "Core marker discovery returned no declarations")
+    loop bare in CORE_BARE_MARKERS {
+        path: core_module_source_path(bare.module_name) ?? panic("missing Core source for {bare.module_name}")
+        if !covered.contains("{path}:{bare.name}") { failures.push("missing {path}: #{bare.name}") }
+    }
+    assert_eq(failures.join("\n"), "")
 }
 
 // Every active row parses at a declared site without a marker rejection, formats to a
@@ -362,8 +525,7 @@ mrc_undeclared_program_at: fn(marker: String, rule: TAppliedRule, site: String) 
                 failures.push("`{marker}` has no format template for {site}")
                 skip
             }
-            attachment: if site == "Package" { Val(RuleSite.Package) } else { None }
-            if mrc_site_failures(source, registry, rule.name, attachment, None).is_empty() {
+            if mrc_site_failures(source, registry, rule.name, MRCSiteCheck{site: mrc_site(site)}).is_empty() {
                 found = Val(source)
                 break
             }

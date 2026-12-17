@@ -1,0 +1,34 @@
+select_waiter: fn(closed: ^^Receiver<Int>, open_arm: ^^Receiver<Int>, reply: ^^Sender<Int>) -[Time.Wait]> Int {
+    ^got: 0
+    if {
+        v, closed -> { got = v }
+        v, open_arm -> { got = v }
+    }
+    reply.close()
+    got
+}
+
+recv_waiter: fn(tx: ^^Sender<Int>, rx: ^^Receiver<Int>) -[Time.Wait]> Int {
+    got: rx.receive() !! 0
+    tx.close()
+    got
+}
+
+run: fn() {
+    { sender: done, receiver: closed }: channel<Int>()
+    done.close()
+    { sender: tx, receiver: open_arm }: channel<Int>()
+    { sender: reply, receiver: rx }: channel<Int>()
+    left: #Task select_waiter(^^closed, ^^open_arm, ^^reply)
+    right: #Task recv_waiter(^^tx, ^^rx)
+    if left.join() == {
+        .Ok(_) -> print("left: finished")
+        .Err(.Panicked(reason)) -> print("left: {reason}")
+        .Err(_) -> print("left: stopped")
+    }
+    if right.join() == {
+        .Ok(_) -> print("right: finished")
+        .Err(.Panicked(reason)) -> print("right: {reason}")
+        .Err(_) -> print("right: stopped")
+    }
+}

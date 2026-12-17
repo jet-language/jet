@@ -8,7 +8,7 @@
 // body, whose table layout the word does not have: ir_call_row hands it to
 // ir_enum_set_call, which builds the word operation below. Display reaches
 // the word through ir_enum_set_render.
-use jet_foundation.[BodyCallArg, FnBody, MODULE_CORE_PREFIX, Span, TClosureOp, TFuncKind, Type, body_node, body_stmt, core_role_spellings, jet_layout_one_bit_shift, type_carrier_identity, TYPE_ID_BOOL, TYPE_ID_INT, TYPE_ID_UNIT, TypeID, TypeView, interner, type_is_none, type_none, type_or, type_view]
+use jet_foundation.[BodyCallArg, MODULE_CORE_PREFIX, Span, TClosureOp, TFuncKind, Type, core_role_spellings, jet_layout_one_bit_shift, type_carrier_identity, TYPE_ID_BOOL, TYPE_ID_INT, TYPE_ID_UNIT, TypeID, TypeView, interner, type_is_none, type_none, type_or, type_view]
 
 // The Core module whose `Set` methods a bit set answers itself.
 IR_ENUM_SET_MODULE: "core.collections.set"
@@ -44,7 +44,7 @@ ir_enum_set_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, type_a
             if ir_type_view(m, p, ir_untag(m, p, result_ty)) == .Option(inner) { inner } else { return None }
         } else { result_ty }
         if ir_bit_set_def(m, p, static_set_ty) == None { return None }
-        if args.is_empty() && static_set_ty == result_ty && ir_enum_set_empty_constructor(function) {
+        if function.role == "SetEmpty" && function.params.is_empty() && args.is_empty() && static_set_ty == result_ty {
             set_row: ir_value_type(^m, p, result_ty) ?? return Val(ir_type_fail(m, p, ^b, span, result_ty))
             empty: ir_word_const(^m, ^b, 0)
             return Val(ir_bit_set_make(m, ^b, set_row, empty))
@@ -166,27 +166,6 @@ ir_enum_set_element: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
         return args[0]
     }
     type_none()
-}
-
-// Require the direct wrapper initializer: its only field is the result
-// of the corresponding backing-table constructor, with no entries. A
-// nullary factory alone (e.g. one returning a prefilled set) is not proof.
-ir_enum_set_empty_constructor: fn(function: FnBody) -> Bool {
-    if !function.params.is_empty() || function.body.len() != 1 { return false }
-    stmt: body_stmt(function.tree, function.body[0])
-    value: if stmt == .Return(result, _) {
-        result ?? return false
-    } else if stmt == .ExprStmt(expr, _) { expr } else { return false }
-    literal: body_node(function.tree, value)
-    wrapped: if literal.kind == .Move(inner) { inner } else { value }
-    if body_node(function.tree, wrapped).kind == .StructLit(fields) && fields.len() == 1 {
-        field: body_node(function.tree, fields[0].value)
-        initializer: if field.kind == .Move(inner) { inner } else { fields[0].value }
-        if body_node(function.tree, initializer).kind == .StaticCall(owner, _, method, _, args) {
-            return owner == .User(_) && method.name == function.name && args.is_empty()
-        }
-    }
-    false
 }
 
 // Whether `name` is one of the in-place forms ir_enum_set_update_word builds.

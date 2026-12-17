@@ -24,8 +24,8 @@
 // and the sender ledger accounts for every Sender; a full-channel send every
 // task holding one of the channel's Receivers (Channel.jet channel_receivers)
 // while the channel is full and the receiver ledger accounts for every
-// Receiver; a timerless select every Sender across all channels in the select
-// set (wait_cycle_select_senders). Only the runtime's own holds and the
+// Receiver; a timerless select every Sender across the still-open arms
+// (wait_cycle_select_senders). Only the runtime's own holds and the
 // process-wide stm gate remain outside wait-cycle detection. A canceled
 // task's wait ends at its cancel, so a walk that reaches one ends: a join
 // after a `cancel()` on a task that receives from the joiner's channel is no
@@ -354,10 +354,21 @@ wait_cycle_shared_holders: fn(member: I64, cell: I64, kind: I64, walk: I64, text
     count
 }
 
-// All sender holders across every channel in a timerless select (`target` is
-// `{count, receivers}`): returns the distinct holder count only if EVERY
-// channel arm's senders are named and armed (otherwise some arm could still
-// make progress, so returns 0). Under waitLock264.
+// As in channel_select_probe, a closed arm can still deliver queued data.
+wait_cycle_select_drained: fn(chan: I64) -> Bool {
+    sync_mutex_lock(chan)
+    ^drained: false
+    #Raw("channel mutex is held while checking the select arm") {
+        ch: rt_ptr<ChannelStateLayout>(chan)
+        drained = ch.closed != I64{0} && ch.len == I64{0}
+    }
+    sync_mutex_unlock(chan)
+    drained
+}
+
+// A timerless select (`target` is `{count, receivers}`) waits only on
+// open arms. A ready arm, an unknown sender or an entirely drained set
+// cannot prove a cycle. Under waitLock264.
 wait_cycle_select_senders: fn(target: I64, walk: I64, text: I64) -> I64 {
     if (target == I64{0}) { return I64{0} }
     chan_count: sync_load(target)
@@ -367,7 +378,7 @@ wait_cycle_select_senders: fn(target: I64, walk: I64, text: I64) -> I64 {
     ^at: I64{0}
     loop at < chan_count {
         chan: sync_load(wrapping(receivers + at * I64{8}))
-        if (channel_senders(chan, holders, I64{0}) == I64{0}) {
+        if (!wait_cycle_select_drained(chan) && channel_senders(chan, holders, I64{0}) == I64{0}) {
             wait_cycle_walk_drop(holders)
             return I64{0}
         }

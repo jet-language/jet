@@ -22,6 +22,8 @@ use jet_foundation.[
     name_find,
     name_intern,
     name_table_sized,
+    symbol_is_local,
+    symbol_is_none,
     type_written_head,
     ExprNode,
     ASTTables,
@@ -705,35 +707,54 @@ sema_ownership_crossing_diagnostic: fn(type_table: Interner, type_delta: [Intern
     sema_error("E1102", span, what, why, fix)
 }
 
-// Only a lambda's captures cross a sendable worker-callback boundary; a named
-// function or callable value carries no captured state to prove.
+// A stream retains its worker callbacks. Check the result it stores as
+// well as the environment it keeps; a function type alone says nothing
+// about the lifetime or sendability of a closure's captures.
 sema_ownership_check_sendable_callback: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: TExpr, crossing: SemaSendCrossing, label: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+    worker: crossing == SemaSendCrossing.ParallelWorker
+    if worker && types_view(program.registration_graph.interner, type_delta, value.ty) == .Fn(_, result, _, _, _, _) && !type_is_none(result) {
+        problem: sema_ownership_crossing_body_problem(type_delta, result, crossing, true, environment, program, ^check.context)
+        if problem == .Val(found) {
+            check.diagnostics.push(sema_ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, "callback result", result, found, crossing, value.span))
+            return false
+        }
+        sema_generic_crossing_note(type_delta, result, crossing, true, false, environment, program, ^check.context)
+    }
     if value.kind == .Lambda(lambda) {
-        ^updated_lambda: lambda.copy()
+        if worker && (lambda.capture_facts.lent.len() > 0 || lambda.capture_facts.guards.len() > 0) {
+            check.diagnostics.push(sema_error("E1102", value.span, "this worker callback cannot keep borrowed captures", "the callback can run after the borrow ends", "capture owned sendable values instead"))
+            return false
+        }
         ^valid: true
-        loop name in updated_lambda.capture_facts.mutable {
-            check.diagnostics.push(sema_ownership_crossing_concurrent_write_diagnostic(name, label, updated_lambda.source_span))
+        loop name in lambda.capture_facts.mutable {
+            check.diagnostics.push(sema_ownership_crossing_concurrent_write_diagnostic(name, label, lambda.source_span))
             valid = false
         }
-        loop capture in updated_lambda.captures {
+        loop capture in lambda.captures {
             ^mutable: false
-            loop name in updated_lambda.capture_facts.mutable {
+            loop name in lambda.capture_facts.mutable {
                 if name == capture.source { mutable = true }
             }
             if mutable { skip }
-            closure_taken: sema_ownership_crossing_capture_taken(^type_delta, updated_lambda, capture, environment, program, check.context.generic_params)
+            closure_taken: sema_ownership_crossing_capture_taken(^type_delta, lambda, capture, environment, program, check.context.generic_params)
             problem: sema_ownership_crossing_problem_for_name(type_delta, tables, ^check.tables_own, capture.source, capture.ty, crossing, closure_taken, environment, program, check.scopes, check.state, ^check.context)
             if problem == .Val(found) {
-                check.diagnostics.push(sema_ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, capture.source, capture.ty, found, crossing, updated_lambda.source_span))
+                check.diagnostics.push(sema_ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, capture.source, capture.ty, found, crossing, lambda.source_span))
                 valid = false
                 skip
             }
-            sema_generic_crossing_note(type_delta, capture.ty, crossing, sema_taskgroup_contains_name(updated_lambda.capture_facts.moved, capture.source), true, environment, program, ^check.context)
+            sema_generic_crossing_note(type_delta, capture.ty, crossing, sema_taskgroup_contains_name(lambda.capture_facts.moved, capture.source), true, environment, program, ^check.context)
         }
-        updated_lambda.is_move = true
         return valid
     }
-    true
+    if !worker { return true }
+    // Only a resolved function declaration proves an empty environment.
+    if value.kind == .FnValue(kind) && kind == .NamedFn(decl, body) && decl != None && body == None { return true }
+    if value.kind == .Flat(index) && check.context.arena.tree.nodes[index - check.context.arena.tree.node_base].kind == .ConstRef(symbol) && !symbol_is_none(symbol) && !symbol_is_local(symbol) && sema_registration_callable_id(program.registration_graph, symbol) != None {
+        return true
+    }
+    check.diagnostics.push(sema_error("E1102", value.span, "this worker callback has unverified captures", "the callback can outlive this call and its function type hides the captured state", "pass a named function or an inline lambda with owned sendable captures"))
+    false
 }
 
 sema_ownership_foreign_callback_diagnostic: fn(type_table: Interner, type_delta: [InternerDelta], name: String?, ty: TypeID, problem: SemaSendabilityProblem, span: Span) -> Diagnostic {

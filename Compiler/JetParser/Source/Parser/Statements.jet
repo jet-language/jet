@@ -105,7 +105,7 @@ use {
         ast_stmt_val,
         diagnostic_from_registry,
         diagnostic_with_edit,
-        marker_registered,
+        TAppliedRule,
         pattern_binding_names,
         registration_marker_rule,
         NAME_JET_ERROR,
@@ -595,36 +595,51 @@ parser_parse_tail_if: fn(state: ^JetParserState) -> StmtNode {
     ast_add_stmt_expr(^state.ast[0], reparsed.expr.move())
 }
 
+// Only a bare, unshadowed reference can select a Prelude projection.
+parser_marker_rule_at: fn(state: JetParserState, name: String, at: Int) -> TAppliedRule? {
+    if parser_marker_shadowed(state, name, at) { return None }
+    registration_marker_rule(name)
+}
+
+priv parser_marker_rule_ahead: fn(state: ^JetParserState, offset: Int) -> TAppliedRule? {
+    if parser_kind_at(^state, offset) != TOKEN_HASH || parser_kind_at(^state, offset + 1) != TOKEN_IDENT { return None }
+    hash: parser_lookahead(^state, offset)
+    word: parser_lookahead(^state, offset + 1)
+    if hash.span.end != word.span.start { return None }
+    if parser_kind_at(^state, offset + 2) == TOKEN_DOT && parser_lookahead(^state, offset + 2).span.start == word.span.end && parser_kind_at(^state, offset + 3) == TOKEN_IDENT { return None }
+    parser_marker_rule_at(state, parser_value(state, word), hash.span.start)
+}
+
 // Whether a marker at callable/value-block tail may parse as a value expression
 // or value block. Unregistered (user/Core) markers may; registered Prelude
 // markers must declare `.Expression`, or `.Block` with non-sealed jumps (a
 // sealed body, such as `#Defer` or `#Reactive`, yields no value).
-priv parser_marker_can_produce_value: fn(name: String) -> Bool {
-    rule: registration_marker_rule(name) ?? return true
+priv parser_marker_can_produce_value: fn(resolved: TAppliedRule?) -> Bool {
+    rule: resolved.copy() ?? return true
     if rule.sites.contains("Expression") { return true }
     rule.sites.contains("Block") && rule.jumps != "Sealed"
 }
 
-// Whether `name` is a registered build-switch marker (`.Statement` and `.Block`
+// Whether the resolved declaration is a build switch (`.Statement` and `.Block`
 // with `.Sealed` jumps: `#Off`, `#On`).
-parser_marker_is_build_switch: fn(name: String) -> Bool {
-    rule: registration_marker_rule(name) ?? return false
+parser_marker_is_build_switch: fn(resolved: TAppliedRule?) -> Bool {
+    rule: resolved.copy() ?? return false
     rule.sites.contains("Statement") && rule.sites.contains("Block") && rule.jumps == "Sealed"
 }
 
-// Whether `name` is a registered statement-and-block policy marker
+// Whether the resolved declaration is a statement-and-block policy marker
 // (`.Statement` and `.Block` with non-sealed jumps: `#Policy`, `#Runtime`).
-priv parser_marker_is_statement_policy: fn(name: String) -> Bool {
-    rule: registration_marker_rule(name) ?? return false
+priv parser_marker_is_statement_policy: fn(resolved: TAppliedRule?) -> Bool {
+    rule: resolved.copy() ?? return false
     rule.sites.contains("Statement") && rule.sites.contains("Block") && rule.jumps != "Sealed"
 }
 
-// Whether `name` is a registered marker that declares `.Statement` without
+// Whether the resolved marker declares `.Statement` without
 // `.Block` (for example `#Allow`), so chaining before another `#` marker
 // attaches at `RuleSite.Statement` while `{ ... }` still parses as a block for
 // sema's site-legality refusal.
-priv parser_marker_is_statement_only: fn(name: String) -> Bool {
-    rule: registration_marker_rule(name) ?? return false
+priv parser_marker_is_statement_only: fn(resolved: TAppliedRule?) -> Bool {
+    rule: resolved.copy() ?? return false
     rule.sites.contains("Statement") && !rule.sites.contains("Block")
 }
 
@@ -633,8 +648,9 @@ priv parser_marker_is_statement_only: fn(name: String) -> Bool {
 // Unregistered (user/Core) markers may (e.g. `#Retry(...) step()!`); registered
 // Prelude markers only when their registry sites include `.Expression` and not
 // `.Statement` (e.g. `#Raw("...") touch(addr)`).
-priv parser_marker_may_attach_expression: fn(name: String) -> Bool {
-    rule: registration_marker_rule(name) ?? return true
+priv parser_marker_may_attach_expression: fn(resolved: TAppliedRule?, next: Int) -> Bool {
+    if !parser_starts_expression(next) && next != TOKEN_KW_FN { return false }
+    rule: resolved.copy() ?? return true
     rule.sites.contains("Expression") && !rule.sites.contains("Statement")
 }
 
@@ -651,8 +667,8 @@ parser_parse_tail_marker: fn(state: ^JetParserState) -> StmtNode {
         return parser_parse_statement(^state)
     }
     if parser_kind_at(^state, 1) == TOKEN_IDENT {
-        word: parser_value_at(^state, 1)
-        if !parser_marker_can_produce_value(word) {
+        resolved: parser_marker_rule_ahead(^state, 0)
+        if !parser_marker_can_produce_value(resolved) || parser_marker_lowering(^state, 0, resolved) == .TaskGroup {
             return parser_parse_statement(^state)
         }
     }
@@ -823,10 +839,10 @@ parser_marker_value_ahead: fn(state: ^JetParserState) -> Bool {
     next != TOKEN_LBRACE && next != TOKEN_IDENT && next != TOKEN_RETURN && !parser_changeable_name_ahead(^state, end)
 }
 
-// A task form, standalone marker value, site value or code value is not
-// the head of a marked statement.
+// A standalone marker value, site value or code value is not the head of
+// a marked statement. Other markers reach ordinary site selection first.
 parser_marked_statement_ahead: fn(state: ^JetParserState) -> Bool {
-    if parser_current_kind(^state) != TOKEN_HASH || parser_task_marker_group_ahead(^state, 0) || parser_task_marker_ahead(^state) { return false }
+    if parser_current_kind(^state) != TOKEN_HASH { return false }
     !(parser_kind_at(^state, 1) == TOKEN_IDENT && (parser_marker_value_ahead(^state) || parser_site_value_ahead(^state) || parser_code_value_ahead(^state)))
 }
 
@@ -846,9 +862,6 @@ parser_parse_statement: fn(state: ^JetParserState) -> StmtNode {
         TOKEN_RETURN -> parser_parse_return_statement(^state)
         TOKEN_BREAK -> parser_parse_break_statement(^state)
         TOKEN_HASH -> {
-            // `#Task(.Group) { … }` opens a task group; any other `#Task`
-            // form is a value.
-            if parser_task_marker_group_ahead(^state, 0) { return parser_parse_task_marker_group(^state, "", Span{start: token.span.start, end: token.span.start}, token.span) }
             if parser_marked_statement_ahead(^state) { parser_parse_marked_statement(^state) } else { parser_parse_assignment_or_expression(^state) }
         }
         TOKEN_PREP -> {
@@ -865,7 +878,7 @@ parser_parse_statement: fn(state: ^JetParserState) -> StmtNode {
             if parser_skip_statement_ahead(^state) { return parser_parse_skip_statement(^state) }
             word: parser_value(state, token)
             // `g: #Task(.Group) { … }` names the group handle `g`.
-            if parser_kind_at(^state, 1) == TOKEN_COLON && parser_task_marker_group_ahead(^state, 2) {
+            if parser_kind_at(^state, 1) == TOKEN_COLON && parser_marker_lowering_ahead(^state, 2) == .TaskGroup {
                 name_token: parser_bump(^state)
                 parser_bump(^state)
                 return parser_parse_task_marker_group(^state, word, name_token.span, name_token.span)
@@ -973,11 +986,42 @@ parser_parse_task_marker_group: fn(state: ^JetParserState, name: String, name_sp
     ast_add_stmt_task_group(^state.ast[0], interned_name_983_0, name_span, args, body.statements.move(), parser_cover(start, body.span))
 }
 
-// Whether the tokens ahead open `#Task(.Group …)`, the marker's group form.
-parser_task_marker_group_ahead: fn(state: ^JetParserState, offset: Int) -> Bool {
-    if parser_kind_at(^state, offset) != TOKEN_HASH || parser_kind_at(^state, offset + 1) != TOKEN_IDENT || parser_value_at(^state, offset + 1) != "Task" { return false }
-    if parser_kind_at(^state, offset + 2) != TOKEN_LPAREN || parser_kind_at(^state, offset + 3) != TOKEN_DOT || parser_kind_at(^state, offset + 4) != TOKEN_IDENT { return false }
-    parser_value_at(^state, offset + 4) == "Group"
+ParserMarkerLowering: enum {
+    Ordinary,
+    TaskValue,
+    TaskGroup,
+}
+
+// The target determines the site, not the marker's spelling. Leave bindings
+// and statements to the ordinary application path, including illegal sites.
+parser_marker_lowering: fn(state: ^JetParserState, offset: Int, resolved: TAppliedRule?) -> ParserMarkerLowering {
+    rule: resolved.copy() ?? return ParserMarkerLowering.Ordinary
+    if !rule.sites.contains("Expression") && !rule.sites.contains("Block") { return ParserMarkerLowering.Ordinary }
+    end: parser_marker_head_end(^state, offset)
+    if end < 0 { return ParserMarkerLowering.Ordinary }
+    next: parser_kind_at(^state, end)
+    block: next == TOKEN_LBRACE || parser_take_mark(next)
+    if block {
+        if !rule.sites.contains("Block") { return ParserMarkerLowering.Ordinary }
+    } else {
+        if !parser_marker_may_attach_expression(resolved, next) { return ParserMarkerLowering.Ordinary }
+        if (next == TOKEN_IDENT && parser_kind_at(^state, end + 1) == TOKEN_COLON) || parser_changeable_name_ahead(^state, end) { return ParserMarkerLowering.Ordinary }
+    }
+    // As with the other value projections, identify the lowering by the
+    // resolved declaration's signature, only after accepting the target.
+    params: rule.signature.params
+    if rule.jumps == "Unwinding" && params.len() == 4 && params[0].name == "mode" && params[1].name == "group" && params[2].name == "limit" && params[3].name == "stack" {
+        if block && end > offset + 2 && parser_kind_at(^state, offset + 3) == TOKEN_DOT && parser_kind_at(^state, offset + 4) == TOKEN_IDENT && parser_value_at(^state, offset + 4) == "Group" {
+            return ParserMarkerLowering.TaskGroup
+        }
+        return ParserMarkerLowering.TaskValue
+    }
+    ParserMarkerLowering.Ordinary
+}
+
+parser_marker_lowering_ahead: fn(state: ^JetParserState, offset: Int) -> ParserMarkerLowering {
+    resolved: parser_marker_rule_ahead(^state, offset)
+    parser_marker_lowering(^state, offset, resolved)
 }
 
 parser_parse_scope_member: fn(state: ^JetParserState) -> StmtNode {
@@ -2723,7 +2767,7 @@ parser_parse_assignment_or_expression: fn(state: ^JetParserState) -> StmtNode {
     }
     // A `#Task value` or `#Task { … }` line spawns or joins, so it is a
     // statement as a named line is.
-    named: start.kind == TOKEN_IDENT || start.kind == TOKEN_SELF || (start.kind == TOKEN_HASH && parser_task_marker_ahead(^state))
+    named: start.kind == TOKEN_IDENT || start.kind == TOKEN_SELF || (start.kind == TOKEN_HASH && parser_marker_lowering_ahead(^state, 0) == .TaskValue)
     // A lambda value opens with `fn(`; a body's last line may be one.
     lambda: start.kind == TOKEN_KW_FN && parser_kind_at(^state, 1) == TOKEN_LPAREN
     if !named && !lambda && !parser_starts_expression(start.kind) && !parser_take_mark(start.kind) {
@@ -3197,6 +3241,14 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
     // `#[A, B] stmt` is `#A #B stmt`: each marker governs the marked
     // statement after it.
     parser_flatten_marker_list(^state)
+    if parser_marker_lowering_ahead(^state, 0) == {
+        .TaskGroup -> {
+            start: parser_current(^state).span
+            return parser_parse_task_marker_group(^state, "", Span{start: start.start, end: start.start}, start)
+        }
+        .TaskValue -> return parser_parse_assignment_or_expression(^state)
+        .Ordinary -> {}
+    }
     expr_start_pos: state.position
     expr_start_diags: state.diagnostics.len()
     expr_start_blocks: state.block_spans.len()
@@ -3216,6 +3268,7 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
     // The Prelude marker the name reaches, read before the marker is built;
     // a marker the file declares under a Prelude name reaches none.
     hook_at: hash.span.start
+    resolved: parser_marker_rule_at(state, word, hook_at)
     // `#Shield { … }` is a bare block.
     if parser_marker_name_is_hook(state, word, hook_at, MarkerHook.Shield) && parser_current_kind(^state) == TOKEN_LPAREN {
         lparen: parser_current(^state)
@@ -3258,12 +3311,11 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
     marker: Marker{name: name.decoded.copy(), negated: negated, name_span: name.span.copy(), args: marker_args, arg_labels: labels, span: marker_span, ct: None}
     // A switch attribute (`#Off`, `#Off(.Release)` or `#On(.Deep)`) governs
     // a block or the one statement after it; two on one statement is E0344.
-    if parser_marker_is_build_switch(word) {
+    if parser_marker_is_build_switch(resolved) {
         if parser_current_kind(^state) == TOKEN_HASH {
             second_hash: parser_current(^state)
             second: parser_lookahead(^state, 1)
-            second_word: if second.kind == TOKEN_IDENT { parser_value(state, second) } else { "" }
-            if parser_marker_is_build_switch(second_word) {
+            if parser_marker_is_build_switch(parser_marker_rule_ahead(^state, 0)) {
                 parser_add_error_code(^state, "E0344", Span{start: second_hash.span.start, end: second.span.end}, "only one switch attribute can be written on a statement", "`#Off` and `#On` markers each control whether the same statement emits code", "keep one marker: `#Off <statement>`, `#Off(.Release) <statement>` or `#On(.Deep) <statement>`")
             }
         }
@@ -3277,7 +3329,7 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
     }
     // `#Policy(...) stmt` and `#Runtime(...) stmt` govern one non-brace
     // statement as a one-statement block policy at the Statement site.
-    if parser_marker_is_statement_policy(word) {
+    if parser_marker_is_statement_policy(resolved) {
         ^policy_ahead: 0
         loop parser_kind_at(^state, policy_ahead) == TOKEN_SEMI { policy_ahead += 1 }
         if parser_kind_at(^state, policy_ahead) != TOKEN_LBRACE {
@@ -3332,7 +3384,7 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
     // statements when followed on the same line by a bare expression. All
     // other non-brace statement markers attach at `RuleSite.Statement`.
     if next_kind != TOKEN_LBRACE && next_kind != TOKEN_HASH && next_kind != TOKEN_RBRACE && next_kind != TOKEN_EOF {
-        if !negated && decl_offset == 0 && state.diagnostics.len() == expr_start_diags && parser_marker_may_attach_expression(word) {
+        if !negated && decl_offset == 0 && state.diagnostics.len() == expr_start_diags && parser_marker_may_attach_expression(resolved, next_kind) {
             after_marker_pos: state.position
             after_marker_blocks: state.block_spans.len()
             after_marker_else_arms: state.else_arms.len()
@@ -3369,7 +3421,7 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
     // may be a wrap's body: its last line may be a bare value, the one the
     // wrap's `call` returns and the statement drops
     // (sema_user_wrap_lower_expressions).
-    declared_block: !marker_registered(word)
+    declared_block: resolved == None
     value_tail: declared_block
     if value_tail { state.callable_tail_depth = state.block_depth + 1 }
     if declared_block { state.callable_tail_value = true }
@@ -3398,7 +3450,7 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
                     return ast_add_stmt_val(^state.ast[0], marked)
                 }
             }
-            if parser_marker_is_statement_only(word) {
+            if parser_marker_is_statement_only(resolved) {
                 state.callable_tail_depth = saved_tail_depth
                 state.callable_tail_value = saved_tail_value
                 state.statement_rules.push(AppliedRuleApplication{marker: marker, target: Val(Span{start: inner_start.start, end: parser_previous_end(state)}), site: Val(RuleSite.Statement)})

@@ -149,10 +149,11 @@ ir_opt_callee_summary: fn(m: IRModule, callee: IRFunction, poll: Int, trap: Int,
 }
 
 // One call site inlining took (IROptReport.inlines): the caller's source file
-// and the call's line, the caller, the callee, and why the site was taken.
+// and the call's position, the caller, the callee, and why the site was taken.
 IROptInlined: struct {
     file: String,
     line: Int,
+    column: Int, // 1-based, or 0 when the instruction has no call-site row.
     caller: String,
     callee: String,
     reason: String,
@@ -221,7 +222,16 @@ ir_opt_inline_build: fn(m: IRModule, bodies: IROptCells, caller: IRFunction, rec
         // A selected site is spliced below: its row goes to the report now.
         if selected {
             any = true
-            report.inlines.push(IROptInlined{file: ir_name(m, caller.source_file), line: ir_code_line_source(caller.code_line[at]), caller: ir_name(m, caller.name), callee: ir_name(m, name), reason: reason.move()})
+            code_line: caller.code_line[at]
+            row: ir_code_line_call(code_line)
+            word: IR_CALL_SITE_WORDS * (row - 1)
+            ^line: ir_code_line_source(code_line)
+            ^column: 0
+            if row > 0 && word + 1 < caller.call_sites.len() {
+                line = caller.call_sites[word]
+                column = caller.call_sites[word + 1]
+            }
+            report.inlines.push(IROptInlined{file: ir_name(m, caller.source_file), line: line, column: column, caller: ir_name(m, caller.name), callee: ir_name(m, name), reason: reason.move()})
         }
         selected_sites.push(selected)
     }

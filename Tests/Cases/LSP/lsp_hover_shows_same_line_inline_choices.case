@@ -1,0 +1,25 @@
+# The same callee and reason on one line still describe two source sites.
+env: NO_COLOR=1
+write: main.jet = "#Inline(Always) bump: fn(value: Int) -> Int { value + 1 }\n\nrun: fn() {\n    print(bump(1) + bump(2))\n}\n"
+step inspect: jet inspect choices -O0 main.jet --json
+exit: 0
+json: stdout doc $.choices[?kind="inlining"] #= 2
+json: stdout doc $.choices[?kind="inlining"][0].line = 4
+json: stdout doc $.choices[?kind="inlining"][0].choice = "bump inlined: marked #Inline(Always) (column 11)"
+json: stdout doc $.choices[?kind="inlining"][1].line = 4
+json: stdout doc $.choices[?kind="inlining"][1].choice = "bump inlined: marked #Inline(Always) (column 21)"
+
+session lsp content-length: jet self lsp
+stderr: null
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{}}}"
+recv lsp until $.id = 1
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/main.jet\",\"languageId\":\"jet\",\"version\":1,\"text\":\"#Inline(Always) bump: fn(value: Int) -> Int { value + 1 }\\n\\nrun: fn() {\\n    print(bump(1) + bump(2))\\n}\\n\"}}}"
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/main.jet\"},\"position\":{\"line\":3,\"character\":11}}}"
+recv lsp until $.id = 2
+stdout: ~ "Automatic choices:" # hover includes the choices on this line
+stdout: ~ "- inlining: bump inlined: marked #Inline(Always) (column 11) (stock build)" # first call
+stdout: ~ "- inlining: bump inlined: marked #Inline(Always) (column 21) (stock build)" # second call
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"shutdown\",\"params\":{}}"
+recv lsp until $.id = 3
+close lsp
+exit: any # shutdown status is not under test
