@@ -6,7 +6,7 @@
 // 3. Reasoned `#Raw` discipline in Compiler/ phase packages.
 // 4. Sema owns every checked `core.mem` gate diagnostic (E3101/E3102/E3103/E3113)
 //    against the single `CORE_MEM_GATE_TIERS` table.
-// 5. Post-lowering IR ownership verification (`ir_verify_own_module`) stays
+// 5. Post-lowering IR ownership verification (`ir_verify_own_assert`) stays
 //    wired into the compiler pipeline (`JetIR/Source/Opt.jet`).
 use compiler_proofs_files: core.files
 
@@ -19,19 +19,19 @@ compiler_proofs_walk: fn(path: String, suffix: String, out: ^[String]) {
         }
         return
     }
-    if path.ends_with(suffix) { out.push(path) }
+    if path.ends_with(suffix) { out.push(path.copy()) }
 }
 
 compiler_proofs_has_unreasoned_raw: fn(line: String) -> Bool {
     trimmed: line.trim()
     if trimmed.starts_with("//") { return false }
     if !trimmed.contains("#Raw") { return false }
-    ^rest: trimmed
+    ^rest: trimmed.copy()
     loop rest.contains("#Raw") {
         part: rest.partition("#Raw")
         after: part.tail.trim_start()
         if after.starts_with("{{") { return true }
-        rest = part.tail
+        rest = part.tail.move()
     }
     false
 }
@@ -52,7 +52,7 @@ compiler_proofs_has_unreasoned_raw: fn(line: String) -> Bool {
             }
         }
     }
-    assert_eq(violations.join("\n"), "", "Compiler packages must use path dependencies only")
+    assert(violations.len() == 0, "Compiler packages must use path dependencies only:\n{violations.join("\n")}")
 }
 
 #Test("compiler_proofs_hidden_backend_emits_no_user_diagnostics") {
@@ -71,7 +71,7 @@ compiler_proofs_has_unreasoned_raw: fn(line: String) -> Bool {
             }
         }
     }
-    assert_eq(violations.join("\n"), "", "JetBackend must not emit user diagnostics directly")
+    assert(violations.len() == 0, "JetBackend must not emit user diagnostics directly:\n{violations.join("\n")}")
 }
 
 #Test("compiler_proofs_reasoned_raw_and_sema_mem_gates") {
@@ -98,10 +98,10 @@ compiler_proofs_has_unreasoned_raw: fn(line: String) -> Bool {
             if text.contains("\"E3113\"") { has_e3113 = true }
         }
     }
-    assert_eq(unreasoned.join("\n"), "", "every `#Raw` block in Compiler/*/Source must state a reason")
+    assert(unreasoned.len() == 0, "every `#Raw` block in Compiler/*/Source must state a reason:\n{unreasoned.join("\n")}")
     assert(has_e3101 && has_e3102 && has_e3103 && has_e3113, "JetSema must own all core.mem gate diagnostics (E3101, E3102, E3103, E3113)")
     core_surface: compiler_proofs_files.read("Compiler/JetFoundation/Data/Syntax/CoreSurface.jet") !! panic("read CoreSurface.jet")
     assert(core_surface.contains("CORE_MEM_GATE_TIERS"), "CORE_MEM_GATE_TIERS must remain the single core.mem tier table")
     opt_source: compiler_proofs_files.read("Compiler/JetIR/Source/Opt.jet") !! panic("read Opt.jet")
-    assert(opt_source.contains("report.lint = ir_verify_own_module("), "Opt.jet must report ownership violations after lowering")
+    assert(opt_source.contains("ir_verify_own_assert"), "Opt.jet must keep ir_verify_own_assert wired after lowering")
 }
