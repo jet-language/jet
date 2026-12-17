@@ -1399,7 +1399,7 @@ bind: fn<Settings: Decode>(address: String, *, prefix: String, build: fn(Setting
     app_session_routes(built_app)
     app_uploads_clean(app_service_routes(built_app))
     app_screen_routes(built_app)
-    _: app_trace_start(built_app)
+    _: app_trace_start(built_app, __app_trace_env())
     http_server.server_bind(address, app_table(built_app), tls, deadline)!
 }
 
@@ -1549,9 +1549,14 @@ priv C_APP_DEFAULT_PORT: 8080
     AppPort{port: port, source: if asked == "" { "JET_APP_PORT" } else { "JET_APP_PORT, over {asked}" }}
 }
 
-// Whether `jet dev` runs this program (it sets JET_DEV=1): `jet dev`
-// restarts the program on every change, and the served pages reload.
-#Builtin.Role(.AppDevEnv) priv __app_dev: fn() -> Bool {
+// Snapshot the platform's live-reload and collector settings together.
+// Only these fixed names belong here, never the app's own settings.
+#Builtin.Role(.AppDevEnv) priv __app_serve_env: fn() -> {dev: Bool, trace: [String:String]} {
+    {dev: __app_dev(), trace: __app_trace_env()}
+}
+
+// `jet dev` sets JET_DEV=1 so the served pages reload on every change.
+priv __app_dev: fn() -> Bool {
     raw: sys_rt.env_value("JET_DEV") ?? return false
     // Bytes that are not UTF-8 are not "1" either way.
     String.from_bytes_lossy(raw) == "1"
@@ -1563,7 +1568,8 @@ priv C_APP_DEFAULT_PORT: 8080
 // (__app_port) before the ready line. The spans still queued for export when
 // serving stops are sent before it returns.
 priv app_serve: fn(web_app: App, chosen: AppPort, at: SourceLocation) -[Env, IO, Net, FS.Read, Time, Rand, State]> {
-    dev: __app_dev()
+    platform: __app_serve_env()
+    dev: platform.dev
     if dev {
         ^guard: web_app.__state.guard_edit()
         guard.value.dev = true
@@ -1582,7 +1588,7 @@ priv app_serve: fn(web_app: App, chosen: AppPort, at: SourceLocation) -[Env, IO,
         fallback: web_app.copy()
         http_server.route_add(table, "GET", "/*jet_app_unmatched", http_server.__handler(fn(request: HTTPRequest) { Ok(app_not_found_response(fallback, request)) }), "", #here)
     }
-    trace: app_trace_start(web_app)
+    trace: app_trace_start(web_app, platform.trace)
     core.term.eprint("web app port {chosen.port}: {chosen.source}")
     server: __app_listen(table, chosen.port, dev, at)
     _: server.serve() !! panic("web app server failed: {err:Debug}")
@@ -4126,7 +4132,7 @@ priv C_APP_TRACE_MAX_QUEUE: 2048
 priv C_APP_TRACE_BATCH: 512
 
 // The OTEL_* variables the export reads, by name; an unset one is absent.
-#Builtin.Role(.AppTraceEnv) priv __app_trace_env: fn() -> [String:String] {
+priv __app_trace_env: fn() -> [String:String] {
     ^values: [String:String]{}
     app_trace_env_put(^values, "OTEL_SDK_DISABLED")
     app_trace_env_put(^values, "OTEL_TRACES_EXPORTER")
@@ -4210,10 +4216,10 @@ priv AppTraceQueue: struct {
     ids: Int,
 }
 
-// Reads the export variables and, when they name a collector, puts the
-// tracing layer on the app's table and starts the export task.
-priv app_trace_start: fn(web_app: App) -[Env, Net, FS.Read, Time, Rand, State]> AppTraceExport? {
-    settings: app_trace_settings(__app_trace_env()) ?? return None
+// When the platform names a collector, put the tracing layer on the app's
+// table and start the export task.
+priv app_trace_start: fn(web_app: App, values: [String:String]) -[Env.Read, Net, FS.Read, Time, Rand, State]> AppTraceExport? {
+    settings: app_trace_settings(values) ?? return None
     export: app_trace_install(web_app, settings, core.time.unix_ns() - rt.clock_mono_ns())
     held: export.copy()
     exporter: #Task { app_trace_export_loop(held) }
@@ -4402,7 +4408,10 @@ priv app_trace_flush: fn(export: AppTraceExport) -[Net, Time, Rand, Env.Read, FS
     }
 }
 
-priv app_trace_post: fn(settings: AppTraceSettings, batch: [TraceSpan]) -[Net, Time, Rand, Env.Read, FS.Read, State]> Bool {
+// The collector's HTTP transport can read proxy and TLS settings. Keep
+// those reads on the platform side for both periodic and final flushes,
+// without exempting a request made by an app handler.
+#Builtin.Role(.AppTraceEnv) priv app_trace_post: fn(settings: AppTraceSettings, batch: [TraceSpan]) -[Net, Time, Rand, Env.Read, FS.Read, State]> Bool {
     body: log.otlp_traces_json(settings.service, batch)
     sent: web_http.__request("POST", settings.url).__with_header("content-type", "application/json").__with_body(body)
     answer: sent.send() !! return false
