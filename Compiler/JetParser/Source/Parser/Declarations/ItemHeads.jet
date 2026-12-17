@@ -2,7 +2,7 @@
 // `offset` is relative to the current token, so marker stacks can be inspected
 // without consuming them.
 use {
-    jet_foundation.[KW_DISTINCT, MARKER_IMPORT, MARKER_TEST]
+    jet_foundation.[KW_DISTINCT, MarkerHook]
     jet_lexer.[
         TOKEN_COLON,
         TOKEN_DOT,
@@ -22,8 +22,7 @@ parser_c_module_ahead_at: fn(state: ^JetParserState, offset: Int) -> Bool {
         return false
     }
     marker: parser_lookahead(^state, offset + 1)
-    word: parser_value(state, marker)
-    word == MARKER_IMPORT && parser_kind_at(^state, offset + 2) == TOKEN_KW_MODULE
+    parser_kind_at(^state, offset + 2) == TOKEN_KW_MODULE && parser_marker_name_is_hook(state, parser_value(state, marker), marker.span.start, MarkerHook.Import)
 }
 
 parser_item_declaration_ahead_at: fn(state: ^JetParserState, offset: Int) -> Bool {
@@ -39,14 +38,8 @@ parser_item_declaration_ahead_at: fn(state: ^JetParserState, offset: Int) -> Boo
         }
         TOKEN_HASH -> {
             if parser_kind_at(^state, offset + 1) != TOKEN_IDENT { return false }
-            marker_name: parser_value_at(^state, offset + 1)
-            if parser_c_module_ahead_at(^state, offset) { return true }
-            // `#Test.X` is a qualified marker (parser_test_ahead), not a test.
-            if marker_name == {
-                "UnitFamily" -> parser_kind_at(^state, offset + 2) == TOKEN_LPAREN
-                MARKER_TEST -> parser_kind_at(^state, offset + 2) != TOKEN_DOT
-                else -> false
-            }
+            if parser_c_module_ahead_at(^state, offset) || parser_test_ahead_at(^state, offset) { return true }
+            parser_unit_family_ahead_at(^state, offset)
         }
         TOKEN_IDENT -> {
             name: parser_value_at(^state, offset)

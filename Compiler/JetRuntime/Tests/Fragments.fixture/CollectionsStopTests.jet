@@ -2,7 +2,7 @@
 // Single-threaded, with no concurrent Jet allocations. This bounded fixture
 // uses fewer blocks per class than one slab can hold, so no full slab can be
 // unlinked during the live-total snapshot. No direct allocations are used.
-// C callbacks deliver the real budget stop rail, leaving result slots unwritten.
+// Either the callback stops before writing or the pull charge stops after it.
 // The live totals of all eight allocator classes, taken before each case.
 // The budget stop's own records and texts belong to the session, not to the
 // iterator, so the host checks the totals only once comptime end and the
@@ -78,7 +78,13 @@ coll_stop_drain: fn(node: I64) -> I64 {
         (family == I64{0}) -> result = jet_rt_native_iter_cursor_init(mapped, I64{1}, I64{0})
         (family == I64{1}) -> result = coll_stop_drain(jet_rt_native_iter_repeat(mapped, I64{2}))
         (family == I64{2}) -> result = coll_stop_drain(jet_rt_native_iter_cycle(mapped, I64{7}))
-        (family == I64{3}) -> result = coll_stop_drain(jet_rt_native_iter_step_by(mapped, I64{2}))
+        (family == I64{3}) -> {
+            cursor: jet_rt_native_iter_cursor_init(mapped, I64{2}, I64{1})
+            if (cursor != I64{0}) {
+                loop jet_rt_native_iter_cursor_test(cursor) != I64{0} { jet_rt_native_iter_cursor_advance(cursor) }
+                jet_rt_native_iter_cursor_drop(cursor)
+            }
+        }
         (family == I64{4}) -> result = coll_stop_drain(jet_rt_native_iter_drop_last(mapped, I64{1}))
         (family == I64{5}) -> {
             output: coll_list_new()
@@ -101,8 +107,9 @@ coll_stop_drain: fn(node: I64) -> I64 {
             jet_rt_free(joined, I64{24}, I64{8})
             jet_rt_string_drop(separator)
         }
-        (family == I64{9}) -> coll_test_require(jet_rt_native_iter_average_int(mapped) == 0.0)
-        (family == I64{10}) -> coll_test_require(jet_rt_native_iter_average_float(mapped) == 0.0)
+        // Streaming Core terminals pull through next. Stop before the first
+        // item and after one successful pull; both must release the source.
+        (family == I64{9} || family == I64{10}) -> result = coll_stop_drain(mapped)
         (family == I64{11}) -> {
             result = coll_stop_drain(jet_rt_native_iter_dedup_by(mapped, I64{0}, unary, release, meta))
         }
@@ -150,7 +157,7 @@ coll_stop_owned_source: fn(meta: I64, length: I64) -> I64 {
 
 // The streaming last_index_of compares each pulled item through the
 // descriptor's equality glue.
-#Export(c) collections_review_test: fn(family: I64, unary: I64, binary: I64, clone: I64, drop: I64, box_drop: I64, equal: I64) {
+#Export(c) collections_review_test: fn(family: I64, unary: I64, clone: I64, drop: I64, box_drop: I64, equal: I64) {
     coll_stop_take_snapshot()
     ^at: I64{0}
     meta: coll_test_meta()
@@ -179,25 +186,21 @@ coll_stop_owned_source: fn(meta: I64, length: I64) -> I64 {
         result = jet_rt_native_iter_last_index_of(mapped, needle, meta, I64{1})
         jet_rt_free(needle, I64{8}, I64{8})
     } else if (family >= I64{2} && family <= I64{5}) {
-        ^a: coll_stop_owned_source(meta, I64{1})
-        ^b: coll_stop_owned_source(meta, I64{1})
-        if (family == I64{2} || family == I64{4}) {
-            a = jet_rt_native_iter_map(a, I64{0}, unary, I64{0}, meta)
-        } else { b = jet_rt_native_iter_map(b, I64{0}, unary, I64{0}, meta) }
-        text: rt_static_text("")
-        ^zipped: I64{0}
-        if (family <= I64{3}) {
-            zipped = jet_rt_native_iter_zip_strict(a, b, I64{0}, binary, I64{0}, meta, text, text, I64{0}, text, text, I64{0}, I64{0})
-        } else {
-            fill: coll_slot_new(meta)
-            fill_payload: jet_rt_alloc(I64{8}, I64{8})
-            trap_store(fill_payload, I64{0})
-            trap_store(fill, fill_payload)
-            zipped = jet_rt_native_iter_zip_pad(a, b, fill, fill, I64{0}, binary, I64{0}, meta, meta, meta, I64{0}, I64{0})
-            coll_slot_free(fill, meta)
+        // 2/3 stop in the callback, 4/5 on the mapped item's fuel charge.
+        // Keep the earlier result live across both the stop and source drop.
+        mapped: jet_rt_native_iter_map(coll_stop_owned_source(meta, I64{3}), I64{0}, unary, I64{0}, meta)
+        ^first: I64{0}
+        if (family == I64{3} || family == I64{5}) {
+            first = jet_rt_native_iter_next(mapped)
+            coll_test_require(first != I64{0} && jet_rt_session_propagate() == I64{0})
         }
-        result = jet_rt_native_iter_next(zipped)
-        jet_rt_native_iter_drop(zipped)
+        result = jet_rt_native_iter_next(mapped)
+        coll_test_require(result == I64{0} && jet_rt_session_propagate() != I64{0})
+        jet_rt_native_iter_drop(mapped)
+        if (first != I64{0}) {
+            coll_test_require(trap_word(trap_word(first)) == I64{0})
+            coll_slot_free(first, meta)
+        }
     } else if (family == I64{6}) {
         mapped: jet_rt_native_iter_map(coll_stop_owned_source(meta, I64{5}), I64{0}, unary, I64{0}, meta)
         chunks: jet_rt_native_iter_chunks(mapped, I64{4}, list_meta)

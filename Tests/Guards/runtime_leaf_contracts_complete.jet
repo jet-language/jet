@@ -1,0 +1,64 @@
+// Structural part of the leaf contract: constant number, identity on each
+// argument, zero padding, and no other statements inside a direct raw body.
+// Reject an unfamiliar body rather than treating it as verified. This does
+// not discharge the caller's pointer, extent or ownership obligations.
+use edge_contract_files: core.files
+
+edge_contract_name: fn(symbol: String) -> String {
+    name: symbol.remove_prefix("os_").remove_suffix("_i64")
+    if name == "map_untracked" { return "mmap" }
+    if name == "unmap_untracked" { return "munmap" }
+    if name == "remap_untracked" { return "mremap" }
+    name.copy()
+}
+
+#Test("runtime_leaf_contracts_complete: direct forwarding and counted hooks") {
+    guards_enter_root()
+    linux: edge_contract_files.read("Compiler/JetBackend/Source/OS/Linux.jet") !! panic("Linux.jet")
+    constants: edge_contract_files.read("Compiler/JetBackend/Source/OS/LinuxX64Syscalls.jet") !! panic("syscall constants")
+    host: edge_contract_files.read("Compiler/JetRuntime/Source/HostSyscalls.jet") !! panic("counted calls")
+    lines: linux.lines()
+    ^direct: 0
+    loop i in 0..<lines.len() {
+        if !lines[i].trim().starts_with("os_syscall_i64(I64") { skip }
+        header: lines[i - 2]
+        symbol: header.partition(":").head
+        assert(header.starts_with("os_") && header.ends_with(") -> I64 {{"), symbol)
+        assert(lines[i - 1].trim().starts_with("#Raw(") && lines[i - 1].ends_with(") {{"), symbol)
+        assert(lines[i + 1].trim() == "}}" && lines[i + 2] == "}}", symbol)
+        key: edge_contract_name(symbol).to_ascii_upper()
+        prefix: "OS_SYS_{key}: "
+        ^numbers: 0
+        loop line in constants.lines() {
+            if !line.starts_with(prefix) { skip }
+            numbers += 1
+            number: line.remove_prefix(prefix)
+            ^args: [String]{"I64{{{number}}}"}
+            parameters: header.remove_prefix("{symbol}: fn(").remove_suffix(") -> I64 {{")
+            if parameters != "" {
+                loop param in parameters.split(", ") {
+                    assert(param.ends_with(": I64"), symbol)
+                    args.push(param.remove_suffix(": I64").copy())
+                }
+            }
+            assert(args.len() <= 7, symbol)
+            loop args.len() < 7 { args.push("I64{{0}}") }
+            assert(lines[i].trim() == "os_syscall_i64({args.join(", ")})", symbol)
+        }
+        assert(numbers == 1, symbol)
+        direct += 1
+    }
+    assert(direct == 161, "review direct leaf coverage: {direct}")
+    ^counted: 0
+    loop block in host.split("\nhost_sys_") {
+        if !block.contains("row: host_sys_count(") { skip }
+        name: block.partition(":").head
+        key: name.to_ascii_upper()
+        target: if name == "mmap" { "map_untracked" } else { name.copy() }
+        assert(block.contains("leaf_check_before(I64{{OS_LEAF_INJECT_{key}}})"), name)
+        assert(block.contains("row: host_sys_count(I64{{OS_SYS_{key}}})"), name)
+        assert(block.contains("result: os_{target}_i64("), name)
+        counted += 1
+    }
+    assert(counted == 147, "review counted leaf coverage: {counted}")
+}

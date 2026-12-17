@@ -23,19 +23,21 @@ DEV_STATE_FD: I64{3}
 
 DEV_STOP_FD: I64{4}
 
-// 1 once jet_rt_dev_state_restore found JET_DEV_STATE: the pipe is open.
-^dev_state_live: I64{0}
+// The process root owns two word vectors (length in words, capacity, data).
+// Only the entry appends, before spawning the watcher. An unrelated observer
+// can already be running, so restoration itself cannot claim startup.
+dev_state_cells: fn() -> I64 { wrapping(main_exit_root + I64{32}) }
+
+dev_state_shared: fn() -> I64 { wrapping(main_exit_root + I64{56}) }
+
+dev_state_live: fn() -> Bool {
+    sync_load(dev_state_cells()) != I64{0} || sync_load(dev_state_shared()) != I64{0}
+}
 
 // The cells jet_rt_dev_state_restore was handed, for the stop thread
-// (jet_rt_dev_state_watcher): DEV_STATE_CELL_BYTES each, the restore's six
+// (jet_rt_dev_state_watcher): DEV_STATE_CELL_WORDS each, the restore's six
 // arguments in order. The entry fills them before it starts that thread.
-DEV_STATE_CELL_BYTES: I64{48}
-
-^dev_state_cells: I64{0}
-
-^dev_state_count: I64{0}
-
-^dev_state_capacity: I64{0}
+DEV_STATE_CELL_WORDS: I64{6}
 
 rt_dev_state_watcher_address: fn() -> I64 {
     loop { jet_rt_unreachable(I64{0}, I64{0}) }
@@ -44,10 +46,7 @@ rt_dev_state_watcher_address: fn() -> I64 {
 #Export(c) jet_rt_dev_state_restore: fn(key: I64, key_length: I64, type_name: I64, type_length: I64, exact: I64, cell: I64) {
     store: rt_env_get(env_name_jet_dev_state())
     if (store == I64{0}) { return }
-    #Raw("the entry restores its cells before any other thread exists") {
-        dev_state_live = I64{1}
-        dev_state_remember(key, key_length, type_name, type_length, exact, cell)
-    }
+    dev_state_remember(key, key_length, type_name, type_length, exact, cell)
     data_value: rt_text_data(store)
     length: rt_text_len(store)
     report: jet_rt_string_builder_new()
@@ -91,14 +90,14 @@ rt_dev_state_watcher_address: fn() -> I64 {
 }
 
 #Export(c) jet_rt_dev_state_publish: fn(key: I64, key_length: I64, type_name: I64, type_length: I64, exact: I64, cell: I64) {
-    if (dev_state_live == I64{0}) { return }
+    if !dev_state_live() { return }
     dev_state_send_value(key, key_length, type_name, type_length, exact, cell)
 }
 
 // After the restores: starts the thread that answers jet's stop request
 // (jet_rt_dev_state_watcher). Nothing in a run without JET_DEV_STATE.
 #Export(c) jet_rt_dev_state_watch: fn() {
-    if (dev_state_live == I64{0}) { return }
+    if !dev_state_live() { return }
     worker: thread_spawn(rt_dev_state_watcher_address(), I64{0})
     if (worker >= I64{0}) { ^_: thread_detach(worker) }
 }
@@ -106,13 +105,7 @@ rt_dev_state_watcher_address: fn() -> I64 {
 // The `#Persist NAME: Shared{...}` holders jet_rt_dev_state_shared_begin was
 // handed, for the stop thread (jet_rt_dev_state_watcher): 16 bytes each
 // (`site` word address, then `publish_fn` code address).
-DEV_STATE_SHARED_BYTES: I64{16}
-
-^dev_state_shared: I64{0}
-
-^dev_state_shared_count: I64{0}
-
-^dev_state_shared_capacity: I64{0}
+DEV_STATE_SHARED_WORDS: I64{2}
 
 // Waits on the stop pipe. When jet closes its write end (or writes to it),
 // it hands every cell and `#Persist` Shared holder back and ends with
@@ -124,19 +117,21 @@ DEV_STATE_SHARED_BYTES: I64{16}
     loop moved == I64{-4} { moved = host_sys_read(DEV_STOP_FD, scratch, I64{1}) }
     jet_rt_free(scratch, I64{8}, I64{8})
     if (moved == I64{-9}) { return I64{0} }
+    cells: dev_state_cells()
+    shared: dev_state_shared()
     ^at: I64{0}
-    loop at < dev_state_count {
-        record: wrapping(dev_state_cells + wrapping(at * DEV_STATE_CELL_BYTES))
+    loop at < sync_load(cells) {
+        record: wrapping(sync_load(wrapping(cells + I64{16})) + at * I64{8})
         dev_state_send_value(sync_load(record), sync_load(wrapping(record + I64{8})), sync_load(wrapping(record + I64{16})), sync_load(wrapping(record + I64{24})), sync_load(wrapping(record + I64{32})), sync_load(wrapping(record + I64{40})))
-        at = wrapping(at + I64{1})
+        at += DEV_STATE_CELL_WORDS
     }
     ^holder_at: I64{0}
-    loop holder_at < dev_state_shared_count {
-        record: wrapping(dev_state_shared + wrapping(holder_at * DEV_STATE_SHARED_BYTES))
+    loop holder_at < sync_load(shared) {
+        record: wrapping(sync_load(wrapping(shared + I64{16})) + holder_at * I64{8})
         site: sync_load(record)
         publish_fn: sync_load(wrapping(record + I64{8}))
         if (publish_fn != I64{0}) { ^_: coll_call1(publish_fn, site) }
-        holder_at = wrapping(holder_at + I64{1})
+        holder_at += DEV_STATE_SHARED_WORDS
     }
     stopped: rt_static_text("stopped\n")
     ^_: host_write_all(DEV_STATE_FD, rt_text_data(stopped), rt_text_len(stopped))
@@ -159,58 +154,30 @@ dev_state_send_value: fn(key: I64, key_length: I64, type_name: I64, type_length:
     jet_rt_string_drop(report)
 }
 
-// Adds one cell to dev_state_cells, growing it twofold when full.
+// Append the six words, publishing the new length last.
 dev_state_remember: fn(key: I64, key_length: I64, type_name: I64, type_length: I64, exact: I64, cell: I64) {
-    if (dev_state_count == dev_state_capacity) {
-        capacity: if (dev_state_capacity == I64{0}) { I64{8} } else { wrapping(dev_state_capacity * I64{2}) }
-        grown: jet_rt_alloc(wrapping(capacity * DEV_STATE_CELL_BYTES), I64{8})
-        words: wrapping(dev_state_count * I64{6})
-        ^at: I64{0}
-        loop at < words {
-            sync_store(wrapping(grown + wrapping(at * I64{8})), sync_load(wrapping(dev_state_cells + wrapping(at * I64{8}))))
-            at = wrapping(at + I64{1})
-        }
-        if (dev_state_cells != I64{0}) { jet_rt_free(dev_state_cells, wrapping(dev_state_capacity * DEV_STATE_CELL_BYTES), I64{8}) }
-        #Raw("only the entry's restores, before any other thread, grow the table") {
-            dev_state_cells = grown
-            dev_state_capacity = capacity
-        }
-    }
-    record: wrapping(dev_state_cells + wrapping(dev_state_count * DEV_STATE_CELL_BYTES))
+    header: dev_state_cells()
+    words: sync_load(header)
+    thread_words_grow(header, words + DEV_STATE_CELL_WORDS)
+    record: wrapping(sync_load(wrapping(header + I64{16})) + words * I64{8})
     sync_store(record, key)
     sync_store(wrapping(record + I64{8}), key_length)
     sync_store(wrapping(record + I64{16}), type_name)
     sync_store(wrapping(record + I64{24}), type_length)
     sync_store(wrapping(record + I64{32}), exact)
     sync_store(wrapping(record + I64{40}), cell)
-    #Raw("only the entry's restores, before any other thread, add cells") {
-        dev_state_count = wrapping(dev_state_count + I64{1})
-    }
+    sync_store(header, words + DEV_STATE_CELL_WORDS)
 }
 
 // Adds one `#Persist` Shared holder to dev_state_shared, growing twofold when full.
 dev_state_shared_remember: fn(site: I64, publish_fn: I64) {
-    if (dev_state_shared_count == dev_state_shared_capacity) {
-        capacity: if (dev_state_shared_capacity == I64{0}) { I64{8} } else { wrapping(dev_state_shared_capacity * I64{2}) }
-        grown: jet_rt_alloc(wrapping(capacity * DEV_STATE_SHARED_BYTES), I64{8})
-        words: wrapping(dev_state_shared_count * I64{2})
-        ^at: I64{0}
-        loop at < words {
-            sync_store(wrapping(grown + wrapping(at * I64{8})), sync_load(wrapping(dev_state_shared + wrapping(at * I64{8}))))
-            at = wrapping(at + I64{1})
-        }
-        if (dev_state_shared != I64{0}) { jet_rt_free(dev_state_shared, wrapping(dev_state_shared_capacity * DEV_STATE_SHARED_BYTES), I64{8}) }
-        #Raw("only the entry's restores, before any other thread, grow the holder table") {
-            dev_state_shared = grown
-            dev_state_shared_capacity = capacity
-        }
-    }
-    record: wrapping(dev_state_shared + wrapping(dev_state_shared_count * DEV_STATE_SHARED_BYTES))
+    header: dev_state_shared()
+    words: sync_load(header)
+    thread_words_grow(header, words + DEV_STATE_SHARED_WORDS)
+    record: wrapping(sync_load(wrapping(header + I64{16})) + words * I64{8})
     sync_store(record, site)
     sync_store(wrapping(record + I64{8}), publish_fn)
-    #Raw("only the entry's restores, before any other thread, add holders") {
-        dev_state_shared_count = wrapping(dev_state_shared_count + I64{1})
-    }
+    sync_store(header, words + DEV_STATE_SHARED_WORDS)
 }
 
 // Begins restoring a `#Persist NAME: Shared{...}` holder: checks identity and
@@ -220,10 +187,7 @@ dev_state_shared_remember: fn(site: I64, publish_fn: I64) {
 #Export(c) jet_rt_dev_state_shared_begin: fn(key: I64, key_length: I64, type_name: I64, type_length: I64, site: I64, publish_fn: I64) -> I64 {
     store: rt_env_get(env_name_jet_dev_state())
     if (store == I64{0}) { return I64{0} }
-    #Raw("the entry restores its holders before any other thread exists") {
-        dev_state_live = I64{1}
-        dev_state_shared_remember(site, publish_fn)
-    }
+    dev_state_shared_remember(site, publish_fn)
     data_value: rt_text_data(store)
     length: rt_text_len(store)
     report: jet_rt_string_builder_new()
@@ -390,7 +354,7 @@ dev_state_push_hex_byte: fn(builder: I64, byte: I64) {
 }
 
 #Export(c) jet_rt_dev_state_writer_new: fn() -> I64 {
-    if (dev_state_live == I64{0}) { return I64{0} }
+    if !dev_state_live() { return I64{0} }
     writer: jet_rt_alloc(I64{16}, I64{8})
     sync_store(writer, jet_rt_string_builder_new())
     sync_store(wrapping(writer + I64{8}), I64{1})

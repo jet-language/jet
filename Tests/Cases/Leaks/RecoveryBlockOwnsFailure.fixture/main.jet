@@ -1,0 +1,50 @@
+reject: fn() IOError! {
+    return Err(IOError.Other(IOContext{operation: .Write, resource: None, os_code: None, cause: Val("refused")}))
+}
+
+cause_len: fn(error: IOError) -> Int {
+    if error == .Other(context) {
+        if context.cause == .Val(text) { return text.len() }
+    }
+    0
+}
+
+// The forwarded error must outlive the original failure box.
+forward: fn() IOError! {
+    reject() !! {
+        assert_eq(cause_len(err), 7)
+        return Err(err)
+    }
+}
+
+recover: fn(early: Bool) -> Int {
+    ^n: 0
+    reject() !! {
+        n = cause_len(err)
+        if early { return n }
+    }
+    n + 1
+}
+
+// A split Reader route boxes its failure only on the error edge.
+short_read: fn() -> Bool {
+    reader: Reader.over([U8]{})
+    byte: reader.read_u8() !! {
+        return err.len() > 0
+    }
+    panic("unexpected byte {byte}")
+}
+
+run: fn() {
+    if forward() == .Err(error) { print(cause_len(error)) } else { panic("expected failure") }
+    print(recover(true))
+    print(recover(false))
+    print(short_read())
+    loop i in 0..<3 {
+        reject() !! {
+            print(i)
+            if i == 0 { skip }
+            break
+        }
+    }
+}

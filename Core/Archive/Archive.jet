@@ -1434,10 +1434,11 @@ tar_reader: fn<R: Reader>(input: ^^R) -> TarReader<R> {
 /// Deterministic streaming tar archive writer to any `Writer`. Writes ustar
 /// headers (mtime 0, uid 0, gid 0) and emits POSIX PAX extended headers
 /// whenever a path or link target exceeds 100 bytes or a size exceeds octal
-/// limits. Call `finish()` to write the 1024-byte zero end-of-archive marker.
+/// limits. `finish()` reports errors writing the 1024-byte end marker and
+/// flushing the sink. Otherwise close does this unless a write failed.
 TarWriter: struct<W: Writer> {
     priv output: W,
-    priv finished: Bool,
+    priv close_pending: Bool,
 
     /// Write a regular file entry named `name` with payload `data`.
     ///
@@ -1515,26 +1516,37 @@ TarWriter: struct<W: Writer> {
         self.write_entry(entry.name, entry.kind, entry.mode, entry.link_target, data)!
     }
 
-    /// Write the 1024-byte zero end-of-archive marker and flush the underlying `Writer`.
+    /// Consume the writer, writing the 1024-byte zero end marker and flushing the sink.
     ///
     /// ```jet
     /// buf: Shared<[U8]>{[U8]{}}
-    /// ^tw: tar_writer(DocTarSink{buf: buf.copy()})
+    /// tw: tar_writer(DocTarSink{buf: buf.copy()})
     /// tw.finish() !! panic("{err}")
     /// ^tr: tar_reader(DocTarSource{bytes: buf.guard_read().value.copy(), pos: 0})
     /// (tr.next() !! panic("{err}")) == None // => true
     /// ```
-    finish: fn(^self) IOError! {
-        if self.finished { return }
-        self.finished = true
-        ^zeros: [U8]{}
-        loop _ in 0..<1024 { zeros.push(U8{0}) }
-        self.output.write_bytes(zeros)!
-        self.output.flush()!
+    finish: fn(^^self) IOError! {
+        ^writer: self
+        writer.close_pending = false
+        tar_finish(^writer.output)!
+    }
+
+    impl Close {
+        close: fn(^^self) {
+            if !self.close_pending { return }
+            ^output: self.output.move()
+            tar_finish(^output) !! panic("tar writer cleanup failed: {err}")
+        }
     }
 
     priv write_entry: fn(^self, name: String, kind: TarKind, mode: Int, link_target: String?, data: [U8]) IOError! {
-        if self.finished { return Err(tar_io_invalid("tar writer is already finished")) }
+        self.write_entry_inner(name, kind, mode, link_target, data) !! {
+            self.close_pending = false
+            return Err(err)
+        }
+    }
+
+    priv write_entry_inner: fn(^self, name: String, kind: TarKind, mode: Int, link_target: String?, data: [U8]) IOError! {
         nb: name.bytes()
         if nb.len() == 0 { return Err(tar_io_invalid("tar entry name cannot be empty")) }
         loop b in nb {
@@ -1567,7 +1579,7 @@ TarWriter: struct<W: Writer> {
             self.output.write_bytes(pax_hdr)!
             self.output.write_bytes(pax)!
             pax_pad: (512 - (pax.len() % 512)) % 512
-            if pax_pad > 0 { self.write_zeros(pax_pad)! }
+            if pax_pad > 0 { tar_write_zeros(^self.output, pax_pad)! }
         }
         typeflag: if kind == {
             .File -> 48
@@ -1582,15 +1594,20 @@ TarWriter: struct<W: Writer> {
         if payload.len() > 0 {
             self.output.write_bytes(payload)!
             pad: (512 - (payload.len() % 512)) % 512
-            if pad > 0 { self.write_zeros(pad)! }
+            if pad > 0 { tar_write_zeros(^self.output, pad)! }
         }
     }
+}
 
-    priv write_zeros: fn(^self, count: Int) IOError! {
-        ^z: [U8]{}
-        loop _ in 0..<count { z.push(U8{0}) }
-        self.output.write_bytes(z)!
-    }
+priv tar_finish: fn<W: Writer>(output: ^W) IOError! {
+    tar_write_zeros(^output, 1024)!
+    output.flush()!
+}
+
+priv tar_write_zeros: fn<W: Writer>(output: ^W, count: Int) IOError! {
+    ^z: [U8]{}
+    loop _ in 0..<count { z.push(U8{0}) }
+    output.write_bytes(z)!
 }
 
 /// Create a deterministic streaming tar writer targeting any `Writer`.
@@ -1603,7 +1620,7 @@ TarWriter: struct<W: Writer> {
 /// buf.guard_read().value.len() > 0 // => true
 /// ```
 tar_writer: fn<W: Writer>(output: ^^W) -> TarWriter<W> {
-    TarWriter<W>{output: output.move(), finished: false}
+    TarWriter<W>{output: output.move(), close_pending: true}
 }
 
 priv DocTarSink: struct {

@@ -11,7 +11,9 @@ use {
         Item,
         Marker,
         MarkerCallArg,
-        NAME_MARKER_FX,
+        MarkerHook,
+        ast_name_text,
+        marker_hook_of_declaration,
         Span,
         TextEdit,
         TraitImplBlock,
@@ -298,8 +300,15 @@ parser_marker_has_simple_value: fn(tables: ASTTables, own: ASTTables, marker: Ma
 // into the body. `head` is where the declaration's text starts and `close`
 // the offset of its body's `}`.
 parser_merge_inbody_markers: fn(state: ^JetParserState, above: [Marker], inside: ^^[Marker], head: Int, close: Int, noun: String) -> [Marker] {
-    ^merged: above.copy()
+    parser_merge_marker_lines(^state, above.copy(), inside, head, close, close, noun)
+}
+
+// An impl can also carry markers after its name. Keep its header intact
+// when moving those markers: the prefix and suffix are not one source span.
+parser_merge_marker_lines: fn(state: ^JetParserState, header: ^^[Marker], inside: ^^[Marker], head: Int, trailing_from: Int, close: Int, noun: String) -> [Marker] {
+    ^merged: header.move()
     if inside.len() == 0 { return merged }
+    has_header: merged.len() > 0
     ^source: inside.move()
     ^reversed: [Marker]{}
     loop source.len() > 0 {
@@ -310,7 +319,7 @@ parser_merge_inbody_markers: fn(state: ^JetParserState, above: [Marker], inside:
     ^inside_cap: Span?{None}
     loop reversed.len() > 0 {
         marker: reversed.pop() ?? break
-        if marker.name == NAME_MARKER_FX && inside_cap == None { inside_cap = Val(marker.span.copy()) }
+        if inside_cap == None && parser_marker_is_hook(state, marker, MarkerHook.FX) { inside_cap = Val(marker.span.copy()) }
         merged.push(marker)
     }
     if parser_aborting(^state) { return merged }
@@ -329,21 +338,21 @@ parser_merge_inbody_markers: fn(state: ^JetParserState, above: [Marker], inside:
             state.diagnostics.push(cap_diagnostic)
             return merged
         }
-        upward_cap: parser_marker_move_edit(state.tables[0].names, state.ast[0], state.sources[0], merged, head, close, false, false) ?? {
+        upward_cap: parser_marker_move_edit(state.tables[0].names, state.ast[0], state.sources[0], merged, head, trailing_from, close, false, false) ?? {
             state.diagnostics.push(cap_diagnostic)
             return merged
         }
         state.diagnostics.push(diagnostic_with_edit(cap_diagnostic, upward_cap))
         return merged
     }
-    if above.len() == 0 { return merged }
+    if !has_header { return merged }
     diagnostic: diagnostic_from_registry("E0942", Val(first_inside_span), "{noun} writes markers both above it and inside its body", "a declaration's markers are one set, written in one place, so a reader finds all of them together", "move every marker above {noun}, or every marker into its body as `#X: value` lines")
     if state.source_offset != 0 {
         state.diagnostics.push(diagnostic)
         return merged
     }
     upward_opt: if state.tables[0].global_mask == 0 {
-        parser_marker_move_edit(state.tables[0].names, state.ast[0], state.sources[0], merged, head, close, false, false)
+        parser_marker_move_edit(state.tables[0].names, state.ast[0], state.sources[0], merged, head, trailing_from, close, false, false)
     } else {
         parser_marker_placement_edit_at(state.sources[0], head, false)
     }
@@ -352,7 +361,7 @@ parser_merge_inbody_markers: fn(state: ^JetParserState, above: [Marker], inside:
         return merged
     }
     downward_opt: if state.tables[0].global_mask == 0 {
-        parser_marker_move_edit(state.tables[0].names, state.ast[0], state.sources[0], merged, head, close, true, false)
+        parser_marker_move_edit(state.tables[0].names, state.ast[0], state.sources[0], merged, head, trailing_from, close, true, false)
     } else {
         parser_marker_placement_edit_at(state.sources[0], head, true)
     }
@@ -463,18 +472,18 @@ parser_marker_line_cut: fn(source: [U8], span: Span) -> ParserMarkerSplice {
 // module's, since a lone `#Policy(…)` line is the file's policy). None when
 // the set already sits there, `close` is not a `}`, or the set holds an
 // effect cap, which is written above its declaration only.
-parser_marker_move_edit: fn(names: NameTable, tables: ASTTables, source: [U8], markers: [Marker], head: Int, close: Int, inside: Bool, same_line: Bool) -> TextEdit? {
+parser_marker_move_edit: fn(names: NameTable, tables: ASTTables, source: [U8], markers: [Marker], head: Int, trailing_from: Int, close: Int, inside: Bool, same_line: Bool) -> TextEdit? {
     if markers.len() == 0 || parser_marker_byte(source, close) != 125 { return None }
     ^placed: true
     loop marker in markers {
-        if marker.inside != inside { placed = false }
-        if inside && marker.name == NAME_MARKER_FX { return None }
+        if marker.inside != inside || (!marker.inside && marker.span.start >= trailing_from) { placed = false }
+        if inside && marker.declaration_module == None && marker_hook_of_declaration(ast_name_text(names, marker.name)) == Val(MarkerHook.FX) { return None }
     }
     if placed { return None }
     ^above: [Int]{}
     ^within: [Int]{}
     loop (idx, marker) in markers {
-        if marker.inside { within.push(idx) } else { above.push(idx) }
+        if marker.inside || marker.span.start >= trailing_from { within.push(idx) } else { above.push(idx) }
     }
     ^ordered: [Int]{}
     loop idx in above { ordered.push(idx) }
@@ -621,7 +630,7 @@ parser_marker_item_placement: fn(names: NameTable, tables: ASTTables, source: [U
             parser_marker_place(names, tables, source, definition.markers, definition.span, inside, false, at, ^edits)
         }
         .Impl(implementation) -> {
-            parser_marker_place(names, tables, source, implementation.markers, implementation.span, inside, false, at, ^edits)
+            parser_marker_place_split(names, tables, source, implementation.markers, implementation.span, implementation.type_span.start, inside, false, at, ^edits)
             loop method in implementation.methods {
                 parser_marker_function_placement(names, tables, source, method, inside, at, ^edits)
             }
@@ -652,7 +661,7 @@ parser_marker_function_placement: fn(names: NameTable, tables: ASTTables, source
 
 parser_marker_block_placement: fn(names: NameTable, tables: ASTTables, source: [U8], block: TraitImplBlock, inside: Bool, at: Int, edits: ^[TextEdit]) {
     span: block.span ?? return
-    parser_marker_place(names, tables, source, block.markers, span, inside, false, at, ^edits)
+    parser_marker_place_split(names, tables, source, block.markers, span, block.trait_span.start, inside, false, at, ^edits)
     loop method in block.methods {
         parser_marker_function_placement(names, tables, source, method, inside, at, ^edits)
     }
@@ -662,6 +671,10 @@ parser_marker_block_placement: fn(names: NameTable, tables: ASTTables, source: [
 // text starts at the first non-blank byte of the line `span` starts on, so
 // a visibility word before the keyword stays after the markers.
 parser_marker_place: fn(names: NameTable, tables: ASTTables, source: [U8], markers: [Marker], span: Span, inside: Bool, same_line: Bool, at: Int, edits: ^[TextEdit]) {
+    parser_marker_place_split(names, tables, source, markers, span, span.end, inside, same_line, at, ^edits)
+}
+
+parser_marker_place_split: fn(names: NameTable, tables: ASTTables, source: [U8], markers: [Marker], span: Span, trailing_from: Int, inside: Bool, same_line: Bool, at: Int, edits: ^[TextEdit]) {
     if markers.len() == 0 || span.end <= span.start {
         return
     }
@@ -669,7 +682,7 @@ parser_marker_place: fn(names: NameTable, tables: ASTTables, source: [U8], marke
     loop head < span.start && (parser_marker_byte(source, head) == 32 || parser_marker_byte(source, head) == 9) {
         head += 1
     }
-    edit: parser_marker_move_edit(names, tables, source, markers, head, span.end - 1, inside, same_line) ?? return
+    edit: parser_marker_move_edit(names, tables, source, markers, head, trailing_from, span.end - 1, inside, same_line) ?? return
     low: if edit.span.start < head { edit.span.start } else { head }
     if at >= 0 && (at < low || at >= span.end) {
         return

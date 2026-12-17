@@ -998,7 +998,7 @@ CSVWriter: struct<W: Writer> {
     terminal: EncodingError?,
     total: Int,
     record_index: Int,
-    finished: Bool,
+    priv finished: Bool,
     pending_crlf: Bool,
     // The bytes of one write to `output`, kept so their room is reused.
     buffer: [U8],
@@ -1036,15 +1036,12 @@ CSVWriter: struct<W: Writer> {
                 return Err(self.error(.Limit, 0, "max_total_bytes {limit} exceeded"))
             }
         }
-        self.buffer.push(U8{13})
-        self.buffer.push(U8{10})
-        self.drain() !! return Err(err)
+        csv_record_end(^self.output, ^self.buffer) !! return Err(self.io_error(stream.io_cause(err)))
         self.total += 2
         self.pending_crlf = false
     }
 
     priv write_inner: fn(^self, row: [String]) -[IO]> EncodingError! {
-        if self.finished { return Err(self.error(.State, 0, "write called after finish")) }
         self.close_record() !! return Err(err)
         ^decoded: 0
         ^wire: 0
@@ -1141,25 +1138,31 @@ CSVWriter: struct<W: Writer> {
         }
     }
 
-    /// Flushes and ends the stream; a write after it is an error.
+    /// Consume the writer, closing the final record and flushing the sink.
     ///
     /// ```jet
     /// dir: core.testing.temp_dir("csv-finish")
     /// ^sink: writer(core.files.create("{dir}/out.csv") !! panic("{err}")) !! panic("{err}")
+    /// sink.write([String]{"a"}) !! panic("{err}")
     /// sink.finish() !! panic("{err}")
-    /// again_failed: if sink.write([String]{"a"}) == {
-    ///     .Ok(_) -> false
-    ///     .Err(_) -> true
-    /// }
-    /// again_failed // => true
+    /// (core.files.read("{dir}/out.csv") !! "") == "a\r\n" // => true
     /// ```
-    finish: fn(^self) -[IO]> EncodingError! {
-        if self.terminal == .Val(error) { return Err(error.copy()) }
-        if self.finished {
-            return
+    finish: fn(^^self) -[IO]> EncodingError! {
+        ^writer: self
+        writer.finished = true
+        writer.flush()!
+    }
+
+    impl Close {
+        close: fn(^^self) {
+            if self.finished || self.terminal != None { return }
+            ^output: self.output.move()
+            if self.pending_crlf {
+                ^buffer: self.buffer.move()
+                csv_record_end(^output, ^buffer) !! panic("CSV record cleanup failed: {err}")
+            }
+            output.flush() !! panic("CSV writer cleanup failed: {err}")
         }
-        self.flush() !! return Err(err)
-        self.finished = true
     }
 }
 
@@ -1177,6 +1180,14 @@ CSVWriter: struct<W: Writer> {
 writer: fn<W: Writer>(target: ^^W, limits: EncodingLimits{EncodingLimits.safe()}, formulas: CSVFormulas{CSVFormulas.Escape}) -> CSVWriter<W> EncodingError! {
     csv_limits(limits) !! return Err(err)
     Ok(CSVWriter<W>{output: target.move(), limits: limits.copy(), terminal: None, total: 0, record_index: 0, finished: false, pending_crlf: false, buffer: [U8]{}, formulas: formulas})
+}
+
+// A successful write reserves the two trailer bytes against max_total_bytes.
+priv csv_record_end: fn<W: Writer>(output: ^W, buffer: ^[U8]) -[IO]> IOError! {
+    buffer.push(U8{13})
+    buffer.push(U8{10})
+    output.write_bytes(buffer)!
+    buffer.clear()
 }
 
 // A record that takes its fields, not a copy of them.

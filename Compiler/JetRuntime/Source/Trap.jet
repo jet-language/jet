@@ -190,6 +190,27 @@ trap_stop: fn(kind: I64, a: I64, b: I64, c: I64, d: I64) {
     ^_: coll_call5(code, kind, a, b, c, d)
 }
 
+// Startup refusal can precede GS setup, or arrive on a competing native
+// thread holding no TCB. Bypass capture, counted host calls and teardown.
+trap_startup_write: fn(text: I64) {
+    ^at: I64{0}
+    count: rt_text_len(text)
+    loop at < count {
+        written: os_write_i64(I64{2}, wrapping(rt_text_data(text) + at), count - at)
+        if (written == I64{-4}) { skip }
+        if (written <= I64{0}) { return }
+        at += written
+    }
+}
+
+trap_startup_unattached: fn() {
+    trap_startup_write(trap_head_r0815_text())
+    trap_startup_write(trap_what_r0815_text())
+    trap_startup_write(rt_static_text("\n"))
+    trap_startup_write(trap_footer_r0815_text())
+    loop { ^_: os_exit_group_i64(EXIT_RUNTIME_PANIC) }
+}
+
 // A failed GS syscall cannot establish ownership of any TCB. Host stdout
 // metadata is already initialized before Thread's bootstrap/attach stage; its
 // unbounded raw mutex/flush path has no TLS, allocation, or user callbacks.
@@ -1063,9 +1084,9 @@ trap_rich: fn(file: I64, line: I64, function: I64, source: I64, column: I64, car
 // A pending core.testing evidence failure (`golden`, `snap`, `fixture`) is
 // what a failed `assert`/`assert_eq` of that result reports: its message is
 // the stop's message and its detail (the path, then any bounded diff) the
-// locals line. An explicit `panic` (kind 2), a failed contract clause (kind 3)
-// and a rich numeric/division-by-zero stop (kind 4) keep their own text. The
-// stop does not return, so the pair stays owned by the thread's test state.
+// locals line. Panic, contract, numeric and strict zip stops (kinds 2-5)
+// keep their own text. The stop does not return, so the pair stays owned
+// by the thread's test state.
 #Export(c) jet_rt_require_stop: fn(kind: I64, descriptor: I64, message: I64, left: I64, right: I64, locals: I64) {
     state: if (kind >= I64{2}) { I64{0} } else { test_scope_pending_failure() }
     if (state == I64{0}) {
@@ -1078,6 +1099,19 @@ trap_rich: fn(file: I64, line: I64, function: I64, source: I64, column: I64, car
 trap_require_stop: fn(kind: I64, descriptor: I64, message: I64, left: I64, right: I64, locals: I64) {
     if (kind == I64{4}) {
         trap_numeric_descriptor_stop(descriptor, message, locals)
+        return
+    }
+    if (kind == I64{5}) {
+        // Served code receives the raw reason, not a user panic.
+        reason: rt_static_text("Zip inputs have different lengths under `strict`")
+        trap_stop(I64{1}, rt_text_data(reason), rt_text_len(reason), I64{0}, I64{0})
+        trap_root_prepare()
+        trap_msg_header_zip()
+        trap_write_static(rt_static_text("strict"))
+        trap_msg_zip_end()
+        trap_descriptor_context(descriptor, locals)
+        trap_footer_e0128()
+        trap_exit(EXIT_RUNTIME_PANIC)
         return
     }
     trap_stop(I64{4}, kind, message, left, right)
@@ -1189,8 +1223,8 @@ trap_locals: fn(locals: I64) {
     }
 }
 
-// A failed `#Pre`/`#Post` clause (JetIR BuildContracts.jet ir_contract) is
-// E3005: its message is the clause's report (`#Pre contract failed: …`) and
+// A failed `#Requires`/`#Ensures` clause (JetIR BuildContracts.jet ir_contract) is
+// E3005: its message is the clause's report (`#Requires contract failed: …`) and
 // the row's Why quotes it. A task body publishes that message as a `panic`
 // does; an expectation frame records it under E3005.
 trap_contract_stop: fn(descriptor: I64, message: I64, locals: I64) {

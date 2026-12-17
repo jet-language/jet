@@ -121,7 +121,7 @@ MEMORY_PATTERNS: [Regex]{
     Regex{\.\s*(?:byte_)?offset\s*\(|\b__ptr_(?:byte_)?offset\b|\.\s*cast\s*<|\bcast_ptr\b|\baddress_of\b|(?:\n|[=(,:\[{]|\breturn)\s*\*[A-Za-z_(]|\.\s*addr\b},
     Regex{\bmem\s*\.\s*(?:copy|fill|move|list_append|list_copy)\b|\bcopy\s*<|\bfill\s*<|\bmem(?:cpy|move|set)\b|\b\w*(?:copy|move|fill|wipe)_bytes\w*\s*\(|\bos_(?:copy|fill|zero)\w*\s*\(},
     Regex{\bos_cas\w*\s*\(|\b[Aa]tomic\w*|\bfetch_(?:add|sub|or|and)|\bfutex|\bsync_(?:cas|swap|add|fence)\w*\s*\(|\bos_(?:xadd|xchg|swap|fetch_|fence)\w*\s*\(|\bcompare_exchange},
-    Regex{\bos_syscall\w*\s*\(\s*(?:I64\s*\{\s*)?(?:9|10|11|25|28|319)\b|\bOS_SYS_(?:MMAP|MPROTECT|MUNMAP|MREMAP|MADVISE|MEMFD_CREATE|BRK)\b|\bm(?:un)?map\b|\bmprotect\b|\bmremap\b|\bmadvise\b|\bVirtual(?:Alloc|Free|Protect)\b|\b__region_(?:reserve|release)\b|\bmem\s*\.\s*(?:mapped|unmapping)\b|\balloc_(?:un)?map\w*\s*\(|\bmemfd|\bos_(?:mmap|munmap|mprotect|map|unmap|protect)\w*\s*\(},
+    Regex{\bos_syscall\w*\s*\(\s*(?:I64\s*\{\s*)?(?:9|10|11|25|28|319)\b|\bOS_SYS_(?:MMAP|MPROTECT|MUNMAP|MREMAP|MADVISE|MEMFD_CREATE|BRK)\b|\bm(?:un)?map\b|\bmprotect\b|\bmremap\b|\bmadvise\b|\bVirtual(?:Alloc|Free|Protect)\b|\b__region_(?:reserve|release)\b|\bmem\s*\.\s*(?:mapped|unmapping)\b|\balloc_(?:un)?map\w*\s*\(|\bmemfd|\bos_(?:mmap|munmap|mprotect|map|unmap|protect)\w*\s*\(|\bmap_(?:shared|write)_raw\b},
     Regex{\bFFI\s*\(\s*(?:c|cpp|rust|zig)\s*\)|#\s*Import\b|\bextern\b|\bffi\s*\.|\bLibrary\s*\.\s*open\b|\.\s*symbol\s*<|\bos_call\w*\s*\(|\bdl(?:open|sym)\b|\bjet_rt_c_\w+\s*\(|\bc\s*\.\s*[a-z_]+\s*\.|\blibc\s*\.},
 }
 
@@ -151,8 +151,8 @@ FOREIGN_CROSSING: 8
 //   `OS_SYS_*` number, a `syscall` instruction in an `#FFI(asm)` template);
 // - CPU instruction: an `#FFI(asm)` leaf that makes no system call (pause,
 //   cpuid, rdtsc, a TLS base read);
-// - start-up state: writes package-level mutable state on a path its reason
-//   places before any other thread or reader exists (STARTUP_REASON);
+// - start-up state: global writes in startup_claim, or whose reasons
+//   claim startup timing (not proof of startup authority);
 // - shared state: writes package-level mutable state otherwise (under a lock,
 //   an idempotent install, a once latch);
 // - layout view: reads or writes a runtime block through an `rt_ptr<Layout>`
@@ -260,8 +260,8 @@ ASSIGNED_NAME: Regex{(?:^|[\n;\x7B])[ \t]*([A-Za-z_]\w*)[ \t]*(?:\+|-|\*|/|%|\||
 // group 1 is the name.
 GLOBAL_DECLARATION: Regex{^(?:#Persist[ \t]+)?\^([A-Za-z_]\w*)[ \t]*:}
 
-// A reason that places a state write before any other thread or reader of
-// the state exists.
+// Keep the historical candidates visible even after startup_claim lands:
+// shared, test and signal state cannot be discharged by relabelling them.
 STARTUP_REASON: Regex{runtime-init|before (?:any|every) other thread|before (?:it|the program|the image) starts any|single-threaded|precedes user code|image.s only thread|runs on one thread|on its one thread|startup|before any (?:task|test|fiber|lease|handler|call|turn|program thread)|before the (?:init arrays|entry|program|timer|first|writer|exit|table)|no (?:timer|sampler) is armed|start runs|runs once|runs alone|before it serves|sets it before|configures before|handler can run}
 
 // Words CALLED_NAME matches that call nothing.
@@ -1205,7 +1205,10 @@ memory_regions: fn(source: [U8], file: String, area: Int, out: ^MemoryScan) {
         wrapper: if area == OS_LAYER_AREA && declared == "" { enclosing_function(code, marker.start) } else { "" }
         body: span_text(code, marker.end, end)
         asm: span_text(code, marker.start, end).contains("FFI(asm)")
-        traits: class_traits(body, if asm { span_text(source, marker.end, end) } else { "" }, file, declared, bindings)
+        ^traits: class_traits(body, if asm { span_text(source, marker.end, end) } else { "" }, file, declared, bindings)
+        if file == "Compiler/JetRuntime/Source/HostStartup.jet" && enclosing_function(code, marker.start) == "startup_claim" {
+            traits[STARTUP_CLASS] = true
+        }
         out.rows.push(MemoryRow{file: file.copy(), line: at.line, area: area, actions: actions, kernel: true, class: -1, reason: marker.reason.copy(), declared: declared, wrapper: wrapper, traits: traits, assigned: matched_names(ASSIGNED_NAME, body), calls: called_names(body), package: ""})
     }
 }
@@ -1838,6 +1841,9 @@ raw_hits: fn(code: [U8]) -> [RawHit] {
     hits
 }
 
+// Match a whole duty, not a qualified name or a denial such as !Raw.
+RAW_DUTY: Regex{^\s*(?:[\w.]+\s*,\s*)*Raw\s*(?:,\s*[\w.]+\s*)*$}
+
 scan_corelib_source: fn(source: [U8], file: String, result: ^CoreLibScan) {
     code: blank_literals(source)
     hits: raw_hits(code)
@@ -1852,6 +1858,7 @@ scan_corelib_source: fn(source: [U8], file: String, result: ^CoreLibScan) {
     ^pending_unsafe: false
     ^pending_line: 0
     ^pending_parens: 0
+    ^awaiting_parameters: false
     ^next_function_unsafe: false
     ^pending_gate: false
     ^hit: 0
@@ -1881,11 +1888,12 @@ scan_corelib_source: fn(source: [U8], file: String, result: ^CoreLibScan) {
                 .None -> {}
             }
         }
-        if !identifier_char_before(code, index) && byte_at(code, index - 1) != DOT && identifier_start_at(code, index) {
+        if (!has_pending || parens == pending_parens) && !identifier_char_before(code, index) && byte_at(code, index - 1) != DOT && identifier_start_at(code, index) {
             keyword: if fn_keyword_at(code, index) { -1 } else { colon_fn_at(code, index) }
             if keyword >= 0 {
                 name_start: past_visibility(code, index)
                 has_pending = true
+                awaiting_parameters = true
                 pending_name = span_text(code, name_start, identifier_end(code, name_start))
                 pending_unsafe = next_function_unsafe
                 pending_line = locate(source, ^cursor, index).line
@@ -1900,6 +1908,7 @@ scan_corelib_source: fn(source: [U8], file: String, result: ^CoreLibScan) {
             if identifier_start_at(code, name_start) {
                 name_end: identifier_end(code, name_start)
                 has_pending = true
+                awaiting_parameters = true
                 pending_name = span_text(code, name_start, name_end)
                 pending_unsafe = next_function_unsafe
                 pending_line = locate(source, ^cursor, index).line
@@ -1911,6 +1920,32 @@ scan_corelib_source: fn(source: [U8], file: String, result: ^CoreLibScan) {
         }
         if byte == OPEN_PAREN || byte == OPEN_BRACKET { parens += 1 } else if byte == CLOSE_PAREN || byte == CLOSE_BRACKET {
             parens -= 1
+            // Only the declaration's own row counts, never one on a callback
+            // parameter or returned function. A record result precedes the body.
+            if has_pending && awaiting_parameters && parens == pending_parens && byte == CLOSE_PAREN {
+                awaiting_parameters = false
+                arrow: skip_layout(code, index + 1)
+                if byte_at(code, arrow) == 45 {
+                    ^tip: arrow + 1
+                    if byte_at(code, tip) == OPEN_BRACKET {
+                        end: skip_balanced(code, tip, OPEN_BRACKET, CLOSE_BRACKET)
+                        if byte_at(code, end) == 62 && RAW_DUTY.is_match(span_text(code, tip + 1, end - 1)) {
+                            pending_unsafe = true
+                        }
+                        tip = end
+                    }
+                    if byte_at(code, tip) == 62 {
+                        result_start: skip_layout(code, tip + 1)
+                        if byte_at(code, result_start) == OPEN_BRACE {
+                            after: skip_balanced(code, result_start, OPEN_BRACE, CLOSE_BRACE)
+                            if byte_at(code, skip_layout(code, after)) == OPEN_BRACE {
+                                index = after
+                                skip
+                            }
+                        }
+                    }
+                }
+            }
         } else if byte == OPEN_BRACE {
             depth += 1
             if pending_gate {
@@ -2068,7 +2103,7 @@ check_corelib: fn(root: String, baseline_text: String) -[FS]> String RatchetErro
         found[key.copy()] = true
         if recorded.get(key) == None {
             lines: [loop line in abstraction.gates { "{line}" }]
-            problems.push("  - {abstraction.file}:{abstraction.line} fn {abstraction.function} opens #Raw at line {lines.join(", ")} but is not an #Unsafe function and has no recorded safe-abstraction proof")
+            problems.push("  - {abstraction.file}:{abstraction.line} fn {abstraction.function} opens #Raw at line {lines.join(", ")} but has no caller duty or recorded safe-abstraction proof")
         }
     }
     loop row in rows {
@@ -2079,7 +2114,7 @@ check_corelib: fn(root: String, baseline_text: String) -[FS]> String RatchetErro
     if problems.len() == 0 { return Ok("") }
     ^lines: [String]{"CoreLib unsafe audit failed:"}
     loop problem in problems { lines.push(problem) }
-    lines.push("make the function `#Unsafe(\"<caller contract>\") name: fn …` so every caller audits the call, or record why it is a safe")
+    lines.push("declare the caller's Raw duty in the function row, or record why it is a safe")
     lines.push("abstraction in the safety.md unsafe-abstractions registry (file, function, proof).")
     Ok(lines.join("\n"))
 }
@@ -2517,6 +2552,19 @@ audited: fn(text: String) -> CoreLibScan {
     assert_eq(quoted.violations.len(), 0)
 }
 
+#Test("only a function's own Raw duty covers its body") {
+    duty: audited("read: fn(p: P) -[Raw]> Int {{ p.* }}\nwrite: fn(p: P) -[FS.Read, Raw, FS.Replace]> Int {{ p.* }}\n")
+    assert_eq(duty.violations.len(), 0)
+    no_result: audited("store: fn(p: P) -[Raw]> {{ p.* = 1 }}\nplain: fn(p: P) {{ p.* = 2 }}\n")
+    assert_eq(no_result.violations.len(), 1)
+    assert_eq(no_result.violations[0].line, 2)
+    plain: audited("call: fn(f: fn(P) -[Raw]> Int) {{ p.* }}\nother: fn() -[Rawish]> Int {{ p.* }}\ndeny: fn() -[!Raw]> Int {{ p.* }}\n")
+    assert_eq(plain.violations.len(), 3)
+    pair: audited("pair: fn(handler: fn(T)) -> {{left: T, right: T}} {{ #Raw(\"pair\") {{ p.* }} }}\n")
+    assert_eq(pair.abstractions.len(), 1)
+    assert_eq(pair.abstractions[0].function, "pair")
+}
+
 signals_in: fn(text: String) -> [Region] {
     ^regions: [Region]{}
     signal_registrations(text.bytes(), "app.jet", "pkg", ^regions)
@@ -2671,6 +2719,8 @@ inventoried: fn(text: String, file: String) -> [MemoryRow] {
     ^names: [String]{}
     loop row in rows { names.push(memory_action_names(row)) }
     assert_eq(names.join("; "), "syscall; start-up state; shared state; layout view; process control; crypto expert; secret owner; host leaf; private carrier; unchecked text; DSL hook; ownership transfer; kernel call; no operation; CPU instruction; contract call; other; CPU instruction; raw read/write")
+    admission: inventoried("^page: 0\nstartup_claim: fn() {{\n    #Raw(\"publish\") {{ page = 1 }}\n}}\n", "Compiler/JetRuntime/Source/HostStartup.jet")
+    assert_eq(memory_action_names(admission[0]), "start-up state")
     assert_eq(rows[14].line, 21)
     assert_eq(rows[17].declared, "spin")
     shell: inventoried("#[Raw(\"exec\"), FFI(asm)]\nraw_exec: fn(n: Int) -> Int {{\n    \"\"\"\n    syscall\n    \"\"\"\n}}\n", "Compiler/JetBackend/Source/OS/A.jet")

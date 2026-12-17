@@ -1,6 +1,6 @@
 // A host loads an isolated sandbox Component and exposes its frozen named
 // exports, then closes the handle explicitly, reloads, and closes after a
-// load failure. Loading and calling the sandbox never needs `#Raw` (I1).
+// load failure. A copy shares the instance; closing either handle ends it.
 use plugin: core.plugin
 
 run: fn() {
@@ -22,8 +22,12 @@ run: fn() {
     close(mathkit)
     stale_closed: if stale.scale(1.0, 2.0) == {
         .Ok(_) -> false
-        .Err(_) -> true
+        .Err(error) -> if error == {
+            .Defect(fault) -> fault.export == "scale" && fault.message.ends_with("plugin handle is closed")
+            .Guest(_) | .Denied(_) | .Budget(_, _) -> false
+        }
     }
+    close(stale)
     print("stale after close = {stale_closed}")
     reloaded: plugin.load("mathkit.wasm", policy)
     again: reloaded.scale(2.0, 3.0) !! panic("reload scale failed")
@@ -32,8 +36,11 @@ run: fn() {
     bad: plugin.load("mathkit.wasm", policy, limits: plugin.Limits{fuel: 0})
     bad_failed: if bad.scale(1.0, 2.0) == {
         .Ok(_) -> false
-        .Err(_) -> true
+        .Err(error) -> if error == {
+            .Guest(fault) -> fault.export == "load" && fault.message.ends_with("limits.fuel must be above zero")
+            .Defect(_) | .Denied(_) | .Budget(_, _) -> false
+        }
     }
-    print("failed load closed = {bad_failed}")
     close(bad)
+    print("failed load closed = {bad_failed}")
 }

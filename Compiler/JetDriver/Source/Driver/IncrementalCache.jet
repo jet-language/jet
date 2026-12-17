@@ -24,6 +24,7 @@ use {
         body_codec_get_int,
         body_codec_get_list_bool,
         body_codec_get_list_int,
+        body_codec_get_list_namedctvalue,
         body_codec_get_list_string,
         body_codec_get_list_type,
         body_codec_get_list_u8,
@@ -39,6 +40,7 @@ use {
         body_codec_put_int,
         body_codec_put_list_bool,
         body_codec_put_list_int,
+        body_codec_put_list_namedctvalue,
         body_codec_put_list_string,
         body_codec_put_list_type,
         body_codec_put_list_u8,
@@ -60,11 +62,12 @@ use {
         body_codec_put_typeid,
         body_codec_put_unitratio,
     ]
-    jet_eval.[JetEvalComptimeInputAdapter]
+    jet_eval.[JetEvalComptimeInputAdapter, jet_eval_default_config]
     jet_foundation.[
         ASTTables,
         ConstDef,
         ContractClause,
+        CtValue,
         DeclID,
         Diagnostic,
         DiagnosticCause,
@@ -74,6 +77,7 @@ use {
         DiagnosticNoFixReason,
         DiagnosticOrigin,
         DiagnosticStructured,
+        EffectModuleSource,
         EffectRowEntry,
         EnumDef,
         ExprNode,
@@ -84,11 +88,13 @@ use {
         Interner,
         InternerDelta,
         Item,
+        MODULE_CORE_BIT,
         Marker,
         ModuleCap,
         ModuleID,
         Name,
         NameTable,
+        NamedCtValue,
         Param,
         ParseResult,
         Program,
@@ -107,10 +113,13 @@ use {
         ast_name_text,
         ast_program,
         compiler_take_rows,
+        compiler_threads_single,
+        core_decl_embedded_names,
         diagnostic_origin,
         diagnostic_source_text_string,
         foundation_byte_text,
         interner_empty,
+        module_is_core,
         module_text,
         name_find,
         name_index,
@@ -150,15 +159,21 @@ JET_INC_PARSE_MAGIC: "JTPARSE1"
 
 JET_INC_PARSE_VERSION: 1
 
-JET_INC_SEMA_VERSION: 2
+JET_INC_SEMA_VERSION: 3
 
 JET_INC_COMPTIME_MAGIC: "JTCTVAL1"
 
-JET_INC_COMPTIME_VERSION: 2
+JET_INC_COMPTIME_VERSION: 3
 
 JET_INC_CHECK_MAGIC: "JTCHK1"
 
-JET_INC_CHECK_VERSION: 2
+JET_INC_CHECK_VERSION: 3
+
+JET_INC_EXPAND_MAGIC: "JTEXP1"
+
+JET_INC_EXPAND_VERSION: 1
+
+JET_INC_CORE_BODIES_VERSION: 1
 
 // Parsed-unit payload read from disk in step 1 (parallel) before step 2
 // interns `strings` into `compilation_names` in deterministic wave order and
@@ -181,6 +196,15 @@ JetDriverIncSemaPlan: struct {
     capture: [Bool],
     hits: Int{0},
     misses: Int{0},
+}
+
+// Per-compile plan for unbound Core checked body caching when `core.bodies`
+// is not bound from the compiler binary.
+JetDriverIncCoreBodiesPlan: struct {
+    cache_dir: String,
+    key: String,
+    capture: Bool,
+    loaded: SemaCoreBodies?{None},
 }
 
 // Per-compile plan for Layer 1C (pure module comptime item value cache).
@@ -1257,14 +1281,22 @@ priv jet_inc_fold_comptime_sig_hashes: fn(graph: SemaRegistrationGraph, is_core:
 // transitive dependency keys in O(N log N + E log E), loads cached user-module
 // body packets into `core_cache.inc_bodies`, sets `graph.inc_held_modules` on
 // cache hits, and marks cacheable misses in `graph.inc_capture_modules`.
-jet_inc_prepare_sema_modules: fn(request: JetDriverCompileRequest, graph: ^SemaRegistrationGraph, core_cache: ^SemaCoreBodiesCache, comptime_values: [SemaComptimeItemValue]) -[FS, State.Replace, Time]> JetDriverIncSemaPlan {
+jet_inc_prepare_sema_modules: fn(request: JetDriverCompileRequest, graph: ^SemaRegistrationGraph, core_cache: ^SemaCoreBodiesCache, comptime_values: [SemaComptimeItemValue], unbound_core_digest_in: String{""}) -[FS, State.Replace, Time]> JetDriverIncSemaPlan {
     count: graph.modules.len()
     compiler_id: jet_inc_compiler_identity(request)
     if request.incremental_dir == "" || compiler_id == "" || graph.core_seal || request.recheck_verify || graph.retain_programs {
         return JetDriverIncSemaPlan{cache_dir: "", module_keys: [String]{}, capture: [Bool]{}}
     }
+    unbound_core_digest: if request.host_hooks.core_bodies == None {
+        if unbound_core_digest_in != "" { "{unbound_core_digest_in}" } else { jet_inc_core_sources_digest(request) }
+    } else {
+        ""
+    }
+    if request.host_hooks.core_bodies == None && unbound_core_digest == "" {
+        return JetDriverIncSemaPlan{cache_dir: "", module_keys: [String]{}, capture: [Bool]{}}
+    }
     // Compute span-independent SigHash for every non-Core module once; Core is
-    // already keyed by `compiler_identity`.
+    // already keyed by `compiler_identity` + `unbound_core_digest`.
     ^sig_out: body_codec_out()
     sig_out.names = replace(^graph.interner.names, name_table_sized(4))
     ^is_core: [Bool]{}
@@ -1324,6 +1356,7 @@ jet_inc_prepare_sema_modules: fn(request: JetDriverCompileRequest, graph: ^SemaR
         ^kbuf: body_codec_out()
         body_codec_put_string(^kbuf, "jet-inc-sema-v{JET_INC_SEMA_VERSION}")
         body_codec_put_string(^kbuf, compiler_id)
+        body_codec_put_string(^kbuf, unbound_core_digest)
         body_codec_put_string(^kbuf, build_key)
         body_codec_put_string(^kbuf, edition)
         body_codec_put_string(^kbuf, pkg_log)
@@ -1409,6 +1442,104 @@ jet_inc_save_sema_modules: fn(plan: JetDriverIncSemaPlan, graph: SemaRegistratio
 // finalization completes.
 jet_inc_clear_sema_cache: fn(core_cache: ^SemaCoreBodiesCache) {
     core_cache.inc_bodies = [SemaCoreBodies?]{}
+}
+
+// --- Unbound Core Checked Bodies Cache ---
+
+jet_inc_core_bodies_plan_empty: fn() -> JetDriverIncCoreBodiesPlan {
+    JetDriverIncCoreBodiesPlan{cache_dir: "", key: "", capture: false, loaded: None}
+}
+
+// Deterministic cache key for unbound Core checked body packets when the
+// compiler's built-in `core.bodies` is not bound.
+jet_inc_core_bodies_key: fn(request: JetDriverCompileRequest, graph: SemaRegistrationGraph, unbound_core_digest: String) -> String {
+    compiler_id: jet_inc_compiler_identity(request)
+    if request.incremental_dir == "" || compiler_id == "" || unbound_core_digest == "" { return "" }
+    ^kbuf: body_codec_out()
+    body_codec_put_string(^kbuf, "jet-inc-core-bodies-v{JET_INC_CORE_BODIES_VERSION}")
+    body_codec_put_string(^kbuf, compiler_id)
+    body_codec_put_string(^kbuf, unbound_core_digest)
+    body_codec_put_string(^kbuf, sema_core_bodies_context(graph))
+    body_codec_put_bool(^kbuf, request.host_hooks.unit_conversion == SemaUnitConversion.Exact)
+    body_codec_put_bool(^kbuf, graph.keep_going)
+    body_codec_put_bool(^kbuf, graph.check_tests)
+    body_codec_put_bool(^kbuf, graph.check_root_tests)
+    body_codec_put_bool(^kbuf, graph.core_own_check)
+    body_codec_put_bool(^kbuf, request.every_core_body)
+    body_codec_put_string(^kbuf, request.core_tests)
+    body_codec_put_bool(^kbuf, request.prelude_entry)
+    body_codec_put_bool(^kbuf, request.core_entry)
+    body_codec_put_bool(^kbuf, request.eval_entry)
+    body_codec_put_string(^kbuf, graph.package_identity)
+    if graph.package_identity == "" {
+        body_codec_put_string(^kbuf, module_text(graph.module_table, graph.entry_module_identity))
+    }
+    sha256_hex_of_bytes(kbuf.bytes)
+}
+
+// Loads a cached unbound Core `SemaCoreBodies` blob for `graph` when Core is
+// unbound (`request.host_hooks.core_bodies == None`), or arms Core module
+// capture on miss so subsequent warm 1-file edits load Core bodies directly.
+jet_inc_prepare_core_bodies: fn(request: JetDriverCompileRequest, graph: ^SemaRegistrationGraph, unbound_core_digest: String) -[FS, Time, State.Replace]> JetDriverIncCoreBodiesPlan {
+    has_core_seal: if request.host_hooks.core_seal == .Val(_) { true } else { false }
+    if request.incremental_dir == "" || unbound_core_digest == "" || request.host_hooks.core_bodies != None || has_core_seal || graph.core_seal || request.recheck_verify || graph.retain_programs || request.deep_checks.all || request.deep_checks.scopes.len() > 0 {
+        return jet_inc_core_bodies_plan_empty()
+    }
+    key: jet_inc_core_bodies_key(request, graph, unbound_core_digest)
+    if key == "" { return jet_inc_core_bodies_plan_empty() }
+    context: sema_core_bodies_context(graph)
+    path: jet_inc_entry_path(request.incremental_dir, "core_bodies", key)
+    if jet_inc_read_file(path) == .Val(raw) {
+        if sema_core_bodies_problem(raw) == None {
+            if sema_core_bodies_read(raw) == .Val(bodies) {
+                if bodies.head.context == context {
+                    if request.trace_sink == .Val(sink) {
+                        sink.progress("counters.inc.core_bodies_hit", bodies.head.count, -1)
+                    }
+                    return JetDriverIncCoreBodiesPlan{cache_dir: "{request.incremental_dir}", key: key, capture: false, loaded: Val(bodies)}
+                }
+            }
+        }
+    }
+    count: graph.modules.len()
+    loop graph.inc_capture_modules.len() < count {
+        graph.inc_capture_modules.push(false)
+    }
+    loop idx in 0..<count {
+        if sema_core_body_module(graph.modules[idx]) {
+            graph.inc_capture_modules[idx] = true
+        }
+    }
+    if request.trace_sink == .Val(sink) {
+        sink.progress("counters.inc.core_bodies_miss", 1, -1)
+    }
+    JetDriverIncCoreBodiesPlan{cache_dir: "{request.incremental_dir}", key: key, capture: true, loaded: None}
+}
+
+// Atomically persists captured unbound Core checked bodies after a clean
+// finalization; fails closed if any Core module is incomplete or has errors.
+jet_inc_save_core_bodies: fn(plan: JetDriverIncCoreBodiesPlan, graph: SemaRegistrationGraph, modules: ^[SemaGraphModuleResult]) -[FS]> () {
+    if !plan.capture || plan.cache_dir == "" || plan.key == "" { return }
+    limit: if graph.modules.len() < modules.len() { graph.modules.len() } else { modules.len() }
+    ^all_bodies: [SemaCoreBody]{}
+    loop idx in 0..<limit {
+        if !sema_core_body_module(graph.modules[idx]) { skip }
+        if !modules[idx].complete || jet_driver_has_errors(modules[idx].diagnostics) {
+            return
+        }
+        if modules[idx].core_bodies.len() > 0 {
+            ^taken: compiler_take_rows<SemaCoreBody>(^modules[idx].core_bodies)
+            all_bodies.extend(^^taken)
+        }
+    }
+    if all_bodies.len() == 0 { return }
+    context: sema_core_bodies_context(graph)
+    encoded: sema_core_bodies_bytes(graph.interner, [InternerDelta]{}, ^^all_bodies, context)
+    if encoded.len() > 0 && sema_core_bodies_problem(encoded) == None {
+        dir: jet_inc_shard_dir(plan.cache_dir, "core_bodies", plan.key)
+        path: jet_inc_entry_path(plan.cache_dir, "core_bodies", plan.key)
+        jet_inc_write_atomic(dir, path, "{plan.key}.cb", encoded)
+    }
 }
 
 // --- Layer 1C: Pure Comptime Item Value Cache ---
@@ -1555,24 +1686,35 @@ jet_inc_comptime_source_eligible: fn(source: SemaComptimeItemSource) -> Bool {
 }
 
 // Prepares Layer 1C for `jet_driver_comptime_run`: checks disk cache for every
-// eligible user module that has pure module-level comptime items (per-item
-// filtering so ineligible `BodyExpression`/`DSL`/`ahead`/`local_value` items
-// stay in `pending` without disqualifying pure items in the same file),
-// verifies any recorded file/glob input hashes on disk, populates cached
-// values into `values` and `IRPoolMark` pins into `pool_pins`, and returns the
-// remaining uncached `pending` sources plus the capture plan for cache misses.
-jet_inc_prepare_comptime_modules: fn(request: JetDriverCompileRequest, graph: ^SemaRegistrationGraph, sources_in: ^^[SemaComptimeItemSource], values: ^[SemaComptimeItemValue], pool_pins: ^[IRPoolMark]) -[FS, State.Replace, Time]> {plan: JetDriverIncComptimePlan, pending: [SemaComptimeItemSource]} {
+// eligible module (including Core modules when `core.bodies == None`, keyed by
+// `compiler_id` + `unbound_core_digest`) that has pure module-level comptime
+// items (per-item filtering so ineligible `BodyExpression`/`DSL`/`ahead`/
+// `local_value` items stay in `pending` without disqualifying pure items in
+// the same file), verifies any recorded file/glob input hashes on disk,
+// populates cached values into `values` and `IRPoolMark` pins into `pool_pins`,
+// and returns the remaining uncached `pending` sources plus the capture plan
+// for cache misses.
+jet_inc_prepare_comptime_modules: fn(request: JetDriverCompileRequest, graph: ^SemaRegistrationGraph, sources_in: ^^[SemaComptimeItemSource], values: ^[SemaComptimeItemValue], pool_pins: ^[IRPoolMark], unbound_core_digest_in: String{""}) -[FS, State.Replace, Time]> {plan: JetDriverIncComptimePlan, pending: [SemaComptimeItemSource]} {
     ^sources: sources_in.move()
     count: graph.modules.len()
     compiler_id: jet_inc_compiler_identity(request)
     if request.incremental_dir == "" || compiler_id == "" || graph.core_seal || request.recheck_verify || request.eval_ask != None || sources.len() == 0 {
         return {plan: jet_inc_comptime_plan_empty(), pending: sources.move()}
     }
+    unbound_core_digest: if request.host_hooks.core_bodies == None {
+        if unbound_core_digest_in != "" { "{unbound_core_digest_in}" } else { jet_inc_core_sources_digest(request) }
+    } else {
+        ""
+    }
+    if request.host_hooks.core_bodies == None && unbound_core_digest == "" {
+        return {plan: jet_inc_comptime_plan_empty(), pending: sources.move()}
+    }
+    allow_core_ct: request.host_hooks.core_bodies == None && unbound_core_digest != ""
     ^mod_ok: [Bool]{}
     ^eligible_counts: [Int]{}
     loop idx in 0..<count {
         row: graph.modules[idx]
-        ok: !sema_core_body_module(row) && row.source_origin != SemaSourceOrigin.CompilerGenerated && row.source != ""
+        ok: (!sema_core_body_module(row) || allow_core_ct) && row.source_origin != SemaSourceOrigin.CompilerGenerated && row.source != ""
         mod_ok.push(ok)
         eligible_counts.push(0)
     }
@@ -1598,7 +1740,8 @@ jet_inc_prepare_comptime_modules: fn(request: JetDriverCompileRequest, graph: ^S
     }
     // Hash full module source for every non-Core module (comptime executes
     // function bodies in imported and sibling modules, so body edits in deps
-    // must invalidate downstream comptime caches).
+    // must invalidate downstream comptime caches), and for eligible unbound
+    // Core modules (covered transitively by `unbound_core_digest`).
     ^is_core: [Bool]{}
     ^src_hashes: [String]{}
     ^mod_texts: [String]{}
@@ -1606,8 +1749,13 @@ jet_inc_prepare_comptime_modules: fn(request: JetDriverCompileRequest, graph: ^S
         row: graph.modules[idx]
         if sema_core_body_module(row) {
             is_core.push(true)
-            src_hashes.push("")
-            mod_texts.push("")
+            if allow_core_ct && eligible_counts[idx] > 0 {
+                src_hashes.push(sha256_hex(row.source))
+                mod_texts.push("{module_text(graph.module_table, row.module_identity)}")
+            } else {
+                src_hashes.push("")
+                mod_texts.push("")
+            }
             skip
         }
         is_core.push(false)
@@ -1643,7 +1791,7 @@ jet_inc_prepare_comptime_modules: fn(request: JetDriverCompileRequest, graph: ^S
             hit_modules.push(false)
             skip
         }
-        ns_slot: dep_graph.mod_ns[idx]
+        ns_slot: if is_core[idx] { -1 } else { dep_graph.mod_ns[idx] }
         if ns_slot >= 0 && !ns_dep_ready[ns_slot] {
             ns_dep_cache[ns_slot] = jet_inc_transitive_dep_entries(dep_graph, mod_texts, src_hashes, idx)
             ns_dep_ready[ns_slot] = true
@@ -1654,6 +1802,8 @@ jet_inc_prepare_comptime_modules: fn(request: JetDriverCompileRequest, graph: ^S
         ^kbuf: body_codec_out()
         body_codec_put_string(^kbuf, "jet-inc-ct-v{JET_INC_COMPTIME_VERSION}")
         body_codec_put_string(^kbuf, compiler_id)
+        body_codec_put_string(^kbuf, unbound_core_digest)
+        body_codec_put_bool(^kbuf, is_core[idx])
         body_codec_put_string(^kbuf, build_key)
         body_codec_put_string(^kbuf, edition)
         body_codec_put_string(^kbuf, pkg_log)
@@ -1663,7 +1813,9 @@ jet_inc_prepare_comptime_modules: fn(request: JetDriverCompileRequest, graph: ^S
         body_codec_put_bool(^kbuf, graph.modules[idx].toolchain)
         body_codec_put_string(^kbuf, graph.modules[idx].namespace)
         body_codec_put_string(^kbuf, src_hashes[idx])
-        if ns_slot >= 0 {
+        if is_core[idx] {
+            body_codec_put_list_string(^kbuf, [String]{})
+        } else if ns_slot >= 0 {
             body_codec_put_list_string(^kbuf, ns_dep_cache[ns_slot])
         } else {
             dep_entries: jet_inc_transitive_dep_entries(dep_graph, mod_texts, src_hashes, idx)
@@ -1971,6 +2123,121 @@ priv jet_inc_put_opt_list_string: fn(out: ^BodyCodecOut, value: [String]?) {
     }
 }
 
+// Computes a deterministic, fail-closed digest of `request.core_sources` and
+// (when Core is unbound) every Core embedded asset referenced by them. When
+// `request.host_hooks.core_bodies` is bound, lazy built-in Core rows are
+// already pinned to `compiler_id` + `core_bodies.head.context` and need no
+// disk reads. Returns "" fail-closed if any Core source or asset is unreadable.
+jet_inc_core_sources_digest: fn(request: JetDriverCompileRequest) -[FS.Read]> String {
+    ^kbuf: body_codec_out()
+    core_builtin_bound: if request.host_hooks.core_bodies == .Val(cb) {
+        body_codec_put_bool(^kbuf, true)
+        body_codec_put_string(^kbuf, cb.head.context)
+        true
+    } else {
+        body_codec_put_bool(^kbuf, false)
+        false
+    }
+    body_codec_put_count(^kbuf, request.core_sources.len())
+    loop cs in request.core_sources {
+        body_codec_put_string(^kbuf, cs.module_name)
+        body_codec_put_string(^kbuf, cs.alias)
+        body_codec_put_string(^kbuf, cs.path)
+        body_codec_put_string(^kbuf, cs.owner)
+        body_codec_put_list_string(^kbuf, cs.owned_members)
+        body_codec_put_bool(^kbuf, cs.runtime)
+        body_codec_put_string(^kbuf, cs.text.file)
+        if cs.text.text == .Val(t) {
+            body_codec_put_int(^kbuf, 1)
+            body_codec_put_string(^kbuf, sha256_hex(t))
+        } else if core_builtin_bound {
+            body_codec_put_int(^kbuf, 2)
+        } else {
+            reader: cs.text.reader ?? return ""
+            src: reader.read(cs.text.file) ?? return ""
+            body_codec_put_int(^kbuf, 3)
+            body_codec_put_string(^kbuf, sha256_hex(src))
+            assets: core_decl_embedded_names(src)
+            body_codec_put_count(^kbuf, assets.len())
+            base_dir: jet_driver_parent_path(cs.text.file)
+            loop asset_name in assets {
+                asset_path: if base_dir == "" { "{asset_name}" } else if base_dir == "/" { "/{asset_name}" } else { "{base_dir}/{asset_name}" }
+                if reader.read_bytes(asset_path) == .Ok(asset_bytes) {
+                    body_codec_put_string(^kbuf, asset_name)
+                    body_codec_put_string(^kbuf, sha256_hex_of_bytes(asset_bytes))
+                } else {
+                    return ""
+                }
+            }
+        }
+    }
+    sha256_hex_of_bytes(kbuf.bytes)
+}
+
+// --- Core ExpandItems Cache (Unbound Core) ---
+
+// Computes the fail-closed cache key for a single Core module's `ExpandItems`
+// results when `core.bodies == None`.
+jet_inc_expand_key: fn(request: JetDriverCompileRequest, core_digest: String, module_identity: String) -> String {
+    if request.incremental_dir == "" || core_digest == "" || module_identity == "" || request.core_seal || request.recheck_verify {
+        return ""
+    }
+    compiler_id: jet_inc_compiler_identity(request)
+    if compiler_id == "" { return "" }
+    ^kbuf: body_codec_out()
+    body_codec_put_string(^kbuf, "jet-inc-expand-v{JET_INC_EXPAND_VERSION}")
+    body_codec_put_string(^kbuf, compiler_id)
+    body_codec_put_string(^kbuf, core_digest)
+    body_codec_put_string(^kbuf, module_identity)
+    body_codec_put_string(^kbuf, request.profile)
+    body_codec_put_string(^kbuf, request.build_os)
+    body_codec_put_string(^kbuf, request.target_machine)
+    jet_inc_put_opt_string(^kbuf, request.host_facts.target_triple)
+    jet_inc_put_opt_string(^kbuf, request.host_facts.active_os)
+    jet_inc_put_opt_string(^kbuf, request.host_facts.host_arch)
+    body_codec_put_bool(^kbuf, request.deep_checks.all)
+    body_codec_put_list_string(^kbuf, request.deep_checks.scopes)
+    body_codec_put_int(^kbuf, request.eval_config.fuel)
+    body_codec_put_int(^kbuf, request.eval_config.max_call_depth)
+    body_codec_put_int(^kbuf, request.eval_config.max_collection_len)
+    body_codec_put_bool(^kbuf, request.host_hooks.unit_conversion == SemaUnitConversion.Exact)
+    sha256_hex_of_bytes(kbuf.bytes)
+}
+
+jet_inc_expand_encode: fn(items: [NamedCtValue]) -> [U8] {
+    if items.len() == 0 { return [U8]{} }
+    ^out: body_codec_out()
+    body_codec_put_string(^out, JET_INC_EXPAND_MAGIC)
+    body_codec_put_int(^out, JET_INC_EXPAND_VERSION)
+    body_codec_put_list_namedctvalue(^out, items)
+    out.bytes.move()
+}
+
+jet_inc_expand_decode: fn(bytes: [U8]) -> [NamedCtValue]? {
+    ^input: BodyCodecIn{at: 0, end: bytes.len(), failed: false, symbols: [SymbolID]{}, decls: [DeclID]{}, modules: [ModuleID]{}}
+    if body_codec_get_string(bytes, ^input) != JET_INC_EXPAND_MAGIC { return None }
+    if body_codec_get_int(bytes, ^input) != JET_INC_EXPAND_VERSION { return None }
+    items: body_codec_get_list_namedctvalue(bytes, ^input)
+    if input.failed || input.at != input.end { return None }
+    Val(items)
+}
+
+jet_inc_expand_try_load: fn(cache_dir: String, key: String) -[FS.Read]> [NamedCtValue]? {
+    if cache_dir == "" || key == "" { return None }
+    raw: jet_inc_read_file(jet_inc_entry_path(cache_dir, "expand", key)) ?? return None
+    jet_inc_expand_decode(raw)
+}
+
+jet_inc_expand_try_save: fn(cache_dir: String, key: String, items: [NamedCtValue]) -[FS]> () {
+    if cache_dir == "" || key == "" || items.len() == 0 { return }
+    encoded: jet_inc_expand_encode(items)
+    if encoded.len() > 0 {
+        dir: jet_inc_shard_dir(cache_dir, "expand", key)
+        path: jet_inc_entry_path(cache_dir, "expand", key)
+        jet_inc_write_atomic(dir, path, "{key}.exp", encoded)
+    }
+}
+
 // Computes the fail-closed deterministic input digest for a Layer 0 clean
 // `JetDriverCompileMode.Check` receipt. Returns "" when caching is disabled or
 // any required input cannot be deterministically digested.
@@ -1978,6 +2245,8 @@ jet_inc_check_key: fn(request: JetDriverCompileRequest) -[FS.Read]> String {
     if request.incremental_dir == "" { return "" }
     compiler_id: jet_inc_compiler_identity(request)
     if compiler_id == "" { return "" }
+    core_digest: jet_inc_core_sources_digest(request)
+    if core_digest == "" { return "" }
     ^kbuf: body_codec_out()
     body_codec_put_string(^kbuf, "jet-inc-check-v{JET_INC_CHECK_VERSION}")
     body_codec_put_string(^kbuf, compiler_id)
@@ -1998,14 +2267,6 @@ jet_inc_check_key: fn(request: JetDriverCompileRequest) -[FS.Read]> String {
     body_codec_put_bool(^kbuf, request.host_hooks.unit_conversion == SemaUnitConversion.Exact)
     has_core_seal: if request.host_hooks.core_seal == .Val(_) { true } else { false }
     body_codec_put_bool(^kbuf, has_core_seal)
-    core_builtin_bound: if request.host_hooks.core_bodies == .Val(cb) {
-        body_codec_put_bool(^kbuf, true)
-        body_codec_put_string(^kbuf, cb.head.context)
-        true
-    } else {
-        body_codec_put_bool(^kbuf, false)
-        false
-    }
     has_core_iface: if request.core_interface == .Val(_) { true } else { false }
     body_codec_put_bool(^kbuf, has_core_iface)
     // Build options, target, profile, deep checks, and mode flags
@@ -2167,29 +2428,8 @@ jet_inc_check_key: fn(request: JetDriverCompileRequest) -[FS.Read]> String {
             body_codec_put_bool(^kbuf, false)
         }
     }
-    // Core sources digests (skip re-reading baked built-in Core files already
-    // bound to `compiler_id` + `core_bodies`, hash all inline and disk Core
-    // files fail-closed)
-    body_codec_put_count(^kbuf, request.core_sources.len())
-    loop cs in request.core_sources {
-        body_codec_put_string(^kbuf, cs.module_name)
-        body_codec_put_string(^kbuf, cs.alias)
-        body_codec_put_string(^kbuf, cs.path)
-        body_codec_put_string(^kbuf, cs.owner)
-        body_codec_put_list_string(^kbuf, cs.owned_members)
-        body_codec_put_bool(^kbuf, cs.runtime)
-        body_codec_put_string(^kbuf, cs.text.file)
-        if cs.text.text == .Val(t) {
-            body_codec_put_int(^kbuf, 1)
-            body_codec_put_string(^kbuf, sha256_hex(t))
-        } else if core_builtin_bound {
-            body_codec_put_int(^kbuf, 2)
-        } else {
-            src: cs.try_source() ?? return ""
-            body_codec_put_int(^kbuf, 3)
-            body_codec_put_string(^kbuf, sha256_hex(src))
-        }
-    }
+    // Core sources + embedded assets digest
+    body_codec_put_string(^kbuf, core_digest)
     sha256_hex_of_bytes(kbuf.bytes)
 }
 
@@ -2975,5 +3215,198 @@ jet_inc_check_try_save: fn(cache_dir: String, key: String, result: JetDriverComp
         } else {
             assert(false, "cached bodies blob must read back from disk")
         }
+    }
+}
+
+priv JetIncTestCoreReader: struct {
+    src_file: String,
+    src_text: String?,
+    asset_file: String,
+    asset_bytes: [U8],
+
+    impl JetDriverCoreSourceReader {
+        clone_reader: fn(self) -[]> JetDriverCoreSourceReader {
+            JetIncTestCoreReader{
+                src_file: self.src_file.copy(),
+                src_text: self.src_text.copy(),
+                asset_file: self.asset_file.copy(),
+                asset_bytes: [loop b in self.asset_bytes { b }],
+            }
+        }
+
+        read: fn(self, file: String) -[FS.Read]> String? {
+            if file != self.src_file { return None }
+            self.src_text.copy()
+        }
+
+        read_bytes: fn(self, file: String) -[FS.Read]> [U8] JetDriverBuildInputError! {
+            if file != self.asset_file {
+                return Err(JetDriverBuildInputError{message: "missing test asset"})
+            }
+            Ok(self.asset_bytes.copy())
+        }
+    }
+}
+
+priv jet_inc_test_check_request: fn(inc_dir: String, compiler_id: String, main_src: String, helper_src: String, core_src: String?, asset_bytes: [U8]) -> JetDriverCompileRequest {
+    f_main: JetDriverAuthorizedSourceFile{path: "/work/app/Hello.jet", relative_path: "Hello.jet", identity: "main", source: "{main_src}"}
+    f_help: JetDriverAuthorizedSourceFile{path: "/work/app/Helper.jet", relative_path: "Helper.jet", identity: "helper", source: "{helper_src}"}
+    root: JetDriverAuthorizedSourceRoot{canonical_path: "/work/app", identity: "root", allow_hardlinks: false, files: [JetDriverAuthorizedSourceFile]{f_main, f_help}}
+    snap: JetDriverAuthorizedSourceSnapshot{roots: [JetDriverAuthorizedSourceRoot]{root}, entry_root_identity: "root", entry_path: "/work/app/Hello.jet"}
+    core_row: JetDriverCoreSource{
+        module_name: "core.fixture",
+        alias: "fixture",
+        path: "Core/Fixture/Mod.jet",
+        owner: "",
+        owned_members: [String]{},
+        runtime: false,
+        text: jet_driver_core_text_file("/toolchain/Core/Fixture/Mod.jet", JetIncTestCoreReader{
+            src_file: "/toolchain/Core/Fixture/Mod.jet",
+            src_text: core_src.copy(),
+            asset_file: "/toolchain/Core/Fixture/table.bin",
+            asset_bytes: [loop b in asset_bytes { b }],
+        }),
+    }
+    JetDriverCompileRequest{
+        authorized_sources: snap,
+        canonical_effects: EffectModuleSource{source: "", line_starts: [Int]{}, decls: []},
+        core_sources: [JetDriverCoreSource]{core_row},
+        host_facts: JetDriverHostFacts{target_triple: Val("x86_64-unknown-linux-gnu"), active_os: Val("linux"), compiler_identity: None},
+        eval_config: jet_eval_default_config(),
+        trace_sink: None,
+        compiler_threads: compiler_threads_single(),
+        mode: JetDriverCompileMode.Check,
+        incremental_dir: "{inc_dir}",
+        incremental_compiler_identity: "{compiler_id}",
+    }
+}
+
+#Test("Layer-0 check cache hits with unbound Core, invalidates on edits/flags/compiler/assets, and never lets Core #Impure taint user checks") {
+    core_v1: "DATA: #run {{ embed_bytes(\"table.bin\") }}\n"
+    core_v2: "DATA: #run {{ embed_bytes(\"table.bin\") }}\nEXTRA: 1\n"
+    if inc_files.temp_dir("jet-inc-l0-check-test") == .Ok(tmp) {
+        inc_dir: "{tmp.path}/cache"
+        req_base: jet_inc_test_check_request(inc_dir, "jet@a0.0.50#aaa", "use h: Helper\nrun: fn() {{ h.f() }}\n", "f: fn() -> Int {{ 1 }}\n", Val("{core_v1}"), [U8]{U8{1}, U8{2}})
+        key_base: jet_inc_check_key(req_base)
+        assert(key_base != "", "unbound Core with readable lazy reader must compute non-empty Layer-0 check key")
+
+        // Unreadable lazy Core file must fail closed to "".
+        req_unreadable: jet_inc_test_check_request(inc_dir, "jet@a0.0.50#aaa", "use h: Helper\nrun: fn() {{ h.f() }}\n", "f: fn() -> Int {{ 1 }}\n", None, [U8]{U8{1}, U8{2}})
+        assert_eq(jet_inc_check_key(req_unreadable), "")
+
+        // 1-byte edit to entry file invalidates key.
+        req_edit_main: jet_inc_test_check_request(inc_dir, "jet@a0.0.50#aaa", "use h: Helper\nrun: fn() {{ h.f() }} \n", "f: fn() -> Int {{ 1 }}\n", Val("{core_v1}"), [U8]{U8{1}, U8{2}})
+        assert(jet_inc_check_key(req_edit_main) != key_base, "1-byte main edit must invalidate Layer-0 check key")
+
+        // 1-byte edit to imported file invalidates key.
+        req_edit_helper: jet_inc_test_check_request(inc_dir, "jet@a0.0.50#aaa", "use h: Helper\nrun: fn() {{ h.f() }}\n", "f: fn() -> Int {{ 2 }}\n", Val("{core_v1}"), [U8]{U8{1}, U8{2}})
+        assert(jet_inc_check_key(req_edit_helper) != key_base, "imported file edit must invalidate Layer-0 check key")
+
+        // Flag change invalidates key.
+        ^req_flag: jet_inc_test_check_request(inc_dir, "jet@a0.0.50#aaa", "use h: Helper\nrun: fn() {{ h.f() }}\n", "f: fn() -> Int {{ 1 }}\n", Val("{core_v1}"), [U8]{U8{1}, U8{2}})
+        req_flag.profile = "release"
+        assert(jet_inc_check_key(req_flag) != key_base, "profile flag change must invalidate Layer-0 check key")
+
+        // Compiler identity change invalidates key.
+        req_cid: jet_inc_test_check_request(inc_dir, "jet@a0.0.50#bbb", "use h: Helper\nrun: fn() {{ h.f() }}\n", "f: fn() -> Int {{ 1 }}\n", Val("{core_v1}"), [U8]{U8{1}, U8{2}})
+        assert(jet_inc_check_key(req_cid) != key_base, "compiler identity change must invalidate Layer-0 check key")
+
+        // Unbound Core source edit and Core embedded asset edit invalidate key.
+        req_core_src: jet_inc_test_check_request(inc_dir, "jet@a0.0.50#aaa", "use h: Helper\nrun: fn() {{ h.f() }}\n", "f: fn() -> Int {{ 1 }}\n", Val("{core_v2}"), [U8]{U8{1}, U8{2}})
+        assert(jet_inc_check_key(req_core_src) != key_base, "unbound Core source edit must invalidate Layer-0 check key")
+        req_core_asset: jet_inc_test_check_request(inc_dir, "jet@a0.0.50#aaa", "use h: Helper\nrun: fn() {{ h.f() }}\n", "f: fn() -> Int {{ 1 }}\n", Val("{core_v1}"), [U8]{U8{1}, U8{3}})
+        assert(jet_inc_check_key(req_core_asset) != key_base, "unbound Core asset edit must invalidate Layer-0 check key")
+
+        // Save receipt and verify hit + comptime input invalidation on disk.
+        input_file: "{tmp.path}/data.txt"
+        inc_files.write(input_file, "hello") !! assert(false, "write comptime input")
+        clean: JetDriverCompileResult{
+            diagnostics: [Diagnostic]{},
+            generated_source_files: [SourceFile]{},
+            package_identity: "pkg/app",
+            entry_module_identity: "pkg/app::Hello",
+            comptime_stdout: "",
+            comptime_stderr: "",
+            soft_stop: false,
+            exit_code: None,
+            failed_stage: None,
+            complete: true,
+            internal_problem: None,
+            run_member_paths: [String]{"Hello.jet"},
+        }
+        inputs: [JetDriverComptimeInputRecord]{
+            JetDriverComptimeInputRecord{path: "data.txt", file: "{input_file}", sha256: sha256_hex("hello"), glob: ""},
+        }
+        jet_inc_check_try_save(inc_dir, key_base, clean, inputs)
+        if jet_inc_check_try_load(req_base, key_base) == .Val(hit) {
+            assert(hit.complete, "Layer-0 check hit must be complete")
+            assert_eq(hit.package_identity, "pkg/app")
+            assert_eq(hit.entry_module_identity, "pkg/app::Hello")
+            assert_eq(hit.comptime_inputs.len(), 1)
+        } else {
+            assert(false, "saved Layer-0 check receipt must hit")
+        }
+        inc_files.write(input_file, "changed") !! assert(false, "edit comptime input")
+        assert(jet_inc_check_try_load(req_base, key_base) == None, "edited comptime input must invalidate Layer-0 check hit")
+    }
+
+    // Core #Impure modules are identified by MODULE_CORE_BIT and never taint pure user checks.
+    core_mod: ModuleID{id: U32{7} | MODULE_CORE_BIT}
+    user_mod: ModuleID{id: U32{7}}
+    assert(module_is_core(core_mod), "Core ModuleID must match module_is_core")
+    assert(!module_is_core(user_mod), "user ModuleID must not match module_is_core")
+    core_taints: true && !module_is_core(core_mod)
+    user_taints: true && !module_is_core(user_mod)
+    assert(!core_taints, "Core #Impure must not taint Layer-0 user check cache")
+    assert(user_taints, "user #Impure must taint Layer-0 user check cache")
+}
+
+#Test("Core ExpandItems cache roundtrips, reuses across 1-file user edits, and invalidates on Core edits") {
+    core_v1: "DATA: #run {{ embed_bytes(\"table.bin\") }}\n"
+    core_v2: "DATA: #run {{ embed_bytes(\"table.bin\") }}\n// edited\n"
+    if inc_files.temp_dir("jet-inc-expand-test") == .Ok(tmp) {
+        inc_dir: "{tmp.path}/cache"
+        req_u1: jet_inc_test_check_request(inc_dir, "jet@a0.0.50#aaa", "run: fn() {{}}\n", "f: fn() -> Int {{ 1 }}\n", Val("{core_v1}"), [U8]{U8{9}})
+        req_u2: jet_inc_test_check_request(inc_dir, "jet@a0.0.50#aaa", "run: fn() {{ _: 42 }}\n", "f: fn() -> Int {{ 1 }}\n", Val("{core_v1}"), [U8]{U8{9}})
+        req_core_edit: jet_inc_test_check_request(inc_dir, "jet@a0.0.50#aaa", "run: fn() {{}}\n", "f: fn() -> Int {{ 1 }}\n", Val("{core_v2}"), [U8]{U8{9}})
+        req_asset_edit: jet_inc_test_check_request(inc_dir, "jet@a0.0.50#aaa", "run: fn() {{}}\n", "f: fn() -> Int {{ 1 }}\n", Val("{core_v1}"), [U8]{U8{10}})
+
+        d1: jet_inc_core_sources_digest(req_u1)
+        d2: jet_inc_core_sources_digest(req_u2)
+        d_core: jet_inc_core_sources_digest(req_core_edit)
+        d_asset: jet_inc_core_sources_digest(req_asset_edit)
+        assert(d1 != "", "unbound Core digest must be non-empty")
+        assert_eq(d1, d2)
+        assert(d1 != d_core, "Core source edit must change Core digest")
+        assert(d1 != d_asset, "Core embedded asset edit must change Core digest")
+
+        k1: jet_inc_expand_key(req_u1, d1, "<corelib>/core.grammar")
+        k2: jet_inc_expand_key(req_u2, d2, "<corelib>/core.grammar")
+        k_core: jet_inc_expand_key(req_core_edit, d_core, "<corelib>/core.grammar")
+        assert(k1 != "", "Core ExpandItems key must be non-empty")
+        assert_eq(k1, k2)
+        assert(k1 != k_core, "Core edit must invalidate Core ExpandItems key")
+
+        items: [NamedCtValue]{
+            NamedCtValue{
+                name: "JSON",
+                value: CtValue.Struct{
+                    type_name: "__ExpandItems",
+                    fields: [NamedCtValue]{
+                        NamedCtValue{name: "provider", value: CtValue.Str{value: "<corelib>/core.grammar"}},
+                        NamedCtValue{name: "count", value: CtValue.Int{value: 3}},
+                    },
+                },
+            },
+        }
+        jet_inc_expand_try_save(inc_dir, k1, items)
+        if jet_inc_expand_try_load(inc_dir, k2) == .Val(loaded) {
+            assert_eq(loaded.len(), 1)
+            assert_eq(loaded[0].name, "JSON")
+        } else {
+            assert(false, "Core ExpandItems must hit across 1-file user edit")
+        }
+        assert(jet_inc_expand_try_load(inc_dir, k_core) == None, "Core edit must miss cached ExpandItems")
+        assert(jet_inc_expand_decode([U8]{U8{1}, U8{2}, U8{3}}) == None, "corrupt ExpandItems blob must fail closed")
     }
 }

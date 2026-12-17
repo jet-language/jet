@@ -49,10 +49,15 @@ ir_list_push: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, row: Int,
 // ir_list_push with an aggregate's bytes read at `source` (ir_list_source;
 // -1: at the value itself).
 ir_list_push_from: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, row: Int, value: Int, source: Int) {
+    // Growth can stop before the element reaches the buffer. The store
+    // transfers it, so later allocator moves must not drop it separately.
+    guard: ir_guard_operand(^m, p, ^b, value, Span{start: 0, end: 0})
     slot: ir_list_slot(^m, p, ^b, list, row, source)
+    ir_unguard_lent_handle_base(^b, guard)
     ir_store_from(^m, p, ^b, slot.address, 0, value, if source >= 0 { source } else { value })
-    ir_move_stored(^m, p, ^b, row, slot.address, 0)
+    // Once the store succeeds, a stop during relocation must drop this item too.
     ir_list_counted(p, ^m, ^b, list, slot.length)
+    ir_move_stored(^m, p, ^b, row, slot.address, 0)
 }
 
 // Room for one more element of the list at `list`: grows its buffer to twice
@@ -89,7 +94,7 @@ ir_list_reserve: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, row: I
 // (`xs.push(xs[0])`); -1 for a fresh or a word value, which no List buffer
 // holds.
 ir_list_source: fn(m: ^IRModule, b: ^IRBuilder, value: Int) -> Int {
-    if value < 0 || b.fresh[value] || ir_kind_of(m, b, value) != .Aggregate {
+    if value < 0 || b.fresh[value] || ir_owned_binding(b, value) || ir_kind_of(m, b, value) != .Aggregate {
         return -1
     }
     pointer_row: ir_pointer_row(^m)
@@ -180,9 +185,10 @@ ir_list_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, row: Int,
     old_data: ir_load_word(p, ^m, ^b, list, 16)
     old_bytes: ir_word_op(p, ^m, ^b, IROp.Mul, length, width)
     _: ir_runtime(^m, ^b, "jet_rt_mem_move", [Int]{data, old_data, old_bytes}, -1)
-    ir_release_moved_buffer(p, ^m, ^b, old_data, data, capacity, stride)
+    // The free can poll. Cleanup must already see the replacement buffer.
     ir_emit(^b.f, IROp.Store, -1, list, 16, data, b.line)
     ir_emit(^b.f, IROp.Store, -1, list, 8, grown, b.line)
+    ir_release_moved_buffer(p, ^m, ^b, old_data, data, capacity, stride)
     ir_end(^b.f, b.line)
     elements: ir_load_word(p, ^m, ^b, list, 16)
     {address: ir_element_address(p, ^m, ^b, elements, length, stride), length: length}
@@ -310,6 +316,16 @@ ir_element_option: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, address: Int, r
     item: ir_load_at(m, ^b, address, 0, row)
     if moving && item >= 0 { b.fresh[item] = true }
     size: m.types[row].size
+    // A borrowed element must finish cloning before we can drop a box
+    // containing it. Guard the completed copy across allocation instead
+    // of leaving a half-initialized box on the clone's stop edge.
+    if !moving && m.stop_points && !b.stopping && !ir_option_inline(m, option_row) && m.types[row].clone.id != U32{0} {
+        owned: ir_clone(p, ^m, ^b, item, row)
+        ir_hold_statement_guard(^b, owned, -1, true)
+        made: ir_option_make(^m, p, ^b, option_row, owned, size)
+        _: b.statement_guards.pop()
+        return made
+    }
     ir_option_make(^m, p, ^b, option_row, item, size)
 }
 
@@ -785,9 +801,9 @@ ir_list_append: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, row: In
     // The source may window the old buffer: it is copied before that goes.
     grown_end: ir_word_op(p, ^m, ^b, IROp.Add, data, kept)
     _: ir_runtime(^m, ^b, "jet_rt_mem_move", [Int]{grown_end, from, added}, -1)
-    ir_release_moved_buffer(p, ^m, ^b, old_data, data, capacity, stride)
     ir_emit(^b.f, IROp.Store, -1, list, 16, data, b.line)
     ir_emit(^b.f, IROp.Store, -1, list, 8, grown, b.line)
+    ir_release_moved_buffer(p, ^m, ^b, old_data, data, capacity, stride)
     ir_else(^b.f, b.line)
     elements: ir_load_word(p, ^m, ^b, list, 16)
     tail_at: ir_word_op(p, ^m, ^b, IROp.Add, elements, kept)
@@ -1279,11 +1295,6 @@ ir_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: 
     if operation == .ListTryWithCapacity { return ir_list_try_empty(^m, p, ^b, ty, true, args, span) }
     if operation == .ViewNew(line) { return ir_view_new(^m, p, ^b, ty, receiver, args, line, span) }
     if operation == .OptionZip(_) { return ir_option_zip(^m, p, ^b, ty, receiver, args, span) }
-    if operation == .Zip(mode, fields, flatten, input_count, fill_mode, field_types) {
-        concrete: ir_facts(^m, p, ^b, field_types, span)
-        if ir_failed(b) { return -1 }
-        return ir_zip(^m, p, ^b, ty, receiver, args, mode, fields, flatten, input_count, fill_mode, concrete, span)
-    }
     if operation == .Unzip { return ir_unzip(^m, p, ^b, ty, receiver, span) }
     if operation == .AtomicMethod(atomic) {
         return ir_atomic_method(^m, p, ^b, ty, receiver, atomic, args, span)
@@ -1337,12 +1348,6 @@ ir_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: 
     if subject < 0 {
         ir_write_backs(^m, p, ^b, backs, span)
         return ir_fail_slot(^b, span, "builtin {ir_builtin_name(operation)} on a Unit receiver")
-    }
-    // An Iter's items are numbered as they are pulled (ir_lazy_indexed).
-    if operation == .Indexed && !type_is_none(ir_iter_element(m, p, receiver_ty)) {
-        out: ir_lazy_indexed(^m, p, ^b, ty, subject, span)
-        ir_write_backs(^m, p, ^b, backs, span)
-        return out
     }
     // An inline `[T#N]` receiver: its length is N; any other operation goes
     // through a List copy of it, whose elements a write puts back.
@@ -1405,14 +1410,23 @@ ir_fixed_filled: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, value
 ir_builtin_on: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver_ty: TypeID, operation: TBuiltinOp, subject: Int, mutates: Bool, args: [Int], span: Span) -> Int {
     element: if ir_list_element(^m, p, b, subject) == .Val(row) { row } else { -1 }
     ^operands: [Int]{subject}
+    ^guards: [Int]{}
     loop arg in args {
         value: ir_expr(^m, p, ^b, arg)
         slot: ir_list_operand(^m, p, ^b, value, span)
-        if ir_failed(b) { return -1 }
+        if ir_failed(b) {
+            ir_unguard_operands(^b, guards)
+            return -1
+        }
+        if mutates || operands.len() < args.len() {
+            guard: ir_guard_operand(^m, p, ^b, slot, span)
+            if guard >= 0 { guards.push(guard) }
+        }
         operands.push(slot)
     }
     // The receiver's own buffer, too, before the write.
     if mutates { ir_make_unique(^m, p, ^b, subject) }
+    ir_unguard_operands(^b, guards)
     bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
     int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
     if operation == .RangeRev {
@@ -1557,7 +1571,6 @@ ir_builtin_on: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receive
                 ir_release(m, ^b, operands[1])
                 return selected
             }
-            .Indexed -> return ir_list_indexed(^m, p, ^b, ty, subject, element, span)
             .ListMinMax -> return ir_list_min_max(^m, p, ^b, ty, subject, element, span)
             .SortDesc -> return ir_list_sort(^m, p, ^b, subject, element, true, span)
             .RemoveList(_, mode) -> {
@@ -1585,7 +1598,7 @@ ir_builtin_on: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receive
                 loop operand in operands { ir_release(m, ^b, operand) }
                 return joined
             }
-            .AtomicMethod(_) | .LenString | .ListTryNew | .ListTryWithCapacity | .TryStringPush | .StringEdit(_) | .PriorityQueuePop | .CountList | .Counts | .GetList | .First | .Last | .Contains | .IndexOf | .OrderingThen | .OrderingReverse | .Sum(_, _) | .Product(_) | .Min(_) | .Max(_) | .Flatten | .Intersperse | .Unzip | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .Trim | .TrimStart | .TrimEnd | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringMethod(_) | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .StartsWith | .EndsWith | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .After | .Before | .TrimView | .AfterView | .BeforeView | .ToString | .Take | .Skip | .IterToList | .IterCollect | .ListLazy | .StepBy | .Dedup | .Chunks | .Windows | .IterRepeat | .IterCycle | .IterDropLast | .IterNext | .IterIsSorted | .IterLastIndexOf | .IterAverage(_) | .IterCompare | .IterSplit | .ListSlice | .ListEqual | .ListBinarySearch | .ListUnion | .ListIntersection | .ListDifference | .ListRandom | .Indexes | .Zip(_, _, _, _, _, _) | .OptionZip(_) | .SortedSetFrom | .SortedSetInsert | .SortedSetRemove | .SortedSetToList | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .PriorityQueueRemove(_, _) | .KeyOrdered(_, _) | .LRUPut | .LRUAddNew | .LRUGet | .LRURemove | .LRUCapacity | .LRUKeys | .BitSetAdd | .BitSetRemove | .BitSetCount | .BitSetToList | .ByteBufferFrom | .ByteBufferWrite(_) | .ByteBufferToBytes | .ByteBufferMethod(_) | .ByteBufferWithCapacity | .BagAdd | .BagRemove | .BagHas | .BagCount | .DequePushFront | .DequePushBack | .DequePopFront | .DequePopBack | .DequePeekFront | .DequePeekBack | .DequeCapacity | .DequeContains | .DequeGet | .DequeDelete | .DequeToList | .DequeJoin | .DequeReverse | .DequeSplit | .DequeFrom | .TryCollect | .ViewNew(_) | .RangeRev | .FixedFilled -> {}
+            .AtomicMethod(_) | .LenString | .ListTryNew | .ListTryWithCapacity | .TryStringPush | .StringEdit(_) | .PriorityQueuePop | .CountList | .Counts | .GetList | .First | .Last | .Contains | .IndexOf | .OrderingThen | .OrderingReverse | .Sum(_, _) | .Product(_) | .Min(_) | .Max(_) | .Flatten | .Intersperse | .Unzip | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .Trim | .TrimStart | .TrimEnd | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringMethod(_) | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .StartsWith | .EndsWith | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .After | .Before | .TrimView | .AfterView | .BeforeView | .ToString | .Take | .Skip | .IterToList | .IterCollect | .ListLazy | .StepBy | .Dedup | .Chunks | .Windows | .IterRepeat | .IterCycle | .IterDropLast | .IterNext | .IterIsSorted | .IterLastIndexOf | .IterCompare | .IterSplit | .ListSlice | .ListEqual | .ListBinarySearch | .ListUnion | .ListIntersection | .ListDifference | .ListRandom | .Indexed | .Indexes | .OptionZip(_) | .SortedSetFrom | .SortedSetInsert | .SortedSetRemove | .SortedSetToList | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .PriorityQueueRemove(_, _) | .KeyOrdered(_, _) | .LRUPut | .LRUAddNew | .LRUGet | .LRURemove | .LRUCapacity | .LRUKeys | .BitSetAdd | .BitSetRemove | .BitSetCount | .BitSetToList | .ByteBufferFrom | .ByteBufferWrite(_) | .ByteBufferToBytes | .ByteBufferMethod(_) | .ByteBufferWithCapacity | .BagAdd | .BagRemove | .BagHas | .BagCount | .DequePushFront | .DequePushBack | .DequePopFront | .DequePopBack | .DequePeekFront | .DequePeekBack | .DequeCapacity | .DequeContains | .DequeGet | .DequeDelete | .DequeToList | .DequeJoin | .DequeReverse | .DequeSplit | .DequeFrom | .TryCollect | .ViewNew(_) | .RangeRev | .FixedFilled -> {}
         }
     }
     if ir_text_slot(m, b, subject) {
@@ -1597,7 +1610,7 @@ ir_builtin_on: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receive
             .Contains -> "jet_string_contains"
             .StartsWith -> "jet_string_starts_with"
             .EndsWith -> "jet_string_ends_with"
-            .AtomicMethod(_) | .LenList | .Push | .ListTryNew | .ListTryWithCapacity | .TryPush | .TryReserve | .TryStringPush | .StringEdit(_) | .Pop | .PriorityQueuePop | .InsertList | .RemoveList(_, _) | .CountList | .Counts | .ExtendList | .ConcatList | .GetList | .First | .Last | .IndexOf | .Reverse | .SwapList | .ListFill | .Sort | .SortDesc | .OrderingThen | .OrderingReverse | .JoinSep | .Sum(_, _) | .Product(_) | .Min(_) | .Max(_) | .Flatten | .Intersperse | .Unzip | .Clear | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .Trim | .TrimStart | .TrimEnd | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringMethod(_) | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .After | .Before | .TrimView | .AfterView | .BeforeView | .ToString | .Take | .Skip | .IterToList | .IterCollect | .ListLazy | .StepBy | .Dedup | .Chunks | .Windows | .IterRepeat | .IterCycle | .IterDropLast | .IterNext | .IterIsSorted | .IterLastIndexOf | .IterAverage(_) | .IterCompare | .IterSplit | .ListSlice | .ListEqual | .ListBinarySearch | .ListUnion | .ListIntersection | .ListDifference | .ListRandom | .ListMinMax | .ListReplace | .Indexed | .Indexes | .Zip(_, _, _, _, _, _) | .OptionZip(_) | .SortedSetFrom | .SortedSetInsert | .SortedSetRemove | .SortedSetToList | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .PriorityQueueRemove(_, _) | .KeyOrdered(_, _) | .LRUPut | .LRUAddNew | .LRUGet | .LRURemove | .LRUCapacity | .LRUKeys | .BitSetAdd | .BitSetRemove | .BitSetCount | .BitSetToList | .ByteBufferFrom | .ByteBufferWrite(_) | .ByteBufferToBytes | .ByteBufferMethod(_) | .ByteBufferWithCapacity | .BagAdd | .BagRemove | .BagHas | .BagCount | .DequePushFront | .DequePushBack | .DequePopFront | .DequePopBack | .DequePeekFront | .DequePeekBack | .DequeCapacity | .DequeContains | .DequeGet | .DequeDelete | .DequeToList | .DequeJoin | .DequeReverse | .DequeSplit | .DequeFrom | .TryCollect | .ViewNew(_) | .SplitWrite | .GetDisjointWrite | .ListFillRepeat | .RangeRev | .FixedFilled -> ""
+            .AtomicMethod(_) | .LenList | .Push | .ListTryNew | .ListTryWithCapacity | .TryPush | .TryReserve | .TryStringPush | .StringEdit(_) | .Pop | .PriorityQueuePop | .InsertList | .RemoveList(_, _) | .CountList | .Counts | .ExtendList | .ConcatList | .GetList | .First | .Last | .IndexOf | .Reverse | .SwapList | .ListFill | .Sort | .SortDesc | .OrderingThen | .OrderingReverse | .JoinSep | .Sum(_, _) | .Product(_) | .Min(_) | .Max(_) | .Flatten | .Intersperse | .Unzip | .Clear | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .Trim | .TrimStart | .TrimEnd | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringMethod(_) | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .After | .Before | .TrimView | .AfterView | .BeforeView | .ToString | .Take | .Skip | .IterToList | .IterCollect | .ListLazy | .StepBy | .Dedup | .Chunks | .Windows | .IterRepeat | .IterCycle | .IterDropLast | .IterNext | .IterIsSorted | .IterLastIndexOf | .IterCompare | .IterSplit | .ListSlice | .ListEqual | .ListBinarySearch | .ListUnion | .ListIntersection | .ListDifference | .ListRandom | .ListMinMax | .ListReplace | .Indexed | .Indexes | .OptionZip(_) | .SortedSetFrom | .SortedSetInsert | .SortedSetRemove | .SortedSetToList | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .PriorityQueueRemove(_, _) | .KeyOrdered(_, _) | .LRUPut | .LRUAddNew | .LRUGet | .LRURemove | .LRUCapacity | .LRUKeys | .BitSetAdd | .BitSetRemove | .BitSetCount | .BitSetToList | .ByteBufferFrom | .ByteBufferWrite(_) | .ByteBufferToBytes | .ByteBufferMethod(_) | .ByteBufferWithCapacity | .BagAdd | .BagRemove | .BagHas | .BagCount | .DequePushFront | .DequePushBack | .DequePopFront | .DequePopBack | .DequePeekFront | .DequePeekBack | .DequeCapacity | .DequeContains | .DequeGet | .DequeDelete | .DequeToList | .DequeJoin | .DequeReverse | .DequeSplit | .DequeFrom | .TryCollect | .ViewNew(_) | .SplitWrite | .GetDisjointWrite | .ListFillRepeat | .RangeRev | .FixedFilled -> ""
         }
         if symbol != "" {
             result_row: if operation == .LenString { int_row } else { bool_row }
@@ -1607,47 +1620,6 @@ ir_builtin_on: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receive
         }
     }
     ir_builtin_route(^m, p, ^b, ty, receiver_ty, operation, operands, span)
-}
-
-// `list.indexed()`: an Iter over the (index, item) pair of each element, in
-// order. A List is finite and each pair owns a copy of its item either way,
-// so the pairs gather into a fresh List the Iter takes over.
-ir_list_indexed: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, iter_ty: TypeID, list: Int, element: Int, span: Span) -> Int {
-    result_row: ir_value_type(^m, p, iter_ty) ?? return ir_type_fail(m, p, ^b, span, iter_ty)
-    pair_ty: ir_iter_element(m, p, iter_ty)
-    if type_is_none(pair_ty) { return ir_fail_slot(^b, span, "indexed producing {ir_type_name(m, p, iter_ty)}") }
-    fields: if ir_type_view(m, p, ir_untag(m, p, pair_ty)) == .Tuple(checked) { checked } else {
-        return ir_fail_slot(^b, span, "indexed pair {ir_type_name(m, p, pair_ty)}")
-    }
-    members: ir_tuple_members(^m, p, fields) ?? return ir_type_fail(m, p, ^b, span, pair_ty)
-    if members.len() != 2 { return ir_fail_slot(^b, span, "indexed pair {ir_type_name(m, p, pair_ty)}") }
-    ^index_offset: members[0].offset
-    ^item_offset: members[1].offset
-    loop member in members {
-        member_name: ir_name(m, member.name)
-        if member_name == {
-            "idx" -> index_offset = member.offset
-            "item" -> item_offset = member.offset
-            else -> {}
-        }
-    }
-    pair_row: ir_value_type(^m, p, pair_ty) ?? return ir_type_fail(m, p, ^b, span, pair_ty)
-    pairs_ty: ir_type_make(^m, p, TypeView.List{element: pair_ty})
-    pairs_row: ir_value_type(^m, p, pairs_ty) ?? return ir_type_fail(m, p, ^b, span, pairs_ty)
-    int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
-    pairs: ir_list_empty(^m, p, ^b, pairs_row)
-    walk: ir_walk_open(p, ^m, ^b, list, element)
-    position: ir_temp(m, ^b, int_row)
-    ir_emit(^b.f, IROp.Copy, position, walk.index, -1, -1, b.line)
-    item: ir_copy_value(^m, p, ^b, walk.item, span)
-    pair: ir_fresh_temp(m, ^b, pair_row)
-    ir_emit(^b.f, IROp.StackAddress, pair, m.types[pair_row].size, 8, -1, b.line)
-    ir_store_at(^m, p, ^b, pair, index_offset, position)
-    ir_store_at(^m, p, ^b, pair, item_offset, item)
-    ir_list_push(^m, p, ^b, pairs, pair_row, pair)
-    ir_walk_close(p, ^m, ^b, walk)
-    ir_release(m, ^b, list)
-    ir_lazy_from_list(^m, p, ^b, pairs, result_row, span)
 }
 
 // `range.rev()`: reversed `Iter<Int>` over a `Range` value's bounds.
@@ -1699,7 +1671,7 @@ ir_builtin_route: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, rece
     }
     if operation == {
         .ListMinMax | .Indexed | .ToString | .RemoveList(_, _) -> return ir_fail_slot(^b, span, "builtin {ir_builtin_name(operation)}")
-        .AtomicMethod(_) | .LenString | .LenList | .IsEmpty | .Push | .ListTryNew | .ListTryWithCapacity | .TryPush | .TryReserve | .TryStringPush | .StringEdit(_) | .Pop | .PriorityQueuePop | .InsertList | .CountList | .Counts | .ExtendList | .ConcatList | .GetList | .First | .Last | .Contains | .IndexOf | .Reverse | .SwapList | .ListFill | .Sort | .SortDesc | .OrderingThen | .OrderingReverse | .JoinSep | .Sum(_, _) | .Product(_) | .Min(_) | .Max(_) | .Flatten | .Intersperse | .Unzip | .Clear | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .Trim | .TrimStart | .TrimEnd | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringMethod(_) | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .StartsWith | .EndsWith | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .After | .Before | .TrimView | .AfterView | .BeforeView | .Take | .Skip | .IterToList | .IterCollect | .ListLazy | .StepBy | .Dedup | .Chunks | .Windows | .IterRepeat | .IterCycle | .IterDropLast | .IterNext | .IterIsSorted | .IterLastIndexOf | .IterAverage(_) | .IterCompare | .IterSplit | .ListSlice | .ListEqual | .ListBinarySearch | .ListUnion | .ListIntersection | .ListDifference | .ListRandom | .ListReplace | .Indexes | .Zip(_, _, _, _, _, _) | .OptionZip(_) | .SortedSetFrom | .SortedSetInsert | .SortedSetRemove | .SortedSetToList | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .PriorityQueueRemove(_, _) | .KeyOrdered(_, _) | .LRUPut | .LRUAddNew | .LRUGet | .LRURemove | .LRUCapacity | .LRUKeys | .BitSetAdd | .BitSetRemove | .BitSetCount | .BitSetToList | .ByteBufferFrom | .ByteBufferWrite(_) | .ByteBufferToBytes | .ByteBufferMethod(_) | .ByteBufferWithCapacity | .BagAdd | .BagRemove | .BagHas | .BagCount | .DequePushFront | .DequePushBack | .DequePopFront | .DequePopBack | .DequePeekFront | .DequePeekBack | .DequeCapacity | .DequeContains | .DequeGet | .DequeDelete | .DequeToList | .DequeJoin | .DequeReverse | .DequeSplit | .DequeFrom | .TryCollect | .ViewNew(_) | .SplitWrite | .GetDisjointWrite | .ListFillRepeat | .RangeRev | .FixedFilled -> {}
+        .AtomicMethod(_) | .LenString | .LenList | .IsEmpty | .Push | .ListTryNew | .ListTryWithCapacity | .TryPush | .TryReserve | .TryStringPush | .StringEdit(_) | .Pop | .PriorityQueuePop | .InsertList | .CountList | .Counts | .ExtendList | .ConcatList | .GetList | .First | .Last | .Contains | .IndexOf | .Reverse | .SwapList | .ListFill | .Sort | .SortDesc | .OrderingThen | .OrderingReverse | .JoinSep | .Sum(_, _) | .Product(_) | .Min(_) | .Max(_) | .Flatten | .Intersperse | .Unzip | .Clear | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .Trim | .TrimStart | .TrimEnd | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringMethod(_) | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .StartsWith | .EndsWith | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .After | .Before | .TrimView | .AfterView | .BeforeView | .Take | .Skip | .IterToList | .IterCollect | .ListLazy | .StepBy | .Dedup | .Chunks | .Windows | .IterRepeat | .IterCycle | .IterDropLast | .IterNext | .IterIsSorted | .IterLastIndexOf | .IterCompare | .IterSplit | .ListSlice | .ListEqual | .ListBinarySearch | .ListUnion | .ListIntersection | .ListDifference | .ListRandom | .ListReplace | .Indexes | .OptionZip(_) | .SortedSetFrom | .SortedSetInsert | .SortedSetRemove | .SortedSetToList | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .PriorityQueueRemove(_, _) | .KeyOrdered(_, _) | .LRUPut | .LRUAddNew | .LRUGet | .LRURemove | .LRUCapacity | .LRUKeys | .BitSetAdd | .BitSetRemove | .BitSetCount | .BitSetToList | .ByteBufferFrom | .ByteBufferWrite(_) | .ByteBufferToBytes | .ByteBufferMethod(_) | .ByteBufferWithCapacity | .BagAdd | .BagRemove | .BagHas | .BagCount | .DequePushFront | .DequePushBack | .DequePopFront | .DequePopBack | .DequePeekFront | .DequePeekBack | .DequeCapacity | .DequeContains | .DequeGet | .DequeDelete | .DequeToList | .DequeJoin | .DequeReverse | .DequeSplit | .DequeFrom | .TryCollect | .ViewNew(_) | .SplitWrite | .GetDisjointWrite | .ListFillRepeat | .RangeRev | .FixedFilled -> {}
     }
     // A runtime handle receiver is written through the value behind it (a
     // HandleMut route operand); no other receiver has a write route here.
@@ -2006,7 +1978,9 @@ ir_fn_widen: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, row: Int, 
     }
     // The box owns the widened function value as its one capture.
     captures: [IRCaptureSlot]{IRCaptureSlot{name: inner_name, offset: IR_FN_CAPTURES, row: have, by_ref: false}}
+    guard: ir_guard_operand(^m, p, ^b, slot, span)
     boxed: ir_closure_box(^m, p, ^b, row, IR_FN_CAPTURES + 8, captures)
+    ir_unguard_lent_handle_base(^b, guard)
     ir_store_at(^m, p, ^b, boxed, IR_FN_CAPTURES, slot)
     id: m.functions.len()
     name: "{ir_name(m, b.f.name)}.fn_widen@{span.start}"
@@ -2271,9 +2245,10 @@ ir_call_closure: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, boxed: Int, args:
     code_row: ir_code_row(^m, p, boxed_ty)
     ^operands: [Int]{boxed}
     loop arg in args { operands.push(arg) }
-    dst: ir_closure_code_call(^m, p, ^b, boxed, code_row, operands, result_row, Span{start: 0, end: 0})
+    called: ir_closure_code_call(^m, p, ^b, boxed, code_row, operands, result_row, Span{start: 0, end: 0})
     ir_stop_check(^m, ^b)
-    dst
+    ir_unguard_lent_handle_base(^b, called.guard)
+    called.slot
 }
 
 // A callback checked as `T Never!` cannot fail: its call answers the carrier
@@ -4914,7 +4889,9 @@ ir_route_inline: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, name: String, inp
             left_row: b.f.slot_type[inputs[0]]
             other: ir_adapt(^m, p, ^b, inputs[1], left_row, span)
             if ir_failed(b) { return Val(-1) }
+            guard: ir_guard_pending(^m, p, ^b, other, span)
             same: ir_equal(^m, p, ^b, inputs[0], other, span)
+            ir_unguard_lent_handle_base(^b, guard)
             if other != inputs[1] { ir_release(m, ^b, other) }
             loop slot in inputs { ir_release(m, ^b, slot) }
             return Val(same)
@@ -5496,7 +5473,11 @@ ir_ordering_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, name: String, 
 // List-family header at `source`, in order.
 ir_list_clone: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, source: Int, row: Int, list_row: Int) -> Int {
     out: ir_list_empty(^m, p, ^b, list_row)
+    // The caller owns the result only after the append. Until then a stop
+    // must end the buffer and exactly the prefix initialized so far.
+    guard: if m.stop_points && !b.stopping { ir_guard_operand(^m, p, ^b, out, Span{start: 0, end: 0}) } else { -1 }
     ir_list_append(^m, p, ^b, out, row, source, false)
+    ir_unguard_lent_handle_base(^b, guard)
     out
 }
 
@@ -5576,6 +5557,7 @@ ir_string_cut: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, name: String, input
     ir_emit(^b.f, IROp.Const, found, 0, -1, -1, b.line)
     word_row: ir_word_row(^m)
     zero: ir_word_const(^m, ^b, 0)
+    text_row: members[0].ty
     if last {
         // The offset lands in the slot's first word, which the cut overwrites.
         offset_word: ir_address_at(^m, ^b, slot, 0)
@@ -5583,8 +5565,8 @@ ir_string_cut: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, name: String, input
         hit: ir_bool_op(p, ^m, ^b, IROp.Ne, found_flag, zero)
         ir_open_if(^b.f, hit, b.line)
         _: ir_runtime(^m, ^b, cut_export, cut_args, -1)
-        separator_cell: ir_address_at(^m, ^b, slot, cells[1])
-        _: ir_runtime(^m, ^b, IR_TEXT_DROP, [Int]{separator_cell}, -1)
+        separator_cell: ir_load_at(m, ^b, slot, cells[1], text_row)
+        ir_emit(^b.f, IROp.Drop, -1, separator_cell, -1, -1, b.line)
     } else {
         _: ir_runtime(^m, ^b, cut_export, cut_args, -1)
         cut_flag: ir_load_word(p, ^m, ^b, slot, 0)
@@ -5595,17 +5577,25 @@ ir_string_cut: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, name: String, input
     // each half goes to the pair's member of its own name.
     swapped: ir_name(m, members[0].name) == "after"
     pair_size: m.types[pair_row].size
+    first: ir_load_at(m, ^b, slot, cells[if last { 0 } else { 1 }], text_row)
+    second: ir_load_at(m, ^b, slot, cells[2], text_row)
+    mark: b.statement_guards.len()
+    if m.stop_points && !b.stopping {
+        ir_hold_statement_guard(^b, first, -1, true)
+        ir_hold_statement_guard(^b, second, -1, true)
+    }
     boxed: ir_box_alloc(p, ^m, ^b, pair_size, result_row)
-    first: ir_address_at(^m, ^b, slot, cells[if last { 0 } else { 1 }])
-    ir_text_move(^m, ^b, boxed, if swapped { members[1].offset } else { members[0].offset }, first)
-    second: ir_address_at(^m, ^b, slot, cells[2])
-    ir_text_move(^m, ^b, boxed, if swapped { members[0].offset } else { members[1].offset }, second)
-    ir_emit(^b.f, IROp.Copy, found, boxed, -1, -1, b.line)
+    loop b.statement_guards.len() > mark { _: b.statement_guards.pop() }
+    target: ir_address_at(^m, ^b, boxed, 0)
+    ir_text_move(^m, ^b, target, if swapped { members[1].offset } else { members[0].offset }, first)
+    ir_text_move(^m, ^b, target, if swapped { members[0].offset } else { members[1].offset }, second)
+    ir_emit(^b.f, IROp.Move, found, boxed, -1, -1, b.line)
+    b.fresh[boxed] = false
     if !last {
         ir_else(^b.f, b.line)
         loop index in 1..<3 {
-            half: ir_address_at(^m, ^b, slot, cells[index])
-            _: ir_runtime(^m, ^b, IR_TEXT_DROP, [Int]{half}, -1)
+            half: ir_load_at(m, ^b, slot, cells[index], text_row)
+            ir_emit(^b.f, IROp.Drop, -1, half, -1, -1, b.line)
         }
     }
     ir_end(^b.f, b.line)
@@ -5631,8 +5621,15 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
     // before it.
     split_armed: b.split_armed
     b.split_armed = false
+    // A later conversion may stop before the export takes any operands.
+    // Keep both borrowed temporaries and pending transfers armed until then.
+    release_mark: b.statement_guards.len()
+    loop slot in inputs { ir_route_guard(^m, p, ^b, slot, span) }
     if IR_ROUTES_INLINE.contains(name) {
-        if ir_route_inline(^m, p, ^b, name, inputs, result, span) == .Val(inlined) { return inlined }
+        if ir_route_inline(^m, p, ^b, name, inputs, result, span) == .Val(inlined) {
+            ir_unguard_releases(^b, release_mark)
+            return inlined
+        }
     }
     route: declared ?? ir_route_for_call(^m, p, b, name, inputs, result) ?? return ir_fail_slot(^b, span, "runtime route {name}")
     if !route.native_lists && ir_route_nested(route) {
@@ -5647,15 +5644,16 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
         // A consumed inline `[T#N]` crosses as a List copy of it.
         if index < borrowed.len() && !borrowed[index] {
             owned: ir_list_operand(^m, p, ^b, slot, span)
-            args.push(ir_own(^m, p, ^b, owned))
+            taken: ir_own_pending(^m, p, ^b, owned)
+            if ir_failed(b) { return -1 }
+            ir_route_guard(^m, p, ^b, taken, span)
+            args.push(taken)
         } else { args.push(slot) }
     }
     ^lowered: [Int]{}
     ^temporaries: [Int]{}
-    ^trees: [Int]{}
-    ^records: [Int]{}
-    ^record_drops: [String]{}
-    ^record_lists: [IRRecordHandles]{}
+    ^transfers: [Int]{}
+    ^releases: [IRRouteRelease]{}
     loop (index, slot) in args {
         at: params[index]
         carrier: route.params[at]
@@ -5688,6 +5686,7 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
                     if exact < 0 { return -1 }
                     lowered.push(exact)
                     temporaries.push(exact)
+                    ir_guard_release(^m, p, ^b, exact, span)
                 } else if ir_word_record(m, p, slot_row) == .Val(record) {
                     // The record crosses as its field's exact Int; the
                     // handle is released after the call.
@@ -5695,7 +5694,7 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
                     exact: ir_runtime(^m, ^b, record.getter, [Int]{slot}, int_row)
                     lowered.push(exact)
                     temporaries.push(exact)
-                    temporaries.push(slot)
+                    ir_guard_release(^m, p, ^b, exact, span)
                 } else if ir_laid_word_record(^m, p, shown) {
                     // A word record laid out as its one Int field (Instant)
                     // crosses as that field, as an Int argument does.
@@ -5732,7 +5731,6 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
                 // A String crosses as its value's address, which the runtime
                 // only reads; a consumed one is the call's to drop after it.
                 lowered.push(slot)
-                if index < borrowed.len() && !borrowed[index] { temporaries.push(slot) }
             }
             .Tag -> {
                 row: ir_enum_def(m, p, slot_row) ?? return ir_fail_slot(^b, span, "runtime route {name} Tag argument of {shown}")
@@ -5758,11 +5756,11 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
                         if record.runtime != element.name {
                             return ir_fail_slot(^b, span, "runtime route {name} List of {ir_route_carrier_text(route.params, at + 1)}")
                         }
-                        handles: ir_record_handles(^m, p, ^b, slot, item, item_row, span)
+                        atom: runtime_abi_atom(record.runtime)
+                        handles: ir_record_handles(^m, p, ^b, slot, item, item_row, atom, ^releases, span)
                         if handles < 0 { return -1 }
                         lowered.push(handles)
                         lowered.push(ir_load_word(p, ^m, ^b, slot, 0))
-                        record_lists.push(IRRecordHandles{list: slot, item_row: item_row, handles: handles, drop: "jet_rt_handle_drop_{runtime_abi_atom(record.runtime)}"})
                         skip
                     }
                     // A List of runtime handles is already the buffer of
@@ -5793,7 +5791,8 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
                         tree: ir_dyn_to_runtime(^m, p, ^b, dyn_row, slot, span)
                         if tree < 0 { return -1 }
                         lowered.push(tree)
-                        trees.push(tree)
+                        guard: ir_record_guard_handle(^m, p, ^b, tree, "dyn")
+                        releases.push(IRRouteRelease{slot: tree, atom: "dyn", guard: guard})
                         skip
                     }
                 }
@@ -5812,8 +5811,9 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
                     made: ir_record_out(^m, p, ^b, shown, slot, span)
                     if made < 0 { return -1 }
                     lowered.push(made)
-                    records.push(made)
-                    record_drops.push("jet_rt_handle_drop_{runtime_abi_atom(record.runtime)}")
+                    atom: runtime_abi_atom(record.runtime)
+                    guard: ir_record_guard_handle(^m, p, ^b, made, atom)
+                    releases.push(IRRouteRelease{slot: made, atom: atom, guard: guard})
                     skip
                 }
                 // A payload-free enum crosses as its tag word, as a Tag
@@ -5831,6 +5831,7 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
                 if !ir_is_handle(m, slot_row) {
                     return ir_fail_slot(^b, span, "runtime route {name} handle argument of {shown}")
                 }
+                if index < borrowed.len() && !borrowed[index] { transfers.push(lowered.len()) }
                 lowered.push(slot)
             }
             .Option -> {
@@ -5870,6 +5871,11 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
                 invoke: ir_lazy_address(^m, ^b, invoke_id)
                 handed: ir_closure_handover(^m, p, ^b, slot, span)
                 if handed.held < 0 { return -1 }
+                // Handover prepared the reference, but only the export
+                // takes it. Later arguments can still stop.
+                b.fresh[handed.held] = true
+                ir_route_guard(^m, p, ^b, handed.held, span)
+                transfers.push(lowered.len())
                 lowered.push(handed.held)
                 lowered.push(invoke)
                 lowered.push(handed.release)
@@ -5877,6 +5883,8 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
             .Unit | .Frozen | .Tuple -> return ir_fail_slot(^b, span, "runtime route {name} argument carrier {ir_route_carrier_text(route.params, at)}")
         }
     }
+    loop index in transfers { b.fresh[lowered[index]] = false }
+    call_start: b.f.op.len()
     ^dst: -1
     if route.result == {
         .Plain -> {
@@ -5894,40 +5902,65 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
         }
     }
     if ir_failed(b) { return -1 }
-    loop temporary in temporaries { ir_release(m, ^b, temporary) }
-    loop tree in trees { _: ir_runtime(^m, ^b, "jet_rt_handle_drop_dyn", [Int]{tree}, -1) }
-    loop (index, record) in records { _: ir_runtime(^m, ^b, record_drops[index], [Int]{record}, -1) }
-    loop handles in record_lists { ir_record_handles_free(p, ^m, ^b, handles) }
-    loop (index, slot) in args {
-        if slot < 0 { skip }
-        if index < borrowed.len() && !borrowed[index] { b.fresh[slot] = false } else {
-            ir_release(m, ^b, slot)
+    if transfers.len() > 0 {
+        // Result carriers append out pointers; a plain String prepends one.
+        // Mark the actual export, not a conversion or cleanup call.
+        export: ir_intern_name(^m, route.symbol)
+        loop pos in call_start..<b.f.op.len() {
+            if b.f.op[pos] != .CallRuntime || b.f.a[pos] != export { skip }
+            shift: if b.f.args[b.f.b[pos]] == lowered[0] { 0 } else { 1 }
+            ^mask: 0
+            loop index in transfers { mask = mask | (1 << (index + shift)) }
+            b.f.call_move_masks.push(pos)
+            b.f.call_move_masks.push(mask)
+            break
         }
     }
+    loop temporary in temporaries { ir_release(m, ^b, temporary) }
+    loop releases.len() > 0 {
+        release: releases.pop() ?? break
+        if release.guard >= 0 {
+            glue: b.statement_guards[release.guard].glue
+            ir_close_call(^b, glue, release.slot)
+            ir_unguard_lent_handle_base(^b, release.guard)
+        } else {
+            _: ir_runtime(^m, ^b, "jet_rt_handle_drop_{release.atom}", [Int]{release.slot}, -1)
+        }
+    }
+    loop slot in args { ir_release(m, ^b, slot) }
+    ir_unguard_releases(^b, release_mark)
     dst
 }
 
-// A List of records lent to a route as runtime record handles: the List,
-// its element row, the handle buffer and the drop of each handle.
-IRRecordHandles: struct {
-    list: Int,
-    item_row: Int,
-    handles: Int,
-    drop: String,
+priv ir_route_guard: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, span: Span) {
+    guard: ir_guard_pending(^m, p, ^b, slot, span)
+    if guard >= 0 { b.statement_guards[guard].while_fresh = true }
+}
+
+IRRouteRelease: struct {
+    slot: Int,
+    atom: String,
+    guard: Int,
 }
 
 // The buffer of runtime record handles for the records in `list`, one
 // record.out per element; -1 after a failure.
-ir_record_handles: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, item: TypeID, item_row: Int, span: Span) -> Int {
+ir_record_handles: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, item: TypeID, item_row: Int, atom: String, releases: ^[IRRouteRelease], span: Span) -> Int {
     word_row: ir_word_row(^m)
     bytes: ir_record_handles_bytes(p, ^m, ^b, list)
     align: ir_word_const(^m, ^b, 8)
     buffer: ir_runtime(^m, ^b, "jet_rt_alloc", [Int]{bytes, align}, word_row)
+    zero: ir_word_const(^m, ^b, 0)
+    state: ir_record_buffer_guard(p, ^m, ^b, atom, buffer, bytes, zero)
+    releases.push(IRRouteRelease{slot: state, atom: atom.copy(), guard: b.statement_guards.len() - 1})
     walk: ir_walk_open(p, ^m, ^b, list, item_row)
     made: ir_record_out(^m, p, ^b, item, walk.item, span)
     if made < 0 { return -1 }
     at: ir_element_address(p, ^m, ^b, buffer, walk.index, 8)
     ir_emit(^b.f, IROp.Store, -1, at, 0, made, b.line)
+    one: ir_word_const(^m, ^b, 1)
+    completed: ir_word_op(p, ^m, ^b, IROp.Add, walk.index, one)
+    ir_emit(^b.f, IROp.Store, -1, state, 24, completed, b.line)
     ir_walk_close(p, ^m, ^b, walk)
     buffer
 }
@@ -5942,18 +5975,43 @@ ir_record_handles_bytes: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, list: Int
     ir_word_op(p, ^m, ^b, IROp.Mul, slots, eight)
 }
 
-// Drops every handle in a route's record-handle buffer, then the buffer
-// (list.record_handles_free).
-ir_record_handles_free: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, handles: IRRecordHandles) {
-    pointer_row: ir_pointer_row(^m)
-    walk: ir_walk_open(p, ^m, ^b, handles.list, handles.item_row)
-    at: ir_element_address(p, ^m, ^b, handles.handles, walk.index, 8)
-    handle: ir_load_at(m, ^b, at, 0, pointer_row)
-    _: ir_runtime(^m, ^b, handles.drop, [Int]{handle}, -1)
-    ir_walk_close(p, ^m, ^b, walk)
-    bytes: ir_record_handles_bytes(p, ^m, ^b, handles.list)
-    align: ir_word_const(^m, ^b, 8)
-    _: ir_runtime(^m, ^b, "jet_rt_free", [Int]{handles.handles, bytes, align}, -1)
+// [buffer, bytes, first, end] owns just the initialized handle interval.
+// Inputs grow a prefix; results shrink the tail as record.in takes handles.
+priv ir_record_buffer_guard: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, atom: String, buffer: Int, bytes: Int, count: Int) -> Int {
+    key: "#record.buffer.release<{atom}>"
+    ^glue: ir_keyed_function(m, key) ?? -1
+    if glue < 0 {
+        id: ir_reserve_slot(^m, key)
+        ^a: ir_builder_new(ir_hashed_function(^m, "record.buffer.release", key, "jet_ir_record_buffer_release_", "", 0))
+        a.stopping = true
+        pointer: ir_pointer_row(^m)
+        held: ir_new_slot(^a, pointer, IRSlotKind.Param, ir_intern_name(^m, "held"))
+        data: ir_load_word(p, ^m, ^a, held, 0)
+        size: ir_load_word(p, ^m, ^a, held, 8)
+        first: ir_load_word(p, ^m, ^a, held, 16)
+        limit: ir_load_word(p, ^m, ^a, held, 24)
+        remaining: ir_word_op(p, ^m, ^a, IROp.Sub, limit, first)
+        index: ir_count_open(p, ^m, ^a, remaining)
+        position: ir_word_op(p, ^m, ^a, IROp.Add, first, index)
+        at: ir_element_address(p, ^m, ^a, data, position, 8)
+        handle: ir_load_at(m, ^a, at, 0, pointer)
+        _: ir_runtime(^m, ^a, "jet_rt_handle_drop_{atom}", [Int]{handle}, -1)
+        ir_count_close(p, ^m, ^a, index)
+        zero: ir_word_const(^m, ^a, 0)
+        allocated: ir_bool_op(p, ^m, ^a, IROp.Ne, size, zero)
+        ir_open_if(^a.f, allocated, a.line)
+        ir_free(p, ^m, ^a, data, size)
+        ir_end(^a.f, a.line)
+        glue = ir_last_helper_finish(^m, ^b, a, id, key)
+    }
+    state: ir_out_slot(p, ^m, ^b, 4)
+    zero: ir_word_const(^m, ^b, 0)
+    ir_emit(^b.f, IROp.Store, -1, state, 0, buffer, b.line)
+    ir_emit(^b.f, IROp.Store, -1, state, 8, bytes, b.line)
+    ir_emit(^b.f, IROp.Store, -1, state, 16, zero, b.line)
+    ir_emit(^b.f, IROp.Store, -1, state, 24, count, b.line)
+    ir_hold_statement_guard(^b, state, glue, false)
+    state
 }
 
 // The C export symbol of a route: view routes map to their owned twins, and
@@ -6074,6 +6132,24 @@ ir_route_enum_tag: fn(m: IRModule, p: IRProgram, ty: TypeID, row: Int, runtime: 
     held.runtime == runtime && schema.fields == "" && schema.variants == ir_variant_names(p, row)
 }
 
+// A fieldless enum goes into a route as a tag, but an owned handle result
+// comes back as a record. Read its tag before releasing the record. The
+// schema check guarantees identical discriminant order on the two sides.
+priv ir_route_tag_result: fn(m: IRModule, p: IRProgram, ty: TypeID, row: Int, runtime: String) -> Bool {
+    if m.types[row].kind != .Word { return false }
+    definition: ir_enum_def(m, p, row) ?? return false
+    ir_route_enum_tag(m, p, ty, definition, runtime)
+}
+
+priv ir_route_take_tag: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, runtime: String, record: Int) -> Int {
+    atom: runtime_abi_atom(runtime)
+    guard: ir_record_guard_handle(^m, p, ^b, record, atom)
+    tag: ir_runtime(^m, ^b, "jet_rt_record_tag_{atom}", [Int]{record}, row)
+    ir_unguard_lent_handle_base(^b, guard)
+    _: ir_runtime(^m, ^b, "jet_rt_handle_drop_{atom}", [Int]{record}, -1)
+    tag
+}
+
 // A binding's Core enum spells its runtime row by either name; the row's
 // schema holds the runtime's variant order that ir_route_enum_tag compares.
 #Test("a Core payload-free enum's runtime row lists the runtime's variants") {
@@ -6136,6 +6212,11 @@ ir_route_plain: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, ar
         return storage
     }
     if carrier.kind == .Handle {
+        if ir_route_tag_result(m, p, result, row, carrier.name) {
+            pointer_row: ir_pointer_row(^m)
+            record: ir_runtime(^m, ^b, export, args, pointer_row)
+            return ir_route_take_tag(^m, p, ^b, row, carrier.name, record)
+        }
         if carrier.name == "Dyn" && ir_dyn_def(m, p, result) == .Val(dyn_row) {
             pointer_row: ir_pointer_row(^m)
             tree: ir_runtime(^m, ^b, export, args, pointer_row)
@@ -6154,7 +6235,9 @@ ir_route_plain: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, ar
             ir_emit(^b.f, IROp.CopyBytes, -1, storage, shell, size, b.line)
             bytes: ir_word_const(^m, ^b, if size < 8 { 8 } else { size })
             align: ir_word_const(^m, ^b, 8)
+            guard: ir_guard_pending(^m, p, ^b, storage, span)
             _: ir_runtime(^m, ^b, "jet_rt_free", [Int]{shell, bytes, align}, -1)
+            ir_unguard_lent_handle_base(^b, guard)
             return storage
         }
         // A record the program lays out itself crosses as a runtime record
@@ -6209,7 +6292,9 @@ ir_route_plain: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, ar
 // The runtime handle of word record `record` for the exact Int `exact`,
 // which the constructor borrows and which is released after.
 ir_word_record_new: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, record: IRWordRecord, exact: Int, row: Int) -> Int {
+    guard: ir_guard_pending(^m, p, ^b, exact, Span{start: 0, end: 0})
     handle: ir_runtime(^m, ^b, record.constructor, [Int]{exact}, row)
+    ir_unguard_lent_handle_base(^b, guard)
     ir_release(m, ^b, exact)
     handle
 }
@@ -6226,13 +6311,15 @@ ir_route_list_header: fn(m: IRModule, b: ^IRBuilder, base: Int, offset: Int, dat
 // rebuilt in a native buffer through record.in and its handle released, then
 // the carrier buffer is freed; the List header at `offset` of `base` owns the
 // native buffer.
-ir_record_list_from_runtime: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, item: TypeID, buffer: Int, length: Int, base: Int, offset: Int, span: Span) {
+ir_record_list_from_runtime: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list_row: Int, item: TypeID, atom: String, buffer: Int, length: Int, base: Int, offset: Int, span: Span) {
     element_row: ir_value_type(^m, p, item) ?? return ir_fail(^b, span, "type {ir_type_name(m, p, item)}")
     stride: ir_list_stride(m, element_row)
     word_row: ir_word_row(^m)
     pointer_row: ir_pointer_row(^m)
     zero: ir_word_const(^m, ^b, 0)
     eight: ir_word_const(^m, ^b, 8)
+    held_bytes: ir_word_op(p, ^m, ^b, IROp.Mul, length, eight)
+    state: ir_record_buffer_guard(p, ^m, ^b, atom, buffer, held_bytes, length)
     data: ir_temp(m, ^b, word_row)
     ir_emit(^b.f, IROp.Const, data, 0, -1, -1, b.line)
     filled: ir_bool_op(p, ^m, ^b, IROp.Ne, length, zero)
@@ -6243,17 +6330,24 @@ ir_record_list_from_runtime: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, item:
     ir_emit(^b.f, IROp.Copy, data, storage, -1, -1, b.line)
     ir_end(^b.f, b.line)
     ir_route_list_header(m, ^b, base, offset, data, length)
+    ir_emit(^b.f, IROp.Store, -1, base, offset, zero, b.line)
+    mark: b.statement_guards.len()
+    if m.stop_points && !b.stopping { ir_record_guard_value(^m, ^b, base, offset, list_row) }
     index: ir_count_open(p, ^m, ^b, length)
     held: ir_element_address(p, ^m, ^b, buffer, index, 8)
     handle: ir_temp(m, ^b, pointer_row)
     ir_emit(^b.f, IROp.Load, handle, held, 0, -1, b.line)
     target: ir_element_address(p, ^m, ^b, data, index, stride)
+    one: ir_word_const(^m, ^b, 1)
+    next_index: ir_word_op(p, ^m, ^b, IROp.Add, index, one)
+    ir_emit(^b.f, IROp.Store, -1, state, 16, next_index, b.line)
     ir_record_in(^m, p, ^b, item, handle, target, 0, span)
+    ir_emit(^b.f, IROp.Store, -1, base, offset, next_index, b.line)
     ir_count_close(p, ^m, ^b, index)
-    ir_open_if(^b.f, filled, b.line)
-    held_bytes: ir_word_op(p, ^m, ^b, IROp.Mul, length, eight)
-    ir_free(p, ^m, ^b, buffer, held_bytes)
-    ir_end(^b.f, b.line)
+    if b.statement_guards.len() > mark { _: b.statement_guards.pop() }
+    cleanup: b.statement_guards[mark - 1]
+    _: b.statement_guards.pop()
+    ir_close_call(^b, cleanup.glue, state)
 }
 
 // The List type of a struct whose one inline member, at its start, is that
@@ -6306,7 +6400,8 @@ ir_route_store_payload: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int,
                 if record.runtime != element.name {
                     return ir_fail(^b, span, "runtime route List of {ir_route_carrier_text(carriers, at + 1)} payload")
                 }
-                return ir_record_list_from_runtime(^m, p, ^b, item, data, length, base, offset, span)
+                list_row: ir_value_type(^m, p, payload) ?? return ir_fail(^b, span, "runtime route List payload as {payload}")
+                return ir_record_list_from_runtime(^m, p, ^b, list_row, item, runtime_abi_atom(record.runtime), data, length, base, offset, span)
             }
             item_row: ir_value_type(^m, p, item) ?? return ir_fail(^b, span, "runtime route List of {ir_route_carrier_text(carriers, at + 1)} payload")
             item_name: ir_nominal_name(m, p, ir_untag(m, p, item)) ?? return ir_fail(^b, span, "runtime route List of {ir_route_carrier_text(carriers, at + 1)} payload")
@@ -6325,6 +6420,13 @@ ir_route_store_payload: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int,
     }
     row: ir_value_type(^m, p, payload) ?? return ir_fail(^b, span, "payload type {payload}")
     if carrier.kind == .Handle {
+        if ir_route_tag_result(m, p, payload, row, carrier.name) {
+            pointer_row: ir_pointer_row(^m)
+            record: ir_load_at(m, ^b, out, 0, pointer_row)
+            tag: ir_route_take_tag(^m, p, ^b, row, carrier.name, record)
+            ir_emit(^b.f, IROp.Store, -1, base, offset, tag, b.line)
+            return
+        }
         if carrier.name == "Dyn" && ir_dyn_def(m, p, payload) == .Val(dyn_row) {
             pointer_row: ir_pointer_row(^m)
             tree: ir_temp(m, ^b, pointer_row)
@@ -6348,16 +6450,23 @@ ir_route_store_payload: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int,
             return ir_fail(^b, span, "runtime route handle payload as {payload}")
         }
         if m.types[row].kind == .Aggregate {
-            source: ir_temp(m, ^b, row)
-            ir_emit(^b.f, IROp.Load, source, out, 0, -1, b.line)
-            ir_store_at(^m, p, ^b, base, offset, source)
-            // A native source record's owned shell: its bytes moved into
-            // the box, so only the shell is freed.
+            // The shell lends no references: move its bytes exactly once.
             if ir_route_shell(^m, p, payload, carrier) {
+                pointer: ir_pointer_row(^m)
+                source: ir_load_at(m, ^b, out, 0, pointer)
+                target: ir_address_at(^m, ^b, base, offset)
                 size: m.types[row].size
+                ir_emit(^b.f, IROp.CopyBytes, -1, target, source, size, b.line)
+                mark: b.statement_guards.len()
+                if m.stop_points && !b.stopping { ir_record_guard_value(^m, ^b, base, offset, row) }
                 bytes: ir_word_const(^m, ^b, if size < 8 { 8 } else { size })
                 align: ir_word_const(^m, ^b, 8)
                 _: ir_runtime(^m, ^b, "jet_rt_free", [Int]{source, bytes, align}, -1)
+                if b.statement_guards.len() > mark { _: b.statement_guards.pop() }
+            } else {
+                source: ir_temp(m, ^b, row)
+                ir_emit(^b.f, IROp.Load, source, out, 0, -1, b.line)
+                ir_store_at(^m, p, ^b, base, offset, source)
             }
             return
         }
@@ -6375,7 +6484,8 @@ ir_route_store_payload: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int,
     // A String payload arrives as the 24-byte value the runtime wrote, which
     // moves into the box.
     if carrier.kind == .Text && ir_text_row(m, row) {
-        return ir_text_move(^m, ^b, base, offset, out)
+        target: ir_address_at(^m, ^b, base, offset)
+        return ir_text_move(^m, ^b, target, 0, out)
     }
     // A failure the runtime writes as its text, typed as a Core error whose
     // one stored member is that text (ParseError's `message`): the text
@@ -6386,7 +6496,8 @@ ir_route_store_payload: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int,
         if members.len() != 1 || members[0].ty != string_row {
             return ir_fail(^b, span, "runtime route Text payload as {payload}")
         }
-        ir_text_move(^m, ^b, base, offset + members[0].offset, out)
+        target: ir_address_at(^m, ^b, base, offset + members[0].offset)
+        ir_text_move(^m, ^b, target, 0, out)
         return
     }
     value: ir_temp(m, ^b, row)
@@ -6414,6 +6525,7 @@ ir_route_store_tuple: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, o
         starts.push(words)
         words += ir_route_carrier_slots(carriers, item)
     }
+    mark: b.statement_guards.len()
     loop (index, member) in members {
         declared: order[index]
         item_out: ir_address_at(^m, ^b, out, 8 * starts[declared])
@@ -6421,7 +6533,11 @@ ir_route_store_tuple: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, o
         if ir_failed(b) {
             return
         }
+        if m.stop_points && !b.stopping && index + 1 < members.len() {
+            ir_record_guard_value(^m, ^b, base, offset + member.offset, member.ty)
+        }
     }
+    loop b.statement_guards.len() > mark { _: b.statement_guards.pop() }
 }
 
 // Whether `ty` is a native source record whose runtime handle is the route
@@ -6563,10 +6679,14 @@ ir_dyn_to_runtime: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, value
 // The fresh native Dyn of value row `value_row` for the runtime `tree` a
 // route returned, which is dropped.
 ir_dyn_from_runtime: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, tree: Int, value_row: Int, span: Span) -> Int {
+    guard: ir_record_guard_handle(^m, p, ^b, tree, "dyn")
     schema: ir_dyn_schema(^m, p, ^b, row, span)
     if schema < 0 { return -1 }
     native: ir_runtime(^m, ^b, "jet_rt_dyn_to_native", [Int]{schema, tree}, value_row)
+    ir_unguard_lent_handle_base(^b, guard)
+    converted: ir_guard_pending(^m, p, ^b, native, span)
     _: ir_runtime(^m, ^b, "jet_rt_handle_drop_dyn", [Int]{tree}, -1)
+    ir_unguard_lent_handle_base(^b, converted)
     native
 }
 
@@ -6585,17 +6705,27 @@ ir_route_store_option: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, 
     present_flag: ir_bool_op(p, ^m, ^b, IROp.Ne, selector, zero)
     ir_open_if(^b.f, present_flag, b.line)
     tail: ir_address_at(^m, ^b, out, 8)
+    ir_route_present(^m, p, ^b, boxed, inner, carriers, some, tail, span)
+    ir_end(^b.f, b.line)
+    _: ir_emit(^b.f, IROp.Store, -1, base, offset, boxed, b.line)
+}
+
+// The outer and nested Option carriers have the same publication point:
+// only move a complete payload into the slot initialized to None.
+priv ir_route_present: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, boxed: Int, inner: TypeID, carriers: [IRRouteCarrier], some: Int, tail: Int, span: Span) {
+    row: b.f.slot_type[boxed]
     if ir_option_inline(m, row) {
         value: ir_route_inline_payload(^m, p, ^b, inner, carriers, some, tail, span)
         ir_emit(^b.f, IROp.Move, boxed, value, -1, -1, b.line)
     } else {
         payload_bytes: if carriers[some].kind == .List || carriers[some].kind == .Frozen { 24 } else { ir_type_size(^m, p, inner) }
         present: ir_box_alloc(p, ^m, ^b, payload_bytes, row)
+        guard: ir_route_guard_box(^m, p, ^b, present)
         ir_route_store_payload(^m, p, ^b, present, 0, inner, carriers, some, tail, span)
-        ir_emit(^b.f, IROp.Copy, boxed, present, -1, -1, b.line)
+        ir_unguard_lent_handle_base(^b, guard)
+        ir_emit(^b.f, IROp.Move, boxed, present, -1, -1, b.line)
+        b.fresh[present] = false
     }
-    ir_end(^b.f, b.line)
-    _: ir_emit(^b.f, IROp.Store, -1, base, offset, boxed, b.line)
 }
 
 // The owned Int payload of an inline Option a route wrote to `out`: its
@@ -6686,14 +6816,6 @@ ir_route_tuple_order: fn(fields: [TypeIDTupleField], count: Int, labels: [String
 // are the rows of `carriers` its item trees start at.
 ir_route_tuple: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, args: [Int], carriers: [IRRouteCarrier], items: [Int], labels: [String], result: TypeID, span: Span) -> Int {
     row: ir_value_type(^m, p, result) ?? return ir_type_fail(m, p, ^b, span, result)
-    fields: if ir_type_view(m, p, ir_untag(m, p, result)) == .Tuple(checked) { checked } else {
-        return ir_fail_slot(^b, span, "runtime route {export} tuple result as {result}")
-    }
-    members: ir_inline_members(^m, p, row) ?? return ir_fail_slot(^b, span, "runtime route {export} tuple result as {result}")
-    if fields.len() != items.len() || members.len() != items.len() {
-        return ir_fail_slot(^b, span, "runtime route {export} tuple result as {result}")
-    }
-    order: ir_route_tuple_order(fields, items.len(), labels)
     ^starts: [Int]{}
     ^words: 0
     loop item in items {
@@ -6706,13 +6828,26 @@ ir_route_tuple: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, ar
     _: ir_runtime(^m, ^b, export, call_args, -1)
     storage: ir_fresh_temp(m, ^b, row)
     ir_emit(^b.f, IROp.StackAddress, storage, m.types[row].size, 8, -1, b.line)
-    loop (index, member) in members {
-        declared: order[index]
-        item_out: ir_address_at(^m, ^b, out, 8 * starts[declared])
-        ir_route_store_payload(^m, p, ^b, storage, member.offset, fields[index].ty, carriers, items[declared], item_out, span)
-        if ir_failed(b) { return -1 }
-    }
+    ir_route_store_tuple(^m, p, ^b, storage, 0, result, carriers, items, labels, out, span)
+    if ir_failed(b) { return -1 }
     storage
+}
+
+// Conversion owns its completed fields, not the surrounding allocation.
+// A stop must free the box without interpreting the unfinished payload.
+priv ir_route_guard_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int) -> Int {
+    if !m.stop_points || b.stopping || base < 0 || !b.fresh[base] { return -1 }
+    row: b.f.slot_type[base]
+    if !ir_box_row(m, row) { return -1 }
+    loop index in b.ended_guards..<b.statement_guards.len() {
+        held: b.statement_guards[index]
+        if held.slot == base && ir_statement_guard_held(b, held) { return -1 }
+    }
+    glue: ir_box_free_helper(^m, p, ^b, row)
+    if glue < 0 { return -1 }
+    mark: b.statement_guards.len()
+    ir_hold_statement_guard(^b, base, glue, false)
+    mark
 }
 
 // A runtime record handle a route wrote to `out` as its record's declared
@@ -6725,7 +6860,9 @@ ir_route_record_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, off
     pointer_row: ir_pointer_row(^m)
     record: ir_temp(m, ^b, pointer_row)
     ir_emit(^b.f, IROp.Load, record, out, 0, -1, b.line)
+    guard: ir_route_guard_box(^m, p, ^b, base)
     ir_record_in(^m, p, ^b, payload, record, base, offset, span)
+    ir_unguard_lent_handle_base(^b, guard)
 }
 
 // An Option-result route; its payload's carrier is the tree at row `some` of
@@ -6751,15 +6888,7 @@ ir_route_option: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, a
     zero: ir_word_const(^m, ^b, 0)
     some_flag: ir_bool_op(p, ^m, ^b, IROp.Ne, selector, zero)
     ir_open_if(^b.f, some_flag, b.line)
-    if ir_option_inline(m, row) {
-        value: ir_route_inline_payload(^m, p, ^b, payload, carriers, some, out, span)
-        ir_emit(^b.f, IROp.Move, boxed, value, -1, -1, b.line)
-    } else {
-        payload_bytes: if list { 24 } else { ir_type_size(^m, p, payload) }
-        present: ir_box_alloc(p, ^m, ^b, payload_bytes, row)
-        ir_route_store_payload(^m, p, ^b, present, 0, payload, carriers, some, out, span)
-        ir_emit(^b.f, IROp.Copy, boxed, present, -1, -1, b.line)
-    }
+    ir_route_present(^m, p, ^b, boxed, payload, carriers, some, out, span)
     ir_end(^b.f, b.line)
     b.fresh[boxed] = true
     boxed
@@ -6793,12 +6922,14 @@ ir_route_result: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, a
         zero: ir_word_const(^m, ^b, 0)
         failed: ir_bool_op(p, ^m, ^b, IROp.Eq, selector, zero)
         ir_open_if(^b.f, failed, b.line)
+        guard: ir_guard_pending(^m, p, ^b, text, span)
         site: b.line
         ^stop: ir_location(p, ^m, ^b, site)
         pointer_row: ir_pointer_row(^m)
         stop.push(ir_runtime(^m, ^b, "jet_rt_string_data", [Int]{text}, pointer_row))
         stop.push(ir_runtime(^m, ^b, "jet_rt_string_byte_len", [Int]{text}, word_row))
         _: ir_runtime(^m, ^b, "jet_rt_numeric_stop", stop, -1)
+        ir_unguard_lent_handle_base(^b, guard)
         ir_emit(^b.f, IROp.Unreachable, -1, -1, -1, -1, b.line)
         ir_end(^b.f, b.line)
         return text
@@ -6857,6 +6988,7 @@ ir_route_split_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, split: IRRoute
     } else { return ir_fail_slot(^b, span, "runtime route Result as {ir_type_name(m, p, result)}") }
     boxed: ir_result_box(^m, p, ^b, result, true, -1)
     ir_emit(^b.f, IROp.Store, -1, boxed, 0, split.selector, b.line)
+    guard: ir_route_guard_box(^m, p, ^b, boxed)
     if either {
         zero: ir_word_const(^m, ^b, 0)
         ok_flag: ir_bool_op(p, ^m, ^b, IROp.Ne, split.selector, zero)
@@ -6874,6 +7006,7 @@ ir_route_split_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, split: IRRoute
         ir_route_store_err_message(^m, p, ^b, boxed, 8, err_ty, split.out, span)
     } else { ir_route_store_payload(^m, p, ^b, boxed, 8, err_ty, split.carriers, split.err, split.out, span) }
     if either { ir_end(^b.f, b.line) }
+    ir_unguard_lent_handle_base(^b, guard)
     b.fresh[boxed] = true
     boxed
 }
@@ -7018,7 +7151,9 @@ ir_route_store_err_message: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: 
     message: ir_text_at(p, ^m, ^b, out, 0)
     code: ir_option_none_temp(m, ^b, code_row)
     cause: ir_option_none_temp(m, ^b, cause_row)
+    guard: ir_guard_pending(^m, p, ^b, message, span)
     error: ir_default_err_new(p, ^m, ^b, row, message, code, cause)
+    ir_unguard_lent_handle_base(^b, guard)
     b.fresh[error] = false
     _: ir_emit(^b.f, IROp.Store, -1, base, offset, error, b.line)
 }
@@ -7406,16 +7541,20 @@ ir_route_call_args: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String
     }
     ^backs: [IRWriteBack]{}
     ^slots: [Int]{}
+    mark: b.statement_guards.len()
     loop (index, arg) in args {
         ^list_mut: index < list_mut_params.len() && list_mut_params[index]
         if ir_body_node(p, b, arg).kind == .Borrow(_, _) { list_mut = false }
         slot: if list_mut { ir_write_base_with(^m, p, ^b, arg, ^backs, span) } else { ir_expr(^m, p, ^b, arg) }
         if ir_failed(b) {
+            ir_unguard_releases(^b, mark)
             ir_write_backs(^m, p, ^b, backs, span)
             return -1
         }
         // A route writes a `^` List argument's buffer in place: a buffer
         // another holder shares is first the argument's own.
+        // Even without polls a later argument can return early.
+        ir_guard_release(^m, p, ^b, slot, span)
         if list_mut { ir_make_unique(^m, p, ^b, slot) }
         if ir_body_node(p, b, arg).kind == .Borrow(_, access) {
             if access == .Write { ir_make_unique(^m, p, ^b, slot) }
@@ -7423,15 +7562,19 @@ ir_route_call_args: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String
         if index < borrow_mask.len() && !borrow_mask[index] && ir_untag(m, p, ir_ty(^m, p, b, arg)) == TYPE_ID_INT {
             slots.push(ir_core_native_int(p, ^m, ^b, slot, span))
             if ir_failed(b) {
+                ir_unguard_releases(^b, mark)
                 ir_write_backs(^m, p, ^b, backs, span)
                 return -1
             }
         } else { slots.push(slot) }
     }
+    ir_unguard_releases(^b, mark)
     result: if ir_unit_type(m, p, ty) || ir_never_type(m, p, ty) { TYPE_ID_UNIT } else { ty }
     b.split_armed = split_armed
     out: ir_route_declared(^m, p, ^b, symbol, ^^declared, slots, borrow_mask, result, labels, span)
+    guard: if backs.len() > 0 { ir_guard_pending(^m, p, ^b, out, span) } else { -1 }
     ir_write_backs(^m, p, ^b, backs, span)
+    ir_unguard_lent_handle_base(^b, guard)
     out
 }
 
@@ -7530,19 +7673,19 @@ ir_route_call_result_of: fn(m: ^IRModule, p: IRProgram, symbol: String, returned
 // a single-String-member error struct (ParseError) crosses as Text; a List or
 // single-List-member error struct (ValidationError) crosses as that List;
 // otherwise the error's own carrier.
-ir_route_call_err_carrier: fn(m: ^IRModule, p: IRProgram, err: TypeID, results: ^[IRRouteCarrier]) -> Bool {
-    if ir_default_err(m, p, err) {
+ir_route_call_err_carrier: fn(m: ^IRModule, p: IRProgram, failure: TypeID, results: ^[IRRouteCarrier]) -> Bool {
+    if ir_default_err(m, p, failure) {
         results.push(IRRouteCarrier{kind: .Text})
         return true
     }
-    if ir_route_list_struct_member(^m, p, err) == .Val(listed) {
+    if ir_route_list_struct_member(^m, p, failure) == .Val(listed) {
         return ir_route_call_carrier_of(^m, p, listed, true, ^results)
     }
-    if ir_route_text_struct_member(^m, p, err) {
+    if ir_route_text_struct_member(^m, p, failure) {
         results.push(IRRouteCarrier{kind: .Text})
         return true
     }
-    ir_route_call_carrier_of(^m, p, err, true, ^results)
+    ir_route_call_carrier_of(^m, p, failure, true, ^results)
 }
 
 // Whether `ty` is an aggregate struct whose one inline member is a String
@@ -8312,6 +8455,7 @@ ir_core_native_int: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, value: Int, sp
     if value < 0 || ir_kind_of(m, b, value) != .Int {
         return ir_fail_slot(^b, span, "checked I64 narrowing of a Core operand")
     }
+    guard: ir_guard_pending(^m, p, ^b, value, span)
     word_row: ir_word_row(^m)
     int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
     kind_word: ir_int_constant(p, ^m, ^b, int_row, 3)
@@ -8319,6 +8463,7 @@ ir_core_native_int: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, value: Int, sp
     site: b.line
     loop arg in ir_location(p, ^m, ^b, site) { args.push(arg) }
     narrowed: ir_runtime(^m, ^b, ir_route_export("jet_std.jet_int_checked_fixed"), args, word_row)
+    ir_unguard_lent_handle_base(^b, guard)
     ir_release(m, ^b, value)
     narrowed
 }

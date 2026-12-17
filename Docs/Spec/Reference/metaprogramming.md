@@ -219,11 +219,11 @@ items are the same on every tier
 ([`comptime_root_loop_waits_on_run_value`](../../../Tests/Cases/ComptimeInputs/comptime_root_loop_waits_on_run_value.case)).
 A loop whose value cannot be computed is E0956.
 
-A `#Pre` condition written `#run { condition }` is decided for each call
+A `#Requires` condition written `#run { condition }` is decided for each call
 while building, by the same evaluator, after the call's arguments are
 substituted for the parameters. A call it holds for carries no run-time
 check; a false answer, or a condition that reads an argument known only at
-run time, is E0180 at the call. A `#Post` condition written the same way is
+run time, is E0180 at the call. A `#Ensures` condition written the same way is
 decided the same way, with `result` holding the call's own value, which
 the evaluator computes while building from the same arguments; the body
 checks it for no call. Only a call by name is computed again, so a method
@@ -231,15 +231,15 @@ or function-value call of such a function is E0180, and so is one whose
 result can fail. `#run` in any other marker argument is E0391 for now.
 [`RequiredPreDecidedWhileBuilding.jet`](../../../Tests/Run/Contracts/RequiredPreDecidedWhileBuilding.jet)
 prints 10 for `sum(4, [1, 2, 3, 4])` under
-`#Pre(#run { lanes == 4 || lanes == 8 }, "need 4 or 8")`, and
+`#Requires(#run { lanes == 4 || lanes == 8 }, "need 4 or 8")`, and
 [`contract_required_pre_false.jet`](../../../Tests/UI/contract_required_pre_false.jet)
 is `sum(3, …)` refused while building.
 [`RequiredPostDecidedWhileBuilding.jet`](../../../Tests/Run/Contracts/RequiredPostDecidedWhileBuilding.jet)
 prints 12 for `padded(4, 10)` under
-`#Post(#run { result % lanes == 0 }, "a whole number of lanes")`, and
+`#Ensures(#run { result % lanes == 0 }, "a whole number of lanes")`, and
 [`contract_required_post_false.jet`](../../../Tests/UI/contract_required_post_false.jet)
 is `width(1)` refused while building. The refusal is a `check` rule
-(D-CORE-CHECK1=A): the `Pre` and `Post` rules of the compiler's Prelude
+(D-CORE-CHECK1=A): the `Requires` and `Ensures` rules of the compiler's Prelude
 rule module ([`Rules.jet`](../../../Compiler/Prelude/Rules.jet)) hear each
 call one of whose clauses of that marker failed, once per marker, and reject
 it with E0180. A compile whose program declares no `#run` clause does not

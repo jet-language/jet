@@ -63,8 +63,8 @@
 // (a fiber's pair is [tcb,tcb], Fiber.jet), the atomic count@88 of threads
 // thread_spawn started that have not registered yet, the fork gate@96,
 // the reap list head@104 (thread_reap), the atomic main-index claim@112
-// (THREAD_MAIN_INDEXED), and the atomic threaded pid@120
-// (THREAD_THREADED_PID).
+// (THREAD_MAIN_INDEXED) and the stack budget@120 (STACK_BUDGET).
+// Process admission lives on the allocator page.
 // All headers use [len@0,cap@8,data@16]. Root is 128 bytes; closures transfer
 // to the registry for key lifetime. No inherited GS pointer is dereferenced.
 ^thread_tls_registry: I64{0}
@@ -89,10 +89,6 @@ THREAD_REAP: I64{104}
 // to take index 0. Every later TCB takes THREAD_NO_INDEX: a pool carrier
 // then takes its own (Scheduler.jet scheduler_carrier_free_index).
 THREAD_MAIN_INDEXED: I64{112}
-
-// The root word holding the pid of the process that last started or attached
-// a thread other than its main one (thread_threaded_mark); 0 when none has.
-THREAD_THREADED_PID: I64{120}
 
 // The index of a thread that is neither the main thread nor a pool carrier:
 // a thread the runtime starts for its own work (the timer, the monitor, a
@@ -185,8 +181,8 @@ thread_bootstrap_on: fn(block: I64) {
     // Even an allocation failure must not let a trap read inherited GS.
     thread_set_base(thread_detached_base())
     tid: thread_tid()
-    thread_sole_check(tid)
     if (block == I64{0}) { thread_foreign_mark(tid) }
+    thread_sole_check(tid)
     tcb: if (block == I64{0}) { thread_new_tcb(tid) } else { thread_tcb_fill(block, tid) }
     sync_thread_lock(thread_tls_registry)
     thread_register_tcb(tid, tcb)
@@ -205,38 +201,21 @@ thread_sole_check: fn(tid: I64) {
     if (tid != pid) { sync_sole_end() }
 }
 
-// Records that this process has started or attached a thread other than its
-// main one: its pid goes in the root's THREAD_THREADED_PID word. Racing
-// writers of one process store the same pid. A fork child copies only the
-// calling thread, so the parent's pid there means no second thread of its own.
-thread_threaded_mark: fn() {
-    if (thread_tls_registry == I64{0}) { return }
-    sync_store(wrapping(thread_tls_registry + THREAD_THREADED_PID), host_sys_getpid())
-}
-
-// Thread `tid` registers a new TCB outside thread_spawn (jet_rt_thread_attach,
-// jet_rt_thread_bootstrap, or a callback on a native thread with no live TCB
-// in FFICallback.jet): unless it is the process's main thread, this process
-// now has a second thread.
-thread_foreign_mark: fn(tid: I64) {
-    pid: host_sys_getpid()
-    if (tid != pid && thread_tls_registry != I64{0}) {
-        sync_store(wrapping(thread_tls_registry + THREAD_THREADED_PID), pid)
+// Linearizes against startup_claim before even a pending spawn or foreign
+// attach can touch shared state. The mark is sticky across detach and join.
+thread_admit: fn(pid: I64) {
+    word: wrapping(alloc_root + STARTUP_ADMISSION)
+    loop {
+        prior: sync_load(word)
+        if (prior == pid) { return }
+        if (prior == -pid) { trap_startup_unattached() }
+        if (sync_cas(word, prior, pid) == prior) { return }
     }
 }
 
-// The start-up check (HostStartup.jet host_arguments_register, at the start
-// and at a restart): true, after the process stops with R0815, when this
-// process has started or attached a second thread; false when the word is 0,
-// names another process (a fork child's parent), or the registry does not
-// exist yet. At a fresh start the word is 0 unless a runtime-init hook started
-// a thread before user code, so there the check asserts the init hooks' order.
-thread_sole_process_refused: fn() -> Bool {
-    if (thread_tls_registry == I64{0}) { return false }
-    marked: sync_load(wrapping(thread_tls_registry + THREAD_THREADED_PID))
-    if (marked == I64{0} || marked != host_sys_getpid()) { return false }
-    jet_rt_coded_stop(rt_static_text("R0815"), trap_what_r0815_text())
-    true
+thread_foreign_mark: fn(tid: I64) {
+    pid: os_getpid_i64()
+    if (tid != pid) { thread_admit(pid) }
 }
 
 // Host callers MUST pair explicit attach with detach before thread exit.
@@ -247,6 +226,7 @@ thread_sole_process_refused: fn() -> Bool {
     // Explicit host attach and repeated attach use only live registry records.
     // Linux gettid is the lookup key; a copied/stale GS base is irrelevant.
     tid: thread_tid()
+    thread_foreign_mark(tid)
     thread_sole_check(tid)
     sync_thread_lock(thread_tls_registry)
     live: wrapping(thread_tls_registry + I64{64})
@@ -262,9 +242,6 @@ thread_sole_process_refused: fn() -> Bool {
         }
         at += I64{2}
     }
-    // A thread's first attach; the main thread's own (jet_rt_thread_init)
-    // records nothing.
-    thread_foreign_mark(tid)
     tcb: thread_new_tcb(tid)
     thread_register_tcb(tid, tcb)
     sync_thread_unlock(thread_tls_registry)
@@ -299,8 +276,8 @@ thread_unregister_tcb: fn(tcb: I64) {
 // detached zero word jet_rt_alloc_init installs. Repeating it is harmless:
 // the attach finds the thread's live block. The first call measures the
 // stack budget and arms the main thread's stack segments (StackSegment.jet).
-// runtime-init: 2 when thread_tls_registry,alloc_cache_linked
-#Export(c) jet_rt_thread_init: fn() {
+#[Export(c), Startup(2, if_linked: [thread_tls_registry, alloc_cache_linked])]
+priv jet_rt_thread_init: fn() {
     // Runtime-object .init_array priority follows allocator and host init.
     first: thread_tls_registry == I64{0}
     if first {
@@ -688,15 +665,24 @@ thread_stack_map: fn(bytes: I64) -> I64 {
 // thread_stack_map, and under a finite RLIMIT_AS (`space`) only while the
 // stack leaves THREAD_SPAWN_HEADROOM free: else -ENOMEM, nothing mapped.
 thread_stack_map_roomy: fn(bytes: I64, space: I64) -> I64 {
-    mapping: thread_stack_map(bytes)
-    if (mapping < I64{0} || space <= I64{0} || thread_room(THREAD_SPAWN_HEADROOM)) { return mapping }
-    alloc_unmap(mapping, bytes + THREAD_GUARD_BYTES)
-    I64{-12}
+    if (space <= I64{0}) { return thread_stack_map(bytes) }
+    // Cover the tentative stack too: a refused probe must give it back
+    // before a concurrent failed heap map retries. Only raw OS calls here.
+    gate: alloc_probe_gate()
+    alloc_lock(gate)
+    ^mapping: thread_stack_map(bytes)
+    if (mapping >= I64{0} && !thread_room(THREAD_SPAWN_HEADROOM)) {
+        alloc_unmap(mapping, bytes + THREAD_GUARD_BYTES)
+        mapping = I64{-12}
+    }
+    alloc_unlock(gate)
+    mapping
 }
 
 // Whether `bytes` of address space are free now: a PROT_NONE probe mapping,
 // unmapped at once.
 thread_room: fn(bytes: I64) -> Bool {
+    // Caller holds alloc_probe_gate.
     // A fresh private anonymous PROT_NONE mapping that nothing else reaches,
     // unmapped before the return.
     probe: os_map_untracked_i64(I64{0}, bytes, I64{0}, I64{34}, I64{-1}, I64{0})
@@ -752,7 +738,7 @@ thread_spawn_give: fn(start: I64) {
 // none fits, the result is -EAGAIN; when the heap has no room for the spawn's
 // records (thread_spawn_take), -ENOMEM.
 thread_spawn: fn(entry: I64, argument: I64) -> I64 {
-    thread_threaded_mark()
+    thread_admit(os_getpid_i64())
     sync_sole_end()
     thread_reap()
     space: thread_rlimit_soft(I64{9})
@@ -819,12 +805,11 @@ thread_spawn: fn(entry: I64, argument: I64) -> I64 {
 // pthread_self, the recursive mutexes' owner) and musl's libc.need_locks,
 // which pthread_create sets and malloc and stdio lock on. A raw clone gives
 // a thread neither.
-#Export(c) jet_rt_thread_libc: fn(create: I64, join: I64, detach: I64) {
-    #Raw("the startup hands these over once, before the init arrays and any other thread") {
-        thread_libc_create = create
-        thread_libc_join = join
-        thread_libc_detach = detach
-    }
+#[Export(c), Startup]
+priv jet_rt_thread_libc: fn(create: I64, join: I64, detach: I64) {
+    thread_libc_create = create
+    thread_libc_join = join
+    thread_libc_detach = detach
 }
 
 // A call of one of the functions jet_rt_thread_libc handed over: its result,
@@ -860,7 +845,15 @@ thread_libc_spawn: fn(start: I64, bytes: I64, space: I64) -> I64 {
     loop {
         sync_store(wrapping(start + I64{32}), size)
         status = I64{11}
-        if (space <= I64{0} || thread_room(size + THREAD_GUARD_BYTES + THREAD_SPAWN_HEADROOM)) {
+        ^room: true
+        if (space > I64{0}) {
+            gate: alloc_probe_gate()
+            alloc_lock(gate)
+            room = thread_room(size + THREAD_GUARD_BYTES + THREAD_SPAWN_HEADROOM)
+            alloc_unlock(gate)
+        }
+        // Never hold the probe gate across libc or the child's startup.
+        if room {
             status = thread_libc_call(thread_libc_create, wrapping(handle + I64{8}), rt_thread_entry_address(), start, size)
         }
         if (status != I64{11} || size <= THREAD_STACK_FLOOR) { break }

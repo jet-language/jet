@@ -1,8 +1,6 @@
-// A `#Policy(...)` line that ends at its closing parenthesis is a file-scoped
-// source policy. Its arguments become the module's policy declarations.
+// Projections of lexical policy markers once their site has been selected.
 use {
     jet_foundation.[
-        MARKER_POLICY,
         MARKER_RUNTIME,
         Marker,
         PolicyDeclaration,
@@ -24,56 +22,10 @@ use {
         ast_add_stmt_marked,
         MarkedKind,
         name_empty,
-]
-    jet_lexer.[
-        TOKEN_EOF,
-        TOKEN_HASH,
-        TOKEN_IDENT,
-        TOKEN_KW_USE,
-        TOKEN_LPAREN,
-        TOKEN_RPAREN,
-        TOKEN_SEMI,
     ]
 }
 
-parser_policy_file_decl_ahead: fn(state: ^JetParserState) -> Bool {
-    if parser_current_kind(^state) != TOKEN_HASH { return false }
-    name: parser_lookahead(^state, 1)
-    if name.kind != TOKEN_IDENT || parser_value(state, name) != MARKER_POLICY { return false }
-    if parser_kind_at(^state, 2) != TOKEN_LPAREN { return false }
-    ^offset: 2
-    ^depth: 0
-    loop parser_kind_at(^state, offset) != TOKEN_EOF {
-        kind: parser_kind_at(^state, offset)
-        if kind == TOKEN_LPAREN { depth += 1 }
-        if kind == TOKEN_RPAREN {
-            depth -= 1
-            if depth == 0 {
-                rparen: parser_lookahead(^state, offset)
-                after: parser_kind_at(^state, offset + 1)
-                if after == TOKEN_EOF { return true }
-                if after != TOKEN_SEMI { return false }
-                ^next_at: offset + 1
-                loop parser_kind_at(^state, next_at) == TOKEN_SEMI { next_at += 1 }
-                next_tok: parser_lookahead(^state, next_at)
-                if next_tok.kind == TOKEN_EOF || next_tok.kind == TOKEN_KW_USE { return true }
-                ^newlines: 0
-                ^pos: rparen.span.end
-                loop pos < next_tok.span.start {
-                    if parser_source_byte(state, pos) == 10 { newlines += 1 }
-                    pos += 1
-                }
-                if newlines >= 2 { return true }
-                return !parser_hash_leads_to_item(^state)
-            }
-        }
-        offset += 1
-    }
-    true
-}
-
-parser_parse_policy_file_decl: fn(state: ^JetParserState, program: ^Program) {
-    marker: parser_parse_marker(^state)
+parser_apply_file_policy: fn(state: ^JetParserState, program: ^Program, marker: Marker) {
     declarations: parser_policy_declarations_from_marker(^state, marker, PolicyScope.Module) ?? {
         parser_sync_top(^state)
         return

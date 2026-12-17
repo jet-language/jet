@@ -92,7 +92,7 @@ Fix: run jet test --measure src/payments.jet on the pinned profile to record the
 **Rule.** An `assert` or `assert_eq` failure inside the test harness is a
 caught assertion. That test records `failed`, later harness tests continue, and
 the final result has exit 1. `panic(...)`, bounds or key stops, and failed
-`#Pre` or `#Post` clauses are uncaught runtime stops. They retain E3001 or
+`#Requires` or `#Ensures` clauses are uncaught runtime stops. They retain E3001 or
 E3005, terminate that child with exit 70, mark declarations trapped in that
 child as skipped with `prior_runtime_panic`, and do not stop independent later
 members or budgets.
@@ -151,7 +151,7 @@ same facts. A second report schema would permit counts or diagnostics to drift.
 nullable payloads include:
 
 - property: `{effectiveSeed,caseIndex,generatedCases,shrinkTrace,source,toolchain}`;
-- contract: `{marker:Pre|Post,site,observation}`;
+- contract: `{marker:Requires|Ensures,site,observation}`;
 - budget: `{profile,kind,observations,baselineId,limit,actual,unit}`.
 
 Every evidence item carries `id`, `producer`, `kind`, `state`, `outcome`,
@@ -530,7 +530,7 @@ lowercase SHA-256 over length-framed UTF-8 components: target input hash,
 obligation kind, project-relative path, source span, and formula hash. The v1
 kinds are `fixed_index_bounds`, `call_precondition`, and
 `function_postcondition`. Claims cover fixed-list bounds, covered linear
-`#Pre` calls, and covered linear `#Post` returns. No solver option proves memory
+`#Requires` calls, and covered linear `#Ensures` returns. No solver option proves memory
 safety, effects, termination, concurrency, floating point, runtime I/O,
 sampled properties, or arbitrary Bool-returning functions.
 
@@ -612,7 +612,7 @@ diagnostic:
 ```text
 Error: Jet.SolverCounterexample: Solver found a counterexample to function postcondition `add_fee`
 Why: `cents = 1` and `result = 1` satisfy the precondition but make `result > cents` false
-Fix: Change `add_fee` so every return is greater than `cents`, or correct the `#Post` claim
+Fix: Change `add_fee` so every return is greater than `cents`, or correct the `#Ensures` claim
 ```
 
 The diagnostic requires its registry row, exact CLI and UI snapshots,
@@ -642,8 +642,8 @@ three hashes.
 
 ```jet
 # src/bad_fee.jet
-#Pre(cents > 0, "positive input")
-#Post(result > cents, "fee grows total")
+#Requires(cents > 0, "positive input")
+#Ensures(result > cents, "fee grows total")
 add_fee: fn(cents: Int) -> Int {
     return cents
 }
@@ -696,8 +696,8 @@ full JSON bytes, assert canonical duplicate-union output
 For E3005 projection, `jet prove` owns the structured diagnostic when the
 runtime stop is not already structured. It renders the `diagnostics.md` What,
 full source location, Why, and Fix verbatim; it does not paraphrase the runtime
-string. The contract explanation remains: `#Pre` is an argument claim checked
-at entry, `#Post` is a `result` claim checked before return, and a failed clause
+string. The contract explanation remains: `#Requires` is an argument claim checked
+at entry, `#Ensures` is a `result` claim checked before return, and a failed clause
 is checked in every build rather than a debug/release split.
 
 **Rule.** Repeated `--lens A --lens B` values form a set union; duplicates are

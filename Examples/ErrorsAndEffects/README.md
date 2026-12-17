@@ -8,9 +8,9 @@ Run a lesson from the repository root, for example `jet run Examples/ErrorsAndEf
 
 - [DeepChecksTree](Contracts/DeepChecksTree/) — Deep checks on loaded search trees: a valid snapshot passes its `#On(.Deep)` checks and a corrupt one fails them, and the checks run only where `--deep-checks` selects them, by package or function, at every optimize level.
 - [InlineContracts](Contracts/InlineContracts.jet) — Checked `#Inline` contracts.
-- [PostBreach](Contracts/PostBreach.jet) — A broken `#Post` stops in its function, the same on every tier.
-- [PreBreach](Contracts/PreBreach.jet) — A broken `#Pre` stops at the call, the same on every tier.
-- [PrePost](Contracts/PrePost.jet) — `#Pre`/`#Post` function contracts.
+- [PostBreach](Contracts/PostBreach.jet) — A broken `#Ensures` stops in its function, the same on every tier.
+- [PreBreach](Contracts/PreBreach.jet) — A broken `#Requires` stops at the call, the same on every tier.
+- [PrePost](Contracts/PrePost.jet) — `#Requires`/`#Ensures` function contracts.
 
 ## Debugging
 

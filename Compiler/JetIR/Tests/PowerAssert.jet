@@ -14,6 +14,7 @@ use {
         BodyMapEntry,
         BodyNode,
         BodyParameter,
+        BodyPlace,
         BodyRequireKind,
         BodyStrPart,
         BodyStructFieldValue,
@@ -28,6 +29,7 @@ use {
         StmtKind,
         Symbol,
         SymbolKind,
+        TBuiltinOp,
         TCLIBinding,
         TConstantDef,
         TDeclarationOwnership,
@@ -40,8 +42,10 @@ use {
         TFuncKind,
         TGenericParam,
         TImplDef,
+        TIndexKind,
         TLetTy,
         TLocal,
+        TNumericOp,
         TPanicLoc,
         TPanicLocal,
         TSerdeAttribute,
@@ -51,6 +55,7 @@ use {
         TTypeDefKind,
         TWebParamReconstruction,
         TYPE_ID_BOOL,
+        TYPE_ID_I64,
         TYPE_ID_INT,
         TYPE_ID_STRING,
         TYPE_ID_UNIT,
@@ -82,6 +87,7 @@ use {
         ir_opt_options,
         ir_optimize_module,
         ir_source_texts,
+        ir_verify_own_module,
         ir_x64_compile_module,
     ]
     jet_sema.[SemaCheckedForeignFunction]
@@ -388,6 +394,48 @@ priv pa_find_fn: fn(m: IRModule, key: String) -> Int? {
         if ir_name(m, f.key) == key { return Val(idx) }
     }
     None
+}
+
+#Test("verify_own_keeps_fresh_operands_until_their_last_stop_check") {
+    span: Span{start: 0, end: 1}
+    ^symbols: symbol_table()
+    ^decls: DeclTable{}
+    ^types: interner()
+    entry_key: "function:demo.run"
+    entry_sym: symbol_intern(^symbols, entry_key)
+    ^_: decl_table_add(^decls, Symbol{id: entry_sym, kind: SymbolKind.Function, name: "run", module_identity: module_none(), owner: None, span: span, ty: None, visibility: 0})
+    decl_table_index(^decls)
+    ^tree: body_tree_new()
+    list_ty: type_intern_syntax(^types, Type.List{element: Type.Int})
+    ^xs: pa_local("xs", list_ty, span)
+    xs.mutable = true
+    one: pa_node(^tree, NodeKind.IntLit{value: 1, width: None}, TYPE_ID_INT, span)
+    zero: pa_node(^tree, NodeKind.IntLit{value: 0, width: None}, TYPE_ID_INT, span)
+    sum: pa_node(^tree, NodeKind.Binary{op: BinOp.Add, overflow: false, line: 1, lhs: one, rhs: one}, TYPE_ID_INT, span)
+    init: pa_node(^tree, NodeKind.List{values: [Int]{sum}, trait_coercion: type_none()}, list_ty, span)
+    tree.stmts.push(StmtKind.Let{local: xs.copy(), let_ty: TLetTy.Inferred, init: init, span: span})
+    base: pa_node(^tree, NodeKind.Local{local: xs}, list_ty, span)
+    loc: TPanicLoc{file: "demo.jet", source_line: "", line: 1, column: 1, caret: 1, function: "run", locals: [TPanicLocal]{}}
+    place: pa_node(^tree, NodeKind.Index{base: base, index: zero, kind: TIndexKind.List, access: AccessConvention.Write, checked_call: None, location: loc}, TYPE_ID_INT, span)
+    tree.stmts.push(StmtKind.Assign{place: BodyPlace.Expr{value: place}, op: None, value: sum, line: 1, span: span})
+    push: pa_node(^tree, NodeKind.BuiltinMethod{receiver: base, operation: TBuiltinOp.Push, args: [Int]{sum}}, TYPE_ID_UNIT, span)
+    tree.stmts.push(StmtKind.ExprStmt{value: push, span: span})
+    narrow: pa_node(^tree, NodeKind.NumericMethod{receiver: sum, operation: TNumericOp.CheckedIntToFixed{host_kind: 3, line: 1}}, TYPE_ID_I64, span)
+    tree.stmts.push(StmtKind.ExprStmt{value: narrow, span: span})
+    word: pa_node(^tree, NodeKind.StrLit{parts: [BodyStrPart]{BodyStrPart.Literal{text: "x"}}}, TYPE_ID_STRING, span)
+    text: pa_node(^tree, NodeKind.Binary{op: BinOp.Add, overflow: false, line: 1, lhs: word, rhs: word}, TYPE_ID_STRING, span)
+    output: pa_node(^tree, NodeKind.Print{value: text}, TYPE_ID_UNIT, span)
+    tree.stmts.push(StmtKind.ExprStmt{value: output, span: span})
+    ^entry_fn: pa_fn_body("run", entry_key, [BodyParameter]{}, [Int]{0, 1, 2, 3, 4}, ^^tree)
+    entry_fn.ret = type_intern_syntax(^types, Type.Result{ok: Type.Named{name: "Unit"}, err: Type.String})
+    entry_fn.failure_carrier = TFailureCarrier.Result{success: TYPE_ID_UNIT, error: TYPE_ID_STRING}
+    sources: ir_source_texts([SourceFile{id: SourceFileID{value: U64{0}}, path: "demo.jet", source: "run\n"}])
+    built: ir_build_program([FnBody]{entry_fn}, decls, ^^symbols, ^^types, [TTypeDef]{}, [TImplDef]{}, ^^sources, [TConstantDef]{}, [SemaCheckedForeignFunction]{}, entry_key, pa_checks(), compiler_threads_single(), None)
+    assert_eq(built.failures.len(), 0)
+    ^m: built.program.move()
+    assert(m.stop_points, "the regression requires stop edges")
+    findings: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+    assert(findings.len() == 0, "ownership after lowering: {ir_lint_text(findings)}")
 }
 
 #Test("power_assert_compound_short_circuit_compiles_o0_o1_o2_with_zero_passing_formatting") {

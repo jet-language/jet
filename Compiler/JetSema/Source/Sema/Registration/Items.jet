@@ -78,6 +78,7 @@ use {
         SymbolKeys,
         SymbolKind,
         SymbolTable,
+        TAppliedRuleCatalog,
         TCompilerBuiltin,
         TGenericParam,
         TYPE_ID_INT,
@@ -1839,11 +1840,16 @@ sema_registration_callable_abi_for_func: fn(ast_names: NameTable, func: Func, ta
 }
 
 sema_registration_callable_abi_for_extern: fn(ast_names: NameTable, function: ExternFn) -> SemaRegistrationCallableABI {
+    managed: function.params.len() == 1 && !function.params[0].variadic && (
+        (function.callback_transport == Val("managed") && function.return_type == Val(Type.Named{name: "FfiCallbackRegistration"}) && function.params[0].convention == AccessConvention.Read) ||
+        function.callback_transport == Val("managed-close") ||
+        (function.callback_transport == Val("emit-task") && function.params[0].convention == AccessConvention.Read)
+    )
     SemaRegistrationCallableABI{
         is_extern: true,
         is_c_abi: true,
         c_abi_name: if function.abi == .Val(abi) { Val(ast_name_text(ast_names, abi.name)) } else { None },
-        callback_transport: if function.generated { function.callback_transport.copy() } else { None },
+        callback_transport: if function.generated || managed { function.callback_transport.copy() } else { None },
         callback_plan_digest: function.callback_plan_digest.copy(),
         callback_identity: function.callback_identity.copy(),
         foreign_effect_root: function.effect_root.copy(),
@@ -6716,6 +6722,8 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
     if !module_is_none(entry_module_identity) && sema_registration_module_index(graph, entry_module_identity) == None {
         graph.diagnostics.push(sema_error_optional("E0003", None, "the declaration graph entry is not loaded", "the entry identity must name one prepared module", "include the entry module in the loader's module inputs"))
     }
+    ^canonical_markers: false
+    ^applied_opt: TAppliedRuleCatalog?{None}
     canonical_effect_index: sema_registration_module_index(graph, canonical_effect_module_identity)
     if canonical_effect_index == {
         .Val(effect_module_index) -> {
@@ -6724,22 +6732,15 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
                 graph.internal_problem = Val("the canonical Prelude effect module identity does not match its pinned source owner")
                 graph.complete = false
             }
-            ^effect_declaration_count: 0
-            loop item in graph.modules[effect_module_index].program.items {
-                if item == {
-                    .Struct(definition) -> {
-                        if definition.effect_impl == .Val(effect_impl) { effect_declaration_count += effect_impl.decls.len() }
-                    }
-                    .Enum(definition) -> {
-                        if definition.effect_impl == .Val(effect_impl) { effect_declaration_count += effect_impl.decls.len() }
-                    }
-                    .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
-                }
-            }
-            if effect_declaration_count == 0 {
+            // Only this module supplies the marker vocabulary. Validate it and
+            // select the catalog from the same top-level role rows.
+            roles: sema_role_index_build(graph.interner.names, graph.modules[effect_module_index].program.items, include_modules: false)
+            if !sema_role_index_has_effects(roles) {
                 graph.internal_problem = Val("the canonical Prelude effect source has no declarations")
                 graph.complete = false
             }
+            canonical_markers = sema_marker_module_effect_roots_are_canonical(roles)
+            applied_opt = if canonical_markers { SEMA_PRELUDE_APPLIED_CATALOG } else { sema_marker_module_custom_applied_catalog(roles) }
         }
         .None -> {
             graph.internal_problem = Val("the canonical Prelude effect declaration module is missing from the registration graph")
@@ -6755,8 +6756,6 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
     // does not depend on the invalid marker, without unbound-import cascades.
     ^marker_diagnostics: [Diagnostic]?{None}
     ^package_markers: [Marker]?{None}
-    canonical_markers: sema_marker_module_effect_roots_are_canonical(graph)
-    applied_opt: if canonical_markers { SEMA_PRELUDE_APPLIED_CATALOG } else { sema_marker_module_applied_catalog(graph) }
     if applied_opt == .Val(applied) {
         // A `#Rename` format label is any `impl Format` name the graph
         // declares, a package's beside Core's.

@@ -1,22 +1,20 @@
-// core.collections.iter — lazy adapters that combine several sources, one
-// item per pull.
+// core.collections.iter — lazy adapters, cursors and numeric reductions.
 //
-// Every adapter is a `-> Stream<T>` generator: nothing runs until the first
-// pull, each pull runs only the work its item needs, and a consumer that
-// stops early (`break`, or `take`) stops every source pull after it. A one-shot
+// Generators and concrete `Iterator` cursors both pull on demand. A consumer
+// that stops early (`break` or `take`) stops further pulls. A one-shot
 // source is an `Iter<T>` the adapter takes over (`xs.lazy()`, `map.keys()`, a
 // pipeline of Iter adapters); a source the adapter must read more than once is
 // a list `[T]`. A spent `Iter<T>` (one whose `next` answered `None`) is never
 // pulled again.
 //
-// Buffering is bounded by the contract, never by the input length: sorted
+// Multi-source adapters buffer only what their contracts require. Sorted
 // merges keep one frontier item per source plus a copy of the item just
 // handed out, interleave keeps no items, `cartesian` keeps the current left
 // item and `cartesian_all` one index per dimension, and the keyed operations
 // keep only the distinct keys their rule names. `chunk_by` keeps one pulled
 // item and its key.
 //
-// `chunk_by` is the one operation that hands out no stream: each run of equal
+// `chunk_by` returns runs rather than a stream: each run of equal
 // keys is a write view into the runs value, so a run must be finished (or
 // collected into an owned list) before the next run is asked for.
 //
@@ -1064,17 +1062,228 @@ PeekIter: struct<I: Iterator, I.Error == Never> {
     }
 }
 
-/// Pairs items from `left` and `right` until either iterator ends.
-ZipIter: struct<A: Iterator, B: Iterator, A.Error == Never, B.Error == Never> {
-    priv left: A,
-    priv right: B,
+// Drain before reducing: a later pull must run before any arithmetic trap.
+// Keep the fixed addition tree for floating sums, in the item's precision.
+priv iter_sum: fn<T: Numeric>(source: ^^Iter<T>) -> T {
+    values: source.to_list()
+    if T == {
+        Float -> values.sum()
+        F32 -> {
+            zero: F32{0.0}
+            ^lanes: [F32#8]{zero, zero, zero, zero, zero, zero, zero, zero}
+            loop (index, item) in values { lanes[index & 7] += item }
+            left: (lanes[0] + lanes[1]) + (lanes[2] + lanes[3])
+            right: (lanes[4] + lanes[5]) + (lanes[6] + lanes[7])
+            left + right
+        }
+        else -> {
+            ^sum: T.zero()
+            loop item in values { sum += item }
+            sum
+        }
+    }
+}
+
+priv iter_product: fn<T: Numeric>(source: ^^Iter<T>) -> T {
+    values: source.to_list()
+    ^product: T.one()
+    loop item in values { product = product * item }
+    product
+}
+
+// Average streams in pull order. Round the exact integer total only once,
+// before division. Starting at -0.0 keeps the sign of an all-negative-zero
+// stream without changing the empty result.
+priv iter_average: fn<T: Numeric>(source: ^^Iter<T>) -> Float {
+    ^it: source
+    ^count: 0
+    ^whole: 0
+    ^floating: Float{-0.0}
+    loop {
+        item: it.next() ?? break
+        if T == {
+            Float -> floating += item
+            F32 -> floating += Float.from_f32(item)
+            Int -> whole += item
+            I8 -> whole += Int{item}
+            I16 -> whole += Int{item}
+            I32 -> whole += Int{item}
+            I64 -> whole += Int{item}
+            U8 -> whole += Int{item}
+            U16 -> whole += Int{item}
+            U32 -> whole += Int{item}
+            U64 -> whole += Int{item}
+            else -> panic("average requires a built-in integer, Float or F32")
+        }
+        count += 1
+    }
+    if count == 0 { return Float{0.0} }
+    length: Float.from_int(count)
+    if T == {
+        Float -> floating / length
+        F32 -> floating / length
+        else -> Float.from_int(whole) / length
+    }
+}
+
+// A positional view of an erased Iter. Only a demand for the next output
+// consumes the gap before it. The erasure boundary borrows the source and
+// the single position word for progress and replay; the cursor owns both.
+priv IterSlice: struct<T> {
+    source: Iter<T>,
+    offset: Int,
+    stride: Int,
+    limit: Int,
+    emitted: I64,
+
+    impl Iterator {
+        Item: T,
+
+        next: fn(^self) -> T? {
+            if self.limit >= 0 && Int{self.emitted} >= self.limit { return None }
+            ^gap: if self.emitted == I64{0} { self.offset } else { self.stride - 1 }
+            loop gap > 0 {
+                if self.source.next() == None { return None }
+                gap -= 1
+            }
+            item: self.source.next() ?? return None
+            // An unbounded view only distinguishes the first pull. Even a
+            // non-terminating input never overflows the position word.
+            if self.limit >= 0 { self.emitted += I64{1} } else { self.emitted = I64{1} }
+            Val(item)
+        }
+    }
+}
+
+priv take_source: fn<T>(source: ^^Iter<T>, count: Int) -> IterSlice<T> {
+    IterSlice<T>{source: source, offset: 0, stride: 1, limit: count, emitted: I64{0}}
+}
+
+priv skip_source: fn<T>(source: ^^Iter<T>, count: Int) -> IterSlice<T> {
+    IterSlice<T>{source: source, offset: count, stride: 1, limit: -1, emitted: I64{0}}
+}
+
+priv step_by_source: fn<T>(source: ^^Iter<T>, step: Int) -> IterSlice<T> {
+    IterSlice<T>{source: source, offset: 0, stride: step, limit: -1, emitted: I64{0}}
+}
+
+// The same positional view as a slice, with a one-to-one extent. Replay
+// resets the counter in place; even a partially read input starts at zero.
+priv IndexedSource: struct<T> {
+    source: Iter<T>,
+    offset: Int,
+    stride: Int,
+    limit: Int,
+    emitted: I64,
+
+    impl Iterator {
+        Item: {idx: Int, item: T},
+
+        next: fn(^self) -> {idx: Int, item: T}? {
+            item: self.source.next() ?? return None
+            at: Int{self.emitted}
+            self.emitted += I64{1}
+            Val({idx: at, item: item})
+        }
+    }
+}
+
+priv indexed_source: fn<T>(source: ^^Iter<T>) -> IndexedSource<T> {
+    IndexedSource<T>{source: source, offset: 0, stride: 1, limit: -1, emitted: I64{0}}
+}
+
+#Test("indexed restarts the output position with each replay of a slice") {
+    ^labels: [String]{}
+    loop pair in ["a", "b", "c"].skip(1).indexed().cycle().take(5) {
+        labels.push("{pair.idx}{pair.item}")
+    }
+    assert_eq(labels, ["0b", "1c", "0b", "1c", "0b"])
+}
+
+// The built-in spellings accept erased Iter columns (including lazy lists).
+// Keep them erased only at the boundary; the whole pair tree is one cursor.
+priv ZipSource: struct<T> {
+    source: Iter<T>,
+
+    impl Iterator {
+        Item: T,
+
+        next: fn(^self) -> T? { self.source.next() }
+    }
+}
+
+priv zip_source: fn<T>(source: ^^Iter<T>) -> ZipSource<T> {
+    ZipSource<T>{source: source}
+}
+
+// A padded pair ends exactly when both sources end. One missing side in a
+// yielded pair is therefore a strict mismatch, reported at the caller's site.
+priv ZipStrictIter: struct<A: Iterator, B: Iterator, A.Error == Never, B.Error == Never> {
+    pairs: ZipPadNoneIter<A, B>,
+    mismatch: fn(),
 
     impl Iterator {
         Item: {a: A.Item, b: B.Item},
 
         next: fn(^self) -> {a: A.Item, b: B.Item}? {
-            a: self.left.next() ?? return None
-            b: self.right.next() ?? return None
+            pair: self.pairs.next() ?? return None
+            a: pair.a ?? {
+                _: (self.mismatch)()
+                return None
+            }
+            b: pair.b ?? {
+                _: (self.mismatch)()
+                return None
+            }
+            Val({a: a, b: b})
+        }
+    }
+}
+
+priv zip_strict_iter: fn<A: Iterator, B: Iterator, A.Error == Never, B.Error == Never>(left: ^^A, right: ^^B, mismatch: ^^fn()) -> ZipStrictIter<A, B> {
+    ZipStrictIter<A, B>{pairs: zip_pad_none_iter(^^left, ^^right), mismatch: mismatch}
+}
+
+// Keep the fill expression's value once for the whole row, even when a
+// common fill is itself a tuple. Project only when a pull produced a row.
+priv ZipFilledIter: struct<I: Iterator, F, Out, I.Error == Never> {
+    inner: I,
+    fill: F,
+    project: fn(I.Item, F) -> Out,
+
+    impl Iterator {
+        Item: Out,
+
+        next: fn(^self) -> Out? {
+            pair: self.inner.next() ?? return None
+            Val((self.project)(pair, self.fill))
+        }
+    }
+}
+
+priv zip_filled_iter: fn<I: Iterator, F, Out, I.Error == Never>(inner: ^^I, fill: F, project: ^^fn(I.Item, F) -> Out) -> ZipFilledIter<I, F, Out> {
+    ZipFilledIter<I, F, Out>{inner: inner, fill: fill.copy(), project: project}
+}
+
+/// Pairs items from `left` and `right` until either iterator ends.
+ZipIter: struct<A: Iterator, B: Iterator, A.Error == Never, B.Error == Never> {
+    priv left: A,
+    priv right: B,
+    priv done: Bool,
+
+    impl Iterator {
+        Item: {a: A.Item, b: B.Item},
+
+        next: fn(^self) -> {a: A.Item, b: B.Item}? {
+            if self.done { return None }
+            a: self.left.next() ?? {
+                self.done = true
+                return None
+            }
+            b: self.right.next() ?? {
+                self.done = true
+                return None
+            }
             Val({a: a, b: b})
         }
     }
@@ -1197,7 +1406,7 @@ peek_iter: fn<I: Iterator, I.Error == Never>(inner: ^^I) -> PeekIter<I> {
 
 /// Builds a monomorphized `ZipIter` stopping at the shorter of `left` and `right`.
 zip_iter: fn<A: Iterator, B: Iterator, A.Error == Never, B.Error == Never>(left: ^^A, right: ^^B) -> ZipIter<A, B> {
-    ZipIter<A, B>{left: left, right: right}
+    ZipIter<A, B>{left: left, right: right, done: false}
 }
 
 /// Builds a monomorphized `ZipPadIter` padding the shorter side via `fill_a` / `fill_b`.
@@ -1341,6 +1550,12 @@ priv IterRangeStub: struct {
     assert_eq(padded_none.len(), 2)
     assert(padded_none[0].a == Val(1) && padded_none[0].b == Val(5))
     assert(padded_none[1].a == None && padded_none[1].b == Val(6))
+
+    ^walked: [Int]{}
+    loop row in zip_iter(take_iter(IterRangeStub{cur: 1, end: 5}, 2), IterRangeStub{cur: 10, end: 14}) {
+        walked.push(row.a + row.b)
+    }
+    assert_eq(walked, [Int]{11, 13})
 
     ^pk: peek_iter(IterRangeStub{cur: 7, end: 9})
     assert(pk.peek() == Val(7))

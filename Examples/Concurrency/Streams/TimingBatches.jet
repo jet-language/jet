@@ -1,0 +1,101 @@
+// Processing time bounds an open batch. Event timestamps are payload,
+// and a source that isn't ready doesn't start a batch or emit empty ones.
+package: {
+    name: "timing_batches"
+    authority: { allow: [IO, Time] }
+}
+
+use tasks: core.tasks
+use time: core.time
+
+EventRow: struct {
+    tag: String,
+    event_ms: Int,
+}
+
+mark_closed: fn(flag: Shared<Bool>) {
+    ^guard: flag.guard_edit()
+    guard.value = true
+}
+
+events: fn(closed: Shared<Bool>) -> Stream<EventRow> {
+    #Defer { mark_closed(closed) }
+    emit(EventRow{tag: "a", event_ms: 9000})
+    emit(EventRow{tag: "b", event_ms: 10})
+    emit(EventRow{tag: "c", event_ms: 5000})
+}
+
+paced: fn(gate: Receiver<Int>) -> Stream<Int> {
+    time.sleep(25ms)
+    emit(1)
+    // Only the timer can release the first partial batch.
+    _: gate.receive() !! return
+    emit(2)
+}
+
+partial: fn(started: Sender<Int>, hold: Receiver<Int>, closed: Shared<Bool>) -> Stream<Int> {
+    #Defer { mark_closed(closed) }
+    emit(1)
+    started.send(1) !! return
+    _: hold.receive() !! return
+    panic("batch-source-failed")
+}
+
+run: fn() {
+    closed: Shared{false}
+    ^seen: [String]{}
+    loop batch in events(closed.copy()) |> tasks.batches(<>, size: 2, every: 60s) {
+        ^parts: [String]{}
+        loop event in batch { parts.push("{event.tag}@{event.event_ms}") }
+        seen.push("[{parts.join(", ")}]")
+    }
+    print("count and end: {seen.join(" | ")}")
+    print("upstream closed after trailing partial: {closed.guard_read().value}")
+
+    {sender: release, receiver: gate}: channel<Int>(1)
+    ^timed: [[Int]]{}
+    loop batch in paced(gate) |> tasks.batches(<>, size: 3, every: 5ms) {
+        timed.push(^^batch)
+        if timed.len() == 1 { release.send(1) !! panic("gate closed") }
+    }
+    print("idle then timeout: {timed}")
+
+    // The second pull signals that a partial batch is already buffered.
+    // Cancellation must not deliver it or leave a timer or producer running.
+    {sender: started, receiver: entered}: channel<Int>(1)
+    hold: channel<Int>(1)
+    canceled: Shared{false}
+    delivered: Shared{false}
+    consumer: #Task {
+        loop _ in partial(started, hold.receiver, canceled.copy()) |> tasks.batches(<>, size: 2, every: 60s) {
+            mark_closed(delivered)
+        }
+        0
+    }
+    _: entered.receive() !! panic("second pull never started")
+    consumer.cancel()
+    if consumer.join() == {
+        .Err(.Canceled) -> {}
+        .Err(_) -> panic("unexpected failure")
+        .Ok(_) -> panic("missing cancellation")
+    }
+    print("cancel partial: delivered={delivered.guard_read().value} closed={canceled.guard_read().value}")
+    hold.sender.close()
+
+    signal: channel<Int>(1)
+    go: channel<Int>(1)
+    failed: Shared{false}
+    go.sender.send(1) !! panic("gate closed")
+    reader: #Task {
+        loop _ in partial(signal.sender, go.receiver, failed.copy()) |> tasks.batches(<>, size: 2, every: 60s) {
+            panic("unexpected partial batch")
+        }
+        0
+    }
+    propagated: if reader.join() == {
+        .Err(.Panicked(reason)) -> reason.contains("batch-source-failed")
+        .Err(_) -> false
+        .Ok(_) -> false
+    }
+    print("error partial: propagated={propagated} closed={failed.guard_read().value}")
+}

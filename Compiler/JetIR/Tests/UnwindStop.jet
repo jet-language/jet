@@ -1,0 +1,85 @@
+use {
+    jet_foundation.[
+        NodeKind,
+        Span,
+        StmtKind,
+        TYPE_ID_INT,
+        checked_generated_local,
+        compiler_threads_single
+    ]
+    jet_ir.[
+        IRBuilder,
+        IROp,
+        IRTxFrame,
+        IRTxSnapshot,
+        ir_builder_new,
+        ir_function_new,
+        ir_module_new,
+        ir_name_at,
+        ir_node,
+        ir_program_standalone,
+        ir_return_fallthrough,
+        ir_runtime,
+        ir_stmt_node,
+        ir_stmts,
+        ir_verify_own_module,
+        ir_word_row
+    ]
+}
+
+priv unwind_range: fn(b: ^IRBuilder, name: String, zero: Int, one: Int, body: Int, span: Span) -> Int {
+    counter: checked_generated_local(name, span, TYPE_ID_INT)
+    ir_stmt_node(^b, StmtKind.ForRange{
+        label: None, local: counter, start: zero, end: one, step: None, exclusive: true,
+        body: [Int]{body}, vectorization: None, span: span,
+    })
+}
+
+#Test("a stop at frame leave drops only counters outside the unwound scope") {
+    loop scoped in ([Bool]{false, true}) {
+        ^m: ir_module_new()
+        m.stop_points = true
+        p: ir_program_standalone()
+        ^b: ir_builder_new(ir_function_new(^m, "probe", "test:unwind.probe", "", "unwind.jet", 1))
+        if !scoped {
+            word: ir_word_row(^m)
+            frame: ir_runtime(^m, ^b, "jet_rt_sentry_frame_enter", [Int]{}, word)
+            b.transactions.push(IRTxFrame{stm: -1, snapshots: [IRTxSnapshot]{}, loops: 0, shield: false, deadline: -1, sentry_frame: frame})
+        }
+        span: Span{start: 0, end: 0}
+        zero: ir_node(^m, p, ^b, TYPE_ID_INT, NodeKind.IntLit{value: 0, width: None}, span)
+        one: ir_node(^m, p, ^b, TYPE_ID_INT, NodeKind.IntLit{value: 1, width: None}, span)
+        give: ir_stmt_node(^b, StmtKind.Return{value: None, span: span})
+        inner: unwind_range(^b, "inner", zero, one, give, span)
+        body: if scoped {
+            shield: ir_stmt_node(^b, StmtKind.Shield{body: [Int]{inner}, span: span})
+            unwind_range(^b, "outer", zero, one, shield, span)
+        } else { inner }
+        ir_stmts(^m, p, ^b, [Int]{body})
+        ir_return_fallthrough(^m, p, ^b)
+        assert_eq(b.failures.len(), 0)
+        assert_eq(b.error, "")
+
+        // A loop-turn stop also leaves the frame, but without a nested poll.
+        // The first polled leave is the explicit return from the inner loop.
+        leave: if scoped { "jet_rt_session_shield_leave" } else { "jet_rt_sentry_frame_leave" }
+        ^found: false
+        loop at in 0..<b.f.op.len() {
+            if b.f.op[at] != .CallRuntime || ir_name_at(m, b.f.a[at]) != leave || b.f.op[at + 1] != .Call { skip }
+            assert(b.f.op[at + 2] == .If)
+            ^drops: 0
+            loop i in at + 3..<b.f.c[at + 2] {
+                if b.f.op[i] != .Drop { skip }
+                assert_eq(ir_name_at(m, b.f.slot_name[b.f.a[i]]), "outer")
+                drops += 1
+            }
+            assert_eq(drops, if scoped { 1 } else { 0 })
+            found = true
+            break
+        }
+        assert(found)
+        m.functions.push(b.f.move())
+        findings: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+        assert_eq(findings.len(), 0)
+    }
+}

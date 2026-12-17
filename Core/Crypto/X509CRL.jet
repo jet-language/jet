@@ -84,6 +84,18 @@ priv x509_crl_at_time: fn(data: [U8], p: Int, end: Int) -> Bool {
     tag_id == asn1.ASN1_UTC_TIME || tag_id == asn1.ASN1_GENERALIZED_TIME
 }
 
+// Both CRL and entry extensions use the same Extension grammar. No
+// extension semantics are implemented here, so a critical one cannot
+// safely be ignored (RFC 5280 sections 5.2 and 5.3).
+priv x509_crl_extensions: fn(data: [U8], p: ^Int, end: Int) x509.X509Error! {
+    if p == end { return Err(.InvalidExtensions(None)) }
+    loop p < end {
+        ext: x509.x509_get_extension(data, ^p, end)!
+        if ext.critical || ext.oid.len == 0 { return Err(.InvalidExtensions(None)) }
+        p = ext.end
+    }
+}
+
 /// The revokedCertificates SEQUENCE at the cursor, if it is there:
 ///   SEQUENCE OF SEQUENCE { userCertificate CertificateSerialNumber,
 ///                          revocationDate Time,
@@ -105,7 +117,7 @@ priv x509_crl_get_entries: fn(data: [U8], p: ^Int, end: Int, version: Int) -> [X
             if version < 2 { return Err(.InvalidExtensions(None)) }
             len_ext: asn1.get_tag(data, ^p, entry_end, X509CRL_SEQUENCE) !! return Err(.InvalidExtensions(Val(err)))
             ext = asn1.ASN1Buf{tag_id: X509CRL_SEQUENCE, p: p, len: len_ext}
-            p += len_ext
+            x509_crl_extensions(data, ^p, ext.p + ext.len)!
         }
         if p != entry_end { return Err(.InvalidFormat(Val(.LengthMismatch))) }
         entries.push(X509CrlEntry{raw: asn1.ASN1Buf{tag_id: X509CRL_SEQUENCE, p: start, len: entry_end - start}, serial: serial, revocation_date: date, entry_ext: ext})
@@ -155,7 +167,7 @@ x509_crl_parse_der_core: fn(data: [U8]) -> X509Crl x509.X509Error! {
         if crl.version < 2 { return Err(.InvalidExtensions(None)) }
         crl.crl_ext = x509.x509_get_ext(data, ^p, tbs_end, 0)!
         if crl.crl_ext.p < 0 { return Err(.InvalidExtensions(Val(.UnexpectedTag))) }
-        p = crl.crl_ext.p + crl.crl_ext.len
+        x509_crl_extensions(data, ^p, crl.crl_ext.p + crl.crl_ext.len)!
     }
     if p != tbs_end { return Err(.InvalidFormat(Val(.LengthMismatch))) }
     outer: x509.x509_get_alg(data, ^p, end)!

@@ -1,0 +1,113 @@
+use {
+    jet_foundation.[ModuleID, NameTable, Program, RuleSite, Span, ast_name_text, module_intern, module_table]
+    jet_parser.[parse_generated_source]
+    jet_sema.[
+        SemaRegistrationForeignHandleFacts,
+        SemaRegistrationImportEdge,
+        SemaRegistrationModuleInput,
+        SemaSourceOrigin,
+        SemaSourceSegment,
+        sema_marker_module_bind_program,
+        sema_marker_module_bindings,
+        sema_marker_rules_applications,
+    ]
+}
+
+priv marker_file_bound: fn(source: String) -> {names: NameTable, program: Program, identity: ModuleID} {
+    parsed: parse_generated_source(source.bytes())
+    assert(parsed.diagnostics.len() == 0)
+    ^table: module_table()
+    identity: module_intern(^table, "user/main")
+    segment: SemaSourceSegment{generated: Span{start: 0, end: source.len()}, source_file: "user/main.jet", source_start: 0, line_starts: [Int]{0}, origin: SemaSourceOrigin.Snapshot}
+    input: SemaRegistrationModuleInput{package_identity: "source-root:user", module_identity: identity, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "user/main.jet", source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: parsed.program.move(), foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source}
+    ^inputs: [SemaRegistrationModuleInput]{input}
+    bindings: sema_marker_module_bindings(parsed.names, inputs, [SemaRegistrationImportEdge]{}, inputs[0])
+    sema_marker_module_bind_program(parsed.names, ^inputs[0].program, bindings)
+    {names: parsed.names.move(), program: inputs[0].program.move(), identity: identity}
+}
+
+#Test("marker binding resolves each top-level prefix once from its declaring sites") {
+    source: `FileNote: struct { impl Marker { sites: [.File] } }
+Either: struct { impl Marker { sites: [.File, .Function] } }
+OnlyFunction: struct { impl Marker { sites: [.Function] } }
+#[FileNote, Either]
+first: fn() {}
+#Either
+second: fn() {}
+#[FileNote, OnlyFunction]
+third: fn() {}
+inner: module {
+    #FileNote
+    nested: fn() {}
+}
+`
+    bound: marker_file_bound(source)
+    applications: sema_marker_rules_applications(bound.names, bound.program)
+    // The dual-site marker stays on second. The incompatible list stays
+    // intact on third for the site diagnostic; nested never names the file.
+    expected: [String]{"FileNote", "Either", "Either", "FileNote", "OnlyFunction", "FileNote"}
+    assert(applications.len() == expected.len())
+    loop (index, application) in applications {
+        assert(ast_name_text(bound.names, application.marker.name) == expected[index])
+        assert(application.marker.declaration_module == Val(bound.identity))
+        if index < 2 {
+            assert(application.site == Val(RuleSite.File) && application.target == None)
+        } else {
+            assert(application.site == Val(RuleSite.Function) && application.target != None)
+        }
+    }
+    assert(applications[2].target != applications[3].target)
+    assert(applications[3].target == applications[4].target)
+    assert(applications[4].target != applications[5].target)
+}
+
+#Test("binding keeps provider requests but not ordinary type or promoted file markers") {
+    bound: marker_file_bound(
+        `FileNote: struct { impl Marker { sites: [.File] } }
+Rename: struct { impl Marker { sites: [.Type] } }
+Codable: struct { impl Marker { sites: [.Type] } }
+Summary: trait { describe: fn(self) -> String }
+impl Summary.Derive {
+    expand: fn(target: Target) {}
+}
+#FileNote
+Point: struct { x: Int }
+#[Rename, Summary, Codable, Debug]
+State: enum { Ready, Done }
+`,
+    )
+    assert(bound.program.rule_facts.len() == 1)
+    assert(bound.program.rule_facts[0].site == Val(RuleSite.File))
+    assert(ast_name_text(bound.names, bound.program.rule_facts[0].marker.name) == "FileNote")
+    bound.program.items[5] == .Struct(point) ?? panic("file prefix before struct")
+    assert(point.type_markers.is_empty() && point.derives.is_empty())
+    bound.program.items[6] == .Enum(state) ?? panic("marked enum")
+    assert(state.type_markers.len() == 4)
+    assert(state.serde_markers.is_empty())
+    assert(state.derives.len() == 2)
+    assert(ast_name_text(bound.names, state.derives[0].name) == "Summary")
+    assert(ast_name_text(bound.names, state.derives[1].name) == "Debug")
+}
+
+#Test("shared enum fields bind by declaration and keep their own field targets before cases") {
+    source: `Label: struct { text: String, impl Marker { sites: [.Field, .Variant] } }
+Event: enum {
+    #Label("first") at: Int,
+    #Label("second") priv origin: String{"ui"},
+    #Label("third") Click,
+    Ping,
+}
+`
+    bound: marker_file_bound(source)
+    bound.program.items[0] == .Struct(label) ?? panic("marker declaration")
+    bound.program.items[1] == .Enum(event) ?? panic("marked enum")
+    applications: sema_marker_rules_applications(bound.names, bound.program)
+    assert(applications.len() == 3)
+    loop application in applications {
+        assert(application.marker.declaration_module == Val(bound.identity))
+        assert(application.marker.declaration_span == Val(label.name_span))
+    }
+    assert(applications[0].site == Val(RuleSite.Field) && applications[0].target == Val(event.fields[0].name_span))
+    assert(applications[1].site == Val(RuleSite.Field) && applications[1].target == Val(event.fields[1].name_span))
+    assert(applications[2].site == Val(RuleSite.Variant) && applications[2].target == Val(event.variants[0].name_span))
+}

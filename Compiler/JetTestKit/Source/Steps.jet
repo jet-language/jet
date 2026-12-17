@@ -3,6 +3,7 @@ use {
     process: core.process
     sys: core.sys
     time: core.time
+    jet_environment_names.[ENV_JET_NATIVE_TEST_RECORDS_PATH]
     jet_foundation.[COMMENT_PREFIX]
 }
 
@@ -1050,21 +1051,23 @@ kit_steps_step_environment: fn(step: KitStep, env: KitEnv, work: String, scratch
     result
 }
 
-kit_steps_invoke_step: fn(step: KitStep, env: KitEnv, work: String, scratch: String, snapshots: String, fixture: String, built: String, overlay: [KitEnvVar]) -> KitRun {
+kit_steps_invoke_step: fn(step: KitStep, env: KitEnv, work: String, scratch: String, snapshots: String, fixture: String, built: String, overlay: [KitEnvVar], built_checked: Bool) -> KitRun {
     if step.action == "copy" || step.action == "remove" || step.action == "concat" || step.action == "write" {
         return kit_steps_file_action(step, env, work, scratch, built, snapshots)
     }
-    prepared: kit_steps_prepare(step, env, work, scratch, snapshots, fixture, built, overlay) !! return kit_exec_failed("{err:Debug}")
-    if step.terminal == {
+    prepared: kit_steps_prepare(step, env, work, scratch, snapshots, fixture, built, overlay, built_checked) !! return kit_exec_failed("{err:Debug}")
+    ^result: if step.terminal == {
         .Val(terminal) -> kit_exec_invoke_terminal(prepared.env, prepared.argv, prepared.cwd, scratch, prepared.stdin, prepared.overlay, terminal)
         .None -> kit_exec_invoke_with_env(prepared.env, prepared.argv, prepared.cwd, scratch, prepared.stdin, prepared.overlay)
     }
+    result.built_checked = prepared.built_checked
+    kit_steps_check_witness(result, prepared.witness)
 }
 
-kit_steps_prepare: fn(step: KitStep, env: KitEnv, work: String, scratch: String, snapshots: String, fixture: String, built: String, overlay: [KitEnvVar]) -> KitProcessInput Err! {
+kit_steps_prepare: fn(step: KitStep, env: KitEnv, work: String, scratch: String, snapshots: String, fixture: String, built: String, overlay: [KitEnvVar], built_checked: Bool) -> KitProcessInput Err! {
     files.create_dir_all(files.join(scratch, "tmp")) !! return Err("create child temp directory: {err:Debug}")
     policy: kit_steps_policy(step, env) ?? return Err("time limit outside Duration range")
-    environment: kit_steps_step_environment(step, policy, work, scratch, built, overlay)
+    ^environment: kit_steps_step_environment(step, policy, work, scratch, built, overlay)
     ^argv: [String]{}
     loop argument in step.argv {
         expanded: kit_steps_expand(argument, env, work, scratch, built)
@@ -1087,11 +1090,20 @@ kit_steps_prepare: fn(step: KitStep, env: KitEnv, work: String, scratch: String,
     stdin: if step.stdin == "" || step.stdin == "null" { [U8]{} } else { files.read_bytes(kit_steps_snapshot_path(snapshots, fixture, step.stdin)) !! return Err("stdin snapshot: {err:Debug}") }
     cwd: if step.cwd == "" { work.copy() } else { kit_steps_work_path(step.cwd, env, work, scratch, built) ?? return Err("cwd escapes work directory") }
     argv = kit_steps_with_checked_alloc(argv, cwd, policy)
+    checking_build: kit_steps_checked_command(argv, env.jet, "build")
+    checking_run: kit_steps_checked_command(argv, env.jet, "run") || (built_checked && built != "" && argv[0] == built)
+    ^witness: ""
+    if checking_run {
+        // Each child gets its own record, including overlapping sessions.
+        witness = files.join(scratch, "child-{process.current_pid()}-{time.unix_ns()}.alloc")
+        if files.exists(witness) { return Err("checked allocation witness already exists") }
+        environment.push(KitEnvVar{name: ENV_JET_NATIVE_TEST_RECORDS_PATH, value: Val(witness.copy())})
+    }
     if step.isolate == "no-nix" {
         bootstrap: if step.action == "spawn" { files.join(scratch, "child-{step.label}") } else { scratch.copy() }
         argv = kit_no_nix_argv(policy, argv, bootstrap, step.isolate_network) !! return Err("{err:Debug}")
     }
-    Ok(KitProcessInput{argv: argv, cwd: cwd, stdin: stdin, env: policy, overlay: environment})
+    Ok(KitProcessInput{argv: argv, cwd: cwd, stdin: stdin, env: policy, overlay: environment, witness: witness, built_checked: checking_build})
 }
 
 // Whether a `.jet` file declares `#Target(Web)`.
@@ -1829,7 +1841,7 @@ kit_steps_invoke: fn(step: KitStep, index: Int, context: KitStepCtx, previous: K
     }
     policy: kit_steps_policy(step, context.env) ?? return kit_steps_action_error(state, "invalid process policy")
     overlay: kit_steps_environment(context.plan, policy, context.work, context.scratch, state.built)
-    state.last = kit_steps_invoke_step(step, context.env, context.work, context.scratch, context.snapshots, context.plan.fixture, state.built, overlay)
+    state.last = kit_steps_invoke_step(step, context.env, context.work, context.scratch, context.snapshots, context.plan.fixture, state.built, overlay, state.built_checked)
     if step.argv.len() > 1 && step.argv[0] == "jet" && step.argv[1] == "build" && !kit_steps_help_request(step) && !kit_steps_library_build(step) && !kit_steps_verify_build(step) && state.last.code == 0 && kit_exec_process_failure(state.last) == None {
         ^cwd: if step.cwd == "" { context.work.copy() } else { files.join(context.work, kit_steps_expand(step.cwd, context.env, context.work, context.scratch, state.built)) }
         // `jet build -p NAME` builds the workspace member named NAME, whose
@@ -1860,6 +1872,7 @@ kit_steps_invoke: fn(step: KitStep, index: Int, context: KitStepCtx, previous: K
             state.built = files.join(files.join(cwd, output), files.basename(state.built))
         }
         state.built_once = true
+        state.built_checked = state.last.built_checked
         if !files.exists(state.built) && files.exists("{state.built}.elf") {
             state.built = "{state.built}.elf"
         }

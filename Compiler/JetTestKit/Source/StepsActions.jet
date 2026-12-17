@@ -160,7 +160,7 @@ kit_steps_action: fn(step: KitStep, context: KitStepCtx, previous: KitStepState)
     if step.action == "spawn" {
         policy: kit_steps_policy(step, context.env) ?? return kit_steps_action_error(state, "invalid process policy")
         overlay: kit_steps_environment(context.plan, policy, context.work, context.scratch, state.built)
-        prepared: kit_steps_prepare(step, context.env, context.work, context.scratch, context.snapshots, context.plan.fixture, state.built, overlay) !! return kit_steps_action_error(state, "{err:Debug}")
+        prepared: kit_steps_prepare(step, context.env, context.work, context.scratch, context.snapshots, context.plan.fixture, state.built, overlay, state.built_checked) !! return kit_steps_action_error(state, "{err:Debug}")
         if kit_exec_prepare(prepared.env, prepared.cwd, context.scratch, prepared.overlay) == .Val(stopped) {
             return kit_steps_action_stopped(state, stopped)
         }
@@ -168,7 +168,7 @@ kit_steps_action: fn(step: KitStep, context: KitStepCtx, previous: KitStepState)
         child: kit_exec_spawn(kit_exec_spec(prepared.env, prepared.argv, prepared.cwd, context.scratch, prepared.overlay), prepared.env.timeout) !! return kit_steps_action_error(state, "spawn: {err:Debug}")
         input_error: kit_exec_feed(child, prepared.stdin, "stdin")
         child.stdin.close()
-        state.children.push(KitPendingChild{label: step.label.copy(), child: child, started: started, step: step.copy(), joined: false, input_error: input_error})
+        state.children.push(KitPendingChild{label: step.label.copy(), child: child, started: started, step: step.copy(), joined: false, input_error: input_error, witness: prepared.witness.copy()})
         return KitStepResult{state: state, verdict: kit_expect_verdict("PASS", "")}
     }
     kit_steps_action_error(state, "unknown kit action: {step.action}")
@@ -191,6 +191,10 @@ kit_steps_finish: fn(state: KitStepState, verdict: KitVerdict) -> KitOutcome {
         _: pending.child.wait() !! {
             errors.push("cleanup wait: {err:Debug}")
             skip
+        }
+        if pending.witness != "" {
+            issue: kit_steps_read_witness(pending.witness)
+            if issue != "" { errors.push("{pending.label}: {issue}") }
         }
     }
     if errors.len() > 0 {

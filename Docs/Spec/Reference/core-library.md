@@ -3574,13 +3574,12 @@ result: fn<T>(rx: Receiver<T>) -[Time.Wait]> T?
 wait: fn<T>(rx: Receiver<T>) -[Time.Wait]> T?
 waitall: fn<T>(receivers: [Receiver<T>]) -[Time.Wait]> [T?]
 waitany: fn<T>(receivers: [Receiver<T>]) -[Time.Wait]> {index: Int, value: T?}
-quiesce: fn() -[Exec]> Bool
+quiesce: fn() -[Exec, Time.Wait]> Bool
 is_timer: fn<T>(rx: Receiver<T>) -> Bool
 is_interval: fn<T>(rx: Receiver<T>) -> Bool
 is_canceled: fn<T>(rx: Receiver<T>) -> Bool
 is_ready: fn<T>(rx: Receiver<T>) -> Bool
 delay_ms: fn<T>(rx: Receiver<T>) -> Int
-timeout: fn(delay: time.Duration) -[Time.Wait]>
 try_recv: fn<T>(rx: Receiver<T>) -> T?
 cancel: fn<T>(rx: Receiver<T>) -[Time]> Receiver<T>
 supervised_group: fn(policy: RestartPolicy) -> SupervisedGroup

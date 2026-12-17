@@ -42,6 +42,7 @@ use {
         Param,
         ParamZone,
         Program,
+        RoleParam,
         Span,
         StateDecl,
         StmtNode,
@@ -617,6 +618,7 @@ sema_comptime_reflection_state_view: fn(ast_names: NameTable, owner: Name, state
 SemaComptimeReflectionMarkerParam: struct {
     name: String,
     source_type: String,
+    none_default: Bool{false},
 }
 
 SemaComptimeReflectionMarkerRule: struct {
@@ -632,30 +634,28 @@ SemaComptimeReflectionMarkerViews: struct {
     expanded_markers: [TComptimeValue],
 }
 
-sema_comptime_reflection_marker_rule: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, registry: SemaScopeMembersMarkerRegistry, name: String) -> SemaComptimeReflectionMarkerRule? {
+sema_comptime_reflection_marker_rule: fn(graph: SemaRegistrationGraph, type_delta: ^[InternerDelta], tables: ASTTables, registry: SemaScopeMembersMarkerRegistry, marker: Marker) -> SemaComptimeReflectionMarkerRule? {
+    name: sema_graph_name_text(graph, marker.name)
+    if sema_marker_rules_user_rule_index(graph.interner.names, registry, marker) == .Val(index) {
+        rule: registry.marker_rules[index]
+        if rule.declaration_module == .Val(owner) {
+            declaring: sema_registration_module_index(graph, owner) ?? return None
+            return Val(sema_comptime_reflection_declared_rule(graph.interner, ^type_delta, graph.modules[declaring].program.tables, name, rule.params, rule.sites, rule.repeatable))
+        }
+        return Val(sema_comptime_reflection_declared_rule(graph.interner, ^type_delta, tables, name, rule.params, rule.sites, rule.repeatable))
+    }
     loop rule in registry.applied_rules {
         if rule.name == name { return Val(sema_comptime_reflection_applied_rule(rule)) }
     }
-    loop rule in registry.marker_rules {
-        if rule.name != name { skip }
-        ^params: [SemaComptimeReflectionMarkerParam]{}
-        ^variadic_source_type: String?{None}
-        loop parameter in rule.params {
-            if ast_name_text(ast_names, parameter.name).starts_with("$") { skip }
-            ty: if parameter.ty == .Val(written_ty) { types_intern_syntax(type_table, ^type_delta, written_ty) } else { types_make(type_table, ^type_delta, TypeView.Named{name: "Value"}) }
-            if parameter.variadic {
-                variadic_source_type = Val(type_name(types_syntax(type_table, type_delta, ty)))
-                skip
-            }
-            params.push(SemaComptimeReflectionMarkerParam{name: ast_name_text(ast_names, parameter.name), source_type: type_name(types_syntax(type_table, type_delta, ty))})
-        }
-        return Val(SemaComptimeReflectionMarkerRule{
-            name: rule.name.copy(),
-            params: params,
-            variadic_source_type: variadic_source_type,
-            sites: rule.sites.copy(),
-            repeatable: rule.repeatable,
-        })
+    // A bare Core marker need not have an import row in this registry.
+    // Its defaults index the declaring module's tables, not the use site's.
+    if sema_marker_module_core_bare(graph, name) == .Val(resolved) {
+        declaration: resolved.declaration ?? return None
+        declaring: sema_registration_module_index(graph, resolved.declaring_module_identity) ?? return None
+        owner_tables: graph.modules[declaring].program.tables
+        sites: sema_scope_members_declared_sites(graph.interner.names, owner_tables, declaration) ?? return None
+        repeatable: sema_scope_members_declared_repeatable(owner_tables, declaration) ?? return None
+        return Val(sema_comptime_reflection_declared_rule(graph.interner, ^type_delta, owner_tables, name, declaration.params, sites, repeatable))
     }
     // A Prelude marker keeps its registered rule when the registry was built
     // over an empty catalog, so its written labels name its arguments.
@@ -663,9 +663,28 @@ sema_comptime_reflection_marker_rule: fn(type_table: Interner, type_delta: ^[Int
     Val(sema_comptime_reflection_applied_rule(rule))
 }
 
+sema_comptime_reflection_declared_rule: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, name: String, parameters: [RoleParam], sites: [String], repeatable: Bool) -> SemaComptimeReflectionMarkerRule {
+    ^params: [SemaComptimeReflectionMarkerParam]{}
+    ^variadic_source_type: String?{None}
+    loop parameter in parameters {
+        label: ast_name_text(type_table.names, parameter.name)
+        if label.starts_with("$") { skip }
+        ty: if parameter.ty == .Val(written_ty) { types_intern_syntax(type_table, ^type_delta, written_ty) } else { types_make(type_table, ^type_delta, TypeView.Named{name: "Value"}) }
+        source_type: type_name(types_syntax(type_table, type_delta, ty))
+        if parameter.variadic {
+            variadic_source_type = Val(source_type)
+            skip
+        }
+        params.push(SemaComptimeReflectionMarkerParam{name: label, source_type: source_type, none_default: sema_user_rule_default_is_none(type_table.names, tables, parameter.value)})
+    }
+    SemaComptimeReflectionMarkerRule{name: name.copy(), params: params, variadic_source_type: variadic_source_type, sites: sites.copy(), repeatable: repeatable}
+}
+
 // A registered rule's reflection row.
 sema_comptime_reflection_applied_rule: fn(rule: TAppliedRule) -> SemaComptimeReflectionMarkerRule {
-    params: [loop parameter in rule.signature.params { SemaComptimeReflectionMarkerParam{name: parameter.name.copy(), source_type: parameter.source_type.copy()} }]
+    params: [loop parameter in rule.signature.params {
+        SemaComptimeReflectionMarkerParam{name: parameter.name.copy(), source_type: parameter.source_type.copy(), none_default: parameter.default_source == Val("none") || parameter.default_source == Val("None")}
+    }]
     SemaComptimeReflectionMarkerRule{
         name: rule.name.copy(),
         params: params,
@@ -902,16 +921,46 @@ sema_comptime_reflection_marker_arg_text: fn(ast_names: NameTable, tables: ASTTa
     }
 }
 
-// A written marker as its MarkerInfo. Each argument's `type` is the Type of
-// the type its rule parameter is written with, named from module row
+// Each argument's `type` names the rule parameter's type from module row
 // `caller`, where the marker is written.
+// `info.marker(T)` reads the argument values by name. An omitted optional
+// parameter has no source text; its value is the same clean failure as in
+// the marker's `expand` receiver.
+sema_comptime_reflection_marker_arg_info: fn(graph: SemaRegistrationGraph, types: ^[InternerDelta], caller: Int, name: String, source_type: String, value: TComptimeValue?, span: Span, text: String) -> TComptimeValue {
+    ty: if parse_type_text(source_type) == .Val(written) { types_intern_syntax(graph.interner, ^types, written) } else { types_make(graph.interner, ^types, TypeView.Named{name: "Value"}) }
+    sema_comptime_reflection_struct(
+        "MarkerArgInfo",
+        [SemaComptimeReflectionField]{
+            SemaComptimeReflectionField{name: "name", value: TComptimeValue.String{value: name.copy()}},
+            SemaComptimeReflectionField{name: "type", value: sema_comptime_reflection_type_id(graph, ^types, caller, ty)},
+            SemaComptimeReflectionField{name: "value", value: value.copy() ?? sema_comptime_reflection_none(ty)},
+            SemaComptimeReflectionField{name: "span", value: sema_comptime_reflection_span(span, "")},
+            SemaComptimeReflectionField{name: "value_text", value: TComptimeValue.String{value: text.copy()}},
+        },
+    )
+}
+
 sema_comptime_reflection_marker_info: fn(tables: ASTTables, graph: SemaRegistrationGraph, types: ^[InternerDelta], caller: Int, marker: Marker, registry: SemaScopeMembersMarkerRegistry, use_source: Bool{true}) -> TComptimeValue {
-    rule: sema_comptime_reflection_marker_rule(graph.interner, ^types, graph.interner.names, registry, sema_graph_name_text(graph, marker.name))
+    rule: sema_comptime_reflection_marker_rule(graph, ^types, tables, registry, marker)
+    ^supplied: [String]{}
     ^args: [TComptimeValue]{}
     loop (source_index, argument) in marker.args {
         ^parameter: SemaComptimeReflectionMarkerParam?{None}
+        ^bare_flag: false
         if rule == .Val(rule_value) {
-            parameter = sema_comptime_reflection_marker_parameter(graph.interner.names, rule_value, marker, source_index)
+            // A bare Bool flag binds by name, not to the first positional
+            // parameter (which may itself default to `none`).
+            if (source_index >= marker.arg_labels.len() || marker.arg_labels[source_index] == None) && argument == .Expr(expr) && ast_expr_kind(tables, expr) == .Ident {
+                word: ast_name_text(graph.interner.names, ast_expr_ident(tables, expr).name)
+                loop param in rule_value.params {
+                    if param.source_type == "Bool" && param.name == word {
+                        parameter = Val(param.copy())
+                        bare_flag = true
+                        break
+                    }
+                }
+            }
+            if !bare_flag { parameter = sema_comptime_reflection_marker_parameter(graph.interner.names, rule_value, marker, source_index) }
         }
         argument_parameter: parameter
         argument_name: if argument_parameter == .Val(value) {
@@ -922,30 +971,28 @@ sema_comptime_reflection_marker_info: fn(tables: ASTTables, graph: SemaRegistrat
             "value"
         }
         source_type: if argument_parameter == .Val(value) { value.source_type } else { "Value" }
-        arg_tid_837: if parse_type_text(source_type) == .Val(written) { types_intern_syntax(graph.interner, ^types, written) } else { types_make(graph.interner, ^types, TypeView.Named{name: "Value"}) }
-        arg_tid_val: sema_comptime_reflection_type_id(graph, ^types, caller, arg_tid_837)
+        ^arg_value: if bare_flag { TComptimeValue.Bool{value: true} } else { sema_comptime_reflection_marker_argument_value(graph.interner.names, tables, argument, source_type, registry) }
+        if argument_parameter == .Val(param) && param.none_default {
+            supplied.push(argument_name.copy())
+            if !(arg_value == .Present(_) || arg_value == .Failed(_)) {
+                arg_value = sema_comptime_reflection_some(arg_value.move())
+            }
+        }
         arg_span: if argument == {
             .Expr(expr) -> ast_expr_span(tables, expr)
             .EffectRow(_, effect_span) -> effect_span
         }
         arg_text: sema_comptime_reflection_marker_arg_text(graph.interner.names, tables, graph, caller, argument, arg_span, use_source)
-        args.push(
-            sema_comptime_reflection_struct(
-                "MarkerArgInfo",
-                [SemaComptimeReflectionField]{
-                    SemaComptimeReflectionField{name: "name", value: TComptimeValue.String{value: argument_name}},
-                    // A parameter type that does not parse reads as an untyped parameter's `Value`.
-                    SemaComptimeReflectionField{name: "type", value: arg_tid_val},
-                    SemaComptimeReflectionField{name: "value", value: sema_comptime_reflection_marker_argument_value(graph.interner.names, tables, argument, source_type, registry)},
-                    SemaComptimeReflectionField{name: "span", value: sema_comptime_reflection_span(arg_span, "")},
-                    SemaComptimeReflectionField{name: "value_text", value: TComptimeValue.String{value: arg_text}},
-                },
-            ),
-        )
+        args.push(sema_comptime_reflection_marker_arg_info(graph, ^types, caller, argument_name, source_type, Val(arg_value), arg_span, arg_text))
     }
     ^sites: [TComptimeValue]{}
     ^repeatable: false
     if rule == .Val(value) {
+        loop param in value.params {
+            if param.none_default && !supplied.contains(param.name) {
+                args.push(sema_comptime_reflection_marker_arg_info(graph, ^types, caller, param.name, param.source_type, None, marker.name_span, ""))
+            }
+        }
         loop site in value.sites { sites.push(TComptimeValue.String{value: site}) }
         repeatable = value.repeatable
     }
@@ -1455,17 +1502,17 @@ sema_comptime_reflection_layout_type_resolution: fn(type_delta: ^[InternerDelta]
     }
     named_id: types_make(graph.interner, ^type_delta, TypeView.Named{name: source_name.copy()})
     qualified: sema_type_resolve_declared(^type_delta, graph, named_id, module_identity)
-    if types_view(graph.interner, type_delta, qualified) == .Named(qualified_name) {
-        if qualified_name == source_name {
-            return
-        }
-        loop existing in resolutions {
-            if existing.owner_qualified_name == owner && existing.source_name == source_name {
-                return
-            }
-        }
-        resolutions.push(TargetLayoutNameResolution{owner_qualified_name: owner.copy(), source_name: source_name.copy(), qualified_name: qualified_name})
+    // A target-dependent integer alias resolves directly to its carrier,
+    // not a qualified item. Keep that resolution for the layout engine.
+    view: types_view(graph.interner, type_delta, qualified)
+    qualified_name: if view == .Named(name) { name } else if view == .IntN(_, _) {
+        type_name(types_syntax(graph.interner, type_delta, qualified))
+    } else { return }
+    if qualified_name == source_name { return }
+    loop existing in resolutions {
+        if existing.owner_qualified_name == owner && existing.source_name == source_name { return }
     }
+    resolutions.push(TargetLayoutNameResolution{owner_qualified_name: owner.copy(), source_name: source_name.copy(), qualified_name: qualified_name})
 }
 
 sema_comptime_reflection_layout_type_resolutions: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, owner: String, generic_params: [TypeParam], ty: TypeID, resolutions: ^[TargetLayoutNameResolution]) {

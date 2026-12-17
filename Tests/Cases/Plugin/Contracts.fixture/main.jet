@@ -1,0 +1,40 @@
+use {
+    plugin: core.plugin
+    files: core.files
+}
+
+Analyzer: trait {
+    analyze: fn(self, value: Int) -> Int,
+}
+
+probe: fn(path: String, policy: Authority) {
+    guest: plugin.load<Analyzer>(path, policy)
+    if guest.analyze(41) == {
+        .Ok(value) -> print("value {value}")
+        .Err(error) -> if error == {
+            .Guest(fault) -> print("Guest at {fault.export}: {fault.message}")
+            .Denied(fault) -> print("Denied at {fault.export}: {fault.message}")
+            .Budget(_, _) | .Defect(_) -> panic("unexpected host failure")
+        }
+    }
+    close(guest)
+}
+
+run: fn() {
+    policy: Authority.from_rights(["FS.Read(\"allowed\")"])
+    path: "allowed/current.wasm"
+    ^component: files.read_bytes("good.wasm") !! panic("missing guest")
+    files.write_bytes(path, component) !! panic("copy failed")
+    probe(path, policy)
+    // Preserve the magic but corrupt the Component version. A path-only
+    // translation cache would silently reuse the previous valid translation.
+    component[4] = U8{255}
+    files.write_bytes(path, component) !! panic("version change failed")
+    probe(path, policy)
+    wrong: files.read_bytes("wrong_type.wasm") !! panic("missing wrong ABI")
+    files.write_bytes(path, wrong) !! panic("ABI change failed")
+    probe(path, policy)
+    probe("allowed/linked/good.wasm", policy)
+    probe("good.wasm", policy)
+    probe("good.wasm", Authority.from_rights(["FS.Read(\".\")"]))
+}

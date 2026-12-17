@@ -58,6 +58,7 @@ ir_closure_row: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> Int {
         // symbol to this module function.
         id: ir_reserve_slot(^m, symbol)
         ^a: ir_builder_new(ir_function_new(^m, "closure.drop", symbol, symbol, "", 0))
+        a.stopping = true
         pointer_row: ir_pointer_row(^m)
         boxed: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "boxed"))
         none: ir_word_const(^m, ^a, 0)
@@ -184,8 +185,18 @@ ir_closure_copy: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, slot: Int, row: I
     ir_emit(^b.f, IROp.CallIndirect, copied, helper, start, 1, b.line)
     ir_stop_check(^m, ^b)
     ir_else(^b.f, b.line)
-    _: ir_runtime(^m, ^b, "jet_rt_native_closure_retain", [Int]{slot}, -1)
+    // Retain and publication of the new owner are one transfer. A poll
+    // between them would strand the reference and make Copy look like a
+    // move of the original closure on just this branch.
+    retain: "jet_rt_native_closure_retain"
+    args: ir_args(^b.f, [Int]{slot})
+    ir_emit(^b.f, IROp.CallRuntime, -1, ir_intern_name(^m, retain), args, 1, b.line)
     ir_emit(^b.f, IROp.Copy, copied, slot, -1, -1, b.line)
+    if m.stop_points && !b.stopping && ir_route_can_stop(m, retain) {
+        ir_hold_statement_guard(^b, copied, -1, true)
+        ir_stop_check(^m, ^b)
+        _: b.statement_guards.pop()
+    }
     ir_end(^b.f, b.line)
     ir_end(^b.f, b.line)
     copied
@@ -236,9 +247,6 @@ ir_closure_clone: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, bytes: Int, capt
     ir_emit(^a.f, IROp.Store, -1, replica, 0, one, a.line)
     loop (at, offset) in offsets {
         ir_copy_fixup_at(^m, p, ^a, rows[at], replica, offset)
-        if m.types[rows[at]].kind == .Aggregate && !ir_text_row(m, rows[at]) {
-            ir_stop_check(^m, ^a)
-        }
         if at + 1 < offsets.len() && ir_glue_drops(m, rows[at]) {
             held_slot: ir_load_at(m, ^a, replica, offset, rows[at])
             if held_slot >= 0 { ir_hold_statement_guard(^a, held_slot, -1, true) }
@@ -274,8 +282,9 @@ ir_closure_capture_copies: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
 // caller's own form (ir_code_row). A caller that does not fail calls the
 // code as it is. The caller checks the call for a stop right after this
 // (ir_stop_check); a stop each branch's call reports is handed on past the
-// branches to that check (ir_closure_stop_hand_on).
-ir_closure_code_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, boxed: Int, code_row: Int, operands: [Int], result_row: Int, span: Span) -> Int {
+// branches to that check (ir_closure_stop_hand_on). Keep `guard` until
+// that check passes: it can also deliver a new stop after a successful call.
+ir_closure_code_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, boxed: Int, code_row: Int, operands: [Int], result_row: Int, span: Span) -> {slot: Int, guard: Int} {
     has_result: result_row >= 0 && m.types[result_row].kind != .Unit
     result_ty: if has_result { ir_row_ty(m, p, result_row) } else { type_none() }
     ^ok_ty: type_none()
@@ -288,25 +297,30 @@ ir_closure_code_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, boxed: Int, 
         dst: if has_result { ir_fresh_temp(m, ^b, result_row) } else { -1 }
         start: ir_args(^b.f, operands)
         ir_emit(^b.f, IROp.CallIndirect, dst, code, start, operands.len(), b.line)
-        return dst
+        return {slot: dst, guard: -1}
     }
     pointer_row: ir_pointer_row(^m)
     word_row: ir_word_row(^m)
     // A `T Never!` callee's box is of another size when the caller's error
     // is wider than its success: it is reboxed, never freed as the caller's.
     never_ty: ir_type_make(^m, p, TypeView.Result{ok: ok_ty, err: TYPE_ID_NEVER})
-    never_row: ir_value_type(^m, p, never_ty) ?? return ir_type_fail(m, p, ^b, span, never_ty)
+    never_row: ir_value_type(^m, p, never_ty) ?? return {slot: ir_type_fail(m, p, ^b, span, never_ty), guard: -1}
     rebox_never: never_row != result_row && ir_box_bytes(^m, p, never_row) != ir_box_bytes(^m, p, result_row)
     form: ir_load_at(m, ^b, boxed, IR_FN_FORM, word_row)
     result: ir_fresh_temp(m, ^b, result_row)
     plain_word: ir_word_const(^m, ^b, IR_FN_PLAIN)
     plain: ir_bool_op(p, ^m, ^b, IROp.Eq, form, plain_word)
-    exit: if m.stop_points && !b.stopping { ir_open(^b.f, IROp.Block, b.line) } else { -1 }
+    exit: if m.stop_points && !b.stopping {
+        // A hand-on skips the copy. Leave a null box for that path so the
+        // same cleanup can drop a completed result or nothing.
+        ir_emit(^b.f, IROp.Const, result, 0, -1, -1, b.line)
+        ir_open(^b.f, IROp.Block, b.line)
+    } else { -1 }
     ir_open_if(^b.f, plain, b.line)
     // A non-failing callee: its code returns the success itself, through a
     // plain code word (IR Lint checks it by its roles only).
     success_row: if ir_unit_type(m, p, ok_ty) || ir_never_type(m, p, ok_ty) { -1 } else {
-        ir_value_type(^m, p, ok_ty) ?? return ir_type_fail(m, p, ^b, span, ok_ty)
+        ir_value_type(^m, p, ok_ty) ?? return {slot: ir_type_fail(m, p, ^b, span, ok_ty), guard: -1}
     }
     plain_code: ir_temp(m, ^b, pointer_row)
     ir_emit(^b.f, IROp.Load, plain_code, boxed, 8, -1, b.line)
@@ -329,7 +343,7 @@ ir_closure_code_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, boxed: Int, 
         ir_emit(^b.f, IROp.CallIndirect, carried, never_code, never_start, operands.len(), b.line)
         ir_closure_stop_hand_on(^m, ^b, exit)
         reboxed: ir_result_rebox(^m, p, ^b, carried, result_row, span)
-        if ir_failed(b) { return -1 }
+        if ir_failed(b) { return {slot: -1, guard: -1} }
         ir_emit(^b.f, IROp.Copy, result, reboxed, -1, -1, b.line)
         b.fresh[reboxed] = false
         ir_else(^b.f, b.line)
@@ -344,8 +358,32 @@ ir_closure_code_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, boxed: Int, 
     b.fresh[made] = false
     if rebox_never { ir_end(^b.f, b.line) }
     ir_end(^b.f, b.line)
-    if exit >= 0 { ir_end(^b.f, b.line) }
-    result
+    if exit < 0 { return {slot: result, guard: -1} }
+    ir_end(^b.f, b.line)
+    guard: b.statement_guards.len()
+    glue: ir_closure_result_close(^m, p, ^b, result_row, span)
+    ir_hold_statement_guard(^b, result, glue, true)
+    {slot: result, guard: guard}
+}
+
+// Box drop already accepts null. Close reads the Result selector, so only
+// call it for a box the dispatch actually produced.
+priv ir_closure_result_close: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, span: Span) -> Int {
+    glue: ir_close_glue(^m, p, ^b, row, false, span)
+    if glue < 0 { return -1 }
+    key: "#closure.result.close<{ir_row_key(m, row)}>"
+    known: ir_keyed_function(m, key) ?? -1
+    if known >= 0 { return known }
+    id: ir_reserve_slot(^m, key)
+    ^a: ir_builder_new(ir_hashed_function(^m, "closure.result.close", key, "jet_ir_closure_result_close_", "", 0))
+    value: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "value"))
+    present: ir_option_is_some(p, ^m, ^a, value)
+    ir_open_if(^a.f, present, a.line)
+    ir_close_call(^a, glue, value)
+    ir_end(^a.f, a.line)
+    ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
+    m.functions[id] = a.f.move()
+    id
 }
 
 // After a call in a branch of ir_closure_code_call: `stopped := poll();
@@ -496,6 +534,7 @@ ir_task_spawn: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, task_ty: TypeID, gr
         group_slot = ir_expr(^m, p, ^b, group_value)
         if ir_failed(b) || group_slot < 0 { return -1 }
     }
+    group_guard: ir_guard_operand(^m, p, ^b, group_slot, span)
     int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
     ordinal: name_column_get(p.spawn_sites_keys, p.spawn_sites, "{ir_name(m, b.f.source_file)}:{executable.source_span.start}") ?? site
     site_slot: ir_int_constant(p, ^m, ^b, int_row, ordinal)
@@ -509,12 +548,10 @@ ir_task_spawn: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, task_ty: TypeID, gr
     closure_ty: ir_lambda_function_type(^m, p, checked)
     env: ir_lambda_box(^m, p, ^b, closure_ty, checked, true, span)
     if ir_failed(b) || env < 0 { return -1 }
+    env_guard: ir_guard_pending(^m, p, ^b, env, span)
     invoke_id: ir_lazy_helper(^m, p, ^b, "callback", closure_ty, span)
     if invoke_id < 0 { return -1 }
     invoke: ir_lazy_address(^m, ^b, invoke_id)
-    handed: ir_closure_handover(^m, p, ^b, env, span)
-    if handed.held < 0 { return -1 }
-    release: handed.release
     meta: ir_lazy_meta(^m, p, ^b, element, span)
     if meta < 0 { return -1 }
     // A fallible body's error descriptor shows through Debug.
@@ -525,6 +562,10 @@ ir_task_spawn: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, task_ty: TypeID, gr
         ir_lazy_meta_trait(^m, p, ^b, child, err, "debug", span)
         if ir_failed(b) { return -1 }
     }
+    handed: ir_closure_handover(^m, p, ^b, env, span)
+    if handed.held < 0 { return -1 }
+    ir_unguard_lent_handle_base(^b, env_guard)
+    release: handed.release
     ^args: [Int]{}
     if group_slot >= 0 { args.push(group_slot) }
     args.push(site_slot)
@@ -538,15 +579,24 @@ ir_task_spawn: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, task_ty: TypeID, gr
         joined -> "jet_rt_native_group_spawn_joined"
         else -> "jet_rt_native_group_spawn"
     }
+    spawned: ir_task_spawn_call(^m, ^b, symbol, args, task_row)
+    ir_unguard_lent_handle_base(^b, group_guard)
+    if group_slot >= 0 { ir_release(m, ^b, group_slot) }
+    spawned
+}
+
+// Language and managed foreign tasks hand their environment to the runtime
+// at the call. Even on the stop edge, spawn has already returned a handle
+// to settle and drop (null on refused admission).
+priv ir_task_spawn_call: fn(m: ^IRModule, b: ^IRBuilder, symbol: String, args: [Int], task_row: Int) -> Int {
     spawned: ir_fresh_temp(m, ^b, task_row)
     start: ir_args(^b.f, args)
     ir_emit(^b.f, IROp.CallRuntime, spawned, ir_intern_name(^m, symbol), start, args.len(), b.line)
-    if ir_route_can_stop(m, symbol) {
+    if m.stop_points && !b.stopping && ir_route_can_stop(m, symbol) {
         ir_hold_statement_guard(^b, spawned, ir_task_settle_glue(^m, task_row), true)
         ir_stop_check(^m, ^b)
         _: b.statement_guards.pop()
     }
-    if group_slot >= 0 { ir_release(m, ^b, group_slot) }
     spawned
 }
 
@@ -686,9 +736,11 @@ ir_task_detach: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, spa
 ir_task_control: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, operation: BodyHandleOp, args: [Int], span: Span) -> Int {
     handle: ir_expr(^m, p, ^b, receiver)
     if ir_failed(b) || handle < 0 { return -1 }
+    guard: ir_guard_operand(^m, p, ^b, handle, span)
     ^operands: [Int]{handle}
     if operation == .TaskCancel && ir_type_view(m, p, ir_untag(m, p, ir_ty(^m, p, b, receiver))) == TypeView.Named{name: "Group"} {
         _: ir_runtime(^m, ^b, "jet_rt_native_task_group_cancel", operands, -1)
+        ir_unguard_lent_handle_base(^b, guard)
         ir_release(m, ^b, handle)
         return -1
     }
@@ -709,6 +761,7 @@ ir_task_control: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, op
         symbol = "jet_rt_native_task_pause_with_mode"
     }
     _: ir_runtime(^m, ^b, symbol, operands, -1)
+    ir_unguard_lent_handle_base(^b, guard)
     ir_release(m, ^b, handle)
     return -1
 }

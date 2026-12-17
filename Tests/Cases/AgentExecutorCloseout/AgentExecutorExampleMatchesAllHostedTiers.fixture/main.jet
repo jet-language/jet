@@ -7,13 +7,29 @@ package: {
 use process: core.process
 
 run: fn() -[Exec, IO, Time.Wait]> {
-    policy: Authority.from_rights(["Exec(\"printf\")"])
+    // The host supplies a single pinned identity, not permission to run
+    // whatever a later PATH lookup happens to find.
+    args: process.args()
+    program: args[0]
+    assert(program.starts_with("/") && !program.contains("\"") && !program.contains("\n"))
+    policy: Authority.from_rights(["Exec(\"{program}\")"])
     spec: process.cmd(["printf", "agent-safe"])
         .stdout(.Capture)
         .stderr(.Capture)
-        .cwd("/tmp")
         .under(policy)
-    receipt: process.run_spec(spec) !! panic("agent receipt")
-    print(receipt.output)
-    print(receipt.redacted)
+    if spec.plan() == {
+        .Ok(plan) -> {
+            assert(plan.executable_identity == program)
+            receipt: process.run_spec(spec) !! panic("agent receipt")
+            assert(receipt.success && receipt.executable_identity == program)
+            print(receipt.output)
+            print(plan.policy_digest == receipt.policy_digest)
+            print(receipt.redacted)
+        }
+        .Err(error) -> {
+            text: "{error}"
+            assert(text.contains("isolation backend unavailable"), text)
+            print("unsupported")
+        }
+    }
 }

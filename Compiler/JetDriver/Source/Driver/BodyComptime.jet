@@ -114,7 +114,7 @@ jet_driver_comptime_body_failure: fn(
     trace: ^^JetDriverCompileTrace,
     problem: String?,
 ) -> JetDriverComptimeBodyResult {
-    ^result: jet_driver_comptime_body_result(graph.move(), values.move(), functions.move(), trace.move(), false, false)
+    ^result: jet_driver_comptime_body_result(^^graph, ^^values, ^^functions, ^^trace, false, false)
     result.internal_problem = problem.copy()
     result
 }
@@ -416,9 +416,9 @@ jet_driver_comptime_body_pass: fn(
         return jet_driver_comptime_body_returning(
             jet_driver_comptime_body_failure(
                 current_graph,
-                values.move(),
-                functions.move(),
-                trace.move(),
+                ^^values,
+                ^^functions,
+                ^^trace,
                 Val("semantic body rechecking did not return every registered module"),
             ),
             registration,
@@ -434,14 +434,14 @@ jet_driver_comptime_body_pass: fn(
         sink.progress("counters.comptime.bodies_pending", pending.len(), -1)
     }
     if current_graph.complete && pending.len() == 0 && !jet_driver_has_errors(current_graph.diagnostics) {
-        return jet_driver_comptime_body_returning(jet_driver_comptime_body_result(current_graph, values.move(), functions.move(), trace.move(), true, false), registration)
+        return jet_driver_comptime_body_returning(jet_driver_comptime_body_result(current_graph, ^^values, ^^functions, ^^trace, true, false), registration)
     }
     if pending.len() == 0 {
         if !jet_driver_has_errors(current_graph.diagnostics) && !jet_driver_has_errors(diagnostics) {
             problem: jet_driver_totality_problem("semantic body rechecking did not return a complete resolved package graph", "sema.body", current_graph.modules, registration.module_table)
-            return jet_driver_comptime_body_returning(jet_driver_comptime_body_failure(current_graph, values.move(), functions.move(), trace.move(), Val(problem)), registration)
+            return jet_driver_comptime_body_returning(jet_driver_comptime_body_failure(current_graph, ^^values, ^^functions, ^^trace, Val(problem)), registration)
         }
-        return jet_driver_comptime_body_returning(jet_driver_comptime_body_result(current_graph, values.move(), functions.move(), trace.move(), false, false), registration)
+        return jet_driver_comptime_body_returning(jet_driver_comptime_body_result(current_graph, ^^values, ^^functions, ^^trace, false, false), registration)
     }
     // Keep-going: pending bodies still run past reported errors, so the
     // functions whose bodies need their values still lower. The calls the
@@ -451,7 +451,7 @@ jet_driver_comptime_body_pass: fn(
     ^rules_only: false
     if jet_driver_has_errors(current_graph.diagnostics) && !registration.keep_going {
         if !jet_driver_comptime_rules_pending(pending) {
-            return jet_driver_comptime_body_returning(jet_driver_comptime_body_result(current_graph, values.move(), functions.move(), trace.move(), false, false), registration)
+            return jet_driver_comptime_body_returning(jet_driver_comptime_body_result(current_graph, ^^values, ^^functions, ^^trace, false, false), registration)
         }
         rules_only = true
     }
@@ -460,9 +460,9 @@ jet_driver_comptime_body_pass: fn(
         return jet_driver_comptime_body_returning(
             jet_driver_comptime_body_failure(
                 current_graph,
-                values.move(),
-                functions.move(),
-                trace.move(),
+                ^^values,
+                ^^functions,
+                ^^trace,
                 Val("body comptime rechecking exceeded its bounded progress limit"),
             ),
             registration,
@@ -505,9 +505,9 @@ jet_driver_comptime_body_pass: fn(
             return jet_driver_comptime_body_returning(
                 jet_driver_comptime_body_failure(
                     current_graph,
-                    values.move(),
-                    functions.move(),
-                    trace.move(),
+                    ^^values,
+                    ^^functions,
+                    ^^trace,
                     Val("body comptime rechecking made no staged-value progress"),
                 ),
                 registration,
@@ -569,20 +569,25 @@ jet_driver_comptime_body_pass: fn(
     jet_driver_comptime_trace_append(^trace, ^run.trace)
     if run.soft_stop {
         sema_graph_trail_undo(^registration, ^run.trail)
-        return jet_driver_comptime_body_returning(jet_driver_comptime_body_result(current_graph, run.values.move(), run.functions.move(), trace.move(), false, true), registration)
+        return jet_driver_comptime_body_returning(jet_driver_comptime_body_result(current_graph, run.values.move(), run.functions.move(), ^^trace, false, true), registration)
     }
     if !run.complete {
         sema_graph_trail_undo(^registration, ^run.trail)
-        return jet_driver_comptime_body_returning(jet_driver_comptime_body_failure(current_graph, run.values.move(), run.functions.move(), trace.move(), run.internal_problem), registration)
+        return jet_driver_comptime_body_returning(jet_driver_comptime_body_failure(current_graph, run.values.move(), run.functions.move(), ^^trace, run.internal_problem), registration)
     }
     if run.values.len() <= values.len() {
         sema_graph_trail_undo(^registration, ^run.trail)
+        // Keep-going can finish a batch with every pending item refused.
+        // Its diagnostics explain the missing values; a silent stall is an ICE.
+        if jet_driver_has_errors(run_diagnostics) {
+            return jet_driver_comptime_body_returning(jet_driver_comptime_body_result(current_graph, ^^values, ^^functions, ^^trace, false, false), registration)
+        }
         return jet_driver_comptime_body_returning(
             jet_driver_comptime_body_failure(
                 current_graph,
-                values.move(),
-                functions.move(),
-                trace.move(),
+                ^^values,
+                ^^functions,
+                ^^trace,
                 Val("body comptime rechecking made no staged-value progress"),
             ),
             registration,
@@ -633,9 +638,9 @@ jet_driver_comptime_body_pass: fn(
                 return jet_driver_comptime_body_returning(
                     jet_driver_comptime_body_failure(
                         current_graph,
-                        values.move(),
-                        functions.move(),
-                        trace.move(),
+                        ^^values,
+                        ^^functions,
+                        ^^trace,
                         Val("JET_RECHECK_VERIFY: the spliced local values differ from the full recheck:\n{lines}"),
                     ),
                     registration,
@@ -872,7 +877,7 @@ jet_driver_validate_dsl: fn(
         }
     }
     if sources.len() == 0 {
-        return jet_driver_comptime_body_returning(jet_driver_comptime_body_result(checked_graph, initial_values.move(), initial_functions.move(), initial_trace.move(), true, false), registration)
+        return jet_driver_comptime_body_returning(jet_driver_comptime_body_result(checked_graph, ^^initial_values, ^^initial_functions, ^^initial_trace, true, false), registration)
     }
     held_values: initial_values.move()
     held_functions: initial_functions.move()
@@ -902,10 +907,10 @@ jet_driver_validate_dsl: fn(
     sema_graph_trail_undo(^registration, ^run.trail)
     jet_driver_comptime_trace_append(^trace, ^run.trace)
     if run.soft_stop {
-        return jet_driver_comptime_body_returning(jet_driver_comptime_body_result(checked_graph, run.values.move(), run.functions.move(), trace.move(), false, true), registration)
+        return jet_driver_comptime_body_returning(jet_driver_comptime_body_result(checked_graph, run.values.move(), run.functions.move(), ^^trace, false, true), registration)
     }
     if !run.complete {
-        ^result: jet_driver_comptime_body_result(checked_graph, run.values.move(), run.functions.move(), trace.move(), false, false)
+        ^result: jet_driver_comptime_body_result(checked_graph, run.values.move(), run.functions.move(), ^^trace, false, false)
         result.internal_problem = run.internal_problem.copy()
         if result.internal_problem == None && !jet_driver_has_errors(diagnostics) {
             result.internal_problem = Val("checked text evaluation did not return a complete validation or diagnostic")
@@ -918,14 +923,14 @@ jet_driver_validate_dsl: fn(
                 checked_graph,
                 run.values.move(),
                 run.functions.move(),
-                trace.move(),
+                ^^trace,
                 Val(problem),
             ),
             registration,
         )
     }
     registration = jet_driver_merged_names(^checked_graph, registration, request.compiler_threads)!
-    jet_driver_comptime_body_returning(jet_driver_comptime_body_result(checked_graph, run.values.move(), run.functions.move(), trace.move(), true, false), registration)
+    jet_driver_comptime_body_returning(jet_driver_comptime_body_result(checked_graph, run.values.move(), run.functions.move(), ^^trace, true, false), registration)
 }
 
 // Finalizes the rechecked bodies against the moved-in registration graph,

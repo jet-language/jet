@@ -1,0 +1,112 @@
+
+// Single-threaded adapters for the ledger's word and allocation operations.
+// Anonymous private pages come zeroed. Never enter the heap to track itself.
+sync_load: fn(p: I64) -> I64 {
+    #Raw("p is a live aligned word of the test's ledger or pipe buffer") { return os_load_i64(p) }
+}
+
+sync_store: fn(p: I64, value: I64) {
+    #Raw("p is an exclusive aligned word of the test's ledger or pipe buffer") { os_store_i64(p, value) }
+}
+
+jet_rt_alloc: fn(bytes: I64, alignment: I64) -> I64 {
+    assert(alignment == I64{8})
+    address: os_map_untracked_i64(I64{0}, bytes, I64{3}, I64{34}, I64{-1}, I64{0})
+    assert(address > I64{0})
+    address
+}
+
+thread_zero: fn(address: I64, bytes: I64) {
+    ^offset: I64{0}
+    loop offset < bytes {
+        sync_store(address + offset, I64{0})
+        offset += I64{8}
+    }
+}
+
+jet_rt_free: fn(address: I64, bytes: I64, alignment: I64) {
+    assert(alignment == I64{8})
+    assert(os_unmap_untracked_i64(address, bytes) == I64{0})
+}
+
+track: fn(table: I64, fd: I64) {
+    assert(fd >= I64{0})
+    assert(leaf_ledger_model_open(table, fd, true) == LEAF_VERDICT_OK)
+}
+
+probe: fn(table: I64, fd: I64) {
+    // F_GETFD reports EBADF even for an otherwise valid closed number.
+    status: os_fcntl_i64(fd, I64{1}, I64{0})
+    verdict: leaf_ledger_model_use(table, fd)
+    assert((status >= I64{0} && verdict == LEAF_VERDICT_OK) || (status == I64{-9} && verdict == LEAF_VERDICT_R0808))
+}
+
+retire: fn(table: I64, fd: I64) {
+    probe(table, fd)
+    assert(leaf_ledger_model_close(table, fd, false) == LEAF_VERDICT_OK)
+    assert(os_close_i64(fd) == I64{0})
+    probe(table, fd)
+    assert(leaf_ledger_model_close(table, fd, false) == LEAF_VERDICT_R0809)
+    assert(os_close_i64(fd) == I64{-9})
+}
+
+sequence: fn(table: I64, pair: I64, draws: I64) {
+    assert(os_pipe2_i64(pair, I64{524288}) == I64{0})
+    ends: sync_load(pair)
+    reader: ends & I64{4294967295}
+    writer: ends >> I64{32}
+    track(table, reader)
+    track(table, writer)
+    // F_DUPFD_CLOEXEC, with a random lower bound. The duplicate must
+    // remain usable after the original closes (and vice versa).
+    duplicate: os_fcntl_i64(reader, I64{1030}, draws & I64{31})
+    track(table, duplicate)
+    keep_duplicate: (draws & I64{32}) != I64{0}
+    live: if keep_duplicate { duplicate } else { reader }
+    retire(table, if keep_duplicate { reader } else { duplicate })
+    length: I64{4096} * (I64{1} + ((draws >> I64{6}) & I64{3}))
+    base: os_map_untracked_i64(I64{0}, length, I64{3}, I64{33}, I64{-1}, I64{0})
+    assert(base > I64{0})
+    assert(base % I64{4096} == I64{0})
+    assert(leaf_ledger_model_map(table, base, length, true) == LEAF_VERDICT_OK)
+    ^bits: draws >> I64{8}
+    loop bits > I64{0} {
+        if (bits & I64{1}) == I64{0} { probe(table, writer) } else { probe(table, live) }
+        bits = bits >> I64{4}
+    }
+    // Transfer through the actual mapping, including the last legal byte.
+    offset: if (draws & I64{256}) == I64{0} { length - I64{1} } else { (draws >> I64{9}) % length }
+    assert(leaf_ledger_model_shared_write(table, base, offset, I64{1}) == LEAF_VERDICT_OK)
+    assert(os_write_i64(writer, pair, I64{1}) == I64{1})
+    retire(table, writer)
+    assert(os_read_i64(live, base + offset, I64{1}) == I64{1})
+    #Raw("the last read initialized this byte in the still-live shared mapping") {
+        assert(os_load_u8(base + offset) == (reader & I64{255}))
+    }
+    assert(os_read_i64(live, base, I64{1}) == I64{0})
+    assert(leaf_ledger_model_shared_write(table, base, length, I64{1}) == LEAF_VERDICT_R0811)
+    assert(leaf_ledger_model_unmap(table, base, length) == LEAF_VERDICT_OK)
+    assert(os_unmap_untracked_i64(base, length) == I64{0})
+    // munmap of an absent page succeeds on Linux; mprotect is the probe.
+    assert(os_mprotect_i64(base, length, I64{3}) == I64{-12})
+    assert(leaf_ledger_model_shared_write(table, base, I64{0}, I64{1}) == LEAF_VERDICT_R0811)
+    retire(table, live)
+    assert(leaf_ledger_model_leaked_fd(table) == I64{-1})
+}
+
+run: fn() {
+    args: process.args()
+    assert(args.len() <= 1)
+    budget: if args.len() == 1 { Int.parse(args[0]) !! panic("sequence count") } else { 1024 }
+    assert(budget > 0)
+    table: leaf_ledger_alloc_table()
+    pair: jet_rt_alloc(I64{8}, I64{8})
+    ^state: I64{424242}
+    loop _ in 0..<budget {
+        state = wrapping(wrapping(state * I64{6364136223846793005}) + I64{1442695040888963407})
+        sequence(table, pair, (state >> I64{16}) & I64{281474976710655})
+    }
+    jet_rt_free(pair, I64{8}, I64{8})
+    leaf_ledger_free_table(table)
+    print("seed 424242: {budget} sequences, zero divergences")
+}

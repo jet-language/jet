@@ -6,7 +6,7 @@
 //   member of an export (jet_foundation's core_decl_mem_problem, which the
 //   compiler build also runs);
 // - of the items core.mem's source declares, the Audit rows are exactly its
-//   `#Unsafe("…")` functions and members (core_decl_mem_tier_problem);
+//   `Raw`-duty functions and members (core_decl_mem_tier_problem);
 // - every row has a probe, a use of the item that the compiler under test
 //   (JET, else `jet` on PATH) checks three ways. With `use core.mem` and no
 //   `#Raw`, an Import or Ambient item checks clean and an Audit item is
@@ -96,15 +96,6 @@ MEM_TIERS_PROBES: [MemTierProbe]{
 
 // The diagnostics with which the checker asks for an enclosing `#Raw`.
 MEM_TIERS_GATE_ERRORS: [String]{"Jet.MemoryOperationOutsideUnsafe", "Jet.UnsafeCallOutsideUnsafe"}
-
-// The probe runs where the checker still disagrees with the table, in table
-// order, as `item form`. Without `use core.mem` the checker accepts the
-// `Ptr<T>` and `Pin<T>` type names and, inside `#Raw`, `p.cast<U>()` and
-// `p.add(n)`, where S58 and the table need the discovery gate (`p.offset`
-// and `p.byte_offset` already ask for it with MemoryTierWithoutUse). Each
-// entry is a checker defect to fix, never a tier: the test fails while the
-// list names a run that agrees, so a fixed gap leaves the list.
-MEM_TIERS_CHECKER_GAPS: [String]{"Ptr unimported", "Ptr.cast unimported", "Ptr.add unimported", "Pin unimported"}
 
 mem_tiers_declared: fn() -[FS]> CoreDeclarations CoreDeclarationError! {
     source: mem_tiers_files.read(CORE_DECLARATIONS_CORE_PATH) !! panic("{CORE_DECLARATIONS_CORE_PATH} did not read")
@@ -278,25 +269,23 @@ mem_tiers_run_problem: fn(run: MemTierRun, code: Int, output: String) -> String 
     declared: mem_tiers_declared() !! panic("Core.rows was refused: {err.message}")
     // `from_addr` and `Region.adopt` are tiered Audit but declared plain;
     // `stream_store` and `Region.claim` are not tiered Audit but declared
-    // `#Unsafe`. A private type's members and the items this source does
+    // with a `Raw` duty. A private type's members and the items this source does
     // not declare (`volatile_read`, `Ptr.cast`) take no part.
     text: [String]{
         "from_addr: fn<T>(addr: Int) -> *T",
-        "#Unsafe(\"a reason\") stream_store: fn<T>(dst: ^T, value: T)",
+        "stream_store: fn<T>(dst: ^T, value: T) -[Raw]>",
         "Region: struct {{",
         "    adopt: fn(address: Int, bytes: Int) -> Region {{ panic(\"x\") }}",
         "",
-        "    #Unsafe(\"a reason\")",
-        "    claim: fn(^self, size: Int, align: Int) -> Block? {{ None }}",
+        "    claim: fn(^self, size: Int, align: Int) -[Raw]> Block? {{ None }}",
         "}}",
         "priv Hidden: struct {{",
-        "    #Unsafe(\"a reason\")",
-        "    peek: fn(self) -> Int {{ 0 }}",
+        "    peek: fn(self) -[Raw]> Int {{ 0 }}",
         "}}",
     }.join("\n")
     drifted: [CoreDeclarationFile]{CoreDeclarationFile{path: "Core/Mem/Mem.jet", text: text}}
     problem: core_decl_mem_tier_problem(declared, CORE_DECLARATIONS_SYNTAX_FILES, drifted) !! panic("the core.mem tiers did not read: {err.message}")
-    assert(problem.contains("not declared `#Unsafe(\"…\")`=Region.adopt,from_addr "), problem)
+    assert(problem.contains("not declared with a `Raw` duty=Region.adopt,from_addr "), problem)
     assert(problem.ends_with("not tiered Audit=Region.claim,stream_store"), problem)
 }
 
@@ -322,19 +311,12 @@ mem_tiers_run_problem: fn(run: MemTierRun, code: Int, output: String) -> String 
     }
     results: mem_tiers_process.run_all(specs, 8) !! panic("run_all jet check: {err}")
     ^problems: [String]{}
-    ^gaps_seen: [String]{}
     loop at in 0..<results.len() {
         key: "{runs[at].item} {runs[at].form}"
         if results[at] == {
             .Ok(receipt) -> {
                 problem: mem_tiers_run_problem(runs[at], receipt.code, mem_tiers_process.combined_output(receipt))
-                if MEM_TIERS_CHECKER_GAPS.contains(key) {
-                    if problem == "" {
-                        problems.push("{key}: the checker now agrees with the table; delete its MEM_TIERS_CHECKER_GAPS entry")
-                    } else {
-                        gaps_seen.push(key)
-                    }
-                } else if problem != "" {
+                if problem != "" {
                     problems.push(problem)
                 }
             }
@@ -342,5 +324,4 @@ mem_tiers_run_problem: fn(run: MemTierRun, code: Int, output: String) -> String 
         }
     }
     assert(problems.is_empty(), "CORE_MEM_GATE_TIERS disagrees with the checker ({problems.len()} of {runs.len()} probes):\n{problems.join("\n\n")}")
-    assert_eq(gaps_seen.join(","), MEM_TIERS_CHECKER_GAPS.join(","))
 }

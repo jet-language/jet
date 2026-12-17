@@ -422,19 +422,6 @@ derive_key: fn(password: [U8], iv: [U8], len: Int) -> [U8] {
     key
 }
 
-// The data length of a decrypted body under RFC 1423 padding: its last byte
-// p must be 1..block and the last p bytes must all be p. Anything else is
-// the mark of a wrong password.
-unpadded_len: fn(plain: [U8], block: Int) -> Int PEMError! {
-    if plain.len() == 0 { return Err(.InvalidData(None)) }
-    pad: Int{plain[plain.len() - 1]}
-    if pad == 0 || pad > block || pad > plain.len() { return Err(.PasswordMismatch) }
-    loop i in (plain.len() - pad)..<plain.len() {
-        if (Int{plain[i]}) != pad { return Err(.PasswordMismatch) }
-    }
-    Ok(plain.len() - pad)
-}
-
 // An encrypted block's ciphertext: public as the file holding it is, so the
 // emission check takes it as public. The password, the key drawn from it
 // and the decrypted body stay secret.
@@ -457,15 +444,13 @@ open_sealed: fn(c: PEMCipher, iv: [U8], sealed: [U8], password: [U8]) -> [U8] PE
             return Err(.BadInputData)
         }
     }
-    layer.cipher_set_padding_mode(^ctx, .Unpadded) !! return Err(.BadInputData)
-    ^plain: layer.cipher_crypt(^ctx, iv, sealed) !! return Err(.BadInputData)
-    keep: unpadded_len(plain, block) !! {
-        core.crypto.wipe(^plain)
-        return Err(err)
+    // The layer checks the whole last block with masks and wipes rejected
+    // plaintext. Don't recheck the secret padding with an early-exit loop.
+    layer.cipher_set_padding_mode(^ctx, .PKCS7) !! return Err(.BadInputData)
+    der: layer.cipher_crypt(^ctx, iv, sealed) !! {
+        if err == .InvalidPadding { return Err(.PasswordMismatch) }
+        return Err(.BadInputData)
     }
-    ^der: [U8]{}
-    loop i in 0..<keep { der.push(plain[i]) }
-    core.crypto.wipe(^plain)
     Ok(der)
 }
 

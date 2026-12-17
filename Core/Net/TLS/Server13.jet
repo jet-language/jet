@@ -8,7 +8,7 @@
 //   (HelloRetryRequest), section 4.2.1 (supported_versions), section 4.2.3
 //   (signature_algorithms), section 4.2.7 (supported_groups), section 4.2.8
 //   (key_share: one share per offered group, in the groups' order),
-//   section 4.3.1 (EncryptedExtensions), section 4.4.1 (the transcript
+//   sections 4.3.1–2 (EncryptedExtensions, CertificateRequest), section 4.4.1 (the transcript
 //   hash), section 4.4.2 (Certificate), section 4.4.3 (CertificateVerify),
 //   section 4.4.4 (Finished), section 4.6.3 (KeyUpdate), section 7.1 to 7.3
 //   (the key schedule and traffic keys), section 9.2 (the extensions a
@@ -24,10 +24,9 @@
 // The machine answers one whole handshake message at a time and writes
 // through the record layer: START → RECVD_CH → NEGOTIATED → WAIT_FINISHED →
 // CONNECTED, with one HelloRetryRequest when the client offered our group
-// without a share for it. It signs with the configured certificate, asks
-// for no client certificate, issues no tickets and accepts no PSK or early
-// data. The handshake secrets are wiped once the server's Finished is out;
-// the application traffic secrets stay for KeyUpdate.
+// without a share for it. It requests client authentication when configured
+// and verifies the client's proof before accepting Finished. No tickets,
+// PSK or early data. Application traffic secrets stay for KeyUpdate.
 use {
     core
     __core_crypto_bignum.[RNG]
@@ -49,6 +48,8 @@ Server13State: enum {
     WaitHello,
     // A HelloRetryRequest went out; the second ClientHello is due.
     WaitRetryHello,
+    WaitCertificate,
+    WaitCertificateVerify,
     // The server's flight went out; the client's Finished is due.
     WaitFinished,
     // CONNECTED: application data and KeyUpdate.
@@ -71,11 +72,25 @@ Server13: struct {
     // chosen ("" without one).
     server_name: String,
     alpn: String,
-    // The verify_data the client's Finished must carry.
-    client_finished: [U8],
+    // A requested certificate and its signature extend the transcript
+    // before the client's Finished MAC can be computed.
+    peer_chain: [x509crt.X509Crt],
+    peer_ders: [[U8]],
+    client_hs: [U8],
     // The application traffic secrets KeyUpdate advances.
     client_ap: [U8],
     server_ap: [U8],
+
+    impl Close {
+        close: fn(^^self) {
+            ^hs: self.client_hs.move()
+            sched.wipe(^hs)
+            ^client: self.client_ap.move()
+            sched.wipe(^client)
+            ^server: self.server_ap.move()
+            sched.wipe(^server)
+        }
+    }
 }
 
 /// A server that waits for a ClientHello; it keeps `config`.
@@ -90,7 +105,9 @@ server13_new: fn(config: ^^msg.Config) -> Server13 {
         ccs_sent: false,
         server_name: "",
         alpn: "",
-        client_finished: [U8]{},
+        peer_chain: [x509crt.X509Crt]{},
+        peer_ders: [[U8]]{},
+        client_hs: [U8]{},
         client_ap: [U8]{},
         server_ap: [U8]{},
     }
@@ -112,6 +129,14 @@ server13_message: fn<R: RNG>(s: ^Server13, rl: ^record.RecordLayer, message: [U8
             if kind != wire.HS_CLIENT_HELLO { return Err(unexpected(kind, "after the HelloRetryRequest")) }
             second_hello(^s, ^rl, message, ^rng)!
         }
+        .WaitCertificate -> {
+            if kind != wire.HS_CERTIFICATE { return Err(unexpected(kind, "before the client's Certificate")) }
+            take_certificate(^s, message)!
+        }
+        .WaitCertificateVerify -> {
+            if kind != wire.HS_CERTIFICATE_VERIFY { return Err(unexpected(kind, "before the client's CertificateVerify")) }
+            take_certificate_verify(^s, message)!
+        }
         .WaitFinished -> {
             if kind != wire.HS_FINISHED { return Err(unexpected(kind, "before the client's Finished")) }
             take_client_finished(^s, ^rl, message)!
@@ -128,14 +153,13 @@ server13_message: fn<R: RNG>(s: ^Server13, rl: ^record.RecordLayer, message: [U8
 server13_done: fn(s: Server13) -> Bool {
     if s.state == {
         .Connected -> true
-        .WaitHello | .WaitRetryHello | .WaitFinished -> false
+        .WaitHello | .WaitRetryHello | .WaitCertificate | .WaitCertificateVerify | .WaitFinished -> false
     }
 }
 
-/// What the handshake settled. The server asks for no client
-/// certificate, so the peer chain is empty.
+/// What the handshake settled, including the authenticated client chain.
 server13_negotiated: fn(s: Server13) -> msg.Negotiated {
-    msg.Negotiated{version: wire.VERSION_TLS13, suite: s.suite, alpn: s.alpn.copy(), server_name: s.server_name.copy(), peer_chain: [[U8]]{}}
+    msg.Negotiated{version: wire.VERSION_TLS13, suite: s.suite, alpn: s.alpn.copy(), server_name: s.server_name.copy(), peer_chain: s.peer_ders.copy()}
 }
 
 // ---- ClientHello ------------------------------------------------------------
@@ -416,6 +440,11 @@ priv flight: fn<R: RNG>(s: ^Server13, rl: ^record.RecordLayer, md: hashes.Md, sc
     if s.server_name != "" { extensions.push(wire.EXT_SERVER_NAME) }
     encrypted: msg.EncryptedExtensions{extensions: extensions, alpn: s.alpn.bytes(), server_name_ack: s.server_name != "", others: [msg.RawExtension]{}}
     send_message(^s, ^rl, msg.encode_encrypted_extensions(encrypted))!
+    asking: s.config.verify || s.config.roots.len() > 0
+    if asking {
+        request: msg.CertificateRequest13{context: [U8]{}, extensions: [Int]{wire.EXT_SIGNATURE_ALGORITHMS}, schemes: s.config.schemes.copy(), others: [msg.RawExtension]{}}
+        send_message(^s, ^rl, msg.encode_certificate_request13(request))!
+    }
 
     send_message(^s, ^rl, certificate_message(s.config)!)!
     content: prim.verify_content(true, sched.transcript_hash(s.transcript))
@@ -431,21 +460,50 @@ priv flight: fn<R: RNG>(s: ^Server13, rl: ^record.RecordLayer, md: hashes.Md, sc
     s.client_ap = sched.derive_secret(md, master, "c ap traffic", flight_hash)
     s.server_ap = sched.derive_secret(md, master, "s ap traffic", flight_hash)
     sched.wipe(^master)
-    s.client_finished = sched.finished_mac(md, client_hs, flight_hash)
+    s.client_hs = client_hs.copy()
     install_write(^rl, s.suite, s.server_ap)!
-    s.state = Server13State.WaitFinished
+    s.state = if asking { .WaitCertificate } else { .WaitFinished }
 }
 
 // ---- the client's answers ---------------------------------------------------
 
-// The client's Finished over the transcript through ours, compared in
+priv take_certificate: fn(s: ^Server13, message: [U8]) wire.TLSFailure! {
+    cert: msg.decode_certificate13(message)!
+    if !cert.context.is_empty() { return Err(wire.failure(wire.ALERT_ILLEGAL_PARAMETER, "the client's certificate request context does not match")) }
+    if cert.chain.is_empty() && !s.config.verify {
+        s.state = .WaitFinished
+    } else {
+        s.peer_chain = prim.client_chain(cert.chain, ^s.config.roots, s.config.verify_time)!
+        s.peer_ders = cert.chain.copy()
+        s.state = .WaitCertificateVerify
+    }
+    sched.transcript_add(^s.transcript, message)
+}
+
+priv take_certificate_verify: fn(s: ^Server13, message: [U8]) wire.TLSFailure! {
+    cv: msg.decode_certificate_verify(message)!
+    if !s.config.schemes.contains(cv.scheme) || !prim.scheme_for_verify13(cv.scheme) || !prim.scheme_fits_key(cv.scheme, s.peer_chain[0].pk) {
+        return Err(wire.failure(wire.ALERT_ILLEGAL_PARAMETER, "the client's signature scheme was not requested or does not fit its key"))
+    }
+    content: prim.verify_content(false, sched.transcript_hash(s.transcript))
+    if !prim.signature_valid(cv.scheme, ^s.peer_chain[0].pk, content, cv.signature) {
+        return Err(wire.failure(wire.ALERT_DECRYPT_ERROR, "the client's CertificateVerify does not verify"))
+    }
+    sched.transcript_add(^s.transcript, message)
+    s.state = .WaitFinished
+}
+
+// The client's Finished over the transcript through its proof, compared in
 // constant time; then reads switch to the application keys.
 priv take_client_finished: fn(s: ^Server13, rl: ^record.RecordLayer, message: [U8]) wire.TLSFailure! {
     verify_data: msg.decode_finished(message, hashes.md_size(prim.suite_md(s.suite)))!
-    if !sched.mac_equal(verify_data, s.client_finished) {
+    ^expected: sched.finished_mac(prim.suite_md(s.suite), s.client_hs, sched.transcript_hash(s.transcript))
+    valid: sched.mac_equal(verify_data, expected)
+    sched.wipe(^expected)
+    sched.wipe(^s.client_hs)
+    if !valid {
         return Err(wire.failure(wire.ALERT_DECRYPT_ERROR, "the client's Finished does not verify"))
     }
-    sched.wipe(^s.client_finished)
     install_read(^rl, s.suite, s.client_ap)!
     record.set_handshake_done(^rl)
     s.state = Server13State.Connected
@@ -808,19 +866,19 @@ priv app_data: fn(rl: ^record.RecordLayer) -> [U8] {
         cfg.groups = [Int]{tc.group}
         ^server: server13_new(^^cfg)
         ^srl: record.record_layer()
-        share: prim.key_share_new(tc.group, ^rng)!
+        share: prim.key_share_new(tc.group, ^rng) !! panic("{err:Debug}")
         ^hello: client_hello([Int]{tc.group}, [msg.KeyShareEntry]{msg.KeyShareEntry{group: tc.group, key: share.public.copy()}}, [[U8]]{"h2".bytes()})
         hello.suites = [Int]{tc.suite}
         ch_bytes: msg.encode_client_hello(hello)
         ^transcript: sched.transcript_new()
         sched.transcript_add(^transcript, ch_bytes)
-        assert((server13_message(^server, ^srl, ch_bytes, ^rng)!) == None)
+        assert((server13_message(^server, ^srl, ch_bytes, ^rng) !! panic("{err:Debug}")) == None)
         view: play_client(^srl, ^transcript, share, ^rng)
         assert_eq(view.hello.suite, tc.suite)
         assert_eq(view.hello.share.group, tc.group)
         finished: record.next_message(^srl) ?? [U8]{}
         assert(finished.len() > 0)
-        assert((server13_message(^server, ^srl, finished, ^rng)!) == None)
+        assert((server13_message(^server, ^srl, finished, ^rng) !! panic("{err:Debug}")) == None)
         assert(server13_done(server))
         assert_eq(server13_negotiated(server).suite, tc.suite)
         assert_eq(server13_negotiated(server).alpn, "h2")

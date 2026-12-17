@@ -1,0 +1,56 @@
+# A fault in the outer cleanup must name the outer audit, even when both
+# gates unwind on the same edge. An explicit Err leaves a plain block
+# normally; propagation and a stop select its failure cleanup instead.
+fixture: ExitObligations.fixture
+env: NO_COLOR=1
+step fallthrough: jet run -O0 main.jet -- fallthrough
+exit: 70
+stdout: = "ok 4\nfell through\nouter\n"
+stderr: ~ "outside `outer cleanup checks the tuple boundary`'s storage" # gate in the sentry report, not the variable addresses
+step returned: jet run -O0 main.jet -- return
+exit: 70
+stdout: = "ok 4\nouter\n"
+stderr: ~ "outside `outer cleanup checks the tuple boundary`'s storage" # audit in force at the fault
+step explicit: jet run -O1 main.jet -- explicit
+exit: 70
+stdout: = "ok 4\nouter\n"
+stderr: ~ "outside `outer cleanup checks the tuple boundary`'s storage" # audit in force at the fault
+step propagated: jet run -O2 main.jet -- propagate
+exit: 70
+stdout: = "err 4\nouter\n"
+stderr: ~ "outside `outer cleanup checks the tuple boundary`'s storage" # audit in force at the fault
+step broken: jet run -O0 main.jet -- break
+exit: 70
+stdout: = "ok 4\nouter\n"
+stderr: ~ "outside `outer cleanup checks the tuple boundary`'s storage" # audit in force at the fault
+step skipped: jet run -O2 main.jet -- skip
+exit: 70
+stdout: = "ok 4\nouter\n"
+stderr: ~ "outside `outer cleanup checks the tuple boundary`'s storage" # audit in force at the fault
+# A second failure inside a cleanup's own gate cannot displace the first
+# failure, run the failing cleanup again, or prevent the outer cleanup.
+step stopped: jet run -O0 main.jet -- stop
+exit: 70
+stdout: = "err 4\n3\nouter\n"
+stderr.filter(~ "Stop: Jet." "while cleaning up"): = "Stop: Jet.Panic: `panic: primary`\nwhile cleaning up, this also failed:\nStop: Jet.Panic: `panic: cleanup`" # ignore volatile frame addresses
+# A failed claim precedes cleanup. No later clause or outer failure wins.
+step entry: jet run -O0 main.jet -- entry
+exit: 70
+stdout: = ""
+stderr: ~ "#Requires contract failed: entry first" # first failing clause, ignoring path and frame addresses
+step nested: jet run -O0 main.jet -- nested
+exit: 70
+stdout: = "err 4\nouter\n"
+stderr: ~ "#Ensures contract failed: inner first" # first failing clause, ignoring path and frame addresses
+step fall: jet run -O1 main.jet -- fall
+exit: 70
+stdout: = "err 4\nouter\n"
+stderr: ~ "#Ensures contract failed: inner first" # first failing clause, ignoring path and frame addresses
+step loopbreak: jet run -O2 main.jet -- loop-break
+exit: 70
+stdout: = "err 4\nouter\n"
+stderr: ~ "#Ensures contract failed: inner first" # first failing clause, ignoring path and frame addresses
+step loopskip: jet run -O0 main.jet -- loop-skip
+exit: 70
+stdout: = "err 4\nouter\n"
+stderr: ~ "#Ensures contract failed: inner first" # first failing clause, ignoring path and frame addresses

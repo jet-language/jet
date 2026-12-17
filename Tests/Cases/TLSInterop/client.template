@@ -1,0 +1,39 @@
+// One verified HTTP exchange against a peer constrained to a single matrix cell.
+use {
+    files: core.files
+    net: core.net
+    sys: core.sys
+    tls: core.net.tls
+}
+
+run: fn() {
+    port: sys.get("TEST_PORT") ?? panic("missing port")
+    version: if sys.get("TEST_TLS") == "13" { TLSVersion.TLS13 } else { TLSVersion.TLS12 }
+    ca: files.read_bytes("server-ca.pem") !! panic("root")
+    roots: tls.RootCertificates.from_pem(ca) !! panic("validate CA")
+    ^config: tls.ClientConfig.default().with_trust(.CustomOnly(roots)) !! panic("trust")
+    config = config.with_version_bounds(min: version, max: version) !! panic("version")
+    cert: files.read_bytes("localhost.cert.pem") !! panic("certificate")
+    key: files.read_bytes("localhost.key.pem") !! panic("key")
+    identity: tls.ClientIdentity.from_pem(cert, key) !! panic("identity")
+    config = config.with_client_identity(identity) !! panic("client identity")
+    tcp: net.tcp_connect("127.0.0.1:{port}") !! panic("connect")
+    budget: 5s
+    ^secure: tls.client(tcp, server_name: "localhost", config: config, deadline: budget) !! panic("handshake: {err}")
+    peer: secure.peer_identity()
+    #Deadline(budget) {
+        secure.write_bytes("GET / HTTP/1.0\r\nHost: localhost\r\n\r\n".bytes()) !! panic("write: {err}")
+    }
+    ^reply: [U8]{}
+    loop {
+        ^got: [U8]{}
+        #Deadline(budget) { got = secure.read_bytes(8192) !! panic("read: {err}") }
+        if got.len() == 0 { break }
+        reply.extend(got)
+        if reply.len() > 65536 { panic("oversize response") }
+    }
+    secure.finish() !! panic("close: {err}")
+    text: String.from_bytes(reply) !! panic("HTTP text")
+    if !text.starts_with("HTTP/1.0 200 ") && !text.starts_with("HTTP/1.1 200 ") { panic("not HTTP 200") }
+    print("{peer.verified_server_name} {peer.cipher_suite}")
+}

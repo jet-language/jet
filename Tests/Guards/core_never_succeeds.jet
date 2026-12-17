@@ -422,10 +422,11 @@ core_never_runtime_always_unsupported: fn(inner: String) -> Bool {
 // Scan one runtime source for `#Export(c)` functions that refuse with
 // `Unsupported` on every call.
 core_never_scan_runtime: fn(file: String, source: String) -> [CoreNeverFinding] {
-    raw: source.bytes()
+    lines: runtime_export_lines(source)
+    raw: lines.join("\n").bytes()
     ^findings: [CoreNeverFinding]{}
     ^offset: 0
-    loop (index, line) in source.lines() {
+    loop (index, line) in lines {
         start: offset
         offset += line.bytes().len() + 1
         if !line.starts_with("#Export(c) ") || !line.contains(": fn") { skip }
@@ -700,6 +701,9 @@ core_never_public_core_files: fn() -> [String] {
     f1: core_never_scan_runtime("synthetic.jet", refusal)
     assert_eq(f1.len(), 1)
     assert_eq(f1[0].name, "jet_x_open_raw")
+    stacked: core_never_scan_runtime("synthetic.jet", refusal.replace("#Export(c) ", "#[Startup, Export(c)]\n"))
+    assert_eq(stacked.len(), 1)
+    assert_eq(stacked[0].line, 2)
 
     gated: "#Export(c) jet_x_map_raw: fn(id: I64, failure: I64) -> I64 {{\n    if (id == I64{{0}}) {{\n        jet_rt_string_clone_into(failure, rt_static_text(\"Unsupported: no payload\"))\n        return I64{{0}}\n    }}\n    I64{{1}}\n}}\n"
     assert_eq(core_never_scan_runtime("synthetic.jet", gated).len(), 0)

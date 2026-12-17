@@ -5,6 +5,9 @@
 //   `#Shared`, is kept in synchronized storage (sema's reactive upgrade
 //   facts, FunctionReactive.jet). `#Local` locks the one-thread form: a
 //   crossing then fails the build naming it (E1102).
+// - Collection and copies: the reference-counted storage of a Shared cell
+//   and the checked body's implicit clone facts. A source-written copy is
+//   not an automatic choice.
 // - Inlining: each call site the optimizer inlined as `jet build` optimizes
 //   the program (jet_cli_decisions: the profile's level and the build option
 //   flags), with why it was taken (JetIR OptInline.jet). `#Inline(Always)`
@@ -46,7 +49,7 @@ use {
 }
 
 // The choice kinds the report lists, in order; a kind with no row says none.
-JET_CLI_CHOICE_KINDS: [String]{"storage form", "inlining", "placement", "exposure", "rights", "context", "live reads", "linkage", "layout"}
+JET_CLI_CHOICE_KINDS: [String]{"storage form", "inlining", "placement", "collection", "copies", "exposure", "rights", "context", "live reads", "linkage", "layout"}
 
 // One automatic choice: its kind, the function it was made in, and what was
 // chosen with its reason.
@@ -99,8 +102,8 @@ jet_cli_function_choice: fn(kind: String, function: FnBody, choice: String) -> J
     JetCLIChoice{kind: kind.copy(), file: function.source_file.copy(), line: function.line, function: function.name.copy(), choice: choice.copy()}
 }
 
-// The storage form choices of `functions`: one per reactive upgrade, at the
-// function's line.
+// Storage decisions shared by inspect and hover. Retain the operand offset
+// so two copies in one function do not collapse into a single choice.
 jet_cli_storage_choices: fn(functions: [FnBody]) -> [JetCLIChoice] {
     ^out: [JetCLIChoice]{}
     loop function in functions {
@@ -108,6 +111,32 @@ jet_cli_storage_choices: fn(functions: [FnBody]) -> [JetCLIChoice] {
         loop upgrade in function.reactive_upgrades {
             choice: jet_cli_function_choice("storage form", function, upgrade.copy())
             if !jet_cli_choice_seen(out, choice) { out.push(choice) }
+        }
+        if module_is_core(function.module_identity) { skip }
+        loop node in function.tree.nodes {
+            if node.kind == .StaticCall(owner, _, method, _, _) {
+                if owner == .Prelude(_, path, _) && path == "jet_std.JetShared" && method.name == "new" {
+                    choice: jet_cli_function_choice("collection", function, "reference counting: Shared owns a cell until its last strong handle drops (byte {node.span.start}); forbid with `!Mem.Rc`")
+                    if !jet_cli_choice_seen(out, choice) { out.push(choice) }
+                }
+            }
+            if node.kind == .MaterializeView(value) {
+                view: body_node(function.tree, value).span
+                if view.start == node.span.start && view.end == node.span.end {
+                    choice: jet_cli_function_choice("copies", function, "view copy: the result needs owned storage (byte {node.span.start})")
+                    if !jet_cli_choice_seen(out, choice) { out.push(choice) }
+                }
+            }
+            if node.kind == .Clone(_, fact) {
+                reason: if fact == {
+                    .Explicit -> skip
+                    .Materialize -> "deep copy: an owned argument needs independent storage"
+                    .ViewMaterialize -> "view copy: the result needs owned storage"
+                    .Scalar -> "scalar copy: the value needs no deep allocation"
+                }
+                choice: jet_cli_function_choice("copies", function, "{reason} (byte {node.span.start})")
+                if !jet_cli_choice_seen(out, choice) { out.push(choice) }
+            }
         }
     }
     out

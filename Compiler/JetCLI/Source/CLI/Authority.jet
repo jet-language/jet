@@ -10,6 +10,7 @@ use {
     jet_driver.[
         JetDriverAuthorityPolicy,
         JetDriverCompileResult,
+        JET_DRIVER_RUN_RECEIPT_MAX_BYTES,
     ]
     jet_foundation.[
         AUTHORITY_DEFAULT_GRANT_EFFECTS,
@@ -27,6 +28,7 @@ use {
         EffectScopePaths,
         effect_scope_argument_valid,
         effect_scope_covers,
+        effect_scope_descriptor,
         effect_scope_read_paths,
         effect_scope_split,
         effect_scope_write_paths,
@@ -185,6 +187,7 @@ jet_cli_policy_authority: fn(required: [String], authority_policy: JetDriverAuth
                     if authority.scope.write.len() > 0 { jet_cli_push_write_leaves(^granted) }
                     authority.granted = jet_cli_sorted_set(granted)
                     authority.denied = if policy.deny == .Val(rows) { jet_cli_policy_effects(rows) } else { [String]{} }
+                    authority.scope.net = jet_cli_net_descriptor(allowed, authority.denied)
                     authority.records = [AuthorityRecord]{AuthorityRecord{allow: allowed.move(), deny: authority.denied.copy()}}
                     authority.authority = if policy.inline_package { "inline Package authority" } else { "package.jet authority" }
                 }
@@ -251,19 +254,43 @@ jet_cli_parsed_rights: fn(names: [String]) -> [String] {
 // `--allow FS.Read`, `--allow FS.Add`, `--allow FS.Replace`).
 jet_cli_invocation_scope: fn(invocation: JetCLIInvocationAuthority?) -> EffectScopePaths {
     rows: invocation.copy() ?? return EffectScopePaths{}
-    if rows.all { return EffectScopePaths{} }
+    denied: jet_cli_parsed_rights(rows.deny)
+    if rows.all { return EffectScopePaths{net: jet_cli_net_descriptor([String]{"Net"}, denied)} }
     rights: jet_cli_parsed_rights(rows.allow)
-    EffectScopePaths{read: effect_scope_read_paths(rights), write: effect_scope_write_paths(rights)}
+    EffectScopePaths{read: effect_scope_read_paths(rights), write: effect_scope_write_paths(rights), net: jet_cli_net_descriptor(rights, denied)}
+}
+
+// Keep the leaves and denials, not just a union of hosts: a grant for one
+// operation cannot authorize another. Use the same row as a written bound.
+jet_cli_net_descriptor: fn(allowed: [String], denied: [String]) -> String {
+    ^entries: [String]{}
+    loop right in allowed {
+        base: effect_scope_split(right).base
+        if base == "Net" || base.starts_with("Net.") { entries.push(right.copy()) }
+    }
+    loop right in denied {
+        base: effect_scope_split(right).base
+        if base == "Net" || base.starts_with("Net.") { entries.push("!{right}") }
+    }
+    effect_scope_descriptor("application authority", "", false, Val(entries))
 }
 
 // The paths a run's reads and writes are confined to once this invocation's
 // `rows` join the package policy of `authority` (jet_cli_policy_authority):
 // for each access, the policy's paths and the invocation's together, as one
-// grant set reads them (jet_cli_merged_paths). Nothing is confined under `-A`.
+// grant set reads them (jet_cli_merged_paths). Denials survive `-A`.
 jet_cli_merged_scope: fn(authority: JetCLIAuthority, rows: JetCLIInvocationAuthority) -> EffectScopePaths {
-    if rows.all { return EffectScopePaths{} }
+    ^denied: authority.denied.copy()
+    denied.extend(jet_cli_parsed_rights(rows.deny))
+    if rows.all { return EffectScopePaths{net: jet_cli_net_descriptor([String]{"Net"}, denied)} }
     allowed: jet_cli_parsed_rights(rows.allow)
-    EffectScopePaths{read: jet_cli_merged_paths(authority.scope.read, authority.granted, allowed, [String]{"FS.Read"}, effect_scope_read_paths(allowed)), write: jet_cli_merged_paths(authority.scope.write, authority.granted, allowed, [String]{"FS.Add", "FS.Replace"}, effect_scope_write_paths(allowed))}
+    ^grants: authority.granted.copy()
+    grants.extend(allowed.copy())
+    EffectScopePaths{
+        read: jet_cli_merged_paths(authority.scope.read, authority.granted, allowed, [String]{"FS.Read"}, effect_scope_read_paths(allowed)),
+        write: jet_cli_merged_paths(authority.scope.write, authority.granted, allowed, [String]{"FS.Add", "FS.Replace"}, effect_scope_write_paths(allowed)),
+        net: jet_cli_net_descriptor(grants, denied),
+    }
 }
 
 // The paths one access is confined to: the policy's `paths` with the
@@ -285,9 +312,8 @@ jet_cli_merged_paths: fn(paths: [String], granted: [String], allowed: [String], 
     merged
 }
 
-// The paths a run under the package policy `authority`
-// (jet_cli_policy_authority) and `invocation` may read and write
-// (jet_cli_merged_scope); a list is empty when that access is not confined.
+// File paths and network hosts allowed by the package and invocation.
+// Empty fields leave their respective resources unconfined.
 jet_cli_run_scope: fn(authority: JetCLIAuthority, invocation: JetCLIInvocationAuthority?) -> EffectScopePaths {
     // copy: the launch owns its scope.
     rows: invocation.copy() ?? return authority.scope.copy()
@@ -455,4 +481,34 @@ jet_cli_authority_refusal: fn(authority: JetCLIAuthority) -> Diagnostic? {
     diagnostic.denial_kind = Val("authority")
     diagnostic.scope_chain = [String]{authority.authority.copy()}
     Val(diagnostic)
+}
+
+// Commit the checked entry's transfers together, before the program can run.
+// Read and replace under one lock on the same no-follow directory handle.
+jet_cli_record_delegations: fn(root: String, result: JetDriverCompileResult, authority: JetCLIAuthority) JetCLIReadError! {
+    held: JetCLIRootedDirectory.open(root, [String]{".jet", "receipts"}, true) !! return Err(err)
+    _owner: held.lock("authority receipts") !! return Err(err)
+    name: "authority.jsonl"
+    ^bytes: if held.read(name, JET_DRIVER_RUN_RECEIPT_MAX_BYTES) == {
+        .Val(current) -> current
+        .None -> [U8]{}
+        .Err(error) -> return Err(error)
+    }
+    if bytes.len() > 0 && bytes[bytes.len() - 1] != (U8{10}) {
+        return Err(jet_cli_read_error("incomplete record in `{name}`"))
+    }
+    required: jet_cli_sem_json_strings(authority.required)
+    granted: jet_cli_sem_json_strings(authority.granted)
+    denied: jet_cli_sem_json_strings(authority.denied)
+    policy: jet_cli_json_string(if jet_cli_unacknowledged(authority).len() == 0 { "#FX; declared policy" } else { "#FX; {authority.authority}" })
+    loop row in result.authority_delegations {
+        scope: jet_cli_json_string("{row.binding}@{row.scope_span.start}..{row.scope_span.end}")
+        source: jet_cli_production_relative(row.source, root) ?? row.source.removeprefix("./")
+        line: "{{\"schema\":\"jet.authority.receipt/v1\",\"kind\":\"delegation\",\"scope\":{scope},\"resource\":{jet_cli_json_string(row.resource)},\"operation\":{jet_cli_json_string(row.operation)},\"source\":{jet_cli_json_string(source)},\"source_span\":{{\"start\":{row.span.start},\"end\":{row.span.end}}},\"authority\":{jet_cli_json_string(row.binding)},\"policy_source\":{policy},\"required_effects\":{required},\"granted_effects\":{granted},\"denied_effects\":{denied}}}\n"
+        if bytes.len() + line.count_bytes() > JET_DRIVER_RUN_RECEIPT_MAX_BYTES {
+            return Err(jet_cli_read_error("`{name}` would exceed the receipt size limit"))
+        }
+        bytes.extend(line.bytes())
+    }
+    held.replace(name, bytes, Val(0o600)) !! return Err(err)
 }

@@ -539,7 +539,7 @@ XMLWriter: struct<W: Writer> {
     renderer: engine.StreamWriter,
     terminal: EncodingError?,
     total: Int,
-    finished: Bool,
+    priv finished: Bool,
     allocation: stream.AllocationBudget,
 
     priv fail: fn(^self, error: EncodingError) EncodingError! {
@@ -565,9 +565,6 @@ XMLWriter: struct<W: Writer> {
     /// ```
     write: fn(^self, event: Dyn) -[IO]> EncodingError! {
         if self.terminal == .Val(error) { return Err(error.copy()) }
-        if self.finished {
-            return self.fail(writer_error(.State, self.total, "write called after finish"))!
-        }
         bytes: self.renderer.write(event) !! {
             // The engine marks lifecycle-order faults with a `[state] ` reason prefix.
             ^error: stream_error(err)
@@ -617,24 +614,30 @@ XMLWriter: struct<W: Writer> {
         self.output.flush() !! return self.fail(io_error(self.total, stream.io_cause(err)))!
     }
 
-    /// Flush and end the output; refused before the document's end event.
+    /// Consume the writer and flush the output; refused before the document's end event.
     ///
     /// ```jet
     /// root: core.testing.temp_dir("xml-finish")
     /// out: core.files.create("{root}/b.xml") !! panic("{err}")
-    /// ^sink: writer(out) !! panic("{err}")
+    /// sink: writer(out) !! panic("{err}")
     /// sink.finish() == .Err(_) // => true
     /// ```
-    finish: fn(^self) -[IO]> EncodingError! {
+    finish: fn(^^self) -[IO]> EncodingError! {
         if self.terminal == .Val(error) { return Err(error.copy()) }
-        if self.finished {
-            return
+        ^writer: self
+        writer.finished = true
+        if !writer.renderer.is_finished() {
+            return Err(writer_error(.State, writer.total, "finish requires document_end"))
         }
-        if !self.renderer.is_finished() {
-            return self.fail(writer_error(.State, self.total, "finish requires document_end"))!
+        writer.flush()!
+    }
+
+    impl Close {
+        close: fn(^^self) {
+            if self.finished || self.terminal != None { return }
+            ^output: self.output.move()
+            output.flush() !! panic("XML writer cleanup failed: {err}")
         }
-        self.flush() !! return Err(err)
-        self.finished = true
     }
 }
 

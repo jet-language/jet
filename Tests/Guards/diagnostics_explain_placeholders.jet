@@ -1,0 +1,29 @@
+// Check the published explanation, not the reporting template: a diagnostic
+// raised at a source location still needs its concrete field substitutions.
+use explain_process: core.process
+
+#Test("diagnostics_explain_placeholders") {
+    guards_enter_root()
+    jet: md_jet()
+    ^failures: [String]{}
+    loop row in dc_registered_rows() {
+        ran: explain_process.cmd([String]{jet.copy(), "explain", row.code.copy()}).env("NO_COLOR", "1").stdout(.Capture).stderr(.Capture).run() !! panic("explain {row.code}: {err}")
+        output: explain_process.combined_output(ran)
+        if ran.code != 0 || output.trim() == "" {
+            failures.push("{row.code}: explain exited {ran.code}: {output}")
+            skip
+        }
+        // Only a braced identifier is a field, not a Jet block or a list
+        // of fields in a worked example.
+        loop (index, part) in output.split("{{").to_list() {
+            if index == 0 { skip }
+            pair: part.split_once("}}") ?? skip
+            bytes: pair.before.bytes()
+            if bytes.len() == 0 || (bytes[0] >= (U8{48}) && bytes[0] <= (U8{57})) { skip }
+            if bytes.all(fn(byte) { dc_ident_byte(byte) }) {
+                failures.push("{row.code}: {pair.before}")
+            }
+        }
+    }
+    assert(failures.len() == 0, "jet explain must use standalone prose:\n{failures.join("\n")}")
+}

@@ -2,8 +2,9 @@
 // door, carry out its plan, and write the bytes. The process entry passes
 // argv without the program name and exits with the returned status.
 use {
-    jet_foundation.[interner, EffectScopePaths, EXIT_ICE, JET_BUILD_DEFAULT_PROFILE]
+    jet_foundation.[foundation_json_quote, interner, EffectScopePaths, EXIT_ICE, JET_BUILD_DEFAULT_PROFILE]
     cli_files: core.files
+    plugin_crypto: core.crypto
     cli_process: core.process
     cli_sys: core.sys
     cli_runtime: jet.runtime.sys
@@ -1539,7 +1540,7 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
                 .Refused(_, what, _) -> return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Foreign{message: what}}
                 .Planned(kept_parts, is_dynamic) -> {
                     if is_dynamic {
-                        return jet_cli_native_dynamic_finish(^^object, runtime_dir, runtime_exports.core != None, kept, sources, kept_parts, result.command_record, has_plugin_load, plugin_needs)
+                        return jet_cli_native_dynamic_finish(^^object, runtime_dir, runtime_exports.core != None, kept, sources, kept_parts, result.command_record, has_plugin_load, plugin_needs, built.plugin_sources)
                     }
                     if jet_cli_native_c_linked(kept) || kept.inline_c.len() > 0 {
                         live_closure: jet_cli_native_foreign_realize(kept, sources, runtime_dir, runtime_key, false)
@@ -1560,7 +1561,7 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
         if jet_cli_link_plan(first_facts, sources, options) == {
             .Refused(_, what, _) -> return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Foreign{message: what}}
             .Planned(parts, _) -> {
-                return jet_cli_native_dynamic_finish(^^object, runtime_dir, runtime_exports.core != None, first_facts, sources, parts, result.command_record, has_plugin_load, plugin_needs)
+                return jet_cli_native_dynamic_finish(^^object, runtime_dir, runtime_exports.core != None, first_facts, sources, parts, result.command_record, has_plugin_load, plugin_needs, built.plugin_sources)
             }
         }
     }
@@ -1606,7 +1607,7 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
         return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Faulted}
     }
     with_command: jet_cli_native_with_command(executable, result.command_record)
-    JetCLINativeLinked.Image{executable: jet_cli_native_with_plugin_parts(with_command, has_plugin_load, plugin_needs)}
+    JetCLINativeLinked.Image{executable: jet_cli_native_with_plugin_parts(with_command, has_plugin_load, plugin_needs, built.plugin_sources)}
 }
 
 // The report of a link that stopped only at C functions the program's
@@ -1642,16 +1643,17 @@ jet_cli_native_with_command: fn(executable: ^^X64Executable, record: [U8]) -> X6
     exe
 }
 
-// Standalone native binaries that link `jet_plugin_load` carry two read-only
+// Standalone native binaries that link `jet_plugin_load` carry three read-only
 // ELF parts: `jet.plugin.translator` (the path of this `jet` executable for
 // isolated child translation/verification) and `jet.plugin.needs` (the loading
-// package's `authority.needs` ceiling).
-jet_cli_native_with_plugin_parts: fn(executable: ^^X64Executable, has_plugin_load: Bool, needs: [String]) -> X64Executable {
+// package's `authority.needs` ceiling) and `jet.plugin.sources` (the names
+// and SHA-256 digests of the embedded Component inputs in link order).
+jet_cli_native_with_plugin_parts: fn(executable: ^^X64Executable, has_plugin_load: Bool, needs: [String], sources: [String]) -> X64Executable {
     ^exe: executable.move()
     if !has_plugin_load || exe.image_end != 0 || exe.tail.len() < 64 { return exe }
     translator_path: cli_sys.executable()
     needs_text: needs.join("\n")
-    if x64_executable_add_parts(exe.tail.copy(), [String]{"jet.plugin.translator", "jet.plugin.needs"}, [[U8]]{translator_path.bytes(), needs_text.bytes()}) == .Ok(with_parts) {
+    if x64_executable_add_parts(exe.tail.copy(), [String]{"jet.plugin.translator", "jet.plugin.needs", "jet.plugin.sources"}, [[U8]]{translator_path.bytes(), needs_text.bytes(), sources.join("\n").bytes()}) == .Ok(with_parts) {
         exe.tail = with_parts
     }
     exe
@@ -1805,7 +1807,7 @@ jet_cli_native_foreign_realize: fn(facts: JetDriverForeignLinkFacts, sources: Je
 
 // Link a dynamically linked native executable from `object`, the Jet-only
 // runtime object, optional Core object, and settled dynamic link plan `parts`.
-jet_cli_native_dynamic_finish: fn(object: ^^[U8], runtime_dir: String, with_core: Bool, facts: JetDriverForeignLinkFacts, sources: JetCLIForeignSources, parts: [JetCLILinkPart], command_record: [U8], has_plugin_load: Bool, plugin_needs: [String]) -[FS, Env, Exec, Time.Wait, State]> JetCLINativeLinked {
+jet_cli_native_dynamic_finish: fn(object: ^^[U8], runtime_dir: String, with_core: Bool, facts: JetDriverForeignLinkFacts, sources: JetCLIForeignSources, parts: [JetCLILinkPart], command_record: [U8], has_plugin_load: Bool, plugin_needs: [String], plugin_sources: [String]) -[FS, Env, Exec, Time.Wait, State]> JetCLINativeLinked {
     runtime_obj: jet_cli_runtime_bytes(runtime_dir, JET_CLI_RUNTIME_OBJECT_FILE) !! return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Runtime{what: "couldn't read the Jet runtime: {err.message}"}}
     ^core_obj: [U8]?{None}
     if with_core {
@@ -1814,7 +1816,7 @@ jet_cli_native_dynamic_finish: fn(object: ^^[U8], runtime_dir: String, with_core
     }
     bytes: jet_cli_dynamic_link(object.move(), runtime_obj, core_obj, facts, sources, parts) !! return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Foreign{message: err.message.copy()}}
     with_command: jet_cli_native_with_command(x64_executable_whole(bytes), command_record)
-    JetCLINativeLinked.Image{executable: jet_cli_native_with_plugin_parts(with_command, has_plugin_load, plugin_needs)}
+    JetCLINativeLinked.Image{executable: jet_cli_native_with_plugin_parts(with_command, has_plugin_load, plugin_needs, plugin_sources)}
 }
 
 // The runtime's key, its exports file's bytes (one exported symbol per
@@ -2030,6 +2032,7 @@ jet_cli_single_thread_check: fn(m: IRModule, called: [Bool], runtime: JetCLIRunt
 // The program's object (jet_cli_native_executable), else why the route
 // stopped before it.
 JetCLINativeObject: struct {
+    plugin_sources: [String]{[String]{}},
     bytes: [U8],
     failure: JetCLINativeFailure?,
     imports: [String]{[String]{}},
@@ -2114,6 +2117,7 @@ jet_cli_runtime_exports_compare: fn(bytes: [U8], start: Int, end: Int, row: [U8]
 // export, IR Lint and `ir.opt` at the options' level. Each fault is an ICE row
 // of `census` and traps its function (jet_cli_ice_trap).
 JetCLINativeProgram: struct {
+    plugin_sources: [String]{[String]{}},
     program: IRModule,
     failure: JetCLINativeFailure?,
     // The expanded companions the program's line rows name
@@ -2210,10 +2214,12 @@ jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLo
     // Each literal plugin artifact becomes this program's own code (JetPlugin)
     // and is verified through the same x86-64 verifier as runtime-path guests.
     plugin_needs: jet_cli_plugin_needs(result)
-    if jet_cli_plugin_verify_literal_guests(built.program, root, plugin_needs) == .Val(verify_failure) {
+    ^verified: [String:[U8]]{}
+    ^plugin_sources: [String]{}
+    if jet_cli_plugin_verify_literal_guests(built.program, root, plugin_needs, ^verified, ^plugin_sources) == .Val(verify_failure) {
         return JetCLINativeProgram{program: ir_module_new(), failure: Val(JetCLINativeFailure.Plugin{what: verify_failure})}
     }
-    jet_plugin_link(^built.program, root, plugin_needs)
+    jet_plugin_link(^built.program, root, plugin_needs, verified: Val(verified))
     // A program whose stops need no process root owns its main (JetIR
     // EntryOwned.jet): its stop points go before Lint and the optimizer. A
     // web build keeps them: its loader always runs the entry under the
@@ -2276,7 +2282,11 @@ jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLo
     // The memory term is read now: the compile before this holds most of it.
     threads: CompilerThreads{cap: result.compiler_threads.cap.copy(), cores: result.compiler_threads.cores, memory_available: jet_cli_memory_available()}
     opt_options: jet_cli_opt_options(level, options)
+    before_opt: census.len()
     jet_cli_native_optimize(^built.program, opt_options, threads, ^census, trace_sink)
+    if census.len() > before_opt {
+        return JetCLINativeProgram{program: ir_module_new(), failure: Val(JetCLINativeFailure.Faulted)}
+    }
     // The census of the marked calls this tier's passes left (JetIR
     // OptInline.jet ir_opt_marked_calls): Compiler/test.jet's `inline_census`
     // suite holds every build of Examples, Core and the compiler to 0.
@@ -2294,7 +2304,7 @@ jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLo
     // (ir_x64_object frees them beside the object write).
     program: built.program.move()
     built.program = ir_module_new()
-    JetCLINativeProgram{program: program.move(), failure: None, companions: checked.companions.move(), extra_names: pkg_prepared.extra_names.move(), extra_bytes: pkg_prepared.extra_bytes.move()}
+    JetCLINativeProgram{program: program.move(), plugin_sources: plugin_sources.move(), failure: None, companions: checked.companions.move(), extra_names: pkg_prepared.extra_names.move(), extra_bytes: pkg_prepared.extra_bytes.move()}
 }
 
 // The runtime checks a native build keeps (jet_cli_ir_checks) with its
@@ -2336,12 +2346,13 @@ jet_cli_native_optimize: fn(program: ^IRModule, opt: IROptOptions, threads: Comp
     // The span is named by the level it optimizes at (`O2`).
     if trace_sink == .Val(sink) { sink.begin("ir.opt", "O{level}", -1, -1) }
     report: ir_optimize_module(^program, opt, threads)
+    if trace_sink == .Val(sink) { sink.end("ir.opt", function_count) }
+    if jet_cli_lowering_faults(report.lint, ^census) { return }
     // With `--opt-verify`, the lint of each body as the passes get it
     // (`ir.opt.prepare`) and after each pass (`ir.opt.<pass>`).
     loop finding in report.lint {
         jet_cli_ice_trap(^census, ^program, finding.key, finding.pass, finding.rule, finding.message)
     }
-    if trace_sink == .Val(sink) { sink.end("ir.opt", function_count) }
     // IR Lint (Lint.jet) runs once, over the optimized module x86-64
     // selection reads. Each finding is an ICE row and traps its function.
     if trace_sink == .Val(sink) { sink.begin("ir.lint", "", -1, -1) }
@@ -2352,6 +2363,17 @@ jet_cli_native_optimize: fn(program: ^IRModule, opt: IROptOptions, threads: Comp
     if trace_sink == .Val(sink) { sink.end("ir.lint", function_count) }
 }
 
+// A failed post-lowering check stopped the module before return-slot
+// rewriting. Record every finding, without looking up and trapping each
+// function: this module must never reach instruction selection.
+jet_cli_lowering_faults: fn(findings: [IRLintFinding], census: ^[JetDriverIceRow]) -> Bool {
+    if findings.len() == 0 || findings[0].pass != "ir.build" { return false }
+    loop finding in findings {
+        jet_driver_ice_record(^census, finding.function, finding.pass, finding.rule, finding.message)
+    }
+    true
+}
+
 // O0's IR before selection: runs return-slot rewriting and `#Inline(Always)`
 // inlining (`ir_opt_module_start`), then on the fast unverified path lets
 // `ir_x64_compile_module_logged` run early Drops fused before selection so
@@ -2359,16 +2381,12 @@ jet_cli_native_optimize: fn(program: ^IRModule, opt: IROptOptions, threads: Comp
 // the full ir_opt_o0_bodies pass.
 jet_cli_native_o0: fn(program: ^IRModule, options: IROptOptions, threads: CompilerThreads, census: ^[JetDriverIceRow], trace_sink: CompilerTraceSink?) -[FS, Time, State]> {
     count: program.functions.len()
-    if !options.verify && !options.stress && options.dump == "" {
-        if trace_sink == .Val(sink) { sink.begin("ir.opt", "O0", -1, -1) }
-        ^_: ir_opt_module_start(^program, options, threads)
-        if trace_sink == .Val(sink) { sink.end("ir.opt", count) }
-        return
-    }
     if trace_sink == .Val(sink) { sink.begin("ir.opt", "O0", -1, -1) }
     ^report: ir_opt_module_start(^program, options, threads)
+    if trace_sink == .Val(sink) { sink.end("ir.opt", count) }
+    if jet_cli_lowering_faults(report.lint, ^census) { return }
+    if !options.verify && !options.stress && options.dump == "" { return }
     if trace_sink == .Val(sink) {
-        sink.end("ir.opt", count)
         sink.begin("ir.lint", "", -1, -1)
     }
     ^found: [IRLintFinding]{}
@@ -2457,7 +2475,7 @@ jet_cli_native_object: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLow
     if object.errors.len() > 0 && object.bytes.len() == 0 {
         return jet_cli_native_object_failure(JetCLINativeFailure.Faulted)
     }
-    JetCLINativeObject{bytes: object.bytes.move(), failure: None, imports: object.imports.move(), split_bufs: object.split_bufs.move(), split_sec_buf: object.split_sec_buf.move(), extra_names: built.extra_names.move(), extra_bytes: built.extra_bytes.move()}
+    JetCLINativeObject{bytes: object.bytes.move(), plugin_sources: built.plugin_sources.move(), failure: None, imports: object.imports.move(), split_bufs: object.split_bufs.move(), split_sec_buf: object.split_sec_buf.move(), extra_names: built.extra_names.move(), extra_bytes: built.extra_bytes.move()}
 }
 
 // The compilation directory the image's DWARF records for `file`, the entry
@@ -3124,11 +3142,62 @@ jet_cli_compile_build: fn(file: String, source: String, color: Bool, options: Bu
         return members
     }
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-    compiled: jet_cli_compile_executable_file(file, None, color, threads, options, trace_sink)!
+    if trace_sink == .Val(sink) { sink.begin("sources", "", -1, -1) }
+    snapshotted: jet_cli_prepare_snapshot(file, file, [JetDriverSourceDocument]{}, color)
+    if trace_sink == .Val(sink) {
+        file_count: if snapshotted == {
+            .Held(snap) -> jet_cli_snapshot_file_count(snap)
+            .Refused(_) -> -1
+        }
+        sink.end("sources", file_count)
+    }
+    snapshot: if snapshotted.move() == {
+        .Refused(refusal) -> return refusal
+        .Held(snap) -> snap
+    }
+    inc_root: jet_cli_incremental_root(snapshot)
+    inc_dir: jet_cli_incremental_dir(inc_root)
+    effective_name: if build_options_value(options, "output_name") != "" { build_options_value(options, "output_name") } else { jet_cli_stem(file) }
+    build_dir: jet_cli_output_dir_path(snapshot, options)
+    target_binary: "{build_dir}/{effective_name}"
+    ^build_cache_key: ""
+    ^build_compiler_id: ""
+    if inc_dir != "" {
+        build_compiler_id = jet_cli_incremental_compiler_id()
+        if build_compiler_id != "" && jet_cli_inc_build_eligible(snapshot, options, sbom) {
+            build_cache_key = jet_cli_inc_build_key(build_compiler_id, file, effective_name, build_dir, color, options, invocation, json, quiet, verbose, snapshot)
+        }
+        if build_cache_key == "" {
+            if trace_sink == .Val(sink) { sink.progress("counters.inc.build_skip", 1, -1) }
+        }
+    }
+    if build_cache_key != "" {
+        if jet_cli_inc_build_try_load(inc_dir, build_cache_key, build_compiler_id, build_dir, target_binary) == .Val(cached_output) {
+            jet_cli_build_receipt_record(file, target_binary, options, snapshot)
+            jet_cli_record_build_options(inc_root, options.profile, options.values)
+            if trace_sink == .Val(sink) { sink.progress("counters.inc.build_hit", 1, -1) }
+            if {
+                finish -> { jet_cli_finish(cached_output, trace_sink) }
+                else -> { return cached_output }
+            }
+        }
+        if trace_sink == .Val(sink) { sink.progress("counters.inc.build_miss", 1, -1) }
+    }
+    prepared: jet_cli_prepare_request(snapshot.copy(), color, threads, JetDriverCompileMode.Program)
+    compiled: jet_cli_compile_executable(prepared, None, options, trace_sink, color)!
     if compiled.move() == {
         .Refused(refusal) -> { output = refusal }
-        .Checked(result, inputs, snapshot) -> {
-            built: jet_cli_build_result(file, jet_cli_stem(file), source, color, options, invocation, json, sbom, quiet, verbose, false, result, inputs, snapshot)
+        .Checked(result, inputs, snap) -> {
+            save_eligible: build_cache_key != "" && result.complete && result.internal_problem == None && result.comptime_stdout == "" && result.comptime_stderr == "" && result.comptime_debug_trace == ""
+            saved_inputs: if save_eligible {
+                [loop rec in result.comptime_inputs { JetDriverComptimeInputRecord{path: "{rec.path}", file: "{rec.file}", sha256: "{rec.sha256}", glob: "{rec.glob}"} }]
+            } else {
+                [JetDriverComptimeInputRecord]{}
+            }
+            built: jet_cli_build_result(file, jet_cli_stem(file), source, color, options, invocation, json, sbom, quiet, verbose, false, result, inputs, snap)
+            if save_eligible && built.exit_code == JET_DRIVER_EXIT_OK {
+                jet_cli_inc_build_try_save(inc_dir, build_cache_key, build_compiler_id, target_binary, build_options_value(options, "debug_info") == "split", built, saved_inputs)
+            }
             if {
                 finish -> { jet_cli_finish(built, trace_sink) }
                 else -> { output = built }
@@ -3206,6 +3275,9 @@ jet_cli_launch_plan: fn(file: String, program_args: [String], options: BuildOpti
         if rows.deny.len() > 0 { relaunch.extend([String]{"--deny", rows.deny.join(",")}) }
     }
     ^env_vars: vars
+    if scope.net != "" {
+        env_vars.push(JetCLIEnvVar{name: ENV_JET_LAUNCH_HANDOFF, value: handoff_push("", "net_scope", scope.net)})
+    }
     if scope.read.len() > 0 {
         env_vars.push(JetCLIEnvVar{name: ENV_JET_LAUNCH_HANDOFF, value: handoff_push("", "read_scope", scope.read.join(", "))})
     }
@@ -3657,6 +3729,12 @@ jet_cli_run_build: fn(file: String, source: String, color: Bool, options: BuildO
     if rows.exit_code != JET_DRIVER_EXIT_OK { return JetCLIBuilt.Failed{output: rows} }
     core_bundle: jet_cli_lock_core(file, options.locked, color)
     if core_bundle.exit_code != JET_DRIVER_EXIT_OK { return JetCLIBuilt.Failed{output: core_bundle} }
+    if result.authority_delegations.len() > 0 {
+        jet_cli_record_delegations(jet_driver_entry_root_path(snapshot), result, authority) !! {
+            problem: diagnostic_from_registry("E2105", None, "could not record the Authority delegation receipt: {err.message}", "the delegation must be recorded before the effect runs", "check that `.jet/receipts` is writable and contains no links or incomplete records")
+            return JetCLIBuilt.Failed{output: JetDriverVerbOutput{stdout: "", stderr: jet_cli_run_problems(file, source, [Diagnostic]{problem}, color, json), exit_code: JET_DRIVER_EXIT_USER_ERROR}}
+        }
+    }
     jet_cli_write_notice(rows.stderr)
     if verbose {
         jet_cli_write_verbose_lints(file, source, color, json, jet_cli_present_shown(result, snapshot, true))
@@ -5839,7 +5917,7 @@ jet_cli_plugin_verify_component_bytes: fn(artifact: String, wasm_bytes: ^^[U8], 
 
 // Verifies every literal-path `#plugin.guest<...>` placeholder present in `m`
 // before `jet_plugin_link` embeds it.
-jet_cli_plugin_verify_literal_guests: fn(m: IRModule, root: String, needs: [String]) -> String? {
+jet_cli_plugin_verify_literal_guests: fn(m: IRModule, root: String, needs: [String], verified: ^[String:[U8]], sources: ^[String]) -> String? {
     loop id in 0..<m.functions.len() {
         key: ir_name(m, m.functions[id].key)
         if !key.starts_with(IR_PLUGIN_GUEST_PREFIX) { skip }
@@ -5849,6 +5927,10 @@ jet_cli_plugin_verify_literal_guests: fn(m: IRModule, root: String, needs: [Stri
             .Ok(raw) -> raw
             .Err(_) -> skip
         }
+        // Capture the exact bytes that pass verification, not a second read
+        // of the path at link or receipt publication time.
+        sources.push("{foundation_json_quote(artifact)} {plugin_crypto.sha256(bytes).hex()}")
+        verified[artifact] = bytes.copy()
         if jet_cli_plugin_verify_component_bytes(artifact, ^^bytes, needs) == .Val(reason) {
             return Val(reason)
         }

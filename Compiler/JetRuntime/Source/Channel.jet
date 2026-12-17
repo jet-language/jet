@@ -148,7 +148,8 @@ CHANNEL_BYTES: I64{184}
 // loses every ledger (channel_senders_escaped). Under the channel's mutex.
 CHANNEL_LEDGER_ROWS: I64{64}
 
-^channel_senders_escaped: I64{0}
+// Unlike a single channel ledger, this flag crosses channel mutexes.
+channel_senders_escaped: fn() -> I64 { wrapping(scheduler_root_required() + I64{320}) }
 
 channel_ledger_drop: fn(ledger: I64) {
     ^rows: I64{0}
@@ -305,9 +306,7 @@ channel_ledger_move: fn(channel_value: I64, delta: I64, is_receiver: Bool) {
 // A Shared value that may hold a Sender or Receiver, which any task it
 // reaches may take out, was made: no ledger names holders from now on.
 #Export(c) jet_rt_native_sender_escape: fn() {
-    #Raw("an idempotent flag: every writer stores the same 1") {
-        channel_senders_escaped = I64{1}
-    }
+    sync_store(channel_senders_escaped(), I64{1})
 }
 
 // Whether the holder task `control` is one a wait can name: no endpoint left
@@ -326,12 +325,13 @@ channel_holder_named: fn(control: I64) -> Bool {
 channel_senders: fn(channel_value: I64, walk: I64, text: I64) -> I64 {
     sync_mutex_lock(channel_value)
     ^result: I64{0}
+    tracked: sync_load(channel_senders_escaped()) == I64{0}
     #Raw("channel mutex is held for channel_senders") {
         ch: rt_ptr<ChannelStateLayout>(channel_value)
         l: rt_ptr<ChannelLedgerLayout>(ch.ledger)
         senders: ch.senders
         count: l.count
-        ^known: channel_senders_escaped == I64{0} && l.lost == I64{0} && senders > I64{0} && ch.kind == I64{0} && ch.closed == I64{0} && ch.len == I64{0} && ch.reservations == I64{0}
+        ^known: tracked && l.lost == I64{0} && senders > I64{0} && ch.kind == I64{0} && ch.closed == I64{0} && ch.len == I64{0} && ch.reservations == I64{0}
         if (count > I64{0}) {
             rows_ptr: rt_ptr<ChannelLedgerRowLayout>(l.rows)
             ^held: I64{0}
@@ -373,12 +373,13 @@ channel_senders: fn(channel_value: I64, walk: I64, text: I64) -> I64 {
 channel_receivers: fn(channel_value: I64, walk: I64, text: I64) -> I64 {
     sync_mutex_lock(channel_value)
     ^result: I64{0}
+    tracked: sync_load(channel_senders_escaped()) == I64{0}
     #Raw("channel mutex is held for channel_receivers") {
         ch: rt_ptr<ChannelStateLayout>(channel_value)
         l: rt_ptr<ChannelLedgerLayout>(ch.receiver_ledger)
         receivers: ch.receivers
         count: l.count
-        ^known: channel_senders_escaped == I64{0} && l.lost == I64{0} && receivers > I64{0} && ch.kind == I64{0} && ch.closed == I64{0} && ch.bound >= I64{0} && ch.len + ch.reservations >= ch.bound
+        ^known: tracked && l.lost == I64{0} && receivers > I64{0} && ch.kind == I64{0} && ch.closed == I64{0} && ch.bound >= I64{0} && ch.len + ch.reservations >= ch.bound
         if (count > I64{0}) {
             rows_ptr: rt_ptr<ChannelLedgerRowLayout>(l.rows)
             ^held: I64{0}

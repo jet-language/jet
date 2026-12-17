@@ -1,7 +1,7 @@
 // `print_explanation` and `run_explain`. Diagnostic essays reuse the existing
 // Foundation registry/renderer.
 use {
-    jet_foundation.[ASTTables, DerivationRecord, DiagnosticExplanation, Func, TraitImplBlock, derivation_record_json, diagnostic_explanation, diagnostic_explanation_render, foundation_byte_text, ast_expr_kind, ast_expr_str, ast_stmt_expr, ast_stmt_kind, NameTable, ast_name_text, name_empty]
+    jet_foundation.[ASTTables, DerivationRecord, DiagnosticExplanation, Func, TraitImplBlock, derivation_record_json, diagnostic_explanation, diagnostic_explanation_render, diagnostic_registry_row, foundation_byte_text, ast_expr_kind, ast_expr_str, ast_stmt_expr, ast_stmt_kind, NameTable, ast_name_text, name_empty]
     jet_driver.[JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USAGE, JET_DRIVER_EXIT_USER_ERROR, JetDriverSourceQueryResult, JetDriverVerbOutput, jet_driver_explain_code]
 }
 
@@ -35,6 +35,35 @@ jet_cli_derived_explanation_verb: fn(explanation: DiagnosticExplanation, derivat
     JetDriverVerbOutput{stdout: "{jet_cli_status_render("explain", true, fields)}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }
 
+// Registry templates carry the reporting site's fields as `{name}`. Braces
+// around a block or a list of fields in a Jet example are not substitutions.
+jet_cli_explain_needs_value: fn(text: String) -> Bool {
+    if !text.contains("{{") { return false }
+    loop (index, part) in text.split("{{").to_list() {
+        if index > 0 && part.split_once("}}") == .Val(pair) && jet_cli_is_identifier(pair.before) { return true }
+    }
+    false
+}
+
+// A standalone lookup has no reporting site. Keep each self-contained
+// section and use the registry's summary and next step for dependent ones.
+// Do this before the text/JSON split, not when constructing a diagnostic.
+jet_cli_standalone_diagnostic: fn(explanation: DiagnosticExplanation) -> DiagnosticExplanation {
+    ^essay: explanation
+    summarize: jet_cli_explain_needs_value(essay.what ?? "")
+    if summarize { essay.what = Val(essay.meaning.copy()) }
+    if jet_cli_explain_needs_value(essay.why ?? "") {
+        essay.why = if summarize { None } else { Val(essay.meaning.copy()) }
+    }
+    if jet_cli_explain_needs_value(essay.fix ?? "") {
+        essay.fix = None
+        if diagnostic_registry_row(essay.code) == .Val(row) && row.no_fix_reason == .Val(reason) {
+            essay.fix = reason.next.copy()
+        }
+    }
+    essay
+}
+
 // None means this is not a diagnostic-registry query: the caller continues
 // through its syntax/policy/build-fact lookup rather than inventing a row. A
 // diagnostic resolves by its name (`Jet.StrayCharacter`) or by the code that
@@ -45,14 +74,14 @@ jet_cli_explain_diagnostic: fn(args: [String], color: Bool, json: Bool) -> JetCL
         return Val(jet_cli_done("", "Usage: jet explain <NAME|FACT> [file]\n       jet explain marker <file>:<line> <policy-key>\n       {JET_CLI_EXPLAIN_EFFECTS_USAGE}\n", JET_DRIVER_EXIT_USAGE))
     }
     if diagnostic_explanation(args[1]) == .Val(explanation) {
-        return Val(jet_cli_explanation_output(explanation, color, json))
+        return Val(jet_cli_explanation_output(jet_cli_standalone_diagnostic(explanation), color, json))
     }
     bytes: args[1].bytes()
     if bytes.len() == 0 || bytes[0] < (U8{65}) || bytes[0] > (U8{90}) || args[1].contains(".") {
         return None
     }
     explanation: diagnostic_explanation("Jet.{args[1]}") ?? return None
-    Val(jet_cli_explanation_output(explanation, color, json))
+    Val(jet_cli_explanation_output(jet_cli_standalone_diagnostic(explanation), color, json))
 }
 
 // `web.BadPath`: a module path and an UpperCamel type name, the default code

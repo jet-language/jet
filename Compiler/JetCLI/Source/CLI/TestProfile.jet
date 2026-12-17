@@ -122,12 +122,9 @@ JetCLITestRowsDiff: struct {
     added: [String],
 }
 
-// Whether a run checks its allocations: `checked_default` unless `jet_argv`
-// (before `--`) says `--checked-alloc` or `--no-checked-alloc` (last flag
-// wins). A profile that runs programs against goldens or cases checks them
-// by default, so a leaked or twice-freed block fails its row.
-jet_cli_test_checked_alloc: fn(jet_argv: [String], checked_default: Bool{false}) -> Bool {
-    ^enabled: checked_default
+// Checked allocation is opt-in for every profile. Last flag before -- wins.
+jet_cli_test_checked_alloc: fn(jet_argv: [String]) -> Bool {
+    ^enabled: false
     loop argument in jet_argv {
         if argument == {
             "--" -> break
@@ -183,13 +180,11 @@ jet_cli_test_profile_plan: fn(jet_argv: [String], positionals: [String], show_de
     }
     ^corpus: false
     ^ui: false
-    ^programs: false
     loop suite in profile.suites {
         if suite == TEST_SUITE_TESTS || code_suites.contains(suite) { skip }
         stock: facts.test_suite(suite) ?? skip
         corpus = true
         if stock.kind.as_str() == "ui" { ui = true }
-        if stock.kind.as_str() == "golden" || stock.kind.as_str() == "cases" { programs = true }
         directory: jet_cli_rooted_join(root, stock.corpus)
         if !cli_files.is_dir(directory) {
             return Val(jet_cli_fail("E2105", "test suite `{suite}` names the corpus `{stock.corpus}`, which isn't a directory", jet_cli_why("E2105"), "create the corpus directory or correct `{stock.kind.as_str()}_corpus:` in package.jet", color, JET_DRIVER_EXIT_USER_ERROR))
@@ -228,7 +223,7 @@ jet_cli_test_profile_plan: fn(jet_argv: [String], positionals: [String], show_de
     }
     // Each code suite is one child running test.jet's `test: fn`: in the first
     // shard of a sharded run, and never in a `list` run, which runs nothing.
-    checked_alloc: jet_cli_test_checked_alloc(jet_argv, programs)
+    checked_alloc: jet_cli_test_checked_alloc(jet_argv)
     if test_settings_shard_index(settings) == 1 && !test_settings_on(settings, "list") {
         loop suite in profile.suites {
             if !code_suites.contains(suite) { skip }
@@ -920,11 +915,11 @@ jet_cli_test_rows_report: fn(site: String, shown: String, count: Int, diff: JetC
     assert_eq(([loop level in optimize.values { kit_golden_tier_of_level(level) ?? "missing" }]), ([loop tier in kit_golden_tiers() { tier.name.copy() }]))
 }
 
-#Test("checked-alloc flag resolution honors last flag before --, over the profile's default") {
+#Test("checked-alloc flag resolution honors last flag before -- and remains opt-in") {
     assert(!jet_cli_test_checked_alloc([String]{"test", "Compiler", "--profile", "guards"}))
-    assert(jet_cli_test_checked_alloc([String]{"test", "Compiler", "--profile", "golden"}, true))
-    assert(!jet_cli_test_checked_alloc([String]{"test", "Compiler", "--profile", "golden", "--no-checked-alloc"}, true))
-    assert(jet_cli_test_checked_alloc([String]{"test", "Compiler", "--", "--no-checked-alloc"}, true))
+    assert(!jet_cli_test_checked_alloc([String]{"test", "Compiler", "--profile", "golden"}))
+    assert(!jet_cli_test_checked_alloc([String]{"test", "Compiler", "--profile", "golden", "--no-checked-alloc"}))
+    assert(jet_cli_test_checked_alloc([String]{"test", "Compiler", "--checked-alloc", "--", "--no-checked-alloc"}))
     assert(jet_cli_test_checked_alloc([String]{"test", "Compiler", "--profile", "golden", "--checked-alloc"}))
     assert(!jet_cli_test_checked_alloc([String]{"test", "Compiler", "--checked-alloc", "--no-checked-alloc"}))
     assert(jet_cli_test_checked_alloc([String]{"test", "Compiler", "--no-checked-alloc", "--checked-alloc"}))

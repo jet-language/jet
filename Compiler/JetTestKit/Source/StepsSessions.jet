@@ -417,7 +417,7 @@ kit_steps_session_action: fn(step: KitStep, context: KitStepCtx, previous: KitSt
     if step.action == "session" {
         policy: kit_steps_policy(step, context.env) ?? return kit_steps_action_error(state, "invalid session policy")
         overlay: kit_steps_environment(context.plan, policy, context.work, context.scratch, state.built)
-        prepared: kit_steps_prepare(step, context.env, context.work, context.scratch, context.snapshots, context.plan.fixture, state.built, overlay) !! return kit_steps_action_error(state, "{err:Debug}")
+        prepared: kit_steps_prepare(step, context.env, context.work, context.scratch, context.snapshots, context.plan.fixture, state.built, overlay, state.built_checked) !! return kit_steps_action_error(state, "{err:Debug}")
         if kit_exec_prepare(prepared.env, prepared.cwd, context.scratch, prepared.overlay) == .Val(stopped) {
             return kit_steps_action_stopped(state, stopped)
         }
@@ -429,7 +429,7 @@ kit_steps_session_action: fn(step: KitStep, context: KitStepCtx, previous: KitSt
         child: kit_exec_spawn(spec, prepared.env.timeout) !! return kit_steps_action_error(state, "session spawn: {err:Debug}")
         if step.stdin == "null" { child.stdin.close() }
         input_error: if step.stdin == "null" { "" } else { kit_exec_feed(child, prepared.stdin, "session stdin") }
-        state.children.push(KitPendingChild{label: step.label.copy(), child: child, started: started, step: step.copy(), joined: false, input_error: input_error.copy()})
+        state.children.push(KitPendingChild{label: step.label.copy(), child: child, started: started, step: step.copy(), joined: false, input_error: input_error.copy(), witness: prepared.witness.copy()})
         if input_error != "" { return kit_steps_action_error(state, input_error) }
         return KitStepResult{state: state, verdict: kit_expect_verdict("PASS", "")}
     }
@@ -482,7 +482,7 @@ kit_steps_session_action: fn(step: KitStep, context: KitStepCtx, previous: KitSt
             }
         }
         receipt: pending.child.wait() !! return kit_steps_action_error(state, "session wait: {err:Debug}")
-        state.last = kit_exec_receipt(receipt, pending.started.elapsed().ns, pending.input_error)
+        state.last = kit_steps_check_witness(kit_exec_receipt(receipt, pending.started.elapsed().ns, pending.input_error), pending.witness)
         if pending.signaled { state.last.signal = None }
         if pending.taken > 0 {
             state.last.stdout = kit_steps_byte_slice(state.last.stdout, pending.taken, state.last.stdout.count_bytes())

@@ -68,13 +68,130 @@ WebTableColumn: struct<T> {
     project: fn(T) -> String,
 }
 
-/// The compiler's table rule keys on this marker, not on this module's name:
-/// the parameter it marks names a field of the row type `T`, and a literal
-/// there is checked against that row's fields.
+/// Marks the parameter naming a row field. `column` checks literal names
+/// against the row type at the call site.
 ColumnOf: struct {
     impl Marker {
         sites: [.Parameter],
     }
+}
+
+priv TableColumnError: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E2475",
+        what: fn(self) -> String { self.what_text.copy() }
+        why: fn(self) -> String { self.why_text.copy() }
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv TableColumnSchema: struct {
+    impl Marker {
+        sites: [.Function],
+
+        check: fn(self, call: CompilerCall) {
+            // CompilerCall keeps written order. Leave malformed calls to
+            // ordinary binding rather than treating a label as a field.
+            if call.args.len() != 3 || call.type_args.len() > 1 { return None }
+            params: [String]{"name", "label", "project"}
+            ^slots: [Int]{-1, -1, -1}
+            loop (index, arg) in call.args {
+                slot: if arg.label == .Val(lbl) { params.index_of(lbl) ?? return None } else { slots.index_of(-1) ?? return None }
+                if slots[slot] != -1 { return None }
+                slots[slot] = index
+            }
+            name_arg: call.args[slots[0]]
+            literal: name_arg.expr ?? return None
+            if literal.kind != .String { return None }
+            column_name: literal.text
+
+            // An inferred T is the input of project: fn(T) -> String,
+            // including when the caller passes a local function value.
+            row: if call.type_args.len() == 1 {
+                call.type_args[0].copy()
+            } else {
+                project: call.args[slots[2]]
+                signature: project.type.signature.copy() ?? {
+                    declared: project.function ?? return None
+                    declared.signature
+                }
+                if signature.params.len() != 1 { return None }
+                signature.params[0].type.copy()
+            }
+            if row.kind == .Struct && row.field_names.contains(column_name) { return None }
+            row_name: if row.name.split_once("<") == .Val(parts) { parts.before } else { row.name.copy() }
+            if row.kind == .Enum || row.kind == .Distinct || row.kind == .Trait {
+                reject(TableColumnError{
+                    what_text: "table column `{column_name}` needs fields from row type `{row_name}`",
+                    why_text: "a typed table column must resolve against a declared row schema",
+                    fix_text: "declare the row fields before constructing the table column",
+                }, at: name_arg)
+            }
+            if row.kind != .Struct {
+                reject(TableColumnError{
+                    what_text: "table column `{column_name}` needs a declared row schema, got `{row.name}`",
+                    why_text: "table columns are checked against row fields before a renderer can consume them",
+                    fix_text: "declare a row struct, then use one of its fields as the column name",
+                }, at: name_arg)
+            }
+            what: "table column `{column_name}` is not a field on `{row_name}`"
+            why: "the table keeps one row schema for sorting, filtering, and every renderer"
+            if table_column_suggestion(column_name, row.field_names) == .Val(field) {
+                reject(TableColumnError{
+                    what_text: "{what}; did you mean `{field}`?",
+                    why_text: why.copy(),
+                    fix_text: "rename the column to the existing field `{field}`",
+                }, at: name_arg)
+            }
+            reject(TableColumnError{
+                what_text: what,
+                why_text: why,
+                fix_text: "rename the column to one of the existing fields: {row.field_names.join(", ")}",
+            }, at: name_arg)
+        }
+    }
+}
+
+// Suggest only the unique nearest field within two byte edits. Reuse one
+// distance row across candidates; this runs only for a misspelled literal.
+priv table_column_suggestion: fn(name: String, fields: [String]) -> String? {
+    ^best: String?{None}
+    ^distance: 3
+    left: name.bytes()
+    ^costs: [Int]{}
+    loop field in fields {
+        right: field.bytes()
+        if left.len() > right.len() + 2 || right.len() > left.len() + 2 { skip }
+        loop costs.len() <= right.len() { costs.push(0) }
+        loop j in 0..<(right.len() + 1) { costs[j] = j }
+        loop (i, x) in left {
+            ^diagonal: costs[0]
+            costs[0] = i + 1
+            loop (j, y) in right {
+                above: costs[j + 1]
+                ^cost: diagonal
+                if x != y {
+                    if above < cost { cost = above }
+                    if costs[j] < cost { cost = costs[j] }
+                    cost += 1
+                }
+                costs[j + 1] = cost
+                diagonal = above
+            }
+        }
+        edits: costs[right.len()]
+        if edits < distance {
+            distance = edits
+            best = Val(field.copy())
+        } else if edits == distance {
+            best = None
+        }
+    }
+    best
 }
 
 WebTableRow: struct<T> {
@@ -172,6 +289,7 @@ new_keyed: fn<T, E>(name: String, rows: [T], key_fn: fn(T) -> String E!) -> WebT
 /// col.name // => value
 /// col.label // => Value
 /// ```
+#TableColumnSchema
 column: fn<T>(#ColumnOf name: String, label: String, project: ^^fn(T) -> String) -> WebTableColumn<T> {
     WebTableColumn<T>{name: name.copy(), label: label.copy(), project: project.move()}
 }

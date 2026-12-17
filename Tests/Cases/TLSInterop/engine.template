@@ -1,0 +1,88 @@
+// Appended to the private Engine test module in a temporary Core tree.
+// Control frames: peer role, server identity, group, suite and port (u16).
+interop_exchange: fn<R: RNG>(stream: ^net.TCPStream, conn: ^Connection, client: Bool, suite: Int, version: Int, rng: ^R) -> String {
+    ^sent: false
+    ^text: [U8]{}
+    loop {
+        _: advance(^conn, ^rng) !! {
+            alert: output(^conn)
+            if !alert.is_empty() { stream.write_bytes(alert) !! return "alert write" }
+            return "handshake: {err:Debug}"
+        }
+        if handshake_done(conn) {
+            result: negotiated(conn)
+            if result.version != version || result.suite != suite || result.peer_chain.is_empty() { return "wrong negotiation or no peer chain" }
+            if client && !sent {
+                _: send(^conn, "GET / HTTP/1.0\r\nHost: localhost\r\n\r\n".bytes()) !! return "request: {err}"
+                sent = true
+            }
+            if has_plaintext(conn) {
+                text.extend(take_plaintext(^conn, 16384))
+                response: String.from_bytes(text) !! return "non-HTTP response"
+                if client && (response.starts_with("HTTP/1.0 200 ") || response.starts_with("HTTP/1.1 200 ")) { return "ok" }
+                if !client && response.starts_with("GET /") && response.contains("\r\n\r\n") {
+                    _: send(^conn, "HTTP/1.0 200 OK\r\nContent-Length: 4\r\n\r\npong".bytes()) !! return "response: {err}"
+                    close_write(^conn)
+                    stream.write_bytes(output(^conn)) !! return "reply write"
+                    return "ok"
+                }
+                if text.len() > 16384 { return "bad HTTP" }
+            }
+        }
+        bytes: output(^conn)
+        if !bytes.is_empty() { stream.write_bytes(bytes) !! return "write" }
+        data: stream.read_bytes(16384) !! return "read"
+        if data.is_empty() { return "EOF" }
+        receive(^conn, data)
+    }
+}
+
+interop_cell: fn(control: ^net.TCPStream, row: [U8]) -> String {
+    client: row[0] == 1
+    auth: if row[1] == 1 { "rsa" } else { "ecdsa" }
+    group: Int{row[2]}
+    suite: Int{row[3]} * 256 + Int{row[4]}
+    port: Int{row[5]} * 256 + Int{row[6]}
+    version: if row[3] == 0x13 { wire.VERSION_TLS13 } else { wire.VERSION_TLS12 }
+    base: if client { "localhost" } else { auth.copy() }
+    ca: if client { "{auth}-ca.pem" } else { "localhost.cert.pem" }
+    ^rng: drbg.hmac_drbg_new(hashes.Md.SHA256)
+    drbg.hmac_drbg_seed_buf(^rng, random.bytes(48) !! panic("entropy"))
+    key: pkparse.pk_parse_key(core.files.read_bytes("{base}.key.pem") !! panic("key"), None, ^rng) !! panic("{err:Debug}")
+    identity: msg.Identity{chain: test_chain("{base}.cert.pem"), key: key}
+    ^schemes: TEST_SCHEMES.copy()
+    schemes.push(wire.SIG_RSA_PKCS1_SHA256)
+    schemes.push(wire.SIG_RSA_PKCS1_SHA384)
+    ^groups: [Int]{group}
+    if client && version == wire.VERSION_TLS12 && auth == "ecdsa" && group != wire.GROUP_SECP256R1 { groups.push(wire.GROUP_SECP256R1) }
+    config: msg.Config{
+        role: if client { .Client } else { .Server }, versions: [Int]{version}, suites: [Int]{suite}, groups: groups,
+        schemes: schemes, alpn: [String]{}, server_name: if client { "localhost" } else { "" }, verify: true,
+        roots: test_chain(ca), identity: Val(identity), verify_time: x509.x509_now(),
+    }
+    ^conn: connection(^^config)
+    addr: "127.0.0.1:{port}"
+    if client {
+        ^stream: net.tcp_connect(addr) !! return "connect"
+        return interop_exchange(^stream, ^conn, client, suite, version, ^rng)
+    }
+    listener: net.tcp_listen(addr) !! return "listen"
+    control.write_bytes("ready\n".bytes()) !! panic("control")
+    ^stream: listener.accept(deadline: 5s) !! return "accept"
+    interop_exchange(^stream, ^conn, client, suite, version, ^rng)
+}
+
+#Test("Constrained TLS engine peer matrix") {
+    ^control: net.tcp_connect("127.0.0.1:CONTROL_PORT") !! panic("control")
+    loop {
+        ^row: [U8]{}
+        loop row.len() < 7 {
+            chunk: control.read_bytes(7 - row.len()) !! panic("control read")
+            if chunk.is_empty() { panic("incomplete control frame") }
+            row.extend(chunk)
+        }
+        if row[0] == 0 { break }
+        result: interop_cell(^control, row)
+        control.write_bytes("{result}\n".bytes()) !! panic("control write")
+    }
+}

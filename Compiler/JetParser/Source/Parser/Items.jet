@@ -34,11 +34,11 @@ use {
         InlineVersion,
         Item,
         Marker,
-        MARKER_FX,
         MARKER_PERSIST,
         MARKER_TODO,
         MarkerCallArg,
         MarkerHook,
+        Name,
         NamedSpan,
         NamedType,
         OperatorMarker,
@@ -693,7 +693,7 @@ parser_flatten_marker_list: fn(state: ^JetParserState) {
 // at `(`…`)` with the delete edit, and parsing goes on so `jet fmt` can apply
 // it.
 parser_check_empty_marker_parens: fn(state: ^JetParserState, name: String, parens: Span) {
-    if name == MARKER_FX || !marker_registered_accepts_arguments(name) || parser_aborting(^state) {
+    if parser_aborting(^state) || !marker_registered_accepts_arguments(name) || parser_marker_shadowed(state, name, parens.start) || parser_marker_name_is_hook(state, name, parens.start, MarkerHook.FX) {
         return
     }
     diagnostic: diagnostic_from_registry("E0999", Val(parens), "`#{name}()` has empty parentheses", "a marker writes parentheses exactly when it passes arguments", "write `#{name}`")
@@ -704,7 +704,7 @@ parser_check_empty_marker_parens: fn(state: ^JetParserState, name: String, paren
 // bare `#FX` is refused with the edit that adds the parentheses, so one cap
 // has one spelling. `name` is the marker's name token, `(` not after it.
 parser_check_bare_effect_cap: fn(state: ^JetParserState, name: String, negated: Bool, name_span: Span) {
-    if name != MARKER_FX || negated || parser_aborting(^state) { return }
+    if negated || parser_aborting(^state) || !parser_marker_name_is_hook(state, name, name_span.start, MarkerHook.FX) { return }
     diagnostic: diagnostic_from_registry("E0785", Val(name_span), "a bare `#FX` writes no effect list", "an effect cap is written `#FX(…)`, and the pure, empty cap `#FX()`, so one cap has one spelling", "write `#FX()`")
     state.diagnostics.push(diagnostic_with_edit(diagnostic, TextEdit{span: Span{start: name_span.end, end: name_span.end}, new_text: "()"}))
 }
@@ -2399,7 +2399,7 @@ parser_apply_function_markers: fn(state: ^JetParserState, func: ^Func, markers: 
                     .None -> func.is_inline = true
                 }
             }
-            // `#Pre(cond, msg)` and `#Post(cond, msg)` become the function's
+            // `#Requires(cond, msg)` and `#Ensures(cond, msg)` become the function's
             // contract clauses; both arguments are required.
             .Pre -> { parser_project_contract_marker(^state, ^func, marker, true) }
             .Post -> { parser_project_contract_marker(^state, ^func, marker, false) }
@@ -2524,7 +2524,7 @@ parser_project_contract_marker: fn(state: ^JetParserState, func: ^Func, marker: 
     if pre { func.pre.push(clause) } else { func.post.push(clause) }
 }
 
-// The clause of `#Pre(cond, msg)` or `#Post(cond, msg)`; both arguments are
+// The clause of `#Requires(cond, msg)` or `#Ensures(cond, msg)`; both arguments are
 // required, so another shape is its marker shape error.
 parser_contract_clause: fn(state: ^JetParserState, marker: Marker) -> ContractClause? {
     values: parser_marker_bindings(state, marker, [String]{"condition", "message"}) ?? [ExprNode?]{}
@@ -3012,6 +3012,16 @@ parser_parse_variant_payload: fn(state: ^JetParserState) -> VariantPayload {
     VariantPayload.Single{ty: ty.ty.copy(), span: ty.span.copy()}
 }
 
+// Both forms of impl carry one source-ordered list. Sema attaches that list
+// to the impl, including a delegation with no body.
+parser_parse_impl_header_markers: fn(state: ^JetParserState, above: [Marker]) -> [Marker] {
+    ^markers: above.copy()
+    loop parser_current_kind(^state) == TOKEN_HASH && !parser_aborting(^state) {
+        markers.push(parser_parse_marker(^state))
+    }
+    markers
+}
+
 // S28: `impl Trait { … }` inside a struct or enum body, with
 // associated types `Name: Type`, trait constants `name: value` and
 // one parenthesized right-hand type on an operator trait. The trait may be
@@ -3040,19 +3050,14 @@ parser_parse_trait_impl_block: fn(state: ^JetParserState, above: [Marker]) -> Tr
     if operator_rhs == None && owned_trait_conversion(trait_text) {
         parser_add_error(^state, trait_span, "`impl {trait_text}` names no source", "a conversion is keyed by the type it converts from, as in `impl From(Float)`", "write the source type: `impl {trait_text}(Source)`")
     }
-    ^operator_marker: parser_operator_marker(state, above)
-    loop parser_current_kind(^state) == TOKEN_HASH {
-        marker: parser_parse_marker(^state)
-        if parser_marker_is_hook(state, marker, MarkerHook.Commutative) {
-            operator_marker = Val(OperatorMarker.Commutative)
-        }
-    }
+    header: parser_parse_impl_header_markers(^state, above)
     using: parser_current(^state)
     if using.kind == TOKEN_IDENT && parser_value(state, using) == "using" {
         parser_bump(^state)
         field: parser_expect_name(^state, "after `using` for the delegation field")
         parser_finish_statement(^state)
-        return TraitImplBlock{trait_name: parser_intern(^state, trait_text), trait_span: trait_span, operator_rhs: operator_rhs.copy(), operator_marker: operator_marker.copy(), methods: [Func]{}, compiler_generated: false, assoc_type_impls: [NamedType]{}, constants: [ImplConstValue]{}, delegation_field: parser_token_name(state, field), markers: above.copy(), span: Val(parser_cover(start.span, field.span))}
+        os_target: parser_impl_os_target(^state, header)
+        return TraitImplBlock{trait_name: parser_intern(^state, trait_text), trait_span: trait_span, operator_rhs: operator_rhs, operator_marker: parser_operator_marker(state, header), methods: [Func]{}, compiler_generated: false, assoc_type_impls: [NamedType]{}, constants: [ImplConstValue]{}, delegation_field: parser_token_name(state, field), markers: header, os_target: os_target, span: Val(parser_cover(start.span, field.span))}
     }
     parser_expect(^state, TOKEN_LBRACE, "`{{` to open the trait impl body")
     ^methods: [Func]{}
@@ -3089,15 +3094,12 @@ parser_parse_trait_impl_block: fn(state: ^JetParserState, above: [Marker]) -> Tr
         methods.push(parser_parse_type_method(^state))
     }
     close: parser_expect(^state, TOKEN_RBRACE, "`}}` to close the trait impl body")
-    markers: parser_merge_inbody_markers(^state, above, inside, start.span.start, close.span.start, "impl `{trait_text}`")
-    if parser_operator_marker(state, markers) != None {
-        operator_marker = parser_operator_marker(state, markers)
-    }
-    TraitImplBlock{trait_name: parser_intern(^state, trait_text), trait_span: trait_span, operator_rhs: operator_rhs, operator_marker: operator_marker, methods: methods, compiler_generated: false, assoc_type_impls: assoc_types, constants: constants, delegation_field: name_empty(), markers: markers.copy(), os_target: if parser_impl_os_target(state, markers) == .Val(os_text) { parser_intern(^state, os_text) } else { name_empty() }, span: Val(parser_cover(start.span, close.span))}
+    markers: parser_merge_marker_lines(^state, header, inside, start.span.start, trait_span.start, close.span.start, "impl `{trait_text}`")
+    os_target: parser_impl_os_target(^state, markers)
+    TraitImplBlock{trait_name: parser_intern(^state, trait_text), trait_span: trait_span, operator_rhs: operator_rhs, operator_marker: parser_operator_marker(state, markers), methods: methods, compiler_generated: false, assoc_type_impls: assoc_types, constants: constants, delegation_field: name_empty(), markers: markers, os_target: os_target, span: Val(parser_cover(start.span, close.span))}
 }
 
-// `Commutative` among an impl's markers makes it commutative, as the
-// `#Commutative` written after the trait does.
+// All spellings of the impl's marker set feed the same operator lookup.
 parser_operator_marker: fn(state: JetParserState, markers: [Marker]) -> OperatorMarker? {
     loop marker in markers {
         if !marker.negated && parser_marker_is_hook(state, marker, MarkerHook.Commutative) {
@@ -3525,7 +3527,7 @@ parser_parse_trait: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) -
             }
             // Markers before a requirement attach to it, as they do to any
             // method; sema judges them against the applied-rule vocabulary.
-            // `#Test name: fn(a: Self, …) { … }` is a law, its `#Pre` lines
+            // `#Test name: fn(a: Self, …) { … }` is a law, its `#Requires` lines
             // above it.
             parser_current_kind(^state) == TOKEN_KW_FN || parser_current_kind(^state) == TOKEN_HASH -> {
                 method_modifiers: parser_parse_item_modifiers(^state, false)
@@ -3862,13 +3864,7 @@ parser_parse_impl: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) ->
     if trait_name == .Val(written_trait) && operator_rhs == None && owned_trait_conversion(written_trait) {
         parser_add_error(^state, trait_span ?? type_span, "`impl {type_name_value}.{written_trait}` names no source", "a conversion is keyed by the type it converts from, as in `impl {type_name_value}.From(Float)`", "write the source type: `impl {type_name_value}.{written_trait}(Source)`")
     }
-    ^operator_marker: parser_operator_marker(state, modifiers.markers)
-    loop parser_current_kind(^state) == TOKEN_HASH && !parser_aborting(^state) {
-        marker: parser_parse_marker(^state)
-        if parser_marker_is_hook(state, marker, MarkerHook.Commutative) {
-            operator_marker = Val(OperatorMarker.Commutative)
-        }
-    }
+    header: parser_parse_impl_header_markers(^state, modifiers.markers)
     // S62: `impl Type.Trait using field_name` delegates the trait to a field.
     using: parser_current(^state)
     if has_trait && using.kind == TOKEN_IDENT && parser_value(state, using) == "using" {
@@ -3876,8 +3872,8 @@ parser_parse_impl: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) ->
         field: parser_expect_name(^state, "after `using` for the delegation field")
         parser_finish_statement(^state)
         trait_name_interned: if trait_name == .Val(tn) { parser_intern(^state, tn) } else { name_empty() }
-        os_target_interned: if parser_impl_os_target(state, modifiers.markers) == .Val(os_text) { parser_intern(^state, os_text) } else { name_empty() }
-        return Item.Impl{value: ImplDef{span: parser_cover(start.span, field.span), type_name: parser_intern(^state, type_name_value), type_span: type_span, trait_name: trait_name_interned, trait_span: trait_span.copy(), operator_rhs: operator_rhs.copy(), operator_marker: operator_marker.copy(), methods: [Func]{}, delegation_field: parser_token_name(state, field), assoc_type_impls: [NamedType]{}, constants: [ImplConstValue]{}, is_lazy_derive: false, os_target: os_target_interned, markers: modifiers.markers.copy(), type_params: type_params.copy()}}
+        os_target_interned: parser_impl_os_target(^state, header)
+        return Item.Impl{value: ImplDef{span: parser_cover(start.span, field.span), type_name: parser_intern(^state, type_name_value), type_span: type_span, trait_name: trait_name_interned, trait_span: trait_span, operator_rhs: operator_rhs, operator_marker: parser_operator_marker(state, header), methods: [Func]{}, delegation_field: parser_token_name(state, field), assoc_type_impls: [NamedType]{}, constants: [ImplConstValue]{}, is_lazy_derive: false, os_target: os_target_interned, markers: header, type_params: type_params}}
     }
     parser_expect(^state, TOKEN_LBRACE, "`{{` to open the `impl` body")
     ^methods: [Func]{}
@@ -3916,18 +3912,16 @@ parser_parse_impl: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) ->
     close: parser_expect(^state, TOKEN_RBRACE, "`}}` after implementation methods")
     ^written: type_name_value.copy()
     if trait_name == .Val(text) { written = "{written}.{text}" }
-    markers: parser_merge_inbody_markers(^state, modifiers.markers, inside, start.span.start, close.span.start, "impl `{written}`")
-    if parser_operator_marker(state, markers) != None {
-        operator_marker = parser_operator_marker(state, markers)
-    }
+    markers: parser_merge_marker_lines(^state, header, inside, start.span.start, type_span.start, close.span.start, "impl `{written}`")
+    operator_marker: parser_operator_marker(state, markers)
     trait_name_interned: if trait_name == .Val(tn) { parser_intern(^state, tn) } else { name_empty() }
-    os_target_interned: if parser_impl_os_target(state, markers) == .Val(os_text) { parser_intern(^state, os_text) } else { name_empty() }
+    os_target_interned: parser_impl_os_target(^state, markers)
     Item.Impl{value: ImplDef{span: parser_cover(start.span, close.span), type_name: parser_intern(^state, type_name_value), type_span: type_span, trait_name: trait_name_interned, trait_span: trait_span, operator_rhs: operator_rhs, operator_marker: operator_marker, methods: methods, delegation_field: name_empty(), assoc_type_impls: assoc_types, constants: constants, is_lazy_derive: false, os_target: os_target_interned, markers: markers, type_params: type_params}}
 }
 
 // The native OS an impl is gated to by `#Target(OS.Linux|MacOS|Windows)`
 // among its markers, spelled as sema reads it (`linux`, `macos`, `windows`).
-parser_impl_os_target: fn(state: JetParserState, markers: [Marker]) -> String? {
+parser_impl_os_target: fn(state: ^JetParserState, markers: [Marker]) -> Name {
     loop marker in markers {
         if !parser_marker_is_hook(state, marker, MarkerHook.Target) || marker.args.len() != 1 {
             skip
@@ -3935,10 +3929,10 @@ parser_impl_os_target: fn(state: JetParserState, markers: [Marker]) -> String? {
         if marker.args[0] == .Expr(value) {
             if parser_marker_target_path(state.tables[0], state.ast[0], value) == .Val(path) {
                 if path.starts_with("OS.") && target_os_named(path.slice(3, path.len())) == .Val(os) {
-                    return Val(target_os_key(os))
+                    return parser_intern(^state, target_os_key(os))
                 }
             }
         }
     }
-    None
+    name_empty()
 }

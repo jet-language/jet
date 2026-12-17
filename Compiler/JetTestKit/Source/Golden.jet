@@ -188,10 +188,12 @@ kit_golden_build: fn(entry: KitEntry, tier: KitTier, plan: KitPlan, env: KitEnv,
     cwd: if step.cwd == "" { source.copy() } else { files.join(work, kit_steps_expand(step.cwd, env, work, scratch, "")) }
     policy: kit_steps_policy(step, env) ?? return KitOutcome{verdict: kit_expect_verdict("ERROR", "time limit outside Duration range"), run: kit_exec_failed("time limit outside Duration range")}
     if !tier.direct { args = kit_steps_with_checked_alloc(args, cwd, policy) }
+    checked: kit_steps_checked_command(args, env.jet, "build")
     if step.isolate == "no-nix" {
         args = kit_no_nix_argv(policy, args, scratch, step.isolate_network) !! return KitOutcome{verdict: kit_expect_verdict("ERROR", "{err:Debug}"), run: kit_exec_failed("{err:Debug}")}
     }
-    result: kit_exec_invoke_with_env(policy, args, cwd, scratch, [U8]{}, overlay)
+    ^result: kit_exec_invoke_with_env(policy, args, cwd, scratch, [U8]{}, overlay)
+    result.built_checked = checked
     failure: kit_steps_failure(step, result)
     if failure == {
         .Val(value) -> return KitOutcome{verdict: value, run: result}
@@ -619,6 +621,7 @@ kit_golden_step_invoke: fn(step: KitStep, index: Int, context: KitStepCtx, previ
             return KitStepResult{state: state.copy(), verdict: kit_expect_verdict("ERROR", "CLI build artifact missing: {state.built}")}
         }
         state.built_once = true
+        state.built_checked = compiled.run.built_checked
         if command == "build" {
             return KitStepResult{state: state, verdict: kit_expect_verdict("PASS", "")}
         }

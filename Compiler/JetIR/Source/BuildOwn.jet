@@ -1,7 +1,7 @@
 // The IR builder's value ownership beyond a runtime drop: a copy that owns
 // every buffer of its own, and the close of a Close value, or of a value
 // holding one, when the variable that owns it goes out of scope.
-use jet_foundation.[Span, Type, name_column_set, name_column_value, name_empty, TYPE_ID_BOOL, TYPE_ID_INT, type_is_none, type_none]
+use jet_foundation.[Span, Type, TypeID, name_column_set, name_column_value, name_empty, TYPE_ID_BOOL, TYPE_ID_INT, type_is_none, type_none]
 
 // The element row of a type row whose value is a List-shaped buffer header
 // (a List or a View), None for any other.
@@ -78,16 +78,38 @@ ir_copy_fixup: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, at: Int) 
     if !ir_copy_needs(^m, p, row) {
         return
     }
-    if !ir_text_row(m, row) && (ir_counted_entry(^m, p, row) != None || !type_is_none(ir_table_slots_element(m, p, ir_row_ty(m, p, row)))) {
+    if ir_text_row(m, row) { return ir_copy_fixup_body(^m, p, ^b, row, at) }
+    counted: ir_counted_entry(^m, p, row) != None
+    if counted || !type_is_none(ir_table_slots_element(m, p, ir_row_ty(m, p, row))) {
         helper: ir_copy_helper(^m, p, ^b, row)
         if helper >= 0 {
             start: ir_args(^b.f, [Int]{at})
             ir_emit(^b.f, IROp.Call, -1, helper, start, 1, b.line)
+            // A standalone list copy has no enclosing owner yet. Its
+            // capacity stays zero until the helper commits the new buffer.
+            guarded: counted && m.stop_points && !b.stopping && b.fresh[at]
+            if guarded { ir_hold_statement_guard(^b, at, -1, true) }
             ir_stop_check(^m, ^b)
+            if guarded { _: b.statement_guards.pop() }
             return
         }
     }
     ir_copy_fixup_body(^m, p, ^b, row, at)
+}
+
+// Borrow the source header until Core returns a complete replica. During
+// in-place fixup `source` is the byte copy at `at`; a shared box can lend
+// its payload directly without publishing a second owner of its buffer.
+priv ir_copy_table_slots: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, at: Int, source: Int, element: TypeID) {
+    role_row: ir_core_role_row(p, "TableSlotsCopy") ?? return ir_fail(^b, Span{start: 0, end: 0}, "Core TableSlotsCopy role absent from the program")
+    was_fresh: b.fresh[source]
+    b.fresh[source] = false
+    replica: ir_call_row_typed_values(^m, p, ^b, role_row, [TypeID]{element}, [Int]{source}, Span{start: 0, end: 0})
+    b.fresh[source] = was_fresh
+    if ir_failed(b) || replica < 0 { return }
+    ir_close_disarm(^b, replica)
+    b.fresh[replica] = false
+    ir_emit(^b.f, IROp.CopyBytes, -1, at, replica, ir_align8(m.types[row].size), b.line)
 }
 
 ir_copy_fixup_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, at: Int) {
@@ -115,20 +137,7 @@ ir_copy_fixup_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, at: 
     }
     table_elem: ir_table_slots_element(m, p, ir_row_ty(m, p, row))
     if !type_is_none(table_elem) {
-        // Deep-copy `TableSlots<E>` via Core's `TableSlotsCopy` role: `at`
-        // holds the bitwise copy of the source header; pass it read-only
-        // without closing/dropping it, then overwrite `at` with the fresh
-        // replica and disarm the temporary so `at` owns the new buffer.
-        role_row: ir_core_role_row(p, "TableSlotsCopy") ?? return ir_fail(^b, Span{start: 0, end: 0}, "Core TableSlotsCopy role absent from the program")
-        was_fresh: b.fresh[at]
-        b.fresh[at] = false
-        replica: ir_call_row_typed_values(^m, p, ^b, role_row, [TypeID]{table_elem}, [Int]{at}, Span{start: 0, end: 0})
-        b.fresh[at] = was_fresh
-        if ir_failed(b) || replica < 0 { return }
-        ir_close_disarm(^b, replica)
-        b.fresh[replica] = false
-        ir_emit(^b.f, IROp.CopyBytes, -1, at, replica, ir_align8(m.types[row].size), b.line)
-        return
+        return ir_copy_table_slots(^m, p, ^b, row, at, at, table_elem)
     }
     if ir_counted_entry(^m, p, row) == .Val(entry) {
         // Ordinary collection buffers are uniquely owned (no COW sharing): a
@@ -139,14 +148,16 @@ ir_copy_fixup_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, at: 
         data: ir_load_word(p, ^m, ^b, at, 16)
         zero: ir_word_const(^m, ^b, 0)
         empty: ir_bool_op(p, ^m, ^b, IROp.Eq, length, zero)
-        ir_open_if(^b.f, empty, b.line)
+        // Until publication the header only borrows the source buffer.
+        // A stop drops the initialized prefix through `partial`, never
+        // through this header (ir_drop_glue tests positive capacity).
         ir_emit(^b.f, IROp.Store, -1, at, 8, zero, b.line)
+        ir_open_if(^b.f, empty, b.line)
         ir_emit(^b.f, IROp.Store, -1, at, 16, zero, b.line)
         ir_else(^b.f, b.line)
         word_row: ir_word_row(^m)
         stride: ir_list_stride(m, entry)
         buffer_row: ir_alloc_row_of(^m, p, word_row, row)
-        copy_needs: ir_copy_needs(^m, p, entry)
         fresh_capacity: ir_temp(m, ^b, word_row)
         replica: ir_temp(m, ^b, word_row)
         width: ir_word_const(^m, ^b, stride)
@@ -154,34 +165,9 @@ ir_copy_fixup_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, at: 
         align: ir_word_const(^m, ^b, 8)
         alloc_sym: if m.user_values && ir_move_list(m, p, row) { "jet_rt_alloc_value" } else { "jet_rt_alloc" }
         copied: ir_runtime(^m, ^b, alloc_sym, [Int]{bytes, align}, buffer_row)
-        _: ir_runtime(^m, ^b, "jet_rt_mem_move", [Int]{copied, data, bytes}, -1)
         ir_emit(^b.f, IROp.Copy, replica, copied, -1, -1, b.line)
         ir_emit(^b.f, IROp.Copy, fresh_capacity, length, -1, -1, b.line)
-        if copy_needs {
-            ^partial: -1
-            if m.stop_points && !b.stopping {
-                partial = ir_temp(m, ^b, row)
-                ir_emit(^b.f, IROp.StackAddress, partial, m.types[row].size, 8, -1, b.line)
-                ir_emit(^b.f, IROp.Store, -1, partial, 0, zero, b.line)
-                ir_emit(^b.f, IROp.Store, -1, partial, 8, fresh_capacity, b.line)
-                ir_emit(^b.f, IROp.Store, -1, partial, 16, replica, b.line)
-                ir_hold_statement_guard(^b, partial, -1, true)
-            }
-            index: ir_word_const(^m, ^b, 0)
-            done: ir_open(^b.f, IROp.Block, b.line)
-            _: ir_open(^b.f, IROp.Loop, b.line)
-            more: ir_bool_op(p, ^m, ^b, IROp.Lt, index, length)
-            ir_exit_unless(m, ^b, more, done)
-            address: ir_element_address(p, ^m, ^b, replica, index, stride)
-            ir_copy_fixup_at(^m, p, ^b, entry, address, 0)
-            one: ir_word_const(^m, ^b, 1)
-            ir_emit(^b.f, IROp.Add, index, index, one, IR_OVERFLOW_WRAP, b.line)
-            if partial >= 0 { ir_emit(^b.f, IROp.Store, -1, partial, 0, index, b.line) }
-            ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
-            ir_end(^b.f, b.line)
-            ir_end(^b.f, b.line)
-            if partial >= 0 { _: b.statement_guards.pop() }
-        }
+        ir_copy_buffer(^m, p, ^b, row, entry, replica, data, bytes, fresh_capacity)
         ir_emit(^b.f, IROp.Store, -1, at, 16, replica, b.line)
         ir_emit(^b.f, IROp.Store, -1, at, 8, fresh_capacity, b.line)
         ir_end(^b.f, b.line)
@@ -712,6 +698,7 @@ ir_box_last_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, shap
     if known >= 0 { return known }
     id: ir_reserve_slot(^m, helper_key)
     ^a: ir_builder_new(ir_hashed_function(^m, IR_LAST_OWNER, helper_key, "jet_ir_last_", "", 0))
+    a.stopping = true
     at: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "value"))
     loop shape in shapes {
         ^dropped: false
@@ -787,8 +774,38 @@ ir_box_free_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int) -> I
     ^a: ir_builder_new(ir_hashed_function(^m, "box.free", helper_key, "jet_ir_box_free_", "", 0))
     a.stopping = true
     at: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "value"))
+    a.f.param_moved.push(true)
     ir_box_free(^m, p, ^a, row, at)
     ir_last_helper_finish(^m, ^b, a, id, helper_key)
+}
+
+// A replica owns its allocation before the byte move can poll, but not
+// the borrowed words it copies. Its completed members get separate guards.
+priv ir_box_copy_bytes: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, shapes: [IRBoxShape], replica: Int, boxed: Int, bytes: Int, variable: Bool) -> Bool {
+    ^guarded: false
+    if m.stop_points && !b.stopping {
+        ^needed: variable && ir_route_can_stop(m, "jet_rt_mem_move")
+        loop shape in shapes {
+            loop member in shape.members {
+                if member.boxed || ir_copy_needs(^m, p, member.ty) { needed = true }
+            }
+        }
+        if needed {
+            glue: ir_box_free_helper(^m, p, ^b, row)
+            if glue >= 0 {
+                ir_hold_statement_guard(^b, replica, glue, false)
+                guarded = true
+            }
+        }
+    }
+    if variable {
+        _: ir_runtime(^m, ^b, "jet_rt_mem_move", [Int]{replica, boxed, bytes}, -1)
+    } else {
+        target: ir_address_at(^m, ^b, replica, 0)
+        source: ir_address_at(^m, ^b, boxed, 0)
+        ir_emit(^b.f, IROp.CopyBytes, -1, target, source, ir_box_bytes(^m, p, row), b.line)
+    }
+    guarded
 }
 
 // The IR function making the box its parameter holds (box row `row`) its
@@ -821,23 +838,7 @@ ir_box_unique_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int) ->
     bytes: ir_box_size_slot(^m, p, ^a, row, boxed, sizes)
     replica: ir_box_replica_sized(p, ^m, ^a, bytes, boxed, row)
     a.fresh[replica] = false
-    if sizes.len() == 0 {
-        ir_emit(^a.f, IROp.CopyBytes, -1, replica, boxed, ir_box_bytes(^m, p, row), a.line)
-    } else { _: ir_runtime(^m, ^a, "jet_rt_mem_move", [Int]{replica, boxed, bytes}, -1) }
-    ^any_copied: false
-    loop shape in shapes {
-        loop member in shape.members {
-            if member.boxed || ir_copy_needs(^m, p, member.ty) { any_copied = true }
-        }
-    }
-    ^replica_guarded: false
-    if any_copied && m.stop_points {
-        free_glue: ir_box_free_helper(^m, p, ^a, row)
-        if free_glue >= 0 {
-            ir_hold_statement_guard(^a, replica, free_glue, false)
-            replica_guarded = true
-        }
-    }
+    replica_guarded: ir_box_copy_bytes(^m, p, ^a, row, shapes, replica, boxed, bytes, sizes.len() > 0)
     loop shape in shapes {
         ^fixups: [IRMember]{}
         loop member in shape.members {
@@ -956,24 +957,44 @@ ir_box_take: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, boxed: Int, offset: I
 // no longer holds the box.
 ir_box_hand_over: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, boxed: Int, payload: Int, row: Int, size: Int) -> Int {
     kind: m.types[row].kind
-    ^taken: payload
-    if kind == .Aggregate {
-        taken = ir_temp(m, ^b, row)
-        ir_emit(^b.f, IROp.StackAddress, taken, m.types[row].size, 8, -1, b.line)
-        ir_emit(^b.f, IROp.CopyBytes, -1, taken, payload, m.types[row].size, b.line)
-    }
+    // Until uniqueness is known the payload is only borrowed. In the
+    // unique arm the free consumes the storage, not the transferred value.
+    polling: m.stop_points && !b.stopping
+    guard_box: polling && ir_has_drop(m, b, boxed)
+    if guard_box { ir_hold_statement_guard(^b, boxed, -1, true) }
     bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
     sole: ir_runtime(^m, ^b, "jet_rt_block_unique", [Int]{boxed}, bool_row)
-    ir_open_if(^b.f, sole, b.line)
-    bytes: ir_word_const(^m, ^b, size)
-    ir_free(p, ^m, ^b, boxed, bytes)
-    ir_else(^b.f, b.line)
-    ^boxed_guarded: false
-    if m.stop_points && !b.stopping && (kind == .Aggregate || m.types[row].clone.id != U32{0}) && m.types[b.f.slot_type[boxed]].drop.id != U32{0} {
-        ir_hold_statement_guard(^b, boxed, -1, true)
-        boxed_guarded = true
+    if guard_box { _: b.statement_guards.pop() }
+    ^taken: payload
+    text: ir_text_row(m, row)
+    table_elem: if kind == .Aggregate { ir_table_slots_element(m, p, ir_row_ty(m, p, row)) } else { type_none() }
+    direct: text || !type_is_none(table_elem)
+    if kind == .Aggregate {
+        // Standalone copies need ir_copy_fixup's stop guard just like
+        // the fresh storage produced by ir_copy_value.
+        taken = ir_fresh_temp(m, ^b, row)
+        ir_emit(^b.f, IROp.StackAddress, taken, m.types[row].size, 8, -1, b.line)
+        if !direct { ir_emit(^b.f, IROp.CopyBytes, -1, taken, payload, m.types[row].size, b.line) }
     }
-    if kind == .Aggregate { ir_copy_fixup(^m, p, ^b, row, taken) } else if m.types[row].clone.id != U32{0} {
+    ir_open_if(^b.f, sole, b.line)
+    if direct { ir_emit(^b.f, IROp.CopyBytes, -1, taken, payload, m.types[row].size, b.line) }
+    bytes: ir_word_const(^m, ^b, size)
+    guard_payload: polling && ir_has_drop(m, b, taken)
+    if guard_payload { ir_hold_statement_guard(^b, taken, -1, true) }
+    ir_free(p, ^m, ^b, boxed, bytes)
+    if guard_payload { _: b.statement_guards.pop() }
+    ir_else(^b.f, b.line)
+    boxed_guarded: guard_box && (kind == .Aggregate || m.types[row].clone.id != U32{0})
+    if boxed_guarded { ir_hold_statement_guard(^b, boxed, -1, true) }
+    if text {
+        // Only a sole owner can transfer the bytes. A shared box still
+        // owns them if cloning stops, so initialize the empty cell directly.
+        _: ir_runtime(^m, ^b, IR_TEXT_CLONE, [Int]{taken, payload}, -1)
+    } else if !type_is_none(table_elem) {
+        ir_copy_table_slots(^m, p, ^b, row, taken, payload, table_elem)
+    } else if kind == .Aggregate {
+        ir_copy_fixup(^m, p, ^b, row, taken)
+    } else if m.types[row].clone.id != U32{0} {
         copied: ir_clone(p, ^m, ^b, taken, row)
         ir_emit(^b.f, IROp.Move, taken, copied, -1, -1, b.line)
         b.fresh[copied] = false
@@ -1027,23 +1048,7 @@ ir_box_copy_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int) -> I
     bytes: ir_box_size_slot(^m, p, ^a, row, boxed, sizes)
     replica: ir_box_alloc_sized(p, ^m, ^a, bytes, row)
     a.fresh[replica] = false
-    if sizes.len() == 0 {
-        ir_emit(^a.f, IROp.CopyBytes, -1, replica, boxed, ir_box_bytes(^m, p, row), a.line)
-    } else { _: ir_runtime(^m, ^a, "jet_rt_mem_move", [Int]{replica, boxed, bytes}, -1) }
-    ^any_copied: false
-    loop shape in shapes {
-        loop member in shape.members {
-            if member.boxed || ir_copy_needs(^m, p, member.ty) { any_copied = true }
-        }
-    }
-    ^replica_guarded: false
-    if any_copied && m.stop_points {
-        free_glue: ir_box_free_helper(^m, p, ^a, row)
-        if free_glue >= 0 {
-            ir_hold_statement_guard(^a, replica, free_glue, false)
-            replica_guarded = true
-        }
-    }
+    replica_guarded: ir_box_copy_bytes(^m, p, ^a, row, shapes, replica, boxed, bytes, sizes.len() > 0)
     loop shape in shapes {
         ^fixups: [IRMember]{}
         loop member in shape.members {
@@ -1096,6 +1101,7 @@ ir_trait_free_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, bo
     ^a: ir_builder_new(ir_hashed_function(^m, "trait.free", helper_key, "jet_ir_trait_free_", "", 0))
     a.stopping = true
     at: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "value"))
+    a.f.param_moved.push(true)
     bytes: ir_word_const(^m, ^a, box_bytes)
     ir_free(p, ^m, ^a, at, bytes)
     ir_last_helper_finish(^m, ^b, a, id, helper_key)
@@ -1144,7 +1150,9 @@ ir_trait_copy_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int) ->
         box_bytes: ir_trait_box_bytes(m, payload_row)
         replica: ir_box_alloc(p, ^m, ^a, box_bytes, row)
         a.fresh[replica] = false
-        ir_emit(^a.f, IROp.CopyBytes, -1, replica, at, box_bytes, a.line)
+        target: ir_address_at(^m, ^a, replica, 0)
+        source: ir_address_at(^m, ^a, at, 0)
+        ir_emit(^a.f, IROp.CopyBytes, -1, target, source, box_bytes, a.line)
         if payload_row >= 0 && ir_copy_needs(^m, p, payload_row) {
             ^replica_guarded: false
             if m.stop_points {
@@ -1201,6 +1209,7 @@ ir_drop_glue: fn(m: ^IRModule, p: IRProgram, row: Int) {
     key: ir_drop_key(m, row)
     id: ir_reserve_slot(^m, key)
     ^a: ir_builder_new(ir_hashed_function(^m, "drop", key, "jet_ir_drop_", "", 0))
+    a.stopping = true
     at: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "value"))
     if ir_box_row(m, row) { ir_box_drop_body(^m, p, ^a, row, at) } else if ir_trait_row(m, row) {
         ir_trait_drop_body(^m, p, ^a, row, at)
@@ -1268,6 +1277,7 @@ ir_buffer_last_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, e
     if known >= 0 { return known }
     id: ir_reserve_slot(^m, helper_key)
     ^a: ir_builder_new(ir_hashed_function(^m, IR_LAST_OWNER, helper_key, "jet_ir_last_", "", 0))
+    a.stopping = true
     word_row: ir_word_row(^m)
     data: ir_new_slot(^a, word_row, IRSlotKind.Param, ir_intern_name(^m, "data"))
     length: ir_new_slot(^a, word_row, IRSlotKind.Param, ir_intern_name(^m, "length"))
@@ -1365,7 +1375,6 @@ ir_unique_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int) -> Int
     buffer_row: ir_alloc_row_of(^m, p, word_row, row)
     fresh_capacity: ir_temp(m, ^a, word_row)
     ir_emit(^a.f, IROp.Copy, fresh_capacity, length, -1, -1, a.line)
-    copy_needs: ir_copy_needs(^m, p, entry)
     ^replica: -1
     width: ir_word_const(^m, ^a, stride)
     bytes: ir_word_op(p, ^m, ^a, IROp.Mul, length, width)
@@ -1377,32 +1386,7 @@ ir_unique_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int) -> Int
         align: ir_word_const(^m, ^a, 8)
         replica = ir_runtime(^m, ^a, "jet_rt_alloc", [Int]{bytes, align}, buffer_row)
     }
-    _: ir_runtime(^m, ^a, "jet_rt_mem_move", [Int]{replica, data, bytes}, -1)
-    if copy_needs {
-        ^partial: -1
-        if m.stop_points {
-            partial = ir_temp(m, ^a, row)
-            ir_emit(^a.f, IROp.StackAddress, partial, m.types[row].size, 8, -1, a.line)
-            ir_emit(^a.f, IROp.Store, -1, partial, 0, zero, a.line)
-            ir_emit(^a.f, IROp.Store, -1, partial, 8, fresh_capacity, a.line)
-            ir_emit(^a.f, IROp.Store, -1, partial, 16, replica, a.line)
-            ir_hold_statement_guard(^a, partial, -1, true)
-        }
-        index: ir_word_const(^m, ^a, 0)
-        done: ir_open(^a.f, IROp.Block, a.line)
-        _: ir_open(^a.f, IROp.Loop, a.line)
-        more: ir_bool_op(p, ^m, ^a, IROp.Lt, index, length)
-        ir_exit_unless(m, ^a, more, done)
-        address: ir_element_address(p, ^m, ^a, replica, index, stride)
-        ir_copy_fixup_at(^m, p, ^a, entry, address, 0)
-        one: ir_word_const(^m, ^a, 1)
-        ir_emit(^a.f, IROp.Add, index, index, one, IR_OVERFLOW_WRAP, a.line)
-        if partial >= 0 { ir_emit(^a.f, IROp.Store, -1, partial, 0, index, a.line) }
-        ir_emit(^a.f, IROp.Br, -1, 0, -1, -1, a.line)
-        ir_end(^a.f, a.line)
-        ir_end(^a.f, a.line)
-        if partial >= 0 { _: a.statement_guards.pop() }
-    }
+    ir_copy_buffer(^m, p, ^a, row, entry, replica, data, bytes, fresh_capacity)
     ir_emit(^a.f, IROp.Store, -1, header, 16, replica, a.line)
     ir_emit(^a.f, IROp.Store, -1, header, 8, fresh_capacity, a.line)
     if a.error != "" {
@@ -1450,6 +1434,8 @@ ir_copy_fixup_at: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, base: 
     }
     value: ir_load_at(m, ^b, base, offset, row)
     copied: ir_clone(p, ^m, ^b, value, row)
+    if copied < 0 || ir_failed(b) { return }
+    b.fresh[copied] = false
     _: ir_emit(^b.f, IROp.Store, -1, base, offset, copied, b.line)
 }
 
@@ -2511,4 +2497,33 @@ ir_closes: fn(b: IRBuilder, slot: Int) -> Bool {
         if close.slot == slot { return true }
     }
     false
+}
+
+// Both a by-value copy and a uniqueness copy start with an empty owned
+// buffer. Publish a longer prefix only after that element's fixup succeeds.
+priv ir_copy_buffer: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, entry: Int, replica: Int, data: Int, bytes: Int, length: Int) {
+    fix: ir_copy_needs(^m, p, entry)
+    ^partial: -1
+    if m.stop_points && !b.stopping && (fix || ir_route_can_stop(m, "jet_rt_mem_move")) {
+        partial = ir_temp(m, ^b, row)
+        ir_emit(^b.f, IROp.StackAddress, partial, m.types[row].size, 8, -1, b.line)
+        zero: ir_word_const(^m, ^b, 0)
+        ir_emit(^b.f, IROp.Store, -1, partial, 0, zero, b.line)
+        ir_emit(^b.f, IROp.Store, -1, partial, 8, length, b.line)
+        ir_emit(^b.f, IROp.Store, -1, partial, 16, replica, b.line)
+        ir_hold_statement_guard(^b, partial, -1, true)
+    }
+    _: ir_runtime(^m, ^b, "jet_rt_mem_move", [Int]{replica, data, bytes}, -1)
+    if fix {
+        index: ir_count_open(p, ^m, ^b, length)
+        address: ir_element_address(p, ^m, ^b, replica, index, ir_list_stride(m, entry))
+        ir_copy_fixup_at(^m, p, ^b, entry, address, 0)
+        if partial >= 0 {
+            one: ir_word_const(^m, ^b, 1)
+            completed: ir_word_op(p, ^m, ^b, IROp.Add, index, one)
+            ir_emit(^b.f, IROp.Store, -1, partial, 0, completed, b.line)
+        }
+        ir_count_close(p, ^m, ^b, index)
+    }
+    if partial >= 0 { _: b.statement_guards.pop() }
 }

@@ -6,6 +6,8 @@ use {
     cli_files: core.files
     cli_sys: core.sys
     verify_crypto: core.crypto
+    jet_backend.[x64_executable_part]
+    jet_plugin.[PLUG_DESC_VERSION]
     jet_driver.[JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR, JetDriverAuthorizedSourceSnapshot, JetDriverRecordLink, JetDriverRunReceiptInput, JetDriverVerbOutput]
     jet_foundation.[BuildOptions, BuildSettingOverride, foundation_json_quote]
     jet_pkg_model.[JET_VERSION, WorkspaceDeclarationCache]
@@ -63,7 +65,16 @@ jet_cli_build_receipt_record: fn(file: String, output_path: String, options: Bui
     inputs_json: "[{([loop member in canonical.members { "{{\"path\":{foundation_json_quote(member.path)},\"sha256\":{foundation_json_quote(member.digest)}}}" }]).join(",")}]"
     settings_json: "[{([loop setting in settings_sorted { "{{\"name\":{foundation_json_quote(setting.name)},\"value\":{foundation_json_quote(setting.value)}}}" }]).join(",")}]"
     triple: jet_cli_prove_triple()
-    body: "{{\"entry\":{foundation_json_quote(entry_rel)},\"inputs\":{inputs_json},\"output_path\":{foundation_json_quote(output_rel)},\"output_sha256\":{foundation_json_quote(output_sha256)},\"output_size\":{output_size},\"profile\":{foundation_json_quote(options.profile)},\"schema\":\"jet.build.receipt\",\"settings\":{settings_json},\"target_inputs_sha256\":{foundation_json_quote(canonical.input_sha256)},\"target_triple\":{foundation_json_quote(triple)},\"tool_version\":{foundation_json_quote(JET_VERSION)},\"version\":1}}\n"
+    // Bind the embedded inputs to the existing source and executable
+    // identities. A build cannot attest to any runtime-selected guest.
+    ^plugin: ""
+    if x64_executable_part(output_bytes, "jet.plugin.sources") == .Val(sources) {
+        translator: x64_executable_part(output_bytes, "jet.plugin.translator") ?? return
+        needs: x64_executable_part(output_bytes, "jet.plugin.needs") ?? return
+        assets: "{{\"authority_sha256\":\"{verify_crypto.sha256(needs).hex()}\",\"translator_path_sha256\":\"{verify_crypto.sha256(translator).hex()}\"}}"
+        plugin = "\"plugin\":{{\"abi\":{PLUG_DESC_VERSION},\"binary_sha256\":\"{output_sha256}\",\"component_sources_sha256\":\"{verify_crypto.sha256(sources).hex()}\",\"native_libraries\":\"trusted-in-process\",\"panic_containment\":\"component-only\",\"runtime\":\"JetRuntime\",\"source_sha256\":\"{canonical.input_sha256}\",\"system_assets\":{assets},\"target\":{foundation_json_quote(triple)},\"toolchain\":{foundation_json_quote(JET_VERSION)}}},"
+    }
+    body: "{{\"entry\":{foundation_json_quote(entry_rel)},\"inputs\":{inputs_json},\"output_path\":{foundation_json_quote(output_rel)},\"output_sha256\":{foundation_json_quote(output_sha256)},\"output_size\":{output_size},{plugin}\"profile\":{foundation_json_quote(options.profile)},\"schema\":\"jet.build.receipt\",\"settings\":{settings_json},\"target_inputs_sha256\":{foundation_json_quote(canonical.input_sha256)},\"target_triple\":{foundation_json_quote(triple)},\"tool_version\":{foundation_json_quote(JET_VERSION)},\"version\":1}}\n"
     bytes: body.bytes()
     artifact_id: verify_crypto.sha256(bytes).hex()
     held: JetCLIRootedDirectory.open_cache(root, [String]{".jet", "build", "receipts"}, true) !! return

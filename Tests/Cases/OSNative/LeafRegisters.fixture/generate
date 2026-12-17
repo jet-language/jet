@@ -1,0 +1,124 @@
+
+// Compile the fixed direct wrappers and their common assembly bridge.
+// At the instruction boundary pack the seven registers into the return word
+// instead of entering Linux. The syscall number has 16 bits; each distinct
+// argument fits in one byte. No tested call may reach a real syscall.
+leaf_name: fn(name: String) -> String {
+    if name == "map_untracked" { return "mmap" }
+    if name == "unmap_untracked" { return "munmap" }
+    if name == "remap_untracked" { return "mremap" }
+    name.copy()
+}
+
+// Capture special entries at exactly the same instruction boundary. Encode
+// stack pointers as offsets from the syscall-time rsp, then pop and encode
+// the actual scratch words above any saved registers. The small witnesses
+// fit in six bits apiece, including writev's second iovec base (+32).
+special_probe: fn(source: String, out: ^[String], calls: ^[String], symbol: String, name: String, args: [Int], registers: [Int], stack: [Int], saved: Int, variant: String) {
+    body: source.partition("\n{symbol}: fn(").tail
+    assert(body != "", symbol)
+    header: body.partition("\n").head
+    prefix: body.partition("\"\"\"").tail.partition("\n    syscall\n").head
+    row: LINUX_X64_LEAVES[linux_x64_leaf_index(name)]
+    assert(row.arity == registers.len())
+    probe: "{symbol}_{variant}"
+    out.push("#[Raw(\"capture only, no kernel entry\"), FFI(asm)]")
+    out.push("{probe}: fn({header}")
+    out.push("    \"\"\"")
+    assert(!prefix.contains("syscall") && !prefix.contains("\"\"\""))
+    out.push(prefix.copy())
+    if stack.len() > 0 {
+        out.push("    mov r11, rsp")
+        if variant != "set" { out.push("    sub rsi, r11") }
+        if name == "rt_sigprocmask" { out.push("    sub rdx, r11") }
+    }
+    regs: [String]{"rdi", "rsi", "rdx", "r10", "r8", "r9"}
+    ^word: row.number
+    loop (i, value) in registers {
+        out.push("    shl rax, 6")
+        out.push("    or rax, {regs[i]}")
+        word = word * 64 + value
+    }
+    loop (i, value) in stack {
+        out.push("    pop rcx")
+        if name == "writev" && i == 2 { out.push("    sub rcx, r11") }
+        out.push("    shl rax, 6")
+        out.push("    or rax, rcx")
+        word = word * 64 + value
+    }
+    loop _ in 0..<saved { out.push("    pop rcx") }
+    out.push("    mov rax, rax ; -> return")
+    out.push("    ; clobbers rcx, r11, rdi, rsi, rdx, r10, r8, r9")
+    out.push("    \"\"\"")
+    out.push("}}")
+    inputs: [loop a in args { "I64{{{a}}}" }]
+    calls.push("    #Raw(\"call an instrumented register capture\") {{ assert({probe}({inputs.join(", ")}) == I64{{{word}}}, \"{probe}\") }}")
+}
+
+run: fn() {
+    source: files.read("linux") !! panic("read Linux.jet")
+    lines: source.lines()
+    ^out: [String]{"package: {{\n    name: \"probe\"\n    authority: {{ allow: [FFI, IO] }}\n}}"}
+    out.push("use core.mem")
+    ^calls: [String]{}
+    ^captures: 0
+    loop i in 0..<lines.len() {
+        line: lines[i]
+        if line.starts_with("os_syscall_i64: fn(") {
+            out.push(lines[i - 1].copy())
+            loop k in i..<lines.len() {
+                if lines[k].trim() == "syscall" {
+                    captures += 1
+                    loop reg in [String]{"rdi", "rsi", "rdx", "r10", "r8", "r9"} {
+                        out.push("    shl rax, 8")
+                        out.push("    or rax, {reg}")
+                    }
+                } else { out.push(lines[k].copy()) }
+                if lines[k] == "}}" { break }
+            }
+        }
+        if !line.trim().starts_with("os_syscall_i64(I64") { skip }
+        header: lines[i - 2]
+        assert(header.starts_with("os_") && lines[i - 1].trim().starts_with("#Raw("))
+        assert(lines[i + 1].trim() == "}}" && lines[i + 2] == "}}")
+        loop k in (i - 2)..<(i + 3) { out.push(lines[k].copy()) }
+        symbol: header.partition(":").head
+        name: leaf_name(symbol.remove_prefix("os_").remove_suffix("_i64"))
+        index: linux_x64_leaf_index(name)
+        assert(index >= 0, name)
+        row: LINUX_X64_LEAVES[index]
+        // getcpu's obsolete cache pointer is fixed to null by the wrapper.
+        arity: if name == "getcpu" { 2 } else { row.arity }
+        assert(row.args.len() == row.arity && arity <= 6, name)
+        ^args: [String]{}
+        ^word: row.number
+        loop slot in 0..<6 {
+            word *= 256
+            if slot < arity {
+                value: slot + 1
+                word += value
+                args.push("I64{{{value}}}")
+            }
+        }
+        calls.push("    assert({symbol}({args.join(", ")}) == I64{{{word}}}, \"{name}\")")
+    }
+    assert(captures == 1 && calls.len() == 161)
+    special_probe(source, ^out, ^calls, "os_writev_stack_i64", "writev", [Int]{1,2,3,4,5}, [Int]{1,0,2}, [Int]{2,3,32,5,4}, 0, "capture")
+    special_probe(source, ^out, ^calls, "os_sigaction_stack_i64", "rt_sigaction", [Int]{1,2,3,4,5,6}, [Int]{1,0,6,8}, [Int]{2,3,4,5}, 6, "capture")
+    special_probe(source, ^out, ^calls, "os_sigprocmask_stack_i64", "rt_sigprocmask", [Int]{1,2}, [Int]{1,8,0,8}, [Int]{2,2}, 4, "capture")
+    special_probe(source, ^out, ^calls, "os_arch_prctl_stack_i64", "arch_prctl", [Int]{1,2,0}, [Int]{1,2}, [Int]{2}, 0, "set")
+    special_probe(source, ^out, ^calls, "os_arch_prctl_stack_i64", "arch_prctl", [Int]{1,2,1}, [Int]{1,0}, [Int]{2}, 0, "get")
+    special_probe(source, ^out, ^calls, "os_clone_i64", "clone", [Int]{1,2,3,4}, [Int]{1,2,3,4,0}, [Int]{}, 6, "capture")
+    // The two non-returning rails must not be entered in a user probe.
+    // Check the complete closed source sequences, not just the immediates.
+    exit_number: LINUX_X64_LEAVES[linux_x64_leaf_index("exit")].number
+    restore_number: LINUX_X64_LEAVES[linux_x64_leaf_index("rt_sigreturn")].number
+    assert(source.partition("\nos_clone_i64: fn(").tail.partition("\n}}").head.contains("\n    syscall\n    test rax, rax\n    jnz 2f\n    pop rax\n    pop rdi\n    and rsp, -16\n    call rax\n    xor edi, edi\n    mov eax, {exit_number}\n    syscall\n    2:\n"))
+    assert(source.contains("\nos_signal_return: fn() {{\n    \"\"\"\n    lea rsp, [rbp + 8]\n    mov eax, {restore_number}\n    syscall\n    \"\"\"\n}}"))
+    assert(source.split("\n    syscall\n").to_list().len() == 9)
+    out.push("run: fn() {{")
+    loop call in calls { out.push(call) }
+    out.push("    print(\"161 direct and 6 special probes matched\")")
+    out.push("}}")
+    files.write("main.jet", out.join("\n")) !! panic("write probe")
+}

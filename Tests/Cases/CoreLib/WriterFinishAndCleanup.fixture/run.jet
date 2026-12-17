@@ -1,0 +1,134 @@
+use {
+    archive: core.archive
+    cbor: core.encoding.cbor
+    csv: core.encoding.csv
+    json: core.encoding.json
+    jsonl: core.encoding.jsonl
+    xml: core.encoding.xml
+    core.encoding.[DataEvent, Dyn]
+    process: core.process
+}
+
+Counts: struct {
+    bytes: Int{0},
+    flushes: Int{0},
+    closes: Int{0},
+}
+
+failure: fn() -> IOError {
+    IOError.Other(IOContext{operation: .Write, resource: None, os_code: None, cause: Val("sink refused output")})
+}
+
+Sink: struct {
+    counts: Shared<Counts>,
+    fail_write: Bool{false},
+    fail_flush: Bool{false},
+
+    impl Writer {
+        write_bytes: fn(^self, bytes: [U8]) IOError! {
+            ^guard: self.counts.guard_edit()
+            guard.value.bytes += bytes.len()
+            if self.fail_write { return Err(failure()) }
+        }
+
+        flush: fn(^self) IOError! {
+            ^guard: self.counts.guard_edit()
+            guard.value.flushes += 1
+            if self.fail_flush { return Err(failure()) }
+        }
+    }
+
+    impl Close {
+        close: fn(^^self) {
+            ^guard: self.counts.guard_edit()
+            guard.value.closes += 1
+        }
+    }
+}
+
+expect: fn(counts: Shared<Counts>, bytes: Int, flushes: Int) {
+    guard: counts.guard_read()
+    assert_eq(guard.value.bytes, bytes)
+    assert_eq(guard.value.flushes, flushes)
+    assert_eq(guard.value.closes, 1)
+}
+
+reported_errors: fn() {
+    document: Shared<Counts>{Counts{}}
+    ^text: json.writer(Sink{counts: document.copy(), fail_flush: true}) !! panic("json")
+    text.write(DataEvent.Null) !! panic("json write")
+    if text.finish() == .Err(error) { assert_eq(error.kind, .IO) } else { panic("missed finish error") }
+    expect(document, 4, 1)
+
+    lines: Shared<Counts>{Counts{}}
+    ^rows: jsonl.writer(Sink{counts: lines.copy(), fail_flush: true}) !! panic("jsonl")
+    rows.write(Dyn.Null) !! panic("jsonl write")
+    if rows.flush() == .Err(error) { assert_eq(error.kind, .IO) } else { panic("missed flush error") }
+    close(rows)
+    expect(lines, 5, 1)
+
+    binary: Shared<Counts>{Counts{}}
+    ^data: cbor.writer(Sink{counts: binary.copy(), fail_write: true}) !! panic("cbor")
+    if data.write(DataEvent.Null) == .Err(error) { assert_eq(error.kind, .IO) } else { panic("missed write error") }
+    close(data)
+    expect(binary, 1, 0)
+
+    incomplete: Shared<Counts>{Counts{}}
+    doc: xml.writer(Sink{counts: incomplete.copy(), fail_flush: true}) !! panic("xml")
+    if doc.finish() == .Err(error) { assert_eq(error.kind, .State) } else { panic("missed document_end") }
+    expect(incomplete, 0, 0)
+
+    broken: Shared<Counts>{Counts{}}
+    ^tar: archive.tar_writer(Sink{counts: broken.copy(), fail_write: true})
+    if tar.add_dir("dir") == .Ok(_) { panic("missed header error") }
+    close(tar)
+    expect(broken, 512, 0)
+
+    trailer: Shared<Counts>{Counts{}}
+    pending: archive.tar_writer(Sink{counts: trailer.copy(), fail_flush: true})
+    if pending.finish() == .Ok(_) { panic("missed trailer flush error") }
+    expect(trailer, 1024, 1)
+}
+
+write_record: fn(counts: Shared<Counts>) {
+    ^records: csv.writer(Sink{counts: counts.copy()}) !! panic("csv")
+    records.write([String]{"a"}) !! panic("csv write")
+}
+
+trailers: fn() {
+    record: Shared<Counts>{Counts{}}
+    write_record(record)
+    expect(record, 3, 1)
+
+    explicit: Shared<Counts>{Counts{}}
+    finished: archive.tar_writer(Sink{counts: explicit.copy()})
+    finished.finish() !! panic("tar finish")
+    expect(explicit, 1024, 1)
+
+    implicit: Shared<Counts>{Counts{}}
+    pending: archive.tar_writer(Sink{counts: implicit.copy()})
+    close(pending)
+    expect(implicit, 1024, 1)
+}
+
+unhandled_flush: fn() {
+    ^text: json.writer(Sink{counts: Shared<Counts>{Counts{}}, fail_flush: true}) !! panic("json")
+    text.write(DataEvent.Null) !! panic("json write")
+}
+
+unhandled_trailer: fn() {
+    pending: archive.tar_writer(Sink{counts: Shared<Counts>{Counts{}}, fail_write: true})
+    close(pending)
+}
+
+run: fn() {
+    args: process.args()
+    if args.len() == 0 {
+        reported_errors()
+        trailers()
+    } else if args[0] == "flush" {
+        unhandled_flush()
+    } else {
+        unhandled_trailer()
+    }
+}

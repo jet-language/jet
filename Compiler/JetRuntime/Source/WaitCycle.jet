@@ -65,48 +65,38 @@ WAIT_CYCLE_STEPS: I64{4096}
 // Control272 read-permit hold slots (up to 4 cells; -1 = lost).
 WAIT_CYCLE_READ_HOLDS_MAX: I64{4}
 
-// Armed controls tracked exclusively under waitLock264 (no liveLock240 lock
-// needed, covers both spawned tasks and the main task control).
-^wait_cycle_armed_data: I64{0}
-
-^wait_cycle_armed_count: I64{0}
-
-^wait_cycle_armed_cap: I64{0}
+// The scheduler owns this word list. Its waitLock264 covers both spawned
+// tasks and the main task control, including growth and both holder scans.
+wait_cycle_armed: fn() -> I64 { wrapping(scheduler_root + I64{296}) }
 
 wait_cycle_armed_add: fn(control: I64) {
-    #Raw("caller holds waitLock264") {
-        ^at: I64{0}
-        loop at < wait_cycle_armed_count {
-            if (sync_load(wrapping(wait_cycle_armed_data + at * I64{8})) == control) { return }
-            at += I64{1}
-        }
-        if (wait_cycle_armed_count == wait_cycle_armed_cap) {
-            grown: if (wait_cycle_armed_cap == I64{0}) { I64{16} } else { wait_cycle_armed_cap * I64{2} }
-            next_data: jet_rt_alloc(grown * I64{8}, I64{8})
-            if (wait_cycle_armed_count > I64{0}) {
-                rt_text_bytes_copy(next_data, wait_cycle_armed_data, wait_cycle_armed_count * I64{8})
-                jet_rt_free(wait_cycle_armed_data, wait_cycle_armed_cap * I64{8}, I64{8})
-            }
-            wait_cycle_armed_data = next_data
-            wait_cycle_armed_cap = grown
-        }
-        sync_store(wrapping(wait_cycle_armed_data + wait_cycle_armed_count * I64{8}), control)
-        wait_cycle_armed_count += I64{1}
+    header: wait_cycle_armed()
+    count: sync_load(header)
+    entries: sync_load(wrapping(header + I64{16}))
+    ^at: I64{0}
+    loop at < count {
+        if (sync_load(wrapping(entries + at * I64{8})) == control) { return }
+        at += I64{1}
     }
+    thread_words_grow(header, count + I64{1})
+    grown: sync_load(wrapping(header + I64{16}))
+    sync_store(wrapping(grown + count * I64{8}), control)
+    sync_store(header, count + I64{1})
 }
 
 wait_cycle_armed_remove: fn(control: I64) {
-    #Raw("caller holds waitLock264") {
-        ^at: I64{0}
-        loop at < wait_cycle_armed_count {
-            if (sync_load(wrapping(wait_cycle_armed_data + at * I64{8})) == control) {
-                last: wait_cycle_armed_count - I64{1}
-                sync_store(wrapping(wait_cycle_armed_data + at * I64{8}), sync_load(wrapping(wait_cycle_armed_data + last * I64{8})))
-                wait_cycle_armed_count = last
-                return
-            }
-            at += I64{1}
+    header: wait_cycle_armed()
+    count: sync_load(header)
+    entries: sync_load(wrapping(header + I64{16}))
+    ^at: I64{0}
+    loop at < count {
+        if (sync_load(wrapping(entries + at * I64{8})) == control) {
+            last: count - I64{1}
+            sync_store(wrapping(entries + at * I64{8}), sync_load(wrapping(entries + last * I64{8})))
+            sync_store(header, last)
+            return
         }
+        at += I64{1}
     }
 }
 
@@ -265,52 +255,54 @@ wait_cycle_shared_holders: fn(member: I64, cell: I64, kind: I64, walk: I64, text
 
     if (known && kind != WAIT_CYCLE_READ && readers > I64{0}) {
         ^found_reads: I64{0}
-        #Raw("caller holds waitLock264") {
-            ^at: I64{0}
-            loop known && at < wait_cycle_armed_count {
-                other: sync_load(wrapping(wait_cycle_armed_data + at * I64{8}))
-                holds: sync_load(wrapping(other + I64{232}))
-                if (holds < I64{0}) {
-                    known = false
-                } else if (holds > I64{0}) {
-                    ^matched_here: I64{0}
-                    ^slot: I64{0}
-                    loop slot < holds {
-                        if (sync_load(wrapping(other + I64{240} + slot * I64{8})) == cell) {
-                            matched_here += I64{1}
-                        }
-                        slot += I64{1}
+        header: wait_cycle_armed()
+        armed_count: sync_load(header)
+        entries: sync_load(wrapping(header + I64{16}))
+        ^at: I64{0}
+        loop known && at < armed_count {
+            other: sync_load(wrapping(entries + at * I64{8}))
+            holds: sync_load(wrapping(other + I64{232}))
+            if (holds < I64{0}) {
+                known = false
+            } else if (holds > I64{0}) {
+                ^matched_here: I64{0}
+                ^slot: I64{0}
+                loop slot < holds {
+                    if (sync_load(wrapping(other + I64{240} + slot * I64{8})) == cell) {
+                        matched_here += I64{1}
                     }
-                    if (matched_here > I64{0}) {
-                        found_reads += matched_here
-                        if (other == member || sync_load(wrapping(other + I64{184})) != I64{0} || !wait_cycle_walk_add(holders, other)) {
-                            known = false
-                        }
+                    slot += I64{1}
+                }
+                if (matched_here > I64{0}) {
+                    found_reads += matched_here
+                    if (other == member || sync_load(wrapping(other + I64{184})) != I64{0} || !wait_cycle_walk_add(holders, other)) {
+                        known = false
                     }
                 }
-                at += I64{1}
             }
+            at += I64{1}
         }
         if (found_reads != readers) { known = false }
     }
 
     if (known && kind == WAIT_CYCLE_READ && writers_waiting > I64{0}) {
         ^found_writers: I64{0}
-        #Raw("caller holds waitLock264") {
-            ^at: I64{0}
-            loop known && at < wait_cycle_armed_count {
-                other: sync_load(wrapping(wait_cycle_armed_data + at * I64{8}))
-                other_kind: sync_load(wrapping(other + I64{160}))
-                other_target: sync_load(wrapping(other + I64{168}))
-                is_writer_wait: other_kind == WAIT_CYCLE_EDIT || other_kind == WAIT_CYCLE_COMMIT || other_kind == WAIT_CYCLE_REACQUIRE
-                if (is_writer_wait && other_target == cell) {
-                    found_writers += I64{1}
-                    if (other == member || sync_load(wrapping(other + I64{184})) != I64{0} || !wait_cycle_walk_add(holders, other)) {
-                        known = false
-                    }
+        header: wait_cycle_armed()
+        armed_count: sync_load(header)
+        entries: sync_load(wrapping(header + I64{16}))
+        ^at: I64{0}
+        loop known && at < armed_count {
+            other: sync_load(wrapping(entries + at * I64{8}))
+            other_kind: sync_load(wrapping(other + I64{160}))
+            other_target: sync_load(wrapping(other + I64{168}))
+            is_writer_wait: other_kind == WAIT_CYCLE_EDIT || other_kind == WAIT_CYCLE_COMMIT || other_kind == WAIT_CYCLE_REACQUIRE
+            if (is_writer_wait && other_target == cell) {
+                found_writers += I64{1}
+                if (other == member || sync_load(wrapping(other + I64{184})) != I64{0} || !wait_cycle_walk_add(holders, other)) {
+                    known = false
                 }
-                at += I64{1}
             }
+            at += I64{1}
         }
         if (found_writers < writers_waiting) { known = false }
     }

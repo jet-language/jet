@@ -1346,7 +1346,8 @@ event: fn(c: ^Connection, object: Int, opcode: Int, body: [U8]) -[Env, Time]> {
         return
     }
     if object == c.surface {
-        // enter and leave an output, and the integer scale it prefers.
+        // Only enter, leave and preferred_buffer_scale carry fields we read.
+        if opcode > 2 { return }
         output: u32_at(body, 0)
         if opcode == 0 && !c.entered.contains(output) { c.entered.push(output) }
         if opcode == {
@@ -1498,6 +1499,7 @@ required_bytes: fn(c: Connection, object: Int, opcode: Int) -> Int {
     if object == c.keyboard {
         if opcode == {
             0 -> return 8
+            1 -> return 12 // enter: serial, surface and key array length
             3 -> return 16
             4 -> return 20
             5 -> return 8
@@ -3493,6 +3495,33 @@ whole_event_left: fn(inbox: [U8]) -> Bool {
 }
 
 #Test("hostile compositor events are handled or fail the connection, never a panic or a hang") {
+    wire_fuzz_rounds(WIRE_FUZZ_SEED, WIRE_FUZZ_ROUNDS)
+}
+
+// Exercise the same split-read path as the long sweep, and the parser
+// behind keyboard.keymap without mapping an untrusted compositor fd.
+#Test("wayland_xkb_fuzz: split packets and bounded text-v1 mutations") {
+    wire_fuzz_rounds(171, 128)
+    source: "xkb_keymap {{ xkb_keycodes {{ <AD01> = 24; }}; xkb_symbols {{ name[Group1] = \"US\"; key <AD01> {{ [ q, Q ] }}; }}; }};".bytes()
+    valid: xkb.keymap(source) !! panic("{err:Debug}")
+    assert(valid.layout() == "US")
+    ^rng: WireDraws{state: 913}
+    // Keep the short test cheap even without optimization: each accepted
+    // map builds its full lookup tables, twice for the determinism check.
+    loop i in 0..<6 {
+        ^bytes: source.copy()
+        bytes[rng.below(bytes.len())] = U8{rng.below(256)}
+        if i %% 2 == 0 { bytes = bytes[0..<rng.below(bytes.len())].copy() }
+        assert(wire_xkb_outcome(bytes) == wire_xkb_outcome(bytes))
+    }
+}
+
+wire_xkb_outcome: fn(bytes: [U8]) -> String? {
+    map: xkb.keymap(bytes) !! return None
+    Val(map.layout())
+}
+
+wire_fuzz_rounds: fn(seed: Int, rounds: Int) {
     dir: core.files.mkdtemp("wayland-wire-") !! panic("{err:Debug}")
     listener: net.unix_listen("{dir}/wayland.sock") !! panic("{err:Debug}")
     stream: net.unix_connect("{dir}/wayland.sock", deadline: 1s) !! panic("{err:Debug}")
@@ -3500,10 +3529,16 @@ whole_event_left: fn(inbox: [U8]) -> Bool {
     core.files.remove_all(dir).drop("the socket's folder is scratch")
     ^c: new_connection(^^stream, "wire fuzz") !! panic("{err:Debug}")
     wire_fuzz_session(^c)
-    ^rng: WireDraws{state: WIRE_FUZZ_SEED}
+    // A future surface event may have no body. In contrast, a keyboard
+    // enter must carry its fixed prefix even if no key is pressed.
+    event(^c, c.surface, 99, [U8]{})
+    assert(c.failure == None)
+    event(^c, c.keyboard, 1, [U8]{})
+    assert(c.failure != None)
+    ^rng: WireDraws{state: seed}
     ^handled: 0
     ^failed: 0
-    loop _ in 0..<WIRE_FUZZ_ROUNDS {
+    loop _ in 0..<rounds {
         wire_fuzz_rearm(^c)
         ^bytes: [U8]{}
         loop _ in 0..<(1 + rng.below(4)) {
@@ -3523,6 +3558,6 @@ whole_event_left: fn(inbox: [U8]) -> Bool {
         } else { failed += 1 }
     }
     // Both outcomes are reached: events handled whole, and refused ones.
-    assert(handled > WIRE_FUZZ_ROUNDS /% 100, "only {handled} rounds were handled whole")
-    assert(failed > WIRE_FUZZ_ROUNDS /% 100, "only {failed} rounds failed the connection")
+    assert(handled > rounds /% 100, "only {handled} rounds were handled whole")
+    assert(failed > rounds /% 100, "only {failed} rounds failed the connection")
 }

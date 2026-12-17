@@ -3,6 +3,7 @@ use {
     jet_foundation.[
         ast_module_is_code,
         ASTTables,
+        MARKER_SOURCE,
         NAME_PROBE,
         NAME_CORE_MEM,
         ast_name_text,
@@ -18,11 +19,11 @@ use {
         ImportDecl,
         Item,
         MARKER_FFI,
-        MARKER_FX,
         MARKER_HTML,
         MARKER_NO_PRELUDE,
         MARKER_TARGET,
         Marker,
+        MarkerHook,
         Name,
         NameTable,
         ParseResult,
@@ -273,6 +274,13 @@ parse_generated_source: fn(source: [U8]) -> ParseResult {
     parser_parse_lexed_lines(lex_generated(source), source, parser_line_starts(source), false, true)
 }
 
+// Only the canonical declarations define the hooks themselves. A same-named
+// marker in any other source (including generated code) shadows its hook.
+parse_marker_prelude: fn() -> ParseResult {
+    source: MARKER_SOURCE.bytes()
+    parser_parse_lexed_lines(lex_generated(source), source, parser_line_starts(source), false, true, true)
+}
+
 // The program as written, for the formatter: an `impl Name.Effect` block
 // outside its type stays where it is written instead of joining the type
 // (parser_join_effect_impls).
@@ -339,13 +347,13 @@ parser_collect_late_names: fn(tok_tables: TokenTables) -> {base: Int, names: [St
 // so no token list is copied on the way). One thread: this entry spawns
 // nothing, so it stays infallible for the `Never!` callers of the parse
 // entry points above.
-parser_parse_lexed_lines: fn(input: ^^Lexed, source: [U8], line_starts: [Int], allow_environment_reads: Bool, join_effects: Bool{true}) -> ParseResult {
+parser_parse_lexed_lines: fn(input: ^^Lexed, source: [U8], line_starts: [Int], allow_environment_reads: Bool, join_effects: Bool{true}, declares_hooks: Bool{false}) -> ParseResult {
     ^lexed: input.move()
     source_end: if lexed.tokens.len() > 0 { lexed.tokens[lexed.tokens.len() - 1].span.start } else { 0 }
     tokens: lexed.tokens.move()
     lexed.tokens = [Token]{}
     prepared: parser_prepare_tokens(tokens, ^lexed.tables)
-    parser_parse_prepared(prepared, lexed.diagnostics, source_end, line_starts, source, allow_environment_reads, lexed.tables.move(), join_effects)
+    parser_parse_prepared(prepared, lexed.diagnostics, source_end, line_starts, source, allow_environment_reads, lexed.tables.move(), join_effects, declares_hooks)
 }
 
 // Parallel source-to-AST parse: lexes into per-chunk `LexedChunk`s directly
@@ -532,7 +540,7 @@ parse_tokens: fn(tokens: [Token], tables: TokenTables) -> ParseResult {
 
 // Fence expansion runs before parsing. A fence error stops the
 // parse like any token-level rejection: no partially expanded AST is built.
-parser_parse_prepared: fn(input: ^^ParserFenceExpansion, lexer_diagnostics: [Diagnostic], source_end: Int, line_starts: [Int], source: [U8], allow_environment_reads: Bool, tables: ^^TokenTables, join_effects: Bool{true}) -> ParseResult {
+parser_parse_prepared: fn(input: ^^ParserFenceExpansion, lexer_diagnostics: [Diagnostic], source_end: Int, line_starts: [Int], source: [U8], allow_environment_reads: Bool, tables: ^^TokenTables, join_effects: Bool{true}, declares_hooks: Bool{false}) -> ParseResult {
     ^prepared: input.move()
     if prepared.diagnostics.len() > 0 {
         ^diagnostics: ([loop diagnostic in lexer_diagnostics { diagnostic.copy() }])
@@ -543,7 +551,7 @@ parser_parse_prepared: fn(input: ^^ParserFenceExpansion, lexer_diagnostics: [Dia
     prepared.tokens = [Token]{}
     word_ids: parser_word_ids_for(tables)
     ^state: JetParserState{tokens: tokens.move(), tables: [TokenTables]{tables.move()}, position: 0, diagnostics: ([loop diagnostic in lexer_diagnostics { diagnostic.copy() }]), source_end: source_end, block_spans: [Span]{}, pending_type_gt: false, pending_type_gt_span: Span{start: source_end, end: source_end}, statement_start: -1, line_starts: line_starts.copy(), sources: [[U8]]{source}, allow_environment_reads: allow_environment_reads, words: word_ids}
-    state.marker_scopes = parser_marker_scopes(state.tokens, state.tables[0])
+    if !declares_hooks { state.marker_scopes = parser_marker_scopes(state.tokens, state.tables[0]) }
     state.bound_size_rows = parser_bound_size_rows(state.tokens, state.tables[0])
     ^program: parser_parse_program(^state)
     program.has_scope_member = state.has_scope_member
@@ -686,15 +694,12 @@ parser_chunk_bounds: fn(tokens: [Token], tables: TokenTables, source: [U8], thre
     parser_chunk_bounds_of(scan.candidates, tokens.len(), workers)
 }
 
-// The name ids of the file rules that force whole-file parsing because later
-// items read their program fields (`#NoPrelude`, `#HTML`, `#Target`).
-// `#FX` sets `program.file_cap` only and is merged on chunk join (falling back
-// if duplicate `#FX` file caps appear across chunks).
+// The same declaration rows drive chunk safety and the loader's interface
+// scan. A lexical module policy can span a cut just like a file directive.
 parser_chunk_file_rules: fn(tables: TokenTables) -> [Int] {
     ^file_rules: [Int]{}
-    file_rule_names: [String]{MARKER_NO_PRELUDE, MARKER_HTML, MARKER_TARGET}
-    loop rule in file_rule_names {
-        if token_find_name(tables, rule) == .Val(name) { file_rules.push(name_index(name)) }
+    loop rule in PARSER_FILE_HEADS {
+        if token_find_name(tables, rule.name) == .Val(name) { file_rules.push(name_index(name)) }
     }
     file_rules
 }
@@ -1926,10 +1931,7 @@ parser_parse_program: fn(state: ^JetParserState) -> Program {
                 parser_sync_top(^state)
             }
             parser_section_label_ahead(^state) -> parser_report_section_label(^state)
-            parser_file_directive_ahead(^state) -> parser_parse_file_directive(^state, ^program, false)
-            parser_file_cap_ahead(^state) -> parser_parse_file_cap(^state, ^program)
-            parser_policy_file_decl_ahead(^state) -> parser_parse_policy_file_decl(^state, ^program)
-            parser_unattached_marker_at_end(^state) -> parser_parse_file_directive(^state, ^program, true)
+            parser_file_head_site(^state) == .Val(site) -> parser_parse_file_directive(^state, ^program, site)
             parser_persist_binding_ahead(^state) -> {
                 errors_before: state.diagnostics.len()
                 item: parser_parse_persist_binding(^state)
@@ -2041,19 +2043,15 @@ parser_parse_program: fn(state: ^JetParserState) -> Program {
     program
 }
 
-// Imported group heads cannot reveal their file members until the loader has
-// the defining module. Retain an unattached head for that ordinary replay.
-parser_unattached_marker_at_end: fn(state: ^JetParserState) -> Bool {
-    if parser_current_kind(^state) != TOKEN_HASH { return false }
-    offset: parser_hash_item_offset(^state)
-    offset > 0 && parser_kind_at(^state, offset) == TOKEN_EOF
-}
-
 // Just past one marker head or bracketed marker list (relative to the
 // cursor), or -1 when none starts there. Arguments touch the marker name.
 parser_marker_head_end: fn(state: ^JetParserState, start: Int) -> Int {
     if parser_kind_at(^state, start) != TOKEN_HASH { return -1 }
-    ^offset: start + 1
+    parser_marker_entry_end(^state, start + 1)
+}
+
+parser_marker_entry_end: fn(state: ^JetParserState, start: Int) -> Int {
+    ^offset: start
     group: parser_kind_at(^state, offset) == TOKEN_LBRACKET
     if !group {
         if parser_kind_at(^state, offset) == TOKEN_BANG { offset += 1 }
@@ -2111,46 +2109,96 @@ parser_marked_module_binding_ahead: fn(state: ^JetParserState) -> Bool {
     !parser_is_item_keyword(value) && !parser_prep_verb_ahead(^state, offset + 2, TOKEN_KW_FN)
 }
 
-// File rules bare
-// `#NoPrelude`/`#HTML(…)`, a file-level `#Target(…)`, or a `#[…]` list of them.
-// A qualified marker (`#HTML.LibraryNote` through `use html: library`) names
-// an imported declaration, never the builtin rule its alias spells.
-// `#Target(Wasm|JS)` attaches only to the `fn` or
-// `module` it heads (the Target row's sites); before any other item it is the
-// file ceiling. `#Target(OS.X)` attaches to the `impl` it heads.
-parser_file_directive_ahead: fn(state: ^JetParserState) -> Bool {
-    if parser_current_kind(^state) != TOKEN_HASH { return false }
-    if parser_kind_at(^state, 1) == TOKEN_LBRACKET { return parser_file_marker_group_ahead(^state) }
-    name: parser_lookahead(^state, 1)
-    if name.kind != TOKEN_IDENT || parser_kind_at(^state, 2) == TOKEN_DOT { return false }
-    rule: parser_value(state, name)
-    if rule == MARKER_NO_PRELUDE || rule == MARKER_HTML { return true }
-    if rule != MARKER_TARGET { return false }
-    if parser_target_selects_file_web_at(^state, 1) || !parser_hash_leads_to_item(^state) {
-        return true
+// A list has one site. Prefer the following item when every declaration
+// admits it. An import and EOF have no item marker slot: retain even an
+// unresolved head there so binding and site checks can see it.
+parser_file_head_site: fn(state: ^JetParserState) -> RuleSite? {
+    if parser_current_kind(^state) != TOKEN_HASH { return None }
+    after: parser_hash_item_offset(^state)
+    if after <= 0 { return None }
+    kind: parser_kind_at(^state, after)
+    before_import: kind == TOKEN_KW_USE || parser_prep_verb_ahead(^state, after, TOKEN_KW_USE)
+    terminal: before_import || kind == TOKEN_EOF
+    group: parser_kind_at(^state, 1) == TOKEN_LBRACKET
+    ^offset: if group { 2 } else { 1 }
+    ^file: false
+    ^module_scope: true
+    loop {
+        if parser_kind_at(^state, offset) == TOKEN_BANG { offset += 1 }
+        token: parser_lookahead(^state, offset)
+        if token.kind != TOKEN_IDENT { return None }
+        name: parser_value(state, token)
+        ^found: false
+        if parser_kind_at(^state, offset + 1) != TOKEN_DOT && !parser_marker_shadowed(state, name, token.span.start) {
+            loop row in PARSER_FILE_HEADS {
+                if row.name != name { skip }
+                found = true
+                if !row.lexical && !(before_import && row.hook == Val(MarkerHook.FX)) { module_scope = false }
+                if row.sites.contains("File") && !parser_file_head_accepts_item(^state, row, offset, after) { file = true }
+                break
+            }
+        }
+        if !found { module_scope = false }
+        if !group { break }
+        offset = parser_marker_entry_end(^state, offset)
+        if offset < 0 { return None }
+        if parser_kind_at(^state, offset) != TOKEN_COMMA { break }
+        offset += 1
+        if parser_kind_at(^state, offset) == TOKEN_RBRACKET { break }
     }
-    !parser_target_names_os_at(^state, 1) && !parser_hash_leads_to_function_or_module(^state)
+    if module_scope && (terminal || parser_detached_module_head(^state)) { return Val(RuleSite.Module) }
+    // A required file site fixes the target of the whole list. Keep
+    // unresolved siblings there for the binder, including wrong-site ones.
+    if terminal || file { return Val(RuleSite.File) }
+    None
 }
 
-// `#FX(…)` above a `use` line at file scope caps the whole file; nothing
-// else follows a file's head that way, so the cap would otherwise drop.
-parser_file_cap_ahead: fn(state: ^JetParserState) -> Bool {
-    if parser_kind_at(^state, 1) != TOKEN_IDENT || parser_value_at(^state, 1) != MARKER_FX {
-        return false
+// A lexical declaration on its own line, separated from an item by a
+// blank line or preceding script statements, scopes the implicit module.
+parser_detached_module_head: fn(state: ^JetParserState) -> Bool {
+    end: parser_marker_head_end(^state, 0)
+    if end < 0 || parser_kind_at(^state, end) != TOKEN_SEMI { return false }
+    if !parser_hash_leads_to_item(^state) { return true }
+    ^next: end
+    loop parser_kind_at(^state, next) == TOKEN_SEMI { next += 1 }
+    ^lines: 0
+    start: parser_lookahead(^state, end - 1).span.end
+    stop: parser_lookahead(^state, next).span.start
+    loop pos in start..<stop {
+        if parser_source_byte(state, pos) == 10 { lines += 1 }
+        if lines >= 2 { return true }
     }
-    ^offset: parser_marker_head_end(^state, 0)
-    if offset < 0 { return false }
-    loop parser_kind_at(^state, offset) == TOKEN_SEMI { offset += 1 }
-    parser_kind_at(^state, offset) == TOKEN_KW_USE
+    false
 }
 
-// The file's cap; a second one is E0999. Its owner is filled in by sema,
-// which knows the file's name.
-parser_parse_file_cap: fn(state: ^JetParserState, program: ^Program) {
-    marker: parser_parse_marker(^state)
-    parser_skip_semicolons(^state)
+parser_file_head_accepts_item: fn(state: ^JetParserState, row: ParserFileHead, name_offset: Int, after: Int) -> Bool {
+    ^offset: after
+    if parser_kind_at(^state, offset) == TOKEN_KW_PRIV { offset += 1 }
+    kind: parser_kind_at(^state, offset)
+    // The target hook distinguishes a default, a partition and an OS gate
+    // by argument. It cannot grant a site missing from the declaration.
+    if row.hook == Val(MarkerHook.Target) {
+        if parser_target_selects_file_web_at(^state, name_offset) { return false }
+        if parser_target_names_os_at(^state, name_offset) { return parser_hash_leads_to_item(^state) }
+        if kind == TOKEN_KW_IMPL { return false }
+    }
+    if {
+        kind == TOKEN_KW_FN || parser_prep_verb_ahead(^state, offset, TOKEN_KW_FN) -> row.sites.contains("Function")
+        kind == TOKEN_KW_MODULE -> row.sites.contains("Module")
+        kind == TOKEN_KW_IMPL -> row.sites.contains("Impl")
+        kind == TOKEN_KW_TRAIT -> row.sites.contains("Trait")
+        kind == TOKEN_KW_STRUCT || kind == TOKEN_KW_ENUM || parser_type_alias_ahead_at(^state, offset) -> row.sites.contains("Type")
+        kind == TOKEN_LBRACE -> row.sites.contains("Block")
+        parser_marked_const_ahead(^state, offset) -> row.sites.contains("Constant")
+        parser_marked_module_binding_ahead(^state) -> row.sites.contains("Declaration")
+        parser_test_ahead_at(^state, offset) -> row.sites.contains("Test")
+        else -> row.sites.contains("Expression") || row.sites.contains("Statement")
+    }
+}
+
+parser_apply_file_cap: fn(state: ^JetParserState, program: ^Program, marker: Marker) {
     if program.file_cap != None {
-        parser_report_repeated_file_marker(^state, MARKER_FX, marker.span)
+        parser_report_repeated_file_marker(^state, parser_name_text(state, marker.name), marker.span)
         return
     }
     ^cap: parser_module_fx_cap(^state, marker, "") ?? return
@@ -2162,55 +2210,6 @@ parser_parse_file_cap: fn(state: ^JetParserState, program: ^Program) {
 // offset of the `Target` name.
 parser_target_names_os_at: fn(state: ^JetParserState, name_offset: Int) -> Bool {
     parser_kind_at(^state, name_offset + 1) == TOKEN_LPAREN && parser_kind_at(^state, name_offset + 2) == TOKEN_IDENT && parser_value_at(^state, name_offset + 2) == "OS"
-}
-
-parser_is_file_rule: fn(name: String) -> Bool {
-    name == MARKER_NO_PRELUDE || name == MARKER_TARGET || name == MARKER_HTML
-}
-
-// A `#[…]` list whose every entry is a file rule configures the file, unless
-// it heads a type, or every entry is a partition `#Target` that the function
-// below can take (`#[Target(JS)] fn`).
-parser_file_marker_group_ahead: fn(state: ^JetParserState) -> Bool {
-    ^offset: 2
-    ^every_entry_fits_function: true
-    loop {
-        if parser_kind_at(^state, offset) == TOKEN_BANG { offset += 1 }
-        name: parser_lookahead(^state, offset)
-        if name.kind != TOKEN_IDENT || parser_kind_at(^state, offset + 1) == TOKEN_DOT || !parser_is_file_rule(parser_value(state, name)) {
-            return false
-        }
-        if parser_value(state, name) != MARKER_TARGET || parser_target_selects_file_web_at(^state, offset) {
-            every_entry_fits_function = false
-        }
-        offset += 1
-        if parser_kind_at(^state, offset) == TOKEN_LPAREN {
-            ^depth: 0
-            loop {
-                kind: parser_kind_at(^state, offset)
-                if kind == TOKEN_EOF { return false }
-                offset += 1
-                if kind == TOKEN_LPAREN { depth += 1 }
-                if kind == TOKEN_RPAREN {
-                    depth -= 1
-                    if depth == 0 { break }
-                }
-            }
-        }
-        if parser_kind_at(^state, offset) == TOKEN_COMMA {
-            offset += 1
-            skip
-        }
-        if parser_kind_at(^state, offset) != TOKEN_RBRACKET { return false }
-        offset += 1
-        break
-    }
-    loop parser_kind_at(^state, offset) == TOKEN_SEMI { offset += 1 }
-    after: parser_kind_at(^state, offset)
-    if !every_entry_fits_function { return true }
-    if after == TOKEN_KW_STRUCT || after == TOKEN_KW_ENUM { return false }
-    function_follows: after == TOKEN_KW_FN || parser_prep_verb_ahead(^state, offset, TOKEN_KW_FN) || after == TOKEN_HASH
-    !(every_entry_fits_function && function_follows)
 }
 
 // `#Target(Web)` (or a path ending in `Target.Web`) is the file default, never
@@ -2239,16 +2238,14 @@ parser_target_selects_file_web_at: fn(state: ^JetParserState, name_offset: Int) 
 // in one list (E0999); each rule then sets its program field. A bare rule
 // with `module` after it on the same line heads that module
 // (`heads_module`); one that ends its line stays on the file.
-// At EOF there is no item for any remaining head to mark. Keep the whole
-// stack, including names whose declarations are resolved only in sema.
-parser_parse_file_directive: fn(state: ^JetParserState, program: ^Program, terminal: Bool) {
+parser_parse_file_directive: fn(state: ^JetParserState, program: ^Program, site: RuleSite) {
     ^markers: [Marker]{}
     ^chunks: 0
     ^bracket_chunks: 0
     ^heads_module: false
     ^sequence: parser_current(^state).span
     loop !parser_aborting(^state) && parser_current_kind(^state) == TOKEN_HASH {
-        if !terminal && !parser_file_directive_ahead(^state) { break }
+        if chunks > 0 && (site == RuleSite.Module || parser_file_head_site(^state) != Val(site)) { break }
         if {
             parser_kind_at(^state, 1) == TOKEN_LBRACKET -> {
                 group: parser_parse_marker_group_list(^state)
@@ -2269,15 +2266,24 @@ parser_parse_file_directive: fn(state: ^JetParserState, program: ^Program, termi
     parser_report_adjacent_markers(^state, markers, chunks, bracket_chunks, sequence, "file")
     single: chunks == 1 && bracket_chunks == 0
     loop marker in markers {
-        parser_apply_file_marker(^state, ^program, marker, single, single && heads_module)
+        program.rule_facts.push(AppliedRuleApplication{marker: marker.copy(), target: None, site: Val(site)})
+        if site == RuleSite.Module {
+            if parser_marker_hook(state, marker) == .Val(hook) {
+                if hook == MarkerHook.Policy { parser_apply_file_policy(^state, ^program, marker) }
+                if hook == MarkerHook.FX { parser_apply_file_cap(^state, ^program, marker) }
+            }
+        } else {
+            parser_apply_file_marker(^state, ^program, marker, single, single && heads_module)
+        }
     }
 }
 
 parser_apply_file_marker: fn(state: ^JetParserState, program: ^Program, marker: Marker, single: Bool, heads_module: Bool) {
-    program.rule_facts.push(AppliedRuleApplication{marker: marker.copy(), target: None, site: Val(RuleSite.File)})
+    name: parser_name_text(state, marker.name)
+    if marker.negated || parser_marker_shadowed(state, name, marker.span.start) { return }
     hash: Span{start: marker.span.start, end: marker.span.start + 1}
     repeat_span: if single { hash } else { marker.span }
-    if parser_name_text(state, marker.name) == {
+    if name == {
         MARKER_NO_PRELUDE -> {
             if program.no_prelude {
                 parser_report_repeated_file_marker(^state, MARKER_NO_PRELUDE, repeat_span)
@@ -2473,15 +2479,6 @@ parser_hash_leads_to_item: fn(state: ^JetParserState) -> Bool {
     if offset < 0 { return false }
     kind: parser_kind_at(^state, offset)
     parser_item_declaration_ahead_at(^state, offset) || parser_marked_const_ahead(^state, offset) || parser_type_alias_ahead_at(^state, offset) || parser_is_item_keyword(kind) || kind == TOKEN_KW_PRIV
-}
-
-// The marker run ahead heads a function (`fn`, `#run fn`) or a `module`.
-parser_hash_leads_to_function_or_module: fn(state: ^JetParserState) -> Bool {
-    ^offset: parser_hash_item_offset(^state)
-    if offset < 0 { return false }
-    if parser_kind_at(^state, offset) == TOKEN_KW_PRIV { offset += 1 }
-    kind: parser_kind_at(^state, offset)
-    kind == TOKEN_KW_FN || kind == TOKEN_KW_MODULE || parser_prep_verb_ahead(^state, offset, TOKEN_KW_FN)
 }
 
 // The offset of the item after the marker run at the cursor (newline

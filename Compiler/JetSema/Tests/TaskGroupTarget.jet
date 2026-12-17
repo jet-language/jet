@@ -98,3 +98,27 @@ task_group_target_has: fn(diagnostics: [Diagnostic], code: String, what: String)
     errors: task_group_target_errors("undeclared", "run: fn() {{\n    #Task(.Group) {{\n        _: #Task(group: nope) work(1)\n    }}\n}}\n")
     assert(task_group_target_has(errors, "E1110", "`nope` is not an active task group"), "expected E1110, got: {task_group_target_show(errors)}")
 }
+
+// Each write has a different target: no sibling conflict can mask the
+// branch rule. The bare child may write and every branch may read.
+#Test("task_group_target_combinator_globals_stay_read_only") {
+    errors: task_group_target_errors("branch_globals", "^ordinary: 0\n^source: 1\n^all_value: 0\n^race_value: 0\n^any_value: 0\n\nrun: fn() {{\n    #Task(.Group) {{\n        child: #Task {{ ordinary += 1 }}\n        _: (#Task(.All) {{{{ all_value += 1\n            1 }}, source }}) !! [Int]{{}}\n        _: (#Task(.Race) {{{{ race_value += 1\n            2 }}, source }}) !! 0\n        _: (#Task(.Any) {{{{ any_value += 1\n            3 }}, source }}) !! 0\n        _: child.join() !! ()\n    }}\n}}\n")
+    loop name in ["all_value", "race_value", "any_value"] {
+        assert(task_group_target_has(errors, "E1101", "`{name}`"), "expected E1101 for {name}, got: {task_group_target_show(errors)}")
+    }
+    assert(errors.len() == 3, "expected only the three branch writes to fail, got: {task_group_target_show(errors)}")
+}
+
+#Test("task_group_target_detach_preserves_scoped_loans") {
+    errors: task_group_target_errors("detach_loans", "run: fn() {{\n    rows: Rows{{id: 4}}\n    #Task(.Group) {{\n        _: (#Task {{ count(rows) }}).detach()\n        t: #Task {{ count(rows) }}\n        u: t.move()\n        u.detach()\n    }}\n}}\n")
+    assert(task_group_target_has(errors, "E1106", "detach this task"), "expected E1106 on the direct spawn, got: {task_group_target_show(errors)}")
+    assert(task_group_target_has(errors, "E1106", "detach task `u`"), "expected E1106 on the moved handle, got: {task_group_target_show(errors)}")
+    assert(errors.len() == 2, "expected only the two detach refusals, got: {task_group_target_show(errors)}")
+}
+
+#Test("task_group_target_detach_allows_owned_captures") {
+    errors: task_group_target_errors("detach_owned", "run: fn() {{\n    numbers: [1, 2, 3]\n    rows: Rows{{id: 4}}\n    #Task(.Group) {{\n        _: (#Task {{ numbers[0] }}).detach()\n        t: #Task ^^rows {{ count(rows) }}\n        u: t.move()\n        u.detach()\n    }}\n}}\n")
+    if errors.len() != 0 {
+        panic("expected copied and moved captures to detach, got: {task_group_target_show(errors)}")
+    }
+}

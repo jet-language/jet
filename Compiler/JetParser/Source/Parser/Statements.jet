@@ -98,6 +98,9 @@ use {
         ast_stmt_expr,
         ast_stmt_jump,
         ast_stmt_kind,
+        ast_stmt_marked,
+        MARKER_PRE,
+        MARKER_POST,
         ast_stmt_loop,
         ast_stmt_switch,
         ast_stmt_val,
@@ -3554,7 +3557,27 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
             reason: parser_expr_literal_string(state.ast[0], reason_expr)
             ast_add_stmt_marked(^state.ast[0], None, MarkedKind.AssumeDet{reason: reason, reason_expr: reason_expr}, body.statements.move(), span)
         }
-        .MustUse | .Export | .Scrub | .Inline | .Pre | .Post | .Meta | .Undo | .Target | .ABI | .FFI | .Import | .Memo | .Redact | .Root | .Commutative | .Static | .Linear | .Copy | .Once | .Local | .Interrupt | .Allow | .MaxDepth | .StepLimit | .Rename | .EveryField | .Persist | .Test -> {
+        .Pre | .Post -> {
+            // Preserve the marker chain for formatting and AST traversal. Only
+            // an audited block can terminate a block-contract chain.
+            ^valid: false
+            if next_kind == TOKEN_HASH && body.statements.len() == 1 && ast_stmt_kind(state.ast[0], body.statements[0]) == .Marked {
+                inner: ast_stmt_marked(state.ast[0], body.statements[0])
+                if inner.kind == .Unsafe(_, _) { valid = true }
+                if inner.kind == .Switched(other) {
+                    name_text: parser_name_text(state, other.name)
+                    valid = name_text == MARKER_PRE || name_text == MARKER_POST
+                }
+            }
+            if !valid { parser_marker_shape_error(^state, marker) }
+            ^bound: marker.move()
+            if parser_contract_clause(^state, bound) == .Val(clause) {
+                bound.args = [MarkerCallArg]{MarkerCallArg.Expr{value: clause.cond}, MarkerCallArg.Expr{value: clause.message_expr}}
+                bound.arg_labels = [CallLabel?]{None, None}
+            }
+            ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Switched{marker: bound}, body.statements.move(), span)
+        }
+        .MustUse | .Export | .Scrub | .Inline | .Meta | .Undo | .Target | .ABI | .FFI | .Import | .Memo | .Redact | .Root | .Commutative | .Static | .Linear | .Copy | .Once | .Local | .Interrupt | .Allow | .MaxDepth | .StepLimit | .Rename | .EveryField | .Persist | .Test -> {
             parser_declared_block_stmt(^state, marker.name.move(), marker.name_span, args, body.statements.move(), marker_span, hash.span, span)
         }
     }

@@ -3,6 +3,10 @@ use {
         ast_module_is_code,
         ast_over_name_text,
         ast_name_text,
+        ast_visit_body,
+        marker_is_startup,
+        startup_arguments,
+        RUNTIME_FUNCTION_ADDRESSES,
         NAME_C,
         NAME_JET,
         NAME_SELF,
@@ -35,6 +39,7 @@ use {
         ast_add_stmt_expr,
         ast_empty_lambda_meta,
         Diagnostic,
+        Field,
         Func,
         Item,
         MARKER_IMPURE,
@@ -539,7 +544,7 @@ sema_marker_rules_applied_row: fn(type_table: Interner, type_delta: ^[InternerDe
 // identifier-kind type is a menu name.
 sema_marker_rules_rule_requires_menu: fn(rule: TAppliedRule, source_type: String, kind: TAppliedRuleArgKind) -> String? {
     if source_type == "[Effect]" { return Val("Effect") }
-    if kind != TAppliedRuleArgKind.Ident || source_type == "Ident" || source_type == "Ident?" || source_type == "Type" || source_type == "T.default" {
+    if kind != TAppliedRuleArgKind.Ident || source_type == "Ident" || source_type == "Ident?" || source_type == "[Ident]" || source_type == "Type" || source_type == "T.default" {
         return None
     }
     Val(source_type)
@@ -1249,6 +1254,11 @@ sema_marker_rules_validate_argument_signature: fn(type_delta: ^[InternerDelta], 
         unit_argument: ast_over_expr_kind(tables, check.tables_own, argument) == .UnitLit
         free_ident: (source_type == "Ident" || source_type == "Ident?") && binding.kind == TAppliedRuleArgKind.Ident
         if {
+            marker_is_startup(marker) && source_type == "[Ident]" -> {
+                // These name storage, not reads of its current values.
+                observation_checked = startup_arguments(program.registration_graph.interner.names, tables, check.tables_own, marker) != None
+                observe = false
+            }
             free_ident -> {
                 observation_checked = sema_marker_rules_names_item(program.registration_graph.interner.names, tables, check.tables_own, argument, source_type)
                 observe = false
@@ -1285,6 +1295,12 @@ sema_marker_rules_validate_argument_signature: fn(type_delta: ^[InternerDelta], 
             observation_requests = observed.comptime_requests.copy()
         }
         matches: if {
+            marker_is_startup(marker) && source_type == "[Ident]" -> observation_checked
+            marker_is_startup(marker) && source_type == "Int" -> {
+                if observation_constant == .Val(constant) && constant == .Int(order) {
+                    order >= 0 && order <= 65535
+                } else { false }
+            }
             declared -> observation_checked
             else -> if binding.kind == {
                 .Any -> true
@@ -1383,11 +1399,105 @@ sema_marker_rules_check_rule_signatures: fn(type_delta: ^[InternerDelta], tables
 // condition. True when all of them bind.
 sema_marker_rules_check_function_markers: fn(type_delta: ^[InternerDelta], tables: ASTTables, func: Func, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     ^valid: true
+    ^startup: false
     loop marker in func.markers {
         bound: if sema_marker_is_hook(marker, MarkerHook.On) { sema_marker_rules_check_stage_hook(program.registration_graph.interner.names, tables, check.tables_own, func, marker, ^check.diagnostics) } else { sema_marker_rules_check_rule_signature(^type_delta, tables, marker, program, environment, ^check) }
-        if !bound { valid = false }
+        if !bound {
+            valid = false
+            skip
+        }
+        if marker_is_startup(marker) {
+            if sema_startup_problem(tables, check.tables_own, func, marker, program.registration_graph, environment, startup) == .Val(problem) {
+                check.diagnostics.push(sema_error("E0930", marker.span, problem, "only runtime entries may participate in process startup", "use one bare `#Startup` for a direct entry, or schedule a runtime C export with an order in 0..65535 and optional `if_linked` storage names"))
+                valid = false
+            }
+            startup = true
+        }
     }
     valid
+}
+
+sema_startup_problem: fn(tables: ASTTables, own: ASTTables, func: Func, marker: Marker, graph: SemaRegistrationGraph, environment: SemaScopeEnvironment, duplicate: Bool) -> String? {
+    if duplicate { return Val("duplicate `#Startup` marker") }
+    caller: sema_scope_caller_index(environment, graph) ?? return Val("`#Startup` needs a runtime module")
+    module_row: graph.modules[caller]
+    if !sema_guest_runtime_package(module_row.package_identity) { return Val("`#Startup` is reserved for the runtime") }
+    names: graph.interner.names
+    arguments: startup_arguments(names, tables, own, marker) ?? return Val("`if_linked` needs an order and a list of distinct storage names")
+    if arguments.order_index == None { return None }
+    if !sema_function_is_guest_export(names, tables, func) || func.type_params.len() != 0 || func.diverges || func.is_comptime {
+        return Val("a scheduled `#Startup` hook must be a concrete `#Export(c)` function")
+    }
+    if func.return_type == .Val(result) && type_name(result) != "Unit" {
+        return Val("a scheduled `#Startup` hook must return nothing")
+    }
+    if func.params.len() != 0 {
+        if func.params.len() != 3 || ast_name_text(names, func.name) == "jet_rt_alloc_init" {
+            return Val("a scheduled hook takes no arguments or three I64 words; the allocator always takes none")
+        }
+        loop param in func.params {
+            if type_name(param.ty) != "I64" || param.variadic { return Val("startup arguments must be three I64 words") }
+        }
+    }
+    if arguments.guards.len() == 0 { return None }
+    sema_startup_guards(names, module_row, func, arguments.guards)
+}
+
+// Runtime hooks and their private helpers are in the same module. Walk
+// bodies, not the registration headers (which omit bodies). Include code
+// installed by address, e.g. the host's environment capture callback.
+sema_startup_guards: fn(names: NameTable, module_row: SemaRegistrationModule, func: Func, guards: [Name]) -> String? {
+    ^functions: [Int:Int]{}
+    ^storage: [Name]{}
+    loop (index, item) in module_row.program.items {
+        if item == .Func(declaration) { functions[Int{declaration.name.id}] = index }
+        if item == .Const(cell) && !cell.is_comptime && (cell.mutable || cell.is_persist) && guards.contains(cell.name) {
+            if storage.contains(cell.name) { return Val("ambiguous startup storage `{ast_name_text(names, cell.name)}`") }
+            storage.push(cell.name)
+        }
+    }
+    loop guard in guards {
+        if !storage.contains(guard) { return Val("`{ast_name_text(names, guard)}` does not name module storage") }
+    }
+    tables: module_row.program.tables
+    ^seen: [Int:Bool]{}
+    ^work: [Name]{func.name}
+    ^reached: [Name]{}
+    loop work.len() > 0 {
+        name: work.pop() ?? break
+        id: Int{name.id}
+        if seen.get(id) != None { skip }
+        seen[id] = true
+        row: functions.get(id) ?? skip
+        if module_row.program.items[row] == .Func(body) {
+            ^expressions: [ExprNode]{}
+            ast_visit_body(tables, tables, body.body, fn(^expressions, expression: ExprNode) { expressions.push(expression) }, true)
+            loop expression in expressions {
+                kind: ast_expr_kind(tables, expression)
+                if kind == .Ident {
+                    word: ast_expr_ident(tables, expression).name
+                    if guards.contains(word) && !reached.contains(word) {
+                        reached.push(word)
+                        if reached.len() == guards.len() { return None }
+                    }
+                    if functions.get(Int{word.id}) != None { work.push(word) }
+                } else if kind == .Call {
+                    callee: ast_expr_call(tables, expression).call.name
+                    work.push(callee)
+                    text: ast_name_text(names, callee)
+                    if text.ends_with("_address") {
+                        loop address in RUNTIME_FUNCTION_ADDRESSES {
+                            if address.name == text && name_find(names, address.symbol) == .Val(target) { work.push(target) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    loop guard in guards {
+        if !reached.contains(guard) { return Val("startup hook cannot reach `{ast_name_text(names, guard)}`") }
+    }
+    None
 }
 
 // A function's `#On` names a moment of COMPILER_EVENTS, or a stage of
@@ -1584,18 +1694,23 @@ sema_marker_rules_check_static_sites: fn(type_delta: ^[InternerDelta], tables: A
     sema_body_check_swap_diagnostics(^check, ^diagnostics)
 }
 
+priv sema_marker_rules_check_fields: fn(type_delta: ^[InternerDelta], tables: ASTTables, fields: [Field], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    loop field in fields {
+        ^_: sema_marker_rules_check_rule_signatures(^type_delta, tables, field.serde_markers, program, environment, ^check)
+    }
+}
+
 sema_marker_rules_check_static_item: fn(type_delta: ^[InternerDelta], tables: ASTTables, item: Item, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     if item == {
         .Struct(definition) -> {
             ^_: sema_marker_rules_check_rule_signatures(^type_delta, tables, definition.type_markers, program, environment, ^check)
             ^_: sema_marker_rules_check_rule_signatures(^type_delta, tables, definition.serde_markers, program, environment, ^check)
-            loop field in definition.fields {
-                ^_: sema_marker_rules_check_rule_signatures(^type_delta, tables, field.serde_markers, program, environment, ^check)
-            }
+            sema_marker_rules_check_fields(^type_delta, tables, definition.fields, program, environment, ^check)
         }
         .Enum(definition) -> {
             ^_: sema_marker_rules_check_rule_signatures(^type_delta, tables, definition.type_markers, program, environment, ^check)
             ^_: sema_marker_rules_check_rule_signatures(^type_delta, tables, definition.serde_markers, program, environment, ^check)
+            sema_marker_rules_check_fields(^type_delta, tables, definition.fields, program, environment, ^check)
             loop variant in definition.variants {
                 ^_: sema_marker_rules_check_rule_signatures(^type_delta, tables, variant.serde_markers, program, environment, ^check)
             }
@@ -1832,6 +1947,12 @@ sema_marker_rules_attach: fn(markers: [Marker], target: Span, site: RuleSite, ap
     }
 }
 
+priv sema_marker_rules_field_applications: fn(fields: [Field], applications: ^[AppliedRuleApplication]) {
+    loop field in fields {
+        sema_marker_rules_attach(field.serde_markers, field.name_span, RuleSite.Field, ^applications)
+    }
+}
+
 sema_marker_rules_function_applications: fn(ast_names: NameTable, function: Func, site: RuleSite, applications: ^[AppliedRuleApplication]) {
     sema_marker_rules_attach(function.markers, function.name_span, site, ^applications)
 }
@@ -1843,9 +1964,7 @@ sema_marker_rules_item_applications: fn(ast_names: NameTable, item: Item, applic
         }
         .Struct(definition) -> {
             sema_marker_rules_attach(definition.type_markers, definition.name_span, RuleSite.Type, ^applications)
-            loop field in definition.fields {
-                sema_marker_rules_attach(field.serde_markers, field.name_span, RuleSite.Field, ^applications)
-            }
+            sema_marker_rules_field_applications(definition.fields, ^applications)
             loop method in definition.methods {
                 sema_marker_rules_function_applications(ast_names, method, RuleSite.Method, ^applications)
             }
@@ -1858,6 +1977,7 @@ sema_marker_rules_item_applications: fn(ast_names: NameTable, item: Item, applic
         }
         .Enum(definition) -> {
             sema_marker_rules_attach(definition.type_markers, definition.name_span, RuleSite.Type, ^applications)
+            sema_marker_rules_field_applications(definition.fields, ^applications)
             loop variant in definition.variants {
                 sema_marker_rules_attach(variant.serde_markers, variant.name_span, RuleSite.Variant, ^applications)
             }
@@ -2124,6 +2244,12 @@ sema_marker_rules_repeated_error: fn(ast_names: NameTable, marker: Marker, first
     diagnostic_with_label(diagnostic, first.span, "first application span")
 }
 
+priv sema_marker_rules_collect_fields: fn(fields: [Field], markers: ^[Marker]) {
+    loop field in fields {
+        loop marker in field.serde_markers { markers.push(marker.copy()) }
+    }
+}
+
 sema_marker_rules_collect_function: fn(function: Func, markers: ^[Marker]) {
     loop marker in function.markers { markers.push(marker.copy()) }
 }
@@ -2131,9 +2257,7 @@ sema_marker_rules_collect_function: fn(function: Func, markers: ^[Marker]) {
 sema_marker_rules_collect_item: fn(item: Item, markers: ^[Marker]) {
     if item == .Struct(definition) {
         loop marker in definition.type_markers { markers.push(marker.copy()) }
-        loop field in definition.fields {
-            loop marker in field.serde_markers { markers.push(marker.copy()) }
-        }
+        sema_marker_rules_collect_fields(definition.fields, ^markers)
         loop function in definition.methods {
             sema_marker_rules_collect_function(function, ^markers)
         }
@@ -2146,6 +2270,7 @@ sema_marker_rules_collect_item: fn(item: Item, markers: ^[Marker]) {
     }
     if item == .Enum(definition) {
         loop marker in definition.type_markers { markers.push(marker.copy()) }
+        sema_marker_rules_collect_fields(definition.fields, ^markers)
         loop variant in definition.variants {
             loop marker in variant.serde_markers { markers.push(marker.copy()) }
         }

@@ -515,7 +515,6 @@ CBORPush: struct<W: Writer> {
     total: Int,
     frames: [WriteFrame],
     root_written: Bool,
-    finished: Bool,
     retained: Int,
     allocation: stream.AllocationBudget,
 
@@ -710,7 +709,6 @@ CBORPush: struct<W: Writer> {
     }
 
     write_inner: fn(^self, event: DataEvent) -[IO, Time.Wait]> EncodingError! {
-        if self.finished { return Err(error(.State, self.total, "$", "write called after finish")) }
         if event == {
             .ArrayStart | .ObjectStart -> {
                 if self.frames.len() + 1 > self.limits.max_depth {
@@ -753,22 +751,18 @@ CBORPush: struct<W: Writer> {
         self.output.flush() !! return Err(self.fail(io_error(self.total, "$", stream.io_cause(err))))
     }
 
-    finish: fn(^self) -[IO, Time.Wait]> EncodingError! {
+    flush_complete: fn(^self) -[IO, Time.Wait]> EncodingError! {
         if self.terminal == .Val(first) { return Err(first.copy()) }
-        if self.finished {
-            return
-        }
         if self.frames.len() != 0 || !self.root_written {
-            return Err(self.fail(error(.State, self.total, "$", "finish requires one complete CBOR root")))
+            return Err(error(.State, self.total, "$", "finish requires one complete CBOR root"))
         }
         self.flush() !! return Err(err)
-        self.finished = true
     }
 }
 
 writer: fn<W: Writer>(output: ^^W, limits: EncodingLimits) -> CBORPush<W> EncodingError! {
     limits_checked(limits) !! return Err(err)
-    Ok(CBORPush<W>{output: output.move(), limits: limits.copy(), terminal: None, total: 0, frames: [WriteFrame]{}, root_written: false, finished: false, retained: 0, allocation: stream.budget(limits)})
+    Ok(CBORPush<W>{output: output.move(), limits: limits.copy(), terminal: None, total: 0, frames: [WriteFrame]{}, root_written: false, retained: 0, allocation: stream.budget(limits)})
 }
 
 #Test("CBOR checked allocation maps heap and allocator failures distinctly") {

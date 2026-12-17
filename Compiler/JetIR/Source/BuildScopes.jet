@@ -97,6 +97,14 @@ ir_live: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, body: [Int]) {
     _: ir_runtime(^m, ^b, "jet_term_mode_leave", [Int]{}, -1)
 }
 
+// Open the block's one unwind frame at the first installation, not
+// before evaluating the operand or after polling the completed push.
+priv ir_context_open_frame: fn(b: ^IRBuilder, tx: Int) {
+    if b.transactions.len() > tx { return }
+    b.transactions.push(IRTxFrame{stm: -1, snapshots: [IRTxSnapshot]{}, loops: b.loops.len(), shield: false, deadline: -1, bindings: b.bindings.len()})
+    ir_scope_open_meta(^b, tx)
+}
+
 // `#Context(field: value, …) { .. }` and `#Deadline(limit) { .. }`: the
 // guard values run in order, then take effect for the body. A deadline
 // guard is the limit's nanoseconds, `deadline_after_ns` from now (a
@@ -140,6 +148,8 @@ ir_context_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, guards: [BodyCon
     ^arena_owned: false
     ^frame_id: -1
     ^catching: false
+    pending: b.statement_guards.len()
+    tx: b.transactions.len()
     loop guard in guards {
         // A value-position `#Deadline` block's mark (Sema MarkedBlocks.jet
         // sema_marked_deadline_value): its value is a constant never read.
@@ -183,6 +193,7 @@ ir_context_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, guards: [BodyCon
             }
             effect_owned_keys.push(guard.key.copy())
             effect_owned_values.push(held)
+            ir_guard_release(^m, p, ^b, held, span)
             skip
         }
         value: ir_expr(^m, p, ^b, guard.value)
@@ -197,6 +208,7 @@ ir_context_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, guards: [BodyCon
             }
             keys.push(guard.key.copy())
             values.push(held)
+            ir_guard_release(^m, p, ^b, held, span)
             skip
         }
         if value < 0 {
@@ -210,13 +222,20 @@ ir_context_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, guards: [BodyCon
             ir_emit(^b.f, IROp.ConstText, file_text, file_id, -1, -1, b.line)
             line_word: ir_word_const(^m, ^b, b.line)
             word_row: ir_word_row(^m)
-            frame_id = ir_runtime(^m, ^b, "jet_ctx_push_frame", [Int]{value, file_text, line_word}, word_row)
+            span: ir_body_node_span(p, b, guard.value)
+            ir_guard_release(^m, p, ^b, value, span)
+            frame_id = ir_fresh_temp(m, ^b, word_row)
+            ir_context_open_frame(^b, tx)
+            b.transactions[tx].frame_id = frame_id
+            ir_runtime_call(^m, ^b, "jet_ctx_push_frame", [Int]{value, file_text, line_word}, frame_id)
             ir_release(m, ^b, value)
             skip
         }
         if guard.field == "allocator" && handler < 0 && arena < 0 && alloc_effect_kind == 0 && ir_context_arena(m, p, ir_untag(m, p, ir_ty(^m, p, b, guard.value))) {
             arena = value
             arena_owned = b.fresh[value]
+            span: ir_body_node_span(p, b, guard.value)
+            ir_guard_release(^m, p, ^b, arena, span)
             skip
         }
         if (guard.field != "deadline_after_ns" && guard.field != "deadline_at_ns") || save >= 0 {
@@ -224,13 +243,28 @@ ir_context_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, guards: [BodyCon
             skip
         }
         word_row: ir_word_row(^m)
-        nanos: if m.types[b.f.slot_type[value]].kind == .Int { ir_runtime(^m, ^b, "jet_int_owned_to_i64", [Int]{value}, word_row) } else { value }
-        if nanos != value { ir_release(m, ^b, value) }
+        ^nanos: value
+        if m.types[b.f.slot_type[value]].kind == .Int {
+            span: ir_body_node_span(p, b, guard.value)
+            ir_guard_release(^m, p, ^b, value, span)
+            nanos = ir_runtime(^m, ^b, "jet_int_owned_to_i64", [Int]{value}, word_row)
+            ir_release(m, ^b, value)
+        }
         pointer_row: ir_pointer_row(^m)
         save = ir_temp(m, ^b, pointer_row)
         ir_emit(^b.f, IROp.StackAddress, save, 24, 8, -1, b.line)
         push: if guard.field == "deadline_at_ns" { "jet_ctx_push_deadline_at_ns" } else { "jet_ctx_push_deadline_after_ns" }
+        ir_context_open_frame(^b, tx)
+        b.transactions[tx].deadline = save
         _: ir_runtime(^m, ^b, push, [Int]{nanos, save}, -1)
+    }
+    // Each node allocation can stop. Pending operands still belong to
+    // their guards; only the prefix already linked belongs to the frame.
+    framed: save >= 0 || keys.len() > 0 || effect_owned_keys.len() > 0 || effect_borrowed_keys.len() > 0 || arena >= 0 || frame_id >= 0
+    if framed {
+        ir_context_open_frame(^b, tx)
+    } else {
+        ir_scope_open(^b)
     }
     loop index in 0..<keys.len() { ir_context_push_value(^m, p, ^b, keys[index], values[index]) }
     loop index in 0..<effect_owned_keys.len() {
@@ -249,36 +283,32 @@ ir_context_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, guards: [BodyCon
         node: ir_context_push_effect_borrowed(^m, p, ^b, effect_borrowed_keys[index], effect_borrowed_payload_keys[index], effect_borrowed_ptrs[index], code_id)
         if code_id >= 0 { handler = node }
     }
-    total_values: keys.len() + effect_owned_keys.len() + effect_borrowed_keys.len()
-    ^carrier: -1
     young_slots: b.young_slots
     young_ops: b.young_ops
     if handler >= 0 || arena >= 0 {
         pointer_row: ir_pointer_row(^m)
-        carrier = ir_temp(m, ^b, pointer_row)
+        carrier: ir_temp(m, ^b, pointer_row)
         ir_emit(^b.f, IROp.StackAddress, carrier, 16, 8, -1, b.line)
         word_row: ir_word_row(^m)
         mark: ir_temp(m, ^b, word_row)
         start: ir_args(^b.f, [Int]{})
         ir_emit(^b.f, IROp.Call, mark, ir_stack_mark(p, ^m), start, 0, b.line)
+        b.transactions[b.transactions.len() - 1].allocator = carrier
         if handler >= 0 {
             _: ir_runtime(^m, ^b, "jet_ctx_push_allocator", [Int]{handler, carrier, mark}, -1)
             b.fresh[handler] = false
         } else {
             owned: ir_word_const(^m, ^b, if arena_owned { 1 } else { 0 })
-            _: ir_runtime(^m, ^b, "jet_ctx_push_arena", [Int]{arena, owned, carrier, mark}, -1)
-            b.fresh[arena] = false
+            if arena_owned {
+                ir_runtime_take_first(^m, ^b, "jet_ctx_push_arena", [Int]{arena, owned, carrier, mark})
+            } else {
+                _: ir_runtime(^m, ^b, "jet_ctx_push_arena", [Int]{arena, owned, carrier, mark}, -1)
+            }
         }
         b.young_slots = b.f.slot_type.len()
         b.young_ops = b.f.op.len()
     }
-    framed: save >= 0 || total_values > 0 || carrier >= 0 || frame_id >= 0
-    if framed {
-        b.transactions.push(IRTxFrame{stm: -1, snapshots: [IRTxSnapshot]{}, loops: b.loops.len(), shield: false, deadline: save, values: total_values, allocator: carrier, frame_id: frame_id, bindings: b.bindings.len()})
-        ir_scope_open_meta(^b, b.transactions.len() - 1)
-    } else {
-        ir_scope_open(^b)
-    }
+    ir_unguard_releases(^b, pending)
     // A value-position `#Deadline` block catches its own expiry: a stop edge
     // inside it whose stop that expiry raised (jet_ctx_deadline_owns_stop,
     // ir_stop_catches) runs the body's cleanup, leaves the block's frame
@@ -304,8 +334,9 @@ ir_context_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, guards: [BodyCon
     if !framed {
         return
     }
-    frame: b.transactions.pop() ?? return
-    ir_tx_leave_scopes(^m, ^b, frame)
+    frame: b.transactions[tx].copy()
+    ir_tx_leave_scopes(^m, ^b, frame, tx)
+    _: b.transactions.pop()
     if exit >= 0 {
         ir_end(^b.f, b.line)
         bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
@@ -621,6 +652,7 @@ ir_context_push_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, key: String
         size = m.types[row].size
         captures.push(IRCaptureSlot{name: key.copy(), offset: 40, row: row, by_ref: false})
     }
+    if key == CONTEXT_ON_STOP_KEY { _: ir_runtime(^m, ^b, "jet_ctx_on_stop_arm", [Int]{}, -1) }
     node: ir_closure_box(^m, p, ^b, pointer_row, 40 + size, captures)
     zero: ir_word_const(^m, ^b, 0)
     ir_emit(^b.f, IROp.Store, -1, node, 8, zero, b.line)
@@ -629,7 +661,12 @@ ir_context_push_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, key: String
     ir_emit(^b.f, IROp.Store, -1, node, 32, zero, b.line)
     ir_store_at(^m, p, ^b, node, 40, value)
     if value >= 0 { b.fresh[value] = false }
-    if key == CONTEXT_ON_STOP_KEY { _: ir_runtime(^m, ^b, "jet_ctx_on_stop_arm", [Int]{}, -1) }
+    ir_context_link(^m, ^b, node)
+}
+
+// jet_ctx_value_push links the node before the call's stop poll runs.
+priv ir_context_link: fn(m: ^IRModule, b: ^IRBuilder, node: Int) {
+    b.transactions[b.transactions.len() - 1].values += 1
     _: ir_runtime(^m, ^b, "jet_ctx_value_push", [Int]{node}, -1)
 }
 
@@ -658,7 +695,7 @@ ir_context_push_effect_owned: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, key:
     ir_emit(^b.f, IROp.Store, -1, node, 40, zero, b.line)
     ir_store_at(^m, p, ^b, node, 48, boxed)
     if boxed >= 0 { b.fresh[boxed] = false }
-    _: ir_runtime(^m, ^b, "jet_ctx_value_push", [Int]{node}, -1)
+    ir_context_link(^m, ^b, node)
     node
 }
 
@@ -685,7 +722,7 @@ ir_context_push_effect_borrowed: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, k
     key_word: ir_word_const(^m, ^b, payload_key)
     ir_emit(^b.f, IROp.Store, -1, node, 48, key_word, b.line)
     ir_emit(^b.f, IROp.Store, -1, node, 56, local_ptr, b.line)
-    _: ir_runtime(^m, ^b, "jet_ctx_value_push", [Int]{node}, -1)
+    ir_context_link(^m, ^b, node)
     node
 }
 
@@ -802,31 +839,47 @@ ir_context_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, field
     result
 }
 
+// A restore may poll. Remove just that restore from the pending work,
+// keeping earlier snapshots and enclosing frames visible to a nested exit.
+priv ir_tx_rollback: fn(m: ^IRModule, b: ^IRBuilder, index: Int) {
+    polling: m.stop_points && !b.stopping
+    if b.transactions[index].snapshots.len() > 0 {
+        if b.program.copy() == .Val(shared) {
+            guard: shared.guard_read()
+            if guard.value.len() > 0 {
+                ^pos: b.transactions[index].snapshots.len() - 1
+                loop pos >= 0 {
+                    snapshot: b.transactions[index].snapshots[pos].copy()
+                    if polling { _: b.transactions[index].snapshots.pop() }
+                    ir_tx_restore(^m, guard.value[0], ^b, snapshot)
+                    pos -= 1
+                }
+            }
+        }
+    }
+    stm: b.transactions[index].stm
+    if stm >= 0 {
+        ir_emit(^b.f, IROp.Drop, -1, stm, -1, -1, b.line)
+        ir_disown(^b, stm)
+        if polling { b.transactions[index].stm = -1 }
+    }
+}
+
 // An early exit leaving the transactions opened inside `loops` open loops
 // (0: a return leaves them all): each restores its snapshots, latest first,
-// then drops its Stm, which is cleared so the exit's binding drops find
-// null.
+// then drops its Stm and disowns the corresponding binding.
 ir_tx_unwind: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, loops: Int, span: Span) {
     if b.transactions.len() == 0 {
         return
     }
-    // A restore's own exits must not unwind again.
-    open: b.transactions.move()
-    b.transactions = [IRTxFrame]{}
+    open: b.transactions.copy()
     ^index: open.len() - 1
     loop index >= 0 {
         frame: open[index]
         if frame.loops >= loops {
-            ^position: frame.snapshots.len() - 1
-            loop position >= 0 {
-                ir_tx_restore(^m, p, ^b, frame.snapshots[position])
-                position -= 1
-            }
-            if frame.stm >= 0 {
-                ir_emit(^b.f, IROp.Drop, -1, frame.stm, -1, -1, b.line)
-                ir_emit(^b.f, IROp.Const, frame.stm, 0, -1, -1, b.line)
-            }
-            ir_tx_leave_scopes(^m, ^b, frame)
+            if frame.snapshots.len() > 0 { ir_builder_keep_program(^m, p, ^b) }
+            ir_tx_rollback(^m, ^b, index)
+            ir_tx_leave_scopes(^m, ^b, frame, index)
         }
         index -= 1
     }
@@ -839,28 +892,48 @@ ir_tx_unwind: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, loops: Int, span: Sp
 // gate, the sentry stack frame, the replaced terminal mode, the replaced
 // effect scope, a `#MaxDepth(n)` call's count and a lambda's invocation
 // lock.
-ir_tx_leave_scopes: fn(m: ^IRModule, b: ^IRBuilder, frame: IRTxFrame) {
+// When the frame is still visible to a nested stop, retire each duty
+// before its leave polls. A context can have several duties left to run.
+ir_tx_leave_scopes: fn(m: ^IRModule, b: ^IRBuilder, frame: IRTxFrame, index: Int{-1}) {
     if frame.allocator >= 0 {
+        if index >= 0 { b.transactions[index].allocator = -1 }
         _: ir_runtime(^m, ^b, "jet_ctx_pop_allocator", [Int]{frame.allocator}, -1)
     }
-    if frame.shield { _: ir_runtime(^m, ^b, "jet_rt_session_shield_leave", [Int]{}, -1) }
-    if frame.deadline >= 0 { _: ir_runtime(^m, ^b, "jet_ctx_pop_deadline", [Int]{frame.deadline}, -1) }
-    if frame.frame_id >= 0 { _: ir_runtime(^m, ^b, "jet_ctx_pop_frame", [Int]{frame.frame_id}, -1) }
+    if frame.shield {
+        if index >= 0 { b.transactions[index].shield = false }
+        _: ir_runtime(^m, ^b, "jet_rt_session_shield_leave", [Int]{}, -1)
+    }
+    if frame.deadline >= 0 {
+        if index >= 0 { b.transactions[index].deadline = -1 }
+        _: ir_runtime(^m, ^b, "jet_ctx_pop_deadline", [Int]{frame.deadline}, -1)
+    }
+    if frame.frame_id >= 0 {
+        if index >= 0 { b.transactions[index].frame_id = -1 }
+        _: ir_runtime(^m, ^b, "jet_ctx_pop_frame", [Int]{frame.frame_id}, -1)
+    }
     if frame.values > 0 {
+        if index >= 0 { b.transactions[index].values = 0 }
         count: ir_word_const(^m, ^b, frame.values)
         _: ir_runtime(^m, ^b, "jet_ctx_value_pop", [Int]{count}, -1)
     }
     if frame.sentry >= 0 {
+        if index >= 0 { b.transactions[index].sentry = -1 }
         _: ir_runtime(^m, ^b, "jet_rt_sentry_scope_leave", [Int]{frame.sentry}, -1)
     }
     if frame.sentry_frame >= 0 {
+        if index >= 0 { b.transactions[index].sentry_frame = -1 }
         _: ir_runtime(^m, ^b, "jet_rt_sentry_frame_leave", [Int]{frame.sentry_frame}, -1)
     }
-    if frame.terminal { _: ir_runtime(^m, ^b, "jet_term_mode_leave", [Int]{}, -1) }
+    if frame.terminal {
+        if index >= 0 { b.transactions[index].terminal = false }
+        _: ir_runtime(^m, ^b, "jet_term_mode_leave", [Int]{}, -1)
+    }
     if frame.effect_scope >= 0 {
+        if index >= 0 { b.transactions[index].effect_scope = -1 }
         _: ir_runtime(^m, ^b, "jet_rt_effect_scope_leave", [Int]{frame.effect_scope}, -1)
     }
     if frame.depth_site >= 0 {
+        if index >= 0 { b.transactions[index].depth_site = -1 }
         _: ir_runtime(^m, ^b, "jet_rt_depth_leave", [Int]{frame.depth_site}, -1)
     }
 }
@@ -931,10 +1004,9 @@ ir_effect_scope_enter: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, descriptor:
     previous
 }
 
-// A caught stop (Build.jet ir_stop_catches) leaving the frames opened at or
-// above `base` that no scope at or above `stop_scope` carries (an
-// `#Raw` block's gate, a `#FX(…)` region's effect scope), innermost
-// first: the scope walk (BuildDefer.jet ir_unwind_scopes_to) has already
+// A stop caught by a region or a cleanup leaves the frames opened at or
+// above `base` that no scope at or above `stop_scope` carries (such as a
+// `#FX(…)` region's effect scope), innermost first. The scope walk already
 // rolled back each `#Transact` and left each frame a scope carries.
 ir_tx_leave_unscoped: fn(m: ^IRModule, b: ^IRBuilder, base: Int, stop_scope: Int) {
     ir_scope_sync_meta(^b)
@@ -959,27 +1031,33 @@ ir_tx_scoped: fn(b: IRBuilder, index: Int, stop_scope: Int) -> Bool {
 // transactions, taken before their snapshots are restored, moving out of
 // the open `#Context(allocator: a)` blocks' allocators (BuildMove.jet).
 ir_return_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, span: Span) {
-    ir_contract_return(^m, p, ^b, slot, span)
-    if ir_failed(b) {
-        return
-    }
-    ir_memo_file(^m, p, ^b, slot, span)
-    if ir_failed(b) {
-        return
+    // Postconditions and memo filing borrow the result. No caller owns
+    // it on a stop during either operation.
+    if b.contracts.len() > 0 || b.memo != None {
+        guard: ir_guard_pending(^m, p, ^b, slot, span)
+        ir_contract_return(^m, p, ^b, slot, span)
+        if !ir_failed(b) { ir_memo_file(^m, p, ^b, slot, span) }
+        ir_unguard_lent_handle_base(^b, guard)
+        if ir_failed(b) { return }
     }
     ^kept: slot
     if b.transactions.len() > 0 && slot >= 0 && !b.fresh[slot] && ir_kind_of(m, b, slot) != .Aggregate {
-        if ir_box_row(m, b.f.slot_type[slot]) {
-            // A box's copy is one more owner (its Copy only aliases).
-            slot_row: b.f.slot_type[slot]
-            kept = ir_clone(p, ^m, ^b, slot, slot_row)
+        if ir_has_drop(m, b, slot) {
+            // A pointer Copy only aliases its owner. Acquire the return
+            // value before rollback can replace or drop the original.
+            kept = ir_own_pending(^m, p, ^b, slot)
+            if ir_failed(b) { return }
         } else {
             kept = ir_temp_like(m, ^b, slot)
             ir_emit(^b.f, IROp.Copy, kept, slot, -1, -1, b.line)
         }
     }
-    ir_groups_failure_exit(^m, p, ^b, kept)
-    ir_move_leaving(^m, p, ^b, kept, 0)
+    if b.groups.len() > 0 || b.transactions.len() > 0 {
+        guard: ir_guard_pending(^m, p, ^b, kept, span)
+        ir_groups_failure_exit(^m, p, ^b, kept)
+        ir_move_leaving(^m, p, ^b, kept, 0)
+        ir_unguard_lent_handle_base(^b, guard)
+    }
     ir_emit_return(p, ^m, ^b, kept)
 }
 
@@ -1064,9 +1142,11 @@ ir_transact: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, snapshots: [TTransact
         return
     }
     if stm_slot >= 0 {
-        _: ir_runtime(^m, ^b, "jet_rt_native_stm_commit", [Int]{stm_slot}, -1)
-        // The commit consumed the state: the scope-end drop sees null.
-        ir_emit(^b.f, IROp.Const, stm_slot, 0, -1, -1, b.line)
+        // Commit consumes the handle even on failure. The poll can still
+        // restore snapshots, but neither rollback nor a binding owns it.
+        b.transactions[tx_idx].stm = -1
+        ir_disown(^b, stm_slot)
+        ir_runtime_take_first(^m, ^b, "jet_rt_native_stm_commit", [Int]{stm_slot})
     }
     _: b.transactions.pop()
     ir_scope_close_outcome(^m, ^b, 1)

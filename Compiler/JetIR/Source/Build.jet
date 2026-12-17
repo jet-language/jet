@@ -117,6 +117,8 @@ IRStatementGuard: struct {
     part: Int,
     glue: Int{-1},
     drops: Bool{true},
+    // A scoped ir_release still owns this slot unless a callee took it.
+    while_fresh: Bool{false},
 }
 
 // An open `.expect_fail` region (BuildTests.jet ir_scope_member): `scope`
@@ -277,10 +279,9 @@ IRBuilder: struct {
     // (BuildRoutes.jet ir_list_grow_buffer).
     young_slots: Int{0},
     young_ops: Int{0},
-    // Building the program entry itself (IRProgram.entry, not a lambda or a
-    // generic instance in it): its end and each return first report the
-    // entry returning (ir_entry_ending), so its drops can leave the heap to
-    // the kernel (#5478).
+    // The entry still owes its return notification. Each explicit return
+    // emits it on its own path. Fallthrough pays it before the outer scope
+    // closes, so its drops can leave the heap to the kernel.
     entry: Bool{false},
     // The checked program, shared read-only while a `#Defer`/`#Transact` block
     // is built (ir_builder_keep_program): its unwinds and stop edges read
@@ -304,6 +305,8 @@ IRBuilder: struct {
     // the statement (ir_stmt), or on an early exit out of it
     // (ir_exit_statement_guards).
     statement_guards: [IRStatementGuard]{[IRStatementGuard]{}},
+    // Guards already ended on the return path whose cleanup is being built.
+    ended_guards: Int{0},
     // How many constructs were open when the statement being built began
     // (-1: none is being built). A temporary made deeper, in a branch or a
     // loop condition of the statement, ends where it is made instead
@@ -712,7 +715,7 @@ IRProgram: struct {
     // evaluation and compile-time evaluation, whose sites test the zones
     // word.
     zone_table: Bool{false},
-    // Whether each checked `#Pre`/`#Post` clause reports its outcome to the
+    // Whether each checked `#Requires`/`#Ensures` clause reports its outcome to the
     // runtime's contract records (BuildContracts.jet ir_contract,
     // JetRuntime TestContracts.jet): true only for a test image
     // (ir_build_tests), whose records `jet prove` reads.
@@ -3638,9 +3641,11 @@ ir_log_configure: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) {
     string_row: ir_string_row(^m)
     package_args: ir_static_text(p, ^m, ^b, p.checks.log_package)
     package: ir_runtime(^m, ^b, "jet_rt_string_from_static_into", package_args, string_row)
+    ir_hold_statement_guard(^b, package, -1, true)
     flag_args: ir_static_text(p, ^m, ^b, p.checks.log_flag)
     flag: ir_runtime(^m, ^b, "jet_rt_string_from_static_into", flag_args, string_row)
-    _: ir_runtime(^m, ^b, "jet_rt_log_configure", [Int]{package, flag}, -1)
+    _: b.statement_guards.pop()
+    ir_runtime_take_first(^m, ^b, "jet_rt_log_configure", [Int]{package, flag}, 2)
 }
 
 // A program that links the device store passes its entry package's name to
@@ -3653,7 +3658,7 @@ ir_device_package: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) {
     string_row: ir_string_row(^m)
     args: ir_static_text(p, ^m, ^b, p.checks.entry_package)
     package: ir_runtime(^m, ^b, "jet_rt_string_from_static_into", args, string_row)
-    _: ir_runtime(^m, ^b, "jet_rt_entry_package_set", [Int]{package}, -1)
+    ir_runtime_take_first(^m, ^b, "jet_rt_entry_package_set", [Int]{package})
 }
 
 // The branch of the entry function that runs `job` when the program's first
@@ -3668,7 +3673,7 @@ ir_entry_job: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, job: IRJob, declared
         message: ir_static_text(p, ^m, ^b, "unknown command `{job.name}` (Jet.UnknownJob: no job named `{job.name}`; declared jobs: {declared.join(", ")}): a release binary runs only `#Job(.Ship)` jobs; mark `{job.name}` `#Job(.Ship)` to ship it")
         string_row: ir_string_row(^m)
         text: ir_runtime(^m, ^b, "jet_rt_string_from_static_into", message, string_row)
-        _: ir_runtime(^m, ^b, "jet_rt_entry_error_exit", [Int]{text}, -1)
+        ir_entry_text_exit(^m, ^b, text)
         ir_emit(^b.f, IROp.Unreachable, -1, -1, -1, -1, b.line)
     } else {
         returned: if !type_is_none(function.ret) { ir_fact(^m, p, ^b, function.ret, function.source_span) } else { type_none() }
@@ -3722,6 +3727,15 @@ ir_entry_unknown_job: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, declared: [S
     _: ir_runtime(^m, ^b, "jet_rt_entry_job_unknown", operands, -1)
 }
 
+// JourneyTLS copies the message, unlike the default error route which
+// consumes its handle. A rooted process exit returns through the stop poll.
+priv ir_entry_text_exit: fn(m: ^IRModule, b: ^IRBuilder, text: Int) {
+    ir_hold_statement_guard(^b, text, -1, true)
+    _: ir_runtime(^m, ^b, "jet_rt_entry_error_exit", [Int]{text}, -1)
+    _: b.statement_guards.pop()
+    ir_release(m, ^b, text)
+}
+
 // Calls the program's start `callee` (the entry or a selected job) with
 // result row `row` (-1: none) of type `ty`, and handles its failure carrier:
 // an `Err` ends the process with the error's report and exit status 1 (the
@@ -3742,15 +3756,23 @@ ir_entry_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, callee: Int, row: I
                 failed: ir_bool_op(p, ^m, ^b, IROp.Eq, verdict, zero)
                 ir_open_if(^b.f, failed, b.line)
                 err_row: ir_value_type(^m, p, err_ty) ?? ir_pointer_row(^m)
-                error: ir_load_at(m, ^b, result, 8, err_row)
                 if ir_default_err(m, p, err_ty) {
-                    _: ir_runtime(^m, ^b, "jet_rt_entry_error_exit_err", [Int]{error}, -1)
+                    // Hand off only the payload. The runtime drops it before
+                    // publishing the exit; no intact Result remains to drop.
+                    error: ir_box_take(^m, p, ^b, result, 8, err_row)
+                    ir_runtime_take_first(^m, ^b, "jet_rt_entry_error_exit_err", [Int]{error})
                 } else {
+                    guard: ir_guard_operand(^m, p, ^b, result, span)
+                    error: ir_load_at(m, ^b, result, 8, err_row)
                     text: ir_render(^m, p, ^b, err_ty, error, IRRender.Debug, span)
-                    _: ir_runtime(^m, ^b, "jet_rt_entry_error_exit", [Int]{text}, -1)
+                    ir_unguard_lent_handle_base(^b, guard)
+                    ir_release(m, ^b, result)
+                    if ir_failed(b) { return }
+                    ir_entry_text_exit(^m, ^b, text)
                 }
                 ir_emit(^b.f, IROp.Unreachable, -1, -1, -1, -1, b.line)
                 ir_end(^b.f, b.line)
+                b.fresh[result] = true // Only success reaches the join.
             }
         }
         .Option(_) -> {
@@ -3761,12 +3783,14 @@ ir_entry_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, callee: Int, row: I
             ir_option_none(m, ^b, null)
             absent: ir_bool_op(p, ^m, ^b, IROp.Eq, result, null)
             ir_open_if(^b.f, absent, b.line)
+            ir_release(m, ^b, result)
             message: ir_static_text(p, ^m, ^b, "entry returned no value")
             string_row: ir_string_row(^m)
             text: ir_runtime(^m, ^b, "jet_rt_string_from_static_into", message, string_row)
-            _: ir_runtime(^m, ^b, "jet_rt_entry_error_exit", [Int]{text}, -1)
+            ir_entry_text_exit(^m, ^b, text)
             ir_emit(^b.f, IROp.Unreachable, -1, -1, -1, -1, b.line)
             ir_end(^b.f, b.line)
+            b.fresh[result] = true
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
@@ -4369,17 +4393,30 @@ ir_failed: fn(b: IRBuilder) -> Bool { b.error != "" }
 ir_emit_return: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, slot: Int) {
     states: ir_own_states(b, b.bindings.len())
     if slot >= 0 {
-        b.fresh[slot] = false
         // The returned value leaves with the caller; its variable keeps nothing.
+        if ir_owned_binding(b, slot) { b.fresh[slot] = true }
         ir_disown(^b, slot)
     }
     ir_close_disarm(^b, slot)
-    ir_exit_statement_guards(^b, 0)
+    ir_exit_statement_guards(^b, 0, -1, slot)
+    // Entry notification, normal-exit defers and runtime frame leaves
+    // can themselves stop. Don't end the statement twice; guard only the
+    // owner not yet delivered to the caller, never a lent return view.
+    ended: b.ended_guards
+    b.ended_guards = b.statement_guards.len()
+    save_result: slot >= 0 && ir_defers_open(b)
+    guard: if m.stop_points && (b.entry || save_result || b.transactions.len() > 0) {
+        ir_guard_operand(^m, p, ^b, slot, Span{start: 0, end: 0})
+    } else { -1 }
+    if slot >= 0 { b.fresh[slot] = false }
     ir_entry_ending(p, ^m, ^b)
     ^result: slot
-    if slot >= 0 && ir_defers_open(b) {
-        result = ir_temp(m, ^b, b.f.slot_type[slot])
-        ir_emit(^b.f, IROp.Copy, result, slot, -1, -1, b.line)
+    if save_result {
+        // The return already owns this value. Copy would clone an exact
+        // Int, leaving the disowned source live across both defer exits.
+        result = ir_temp_like(m, ^b, slot)
+        ir_emit(^b.f, IROp.Move, result, slot, -1, -1, b.line)
+        if guard >= 0 { b.statement_guards[guard].slot = result }
     }
     ^fn_dyn_ok: -1
     if !b.propagating && b.failure == .Result(_, _) && result >= 0 {
@@ -4391,6 +4428,8 @@ ir_emit_return: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, slot: Int) {
     fn_ok: if b.propagating { 0 } else if fn_dyn_ok >= 0 { -1 } else { 1 }
     ir_unwind_scopes_to(^m, ^b, 0, 0, plain_ok, fn_ok, fn_dyn_ok, 0, Span{start: 0, end: 0})
     ir_emit(^b.f, IROp.Return, -1, result, -1, -1, b.line)
+    ir_unguard_lent_handle_base(^b, guard)
+    b.ended_guards = ended
     ir_set_own_states(^b, states)
 }
 
@@ -4420,17 +4459,40 @@ ir_hold_statement_guard: fn(b: ^IRBuilder, held: Int, glue: Int, drops: Bool) {
     b.statement_guards.push(IRStatementGuard{slot: held, opener: opener, part: part, glue: glue, drops: drops})
 }
 
+// A completed operand awaiting transfer across a stoppable operation. The
+// enclosing expression may already guard it; never add a second cleanup.
+// Freshness alone is not a live set: destinations become fresh before the
+// producing call, and partially initialized aggregates cannot be dropped.
+priv ir_guard_pending: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, span: Span) -> Int {
+    if !m.stop_points || b.stopping || slot < 0 || !b.fresh[slot] { return -1 }
+    loop index in b.ended_guards..<b.statement_guards.len() {
+        held: b.statement_guards[index]
+        if held.slot == slot && ir_statement_guard_held(b, held) { return -1 }
+    }
+    ir_guard_operand(^m, p, ^b, slot, span)
+}
+
+// A pending owner assumes the source's Close duty as well as its drop.
+// Disarming only at the eventual store is too late if allocation stops.
+priv ir_own_pending: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int) -> Int {
+    owned: ir_own(^m, p, ^b, slot)
+    if owned >= 0 && b.fresh[owned] { ir_close_disarm(^b, slot) }
+    owned
+}
+
 // An early exit (a return, `?`, or a break/next out of a loop whose frame
 // kept `mark`) skips the ends of the statements being built, where ir_stmt
 // releases their guards and temporaries: it ends those taken since `mark`,
 // latest first. One taken on a branch the exit is not on is not held there.
 // The statements keep them for the paths that go on.
-ir_exit_statement_guards: fn(b: ^IRBuilder, mark: Int) {
+// A caught stop leaves only the region opened at `exit`: an older guard
+// belongs to the expression that continues outside that block.
+ir_exit_statement_guards: fn(b: ^IRBuilder, mark: Int, exit: Int{-1}, returning: Int{-1}) {
     ^index: b.statement_guards.len() - 1
-    loop index >= mark {
+    loop index >= mark && index >= b.ended_guards {
         guard: b.statement_guards[index]
         index -= 1
-        if !ir_statement_guard_held(b.f, guard) { skip }
+        if guard.slot == returning || guard.opener < exit || !ir_statement_guard_held(b, guard) { skip }
         if guard.glue >= 0 { ir_close_call(^b, guard.glue, guard.slot) }
         if guard.drops { ir_emit(^b.f, IROp.Drop, -1, guard.slot, -1, -1, b.line) }
     }
@@ -4438,10 +4500,11 @@ ir_exit_statement_guards: fn(b: ^IRBuilder, mark: Int) {
 
 // Whether the code being emitted runs after `guard` was taken on every
 // path: the construct it was taken in is still open, in the same part.
-ir_statement_guard_held: fn(f: IRFunction, guard: IRStatementGuard) -> Bool {
+ir_statement_guard_held: fn(b: IRBuilder, guard: IRStatementGuard) -> Bool {
+    if guard.while_fresh && !b.fresh[guard.slot] { return false }
     if guard.opener < 0 { return true }
-    if !f.open.contains(guard.opener) { return false }
-    f.op[guard.opener] != .If || f.b[guard.opener] == guard.part
+    if !b.f.open.contains(guard.opener) { return false }
+    b.f.op[guard.opener] != .If || b.f.b[guard.opener] == guard.part
 }
 
 // Drops the owned variables among bindings[mark..], latest first; a
@@ -5419,6 +5482,12 @@ ir_store: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, value: Int) {
         value_row: b.f.slot_type[value]
         size: m.types[value_row].size
         ir_emit(^b.f, IROp.StackAddress, slot, size, m.types[value_row].align, -1, b.line)
+        // A borrowed String is not ours until its clone succeeds. Write
+        // straight into the empty cell, never publish the borrowed bytes.
+        if ir_text_row(m, value_row) && !ir_movable_binding(b, value) {
+            _: ir_runtime(^m, ^b, IR_TEXT_CLONE, [Int]{slot, value}, -1)
+            return
+        }
         ir_emit(^b.f, IROp.CopyBytes, -1, slot, value, size, b.line)
         ir_aggregate_take(^m, p, ^b, value, slot)
         return
@@ -5453,10 +5522,25 @@ ir_type_fail: fn(m: IRModule, p: IRProgram, b: ^IRBuilder, span: Span, ty: TypeI
 ir_runtime: fn(m: ^IRModule, b: ^IRBuilder, symbol: String, args: [Int], ty: Int) -> Int {
     if ir_text_row(m, ty) { return ir_runtime_text(^m, ^b, symbol, args, ty) }
     dst: if ty >= 0 { ir_fresh_temp(m, ^b, ty) } else { -1 }
+    ir_runtime_call(^m, ^b, symbol, args, dst)
+    dst
+}
+
+// A non-text route with its destination chosen before the stop edge is
+// built, so an installer can register its undo using that slot.
+priv ir_runtime_call: fn(m: ^IRModule, b: ^IRBuilder, symbol: String, args: [Int], dst: Int) {
     start: ir_args(^b.f, args)
     ir_emit(^b.f, IROp.CallRuntime, dst, ir_intern_name(^m, symbol), start, args.len(), b.line)
     if ir_route_can_stop(m, symbol) { ir_stop_check(^m, ^b) }
-    dst
+}
+
+// A void runtime call taking ownership of its leading arguments before
+// its poll. Record the transfers on the call, as for bound move arguments.
+priv ir_runtime_take_first: fn(m: ^IRModule, b: ^IRBuilder, symbol: String, args: [Int], count: Int{1}) {
+    loop index in 0..<count { b.fresh[args[index]] = false }
+    b.f.call_move_masks.push(b.f.op.len())
+    b.f.call_move_masks.push((1 << count) - 1)
+    _: ir_runtime(^m, ^b, symbol, args, -1)
 }
 
 // A runtime call whose result is a String (type row `ty`): its `_into`
@@ -6163,6 +6247,8 @@ ir_stop_point: fn(m: ^IRModule, b: ^IRBuilder, key: String) {
     ir_emit(^b.f, IROp.Call, stopped, poll, start, 0, line)
     ir_open_if(^b.f, stopped, line)
     if b.defer_stops.len() > 0 {
+        exit: b.defer_stops[b.defer_stops.len() - 1].exit
+        ir_exit_statement_guards(^b, 0, exit)
         ir_defer_stop_handle(^m, ^b)
     } else {
         ir_stop_catches(^m, ^b)
@@ -6200,6 +6286,7 @@ ir_stop_catches: fn(m: ^IRModule, b: ^IRBuilder) {
         saved: ir_runtime(^m, ^b, "jet_rt_cleanup_enter", [Int]{}, word_row)
         states: ir_own_states(b, b.bindings.len())
         ir_restore_gaps_from(^m, ^b, catch_index + 1)
+        ir_exit_statement_guards(^b, 0, frame.exit)
         ir_unwind_scopes_to(^m, ^b, frame.mark, frame.scopes, 0, 0, -1, -1, Span{start: 0, end: 0})
         ir_tx_leave_unscoped(^m, ^b, frame.transactions, frame.scopes)
         ir_set_own_states(^b, states)
@@ -6302,8 +6389,8 @@ ir_stop_return: fn(m: ^IRModule, b: ^IRBuilder) {
 // Whether a stop edge from here has cleanup to run.
 ir_stop_cleans: fn(b: IRBuilder) -> Bool {
     if b.transactions.len() > 0 || b.closes.len() > 0 || ir_has_active_gaps(b) || ir_defer_has_any_open(b) { return true }
-    loop guard in b.statement_guards {
-        if ir_statement_guard_held(b.f, guard) { return true }
+    loop index in b.ended_guards..<b.statement_guards.len() {
+        if ir_statement_guard_held(b, b.statement_guards[index]) { return true }
     }
     loop binding in b.bindings {
         if binding.owned || binding.cleanup >= 0 { return true }
@@ -6473,24 +6560,27 @@ ir_member_read: fn(m: ^IRModule, b: ^IRBuilder, base: Int, member: IRMember) -> 
 // variable's value moved in here is no longer closed by its scope: the
 // aggregate closes it.
 ir_member_write: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, member: IRMember, value: Int, place: Int) {
-    ir_close_disarm(^b, value)
-    ^holder: base
-    ^offset: member.offset
     if member.boxed {
+        pending: ir_own_pending(^m, p, ^b, value)
+        if ir_failed(b) { return }
+        guard: ir_guard_pending(^m, p, ^b, pending, Span{start: 0, end: 0})
         size: m.types[member.ty].size
-        holder = ir_wrapper_alloc(^m, p, ^b, if size < 8 { 8 } else { size }, place, member.ty)
+        holder: ir_wrapper_alloc(^m, p, ^b, if size < 8 { 8 } else { size }, place, member.ty)
+        ir_unguard_lent_handle_base(^b, guard)
+        ir_store_at(^m, p, ^b, holder, 0, pending)
         ir_emit(^b.f, IROp.Store, -1, base, member.offset, holder, b.line)
-        offset = 0
+        return
     }
+    ir_close_disarm(^b, value)
     if m.types[member.ty].kind == .Aggregate {
         address: ir_temp(m, ^b, member.ty)
-        ir_emit(^b.f, IROp.Offset, address, holder, offset, -1, b.line)
+        ir_emit(^b.f, IROp.Offset, address, base, member.offset, -1, b.line)
         ir_emit(^b.f, IROp.CopyBytes, -1, address, value, m.types[member.ty].size, b.line)
         ir_aggregate_take(^m, p, ^b, value, address)
         return
     }
     owned: ir_own(^m, p, ^b, value)
-    ir_emit(^b.f, IROp.Store, -1, holder, offset, owned, b.line)
+    ir_emit(^b.f, IROp.Store, -1, base, member.offset, owned, b.line)
     b.fresh[owned] = false
 }
 
@@ -6578,18 +6668,27 @@ ir_word_op: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, op: IROp, left: Int, r
 ir_bool_op: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, op: IROp, left: Int, right: Int) -> Int {
     bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
     if ir_text_slot(m, b, left) {
-        if op == .Eq { return ir_runtime(^m, ^b, "jet_rt_string_eq", [Int]{left, right}, bool_row) }
+        span: Span{start: 0, end: 0}
+        first: ir_guard_pending(^m, p, ^b, left, span)
+        second: ir_guard_pending(^m, p, ^b, right, span)
+        equality: op == .Eq || op == .Ne
+        compared: if equality {
+            ir_runtime(^m, ^b, "jet_rt_string_eq", [Int]{left, right}, bool_row)
+        } else {
+            word_row: ir_word_row(^m)
+            ir_runtime(^m, ^b, "jet_rt_string_compare", [Int]{left, right}, word_row)
+        }
+        ir_unguard_lent_handle_base(^b, second)
+        ir_unguard_lent_handle_base(^b, first)
+        if op == .Eq { return compared }
         if op == .Ne {
-            same: ir_runtime(^m, ^b, "jet_rt_string_eq", [Int]{left, right}, bool_row)
             differ: ir_temp(m, ^b, bool_row)
-            ir_emit(^b.f, IROp.Not, differ, same, -1, -1, b.line)
+            ir_emit(^b.f, IROp.Not, differ, compared, -1, -1, b.line)
             return differ
         }
-        word_row: ir_word_row(^m)
-        order: ir_runtime(^m, ^b, "jet_rt_string_compare", [Int]{left, right}, word_row)
         zero: ir_word_const(^m, ^b, 0)
         ordered: ir_temp(m, ^b, bool_row)
-        ir_emit(^b.f, op, ordered, order, zero, -1, b.line)
+        ir_emit(^b.f, op, ordered, compared, zero, -1, b.line)
         return ordered
     }
     slot: ir_temp(m, ^b, bool_row)
@@ -6724,8 +6823,15 @@ ir_load_at: fn(m: IRModule, b: ^IRBuilder, base: Int, offset: Int, row: Int) -> 
 ir_result_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, success: Bool, payload: Int) -> Int {
     row: ir_value_type(^m, p, ty) ?? ir_pointer_row(^m)
     size: ir_result_box_bytes(^m, p, ty)
+    // Finish any fallible clone before allocating: a partial box is not
+    // safe to drop. A view's Ok lends its storage instead.
+    view: success && ir_view_result(m, p, ty)
+    owned: if view { payload } else { ir_own_pending(^m, p, ^b, payload) }
+    if ir_failed(b) { return -1 }
+    guard: if view { -1 } else { ir_guard_pending(^m, p, ^b, owned, Span{start: 0, end: 0}) }
     boxed: ir_box_alloc(p, ^m, ^b, size, row)
-    ir_result_fill(^m, p, ^b, ty, boxed, success, payload)
+    ir_unguard_lent_handle_base(^b, guard)
+    ir_result_fill(^m, p, ^b, ty, boxed, success, owned)
 }
 
 // The byte size of a Result box of type `ty` (ir_result_box): its selector
@@ -6864,8 +6970,10 @@ ir_record_reorder: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, have
     have_row: b.f.slot_type[slot]
     have_members: ir_tuple_members(^m, p, have_fields) ?? return ir_fail_slot(^b, span, "layout of {ir_type_name(m, p, ir_row_ty(m, p, have_row))}")
     want_members: ir_tuple_members(^m, p, want_fields) ?? return ir_fail_slot(^b, span, "layout of {ir_type_name(m, p, ir_row_ty(m, p, row))}")
-    storage: ir_fresh_temp(m, ^b, row)
-    ir_emit(^b.f, IROp.StackAddress, storage, m.types[row].size, 8, -1, b.line)
+    // Each completed field and the original record must survive until
+    // the last clone succeeds. Only then initialize the destination.
+    ^fields: [Int]{}
+    ^guards: [Int]{ir_guard_pending(^m, p, ^b, slot, span)}
     loop member in want_members {
         source: loop candidate in have_members {
             if candidate.name == member.name {
@@ -6874,7 +6982,16 @@ ir_record_reorder: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, have
         } ?? return ir_fail_slot(^b, span, "record member {ir_name(m, member.name)} of {ir_type_name(m, p, ir_row_ty(m, p, row))}")
         loaded: ir_load_at(m, ^b, slot, source.offset, source.ty)
         owned: ir_own(^m, p, ^b, loaded)
-        ir_member_write(^m, p, ^b, storage, member, owned, -1)
+        if ir_failed(b) { break }
+        fields.push(owned)
+        guards.push(ir_guard_pending(^m, p, ^b, owned, span))
+    }
+    ir_unguard_operands(^b, guards)
+    if ir_failed(b) { return -1 }
+    storage: ir_fresh_temp(m, ^b, row)
+    ir_emit(^b.f, IROp.StackAddress, storage, m.types[row].size, 8, -1, b.line)
+    loop (index, member) in want_members {
+        ir_member_write(^m, p, ^b, storage, member, fields[index], -1)
     }
     ir_release(m, ^b, slot)
     storage
@@ -6898,9 +7015,9 @@ ir_result_rebox: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, row: I
     if (ir_view_result(m, p, have_raw) || ir_view_result(m, p, want_raw)) && !ir_never_type(m, p, ir_intern_tid(^m, p, from[0])) {
         return ir_fail_slot(^b, span, "a value of {ir_type_name(m, p, have_raw)} where {ir_type_name(m, p, want_raw)} is expected")
     }
-    boxed: ir_result_box(^m, p, ^b, want_raw, true, -1)
-    selector: ir_load_word(p, ^m, ^b, slot, 0)
-    ir_emit(^b.f, IROp.Store, -1, boxed, 0, selector, b.line)
+    // Keep only the source live across adaptation. Construct a complete
+    // target on the selected side, never an empty Ok with a live drop.
+    boxed: ir_temp(m, ^b, row)
     is_ok: ir_result_is_ok(p, ^m, ^b, slot)
     ir_open_if(^b.f, is_ok, b.line)
     loop side in 0..<2 {
@@ -6917,13 +7034,16 @@ ir_result_rebox: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, row: I
         side_id4: ir_intern_tid(^m, p, to[side])
         to_row: ir_value_type(^m, p, side_id2) ?? return ir_type_fail(m, p, ^b, span, side_id4)
         payload: ir_load_at(m, ^b, slot, 8, from_row)
-        if payload >= 0 {
-            moved: if from_row == to_row { payload } else { ir_adapt(^m, p, ^b, payload, to_row, span) }
-            if ir_failed(b) { return -1 }
-            ir_store_at(^m, p, ^b, boxed, 8, moved)
-        } else if m.types[to_row].kind != .Unit {
+        if payload < 0 && m.types[to_row].kind != .Unit {
             return ir_fail_slot(^b, span, "a Unit payload where {ir_type_name(m, p, ir_intern_tid(^m, p, to[side]))} is expected")
         }
+        guard: ir_guard_pending(^m, p, ^b, slot, span)
+        moved: if payload < 0 || from_row == to_row { payload } else { ir_adapt(^m, p, ^b, payload, to_row, span) }
+        made: if ir_failed(b) { -1 } else { ir_result_box(^m, p, ^b, want_raw, side == 0, moved) }
+        ir_unguard_lent_handle_base(^b, guard)
+        if ir_failed(b) { return -1 }
+        ir_emit(^b.f, IROp.Move, boxed, made, -1, -1, b.line)
+        b.fresh[made] = false
     }
     ir_end(^b.f, b.line)
     ir_release(m, ^b, slot)
@@ -7001,20 +7121,21 @@ ir_option_inline_wrap: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, v
 // box of `size` payload bytes holding it.
 ir_option_make: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, value: Int, size: Int) -> Int {
     if ir_option_inline(m, row) { return ir_option_inline_wrap(^m, p, ^b, row, value) }
+    owned: ir_own_pending(^m, p, ^b, value)
+    if ir_failed(b) { return -1 }
+    guard: ir_guard_pending(^m, p, ^b, owned, Span{start: 0, end: 0})
     boxed: ir_box_alloc(p, ^m, ^b, size, row)
-    ir_store_at(^m, p, ^b, boxed, 0, value)
+    ir_unguard_lent_handle_base(^b, guard)
+    ir_store_at(^m, p, ^b, boxed, 0, owned)
     boxed
 }
 
-// Hands the new Option `made` (ir_option_make) to `result`: a box's Copy
-// aliases it; an inline word moves, as a Copy would clone its Int.
+// Both representations hand off one owner. Copy would alias a box or
+// clone an inline Int, leaving the temporary live.
 ir_option_set: fn(m: IRModule, b: ^IRBuilder, result: Int, made: Int) {
-    if ir_option_inline(m, b.f.slot_type[made]) {
-        ir_emit(^b.f, IROp.Move, result, made, -1, -1, b.line)
-        b.fresh[made] = false
-        return
-    }
-    _: ir_emit(^b.f, IROp.Copy, result, made, -1, -1, b.line)
+    if made < 0 { return }
+    ir_emit(^b.f, IROp.Move, result, made, -1, -1, b.line)
+    b.fresh[made] = false
 }
 
 // The inline Option of row `row` a runtime result `boxed` stands for: the
@@ -7033,8 +7154,10 @@ ir_option_unbox: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, boxed: Int, row: 
     ir_open_if(^b.f, present, b.line)
     item: ir_load_at(m, ^b, boxed, 0, item_row)
     ir_emit(^b.f, IROp.Move, out, item, -1, -1, b.line)
+    guard: ir_guard_pending(^m, p, ^b, out, Span{start: 0, end: 0})
     eight: ir_word_const(^m, ^b, 8)
     ir_free(p, ^m, ^b, boxed, eight)
+    ir_unguard_lent_handle_base(^b, guard)
     ir_end(^b.f, b.line)
     out
 }
@@ -7150,23 +7273,48 @@ ir_walk_back_close: fn(b: ^IRBuilder) {
 // `[T#N]` holds them in that storage itself).
 ir_list_from: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, element_row: Int, elements: [Int]) -> Int {
     stride: ir_list_stride(m, element_row)
+    // Cloning a borrowed item and allocating the buffer can both stop. Finish
+    // those calls before publishing any storage: a drop of a half-built List
+    // would visit uninitialized items. Even later elements are already
+    // evaluated when the first clone polls. Synthesized lists may not
+    // have the guards a literal caller supplies.
+    ^items: [Int]{}
+    ^guards: [Int]{}
+    if m.stop_points && !b.stopping {
+        loop slot in elements {
+            guard: ir_guard_pending(^m, p, ^b, slot, Span{start: 0, end: 0})
+            if guard >= 0 { guards.push(guard) }
+        }
+    }
+    loop slot in elements {
+        fresh: slot >= 0 && b.fresh[slot]
+        item: ir_own_pending(^m, p, ^b, slot)
+        if !fresh && item >= 0 && b.fresh[item] {
+            guard: ir_guard_pending(^m, p, ^b, item, Span{start: 0, end: 0})
+            if guard >= 0 { guards.push(guard) }
+        }
+        if ir_failed(b) {
+            ir_unguard_operands(^b, guards)
+            return -1
+        }
+        items.push(item)
+    }
     storage: ir_fresh_temp(m, ^b, row)
     if ir_fixed_count(m, row) != None {
+        ir_unguard_operands(^b, guards)
         ir_emit(^b.f, IROp.StackAddress, storage, m.types[row].size, 8, -1, b.line)
-        loop (index, slot) in elements { ir_store_at(^m, p, ^b, storage, index * stride, slot) }
+        loop (index, slot) in items { ir_store_at(^m, p, ^b, storage, index * stride, slot) }
         return storage
     }
+    data: if items.len() == 0 { ir_word_const(^m, ^b, 0) } else {
+        ir_list_buffer_alloc(^m, p, ^b, items.len() * stride, element_row)
+    }
+    ir_unguard_operands(^b, guards)
     ir_emit(^b.f, IROp.StackAddress, storage, 24, 8, -1, b.line)
-    count: ir_word_const(^m, ^b, elements.len())
+    count: ir_word_const(^m, ^b, items.len())
     ir_emit(^b.f, IROp.Store, -1, storage, 0, count, b.line)
     ir_emit(^b.f, IROp.Store, -1, storage, 8, count, b.line)
-    if elements.len() == 0 {
-        none: ir_word_const(^m, ^b, 0)
-        ir_emit(^b.f, IROp.Store, -1, storage, 16, none, b.line)
-        return storage
-    }
-    data: ir_list_buffer_alloc(^m, p, ^b, elements.len() * stride, element_row)
-    loop (index, slot) in elements { ir_store_at(^m, p, ^b, data, index * stride, slot) }
+    loop (index, slot) in items { ir_store_at(^m, p, ^b, data, index * stride, slot) }
     ir_emit(^b.f, IROp.Store, -1, storage, 16, data, b.line)
     storage
 }
@@ -7178,19 +7326,18 @@ ir_fixed_bridge: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, row: I
     count: ir_fixed_count(m, have) ?? return ir_fail_slot(^b, span, "a List copy of {ir_type_name(m, p, ir_row_ty(m, p, have))}")
     element_row: ir_list_element_of(^m, p, row) ?? return ir_fail_slot(^b, span, "a List copy as {ir_type_name(m, p, ir_row_ty(m, p, row))}")
     bytes: count * ir_list_stride(m, element_row)
+    data: if count == 0 { ir_word_const(^m, ^b, 0) } else {
+        ir_list_buffer_alloc(^m, p, ^b, bytes, element_row)
+    }
     storage: ir_fresh_temp(m, ^b, row)
     ir_emit(^b.f, IROp.StackAddress, storage, 24, 8, -1, b.line)
     length: ir_word_const(^m, ^b, count)
     ir_emit(^b.f, IROp.Store, -1, storage, 0, length, b.line)
     ir_emit(^b.f, IROp.Store, -1, storage, 8, length, b.line)
-    if count == 0 {
-        none: ir_word_const(^m, ^b, 0)
-        ir_emit(^b.f, IROp.Store, -1, storage, 16, none, b.line)
-        return storage
+    if count > 0 {
+        source: ir_list_data(p, ^m, ^b, slot)
+        ir_emit(^b.f, IROp.CopyBytes, -1, data, source, bytes, b.line)
     }
-    data: ir_list_buffer_alloc(^m, p, ^b, bytes, element_row)
-    source: ir_list_data(p, ^m, ^b, slot)
-    ir_emit(^b.f, IROp.CopyBytes, -1, data, source, bytes, b.line)
     ir_emit(^b.f, IROp.Store, -1, storage, 16, data, b.line)
     storage
 }
@@ -7213,7 +7360,7 @@ ir_native_index: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, position: Int, sp
     kind: ir_kind_of(m, b, position)
     if kind == .Int {
         word_row: ir_word_row(^m)
-        guard: ir_guard_operand(^m, p, ^b, position, span)
+        guard: ir_guard_pending(^m, p, ^b, position, span)
         native: ir_runtime(^m, ^b, "jet_int_owned_to_i64", [Int]{position}, word_row)
         ir_unguard_operands(^b, [Int]{guard})
         ir_release(m, ^b, position)

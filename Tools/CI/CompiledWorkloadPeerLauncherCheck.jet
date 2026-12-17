@@ -89,10 +89,7 @@ check: fn(layout: Layout) -[Env, Exec, FS, IO, Time, Time.Wait]> String Problem!
     launcher: build(layout, jet, LAUNCHER, "compiled-workload-peer-launcher") !! return Err(err)
     contract: launch(launcher_cmd(layout, [String]{launcher.copy(), "--contract"}).cwd(layout.root))
     if contract.code != 0 || contract.signal != None || contract.stdout.trim() != CONTRACT {
-        // An unavailable host must still prove the fail-closed contract. Linux
-        // hides its discovered primitive behind PATH; this catches a missing
-        // bwrap without ever launching an unisolated child. Other hosts always
-        // refuse.
+        // An unavailable host must still prove the fail-closed contract.
         missing_primitive(layout, launcher) !! return Err(err)
         escape: launch(launcher_cmd(layout, launch_args(layout, launcher, layout.outside, "disabled", [String]{launcher.copy()})).cwd(layout.run_root).env("PATH", ""))
         rejected(escape, "cwd") !! return Err(err)
@@ -150,10 +147,10 @@ check: fn(layout: Layout) -[Env, Exec, FS, IO, Time, Time.Wait]> String Problem!
     Ok("filesystem, network, path, authority, result, signal, and descendant checks passed")
 }
 
-// `--contract` with an empty PATH names the primitive it could not find.
+// Force the native probe to refuse without relying on any PATH tools.
 missing_primitive: fn(layout: Layout, launcher: String) -[Env, Exec, Time.Wait]> Problem! {
-    missing: launch(launcher_cmd(layout, [String]{launcher.copy(), "--contract"}).cwd(layout.root).env("PATH", ""))
-    rejected(missing, if sys.is_linux() { "bubblewrap" } else { "unavailable" })!
+    missing: launch(launcher_cmd(layout, [String]{launcher.copy(), "--contract"}).cwd(layout.root).env("JETPACK_FAKE_SANDBOX", "1"))
+    rejected(missing, "unavailable")!
 }
 
 launch_args: fn(layout: Layout, launcher: String, cwd: String, network: String, command: [String]) -> [String] {

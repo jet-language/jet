@@ -29,6 +29,32 @@ style_marked_source: fn() -> String {
     assert_eq(rules.join(" "), "- g")
 }
 
+#Test("impl placement exempts an OS gate but not a local marker named Target") {
+    gated: `Meters: struct {
+    value: Int,
+}
+
+#Target(OS.Linux)
+impl Meters.Add(Int) {
+    add: fn(self, other: Int) -> Meters { Meters{value: self.value + other} }
+}
+`
+    parsed_gate: parse_source(gated.bytes())
+    assert_eq(parsed_gate.diagnostics.len(), 0)
+    parsed_gate.program.items[1] == .Impl(impl_gate) ?? panic("OS-gated impl")
+    assert_eq(parser_impl_placement_exception(parsed_gate.names, impl_gate), Val(JetParserImplPlacementRule.TargetSpecific))
+    assert_eq(jet_cli_fix_style(gated).applied, 0)
+    local: "Target: struct {{ os: OS, impl Marker {{ sites: [.Impl] }} }}\n\n{gated}"
+    parsed: parse_source(local.bytes())
+    assert_eq(parsed.diagnostics.len(), 0)
+    lints: parser_impl_placement_lints(parsed.names, parsed.program, local.bytes(), parsed.diagnostics)
+    assert_eq(lints.len(), 1)
+    assert(lints[0].what.contains("`impl Meters.Add"))
+    moved: jet_cli_fix_style(local)
+    assert_eq(moved.applied, 1)
+    assert(moved.source.contains("    #Target(OS.Linux)\n    impl Add(Int)"))
+}
+
 #Test("jet fix --style moves a trait impl with the markers above it and leaves the marked inherent impl") {
     source: style_marked_source()
     moved: jet_cli_fix_style(source)

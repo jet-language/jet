@@ -1,10 +1,10 @@
 // Checked function contracts and call-site precondition production.
 //
-// A declaration's #Post clauses live in one ContractScope around its body.
-// #Pre clauses are caller obligations: this file pins each evaluated argument
+// A declaration's #Ensures clauses live in one ContractScope around its body.
+// #Requires clauses are caller obligations: this file pins each evaluated argument
 // once, checks the clauses against those pins, and leaves the callee scope's
 // pre list empty so a contract is never evaluated twice. A clause written
-// `#run { … }` is decided for each call while building instead, a #Post one
+// `#run { … }` is decided for each call while building instead, a #Ensures one
 // over the call's own value computed while building; a call it fails is
 // heard by the contract rule of Prelude/Rules.jet, which rejects it.
 use jet_foundation.[
@@ -150,9 +150,9 @@ use jet_foundation.[
 SemaContractDeclaration: struct {
     complete: Bool,
     post: [TContract],
-    // The checked `#Pre` clauses; only the solver reads them (FnBody.pre).
+    // The checked `#Requires` clauses; only the solver reads them (FnBody.pre).
     pre: [TContract]{[TContract]{}},
-    // The rules the `#Pre` and `#Post` clauses publish (FnBody.predicates).
+    // The rules the `#Requires` and `#Ensures` clauses publish (FnBody.predicates).
     predicates: [TPredicateRule]{[TPredicateRule]{}},
     result: TContractResult,
 }
@@ -162,7 +162,7 @@ SemaContractCall: struct {
     contracts: [TContract],
 }
 
-// The call a `#Post` decided while building computes again: the callee as
+// The call a `#Ensures` decided while building computes again: the callee as
 // the call wrote it, called over the pinned arguments, and the type that
 // call checked to. Only a direct call by name has one.
 SemaContractRecall: struct {
@@ -199,7 +199,7 @@ sema_contract_fails: fn(condition: Bool?, reason: String) -> SemaContractAnswer 
     SemaContractAnswer{verdict: SemaContractVerdict.Fails, condition: condition.copy(), reason: reason.copy()}
 }
 
-// What `#Post`'s `result` binds: the written success type, and for a written
+// What `#Ensures`'s `result` binds: the written success type, and for a written
 // `Err!`, whose failures are inferred, the success payload of the carrier.
 sema_contract_success_type: fn(type_table: Interner, type_delta: [InternerDelta], return_type: TypeID) -> TypeID {
     written: TypeID{id: return_type.id}
@@ -218,7 +218,7 @@ sema_contract_result_mode: fn(type_table: Interner, type_delta: [InternerDelta],
     }
 }
 
-// The binding local carries the symbol `#Post` reads of `result` resolve to,
+// The binding local carries the symbol `#Ensures` reads of `result` resolve to,
 // so lowering binds the checked return value under that identity.
 sema_contract_result_for_function: fn(type_delta: ^[InternerDelta], return_type: TypeID, span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, context: ^SemaCheckContext, owner: String) -> TContractResult {
     carrier: sema_effective_return_type(program.registration_graph.interner, ^type_delta, return_type)
@@ -273,7 +273,7 @@ sema_contract_pre_sites: fn(tables: ASTTables, program: SemaProgramTables, envir
 // clause's nodes are rows of the tables of the module that declares the
 // callee, and every module's tables number their rows from the same start.
 // So a check over other tables (a call in another module, or the staged
-// copy of a call that a `#Post` decided while building computes again,
+// copy of a call that a `#Ensures` decided while building computes again,
 // Comptime/BodyRequests.jet) reads a copy of each clause built into its own
 // tables, never another table's row under the clause's id.
 sema_contract_clauses_read: fn(tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, target: SymbolID, clauses: [ContractClause]) -> [ContractClause] {
@@ -1030,7 +1030,7 @@ sema_contract_result_ident_in_expr: fn(type_table: Interner, type_delta: ^[Inter
 sema_contract_check_expr: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, expected: TypeID, kind: String, forbid_result: Bool, check_purity: Bool, reads: ^[U32:Bool], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if forbid_result {
         if sema_contract_result_ident_in_expr(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, expr) == .Val(result_span) {
-            check.diagnostics.push(sema_error("E0144", result_span, "`result` isn't available in a `#Pre` condition", "`result` names the return value, which only exists once the function has returned — a `#Pre` condition runs at entry, before there is one", "use `result` only in a `#Post` condition"))
+            check.diagnostics.push(sema_error("E0144", result_span, "`result` only exists in a function `#Ensures`", "an entry condition or a block contract has no function result to read", "use a name in scope at entry, or move the condition to the function's `#Ensures`"))
             return None
         }
     }
@@ -1269,6 +1269,37 @@ sema_contract_message_text: fn(ast_names: NameTable, tables: ASTTables, own: AST
     ""
 }
 
+// A block does not introduce a result name. Its carrier mode still comes
+// from the enclosing declaration, not the already-expanded return type.
+sema_contract_block_result: fn(carrier: TypeID, mode: TContractResultMode, span: Span) -> TContractResult {
+    TContractResult{
+        carrier_ty: carrier, binding_ty: TYPE_ID_UNIT, mode: mode,
+        carrier_local: checked_generated_local("block_carrier", span, carrier),
+        binding_local: checked_generated_local("", span, TYPE_ID_UNIT),
+    }
+}
+
+// Check entry before entering the audited scope and exit after restoring
+// the entry bindings. In particular, the audit does not authorize expressions
+// in its own contract, and exit checks see moves made by the body.
+sema_contract_block_clauses: fn(type_delta: ^[InternerDelta], tables: ASTTables, clauses: [ContractClause], kind: TContractKind, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [TContract]? {
+    ^values: [TContract]{}
+    ^reads: [U32:Bool]{}
+    marker: if kind == .Pre { "Requires" } else { "Ensures" }
+    loop clause in clauses {
+        condition: sema_contract_check_expr(^type_delta, tables, clause.cond, TYPE_ID_BOOL, marker, true, true, ^reads, program, environment, ^check)
+        message: sema_contract_check_expr(^type_delta, tables, clause.message_expr, TYPE_ID_STRING, marker, true, false, ^reads, program, environment, ^check)
+        if condition == .Val(test) && message == .Val(text) {
+            segments: environment.source_segments.guard_read()
+            site: sema_contract_site(segments.value, environment.source_file, environment.source_origin, environment.module_identity, ast_over_expr_span(tables, check.tables_own, clause.cond))
+            values.push(sema_contract_make(type_delta, kind, test, text, program, environment, check, clause.span, clause.span, site))
+        }
+    }
+    loop (id, _) in reads { check.state.used_ids[id] = true }
+    if values.len() != clauses.len() { return None }
+    Val(values)
+}
+
 sema_contract_check_function: fn(type_delta: ^[InternerDelta], tables: ASTTables, func: Func, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaContractDeclaration {
     ^declared_return: func.return_type.copy()
     graph: program.registration_graph
@@ -1286,9 +1317,9 @@ sema_contract_check_function: fn(type_delta: ^[InternerDelta], tables: ASTTables
     // A parameter a condition reads is used (L0102).
     ^reads: [U32:Bool]{}
     loop clause in func.pre {
-        condition: sema_contract_check_expr(^type_delta, tables, clause.cond, TYPE_ID_BOOL, "Pre", true, true, ^reads, program, environment, ^check)
+        condition: sema_contract_check_expr(^type_delta, tables, clause.cond, TYPE_ID_BOOL, "Requires", true, true, ^reads, program, environment, ^check)
         if condition == None { complete = false }
-        message: sema_contract_check_expr(^type_delta, tables, clause.message_expr, TYPE_ID_STRING, "Pre", false, false, ^reads, program, environment, ^check)
+        message: sema_contract_check_expr(^type_delta, tables, clause.message_expr, TYPE_ID_STRING, "Requires", false, false, ^reads, program, environment, ^check)
         if message == None { complete = false }
         if condition == .Val(condition_value) && message == .Val(message_value) {
             seg_guard: environment.source_segments.guard_read()
@@ -1317,11 +1348,11 @@ sema_contract_check_function: fn(type_delta: ^[InternerDelta], tables: ASTTables
                 sema_body_check_swap_state(^check, ^post_state)
                 loop clause in func.post {
                     sema_body_check_swap_scopes(^check, ^post_scopes)
-                    condition: sema_contract_check_expr(^type_delta, tables, clause.cond, TYPE_ID_BOOL, "Post", false, true, ^reads, program, environment, ^check)
+                    condition: sema_contract_check_expr(^type_delta, tables, clause.cond, TYPE_ID_BOOL, "Ensures", false, true, ^reads, program, environment, ^check)
                     sema_body_check_swap_scopes(^check, ^post_scopes)
                     if condition == None { complete = false }
                     sema_body_check_swap_scopes(^check, ^post_scopes)
-                    message: sema_contract_check_expr(^type_delta, tables, clause.message_expr, TYPE_ID_STRING, "Post", false, false, ^reads, program, environment, ^check)
+                    message: sema_contract_check_expr(^type_delta, tables, clause.message_expr, TYPE_ID_STRING, "Ensures", false, false, ^reads, program, environment, ^check)
                     sema_body_check_swap_scopes(^check, ^post_scopes)
                     if message == None { complete = false }
                     if condition == .Val(condition_value) && message == .Val(message_value) {
@@ -1566,7 +1597,7 @@ sema_contract_pin_argument: fn(type_delta: [InternerDelta], environment: SemaSco
 
 // `target` is the callee's symbol: its clauses' declared sites are read in
 // the callee's own module (sema_contract_pre_sites). `recall` is the call
-// as written, which a `#Post` decided while building computes again.
+// as written, which a `#Ensures` decided while building computes again.
 sema_contract_check_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, func: Func, target: SymbolID, recall: SemaContractRecall?, args: ^[TCallArg], slots: [Int], call_span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaContractCall? {
     ^any_required: false
     loop clause in func.pre {
@@ -1621,16 +1652,16 @@ sema_contract_check_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, fu
             skip
         }
         sema_body_check_swap_scopes(^check, ^checked_scopes)
-        condition: sema_contract_check_expr(^type_delta, tables, clause.cond, TYPE_ID_BOOL, "Pre", false, true, ^reads, program, environment, ^check)
+        condition: sema_contract_check_expr(^type_delta, tables, clause.cond, TYPE_ID_BOOL, "Requires", false, true, ^reads, program, environment, ^check)
         sema_body_check_swap_scopes(^check, ^checked_scopes)
         if condition == None { complete = false }
         sema_body_check_swap_scopes(^check, ^checked_scopes)
-        message: sema_contract_check_expr(^type_delta, tables, clause.message_expr, TYPE_ID_STRING, "Pre", false, false, ^reads, program, environment, ^check)
+        message: sema_contract_check_expr(^type_delta, tables, clause.message_expr, TYPE_ID_STRING, "Requires", false, false, ^reads, program, environment, ^check)
         sema_body_check_swap_scopes(^check, ^checked_scopes)
         if message == None { complete = false }
         if clause.required {
             if condition == None { skip }
-            answer: sema_contract_required_answer(^type_delta, tables, check.tables_own, "#Pre", clause.cond, ast_over_expr_span(tables, check.tables_own, clause.cond), call_span, environment, program, checked_scopes, ^check.context)
+            answer: sema_contract_required_answer(^type_delta, tables, check.tables_own, "#Requires", clause.cond, ast_over_expr_span(tables, check.tables_own, clause.cond), call_span, environment, program, checked_scopes, ^check.context)
             if failed_pre.verdict == SemaContractVerdict.Holds && answer.verdict == SemaContractVerdict.Fails {
                 failed_pre = answer
             }
@@ -1640,7 +1671,7 @@ sema_contract_check_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, fu
             contracts.push(sema_contract_make(type_delta, TContractKind.Pre, condition_value, message_value, program, environment, check, call_span, call_span, sites[clause_index]))
         }
     }
-    // A `#Post` decided while building reads `result`: this call's own value.
+    // A `#Ensures` decided while building reads `result`: this call's own value.
     ^failed_post: sema_contract_answer(SemaContractVerdict.Holds)
     loop clause in post {
         if !clause.required { skip }
@@ -1655,10 +1686,10 @@ sema_contract_check_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, fu
     check.context.fresh_expr_ids = fresh_expr_ids
     sema_scope_leave(^checked_scopes, ^check.state)
     sema_body_check_swap_state(^check, ^checked_state)
-    if !sema_contract_rule_hears(^type_delta, tables, "Pre", sema_name_text(program, check.context, func.name), failed_pre, target, call_span, program, environment, ^check) {
+    if !sema_contract_rule_hears(^type_delta, tables, "Requires", sema_name_text(program, check.context, func.name), failed_pre, target, call_span, program, environment, ^check) {
         complete = false
     }
-    if !sema_contract_rule_hears(^type_delta, tables, "Post", sema_name_text(program, check.context, func.name), failed_post, target, call_span, program, environment, ^check) {
+    if !sema_contract_rule_hears(^type_delta, tables, "Ensures", sema_name_text(program, check.context, func.name), failed_post, target, call_span, program, environment, ^check) {
         complete = false
     }
     if !complete { return None }
@@ -1681,7 +1712,7 @@ sema_contract_required_answer: fn(type_delta: ^[InternerDelta], tables: ASTTable
     sema_contract_fails(None, sema_comptime_local_value_reason(staged.value) ?? "it has no `Bool` answer")
 }
 
-// A `#Post` clause written `#run { cond }`, decided for this call while
+// A `#Ensures` clause written `#run { cond }`, decided for this call while
 // building. `result` is the call's own value: the staged-value evaluator
 // computes `recall` again over the pinned arguments, keyed by the clause's
 // span, and a later check decides `cond` with `result` holding that value.
@@ -1722,8 +1753,8 @@ sema_contract_required_post_answer: fn(type_delta: ^[InternerDelta], tables: AST
         check.scopes.bindings[last].prepared = Val(call_value.value.copy())
     }
     sema_ownership_declare_binding(^check.state, result_symbol, false)
-    condition: sema_contract_check_expr(^type_delta, tables, clause.cond, TYPE_ID_BOOL, "Post", false, true, ^reads, program, environment, ^check)
-    message: sema_contract_check_expr(^type_delta, tables, clause.message_expr, TYPE_ID_STRING, "Post", false, false, ^reads, program, environment, ^check)
+    condition: sema_contract_check_expr(^type_delta, tables, clause.cond, TYPE_ID_BOOL, "Ensures", false, true, ^reads, program, environment, ^check)
+    message: sema_contract_check_expr(^type_delta, tables, clause.message_expr, TYPE_ID_STRING, "Ensures", false, false, ^reads, program, environment, ^check)
     if condition == None || message == None {
         sema_scope_leave(^check.scopes, ^check.state)
         return sema_contract_answer(SemaContractVerdict.Unchecked)
@@ -1742,11 +1773,11 @@ sema_contract_required_post_answer: fn(type_delta: ^[InternerDelta], tables: AST
             }
             else -> ast_add_expr_call(^check.tables_own, Call{name: written.call.name.copy(), name_span: written.call.name_span.copy(), type_args: written.call.type_args.copy(), args: args}, AST_NODE_GENERATED)
         }
-        ^_: sema_comptime_body_capture(^type_delta, tables, check.tables_own, ^check.context, environment, program, check.scopes, "#Post", again, result_type, clause.span, call_span)
+        ^_: sema_comptime_body_capture(^type_delta, tables, check.tables_own, ^check.context, environment, program, check.scopes, "#Ensures", again, result_type, clause.span, call_span)
         sema_scope_leave(^check.scopes, ^check.state)
         return sema_contract_answer(SemaContractVerdict.Staged)
     }
-    answer: sema_contract_required_answer(^type_delta, tables, check.tables_own, "#Post", clause.cond, ast_over_expr_span(tables, check.tables_own, clause.cond), call_span, environment, program, check.scopes, ^check.context)
+    answer: sema_contract_required_answer(^type_delta, tables, check.tables_own, "#Ensures", clause.cond, ast_over_expr_span(tables, check.tables_own, clause.cond), call_span, environment, program, check.scopes, ^check.context)
     sema_scope_leave(^check.scopes, ^check.state)
     answer
 }

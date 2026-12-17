@@ -97,7 +97,7 @@ authority_right: fn(value: I64, at: I64) -> I64 {
 
 // The one covers rule (spec.md "Effect scopes"), which the compiler's checks
 // ask too (jet_foundation EffectScope.jet): a right covers itself and every
-// leaf below it, a bare right covers every scoped instance of itself and its
+// any leaf below it, a bare right covers every scoped instance of itself and
 // leaves, and a scoped right (`FS.Read("repo")`) covers only scoped rights
 // its scope's law admits. Paths cover by whole components after
 // normalization, hosts by ASCII-case-insensitive equality without a trailing
@@ -395,14 +395,14 @@ EFFECT_SCOPE_VERDICT: I64{28696}
 // The list head of the frames entered with none in force.
 ^effect_scope_roots: I64{0}
 
-// runtime-init: 4 when effect_scope_roots
-#Export(c) jet_rt_effect_scope_init: fn() {
+#[Export(c), Startup(4, if_linked: [effect_scope_roots])]
+priv jet_rt_effect_scope_init: fn() {
     if (effect_scope_roots != I64{0}) {
         return
     }
     roots: jet_rt_alloc(I64{8}, I64{8})
     sync_store(roots, I64{0})
-    #Raw("runtime-init runs before any other thread exists") { effect_scope_roots = roots }
+    effect_scope_roots = roots
 }
 
 effect_scope_slot: fn() -> I64 { wrapping(context_current() + CONTEXT_EFFECT_SCOPE) }
@@ -413,12 +413,14 @@ effect_scope_marker: fn(descriptor: I64, length: I64) -> Bool {
 
 // Enters the frame of static `descriptor[0..length]` under the one in force
 // and returns the one it replaces, which jet_rt_effect_scope_leave restores.
-// A marker with no frame in force, or a frame already in force (a recursive
-// call), enters nothing.
+// A marker needs a frame in force (including the launch's network row).
+// A frame already in force (a recursive call) enters nothing.
 #Export(c) jet_rt_effect_scope_enter: fn(descriptor: I64, length: I64) -> I64 {
     slot: effect_scope_slot()
     previous: sync_load(slot)
-    if (previous == I64{0} && effect_scope_marker(descriptor, length)) { return previous }
+    if (previous == I64{0} && effect_scope_marker(descriptor, length)) {
+        if (authority_scope_kind(wrapping(descriptor + I64{1}), length - I64{1}) != I64{2} || effect_scope_launch_net() == I64{0}) { return previous }
+    }
     ^at: previous
     loop at != (I64{0}) {
         if (sync_load(wrapping(at + I64{8})) == descriptor) { return previous }
@@ -475,7 +477,12 @@ effect_scope_publisher: fn(kind: I64) -> I64 {
 
 effect_scope_line_end: fn(data_value: I64, size: I64, at: I64) -> I64 {
     ^end: at
-    loop end < size && rt_text_byte(wrapping(data_value + end)) != (I64{10}) { end += I64{1} }
+    // Handoff encodes each LF as US. Neither occurs in a scope argument.
+    loop end < size {
+        byte: rt_text_byte(wrapping(data_value + end))
+        if (byte == I64{10} || byte == I64{31}) { break }
+        end += I64{1}
+    }
     end
 }
 
@@ -577,12 +584,10 @@ effect_scope_scope_covers: fn(kind: I64, scope: I64, scope_len: I64, resource: I
     root_len >= I64{0} && effect_scope_contains(root, root_len, resource, length)
 }
 
-// Frame `node`'s verdict on effect `base[0..base_len]` of root kind `kind`
+// A descriptor's verdict on effect `base[0..base_len]` of root kind `kind`
 // over `resource[0..length]`: 0 admits, 1 when its row allows some effect of
 // that root but none covering this one, 2 when a denial in it covers it.
-effect_scope_verdict: fn(node: I64, base: I64, base_len: I64, kind: I64, resource: I64, length: I64, work: I64) -> I64 {
-    data_value: sync_load(wrapping(node + I64{8}))
-    size: sync_load(wrapping(node + I64{16}))
+effect_scope_row_verdict: fn(data_value: I64, size: I64, base: I64, base_len: I64, kind: I64, resource: I64, length: I64, work: I64) -> I64 {
     ^at: effect_scope_line_end(data_value, size, I64{0}) + I64{1}
     ^speaks: false
     ^allowed: false
@@ -604,6 +609,10 @@ effect_scope_verdict: fn(node: I64, base: I64, base_len: I64, kind: I64, resourc
     }
     if (speaks && !allowed) { return I64{1} }
     I64{0}
+}
+
+effect_scope_verdict: fn(node: I64, base: I64, base_len: I64, kind: I64, resource: I64, length: I64, work: I64) -> I64 {
+    effect_scope_row_verdict(sync_load(wrapping(node + I64{8})), sync_load(wrapping(node + I64{16})), base, base_len, kind, resource, length, work)
 }
 
 // The first frame in force above `marker` that refuses its effect over
@@ -682,11 +691,29 @@ effect_scope_admit_path: fn(path: I64, follow: Bool, operation: I64, error: I64)
     node == I64{0}
 }
 
+// Borrow the private launch row only for the duration of the check. It is
+// independent of the task's written frames, including on a redirect.
+effect_scope_launch_net: fn() -> I64 {
+    key: rt_static_text("net_scope")
+    host_handoff_find_bytes(rt_text_data(key), rt_text_len(key))
+}
+
 // Whether the Net leaf about to reach `host` (a Text, without brackets or
 // port) may, as effect_scope_admit_path; a refusal's cause is written at
 // `error` as the leaf's 24-byte error text value.
 effect_scope_admit_host: fn(host: I64, error: I64) -> Bool {
     marker: effect_scope_publisher(I64{2})
+    row: effect_scope_launch_net()
+    if (row != I64{0}) {
+        root: rt_static_text("Net")
+        base: if (marker == I64{0}) { rt_text_data(root) } else { wrapping(sync_load(wrapping(marker + I64{8})) + I64{1}) }
+        base_len: if (marker == I64{0}) { rt_text_len(root) } else { sync_load(wrapping(marker + I64{16})) - I64{1} }
+        refusal: effect_scope_row_verdict(row, host_handoff_value_len(row), base, base_len, I64{2}, rt_text_data(host), rt_text_len(host), I64{0})
+        if (refusal != I64{0}) {
+            rt_text_settle(error, if (refusal == I64{2}) { rt_static_text("Jet.ProhibitedEffectReached: application authority denies this host") } else { rt_static_text("Jet.EffectBoundExceeded: host outside application authority") })
+            return false
+        }
+    }
     if (marker == I64{0}) { return true }
     verdict: jet_rt_alloc(I64{8}, I64{8})
     node: effect_scope_refusing(marker, rt_text_data(host), rt_text_len(host), I64{0}, verdict)

@@ -2053,6 +2053,21 @@ sema_type_bare_generic_params: fn(type_delta: ^[InternerDelta], graph: SemaRegis
 // E0104 at each generic type `ty` writes bare (`b: Box` for `Box: struct<T>`):
 // a type position names one instance, so it spells the type arguments.
 sema_type_bare_generic_names: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, caller: Int, ty: TypeID, span: Span, generic_names: [String], diagnostics: ^[Diagnostic]) {
+    // Ptr and Pin are not ambient compiler carriers. A local type with
+    // the same name still resolves normally, as does a generic parameter.
+    if caller >= 0 && types_view(graph.interner, type_delta, ty) == .Apply(name, _) && (name == "Ptr" || name == "Pin") && !generic_names.contains(name) && sema_type_graph_lookup_symbol_at(^type_delta, graph, caller, name) == None {
+        ^imported: graph.modules[caller].module_name == "core.mem"
+        loop import in graph.modules[caller].imports {
+            if sema_registration_file_import_taken_over(graph.interner.names, graph.modules[caller], import) { skip }
+            if module_text(graph.module_table, import.target_module_identity) == "core.mem" { imported = true }
+            loop binding in import.bindings {
+                if module_text(graph.module_table, binding.target_module_identity) == "core.mem" { imported = true }
+            }
+        }
+        if !imported {
+            diagnostics.push(sema_error("E3102", span, "`{name}` is part of the low-level tier", "naming `{name}` needs the discovery gate", "add `use core.mem` and write `mem.{name}`"))
+        }
+    }
     if types_view(graph.interner, type_delta, ty) == {
         .Named(_) | .Never -> {
             name: type_written_head(types_syntax(graph.interner, type_delta, ty))

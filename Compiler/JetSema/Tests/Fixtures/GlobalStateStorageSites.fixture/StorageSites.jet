@@ -1,0 +1,44 @@
+^score: 0
+^other: 0
+
+hit: fn() -> Int {
+    score += 1
+    score
+}
+
+Worker: struct { work: fn() -> Int Never! }
+make: fn() -> Worker { Worker{work: hit} }
+invoke: fn(w: Worker) -> Int { w.work() }
+
+mixed_tasks: fn() {
+    // The first spawn is not in a combinator. Later branches may read but not write.
+    w: make()
+    worker: #Task invoke(w)
+    _: worker.join() !! 0
+    _: (#Task(.All) { score, 2 }) !! [Int]{}
+    _: (#Task(.All) { hit(), 3 }) !! [Int]{}
+    _: (#Task(.Race) { hit(), 4 }) !! 0
+    _: (#Task(.Any) { 5, hit() }) !! 0
+}
+
+change_both: fn(value: ^Int) {
+    value += 1
+    _: hit()
+}
+
+Editor: struct {
+    delta: Int,
+    update_both: fn(self, value: ^Int) {
+        value += self.delta
+        _: hit()
+    }
+}
+
+run: fn() {
+    mixed_tasks()
+    editor: Editor{delta: 2}
+    change_both(^other)
+    editor.update_both(^other)
+    change_both(^score)
+    editor.update_both(^score)
+}

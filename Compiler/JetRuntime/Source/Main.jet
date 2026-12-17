@@ -13,19 +13,23 @@ main_write_report: fn(text: I64, scratch: I64) {
     jet_stdio_stderr_write_raw(text, false, scratch, wrapping(scratch + I64{8}))
 }
 
-// Process32: atomic winning Linux tid@0, winning signed32 code@8, distinct
-// borrowed report/flush output words@16/@24. Initialized before any user body;
-// only the winning thread accesses the outputs. This is not a second Env/TLS.
+// Process80: atomic winning Linux tid@0, winning signed32 code@8, distinct
+// borrowed report/flush output words@16/@24 (winning thread only), and two
+// stop-pipe word vectors @32/@56 (DevState.jet). Zeroed before publication.
+MAIN_PROCESS_BYTES: I64{80}
+
 ^main_exit_root: I64{0}
 
-// runtime-init: 5 when main_exit_root
-#Export(c) jet_rt_process_exit_init: fn() {
+#[Export(c), Startup(5, if_linked: [main_exit_root])]
+priv jet_rt_process_exit_init: fn() {
     if (main_exit_root != I64{0}) {
         return
     }
-    root: jet_rt_alloc(I64{32}, I64{8})
-    #Raw("runtime-init runs before any other thread exists") { main_exit_root = root }
-    thread_zero(main_exit_root, I64{32})
+    startup_claim(I64{0})
+    root: jet_rt_alloc(MAIN_PROCESS_BYTES, I64{8})
+    thread_zero(root, MAIN_PROCESS_BYTES)
+    main_exit_root = root
+    startup_release()
 }
 
 // #5478: nonzero once this process is ending: process.exit's winning claim,
@@ -289,16 +293,16 @@ main_call_stopped: fn() {
 // Returning an I64 low word needs no ABI thunk or new I32 export admission.
 #Export(c) jet_rt_main: fn(entry: I64) -> I64 {
     // Startup (HostStartup.jet jet_rt_host_main_arguments) has registered
-    // argv and envp; the first environment reader indexes and seeds it. The
-    // .init_array has already run; these idempotent initializers also make
-    // the explicit loaded-image boundary usable.
+    // argv and envp; the first environment reader indexes and seeds it.
+    // Loaded images also enter through libc startup. Require the scheduled
+    // roots here rather than reopening their writers on a repeat entry.
     host_arguments_require()
     jet_rt_thread_init()
-    jet_rt_scheduler_init()
+    ^_: scheduler_root_required()
+    if (main_exit_root == I64{0}) { trap_startup_unattached() }
     // No jet_rt_observe_init here: its hook (Observe.jet) is kept exactly
     // when the program links code that reads the task registry, and runs
     // before this; a program with none links no registry.
-    jet_rt_process_exit_init()
     // Fatal signals print the fault report (Fault.jet), stack overflow too.
     fault_start()
     // Exactly once, after TLS/registry initialization and before

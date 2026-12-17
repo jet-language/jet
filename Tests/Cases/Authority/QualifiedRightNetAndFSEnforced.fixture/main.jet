@@ -1,0 +1,61 @@
+use {
+    files: core.files
+    http: core.http
+    net: core.net
+}
+
+serve_once: fn(listener: net.TCPListener, reply: String) -[Net, Time.Wait]> {
+    ^stream: net.tcp_accept(listener) !! panic("accept")
+    _: stream.read(8192) !! panic("request")
+    stream.write_bytes(reply.bytes()) !! panic("write")
+}
+
+http_error_kind: fn(error: HTTPError) -> String {
+    if error == .Policy(reason) {
+        if reason.starts_with("Jet.EffectBoundExceeded: ") { return "policy" }
+        if reason.starts_with("Jet.ProhibitedEffectReached: ") { return "denied" }
+    }
+    "other"
+}
+
+run: fn() {
+    // 1. FS.Read("./allowed") allows reading inside ./allowed and denies outside.
+    ok_text: files.read("allowed/ok.txt") !! "err"
+    print("fs_ok={ok_text.trim()}")
+    fs_denied: if files.read("secret.txt") == {
+        .Err(err) -> "{err:Debug}".contains("Jet.ApplicationAuthorityDenied: ")
+        .Ok(_) -> false
+    }
+    print("fs_denied={fs_denied}")
+
+    // 2. Net("127.0.0.1") allows loopback request.
+    ok_listener: net.tcp_listen("127.0.0.1:0") !! panic("listen ok")
+    ok_addr: ok_listener.local_addr() !! panic("addr ok")
+    ok_server: #Task {
+        serve_once(ok_listener, "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nloopback-ok")
+    }
+    resp: http.get("http://{ok_addr}/ok") !! panic("granted host failed")
+    body: resp.text() !! panic("body")
+    print("net_ok={resp.status()}:{body}")
+    ok_server.join() !! panic("ok server join")
+
+    // 3. Ungranted host fails with typed HTTPError.Policy before connecting.
+    ungranted: if http.get("http://blocked.invalid/test") == {
+        .Ok(_) -> "escaped"
+        .Err(err) -> http_error_kind(err)
+    }
+    print("net_ungranted={ungranted}")
+
+    // 4. Cross-host redirect from granted 127.0.0.1 to ungranted host fails with HTTPError.Policy.
+    redir_listener: net.tcp_listen("127.0.0.1:0") !! panic("listen redir")
+    redir_addr: redir_listener.local_addr() !! panic("addr redir")
+    redir_server: #Task {
+        serve_once(redir_listener, "HTTP/1.1 302 Found\r\nLocation: http://other.invalid/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    }
+    redir_verdict: if http.get("http://{redir_addr}/hop") == {
+        .Ok(_) -> "escaped"
+        .Err(err) -> http_error_kind(err)
+    }
+    print("net_redirect_denied={redir_verdict}")
+    redir_server.join() !! panic("redir server join")
+}

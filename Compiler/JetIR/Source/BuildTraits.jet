@@ -675,21 +675,27 @@ ir_trait_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, value: Int, written:
     if ir_failed(b) { return -1 }
     payload_key: ir_trait_key(m, p, concrete)
     box_bytes: ir_trait_box_bytes(m, payload_row)
+    lending: lend && slot >= 0 && payload_row >= 0 && !b.fresh[slot] && ir_has_drop(m, b, slot)
+    owned: if lending { slot } else { ir_own(^m, p, ^b, slot) }
+    if ir_failed(b) { return -1 }
+    guard: ir_guard_operand(^m, p, ^b, owned, span)
     boxed: ir_box_alloc(p, ^m, ^b, box_bytes, row)
+    ir_unguard_lent_handle_base(^b, guard)
     key: ir_word_const(^m, ^b, payload_key)
     ir_emit(^b.f, IROp.Store, -1, boxed, 0, key, b.line)
-    if lend && slot >= 0 && payload_row >= 0 && !b.fresh[slot] && ir_has_drop(m, b, slot) {
+    if lending {
         ir_store_lent(m, ^b, boxed, 8, slot, payload_row)
         lends.push(IRBoxLend{boxed: boxed, box_bytes: box_bytes, wrapper: -1, wrapper_bytes: 0, row: payload_row, offset: 8})
         b.fresh[boxed] = false
         return boxed
     }
     if slot >= 0 {
-        owned: ir_own(^m, p, ^b, slot)
         ir_store_at(^m, p, ^b, boxed, 8, owned)
         // The trait box is the heap's: its payload moves there
         // (BuildMove.jet).
+        box_guard: ir_guard_operand(^m, p, ^b, boxed, span)
         ir_move_stored(^m, p, ^b, payload_row, boxed, 8)
+        ir_unguard_lent_handle_base(^b, box_guard)
     }
     b.fresh[boxed] = true
     boxed
@@ -877,9 +883,7 @@ ir_trait_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, meth
             result_row: b.f.slot_type[result]
             adapted: ir_adapt(^m, p, ^b, value, result_row, span)
             if ir_failed(b) { return -1 }
-            ir_emit(^b.f, IROp.Copy, result, adapted, -1, -1, b.line)
-            b.fresh[value] = false
-            b.fresh[adapted] = false
+            ir_dispatch_store(^m, p, ^b, result, value, adapted, lent)
         }
         tests.push(selected)
         arm_states.push(ir_own_states(b, before.bindings.len()))
@@ -921,6 +925,18 @@ ir_effect_default_target: fn(m: IRModule, p: IRProgram, targets: [IRTraitTarget]
         if name == default_provider || ir_short_name(name) == short { return idx }
     }
     -1
+}
+
+// A branch returning a fresh owner transfers it into the dispatch join.
+// Copying an owned Int here would clone it and strand the branch's owner.
+priv ir_dispatch_store: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result: Int, value: Int, adapted: Int, lent: Bool) {
+    if lent {
+        ir_emit(^b.f, IROp.Copy, result, adapted, -1, -1, b.line)
+        b.fresh[adapted] = false
+    } else {
+        ir_store(^m, p, ^b, result, adapted)
+    }
+    b.fresh[value] = false
 }
 
 ir_effect_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, effect_key: String, trait_name: String, default_provider: String, method: TMethodRef, type_args: [TypeID], args: [BodyCallArg], ty: TypeID, span: Span) -> Int {
@@ -984,9 +1000,7 @@ ir_effect_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, effect_key: String
             result_row: b.f.slot_type[result]
             adapted: ir_adapt(^m, p, ^b, default_val, result_row, span)
             if ir_failed(b) { return -1 }
-            ir_emit(^b.f, IROp.Copy, result, adapted, -1, -1, b.line)
-            b.fresh[default_val] = false
-            b.fresh[adapted] = false
+            ir_dispatch_store(^m, p, ^b, result, default_val, adapted, lent)
         }
         outer_states.push(ir_own_states(b, outer_before.bindings.len()))
         outer_leaves.push(false)
@@ -1013,8 +1027,7 @@ ir_effect_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, effect_key: String
         if result >= 0 {
             if ir_type_view(m, p, ir_untag(m, p, returned)) == .Result(ok, _) && ir_unit_type(m, p, ir_untag(m, p, ok)) {
                 ok_box: ir_result_box(^m, p, ^b, returned, true, -1)
-                ir_emit(^b.f, IROp.Copy, result, ok_box, -1, -1, b.line)
-                b.fresh[ok_box] = false
+                ir_store(^m, p, ^b, result, ok_box)
             }
         }
         tests.push(is_generator)
@@ -1073,9 +1086,7 @@ ir_effect_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, effect_key: String
             result_row: b.f.slot_type[result]
             adapted: ir_adapt(^m, p, ^b, value, result_row, span)
             if ir_failed(b) { return -1 }
-            ir_emit(^b.f, IROp.Copy, result, adapted, -1, -1, b.line)
-            b.fresh[value] = false
-            b.fresh[adapted] = false
+            ir_dispatch_store(^m, p, ^b, result, value, adapted, lent)
         }
         tests.push(selected)
         arm_states.push(ir_own_states(b, before.bindings.len()))
@@ -1126,9 +1137,7 @@ ir_effect_default_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, target: IR
         if value >= 0 {
             adapted: ir_adapt(^m, p, ^b, value, result_row, span)
             if ir_failed(b) { return -1 }
-            ir_emit(^b.f, IROp.Copy, result, adapted, -1, -1, b.line)
-            b.fresh[value] = false
-            b.fresh[adapted] = false
+            ir_dispatch_store(^m, p, ^b, result, value, adapted, lent)
         }
         b.fresh[result] = ir_has_drop(m, b, result)
     }

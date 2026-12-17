@@ -24,6 +24,7 @@ use {
         DeriveBodyItem,
         Diagnostic,
         EffectRowEntry,
+        Field,
         Func,
         ImplConstValue,
         ImplDef,
@@ -1043,6 +1044,9 @@ sema_user_rule_existing_span: fn(ast_names: NameTable, items: [Item], owner: Str
             }
             .Enum(definition) -> {
                 if ast_name_text(ast_names, definition.name) == owner {
+                    loop field in definition.fields {
+                        if ast_name_text(ast_names, field.name) == member { return Val(field.name_span) }
+                    }
                     loop method in definition.methods {
                         if ast_name_text(ast_names, method.name) == member { return Val(method.name_span) }
                     }
@@ -1109,6 +1113,13 @@ sema_user_rule_accept: fn(ast_names: ^NameTable, items: [Item], rule: String, ow
     }
 }
 
+priv sema_user_rule_collect_fields: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, module_index: Int, tables: ^ASTTables, imports: ^SemaDeriveImports, owner: String, fields: [Field], type_info: ^CtValue?, generated: ^[Item], diagnostics: ^[Diagnostic]) {
+    loop field in fields {
+        if field.serde_markers.len() == 0 { skip }
+        sema_user_rule_collect_member(^type_delta, ^graph, module_index, ^tables, ^imports, owner, "fields", sema_graph_name_text(graph, field.name), None, "FieldInfo", field.serde_markers, ^type_info, ^generated, ^diagnostics)
+    }
+}
+
 // The rules the items of module `module_index` apply, each expanded in
 // `tables`, the module's chunk, which `imports` copies each rule's template
 // into once (sema_user_rule_expand); the generated items join `generated`.
@@ -1119,9 +1130,7 @@ sema_user_rule_collect_module: fn(type_delta: ^[InternerDelta], graph: ^SemaRegi
             .Struct(definition) -> {
                 ^type_info: CtValue?{None}
                 sema_user_rule_collect_type(^type_delta, ^graph, module_index, ^tables, ^imports, sema_graph_name_text(graph, definition.name), definition.name_span, definition.type_markers, ^type_info, ^generated, ^diagnostics)
-                loop field in definition.fields {
-                    sema_user_rule_collect_member(^type_delta, ^graph, module_index, ^tables, ^imports, sema_graph_name_text(graph, definition.name), "fields", sema_graph_name_text(graph, field.name), None, "FieldInfo", field.serde_markers, ^type_info, ^generated, ^diagnostics)
-                }
+                sema_user_rule_collect_fields(^type_delta, ^graph, module_index, ^tables, ^imports, sema_graph_name_text(graph, definition.name), definition.fields, ^type_info, ^generated, ^diagnostics)
                 loop method in definition.methods {
                     sema_user_rule_collect_member(^type_delta, ^graph, module_index, ^tables, ^imports, sema_graph_name_text(graph, definition.name), "methods", sema_graph_name_text(graph, method.name), None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
                 }
@@ -1134,6 +1143,7 @@ sema_user_rule_collect_module: fn(type_delta: ^[InternerDelta], graph: ^SemaRegi
             .Enum(definition) -> {
                 ^type_info: CtValue?{None}
                 sema_user_rule_collect_type(^type_delta, ^graph, module_index, ^tables, ^imports, sema_graph_name_text(graph, definition.name), definition.name_span, definition.type_markers, ^type_info, ^generated, ^diagnostics)
+                sema_user_rule_collect_fields(^type_delta, ^graph, module_index, ^tables, ^imports, sema_graph_name_text(graph, definition.name), definition.fields, ^type_info, ^generated, ^diagnostics)
                 loop (index, variant) in definition.variants {
                     sema_user_rule_collect_member(^type_delta, ^graph, module_index, ^tables, ^imports, sema_graph_name_text(graph, definition.name), "cases", sema_graph_name_text(graph, variant.name), Val(index), "CaseInfo", variant.serde_markers, ^type_info, ^generated, ^diagnostics)
                 }

@@ -21,29 +21,60 @@ use {
         IR_VERIFY_OWN_OVERWRITE,
         IR_VERIFY_OWN_USE_AFTER_MOVE,
         ir_args,
+        ir_bind_alias,
+        ir_box_share,
+        ir_box_take,
+        ir_builder_new,
         ir_else,
         ir_emit,
         ir_end,
+        ir_expr,
         ir_function_bind_name,
         ir_function_new,
         ir_intern_name,
         ir_intern_text,
         ir_intern_type,
+        ir_lambda_box,
         ir_module_intern_tid,
         ir_module_new,
+        ir_name_at,
         ir_name_of,
+        ir_new_slot,
+        ir_node,
         ir_open,
         ir_open_if,
+        ir_opt_module_start,
+        ir_opt_options,
+        ir_optimize_module,
+        ir_program_standalone,
+        ir_release,
+        ir_slice_bounds,
         ir_slot,
+        ir_type_make,
+        ir_type_row,
+        ir_value_type,
         ir_verify_own_module,
     ]
     jet_foundation.[
+        BodyLambda,
+        BodyLambdaBody,
+        NodeKind,
+        Span,
+        SymbolID,
+        TCapture,
+        TCaptureFacts,
+        TEffectFacts,
+        TEffectSpan,
+        TFailureCarrier,
         TYPE_ID_BOOL,
         TYPE_ID_INT,
         TYPE_ID_POINTER,
         TYPE_ID_STRING,
         TYPE_ID_U64,
         Type,
+        TypeID,
+        TypeView,
+        checked_user_local,
         compiler_threads_single,
         name_empty,
     ]
@@ -200,6 +231,15 @@ priv vo_has_rule: fn(findings: [IRLintFinding], rule: String) -> Bool {
     findings: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
     assert(findings.len() > 0)
     assert(vo_has_rule(findings, IR_VERIFY_OWN_LEAK))
+    // Both native O0's direct start and the full optimizer must return
+    // the error to the driver's ICE census before touching the body.
+    threads: compiler_threads_single()
+    start: ir_opt_module_start(^m, ir_opt_options(0), threads)
+    assert(vo_has_rule(start.lint, IR_VERIFY_OWN_LEAK))
+    loop level in 0..<3 {
+        report: ir_optimize_module(^m, ir_opt_options(level), threads)
+        assert(vo_has_rule(report.lint, IR_VERIFY_OWN_LEAK))
+    }
 }
 
 #Test("verify_own_catches_overwrite_of_live_local") {
@@ -336,6 +376,46 @@ priv vo_has_rule: fn(findings: [IRLintFinding], rule: String) -> Bool {
 
     findings_bad: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
     assert(vo_has_rule(findings_bad, IR_VERIFY_OWN_BRANCH_SKEW))
+}
+
+#Test("verify_own_task_spawn_takes_the_box_and_owes_the_handle_even_on_stop") {
+    loop symbol in ([String]{"jet_rt_native_task_spawn", "jet_rt_native_group_spawn", "jet_rt_native_group_spawn_joined"}) {
+        { m: ^m, t: t }: vo_module()
+        ^f: vo_fn(^m, "spawn_handoff")
+        word: ir_slot(^f, t.word, IRSlotKind.Temp, -1, 100)
+        env: ir_slot(^f, t.handle, IRSlotKind.Temp, -1, 100)
+        child: ir_slot(^f, t.handle, IRSlotKind.Temp, -1, 101)
+        poll: ir_slot(^f, t.bool, IRSlotKind.Temp, -1, 101)
+        ^_: ir_emit(^f, IROp.Const, word, 0, -1, -1, 100)
+        ^_: ir_emit(^f, IROp.Call, env, t.make_handle, 0, 0, 100)
+        grouped: symbol != "jet_rt_native_task_spawn"
+        args: if grouped { [Int]{word, word, word, env, word, word, word} } else { [Int]{word, word, env, word, word, word} }
+        start: ir_args(^f, args)
+        ^_: ir_emit(^f, IROp.CallRuntime, child, ir_intern_name(^m, symbol), start, args.len(), 101)
+        ^_: ir_emit(^f, IROp.Call, poll, t.stop_poll, 0, 0, 101)
+        ir_open_if(^f, poll, 101)
+        drop_at: f.op.len()
+        ^_: ir_emit(^f, IROp.Drop, -1, child, -1, -1, 101)
+        ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 101)
+        ir_end(^f, 101)
+        // Controls borrow. Only join or detach consumes the handle.
+        control: ir_args(^f, [Int]{child})
+        ^_: ir_emit(^f, IROp.CallRuntime, -1, ir_intern_name(^m, "jet_rt_native_task_resume"), control, 1, 102)
+        if grouped {
+            join: ir_args(^f, [Int]{child, word, word})
+            ^_: ir_emit(^f, IROp.CallRuntime, -1, ir_intern_name(^m, "jet_rt_native_task_join"), join, 3, 103)
+        } else {
+            ^_: ir_emit(^f, IROp.CallRuntime, -1, ir_intern_name(^m, "jet_rt_native_task_detach"), control, 1, 103)
+        }
+        ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 104)
+        id: vo_add(^m, f)
+        clean: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+        assert_eq(clean.len(), 0)
+        m.functions[id].op[drop_at] = IROp.Nop
+        broken: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+        assert_eq(broken.len(), 1)
+        assert(vo_has_rule(broken, IR_VERIFY_OWN_LEAK))
+    }
 }
 
 #Test("verify_own_handles_stop_polls_consuming_params_and_unsafe_scopes") {
@@ -598,6 +678,43 @@ priv vo_has_rule: fn(findings: [IRLintFinding], rule: String) -> Bool {
     assert_eq(findings.len(), 0)
 }
 
+#Test("verify_own_memo_entry_free_only_transfers_undropped_loads") {
+    // test.reset drops the key and value before freeing the entry. A
+    // missing value drop must still leak, and a second one must be caught.
+    loop drops in 0..<3 {
+        { m: ^m, t: t }: vo_module()
+        free_sym: ir_intern_name(^m, "jet_rt_free")
+        ^f: vo_fn(^m, "drain_entry")
+        f.param_count = 1
+        entry: ir_slot(^f, t.word, IRSlotKind.Param, ir_intern_name(^m, "entry"), 1)
+        key: ir_slot(^f, t.int, IRSlotKind.Temp, -1, 1)
+        value: ir_slot(^f, t.int, IRSlotKind.Temp, -1, 1)
+        bytes: ir_slot(^f, t.word, IRSlotKind.Temp, -1, 1)
+        align: ir_slot(^f, t.word, IRSlotKind.Temp, -1, 1)
+        ^_: ir_emit(^f, IROp.Const, bytes, 16, -1, -1, 1)
+        ^_: ir_emit(^f, IROp.Const, align, 8, -1, -1, 1)
+        ^_: ir_emit(^f, IROp.Load, key, entry, 0, -1, 2)
+        ^_: ir_emit(^f, IROp.Drop, -1, key, -1, -1, 2)
+        ^_: ir_emit(^f, IROp.Load, value, entry, 8, -1, 3)
+        loop _ in 0..<drops {
+            ^_: ir_emit(^f, IROp.Drop, -1, value, -1, -1, 3)
+        }
+        args: ir_args(^f, [Int]{entry, bytes, align})
+        ^_: ir_emit(^f, IROp.CallRuntime, -1, free_sym, args, 3, 4)
+        ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 5)
+        ^_: vo_add(^m, f)
+
+        findings: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+        if drops == 0 {
+            assert(vo_has_rule(findings, IR_VERIFY_OWN_LEAK))
+        } else if drops == 1 {
+            assert_eq(findings.len(), 0)
+        } else {
+            assert(vo_has_rule(findings, IR_VERIFY_OWN_DOUBLE_DROP))
+        }
+    }
+}
+
 #Test("verify_own_loop_join_edge_word_guards_multi_break") {
     // V13: `ir_loop_join` `edge == k` multi-break guard accepts guarded `Drop`
     // and still catches unguarded `own.branch_skew`.
@@ -722,4 +839,369 @@ priv vo_has_rule: fn(findings: [IRLintFinding], rule: String) -> Bool {
 
     findings_bad: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
     assert(vo_has_rule(findings_bad, IR_VERIFY_OWN_LEAK))
+}
+
+#Test("inline options own the clones of two borrowed integers through buffer allocation") {
+    ^m: ir_module_new()
+    m.stop_points = true
+    m.user_values = true
+    p: ir_program_standalone()
+    ^b: ir_builder_new(ir_function_new(^m, "options", "test:options", "", "options.jet", 1))
+    span: Span{start: 0, end: 0}
+    int_row: ir_type_row(^m, TYPE_ID_INT) ?? panic("missing Int row")
+    option: ir_type_make(^m, p, TypeView.Option{inner: TYPE_ID_INT})
+    list: ir_type_make(^m, p, TypeView.List{element: option})
+    ^items: [Int]{}
+    loop name in [String]{"line", "column"} {
+        local: checked_user_local(name, span, TYPE_ID_INT)
+        param: ir_new_slot(^b, int_row, IRSlotKind.Param, ir_intern_name(^m, name))
+        ir_bind_alias(^b, local, param)
+        read: ir_node(^m, p, ^b, TYPE_ID_INT, NodeKind.Local{local: local}, span)
+        items.push(ir_node(^m, p, ^b, option, NodeKind.Present{value: read}, span))
+    }
+    literal: ir_node(^m, p, ^b, list, NodeKind.ListLit{values: items}, span)
+    value: ir_expr(^m, p, ^b, literal)
+    assert_eq(b.error, "")
+    ir_release(m, ^b, value)
+    _: ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, 1)
+    ^checked: false
+    loop at in 0..<b.f.op.len() {
+        if b.f.op[at] != .CallRuntime || ir_name_at(m, b.f.a[at]) != "jet_rt_alloc_value" { skip }
+        assert(b.f.op[at + 2] == .If)
+        ^drops: 0
+        loop edge in at + 3..<b.f.c[at + 2] {
+            if b.f.op[edge] != .Drop { skip }
+            assert(m.types[b.f.slot_type[b.f.a[edge]]].option_word)
+            drops += 1
+        }
+        assert_eq(drops, 2)
+        checked = true
+    }
+    assert(checked)
+    m.functions.push(b.f.move())
+    assert_eq(ir_verify_own_module(^m, "ir.build", compiler_threads_single()).len(), 0)
+}
+
+#Test("slice bounds keep the computed end alive through conversion of the start") {
+    ^m: ir_module_new()
+    m.stop_points = true
+    m.user_values = true
+    p: ir_program_standalone()
+    ^b: ir_builder_new(ir_function_new(^m, "bounds", "test:bounds", "", "bounds.jet", 1))
+    span: Span{start: 0, end: 0}
+    // Both bounds require owned Int construction, not inline constants.
+    start: ir_node(^m, p, ^b, TYPE_ID_INT, NodeKind.IntLit{value: 9223372036854775806, width: None}, span)
+    end: ir_node(^m, p, ^b, TYPE_ID_INT, NodeKind.IntLit{value: 9223372036854775807, width: None}, span)
+    bounds: ir_slice_bounds(^m, p, ^b, start, end, None, false, span)
+    assert_eq(b.error, "")
+    assert_eq(bounds.len(), 3)
+    assert_eq(b.statement_guards.len(), 0)
+    ^converted: 0
+    loop at in 0..<b.f.op.len() {
+        if b.f.op[at] != .CallRuntime || ir_name_at(m, b.f.a[at]) != "jet_int_owned_to_i64" { skip }
+        assert(b.f.op[at + 2] == .If)
+        ^drops: 0
+        loop edge in at + 3..<b.f.c[at + 2] {
+            if b.f.op[edge] == .Drop { drops += 1 }
+        }
+        assert_eq(drops, 2 - converted)
+        converted += 1
+    }
+    assert_eq(converted, 2)
+    _: ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, 1)
+    m.functions.push(b.f.move())
+    assert_eq(ir_verify_own_module(^m, "ir.build", compiler_threads_single()).len(), 0)
+}
+
+#Test("taking a boxed list guards the shared copy and the unique transfer separately") {
+    ^m: ir_module_new()
+    m.stop_points = true
+    m.user_values = true
+    p: ir_program_standalone()
+    ^b: ir_builder_new(ir_function_new(^m, "take", "test:take", "", "take.jet", 1))
+    span: Span{start: 0, end: 0}
+    list: ir_type_make(^m, p, TypeView.List{element: TYPE_ID_STRING})
+    option: ir_type_make(^m, p, TypeView.Option{inner: list})
+    row: ir_value_type(^m, p, list) ?? panic("missing List row")
+    empty: ir_node(^m, p, ^b, list, NodeKind.ListLit{values: [Int]{}}, span)
+    present: ir_node(^m, p, ^b, option, NodeKind.Present{value: empty}, span)
+    boxed: ir_expr(^m, p, ^b, present)
+    assert_eq(b.error, "")
+    value: ir_box_take(^m, p, ^b, boxed, 0, row)
+    assert_eq(b.error, "")
+    ir_release(m, ^b, value)
+    _: ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, 1)
+    m.functions.push(b.f.move())
+    assert_eq(ir_verify_own_module(^m, "ir.build", compiler_threads_single()).len(), 0)
+}
+
+#Test("a stopped closure construction drops completed captures but never a partial box") {
+    ^m: ir_module_new()
+    m.stop_points = true
+    m.user_values = true
+    p: ir_program_standalone()
+    ^b: ir_builder_new(ir_function_new(^m, "capture", "test:capture", "", "capture.jet", 1))
+    span: Span{start: 0, end: 0}
+    row: ir_value_type(^m, p, TYPE_ID_STRING) ?? panic("missing String row")
+    ^captures: [TCapture]{}
+    loop name in [String]{"key", "value"} {
+        local: checked_user_local(name, span, TYPE_ID_STRING)
+        param: ir_new_slot(^b, row, IRSlotKind.Param, ir_intern_name(^m, name))
+        ir_bind_alias(^b, local, param)
+        captures.push(TCapture{source: name, local: local, ty: TYPE_ID_STRING})
+    }
+    signature: ir_type_make(^m, p, TypeView.Fn{params: [TypeID]{}, ret: TYPE_ID_BOOL, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    body: ir_node(^m, p, ^b, TYPE_ID_BOOL, NodeKind.BoolLit{value: true}, span)
+    lambda: BodyLambda{
+        executable: BodyLambdaBody.Expr{value: body},
+        source_span: span,
+        frame_schedule: None,
+        frame_schedule_derivation: None,
+        capture_facts: TCaptureFacts{escapes: false, needs_fn_mut: false, mutable: [String]{}, cloned: [String]{"key", "value"}, frozen: [String]{}, materialized: [String]{}, moved: [String]{}, lent: [Int]{}},
+        failure_carrier: TFailureCarrier.Infallible,
+        effects: TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [TEffectSpan]{}},
+        host_param_conventions: None,
+        source_params: [String]{},
+        source_param_symbols: [SymbolID]{},
+        param_types: [TypeID]{},
+        ret: TYPE_ID_BOOL,
+        is_move: false,
+        boxed: true,
+        rc: false,
+        captures: captures,
+        materialized_captures: [String]{},
+        frozen_captures: [String]{},
+        uses_stack_sentry: false,
+    }
+    boxed: ir_lambda_box(^m, p, ^b, signature, lambda, false, span)
+    assert_eq(b.error, "")
+    assert_eq(b.statement_guards.len(), 0)
+    ^clones: 0
+    ^boxes: 0
+    loop at in 0..<b.f.op.len() {
+        if b.f.op[at] != .CallRuntime { skip }
+        symbol: ir_name_at(m, b.f.a[at])
+        if symbol != "jet_rt_string_clone_into" && symbol != "jet_rt_alloc" { skip }
+        assert(b.f.op[at + 2] == .If)
+        ^drops: 0
+        loop edge in at + 3..<b.f.c[at + 2] {
+            if b.f.op[edge] != .Drop { skip }
+            assert_eq(b.f.slot_type[b.f.a[edge]], row)
+            drops += 1
+        }
+        assert_eq(drops, clones)
+        if symbol == "jet_rt_alloc" {
+            assert_eq(clones, 2)
+            boxes += 1
+        } else { clones += 1 }
+    }
+    assert_eq(boxes, 1)
+    ir_release(m, ^b, boxed)
+    _: ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, 1)
+    m.functions.push(b.f.move())
+    assert_eq(ir_verify_own_module(^m, "ir.build", compiler_threads_single()).len(), 0)
+}
+
+#Test("verify_own_disarmed_close_is_unreachable_but_rearmed_and_unknown_are_checked") {
+    loop mode in 0..<5 {
+        { m: ^m, t: t }: vo_module()
+        ^f: vo_fn(^m, "forward")
+        h: ir_slot(^f, t.handle, IRSlotKind.Param, -1, 1)
+        armed: ir_slot(^f, t.word, IRSlotKind.Param, -1, 1)
+        cell: ir_slot(^f, t.word, IRSlotKind.Param, -1, 1)
+        f.param_moved.push(true)
+        f.param_moved.push(false)
+        f.param_moved.push(false)
+        zero: ir_slot(^f, t.word, IRSlotKind.Temp, -1, 1)
+        live: ir_slot(^f, t.bool, IRSlotKind.Temp, -1, 1)
+        args: ir_args(^f, [Int]{h})
+        if mode != 2 { _: ir_emit(^f, IROp.Const, armed, 0, -1, -1, 1) }
+        if mode != 3 { _: ir_emit(^f, IROp.Call, -1, t.consume_handle, args, 1, 2) }
+        if mode == 1 { _: ir_emit(^f, IROp.Const, armed, 1, -1, -1, 3) }
+        if mode == 4 { _: ir_emit(^f, IROp.Load, armed, cell, 0, -1, 3) }
+        _: ir_emit(^f, IROp.Const, zero, 0, -1, -1, 4)
+        _: ir_emit(^f, IROp.Ne, live, armed, zero, -1, 4)
+        ir_open_if(^f, live, 5)
+        _: ir_emit(^f, IROp.Call, -1, t.consume_handle, args, 1, 5)
+        ir_end(^f, 5)
+        _: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 6)
+        _: vo_add(^m, f)
+        findings: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+        if mode == 0 {
+            assert_eq(findings.len(), 0)
+        } else if mode == 3 {
+            assert(vo_has_rule(findings, IR_VERIFY_OWN_LEAK))
+        } else {
+            assert(vo_has_rule(findings, IR_VERIFY_OWN_USE_AFTER_MOVE))
+        }
+    }
+}
+
+#Test("verify_own_box_writeback_lends_only_the_address_in_the_original_cell") {
+    loop mode in 0..<8 {
+        { m: ^m, t: t }: vo_module()
+        m.types[t.handle].clone = ir_name_of(^m, ir_box_share())
+        ^helper: ir_function_new(^m, "unique", "#box.unique<OwnedHandle>", "", "vo.jet", 1)
+        helper.result = t.handle
+        p: ir_slot(^helper, t.handle, IRSlotKind.Param, -1, 1)
+        _: ir_emit(^helper, IROp.Return, -1, p, -1, -1, 1)
+        unique: vo_add(^m, helper)
+        ^f: vo_fn(^m, "window")
+        cell: ir_slot(^f, t.word, IRSlotKind.Param, -1, 1)
+        box: ir_slot(^f, t.handle, IRSlotKind.Temp, -1, 1)
+        result: ir_slot(^f, t.handle, IRSlotKind.Temp, -1, 1)
+        stopped: ir_slot(^f, t.bool, IRSlotKind.Temp, -1, 1)
+        tag: ir_slot(^f, t.word, IRSlotKind.Temp, -1, 1)
+        field: ir_slot(^f, t.word, IRSlotKind.Temp, -1, 1)
+        _: ir_emit(^f, IROp.Load, box, cell, 0, -1, 1)
+        args: ir_args(^f, [Int]{box})
+        _: ir_emit(^f, IROp.Call, result, unique, args, 1, 2)
+        if mode != 6 {
+            _: ir_emit(^f, IROp.Call, stopped, t.stop_poll, 0, 0, 2)
+            ir_open_if(^f, stopped, 2)
+            _: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 2)
+            ir_end(^f, 2)
+        }
+        _: ir_emit(^f, IROp.Move, box, result, -1, -1, 3)
+        if mode != 4 {
+            _: ir_emit(^f, IROp.Store, -1, cell, if mode == 1 { 8 } else { 0 }, box, 4)
+        }
+        if mode == 5 { _: ir_emit(^f, IROp.Store, -1, cell, 0, cell, 4) }
+        if mode == 7 {
+            size: ir_slot(^f, t.word, IRSlotKind.Temp, -1, 1)
+            _: ir_emit(^f, IROp.Const, size, 8, -1, -1, 4)
+            release: ir_args(^f, [Int]{cell, size, size})
+            _: ir_emit(^f, IROp.CallRuntime, -1, ir_intern_name(^m, "jet_rt_free"), release, 3, 4)
+        }
+        _: ir_emit(^f, IROp.Load, tag, box, 0, -1, 5)
+        _: ir_emit(^f, IROp.Offset, field, box, 8, -1, 5)
+        _: ir_emit(^f, IROp.Store, -1, box, 0, tag, 5)
+        if mode == 2 { _: ir_emit(^f, IROp.Drop, -1, box, -1, -1, 6) }
+        if mode == 3 { _: ir_emit(^f, IROp.Call, -1, t.consume_handle, args, 1, 6) }
+        _: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 7)
+        _: vo_add(^m, f)
+        findings: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+        if mode == 0 || mode == 6 {
+            assert_eq(findings.len(), 0)
+        } else if mode == 2 {
+            assert(vo_has_rule(findings, IR_VERIFY_OWN_DOUBLE_DROP))
+        } else if mode == 4 {
+            assert(vo_has_rule(findings, IR_VERIFY_OWN_LEAK))
+        } else {
+            assert(vo_has_rule(findings, IR_VERIFY_OWN_USE_AFTER_MOVE))
+        }
+    }
+}
+
+#Test("verify_own_full_header_reset_after_drop_rejoins_a_live_list") {
+    loop mode in 0..<4 {
+        { m: ^m, t: t }: vo_module()
+        ^f: vo_fn(^m, "clear_list")
+        cond: ir_slot(^f, t.bool, IRSlotKind.Param, -1, 1)
+        header: ir_slot(^f, t.list, IRSlotKind.Local, -1, 1)
+        zero: ir_slot(^f, t.word, IRSlotKind.Temp, -1, 1)
+        _: ir_emit(^f, IROp.Call, header, t.make_list, 0, 0, 1)
+        _: ir_emit(^f, IROp.Const, zero, 0, -1, -1, 2)
+        ir_open_if(^f, cond, 3)
+        _: ir_emit(^f, IROp.Drop, -1, header, -1, -1, 3)
+        _: ir_emit(^f, IROp.Store, -1, header, 0, zero, 4)
+        _: ir_emit(^f, IROp.Store, -1, header, 8, zero, 4)
+        if mode != 1 { _: ir_emit(^f, IROp.Store, -1, header, 16, zero, 4) }
+        ir_end(^f, 5)
+        if mode != 2 { _: ir_emit(^f, IROp.Drop, -1, header, -1, -1, 6) }
+        if mode == 3 { _: ir_emit(^f, IROp.Drop, -1, header, -1, -1, 7) }
+        _: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 8)
+        _: vo_add(^m, f)
+        findings: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+        if mode == 0 {
+            assert_eq(findings.len(), 0)
+        } else if mode == 1 {
+            assert(vo_has_rule(findings, IR_VERIFY_OWN_USE_AFTER_MOVE))
+            assert(vo_has_rule(findings, IR_VERIFY_OWN_BRANCH_SKEW))
+        } else if mode == 2 {
+            assert(vo_has_rule(findings, IR_VERIFY_OWN_LEAK))
+        } else {
+            assert(vo_has_rule(findings, IR_VERIFY_OWN_DOUBLE_DROP))
+        }
+    }
+}
+
+#Test("verify_own_retired_buffer_header_must_be_fully_reinitialized") {
+    loop mode in 0..<3 {
+        { m: ^m, t: t }: vo_module()
+        free: ir_intern_name(^m, "jet_rt_free")
+        key: "#drop<OwnedList>"
+        m.types[t.list].drop = ir_name_of(^m, key)
+        ^glue: ir_function_new(^m, "drop_list", key, "", "vo.jet", 1)
+        param: ir_slot(^glue, t.list, IRSlotKind.Param, -1, 1)
+        buffer: ir_slot(^glue, t.word, IRSlotKind.Temp, -1, 1)
+        width: ir_slot(^glue, t.word, IRSlotKind.Temp, -1, 1)
+        _: ir_emit(^glue, IROp.Const, width, 8, -1, -1, 1)
+        _: ir_emit(^glue, IROp.Load, buffer, param, 16, -1, 1)
+        release: ir_args(^glue, [Int]{buffer, width, width})
+        _: ir_emit(^glue, IROp.CallRuntime, -1, free, release, 3, 1)
+        _: ir_emit(^glue, IROp.Return, -1, -1, -1, -1, 1)
+        _: vo_add(^m, glue)
+
+        ^f: vo_fn(^m, "retire")
+        header: ir_slot(^f, t.list, IRSlotKind.Temp, -1, 1)
+        zero: ir_slot(^f, t.word, IRSlotKind.Temp, -1, 1)
+        data: ir_slot(^f, t.word, IRSlotKind.Temp, -1, 1)
+        _: ir_emit(^f, IROp.Call, header, t.make_list, 0, 0, 1)
+        _: ir_emit(^f, IROp.Const, zero, 0, -1, -1, 2)
+        size: ir_slot(^f, t.word, IRSlotKind.Temp, -1, 1)
+        _: ir_emit(^f, IROp.Const, size, 8, -1, -1, 2)
+        _: ir_emit(^f, IROp.Load, data, header, 16, -1, 3)
+        args: ir_args(^f, [Int]{data, size, size})
+        _: ir_emit(^f, IROp.CallRuntime, -1, free, args, 3, 3)
+        if mode == 2 {
+            stopped: ir_slot(^f, t.bool, IRSlotKind.Temp, -1, 1)
+            _: ir_emit(^f, IROp.Call, stopped, t.stop_poll, 0, 0, 3)
+            ir_open_if(^f, stopped, 3)
+            _: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 3)
+            ir_end(^f, 3)
+        }
+        _: ir_emit(^f, IROp.Store, -1, header, 0, zero, 4)
+        _: ir_emit(^f, IROp.Store, -1, header, 8, zero, 4)
+        _: ir_emit(^f, IROp.Store, -1, header, 16, if mode == 1 { data } else { zero }, 4)
+        _: ir_emit(^f, IROp.Drop, -1, header, -1, -1, 5)
+        _: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 6)
+        _: vo_add(^m, f)
+        findings: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+        if mode == 1 {
+            assert(vo_has_rule(findings, IR_VERIFY_OWN_USE_AFTER_MOVE))
+        } else {
+            assert_eq(findings.len(), 0)
+        }
+    }
+}
+
+#Test("verify_own_fresh_box_payload_initialization_is_not_pointer_replacement") {
+    loop mode in 0..<5 {
+        { m: ^m, t: t }: vo_module()
+        if mode != 4 { m.types[t.handle].clone = ir_name_of(^m, ir_box_share()) }
+        ^f: vo_fn(^m, "box_text")
+        source: ir_slot(^f, t.word, IRSlotKind.Param, -1, 1)
+        bytes: ir_slot(^f, t.word, IRSlotKind.Temp, -1, 1)
+        align: ir_slot(^f, t.word, IRSlotKind.Temp, -1, 1)
+        box: ir_slot(^f, t.handle, IRSlotKind.Temp, -1, 1)
+        _: ir_emit(^f, IROp.Const, bytes, 24, -1, -1, 1)
+        _: ir_emit(^f, IROp.Const, align, 8, -1, -1, 1)
+        args: ir_args(^f, [Int]{bytes, align})
+        _: ir_emit(^f, IROp.CallRuntime, box, ir_intern_name(^m, "jet_rt_alloc"), args, 2, 2)
+        if mode == 3 { _: ir_emit(^f, IROp.Store, -1, box, 0, bytes, 2) }
+        _: ir_emit(^f, IROp.CopyBytes, -1, box, source, 24, 3)
+        if mode == 1 { _: ir_emit(^f, IROp.CopyBytes, -1, box, source, 24, 4) }
+        if mode != 2 { _: ir_emit(^f, IROp.Drop, -1, box, -1, -1, 5) }
+        _: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 6)
+        _: vo_add(^m, f)
+        findings: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+        if mode == 0 {
+            assert_eq(findings.len(), 0)
+        } else if mode == 2 {
+            assert(vo_has_rule(findings, IR_VERIFY_OWN_LEAK))
+        } else {
+            assert(vo_has_rule(findings, IR_VERIFY_OWN_OVERWRITE))
+        }
+    }
 }

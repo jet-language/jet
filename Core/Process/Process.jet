@@ -873,6 +873,97 @@ priv authority_covers_exec: fn(authority: Authority, argv: [String]) -> Bool {
     false
 }
 
+priv sandbox_absolute: fn(path: String) -> Bool {
+    if path.bytes().len() >= 4096 || !path.starts_with("/") || path.ends_with("/") || path.contains("//") || path.contains("\"") { return false }
+    loop reserved in [String]{"/proc", "/dev", "/sys"} {
+        if sandbox_below(path, reserved) { return false }
+    }
+    loop byte in path.bytes() { if byte < 32 || byte == 127 { return false } }
+    loop part in path.split("/") { if part == "." || part == ".." { return false } }
+    true
+}
+
+priv sandbox_below: fn(path: String, root: String) -> Bool {
+    path == root || path.starts_with("{root}/")
+}
+
+/// A reusable filesystem projection. Remaps carry names only, never access
+/// bits. The native boundary checks every pair against the final authority.
+ProcessSandbox: struct {
+    priv authority: Authority,
+    priv hosts: [String],
+    priv guests: [String],
+
+    priv granted: fn(self, path: String) -> Bool {
+        if !sandbox_absolute(path) { return false }
+        loop right in files_rt.authority_to_wire(self.authority).split("\n") {
+            if !right.ends_with("\")") { skip }
+            root: if {
+                right.starts_with("FS.Read(\"") -> right.removeprefix("FS.Read(\"").removesuffix("\")")
+                right.starts_with("FS(\"") -> right.removeprefix("FS(\"").removesuffix("\")")
+                else -> skip
+            }
+            if sandbox_absolute(root) && sandbox_below(path, root) { return true }
+        }
+        false
+    }
+
+    /// Change the guest spelling, not the grant. An invalid projection
+    /// refuses both path translation and launch, even if used much later.
+    remap: fn(^^self, host_path: String, *, as: String) -> ProcessSandbox {
+        ^out: self.move()
+        out.hosts.push(host_path.copy())
+        out.guests.push(as.copy())
+        out
+    }
+
+    /// Translate before constructing argv, including not-yet-created files.
+    guest_path: fn(self, host_path: String) -> String IOError! {
+        ^best: ""
+        ^translated: host_path.copy()
+        ^valid: self.granted(host_path)
+        loop i in 0..<self.hosts.len() {
+            host: self.hosts[i]
+            guest: self.guests[i]
+            if !self.granted(host) || !sandbox_absolute(guest) { valid = false }
+            loop j in 0..<i {
+                if host == self.hosts[j] || guest == self.guests[j] { valid = false }
+            }
+            if sandbox_below(host_path, host) && host.len() > best.len() {
+                best = host.copy()
+                translated = "{guest}{host_path.removeprefix(host)}"
+            }
+        }
+        if !valid {
+            return Err(IOError.PermissionDenied(IOContext{operation: .Resolve, resource: Val(host_path.copy()), os_code: None, cause: Val("sandbox path is not covered by a valid authority projection")}))
+        }
+        Ok(translated)
+    }
+}
+
+sandbox: fn(authority: Authority) -> ProcessSandbox {
+    ProcessSandbox{authority: authority.copy(), hosts: [], guests: []}
+}
+
+ProcessSandboxStatus: struct {
+    available: Bool,
+    backend: String,
+    policy: String,
+    reason: String,
+
+    linux_policy: fn(separate_output: Bool, share_network: Bool) -> String {
+        filesystem: if separate_output { "source-readonly,output-private-copy" } else { "private-workspace-readwrite" }
+        network: if share_network { "declared-shared" } else { "isolated" }
+        "filesystem={filesystem};process=private-pid,parent-death;network={network};environment=clear;devices=private-dev;privilege=no-new-privs+cap-drop-all;resources=tmpfs-64MiB"
+    }
+}
+
+/// Planning exercises the kernel boundary without executing a user program.
+sandbox_status: fn() -[Exec]> ProcessSandboxStatus {
+    plan: cmd(["/proc/self/exe"]).under(Authority.from_rights(["Exec"])).plan() !! return ProcessSandboxStatus{available: false, backend: "unavailable", policy: "not-enforced", reason: "{err:Debug}"}
+    ProcessSandboxStatus{available: true, backend: plan.backend.copy(), policy: ProcessSandboxStatus.linux_policy(false, false), reason: "kernel isolation probe succeeded"}
+}
+
 /// Runs `spec` and gives its receipt, as `spec.run()` does.
 ///
 /// ```jet
@@ -1262,7 +1353,18 @@ impl ProcessSpec {
     /// bound: spec.under(Authority.from_rights(["Net(\"example.com\")"]))
     /// bound.plan() == .Err(_) // => true
     /// ```
-    under: fn(^^self, authority: Authority) -> ProcessSpec { rt.spec_under(self, authority) }
+    under: fn(^^self, authority: Authority | ProcessSandbox) -> ProcessSpec {
+        if authority == {
+            .Authority(grant) -> rt.spec_under(self, grant)
+            .ProcessSandbox(policy) -> {
+                ^bound: rt.spec_under(self, policy.authority)
+                loop i in 0..<policy.hosts.len() {
+                    bound = rt.spec_bind(bound, policy.hosts[i], policy.guests[i])
+                }
+                bound
+            }
+        }
+    }
 
     /// Passes `handle` to the child process open at `at`, or at its own
     /// descriptor number when `at` is omitted.

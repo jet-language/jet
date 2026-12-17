@@ -615,7 +615,7 @@ priv host_yield: fn() -[Time.Wait]> { tasks_rt.yield_now() }
 /// _stopped: quiesce()
 /// true // => true
 /// ```
-quiesce: fn() -[Exec]> Bool { tasks_rt.quiesce() }
+quiesce: fn() -[Exec, Time.Wait]> Bool { tasks_rt.quiesce() }
 
 /// Reports whether `rx` is backed by a timer.
 ///
@@ -932,6 +932,176 @@ map_concurrent: fn<T, U>(
         }
         if failed_seq >= 0 {
             panic(failed_reason)
+        }
+    }
+}
+
+priv StreamSignal: enum<T> {
+    Item(index: Int, value: T),
+    Ended,
+    Failed(String),
+}
+
+// A source may publish exactly once before the consumer grants its next
+// pull. Catch the source's panic at a join, not as an apparent end of input.
+priv stream_forward: fn<T>(
+    source: ^^Stream<T>,
+    index: Int,
+    ready: Sender<StreamSignal<T>>,
+    resume: Receiver<Int>,
+) -[Time.Wait]> Int {
+    ^outcome: StreamSignal<T>.Ended
+    _attempt_group: #Task(.Group) {
+        attempt: #Task ^^source {
+            loop item in source {
+                ready.send(StreamSignal<T>.Item{index: index, value: item.move()}) !! break
+                _: resume.receive() !! break
+            }
+            0
+        }
+        if attempt.join() == {
+            .Ok(_) -> {}
+            .Err(.Panicked(reason)) -> { outcome = StreamSignal<T>.Failed(reason) }
+            .Err(.DeadlineBlown) -> { outcome = StreamSignal<T>.Failed("deadline exceeded") }
+            .Err(.Canceled) -> {}
+        }
+    }
+    ready.send(^^outcome) !! return 0
+    0
+}
+
+/// Merges owned sources in readiness order, preserving each source's order.
+/// A source is ready when its next value enters the shared FIFO. A ready
+/// value has at most one entry per other source ahead of it; concurrent
+/// arrivals have no fixed source priority. A slow source never holds up
+/// another. Each source has at most one unacknowledged pull, including the
+/// value suspended at `emit`. Keyed values pass through with their keys.
+///
+/// An exhausted source retires independently. Dropping the result or a
+/// source failure cancels and joins only the named sources; a failure is
+/// propagated to the consumer. No sources means an empty stream.
+///
+/// ```jet
+/// one: fn(x: Int) -> Stream<Int> { emit(x) }
+/// ^sum: 0
+/// loop x in merge([Stream<Int>]{one(1), one(2)}) { sum += x }
+/// sum // => 3
+/// ```
+merge: fn<T>(sources: ^^[Stream<T>]) -[Time.Wait]> Stream<T> {
+    n: sources.len()
+    if n == 0 { return }
+    {sender: ready_tx, receiver: ready_rx}: bounded_pair<StreamSignal<T>>(n)
+    #Task(.Group) {
+        ^credits: [Sender<Int>]{}
+        #Defer {
+            ready_rx.close()
+            loop credit in credits { credit.close() }
+        }
+        loop src in sources.move() {
+            index: credits.len()
+            {sender: credit, receiver: resume}: bounded_pair<Int>(1)
+            credits.push(credit)
+            #Task ^^src { stream_forward<T>(src, index, ready_tx, resume) }
+        }
+        ^open: n
+        loop open > 0 {
+            signal: ready_rx.receive() !! break
+            if signal.move() == {
+                .Item(index, value) -> {
+                    emit(value.move())
+                    credits[index].send(1) !! break
+                }
+                .Ended -> { open -= 1 }
+                .Failed(reason) -> panic(reason)
+            }
+        }
+    }
+}
+
+/// Groups items from `source` into non-empty batches of up to `size` items,
+/// flushing an open partial batch after `every` in processing time.
+///
+/// Processing time, event time, and readiness stay distinct:
+/// - **Processing time (`every`)**: one timer starts when the first item
+///   is accepted into a batch. Later arrivals do not reset it. It ignores
+///   any event timestamps inside payload values (event-time windows belong to
+///   `core.data` event-time windowing).
+/// - **Readiness**: an empty batch waits without a timer and never emits.
+///   A ready timer takes priority over a simultaneously ready next item.
+/// - **Timeout and partial-batch rules**: a batch emits as soon as it reaches
+///   `size`, as soon as `every` elapses after its first item arrived (emitting
+///   the non-empty partial batch), or when `source` ends with buffered items.
+/// - **Cancel and error rules**: breaking out of or dropping the stream cancels
+///   and joins the upstream producer, closes the timer and drops the partial
+///   batch. An upstream failure also discards the partial batch and propagates.
+///
+/// `size` must be at least 1 and `every` must be positive (`> 0ns`).
+///
+/// ```jet
+/// nums: fn() -> Stream<Int> {
+///     emit(1)
+///     emit(2)
+///     emit(3)
+/// }
+/// ^out: [[Int]]{}
+/// loop b in nums() |> batches(<>, size: 2, every: 60s) { out.push(b) }
+/// out.len() // => 2
+/// ```
+batches: fn<T>(
+    source: ^^Stream<T>,
+    *,
+    size: Int,
+    every: time.Duration,
+) -[Time.Wait]> Stream<[T]> {
+    if size < 1 {
+        panic("batches size must be at least 1, not {size}")
+    }
+    if every.ns < 1 {
+        panic("batches every must be positive, not {every.ns}ns")
+    }
+    // The timer service truncates to milliseconds. Round up so even a
+    // sub-millisecond interval cannot fire prematurely.
+    delay: time.Duration{ns: ((every.ns + 999999) /% 1000000) * 1000000}
+    {sender: ready_tx, receiver: ready_rx}: bounded_pair<StreamSignal<T>>(1)
+    {sender: credit, receiver: resume}: bounded_pair<Int>(1)
+    #Task(.Group) {
+        #Task ^^source { stream_forward<T>(source, 0, ready_tx, resume) }
+        #Defer {
+            ready_rx.close()
+            credit.close()
+        }
+        ^ended: false
+        loop !ended {
+            first: ready_rx.receive() !! break
+            ^batch: [T]{}
+            if first.move() == {
+                .Item(_, value) -> { batch.push(^^value) }
+                .Ended -> break
+                .Failed(reason) -> panic(reason)
+            }
+            if size > 1 {
+                timer: after(delay, StreamSignal<T>.Ended)
+                #Defer { timer.close() }
+                ^expired: false
+                loop !ended && !expired && batch.len() < size {
+                    credit.send(1) !! break
+                    if {
+                        _tick, timer -> { expired = true }
+                        next, ready_rx -> {
+                            if next.move() == {
+                                .Item(_, value) -> { batch.push(^^value) }
+                                .Ended -> { ended = true }
+                                .Failed(reason) -> panic(reason)
+                            }
+                        }
+                    }
+                }
+            }
+            // On timeout the next pull is already outstanding. On a full
+            // batch grant it only when the consumer asks for more.
+            full: batch.len() == size
+            emit(batch.move())
+            if full { credit.send(1) !! break }
         }
     }
 }
@@ -2054,4 +2224,203 @@ priv test_unit_stream: fn(count: Int, counts: Shared<TestPoolCounts>) -> Stream<
     assert_eq(csnap.drops, csnap.inits + csnap.clones)
 }
 
+priv test_gated_pair_stream: fn(
+    first: Int,
+    second: Int,
+    gate: Receiver<Int>,
+    closed: Shared<Bool>,
+) -> Stream<Int> {
+    #Defer {
+        ^g: closed.guard_edit()
+        g.value = true
+    }
+    _: gate.receive() !! return
+    emit(first)
+    emit(second)
+}
 
+priv test_blocking_stream: fn(started: Sender<Int>, hold: Receiver<Int>, closed: Shared<Bool>) -> Stream<Int> {
+    #Defer {
+        ^g: closed.guard_edit()
+        g.value = true
+    }
+    started.send(1) !! return
+    _: hold.receive() !! return
+    emit(99)
+}
+
+priv test_failing_stream: fn(gate: Receiver<Int>, closed: Shared<Bool>) -> Stream<Int> {
+    #Defer {
+        ^g: closed.guard_edit()
+        g.value = true
+    }
+    if gate.receive() == {
+        .Ok(_) -> panic("merge-source-boom")
+        .Err(_) -> { emit(0) }
+    }
+}
+
+#Test("merge orders by readiness, preserves per-source order, and closes only named sources") {
+    {sender: gate_tx, receiver: gate_rx}: bounded_pair<Int>(1)
+    closed_a: Shared{false}
+    closed_b: Shared{false}
+    closed_extra: Shared{false}
+    extra: test_range_stream(1, Shared{0}, closed_extra.copy())
+    ^out: [Int]{}
+    loop v in merge([Stream<Int>]{
+        test_gated_pair_stream(10, 11, gate_rx, closed_a.copy()),
+        test_range_stream(2, Shared{0}, closed_b.copy()),
+    }) {
+        out.push(v)
+        if out.len() == 2 {
+            gate_tx.send(1) !! panic("gate closed")
+        }
+    }
+    assert_eq(out, [Int]{1, 2, 10, 11})
+    assert(closed_a.guard_read().value)
+    assert(closed_b.guard_read().value)
+    assert(!closed_extra.guard_read().value)
+    ^extra_out: [Int]{}
+    loop x in extra { extra_out.push(x) }
+    assert_eq(extra_out, [Int]{1})
+    assert(closed_extra.guard_read().value)
+}
+
+#Test("merge bounds pulls even while the consumer holds an item and cancels blocked siblings on break") {
+    {sender: started, receiver: entered}: bounded_pair<Int>(1)
+    hold: bounded_pair<Int>(1)
+    pulled: Shared{0}
+    first: Shared{false}
+    blocked: Shared{false}
+    loop value in merge([Stream<Int>]{
+        test_range_stream(10, pulled.copy(), first.copy()),
+        test_blocking_stream(started, hold.receiver, blocked.copy()),
+    }) {
+        _: entered.receive() !! panic("sibling never started")
+        assert_eq(value, 1)
+        break
+    }
+    assert_eq(pulled.guard_read().value, 1)
+    assert(first.guard_read().value)
+    assert(blocked.guard_read().value)
+    hold.sender.close()
+    loop _ in merge([Stream<Int>]{}) { panic("empty merge emitted") }
+}
+
+#Test("merge propagates failure and cancels a sibling already waiting on its source") {
+    {sender: eg_tx, receiver: eg_rx}: bounded_pair<Int>(1)
+    c_err: Shared{false}
+    c_sib: Shared{false}
+    hold: bounded_pair<Int>(1)
+    err_runner: #Task {
+        loop _ in merge([Stream<Int>]{
+            test_failing_stream(eg_rx, c_err.copy()),
+            test_blocking_stream(eg_tx, hold.receiver, c_sib.copy()),
+        }) {}
+        0
+    }
+    if err_runner.join() == {
+        .Err(.Panicked(reason)) -> assert(reason.contains("merge-source-boom"))
+        .Err(_) -> panic("expected Panicked(merge-source-boom)")
+        .Ok(_) -> panic("expected error")
+    }
+    assert(c_err.guard_read().value)
+    assert(c_sib.guard_read().value)
+    hold.sender.close()
+}
+
+priv test_paced_batch_stream: fn(gate: Receiver<Int>, closed: Shared<Bool>) -> Stream<Int> {
+    #Defer {
+        ^g: closed.guard_edit()
+        g.value = true
+    }
+    time.sleep(35ms)
+    emit(1)
+    _: gate.receive() !! return
+    emit(4)
+}
+
+priv test_partial_then_fail: fn(closed: Shared<Bool>) -> Stream<Int> {
+    #Defer {
+        ^g: closed.guard_edit()
+        g.value = true
+    }
+    emit(1)
+    panic("batch-source-boom")
+}
+
+#Test("batches propagates failure without flushing an open partial batch") {
+    closed: Shared{false}
+    consumer: #Task {
+        loop _ in batches(test_partial_then_fail(closed.copy()), size: 2, every: 60s) {
+            panic("flushed a failed batch")
+        }
+        0
+    }
+    if consumer.join() == {
+        .Err(.Panicked(reason)) -> assert(reason.contains("batch-source-boom"))
+        .Err(_) -> panic("expected the source failure")
+        .Ok(_) -> panic("failure became end of input")
+    }
+    assert(closed.guard_read().value)
+}
+
+#Test("batches flushes on size, timeout partial-batch, end-of-stream, and skips empty batches") {
+    {sender: gate_tx, receiver: gate_rx}: bounded_pair<Int>(1)
+    closed: Shared{false}
+    ^got: [[Int]]{}
+    loop b in test_paced_batch_stream(gate_rx, closed.copy()) |> batches(<>, size: 2, every: 5ms) {
+        assert(b.len() > 0)
+        got.push(^^b)
+        if got.len() == 1 {
+            gate_tx.send(1) !! panic("gate closed")
+        }
+    }
+    assert_eq(got, [[Int]]{[Int]{1}, [Int]{4}})
+    assert(closed.guard_read().value)
+
+    ^by_count: [[Int]]{}
+    loop b in test_range_stream(5, Shared{0}, Shared{false}) |> batches(<>, size: 2, every: 60s) {
+        by_count.push(^^b)
+    }
+    assert_eq(by_count, [[Int]]{[Int]{1, 2}, [Int]{3, 4}, [Int]{5}})
+
+    ^singles: [[Int]]{}
+    loop b in test_range_stream(2, Shared{0}, Shared{false}) |> batches(<>, size: 1, every: 60s) {
+        singles.push(^^b)
+    }
+    assert_eq(singles, [[Int]]{[Int]{1}, [Int]{2}})
+
+    // Break cleans up producer and timer without hanging.
+    c_cancel: Shared{false}
+    ^first: [Int]{}
+    loop b in test_range_stream(20, Shared{0}, c_cancel.copy()) |> batches(<>, size: 2, every: 2s) {
+        first = b
+        break
+    }
+    assert_eq(first, [Int]{1, 2})
+    assert(c_cancel.guard_read().value)
+}
+
+#Test("batches rejects non-positive limits before pulling the source") {
+    pulled: Shared{0}
+    bad_size: #Task {
+        loop _ in batches(test_range_stream(1, pulled.copy(), Shared{false}), size: 0, every: 1s) {}
+        0
+    }
+    if bad_size.join() == {
+        .Err(.Panicked(reason)) -> assert(reason.contains("batches size"))
+        .Err(_) -> panic("expected a size error")
+        .Ok(_) -> panic("accepted zero size")
+    }
+    bad_time: #Task {
+        loop _ in batches(test_range_stream(1, pulled.copy(), Shared{false}), size: 1, every: 0ms) {}
+        0
+    }
+    if bad_time.join() == {
+        .Err(.Panicked(reason)) -> assert(reason.contains("batches every"))
+        .Err(_) -> panic("expected a duration error")
+        .Ok(_) -> panic("accepted zero duration")
+    }
+    assert_eq(pulled.guard_read().value, 0)
+}

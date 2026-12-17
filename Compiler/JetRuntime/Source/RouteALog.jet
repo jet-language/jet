@@ -31,13 +31,12 @@ LOG_STATE_SOURCE_SITE_MODE: I64{56}
 ^log_state_key: I64{0}
 
 // The process's sink, observability counters, and bounded retention ring,
-// LogProcess96: lock0 (mutex word held around sink I/O, stats, and ring
+// LogProcess120: lock0 (mutex word held around sink I/O, stats, and ring
 // updates), sink8 (file path, owned E4, or 0 for stderr), format16 (0 auto,
 // 1 JSON, 2 text), emitted24, sampled_dropped32, retention_dropped40,
 // sink_errors48, exporter_errors56, retention_cap64, retention_len72,
-// retention_head80, retention_slots88. Allocated by the start hook before
-// any other thread exists.
-LOG_PROCESS_BYTES: I64{96}
+// retention_head80, retention_slots88, and filter cells at 96..119.
+LOG_PROCESS_BYTES: I64{120}
 
 LOG_PROCESS_SINK: I64{8}
 
@@ -68,12 +67,12 @@ LOG_PROCESS_RETENTION_SLOTS: I64{88}
 // `--log` flag, which the entry function passes (jet_rt_log_configure), and
 // JET_LOG, which the start reads (jet_rt_log_start). Each is the address of
 // an owned String value (the entry function's, or JET_LOG's rt_text_cell),
-// or 0 for "", written before any other thread exists.
-^log_config_package: I64{0}
+// or 0 for "". Only the entry sets these, before any filter reader.
+LOG_CONFIG_PACKAGE: I64{96}
 
-^log_config_env: I64{0}
+LOG_CONFIG_ENV: I64{104}
 
-^log_config_flag: I64{0}
+LOG_CONFIG_FLAG: I64{112}
 
 // The step jet_rt_main runs before the entry (argument 0) and every process
 // exit runs (Main.jet main_exit_cleanup, argument 1): only a program that
@@ -89,8 +88,8 @@ rt_log_start_address: fn() -> I64 {
     loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
-// runtime-init: 3 when log_state_key,log_process
-#Export(c) jet_rt_log_state_init: fn() {
+#[Export(c), Startup(3, if_linked: [log_state_key, log_process])]
+priv jet_rt_log_state_init: fn() {
     if (log_state_key != I64{0}) {
         return
     }
@@ -100,11 +99,11 @@ rt_log_start_address: fn() -> I64 {
     rt_text_store(wrapping(closure + I64{16}), I64{0})
     process_value: jet_rt_alloc(LOG_PROCESS_BYTES, I64{8})
     thread_zero(process_value, LOG_PROCESS_BYTES)
-    #Raw("runtime-init runs before any other thread exists") {
-        log_state_key = jet_rt_tls_key_new(closure)
-        log_start_code = rt_log_start_address()
-        log_process = process_value
-    }
+    startup_claim(I64{0})
+    log_state_key = jet_rt_tls_key_new(closure)
+    log_start_code = rt_log_start_address()
+    log_process = process_value
+    startup_release()
 }
 
 // At the start (`step` 0), JET_LOG, checked, becomes the process's
@@ -135,19 +134,19 @@ rt_log_start_address: fn() -> I64 {
         return I64{0}
     }
     cell: rt_text_cell(value)
-    #Raw("the log start runs before any other thread exists") { log_config_env = cell }
+    sync_store(wrapping(log_process + LOG_CONFIG_ENV), cell)
     I64{0}
 }
 
 // The entry function's filters, both owned: the package's `log:` field and
 // `--log`.
 #Export(c) jet_rt_log_configure: fn(package: I64, flag: I64) {
-    #Raw("the entry function configures before any other thread exists") {
-        log_text_drop(log_config_package)
-        log_config_package = log_owned_or_zero(package)
-        log_text_drop(log_config_flag)
-        log_config_flag = log_owned_or_zero(flag)
-    }
+    package_slot: wrapping(log_process + LOG_CONFIG_PACKAGE)
+    flag_slot: wrapping(log_process + LOG_CONFIG_FLAG)
+    log_text_drop(sync_load(package_slot))
+    sync_store(package_slot, log_owned_or_zero(package))
+    log_text_drop(sync_load(flag_slot))
+    sync_store(flag_slot, log_owned_or_zero(flag))
 }
 
 log_owned_or_zero: fn(text: I64) -> I64 {
@@ -232,9 +231,9 @@ log_filter_level_valid: fn(data_value: I64, first: I64, last: I64) -> Bool {
 #Export(c) jet_log_config_load_into: fn(out: I64, which: I64) {
     native: jet_int_owned_to_i64(which)
     value: if {
-        (native == I64{0}) -> log_config_package
-        (native == I64{1}) -> log_config_env
-        else -> log_config_flag
+        (native == I64{0}) -> sync_load(wrapping(log_process + LOG_CONFIG_PACKAGE))
+        (native == I64{1}) -> sync_load(wrapping(log_process + LOG_CONFIG_ENV))
+        else -> sync_load(wrapping(log_process + LOG_CONFIG_FLAG))
     }
     if (value == I64{0}) {
         rt_text_put_inline(out, I64{0}, I64{0})
@@ -979,10 +978,10 @@ log_threshold_for_path: fn(state: I64, path: I64) -> I64 {
     ^source_idx: I64{0}
     loop source_idx < I64{4} {
         source: if {
-            (source_idx == I64{0}) -> log_config_package
+            (source_idx == I64{0}) -> sync_load(wrapping(log_process + LOG_CONFIG_PACKAGE))
             (source_idx == I64{1}) -> rt_text_word(wrapping(state + LOG_STATE_FILTER))
-            (source_idx == I64{2}) -> log_config_env
-            else -> log_config_flag
+            (source_idx == I64{2}) -> sync_load(wrapping(log_process + LOG_CONFIG_ENV))
+            else -> sync_load(wrapping(log_process + LOG_CONFIG_FLAG))
         }
         source_idx += I64{1}
         if (source == I64{0}) { skip }

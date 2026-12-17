@@ -1,7 +1,7 @@
 // Replay the loader's immutable source closure through the
 // ordinary parser; sema's resolver binds each member in its declaring module.
 use {
-    jet_foundation.[ast_module_is_instance, ast_module_is_code, ast_module_is_template, ASTTables, ast_copy_item, ast_merge_late_names, ast_name_text, name_table_merge_resolved, name_table_resolve, CompilerTraceSink, Diagnostic, ImportDecl, Item, ModuleID, NameTable, SourceFile, Marker, diagnostic_with_source_path, name_column, name_column_get, name_column_set, name_column_set_first, name_column_table, sema_casing_marker_qualifier]
+    jet_foundation.[ast_module_is_instance, ast_module_is_code, ast_module_is_template, ASTTables, ast_copy_item, ast_merge_late_names, ast_name_text, name_table_merge_resolved, name_table_resolve, CompilerTraceSink, Diagnostic, ImportDecl, Item, ModuleID, NameTable, PolicyDeclaration, SourceFile, Marker, diagnostic_with_source_path, name_column, name_column_get, name_column_set, name_column_set_first, name_column_table, sema_casing_marker_qualifier]
     jet_lexer.[lexed_sweep_names, lex, lex_generated]
     jet_parser.[NamedMarkerGroupTokens, named_marker_groups, expand_named_marker_groups_with_uses, parse_lexed_with_source, parser_line_starts]
     jet_sema.[SemaRegistrationImportEdge, SemaMarkerModuleResolution, SemaMarkerModuleBinding, sema_marker_module_target_in_scope, sema_marker_module_resolve_items, sema_marker_module_declarations, sema_marker_module_declaration_by_span, sema_marker_module_bind_program]
@@ -199,7 +199,7 @@ jet_driver_marker_group_dependency_order: fn(identity: ModuleID, indices: [U32:I
 // whole, and re-parsed when it applies one. Traced as `load.marker_groups.relex`
 // (items: the bytes lexed) and `load.marker_groups.reparse` (items: the
 // module's items), one span per module.
-jet_driver_expand_imported_marker_groups: fn(compilation_names: ^NameTable, modules: ^[JetDriverLoadedModule], edges: ^[SemaRegistrationImportEdge], units: [JetDriverSourceUnit], source_files: [SourceFile], diagnostics: ^[Diagnostic], trace_sink: CompilerTraceSink?) -> Bool {
+jet_driver_expand_imported_marker_groups: fn(compilation_names: ^NameTable, modules: ^[JetDriverLoadedModule], edges: ^[SemaRegistrationImportEdge], units: [JetDriverSourceUnit], source_files: [SourceFile], root_policies: [[PolicyDeclaration]], core_policy_exemption: Int, diagnostics: ^[Diagnostic], trace_sink: CompilerTraceSink?) -> Bool {
     ^raw: [U32:[JetDriverMarkerGroup]]{}
     loop module_index in 0..<modules.len() {
         // Skip lexing files without group declarations.
@@ -334,9 +334,16 @@ jet_driver_expand_imported_marker_groups: fn(compilation_names: ^NameTable, modu
         if trace_sink == .Val(sink) {
             sink.begin("load.marker_groups.reparse", unit.path, module_index, modules.len())
         }
-        parsed: ast_merge_late_names(^compilation_names, parse_lexed_with_source(lexed, source_bytes, parser_line_starts(source_bytes)))
+        ^parsed: ast_merge_late_names(^compilation_names, parse_lexed_with_source(lexed, source_bytes, parser_line_starts(source_bytes)))
         if trace_sink == .Val(sink) {
             sink.end("load.marker_groups.reparse", parsed.program.items.len())
+        }
+        // Replay replaces the parsed program, including its lexical policies.
+        // Resolve the new declarations against the same package ladder and
+        // source as the initial parse, before reconciling their reports.
+        if !jet_driver_unit_is_embedded(unit) && modules[module_index].source_unit_index != core_policy_exemption && !jet_driver_has_errors(parsed.diagnostics) {
+            package_policy: root_policies[jet_driver_unit_policy_row(root_policies, unit.root_index)]
+            ^_: jet_driver_load_policy(^parsed.program, package_policy, unit.path, ^parsed.diagnostics)
         }
         // Replay replaces initial local-group reports one-for-one; distinct
         // repeats at the same authored span must remain distinct diagnostics.

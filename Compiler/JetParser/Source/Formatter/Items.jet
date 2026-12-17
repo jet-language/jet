@@ -32,7 +32,6 @@ use {
         ImplDef,
         ImportDecl,
         Item,
-        MARKER_COMMUTATIVE,
         MARKER_FX,
         MARKER_GUEST_IMPORT,
         MARKER_INLINE,
@@ -989,9 +988,9 @@ jfmt_fmt_extern_fn: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, ef: Extern
 }
 
 jfmt_fmt_test: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, t: TestDef) {
-    // A property test's `#Pre(condition, message)` lines head it.
+    // A property test's `#Requires(condition, message)` lines head it.
     loop clause in t.pre {
-        jfmt_write(^f, "#Pre(")
+        jfmt_write(^f, "#Requires(")
         jfmt_fmt_expr(tables, own, ^f, clause.cond, JFMT_PREC_OR_FALLBACK)
         jfmt_write(^f, ", ")
         jfmt_fmt_expr(tables, own, ^f, clause.message_expr, JFMT_PREC_OR_FALLBACK)
@@ -1324,10 +1323,9 @@ jfmt_fmt_trait_impl_block: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, blo
     // belong before `impl`, not inside the braces where the first method's
     // `emit_leading` would otherwise flush them.
     jfmt_emit_leading(^f, block.trait_span.start)
-    jfmt_fmt_above_markers(tables, own, ^f, block.markers)
-    jfmt_write(^f, "impl ")
+    jfmt_fmt_impl_prefix(tables, own, ^f, block.markers, block.trait_span.start)
     jfmt_write(^f, jfmt_name(f, block.trait_name))
-    jfmt_fmt_operator_head(^f, block.operator_rhs, block.operator_marker, block.markers)
+    jfmt_fmt_impl_tail(tables, own, ^f, block.operator_rhs, block.markers, block.trait_span.start)
     // `impl Trait using field` — delegation, no body.
     if block.delegation_field != name_empty() {
         jfmt_write(^f, " using ")
@@ -1344,23 +1342,25 @@ jfmt_fmt_trait_impl_block: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, blo
     jfmt_end_block(^f)
 }
 
-// The rest of an operator impl head: `(Rhs)` when the right-hand type isn't
-// `Self`, then `#Commutative` unless the impl's markers already write it.
-jfmt_fmt_operator_head: fn(f: ^JetFmt, rhs: Type?, marker: OperatorMarker?, markers: [Marker]) {
+// Impl markers are stored in source order: prefix, header suffix, body.
+jfmt_fmt_impl_prefix: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, markers: [Marker], name_start: Int) {
+    ^count: 0
+    loop count < markers.len() && markers[count].span.start < name_start { count += 1 }
+    if count > 0 { jfmt_fmt_marker_group(tables, own, ^f, markers.slice(0, count), "#", true) }
+    jfmt_write(^f, "impl ")
+}
+
+jfmt_fmt_impl_tail: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, rhs: Type?, markers: [Marker], name_start: Int) {
     if rhs == .Val(ty) {
         jfmt_write(^f, "(")
         jfmt_fmt_type(^f, ty)
         jfmt_write(^f, ")")
     }
-    if marker == None {
-        return
+    loop marker in markers {
+        if marker.inside || marker.span.start < name_start { skip }
+        jfmt_write(^f, " #")
+        jfmt_fmt_marker(tables, own, ^f, marker)
     }
-    loop written in markers {
-        if ast_name_is(f.names, written.name, MARKER_COMMUTATIVE) {
-            return
-        }
-    }
-    jfmt_write(^f, " #Commutative")
 }
 
 // Emit an `impl` body in authored order. `Name: Concrete` rows, `name: value`
@@ -2491,8 +2491,7 @@ jfmt_is_direct_child_path: fn(path: String, prefix: String) -> Bool {
 }
 
 jfmt_fmt_impl: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, i: ImplDef) {
-    jfmt_fmt_above_markers(tables, own, ^f, i.markers)
-    jfmt_write(^f, "impl ")
+    jfmt_fmt_impl_prefix(tables, own, ^f, i.markers, i.type_span.start)
     jfmt_write(^f, jfmt_name(f, i.type_name))
     type_source: jfmt_source_list_span_after(f, i.type_span.end, JFMT_DELIM_ANGLE)
     jfmt_fmt_type_params(^f, i.type_params, type_source)
@@ -2500,7 +2499,7 @@ jfmt_fmt_impl: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, i: ImplDef) {
         jfmt_write(^f, ".")
         jfmt_write(^f, jfmt_name(f, i.trait_name))
     }
-    jfmt_fmt_operator_head(^f, i.operator_rhs, i.operator_marker, i.markers)
+    jfmt_fmt_impl_tail(tables, own, ^f, i.operator_rhs, i.markers, i.type_span.start)
     // S62: `impl Type.Trait using field` — delegation, no body.
     if i.delegation_field != name_empty() {
         jfmt_write(^f, " using ")

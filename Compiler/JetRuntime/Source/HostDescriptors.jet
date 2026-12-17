@@ -49,14 +49,14 @@ HostDescriptorPin: struct {
 // +24 generation, +32 active pin count.
 ^host_descriptor_table: I64{0}
 
-// runtime-init: 20 when host_descriptor_table
-#Export(c) jet_rt_descriptor_table_init: fn() {
+#[Export(c), Startup(20, if_linked: [host_descriptor_table])]
+priv jet_rt_descriptor_table_init: fn() {
     if (host_descriptor_table != I64{0}) {
         return
     }
     table: jet_rt_alloc(I64{40}, I64{8})
     thread_zero(table, I64{40})
-    #Raw("runtime-init runs before any other thread exists") { host_descriptor_table = table }
+    host_descriptor_table = table
 }
 
 host_descriptor_entry_at: fn(index: I64) -> I64 {
@@ -77,7 +77,7 @@ host_descriptor_find: fn(token: I64) -> I64 {
 
 // Files `descriptor` (and its mapping) and returns its token, or -1 when the
 // table cannot grow; the caller then still owns `descriptor`.
-#Post(result > I64{0} || result == I64{-1}, "descriptor token must be positive or -1")
+#Ensures(result > I64{0} || result == I64{-1}, "descriptor token must be positive or -1")
 host_descriptor_insert: fn(descriptor: I64, address: I64, size: I64) -> I64 {
     sync_mutex_lock(host_descriptor_table)
     issued: net_word(host_descriptor_table, I64{24})
@@ -115,6 +115,12 @@ host_descriptor_insert: fn(descriptor: I64, address: I64, size: I64) -> I64 {
     net_put(entry, I64{16}, size)
     net_put(entry, I64{24}, generation)
     net_put(entry, I64{32}, I64{0})
+    // Publish the checked-mode ownership record before another thread
+    // can pin the token. Never acquire the descriptor lock from the ledger.
+    if (leaf_ledger_live != I64{0}) {
+        jet_rt_leaf_ledger_record_open(descriptor, I64{1})
+        if (address != I64{0}) { jet_rt_leaf_ledger_record_map(address, size, I64{1}) }
+    }
     sync_mutex_unlock(host_descriptor_table)
     (generation << HOST_DESCRIPTOR_INDEX_BITS) | index
 }
@@ -139,6 +145,7 @@ host_descriptor_pin: fn(token: I64) -> HostDescriptorPin {
         size: net_word(entry, I64{16}),
     }
     sync_mutex_unlock(host_descriptor_table)
+    if (leaf_ledger_live != I64{0}) { jet_rt_leaf_ledger_check_use(pin.descriptor) }
     pin
 }
 
@@ -199,6 +206,12 @@ host_descriptor_release: fn(token: I64) {
         net_put(final_entry, I64{16}, I64{0})
     }
     sync_mutex_unlock(host_descriptor_table)
+    // Pins have drained. Retire before Linux can recycle the same fd or
+    // address on a different thread, never after close or munmap.
+    if (leaf_ledger_live != I64{0} && descriptor >= I64{0}) {
+        if (address != I64{0}) { jet_rt_leaf_ledger_check_unmap(address, size) }
+        jet_rt_leaf_ledger_record_close(descriptor, I64{0})
+    }
     if (address != I64{0}) {
         // Every pin drained before release proceeded; no token or thread
         // reaches this mapping now.
@@ -580,6 +593,9 @@ host_shared_pin_span: fn(token: I64, offset: I64, count: I64) -> HostDescriptorP
     pin: host_descriptor_pin(token)
     if (pin.index < I64{0}) { return pin }
     if (pin.address != I64{0} && offset >= I64{0} && count >= I64{0} && offset <= pin.size && count <= pin.size - offset) {
+        if (leaf_ledger_live != I64{0}) {
+            jet_rt_leaf_ledger_check_shared_write(pin.address, offset, count)
+        }
         return HostDescriptorPin{index: pin.index, descriptor: pin.descriptor, address: wrapping(pin.address + offset), size: pin.size}
     }
     host_descriptor_unpin(pin.index)

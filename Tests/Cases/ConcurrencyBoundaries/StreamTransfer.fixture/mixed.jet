@@ -1,0 +1,23 @@
+safe: fn() -> Stream<Int> { emit(1) }
+
+local_numbers: fn(visits: ^^Cell<Int>) -> Stream<Int> {
+    emit(visits.guard_read().value)
+}
+
+relay: fn(source: ^^Stream<Int>) -> Stream<Int> {
+    loop n in source { emit(n) }
+}
+
+consume: fn<T>(sources: ^^[Stream<T>]) {
+    loop src in sources.move() {
+        worker: #Task ^^src { loop _ in src { break } }
+        worker.join() !! panic("worker failed")
+    }
+}
+
+forward: fn<U>(sources: ^^[Stream<U>]) { consume(sources) }
+
+run: fn() {
+    sources: [Stream<Int>]{safe(), relay(local_numbers(Cell.new(2))), safe()}
+    forward(sources)
+}

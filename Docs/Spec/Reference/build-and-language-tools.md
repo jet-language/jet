@@ -172,7 +172,7 @@ state around the check are still E0517. Examples:
 [`Tests/UI/deep_check_break`](../../../Tests/UI/deep_check_break.jet),
 [`Tests/UI/deep_check_try`](../../../Tests/UI/deep_check_try.jet).
 
-An `#Off` body, a `#run { … }` block, and a `#Pre` or `#Post` condition are
+An `#Off` body, a `#run { … }` block, and a `#Requires` or `#Ensures` condition are
 sealed the same way: an `#Off` body is in some builds and not others, a `#run`
 block runs while building, and a contract condition is a claim checked around
 a call, so a `return`, a `break` or `skip` steering a loop outside the body,

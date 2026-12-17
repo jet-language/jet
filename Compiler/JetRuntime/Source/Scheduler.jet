@@ -1264,12 +1264,13 @@ scheduler_yield_policy: fn(wait_kind: I64, slot: I64, timeout_ns: I64, deadline:
     jet_scheduler_native_propagate()
 }
 
-// Scheduler296: lock0 FIFOhead8/tail16 idleHead24 watch32 live40 parked48
+// Scheduler328: lock0 FIFOhead8/tail16 idleHead24 watch32 live40 parked48
 // fibers56 pooled64 pool72 completionLo80/Hi88 nextTask96 timerRoot104
 // poolSize112 idle120 carriers128 fiberTimers136 stop144 started152
 // woken160 readyHead168 readyTail176 stackBytes184 gsMode192 fiberSpace200
 // blocked208 monitorArmed216 monitor224 sizedPools232 liveLock240
-// liveTasks248 queued256 waitLock264 spare272 settled280 rings288.
+// liveTasks248 queued256 waitLock264 spare272 settled280 rings288
+// armed controls (count296 capacity304 data312), channel ledger escape320.
 // waitLock is the mutex under which tasks arm and disarm waits and deliver
 // deadlocks (WaitCycle.jet).
 // liveTasks heads the list of every task state not yet freed, under its own
@@ -1359,7 +1360,7 @@ scheduler_yield_policy: fn(wait_kind: I64, slot: I64, timeout_ns: I64, deadline:
 // starting, -2: its start was refused, and the pool goes on without it).
 ^scheduler_root: I64{0}
 
-SCHEDULER_ROOT_BYTES: I64{296}
+SCHEDULER_ROOT_BYTES: I64{328}
 
 SCHEDULER_CONTROL_BYTES: I64{272}
 
@@ -1397,14 +1398,16 @@ SCHEDULER_MONITOR_TICK_NS: I64{10000000}
 
 SCHEDULER_STAT_BYTES: I64{512}
 
-// runtime-init: 3 when scheduler_root
-#Export(c) jet_rt_scheduler_init: fn() {
+#[Export(c), Startup(3, if_linked: [scheduler_root])]
+priv jet_rt_scheduler_init: fn() {
     if (scheduler_root != I64{0}) {
         return
     }
+    startup_claim(I64{0})
     root: jet_rt_alloc(SCHEDULER_ROOT_BYTES, I64{8})
-    #Raw("runtime-init runs before any other thread exists") { scheduler_root = root }
-    thread_zero(scheduler_root, SCHEDULER_ROOT_BYTES)
+    thread_zero(root, SCHEDULER_ROOT_BYTES)
+    scheduler_root = root
+    startup_release()
 }
 
 // The initialized root without starting the pool. Only scheduler_submit (via
@@ -2123,7 +2126,7 @@ scheduler_pop_any: fn(root: I64, record: I64) -> I64 {
 
 // A job just taken off the run queue or a ring counts in live before it
 // leaves queued, so no reader that loads queued, then live, finds both zero
-// meanwhile (Scheduler296).
+// meanwhile (Scheduler328).
 scheduler_job_taken: fn(root: I64) {
     ^_: sync_add(wrapping(root + I64{40}), I64{1})
     ^_: sync_add(wrapping(root + I64{256}), I64{-1})

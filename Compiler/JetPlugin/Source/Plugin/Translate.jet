@@ -15,6 +15,7 @@ use {
         IRModule,
         IROp,
         IRSlotKind,
+        IR_OVERFLOW_GUARDED_DIV,
         IR_OVERFLOW_WRAP,
         ir_args,
         ir_depth,
@@ -501,16 +502,23 @@ PlugCx: struct {
     // of flat memory `memory`.
     address: fn(^self, memory: Int, address: Int, offset: Int, width: Int) -> Int {
         start: self.zext(address)
-        displacement: self.word(offset)
-        effective: self.op2(IROp.Add, self.rows.word, start, displacement)
+        ^effective: start
+        if offset != 0 {
+            displacement: self.word(offset)
+            effective = self.op2(IROp.Add, self.rows.word, start, displacement)
+        }
         size: self.word(width)
         end: self.op2(IROp.Add, self.rows.word, effective, size)
         memories: self.load(self.rows.word, self.inst, PLUG_INST_MEMORIES)
         limit: self.load(self.rows.word, memories, memory * 24 + 8)
         outside: self.cmp(IROp.Gt, end, limit)
         self.guard(outside, PLUG_TRAP_MEMORY)
+        // The verifier cannot infer a register bound from the preceding
+        // branch. Keep the sum wide for the trap (memory32 offsets must
+        // not wrap), then expose its proven low 32 bits to the verifier.
+        index: if offset == 0 { start } else { self.zext(effective) }
         base: self.load(self.rows.word, memories, memory * 24)
-        self.op2(IROp.Add, self.rows.word, base, effective)
+        self.op2(IROp.Add, self.rows.word, base, index)
     }
 
     // A branch to the label `depth` blocks out, carrying its values.
@@ -1026,15 +1034,18 @@ plug_int_arith: fn(cx: ^PlugCx, index: Int, wide: Bool) {
                 cx.guard(overflows, PLUG_TRAP_OVERFLOW)
                 ir_end(^cx.f, 0)
             }
+            // These guards return through jet_plugin_trap. Do not link a
+            // second, host-stopping numeric failure path into guest code.
             op: if index <= 7 { IROp.Div } else { IROp.Rem }
-            if {
-                index % 2 == 0 -> { result = cx.op2(op, row, left, right) }
-                else -> {
-                    ul: cx.unsigned(left, wide)
-                    ur: cx.unsigned(right, wide)
-                    quotient: cx.op2(op, urow, ul, ur)
-                    result = cx.signed(quotient, wide)
-                }
+            if index % 2 == 0 {
+                result = cx.temp(row)
+                cx.emit(op, result, left, right, IR_OVERFLOW_GUARDED_DIV)
+            } else {
+                ul: cx.unsigned(left, wide)
+                ur: cx.unsigned(right, wide)
+                quotient: cx.temp(urow)
+                cx.emit(op, quotient, ul, ur, IR_OVERFLOW_GUARDED_DIV)
+                result = cx.signed(quotient, wide)
             }
         }
         else -> {

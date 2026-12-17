@@ -842,7 +842,10 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
     sema_failure_union_drop_settled(^modules, unions.settled)
     sema_ownership_drop_unwritten_marks_of_values(final_graph, ^modules)
     loop module_result in modules {
-        loop diagnostic in module_result.diagnostics { diagnostics.push(diagnostic) }
+        // Busy-wait candidates still need the callee's solved effect row.
+        loop diagnostic in module_result.diagnostics {
+            if diagnostic.code != "L0207" { diagnostics.push(diagnostic) }
+        }
         if !module_result.complete { complete = false }
     }
     // The C-safe export law reads the solved carriers: an `#Export(c)` that
@@ -991,6 +994,12 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
     }
     final_graph.symbols = effects.symbols.move()
     core_seal: if final_graph.core_seal { sema_core_seal_lines(final_graph, seal_failure, effects.core_seal) } else { [String]{} }
+    // Publish only candidates left by sema_effect_check_wait_under_lock.
+    loop module_result in modules {
+        loop diagnostic in module_result.diagnostics {
+            if diagnostic.code == "L0207" { diagnostics.push(diagnostic) }
+        }
+    }
     loop diagnostic in effects.diagnostics { diagnostics.push(diagnostic) }
     if !effects.complete { complete = false }
     // What each instance answers on its own: the TypeInfo record of each

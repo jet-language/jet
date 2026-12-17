@@ -1295,7 +1295,7 @@ The rules a type publishes are these values too: each `#Check` rule, then
 one `Range` rule per `Int(lo..hi)` field, each a `PredicateInfo` that
 carries the rule, where it is written, the key path a failure is reported
 at and its message; `T.reflect().predicates()` lists them. A function's
-checked `#Pre` and `#Post` clauses are published the same way. Every
+checked `#Requires` and `#Ensures` clauses are published the same way. Every
 reader reads that one value. The prover and `jet prove --lens solver` take
 a type's integer rules as facts about its fields. The generated `validate`
 and every decode report a failure at its key path, which

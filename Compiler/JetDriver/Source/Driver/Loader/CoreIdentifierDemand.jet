@@ -165,6 +165,11 @@ JET_DRIVER_PRELUDE_FAILURE_METHODS: #run jet_driver_prelude_failure_methods()
 
 JET_DRIVER_PRELUDE_FAILURE_STATICS: #run jet_driver_prelude_failure_statics()
 
+// These calls resolve to Core cursor constructors rather than a
+// CoreSource method row. Transitive Core reach uses the same spellings.
+JET_DRIVER_ITER_METHODS: [String]{"take", "skip", "step_by", "indexed", "sum", "product", "average"}
+JET_DRIVER_ITER_CALLS: [String]{"zip", "zip_short", "zip_pad"}
+
 jet_driver_prelude_failure_methods: fn() -> [Int] {
     ^rows: [Int]{}
     loop (at, row) in BUILTIN_METHOD_ROWS {
@@ -525,6 +530,8 @@ jet_driver_collect_core_identifier_demand: fn(tokens: [Token], tables: TokenTabl
 // a chunked lex: a run's look-back and look-ahead of one token stay inside
 // it, since a run begins with a terminator and ends with a `}`).
 jet_driver_collect_core_identifier_demand_ids: fn(tokens: [Token], tables: TokenTables, names: JetDriverCoreDemandNames, from: Int, to: Int, demand: ^JetDriverCoreIdentifierDemand, collect_bare: Bool) {
+    iter_calls: [loop word in JET_DRIVER_ITER_CALLS { jet_driver_core_demand_name(tables, word) }]
+    iter_methods: [loop word in JET_DRIVER_ITER_METHODS { jet_driver_core_demand_name(tables, word) }]
     ^bracket_depth: 0
     loop index in from..<to {
         tok_kind: tokens[index].kind
@@ -599,6 +606,26 @@ jet_driver_collect_core_identifier_demand_ids: fn(tokens: [Token], tables: Token
             }
             if name == names.matrix_name && index + 1 < to && tokens[index + 1].kind == TOKEN_LT && !demand.source_modules.contains("core.compute") {
                 demand.source_modules.push("core.compute")
+            }
+            if name >= 0 && iter_methods.contains(name) && !demand.source_modules.contains("core.collections.iter") {
+                ^previous: index - 1
+                loop previous >= from && (tokens[previous].kind == TOKEN_LINE_COMMENT || tokens[previous].kind == TOKEN_BLOCK_COMMENT) {
+                    previous -= 1
+                }
+                if previous >= from && (tokens[previous].kind == TOKEN_DOT || tokens[previous].kind == TOKEN_QUESTION_DOT) {
+                    demand.source_modules.push("core.collections.iter")
+                }
+            }
+            // Both free calls and methods compose the same Core cursors.
+            if name >= 0 && iter_calls.contains(name) && !demand.source_modules.contains("core.collections.iter") {
+                // Match the parser's next non-trivia token, within this run.
+                ^open: index + 1
+                loop open < to && (tokens[open].kind == TOKEN_LINE_COMMENT || tokens[open].kind == TOKEN_BLOCK_COMMENT) {
+                    open += 1
+                }
+                if open < to && tokens[open].kind == TOKEN_LPAREN {
+                    demand.source_modules.push("core.collections.iter")
+                }
             }
             if name == names.channel_name && (index == from || tokens[index - 1].kind != TOKEN_DOT) && index + 1 < to && (tokens[index + 1].kind == TOKEN_LT || tokens[index + 1].kind == TOKEN_LPAREN) && !demand.source_modules.contains("core.tasks") {
                 demand.source_modules.push("core.tasks")

@@ -1,0 +1,39 @@
+Trace: struct {
+    left: Int,
+    right: Int,
+    rows: Int,
+}
+
+trace: fn() -> Shared<Trace> { Shared{Trace{left: 0, right: 0, rows: 0}} }
+
+// Leave unread owned inputs on both sides. A right stop also strands the
+// mapped left String, and a late stop leaves one collected String.
+pull: fn(padded: Bool, stop_left: Bool, at: Int, seen: Shared<Trace>) -> Int {
+    left: [String]{"left-{at}-1", "left-{at}-2", "left-{at}-3"}.lazy().map(fn(value: String) -> String {
+        seen.left += 1
+        if stop_left && seen.left == at {
+            assert_eq(seen.rows, at - 1)
+            panic("left column stopped")
+        }
+        "mapped {value}"
+    })
+    right: [String]{"right-{at}-1", "right-{at}-2", "right-{at}-3"}.lazy().map(fn(value: String) -> String {
+        seen.right += 1
+        if !stop_left && seen.right == at {
+            assert_eq(seen.rows, at - 1)
+            panic("right column stopped")
+        }
+        "mapped {value}"
+    })
+    rows: if padded {
+        zip_pad(left, right, fills: {a: "left-fill-{at}", b: "right-fill-{at}"})
+    } else {
+        zip(left, right)
+    }
+    rows.map(fn(row: {a: String, b: String}) -> String {
+        seen.rows += 1
+        assert_eq(row.a, "mapped left-{at}-1")
+        assert_eq(row.b, "mapped right-{at}-1")
+        "{row.a} {row.b}"
+    }).to_list().len()
+}

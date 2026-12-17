@@ -2,9 +2,9 @@
 //
 // Three kinds of claim become obligations (proof-replay-decisions.md "Solver
 // proof boundary"): a fixed-list index sema proved in range
-// (`fixed_index_bounds`, FnBody.index_proofs), a callee's `#Pre` at a call
+// (`fixed_index_bounds`, FnBody.index_proofs), a callee's `#Requires` at a call
 // sema pinned (`call_precondition`, the call's InlineBlock of argument pins
-// and Contract rows), and a function's `#Post` at its return
+// and Contract rows), and a function's `#Ensures` at its return
 // (`function_postcondition`, the body's ContractScope, with FnBody.pre as
 // assumptions). Only straight-line affine integer facts translate. A claim
 // that reads anything else is an `unsupported_formula` obligation, never
@@ -20,7 +20,7 @@ use {
 // One obligation: its kind, the function it is in (and a call's callee), the
 // span its evidence names, the claim's source text (E2950 quotes it), and the
 // formula, or the reason and plain detail why it has none. `pre` when the
-// assumptions hold a `#Pre`.
+// assumptions hold a `#Requires`.
 JetCLISolverObligation: struct {
     kind: String,
     function: String,
@@ -57,7 +57,7 @@ JetCLISolverScope: struct {
 
 // What a call obligation names its callee by: the run's declaration table
 // with the symbol table its keys are rows of, and each checked function's
-// name, published `#Pre`/`#Post` predicates, and parameter names by key.
+// name, published `#Requires`/`#Ensures` predicates, and parameter names by key.
 // `types`: each struct or distinct type with published rules, by its key and,
 // where no other type shares it, its name.
 JetCLISolverCallees: struct {
@@ -314,7 +314,7 @@ jet_cli_solver_predicate_node: fn(expr: predicate.PredicateExpr, index: Int, sco
     }
 }
 
-// Translates a published `TPredicateRule` (`#Pre` or `#Post`) through
+// Translates a published `TPredicateRule` (`#Requires` or `#Ensures`) through
 // core.predicate (`linear_rule` / `PredicateExpr`) into a solver formula.
 jet_cli_solver_rule_bool: fn(rule: TPredicateRule, scope: JetCLISolverScope) -> JetCLISolverBool JetCLISolverUnknown! {
     expr: jet_cli_solver_predicate_normalize(sema_predicate_info(rule).expr)
@@ -445,7 +445,7 @@ jet_cli_solver_bound_facts: fn(name: String, bounds: JetCLISolverBounds, facts: 
 // The function's integer parameters with their type bounds (including
 // `distinct` types via `TTypeDef.predicates`), then what each struct
 // parameter's published rules say of its Int fields
-// (jet_cli_solver_field_facts), then its `#Pre` clauses (from
+// (jet_cli_solver_field_facts), then its `#Requires` clauses (from
 // `FnBody.predicates` through core.predicate): what every obligation inside
 // it may assume.
 jet_cli_solver_entry: fn(interner: Interner, function: FnBody, types: [String:TTypeDef], scope: ^JetCLISolverScope, facts: ^[JetCLISolverBool]) -> Bool JetCLISolverUnknown! {
@@ -476,7 +476,7 @@ jet_cli_solver_entry: fn(interner: Interner, function: FnBody, types: [String:TT
                 skip
             }
         }
-        condition: jet_cli_solver_bool_of(interner, types, function.tree, contract.condition, scope) !! return Err(jet_cli_solver_unsupported("a #Pre the solver can't read ({err.detail})"))
+        condition: jet_cli_solver_bool_of(interner, types, function.tree, contract.condition, scope) !! return Err(jet_cli_solver_unsupported("a #Requires the solver can't read ({err.detail})"))
         facts.push(condition)
     }
     Ok(true)
@@ -600,7 +600,7 @@ jet_cli_solver_index_formula: fn(proof: TIndexProof) -> JetCLISolverFormula JetC
 
 // --- function_postcondition --------------------------------------------------
 
-// One obligation per `#Post` clause, at the clause: the parameters, `#Pre`
+// One obligation per `#Ensures` clause, at the clause: the parameters, `#Requires`
 // and the body's affine immutable `let`s are assumed, `result` is the one
 // value the body returns, and the clause (from `FnBody.predicates` through
 // core.predicate) is the claim.
@@ -682,7 +682,7 @@ jet_cli_solver_post_formula: fn(interner: Interner, function: FnBody, types: [St
 
 // The node a return hands to `result`: the value itself, or a fallible
 // body's `Ok` payload, or an optional body's present value. A return of
-// `Err` or `None` doesn't check the `#Post`, so it has no formula here.
+// `Err` or `None` doesn't check the `#Ensures`, so it has no formula here.
 jet_cli_solver_returned: fn(tree: BodyTree, id: Int, result: TContractResult) -> Int JetCLISolverUnknown! {
     if result.mode == .Direct { return Ok(id) }
     node: body_node(tree, id)
@@ -697,7 +697,7 @@ jet_cli_solver_returned: fn(tree: BodyTree, id: Int, result: TContractResult) ->
 
 // --- call_precondition -------------------------------------------------------
 
-// Whether InlineBlock `body` is a call sema pinned for its callee's `#Pre`:
+// Whether InlineBlock `body` is a call sema pinned for its callee's `#Requires`:
 // argument `let`s, then Contract rows, then the call.
 jet_cli_solver_pin_block: fn(tree: BodyTree, body: [Int]) -> Bool {
     loop id in body {
@@ -787,9 +787,9 @@ jet_cli_solver_scan: fn(tree: BodyTree, id: Int, found: ^[Int]) {
     }
 }
 
-// One obligation per `#Pre` row of each pinned call. A call reached by the
-// function's leading straight-line statements assumes the parameters, `#Pre`,
-// the `let`s before it and the `#Pre` claims of the calls before it (a call
+// One obligation per `#Requires` row of each pinned call. A call reached by the
+// function's leading straight-line statements assumes the parameters, `#Requires`,
+// the `let`s before it and the `#Requires` claims of the calls before it (a call
 // whose claim fails stops there). Any other pinned call is unsupported.
 jet_cli_solver_call_obligations: fn(function: FnBody, source: String, callees: JetCLISolverCallees, out: ^[JetCLISolverObligation]) {
     tree: function.tree

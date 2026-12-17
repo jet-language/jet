@@ -1050,13 +1050,16 @@ sema_shared_access_without_parens_name: fn(ast_names: NameTable, tables: ASTTabl
 
 // Whether an effect row explicitly covers the `Time.Wait` leaf.
 sema_shared_access_effects_cover_wait: fn(entries: [EffectRowEntry]?) -> Bool {
+    ^waits: false
     rows: entries.copy() ?? return false
     loop entry in rows {
-        if !entry.name.starts_with("!") && effect_scope_covers(entry.name, "Time.Wait") {
-            return true
+        if entry.name.starts_with("!") {
+            if effect_scope_covers(entry.name.slice(1, entry.name.len()), "Time.Wait") { return false }
+        } else if effect_scope_covers(entry.name, "Time.Wait") {
+            waits = true
         }
     }
-    false
+    waits
 }
 
 // Whether a resolved callable symbol or function signature declares `Time.Wait`.
@@ -1116,19 +1119,6 @@ sema_shared_access_receiver_method_may_wait: fn(type_table: Interner, type_delta
     if sema_shared_access_effects_cover_wait(Val(sema_shared_access_effect_row(type_table, type_delta, receiver_ty, method, Span{start: 0, end: 0}))) {
         return true
     }
-    handle_name: if types_view(type_table, type_delta, receiver_ty) == {
-        .Apply(name, _) -> name
-        .Named(name) -> name
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
-    }
-    if handle_name != "" {
-        if (handle_name == "Receiver" && method == "receive") || (handle_name == "Sender" && method == "send") || (handle_name == "Task" && method == "join") || (handle_name == "SharedGuard" && method == "wait") {
-            return true
-        }
-        if (handle_name == "File" || handle_name == "FileReader") && (method == "read" || method == "read_line" || method == "read_all" || method == "read_bytes" || method == "read_exact") {
-            return true
-        }
-    }
     caller: sema_scope_caller_row(environment, program.registration_graph)
     if sema_type_resolve_nominal_row_at(^type_delta, program.registration_graph, receiver_ty, caller) == .Val(nominal_row) {
         return sema_shared_access_nominal_row_method_may_wait(program.registration_graph, caller, nominal_row, method)
@@ -1150,7 +1140,6 @@ sema_shared_access_call_may_wait: fn(type_table: Interner, type_delta: ^[Interne
                 sig: if binding.symbol.ty == .Val(syntax) { types_intern_syntax(type_table, ^type_delta, syntax) } else { type_none() }
                 return sema_shared_access_symbol_may_wait(type_table, type_delta, program, environment, binding.symbol.id, sig)
             }
-            if name == "read_line" { return true }
             if sema_type_graph_lookup_symbol_at(^type_delta, graph, caller, name) == .Val(resolved) {
                 return sema_shared_access_symbol_may_wait(type_table, type_delta, program, environment, sema_resolved_id(graph, resolved), type_none())
             }

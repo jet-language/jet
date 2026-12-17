@@ -40,6 +40,13 @@ use jet_foundation.[
     RuleSite,
     Span,
     StmtNode,
+    name_empty,
+    ast_view_owned,
+    ast_over_stmt_marked,
+    TContractKind,
+    MARKER_POST,
+    MARKER_PRE,
+    ContractClause,
     Symbol,
     SymbolID,
     SymbolKind,
@@ -285,6 +292,43 @@ sema_stmt_check_unsafe_core: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     line: source_line ?? 0
     gate: TUnsafeGate{file: source_file, line: line, reason: reason.copy() ?? "", enabled: true, fenced: false}
     SemaUnsafeBlockResult{gate: gate, stmts: nested.stmts.move(), tail: nested.tail.move(), complete: true}
+}
+
+// The parser normalizes the two arguments, but preserves the lexical
+// order of the markers. Resolve the claims outside the unsafe depth.
+sema_stmt_check_raw_contracts: fn(type_delta: ^[InternerDelta], tables: ASTTables, statement: StmtNode, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, output: ^[TStmt]) -> Bool {
+    ^pre: [ContractClause]{}
+    ^post: [ContractClause]{}
+    ^current: statement
+    loop {
+        view: ast_over_stmt_marked(tables, check.tables_own, current)
+        if view.kind == .Switched(marker) {
+            if view.body.len() != 1 || marker.args.len() != 2 { return false }
+            if marker.args[0] == .Expr(condition) && marker.args[1] == .Expr(message) {
+                clause: ContractClause{cond: condition, message_expr: message, message_span: ast_over_expr_span(tables, check.tables_own, message), span: marker.span, required: false}
+                name: sema_name_text(program, check.context, marker.name)
+                if name == MARKER_PRE { pre.push(clause) } else if name == MARKER_POST { post.push(clause) } else { return false }
+            } else { return false }
+            current = view.body[0]
+            skip
+        }
+        if view.kind == .Unsafe(audit, audit_expr) {
+            span: view.span
+            body_stmts: ast_view_owned(view.body)
+            has_audit_expr: audit_expr != None
+            reason: if audit != name_empty() { Val(sema_name_text(program, check.context, audit)) } else if audit_expr == .Val(expr) { sema_marked_literal_string(program.registration_graph.interner.names, tables, check.tables_own, expr) } else { None }
+            entry: sema_contract_block_clauses(^type_delta, tables, pre, TContractKind.Pre, program, environment, ^check)
+            checked: sema_stmt_check_unsafe_core(^type_delta, tables, reason, has_audit_expr, body_stmts, None, true, type_none(), span, return_type, program, environment, ^check, loop_depth, false)
+            exit: sema_contract_block_clauses(^type_delta, tables, post, TContractKind.Post, program, environment, ^check)
+            if checked.complete && entry == .Val(before) && exit == .Val(after) {
+                result: sema_contract_block_result(return_type, check.scopes.contract_mode, span)
+                scope: TStmt.ContractScope{pre: before, body: checked.stmts.move(), post: after, result: result, span: span}
+                output.push(TStmt.UnsafeBlock{gate: checked.gate.move(), body: [TStmt]{scope}, span: span})
+                return true
+            }
+        }
+        return false
+    }
 }
 
 // Shared `#Policy(...)` / `#Runtime(...)` checker for statement blocks, value

@@ -31,6 +31,14 @@ leaf_fault_slot_ensure: fn() -> I64 {
     slot
 }
 
+// The ledger and the fault schedule share the host wrappers' fast-path word.
+// Schedule changes also occur after initialization; this word is not frozen.
+leaf_check_arm: fn(bit: I64) {
+    #Raw("the process check controller sets its bit without clearing the other check") {
+        leaf_check_armed = leaf_check_armed | bit
+    }
+}
+
 // Arms the process-wide leaf fault schedule for integer `inject_id`
 // (`OS_LEAF_INJECT_*`), injecting positive `errno` (returned as `-errno`) on
 // the `fail_nth`-th matching call (`fail_nth < 0` faults every call).
@@ -42,9 +50,7 @@ leaf_fault_slot_ensure: fn() -> I64 {
     sync_store(wrapping(slot + I64{24}), flags)
     sync_store(wrapping(slot + I64{32}), I64{0})
     sync_store(wrapping(slot + I64{40}), I64{0})
-    #Raw("arming leaf fault injection flips the single process-wide arm word") {
-        leaf_check_armed = leaf_check_armed | I64{2}
-    }
+    leaf_check_arm(I64{2})
 }
 
 #Export(c) jet_rt_leaf_fault_clear: fn() {
@@ -71,9 +77,10 @@ leaf_fault_slot_ensure: fn() -> I64 {
     I64{0}
 }
 
-// Parse one unsigned decimal integer from `bytes[at..<end]`; writes next index
-// at `out_next`. Returns -1 when empty or malformed.
+// Parse a signed decimal field, excluding I64.min. On error leave an
+// invalid cursor: -1 is a valid schedule (fault every matching call).
 priv leaf_parse_dec: fn(bytes: I64, at: I64, end: I64, out_next: I64) -> I64 {
+    sync_store(out_next, I64{-1})
     ^pos: at
     ^neg: false
     if (pos < end && host_u8_get(bytes, pos) == I64{45}) {
@@ -86,7 +93,9 @@ priv leaf_parse_dec: fn(bytes: I64, at: I64, end: I64, out_next: I64) -> I64 {
     loop pos < end {
         ch: host_u8_get(bytes, pos)
         if (ch < I64{48} || ch > I64{57}) { break }
-        val = wrapping(val * I64{10} + (ch - I64{48}))
+        digit: ch - I64{48}
+        if (val > I64{922337203685477580} || (val == I64{922337203685477580} && digit > I64{7})) { return I64{-1} }
+        val = val * I64{10} + digit
         digits += I64{1}
         pos += I64{1}
     }
@@ -106,31 +115,37 @@ leaf_fault_init_from_env: fn() {
     }
     if (end == I64{0}) { return }
     next_cell: jet_rt_alloc(I64{8}, I64{8})
-    sync_store(next_cell, I64{0})
+    leaf_fault_parse(bytes, end, next_cell)
+    jet_rt_free(next_cell, I64{8}, I64{8})
+}
+
+leaf_fault_parse: fn(bytes: I64, end: I64, next_cell: I64) {
     inject_id: leaf_parse_dec(bytes, I64{0}, end, next_cell)
     p1: sync_load(next_cell)
-    if (inject_id > I64{0} && p1 < end && host_u8_get(bytes, p1) == I64{58}) {
-        errno: leaf_parse_dec(bytes, wrapping(p1 + I64{1}), end, next_cell)
-        p2: sync_load(next_cell)
-        if (errno >= I64{0} && p2 < end && host_u8_get(bytes, p2) == I64{58}) {
-            fail_nth: leaf_parse_dec(bytes, wrapping(p2 + I64{1}), end, next_cell)
-            p3: sync_load(next_cell)
-            ^flags: I64{0}
-            if (p3 < end && host_u8_get(bytes, p3) == I64{58}) {
-                parsed_flags: leaf_parse_dec(bytes, wrapping(p3 + I64{1}), end, next_cell)
-                if (parsed_flags >= I64{0}) { flags = parsed_flags }
-            }
-            if (fail_nth != I64{0}) {
-                jet_rt_leaf_fault_arm(inject_id, errno, fail_nth, flags)
-            }
-        }
+    if (inject_id <= I64{0} || p1 < I64{0} || p1 >= end || host_u8_get(bytes, p1) != I64{58}) { return }
+    errno: leaf_parse_dec(bytes, p1 + I64{1}, end, next_cell)
+    p2: sync_load(next_cell)
+    if (errno < I64{0} || errno > I64{4095} || p2 < I64{0} || p2 >= end || host_u8_get(bytes, p2) != I64{58}) { return }
+    fail_nth: leaf_parse_dec(bytes, p2 + I64{1}, end, next_cell)
+    p3: sync_load(next_cell)
+    if (p3 < I64{0} || fail_nth == I64{0}) { return }
+    ^flags: I64{0}
+    if (p3 < end) {
+        if (host_u8_get(bytes, p3) != I64{58}) { return }
+        flags = leaf_parse_dec(bytes, p3 + I64{1}, end, next_cell)
+        if (sync_load(next_cell) != end) { return }
     }
-    jet_rt_free(next_cell, I64{8}, I64{8})
+    if (flags == LEAF_FAULT_FLAG_MSG_CTRUNC) {
+        if (inject_id != I64{OS_LEAF_INJECT_RECVMSG} || errno != I64{0}) { return }
+    } else {
+        if (flags != I64{0} || errno == I64{0}) { return }
+    }
+    jet_rt_leaf_fault_arm(inject_id, errno, fail_nth, flags)
 }
 
 // Pre-call leaf check on counted `host_sys_*` calls.
 // Returns 0 to proceed with the real syscall, < 0 to inject that `-errno`,
-// or 1 when MSG_CTRUNC should be stamped on recvmsg's msg_flags after the call.
+// or 1 to withhold ancillary buffer capacity from recvmsg before the call.
 leaf_check_before: fn(inject_id: I64) -> I64 {
     if ((leaf_check_armed & I64{2}) == I64{0}) { return I64{0} }
     slot: leaf_fault_slot
@@ -175,3 +190,202 @@ leaf_check_floor: fn(inject_id: I64, result: I64) -> I64 {
     }
     result
 }
+
+// Compiler-read leaf contracts (AuditLeaf.jet); no strings in the runtime.
+// One operand per kernel slot. v = value; n = nonnegative size. r/w/b
+// require live readable/writable/both storage until return, exclusive for
+// writes. Extents are bytes, $i denotes argument i (one-based), *i its
+// initial socklen, k*$i checked multiplication, ? nullable, z through NUL.
+// Require size <= remaining and base <= UINTPTR_MAX-size before forming
+// an end. Zero-length ranges need no access. vm denotes the page-rounded
+// interval; stack includes the child entry and argument. Named extents
+// denote ABI-dependent frames, not scalar byte counts: iov includes all
+// elements and payloads; msg includes the 56-byte header, name, vectors,
+// payloads, ancillary capacity and rights. tid/robust/rseq retain storage
+// through kernel deregistration. Request/option/command/operation frames
+// require the selected ABI including any nested buffers and descriptors.
+// fd = borrowed open description; dir also allows AT_FDCWD or an ignored
+// base, mapped allows -1 or ignored, replace names a destination, index
+// and bound are numbers not loans, consume requires sole ownership.
+// Post: preserve raw kernel bits (including -4095..-1); no user stores,
+// fd changes or overflow beyond the named kernel transition. bytes permits
+// short success; pair/newfd acquire, replace retires the displaced owner,
+// retire can consume even on error, rights imports delivered descriptors,
+// lend exports references. word adapters may return saved stack contents.
+// The kernel may touch the declared frame even on error. No rollback is
+// implied. selector and named frames require a separate operation proof.
+// leaf read bytes fd w:$3 n
+// leaf write bytes fd r:$3 n
+// leaf open newfd r:z v v
+// leaf close retire consume
+// leaf stat raw r:z w:144
+// leaf fstat raw fd w:144
+// leaf lstat raw r:z w:144
+// leaf poll raw b:8*$2 n v
+// leaf lseek raw fd v v
+// leaf mmap mapping vm n v v mapped v
+// leaf mprotect raw vm n v
+// leaf munmap mapping vm n
+// leaf brk mapping vm
+// leaf rt_sigaction raw v r:32? w:32? n
+// leaf rt_sigprocmask word v r:8? w:8? n
+// leaf rt_sigreturn noreturn
+// leaf ioctl selector fd v b:request
+// leaf pread64 bytes fd w:$3 n v
+// leaf pwrite64 bytes fd r:$3 n v
+// leaf writev raw fd r:iov n
+// leaf access raw r:z v
+// leaf pipe pair w:8
+// leaf sched_yield raw
+// leaf mremap mapping vm n n v
+// leaf msync raw vm n v
+// leaf madvise raw vm n v
+// leaf dup2 replace fd replace
+// leaf pause raw
+// leaf nanosleep raw r:16 w:16?
+// leaf getpid raw
+// leaf sendfile bytes fd fd b:8? n
+// leaf socket newfd v v v
+// leaf connect raw fd r:$3 n
+// leaf sendto bytes fd r:$3 n v r:$6? n
+// leaf recvfrom raw fd w:$3 n v w:*6? b:4?
+// leaf sendmsg lend fd r:msg v
+// leaf recvmsg rights fd b:msg v
+// leaf shutdown raw fd v
+// leaf bind raw fd r:$3 n
+// leaf listen raw fd v
+// leaf getsockname raw fd w:*3? b:4?
+// leaf getpeername raw fd w:*3? b:4?
+// leaf socketpair pair v v v w:8
+// leaf setsockopt raw fd v v r:$5 n
+// leaf getsockopt raw fd v v w:*5 b:4
+// leaf clone fork v stack w:4? b:tid? v
+// leaf fork fork
+// leaf execve exec r:z r:argv r:argv
+// leaf exit noreturn v
+// leaf wait4 raw v w:4? v w:144?
+// leaf kill raw v v
+// leaf fcntl selector fd v b:command
+// leaf flock raw fd v
+// leaf fsync raw fd
+// leaf fdatasync raw fd
+// leaf ftruncate raw fd n
+// leaf getcwd bytes w:$2 n
+// leaf chdir raw r:z
+// leaf fchdir raw fd
+// leaf rename raw r:z r:z
+// leaf mkdir raw r:z v
+// leaf rmdir raw r:z
+// leaf link raw r:z r:z
+// leaf unlink raw r:z
+// leaf symlink raw r:z r:z
+// leaf readlink bytes r:z w:$3 n
+// leaf chmod raw r:z v
+// leaf fchmod raw fd v
+// leaf chown raw r:z v v
+// leaf fchown raw fd v v
+// leaf umask raw v
+// leaf getrlimit raw v w:16
+// leaf getrusage raw v w:144
+// leaf sysinfo raw w:112
+// leaf times raw w:32?
+// leaf ptrace selector v v b:request b:request
+// leaf getuid raw
+// leaf getgid raw
+// leaf setuid raw v
+// leaf setgid raw v
+// leaf geteuid raw
+// leaf getegid raw
+// leaf setpgid raw v v
+// leaf getppid raw
+// leaf getpgrp raw
+// leaf setsid raw
+// leaf getgroups raw n w:4*$1
+// leaf setgroups raw n r:4*$1
+// leaf setresuid raw v v v
+// leaf getresuid raw w:4 w:4 w:4
+// leaf setresgid raw v v v
+// leaf getresgid raw w:4 w:4 w:4
+// leaf getpgid raw v
+// leaf getsid raw v
+// leaf sigaltstack raw r:24? w:24?
+// leaf mknod raw r:z v v
+// leaf personality raw v
+// leaf statfs raw r:z w:120
+// leaf fstatfs raw fd w:120
+// leaf getpriority raw v v
+// leaf setpriority raw v v v
+// leaf sched_getparam raw v w:4
+// leaf sched_setscheduler raw v v r:4
+// leaf sched_getscheduler raw v
+// leaf sched_rr_get_interval raw v w:16
+// leaf mlock raw vm n
+// leaf mlockall raw v
+// leaf prctl selector v b:option b:option b:option b:option
+// leaf arch_prctl word v b:option
+// leaf setrlimit raw v r:16
+// leaf sync raw
+// leaf mount raw r:z? r:z r:z? v r:mount
+// leaf gettid raw
+// leaf lsetxattr raw r:z r:z r:$4 n v
+// leaf lgetxattr raw r:z r:z w:$4 n
+// leaf llistxattr raw r:z w:$3 n
+// leaf tkill raw v v
+// leaf futex raw b:4 v v r:operation b:4? v
+// leaf sched_setaffinity raw v n r:$2
+// leaf sched_getaffinity raw v n w:$2
+// leaf getdents64 bytes fd w:$3 n
+// leaf set_tid_address raw b:tid?
+// leaf fadvise64 raw fd v n v
+// leaf timer_create raw v r:64? w:4
+// leaf timer_settime raw v v r:32 w:32?
+// leaf timer_delete raw v
+// leaf clock_settime raw v r:16
+// leaf clock_gettime raw v w:16
+// leaf exit_group noreturn v
+// leaf epoll_wait raw fd w:12*$3 n v
+// leaf epoll_ctl raw fd v fd r:12?
+// leaf tgkill raw v v v
+// leaf ioprio_set raw v v v
+// leaf openat newfd dir r:z v v
+// leaf mkdirat raw dir r:z v
+// leaf newfstatat raw dir r:z w:144 v
+// leaf unlinkat raw dir r:z v
+// leaf renameat raw dir r:z dir r:z
+// leaf linkat raw dir r:z dir r:z v
+// leaf symlinkat raw r:z dir r:z
+// leaf readlinkat bytes dir r:z w:$4 n
+// leaf fchmodat raw dir r:z v v
+// leaf faccessat raw dir r:z v
+// leaf ppoll raw b:8*$2 n b:16? r:$5? n
+// leaf unshare raw v
+// leaf set_robust_list raw b:robust n
+// leaf utimensat raw dir r:z? r:32? v
+// leaf fallocate raw fd v v n
+// leaf accept4 newfd fd w:*3? b:4? v
+// leaf signalfd4 selector mapped r:$3 n v
+// leaf epoll_create1 newfd v
+// leaf dup3 replace fd replace v
+// leaf pipe2 pair w:8 v
+// leaf perf_event_open newfd r:perf v v mapped v
+// leaf prlimit64 raw v v r:16? w:16?
+// leaf syncfs raw fd
+// leaf getcpu raw w:4? w:4? zero
+// leaf process_vm_readv raw v b:local n r:remote n v
+// leaf kcmp raw v v v index index
+// leaf renameat2 raw dir r:z dir r:z v
+// leaf seccomp selector v v b:operation
+// leaf getrandom bytes w:$2 n v
+// leaf memfd_create newfd r:z v
+// leaf membarrier raw v v
+// leaf copy_file_range bytes fd b:8? fd b:8? n v
+// leaf statx raw dir r:z v v w:256
+// leaf rseq raw b:rseq n v v
+// leaf pidfd_open newfd v v
+// leaf clone3 fork b:clone n
+// leaf close_range range bound bound v
+// leaf openat2 newfd dir r:z r:$4 n
+// leaf faccessat2 raw dir r:z v v
+// leaf landlock_create_ruleset selector r:$2? n v
+// leaf landlock_add_rule raw fd v r:rule v
+// leaf landlock_restrict_self raw fd v

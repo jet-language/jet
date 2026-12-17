@@ -10,7 +10,7 @@
 // builds each call of one as its machine operation (ir_intrinsic_call).
 use {
     jet_backend.[LINK_FAULT_REPORT, X64DataExport, X64_ALLOC_ROOT_SYMBOL, X64_DEBUG_EVAL_STORAGE, X64_OBSERVE_ROOT_SYMBOL, x64_debug_eval_symbol]
-    jet_foundation.[Interner, AccessConvention, CompilerThreads, DeclTable, NameTable, RUNTIME_PROVIDER_HOOKS, Span, BodyCallArg, SymbolTable, TConstantDef, FnBody, TImplDef, TTypeDef, Type, TypeView, foundation_json_quote, name_column, name_column_get, name_column_set, name_column_table, name_column_value, name_count, TYPE_ID_FLOAT, TYPE_ID_NEVER, TYPE_ID_STRING, TYPE_ID_UNIT, TypeID, TYPE_ID_FLOAT32, type_is_none, type_none, body_stmt, type_id_carrier_identity, type_view]
+    jet_foundation.[Interner, AccessConvention, CompilerThreads, DeclTable, NameTable, RUNTIME_FUNCTION_ADDRESSES, RUNTIME_PROVIDER_HOOKS, Span, BodyCallArg, SymbolTable, TConstantDef, FnBody, TImplDef, TTypeDef, Type, TypeView, foundation_json_quote, name_column, name_column_get, name_column_set, name_column_table, name_column_value, name_count, TYPE_ID_FLOAT, TYPE_ID_NEVER, TYPE_ID_STRING, TYPE_ID_UNIT, TypeID, TYPE_ID_FLOAT32, type_is_none, type_none, body_stmt, type_id_carrier_identity, type_view]
     jet_sema.[SemaCheckedForeignFunction]
 }
 
@@ -19,6 +19,9 @@ use {
 IRLibraryExportRow: struct {
     key: String,
     symbol: String,
+    // Only the user Library writer links a C adapter. Runtime exports,
+    // executable hooks and callbacks still have to be directly callable.
+    bridge: Bool{false},
 }
 
 // One global symbol of the library object: IR function `function`, its
@@ -38,6 +41,9 @@ IRExportLayout: struct {
     size: Int,
     align: Int,
     class: String,
+    indirect: Bool{false},
+    identity: String{""},
+    schema: String{""},
 }
 
 IRExportABI: struct {
@@ -214,89 +220,16 @@ ir_lifecycle_of: fn(lifecycle: IRLifecycles, symbol: String) -> IRLifecycle? {
 // The one reviewed recognizer table; every address row uses the same
 // I64-only target validation.
 ir_runtime_intrinsic_specs: fn() -> [IRIntrinsicSpec] {
-    [IRIntrinsicSpec]{
+    ^specs: [IRIntrinsicSpec]{
         {name: "rt_f64_bits", shape: .FloatBits},
         {name: "rt_f64_from_bits", shape: .FloatFromBits},
         {name: "rt_static_text", shape: .StaticText},
-        {name: "rt_thread_entry_address", shape: .FunctionAddress, symbol: "jet_rt_thread_entry", arity: 1},
-        {name: "rt_tls_shared_destructor_address", shape: .FunctionAddress, symbol: "jet_rt_tls_shared_destructor", arity: 2},
-        {name: "rt_layout_registry_drop_address", shape: .FunctionAddress, symbol: "jet_rt_layout_registry_drop", arity: 1},
-        {name: "rt_scheduler_worker_address", shape: .FunctionAddress, symbol: "jet_rt_scheduler_worker", arity: 1},
-        {name: "rt_fiber_entry_address", shape: .FunctionAddress, symbol: "jet_rt_fiber_entry", arity: 1},
-        {name: "rt_plugin_guest_entry_address", shape: .FunctionAddress, symbol: "jet_plugin_guest_entry", arity: 1},
-        {name: "rt_fiber_lot_wait_address", shape: .FunctionAddress, symbol: "jet_rt_fiber_lot_wait", arity: 4},
-        {name: "rt_fiber_lot_wake_address", shape: .FunctionAddress, symbol: "jet_rt_fiber_lot_wake", arity: 3},
-        {name: "rt_fiber_park_slot_address", shape: .FunctionAddress, symbol: "jet_rt_fiber_park_slot", arity: 3},
-        {name: "rt_fiber_ready_address", shape: .FunctionAddress, symbol: "jet_rt_fiber_ready", arity: 1},
-        {name: "rt_async_entry_invoke_address", shape: .FunctionAddress, symbol: "jet_async_entry_invoke", arity: 2},
-        {name: "rt_async_entry_release_address", shape: .FunctionAddress, symbol: "jet_async_entry_release", arity: 1},
-        {name: "rt_scheduler_timer_address", shape: .FunctionAddress, symbol: "jet_rt_scheduler_timer", arity: 1},
-        {name: "rt_scheduler_monitor_address", shape: .FunctionAddress, symbol: "jet_rt_scheduler_monitor", arity: 1},
-        {name: "rt_comptime_serve_stop_address", shape: .FunctionAddress, symbol: "jet_rt_comptime_serve_stop", arity: 5},
-        {name: "rt_task_exit_run_address", shape: .FunctionAddress, symbol: "jet_rt_task_exit_run", arity: 1},
-        {name: "rt_observe_exit_address", shape: .FunctionAddress, symbol: "jet_rt_observe_exit", arity: 1},
-        {name: "rt_replay_take_turn_address", shape: .FunctionAddress, symbol: "jet_rt_replay_take_turn", arity: 2},
-        {name: "rt_replay_output_verify_address", shape: .FunctionAddress, symbol: "jet_rt_replay_output_verify", arity: 5},
-        {name: "rt_task_exit_settle_address", shape: .FunctionAddress, symbol: "jet_rt_task_exit_settle", arity: 1},
-        {name: "rt_test_capture_print_address", shape: .FunctionAddress, symbol: "jet_rt_test_capture_print_hook", arity: 1},
-        {name: "rt_main_stopped_address", shape: .FunctionAddress, symbol: "jet_rt_main_stopped", arity: 2},
-        {name: "rt_process_stop_claim_address", shape: .FunctionAddress, symbol: "jet_rt_process_stop_claim", arity: 1},
-        {name: "rt_debug_root_stop_address", shape: .FunctionAddress, symbol: "jet_rt_debug_root_stop", arity: 1},
-        {name: "rt_host_env_capture_address", shape: .FunctionAddress, symbol: "jet_rt_host_env_capture", arity: 1},
-        {name: "rt_secret_scrub_address", shape: .FunctionAddress, symbol: "jet_rt_secret_scrub", arity: 1},
-        {name: "rt_alloc_check_take_address", shape: .FunctionAddress, symbol: "jet_rt_alloc_check_take", arity: 2},
-        {name: "rt_alloc_check_give_address", shape: .FunctionAddress, symbol: "jet_rt_alloc_check_give", arity: 3},
-        {name: "rt_alloc_check_sweep_address", shape: .FunctionAddress, symbol: "jet_rt_alloc_check_sweep", arity: 1},
-        {name: "rt_observe_writer_address", shape: .FunctionAddress, symbol: "jet_rt_observe_writer", arity: 1},
-        {name: "rt_observe_start_address", shape: .FunctionAddress, symbol: "jet_rt_observe_start", arity: 1},
-        {name: "rt_log_start_address", shape: .FunctionAddress, symbol: "jet_rt_log_start", arity: 1},
-        {name: "rt_task_panic_publish_address", shape: .FunctionAddress, symbol: "jet_rt_task_panic_publish", arity: 2},
-        {name: "rt_trap_root_address", shape: .FunctionAddress, symbol: "jet_rt_trap_root", arity: 4},
-        {name: "rt_test_scope_record_stop_address", shape: .FunctionAddress, symbol: "jet_rt_test_scope_record_stop", arity: 4},
-        {name: "rt_observe_raw_channels_address", shape: .FunctionAddress, symbol: "jet_rt_observe_raw_channels", arity: 1},
-        {name: "rt_observe_raw_values_address", shape: .FunctionAddress, symbol: "jet_rt_observe_raw_values", arity: 1},
-        {name: "rt_observe_raw_events_address", shape: .FunctionAddress, symbol: "jet_rt_observe_raw_events", arity: 1},
-        {name: "rt_observe_raw_games_address", shape: .FunctionAddress, symbol: "jet_rt_observe_raw_games", arity: 1},
-        {name: "rt_test_capture_abort_address", shape: .FunctionAddress, symbol: "jet_rt_test_capture_abort", arity: 2},
-        {name: "rt_test_suite_state_drop_address", shape: .FunctionAddress, symbol: "jet_rt_test_suite_state_drop", arity: 2},
-        {name: "rt_test_fault_drop_address", shape: .FunctionAddress, symbol: "jet_rt_test_fault_drop", arity: 2},
-        {name: "rt_fault_allocation_drop_address", shape: .FunctionAddress, symbol: "jet_rt_fault_allocation_drop", arity: 2},
-        {name: "rt_fault_allocation_check_address", shape: .FunctionAddress, symbol: "jet_rt_fault_allocation_check", arity: 1},
-        {name: "rt_context_on_stop_address", shape: .FunctionAddress, symbol: "jet_rt_context_on_stop", arity: 5},
-        {name: "rt_scheduler_pause_park_address", shape: .FunctionAddress, symbol: "jet_rt_scheduler_pause_park", arity: 1},
-        {name: "rt_crypto_entropy_drop_address", shape: .FunctionAddress, symbol: "jet_rt_crypto_entropy_drop", arity: 2},
-        {name: "rt_log_state_drop_address", shape: .FunctionAddress, symbol: "jet_rt_log_state_drop", arity: 2},
-        {name: "rt_journey_destructor_address", shape: .FunctionAddress, symbol: "jet_rt_journey_destructor", arity: 2},
-        {name: "rt_session_tls_destructor_address", shape: .FunctionAddress, symbol: "jet_rt_session_tls_destructor", arity: 2},
-        {name: "rt_world_monotonic_provider_address", shape: .FunctionAddress, symbol: "jet_rt_world_monotonic_provider", arity: 1},
-        {name: "rt_net_poller_worker_address", shape: .FunctionAddress, symbol: "jet_rt_net_poller_worker", arity: 1},
-        {name: "rt_net_unix_connect_worker_address", shape: .FunctionAddress, symbol: "jet_rt_net_unix_connect_worker", arity: 1},
-        {name: "rt_dev_state_watcher_address", shape: .FunctionAddress, symbol: "jet_rt_dev_state_watcher", arity: 1},
-        {name: "rt_process_execution_worker_address", shape: .FunctionAddress, symbol: "jet_rt_process_execution_worker", arity: 1},
-        {name: "rt_process_spawn_child_address", shape: .FunctionAddress, symbol: "jet_rt_process_spawn_child", arity: 1},
-        {name: "rt_process_signal_mark_address", shape: .FunctionAddress, symbol: "jet_rt_process_signal_mark", arity: 1},
-        {name: "rt_process_signal_restore_address", shape: .FunctionAddress, symbol: "jet_rt_process_signal_restore", arity: 0},
-        {name: "rt_process_signal_dispatcher_address", shape: .FunctionAddress, symbol: "jet_rt_process_signal_dispatcher", arity: 1},
-        {name: "rt_process_signal_interrupts_address", shape: .FunctionAddress, symbol: "jet_rt_process_signal_interrupts", arity: 1},
-        {name: "rt_signal_mark_address", shape: .FunctionAddress, symbol: "jet_rt_signal_mark", arity: 1},
-        {name: "rt_signal_dispatcher_address", shape: .FunctionAddress, symbol: "jet_rt_signal_dispatcher", arity: 1},
-        {name: "rt_thread_synccall_address", shape: .FunctionAddress, symbol: "jet_rt_thread_synccall_signal", arity: 1},
-        {name: "rt_interval_worker_address", shape: .FunctionAddress, symbol: "jet_rt_interval_worker", arity: 1},
-        {name: "rt_after_worker_address", shape: .FunctionAddress, symbol: "jet_rt_after_worker", arity: 1},
-        {name: "rt_timer_int_drop_address", shape: .FunctionAddress, symbol: "jet_rt_timer_int_drop", arity: 1},
-        {name: "rt_realtime_worker_address", shape: .FunctionAddress, symbol: "jet_rt_native_realtime_worker", arity: 1},
-        {name: "rt_fault_signal_address", shape: .FunctionAddress, symbol: "jet_rt_fault_signal", arity: 3},
-        {name: "rt_mapped_lease_break_address", shape: .FunctionAddress, symbol: "jet_rt_mapped_lease_break", arity: 3},
-        {name: "rt_perf_samples_signal_address", shape: .FunctionAddress, symbol: "jet_rt_perf_samples_signal", arity: 3},
-        {name: "rt_perf_zone_turn_address", shape: .FunctionAddress, symbol: "jet_rt_perf_zone_turn", arity: 1},
-        {name: "rt_iter_channel_pull_address", shape: .FunctionAddress, symbol: "jet_rt_native_iter_channel_pull", arity: 2},
-        {name: "rt_iter_channel_release_address", shape: .FunctionAddress, symbol: "jet_rt_native_iter_channel_release", arity: 1},
-        {name: "rt_iter_progress_pull_address", shape: .FunctionAddress, symbol: "jet_rt_native_iter_progress_pull", arity: 2},
-        {name: "rt_iter_progress_release_address", shape: .FunctionAddress, symbol: "jet_rt_native_iter_progress_release", arity: 1},
-        {name: "rt_generator_pull_address", shape: .FunctionAddress, symbol: "jet_rt_native_generator_pull", arity: 2},
-        {name: "rt_generator_release_address", shape: .FunctionAddress, symbol: "jet_rt_native_generator_release", arity: 1},
         {name: "rt_fault_print", shape: .FaultReport},
     }
+    loop address in RUNTIME_FUNCTION_ADDRESSES {
+        specs.push(IRIntrinsicSpec{name: address.name.copy(), shape: .FunctionAddress, symbol: address.symbol.copy(), arity: address.arity})
+    }
+    specs
 }
 
 // Whether `name` is a recognizer row of ir_runtime_intrinsic_specs: a library
@@ -446,12 +379,32 @@ ir_build_library: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
                 guard_problems.push("runtime lifecycle export {row.symbol}: guard `{name}` is no state the hook sets up")
             } else { guards.push(guard) }
         }
-        globals.push(IRLibraryExport{function: roots[index], symbol: row.symbol.copy(), init_priority: hook.init_priority, fini_priority: hook.fini_priority, guards: guards.move()})
+        symbol: if row.bridge { "jet_bridge_{row.symbol}" } else { row.symbol.copy() }
+        globals.push(IRLibraryExport{function: roots[index], symbol: symbol, init_priority: hook.init_priority, fini_priority: hook.fini_priority, guards: guards.move()})
         if IR_HOST_PROVIDER.contains(row.symbol) || RUNTIME_PROVIDER_HOOKS.contains(row.symbol) {
             host: ir_name_of(^m, row.symbol)
             m.functions[roots[index]].host_symbol = host
         }
-        abis.push(ir_export_abi(m, roots[index], row.symbol))
+        ^abi: ir_export_abi(m, roots[index], row.symbol)
+        if row.bridge {
+            body: p.functions[export_rows[index]]
+            loop (position, param) in body.params {
+                abi.parameters[position].identity = ir_type_path_text(^m, p, param.ty)
+                abi.parameters[position].schema = ir_library_schema(^m, p, param.ty, [Int]{})
+            }
+            if abi.result == .Val(layout) {
+                ^result: layout
+                ty: ir_c_export_result(p.interner, body)
+                result.identity = ir_type_path_text(^m, p, ty)
+                result.schema = ir_library_schema(^m, p, ty, [Int]{})
+                abi.result = Val(result)
+                if ir_c_primitive(p.interner, ty) == None {
+                    value_row: m.functions[roots[index]].result
+                    globals.push(ir_library_release(^m, value_row, row.symbol))
+                }
+            }
+        }
+        abis.push(abi)
     }
     if guard_problems.len() > 0 { return ir_library_failed(guard_problems) }
     abis.sort_by(fn(left: IRExportABI, right: IRExportABI) { left.symbol <=> right.symbol })
@@ -481,6 +434,66 @@ ir_build_library: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
         if word >= 0 { data.push(X64DataExport{data: word, symbol: x64_debug_eval_symbol(name)}) }
     }
     IRLibraryResult{program: m, failures: [IRBuildFailure]{}, errors: [String]{}, exports: globals, data: data, abis: abis}
+}
+
+// Identity selects the type; it is not permission to reinterpret storage.
+// Pin the ordered fields and variant payloads too: two builds of the same
+// declaration can have the same outer size (especially a boxed enum).
+ir_library_schema: fn(m: ^IRModule, p: IRProgram, ty: TypeID, parents: [Int]) -> String {
+    path: ir_type_path_text(^m, p, ty)
+    name: ir_nominal_name(m, p, ir_untag(m, p, ty)) ?? return path
+    row: ir_type_def(p, name) ?? return path
+    if parents.contains(row) { return path }
+    ^stack: parents.copy()
+    stack.push(row)
+    ^parts: [String]{}
+    def: p.types[row]
+    loop field in def.enum_fields {
+        parts.push("{field.name}:{ir_library_schema(^m, p, field.ty, stack)}")
+    }
+    if def.kind == {
+        .Struct(fields, _) -> {
+            parts.push("struct")
+            loop field in fields {
+                parts.push("{field.name}:{ir_library_schema(^m, p, field.ty, stack)}")
+            }
+        }
+        .Enum(variants, _) -> {
+            parts.push("enum")
+            loop variant in variants {
+                parts.push("{variant.name}={variant.discriminant:Debug}")
+                if variant.payload == {
+                    .Unit -> parts.push("()")
+                    .Single(inner) -> parts.push(ir_library_schema(^m, p, inner, stack))
+                    .Named(fields) -> {
+                        loop field in fields {
+                            parts.push("{field.name}:{ir_library_schema(^m, p, field.ty, stack)}")
+                        }
+                    }
+                }
+            }
+        }
+        .Distinct(inner, _) -> parts.push(ir_library_schema(^m, p, inner, stack))
+        .Alias(inner) -> parts.push(ir_library_schema(^m, p, inner, stack))
+        .UnitFamily(_, _) -> {}
+    }
+    "{path}({parts.join(";")})"
+}
+
+// An opaque result belongs to the producing image. Emit a distinct entry
+// point (not a second name for a shared glue function) so its release goes
+// through exactly the Drop operation of a local of the same type.
+ir_library_release: fn(m: ^IRModule, row: Int, symbol: String) -> IRLibraryExport {
+    key: "#library.release<{symbol}>"
+    id: ir_reserve_slot(^m, key)
+    ^b: ir_builder_new(ir_hashed_function(^m, "release", key, "jet_ir_release_", "", 0))
+    value: ir_new_slot(^b, row, IRSlotKind.Param, ir_intern_name(^m, "value"))
+    if m.types[row].drop.id != U32{0} {
+        ir_emit(^b.f, IROp.Drop, -1, value, -1, -1, b.line)
+    }
+    ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, b.line)
+    m.functions[id] = b.f.move()
+    IRLibraryExport{function: id, symbol: "jet_release_{symbol}", init_priority: -1, fini_priority: -1, guards: [Int]{}}
 }
 
 // The runtime's task registry root (JetRuntime Observe.jet observe_root),
@@ -519,7 +532,7 @@ ir_export_abi: fn(m: IRModule, id: Int, symbol: String) -> IRExportABI {
 }
 
 ir_export_layout: fn(row: IRType) -> IRExportLayout {
-    IRExportLayout{size: row.size, align: row.align, class: if row.class == .Float { "Float" } else { "Integer" }}
+    IRExportLayout{size: row.size, align: row.align, class: if row.class == .Float { "Float" } else { "Integer" }, indirect: row.kind == .Aggregate}
 }
 
 // Pre-computes the exact canonical `ir_core_signature` (`"(p0,...)->ret"`) of
@@ -1017,7 +1030,8 @@ ir_code_flow: fn(f: IRFunction, id: Int, writes: [[Int]], slot: Int, role: Int, 
 // Ordered process-lifecycle hooks of the library object. Each row is
 // `<symbol> init <priority> [<guards>]` or `<symbol> fini <priority>
 // [<guards>]`; the symbol must be one of the `#Export(c)` rows and take no
-// parameters and return nothing. The rows order constructors/destructors;
+// parameters (or three I64 startup words for init) and return nothing.
+// The rows order constructors/destructors;
 // they never select exports. Guards (comma-separated) name the module
 // storage the hook sets up its service's state in: a linked program runs
 // the hook exactly when it keeps one of them, once per
@@ -1164,13 +1178,8 @@ ir_c_export_result: fn(table: Interner, function: FnBody) -> TypeID {
 }
 
 // The exports of an artifact's `#Export(c)` rows `rows`, in row order, each
-// with its function's row of `p`. Sema admits only exports a C host can
-// call with a unique symbol, so every row is one unless the native object
-// writer doesn't build its signature yet (a Text, F32 or component value,
-// which sema admits): each such row, and each row that breaks what sema
-// established, is a failure naming the export, collected so one run lists
-// them all, and a compiler fault. A native library (ir_build_library) and an
-// executable (ir_build_program) export through it.
+// with its function's row of `p`. Only rows wired to an adapter may use
+// a representation that is not already the native C representation.
 IRExportRows: struct {
     rows: [IRLibraryExportRow],
     functions: [Int],
@@ -1195,13 +1204,13 @@ ir_export_rows: fn(p: IRProgram, rows: [IRLibraryExportRow]) -> IRExportRows {
         } else { name_column_set(^keys_keys, ^keys, row.key, index) }
         at: ir_function_row(p, row.key) ?? -1
         if at >= 0 {
-            loop problem in ir_export_signature_problems(p.interner, p.functions[at]) { problems.push(problem) }
+            loop problem in ir_export_signature_problems(p.interner, p.functions[at], row.bridge) { problems.push(problem) }
             if row.symbol == "jet_rt_alloc_init" && !ir_void_hook(p.interner, p.functions[at]) {
                 problems.push("must take no parameters and return nothing")
             }
         } else { problems.push("names no checked function") }
         if problems.len() == 0 {
-            exports.push(IRLibraryExportRow{key: row.key.copy(), symbol: row.symbol.copy()})
+            exports.push(IRLibraryExportRow{key: row.key.copy(), symbol: row.symbol.copy(), bridge: row.bridge})
             functions.push(at)
             skip
         }
@@ -1214,19 +1223,18 @@ ir_export_rows: fn(p: IRProgram, rows: [IRLibraryExportRow]) -> IRExportRows {
     IRExportRows{rows: exports.move(), functions: functions.move(), failures: failures.move()}
 }
 
-// Why the native object writer can't pass a value of type `ty` to or from
-// C; None for a C primitive it builds.
-ir_export_native_type: fn(table: Interner, ty: TypeID) -> String? {
-    primitive: ir_c_primitive(table, ty) ?? return Val("`{type_id_carrier_identity(table, ty)}` is a component value, which the native object writer doesn't build yet")
-    if primitive == "Text" || primitive == "F32" {
-        return Val("{primitive} is a value the native object writer doesn't build yet")
-    }
+// Sema checks the closed value shapes; they require the Library adapter
+// rather than a direct call from foreign code into the Jet convention.
+ir_export_native_type: fn(table: Interner, ty: TypeID, bridge: Bool{false}) -> String? {
+    if bridge { return None }
+    primitive: ir_c_primitive(table, ty) ?? return Val("`{type_id_carrier_identity(table, ty)}` requires a Library value adapter")
+    if primitive == "Text" || primitive == "F32" { return Val("{primitive} requires a Library value adapter") }
     None
 }
 
 // Why the native object writer can't build `function` as a C export, one
 // problem a row; none for an export it builds.
-ir_export_signature_problems: fn(table: Interner, function: FnBody) -> [String] {
+ir_export_signature_problems: fn(table: Interner, function: FnBody, bridge: Bool{false}) -> [String] {
     ^problems: [String]{}
     if !ir_top_level(function) || function.generic_params.len() != 0 {
         problems.push("is not a monomorphic top-level function")
@@ -1246,12 +1254,12 @@ ir_export_signature_problems: fn(table: Interner, function: FnBody) -> [String] 
             problems.push("parameter `{param.name}` is written; C exports take primitives by value")
             skip
         }
-        problem: ir_export_native_type(table, param.ty) ?? skip
+        problem: ir_export_native_type(table, param.ty, bridge) ?? skip
         problems.push("parameter `{param.name}`: {problem}")
     }
     result: ir_c_export_result(table, function)
     if !type_is_none(result) {
-        if ir_export_native_type(table, result) == .Val(problem) { problems.push("result: {problem}") }
+        if ir_export_native_type(table, result, bridge) == .Val(problem) { problems.push("result: {problem}") }
     }
     problems
 }

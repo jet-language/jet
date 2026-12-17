@@ -245,7 +245,7 @@ server12_start: fn<R: RNG>(s: ^Server12, rng: ^R) -> [msg12.Out12] wire.TLSFailu
     send(^s, ^outs, msg12.encode_server_key_exchange12(exchange))
     // Any certificate the client may hold, under a scheme this server
     // accepts; no authorities are named (RFC 5246 section 7.4.4).
-    asking: s.config.roots.len() > 0
+    asking: s.config.verify || s.config.roots.len() > 0
     if asking {
         request: msg12.CertificateRequest12{types: [Int]{wire.CERT_TYPE_RSA_SIGN, wire.CERT_TYPE_ECDSA_SIGN}, schemes: s.config.schemes.copy(), authorities: [[U8]]{}}
         send(^s, ^outs, msg12.encode_certificate_request12(request))
@@ -336,13 +336,9 @@ client_certificate: fn(s: ^Server12, message: [U8]) wire.TLSFailure! {
     if ders.len() == 0 {
         if s.config.verify { return Err(failure(wire.ALERT_HANDSHAKE_FAILURE, "the client sent no certificate")) }
     } else {
-        ^chain: prim.parse_chain(ders)!
+        chain: prim.client_chain(ders, ^s.config.roots, s.config.verify_time)!
         if prim.cert_type12(chain[0].pk) == 0 {
             return Err(failure(wire.ALERT_UNSUPPORTED_CERTIFICATE, "the client's key cannot sign"))
-        }
-        flags: prim.chain_flags(^chain, ^s.config.roots, "", s.config.verify_time)
-        if flags != 0 {
-            return Err(wire.TLSFailure{alert: prim.chain_alert(flags), verify_flags: flags, message: "the client's certificate chain did not verify"})
         }
         s.peer_chain = chain
         s.peer_ders = ders
@@ -672,14 +668,14 @@ priv handshake12_with: fn<R: RNG>(group: Int, suite: Int, rng: ^R) -> {client: c
         {group: wire.GROUP_SECP521R1, suite: wire.SUITE_ECDHE_ECDSA_AES_256_CCM},
     }
     loop tc in cases {
-        ^pair: handshake12_with(tc.group, tc.suite, ^rng)!
+        ^pair: handshake12_with(tc.group, tc.suite, ^rng) !! panic("{err:Debug}")
         assert(client12.client12_done(pair.client))
         assert(server12_done(pair.server))
         assert_eq(client12.client12_negotiated(pair.client).suite, tc.suite)
-        record.send_app(^pair.crl, "ext-ping".bytes())!
+        record.send_app(^pair.crl, "ext-ping".bytes()) !! panic("{err:Debug}")
         record.rx_push(^pair.srl, record.take_output(^pair.crl))
         assert_eq(app_data(^pair.srl), "ext-ping".bytes())
-        record.send_app(^pair.srl, "ext-pong".bytes())!
+        record.send_app(^pair.srl, "ext-pong".bytes()) !! panic("{err:Debug}")
         record.rx_push(^pair.crl, record.take_output(^pair.srl))
         assert_eq(app_data(^pair.crl), "ext-pong".bytes())
     }

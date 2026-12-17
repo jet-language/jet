@@ -12,6 +12,7 @@ use {
         ast_view_owned,
         ast_over_name_text,
         NameTable,
+        NAME_MOVE,
         BodyHandleOp,
         AST_NODE_GENERATED,
         AccessConvention,
@@ -61,6 +62,7 @@ use {
         ast_over_expr_kind,
         ast_over_expr_lambda,
         ast_over_expr_list_lit,
+        ast_over_expr_method_call,
         ast_over_expr_paren,
         ast_over_expr_place,
         ast_over_expr_source_span,
@@ -144,7 +146,7 @@ SemaTaskGroupState: struct {
     // expression (used when `.detach()` is called directly without a binding).
     last_spawn_detach_view: Bool{false},
     last_spawn_detach_unsound: Bool{false},
-    last_spawn_span: Span?{None},
+    last_spawn_site: Int?{None},
     // The lambda about to be checked is a `#Task` body. Its
     // lambda check consumes the fact, so nested lambdas never see it.
     spawn_body: Bool{false},
@@ -219,7 +221,7 @@ sema_taskgroup_state_snapshot: fn(source: SemaTaskGroupState) -> SemaTaskGroupSt
         detach_unsound_tasks: source.detach_unsound_tasks.copy(),
         last_spawn_detach_view: source.last_spawn_detach_view,
         last_spawn_detach_unsound: source.last_spawn_detach_unsound,
-        last_spawn_span: source.last_spawn_span.copy(),
+        last_spawn_site: source.last_spawn_site.copy(),
         spawn_body: source.spawn_body,
         combinator_branch: source.combinator_branch,
         spawn_scoped: source.spawn_scoped,
@@ -290,7 +292,7 @@ sema_taskgroup_note_detach_problem: fn(context: ^SemaCheckContext, view_borrow: 
     }
 }
 
-// Unwraps parens and place-access wrappers (`^^t`) to find an identifier name.
+// Binding propagation sees the original `.move()` call, not just its checked place.
 priv sema_taskgroup_unwrap_ident_name: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> String? {
     ^current: expr
     loop {
@@ -303,6 +305,12 @@ priv sema_taskgroup_unwrap_ident_name: fn(ast_names: NameTable, tables: ASTTable
             current = ast_over_expr_place(tables, own, current).value
             skip
         }
+        if kind == .MethodCall {
+            call: ast_over_expr_method_call(tables, own, current)
+            if call.method != NAME_MOVE || call.owner_type_args.len() != 0 || call.type_args.len() != 0 || call.args.len() != 0 { return None }
+            current = call.receiver
+            skip
+        }
         if kind == .Ident {
             return Val(ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, current).name))
         }
@@ -311,8 +319,9 @@ priv sema_taskgroup_unwrap_ident_name: fn(ast_names: NameTable, tables: ASTTable
 }
 
 // Propagates detach refusals when a task handle binding is moved or aliased
-// (`u: ^^t` or `u = ^^t`) so `.detach()` on the new name cannot bypass E1106/E1103.
+// (`u: t.move()` or `u = t.move()`) so `.detach()` on the new name cannot bypass E1106/E1103.
 sema_taskgroup_propagate_detach_binding: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, target_name: String, init_expr: ExprNode, context: ^SemaCheckContext) {
+    if context.taskgroups.detach_view_tasks.len() == 0 && context.taskgroups.detach_unsound_tasks.len() == 0 { return }
     source_name: sema_taskgroup_unwrap_ident_name(ast_names, tables, own, init_expr) ?? return
     if source_name == target_name { return }
     if context.taskgroups.detach_view_tasks.contains(source_name) {
@@ -810,6 +819,13 @@ sema_taskgroup_check_lambda_captures: fn(type_delta: ^[InternerDelta], tables: A
         if left { taken = true }
         problem: sema_ownership_crossing_problem_for_name(type_delta, tables, ^own, capture.source, capture.ty, SemaSendCrossing.TaskCapture, taken, environment, program, scopes, state, ^context)
         if problem == .Val(value) {
+            // A moved generator owns its suspended environment, not just
+            // its item. Only the missing Stream row is deferred; a loan,
+            // frozen value or confined binding still fails here. The flat
+            // body records this spawn in sema_stream_transfers.
+            if taken && !left && borrowed == None && !frozen && value.root == None && value.kind == .UnknownType(name) && name == "Stream" && sema_stream_slot(program.registration_graph.interner, type_delta, capture.ty) && sema_taskgroup_contains_name(lambda.capture_facts.moved, capture.source) && program.registration_graph.mode != .Snapshot {
+                skip
+            }
             sema_taskgroup_note_detach_problem(^context, value.kind == SemaSendProblemKind.ViewBorrow)
             if value.kind == SemaSendProblemKind.ViewBorrow { sema_taskgroup_drop_view_fill(capture.source, span, ^diagnostics) }
             diagnostics.push(sema_ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, capture.source, capture.ty, value, SemaSendCrossing.TaskCapture, span))
@@ -1162,6 +1178,12 @@ sema_taskgroup_check_global_accesses: fn(type_delta: ^[InternerDelta], program: 
                 skip
             }
         }
+        // A branch can join a lexical group without gaining an ordinary
+        // group child's permission to write disjoint module state.
+        if check.context.taskgroups.combinator_branch && item.access == AccessConvention.Write {
+            check.diagnostics.push(sema_error("E1101", item.span, "`{item.name}` cannot be written inside a concurrent task combinator", "branches of `#Task`, `#Task(.Race)`, and `#Task(.Any)` run concurrently, so writing changeable module state `{item.name}` would race sibling branches", "read `{item.name}` only, move the write after the combinator, or share it with `Shared{{…}}`"))
+            skip
+        }
         admitted: sema_taskgroup_admit_scoped_borrow(^check.context, item.name, item.place, item.access, true, item.span, check.scopes, ^check.diagnostics)
         if admitted == Val(true) {
             sema_taskgroup_publish_loans(check.context, ^check.state)
@@ -1169,10 +1191,6 @@ sema_taskgroup_check_global_accesses: fn(type_delta: ^[InternerDelta], program: 
             skip
         }
         if admitted == Val(false) { skip }
-        if check.context.taskgroups.combinator_branch {
-            check.diagnostics.push(sema_error("E1101", item.span, "`{item.name}` cannot be written inside a concurrent task combinator", "branches of `#Task`, `#Task(.Race)`, and `#Task(.Any)` run concurrently, so writing changeable module state `{item.name}` would race sibling branches", "read `{item.name}` only, move the write after the combinator, or share it with `Shared{{…}}`"))
-            skip
-        }
         sema_taskgroup_note_detach_problem(^check.context, false)
         check.diagnostics.push(sema_error("E1102", item.span, "`{item.name}` is changeable module state, so a task that can outlive its starter cannot use it", "this task is started outside a lexical `#Task(.Group)`, so it may run after its starter returns and race other accesses to `{item.name}`", "spawn the task inside a `#Task(.Group)`, pass `{item.name}` in by value, or keep shared state in `Shared{{…}}`"))
     }
@@ -1482,7 +1500,7 @@ sema_taskgroup_check_spawn: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     check.context.taskgroups.spawn_target_outer = target_outer
     check.context.taskgroups.last_spawn_detach_view = false
     check.context.taskgroups.last_spawn_detach_unsound = false
-    check.context.taskgroups.last_spawn_span = Val(span)
+    check.context.taskgroups.last_spawn_site = Val(span.start)
     sema_taskgroup_check_lambda_captures(^type_delta, tables, ^check.tables_own, ^lambda, capture_span, environment, program, check.scopes, ^check.state, ^check.context, ^check.diagnostics)
     sema_ownership_check_context_borrow_escape(lambda, capture_span, check.state, ^check.diagnostics)
     sema_taskgroup_check_global_accesses(^type_delta, program, environment, ^check, global_access_start, saved_in_spawn)
@@ -1595,12 +1613,9 @@ sema_taskgroup_check_task_method: fn(type_delta: ^[InternerDelta], tables: ASTTa
             } else if check.context.taskgroups.detach_unsound_tasks.contains(task_name) {
                 check.diagnostics.push(sema_error("E1103", span, "can't detach task `{task_name}` — it captured a value that can't cross a thread boundary", "a detached task runs unsupervised; it must only hold values it owns cleanly", "fix the Jet.ValueNotSendable error at the spawn site first, then `.detach()` is safe"))
             }
-        } else {
-            ^is_direct_spawn: false
-            if receiver_value.kind == .CoreClosureCall(closure) {
-                if closure == .Spawn(_, _, _, _) { is_direct_spawn = true }
-            }
-            if is_direct_spawn && check.context.taskgroups.last_spawn_span == .Val(last_span) && last_span.start == receiver_value.span.start && last_span.end == receiver_value.span.end {
+        } else if receiver_value.kind == .CoreClosureCall(closure) {
+            // Parentheses replace the receiver's span but preserve the spawn site.
+            if closure == .Spawn(_, site, _, _) && check.context.taskgroups.last_spawn_site == (Val(site)) {
                 if check.context.taskgroups.last_spawn_detach_view {
                     check.diagnostics.push(sema_error("E1106", span, "can't detach this task — it captured a `view` borrow that may not live long enough", "a detached task runs unsupervised and may outlive the caller; a captured `view` would dangle", "pass an owned `copy`, or a `Shared<T>` handle, to the task instead of a `view`"))
                 } else if check.context.taskgroups.last_spawn_detach_unsound {

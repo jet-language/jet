@@ -3,8 +3,8 @@
 // spelling of its import alias and module path (`use core.http.server as
 // server` gives `#Server.Get`); a lowercase library part is E0087.
 use {
-    jet_foundation.[AST_NODE_GENERATED, ast_module_is_code, ASTTables, AppliedRuleApplication, CORE_FORMAT_NAMES, CompilerThreads, Diagnostic, EFFECT_VOCABULARY_ROOTS, EffectImpl, EnumLitArg, ExprNode, Func, Item, MARKER_SOURCE, Marker, RoleImpl, RoleParam, ModuleID, NAME_DOLLAR_SITES, Program, RuleSite, Span, TAppliedRuleArgumentMenu, TagDef, TextEdit, ast_add_expr_enum_lit, ast_add_expr_list_lit, ast_expr_kind, ast_program, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, core_bare_marker_module, diagnostic_with_edit, diagnostic_with_source_path, foundation_core_argument_menus, module_is_core, module_none, name_empty, name_find, owned_trait, registration_marker_groupable, registration_marker_rule, registration_marker_rules, sema_casing_marker_qualifier, InternerDelta, interner, NAME_DEFAULT, NameTable, ast_name_text]
-    jet_parser.[parse_generated_source]
+    jet_foundation.[AST_NODE_GENERATED, ast_module_is_code, ASTTables, AppliedRuleApplication, CORE_FORMAT_NAMES, CompilerThreads, Diagnostic, EFFECT_VOCABULARY_ROOTS, EnumLitArg, ExprNode, Field, Func, Item, MARKER_SOURCE, Marker, MarkerHook, NamedSpan, RoleImpl, RoleParam, ModuleID, NAME_DOLLAR_SITES, Program, RuleSite, Span, TAppliedRuleCatalog, TagDef, TextEdit, ast_add_expr_enum_lit, ast_add_expr_list_lit, ast_expr_kind, ast_program, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, core_bare_marker_module, diagnostic_with_edit, diagnostic_with_source_path, foundation_core_argument_menus, module_is_core, module_none, name_empty, name_find, owned_trait, registration_marker_groupable, registration_marker_rule, registration_marker_rules, sema_casing_marker_qualifier, InternerDelta, interner, NAME_DEFAULT, NameTable, ast_name_text]
+    jet_parser.[parse_marker_prelude]
 }
 
 SemaMarkerModuleResolution: struct {
@@ -26,6 +26,9 @@ SemaMarkerModuleBinding: struct {
     application_span: Span,
     module_identity: ModuleID,
     declaration_span: Span,
+    allows_file: Bool{false},
+    needs_file: Bool{false},
+    ordinary_marker: Bool{false},
 }
 
 SemaMarkerModuleCandidate: struct {
@@ -386,19 +389,76 @@ sema_marker_module_visible_declarations: fn(graph: SemaRegistrationGraph, module
     declarations
 }
 
-sema_marker_module_bind_marker: fn(ast_names: NameTable, marker: ^Marker, bindings: [SemaMarkerModuleBinding]) {
-    loop binding in bindings {
-        if binding.name == ast_name_text(ast_names, marker.name) && binding.application_span.start == marker.name_span.start && binding.application_span.end == marker.name_span.end {
-            marker.declaration_module = Val(binding.module_identity)
-            marker.declaration_span = Val(binding.declaration_span)
-            break
+priv sema_marker_module_binding_index: fn(name: String, span: Span, bindings: [SemaMarkerModuleBinding]) -> Int? {
+    loop (index, binding) in bindings {
+        if binding.application_span.start == span.start && binding.application_span.end == span.end && binding.name == name {
+            return Val(index)
         }
+    }
+    None
+}
+
+sema_marker_module_bind_marker: fn(ast_names: NameTable, marker: ^Marker, bindings: [SemaMarkerModuleBinding]) -> Int? {
+    index: sema_marker_module_binding_index(ast_name_text(ast_names, marker.name), marker.name_span, bindings) ?? return None
+    marker.declaration_module = Val(bindings[index].module_identity)
+    marker.declaration_span = Val(bindings[index].declaration_span)
+    Val(index)
+}
+
+// Resolve tentative type requests even when the entire prefix moves to
+// File. Only an ordinary marker cancels its own request: a user Derive
+// provider keeps it, and a family projects different trait names.
+priv sema_marker_module_bind_derives: fn(ast_names: NameTable, derives: ^[NamedSpan], bindings: [SemaMarkerModuleBinding]) {
+    ^index: derives.len()
+    loop index > 0 {
+        index -= 1
+        row: sema_marker_module_binding_index(ast_name_text(ast_names, derives[index].name), derives[index].span, bindings) ?? skip
+        if bindings[row].ordinary_marker { ^_: derives.remove(index, .Slot) }
     }
 }
 
 sema_marker_module_bind_markers: fn(ast_names: NameTable, markers: ^[Marker], bindings: [SemaMarkerModuleBinding]) {
     loop index in 0..<markers.len() {
-        sema_marker_module_bind_marker(ast_names, ^markers[index], bindings)
+        ^_: sema_marker_module_bind_marker(ast_names, ^markers[index], bindings)
+    }
+}
+
+// A prefix on a top-level item can instead name the file. A list has
+// one target: move it only when every prefix admits File and the item
+// cannot take them all. Markers written inside stay with their owner.
+sema_marker_module_bind_heads: fn(ast_names: NameTable, markers: ^[Marker], bindings: [SemaMarkerModuleBinding], top: Bool, facts: ^[AppliedRuleApplication]) {
+    ^can_move: top
+    ^needs_file: false
+    loop index in 0..<markers.len() {
+        bound: sema_marker_module_bind_marker(ast_names, ^markers[index], bindings)
+        if !can_move || markers[index].inside { skip }
+        if bound == .Val(row) {
+            can_move = bindings[row].allows_file
+            if bindings[row].needs_file { needs_file = true }
+        } else {
+            can_move = false
+        }
+    }
+    if !can_move || !needs_file { return }
+    ^kept: [Marker]{}
+    loop marker in replace(^markers, [Marker]{}) {
+        if marker.inside {
+            kept.push(marker)
+        } else {
+            facts.push(AppliedRuleApplication{marker: marker, target: None, site: Val(RuleSite.File)})
+        }
+    }
+    markers = kept.move()
+}
+
+priv sema_marker_module_bind_fields: fn(ast_names: NameTable, fields: ^[Field], bindings: [SemaMarkerModuleBinding]) {
+    loop index in 0..<fields.len() {
+        if fields[index].serde_markers.len() == 0 { skip }
+        sema_marker_module_bind_markers(ast_names, ^fields[index].serde_markers, bindings)
+        // An imported declaration can shadow the parser's tentative hook.
+        if fields[index].redact {
+            fields[index].redact = sema_marker_with_hook(ast_names, fields[index].serde_markers, MarkerHook.Redact) != None
+        }
     }
 }
 
@@ -408,21 +468,20 @@ sema_marker_module_bind_functions: fn(ast_names: NameTable, functions: ^[Func], 
     }
 }
 
-sema_marker_module_bind_items: fn(ast_names: NameTable, items: ^[Item], bindings: [SemaMarkerModuleBinding]) {
+sema_marker_module_bind_items: fn(ast_names: NameTable, items: ^[Item], bindings: [SemaMarkerModuleBinding], top: Bool, facts: ^[AppliedRuleApplication]) {
     loop index in 0..<items.len() {
         if items[index] == {
             .Func(function) -> {
                 ^row: function.copy()
-                sema_marker_module_bind_markers(ast_names, ^row.markers, bindings)
+                sema_marker_module_bind_heads(ast_names, ^row.markers, bindings, top, ^facts)
                 items[index] = Item.Func{value: row}
             }
             .Struct(definition) -> {
                 ^row: definition.copy()
-                sema_marker_module_bind_markers(ast_names, ^row.type_markers, bindings)
+                sema_marker_module_bind_heads(ast_names, ^row.type_markers, bindings, top, ^facts)
+                sema_marker_module_bind_derives(ast_names, ^row.derives, bindings)
                 sema_marker_module_bind_markers(ast_names, ^row.serde_markers, bindings)
-                loop field_index in 0..<row.fields.len() {
-                    sema_marker_module_bind_markers(ast_names, ^row.fields[field_index].serde_markers, bindings)
-                }
+                sema_marker_module_bind_fields(ast_names, ^row.fields, bindings)
                 sema_marker_module_bind_functions(ast_names, ^row.methods, bindings)
                 loop impl_index in 0..<row.trait_impls.len() {
                     sema_marker_module_bind_markers(ast_names, ^row.trait_impls[impl_index].markers, bindings)
@@ -432,8 +491,10 @@ sema_marker_module_bind_items: fn(ast_names: NameTable, items: ^[Item], bindings
             }
             .Enum(definition) -> {
                 ^row: definition.copy()
-                sema_marker_module_bind_markers(ast_names, ^row.type_markers, bindings)
+                sema_marker_module_bind_heads(ast_names, ^row.type_markers, bindings, top, ^facts)
+                sema_marker_module_bind_derives(ast_names, ^row.derives, bindings)
                 sema_marker_module_bind_markers(ast_names, ^row.serde_markers, bindings)
+                sema_marker_module_bind_fields(ast_names, ^row.fields, bindings)
                 loop variant_index in 0..<row.variants.len() {
                     sema_marker_module_bind_markers(ast_names, ^row.variants[variant_index].serde_markers, bindings)
                 }
@@ -446,28 +507,28 @@ sema_marker_module_bind_items: fn(ast_names: NameTable, items: ^[Item], bindings
             }
             .Distinct(definition) -> {
                 ^row: definition.copy()
-                sema_marker_module_bind_markers(ast_names, ^row.type_markers, bindings)
+                sema_marker_module_bind_heads(ast_names, ^row.type_markers, bindings, top, ^facts)
                 items[index] = Item.Distinct{value: row}
             }
             .Impl(implementation) -> {
                 ^row: implementation.copy()
-                sema_marker_module_bind_markers(ast_names, ^row.markers, bindings)
+                sema_marker_module_bind_heads(ast_names, ^row.markers, bindings, top, ^facts)
                 sema_marker_module_bind_functions(ast_names, ^row.methods, bindings)
                 items[index] = Item.Impl{value: row}
             }
             .TypeAlias(definition) -> {
                 ^row: definition.copy()
-                sema_marker_module_bind_markers(ast_names, ^row.markers, bindings)
+                sema_marker_module_bind_heads(ast_names, ^row.markers, bindings, top, ^facts)
                 items[index] = Item.TypeAlias{value: row}
             }
             .UnitFamily(definition) -> {
                 ^row: definition.copy()
-                sema_marker_module_bind_markers(ast_names, ^row.markers, bindings)
+                sema_marker_module_bind_heads(ast_names, ^row.markers, bindings, top, ^facts)
                 items[index] = Item.UnitFamily{value: row}
             }
             .Trait(definition) -> {
                 ^row: definition.copy()
-                sema_marker_module_bind_markers(ast_names, ^row.markers, bindings)
+                sema_marker_module_bind_heads(ast_names, ^row.markers, bindings, top, ^facts)
                 loop method_index in 0..<row.methods.len() {
                     sema_marker_module_bind_markers(ast_names, ^row.methods[method_index].markers, bindings)
                 }
@@ -475,21 +536,21 @@ sema_marker_module_bind_items: fn(ast_names: NameTable, items: ^[Item], bindings
             }
             .Const(definition) -> {
                 ^row: definition.copy()
-                sema_marker_module_bind_markers(ast_names, ^row.markers, bindings)
+                sema_marker_module_bind_heads(ast_names, ^row.markers, bindings, top, ^facts)
                 items[index] = Item.Const{value: row}
             }
             .Test(definition) -> {
                 ^row: definition.copy()
-                sema_marker_module_bind_markers(ast_names, ^row.markers, bindings)
+                sema_marker_module_bind_heads(ast_names, ^row.markers, bindings, top, ^facts)
                 items[index] = Item.Test{value: row}
             }
             .Module(code_module) -> {
-                if ast_module_is_code(code_module) {
+                if ast_module_is_code(code_module) || code_module.config != None {
                     ^row: code_module.copy()
-                    sema_marker_module_bind_markers(ast_names, ^row.markers, bindings)
+                    sema_marker_module_bind_heads(ast_names, ^row.markers, bindings, top, ^facts)
                     if row.body != None {
                         ^body: row.body.copy() ?? [Item]{}
-                        sema_marker_module_bind_items(ast_names, ^body, bindings)
+                        sema_marker_module_bind_items(ast_names, ^body, bindings, false, ^facts)
                         row.body = Val(body)
                     }
                     items[index] = Item.Module{value: row}
@@ -506,13 +567,31 @@ sema_marker_module_bind_program: fn(ast_names: NameTable, program: ^Program, bin
     if bindings.len() == 0 {
         return
     }
-    sema_marker_module_bind_items(ast_names, ^program.items, bindings)
     loop index in 0..<program.rule_facts.len() {
-        sema_marker_module_bind_marker(ast_names, ^program.rule_facts[index].marker, bindings)
+        ^_: sema_marker_module_bind_marker(ast_names, ^program.rule_facts[index].marker, bindings)
     }
     loop index in 0..<program.applied_rules.len() {
-        sema_marker_module_bind_marker(ast_names, ^program.applied_rules[index].marker, bindings)
+        ^_: sema_marker_module_bind_marker(ast_names, ^program.applied_rules[index].marker, bindings)
     }
+    sema_marker_module_bind_items(ast_names, ^program.items, bindings, true, ^program.rule_facts)
+}
+
+// Consult the declaration in its own tables, not the tables of the
+// applying file. This also handles members pre-bound by group replay.
+sema_marker_module_application_binding: fn(ast_names: NameTable, source: SemaRegistrationModuleInput, declaration: RoleImpl, application: AppliedRuleApplication) -> SemaMarkerModuleBinding {
+    marker: application.marker
+    ^binding: SemaMarkerModuleBinding{name: ast_name_text(ast_names, marker.name), application_span: marker.name_span.copy(), module_identity: source.module_identity, declaration_span: declaration.name_span.copy()}
+    binding.ordinary_marker = !declaration.is_derive
+    if marker.inside { return binding }
+    target: application.target ?? return binding
+    if marker.span.end > target.start { return binding }
+    site: application.site ?? return binding
+    sites: sema_scope_members_declared_sites(ast_names, source.program.tables, declaration) ?? return binding
+    if sites.contains("File") {
+        binding.allows_file = true
+        binding.needs_file = !sites.contains(sema_marker_rules_site_name(site))
+    }
+    binding
 }
 
 // The marker bindings of `input`: each directly used imported marker binds to
@@ -521,11 +600,17 @@ sema_marker_module_bind_program: fn(ast_names: NameTable, program: ^Program, bin
 // other names do. Every input is read in place.
 sema_marker_module_bindings_indexed: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], input_by_id: [U32:Int], edges: [SemaRegistrationImportEdge], input: SemaRegistrationModuleInput) -> [SemaMarkerModuleBinding] {
     ^bindings: [SemaMarkerModuleBinding]{}
-    markers: sema_marker_rules_collect_program(ast_names, input.program)
-    if markers.len() == 0 { return bindings.move() }
+    applications: sema_marker_rules_applications(ast_names, input.program)
+    if applications.len() == 0 { return bindings.move() }
     own: Val(sema_marker_module_rows(input.program.items))
-    loop marker in markers {
-        if marker.declaration_module != None { skip }
+    loop application in applications {
+        marker: application.marker
+        if marker.declaration_module == .Val(identity) && marker.declaration_span == .Val(span) {
+            source_idx: input_by_id.get(identity.id) ?? skip
+            declaration: sema_marker_module_declaration_by_span(inputs[source_idx].program.items, span) ?? skip
+            bindings.push(sema_marker_module_application_binding(ast_names, inputs[source_idx], declaration, application))
+            skip
+        }
         ^scope: sema_marker_module_scope_in(ast_names, input.program.items, own, marker.name_span)
         lexical_scope: scope.copy()
         ^resolved: SemaMarkerModuleResolution{status: "unknown", declaring_module_identity: input.module_identity, declaration: None}
@@ -568,7 +653,8 @@ sema_marker_module_bindings_indexed: fn(ast_names: NameTable, inputs: [SemaRegis
             }
         }
         if resolved.status == "found" && resolved.declaration == .Val(declaration) {
-            bindings.push(SemaMarkerModuleBinding{name: ast_name_text(ast_names, marker.name), application_span: marker.name_span.copy(), module_identity: resolved.declaring_module_identity.copy(), declaration_span: declaration.name_span.copy()})
+            source_idx: input_by_id.get(resolved.declaring_module_identity.id) ?? skip
+            bindings.push(sema_marker_module_application_binding(ast_names, inputs[source_idx], declaration, application))
         }
     }
     bindings.move()
@@ -670,77 +756,43 @@ sema_marker_module_check_groups: fn(graph: SemaRegistrationGraph, module_identit
     }
 }
 
-SEMA_PRELUDE_APPLIED_CATALOG: #run sema_marker_module_canonical_applied_catalog()
+SEMA_PRELUDE_APPLIED_CATALOG: #run sema_marker_module_applied_catalog(EFFECT_VOCABULARY_ROOTS)
 
 SEMA_PRELUDE_MARKER_REGISTRY: #run sema_marker_module_canonical_registry()
 
-sema_marker_module_canonical_applied_catalog: fn() -> TAppliedRuleCatalog? {
-    argument_menus: foundation_core_argument_menus(EFFECT_VOCABULARY_ROOTS) ?? return None
+sema_marker_module_applied_catalog: fn(effect_roots: [String]) -> TAppliedRuleCatalog? {
+    argument_menus: foundation_core_argument_menus(effect_roots) ?? return None
     sema_marker_rules_build_catalog(registration_marker_rules(), argument_menus)
 }
 
 sema_marker_module_canonical_registry: fn() -> SemaScopeMembersMarkerRegistry? {
-    applied: sema_marker_module_canonical_applied_catalog() ?? return None
+    applied: sema_marker_module_applied_catalog(EFFECT_VOCABULARY_ROOTS) ?? return None
     sema_marker_module_catalog_registry(applied)
 }
 
-sema_marker_module_effect_roots_are_canonical: fn(graph: SemaRegistrationGraph) -> Bool {
-    effect_index: sema_registration_module_index(graph, graph.canonical_effect_module_identity) ?? return false
+// Compare in declaration order without building another list on the usual path.
+sema_marker_module_effect_roots_are_canonical: fn(roles: SemaRoleIndex) -> Bool {
     ^seen: 0
-    loop item_index in 0..<graph.modules[effect_index].program.items.len() {
-        if graph.modules[effect_index].program.items[item_index] == .Struct(definition) && definition.effect_impl == .Val(declared) {
-            loop declaration in declared.decls {
-                if !declaration.name.contains(".") {
-                    if seen >= EFFECT_VOCABULARY_ROOTS.len() || declaration.name != EFFECT_VOCABULARY_ROOTS[seen] {
-                        return false
-                    }
-                    seen += 1
-                }
-            }
-        } else if graph.modules[effect_index].program.items[item_index] == .Enum(definition) && definition.effect_impl == .Val(declared) {
-            loop declaration in declared.decls {
-                if !declaration.name.contains(".") {
-                    if seen >= EFFECT_VOCABULARY_ROOTS.len() || declaration.name != EFFECT_VOCABULARY_ROOTS[seen] {
-                        return false
-                    }
-                    seen += 1
-                }
-            }
+    loop effect_type in roles.effect_types {
+        loop effect in effect_type.effects {
+            if effect.name.contains(".") { skip }
+            if seen >= EFFECT_VOCABULARY_ROOTS.len() || effect.name != EFFECT_VOCABULARY_ROOTS[seen] { return false }
+            seen += 1
         }
     }
     seen == EFFECT_VOCABULARY_ROOTS.len()
 }
 
-// The applied-rule argument menus: Core.rows's core.compiler.lang
-// `types { … }` leaves, with `Effect` naming the canonical effect declaration
-// roots (the undotted rows of the pinned Prelude effect module).
-sema_marker_module_argument_menus: fn(graph: SemaRegistrationGraph) -> [TAppliedRuleArgumentMenu]? {
-    effect_index: sema_registration_module_index(graph, graph.canonical_effect_module_identity) ?? return None
+// A nonstandard Prelude supplies its own Effect menu. A family contributes
+// its root once, not a variant for each dotted case.
+sema_marker_module_custom_applied_catalog: fn(roles: SemaRoleIndex) -> TAppliedRuleCatalog? {
     ^effect_roots: [String]{}
-    loop item_index in 0..<graph.modules[effect_index].program.items.len() {
-        if graph.modules[effect_index].program.items[item_index] == .Struct(definition) && definition.effect_impl == .Val(declared) {
-            loop declaration in declared.decls {
-                if !declaration.name.contains(".") {
-                    effect_roots.push(declaration.name.copy())
-                }
-            }
-        } else if graph.modules[effect_index].program.items[item_index] == .Enum(definition) && definition.effect_impl == .Val(declared) {
-            loop declaration in declared.decls {
-                if !declaration.name.contains(".") {
-                    effect_roots.push(declaration.name.copy())
-                }
-            }
+    loop effect_type in roles.effect_types {
+        loop effect in effect_type.effects {
+            if !effect.name.contains(".") { effect_roots.push(effect.name.copy()) }
         }
     }
-    foundation_core_argument_menus(effect_roots)
-}
-
-// The prelude's applied-rule catalog (the registration table's marker rows)
-// with its argument menus.
-sema_marker_module_applied_catalog: fn(graph: SemaRegistrationGraph) -> TAppliedRuleCatalog? {
-    if sema_marker_module_effect_roots_are_canonical(graph) { return SEMA_PRELUDE_APPLIED_CATALOG }
-    argument_menus: sema_marker_module_argument_menus(graph) ?? return None
-    sema_marker_rules_build_catalog(registration_marker_rules(), argument_menus)
+    sema_marker_module_applied_catalog(effect_roots)
 }
 
 // The registry of the builtin applied rules alone, without source-declared markers.
@@ -1075,7 +1127,7 @@ sema_marker_module_check_builtin_sites: fn(ast_names: NameTable, catalog: SemaSc
 // Compiler/Toolchain/PreludeRows, so neither a compile nor the compiler's build
 // parses the marker text; a text that does not parse is that tool's error.
 sema_marker_module_prelude_program: fn() -> Program SemaPreludeTextError! {
-    ^parsed: parse_generated_source(MARKER_SOURCE.bytes())
+    ^parsed: parse_marker_prelude()
     if parsed.diagnostics.len() > 0 {
         return Err(sema_prelude_text_error("Prelude/Markers.jet", MARKER_SOURCE, parsed.diagnostics))
     }
@@ -1114,7 +1166,7 @@ sema_marker_module_prelude_rows: fn(items: ^^[Item]) -> [RoleImpl] {
 // Compiler/Toolchain/PreludeRows; a text that does not parse is that tool's
 // error.
 sema_marker_module_prelude_tags: fn() -> [TagDef] SemaPreludeTextError! {
-    parsed: parse_generated_source(MARKER_SOURCE.bytes())
+    parsed: parse_marker_prelude()
     if parsed.diagnostics.len() > 0 {
         return Err(sema_prelude_text_error("Prelude/Markers.jet", MARKER_SOURCE, parsed.diagnostics))
     }

@@ -14,13 +14,18 @@ use {
         ParseResult,
         RoleImpl,
         TagDef,
+        ast_canonical_effect_item,
         ast_module_is_code,
         ast_name_text,
+        name_table,
+        rule_arg_declaration,
     ]
     jet_parser.[parse_generated_source]
     jet_sema.[
         SEMA_PRELUDE_DERIVE_SOURCE,
         SemaRoleIndex,
+        sema_marker_module_custom_applied_catalog,
+        sema_marker_module_effect_roots_are_canonical,
         sema_role_bridge_effect,
         sema_role_bridge_fact,
         sema_role_bridge_marker,
@@ -28,6 +33,7 @@ use {
         sema_role_index_build,
         sema_role_index_effect,
         sema_role_index_effects,
+        sema_role_index_has_effects,
         sema_role_index_marker,
     ]
 }
@@ -146,6 +152,40 @@ role_index_require_source: fn(label: String, source: String) -> RoleIndexRecords
     loop (at, declared) in EFFECT_CANONICAL_MODULE.decls {
         assert_eq(records.effects[at].name, declared.name)
     }
+}
+
+#Test("the driver's packed effect declarations select the Prelude marker catalog") {
+    items: [Item]{ast_canonical_effect_item(EFFECT_CANONICAL_MODULE.decls)}
+    roles: sema_role_index_build(name_table(), items, include_modules: false)
+    assert(sema_marker_module_effect_roots_are_canonical(roles), "the pinned roots must match in declaration order")
+    empty: [Item]{ast_canonical_effect_item([EffectEntry]{})}
+    assert(!sema_role_index_has_effects(sema_role_index_build(name_table(), empty, include_modules: false)), "an empty carrier declares no effects")
+}
+
+#Test("a custom Effect menu keeps module roots in order, excluding cases and nested roles") {
+    source: `Store: enum {
+    Read,
+    Write,
+
+    impl Effect {}
+}
+inner: module {
+    Local: struct {
+        impl Effect {}
+    }
+}
+Audit: struct {
+    impl Effect {}
+}
+`
+    parsed: role_index_parsed("custom effect roots", source)
+    all: sema_role_index_build(parsed.names, parsed.program.items)
+    assert(sema_role_index_effect(all, "Local") != None, "whole-program lookup includes inner roles")
+    roles: sema_role_index_build(parsed.names, parsed.program.items, include_modules: false)
+    assert(!sema_marker_module_effect_roots_are_canonical(roles), "custom roots must not select the Prelude catalog")
+    catalog: sema_marker_module_custom_applied_catalog(roles) ?? panic("missing custom marker catalog")
+    menu: rule_arg_declaration("Effect", catalog.argument_menus) ?? panic("missing Effect menu")
+    assert_eq(menu.variants, [String]{"Store", "Audit"})
 }
 
 #Test("the role index reads every Prelude and lazy Core derive as the parser records it") {

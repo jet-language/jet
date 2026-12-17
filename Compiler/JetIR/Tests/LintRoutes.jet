@@ -1,0 +1,107 @@
+// Exercise the emitted instruction, not the builder's choice of route.
+use {
+    jet_foundation.[RUNTIME_C_EXPORTS, RUNTIME_C_EXPORT_ABIS, TYPE_ID_BOOL, TYPE_ID_INT, TYPE_ID_U32, Type, name_empty, name_intern]
+    jet_ir.[IRClass, IRLintFinding, IRModule, IROp, IRSlotKind, IRType, IRTypeKind, IR_LINT_ROUTE, ir_args, ir_emit, ir_function_new, ir_intern_name, ir_intern_type, ir_lint_context, ir_lint_instructions, ir_lint_text, ir_module_intern_tid, ir_module_new, ir_pointer_row, ir_slot, ir_string_row, ir_type_row, ir_word_row]
+}
+
+priv lint_route_call: fn(m: ^IRModule, symbol: String, params: [Int], result: Int, valid: Bool) {
+    ^f: ir_function_new(^m, "caller", "test:routes.caller", "", "routes.jet", 1)
+    slots: [loop row in params { ir_slot(^f, row, IRSlotKind.Temp, -1, 1) }]
+    start: ir_args(^f, slots)
+    dst: if result < 0 { -1 } else { ir_slot(^f, result, IRSlotKind.Temp, -1, 1) }
+    ^_: ir_emit(^f, IROp.CallRuntime, dst, ir_intern_name(^m, symbol), start, slots.len(), 1)
+    ^found: [IRLintFinding]{}
+    ir_lint_instructions(m, ir_lint_context(m), f, "ir.build", ^found)
+    if valid {
+        assert(found.len() == 0, "{symbol}: {ir_lint_text(found)}")
+    } else {
+        assert(found.len() == 1 && found[0].rule == IR_LINT_ROUTE, "{symbol}: expected route.call, got {ir_lint_text(found)}")
+    }
+}
+
+#Test("route lint distinguishes a sink, a selector, an exact Int and optional text from a void writer") {
+    ^m: ir_module_new()
+    text: ir_string_row(^m)
+    ptr: ir_pointer_row(^m)
+    word: ir_word_row(^m)
+    exact: ir_type_row(^m, TYPE_ID_INT) ?? panic("no Int row")
+    lint_route_call(^m, "jet_rt_string_reopen_value_into", [Int]{text}, word, true)
+    lint_route_call(^m, "jet_net_tcp_read_into", [Int]{ptr, ptr, exact, ptr, ptr}, word, true)
+    lint_route_call(^m, "jet_rt_native_receiver_receive_into", [Int]{exact, exact, exact}, exact, true)
+    lint_route_call(^m, "jet_rt_record_get_io_context_resource_into", [Int]{ptr, ptr}, word, true)
+    lint_route_call(^m, "jet_rt_record_get_io_context_cause_into", [Int]{ptr, ptr}, word, true)
+    lint_route_call(^m, "jet_rt_record_get_jet_net_error_detail_name_into", [Int]{ptr, ptr}, word, true)
+    lint_route_call(^m, "jet_rt_record_get_jet_net_error_detail_address_into", [Int]{ptr, ptr}, word, true)
+    lint_route_call(^m, "jet_rt_record_get_jet_net_error_detail_operation_into", [Int]{text, ptr}, -1, true)
+    lint_route_call(^m, "jet_rt_record_get_jet_net_error_detail_operation_into", [Int]{text, ptr}, word, false)
+}
+
+#Test("route lint checks output cells, arity and the width of a direct result") {
+    ^m: ir_module_new()
+    text: ir_string_row(^m)
+    ptr: ir_pointer_row(^m)
+    word: ir_word_row(^m)
+    flag: ir_type_row(^m, TYPE_ID_BOOL) ?? panic("no Bool row")
+    narrow: ir_type_row(^m, TYPE_ID_U32) ?? panic("no U32 row")
+    lint_route_call(^m, "missing_export_into", [Int]{ptr}, -1, false)
+    lint_route_call(^m, "jet_rt_string_clone_into", [Int]{}, -1, false)
+    lint_route_call(^m, "jet_rt_string_clone_into", [Int]{flag, text}, -1, false)
+    lint_route_call(^m, "jet_rt_string_clone_into", [Int]{narrow, text}, -1, false)
+    lint_route_call(^m, "jet_rt_string_clone_into", [Int]{word, text}, -1, true)
+    lint_route_call(^m, "jet_rt_record_get_io_context_cause_into", [Int]{ptr}, word, false)
+    lint_route_call(^m, "jet_rt_record_get_io_context_cause_into", [Int]{ptr, ptr}, -1, true)
+    lint_route_call(^m, "jet_rt_record_get_io_context_cause_into", [Int]{ptr}, text, false)
+    lint_route_call(^m, "jet_rt_record_get_jet_net_error_detail_address_into", [Int]{ptr, ptr}, narrow, false)
+    lint_route_call(^m, "jet_rt_string_reopen_into", [Int]{text}, text, false)
+    lint_route_call(^m, "jet_rt_string_append_into", [Int]{text, text, text}, -1, true)
+    lint_route_call(^m, "jet_rt_string_append_into", [Int]{text, text, text}, flag, true)
+    lint_route_call(^m, "jet_rt_string_append_into", [Int]{text, text, text}, word, false)
+}
+
+#Test("only a host result passed in memory supplies a hidden first argument") {
+    ^m: ir_module_new()
+    text: ir_string_row(^m)
+    ptr: ir_pointer_row(^m)
+    word: ir_word_row(^m)
+    flag: ir_type_row(^m, TYPE_ID_BOOL) ?? panic("no Bool row")
+    tid: ir_module_intern_tid(^m, Type.Named{name: "Pair"})
+    pair: ir_intern_type(^m, "Pair", IRType{ty: tid, kind: IRTypeKind.Aggregate, size: 16, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: name_empty()})
+    lint_route_call(^m, "jet_comptime_host_into", [Int]{word, ptr, word}, text, true)
+    lint_route_call(^m, "jet_comptime_host_into", [Int]{text, word, ptr, word}, ptr, true)
+    lint_route_call(^m, "jet_comptime_host_into", [Int]{ptr, word, ptr, word}, word, true)
+    lint_route_call(^m, "jet_comptime_host_into", [Int]{flag, word, ptr, word}, word, false)
+    lint_route_call(^m, "jet_comptime_host_into", [Int]{word, ptr, word}, word, false)
+    lint_route_call(^m, "jet_comptime_host_into", [Int]{text, word, ptr, word}, text, false)
+    lint_route_call(^m, "jet_comptime_host_into", [Int]{word, ptr, word}, pair, true)
+    ^_: name_intern(^m.c_abi_returns, "jet_comptime_host_into")
+    lint_route_call(^m, "jet_comptime_host_into", [Int]{word, ptr, word}, pair, false)
+}
+
+#Test("every _into export accepts its C arity and result, not an extra argument or a non-address writer") {
+    ^m: ir_module_new()
+    ptr: ir_pointer_row(^m)
+    word: ir_word_row(^m)
+    flag: ir_type_row(^m, TYPE_ID_BOOL) ?? panic("no Bool row")
+    exact: ir_type_row(^m, TYPE_ID_INT) ?? panic("no Int row")
+    assert_eq(RUNTIME_C_EXPORT_ABIS.len(), RUNTIME_C_EXPORTS.len())
+    loop (index, symbol) in RUNTIME_C_EXPORTS {
+        if !symbol.ends_with("_into") { skip }
+        abi: RUNTIME_C_EXPORT_ABIS[index]
+        result: if abi.answer == {
+            .Unit -> -1
+            .Bool -> flag
+            .I64 -> word
+            .Float | .U32 | .U64 -> panic("unsupported _into answer for {symbol}")
+        }
+        ^params: [loop _ in 0..<abi.arity { ptr }]
+        lint_route_call(^m, symbol, params, result, true)
+        if abi.answer == .Unit {
+            lint_route_call(^m, symbol, params, word, false)
+            params[0] = exact
+            lint_route_call(^m, symbol, params, -1, false)
+            params[0] = ptr
+        }
+        params.push(ptr)
+        lint_route_call(^m, symbol, params, result, false)
+    }
+}

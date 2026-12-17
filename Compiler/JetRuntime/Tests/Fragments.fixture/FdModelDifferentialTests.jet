@@ -31,6 +31,7 @@ fd_model_next_rng: fn(state: I64) -> I64 {
 }
 
 fd_model_differential_tests: fn() {
+    fd_model_sparse_pages()
     budget: fd_model_budget()
     table: leaf_ledger_alloc_table()
     // Fixed small pool of real open pipes/fds to drive against the kernel.
@@ -114,5 +115,30 @@ fd_model_differential_tests: fn() {
     jet_rt_free(buf, I64{16}, I64{8})
     jet_rt_free(pair, I64{8}, I64{8})
     jet_rt_free(pool, pool_cap * I64{8}, I64{8})
+    leaf_ledger_free_table(table)
+}
+fd_model_sparse_pages: fn() {
+    table: leaf_ledger_alloc_table()
+    high: I64{2147483647}
+    fd_model_require(leaf_ledger_model_open(table, high, true) == LEAF_VERDICT_OK)
+    fd_model_require(leaf_ledger_model_leaked_fd(table) == high)
+    fd_model_require(leaf_ledger_model_close(table, high, true) == LEAF_VERDICT_R0810)
+    fd_model_require(leaf_ledger_model_close(table, high, false) == LEAF_VERDICT_OK)
+    fd_model_require(leaf_ledger_model_use(table, high) == LEAF_VERDICT_R0808)
+    fd_model_require(leaf_ledger_model_close(table, high, false) == LEAF_VERDICT_R0809)
+    fd_model_require(leaf_ledger_model_leaked_fd(table) == I64{-1})
+    ^i: I64{1}
+    loop i <= I64{513} {
+        fd_model_require(leaf_ledger_model_map(table, i * I64{4096}, I64{4096}, true) == LEAF_VERDICT_OK)
+        i += I64{1}
+    }
+    loop i > I64{1} {
+        i -= I64{1}
+        base: i * I64{4096}
+        fd_model_require(leaf_ledger_model_shared_write(table, base, I64{4095}, I64{1}) == LEAF_VERDICT_OK)
+        fd_model_require(leaf_ledger_model_shared_write(table, base, I64{4095}, I64{9223372036854775807}) == LEAF_VERDICT_R0811)
+        fd_model_require(leaf_ledger_model_unmap(table, base, I64{4095}) == LEAF_VERDICT_R0812)
+        fd_model_require(leaf_ledger_model_unmap(table, base, I64{4096}) == LEAF_VERDICT_OK)
+    }
     leaf_ledger_free_table(table)
 }

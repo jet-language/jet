@@ -87,11 +87,12 @@ Chunks: struct {
 }
 
 ByteSink: struct {
-    data: [U8],
+    data: Shared<[U8]>,
 
     impl Writer {
         write_bytes: fn(^self, bytes: [U8]) IOError! {
-            loop b in bytes { self.data.push(b) }
+            ^guard: self.data.guard_edit()
+            loop b in bytes { guard.value.push(b) }
         }
 
         flush: fn(^self) IOError! {}
@@ -186,13 +187,14 @@ json_events: fn(text: String, step: Int) -> String {
 
 json_pipe: fn(text: String, step: Int) -> String {
     ^reader: json.reader(Chunks{data: text.bytes(), at: 0, step: step}) !! return stop(err)
-    ^writer: json.writer(ByteSink{data: [U8]{}}) !! return stop(err)
+    output: Shared<[U8]>{[U8]{}}
+    ^writer: json.writer(ByteSink{data: output.copy()}) !! return stop(err)
     loop {
         event: reader.next() !! return stop(err)
         writer.write(event ?? break) !! return stop(err)
     }
     writer.finish() !! return stop(err)
-    String.from_bytes(writer.output.output.data) !! "bad-utf8"
+    String.from_bytes(output.guard_read().value) !! "bad-utf8"
 }
 
 json_rows: fn() {
@@ -215,22 +217,24 @@ json_rows: fn() {
     row("JSON", "reader to writer pipe", same(json_pipe(rich, 1), rich))
     // Ordinary JSON writer rejects invalid caller-built Number with zero bytes
     // emitted for the rejected event and latches its terminal error.
-    ^bad_w: json.writer(ByteSink{data: [U8]{}}) !! panic("writer")
+    bad_bytes: Shared<[U8]>{[U8]{}}
+    ^bad_w: json.writer(ByteSink{data: bad_bytes.copy()}) !! panic("writer")
     bad_w.write(DataEvent.ArrayStart) !! panic("start")
     bad_w.write(DataEvent.Number("1")) !! panic("first")
-    before_bad: bad_w.output.output.data.len()
+    before_bad: bad_bytes.guard_read().value.len()
     bad_outcome: if bad_w.write(DataEvent.Number("01")) == {
         .Ok(_) -> "accepted"
         .Err(first) -> {
             sticky: if bad_w.write(DataEvent.Int(2)) == { .Ok(_) -> false, .Err(second) -> second == first }
-            "{first.kind:Debug} wrote={bad_w.output.output.data.len() - before_bad} sticky={sticky}"
+            "{first.kind:Debug} wrote={bad_bytes.guard_read().value.len() - before_bad} sticky={sticky}"
         }
     }
     row("JSON", "writer invalid number", bad_outcome)
-    ^canon_w: json.writer(ByteSink{data: [U8]{}}, canonical: true) !! panic("canon writer")
+    canon_bytes: Shared<[U8]>{[U8]{}}
+    ^canon_w: json.writer(ByteSink{data: canon_bytes.copy()}, canonical: true) !! panic("canon writer")
     canon_outcome: if canon_w.write(DataEvent.Number("1.50")) == {
         .Ok(_) -> "accepted"
-        .Err(err) -> "{err.kind:Debug} wrote={canon_w.output.output.data.len()}"
+        .Err(err) -> "{err.kind:Debug} wrote={canon_bytes.guard_read().value.len()}"
     }
     row("JSON", "canonical writer refuses Number", canon_outcome)
     // Duplicate-permitting reader and parser preserve numeric spellings.
@@ -300,7 +304,8 @@ jsonl_stop_parity: fn(lines: String, limits: EncodingLimits) -> String {
 jsonl_rows: fn() {
     lines: "{{\"a\":\"x\",\"n\":1.50}}\n{{\"a\":[true,null,1e400,-0.0]}}\n"
     ^reader: jsonl.reader(Chunks{data: lines.bytes(), at: 0, step: 1}) !! panic("jsonl")
-    ^writer: jsonl.writer(ByteSink{data: [U8]{}}) !! panic("jsonl writer")
+    output: Shared<[U8]>{[U8]{}}
+    ^writer: jsonl.writer(ByteSink{data: output.copy()}) !! panic("jsonl writer")
     ^streamed: [String]{}
     loop {
         record: (reader.next() !! panic("{err}")) ?? break
@@ -308,7 +313,7 @@ jsonl_rows: fn() {
         writer.write(record) !! panic("jsonl write")
     }
     writer.finish() !! panic("jsonl finish")
-    piped: String.from_bytes(writer.output.writer.output.data) !! panic("utf8")
+    piped: String.from_bytes(output.guard_read().value) !! panic("utf8")
     ^whole: [String]{}
     loop value in jsonl.parse(lines) !! panic("jsonl") { whole.push(shape(value)) }
     row("JSONL", "reader equals parse", same(streamed.join(" | "), whole.join(" | ")))
@@ -426,13 +431,14 @@ xml_parse_bytes_stop: fn(bytes: [U8], opts: xml.XMLParseOptions) -> String {
 
 xml_stream_roundtrip: fn(bytes: [U8], render: xml.XMLRenderOptions) -> [U8] {
     ^reader: xml.reader(Chunks{data: bytes.copy(), at: 0, step: 1}) !! panic("xml reader: {err:Debug}")
-    ^writer: xml.writer(ByteSink{data: [U8]{}}, xml: render) !! panic("xml writer: {err:Debug}")
+    output: Shared<[U8]>{[U8]{}}
+    ^writer: xml.writer(ByteSink{data: output.copy()}, xml: render) !! panic("xml writer: {err:Debug}")
     loop {
         event: (reader.next() !! panic("xml next: {err:Debug}")) ?? break
         writer.write(event) !! panic("xml write: {err:Debug}")
     }
     writer.finish() !! panic("xml finish: {err:Debug}")
-    writer.output.data.move()
+    output.guard_read().value.copy()
 }
 
 utf16le_bom: fn(ascii: String) -> [U8] {
@@ -546,10 +552,11 @@ cbor_rows: fn() {
     row("CBOR", "typed equals tree", same(typed, from_tree))
     row("CBOR", "reader equals parse", same(cbor_events(packed), "{json.events(tree):Debug}"))
     // CBOR writer still refuses DataEvent.Number as Unsupported.
-    ^cw: cbor.writer(ByteSink{data: [U8]{}}) !! panic("cbor writer")
+    cbor_bytes: Shared<[U8]>{[U8]{}}
+    ^cw: cbor.writer(ByteSink{data: cbor_bytes.copy()}) !! panic("cbor writer")
     cbor_num: if cw.write(DataEvent.Number("1.50")) == {
         .Ok(_) -> "accepted"
-        .Err(err) -> "{err.kind:Debug} wrote={cw.output.output.data.len()}"
+        .Err(err) -> "{err.kind:Debug} wrote={cbor_bytes.guard_read().value.len()}"
     }
     row("CBOR", "writer refuses Number", cbor_num)
     bad_key: wire("a1 01 6161")

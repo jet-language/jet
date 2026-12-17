@@ -17,6 +17,10 @@
 // words 232 and 240 are the page map's root and lock (ALLOC_PAGE_MAP); words
 // 776 to 896 are the region window's base, cursor and class stacks
 // (ALLOC_WINDOW).
+// Word 4000 serializes finite-limit stack probes with failed heap maps.
+// Word 4008 is the process admission word (HostStartup.jet).
+// Words 4016..4032 are the device lock, directory and list head (World.jet).
+// Word 4040 is the checked heap's live-list publication switch.
 // The state page also reserves word 4080 for the execution-end flush lock
 // and word 4088 for ignored raw stdio outputs (the I64/Bool outputs alias).
 // Word 1024 stays zero: a thread without a TCB reads it as its stack limit
@@ -130,7 +134,7 @@ ALLOC_CLASS_LIMIT: I64{4096}
 // when a take links one as the program's; its first block, and the heap
 // snapshots taken so far (alloc_check_track_hold). The quarantine lock
 // guards all but the switch, which each take loads once.
-^alloc_check_tracking: I64{0}
+alloc_check_tracking: fn() -> I64 { wrapping(alloc_root + I64{4040}) }
 
 ^alloc_check_live_head: I64{0}
 
@@ -223,11 +227,23 @@ alloc_map_anonymous: fn(hint: I64, bytes: I64, flags: I64) -> I64 {
     return os_map_untracked_i64(hint, bytes, I64{3}, flags, I64{-1}, I64{0})
 }
 
+// A finite-RLIMIT_AS stack attempt can temporarily consume the very last
+// pages, even if it fails and unmaps them. A concurrent allocator must not
+// turn this transient ENOMEM into a permanent allocation failure. Keep the
+// successful mmap path lock-free. The gate nests no heap or scheduler lock.
+alloc_probe_gate: fn() -> I64 { wrapping(alloc_root + I64{4000}) }
+
 // `bytes` of fresh private read-write pages, or 0. The sentry is not told:
 // the heap's blocks are registered one by one as they are handed out, and
 // the allocator's own state is read by the runtime alone.
 alloc_map_try: fn(bytes: I64) -> I64 {
-    address: alloc_map_anonymous(I64{0}, bytes, I64{34})
+    ^address: alloc_map_anonymous(I64{0}, bytes, I64{34})
+    if (address == I64{-12} && alloc_root != I64{0}) {
+        gate: alloc_probe_gate()
+        alloc_lock(gate)
+        address = alloc_map_anonymous(I64{0}, bytes, I64{34})
+        alloc_unlock(gate)
+    }
     if (address < I64{0}) { I64{0} } else { address }
 }
 
@@ -747,8 +763,8 @@ alloc_reservation_record_free: fn(record: I64, record_bytes: I64) {
     alloc_reservation_unmap(address, units)
 }
 
-// runtime-init: 0
-#Export(c) jet_rt_alloc_init: fn() {
+#[Export(c), Startup(0)]
+priv jet_rt_alloc_init: fn() {
     if (alloc_root != I64{0}) {
         return
     }
@@ -757,10 +773,9 @@ alloc_reservation_record_free: fn(record: I64, record_bytes: I64) {
     // state page (4096 B), the 32 cache-line-aligned arenas (32 * 256 = 8192 B),
     // the 32 large-block cache shards (32 * 512 = 16384 B), and the 32 purged
     // medium-class list rows (32 * 128 = 4096 B).
-    #Raw("runtime-init runs before any other thread exists; the fresh state page is private to initialization, which precedes every allocation") {
-        alloc_root = alloc_map(I64{32768}, I64{32768})
-        os_store_i64(wrapping(alloc_root + I64{208}), wrapping(alloc_root + I64{4096}))
-    }
+    page: alloc_map(I64{32768}, I64{32768})
+    sync_store(wrapping(page + I64{208}), wrapping(page + I64{4096}))
+    startup_claim(page)
     // The initializing thread has no TCB yet; point its GS at the zero word
     // so thread_base() reads 0 instead of faulting on the kernel's GS base 0.
     thread_set_base(thread_detached_base())
@@ -772,15 +787,13 @@ alloc_reservation_record_free: fn(record: I64, record_bytes: I64) {
 // initializes the state page first (jet_rt_alloc_init is idempotent), which
 // alloc_check_start uses. A system linker keeps every hook, so a C host that
 // links the runtime object itself runs checked.
-// runtime-init: 0 when alloc_check_linked
-#Export(c) jet_rt_alloc_check_init: fn() {
-    #Raw("runtime-init runs before any other thread exists") {
-        alloc_check_take_code = rt_alloc_check_take_address()
-        alloc_check_give_code = rt_alloc_check_give_address()
-        alloc_check_sweep_code = rt_alloc_check_sweep_address()
-        alloc_check_linked = I64{1}
-    }
+#[Export(c), Startup(0, if_linked: [alloc_check_linked])]
+priv jet_rt_alloc_check_init: fn() {
     jet_rt_alloc_init()
+    alloc_check_take_code = rt_alloc_check_take_address()
+    alloc_check_give_code = rt_alloc_check_give_address()
+    alloc_check_sweep_code = rt_alloc_check_sweep_address()
+    alloc_check_linked = I64{1}
     alloc_check_start()
     leaf_ledger_enable_checked()
 }
@@ -923,12 +936,14 @@ alloc_fork_hold: fn() {
     }
     alloc_lock(wrapping(alloc_root + I64{736}))
     alloc_lock(wrapping(alloc_root + ALLOC_MEDIUM_LOCK))
+    alloc_lock(alloc_probe_gate())
 }
 
 // Both sides of the fork release what alloc_fork_hold took: in the child,
 // whose only thread is the forking one, that leaves every lock in its
 // initial state (a waiter's wake finds no thread there).
 alloc_fork_release: fn() {
+    alloc_unlock(alloc_probe_gate())
     alloc_unlock(wrapping(alloc_root + ALLOC_MEDIUM_LOCK))
     alloc_unlock(wrapping(alloc_root + I64{736}))
     ^index: I64{32}
@@ -3295,18 +3310,14 @@ ALLOC_CHECK_BUDGET: I64{67108864}
 
 // Checked mode's start: the quarantine's ring, and the frame walk's stub
 // (alloc_frames_start).
-alloc_check_start: fn() {
+priv alloc_check_start: fn() {
     ring: alloc_map(wrapping(ALLOC_CHECK_SLOTS * I64{8}), wrapping(ALLOC_CHECK_SLOTS * I64{8}))
     alloc_frames_start()
-    #Raw("the fresh state page is private to initialization, which precedes every allocation") {
-        os_store_i64(wrapping(alloc_root + I64{24}), ring)
-    }
+    sync_store(wrapping(alloc_root + I64{24}), ring)
     // The live list is armed: the entry starts it (alloc_check_track_entry),
     // and the exit's leak witness walks it (alloc_check_witness).
-    #Raw("checked-heap start runs during runtime-init, before any other thread exists") {
-        alloc_class_limit = I64{0}
-        alloc_check_tracking = I64{2}
-    }
+    alloc_class_limit = I64{0}
+    sync_store(alloc_check_tracking(), I64{2})
 }
 
 // The frame walk needs rbp, which no admitted asm leaf reads (and a new leaf
@@ -3436,7 +3447,7 @@ alloc_check_notify: fn(observer: I64, pointer: I64, size: I64, align: I64) {
         os_store_i64(wrapping(pointer + size), pointer ~ ALLOC_CHECK_TAIL)
     }
     alloc_check_frames(wrapping(pointer - I64{120}), I64{10})
-    tracking: alloc_check_tracking
+    tracking: sync_load(alloc_check_tracking())
     if (tracking != I64{0} && alloc_check_track_thread()) {
         // Under the alloc lens the take also counts its allocation at its
         // call sites, timed from here (PerfSamples.jet perf_samples_alloc_site).
@@ -3542,9 +3553,7 @@ alloc_check_notify: fn(observer: I64, pointer: I64, size: I64, align: I64) {
 // arms it too (alloc_check_start), for the exit's leak witness.
 alloc_check_track_start: fn() -> Bool {
     if (alloc_class_limit != I64{0}) { return false }
-    #Raw("the observation start runs before the entry; a take links a block of the runtime's own until the entry starts the list") {
-        alloc_check_tracking = I64{2}
-    }
+    sync_store(alloc_check_tracking(), I64{2})
     true
 }
 
@@ -3557,21 +3566,16 @@ alloc_check_track_start: fn() -> Bool {
 // before it was armed are not linked. A block a take left unlinked is no
 // block of the list's (alloc_check_untrack).
 alloc_check_track_entry: fn() {
-    if (alloc_check_tracking != I64{2}) {
-        return
-    }
-    #Raw("an aligned whole-word store; a take on the observation's writer thread that loads the switch before it links no block, which its free leaves alone") {
-        alloc_check_tracking = I64{1}
-    }
+    ^_: sync_cas(alloc_check_tracking(), I64{2}, I64{1})
 }
 
 // Whether the live list links blocks: the entry has started it.
-alloc_check_track_on: fn() -> Bool { alloc_check_tracking == I64{1} }
+alloc_check_track_on: fn() -> Bool { sync_load(alloc_check_tracking()) == I64{1} }
 
 // Whether the exit runs the leak witness (alloc_check_witness): a checked
 // build whose entry started the live list, unless `jet perf run` samples
 // it, whose heap snapshots stand in its place.
-alloc_check_witness_on: fn() -> Bool { alloc_check_tracking == I64{1} && perf_samples_fd < I64{0} }
+alloc_check_witness_on: fn() -> Bool { alloc_check_track_on() && perf_samples_fd < I64{0} }
 
 // A live block's link word (pointer - 144): 0 unlinked, ALLOC_CHECK_LINKED
 // for a block the program took once the entry started the live list,
@@ -3992,6 +3996,41 @@ priv alloc_check_test_sweep_run: fn() -> I64 {
     report
 }
 
+// A checked program launched by the suite runner uses its private records
+// destination, never the program streams. Native package test records have
+// their own format and do not use the .alloc suffix. Leave no clean record
+// on a skipped or incomplete sweep. The runtime may not allocate on the
+// checked heap here: use the original environment bytes and a private map.
+priv alloc_check_result_path: fn() -> I64 {
+    path: host_environment_value(env_name_jet_native_test_records_path())
+    if (path == I64{0}) { return I64{0} }
+    len: host_startup_byte_length(path)
+    if (len < I64{6}) { return I64{0} }
+    suffix: rt_static_text(".alloc")
+    if (!rt_text_equal_bytes(wrapping(wrapping(path + len) - I64{6}), rt_text_data(suffix), I64{6})) { return I64{0} }
+    path
+}
+
+priv alloc_check_result_write: fn(path: I64, counts: I64) {
+    buf: wrapping(counts + I64{32})
+    cap: I64{4064}
+    ^used: alloc_check_buf_text(buf, cap, I64{0}, rt_static_text("checked-alloc 1 complete"))
+    ^idx: I64{0}
+    loop idx < I64{4} {
+        value: rt_text_word(wrapping(counts + (idx << I64{3})))
+        if (value < I64{0}) { return }
+        used = alloc_check_buf_byte(buf, cap, used, I64{32})
+        used = alloc_check_buf_size(buf, cap, used, value)
+        idx = wrapping(idx + I64{1})
+    }
+    used = alloc_check_buf_byte(buf, cap, used, I64{10})
+    // O_WRONLY | O_CREAT | O_EXCL: never replace an earlier child's record.
+    fd: os_open_i64(path, I64{193}, I64{384})
+    if (fd < I64{0}) { return }
+    ^_: os_write_i64(fd, buf, used)
+    ^_: os_close_i64(fd)
+}
+
 // The leak witness of a checked build, at Main's normal return once every
 // task has ended: each block the program took since its entry that is still
 // live and that nothing the program or the runtime holds reaches, directly
@@ -4010,6 +4049,8 @@ alloc_check_witness: fn() {
     if (image == I64{0}) {
         return
     }
+    path: alloc_check_result_path()
+    counts: if (path == I64{0}) { I64{0} } else { alloc_map_try(I64{4096}) }
     bias: alloc_check_bias(image)
     // Pending output goes first, so the report follows what the program wrote.
     host_stdout_drain()
@@ -4033,6 +4074,7 @@ alloc_check_witness: fn() {
     if {
         sorted != I64{0} -> {
             alloc_check_witness_walk(image, bias, registry, sorted, count, I64{0}, I64{0}, I64{0})
+            if (counts != I64{0}) { jet_rt_leak_witness_summary_counts(sorted, count, counts) }
             alloc_check_witness_report(image, bias, sorted, count)
             alloc_check_witness_restore_marks(sorted, count)
             jet_rt_leak_witness_full_report(image, bias, sorted, count)
@@ -4042,6 +4084,11 @@ alloc_check_witness: fn() {
     }
     alloc_check_track_release()
     if (registry != I64{0}) { sync_thread_unlock(registry) }
+    if (counts != I64{0}) {
+        if (count == I64{0}) { jet_rt_leak_witness_summary_counts(I64{0}, I64{0}, counts) }
+        if (count == I64{0} || sorted != I64{0}) { alloc_check_result_write(path, counts) }
+        alloc_unmap(counts, I64{4096})
+    }
 }
 
 // Mark every block of the witness's index of the held live list of `count`
@@ -4114,6 +4161,14 @@ priv alloc_check_witness_walk: fn(image: I64, bias: I64, registry: I64, sorted: 
         alloc_check_live_head = head
     }
     sentry_witness_restore(saved_sentry)
+    // These program roots live in anonymous pages, not writable image
+    // segments: the device directory/list and the UI scene and slot buffers.
+    depth = alloc_check_witness_words(sorted, count, wrapping(alloc_root + I64{4024}), I64{16}, depth)
+    if (host_root != I64{0}) {
+        depth = alloc_check_witness_words(sorted, count, ui_web_scene(), I64{8}, depth)
+        depth = alloc_check_witness_words(sorted, count, wrapping(ui_click_slots() + I64{16}), I64{8}, depth)
+        depth = alloc_check_witness_words(sorted, count, wrapping(ui_drop_slots() + I64{16}), I64{8}, depth)
+    }
     if (registry != I64{0}) {
         depth = alloc_check_witness_words(sorted, count, registry, THREAD_ROOT_BYTES, depth)
         // The live TCBs: [tid, tcb] word pairs, [tcb, tcb] for a fiber's.

@@ -30,8 +30,7 @@ use {
         InlineAsmContract,
         Item,
         LayoutFacts,
-        MARKER_MEMO,
-        MARKER_RENAME,
+        MarkerHook,
         Marker,
         ModuleID,
         NameTable,
@@ -306,7 +305,7 @@ sema_checked_marker_text: fn(ast_names: NameTable, tables: ASTTables, own: ASTTa
 // it. None when the type has no casing `#Rename`.
 sema_checked_rename_case: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, markers: [Marker]) -> String? {
     loop marker in markers {
-        if ast_over_name_text(ast_names, own, marker.name) != MARKER_RENAME || marker.negated { skip }
+        if !sema_marker_is_hook(marker, MarkerHook.Rename) { skip }
         return sema_checked_rename_case_word(ast_names, tables, own, marker)
     }
     None
@@ -444,8 +443,12 @@ sema_checked_rename_formats: fn(ast_names: NameTable, tables: ASTTables, own: AS
 }
 
 sema_checked_field_shape_names: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, definition: StructDef, field: Field) -> TShapeFieldNames {
-    style: sema_checked_rename_case(ast_names, tables, own, definition.serde_markers)
-    rename: sema_checked_marker(ast_names, field.serde_markers, "Rename")
+    sema_checked_stored_field_names(ast_names, tables, own, definition.serde_markers, field)
+}
+
+priv sema_checked_stored_field_names: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, type_markers: [Marker], field: Field) -> TShapeFieldNames {
+    style: sema_checked_rename_case(ast_names, tables, own, type_markers)
+    rename: sema_marker_with_hook(ast_names, field.serde_markers, MarkerHook.Rename)
     ^shared: sema_checked_wire_case(style, ast_over_name_text(ast_names, own, field.name))
     if rename == .Val(marker) { shared = sema_checked_marker_text(ast_names, tables, own, marker) ?? shared }
     ^names: sema_checked_shape_names(shared)
@@ -459,8 +462,9 @@ sema_checked_field_shape_names: fn(ast_names: NameTable, tables: ASTTables, own:
             layout: sema_checked_marker_text_label(ast_names, tables, own, rename_marker, "layout"),
         }
     }
-    // An `env:` label on a field marker names the field's environment fallback.
+    // Core field markers can also name an environment fallback.
     loop marker in field.serde_markers {
+        if marker.declaration_module == .Val(id) && !module_is_core(id) { skip }
         if sema_checked_marker_text_label(ast_names, tables, own, marker, "env") == .Val(env) { names.env = env }
     }
     names
@@ -471,7 +475,7 @@ sema_checked_field_shape_names: fn(ast_names: NameTable, tables: ASTTables, own:
 sema_checked_serde_attributes: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, markers: [Marker], type_markers: [Marker]) -> [TSerdeAttribute] {
     ^attributes: [TSerdeAttribute]{}
     loop marker in markers {
-        if marker.negated || ast_over_name_text(ast_names, own, marker.name) != MARKER_RENAME { skip }
+        if !sema_marker_is_hook(marker, MarkerHook.Rename) { skip }
         attributes.push(TSerdeAttribute{kind: TSerdeAttributeKind.RenameAll, value: sema_checked_rename_case_word(ast_names, tables, own, marker), span: marker.span})
     }
     ci: marker_find_text(ast_names, type_markers, "Codable") ?? return attributes
@@ -1480,8 +1484,7 @@ sema_checked_foreign_managed_task_return: fn(type_delta: ^[InternerDelta], graph
 }
 
 sema_checked_foreign_managed_callback_signature: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, registered: SemaRegistrationForeignFunction, handles: [SemaCheckedForeignHandle]) -> Bool {
-    if !registered.declaration.generated { return false }
-    transport: registered.declaration.callback_transport ?? return false
+    transport: registered.abi.callback_transport ?? return false
     if transport == {
         "managed" | "native-start" -> {
             ^has_callback: false
@@ -1941,7 +1944,7 @@ sema_checked_foreign_row: fn(type_delta: ^[InternerDelta], graph: SemaRegistrati
         abi: sema_checked_foreign_abi_name(registered.abi),
         language: "c",
         effect_root: registered.abi.foreign_effect_root.copy(),
-        callback_transport: if registered.declaration.generated { registered.abi.callback_transport.copy() } else { None },
+        callback_transport: registered.abi.callback_transport.copy(),
         callback_plan_digest: registered.abi.callback_plan_digest.copy(),
         callback_identity: registered.abi.callback_identity.copy(),
         link_key: link_key,
@@ -2358,7 +2361,7 @@ sema_checked_wire_case: fn(style: String?, name: String) -> String {
 }
 
 sema_checked_variant_wire_name: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, variant: Variant, style: String?) -> String {
-    rename: sema_checked_marker(ast_names, variant.serde_markers, "Rename")
+    rename: sema_marker_with_hook(ast_names, variant.serde_markers, MarkerHook.Rename)
     if rename == {
         .Val(marker) -> {
             if sema_checked_marker_text_label(ast_names, tables, own, marker, "json") == .Val(label) { return label }
@@ -2442,7 +2445,13 @@ sema_checked_struct_fields: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
             sema_checked_member_type_names(^type_delta, graph, module_row, ty_id, definition.fields[source_index].ty_span, generic_params, ^diagnostics)
         }
         ty_id2: types_intern_syntax(graph.interner, ^type_delta, definition.fields[source_index].ty)
-        ty: sema_checked_qualify_type_with_generics(^type_delta, graph, ty_id2, module_row.module_identity, generic_params, definition.definition_module, definition.site_names)
+        ty_raw: sema_checked_qualify_type_with_generics(^type_delta, graph, ty_id2, module_row.module_identity, generic_params, definition.definition_module, definition.site_names)
+        already_option: types_view(graph.interner, type_delta, ty_raw) == .Option(_)
+        ty: if definition.marker != None && sema_user_rule_default_is_none(graph.interner.names, tables, definition.fields[source_index].default) && !already_option {
+            types_make(graph.interner, ^type_delta, TypeView.Option{inner: ty_raw})
+        } else {
+            ty_raw
+        }
         ty_id3: types_intern_syntax(graph.interner, ^type_delta, definition.fields[source_index].ty)
         if sema_type_has_forbidden_never(graph.interner, ^type_delta, ty_id3, false) {
             diagnostics.push(sema_never_as_value(definition.fields[source_index].ty_span))
@@ -2453,7 +2462,7 @@ sema_checked_struct_fields: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     fields
 }
 
-sema_checked_enum_fields: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, definition: EnumDef, generic_params: [TGenericParam], diagnostics: ^[Diagnostic]) -> [TField] {
+sema_checked_enum_fields: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, definition: EnumDef, generic_params: [TGenericParam], diagnostics: ^[Diagnostic]) -> [TField] {
     if definition.fields.len() == 0 { return [TField]{} }
     if definition.effect_impl != None {
         diagnostics.push(sema_error("E0303", definition.fields[0].name_span, "effect enum `{sema_graph_name_text(graph, definition.name)}` cannot declare shared fields", "an effect enum's cases describe effect operations rather than a shared-field data header", "remove the shared fields from `{sema_graph_name_text(graph, definition.name)}`"))
@@ -2483,7 +2492,9 @@ sema_checked_enum_fields: fn(type_delta: ^[InternerDelta], graph: SemaRegistrati
         if sema_type_has_forbidden_never(graph.interner, ^type_delta, ty_id3, false) {
             diagnostics.push(sema_never_as_value(field.ty_span))
         }
-        fields.push(sema_checked_field(graph.interner.names, module_row.program.tables, module_row.program.tables, field, ty, sema_checked_shape_names(sema_graph_name_text(graph, field.name))))
+        sema_checked_validate_field_memo(graph.interner.names, own, field, ^diagnostics)
+        names: sema_checked_stored_field_names(graph.interner.names, tables, own, definition.serde_markers, field)
+        fields.push(sema_checked_field(graph.interner.names, tables, own, field, ty, names))
     }
     loop variant in definition.variants {
         if variant.payload == {
@@ -2674,17 +2685,20 @@ sema_checked_usable_alignment: fn(alignment: Int, target_mode: Bool) -> Int {
     usable
 }
 
-// `process_computed_fields`: E0382 for a field `#Memo` without a bare formula,
-// then E0338 for a computed-field cycle.
-sema_checked_validate_field_policy: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, definition: StructDef, diagnostics: ^[Diagnostic]) {
-    loop field_index in 0..<definition.fields.len() {
-        loop marker in definition.fields[field_index].serde_markers {
-            if ast_over_name_text(ast_names, own, marker.name) != MARKER_MEMO { skip }
-            if definition.fields[field_index].computed == None || marker.args.len() != 0 {
-                diagnostics.push(sema_error("E0382", marker.span, "`#Memo` cannot mark `{ast_over_name_text(ast_names, own, definition.fields[field_index].name)}`.", "A stored computed result needs a formula and its dependency set; field `#Memo` does not take cache arguments.", "Write `#Memo` before `{ast_over_name_text(ast_names, own, definition.fields[field_index].name)}: T -> expr` without arguments."))
-            }
-            break
+priv sema_checked_validate_field_memo: fn(ast_names: NameTable, own: ASTTables, field: Field, diagnostics: ^[Diagnostic]) {
+    loop marker in field.serde_markers {
+        if !sema_marker_is_hook(marker, MarkerHook.Memo) { skip }
+        if field.computed == None || marker.args.len() != 0 {
+            name: ast_over_name_text(ast_names, own, field.name)
+            diagnostics.push(sema_error("E0382", marker.span, "`#Memo` cannot mark `{name}`.", "A stored computed result needs a formula and its dependency set; field `#Memo` does not take cache arguments.", "Write `#Memo` before `{name}: T -> expr` without arguments."))
         }
+        break
+    }
+}
+
+sema_checked_validate_field_policy: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, definition: StructDef, diagnostics: ^[Diagnostic]) {
+    loop field in definition.fields {
+        sema_checked_validate_field_memo(ast_names, own, field, ^diagnostics)
     }
     ^names: [String]{}
     ^spans: [Span]{}
@@ -3333,7 +3347,7 @@ sema_checked_type_def: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: 
                 engine: layout_engine.copy() ?? return None
                 enum_layout = Val(jet_target_layout_enum_facts_in_module(graph.interner, ^type_delta, engine, value, module_text(graph.module_table, module_row.module_identity)))
             }
-            enum_fields = sema_checked_enum_fields(^type_delta, graph, module_row, value, generic_params, ^diagnostics)
+            enum_fields = sema_checked_enum_fields(^type_delta, tables, own, graph, module_row, value, generic_params, ^diagnostics)
             variants: sema_checked_variants(^type_delta, tables, own, graph, module_row, value, generic_params, ^diagnostics)
             kind = Val(TTypeDefKind.Enum{variants: variants, methods: sema_checked_nominal_methods(graph, definition, nominal.methods)})
         }

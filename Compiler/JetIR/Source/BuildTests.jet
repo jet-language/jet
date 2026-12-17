@@ -26,7 +26,7 @@
 // each serially or joining all after spawning; then, unfiltered, it runs
 // each Check Output once. It writes the suite's next iteration and its
 // failure count to `out` (JetRuntime TestSuite.jet). A checked
-// `#Pre`/`#Post` clause's first hold and every failure append
+// `#Requires`/`#Ensures` clause's first hold and every failure append
 // `JET_NATIVE_CONTRACT <held> <length>\n<site>\n` to that file as they
 // happen (JetRuntime TestContracts.jet).
 // The entry `main`:
@@ -377,12 +377,15 @@ ir_test_invoke: fn(m: ^IRModule, p: IRProgram, body: Int, failures: ^[IRBuildFai
                     zero: ir_word_const(^m, ^b, 0)
                     failed: ir_bool_op(p, ^m, ^b, IROp.Eq, verdict, zero)
                     ir_open_if(^b.f, failed, b.line)
+                    // Rendering borrows the error and can stop before the message is stored.
+                    mark: b.statement_guards.len()
+                    if ir_has_drop(m, b, result) { ir_hold_statement_guard(^b, result, -1, true) }
                     err_row: ir_value_type(^m, p, err_ty) ?? pointer_row
                     error: ir_load_at(m, ^b, result, 8, err_row)
                     text: ir_render(^m, p, ^b, err_ty, error, IRRender.Debug, span)
                     // The message outlives the dropped carrier.
                     reported: ir_test_message(^m, p, ^b, out, text)
-                    ir_test_drop(m, ^b, result)
+                    ir_release_statement_guards(m, ^b, mark)
                     ir_emit(^b.f, IROp.Return, -1, reported, -1, -1, b.line)
                     ir_end(^b.f, b.line)
                 }
@@ -418,7 +421,7 @@ ir_test_message: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, out: Int, text: I
 }
 
 // The call of property body `body` on parameters generated from the property
-// context `ctx`. A case whose values fail one of the property's `#Pre`
+// context `ctx`. A case whose values fail one of the property's `#Requires`
 // clauses is rejected (ir_test_property_reject) before anything else. The
 // rendered inputs (`name = value, …`) go to the context first, so a failing
 // case reports them. The result is owned by the caller, -1 for Unit.
@@ -451,7 +454,7 @@ ir_test_property_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, body: Int, 
     result
 }
 
-// The property `row`'s `#Pre` clauses over its generated parameter `values`
+// The property `row`'s `#Requires` clauses over its generated parameter `values`
 // (borrowed): when one fails, the case is rejected
 // (jet_rt_test_property_reject) and test.invoke returns without calling the
 // body. The clauses read the property's own tree, so they build with its row
@@ -690,9 +693,11 @@ ir_test_append: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, path: Int, text: I
     ir_open_if(^b.f, failed, b.line)
     error: ir_load_at(m, ^b, error_slot, 0, pointer_row)
     message: ir_runtime(^m, ^b, "jet_rt_handle_show_io_error_into", [Int]{error}, string_row)
+    mark: b.statement_guards.len()
+    ir_hold_statement_guard(^b, message, -1, true)
     _: ir_runtime(^m, ^b, "jet_rt_test_eprint", [Int]{message}, -1)
     _: ir_runtime(^m, ^b, "jet_rt_handle_drop_io_error", [Int]{error}, -1)
-    ir_test_drop(m, ^b, message)
+    ir_release_statement_guards(m, ^b, mark)
     ir_test_exit(p, ^m, ^b, 103)
     ir_end(^b.f, b.line)
 }
@@ -709,6 +714,10 @@ ir_test_stream: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, handle: Int, id: I
     missed: ir_word_op(p, ^m, ^b, IROp.Sub, one, passed)
     ir_emit(^b.f, IROp.Add, failed, failed, missed, IR_OVERFLOW_WRAP, b.line)
     wire: ir_runtime(^m, ^b, "jet_rt_test_outcome_wire_into", [Int]{outcome}, string_row)
+    // Both appends borrow the record. A stop while reporting either
+    // failure must unwind the error message first, then the record.
+    mark: b.statement_guards.len()
+    ir_hold_statement_guard(^b, wire, -1, true)
     newline: ir_test_text(p, ^m, ^b, "\n")
     ir_append(p, ^m, ^b, wire, newline)
     ir_test_drop(m, ^b, newline)
@@ -716,7 +725,7 @@ ir_test_stream: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, handle: Int, id: I
     ir_test_append(p, ^m, ^b, path, identity)
     ir_test_append(p, ^m, ^b, path, wire)
     ir_test_drop(m, ^b, identity)
-    ir_test_drop(m, ^b, wire)
+    ir_release_statement_guards(m, ^b, mark)
 }
 
 // Reporter mode: reads the parent's outcome file `path`, prints the
@@ -737,12 +746,16 @@ ir_test_report: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, path: Int) {
     ir_open_if(^b.f, failed, b.line)
     error: ir_load_at(m, ^b, cells, 24, pointer_row)
     text: ir_runtime(^m, ^b, "jet_rt_handle_show_io_error_into", [Int]{error}, string_row)
+    ir_hold_statement_guard(^b, text, -1, true)
     _: ir_runtime(^m, ^b, "jet_rt_handle_drop_io_error", [Int]{error}, -1)
-    _: ir_runtime(^m, ^b, "jet_rt_entry_error_exit", [Int]{text}, -1)
+    _: b.statement_guards.pop()
+    ir_entry_text_exit(^m, ^b, text)
     ir_emit(^b.f, IROp.Unreachable, -1, -1, -1, -1, b.line)
     ir_end(^b.f, b.line)
     wire: ir_text_at(p, ^m, ^b, cells, 0)
+    ir_hold_statement_guard(^b, wire, -1, true)
     ok: ir_runtime(^m, ^b, "jet_rt_test_finish_wire", [Int]{wire}, bool_row)
+    _: b.statement_guards.pop()
     ir_test_drop(m, ^b, wire)
     rejected: ir_temp(m, ^b, bool_row)
     ir_emit(^b.f, IROp.Not, rejected, ok, -1, -1, b.line)

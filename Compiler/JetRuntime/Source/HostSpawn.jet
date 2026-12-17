@@ -281,6 +281,15 @@ spawn_cpu_seconds: fn(milliseconds: I64) -> I64 {
     rounded /% I64{1000}
 }
 
+// PID namespace init can ignore SIGXCPU until the hard kill. Classify
+// SIGKILL only with wait4 evidence of exhaustion; preserve the raw status.
+spawn_cpu_exhausted: fn(status: I64, milliseconds: I64, user_ns: I64, system_ns: I64) -> Bool {
+    signal: status & I64{127}
+    if (signal == I64{24}) { return true }
+    if (signal != I64{9} || milliseconds <= I64{0}) { return false }
+    wrapping(user_ns + system_ns) /% I64{1000000000} >= spawn_cpu_seconds(milliseconds)
+}
+
 // glibc posix/execvpe.c on the pinned Linux floor: 0 stops, 1 continues,
 // 2 records EACCES and continues. Pure syscall errno facts, no source policy.
 spawn_exec_errno_class: fn(result: I64) -> I64 {
@@ -291,13 +300,14 @@ spawn_exec_errno_class: fn(result: I64) -> I64 {
     I64{0}
 }
 
-// Isolation192 align8 (process.isolate; launch builds and frees it, the vfork
+// Isolation block (process.isolate; launch builds and frees it, the vfork
 // child borrows it): unshare flags0; uid_map length8/text16..48; gid_map
 // length48/text56..88; bind count88/pairs96 (count source/target NUL path
 // pairs); loopback104 (1: bring up "lo"); ifreq112..152 (name "lo",
 // flags16); NUL paths uid_map152, gid_map160, setgroups168, root176; the
-// child's stage184 when it stops.
-SPAWN_ISOLATION_BYTES: I64{192}
+// child's stage184 when it stops; sandbox flags192, parent pidfd200 and
+// private child workspace from 208. No allocator or locks after clone.
+SPAWN_ISOLATION_BYTES: I64{8192}
 
 SPAWN_STAGE_BIND: I64{32}
 
@@ -310,6 +320,7 @@ spawn_isolation_write: fn(path: I64, data_value: I64, length: I64) -> I64 {
     written: host_sys_write(fd, data_value, length)
     spawn_close(fd)
     if (written < I64{0}) { return written }
+    if (written != length) { return I64{-5} }
     I64{0}
 }
 
@@ -319,7 +330,7 @@ spawn_isolation_write: fn(path: I64, data_value: I64, length: I64) -> I64 {
 // Child-safe: raw word loads/stores and syscalls on this spawn's block only.
 spawn_isolate: fn(block: I64) -> I64 {
     fd_put(block, I64{184}, I64{15})
-    ^result: host_sys_unshare(fd_word(block, I64{0}))
+    ^result: if sandbox_enabled(block) { I64{0} } else { host_sys_unshare(fd_word(block, I64{0})) }
     if (result < I64{0}) { return result }
     fd_put(block, I64{184}, I64{16})
     // setgroups "deny" comes before an unprivileged gid_map; a kernel without
@@ -333,6 +344,11 @@ spawn_isolate: fn(block: I64) -> I64 {
     // MS_REC | MS_PRIVATE: no mount made below propagates back to the host.
     result = host_sys_mount(I64{0}, fd_word(block, I64{176}), I64{0}, I64{278528}, I64{0})
     if (result < I64{0}) { return result }
+    if sandbox_enabled(block) {
+        result = spawn_loopback(block)
+        if (result < I64{0}) { return result }
+        return sandbox_enter(block)
+    }
     pairs: fd_word(block, I64{96})
     ^at: I64{0}
     loop at < fd_word(block, I64{88}) {
@@ -342,6 +358,11 @@ spawn_isolate: fn(block: I64) -> I64 {
         if (result < I64{0}) { return result }
         at = wrapping(at + I64{1})
     }
+    spawn_loopback(block)
+}
+
+spawn_loopback: fn(block: I64) -> I64 {
+    ^result: I64{0}
     if (fd_word(block, I64{104}) == I64{0}) { return I64{0} }
     fd_put(block, I64{184}, I64{18})
     // AF_INET, SOCK_DGRAM | SOCK_CLOEXEC: a socket to name the interface by.
@@ -397,7 +418,7 @@ spawn_exec_child: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: 
     if (result >= I64{0} && parent != I64{0}) {
         stage = I64{5}
         result = host_sys_prctl(I64{1}, I64{9}, I64{0}, I64{0}, I64{0})
-        if (result >= I64{0} && host_sys_getppid() != parent) {
+        if (result >= I64{0} && !sandbox_parent_alive(isolation, parent)) {
             ^_: host_sys_exit_group(I64{127})
         }
     }
@@ -465,7 +486,7 @@ spawn_exec_child: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: 
         loop at < fd_word(candidates, I64{0}) {
             name: fd_word(fd_word(candidates, I64{8}), wrapping(at * I64{8}))
             result = host_sys_execve(name, argv, envp)
-            if (result == I64{-8} && fallback_argv != I64{0}) {
+            if (result == I64{-8} && fallback_argv != I64{0} && !sandbox_enabled(isolation)) {
                 fd_put(fallback_argv, I64{8}, name)
                 result = host_sys_execve(wrapping(scratch + I64{96}), fallback_argv, envp)
             }
@@ -556,12 +577,12 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
     fd_put(args, I64{72}, fallback_argv)
     fd_put(args, I64{80}, cwd)
     fd_put(args, I64{88}, dirs)
-    fd_put(args, I64{96}, spawn_flag_word(session))
+    fd_put(args, I64{96}, spawn_flag_word(session || sandbox_enabled(isolation)))
     fd_put(args, I64{104}, spawn_flag_word(terminal))
     fd_put(args, I64{112}, spawn_flag_word(cpu))
     fd_put(args, I64{120}, spawn_flag_word(memory))
     fd_put(args, I64{128}, spawn_flag_word(files_value))
-    fd_put(args, I64{136}, if parent_death { host_sys_getpid() } else { I64{0} })
+    fd_put(args, I64{136}, if (parent_death || sandbox_enabled(isolation)) { host_sys_getpid() } else { I64{0} })
     fd_put(args, I64{144}, affinity)
     fd_put(args, I64{152}, ioprio)
     fd_put(args, I64{160}, scope)
@@ -578,9 +599,21 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
     // mask from the block.
     mask: host_sys_rt_sigprocmask(I64{2}, I64{-1})
     fd_put(block, I64{0}, mask)
-    // The child runs only jet_rt_process_spawn_child on the mapped stack and
-    // leaves through execve or exit_group before the parent resumes.
-    pid = os_clone_entry_i64(I64{16657}, entry, I64{0}, I64{0})
+    if sandbox_enabled(isolation) {
+        // NEWPID takes effect at clone, not unshare. Use a private address
+        // space: setup rewrites the child copy of the mount table in place.
+        owner: host_sys_pidfd_open(host_sys_getpid(), I64{0})
+        if (owner < I64{0}) {
+            pid = owner
+        } else {
+            fd_put(isolation, I64{200}, owner)
+            // CLONE_NEWPID | CLONE_NEWIPC | CLONE_NEWUTS | SIGCHLD
+            pid = os_clone_entry_i64(fd_word(isolation, I64{0}) | I64{738197521}, entry, I64{0}, I64{0})
+            spawn_close(owner)
+        }
+    } else {
+        pid = os_clone_entry_i64(I64{16657}, entry, I64{0}, I64{0})
+    }
     ^_: host_sys_rt_sigprocmask(I64{2}, mask)
     jet_rt_free(block, SPAWN_BLOCK_BYTES, I64{8})
     trap_unmap(stack, SPAWN_CHILD_STACK)

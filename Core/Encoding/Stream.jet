@@ -1250,7 +1250,6 @@ JSONPush: struct<W: Writer> {
     limits: EncodingLimits,
     frames: [WriteFrame],
     root_written: Bool,
-    finished: Bool,
     terminal: EncodingError?,
     total: Int,
     canonical: Bool,
@@ -1406,7 +1405,6 @@ JSONPush: struct<W: Writer> {
     }
 
     write_normal: fn(^self, event: ^^DataEvent) -[IO]> EncodingError! {
-        if self.finished { return Err(self.state_error("write called after finish")) }
         if event == {
             .Key(key) -> {
                 if self.frames.len() == 0 {
@@ -1653,7 +1651,6 @@ JSONPush: struct<W: Writer> {
     }
 
     write_canonical: fn(^self, event: ^^DataEvent) -[IO]> EncodingError! {
-        if self.finished { return Err(self.state_error("write called after finish")) }
         if event == {
             .Key(key) -> {
                 if self.canonical_frames.len() == 0 {
@@ -1754,20 +1751,13 @@ JSONPush: struct<W: Writer> {
         }
     }
 
-    finish: fn(^self) -[IO]> EncodingError! {
+    flush_complete: fn(^self) -[IO]> EncodingError! {
         if self.terminal == .Val(error) { return Err(error.copy()) }
-        if self.finished {
-            return
-        }
         open: if self.canonical { self.canonical_frames.len() != 0 } else { self.frames.len() != 0 }
         if !self.root_written || open {
-            error: self.state_error("finish requires one structurally complete JSON root")
-            self.discard()
-            self.terminal = Val(error)
-            return Err(error)
+            return Err(self.state_error("finish requires one structurally complete JSON root"))
         }
         self.flush()!
-        self.finished = true
     }
 }
 
@@ -1799,7 +1789,7 @@ escaped_unit: fn(text: String, at: Int, out: ^[U8#6]) -> Int {
 
 json_writer: fn<W: Writer>(output: ^^W, limits: EncodingLimits, canonical: Bool) -> JSONPush<W> EncodingError! {
     validate_limits(limits)!
-    Ok(JSONPush<W>{output: output, out: [U8]{}, limits: limits.copy(), frames: [WriteFrame]{}, root_written: false, finished: false, terminal: None, total: 0, canonical: canonical, canonical_frames: [CanonicalFrame]{}, canonical_retained: 0})
+    Ok(JSONPush<W>{output: output, out: [U8]{}, limits: limits.copy(), frames: [WriteFrame]{}, root_written: false, terminal: None, total: 0, canonical: canonical, canonical_frames: [CanonicalFrame]{}, canonical_retained: 0})
 }
 
 canonical_frame: fn(is_object: Bool) -> CanonicalFrame {
@@ -2177,7 +2167,6 @@ jsonl_wire_size: fn<W: Writer>(writer: JSONPush<W>, value: Dyn) -> Int EncodingE
 // record, a flush or finish writes it, so a flushed file ends on a whole line.
 JSONLinesPush: struct<W: Writer> {
     writer: JSONPush<W>,
-    finished: Bool,
     terminal: EncodingError?,
     record_index: Int,
     pending_lf: Bool,
@@ -2193,7 +2182,6 @@ JSONLinesPush: struct<W: Writer> {
 
     write: fn(^self, value: ^^Dyn) -[IO]> EncodingError! {
         if self.terminal == .Val(error) { return Err(error.copy()) }
-        if self.finished { return self.fail(self.writer.state_error("write called after finish"))! }
         self.close_line() !! return Err(err)
         _: jsonl_tree_size(value, 0, self.writer.limits) !! {
             ^out: err
@@ -2230,15 +2218,6 @@ JSONLinesPush: struct<W: Writer> {
         self.close_line() !! return Err(err)
         self.writer.flush() !! return self.fail(err)!
     }
-
-    finish: fn(^self) -[IO]> EncodingError! {
-        if self.terminal == .Val(error) { return Err(error.copy()) }
-        if self.finished {
-            return
-        }
-        self.flush()!
-        self.finished = true
-    }
 }
 
 jsonl_writer: fn<W: Writer>(output: ^^W, limits: EncodingLimits) -> JSONLinesPush<W> EncodingError! {
@@ -2247,7 +2226,7 @@ jsonl_writer: fn<W: Writer>(output: ^^W, limits: EncodingLimits) -> JSONLinesPus
         error.format = .JSONL
         return Err(error)
     }
-    Ok(JSONLinesPush<W>{writer: writer.move(), finished: false, terminal: None, record_index: 0, pending_lf: false})
+    Ok(JSONLinesPush<W>{writer: writer.move(), terminal: None, record_index: 0, pending_lf: false})
 }
 
 #Test("borrowed Object entries preserve insertion order") {
@@ -2369,7 +2348,7 @@ priv TestByteWriter: struct {
         if event == .Number(_) { number_count += 1 }
         writer.write(event) !! panic("write")
     }
-    writer.finish() !! panic("finish")
+    writer.flush_complete() !! panic("finish")
     assert_eq(number_count, 10)
     rendered: String.from_bytes(writer.output.out) !! panic("utf8")
     assert_eq(rendered, sample)

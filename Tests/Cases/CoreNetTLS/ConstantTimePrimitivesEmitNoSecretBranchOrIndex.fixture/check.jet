@@ -71,6 +71,117 @@ use {
     term: core.term
 }
 
+// Ordered work set. Each level summarizes groups of 32 nonempty children;
+// both operations touch at most one group per five index bits. Log order
+// preserves first-cause trails and the call patterns seen during propagation.
+Work: struct {
+    // Interleave the 13 possible levels of a machine index in flat storage.
+    bits: [Int]{[Int]{}},
+    height: Int{1},
+    count: Int{0},
+}
+
+enqueue: fn(w: ^Work, item: Int) {
+    ^at: item
+    ^level: 0
+    loop {
+        group: at /% 32
+        cell: group * 13 + level
+        loop w.bits.len() <= cell { w.bits.push(0) }
+        old: w.bits[cell]
+        bit: 1 << (at %% 32)
+        if (old & bit) != 0 { return }
+        w.bits[cell] = old | bit
+        if level == 0 { w.count += 1 }
+        if old != 0 || (group == 0 && level + 1 == w.height) { return }
+        at = group
+        level += 1
+        // On growing a new root the previous root is its child zero.
+        if level == w.height {
+            if w.bits[level - 1] != 0 { w.bits[level] = 1 }
+            w.height += 1
+        }
+    }
+}
+
+take_first: fn(w: ^Work) -> Int {
+    ^level: w.height
+    ^group: 0
+    loop level > 0 {
+        level -= 1
+        mask: w.bits[group * 13 + level]
+        ^index: 0
+        loop 0 == (mask & (1 << index)) { index += 1 }
+        group = group * 32 + index
+    }
+    item: group
+    loop {
+        group = group /% 32
+        cell: group * 13 + level
+        mask: w.bits[cell]
+        rest: mask & (mask - 1)
+        w.bits[cell] = rest
+        level += 1
+        if rest != 0 || level == w.height { break }
+    }
+    w.count -= 1
+    item
+}
+
+// Flat adjacency lists: adding an edge never copies an existing bucket.
+Edges: struct {
+    head: [Int]{[Int]{}},
+    next: [Int]{[Int]{}},
+    to: [Int]{[Int]{}},
+}
+
+link: fn(edges: ^Edges, src: Int, dst: Int) {
+    edges.next.push(edges.head[src])
+    edges.head[src] = edges.to.len()
+    edges.to.push(dst)
+}
+
+// Byte radix index for the strings looked up on every instruction. Two
+// four-bit steps per byte, independent of the number of functions, layouts,
+// instances or directives. Zero is the root and also the missing-edge marker;
+// a terminal can have children (a key may be another key's prefix).
+Index: struct<V> {
+    next: [Int]{[loop _ in 0..<16 { 0 }]},
+    row: [Int]{[Int]{-1}},
+    values: [V],
+    get: fn(self, key: String) -> V? {
+        ^node: 0
+        loop byte in key.bytes() {
+            node = self.next[node * 16 + (Int{byte} >> 4)]
+            if node == 0 { return None }
+            node = self.next[node * 16 + (Int{byte} & 15)]
+            if node == 0 { return None }
+        }
+        at: self.row[node]
+        if at < 0 { return None }
+        Val(self.values[at].copy())
+    }
+    put: fn(^self, key: String, value: V) {
+        ^node: 0
+        loop byte in key.bytes() {
+            loop bit in 0..<2 {
+                i: node * 16 + ((Int{byte} >> (4 - bit * 4)) & 15)
+                if self.next[i] == 0 {
+                    self.next[i] = self.row.len()
+                    self.row.push(-1)
+                    loop _ in 0..<16 { self.next.push(0) }
+                }
+                node = self.next[i]
+            }
+        }
+        at: self.row[node]
+        if at < 0 {
+            self.row[node] = self.values.len()
+            self.values.push(value.copy())
+        } else { self.values[at] = value.copy() }
+    }
+}
+
 Check: struct {
     // Per function.
     fn_name: [String],
@@ -100,6 +211,17 @@ Check: struct {
     slot_payload: [String],
     slot_payload_at: [Int],
     slot_defs: [[Int]],
+    slot_users: Edges{Edges{}},
+    state_owner: [Int]{[Int]{}},
+    // Instance instructions are numbered consecutively in discovery order.
+    inst_op: [Int]{[Int]{}},
+    op_owner: [Int]{[Int]{}},
+    call_target: [Int]{[Int]{}},
+    callers: Edges{Edges{}},
+    even: Work{Work{}},
+    odd: Work{Work{}},
+    active: Int{0},
+    current: Int{-1},
     // Per instance: a function walked with one pattern of secret arguments
     // (`inst_by`: `<function>/<pattern>`), its slots' state from
     // `inst_base` on.
@@ -107,7 +229,7 @@ Check: struct {
     inst_base: [Int],
     inst_ret_value: [Bool],
     inst_ret_contents: [Bool],
-    inst_by: [String:Int],
+    inst_by: Index<Int>,
     // Per instance slot: its function's slot, and its two bits.
     state_static: [Int],
     value: [Bool],
@@ -147,33 +269,33 @@ Check: struct {
     row_at: [Int],
     row_kind: [String],
     row_text: [String],
-    by_base: [String:Int],
-    by_key: [String:Int],
+    by_key: Index<Int>,
     // Struct members by `<struct base>/<member>`, from the log's `field`
     // lines: offset and size in bytes, offset -2 when two instances of a
     // generic struct place the member apart, and checked type (`box` for a
     // boxed member); `members`: each struct's member keys.
-    field_offset: [String:Int],
-    field_size: [String:Int],
-    field_type: [String:String],
-    members: [String:[String]],
+    field_offset: Index<Int>,
+    field_size: Index<Int>,
+    field_type: Index<String>,
+    members: Index<[String]>,
 }
 
 Spec: struct {
     roots: [String:[String]],
-    public: [String:Bool],
+    public: Index<Bool>,
     callees: [String:Bool],
-    runtime: [String:Bool],
+    runtime: Index<Bool>,
     // Structs whose exact Int and Bool fields hold secrets.
-    secret_structs: [String:Bool],
+    secret_structs: Index<Bool>,
     // Types whose values are public wherever they sit (error kinds,
     // algorithm ids, curve parameters).
-    public_types: [String:Bool],
+    public_types: Index<Bool>,
     // Struct members, by `<struct base>/<member>`, that hold public parts
     // of a value whose other members are secret (a key's modulus).
     public_fields: [String:Bool],
+    public_by_type: Index<[String]>{Index<[String]>{values: [[String]]{}}},
     // Enums whose tag word is public while their payload is secret.
-    public_tags: [String:Bool],
+    public_tags: Index<Bool>,
     // Functions whose findings are expected, with the reason.
     expected: [String:String],
     // Parts of the source paths whose functions the check judges.
@@ -184,7 +306,7 @@ Spec: struct {
 }
 
 check_new: fn() -> Check {
-    Check{fn_name: [String]{}, fn_base: [String]{}, fn_key: [String]{}, fn_file: [String]{}, fn_params: [Int]{}, fn_slot: [Int]{}, fn_op: [Int]{}, fn_row: [Int]{}, fn_rows: [Int]{}, slot_kind: [String]{}, slot_name: [String]{}, slot_type: [String]{}, slot_public: [Bool]{}, slot_size: [Int]{}, slot_addr: [Bool]{}, slot_elem: [String]{}, slot_payload: [String]{}, slot_payload_at: [Int]{}, slot_defs: [[Int]]{}, inst_fn: [Int]{}, inst_base: [Int]{}, inst_ret_value: [Bool]{}, inst_ret_contents: [Bool]{}, inst_by: [String:Int]{}, state_static: [Int]{}, value: [Bool]{}, contents: [Bool]{}, why_value: [Int]{}, why_value_in: [Int]{}, why_contents: [Int]{}, why_contents_in: [Int]{}, at_op: -1, at_inst: -1, at_declassified: -1, op_name: [String]{}, op_dst: [Int]{}, op_a: [Int]{}, op_b: [Int]{}, op_c: [Int]{}, op_args: [[Int]]{}, op_callee: [String]{}, op_text: [String]{}, op_declassified: [Bool]{}, row_at: [Int]{}, row_kind: [String]{}, row_text: [String]{}, by_base: [String:Int]{}, by_key: [String:Int]{}, field_offset: [String:Int]{}, field_size: [String:Int]{}, field_type: [String:String]{}, members: [String:[String]]{}}
+    Check{fn_name: [String]{}, fn_base: [String]{}, fn_key: [String]{}, fn_file: [String]{}, fn_params: [Int]{}, fn_slot: [Int]{}, fn_op: [Int]{}, fn_row: [Int]{}, fn_rows: [Int]{}, slot_kind: [String]{}, slot_name: [String]{}, slot_type: [String]{}, slot_public: [Bool]{}, slot_size: [Int]{}, slot_addr: [Bool]{}, slot_elem: [String]{}, slot_payload: [String]{}, slot_payload_at: [Int]{}, slot_defs: [[Int]]{}, inst_fn: [Int]{}, inst_base: [Int]{}, inst_ret_value: [Bool]{}, inst_ret_contents: [Bool]{}, inst_by: Index<Int>{values: [Int]{}}, state_static: [Int]{}, value: [Bool]{}, contents: [Bool]{}, why_value: [Int]{}, why_value_in: [Int]{}, why_contents: [Int]{}, why_contents_in: [Int]{}, at_op: -1, at_inst: -1, at_declassified: -1, op_name: [String]{}, op_dst: [Int]{}, op_a: [Int]{}, op_b: [Int]{}, op_c: [Int]{}, op_args: [[Int]]{}, op_callee: [String]{}, op_text: [String]{}, op_declassified: [Bool]{}, row_at: [Int]{}, row_kind: [String]{}, row_text: [String]{}, by_key: Index<Int>{values: [Int]{}}, field_offset: Index<Int>{values: [Int]{}}, field_size: Index<Int>{values: [Int]{}}, field_type: Index<String>{values: [String]{}}, members: Index<[String]>{values: [[String]]{}}}
 }
 
 /// The slots function `f` declares.
@@ -200,12 +322,20 @@ instance: fn(c: ^Check, f: Int, pattern: String) -> Int {
     found: c.inst_by.get(key) ?? -1
     if found >= 0 { return found }
     i: c.inst_fn.len()
-    c.inst_by[key] = i
+    c.inst_by.put(key, i)
     c.inst_fn.push(f)
     c.inst_base.push(c.value.len())
     c.inst_ret_value.push(false)
     c.inst_ret_contents.push(false)
+    c.inst_op.push(c.op_owner.len())
+    c.callers.head.push(-1)
+    last: if f + 1 < c.fn_op.len() { c.fn_op[f + 1] } else { c.op_name.len() }
+    loop _ in c.fn_op[f]..<last {
+        c.op_owner.push(i)
+        c.call_target.push(-1)
+    }
     loop local in 0..<slot_count(c, f) {
+        c.state_owner.push(i)
         c.state_static.push(c.fn_slot[f] + local)
         c.value.push(false)
         c.contents.push(false)
@@ -246,8 +376,7 @@ read_log: fn(c: ^Check, text: String) -> [String] {
             // differ in size and type (member_keys).
             words: line.split(" ").to_list()
             if words.len() >= 6 {
-                ^ty: words[5].copy()
-                loop w in 6..<words.len() { ty = "{ty} {words[w]}" }
+                ty: [loop w in 5..<words.len() { words[w].copy() }].join(" ")
                 offset: number(words[2])
                 ^owners: [String]{key_base(words[1])}
                 if words[1].contains("<") { owners.push(words[1].copy()) }
@@ -257,11 +386,11 @@ read_log: fn(c: ^Check, text: String) -> [String] {
                     if known == None {
                         ^keys: c.members.get(owner) ?? [String]{}
                         keys.push(key.copy())
-                        c.members[owner.copy()] = keys
+                        c.members.put(owner, keys)
                     }
-                    c.field_offset[key.copy()] = if (known ?? offset) == offset { offset } else { -2 }
-                    c.field_size[key.copy()] = number(words[3])
-                    c.field_type[key.copy()] = ty.copy()
+                    c.field_offset.put(key, if (known ?? offset) == offset { offset } else { -2 })
+                    c.field_size.put(key, number(words[3]))
+                    c.field_type.put(key, ty.copy())
                 }
             }
             skip
@@ -278,7 +407,7 @@ read_log: fn(c: ^Check, text: String) -> [String] {
             current = c.fn_name.len()
             c.fn_name.push(name)
             base: key_base(key)
-            c.by_key[key.copy()] = current
+            c.by_key.put(key, current)
             c.fn_key.push(key)
             c.fn_file.push(file.copy())
             c.fn_base.push(base.copy())
@@ -288,7 +417,6 @@ read_log: fn(c: ^Check, text: String) -> [String] {
             c.fn_row.push(c.row_at.len())
             c.fn_rows.push(0)
             c.fn_site.push(c.site_key.len())
-            if c.by_base.get(base) == None { c.by_base[base] = current }
             skip
         }
         if current < 0 { skip }
@@ -456,24 +584,51 @@ declassify_inlined: fn(c: ^Check, spec: Spec) {
         last: if f + 1 < c.fn_op.len() { c.fn_op[f + 1] } else { c.op_name.len() }
         sites_at: c.fn_site[f]
         sites_end: if f + 1 < c.fn_site.len() { c.fn_site[f + 1] } else { c.site_key.len() }
+        // Group instructions by enclosing public site, not a scan of the
+        // whole function for every inlined call. A read is outside iff
+        // the site's count is smaller than the function's count.
+        ^parent: [Int]{0}
+        ^enclosing: [Int]{0}
+        ^bodies: [[Int]]{[Int]{}}
         loop row in sites_at..<sites_end {
-            if spec.public.get(key_base(c.site_key[row])) == None { skip }
-            site: row - sites_at + 1
-            ^read_outside: [Int:Bool]{}
-            loop j in first..<last {
-                if in_site(c, sites_at, c.op_site[j], site) { skip }
-                loop slot in reads(c, j) { read_outside[slot] = true }
+            outer: c.site_outer[row]
+            if outer < 0 || outer >= parent.len() { process.fail(2, "invalid inline parent in {c.fn_name[f]}") }
+            parent.push(parent[outer])
+            if spec.public.get(key_base(c.site_key[row])) != None {
+                enclosing.push(parent[outer])
+                parent[row - sites_at + 1] = bodies.len()
+                bodies.push([Int]{})
+            }
+        }
+        loop j in first..<last {
+            if c.op_site[j] < 0 || c.op_site[j] >= parent.len() { process.fail(2, "invalid inline site in {c.fn_name[f]}") }
+        }
+        if bodies.len() == 1 { skip }
+        ^total: [loop _ in 0..<slot_count(c, f) { 0 }]
+        loop j in first..<last {
+            loop slot in reads(c, j) { total[slot] = total[slot] + 1 }
+            ^site: parent[c.op_site[j]]
+            loop site != 0 {
+                bodies[site].push(j)
+                site = enclosing[site]
+            }
+        }
+        loop body in bodies {
+            ^inside: [Int:Int]{}
+            loop j in body {
+                loop slot in reads(c, j) { inside[slot] = (inside.get(slot) ?? 0) + 1 }
             }
             ^verdict: [Int:Bool]{}
-            loop j in first..<last {
-                if in_site(c, sites_at, c.op_site[j], site) && c.op_dst[j] >= 0 && read_outside.get(c.op_dst[j]) != None {
+            loop j in body {
+                dst: c.op_dst[j]
+                if dst >= 0 && total[dst] > (inside.get(dst) ?? 0) {
                     c.op_declassified[j] = true
-                    verdict[c.op_dst[j]] = true
+                    verdict[dst] = true
                 }
             }
-            loop j in first..<last {
+            loop j in body {
                 into: c.op_name[j] == "copy_bytes" || c.op_name[j] == "store"
-                if into && in_site(c, sites_at, c.op_site[j], site) && c.op_dst[j] < 0 && verdict.get(c.op_a[j]) != None {
+                if into && c.op_dst[j] < 0 && verdict.get(c.op_a[j]) != None {
                     c.op_declassified[j] = true
                 }
             }
@@ -481,15 +636,36 @@ declassify_inlined: fn(c: ^Check, spec: Spec) {
     }
 }
 
-/// Whether inline site `at` of a function (whose first site row is
-/// `sites_at`) is site `site` or sits inside it.
-in_site: fn(c: Check, sites_at: Int, at: Int, site: Int) -> Bool {
-    ^current: at
-    loop current > 0 {
-        if current == site { return true }
-        current = c.site_outer[sites_at + current - 1]
+schedule: fn(c: ^Check, item: Int) {
+    index: if item > c.current { c.active } else { 1 - c.active }
+    if index == 0 { enqueue(^c.even, item) } else { enqueue(^c.odd, item) }
+}
+
+wake_callers: fn(c: ^Check, i: Int) {
+    ^at: c.callers.head[i]
+    loop at >= 0 {
+        item: c.callers.to[at]
+        at = c.callers.next[at]
+        if c.call_target[item] == i { schedule(^c, item) }
     }
-    false
+}
+
+// Each bit changes at most once. Writes also depend on their destination
+// for reverse contents flow through aliases. A callee's parameter contents
+// and its return bits are additional inputs of the calling instruction.
+wake: fn(c: ^Check, slot: Int) {
+    i: c.state_owner[slot]
+    f: c.inst_fn[i]
+    s: c.state_static[slot]
+    offset: c.inst_op[i] - c.fn_op[f]
+    ^at: c.slot_users.head[s]
+    loop at >= 0 {
+        item: offset + c.slot_users.to[at]
+        at = c.slot_users.next[at]
+        schedule(^c, item)
+    }
+    loop k in c.slot_defs[s] { schedule(^c, offset + k) }
+    if slot - c.inst_base[i] < c.fn_params[f] { wake_callers(^c, i) }
 }
 
 /// Instance `i`'s row of its function's slot `local`.
@@ -518,6 +694,7 @@ set_value: fn(c: ^Check, slot: Int, on: Bool) -> Bool {
     c.value[slot] = true
     c.why_value[slot] = c.at_op
     c.why_value_in[slot] = c.at_inst
+    wake(^c, slot)
     true
 }
 
@@ -534,6 +711,7 @@ set_contents: fn(c: ^Check, slot: Int, on: Bool) -> Bool {
     c.contents[slot] = true
     c.why_contents[slot] = c.at_op
     c.why_contents_in[slot] = c.at_inst
+    wake(^c, slot)
     true
 }
 
@@ -556,61 +734,75 @@ find_addresses: fn(c: ^Check, spec: Spec) {
         callee: c.by_key.get(c.op_callee[k]) ?? -1
         if callee >= 0 && c.fn_params[callee] == c.op_args[k].len() { called[callee] = true }
     }
-    ^returns: [loop _ in 0..<count { false }]
+    // One extra node per return value. Every address edge fires once,
+    // even for mutually recursive functions.
+    slots: c.slot_addr.len()
+    ^targets: Edges{head: [loop _ in 0..<(slots + count) { -1 }]}
     loop f in 0..<count {
+        c.slot_addr.push(false)
         if called[f] { skip }
         loop p in 0..<c.fn_params[f] { mark_address(^c, c.fn_slot[f] + p) }
     }
-    loop {
-        ^changed: false
-        loop f in 0..<count {
-            base: c.fn_slot[f]
-            last: if f + 1 < count { c.fn_op[f + 1] } else { c.op_name.len() }
-            loop k in c.fn_op[f]..<last {
-                op: c.op_name[k]
-                a: if op == "call_runtime" || c.op_a[k] < 0 { -1 } else { base + c.op_a[k] }
-                b: if c.op_b[k] < 0 { -1 } else { base + c.op_b[k] }
-                ^is: false
-                if op == {
-                    "copy" | "move" -> is = a >= 0 && c.slot_addr[a]
-                    "add" | "sub" -> is = (a >= 0 && c.slot_addr[a]) || (b >= 0 && c.slot_addr[b])
-                    "load" -> is = loads_address(c, spec, a, c.op_b[k])
-                    "call" -> {
-                        callee: c.by_key.get(c.op_callee[k]) ?? -1
-                        if {
-                            callee >= 0 && c.fn_params[callee] == c.op_args[k].len() -> {
-                                is = returns[callee]
-                                loop (p, arg) in c.op_args[k] {
-                                    if arg >= 0 && c.slot_addr[base + arg] && mark_address(^c, c.fn_slot[callee] + p) {
-                                        changed = true
-                                    }
-                                }
-                            }
-                            else -> { is = true }
-                        }
+    loop f in 0..<count {
+        base: c.fn_slot[f]
+        last: if f + 1 < count { c.fn_op[f + 1] } else { c.op_name.len() }
+        loop k in c.fn_op[f]..<last {
+            op: c.op_name[k]
+            a: if op == "call_runtime" || c.op_a[k] < 0 { -1 } else { base + c.op_a[k] }
+            b: if c.op_b[k] < 0 { -1 } else { base + c.op_b[k] }
+            ^is: false
+            if op == {
+                "copy" | "move" | "add" | "sub" -> {
+                    if c.op_dst[k] >= 0 {
+                        d: base + c.op_dst[k]
+                        if a >= 0 { link(^targets, a, d) }
+                        if (op == "add" || op == "sub") && b >= 0 { link(^targets, b, d) }
                     }
-                    "call_runtime" -> {
-                        // Integer conversions and range-end checks return plain
-                        // numbers, never memory addresses, matching the unboxed
-                        // operations an optimized build lowers them to.
-                        rt: c.op_callee[k]
-                        is = rt != "jet_int_owned_to_i64" && rt != "jet_int_checked_fixed" && rt != "jet_int_fixed_fits" && rt != "jet_rt_view_end" && rt != "jet_rt_slice_end"
-                    }
-                    "return" -> {
-                        if a >= 0 && c.slot_addr[a] && !returns[f] {
-                            returns[f] = true
-                            changed = true
-                        }
-                    }
-                    "const" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "mul" | "div" | "rem" | "floordiv" | "mod" | "bitand" | "bitor" | "bitxor" | "shl" | "shr" | "neg" | "not" | "sqrt" | "convert" | "int_big" -> {
-                        is = false
-                    }
-                    else -> is = true
                 }
-                if is && c.op_dst[k] >= 0 && mark_address(^c, base + c.op_dst[k]) { changed = true }
+                "load" -> is = loads_address(c, spec, a, c.op_b[k])
+                "call" -> {
+                    callee: c.by_key.get(c.op_callee[k]) ?? -1
+                    if {
+                        callee >= 0 && c.fn_params[callee] == c.op_args[k].len() -> {
+                            if c.op_dst[k] >= 0 { link(^targets, slots + callee, base + c.op_dst[k]) }
+                            loop (p, arg) in c.op_args[k] {
+                                if arg >= 0 { link(^targets, base + arg, c.fn_slot[callee] + p) }
+                            }
+                        }
+                        else -> { is = true }
+                    }
+                }
+                "call_runtime" -> {
+                    // Integer conversions and range-end checks return plain
+                    // numbers, never memory addresses, matching the unboxed
+                    // operations an optimized build lowers them to.
+                    rt: c.op_callee[k]
+                    is = rt != "jet_int_owned_to_i64" && rt != "jet_int_checked_fixed" && rt != "jet_int_fixed_fits" && rt != "jet_rt_view_end" && rt != "jet_rt_slice_end"
+                }
+                "return" -> {
+                    if a >= 0 { link(^targets, a, slots + f) }
+                }
+                "const" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "mul" | "div" | "rem" | "floordiv" | "mod" | "bitand" | "bitor" | "bitxor" | "shl" | "shr" | "neg" | "not" | "sqrt" | "convert" | "int_big" -> {
+                    is = false
+                }
+                else -> is = true
             }
+            if is && c.op_dst[k] >= 0 { mark_address(^c, base + c.op_dst[k]) }
         }
-        if !changed { break }
+    }
+    ^queue: [Int]{}
+    loop s in 0..<slots { if c.slot_addr[s] { queue.push(s) } }
+    ^at: 0
+    loop at < queue.len() {
+        ^edge: targets.head[queue[at]]
+        loop edge >= 0 {
+            dst: targets.to[edge]
+            edge = targets.next[edge]
+            if c.slot_addr[dst] || (dst < slots && c.slot_size[dst] < 8) { skip }
+            c.slot_addr[dst] = true
+            queue.push(dst)
+        }
+        at += 1
     }
 }
 
@@ -676,6 +868,7 @@ aggregate_type: fn(ty: String) -> Bool {
 find_elements: fn(c: ^Check, spec: Spec) {
     c.slot_elem = [loop _ in 0..<c.slot_kind.len() { "" }]
     c.slot_defs = [loop _ in 0..<c.slot_kind.len() { [Int]{} }]
+    c.slot_users.head = [loop _ in 0..<c.slot_kind.len() { -1 }]
     c.slot_payload = [loop _ in 0..<c.slot_kind.len() { "" }]
     c.slot_payload_at = [loop _ in 0..<c.slot_kind.len() { 0 }]
     count: c.fn_op.len()
@@ -734,12 +927,19 @@ find_elements: fn(c: ^Check, spec: Spec) {
             }
         }
     }
-    loop {
-        ^changed: false
-        loop f in 0..<count {
-            base: c.fn_slot[f]
-            last: if f + 1 < count { c.fn_op[f + 1] } else { c.op_name.len() }
-            loop k in c.fn_op[f]..<last {
+    loop f in 0..<count {
+        base: c.fn_slot[f]
+        last: if f + 1 < count { c.fn_op[f + 1] } else { c.op_name.len() }
+        first: c.fn_op[f]
+        ^pending: Work{}
+        ^later: Work{}
+        loop k in first..<last {
+            loop local in reads(c, k) { link(^c.slot_users, base + local, k) }
+            if c.op_name[k] == "load" { enqueue(^pending, k - first) }
+        }
+        loop pending.count > 0 {
+            loop pending.count > 0 {
+                k: first + take_first(^pending)
                 op: c.op_name[k]
                 if c.op_dst[k] < 0 || c.op_a[k] < 0 || op == "call_runtime" { skip }
                 d: base + c.op_dst[k]
@@ -773,10 +973,17 @@ find_elements: fn(c: ^Check, spec: Spec) {
                 }
                 if elem == "" || c.slot_elem[d] == elem || c.slot_elem[d] == "?" { skip }
                 c.slot_elem[d] = if c.slot_elem[d] == "" { elem } else { "?" }
-                changed = true
+                ^edge: c.slot_users.head[d]
+                loop edge >= 0 {
+                    user: c.slot_users.to[edge]
+                    edge = c.slot_users.next[edge]
+                    if user > k { enqueue(^pending, user - first) } else { enqueue(^later, user - first) }
+                }
             }
+            empty: pending
+            pending = later
+            later = empty
         }
-        if !changed { break }
     }
 }
 
@@ -894,8 +1101,8 @@ exact_member: fn(c: Check, spec: Spec, at: FieldAt, slot: Int) -> Bool {
 public_field: fn(c: Check, spec: Spec, ty: String, offset: Int) -> Bool {
     if spec.public_fields.len() == 0 { return false }
     base: key_base(ty)
-    loop (key, _) in spec.public_fields {
-        if key.partition("/").head != base { skip }
+    keys: spec.public_by_type.get(base) ?? [String]{}
+    loop key in keys {
         start: c.field_offset.get(key) ?? -1
         if start < 0 { skip }
         size: c.field_size.get(key) ?? 0
@@ -1126,6 +1333,7 @@ flow: fn(c: ^Check, spec: Spec, i: Int, k: Int) -> Bool {
                     c.inst_ret_contents[i] = true
                     changed = true
                 }
+                if changed { wake_callers(^c, i) }
             }
         }
         "call" -> {
@@ -1135,15 +1343,23 @@ flow: fn(c: ^Check, spec: Spec, i: Int, k: Int) -> Bool {
                 callee >= 0 && c.fn_params[callee] == args.len() -> {
                     // The callee walked with this pattern of secret arguments;
                     // none secret, it computes nothing secret.
-                    ^pattern: ""
+                    ^pattern: [String]{}
                     loop arg in args {
                         v: if c.value[arg] { "v" } else { "-" }
                         m: if c.contents[arg] { "c" } else { "-" }
-                        pattern = "{pattern}{v}{m}"
+                        pattern.push(v.copy())
+                        pattern.push(m.copy())
                     }
                     if !pattern.contains("v") && !pattern.contains("c") { return changed }
                     known: c.inst_fn.len()
-                    j: instance(^c, callee, pattern)
+                    j: instance(^c, callee, pattern.join(""))
+                    // A call can acquire more secret arguments, but never
+                    // lose them. Subscribe once per pattern, ignoring stale
+                    // notifications from its earlier, less secret instances.
+                    if c.call_target[c.current] != j {
+                        c.call_target[c.current] = j
+                        link(^c.callers, j, c.current)
+                    }
                     if j == known { changed = true }
                     loop (p, arg) in args {
                         param: c.inst_base[j] + p
@@ -1268,9 +1484,11 @@ findings_of: fn(c: Check, spec: Spec, i: Int, seen: ^[String:Bool]) -> [String] 
     loop r in c.fn_row[f]..<(c.fn_row[f] + c.fn_rows[f]) {
         k: c.row_at[r]
         if k < 0 { skip }
+        kind: c.row_kind[r]
+        if kind == "jmp" || (kind == "call" && c.op_name[k] != "call_indirect") { skip }
+        if kind == "memory" && (c.row_text[r] == "memory rbp -" || c.row_text[r] == "memory rsp -") { skip }
         ins: inputs(c, i, k)
         secret: any_value(c, ins)
-        kind: c.row_kind[r]
         op: c.op_name[k]
         ^problem: ""
         if kind == {
@@ -1403,12 +1621,12 @@ judged: fn(spec: Spec, file: String, base: String) -> Bool {
 /// The spec in `text`, less the directive lines in `dropped` (each must be
 /// one of its lines).
 read_spec: fn(text: String, dropped: [String:Bool]) -> Spec {
-    ^spec: Spec{roots: [String:[String]]{}, public: [String:Bool]{}, callees: [String:Bool]{}, runtime: [String:Bool]{}, secret_structs: [String:Bool]{}, public_types: [String:Bool]{}, public_fields: [String:Bool]{}, public_tags: [String:Bool]{}, expected: [String:String]{}, checked: [String]{}, harness: [String]{}}
+    ^spec: Spec{roots: [String:[String]]{}, public: Index<Bool>{values: [Bool]{}}, callees: [String:Bool]{}, runtime: Index<Bool>{values: [Bool]{}}, secret_structs: Index<Bool>{values: [Bool]{}}, public_types: Index<Bool>{values: [Bool]{}}, public_fields: [String:Bool]{}, public_tags: Index<Bool>{values: [Bool]{}}, expected: [String:String]{}, checked: [String]{}, harness: [String]{}}
     ^seen: [String:Bool]{}
     loop raw in text.split("\n") {
         line: raw.trim()
         if line == "" || line.starts_with("#") { skip }
-        if dropped.get(line) != None {
+        if dropped.get(line.copy()) != None {
             seen[line.copy()] = true
             skip
         }
@@ -1420,15 +1638,21 @@ read_spec: fn(text: String, dropped: [String:Bool]) -> Spec {
                 loop i in 2..<words.len() { names.push(words[i].copy()) }
                 spec.roots[words[1].copy()] = names
             }
-            "public" -> spec.public[words[1].copy()] = true
+            "public" -> spec.public.put(words[1], true)
             "callee" -> spec.callees[words[1].copy()] = true
-            "runtime" -> spec.runtime[words[1].copy()] = true
-            "secret-struct" -> spec.secret_structs[words[1].copy()] = true
-            "public-type" -> spec.public_types[words[1].copy()] = true
+            "runtime" -> spec.runtime.put(words[1], true)
+            "secret-struct" -> spec.secret_structs.put(words[1], true)
+            "public-type" -> spec.public_types.put(words[1], true)
             "public-field" -> {
-                if words.len() == 3 { spec.public_fields["{words[1]}/{words[2]}"] = true }
+                if words.len() == 3 {
+                    key: "{words[1]}/{words[2]}"
+                    ^keys: spec.public_by_type.get(words[1]) ?? [String]{}
+                    keys.push(key.copy())
+                    spec.public_by_type.put(words[1], keys)
+                    spec.public_fields[key] = true
+                }
             }
-            "public-tag" -> spec.public_tags[words[1].copy()] = true
+            "public-tag" -> spec.public_tags.put(words[1], true)
             "expected" -> {
                 // The reason is required: an expected finding says why.
                 if words.len() < 3 {
@@ -1510,6 +1734,7 @@ run: fn() {
                     found[name.copy()] = true
                     slot: c.inst_base[inst] + local
                     if holds_word(c, slot) { c.value[slot] = true } else { c.contents[slot] = true }
+                    wake(^c, slot)
                 }
             }
             if matched == 0 {
@@ -1529,16 +1754,16 @@ run: fn() {
         loop {
             rounds += 1
             ^changed: false
-            // Instances made in a pass are walked in the same pass.
-            ^at: 0
-            loop at < c.inst_fn.len() {
-                f: c.inst_fn[at]
-                last: if f + 1 < c.fn_op.len() { c.fn_op[f + 1] } else { c.op_name.len() }
-                loop k in c.fn_op[f]..<last {
-                    if flow(^c, spec, at, k) { changed = true }
-                }
-                at += 1
+            index: c.active
+            loop {
+                if (if index == 0 { c.even.count } else { c.odd.count }) == 0 { break }
+                item: if index == 0 { take_first(^c.even) } else { take_first(^c.odd) }
+                c.current = item
+                at: c.op_owner[item]
+                k: c.fn_op[c.inst_fn[at]] + item - c.inst_op[at]
+                if flow(^c, spec, at, k) { changed = true }
             }
+            c.active = 1 - index
             if !changed { break }
         }
         ^reached: [String:Bool]{}

@@ -191,14 +191,14 @@ reach_test_constants: fn(load: JetDriverLoadResult, module_name: String) -> [Str
     assert_eq(reach_test_constants(exact, "core.devtools"), [String]{})
 }
 
-// The load of `source` beside `core.devtools`, whose `magnitude` alone calls
-// `.abs` (a core.math receiver demand), and `core.math`.
+// The Core owner calls math and cursor adapters from separate functions.
 reach_test_load_demand: fn(source: String) -> JetDriverLoadResult Err! {
     ^request: reach_test_request(source)
-    owner: "plain: fn() -> Int {{ 1 }}\n\nmagnitude: fn(x: Int) -> Int {{ x.abs() }}\n"
+    owner: "plain: fn() -> Int {{ 1 }}\n\nmagnitude: fn(x: Int) -> Int {{ x.abs() }}\n\nprefix: fn(xs: [Int]) -> [Int] {{ xs.take(1).to_list() }}\n\npairs: fn(xs: [Int]) {{ print(zip(xs, xs).to_list()) }}\n"
     request.core_sources = [JetDriverCoreSource]{
         {module_name: "core.devtools", alias: "core_devtools", path: "Core/devtools-reach.jet", owner: "", owned_members: [String]{}, runtime: false, text: jet_driver_core_text(owner)},
         {module_name: "core.math", alias: "core_math", path: "Core/math-reach.jet", owner: "", owned_members: [String]{}, runtime: false, text: jet_driver_core_text("two: fn() -> Int {{ 2 }}\n")},
+        {module_name: "core.collections.iter", alias: "core_collections_iter", path: "Core/iter-reach.jet", owner: "", owned_members: [String]{}, runtime: false, text: jet_driver_core_text("cursor: fn() -> Int {{ 2 }}\n")},
     }
     load: jet_driver_load(request)!
     assert(load.complete && !jet_driver_has_errors(load.diagnostics))
@@ -212,6 +212,15 @@ reach_test_load_demand: fn(source: String) -> JetDriverLoadResult Err! {
     magnitude: reach_test_load_demand("use tools: core.devtools\nrun: fn() {{ print(tools.magnitude(-3)) }}\n")!
     assert(reach_test_has_module(magnitude, "core.math"))
     assert_eq(reach_test_functions(magnitude, "core.devtools"), [String]{"magnitude"})
+}
+
+#Test("only reached Core calls demand the cursor module, for both methods and free calls") {
+    plain: reach_test_load_demand("use tools: core.devtools\nrun: fn() {{ print(tools.plain()) }}\n")!
+    assert(!reach_test_has_module(plain, "core.collections.iter"))
+    prefix: reach_test_load_demand("use tools: core.devtools\nrun: fn() {{ print(tools.prefix([1])) }}\n")!
+    assert(reach_test_has_module(prefix, "core.collections.iter"))
+    pairs: reach_test_load_demand("use tools: core.devtools\nrun: fn() {{ tools.pairs([1]) }}\n")!
+    assert(reach_test_has_module(pairs, "core.collections.iter"))
 }
 
 #Test("the runtime loads explicit imports but a handle signature does not load its Core methods") {

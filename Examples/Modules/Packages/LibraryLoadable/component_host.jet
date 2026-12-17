@@ -1,14 +1,50 @@
-// The same pub export surface built as a
-// sandbox Component. A Component host uses one narrowed Authority for module
-// loading and preflights every declared typed import before guest execution.
+// Run after building library.jet for target: sandbox. The host checks this
+// interface against the Component before the first call.
 // Native hosts use the same named export surface but remain trusted in-process.
 use plugin: core.plugin
 
-run: fn() {
-    policy: Authority.from_rights(["FS.Read(\"repo\")"])
-    library: plugin.load("build/library.wasm", policy)
+LibraryExports: trait {
+    on_tick: fn(self, dt: Int) -> Int,
+    is_enabled: fn(self, flag: Bool) -> Bool,
+    greet: fn(self, name: String) -> String,
+}
+
+MissingExport: trait {
+    missing: fn(self, dt: Int) -> Int,
+}
+
+run: fn() { call_component() }
+
+call_component: fn() {
+    policy: Authority.from_rights(["FS.Read(\".jet/build\")"])
+    path: ".jet/build/library.wasm"
+    denied: plugin.load<LibraryExports>(path, Authority.from_rights([String]{}))
+    if denied.on_tick(41) == {
+        .Ok(_) -> panic("read without authority")
+        .Err(error) -> if error == {
+            .Denied(_) -> {}
+            .Guest(_) | .Budget(_, _) | .Defect(_) -> panic("wrong admission failure")
+        }
+    }
+    close(denied)
+    wrong: plugin.load<MissingExport>(path, policy)
+    if wrong.missing(41) == {
+        .Ok(_) -> panic("accepted a missing export")
+        .Err(error) -> if error == {
+            .Guest(_) -> {}
+            .Denied(_) | .Budget(_, _) | .Defect(_) -> panic("wrong interface failure")
+        }
+    }
+    close(wrong)
+    library: plugin.load<LibraryExports>(path, policy)
     tick: library.on_tick(41) !! panic("on_tick failed")
     enabled: library.is_enabled(true) !! panic("is_enabled failed")
     greeting: library.greet("Ada") !! panic("greet failed")
+    assert(tick == 42 && enabled && greeting == "hello, Ada!", "Component differs from native")
+    again: library.greet("Ada") !! panic("repeated greet failed")
+    second: library.on_tick(41) !! panic("repeated on_tick failed")
+    disabled: library.is_enabled(false) !! panic("repeated is_enabled failed")
+    assert(again == greeting && second == tick && !disabled, "repeated Component calls changed the values")
+    close(library)
     print("{tick}|{enabled}|{greeting}")
 }

@@ -1,0 +1,34 @@
+# Claim: qualified rights confine file reads to the granted directory and
+# network requests (including cross-host redirects) to the granted host,
+# failing with typed errors on O0, O1, and O2.
+fixture: QualifiedRightNetAndFSEnforced.fixture
+env: NO_COLOR=1
+env: XDG_CACHE_HOME={work}/cache
+step o0: jet run -O0 --allow 'FS.Read("./allowed")' --allow 'Net("127.0.0.1.")' --allow Env --allow Time --allow Rand --allow IO main.jet
+exit: 0
+stdout: = "fs_ok=allowed-data\nfs_denied=true\nnet_ok=200:loopback-ok\nnet_ungranted=policy\nnet_redirect_denied=policy\n"
+step o1: jet run -O1 --allow 'FS.Read("./allowed")' --allow 'Net("127.0.0.1.")' --allow Env --allow Time --allow Rand --allow IO main.jet
+exit: 0
+stdout: == o0
+step o2: jet run -O2 --allow 'FS.Read("./allowed")' --allow 'Net("127.0.0.1.")' --allow Env --allow Time --allow Rand --allow IO main.jet
+exit: 0
+stdout: == o0
+write: package.jet = "name: \"qualified_rights\"\nversion: \"0.1.0\"\nauthority: { allow: [IO, Env, Rand, Time, FS.Read(\"./allowed\"), Net(\"127.0.0.1\")] }\n"
+step manifest: jet run main.jet
+exit: 0
+stdout: == o0
+step manifest_o1: jet run -O1 main.jet
+exit: 0
+stdout: == o0
+step manifest_o2: jet run -O2 main.jet
+exit: 0
+stdout: == o0
+step merged: jet run --allow 'Net("second.invalid")' main.jet
+exit: 0
+stdout: == o0
+step scoped_denial: jet run --allow Net --deny 'Net("BLOCKED.invalid.")' --deny 'Net("other.invalid")' main.jet
+exit: 0
+stdout: = "fs_ok=allowed-data\nfs_denied=true\nnet_ok=200:loopback-ok\nnet_ungranted=denied\nnet_redirect_denied=denied\n"
+step all_except: jet run -A --deny 'Net("blocked.invalid")' --deny 'Net("other.invalid")' main.jet
+exit: 0
+stdout: = "fs_ok=allowed-data\nfs_denied=false\nnet_ok=200:loopback-ok\nnet_ungranted=denied\nnet_redirect_denied=denied\n"

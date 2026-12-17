@@ -5,8 +5,8 @@
 // element descriptor the runtime kernels read (BuildLazy.jet, BuildShared.jet).
 use jet_foundation.[AccessConvention, NameTable, Span, Type, name_column_table, name_find, name_intern, type_carrier_identity, TYPE_ID_BOOL, TypeID, type_is_none, type_none]
 
-// The C export of an Iter route symbol: `jet_iter_take` is
-// jet_rt_native_iter_take.
+// The C export of an Iter route symbol: `jet_iter_map` is
+// jet_rt_native_iter_map.
 ir_lazy_runtime_symbol: fn(symbol: String) -> String {
     bytes: symbol.bytes()
     // Valid UTF-8: the cut follows the four-byte ASCII `jet_` every lazy route symbol starts with, so the lossy decode keeps every byte.
@@ -207,7 +207,7 @@ ir_lazy_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, role: String, ty: 
         ir_line_release_body(^m, p, ^a, ty, true, span)
     } else if role == "line_clone" { ir_line_clone_body(^m, p, ^a, ty, span) } else if role == "compare" {
         ir_lazy_compare_body(^m, p, ^a, ty, span)
-    } else if role == "indexed" { ir_lazy_indexed_body(^m, p, ^a, ty, span) } else if role == "ui_drop" {
+    } else if role == "ui_drop" {
         ir_ui_drop_body(^m, p, ^a, ty, span)
     } else { ir_lazy_callback_body(^m, p, ^a, ty, role == "callback_write", role == "carried", span) }
     failed: ir_failed(a)
@@ -422,42 +422,6 @@ ir_lazy_callback_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, ty: TypeID,
         stored = ir_box_take(^m, p, ^a, result, 8, payload_row)
     }
     if stored >= 0 { ir_store_at(^m, p, ^a, out, 0, stored) }
-    mask: ir_word_const(^m, ^a, 0)
-    _: ir_emit(^a.f, IROp.Return, -1, mask, -1, -1, a.line)
-}
-
-// lazy.indexed(env, index, item, out) -> consumed mask: the (idx, item) pair
-// of type `ty` for the index and item the enumerate adapter lends, each
-// copied into `out` (the adapter ends both after the call). The mask is 0.
-ir_lazy_indexed_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, ty: TypeID, span: Span) {
-    pointer_row: ir_pointer_row(^m)
-    word_row: ir_word_row(^m)
-    a.f.result = word_row
-    fields: if ir_type_view(m, p, ir_untag(m, p, ty)) == .Tuple(checked) { checked } else {
-        return ir_fail(^a, span, "indexed pair {ir_type_name(m, p, ty)}")
-    }
-    members: ir_tuple_members(^m, p, fields) ?? return ir_fail(^a, span, "indexed pair {ir_type_name(m, p, ty)}")
-    if members.len() != 2 { return ir_fail(^a, span, "indexed pair {ir_type_name(m, p, ty)}") }
-    ^index_member: members[0]
-    ^item_member: members[1]
-    loop member in members {
-        member_name: ir_name(m, member.name)
-        if member_name == {
-            "idx" -> index_member = member.copy()
-            "item" -> item_member = member
-            else -> {}
-        }
-    }
-    _: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "env"))
-    at: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "_0"))
-    from: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "_1"))
-    out: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "out"))
-    position: ir_load_at(m, ^a, at, 0, index_member.ty)
-    index: ir_copy_value(^m, p, ^a, position, span)
-    item: ir_load_at(m, ^a, from, 0, item_member.ty)
-    copied: ir_copy_value(^m, p, ^a, item, span)
-    ir_store_at(^m, p, ^a, out, index_member.offset, index)
-    ir_store_at(^m, p, ^a, out, item_member.offset, copied)
     mask: ir_word_const(^m, ^a, 0)
     _: ir_emit(^a.f, IROp.Return, -1, mask, -1, -1, a.line)
 }

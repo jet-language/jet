@@ -209,10 +209,11 @@ Use synchronous blocking calls for backpressure. `next` reads only until one
 item or a terminal state. `write` returns only after accepting the item within
 the bound and flushing underlying bytes when needed. No thread, task, channel,
 callback, hidden queue, `WouldBlock`, or partial-success status exists. `flush`
-pushes bytes but does not validate closure. `finish` validates closure, flushes,
-is required for successful output, and is idempotent after success. A `write`
-after `finish` returns kind `State`; dropping a handle closes it, and dropping
-unfinished output never claims success. See the
+pushes bytes but does not validate closure. `finish` consumes the writer on
+success or failure, validates closure and flushes. A subsequent use is a
+compile error. Dropping an unfinished writer flushes pending output without
+validating document completeness. A cleanup failure faults unless the writer
+already reported an error. See the
 [Bounded buffering law](spec.md#bounded-buffering-law) for the
 cross-primitive classification. (D-ENCSTREAM-SURFACE1=A)
 
@@ -230,11 +231,11 @@ Every writer has
 ```jet
 write: fn(^self, item: Item) encoding.EncodingError!
 flush: fn(^self) encoding.EncodingError!
-finish: fn(^self) encoding.EncodingError!
+finish: fn(^^self) encoding.EncodingError!
 ```
 
-`^self` is the edit access because each call advances state; callers keep a
-handle in a changeable binding. Constructors consume their byte source or
+`next`, `write` and `flush` edit the handle through `^self`; `finish` takes
+ownership through `^^self`. Constructors consume their byte source or
 file handle with `^^`. A reader takes any Prelude `Reader` (a `FileReader`, a
 socket, or a program's own type); a writer takes any Prelude `Writer` (a
 `FileWriter`, a socket, or a program's own type):
@@ -630,7 +631,7 @@ further item. Reject wrong keys, types, or tags; illegal child classes;
 duplicate or out-of-order declaration, doctype, root, or end events;
 empty-style ends; mismatched expanded names; post-end items; and `finish`
 before `document_end`. Object-shape/content errors are `Syntax`; call-order
-after terminal or finish is `State`. Folding and unfolding replace
+errors are `State`. Folding and unfolding replace
 `$xml_event` with the corresponding `$xml` form and preserve order and
 lexical evidence. (D-ENCXML1=A)
 
@@ -1938,8 +1939,7 @@ limits remain safe, and canonical mode defaults to false.
 `core.encoding.jsonl.writer` uses the shipped native JSONL policy, not the
 earlier source helper's immediate-LF behavior. A successful write emits value
 bytes only; the next write closes the preceding LF before validating its new
-record, and `finish` closes the final LF. `flush` does not close that LF, so
-dropping without finish retains an incomplete line. Before emitting a record,
+record. `flush`, `finish` and close write a pending LF. Before emitting a record,
 the source preflights decoded tree size/depth and reserves its exact wire size
 plus the deferred LF against the total limit. Errors retain native record
 index/path projection and sticky-terminal behavior.
@@ -1979,7 +1979,7 @@ Whole-value float kernels are shared, not reimplemented.
 The writer buffers nested encoded items and sorts encoded map keys in
 place before committing one definite-length root. `flush` only flushes the
 file; it does not close an unfinished container. `finish` requires one
-complete root, is idempotent after success, and preserves the first failure.
+complete root, consumes the writer and preserves the first failure.
 Known-answer source tests cover definite/indefinite nesting, chunked text,
 all float widths, item/total bounds, map order, and flush/finish behavior.
 The checked shared allocation helper distinguishes heap-ceiling failure

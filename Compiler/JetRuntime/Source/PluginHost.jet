@@ -2108,11 +2108,17 @@ pg_in_range: fn(offset: I64, size: I64, total: I64) -> Bool {
     offset >= I64{0} && size >= I64{0} && offset <= total && size <= total - offset
 }
 
+// The first word is common to embedded and runtime-translated descriptors.
+// Do not interpret even the load-error offsets until the layout is known.
+pg_descriptor_supported: fn(desc: I64) -> Bool {
+    desc != I64{0} && pg_desc(desc, I64{0}) == I64{2}
+}
+
 // Validates every header offset, table range, and embedded artifact copy inside
 // a Component descriptor blob in host memory before any host code reads it.
 pg_validate_descriptor: fn(desc: I64, desc_len: I64, raw_bytes: I64) -> Bool {
     if (desc_len < I64{208}) { return false }
-    if (pg_desc(desc, I64{0}) != I64{2}) { return false }
+    if !pg_descriptor_supported(desc) { return false }
     // Load error (1-2), component name (3-4), artifact bytes (5-6), needs (23-24).
     if !pg_in_range(pg_desc(desc, I64{1}), pg_desc(desc, I64{2}), desc_len) { return false }
     if !pg_in_range(pg_desc(desc, I64{3}), pg_desc(desc, I64{4}), desc_len) { return false }
@@ -2873,9 +2879,12 @@ pg_load_runtime: fn(plugin: I64, path: I64, wire: I64, contract: I64) -> I64 {
         return pg_load_failure(PLUGIN_ERROR_GUEST, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: not a WebAssembly Component: magic header not detected (at byte 0)")))
     }
     digest: jet_rt_alloc(I64{32}, I64{8})
-    scratch: jet_rt_alloc(I64{512}, I64{8})
+    // SHA256.jet requires a word-aligned 576-byte workspace, separate
+    // from the 32-byte cache key that survives translation.
+    scratch_size: I64{576}
+    scratch: jet_rt_alloc(scratch_size, I64{8})
     jet_rt_native_sha256(rt_text_data(bytes), rt_text_len(bytes), digest, scratch)
-    jet_rt_free(scratch, I64{512}, I64{8})
+    jet_rt_free(scratch, scratch_size, I64{8})
     state: pg_runtime_state_get()
     if !pg_translate_lock(state, deadline) {
         jet_rt_free(digest, I64{32}, I64{8})
@@ -3026,14 +3035,17 @@ pg_load: fn(plugin: I64, path: I64, wire: I64, contract: I64) -> I64 {
         }
         return pg_load_failure(PLUGIN_ERROR_GUEST, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: the artifact was not embedded when this program was built (plugin.load needs a literal artifact path)")))
     }
-    desc: pg_guest(plugin, I64{-1})
-    pg_store(wrapping(plugin + PG_PLUGIN_DESC), desc)
     if !pg_holds_family(wire, rt_static_text("FS.Read")) {
         return pg_load_failure(PLUGIN_ERROR_DENIED, rt_static_text("plugin load requires an FS.Read authority"))
     }
     // Literal-path guests are verified and embedded at build time; load uses
     // the embedded descriptor and code directly without re-reading the file
     // from the working directory at run time.
+    desc: pg_guest(plugin, I64{-1})
+    if !pg_descriptor_supported(desc) {
+        return pg_load_failure(PLUGIN_ERROR_GUEST, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: unsupported Component descriptor version")))
+    }
+    pg_store(wrapping(plugin + PG_PLUGIN_DESC), desc)
     if (pg_desc(desc, I64{2}) != I64{0}) {
         detail: pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: "))
         rt_text_append(detail, desc + pg_desc(desc, I64{1}), pg_desc(desc, I64{2}))
@@ -3113,7 +3125,14 @@ pg_release_instance: fn(plugin: I64) {
         return
     }
     pg_store(wrapping(plugin + PG_PLUGIN_CLOSED), I64{1})
+    // Closing an alias during a host import invalidates it immediately.
+    // The outer invocation still owns the store through lift/post-return.
+    if (pg_word(wrapping(plugin + PG_PLUGIN_ACTIVE)) != I64{0}) { return }
     pg_clear_args(plugin)
+    pg_release_store(plugin)
+}
+
+pg_release_store: fn(plugin: I64) {
     instance: pg_word(wrapping(plugin + PG_PLUGIN_INST))
     pg_store(wrapping(plugin + PG_PLUGIN_INST), I64{0})
     if (instance != I64{0}) {
@@ -3163,6 +3182,12 @@ pg_release_instance: fn(plugin: I64) {
 
 // ---- argument staging --------------------------------------------------------------
 
+// The argument buffer belongs to the outer invocation until post-return.
+// A rejected call must neither stage arguments nor clear that buffer.
+pg_can_stage: fn(plugin: I64) -> Bool {
+    plugin != I64{0} && pg_word(wrapping(plugin + PG_PLUGIN_CLOSED)) == I64{0} && pg_word(wrapping(plugin + PG_PLUGIN_ACTIVE)) == I64{0}
+}
+
 // Appends an argument of `kind` and returns its entry, the value unset.
 pg_arg_reserve: fn(plugin: I64, kind: I64) -> I64 {
     count: pg_word(wrapping(plugin + PG_PLUGIN_ARGS))
@@ -3183,6 +3208,7 @@ pg_arg_reserve: fn(plugin: I64, kind: I64) -> I64 {
 }
 
 pg_push_arg: fn(plugin: I64, kind: I64, value: I64) {
+    if !pg_can_stage(plugin) { return }
     pg_store(wrapping(pg_arg_reserve(plugin, kind) + I64{8}), value)
 }
 
@@ -3211,6 +3237,7 @@ pg_clear_args: fn(plugin: I64) {
 }
 
 #Export(c) jet_plugin_arg_text: fn(plugin: I64, value: I64) {
+    if !pg_can_stage(plugin) { return }
     jet_rt_string_clone_into(wrapping(pg_arg_reserve(plugin, I64{3}) + I64{8}), value)
 }
 
@@ -3340,8 +3367,11 @@ pg_count_detail: fn(want: I64, got: I64) -> I64 {
 // bits, int raw, a tuple's buffer of field words from pg_lift_fields).
 pg_invoke: fn(plugin: I64, name: I64, want: I64, error: I64) -> I64 {
     if (plugin == I64{0} || pg_word(wrapping(plugin + PG_PLUGIN_CLOSED)) != I64{0}) {
-        if (plugin != I64{0}) { pg_clear_args(plugin) }
         pg_store(error, pg_call_failure(name, PLUGIN_ERROR_DEFECT, rt_static_text("plugin handle is closed")))
+        return I64{0}
+    }
+    if (pg_word(wrapping(plugin + PG_PLUGIN_ACTIVE)) != I64{0}) {
+        pg_store(error, pg_call_failure(name, PLUGIN_ERROR_DEFECT, rt_static_text("plugin re-entry is not supported during an active call")))
         return I64{0}
     }
     failure: pg_word(wrapping(plugin + PG_PLUGIN_FAILURE))
@@ -3350,16 +3380,17 @@ pg_invoke: fn(plugin: I64, name: I64, want: I64, error: I64) -> I64 {
         pg_store(error, jet_rt_handle_clone_plugin_error(failure))
         return I64{0}
     }
+    pg_store(wrapping(plugin + PG_PLUGIN_ACTIVE), I64{1})
     status: pg_invoke_loaded(plugin, name, want, error)
     pg_clear_args(plugin)
+    pg_store(wrapping(plugin + PG_PLUGIN_ACTIVE), I64{0})
+    if (pg_word(wrapping(plugin + PG_PLUGIN_CLOSED)) != I64{0}) {
+        pg_release_store(plugin)
+    }
     status
 }
 
 pg_invoke_loaded: fn(plugin: I64, name: I64, want: I64, error: I64) -> I64 {
-    if (pg_word(wrapping(plugin + PG_PLUGIN_ACTIVE)) != I64{0}) {
-        pg_store(error, pg_call_failure(name, PLUGIN_ERROR_DEFECT, rt_static_text("plugin re-entry is not supported during an active call")))
-        return I64{0}
-    }
     desc: pg_word(wrapping(plugin + PG_PLUGIN_DESC))
     instance: pg_word(wrapping(plugin + PG_PLUGIN_INST))
     record: pg_find_export(desc, name)
@@ -3416,7 +3447,6 @@ pg_invoke_loaded: fn(plugin: I64, name: I64, want: I64, error: I64) -> I64 {
         pg_store(error, pg_call_failure(name, PLUGIN_ERROR_GUEST, rt_static_text("the export's signature is outside the supported Component Model subset")))
         return I64{0}
     }
-    pg_store(wrapping(plugin + PG_PLUGIN_ACTIVE), I64{1})
     pg_reset(instance)
     area: pg_word(wrapping(plugin + PG_PLUGIN_AREA))
     // Lower the strings first: realloc runs guest code over the same area.
@@ -3455,7 +3485,6 @@ pg_invoke_loaded: fn(plugin: I64, name: I64, want: I64, error: I64) -> I64 {
         if (result_code == PG_VALUE_STRING) {
             length: pg_text_result_length(instance, pg_word(wrapping(record + I64{64})), raw & PG_U32)
             if (length > PG_MAX_WIRE) {
-                pg_store(wrapping(plugin + PG_PLUGIN_ACTIVE), I64{0})
                 detail: jet_rt_string_builder_new()
                 jet_rt_string_builder_push(detail, rt_static_text("the string result"))
                 pg_store(error, pg_wire_failure(name, detail, length))
@@ -3468,7 +3497,6 @@ pg_invoke_loaded: fn(plugin: I64, name: I64, want: I64, error: I64) -> I64 {
             jet_rt_string_builder_push(detail, rt_static_text("returned an unsupported Component Model value ("))
             jet_rt_string_builder_push(detail, pg_type_name(result_code))
             rt_text_push_word(detail, I64{41}, I64{1})
-            pg_store(wrapping(plugin + PG_PLUGIN_ACTIVE), I64{0})
             pg_store(error, pg_call_failure(name, PLUGIN_ERROR_GUEST, detail))
             return I64{0}
         }
@@ -3486,14 +3514,12 @@ pg_invoke_loaded: fn(plugin: I64, name: I64, want: I64, error: I64) -> I64 {
             return pg_call_trapped(plugin, name, error)
         }
     }
-    pg_store(wrapping(plugin + PG_PLUGIN_ACTIVE), I64{0})
     pg_store(error, value)
     I64{1}
 }
 
 pg_call_trapped: fn(plugin: I64, name: I64, error: I64) -> I64 {
     instance: pg_word(wrapping(plugin + PG_PLUGIN_INST))
-    pg_store(wrapping(plugin + PG_PLUGIN_ACTIVE), I64{0})
     pg_store(error, pg_trap_failure(instance, pg_word(wrapping(instance + PG_INST_TRAP)), name, true))
     I64{0}
 }

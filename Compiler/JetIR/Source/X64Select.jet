@@ -2693,7 +2693,7 @@ ir_x64_word_paired_remainder: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, a
     ir_x64_load(^e, m, f, al, divisor, X64_RCX)
     ir_x64_load(^e, m, f, al, f.a[at], X64_R11)
     positive: ir_x64_type(m, f, f.a[at]).kind == .Int
-    if !positive && (!al.consts[divisor] || al.values[divisor] == 0) {
+    if f.c[at] != IR_OVERFLOW_GUARDED_DIV && !positive && (!al.consts[divisor] || al.values[divisor] == 0) {
         x64_test_rr(^e.code, X64_RCX, X64_RCX)
         ir_x64_stop_if_on(^e, f, tables, at, X64Cond.E, IR_X64_DIVIDED_BY_ZERO, divisor)
     }
@@ -2828,7 +2828,8 @@ ir_x64_signed_min: fn(bits: Int) -> Int {
 ir_x64_word_division: fn(e: ^IRX64Emitter, f: IRFunction, tables: IRX64FunctionTables, at: Int, ty: IRX64Shape, positive: Bool) {
     op: f.op[at]
     bits: ir_x64_bits(ty)
-    trap: f.c[at] != IR_OVERFLOW_WRAP
+    guarded: f.c[at] == IR_OVERFLOW_GUARDED_DIV
+    trap: !guarded && f.c[at] != IR_OVERFLOW_WRAP
     remainder: op == .Rem || op == .Mod
     if positive {
         x64_cqo(^e.code)
@@ -2837,8 +2838,10 @@ ir_x64_word_division: fn(e: ^IRX64Emitter, f: IRFunction, tables: IRX64FunctionT
         if remainder { x64_mov_rr(^e.code, X64_RAX, X64_RDX) }
         return
     }
-    x64_test_rr(^e.code, X64_RCX, X64_RCX)
-    ir_x64_stop_if_on(^e, f, tables, at, X64Cond.E, IR_X64_DIVIDED_BY_ZERO, f.b[at])
+    if !guarded {
+        x64_test_rr(^e.code, X64_RCX, X64_RCX)
+        ir_x64_stop_if_on(^e, f, tables, at, X64Cond.E, IR_X64_DIVIDED_BY_ZERO, f.b[at])
+    }
     if !ty.signed {
         x64_alu_rr(^e.code, X64Alu.Xor, X64_RDX, X64_RDX)
         x64_div(^e.code, X64_RCX)

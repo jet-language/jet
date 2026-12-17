@@ -32,6 +32,8 @@ use {
     ]
     jet_sema.[SemaLibraryEffectName, sema_effect_access, sema_effect_irreversible_named, sema_effect_library_declares]
     jet_semindex.[semindex_module_alias, semindex_summaries, semindex_summary, semindex_witness, semindex_witnesses]
+    jet_pkg_model.[PackageAuthority, PackageFacts, pkg_lock_load]
+    jetpack_foundation.[UNIFIED_LOCK_FILE]
 }
 
 JetCLIRightsProvenance: struct {
@@ -505,14 +507,17 @@ jet_cli_inspect_rights: fn(result: JetDriverCompileResult, project: Bool, target
         )
     }
     if json {
-        authority: jet_cli_status_object(
-            [JetCLIStatusField]{
-                jet_cli_status_field("source", jet_cli_status_text(application.authority)),
-                jet_cli_status_field("required", jet_cli_status_texts(application.required)),
-                jet_cli_status_field("granted", jet_cli_status_texts(application.granted)),
-                jet_cli_status_field("denied", jet_cli_status_texts(application.denied)),
-            },
-        )
+        ledger: jet_cli_rights_authority_ledger(result)
+        ^authority_fields: [JetCLIStatusField]{
+            jet_cli_status_field("source", jet_cli_status_text(application.authority)),
+            jet_cli_status_field("required", jet_cli_status_texts(application.required)),
+            jet_cli_status_field("granted", jet_cli_status_texts(application.granted)),
+            jet_cli_status_field("denied", jet_cli_status_texts(application.denied)),
+        }
+        if ledger.len() > 0 {
+            authority_fields.push(jet_cli_status_field("ledger", jet_cli_status_array(ledger)))
+        }
+        authority: jet_cli_status_object(authority_fields)
         fields: [JetCLIStatusField]{
             jet_cli_status_field("scope", jet_cli_status_text(scope_name)),
             jet_cli_status_field("target", jet_cli_status_text(target)),
@@ -526,6 +531,73 @@ jet_cli_inspect_rights: fn(result: JetDriverCompileResult, project: Bool, target
         return JetDriverVerbOutput{stdout: "{jet_cli_status_render("inspect.rights", true, fields)}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     }
     JetDriverVerbOutput{stdout: text, stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+}
+
+jet_cli_rights_ledger_entry: fn(subject: String, source: String, detail: String, provenance: String) -> JetCLIStatusValue {
+    jet_cli_status_object(
+        [JetCLIStatusField]{
+            jet_cli_status_field("subject", jet_cli_status_text(subject)),
+            jet_cli_status_field("source", jet_cli_status_text(source)),
+            jet_cli_status_field("detail", jet_cli_status_text(detail)),
+            jet_cli_status_field("provenance", jet_cli_status_text(provenance)),
+        },
+    )
+}
+
+jet_cli_rights_append_authority_entries: fn(out: ^[JetCLIStatusValue], authority: PackageAuthority, source: String) {
+    if authority.allow == .Val(allow) {
+        out.push(jet_cli_rights_ledger_entry("authority.allow", source, "allow: {allow.join(",")}", "{source}:authority.allow"))
+    }
+    if authority.deny == .Val(deny) {
+        out.push(jet_cli_rights_ledger_entry("authority.deny", source, "deny: {deny.join(",")}", "{source}:authority.deny"))
+    }
+    loop grant in authority.grants {
+        allowed: if grant.allow == .Val(allow) { allow.join(",") } else { "root budget" }
+        denied: if grant.deny.len() > 0 { grant.deny.join(",") } else { "none" }
+        out.push(jet_cli_rights_ledger_entry(grant.package, source, "allow: {allowed}; deny: {denied}", "{source}:authority.grants"))
+    }
+    if authority.trust == .Val(trust) {
+        if trust.default == .Val(decision) {
+            out.push(jet_cli_rights_ledger_entry("authority.trust.default", source, "default: {jet_cli_gate_trust_label(decision)}", "{source}:authority.trust.default"))
+        }
+        if trust.ci_prompt == .Val(decision) {
+            out.push(jet_cli_rights_ledger_entry("authority.trust.ci", source, "prompt: {jet_cli_gate_trust_label(decision)}", "{source}:authority.trust.ci"))
+        }
+        loop service in trust.services {
+            out.push(jet_cli_rights_ledger_entry("authority.trust.services.{service.service}", source, jet_cli_gate_trust_label(service.decision), "{source}:authority.trust.services"))
+        }
+        if trust.require == .Val(require) {
+            out.push(jet_cli_rights_ledger_entry("authority.trust.require", source, "require: {require.label()}", "{source}:authority.trust.require"))
+        }
+    }
+    loop provider in authority.providers {
+        ^detail: "registry: {provider.registry}"
+        if provider.allow.len() > 0 { detail = "{detail}, allow: {provider.allow.join(",")}" }
+        if provider.deny.len() > 0 { detail = "{detail}, deny: {provider.deny.join(",")}" }
+        out.push(jet_cli_rights_ledger_entry("authority.providers.{provider.provider}", source, detail, "{source}:authority.providers"))
+    }
+}
+
+jet_cli_rights_authority_ledger: fn(result: JetDriverCompileResult) -[FS]> [JetCLIStatusValue] {
+    ^entries: [JetCLIStatusValue]{}
+    if result.authority_policy == .Val(policy) {
+        if !policy.inline_package {
+            if policy.manifest_path == .Val(manifest) {
+                if cli_files.read(manifest) == .Ok(source) {
+                    if PackageFacts.parse_uncomposed(source, manifest) == .Ok(facts) {
+                        jet_cli_rights_append_authority_entries(^entries, facts.authority, manifest)
+                    }
+                }
+                root: jet_cli_parent(manifest) ?? "."
+                if pkg_lock_load(root) == .Val(lock) {
+                    if lock.authority == .Val(lock_authority) {
+                        jet_cli_rights_append_authority_entries(^entries, lock_authority, UNIFIED_LOCK_FILE)
+                    }
+                }
+            }
+        }
+    }
+    entries
 }
 
 // The access class of a reached effect: a package effect's own declared

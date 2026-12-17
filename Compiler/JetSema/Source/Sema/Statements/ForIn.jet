@@ -351,7 +351,14 @@ sema_iterator_facts: fn(type_delta: ^[InternerDelta], program: SemaProgramTables
     }
     if !nominal_shape { return None }
     row: sema_type_resolve_nominal_row_at(^type_delta, graph, ty, sema_scope_caller_row(environment, graph)) ?? return None
-    identity: graph.modules[row.module_index].nominals[row.row].identity_key
+    sema_iterator_facts_at(^type_delta, graph, environment, ty, Val(row))
+}
+
+// Both a cursor walked directly and the result of Iterable.iter use the
+// same next signature. Qualify in the impl's module, then project through
+// the actual owner arguments in the caller's generic environment.
+priv sema_iterator_facts_at: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, environment: SemaScopeEnvironment, ty: TypeID, owner: SemaRegistrationRowRef?) -> SemaIteratorFacts? {
+    identity: if owner == .Val(row) { graph.modules[row.module_index].nominals[row.row].identity_key.copy() } else { type_identity_key(types_syntax(graph.interner, type_delta, ty)) }
     iterator: sema_stmt_for_in_trait_impl(^type_delta, graph, "Iterator", identity) ?? return None
     next_key: sema_stmt_for_in_method_key(iterator, "next") ?? return None
     ^item: type_none()
@@ -365,12 +372,17 @@ sema_iterator_facts: fn(type_delta: ^[InternerDelta], program: SemaProgramTables
     if !type_is_none(error) && error != TYPE_ID_NEVER {
         error = sema_checked_qualify_type(^type_delta, graph, error, graph.modules[iterator.module_index].module_identity)
     }
-    if types_view(graph.interner, type_delta, ty) == .Apply(_, args) {
-        names: [loop param in graph.modules[row.module_index].nominals[row.row].generic_params { param.name.copy() }]
-        item = sema_inference_substitute_type(graph.interner, ^type_delta, item, names, args)
-        error = sema_inference_substitute_type(graph.interner, ^type_delta, error, names, args)
+    if owner == .Val(row) {
+        bindings: sema_projection_owner_bindings(graph.interner, type_delta, graph.modules[row.module_index].nominals[row.row], ty)
+        if bindings.len() > 0 {
+            caller: sema_scope_caller_row(environment, graph)
+            item = sema_projection_substitute_and_normalize(^type_delta, graph, caller, item, bindings, environment.generic_params)
+            if !type_is_none(error) && error != TYPE_ID_NEVER {
+                error = sema_projection_substitute_and_normalize(^type_delta, graph, caller, error, bindings, environment.generic_params)
+            }
+        }
     }
-    Val(SemaIteratorFacts{item: item, error: error, next_key: next_key, identity: identity.copy()})
+    Val(SemaIteratorFacts{item: item, error: error, next_key: next_key, identity: identity})
 }
 
 // A loop over a value that is its own Iterator: the loop advances it in
@@ -396,7 +408,8 @@ sema_stmt_for_in_iterable_fact: fn(type_delta: ^[InternerDelta], tables: ASTTabl
     // type written by its bare name, `HTTPBodyChunks`, included).
     ^collection_identity: type_identity_key(types_syntax(graph.interner, type_delta, collection_type))
     ^owner_param_names: [String]{}
-    if sema_type_resolve_nominal_row_at(^type_delta, graph, collection_type, sema_scope_caller_row(environment, graph)) == .Val(row) {
+    caller: sema_scope_caller_row(environment, graph)
+    if sema_type_resolve_nominal_row_at(^type_delta, graph, collection_type, caller) == .Val(row) {
         collection_identity = graph.modules[row.module_index].nominals[row.row].identity_key.copy()
         loop param in graph.modules[row.module_index].nominals[row.row].generic_params {
             owner_param_names.push("{param.name}")
@@ -418,7 +431,7 @@ sema_stmt_for_in_iterable_fact: fn(type_delta: ^[InternerDelta], tables: ASTTabl
     iter_type_id = sema_checked_qualify_type(^type_delta, graph, iter_type_id, graph.modules[iterable.module_index].module_identity)
     if types_view(graph.interner, type_delta, collection_type) == .Apply(_, coll_args) {
         if owner_param_names.len() == coll_args.len() && owner_param_names.len() > 0 {
-            iter_type_id = sema_inference_substitute_type(graph.interner, ^type_delta, iter_type_id, owner_param_names, coll_args)
+            iter_type_id = sema_projection_substitute_type(^type_delta, graph, caller, iter_type_id, owner_param_names, coll_args, environment.generic_params)
         }
     }
     iter_shape: if types_view(graph.interner, type_delta, iter_type_id) == {
@@ -426,35 +439,10 @@ sema_stmt_for_in_iterable_fact: fn(type_delta: ^[InternerDelta], tables: ASTTabl
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
     if !iter_shape { return None }
-    ^iterator_identity: type_identity_key(types_syntax(graph.interner, type_delta, iter_type_id))
-    ^iter_param_names: [String]{}
-    if sema_type_resolve_nominal_row_at(^type_delta, graph, iter_type_id, iterable.module_index) == .Val(iter_row) {
-        iterator_identity = graph.modules[iter_row.module_index].nominals[iter_row.row].identity_key.copy()
-        loop param in graph.modules[iter_row.module_index].nominals[iter_row.row].generic_params {
-            iter_param_names.push("{param.name}")
-        }
-    }
-    iterator: sema_stmt_for_in_trait_impl(^type_delta, graph, "Iterator", iterator_identity) ?? return None
-    ^item: type_none()
-    ^error: TYPE_ID_NEVER
-    loop index in 0..<iterator.associated_names.len() {
-        if iterator.associated_names[index] == "Item" { item = iterator.associated_types[index] }
-        if iterator.associated_names[index] == "Error" { error = iterator.associated_types[index] }
-    }
-    if type_is_none(item) { return None }
-    item = sema_checked_qualify_type(^type_delta, graph, item, graph.modules[iterator.module_index].module_identity)
-    if !type_is_none(error) && error != TYPE_ID_NEVER {
-        error = sema_checked_qualify_type(^type_delta, graph, error, graph.modules[iterator.module_index].module_identity)
-    }
-    if types_view(graph.interner, type_delta, iter_type_id) == .Apply(_, iter_args) {
-        if iter_param_names.len() == iter_args.len() && iter_param_names.len() > 0 {
-            item = sema_inference_substitute_type(graph.interner, ^type_delta, item, iter_param_names, iter_args)
-            error = sema_inference_substitute_type(graph.interner, ^type_delta, error, iter_param_names, iter_args)
-        }
-    }
+    iter_row: sema_type_resolve_nominal_row_at(^type_delta, graph, iter_type_id, iterable.module_index)
+    iterator: sema_iterator_facts_at(^type_delta, graph, environment, iter_type_id, iter_row) ?? return None
     iter_key: sema_stmt_for_in_method_key(iterable, "iter") ?? return None
-    next_key: sema_stmt_for_in_method_key(iterator, "next") ?? return None
-    sema_stmt_for_in_step_fact(^type_delta, tables, program, environment, ^check, collection_identity, iterator_identity, iter_key, next_key, item, error, span, loop_span, failure_mark)
+    sema_stmt_for_in_step_fact(^type_delta, tables, program, environment, ^check, collection_identity, iterator.identity, iter_key, iterator.next_key, iterator.item, iterator.error, span, loop_span, failure_mark)
 }
 
 sema_stmt_for_in_step_fact: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, collection_identity: String, iterator_identity: String, iter_key: String, next_key: String, item: TypeID, error: TypeID, span: Span, loop_span: Span, failure_mark: Span?) -> SemaForInIterableFact? {

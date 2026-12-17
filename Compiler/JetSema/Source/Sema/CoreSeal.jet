@@ -77,6 +77,7 @@ SemaCoreSealFailure: struct {
     general: [Int:Bool],
     keys: [String],
     views: [Int:Bool]{[Int:Bool]{}},
+    transfers: [Int:Bool]{[Int:Bool]{}},
 }
 
 sema_core_seal_failure_none: fn() -> SemaCoreSealFailure {
@@ -109,6 +110,22 @@ sema_core_seal_failure: fn(type_delta: ^[InternerDelta], graph: SemaRegistration
             if function.return_view_provenance == None { skip }
             row: sema_core_seal_row(graph, function.key) ?? skip
             seal.views[row] = true
+        }
+        // The compact stand-in has no generator environment or conditional
+        // input map. Keep the checked packet for those functions instead.
+        loop facts in module_result.generic_crossing_facts {
+            if facts.streams == .Val(streams) {
+                ^needed: streams.producer_arity >= 0
+                loop site in streams.sites {
+                    if site.target == "" || site.proof.inputs.len() > 0 || site.proof.generic.len() > 0 {
+                        needed = true
+                        break
+                    }
+                }
+                if !needed { skip }
+                row: sema_core_seal_row(graph, facts.function_key) ?? skip
+                seal.transfers[row] = true
+            }
         }
         loop facts in module_result.failure_facts {
             if facts.direct { skip }
@@ -227,6 +244,7 @@ sema_core_seal_lines: fn(graph: SemaRegistrationGraph, failure: SemaCoreSealFail
         row: sema_core_seal_row(graph, summary.key) ?? skip
         if failure.unclean.get(row) ?? false { skip }
         if failure.views.get(row) != None { skip }
+        if failure.transfers.get(row) != None { skip }
         ^flags: SEMA_CORE_SEAL_STAND_IN
         if summary.panic { flags = "{flags}{SEMA_CORE_SEAL_PANIC}" }
         if summary.writes { flags = "{flags}{SEMA_CORE_SEAL_WRITES}" }

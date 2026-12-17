@@ -1,5 +1,5 @@
 // Site rungs: `#Allow(Jet.UnusedParameter, "why")` on a
-// statement, a function or method, a struct field, or a struct or enum type
+// statement, a function or method, a field, or a struct or enum type
 // silences that one lint inside its target. The lint is named by its
 // diagnostic name.
 // MarkerRules validates the reason (L3103) and refuses `Jet.AllowReason`
@@ -10,9 +10,10 @@ use jet_foundation.[
     NameTable,
     DIAGNOSTIC_LINT,
     Diagnostic,
+    Field,
     Func,
     Item,
-    MARKER_ALLOW,
+    MarkerHook,
     Marker,
     Program,
     Span,
@@ -36,7 +37,7 @@ SemaLintAllowance: struct {
 // The lint name an `#Allow` marker names (`Jet.UnusedParameter`), if it
 // is one.
 sema_lint_allowance_name: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, marker: Marker) -> String? {
-    if ast_over_name_text(ast_names, own, marker.name) != MARKER_ALLOW || marker.negated || marker.args.len() == 0 { return None }
+    if marker.args.len() == 0 || !sema_marker_is_hook(marker, MarkerHook.Allow) { return None }
     if marker.args[0] == .Expr(expr) {
         if ast_over_expr_kind(tables, own, expr) == .Field {
             field_view: ast_over_expr_field(tables, own, expr)
@@ -62,6 +63,16 @@ sema_lint_allowance_functions: fn(ast_names: NameTable, tables: ASTTables, funct
     }
 }
 
+priv sema_lint_allowance_fields: fn(ast_names: NameTable, tables: ASTTables, fields: [Field], segments: [SemaSourceSegment], allowances: ^[SemaLintAllowance]) {
+    loop field in fields {
+        if field.serde_markers.len() == 0 { skip }
+        ^end: field.ty_span.end
+        if field.computed == .Val(computed) { end = ast_expr_span(tables, computed).end }
+        if field.default == .Val(default) { end = ast_expr_span(tables, default).end }
+        sema_lint_allowance_push(ast_names, tables, field.serde_markers, Span{start: field.name_span.start, end: end}, segments, ^allowances)
+    }
+}
+
 sema_lint_allowance_item: fn(ast_names: NameTable, tables: ASTTables, item: Item, segments: [SemaSourceSegment], allowances: ^[SemaLintAllowance]) {
     if item == {
         .Func(function) -> {
@@ -69,12 +80,7 @@ sema_lint_allowance_item: fn(ast_names: NameTable, tables: ASTTables, item: Item
         }
         .Struct(definition) -> {
             sema_lint_allowance_push(ast_names, tables, definition.type_markers, definition.span, segments, ^allowances)
-            loop field in definition.fields {
-                ^end: field.ty_span.end
-                if field.computed == .Val(computed) { end = ast_expr_span(tables, computed).end }
-                if field.default == .Val(default) { end = ast_expr_span(tables, default).end }
-                sema_lint_allowance_push(ast_names, tables, field.serde_markers, Span{start: field.name_span.start, end: end}, segments, ^allowances)
-            }
+            sema_lint_allowance_fields(ast_names, tables, definition.fields, segments, ^allowances)
             sema_lint_allowance_functions(ast_names, tables, definition.methods, segments, ^allowances)
             loop implementation in definition.trait_impls {
                 sema_lint_allowance_functions(ast_names, tables, implementation.methods, segments, ^allowances)
@@ -82,6 +88,7 @@ sema_lint_allowance_item: fn(ast_names: NameTable, tables: ASTTables, item: Item
         }
         .Enum(definition) -> {
             sema_lint_allowance_push(ast_names, tables, definition.type_markers, definition.span, segments, ^allowances)
+            sema_lint_allowance_fields(ast_names, tables, definition.fields, segments, ^allowances)
             sema_lint_allowance_functions(ast_names, tables, definition.methods, segments, ^allowances)
             loop implementation in definition.trait_impls {
                 sema_lint_allowance_functions(ast_names, tables, implementation.methods, segments, ^allowances)

@@ -10,9 +10,9 @@
 
 JETLIB_MAGIC: "jet-jetlib-v3"
 
-JETLIB_ABI_VERSION: 2
+JETLIB_ABI_VERSION: 3
 
-JETLIB_ABI_IDENTITY: "jet.library.abi.v2;call=extern-c;scalar=homogeneous;access=read-write-move;text=jet-text-v1;ptr-len=checked-utf8"
+JETLIB_ABI_IDENTITY: "jet.library.abi.v3;call=extern-c;signature=scalar-or-typed;access=read-write-move;text=jet-text-v1;ptr-len=checked-utf8;value=token-descriptor-storage-release"
 
 JETLIB_MAX_HEADER_ITEMS: 4096
 
@@ -59,14 +59,17 @@ JetLibScalar: enum {
 // TYPE_NAMES lacks.
 JET_LIB_SCALAR_COUNT: #run effect_vocabulary_enum_view_count("Record/JetLib.jet", embed_file("JetLib.jet"), "JetLibScalar", TYPE_NAMES, "TYPE_NAMES", [String]{"Text"})!
 
-// One exact C ABI row: `symbol` is the emitted foreign name; each parameter's
-// AccessConvention stays explicit metadata, never inferred from generated
-// code, so the C scalar representation stays homogeneous while the Jet
-// ownership contract survives.
+// Homogeneous signatures use the scalar tag. A typed row has a separate
+// tag (never a fallback scalar) followed by one length-prefixed type per
+// parameter, then the result. Older readers refuse the unknown tag before
+// mapping. Each position retains its checked access convention.
+JETLIB_TYPED_ROW: 255
+
 JetLibExport: struct {
     name: String,
     symbol: String,
-    scalar: JetLibScalar,
+    scalar: JetLibScalar?,
+    types: [String]{[String]{}},
     params: U32,
     conventions: [AccessConvention],
 
@@ -78,7 +81,7 @@ JetLibExport: struct {
 
     with_conventions: fn(name: String, scalar: JetLibScalar, conventions: [AccessConvention]) -> JetLibExport {
         assert(conventions.len() <= 4294967295, "a function cannot have more than u32 params")
-        JetLibExport{name: name.copy(), symbol: pkg_jetlib_c_symbol(name), scalar: scalar, params: U32{conventions.len()}, conventions: conventions.copy()}
+        JetLibExport{name: name.copy(), symbol: pkg_jetlib_c_symbol(name), scalar: Val(scalar), params: U32{conventions.len()}, conventions: conventions.copy()}
     }
 }
 
@@ -174,9 +177,13 @@ JetLibStamp: struct {
         loop export in self.exports {
             out.push_text(export.name)
             out.push_text(export.symbol)
-            out.bytes.push(U8{export.scalar.to_int()})
+            if export.scalar == .Val(scalar) { out.bytes.push(U8{scalar.to_int()}) } else { out.bytes.push(U8{JETLIB_TYPED_ROW}) }
             out.push_u32(Int{export.params})
             loop convention in export.conventions { out.bytes.push(U8{convention.to_int()}) }
+            if export.scalar == None {
+                assert(export.types.len() == Int{export.params} + 1, "typed export signature arity")
+                loop ty in export.types { out.push_text(ty) }
+            }
         }
         effects: jetlib_effects_canonical(self.declared_effects)
         out.push_u32(effects.len() & 4294967295)
@@ -224,7 +231,10 @@ JetLibStamp: struct {
             name: reader.take_string("export name") !! return Err(err)
             symbol: reader.take_string("export symbol") !! return Err(err)
             scalar_code: reader.take_byte() ?? return Err("truncated .jetlib header (export scalar)")
-            scalar: JetLibScalar.from_int(scalar_code) !! return Err("unknown .jetlib scalar tag {scalar_code}")
+            ^scalar: JetLibScalar?{None}
+            if scalar_code != JETLIB_TYPED_ROW {
+                scalar = Val(JetLibScalar.from_int(scalar_code) !! return Err("unknown .jetlib scalar tag {scalar_code}"))
+            }
             params: reader.take_u32("export parameter count") !! return Err(err)
             if params > JETLIB_MAX_EXPORT_PARAMS {
                 return Err(".jetlib export has too many parameters")
@@ -234,7 +244,15 @@ JetLibStamp: struct {
                 convention: reader.take_byte() ?? return Err("truncated .jetlib header (access convention)")
                 conventions.push(AccessConvention.from_int(convention) !! return Err("unknown .jetlib access-convention tag {convention}"))
             }
-            exports.push(JetLibExport{name: name, symbol: symbol, scalar: scalar, params: U32{params}, conventions: conventions})
+            ^types: [String]{}
+            if scalar == None {
+                loop _ in 0..<(params + 1) {
+                    ty: reader.take_string("export type") !! return Err(err)
+                    if ty == "" || ty.contains(JETLIB_NUL) { return Err("invalid .jetlib export type") }
+                    types.push(ty)
+                }
+            }
+            exports.push(JetLibExport{name: name, symbol: symbol, scalar: scalar, types: types, params: U32{params}, conventions: conventions})
         }
         effect_count: reader.take_count("effect") !! return Err(err)
         ^effects: [String]{}
@@ -549,6 +567,15 @@ pkg_jetlib_validate_load_metadata: fn(stamp: JetLibStamp, target: String, loader
         name_column_set(^symbols, ^symbol_rows, export.symbol, 0)
         if (Int{export.params}) > JETLIB_MAX_EXPORT_PARAMS || export.conventions.len() != (Int{export.params}) {
             return jetlib_metadata_failure("Jet.InvalidLibraryOutput: .jetlib export `{export.name}` has invalid access-convention metadata", false)
+        }
+        count: if export.scalar == None { Int{export.params} + 1 } else { 0 }
+        if export.types.len() != count {
+            return jetlib_metadata_failure("Jet.InvalidLibraryOutput: .jetlib export `{export.name}` has invalid type metadata", false)
+        }
+        loop ty in export.types {
+            if ty == "" || ty.contains(JETLIB_NUL) {
+                return jetlib_metadata_failure("Jet.InvalidLibraryOutput: .jetlib export `{export.name}` has an invalid type", false)
+            }
         }
     }
     None

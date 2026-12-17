@@ -8,9 +8,7 @@ use jet_foundation.[
     CallLabel,
     EnumDef,
     ExprNode,
-    MARKER_CHECK,
-    MARKER_CODABLE,
-    MARKER_OPEN,
+    MarkerHook,
     Marker,
     MaturityTag,
     MetaAttr,
@@ -33,7 +31,10 @@ use jet_foundation.[
     jet_target_layout_enum_c_tag,
     jet_layout_integer_backing_name,
     marker_registered_signature,
-    owned_trait_auto_derive_marker,
+    core_bare_marker_module,
+    marker_hook_of_declaration,
+    marker_registered,
+    owned_trait,
     owned_trait_family,
         NAME_LAYOUT,
         name_empty,
@@ -42,17 +43,10 @@ use jet_foundation.[
         NAME_CPU,
         NAME_EXPERIMENTAL,
         NAME_HARDENED,
-        NAME_MARKER_OPEN,
         NAME_TESTED,
         NAME_C,
         NAME_COLUMNAR,
-        NAME_DEFAULT,
-        NAME_DEPRECATED,
-        NAME_ERROR_MARKER,
         NAME_HASH_BUILD,
-        NAME_MARKER_FX,
-        NAME_RENAME,
-        NAME_SPECIFIED,
         NAME_TARGET_LOWER,
         NameTable,
         ast_name_text,
@@ -72,8 +66,19 @@ parser_split_type_markers: fn(state: ^JetParserState, markers: [Marker]) -> {der
     ^serde: [Marker]{}
     ^derives: [NamedSpan]{}
     loop marker in markers {
+        if marker.negated { skip }
         marker_text: parser_name_text(state, marker.name)
-        if marker.negated && owned_trait_auto_derive_marker(marker_text) { skip }
+        // A local marker can shadow even a family or a serde hook. Leave
+        // unresolved names to binding, which distinguishes ordinary markers
+        // from user trait providers. A tag still reaches coherence checking.
+        if parser_marker_shadowed(state, marker_text, marker.span.start) {
+            derives.push(NamedSpan{name: marker.name, span: marker.name_span})
+            skip
+        }
+        if marker_hook_of_declaration(marker_text) == Val(MarkerHook.Rename) {
+            serde.push(marker.copy())
+            skip
+        }
         family: owned_trait_family(marker_text)
         if family.len() > 0 {
             loop name in family {
@@ -83,12 +88,13 @@ parser_split_type_markers: fn(state: ^JetParserState, markers: [Marker]) -> {der
             }
             skip
         }
-        if marker.name == NAME_MARKER_OPEN { skip }
-        if {
-            marker.name == NAME_RENAME || marker.name == NAME_DEFAULT -> serde.push(marker.copy())
-            marker.name == NAME_LAYOUT || marker.name == NAME_SPECIFIED || marker.name == NAME_DEPRECATED || marker.name == NAME_ERROR_MARKER || marker.name == NAME_MARKER_FX || marker_text == MARKER_CHECK -> {}
-            else -> derives.push(NamedSpan{name: marker.name, span: marker.name_span})
-        }
+        // Registered markers request traits only by the trait declaration's
+        // opt-in. A bare Core marker template is not itself a trait.
+        if marker_registered(marker_text) {
+            trait_row: owned_trait(marker_text) ?? skip
+            if !trait_row.auto_derive { skip }
+        } else if core_bare_marker_module(marker_text) != None { skip }
+        derives.push(NamedSpan{name: marker.name, span: marker.name_span})
     }
     {derives: derives.move(), serde_markers: serde.move()}
 }

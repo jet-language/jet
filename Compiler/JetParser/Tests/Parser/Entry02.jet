@@ -148,6 +148,60 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
     assert(ast_name_text(p.names, inline.source) == "add {{a}}, {{b}} ; -> return")
 }
 
+#Test("local marker declarations do not run file or declaration hooks") {
+    p: entry02_program(`NoPrelude: struct { impl Marker { sites: [.Function] } }
+HTML: struct { impl Marker { sites: [.Function] } }
+FX: struct { impl Marker { sites: [.Function] } }
+Test: struct { impl Marker { sites: [.Function] } }
+#[NoPrelude, HTML, FX]
+work: fn() {}
+#Test
+next: fn() {}
+record: fn() {
+    #FX: mode
+}
+`)
+    assert(!p.program.no_prelude && p.program.html_path == None && p.program.file_cap == None)
+    markers: entry02_func(p, "work").markers
+    assert(markers.len() == 3)
+    assert(ast_name_text(p.names, markers[0].name) == "NoPrelude")
+    assert(ast_name_text(p.names, markers[1].name) == "HTML")
+    assert(ast_name_text(p.names, markers[2].name) == "FX")
+    assert(ast_name_text(p.names, entry02_func(p, "next").markers[0].name) == "Test")
+    assert(entry02_func(p, "record").markers[0].inside)
+}
+
+#Test("a detached lexical head scopes the file only for the declaring hook") {
+    local: entry02_program("Policy: struct {{ impl Marker {{ sites: [.Function] }} }}\n#Policy(other)\n\nwork: fn() {{}}\n")
+    assert(local.program.policy_declarations.len() == 0)
+    assert(ast_name_text(local.names, entry02_func(local, "work").markers[0].name) == "Policy")
+    p: entry02_program("#Policy(explicit_units)\n\nwork: fn() {{}}\n")
+    assert(p.program.policy_declarations.len() == 1)
+    declaration: p.program.policy_declarations[0]
+    assert(declaration.scope == .Module && declaration.target == None)
+    assert(p.program.rule_facts[0].site == Val(RuleSite.Module))
+    assert(entry02_func(p, "work").markers.len() == 0)
+}
+
+#Test("heads before imports retain the implicit module cap and rejected file sites") {
+    p: entry02_program("#FX()\nuse core.mem\n")
+    assert(p.program.file_cap != None && p.program.rule_facts[0].site == Val(RuleSite.Module))
+    wrong: entry02_program("#MustUse\nuse core.mem\n")
+    assert(wrong.program.imports.len() == 1)
+    fact: wrong.program.rule_facts[0]
+    assert(fact.site == Val(RuleSite.File) && fact.target == None)
+    assert(ast_name_text(wrong.names, fact.marker.name) == "MustUse")
+}
+
+#Test("a file-only head fixes the site for unresolved siblings") {
+    p: entry02_program("#[HTML(\"page.html\"), Other]\nwork: fn() {{}}\n")
+    assert(p.program.html_path == Val("page.html"))
+    assert(entry02_func(p, "work").markers.len() == 0)
+    assert(p.program.rule_facts.len() == 2)
+    assert(p.program.rule_facts[1].site == Val(RuleSite.File))
+    assert(ast_name_text(p.names, p.program.rule_facts[1].marker.name) == "Other")
+}
+
 #Test("grouped_function_rules_keep_meta_and_policy_semantics") {
     p: entry02_program("#[Policy(explicit_units), Meta(category: \"api\", maturity: .Tested), Job]\nsync: fn() {{}}\n")
     f: entry02_func(p, "sync")
@@ -164,7 +218,7 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
 }
 
 #Test("named_rule_arguments_bind_by_signature_without_reordering_source") {
-    src: "#[Pre(message: \"positive\", condition: x > 0), Meta(maturity: .Hardened, tunable: false)]\nwork: fn(x: Int) {{}}\n"
+    src: "#[Requires(message: \"positive\", condition: x > 0), Meta(maturity: .Hardened, tunable: false)]\nwork: fn(x: Int) {{}}\n"
     p: entry02_program(src)
     f: entry02_func(p, "work")
     assert(f.pre.len() == 1)
@@ -179,7 +233,7 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
     )
     ^found: false
     loop marker in f.markers {
-        if ast_name_text(p.names, marker.name) == "Pre" {
+        if ast_name_text(p.names, marker.name) == "Requires" {
             ^labels: [String?]{}
             loop label in marker.arg_labels {
                 labels.push(if label == .Val(named) { Val(ast_name_text(p.names, named.name)) } else { None })
@@ -201,14 +255,14 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
         }
     }
     assert(found_family)
-    assert(entry02_format(src).contains("#[Pre(message: \"positive\", condition: x > 0), Meta(maturity: .Hardened, tunable: false)]"))
-    _: entry02_diag(entry02_errors("#Pre(message: \"positive\", x > 0)\nwork: fn(x: Int) {{}}\n"), "E0930")
+    assert(entry02_format(src).contains("#[Requires(message: \"positive\", condition: x > 0), Meta(maturity: .Hardened, tunable: false)]"))
+    _: entry02_diag(entry02_errors("#Requires(message: \"positive\", x > 0)\nwork: fn(x: Int) {{}}\n"), "E0930")
 }
 
 #Test("marker_stack_fix_preserves_reordered_named_arguments") {
-    ds: entry02_errors("#Pre(message: \"positive\", condition: x > 0)\n#Meta(maturity: .Tested, category: \"state\")\nwork: fn(x: Int) {{}}\n")
+    ds: entry02_errors("#Requires(message: \"positive\", condition: x > 0)\n#Meta(maturity: .Tested, category: \"state\")\nwork: fn(x: Int) {{}}\n")
     edit: entry02_diag(ds, "E0999").edit ?? panic("marker stack edit")
-    assert(edit.new_text == "#[Pre(message: \"positive\", condition: x > 0), Meta(maturity: .Tested, category: \"state\")]")
+    assert(edit.new_text == "#[Requires(message: \"positive\", condition: x > 0), Meta(maturity: .Tested, category: \"state\")]")
 }
 
 #Test("argument_marker_stack_fix_keeps_payloads_and_order") {

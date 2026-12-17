@@ -8,8 +8,72 @@
 // struct holding an `impl Marker` block, with the source range its bare name
 // resolves in, which is the code module holding it or the whole file.
 use {
-    jet_foundation.[Marker, MarkerHook, marker_hook_of_declaration, marker_hook_signed, name_find]
-    jet_lexer.[Token, TokenTables, token_decoded, TOKEN_IDENT, TOKEN_KW_IMPL, TOKEN_KW_MODULE, TOKEN_KW_STRUCT, TOKEN_LBRACE, TOKEN_RBRACE]
+    jet_foundation.[
+        CORE_BARE_MARKERS,
+        Marker,
+        MarkerHook,
+        ParseResult,
+        core_module_source_path,
+        marker_hook_of_declaration,
+        marker_hook_signed,
+        marker_source_block,
+        marker_source_list,
+        marker_source_members,
+        marker_source_site,
+        marker_source_strip_comments,
+        marker_source_struct_name,
+        name_find,
+        registration_marker_rules,
+    ]
+    jet_lexer.[Token, TokenTables, lex_generated, token_decoded, TOKEN_IDENT, TOKEN_KW_IMPL, TOKEN_KW_MODULE, TOKEN_KW_STRUCT, TOKEN_LBRACE, TOKEN_RBRACE]
+}
+
+// Only declarations whose application can affect parsing/loading before
+// the modules bind need an early lookup. Other declarations resolve at
+// marker binding, including qualified applications and replayed groups.
+ParserFileHead: struct {
+    name: String,
+    sites: [String],
+    lexical: Bool{false},
+    hook: MarkerHook?{None},
+}
+
+priv parser_file_head_paths: fn() -> [String] {
+    [loop bare in CORE_BARE_MARKERS { core_module_source_path(bare.module_name) ?? panic("missing marker module {bare.module_name}") }]
+}
+
+PARSER_FILE_HEADS: #run parser_file_heads([loop path in parser_file_head_paths() { embed_file("toolchain:{path}") }])
+
+priv parser_file_heads: fn(sources: [String]) -> [ParserFileHead] {
+    ^heads: [ParserFileHead]{}
+    loop rule in registration_marker_rules() {
+        module_site: rule.sites.contains("Module")
+        lexical: module_site && rule.inherits && rule.policy_scopes.contains("Module")
+        hook: marker_hook_of_declaration(rule.name)
+        if rule.sites.contains("File") || lexical || (module_site && hook == Val(MarkerHook.FX)) {
+            heads.push(ParserFileHead{name: rule.name.move(), sites: rule.sites.move(), lexical: lexical, hook: hook})
+        }
+    }
+    // Bare Core markers are source declarations, not Prelude signature
+    // rows. Read only their sites, using the marker source reader.
+    loop index in 0..<CORE_BARE_MARKERS.len() {
+        bare: CORE_BARE_MARKERS[index]
+        source: sources[index]
+        if !source.contains(".File") { skip }
+        loop member in marker_source_members(marker_source_strip_comments(source)) {
+            if marker_source_struct_name(member) != Val(bare.name) { skip }
+            loop field in marker_source_members(marker_source_block(member, bare.name)) {
+                if !field.starts_with("impl Marker") { skip }
+                loop setting in marker_source_members(marker_source_block(field, bare.name)) {
+                    parts: setting.partition(":")
+                    if parts.head.trim() != "sites" { skip }
+                    sites: [loop item in marker_source_list(parts.tail.trim()) { marker_source_site(item, bare.name) }]
+                    if sites.contains("File") { heads.push(ParserFileHead{name: bare.name.copy(), sites: sites}) }
+                }
+            }
+        }
+    }
+    heads
 }
 
 // A marker the file declares, and the byte range `start..<end` where its
@@ -99,10 +163,28 @@ parser_marker_hook: fn(state: JetParserState, marker: Marker) -> MarkerHook? {
 // reader that has not built the `Marker` yet.
 parser_marker_hook_at: fn(state: JetParserState, name: String, at: Int) -> MarkerHook? {
     hook: marker_hook_of_declaration(name) ?? return None
-    loop scope in state.marker_scopes {
-        if scope.start <= at && at < scope.end && scope.name == name { return None }
-    }
+    if parser_marker_shadowed(state, name, at) { return None }
     Val(hook)
+}
+
+parser_marker_shadowed: fn(state: JetParserState, name: String, at: Int) -> Bool {
+    parser_marker_scopes_shadow(state.marker_scopes, name, at)
+}
+
+parser_marker_scopes_shadow: fn(scopes: [ParserMarkerScope], name: String, at: Int) -> Bool {
+    loop scope in scopes {
+        if scope.start <= at && at < scope.end && scope.name == name { return true }
+    }
+    false
+}
+
+// Tools reading markers in a generated unit need the same lexical shadow
+// ranges as the parser, even for declarations later in the file.
+parser_generated_marker_source: fn(source: [U8], scopes: ^[ParserMarkerScope]) -> ParseResult {
+    ^lexed: lex_generated(source)
+    prepared: parser_prepare_tokens(lexed.tokens.move(), ^lexed.tables)
+    loop scope in parser_marker_scopes(prepared.tokens, lexed.tables) { scopes.push(scope) }
+    parser_parse_prepared(prepared, lexed.diagnostics, source.len(), parser_line_starts(source), source, false, lexed.tables.move(), true)
 }
 
 // Whether `marker` reaches the compiler hook `hook`.

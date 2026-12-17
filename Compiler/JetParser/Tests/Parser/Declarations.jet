@@ -287,7 +287,7 @@ run: fn() {}
 
 #Test("fields_join_the_settings_and_a_last_list_field_is_variadic") {
     parsed: parser_test_parsed(
-        `Pre: struct {
+        `Requires: struct {
     condition: String,
     message: String{"failed"},
     tags: [String],
@@ -600,6 +600,28 @@ run: fn() {}
     start: parser_test_rfind(source, "States{{")
     finish: start + parser_test_find(source.slice(start, source.len()), "}}") + 1
     assert_eq(diagnostic.span, Val(Span{start: start, end: finish}))
+}
+
+#Test("type projections distinguish trait requests from behavior and serde markers") {
+    parsed: parser_test_parsed(
+        `#[MustUse, Doc("sample"), Debug, !Comparable, Codable(only: .Decode), Rename(.Camel)]
+Sample: struct { value: Int }
+#[Linear, !Debug, Display, !Codable]
+State: enum { Ready, Done }
+`,
+    )
+    parsed.program.items[0] == .Struct(sample) ?? panic("marked struct")
+    assert_eq(sample.type_markers.len(), 6)
+    assert_eq(sample.serde_markers.len(), 1)
+    assert_eq(ast_name_text(parsed.names, sample.serde_markers[0].name), "Rename")
+    assert(sample.is_must_use)
+    assert_eq(sample.derives.len(), 2)
+    assert_eq(ast_name_text(parsed.names, sample.derives[0].name), "Debug")
+    assert_eq(ast_name_text(parsed.names, sample.derives[1].name), "Decode")
+    parsed.program.items[1] == .Enum(state) ?? panic("marked enum")
+    assert(state.is_linear)
+    assert_eq(state.derives.len(), 1)
+    assert_eq(ast_name_text(parsed.names, state.derives[0].name), "Display")
 }
 
 #Test("distinct_markers_select_the_type_site_before_module_bindings") {

@@ -8,6 +8,37 @@
 // The native logical cell alone owns environment writes; this index is startup.
 // All storage uses the one IR .Global mechanism, never foreign data imports.
 
+// The allocator page exists even in images without a thread registry.
+// Zero: sole process. -pid: the leader is replacing the startup snapshot.
+// +pid: a second thread was admitted, even if it has since exited. A fork
+// child inherits a different pid and can claim the snapshot for itself.
+STARTUP_ADMISSION: I64{4008}
+
+// Called before the first priority-zero publication (fresh page), and for
+// a writing registration or restart (no page). The loader serializes init
+// arrays. Neither GS nor a registered TCB is available at the first call.
+startup_claim: fn(fresh: I64) {
+    pid: os_getpid_i64()
+    if (os_gettid_i64() != pid) { trap_startup_unattached() }
+    if (fresh != I64{0}) {
+        #Raw("only the process leader publishes the fresh allocator page, once, before any scheduled writer") {
+            if (alloc_root != I64{0}) { trap_startup_unattached() }
+            alloc_root = fresh
+        }
+        return
+    }
+    word: wrapping(alloc_root + STARTUP_ADMISSION)
+    prior: sync_load(word)
+    if (prior == pid || prior == -pid || sync_cas(word, prior, -pid) != prior) {
+        trap_startup_unattached()
+    }
+}
+
+// Only paired with startup_claim(0); a fresh page already starts at zero.
+startup_release: fn() {
+    sync_store(wrapping(alloc_root + STARTUP_ADMISSION), I64{0})
+}
+
 ^host_argc: I64{-1}
 
 ^host_argv: I64{0}
@@ -38,11 +69,9 @@
 // tell the copy was never made.
 ^host_env_capture_code: I64{0}
 
-// runtime-init: 4 when host_env_rows,host_env_length,logical_env_root
-#Export(c) jet_rt_host_env_init: fn() {
-    #Raw("runtime-init runs before any other thread exists") {
-        host_env_capture_code = rt_host_env_capture_address()
-    }
+#[Export(c), Startup(4, if_linked: [host_env_rows, host_env_length, logical_env_root])]
+priv jet_rt_host_env_init: fn() {
+    host_env_capture_code = rt_host_env_capture_address()
 }
 
 rt_host_env_capture_address: fn() -> I64 {
@@ -64,13 +93,15 @@ host_environment_split: fn(bytes: I64) -> I64 {
     }
 }
 
-#Export(c) jet_rt_host_arguments: fn(argc: I64, argv: I64, envp: I64) {
+#[Export(c), Startup]
+priv jet_rt_host_arguments: fn(argc: I64, argv: I64, envp: I64) {
     host_arguments_register(argc, argv, envp, false, false)
 }
 
 // A program's main (JetBackend Image/Object.jet x64_object_main): argv and
 // envp are the startup stack's, so the environment is indexed when first read.
-#Export(c) jet_rt_host_main_arguments: fn(argc: I64, argv: I64, envp: I64) {
+#[Export(c), Startup]
+priv jet_rt_host_main_arguments: fn(argc: I64, argv: I64, envp: I64) {
     host_arguments_register(argc, argv, envp, true, false)
 }
 
@@ -82,7 +113,8 @@ host_environment_split: fn(bytes: I64) -> I64 {
 // registration captures them. The caller is single-threaded and runs no
 // user code meanwhile. 0 once restarted; -1, changing nothing, when
 // no main registered the startup stack. Runtime test: HostRestartTests.jet.
-#Export(c) jet_rt_host_restart: fn(argc: I64, argv: I64, envp: I64) -> I64 {
+#[Export(c), Startup]
+priv jet_rt_host_restart: fn(argc: I64, argv: I64, envp: I64) -> I64 {
     if (host_argc == I64{-1} || host_envp_lives != I64{1}) { return I64{-1} }
     host_arguments_register(argc, argv, envp, true, true)
     I64{0}
@@ -91,7 +123,7 @@ host_environment_split: fn(bytes: I64) -> I64 {
 // `restart` (jet_rt_host_restart) replaces a registration instead of
 // refusing a different one; capture then takes the new environment anew
 // (its pending copy, or its index, replaces the old one before any read).
-host_arguments_register: fn(argc: I64, argv: I64, envp: I64, main: Bool, restart: Bool) {
+priv host_arguments_register: fn(argc: I64, argv: I64, envp: I64, main: Bool, restart: Bool) {
     // libc main's argc is a nonnegative int32. Explicit hosts use that same
     // range; discard unspecified upper register bits before any other use.
     count: argc & I64{4294967295}
@@ -101,23 +133,18 @@ host_arguments_register: fn(argc: I64, argv: I64, envp: I64, main: Bool, restart
         }
         return
     }
-    // The start-up check, at the start and at a restart, before any start-up
-    // word is written: a process with a second thread stops (R0815).
-    if thread_sole_process_refused() { return }
-    #Raw("host argument registration is single-threaded and precedes user code") {
-        host_argv = argv
-        host_envp = envp
-        host_envp_lives = if main { I64{1} } else { I64{0} }
-    }
+    startup_claim(I64{0})
+    host_argv = argv
+    host_envp = envp
+    host_envp_lives = if main { I64{1} } else { I64{0} }
     capture: host_env_capture_code
     if (capture != I64{0}) {
         // The envp array is word aligned: bit 0 tells capture it is a main's.
         ^_: coll_call1(capture, if main { envp | I64{1} } else { envp })
     }
-    #Raw("host argument registration is single-threaded and precedes user code") {
-        host_argc = count
-    }
+    host_argc = count
     leaf_fault_init_from_env()
+    startup_release()
 }
 
 // Creates the logical environment its first use seeds and takes the startup
@@ -125,7 +152,11 @@ host_arguments_register: fn(argc: I64, argv: I64, envp: I64, main: Bool, restart
 // it. An entryless host's is indexed now (it lends envp only for this call);
 // a main's pointer array is copied, to be indexed by the first reader
 // (host_environment_require).
-#Export(c) jet_rt_host_env_capture: fn(startup: I64) -> I64 {
+#[Export(c), Startup]
+priv jet_rt_host_env_capture: fn(startup: I64) -> I64 {
+    // The indirect capture is valid only during the leader's registration,
+    // not on the later, lazy indexing path.
+    if (sync_load(wrapping(alloc_root + STARTUP_ADMISSION)) != -os_gettid_i64()) { trap_startup_unattached() }
     envp: startup & I64{-2}
     logical_environment_startup()
     ^raw_count: I64{0}
@@ -147,7 +178,7 @@ host_arguments_register: fn(argc: I64, argv: I64, envp: I64, main: Bool, restart
     rt_text_store(pending, I64{0})
     rt_text_store(wrapping(pending + I64{8}), raw_count)
     rt_text_bytes_copy(wrapping(pending + I64{16}), envp, raw_count * I64{8})
-    #Raw("registration is single-threaded and precedes user code") { host_env_pending = pending }
+    host_env_pending = pending
     I64{0}
 }
 

@@ -1,0 +1,78 @@
+use {
+    jet_foundation.[
+        BodyOrFallback,
+        BodyStrPart,
+        NodeKind,
+        Span,
+        TBuiltinOp,
+        TYPE_ID_STRING,
+        TypeView,
+        compiler_threads_single
+    ]
+    jet_ir.[
+        IROp,
+        IR_STOP_POLL_KEY,
+        ir_builder_new,
+        ir_emit,
+        ir_expr,
+        ir_function_new,
+        ir_module_new,
+        ir_name,
+        ir_name_at,
+        ir_node,
+        ir_program_standalone,
+        ir_release,
+        ir_type_make,
+        ir_verify_own_module
+    ]
+}
+
+#Test("a fresh List.last and its String fallback unwind only completed owners") {
+    ^m: ir_module_new()
+    m.stop_points = true
+    m.user_values = true
+    p: ir_program_standalone()
+    ^b: ir_builder_new(ir_function_new(^m, "run", "test:stop.last", "", "last.jet", 1))
+    span: Span{start: 0, end: 0}
+    list_ty: ir_type_make(^m, p, TypeView.List{element: TYPE_ID_STRING})
+    option_ty: ir_type_make(^m, p, TypeView.Option{inner: TYPE_ID_STRING})
+    // Before folding, the length test emits both the hit and miss paths.
+    list: ir_node(^m, p, ^b, list_ty, NodeKind.ListLit{values: [Int]{}}, span)
+    last: ir_node(^m, p, ^b, option_ty, NodeKind.BuiltinMethod{receiver: list, operation: TBuiltinOp.Last, args: [Int]{}}, span)
+    text: ir_node(^m, p, ^b, TYPE_ID_STRING, NodeKind.StrLit{parts: [BodyStrPart]{BodyStrPart.Literal{text: "fallthrough"}}}, span)
+    route: ir_node(^m, p, ^b, TYPE_ID_STRING, NodeKind.OrFallback{value: last, fallback: BodyOrFallback.Value{value: text}, ambient_err: None}, span)
+    value: ir_expr(^m, p, ^b, route)
+    assert_eq(b.error, "")
+    ir_release(m, ^b, value)
+    _: ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, 1)
+
+    ^clones: 0
+    ^boxes: 0
+    loop at in 0..<b.f.op.len() {
+        if b.f.op[at] != .CallRuntime { skip }
+        name: ir_name_at(m, b.f.a[at])
+        if name != "jet_rt_string_clone_into" && name != "jet_rt_alloc_value" { skip }
+        assert(b.f.op[at + 1] == .Call && ir_name(m, m.functions[b.f.a[at + 1]].key) == IR_STOP_POLL_KEY)
+        assert(b.f.op[at + 2] == .If)
+        ^drops: 0
+        loop edge in at + 3..<b.f.c[at + 2] {
+            if b.f.op[edge] == .Drop { drops += 1 }
+        }
+        if name == "jet_rt_alloc_value" {
+            // The receiver and the copied item, not the unreturned box.
+            assert_eq(drops, 2)
+            boxes += 1
+        } else {
+            start: b.f.b[at]
+            assert(b.f.args[start] != b.f.args[start + 1])
+            // Element, shared payload, literal: drop List, box, nothing.
+            assert_eq(drops, if clones < 2 { 1 } else { 0 })
+            clones += 1
+        }
+    }
+    assert_eq(boxes, 1)
+    assert_eq(clones, 3)
+    m.functions.push(b.f.move())
+    findings: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+    assert_eq(findings.len(), 0)
+}

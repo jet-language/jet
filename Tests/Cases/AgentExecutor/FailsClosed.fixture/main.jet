@@ -14,7 +14,7 @@ run: fn() {
     mode: if args.len() > 0 { args[args.len() - 1].copy() } else { "" } // copy: the mode outlives the argument list
     marker: "jet-fails-closed-{mode}-{sys.pid()}"
     policy: Authority.from_rights(["Exec", "IO"])
-    if mode != "unsupported-grant" && mode != "no-backend" {
+    if mode != "unsupported-grant" && mode != "no-backend" && mode != "program-grant" {
         // A first launch sets up whatever the runtime keeps for every later
         // one, so the descriptor count below measures only the failure's.
         process.cmd(["sh", "-c", "exit 0"]).under(policy).run_checked() !! panic("the warm-up launch failed: {err}")
@@ -22,6 +22,7 @@ run: fn() {
     handles: open_handles()
     if mode == {
         "unsupported-grant" -> unsupported_grant(marker)
+        "program-grant" -> program_grant(marker)
         "no-backend" -> no_backend(marker, policy)
         "denied" -> denied(policy)
         "escape" -> escape(policy)
@@ -42,6 +43,27 @@ unsupported_grant: fn(marker: String) {
     scoped: Authority.from_rights(["Exec", "Net(\"example.com\")"])
     spec: process.cmd(["sh", "-c", "while :; do :; done # {marker}"]).env("AGENT_TOKEN", secret).under(scoped)
     refused_everywhere(spec, "cannot be enforced", secret)
+}
+
+// With the backend forced off, only the exact grant can get as far as
+// the backend probe. Child PATH must not affect the host's command lookup.
+program_grant: fn(marker: String) {
+    found: process.which("sh") ?? panic("no sh on PATH")
+    program: files.canonicalize(found) !! panic("cannot resolve sh: {err}")
+    secret: "fails-closed-program-secret"
+    command: process.cmd(["sh", "-c", "exit 0 # {marker}"]).env("PATH", "/no-child-tools").env("AGENT_TOKEN", secret)
+    cause: "does not grant the resolved executable"
+    print("bare grant")
+    refused_everywhere(command.copy().under(Authority.from_rights(["Exec(\"sh\")"])), cause, secret)
+    print("path alias")
+    refused_everywhere(command.copy().under(Authority.from_rights(["Exec(\"/{program}\")"])), cause, secret)
+    print("canonical grant")
+    exact: Authority.from_rights(["Exec(\"{program}\")"])
+    refused_everywhere(command.under(exact), "isolation backend unavailable", secret)
+    print("truncated command")
+    nul: String.from_bytes([U8]{0}) !! panic("invalid byte")
+    truncated: process.cmd(["{program}{nul}other"]).env("AGENT_TOKEN", secret).under(exact)
+    refused_everywhere(truncated, "nul byte found", secret)
 }
 
 // Without a usable isolation backend nothing launches at all.
@@ -67,7 +89,9 @@ refused_everywhere: fn(spec: ProcessSpec, cause: String, secret: String) {
 }
 
 refusal: fn(launch: String, failure: IOError, cause: String, secret: String) {
-    text: "{failure}"
+    // Display deliberately hides the resource and cause. Inspect the full
+    // diagnostic for both the reason and any leak without printing it.
+    text: "{failure:Debug}"
     print("{launch}: refused, names the cause: {text.contains(cause)}, names the secret: {text.contains(secret)}")
 }
 
@@ -135,7 +159,7 @@ limit_name: fn(limit: ProcessResourceLimit) -> String {
 
 // A child killed mid-run takes everything it started with it.
 cancel: fn(marker: String, policy: Authority) {
-    child: process.cmd(["sh", "-c", "while :; do :; done # {marker}"]).timeout(30s).under(policy).spawn() !! panic("the spawn failed: {err}")
+    child: process.cmd(["sh", "-c", "( trap '' HUP TERM; while :; do :; done ) & wait # {marker}"]).timeout(30s).under(policy).spawn() !! panic("the spawn failed: {err}")
     time.sleep(200ms)
     child.kill() !! panic("the kill failed: {err}")
     stopped: if child.wait() == {
@@ -165,7 +189,7 @@ alive: fn(marker: String) -> Bool {
 }
 
 running: fn(marker: String) -> Bool {
-    entries: files.list_dir("/proc") !! return false
+    entries: files.list_dir("/proc") !! panic("couldn't check for surviving processes: {err}")
     loop entry in entries {
         line: files.read("/proc/{entry.name}/cmdline") !! skip
         if line.contains(marker) { return true }

@@ -1,13 +1,14 @@
 use {
     jet_foundation.[
         ASTTables,
+        AppliedRuleApplication,
         ContractClause,
         ExprNode,
         Item,
-        MARKER_PRE,
-        MARKER_TEST,
+        MarkerHook,
         Marker,
         Param,
+        RuleSite,
         Span,
         TestDef,
         ast_expr_kind,
@@ -26,7 +27,13 @@ use {
 
 // `#Test.X` is a qualified marker from a module aliased `test`, not a test.
 parser_test_ahead: fn(state: ^JetParserState) -> Bool {
-    parser_current_kind(^state) == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_value_at(^state, 1) == MARKER_TEST && parser_kind_at(^state, 2) != TOKEN_DOT
+    parser_test_ahead_at(^state, 0)
+}
+
+parser_test_ahead_at: fn(state: ^JetParserState, offset: Int) -> Bool {
+    if parser_kind_at(^state, offset) != TOKEN_HASH || parser_kind_at(^state, offset + 1) != TOKEN_IDENT || parser_kind_at(^state, offset + 2) == TOKEN_DOT { return false }
+    marker: parser_lookahead(^state, offset + 1)
+    parser_marker_name_is_hook(state, parser_value(state, marker), marker.span.start, MarkerHook.Test)
 }
 
 parser_test_name: fn(tables: ASTTables, value: ExprNode) -> {name: Name, span: Span} {
@@ -54,7 +61,7 @@ parser_test_name_of: fn(tables: ASTTables, value: ExprNode?, fallback: Span) -> 
 // `#Test(name, faults, expected_fail, reruns)` binds its arguments by the
 // registered parameter order or by label. A name that is not one plain literal
 // stays in `name_expr` for compile-time evaluation. A property test's
-// `#Pre(cond, msg)` markers (`markers`, the ones written above it) are its
+// `#Requires(cond, msg)` markers (`markers`, the ones written above it) are its
 // precondition: a generated case that fails one is rejected, not run.
 parser_parse_test: fn(state: ^JetParserState, markers: [Marker]) -> Item {
     marker: parser_parse_marker(^state)
@@ -65,18 +72,21 @@ parser_parse_test: fn(state: ^JetParserState, markers: [Marker]) -> Item {
     expected_fail: values[2]
     reruns: values[3]
     if parser_current_kind(^state) == TOKEN_KW_FN {
+        start: parser_bump(^state)
+        name: parser_expect_name(^state, "after `fn` in a property test")
         ^pre: [ContractClause]{}
         ^test_markers: [Marker]{}
         loop written in markers {
-            if parser_name_is(state, written.name, MARKER_PRE) && parser_contract_clause(^state, written) == .Val(clause) {
-                pre.push(clause)
+            if parser_marker_hook(state, written) == Val(MarkerHook.Pre) {
+                // The clause belongs to the property function, not the test
+                // wrapper. Keep its written application for normal rule checks.
+                state.statement_rules.push(AppliedRuleApplication{marker: written.copy(), target: Val(name.span), site: Val(RuleSite.Function)})
+                if parser_contract_clause(^state, written) == .Val(clause) { pre.push(clause) }
             } else {
                 test_markers.push(written.copy())
             }
         }
         test_markers.push(marker.copy())
-        start: parser_bump(^state)
-        name: parser_expect_name(^state, "after `fn` in a property test")
         params: parser_parse_param_list(^state)
         body: parser_parse_block(^state)
         value: TestDef{span: parser_cover(marker.span, body.span), name: name.decoded.copy(), name_expr: None, faults_expr: faults.copy(), faults: [String]{}, expected_fail_expr: expected_fail.copy(), expected_fail: false, marker_name_span: marker.span.copy(), name_prefix: name_empty(), name_span: name.span.copy(), params: params.move(), fn_keyword_span: Val(start.span.copy()), body: body.statements.copy(), pre: pre, reruns_expr: reruns.copy(), markers: test_markers}

@@ -29,12 +29,13 @@ use {
 }
 
 /// Bounded JSONL output uses the native-shipped delayed-LF policy in Jet: a
-/// record's LF is written before the next record, by `flush`, or by `finish`.
+/// record's LF is written before the next record, at `flush`, `finish` or close.
 JSONLWriter: struct<W: Writer> {
     output: stream.JSONLinesPush<W>,
+    priv finished: Bool{false},
 
     /// Write `value` as one compact record; its LF follows before the next
-    /// record, at `flush`, or at `finish`.
+    /// record, at `flush`, `finish` or close.
     ///
     /// ```jet
     /// root: core.testing.temp_dir("jsonl-write")
@@ -59,7 +60,7 @@ JSONLWriter: struct<W: Writer> {
     /// ```
     flush: fn(^self) -[IO]> EncodingError! { self.output.flush()! }
 
-    /// End the stream: the last record's LF is written and the sink flushed.
+    /// Consume the writer, writing the last record's LF and flushing the sink.
     ///
     /// ```jet
     /// root: core.testing.temp_dir("jsonl-finish")
@@ -69,7 +70,19 @@ JSONLWriter: struct<W: Writer> {
     /// rows.finish() !! panic("{err}")
     /// (core.files.read("{root}/rows.jsonl") !! "") == "null\n" // => true
     /// ```
-    finish: fn(^self) -[IO]> EncodingError! { self.output.finish()! }
+    finish: fn(^^self) -[IO]> EncodingError! {
+        ^writer: self
+        writer.finished = true
+        writer.flush()!
+    }
+
+    impl Close {
+        close: fn(^^self) {
+            if self.finished || self.output.terminal != None { return }
+            ^output: self.output.move()
+            output.flush() !! panic("JSONL writer cleanup failed: {err}")
+        }
+    }
 }
 
 /// A bounded JSONL writer over the consumed byte sink `target`.

@@ -391,9 +391,7 @@ ir_defer_alloc_node: fn(m: ^IRModule, b: ^IRBuilder, size: Int) -> Int {
     sz: ir_word_const(^m, ^b, size)
     align: ir_word_const(^m, ^b, 8)
     alloc_fn: if m.user_values { "jet_rt_alloc_value" } else { "jet_rt_alloc" }
-    node: ir_runtime(^m, ^b, alloc_fn, [Int]{sz, align}, ptr_row)
-    ir_stop_check(^m, ^b)
-    node
+    ir_runtime(^m, ^b, alloc_fn, [Int]{sz, align}, ptr_row)
 }
 
 // Lowers `#Defer` statement `statement` (`spec`) at its declaration site.
@@ -583,10 +581,14 @@ ir_defer_handover_outgoing: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, scope_
             b.bindings[source_index].live = flag
             src_live = flag
         }
+        // An armed handover takes the source's owner. A borrowed source
+        // still needs an independent copy. The unarmed path keeps it.
+        was_fresh: b.fresh[source]
+        b.fresh[source] = b.bindings[source_index].owned
         if h.multi == {
             .Once -> {
                 ir_open_if(^b.f, h.armed_slot, b.line)
-                ir_emit(^b.f, IROp.Copy, h.val_slot, source, -1, -1, b.line)
+                ir_store(^m, p, ^b, h.val_slot, source)
                 ir_emit(^b.f, IROp.Const, h.live_slot, 1, -1, -1, b.line)
                 ir_emit(^b.f, IROp.Const, h.armed_slot, 0, -1, -1, b.line)
             }
@@ -610,8 +612,8 @@ ir_defer_handover_outgoing: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, scope_
                 ir_emit(^b.f, IROp.Const, h.cur_idx, 0, -1, -1, b.line)
             }
         }
+        b.fresh[source] = was_fresh
         if src_live >= 0 { ir_emit(^b.f, IROp.Const, src_live, 0, -1, -1, b.line) }
-        ir_close_disarm(^b, source)
         ir_end(^b.f, b.line)
     }
 }
@@ -673,7 +675,11 @@ ir_defer_run_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, spec: TDeferSpe
     loop (k, h) in spec.handovers {
         if k >= handed.len() || handed[k] < 0 || !h.takes { skip }
         bound_at: b.bindings.len()
+        // The record's live bit was cleared before dispatch. Transfer that
+        // owner into the body rather than cloning an owner no one will drop.
+        b.fresh[handed[k]] = true
         ir_bind_local(^m, p, ^b, h.local, handed[k], h.local.span)
+        b.fresh[handed[k]] = false
         if b.bindings.len() > bound_at { ir_close_arm(^m, p, ^b, b.bindings[bound_at].slot, false, h.local.span) }
     }
     ir_stmts(^m, p, ^b, body)
@@ -818,8 +824,6 @@ ir_defer_drain_scope_with: fn(m: ^IRModule, program: IRProgram, b: ^IRBuilder, s
     if meta.bounded_buf >= 0 && meta.bounded_len >= 0 {
         count: ir_temp(m, ^b, word_row)
         ir_emit(^b.f, IROp.Copy, count, meta.bounded_len, -1, -1, b.line)
-        // Clear count before draining so a panic inside cleanup won't re-drain.
-        ir_emit(^b.f, IROp.Const, meta.bounded_len, 0, -1, -1, b.line)
         exit: ir_open(^b.f, IROp.Block, b.line)
         _: ir_open(^b.f, IROp.Loop, b.line)
         more: ir_bool_op(program, ^m, ^b, IROp.Gt, count, zero)
@@ -827,6 +831,8 @@ ir_defer_drain_scope_with: fn(m: ^IRModule, program: IRProgram, b: ^IRBuilder, s
         next_i: ir_temp(m, ^b, word_row)
         ir_emit(^b.f, IROp.Sub, next_i, count, one, -1, b.line)
         ir_emit(^b.f, IROp.Copy, count, next_i, -1, -1, b.line)
+        // A nested stop must still see every record except the active one.
+        ir_emit(^b.f, IROp.Copy, meta.bounded_len, next_i, -1, -1, b.line)
         rec_stride: ir_word_const(^m, ^b, meta.bounded_stride)
         rec_off: ir_temp(m, ^b, word_row)
         ir_emit(^b.f, IROp.Mul, rec_off, count, rec_stride, -1, b.line)
@@ -845,17 +851,21 @@ ir_defer_drain_scope_with: fn(m: ^IRModule, program: IRProgram, b: ^IRBuilder, s
     if meta.unbounded_head >= 0 {
         node: ir_temp(m, ^b, ptr_row)
         ir_emit(^b.f, IROp.Copy, node, meta.unbounded_head, -1, -1, b.line)
-        ir_emit(^b.f, IROp.Const, meta.unbounded_head, 0, -1, -1, b.line)
         exit: ir_open(^b.f, IROp.Block, b.line)
         _: ir_open(^b.f, IROp.Loop, b.line)
         more: ir_bool_op(program, ^m, ^b, IROp.Ne, node, zero)
         ir_exit_unless(m, ^b, more, exit)
         next_node: ir_load_word(program, ^m, ^b, node, 0)
         tag: ir_load_word(program, ^m, ^b, node, 8)
+        // Leave this node reachable for a nested stop to free, but retire
+        // its dispatch tag before entering a potentially stopping body.
+        retired: ir_word_const(^m, ^b, -1)
+        ir_emit(^b.f, IROp.Store, -1, node, 8, retired, b.line)
         loop entry_row in meta.unbounded_defer_rows {
             ir_defer_run_record(^m, program, ^b, entry_row, tag, node, false, outcome_ok, dyn_ok)
         }
         node_sz: ir_word_const(^m, ^b, meta.unbounded_stride)
+        ir_emit(^b.f, IROp.Copy, meta.unbounded_head, next_node, -1, -1, b.line)
         ir_free(program, ^m, ^b, node, node_sz)
         ir_emit(^b.f, IROp.Copy, node, next_node, -1, -1, b.line)
         ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
@@ -883,7 +893,6 @@ ir_defer_drain_scope_with: fn(m: ^IRModule, program: IRProgram, b: ^IRBuilder, s
                     if h.arr_ptr >= 0 && h.arr_len >= 0 {
                         cnt: ir_temp(m, ^b, word_row)
                         ir_emit(^b.f, IROp.Copy, cnt, h.arr_len, -1, -1, b.line)
-                        ir_emit(^b.f, IROp.Const, h.arr_len, 0, -1, -1, b.line)
                         exit: ir_open(^b.f, IROp.Block, b.line)
                         _: ir_open(^b.f, IROp.Loop, b.line)
                         more: ir_bool_op(program, ^m, ^b, IROp.Gt, cnt, zero)
@@ -891,6 +900,7 @@ ir_defer_drain_scope_with: fn(m: ^IRModule, program: IRProgram, b: ^IRBuilder, s
                         next_c: ir_temp(m, ^b, word_row)
                         ir_emit(^b.f, IROp.Sub, next_c, cnt, one, -1, b.line)
                         ir_emit(^b.f, IROp.Copy, cnt, next_c, -1, -1, b.line)
+                        ir_emit(^b.f, IROp.Copy, h.arr_len, next_c, -1, -1, b.line)
                         h_stride: ir_word_const(^m, ^b, h.entry_size)
                         h_off: ir_temp(m, ^b, word_row)
                         ir_emit(^b.f, IROp.Mul, h_off, cnt, h_stride, -1, b.line)
@@ -912,7 +922,6 @@ ir_defer_drain_scope_with: fn(m: ^IRModule, program: IRProgram, b: ^IRBuilder, s
                     if h.arr_ptr >= 0 {
                         box: ir_temp(m, ^b, ptr_row)
                         ir_emit(^b.f, IROp.Copy, box, h.arr_ptr, -1, -1, b.line)
-                        ir_emit(^b.f, IROp.Const, h.arr_ptr, 0, -1, -1, b.line)
                         exit: ir_open(^b.f, IROp.Block, b.line)
                         _: ir_open(^b.f, IROp.Loop, b.line)
                         more: ir_bool_op(program, ^m, ^b, IROp.Ne, box, zero)
@@ -926,6 +935,7 @@ ir_defer_drain_scope_with: fn(m: ^IRModule, program: IRProgram, b: ^IRBuilder, s
                         ir_defer_close_and_drop_slot(^m, program, ^b, val, h.row)
                         ir_end(^b.f, b.line)
                         box_sz: ir_word_const(^m, ^b, h.entry_size)
+                        ir_emit(^b.f, IROp.Copy, h.arr_ptr, next_box, -1, -1, b.line)
                         ir_free(program, ^m, ^b, box, box_sz)
                         ir_emit(^b.f, IROp.Copy, box, next_box, -1, -1, b.line)
                         ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
@@ -1117,6 +1127,11 @@ ir_scope_run_anchored_once: fn(m: ^IRModule, b: ^IRBuilder, scope_idx: Int, mark
     ir_drop_bindings_outcome(^m, ^b, mark, top, outcome_ok, dyn_ok)
 }
 
+priv ir_unwind_leave_frame: fn(m: ^IRModule, b: ^IRBuilder, index: Int) {
+    frame: b.transactions[index].copy()
+    ir_tx_leave_scopes(^m, ^b, frame, if m.stop_points && !b.stopping { index } else { -1 })
+}
+
 // Unwinds scopes from innermost out down to binding index `mark` and scope
 // index `stop_scope`, preserving strict LIFO exit ordering:
 // - Inner scopes unwind first (handing over Law C inner locals before closing).
@@ -1128,6 +1143,13 @@ ir_scope_run_anchored_once: fn(m: ^IRModule, b: ^IRBuilder, scope_idx: Int, mark
 //   `leave_loops >= 0`) leave after the scope walk.
 ir_unwind_scopes_to: fn(m: ^IRModule, b: ^IRBuilder, mark: Int, stop_scope: Int, plain_outcome_ok: Int, fn_outcome_ok: Int, fn_dyn_ok: Int, leave_loops: Int, span: Span) {
     ir_scope_sync_meta(^b)
+    // A nested poll sees the remaining duties of this exit, not an empty
+    // transaction stack or the bindings of scopes already drained. Restore
+    // the builder's frame state for the other control-flow edges afterward.
+    polling: m.stop_points && !b.stopping
+    saved: if polling && b.transactions.len() > 0 { b.transactions.copy() } else { [IRTxFrame]{} }
+    skip_index: b.cleanup_skips.len()
+    if polling { b.cleanup_skips.push(IRCleanupSkip{from: b.bindings.len(), to: b.bindings.len()}) }
     ^left: [Bool]{}
     loop _ in 0..<b.transactions.len() { left.push(false) }
     ^cur_top: b.bindings.len()
@@ -1151,26 +1173,7 @@ ir_unwind_scopes_to: fn(m: ^IRModule, b: ^IRBuilder, mark: Int, stop_scope: Int,
         // Step 3: If this scope is a `#Transact`, restore snapshots & rollback
         // Stm BEFORE running this transaction's cleanup (`outcome = .Err`).
         if meta_kind == .Transact && tx_index >= 0 && tx_index < b.transactions.len() {
-            open: b.transactions.move()
-            b.transactions = [IRTxFrame]{}
-            frame: open[tx_index]
-            if frame.snapshots.len() > 0 {
-                if b.program.copy() == .Val(shared) {
-                    guard: shared.guard_read()
-                    if guard.value.len() > 0 {
-                        ^pos: frame.snapshots.len() - 1
-                        loop pos >= 0 {
-                            ir_tx_restore(^m, guard.value[0], ^b, frame.snapshots[pos])
-                            pos -= 1
-                        }
-                    }
-                }
-            }
-            if frame.stm >= 0 {
-                ir_emit(^b.f, IROp.Drop, -1, frame.stm, -1, -1, b.line)
-                ir_emit(^b.f, IROp.Const, frame.stm, 0, -1, -1, b.line)
-            }
-            b.transactions = open
+            ir_tx_rollback(^m, ^b, tx_index)
             if tx_index < left.len() { left[tx_index] = true }
         }
         // Step 4: Run this scope's cleanup filtered by its exact outcome.
@@ -1182,12 +1185,10 @@ ir_unwind_scopes_to: fn(m: ^IRModule, b: ^IRBuilder, mark: Int, stop_scope: Int,
         s_dyn: if meta_kind == .Fn { fn_dyn_ok } else { -1 }
         ir_defer_drain_scope(^m, ^b, si, s_outcome, s_dyn)
         ir_scope_run_anchored_once(^m, ^b, si, scope_mark, cur_top, s_outcome, s_dyn)
+        if polling { b.cleanup_skips[skip_index].from = scope_mark }
         ir_defer_end_untaken_once(^m, ^b, si)
         if meta_kind != .Transact && tx_index >= 0 && tx_index < left.len() && !left[tx_index] {
-            open_s: b.transactions.move()
-            b.transactions = [IRTxFrame]{}
-            ir_tx_leave_scopes(^m, ^b, open_s[tx_index])
-            b.transactions = open_s
+            ir_unwind_leave_frame(^m, ^b, tx_index)
             left[tx_index] = true
         }
         cur_top = scope_mark
@@ -1197,17 +1198,17 @@ ir_unwind_scopes_to: fn(m: ^IRModule, b: ^IRBuilder, mark: Int, stop_scope: Int,
         ir_drop_bindings_outcome(^m, ^b, mark, cur_top, plain_outcome_ok, -1)
     }
     if leave_loops >= 0 {
-        open_rem: b.transactions.move()
-        b.transactions = [IRTxFrame]{}
+        if polling { b.cleanup_skips[skip_index].from = mark }
         ^ti: left.len() - 1
         loop ti >= 0 {
-            if !left[ti] && open_rem[ti].loops >= leave_loops {
-                ir_tx_leave_scopes(^m, ^b, open_rem[ti])
+            if !left[ti] && b.transactions[ti].loops >= leave_loops {
+                ir_unwind_leave_frame(^m, ^b, ti)
             }
             ti -= 1
         }
-        b.transactions = open_rem
     }
+    if polling { _: b.cleanup_skips.pop() }
+    if saved.len() > 0 { b.transactions = saved }
 }
 
 // Notes a labeled loop whose per-pass scope opens next (ir_defer_open_pass_scope)
@@ -1271,14 +1272,7 @@ ir_defer_stop_handle: fn(m: ^IRModule, b: ^IRBuilder) {
     b.stopping = true
     states: ir_own_states(b, b.bindings.len())
     ir_unwind_scopes_to(^m, ^b, frame.mark, frame.scopes, 0, 0, -1, -1, Span{start: 0, end: 0})
-    open_d: b.transactions.move()
-    b.transactions = [IRTxFrame]{}
-    ^ti: open_d.len() - 1
-    loop ti >= frame.tx {
-        ir_tx_leave_scopes(^m, ^b, open_d[ti])
-        ti -= 1
-    }
-    b.transactions = open_d
+    ir_tx_leave_unscoped(^m, ^b, frame.tx, frame.scopes)
     ir_set_own_states(^b, states)
     b.stopping = false
     depth: ir_depth(b.f, frame.exit)
@@ -1309,14 +1303,33 @@ ir_undo_register: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, callee_key: Stri
         offset += ir_defer_align8(m.types[r].size)
     }
     undo_id: b.scope_meta[tx_scope].undo_entries.len()
+    // Finish fallible captures before allocating an unlinked undo node.
+    // Each successful copy stays live through later copies and allocation.
+    ^copies: [Int]{}
+    ^guards: [Int]{}
+    // The foreign call's borrowed arguments are not released until after
+    // registration. Its moved arguments are not in arg_slots.
+    loop slot in arg_slots { guards.push(ir_guard_pending(^m, p, ^b, slot, span)) }
+    loop slot in arg_slots {
+        copied: ir_copy_value(^m, p, ^b, slot, span, false)
+        if ir_failed(b) {
+            ir_unguard_operands(^b, guards)
+            return
+        }
+        copies.push(copied)
+        // Captures own drops, not the original arguments' Close duties.
+        if m.stop_points && !b.stopping && copied >= 0 && b.fresh[copied] && ir_has_drop(m, b, copied) {
+            guards.push(b.statement_guards.len())
+            ir_hold_statement_guard(^b, copied, -1, true)
+        }
+    }
     node: ir_defer_alloc_node(^m, ^b, offset)
+    ir_unguard_operands(^b, guards)
     ir_emit(^b.f, IROp.Store, -1, node, 0, b.scope_meta[tx_scope].undo_head, b.line)
     id_w: ir_word_const(^m, ^b, undo_id)
     ir_emit(^b.f, IROp.Store, -1, node, 8, id_w, b.line)
-    loop i in 0..<arg_slots.len() {
-        copied: ir_copy_value(^m, p, ^b, arg_slots[i], span)
-        ir_store_at(^m, p, ^b, node, arg_offsets[i], copied)
-        if copied >= 0 { b.fresh[copied] = false }
+    loop i in 0..<copies.len() {
+        ir_store_at(^m, p, ^b, node, arg_offsets[i], copies[i])
     }
     ir_emit(^b.f, IROp.Copy, b.scope_meta[tx_scope].undo_head, node, -1, -1, b.line)
     callee_row: ir_function_row(p, callee_key) ?? -1
@@ -1332,7 +1345,6 @@ ir_undo_drain: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, scope_idx: Int, run
     zero: ir_word_const(^m, ^b, 0)
     node: ir_temp(m, ^b, ptr_row)
     ir_emit(^b.f, IROp.Copy, node, meta.undo_head, -1, -1, b.line)
-    ir_emit(^b.f, IROp.Const, meta.undo_head, 0, -1, -1, b.line)
     exit: ir_open(^b.f, IROp.Block, b.line)
     _: ir_open(^b.f, IROp.Loop, b.line)
     more: ir_bool_op(p, ^m, ^b, IROp.Ne, node, zero)
@@ -1341,7 +1353,16 @@ ir_undo_drain: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, scope_idx: Int, run
     tag: ir_load_word(p, ^m, ^b, node, 8)
     loop entry in meta.undo_entries {
         want: ir_word_const(^m, ^b, entry.undo_id)
-        is_this: ir_bool_op(p, ^m, ^b, IROp.Eq, tag, want)
+        active: ir_bool_op(p, ^m, ^b, IROp.Eq, tag, want)
+        // A stop in an inverse re-enters the drain. Its negative tag
+        // retains the capture layout but never authorizes a second call.
+        is_this: if b.stopping && run_inverses {
+            retired: ir_word_const(^m, ^b, -1 - entry.undo_id)
+            done: ir_bool_op(p, ^m, ^b, IROp.Eq, tag, retired)
+            matched: ir_temp_like(m, ^b, active)
+            ir_emit(^b.f, IROp.BitOr, matched, active, done, IR_OVERFLOW_WRAP, b.line)
+            matched
+        } else { active }
         ir_open_if(^b.f, is_this, b.line)
         ^loaded_args: [Int]{}
         loop i in 0..<entry.arg_rows.len() {
@@ -1351,6 +1372,7 @@ ir_undo_drain: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, scope_idx: Int, run
             if entry.callee_row >= 0 {
                 if ir_function_row_id(^m, p, entry.callee_row, [TypeID]{}) == .Val(callee_id) {
                     if b.stopping {
+                        ir_open_if(^b.f, active, b.line)
                         word_row: ir_word_row(^m)
                         frame: ir_runtime(^m, ^b, "jet_rt_transaction_hook_enter", [Int]{}, word_row)
                         done: ir_open(^b.f, IROp.Block, b.line)
@@ -1363,7 +1385,10 @@ ir_undo_drain: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, scope_idx: Int, run
                         _: b.defer_stops.pop()
                         ir_end(^b.f, b.line)
                         _: ir_runtime(^m, ^b, "jet_rt_transaction_hook_leave", [Int]{frame}, -1)
+                        ir_end(^b.f, b.line)
                     } else {
+                        retired: ir_word_const(^m, ^b, -1 - entry.undo_id)
+                        ir_emit(^b.f, IROp.Store, -1, node, 8, retired, b.line)
                         start: ir_args(^b.f, loaded_args)
                         ir_emit(^b.f, IROp.Call, -1, callee_id, start, loaded_args.len(), b.line)
                         ir_stop_check(^m, ^b)
@@ -1377,6 +1402,7 @@ ir_undo_drain: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, scope_idx: Int, run
             }
         }
         sz: ir_word_const(^m, ^b, entry.node_size)
+        ir_emit(^b.f, IROp.Copy, meta.undo_head, next_node, -1, -1, b.line)
         ir_free(p, ^m, ^b, node, sz)
         ir_end(^b.f, b.line)
     }

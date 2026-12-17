@@ -1,0 +1,47 @@
+use core.mem
+use core.process
+
+fail: fn() -> Int Err! { Err("propagated") }
+
+#Ensures(route != "nested", "function last")
+probe: fn(route: String) -> Int Err! {
+    cells: {a: 3, b: 4}
+    loop _ in 0..<1 {
+        #Requires(route != "entry", "entry first")
+        #Ensures(route != "nested", "outer second")
+        #Raw("outer cleanup checks the tuple boundary") {
+            first: mem.Ptr<Int>.from_addr(mem.address_of(cells))
+            #Defer {
+                print("outer")
+                if route != "stop" && route != "nested" && route != "fall" && route != "loop-break" && route != "loop-skip" { print(first.offset(2).*) }
+            }
+            #Ensures(route != "nested" && route != "fall" && route != "loop-break" && route != "loop-skip", "inner first")
+            #Ensures(route != "nested" && route != "propagate" && route != "explicit" && route != "stop", "later clause")
+            #Raw("inner cleanup reads the second field") {
+                #Defer(.Ok) { print("ok {first.offset(1).*}") }
+                #Defer(.Err) {
+                    print("err {first.offset(1).*}")
+                    if route == "stop" {
+                        #Raw("cleanup reads the first field before failing") {
+                            print(first.*)
+                            panic("cleanup")
+                        }
+                    }
+                }
+                if route == "return" || route == "nested" { return Ok(42) }
+                if route == "explicit" { return Err("explicit") }
+                if route == "propagate" { return fail()! }
+                if route == "break" || route == "loop-break" { break }
+                if route == "skip" || route == "loop-skip" { skip }
+                if route == "stop" { panic("primary") }
+            }
+            print("fell through")
+        }
+    }
+    Ok(0)
+}
+
+run: fn() {
+    route: process.args().last() ?? "fallthrough"
+    print(probe(route) !! -1)
+}

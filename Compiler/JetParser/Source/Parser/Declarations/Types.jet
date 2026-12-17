@@ -4,14 +4,14 @@
 // ratios, and provenance.
 use {
     jet_foundation.[
-        CallLabel,
+        AppliedRuleApplication,
         DistinctDef,
         IntegerRange,
         Item,
         KW_DISTINCT,
         Marker,
-        MarkerCallArg,
         NamedSpan,
+        RuleSite,
         Span,
         UnitDimensionDecl,
         UnitFamilyDef,
@@ -22,7 +22,6 @@ use {
         owned_trait_family,
         ast_expr_ident,
         ast_expr_kind,
-        NAME_UNIT_FAMILY,
     ]
     jet_lexer.[
         TOKEN_COLON,
@@ -160,7 +159,14 @@ parser_type_only_rhs_at: fn(state: ^JetParserState, offset: Int) -> Bool {
 }
 
 parser_unit_family_ahead: fn(state: ^JetParserState) -> Bool {
-    parser_current_kind(^state) == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_value_at(^state, 1) == "UnitFamily" && parser_kind_at(^state, 2) == TOKEN_LPAREN
+    parser_unit_family_ahead_at(^state, 0)
+}
+
+parser_unit_family_ahead_at: fn(state: ^JetParserState, offset: Int) -> Bool {
+    if parser_kind_at(^state, offset) != TOKEN_HASH || parser_kind_at(^state, offset + 1) != TOKEN_IDENT || parser_kind_at(^state, offset + 2) != TOKEN_LPAREN { return false }
+    marker: parser_lookahead(^state, offset + 1)
+    name: parser_value(state, marker)
+    name == "UnitFamily" && !parser_marker_shadowed(state, name, marker.span.start)
 }
 
 // The traits a distinct type's bundle and family markers re-expose from its
@@ -257,19 +263,7 @@ parser_type_declaration_error: fn(state: ^JetParserState, code: String, span: Sp
 }
 
 parser_parse_unit_family: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) -> Item {
-    marker: if {
-        parser_current_kind(^state) == TOKEN_HASH -> parser_parse_marker(^state)
-        else -> {
-            ^found: Marker?{None}
-            loop candidate in modifiers.markers {
-                if parser_name_is(state, candidate.name, "UnitFamily") {
-                    found = Val(candidate.copy())
-                    break
-                }
-            }
-            found ?? Marker{name: NAME_UNIT_FAMILY, negated: false, name_span: parser_current(^state).span, args: [MarkerCallArg]{}, arg_labels: [CallLabel?]{}, span: parser_current(^state).span, ct: None}
-        }
-    }
+    marker: parser_parse_marker(^state)
     // Arguments bind by label first (`base: meter, family: Length` keeps its
     // written order), then by position: family, dimension, base.
     ^family_index: 0
@@ -437,7 +431,11 @@ parser_parse_unit_family: fn(state: ^JetParserState, modifiers: ParsedItemModifi
         }
         .None -> {}
     }
-    Item.UnitFamily{value: UnitFamilyDef{is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, family: parser_intern(^state, family), family_span: family_span, dimension: dimension, resolved_dimension: None, resolved_owner: None, base: base, members: members, span: parser_cover(marker.span, close.span), markers: modifiers.markers.copy()}}
+    span: parser_cover(marker.span, close.span)
+    // The head itself names the type. Record it separately so the prefix
+    // can still bind to the file without taking the head with it.
+    state.statement_rules.push(AppliedRuleApplication{marker: marker, target: Val(family_span), site: Val(RuleSite.Type)})
+    Item.UnitFamily{value: UnitFamilyDef{is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, family: parser_intern(^state, family), family_span: family_span, dimension: dimension, resolved_dimension: None, resolved_owner: None, base: base, members: members, span: span, markers: modifiers.markers.copy()}}
 }
 
 ParsedUnitScale: struct {

@@ -117,7 +117,7 @@ generated cases, outside the case budget; the report adds a row such as
 `fuzz parse_header: replayed 2 stored inputs from testdata/fuzz/parse_header/`,
 and a failing stored input fails the property with `property failed on the
 stored input <file>`. A corpus file in any other form fails the run.
-A `#Pre(condition, "reason")` marker on a property test is its precondition: a
+A `#Requires(condition, "reason")` marker on a property test is its precondition: a
 generated case that fails it is rejected before the body runs, never counts
 toward the case budget, and is never a shrink target; a failure report names
 how many cases the precondition rejected, and a property whose rejections reach ten

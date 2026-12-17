@@ -403,6 +403,7 @@ JSONReader: struct<R: Reader> {
 /// ```
 JSONWriter: struct<W: Writer> {
     output: stream.JSONPush<W>,
+    priv finished: Bool{false},
 
     /// Writes one event; a structural mistake or a limit is a sticky error.
     ///
@@ -432,20 +433,28 @@ JSONWriter: struct<W: Writer> {
     /// ```
     flush: fn(^self) -[IO]> EncodingError! { self.output.flush()! }
 
-    /// Ends the document; a write after it is an error.
+    /// Consume the writer, requiring a complete document and flushing the sink.
     ///
     /// ```jet
     /// dir: core.testing.temp_dir("json-finish")
     /// ^sink: writer(core.files.create("{dir}/out.json") !! panic("{err}")) !! panic("{err}")
     /// sink.write(DataEvent.Null) !! panic("{err}")
     /// sink.finish() !! panic("{err}")
-    /// again_failed: if sink.write(DataEvent.Null) == {
-    ///     .Ok(_) -> false
-    ///     .Err(_) -> true
-    /// }
-    /// again_failed // => true
+    /// core.files.read("{dir}/out.json") !! "" // => null
     /// ```
-    finish: fn(^self) -[IO]> EncodingError! { self.output.finish()! }
+    finish: fn(^^self) -[IO]> EncodingError! {
+        ^writer: self
+        writer.finished = true
+        writer.output.flush_complete()!
+    }
+
+    impl Close {
+        close: fn(^^self) {
+            if self.finished || self.output.terminal != None { return }
+            ^output: self.output.move()
+            output.flush() !! panic("JSON writer cleanup failed: {err}")
+        }
+    }
 }
 
 /// A bounded push writer over a consumed byte sink; `canonical` writes RFC

@@ -40,7 +40,6 @@ recipe_sandbox_test_exec: fn(tool: String, args: [String]) -> BuildRecipe {
     if sys.is_windows() {
         return
     }
-    if sys.is_linux() { _: kit_require_tool("bwrap") ?? return }
     base: recipe_test_scratch("clean-env")
     ctx: recipe_sandbox_test_ctx(base, "sh", recipe_sandbox_test_tool("sh"))
     secret_name: "JET_TEST_SECRET_DO_NOT_LEAK"
@@ -63,7 +62,6 @@ recipe_sandbox_test_exec: fn(tool: String, args: [String]) -> BuildRecipe {
     if !sys.is_linux() {
         return
     }
-    _: kit_require_tool("bwrap") ?? return
     base: recipe_test_scratch("native-linux")
     ctx: recipe_sandbox_test_ctx(base, "sh", recipe_sandbox_test_tool("sh"))
     // The sandbox's /tmp is a private tmpfs, so the escape target lives in a
@@ -73,7 +71,7 @@ recipe_sandbox_test_exec: fn(tool: String, args: [String]) -> BuildRecipe {
     files.write(files.join(ctx.source_dir, "input"), "source") !! panic("input")
     command: "test ! -e /etc/passwd && if printf hostile > '{host_marker}'; then exit 41; fi && if printf hostile > input; then exit 42; fi && printf ok > \"$JET_BUILD_OUTPUT/ok\""
     report: recipe_run(recipe_sandbox_test_exec("sh", [String]{"-c", command}), ctx, None) !! panic("native Linux sandbox should run recipe: {err.code}: {err.what}: {err.why}")
-    assert_eq(report.sandbox_class, "linux-bwrap")
+    assert_eq(report.sandbox_class, "linux-namespaces")
     assert(report.sandbox_policy.contains("filesystem=source-readonly,output-private-copy"))
     assert(report.sandbox_policy.contains("process=private-pid,parent-death"))
     assert(report.sandbox_policy.contains("network=isolated"))
@@ -99,7 +97,7 @@ recipe_sandbox_test_exec: fn(tool: String, args: [String]) -> BuildRecipe {
     if recipe_run_logged(recipe_sandbox_test_exec("sh", [String]{"-c", command}), ctx, None, ^attempt) == {
         .Ok(report) -> {
             assert(status.available, "unavailable sandbox must refuse")
-            assert_eq(report.sandbox_class, "linux-bwrap")
+            assert_eq(report.sandbox_class, "linux-namespaces")
             assert_eq(files.read(files.join(ctx.output_root, "ok")) !! panic("ok output"), "ok")
         }
         .Err(error) -> {
@@ -216,7 +214,6 @@ recipe_sandbox_test_unavailable: fn(base: String, ctx: RecipeBuildContext, args:
     if sys.is_windows() {
         return
     }
-    if sys.is_linux() { _: kit_require_tool("bwrap") ?? return }
     base: recipe_test_scratch("rollback")
     ctx: recipe_sandbox_test_ctx(base, "sh", recipe_sandbox_test_tool("sh"))
     files.create_dir_all(ctx.output_root) !! panic("output")
@@ -328,13 +325,12 @@ recipe_sandbox_test_macos_attack: fn(label: String, template: String) -[FS, Env,
     }
 }
 
-#Test("native Linux recipe runs Hangar-stored tool read-only inside bwrap and records backend receipt") {
+#Test("native Linux recipe runs Hangar-stored tool read-only inside native sandbox and records backend receipt") {
     if !sys.is_linux() {
         return
     }
-    _: kit_require_tool("bwrap") ?? return
     host_sh: recipe_sandbox_test_tool("sh")
-    base: recipe_test_scratch("hangar-tool-bwrap")
+    base: recipe_test_scratch("hangar-tool-sandbox")
     hangar_obj: files.join(base, "hangar/objects/sha256-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
     hangar_bin: files.join(hangar_obj, "bin")
     hangar_share: files.join(hangar_obj, "share")
@@ -351,8 +347,8 @@ recipe_sandbox_test_macos_attack: fn(label: String, template: String) -[FS, Env,
     // object's share payload read-only, cannot write into `/jet-recipe-tool`,
     // and cannot see sibling entries outside its sealed Hangar object dir.
     command: "test -r /jet-recipe-tool/share/payload && ! test -e '{outside_secret}' && if printf hostile > /jet-recipe-tool/escape 2>/dev/null; then exit 41; fi && read -r val < /jet-recipe-tool/share/payload && printf '%s' \"$val\" > \"$JET_BUILD_OUTPUT/ok\""
-    report: recipe_run(recipe_sandbox_test_exec("tool-sh", [String]{"-c", command}), ctx, None) !! panic("Hangar-stored recipe tool must run inside bwrap: {err.code}: {err.what}: {err.why}")
-    assert_eq(report.sandbox_class, "linux-bwrap")
+    report: recipe_run(recipe_sandbox_test_exec("tool-sh", [String]{"-c", command}), ctx, None) !! panic("Hangar-stored recipe tool must run inside native sandbox: {err.code}: {err.what}: {err.why}")
+    assert_eq(report.sandbox_class, "linux-namespaces")
     assert_eq(files.read(files.join(ctx.output_root, "ok")) !! panic("ok output"), "hangar-data")
     assert(!files.exists(files.join(hangar_obj, "escape")))
 
@@ -367,8 +363,8 @@ recipe_sandbox_test_macos_attack: fn(label: String, template: String) -[FS, Env,
     files.write(standalone_sibling, "hidden") !! panic("standalone sibling")
     ctx2: recipe_sandbox_test_ctx(files.join(base, "run2"), "plain-sh", standalone_tool)
     command2: "! test -e /jet-recipe-tool/sibling-secret && ! test -e '{standalone_sibling}' && printf standalone-ok > \"$JET_BUILD_OUTPUT/ok\""
-    report2: recipe_run(recipe_sandbox_test_exec("plain-sh", [String]{"-c", command2}), ctx2, None) !! panic("standalone recipe tool must run inside bwrap: {err.code}: {err.what}: {err.why}")
-    assert_eq(report2.sandbox_class, "linux-bwrap")
+    report2: recipe_run(recipe_sandbox_test_exec("plain-sh", [String]{"-c", command2}), ctx2, None) !! panic("standalone recipe tool must run inside native sandbox: {err.code}: {err.what}: {err.why}")
+    assert_eq(report2.sandbox_class, "linux-namespaces")
     assert_eq(files.read(files.join(ctx2.output_root, "ok")) !! panic("standalone ok"), "standalone-ok")
     files.remove_all(base).drop("test cleanup")
 }

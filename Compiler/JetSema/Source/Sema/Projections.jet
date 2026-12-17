@@ -380,7 +380,7 @@ priv sema_projection_builtin_scalar_assoc: fn(type_table: Interner, type_delta: 
 
 // Extracts the owner type arguments when `owner_ty` is an applied generic
 // nominal (`MapIter<Count, Int>`), paired with the nominal's generic param names.
-priv sema_projection_owner_bindings: fn(type_table: Interner, type_delta: [InternerDelta], nominal: SemaRegistrationNominal, owner_ty: TypeID) -> [SemaInferenceBinding] {
+sema_projection_owner_bindings: fn(type_table: Interner, type_delta: [InternerDelta], nominal: SemaRegistrationNominal, owner_ty: TypeID) -> [SemaInferenceBinding] {
     ^bindings: [SemaInferenceBinding]{}
     unwrapped: sema_expr_unwrap_tag(type_table, type_delta, owner_ty)
     if types_view(type_table, type_delta, unwrapped) == .Apply(_, args) {
@@ -864,6 +864,9 @@ sema_projection_substitute_and_normalize: fn(type_delta: ^[InternerDelta], graph
         }
         .Union(members) -> {
             next_members: [loop member in members { sema_projection_substitute_and_normalize(^type_delta, graph, caller, member, bindings, lexical_generic_params, depth + 1) }]
+            if sema_inference_union_binds_member(graph.interner, type_delta, members, bindings, false) {
+                return sema_inference_failure_union(graph.interner, ^type_delta, next_members)
+            }
             types_make(graph.interner, ^type_delta, TypeView.Union{members: next_members})
         }
         .Fn(params, ret, effects, contract, metadata, provenance) -> {
@@ -873,6 +876,11 @@ sema_projection_substitute_and_normalize: fn(type_delta: ^[InternerDelta], graph
         }
         .FixedList(elem, len) -> {
             next: sema_projection_substitute_and_normalize(^type_delta, graph, caller, elem, bindings, lexical_generic_params, depth + 1)
+            if len == .Symbol(_, _) {
+                ^seen: [String]{}
+                length: sema_inference_substitute_length(graph.interner, ^type_delta, len, bindings, ^seen, false)
+                return types_make(graph.interner, ^type_delta, TypeView.FixedList{elem: next, len: length})
+            }
             if next.id == elem.id { return ty }
             types_make(graph.interner, ^type_delta, TypeView.FixedList{elem: next, len: len})
         }

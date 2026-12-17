@@ -848,6 +848,7 @@ jet_cli_runtime_ir: fn(front: ^^JetDriverLoweringInputsResult, prefix: String, l
         return jet_cli_runtime_stopped("runtime library lowering failed; see {prefix}.issues")
     }
     receipt: ir_thread_exports(built.library.program, built.library.exports, [String]{})
+    cli_files.write("{prefix}.leaves", built.leaf_receipt.join("\n")) !! return jet_cli_runtime_stopped("cannot write runtime leaf certificates: {err:Debug}")
     cli_files.write("{prefix}.stops", built.stops.join("\n")) !! return jet_cli_runtime_stopped("cannot write the runtime stops receipt: {err:Debug}")
     cli_files.write("{prefix}.eval", built.eval_receipt.join("\n")) !! return jet_cli_runtime_stopped("cannot write the runtime eval receipt: {err:Debug}")
     cli_files.write("{prefix}.threads", receipt.join("\n")) !! return jet_cli_runtime_stopped("cannot write runtime thread receipt: {err:Debug}")
@@ -871,6 +872,7 @@ JetCLILibraryIR: struct {
     threads: CompilerThreads,
     stops: [String],
     eval_receipt: [String],
+    leaf_receipt: [String],
     issues: [String],
 }
 
@@ -888,9 +890,15 @@ jet_cli_library_ir: fn(checked: ^^JetDriverLoweringInputs, rows: [IRLibraryExpor
     // The eval receipt reads each composed unit's sources (the runtime is
     // built as one unit), so a function answers to the source it stands in.
     ^units: [IREvalUnit]{}
+    ^contracts: [String]{}
     if stops {
         loop checked_module in owned.modules {
             text: ir_source_text(owned.sources, checked_module.source_file) ?? skip
+            if text.contains("// leaf read ") {
+                loop line in text.lines() {
+                    if line.starts_with("// leaf ") { contracts.push(line.remove_prefix("// leaf ").copy()) }
+                }
+            }
             if sema_unsafe_unit_map(checked_module.package_identity, text) == .Val(unit) {
                 units.push(IREvalUnit{path: checked_module.source_file.copy(), map: unit})
             }
@@ -907,6 +915,10 @@ jet_cli_library_ir: fn(checked: ^^JetDriverLoweringInputs, rows: [IRLibraryExpor
     threads: CompilerThreads{cap: compiler_threads.cap.copy(), cores: compiler_threads.cores, memory_available: jet_cli_memory_available()}
     ^receipt: [String]{}
     ^eval_receipt: [String]{}
+    ^leaf_receipt: [String]{}
+    if stops && issues.len() == 0 {
+        leaf_receipt = jet_cli_leaf_certificates(library.program, contracts, ^issues)
+    }
     if stops && issues.len() == 0 {
         runtime_receipts: #Task(.Group) {
             t_eval: #Task ir_eval_link_receipt(library.program, library.exports, units)
@@ -916,7 +928,8 @@ jet_cli_library_ir: fn(checked: ^^JetDriverLoweringInputs, rows: [IRLibraryExpor
     }
     if issues.len() == 0 {
         if trace_sink == .Val(sink) { sink.begin("ir.opt", "", -1, -1) }
-        ^_: ir_optimize_module(^library.program, opt, threads)
+        report: ir_optimize_module(^library.program, opt, threads)
+        loop finding in report.lint { issues.push(jet_cli_runtime_lint_issue(finding)) }
         if trace_sink == .Val(sink) { sink.end("ir.opt", library.program.functions.len()) }
         if trace_sink == .Val(sink) { sink.begin("ir.lint", "", -1, -1) }
         loop finding in ir_lint_module(^library.program, "ir.opt", threads) {
@@ -924,7 +937,7 @@ jet_cli_library_ir: fn(checked: ^^JetDriverLoweringInputs, rows: [IRLibraryExpor
         }
         if trace_sink == .Val(sink) { sink.end("ir.lint", library.program.functions.len()) }
     }
-    JetCLILibraryIR{library: library.move(), threads: threads, stops: receipt, eval_receipt: eval_receipt, issues: issues.move()}
+    JetCLILibraryIR{library: library.move(), threads: threads, stops: receipt, eval_receipt: eval_receipt, leaf_receipt: leaf_receipt, issues: issues.move()}
 }
 
 // The runtime's machine code and object file from its IR `library`, deferring

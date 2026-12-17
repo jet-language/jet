@@ -16,6 +16,9 @@ use jet_foundation.[
     ASTTables,
     AppliedRuleApplication,
     BodyEffectScopeRegion,
+    BodyTree,
+    TAuthorityDelegation,
+    body_node_index,
     Call,
     CallArg,
     Diagnostic,
@@ -1506,7 +1509,8 @@ priv sema_authority_region_from_marker: fn(ast_names: NameTable, tables: ASTTabl
         }
     }
     caps_span: if marker.span.end > marker.name_span.end { Span{start: marker.name_span.end, end: marker.span.end} } else { marker.span }
-    Val(SemaEffectFxRegion{caps: caps, denied: denied, memory_denials: memory_denials, bounded: bounded, caps_span: caps_span, span: target})
+    binding_span: if marker.arg_labels.len() > 0 && marker.arg_labels[0] == .Val(label) { Val(label.span) } else { None }
+    Val(SemaEffectFxRegion{caps: caps, denied: denied, memory_denials: memory_denials, bounded: bounded, caps_span: caps_span, span: target, binding_span: binding_span})
 }
 
 sema_authority_collect_rule_fx_regions: fn(ast_names: NameTable, tables: ASTTables, rule_facts: [AppliedRuleApplication], func_span: Span, regions: ^[SemaEffectFxRegion]) {
@@ -1578,7 +1582,8 @@ sema_authority_collect_fx_regions: fn(ast_names: NameTable, tables: ASTTables, s
                 body: ast_view_owned(authority_scope_view.body)
                 span: authority_scope_view.span
                 if sema_authority_region_caps_valid(ast_names, caps) {
-                    regions.push(SemaEffectFxRegion{caps: sema_authority_region_caps(ast_names, caps), denied: sema_authority_region_denials(ast_names, caps), memory_denials: sema_authority_region_memory_denials(ast_names, caps), bounded: sema_authority_region_bounded(ast_names, caps), caps_span: caps_span, span: span})
+                    binding_span: if authority_scope_view.binding == .Val(handle) { Val(handle.span) } else { None }
+                    regions.push(SemaEffectFxRegion{caps: sema_authority_region_caps(ast_names, caps), denied: sema_authority_region_denials(ast_names, caps), memory_denials: sema_authority_region_memory_denials(ast_names, caps), bounded: sema_authority_region_bounded(ast_names, caps), caps_span: caps_span, span: span, binding_span: binding_span})
                 }
                 sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
             }
@@ -1641,6 +1646,58 @@ sema_authority_collect_fx_regions: fn(ast_names: NameTable, tables: ASTTables, s
             .Expr | .Val | .Assign | .Return | .Jump | .ComptimeSwitch | .ComptimeBlock | .Emit | .DeferClose -> {}
         }
     }
+}
+
+// A checked process.run argument and its named #FX binding, still in the
+// module's aggregate coordinates until the function's facts are published.
+SemaProcessDelegation: struct {
+    binding: String,
+    scope_span: Span,
+    span: Span,
+}
+
+// Only the checked wrappers that preserve the scoped handle can lead back
+// to its declaration. A local with the same spelling is not the binding.
+sema_authority_record_process_delegation: fn(rare: ^SemaEffectNodeRare, tree: BodyTree, value: Int) {
+    ^current: value
+    loop {
+        index: body_node_index(tree, current)
+        if {
+            tree.nodes[index].kind == .Local(local) -> {
+                loop region in rare.fx_regions {
+                    binding: region.binding_span ?? skip
+                    if local.span.start != binding.start || local.span.end != binding.end { skip }
+                    rare.process_delegations.push(SemaProcessDelegation{binding: local.name.copy(), scope_span: region.span, span: tree.nodes[body_node_index(tree, value)].span})
+                    break
+                }
+                return
+            }
+            tree.nodes[index].kind == .Present(inner) -> { current = inner }
+            tree.nodes[index].kind == .Move(inner) -> { current = inner }
+            tree.nodes[index].kind == .Borrow(inner, _) -> { current = inner }
+            tree.nodes[index].kind == .StaticCall(owner, _, method, _, args) -> {
+                if owner == .Prelude(_, path, _) && path == "JetAuthority" && (method.name == "with" || method.name == "without") && args.len() == 2 {
+                    current = args[0].value
+                } else {
+                    return
+                }
+            }
+            else -> return
+        }
+    }
+}
+
+sema_authority_delegations: fn(sites: [SemaProcessDelegation], source_file: String, segments: [SemaSourceSegment]) -> [TAuthorityDelegation] {
+    [loop site in sites {
+        location: sema_source_location_at(segments, site.scope_span)
+        shift: if location == .Val(mapped) { mapped.source_start - mapped.aggregate_start } else { 0 }
+        TAuthorityDelegation{
+            binding: site.binding.copy(), resource: "process", operation: "run",
+            source: if location == .Val(mapped) { mapped.source_path.copy() } else { source_file.copy() },
+            scope_span: Span{start: site.scope_span.start + shift, end: site.scope_span.end + shift},
+            span: Span{start: site.span.start + shift, end: site.span.end + shift},
+        }
+    }]
 }
 
 // `outer` is the cap set of the enclosing `#FX` region, if any.

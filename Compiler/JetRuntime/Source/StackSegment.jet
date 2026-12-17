@@ -103,23 +103,20 @@ STACK_BUDGET_LEAST: I64{1073741824}
 // pointer down to the stack the segment grew from.
 STACK_SEGMENT_BRIDGE: I64{7666661893975862049}
 
-// The budget jet_rt_thread_init measures once; 0 before.
-^stack_budget: I64{0}
+// Last word of the thread registry, also initialized on lazy attachment.
+STACK_BUDGET: I64{120}
 
-// Measures the total stack budget: the first thread's start, before any
-// other thread exists.
 stack_budget_init: fn() {
     soft: thread_rlimit_soft(I64{3})
     ^total: if (soft < I64{0} || soft > THREAD_STACK_MAXIMUM) { THREAD_STACK_MAXIMUM } else { soft }
     if (total < STACK_BUDGET_LEAST) { total = STACK_BUDGET_LEAST }
-    #Raw("runtime-init runs before any other thread exists") {
-        stack_budget = thread_stack_capped(total)
-    }
+    sync_store(wrapping(thread_tls_registry + STACK_BUDGET), thread_stack_capped(total))
 }
 
 // What segments may map beside a stack of `bytes`.
 stack_room: fn(bytes: I64) -> I64 {
-    budget: if (stack_budget == I64{0}) { STACK_BUDGET_LEAST } else { stack_budget }
+    measured: if (thread_tls_registry == I64{0}) { I64{0} } else { sync_load(wrapping(thread_tls_registry + STACK_BUDGET)) }
+    budget: if (measured == I64{0}) { STACK_BUDGET_LEAST } else { measured }
     if (budget > bytes) { budget - bytes } else { I64{0} }
 }
 

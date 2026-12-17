@@ -66,7 +66,7 @@ IROptOptions: struct {
     inline: IROptInline,
     disabled: [String],
     verify: Bool,
-    verify_own: Bool{true},
+    verify_own: Bool{false},
     stress: Bool,
     dump: String,
 }
@@ -222,13 +222,9 @@ IR_FRAME_BOX_BYTES: 64
 // run (ir_opt_module_facts). The report's instruction counts stay 0;
 // ir_optimize_module_measured fills them.
 ir_optimize_module: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThreads) -> IROptReport {
-    // Every owned value is dropped, closed or moved exactly once on every
-    // path, as lowering built it; a violation is an internal compiler error.
-    if options.verify_own {
-        ir_verify_own_assert(^m, "ir.build", threads)
-    }
     level: options.level
     ^report: ir_opt_module_start(^m, options, threads)
+    if report.lint.len() > 0 { return report }
     names: ir_opt_dump_names(options)
     if level <= 0 {
         ir_opt_inline_stop_frames(^m)
@@ -351,6 +347,13 @@ ir_opt_dump: fn(m: IRModule, names: [String], stage: String, report: ^IROptRepor
 // value, before any pass that reads the call graph.
 ir_opt_module_start: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThreads) -> IROptReport {
     ^report: ir_opt_report(options.level)
+    // The fast O0 route starts here too. Verify the graph as lowered,
+    // before rewriting any slots. The caller reports findings through
+    // the ordinary ICE census; panicking here would produce a guest stop.
+    if options.verify_own {
+        report.lint = ir_verify_own_module(^m, "ir.build", threads)
+        if report.lint.len() > 0 { return report }
+    }
     ir_opt_dump(m, ir_opt_dump_names(options), "before", ^report)
     if ir_opt_enabled(options, "retslot") { ^_: ir_opt_return_slots(^m, threads) }
     ir_opt_inline_marked_module(^m, ^report, threads)

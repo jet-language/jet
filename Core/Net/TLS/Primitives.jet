@@ -426,6 +426,20 @@ chain_flags: fn(chain: ^[x509crt.X509Crt], roots: ^[x509crt.X509Crt], name: Stri
     0
 }
 
+/// Client certificates authenticate a signature, not a DNS name. Both
+/// keyUsage and extendedKeyUsage must allow that purpose when present.
+client_chain: fn(ders: [[U8]], roots: ^[x509crt.X509Crt], now: x509.X509Time) -> [x509crt.X509Crt] wire.TLSFailure! {
+    ^chain: parse_chain(ders)!
+    if chain.is_empty() { return Err(wire.failure(wire.ALERT_CERTIFICATE_REQUIRED, "the client sent no certificate")) }
+    flags: chain_flags(^chain, ^roots, "", now)
+    if flags != 0 {
+        return Err(wire.TLSFailure{alert: chain_alert(flags), verify_flags: flags, message: "the client's certificate chain did not verify"})
+    }
+    _: x509crt.x509_crt_check_key_usage(chain[0], x509.X509_KU_DIGITAL_SIGNATURE) !! return Err(wire.failure(wire.ALERT_BAD_CERTIFICATE, "the client's certificate forbids signing"))
+    _: x509crt.x509_crt_check_extended_key_usage(chain[0], oids.OID_CLIENT_AUTH) !! return Err(wire.failure(wire.ALERT_BAD_CERTIFICATE, "the certificate forbids client authentication"))
+    Ok(chain)
+}
+
 error_flags: fn(problem: x509.X509Error) -> Int {
     if problem == .CertVerifyFailed(flags) { return flags }
     x509.X509_BADCERT_OTHER

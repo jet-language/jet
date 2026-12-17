@@ -1,0 +1,27 @@
+use plugin: core.plugin
+
+run: fn() {
+    policy: Authority.from_rights(["FS.Read(\".\")"])
+    guest: plugin.load("guest.wat", policy)
+    stale: guest.copy()
+    input: "host string beyond inline capacity: {41 + 1}"
+    saved: guest.echo(input) !! panic("echo failed")
+    if guest.fail(input) == {
+        .Ok(_) -> panic("trap returned")
+        .Err(error) -> if error == {
+            .Guest(fault) -> print("Guest at {fault.export}")
+            .Budget(_, _) | .Denied(_) | .Defect(_) -> panic("wrong trap kind")
+        }
+    }
+    next: guest.echo("replacement beyond inline capacity: 43") !! panic("call after trap failed")
+    close(guest)
+    if stale.echo(input) == {
+        .Ok(_) -> panic("closed instance returned")
+        .Err(error) -> if error == {
+            .Defect(fault) -> print("Defect at {fault.export}: {fault.message.ends_with("plugin handle is closed")}")
+            .Budget(_, _) | .Denied(_) | .Guest(_) -> panic("wrong stale kind")
+        }
+    }
+    close(stale)
+    print("{saved} / {next} / original intact: {input == saved}")
+}

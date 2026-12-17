@@ -120,7 +120,7 @@ SemaRoleEffectType: struct {
     effects: [SemaRoleEffect],
 }
 
-// Every role of one program's items, code modules included, in source order.
+// The roles of one program's items, in source order.
 SemaRoleIndex: struct {
     markers: [SemaRoleMarker],
     derives: [SemaRoleMarker],
@@ -133,16 +133,15 @@ sema_role_index_empty: fn() -> SemaRoleIndex {
     SemaRoleIndex{markers: [SemaRoleMarker]{}, derives: [SemaRoleMarker]{}, tags: [SemaRoleTag]{}, facts: [SemaRoleFact]{}, effect_types: [SemaRoleEffectType]{}}
 }
 
-// The role index of `items`.
-sema_role_index_build: fn(names: NameTable, items: [Item]) -> SemaRoleIndex {
+// A module's own roles exclude nested namespaces. Whole-program readers
+// include the roles of its code modules too.
+sema_role_index_build: fn(names: NameTable, items: [Item], include_modules: Bool{true}) -> SemaRoleIndex {
     ^index: sema_role_index_empty()
-    sema_role_index_add(names, items, ^index)
+    sema_role_index_add(names, items, ^index, include_modules)
     index
 }
 
-// Adds the roles of `items`, and of the items of each code module among
-// them, to `index`.
-sema_role_index_add: fn(names: NameTable, items: [Item], index: ^SemaRoleIndex) {
+sema_role_index_add: fn(names: NameTable, items: [Item], index: ^SemaRoleIndex, include_modules: Bool) {
     loop item in items {
         if item == .Struct(definition) {
             if sema_role_marker_of_struct(names, definition) == .Val(view) { index.markers.push(view) }
@@ -157,8 +156,8 @@ sema_role_index_add: fn(names: NameTable, items: [Item], index: ^SemaRoleIndex) 
             }
         } else if item == .Impl(definition) {
             if definition.derive == .Val(declared) { index.derives.push(sema_role_bridge_marker(declared)) }
-        } else if item == .Module(definition) && ast_module_is_code(definition) && definition.body == .Val(inner) {
-            sema_role_index_add(names, inner, ^index)
+        } else if item == .Module(definition) && include_modules && ast_module_is_code(definition) && definition.body == .Val(inner) {
+            sema_role_index_add(names, inner, ^index, include_modules)
         }
     }
 }
@@ -268,6 +267,14 @@ sema_role_index_fact: fn(names: NameTable, index: SemaRoleIndex, name: String) -
         if ast_name_is(names, view.name, name) { return Val(view.copy()) }
     }
     None
+}
+
+// The driver's carrier can hold an effect block with no declaration rows.
+sema_role_index_has_effects: fn(index: SemaRoleIndex) -> Bool {
+    loop effect_type in index.effect_types {
+        if effect_type.effects.len() > 0 { return true }
+    }
+    false
 }
 
 // Every effect name the index's types declare, in source order: each type's

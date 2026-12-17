@@ -51,7 +51,7 @@
 // prints (`ir.build`), and every compile-time batch and the comptime entry
 // program are linted before their x86-64 compile (`eval.batch`,
 // `eval.entry`, JetEval Native.jet).
-use jet_foundation.[BUILTIN_STATIC_ROWS, CompilerThreads, FunctionCallMetadata, IR_RUNTIME_HANDLES, Name, Type, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_transfer_rows, effect_vocabulary_enum_names, effect_vocabulary_list_view_count, effect_vocabulary_lowered, name_column_table, name_count, name_find, name_intern, type_name, TypeID, type_is_none]
+use jet_foundation.[BUILTIN_STATIC_ROWS, CompilerThreads, FunctionCallMetadata, IR_RUNTIME_HANDLES, Name, RUNTIME_C_EXPORTS, RUNTIME_C_EXPORT_ABIS, Type, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_transfer_rows, effect_vocabulary_enum_names, effect_vocabulary_list_view_count, effect_vocabulary_lowered, ir_key_first_at, name_column_table, name_count, name_find, name_intern, type_name, TypeID, type_is_none]
 use jet_timing_check.[timing_check_ir]
 
 // One finding. `function` is "name [key]" ("-" for a module row), `key`
@@ -1163,7 +1163,8 @@ ir_lint_typing: fn(m: IRModule, context: IRLintContext, f: IRFunction, at: Int, 
             proven: c == IR_OVERFLOW_OPERANDS || c == IR_OVERFLOW_LEFT || c == IR_OVERFLOW_RIGHT
             operands: proven && context.kind_bits[ta] == IR_LINT_INT && (f.op[at] == .Add || f.op[at] == .Sub || f.op[at] == .Mul)
             nonneg: c == IR_OVERFLOW_NONNEG && context.kind_bits[ta] == IR_LINT_INT && (f.op[at] == .Div || f.op[at] == .Rem)
-            if c != -1 && c != IR_OVERFLOW_TRAP && c != IR_OVERFLOW_WRAP && !operands && !nonneg {
+            guarded: c == IR_OVERFLOW_GUARDED_DIV && context.kind_bits[ta] == IR_LINT_WORD && (f.op[at] == .Div || f.op[at] == .Rem)
+            if c != -1 && c != IR_OVERFLOW_TRAP && c != IR_OVERFLOW_WRAP && !operands && !nonneg && !guarded {
                 out.push(ir_lint_at(f, at, pass, IR_LINT_IMM, "overflow policy {c}"))
             }
         }
@@ -1232,14 +1233,7 @@ ir_lint_typing: fn(m: IRModule, context: IRLintContext, f: IRFunction, at: Int, 
         .Call -> { ir_lint_call(m, context, f, at, pass, ^out) }
         .Route -> {
             symbol: ir_name_at(m, a)
-            if symbol.ends_with("_into") {
-                if f.c[at] == 0 {
-                    out.push(ir_lint_at(f, at, pass, IR_LINT_ROUTE, "{symbol} needs its output String cell"))
-                }
-                if dst >= 0 {
-                    out.push(ir_lint_at(f, at, pass, IR_LINT_ROUTE, "{symbol} answers no value, written to s{dst}"))
-                }
-            }
+            if symbol.ends_with("_into") { ir_lint_into(m, context, f, at, symbol, pass, ^out) }
         }
         .Return -> {
             if a >= 0 {
@@ -1466,6 +1460,57 @@ ir_lint_word_result: fn(m: IRModule, context: IRLintContext, f: IRFunction, at: 
 
 // ---------------------------------------------------------------------------
 // Runtime routes.
+
+// `_into` does not imply void: a getter can return presence, a read a
+// selector, and reopening a String a sink. Check the generated C signature
+// independently of the builder that chose the route.
+priv ir_lint_into: fn(m: IRModule, context: IRLintContext, f: IRFunction, at: Int, symbol: String, pass: String, out: ^[IRLintFinding]) {
+    index: ir_key_first_at(RUNTIME_C_EXPORTS, symbol)
+    if index < 0 {
+        out.push(ir_lint_at(f, at, pass, IR_LINT_ROUTE, "{symbol} has no known runtime ABI"))
+        return
+    }
+    abi: RUNTIME_C_EXPORT_ABIS[index]
+    dst: f.dst[at]
+    // Only ir_host_route can supply the first C argument as hidden result
+    // storage. The host returns that address; a selector is not an address.
+    host: symbol == "jet_comptime_host_into" && abi.answer == .I64
+    hidden: host && dst >= 0 && ir_lint_kind(m, f, dst) == .Aggregate && (m.types[f.slot_type[dst]].size > 16 || name_find(m.c_abi_returns, symbol) == None)
+    count: f.c[at] + (if hidden { 1 } else { 0 })
+    if count != abi.arity {
+        out.push(ir_lint_at(f, at, pass, IR_LINT_ROUTE, "{symbol} takes {abi.arity} arguments, given {count}"))
+        return
+    }
+    if hidden { return }
+    if abi.answer == .Unit || host {
+        if count == 0 {
+            out.push(ir_lint_at(f, at, pass, IR_LINT_ROUTE, "{symbol} needs its output address"))
+        } else {
+            cell: f.args[f.b[at]]
+            row: f.slot_type[cell]
+            if context.kind_bits[row] & IR_LINT_ADDRESS == 0 || ir_lint_width(m.types[row]) != 8 {
+                out.push(ir_lint_at(f, at, pass, IR_LINT_ROUTE, "{symbol} needs an output address, given s{cell} of {ir_lint_row_text(m, row)}"))
+            }
+        }
+    }
+    if abi.answer == .Unit {
+        if dst >= 0 {
+            out.push(ir_lint_at(f, at, pass, IR_LINT_ROUTE, "{symbol} answers no value, written to s{dst}"))
+        }
+        return
+    }
+    // A scalar answer may be discarded, e.g. an in-place String edit.
+    if dst < 0 { return }
+    row: f.slot_type[dst]
+    kind: context.kind_bits[row]
+    if abi.answer == .Bool {
+        if kind != IR_LINT_BOOL {
+            out.push(ir_lint_at(f, at, pass, IR_LINT_ROUTE, "{symbol} answers Bool, written to s{dst} of {ir_lint_row_text(m, row)}"))
+        }
+    } else if (kind & (IR_LINT_INT | IR_LINT_WORD | IR_LINT_POINTER)) == 0 || ir_lint_width(m.types[row]) != 8 {
+        out.push(ir_lint_at(f, at, pass, IR_LINT_ROUTE, "{symbol} answers I64, written to s{dst} of {ir_lint_row_text(m, row)}"))
+    }
+}
 
 // The C-ABI words a route parameter carrier takes: a List its data pointer
 // and length, a Callback its closure box, invoke and release, Unit none, any

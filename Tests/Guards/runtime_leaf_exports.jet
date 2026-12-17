@@ -224,9 +224,45 @@ rl_bindings: fn(source: String) -> [RLBinding] {
     rows
 }
 
+// The three source guards share one view of column-zero C exports. Fold
+// marker stacks onto the declaration, leaving blank lines behind so that
+// findings still point to the original declaration line. Only a top-level
+// stack entry counts, not the contents of another marker's arguments.
+runtime_export_lines: fn(source: String) -> [String] {
+    ^lines: source.lines()
+    ^exported: false
+    ^stack: ""
+    loop at in 0..<lines.len() {
+        ^line: lines[at].copy()
+        if stack != "" || line.starts_with("#[") {
+            stack = "{stack}{line}"
+            close: rl_close(stack, 1)
+            if close < 0 {
+                lines[at] = ""
+                skip
+            }
+            loop entry in rl_split(stack.slice(2, close), 44) {
+                if entry == "Export(c)" { exported = true }
+            }
+            line = stack.slice(close + 1, stack.len()).trim().copy()
+            stack = ""
+        } else if line == "#Export(c)" || line.starts_with("#Export(c) ") {
+            exported = true
+            line = line.slice("#Export(c)".len(), line.len()).trim().copy()
+        }
+        if exported && line != "" {
+            if line.starts_with("pub ") { line = line.slice(4, line.len()) }
+            line = "#Export(c) {line}"
+            exported = false
+        }
+        lines[at] = line
+    }
+    lines
+}
+
 // The `#Export(c)` declarations of one runtime source.
 rl_exports: fn(source: String, out: ^[String:RLExport]) {
-    loop line in source.lines() {
+    loop line in runtime_export_lines(source) {
         if !line.starts_with("#Export(c) ") { skip }
         ^head: line.slice("#Export(c) ".len(), line.len())
         if head.starts_with("priv ") { head = head.slice("priv ".len(), head.len()) }
@@ -685,7 +721,7 @@ rl_function_name: fn(line: String) -> String {
 
 // The functions one ASCII runtime source declares at column 0.
 rl_functions: fn(source: String, out: ^[String:RLFunction]) {
-    lines: source.lines()
+    lines: runtime_export_lines(source)
     ^at: 0
     loop at < lines.len() {
         name: rl_function_name(lines[at])
@@ -1156,7 +1192,8 @@ rl_int_findings: fn(bindings: [RLBinding], functions: [String:RLFunction]) -> [S
 #Test("an export that reads a lent Int natively, or answers a native Int, is named") {
     interface: "    RuntimeInterfaceRow{{module_name: \"jet.runtime.fix\", member: \"seek\", declaration: \"priv seek: fn(handle: FixHandle, offset: Int) -> Int\", symbol: \"jet_fix_seek\"}},\n    RuntimeInterfaceRow{{module_name: \"jet.runtime.fix\", member: \"size\", declaration: \"priv size: fn(handle: FixHandle) -> Int?\", symbol: \"jet_fix_size\"}},\n    RuntimeInterfaceRow{{module_name: \"jet.runtime.fix\", member: \"count\", declaration: \"priv count: fn(text: String) -> Int\", symbol: \"jet_fix_count\"}},\n    RuntimeInterfaceRow{{module_name: \"jet.runtime.fix\", member: \"echo\", declaration: \"priv echo: fn(value: Int) -> Int\", symbol: \"jet_fix_echo\"}},\n    RuntimeInterfaceRow{{module_name: \"jet.runtime.fix\", member: \"byte\", declaration: \"priv byte: fn(value: U8) -> U8\", symbol: \"jet_fix_byte\"}},\n"
     runtime: [String]{
-        "#Export(c) jet_fix_seek: fn(handle: I64, offset: I64) -> I64 {{",
+        "#[Export(c), Startup]",
+        "jet_fix_seek: fn(handle: I64, offset: I64) -> I64 {{",
         "    at: int_saturated(offset)",
         "    fix_move(handle, offset)",
         "    jet_int_owned_from_i64(at)",

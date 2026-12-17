@@ -1051,11 +1051,17 @@ ir_asm_source: fn(p: IRProgram, foreign: SemaCheckedForeignFunction) -> String? 
     None
 }
 
-// Finds the paired `__jet_native_<name>` C row in the same `#Import c.<lib>` module.
-ir_foreign_native_companion: fn(p: IRProgram, foreign: SemaCheckedForeignFunction, name: String) -> SemaCheckedForeignFunction? {
-    wanted: "__jet_native_{name}"
+// A written import binds the C symbol on the managed row itself. A generated
+// wrapper can instead have a separate native row. Never pair two libraries
+// merely because they share the same local module name.
+ir_foreign_managed_symbol: fn(p: IRProgram, foreign: SemaCheckedForeignFunction, transport: String) -> String? {
     loop row in p.foreign_rows {
-        if row.module_name == foreign.module_name && row.name == wanted { return Val(row.copy()) }
+        if row.module_identity != foreign.module_identity || row.callback_transport != Val(transport) { skip }
+        if !row.symbol.starts_with("__jet_ffi_callback_") { return Val(row.symbol.copy()) }
+        wanted: "__jet_native_{row.name}"
+        loop native in p.foreign_rows {
+            if native.module_identity == row.module_identity && native.name == wanted { return Val(native.symbol.copy()) }
+        }
     }
     None
 }
@@ -1067,6 +1073,8 @@ ir_foreign_managed_unsub_thunk: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, c_
     source_file: ir_name(m, b.f.source_file)
     ^a: ir_builder_new(ir_hashed_function(^m, "ffi.callback.unsub_thunk", key, "jet_ir_ffi_cb_unsub_", source_file, b.line))
     a.line = b.line
+    // Cleanup must return the native status even if cancellation is pending.
+    a.stopping = true
     pointer_row: ir_pointer_row(^m)
     word_row: ir_word_row(^m)
     ctx: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "ctx"))
@@ -1090,6 +1098,9 @@ ir_foreign_managed_trampoline: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, eve
     source_file: ir_name(m, b.f.source_file)
     ^a: ir_builder_new(ir_hashed_function(^m, "ffi.callback.trampoline", key, "jet_ir_ffi_cb_tramp_", source_file, b.line))
     a.line = b.line
+    // Dispatch owns the temporary foreign-thread attachment. On return it
+    // has already detached, so the C trampoline must not poll Jet task state.
+    a.stopping = true
     pointer_row: ir_pointer_row(^m)
     token: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "ctx"))
     val: ir_new_slot(^a, payload_row, IRSlotKind.Param, ir_intern_name(^m, "value"))
@@ -1137,19 +1148,24 @@ ir_foreign_managed_callback_register: fn(m: ^IRModule, p: IRProgram, b: ^IRBuild
     tramp_id: ir_foreign_managed_trampoline(^m, p, ^b, checked_event_id, checked_payload_id, span)
     if ir_failed(b) || tramp_id < 0 { return -1 }
     tramp_addr: ir_lazy_address(^m, ^b, tramp_id)
-    ^unsub_addr: ir_word_const(^m, ^b, 0)
-    if ir_foreign_native_companion(p, foreign, "unsubscribe") == .Val(unsub) && unsub.symbol != "" {
-        unsub_id: ir_foreign_managed_unsub_thunk(p, ^m, ^b, unsub.symbol)
-        unsub_addr = ir_lazy_address(^m, ^b, unsub_id)
-    }
+    unsub: ir_foreign_managed_symbol(p, foreign, "managed-close") ?? return ir_fail_slot(^b, span, "managed callback `{foreign.name}` has no checked unsubscribe")
+    unsub_id: ir_foreign_managed_unsub_thunk(p, ^m, ^b, unsub)
+    unsub_addr: ir_lazy_address(^m, ^b, unsub_id)
     reg_ty: type_or(foreign.return_type, ir_type_make(^m, p, TypeView.Named{name: "FfiCallbackRegistration"}))
     reg_row: ir_value_type(^m, p, reg_ty) ?? return ir_type_fail(m, p, ^b, span, reg_ty)
     pointer_row: ir_pointer_row(^m)
+    // Native registration can call back synchronously. Defer the stop poll
+    // until the native handle is bound and the registration can be dropped.
+    stopping: b.stopping
+    b.stopping = true
     reg: ir_runtime(^m, ^b, "jet_rt_ffi_callback_alloc", [Int]{handed.held, invoke_addr, handed.release, unsub_addr}, reg_row)
-    b.fresh[reg] = true
+    guard: ir_guard_operand(^m, p, ^b, reg, span)
     token: ir_runtime(^m, ^b, "jet_rt_ffi_callback_id", [Int]{reg}, pointer_row)
     native_ctx: ir_runtime(^m, ^b, foreign.symbol, [Int]{tramp_addr, token}, pointer_row)
     _: ir_runtime(^m, ^b, "jet_rt_ffi_callback_bind_ctx", [Int]{reg, native_ctx}, -1)
+    b.stopping = stopping
+    ir_stop_check(^m, ^b)
+    ir_unguard_lent_handle_base(^b, guard)
     reg
 }
 
@@ -1175,6 +1191,7 @@ ir_foreign_task_env_release: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder) -> In
     source_file: ir_name(m, b.f.source_file)
     ^a: ir_builder_new(ir_hashed_function(^m, "ffi.callback.task_env_release", key, "jet_ir_ffi_cb_env_rel_", source_file, b.line))
     a.line = b.line
+    a.stopping = true
     pointer_row: ir_pointer_row(^m)
     env: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "env"))
     size: ir_word_const(^m, ^a, 24)
@@ -1201,6 +1218,7 @@ ir_foreign_emit_task_invoke: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, c_sym
     env: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "env"))
     out: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "out"))
     a.f.result = word_row
+    a.stop_status = true
     val: ir_load_at(m, ^a, env, 16, arg_row)
     res: ir_runtime(^m, ^a, c_symbol, [Int]{val}, ok_row)
     boxed: ir_result_box(^m, p, ^a, elem_ty, true, res)
@@ -1231,7 +1249,7 @@ ir_foreign_managed_emit_task: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, fore
     arg_row: ir_value_type(^m, p, arg_ty) ?? return ir_type_fail(m, p, ^b, span, arg_ty)
     val: ir_value_as(^m, p, ^b, args[0].value, arg_row, span)
     if ir_failed(b) || val < 0 { return -1 }
-    c_symbol: if ir_foreign_native_companion(p, foreign, foreign.name) == .Val(native_row) { native_row.symbol } else { foreign.name.copy() }
+    c_symbol: ir_foreign_managed_symbol(p, foreign, "emit-task") ?? return ir_fail_slot(^b, span, "managed emit task `{foreign.name}` has no native symbol")
     invoke_id: ir_foreign_emit_task_invoke(^m, p, ^b, c_symbol, arg_ty, elem_ty, ok_ty, span)
     if ir_failed(b) || invoke_id < 0 { return -1 }
     invoke_addr: ir_lazy_address(^m, ^b, invoke_id)
@@ -1252,8 +1270,7 @@ ir_foreign_managed_emit_task: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, fore
     label: ir_temp(m, ^b, string_row)
     ir_emit(^b.f, IROp.ConstText, label, ir_intern_text(^m, foreign.name), -1, -1, b.line)
     task_row: ir_task_row(^m, p, task_ty)
-    spawned: ir_runtime(^m, ^b, "jet_rt_native_task_spawn", [Int]{site, label, env, invoke_addr, release_addr, meta}, task_row)
-    b.fresh[spawned] = true
+    spawned: ir_task_spawn_call(^m, ^b, "jet_rt_native_task_spawn", [Int]{site, label, env, invoke_addr, release_addr, meta}, task_row)
     ir_release(m, ^b, val)
     spawned
 }
@@ -1261,8 +1278,8 @@ ir_foreign_managed_emit_task: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, fore
 // Cached task body for consuming `unsubscribe(subscription: ^^FfiCallbackRegistration) -> Task<Err!>`:
 // closes admission, calls native C unsubscribe(ctx), drains in-flight calls,
 // releases captures, frees the registration, and yields Ok(()) or Err(...).
-ir_foreign_close_task_invoke: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, c_symbol: String, elem_ty: TypeID, err_ty: TypeID, span: Span) -> Int {
-    key: "ffi.callback.close_invoke:{c_symbol}:{type_carrier_identity(ir_tid_syntax(m, p, elem_ty))}"
+ir_foreign_close_task_invoke: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, elem_ty: TypeID, err_ty: TypeID, span: Span) -> Int {
+    key: "ffi.callback.close_invoke:{type_carrier_identity(ir_tid_syntax(m, p, elem_ty))}"
     if ir_keyed_function(m, key) == .Val(known) { return known }
     err_row: ir_value_type(^m, p, err_ty) ?? return ir_type_fail(m, p, ^b, span, err_ty)
     result_row: ir_value_type(^m, p, elem_ty) ?? return ir_type_fail(m, p, ^b, span, elem_ty)
@@ -1274,12 +1291,18 @@ ir_foreign_close_task_invoke: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, c_sy
     env: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "env"))
     out: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "out"))
     a.f.result = word_row
+    a.stop_status = true
+    // Once taken from the task env, the registration is ours to retire even
+    // on cancellation or a nonzero return from the native unsubscribe.
+    a.stopping = true
     reg: ir_load_at(m, ^a, env, 16, pointer_row)
     zero: ir_word_const(^m, ^a, 0)
     ir_emit(^a.f, IROp.Store, -1, env, 16, zero, a.line)
     ctx: ir_runtime(^m, ^a, "jet_rt_ffi_callback_begin_close", [Int]{reg}, pointer_row)
-    raw_status: ir_runtime(^m, ^a, c_symbol, [Int]{ctx}, word_row)
+    raw_status: ir_runtime(^m, ^a, "jet_rt_ffi_callback_native_unsubscribe", [Int]{reg, ctx}, word_row)
     _: ir_runtime(^m, ^a, "jet_rt_ffi_callback_finish_close", [Int]{reg}, -1)
+    a.stopping = false
+    ir_stop_check(^m, ^a)
     mask: ir_word_const(^m, ^a, 4294967295)
     status: ir_temp(m, ^a, word_row)
     ir_emit(^a.f, IROp.BitAnd, status, raw_status, mask, IR_OVERFLOW_WRAP, a.line)
@@ -1313,6 +1336,7 @@ ir_foreign_close_task_release: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder) -> 
     source_file: ir_name(m, b.f.source_file)
     ^a: ir_builder_new(ir_hashed_function(^m, "ffi.callback.close_env_release", key, "jet_ir_ffi_cb_crel_", source_file, b.line))
     a.line = b.line
+    a.stopping = true
     pointer_row: ir_pointer_row(^m)
     env: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "env"))
     reg: ir_load_at(m, ^a, env, 16, pointer_row)
@@ -1348,9 +1372,10 @@ ir_foreign_managed_callback_close: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder,
     if ir_failed(b) || sub_val < 0 { return -1 }
     ir_close_disarm(^b, sub_val)
     owned: ir_own(^m, p, ^b, sub_val)
-    b.fresh[owned] = false
-    c_symbol: if ir_foreign_native_companion(p, foreign, foreign.name) == .Val(native_row) { native_row.symbol } else { foreign.name.copy() }
-    invoke_id: ir_foreign_close_task_invoke(^m, p, ^b, c_symbol, elem_ty, err_ty, span)
+    // Until the environment holds the registration, its release helper
+    // cannot clean it up on a stop from allocating the environment.
+    guard: ir_guard_operand(^m, p, ^b, owned, span)
+    invoke_id: ir_foreign_close_task_invoke(^m, p, ^b, elem_ty, err_ty, span)
     if ir_failed(b) || invoke_id < 0 { return -1 }
     invoke_addr: ir_lazy_address(^m, ^b, invoke_id)
     release_id: ir_foreign_close_task_release(p, ^m, ^b)
@@ -1365,14 +1390,14 @@ ir_foreign_managed_callback_close: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder,
     ir_emit(^b.f, IROp.Store, -1, env, 0, zero, b.line)
     ir_emit(^b.f, IROp.Store, -1, env, 8, invoke_addr, b.line)
     ir_emit(^b.f, IROp.Store, -1, env, 16, owned, b.line)
+    ir_unguard_lent_handle_base(^b, guard)
+    b.fresh[owned] = false
     site: ir_word_const(^m, ^b, 0)
     string_row: ir_string_row(^m)
     label: ir_temp(m, ^b, string_row)
     ir_emit(^b.f, IROp.ConstText, label, ir_intern_text(^m, foreign.name), -1, -1, b.line)
     task_row: ir_task_row(^m, p, task_ty)
-    spawned: ir_runtime(^m, ^b, "jet_rt_native_task_spawn", [Int]{site, label, env, invoke_addr, release_addr, meta}, task_row)
-    b.fresh[spawned] = true
-    spawned
+    ir_task_spawn_call(^m, ^b, "jet_rt_native_task_spawn", [Int]{site, label, env, invoke_addr, release_addr, meta}, task_row)
 }
 
 // `FfiCallbackEvent<T>.stop()`: loads the registration token at offset 0 of

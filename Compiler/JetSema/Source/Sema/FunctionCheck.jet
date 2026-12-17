@@ -1175,6 +1175,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     has_raw_duty: sema_raw_func_has_duty(func)
     if has_raw_duty && unsafe_gate_valid { check.context.unsafe_depth = 1 }
     contract: sema_contract_check_function(^type_delta, tables, func, program, updated, ^check)
+    check.scopes.contract_mode = contract.result.mode
     if !contract.complete { complete = false }
 
     ^body: [TStmt]{}
@@ -1444,9 +1445,14 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
         sema_every_field_check_function(tables, func, flat, updated, program, function_generic_params, ^type_delta, ^diagnostics)
     }
     if has_initial_own { initial_own.push(check.tables_own.move()) }
+    streams: if stand_in == None { sema_stream_transfers(type_delta, flat, updated, program, ^check.context) } else { SemaStreamTransfers?{None} }
     if check.context.type_delta.pop() == .Val(d) { name_delta.push(d) }
     sema_function_pass_hand_delta(^scopes, ^type_delta)
-    if stand_in == None { return sema_function_result(Val(flat), owner_key, check.context.move()) }
+    if stand_in == None {
+        ^checked: sema_function_result(Val(flat), owner_key, check.context.move())
+        checked.generic_crossing_facts.streams = streams
+        return checked
+    }
     flat.stand_in = true
     ^result: sema_function_result(Val(flat), owner_key, check.context.move())
     result.failure = Val(stand_in.failure.copy())
