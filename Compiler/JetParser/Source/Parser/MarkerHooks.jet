@@ -81,6 +81,57 @@ priv parser_file_heads: fn(sources: [String]) -> [ParserFileHead] {
     heads
 }
 
+// Sites and signatures that need a projection before marker binding. Only
+// hooked declarations project binding facts; ordinary declaration markers
+// stay on the binding for sema. Reject ambiguous shapes at catalog build
+// time rather than silently giving a second declaration the same AST node.
+ParserMarkerRole: enum {
+    Ordinary,
+    Goal,
+    PathValue,
+    BindingFacts,
+    ModuleStorage,
+}
+
+ParserMarkerProjection: struct {
+    name: String,
+    role: ParserMarkerRole,
+}
+
+PARSER_MARKER_PROJECTIONS: #run parser_marker_projections()
+
+priv parser_marker_projections: fn() -> [ParserMarkerProjection] {
+    ^rows: [ParserMarkerProjection]{}
+    loop rule in registration_marker_rules() {
+        nullary: rule.signature.params.is_empty() && rule.signature.variadic == None
+        ^role: ParserMarkerRole.Ordinary
+        if rule.sites.len() == 1 && rule.sites.contains("Expression") {
+            if nullary { role = ParserMarkerRole.Goal }
+            if rule.signature.params.len() == 1 && rule.signature.params[0].source_type == "String" && rule.signature.variadic == None {
+                role = ParserMarkerRole.PathValue
+            }
+        } else if rule.sites.contains("Declaration") && marker_hook_of_declaration(rule.name) != None {
+            if rule.sites.len() == 1 && nullary { role = ParserMarkerRole.ModuleStorage }
+            if rule.sites.len() == 4 && rule.sites.contains("Constant") && rule.sites.contains("Function") && rule.sites.contains("Method") {
+                role = ParserMarkerRole.BindingFacts
+            }
+        }
+        if role == .Ordinary { skip }
+        loop row in rows {
+            if row.role == role { panic("ambiguous parser marker projection: {row.name} and {rule.name}") }
+        }
+        rows.push(ParserMarkerProjection{name: rule.name.move(), role: role})
+    }
+    rows
+}
+
+parser_marker_role_at: fn(state: JetParserState, name: String, at: Int) -> ParserMarkerRole {
+    loop row in PARSER_MARKER_PROJECTIONS {
+        if row.name == name && !parser_marker_shadowed(state, name, at) { return row.role.copy() }
+    }
+    ParserMarkerRole.Ordinary
+}
+
 // A marker the file declares, and the byte range `start..<end` where its
 // bare name resolves to it.
 ParserMarkerScope: struct {

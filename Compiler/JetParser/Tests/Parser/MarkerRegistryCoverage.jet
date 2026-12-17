@@ -1,12 +1,12 @@
 // Marker registry coverage over the canonical marker source
-// (`Compiler/Prelude/Markers.jet`, read as `MARKER_SOURCE`). Each active row
-// is tested at every declared source-renderable site and at an undeclared site
-// through the parser, builtin site checker, formatter, and reflection.
+// (`Compiler/Prelude/Markers.jet`). Check every declared and undeclared
+// site through the parser and builtin site checker, then walk one legal
+// spelling per row through formatting and reflection.
 use {
-    jet_foundation.[CORE_FORMAT_NAMES, CallLabel, Diagnostic, InternerDelta, Marker, MarkerCallArg, SemaNameCase, Span, TAppliedRule, TAppliedRuleArgKind, TAppliedRuleArgumentMenu, TAppliedRuleCatalog, ast_tables, foundation_core_argument_menus, registration_marker_rules, rule_arg_declaration, sema_casing_has_case]
+    jet_foundation.[AppliedRuleApplication, CORE_FORMAT_NAMES, CallLabel, Diagnostic, InternerDelta, Marker, MarkerCallArg, RuleSite, SemaNameCase, Span, TAppliedRule, TAppliedRuleArgKind, TAppliedRuleArgumentMenu, TAppliedRuleCatalog, ast_name_text, ast_tables, foundation_core_argument_menus, registration_marker_rules, rule_arg_declaration, sema_casing_has_case]
     jet_lexer.[lex]
     jet_parser.[jet_format_source, parse_source]
-    jet_sema.[SemaScopeMembersMarkerRegistry, SemaScopeMembersMarkerRule, sema_comptime_reflection_marker_rule, sema_graph_intern_name, sema_marker_module_check_builtin_sites, sema_marker_rules_build_catalog, sema_registration_graph_snapshot, sema_scope_members_registry_add_applied_catalog]
+    jet_sema.[MARKER_RULE_SITES, SemaScopeMembersMarkerRegistry, SemaScopeMembersMarkerRule, sema_comptime_reflection_marker_rule, sema_graph_intern_name, sema_marker_module_check_builtin_sites, sema_marker_rules_applications, sema_marker_rules_build_catalog, sema_registration_graph_snapshot, sema_scope_members_registry_add_applied_catalog]
 }
 
 // The applied-rule catalog the checker builds (MarkerModules.jet
@@ -21,12 +21,6 @@ mrc_registry: fn(catalog: TAppliedRuleCatalog) -> SemaScopeMembersMarkerRegistry
     ^registry: SemaScopeMembersMarkerRegistry{applied_rules: catalog.rows.copy(), argument_menus: catalog.argument_menus.copy(), marker_rules: [SemaScopeMembersMarkerRule]{}, known_marker_names: [String]{}, function_allowed_markers: [String]{}, block_allowed_markers: [String]{}, format_names: CORE_FORMAT_NAMES}
     assert(sema_scope_members_registry_add_applied_catalog(^registry, catalog), "the applied catalog must register once")
     registry
-}
-
-// Sites no source text can spell. An operator impl spells the Impl site after
-// its header (`impl W.Add(Int) #Commutative { … }`).
-mrc_site_is_source_renderable: fn(site: String) -> Bool {
-    site != "Package"
 }
 
 // One placeholder per parameter; a closed menu offers its first variant.
@@ -89,6 +83,14 @@ mrc_spelling: fn(rule: TAppliedRule, menus: [TAppliedRuleArgumentMenu]) -> Strin
 // The smallest whole program that puts `marker` at `site`.
 mrc_program_at: fn(marker: String, rule: TAppliedRule, site: String) -> String? {
     if site == {
+        // The package loader parses each marker separately. Declaration
+        // heads need a list to spell them as applications rather than items.
+        "Package" -> {
+            if rule.name == "Test" || rule.name == "UnitFamily" {
+                return Val("#[Probe, {marker.slice(1..<marker.len())}]\n")
+            }
+            return Val("{marker}\n")
+        }
         "File" -> {
             if marker.starts_with("#NoPrelude") {
                 return Val("#NoPrelude\nuse io: core.term\nrun: fn() {{\n    io.print(\"ok\")\n}}\n")
@@ -181,20 +183,41 @@ mrc_render: fn(diagnostics: [Diagnostic]) -> [String] {
     diagnostics.map(fn(diagnostic) { "{diagnostic.code}: {diagnostic.what}" })
 }
 
-// Diagnostics meaning "this marker did not reach its rule": any lex diagnostic,
-// or the parser's/site-checker's closed vocabulary (E0927) or scope table (E0355).
-mrc_rejected_the_marker: fn(source: String, registry: SemaScopeMembersMarkerRegistry) -> [String] {
+// A legal site must pass vocabulary and site validation. At an illegal
+// site require E0355 on the exact application, not a sibling in the fixture.
+mrc_site_failures: fn(source: String, registry: SemaScopeMembersMarkerRegistry, name: String, attachment: RuleSite?, refusal: RuleSite?) -> [String] {
     lexed: lex(source.bytes())
     if !lexed.diagnostics.is_empty() { return mrc_render(lexed.diagnostics) }
-    parsed: parse_source(source.bytes())
+    ^parsed: parse_source(source.bytes())
     ^rejected: [String]{}
     loop diagnostic in parsed.diagnostics {
         if diagnostic.code == "E0927" || diagnostic.code == "E0355" {
             rejected.push("{diagnostic.code}: {diagnostic.what}")
         }
     }
+    // As in package loading, give the standalone parsed marker its external
+    // target. Require exactly one matching fact, never a vacuous acceptance.
+    if attachment == .Val(site) {
+        ^facts: [AppliedRuleApplication]{}
+        loop fact in parsed.program.rule_facts {
+            if ast_name_text(parsed.names, fact.marker.name) == name {
+                facts.push(AppliedRuleApplication{marker: fact.marker.copy(), target: Val(Span{start: 0, end: 0}), site: Val(site)})
+            }
+        }
+        if facts.len() != 1 { return ["expected one standalone application of #{name}, found {facts.len()}"] }
+        parsed.program.rule_facts = facts.move()
+    }
     ^site_diags: [Diagnostic]{}
     sema_marker_module_check_builtin_sites(parsed.names, registry, parsed.program, ^site_diags)
+    if refusal == .Val(expected) {
+        loop application in sema_marker_rules_applications(parsed.names, parsed.program) {
+            if application.site != Val(expected) || ast_name_text(parsed.names, application.marker.name) != name { skip }
+            loop diagnostic in site_diags {
+                if diagnostic.code == "E0355" && diagnostic.span == Val(application.marker.span) { return [String]{} }
+            }
+        }
+        return ["expected E0355 on #{name}, got {mrc_render(parsed.diagnostics).join("; ")}; {mrc_render(site_diags).join("; ")}"]
+    }
     loop diagnostic in site_diags {
         if diagnostic.code == "E0927" || diagnostic.code == "E0355" {
             rejected.push("{diagnostic.code}: {diagnostic.what}")
@@ -203,19 +226,39 @@ mrc_rejected_the_marker: fn(source: String, registry: SemaScopeMembersMarkerRegi
     rejected
 }
 
-// Pick one clean undeclared site for `rule` where `marker` parses as a rule
-// application and must be rejected with E0355.
-mrc_undeclared_site: fn(rule: TAppliedRule) -> String? {
-    candidates: [String]{"Parameter", "Field", "Trait", "Constant", "Function", "Type", "Variant"}
-    loop candidate in candidates {
-        if rule.sites.contains(candidate) { skip }
-        if rule.companion_site == .Val(companion) && companion.site == candidate { skip }
-        if rule.name == "Test" && (candidate == "Function" || candidate == "Type" || candidate == "Trait" || candidate == "Constant") { skip }
-        if rule.name == "UnitFamily" && (candidate == "Function" || candidate == "Type" || candidate == "Trait" || candidate == "Constant") { skip }
-        if rule.name == "Policy" && (candidate == "Function" || candidate == "Type" || candidate == "Trait" || candidate == "Constant") { skip }
-        return Val(candidate)
+// Force an unambiguous target even for rules that can head a file, open a
+// declaration or produce an expression by themselves.
+mrc_undeclared_program_at: fn(marker: String, rule: TAppliedRule, site: String) -> String? {
+    if site == "File" { return Val("#[NoPrelude, {marker.slice(1..<marker.len())}]\n") }
+    if site == "Statement" {
+        // A touching task head opens the task expression grammar; a
+        // space after the hash is a comment error. Use the list parser
+        // to force a statement application (E0999 alone cannot pass).
+        head: if rule.name == "Task" { "#[{marker.slice(1..<marker.len())}]" } else { marker.copy() }
+        if rule.sites.contains("Expression") && rule.sites.len() > 1 {
+            return Val("run: fn() {{\n    {head}\n    return\n}}\n")
+        }
+        return Val("run: fn() {{\n    {head} return\n}}\n")
     }
-    None
+    item: site == "Module" || site == "Function" || site == "Type" || site == "Trait" || site == "Constant" || site == "Test" || site == "Declaration"
+    ^head: marker.copy()
+    if (item || site == "Field" || site == "Method") && (rule.name == "Test" || rule.name == "UnitFamily") {
+        head = "#[Probe, {marker.slice(1..<marker.len())}]"
+    }
+    // Visibility starts the item before a file directive can claim it.
+    if item && rule.sites.contains("File") { head = "priv {marker}" }
+    if site == "Declaration" { return Val("{head} ^value: 1\n") }
+    if site == "Method" {
+        // Let the function parser finish its projection so sema sees a
+        // method, not an invalid foreign body or calling convention.
+        if rule.name == "FFI" || rule.name == "ABI" {
+            if rule.name == "ABI" { head = "#[FFI(c), {marker.slice(1..<marker.len())}]" }
+            return Val("W: struct {{\n    {head} helper: fn(self) {{ \"\"\"void helper(void) {{}}\"\"\" }}\n}}\n")
+        }
+        if rule.name == "Target" { head = "#Target(Wasm)" }
+        return Val("W: struct {{\n    {head} helper: fn(self) {{}}\n}}\n")
+    }
+    mrc_program_at(head, rule, site)
 }
 
 // Every active row can be written at every declared source-renderable site and
@@ -227,20 +270,17 @@ mrc_undeclared_site: fn(rule: TAppliedRule) -> String? {
     ^ghosts: [String]{}
     loop rule in catalog.rows {
         marker: mrc_spelling(rule, catalog.argument_menus)
-        ^renderable: [String]{}
-        loop site in rule.sites {
-            if mrc_site_is_source_renderable(site) { renderable.push(site) }
-        }
-        if renderable.is_empty() {
+        if rule.sites.is_empty() {
             ghosts.push("#{rule.name} declares only interior sites {rule.sites.join(", ")}, so no source can reach it")
             skip
         }
-        loop site in renderable {
+        loop site in rule.sites {
             source: mrc_program_at(marker, rule, site) ?? {
                 ghosts.push("`{marker}` has no coverage template for declared site {site}")
                 skip
             }
-            rejected: mrc_rejected_the_marker(source, registry)
+            attachment: if site == "Package" { Val(RuleSite.Package) } else { None }
+            rejected: mrc_site_failures(source, registry, rule.name, attachment, None)
             if !rejected.is_empty() {
                 ghosts.push("`{marker}` is rejected at declared site {site}: {rejected.join("; ")}")
             }
@@ -249,22 +289,53 @@ mrc_undeclared_site: fn(rule: TAppliedRule) -> String? {
     assert_eq(ghosts.join("\n"), "")
 }
 
-// Every active row refuses an undeclared site with E0355.
+// Check the full complement of each row. A companion-only site without
+// its companion is also illegal. No missing template or empty row can pass.
 #Test("every_active_row_refuses_an_undeclared_site") {
     catalog: mrc_catalog()
     registry: mrc_registry(catalog)
+    assert(catalog.rows.len() > 20, "the marker catalog must hold the active rows")
     ^unrejected: [String]{}
     loop rule in catalog.rows {
-        site: mrc_undeclared_site(rule) ?? skip
+        ^checked: 0
         marker: mrc_spelling(rule, catalog.argument_menus)
-        source: mrc_program_at(marker, rule, site) ?? skip
-        rejected: mrc_rejected_the_marker(source, registry)
-        has_e0355: loop line in rejected {
-            if line.starts_with("E0355:") { break true }
-        } ?? false
-        if !has_e0355 {
-            unrejected.push("`{marker}` was not refused with E0355 at undeclared site {site} (got: {rejected.join("; ")})")
+        loop site in MARKER_RULE_SITES {
+            if rule.sites.contains(site.name) { skip }
+            ^source: mrc_undeclared_program_at(marker, rule, site.name) ?? {
+                unrejected.push("`{marker}` has no coverage template for undeclared site {site.name}")
+                skip
+            }
+            ^attachment: RuleSite?{None}
+            // Identifier-only heads cannot carry a sign. Exercise the
+            // unsigned name there too, then check the signed application.
+            signed: marker.starts_with("#!") && (site.site == .Arm || site.site == .TypeUse || site.site == .Expression)
+            if signed {
+                unsigned: mrc_program_at("#{rule.name}", rule, site.name) ?? panic("missing unsigned marker template")
+                failures: mrc_site_failures(unsigned, registry, rule.name, None, Val(site.site))
+                if !failures.is_empty() { unrejected.push("unsigned #{rule.name} at {site.name}: {failures.join("; ")}") }
+            }
+            // These value-position errors stop parsing before an application
+            // exists. Require the parser refusal as well as the site check.
+            value_error: site.site == .Expression && (rule.name == "Meta" || rule.name == "On" || rule.name == "Off")
+            if value_error {
+                code: if rule.name == "Meta" { "E0349" } else { "E0343" }
+                parsed: parse_source(source.bytes())
+                refused: loop diagnostic in parsed.diagnostics {
+                    if diagnostic.code == code { break true }
+                } ?? false
+                if !refused { unrejected.push("`{marker}` did not trigger {code} in expression position") }
+            }
+            if site.site == .Package || signed || value_error {
+                source = mrc_program_at(marker, rule, "Package") ?? panic("missing standalone marker template")
+                attachment = Val(site.site)
+            }
+            failures: mrc_site_failures(source, registry, rule.name, attachment, Val(site.site))
+            if !failures.is_empty() {
+                unrejected.push("`{marker}` at undeclared site {site.name}: {failures.join("; ")}")
+            }
+            checked += 1
         }
+        if checked == 0 { unrejected.push("`{marker}` exercised no undeclared site") }
     }
     assert_eq(unrejected.join("\n"), "")
 }
@@ -285,9 +356,14 @@ mrc_undeclared_site: fn(rule: TAppliedRule) -> String? {
         marker: mrc_spelling(rule, catalog.argument_menus)
         ^found: String?{None}
         loop site in rule.sites {
-            if !mrc_site_is_source_renderable(site) { skip }
-            source: mrc_program_at(marker, rule, site) ?? skip
-            if mrc_rejected_the_marker(source, registry).is_empty() {
+            // Prefer a whole Jet file to a standalone manifest entry.
+            if site == "Package" && rule.sites.len() > 1 { skip }
+            source: mrc_program_at(marker, rule, site) ?? {
+                failures.push("`{marker}` has no format template for {site}")
+                skip
+            }
+            attachment: if site == "Package" { Val(RuleSite.Package) } else { None }
+            if mrc_site_failures(source, registry, rule.name, attachment, None).is_empty() {
                 found = Val(source)
                 break
             }

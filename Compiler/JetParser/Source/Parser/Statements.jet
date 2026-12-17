@@ -24,7 +24,6 @@ use {
         INTERNAL_TABLE_SUBJECT,
         JumpKind,
         LoopHead,
-        MARKER_TODO,
         MarkedKind,
         Marker,
         MarkerCallArg,
@@ -810,12 +809,25 @@ parser_parse_value_lines: fn(state: ^JetParserState, depth: Int, prepared_value:
     ParsedBlock{span: parser_cover(open.span, close.span), statements: statements, tail: tail}
 }
 
-// Whether the `#` at the cursor opens a marked statement
-// (parser_parse_marked_statement): any marker but a `#Task` form, `#Todo`,
-// a site value and a `#code { … }` value, which start an expression.
+// An expression-only declaration can supply the value itself. A following
+// block, binding or statement instead needs its own application site.
+parser_marker_value_ahead: fn(state: ^JetParserState) -> Bool {
+    if parser_kind_at(^state, 1) != TOKEN_IDENT { return false }
+    token: parser_lookahead(^state, 1)
+    role: parser_marker_role_at(state, parser_value(state, token), token.span.start)
+    if role != .Goal && role != .PathValue { return false }
+    if parser_kind_at(^state, 2) == TOKEN_DOT && parser_kind_at(^state, 3) == TOKEN_IDENT && parser_lookahead(^state, 2).span.start == token.span.end { return false }
+    end: parser_marker_head_end(^state, 0)
+    if end < 0 { return true }
+    next: parser_kind_at(^state, end)
+    next != TOKEN_LBRACE && next != TOKEN_IDENT && next != TOKEN_RETURN && !parser_changeable_name_ahead(^state, end)
+}
+
+// A task form, standalone marker value, site value or code value is not
+// the head of a marked statement.
 parser_marked_statement_ahead: fn(state: ^JetParserState) -> Bool {
     if parser_current_kind(^state) != TOKEN_HASH || parser_task_marker_group_ahead(^state, 0) || parser_task_marker_ahead(^state) { return false }
-    !(parser_kind_at(^state, 1) == TOKEN_IDENT && (parser_value_at(^state, 1) == MARKER_TODO || parser_site_value_ahead(^state) || parser_code_value_ahead(^state)))
+    !(parser_kind_at(^state, 1) == TOKEN_IDENT && (parser_marker_value_ahead(^state) || parser_site_value_ahead(^state) || parser_code_value_ahead(^state)))
 }
 
 parser_parse_statement: fn(state: ^JetParserState) -> StmtNode {
@@ -833,9 +845,6 @@ parser_parse_statement: fn(state: ^JetParserState) -> StmtNode {
         TOKEN_KW_LOOP -> parser_parse_loop_statement(^state)
         TOKEN_RETURN -> parser_parse_return_statement(^state)
         TOKEN_BREAK -> parser_parse_break_statement(^state)
-        // `#Todo`, the one marker allowed only as an expression, and the
-        // `#code { ... }` value a helper ends with start an ordinary
-        // expression statement, not a statement marker.
         TOKEN_HASH -> {
             // `#Task(.Group) { … }` opens a task group; any other `#Task`
             // form is a value.
@@ -3207,15 +3216,6 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
     // The Prelude marker the name reaches, read before the marker is built;
     // a marker the file declares under a Prelude name reaches none.
     hook_at: hash.span.start
-    // Persistence is keyed by module + name, so a local binding
-    // has no stable identity across a reload.
-    if parser_marker_name_is_hook(state, word, hook_at, MarkerHook.Persist) {
-        parser_add_error_code(^state, "E0145", parser_cover(hash.span, name.span), "only module-level state can persist across reloads", "persistence is keyed by module + name; a local has no stable identity across a reload", "move it to module level, or drop `#Persist`")
-        parser_sync_stmt(^state)
-        unit_id_2: parser_node_id(^state)
-        expr_expr_2: ast_add_expr_unit(^state.ast[0], hash.span, unit_id_2)
-        return ast_add_stmt_expr(^state.ast[0], expr_expr_2)
-    }
     // `#Shield { … }` is a bare block.
     if parser_marker_name_is_hook(state, word, hook_at, MarkerHook.Shield) && parser_current_kind(^state) == TOKEN_LPAREN {
         lparen: parser_current(^state)
@@ -3308,6 +3308,13 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
     next_kind: parser_kind_at(^state, decl_offset)
     if (next_kind == TOKEN_IDENT && parser_kind_at(^state, decl_offset + 1) == TOKEN_COLON && parser_kind_at(^state, decl_offset + 2) != TOKEN_KW_LOOP) || parser_changeable_name_ahead(^state, decl_offset) {
         parser_skip_semicolons(^state)
+        if !negated && parser_marker_role_at(state, word, hook_at) == .ModuleStorage {
+            parser_add_error_code(^state, "E0145", marker.span, "only module-level state can persist across reloads", "persistence is keyed by module + name; a local has no stable identity across a reload", "move it to module level, or drop `#{word}`")
+            parser_sync_stmt(^state)
+            unit_id_2: parser_node_id(^state)
+            expr_expr_2: ast_add_expr_unit(^state.ast[0], hash.span, unit_id_2)
+            return ast_add_stmt_expr(^state.ast[0], expr_expr_2)
+        }
         target_start: parser_current(^state).span.start
         statement: parser_parse_binding_statement(^state)
         state.statement_rules.push(AppliedRuleApplication{marker: marker.copy(), target: Val(Span{start: target_start, end: parser_previous_end(state)}), site: Val(RuleSite.Declaration)})

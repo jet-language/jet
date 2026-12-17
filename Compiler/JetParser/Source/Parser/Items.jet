@@ -34,8 +34,6 @@ use {
         InlineVersion,
         Item,
         Marker,
-        MARKER_PERSIST,
-        MARKER_TODO,
         MarkerCallArg,
         MarkerHook,
         Name,
@@ -2307,11 +2305,11 @@ parser_view_owner_names: fn(state: JetParserState, params: [Param]) -> [String] 
 }
 
 // A one-line body is missing when the next token already starts another
-// declaration or closes the enclosing scope (`#Todo` is a value body).
+// declaration or closes the enclosing scope. A marker value is a body.
 parser_function_body_missing: fn(state: ^JetParserState) -> Bool {
     kind: parser_current_kind(^state)
     if kind == TOKEN_HASH {
-        return !(parser_kind_at(^state, 1) == TOKEN_IDENT && parser_value_at(^state, 1) == MARKER_TODO)
+        return !parser_marker_value_ahead(^state)
     }
     kind == TOKEN_KW_FN || kind == TOKEN_KW_PRIV || kind == TOKEN_KW_STRUCT || kind == TOKEN_KW_ENUM || kind == TOKEN_KW_MODULE || kind == TOKEN_KW_IMPL || kind == TOKEN_KW_TRAIT || kind == TOKEN_KW_USE || kind == TOKEN_EOF || kind == TOKEN_RBRACE || kind == TOKEN_SEMI
 }
@@ -3318,17 +3316,20 @@ parser_module_binding_def: fn(tables: ASTTables, statement: StmtNode, start: Spa
 // `jet dev` reload. A local `#Persist` never reaches here and keeps the
 // statement parser's E0145.
 parser_persist_binding_ahead: fn(state: ^JetParserState) -> Bool {
-    parser_current_kind(^state) == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_value_at(^state, 1) == MARKER_PERSIST && (parser_kind_at(^state, 2) == TOKEN_IDENT || parser_changeable_name_ahead(^state, 2))
+    if parser_current_kind(^state) != TOKEN_HASH || parser_kind_at(^state, 1) != TOKEN_IDENT { return false }
+    token: parser_lookahead(^state, 1)
+    if parser_marker_role_at(state, parser_value(state, token), token.span.start) != .ModuleStorage { return false }
+    if parser_changeable_name_ahead(^state, 2) { return true }
+    // Explicit compile-time initializers belong to the constant site, in
+    // either spelling accepted by parser_parse_const.
+    if parser_marked_const_ahead(^state, 2) && (parser_prep_operand_ahead(^state, 4) || parser_prep_verb_ahead(^state, 4, TOKEN_LBRACE)) { return false }
+    parser_kind_at(^state, 2) == TOKEN_IDENT && parser_kind_at(^state, 3) == TOKEN_COLON
 }
 
-// The marker, then one named module binding.
+// File and module bindings share the same marker projection.
 parser_parse_persist_binding: fn(state: ^JetParserState) -> Item? {
-    hash: parser_bump(^state)
-    marker: parser_bump(^state)
-    statement: parser_parse_binding_statement(^state)
-    ^definition: parser_module_binding_def(state.ast[0], statement, hash.span, parser_previous_end(state)) ?? return None
-    definition.is_persist = true
-    definition.persist_span = Val(parser_cover(hash.span, marker.span))
+    modifiers: parser_parse_item_modifiers(^state, true)
+    definition: parser_parse_module_variable(^state, modifiers) ?? return None
     Val(Item.Const{value: definition})
 }
 
@@ -3342,7 +3343,7 @@ parser_parse_module_variable: fn(state: ^JetParserState, modifiers: ParsedItemMo
     definition.is_pub = modifiers.is_pub
     definition.is_package_pub = modifiers.is_package_pub
     loop marker in modifiers.markers {
-        if parser_name_text(state, marker.name) == MARKER_PERSIST {
+        if !marker.negated && parser_marker_role_at(state, parser_name_text(state, marker.name), marker.span.start) == .ModuleStorage {
             definition.is_persist = true
             definition.persist_span = Val(marker.span)
             skip
