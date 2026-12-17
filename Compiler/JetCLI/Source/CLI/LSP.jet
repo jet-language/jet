@@ -15,8 +15,8 @@ use {
     cli_files: core.files
     cli_process: core.process
     cli_sys: core.sys
-    jet_driver.[JetDriverAuthorizedSourceSnapshot, JetDriverCompileMode, JetDriverDocModule, JetDriverKeepGoing, JetDriverSourceDocument, JetDriverToolStageItem, JetDriverVerbOutput, JET_DRIVER_EXIT_USAGE, JET_DRIVER_EXIT_USER_ERROR, jet_driver_compile_keep_going, jet_driver_present_diagnostics, jet_driver_report_problems, jet_driver_runtime_interface_sources]
-    jet_foundation.[CORE_BARE_MARKERS, CORE_BARE_SOURCE_MODULES, CORE_DECLARATIONS_BUILT_DIGESTS, CORE_DECLARATIONS_SYNTAX_FILES, compiler_threads_failed, compiler_threads_joined, interner, Diagnostic, Span, diagnostic_from_registry, diagnostic_headline, sha256_hex]
+    jet_driver.[JetDriverAuthorizedSourceSnapshot, JetDriverCompileMode, JetDriverDocModule, JetDriverGeneratedModule, JetDriverKeepGoing, JetDriverSourceDocument, JetDriverToolStageItem, JetDriverVerbOutput, JET_DRIVER_EXIT_USAGE, JET_DRIVER_EXIT_USER_ERROR, jet_driver_compile_keep_going, jet_driver_lowering_inputs_owned, jet_driver_present_diagnostics, jet_driver_report_problems, jet_driver_runtime_interface_sources]
+    jet_foundation.[CORE_BARE_MARKERS, CORE_BARE_SOURCE_MODULES, CORE_DECLARATIONS_BUILT_DIGESTS, CORE_DECLARATIONS_SYNTAX_FILES, build_options_stock, compiler_threads_failed, compiler_threads_joined, interner, Diagnostic, Span, diagnostic_from_registry, diagnostic_headline, sha256_hex]
     jet_lsp.[LSPChecked, LSPChecker, LSPChoice, LSPDeclaredFile, LSPProducer, LSPServeHook, lsp_serve, lsp_serve_with_hook, lsp_write_log]
     jet_pkg_model.[JET_VERSION, WorkspaceDeclarationCache, pkg_load_organization_gate_policy]
     jet_semindex.[SemDeclared, SemSymbol, semindex_build_symbols, semindex_declared, semindex_imports]
@@ -64,6 +64,7 @@ JetCLILSPChecker: struct {
                         lsp_write_log("internal compiler error checking `{entry}`: {err.message}").drop("standard error is the log; a failed log write has nowhere to go")
                         return LSPChecked{diagnostics: [Diagnostic]{}, modules: [JetDriverDocModule]{}, index: None, symbols: [SemSymbol]{}, producer: producer}
                     }
+                    generated_modules: generated.request.generated_modules.copy()
                     ^result: jet_driver_compile_keep_going(generated.request.move(), JetDriverKeepGoing{skip: [String]{}}) !! {
                         lsp_write_log("internal compiler error checking `{entry}`: {err:Debug}").drop("standard error is the log; a failed log write has nowhere to go")
                         return LSPChecked{diagnostics: [Diagnostic]{}, modules: [JetDriverDocModule]{}, index: None, symbols: [SemSymbol]{}, producer: producer}
@@ -77,12 +78,16 @@ JetCLILSPChecker: struct {
                     if result.doc_modules.len() == 0 {
                         return LSPChecked{diagnostics: diagnostics, modules: [JetDriverDocModule]{}, index: None, symbols: [SemSymbol]{}, producer: producer, reports: reports}
                     }
+                    ^choices: jet_cli_lsp_choices(result.doc_modules)
+                    if result.complete && result.internal_problem == None && jet_cli_errors(diagnostics).is_empty() {
+                        jet_cli_lsp_inline_choices(snapshot, generated_modules, result.doc_modules, ^choices)
+                    }
                     index: jet_cli_checked_semindex(result)
                     symbols: semindex_build_symbols(index, result.doc_modules, name_ledger: result.doc_name_ledger)
                     ^declared: [SemDeclared]{}
                     ^declared_files: [LSPDeclaredFile]{}
                     jet_cli_lsp_declared(entry, result.doc_modules, ^declared, ^declared_files)
-                    return LSPChecked{diagnostics: diagnostics, modules: result.doc_modules.copy(), name_ledger: result.doc_name_ledger.copy(), index: Val(index), symbols: symbols, producer: producer, choices: jet_cli_lsp_choices(result.doc_modules), reports: reports, declared: declared, declared_files: declared_files, markers_file: jet_cli_lsp_markers_file(entry), marker_sources: jet_cli_lsp_marker_sources(entry), interner: result.doc_interner.copy() ?? interner()}
+                    return LSPChecked{diagnostics: diagnostics, modules: result.doc_modules.copy(), name_ledger: result.doc_name_ledger.copy(), index: Val(index), symbols: symbols, producer: producer, choices: choices.move(), reports: reports, declared: declared, declared_files: declared_files, markers_file: jet_cli_lsp_markers_file(entry), marker_sources: jet_cli_lsp_marker_sources(entry), interner: result.doc_interner.copy() ?? interner()}
                 }
             }
         }
@@ -502,11 +507,41 @@ jet_cli_lsp_marker_module: fn(module_name: String) -> Bool {
     false
 }
 
-// The automatic choices the checked modules record, by module and line, as
-// `jet inspect choices` finds them. Inlining and ID layout are the optimizer's
-// choices, which a check does not make; live-read filters lowered to
-// `__filter_sql_*` and row policies lowered to `__guard_plan` are included
-// alongside storage form, placement, exposure, rights and context.
+// A Doc projection has checked bodies but no lowering inputs. Only the
+// semantic request for a clean program pays for an optimizer preview, never
+// diagnostics. Reuse the open buffers and generated sources without running
+// `build: fn` again. This is the stock build, not a particular build plan.
+jet_cli_lsp_inline_choices: fn(snapshot: JetDriverAuthorizedSourceSnapshot, generated: ^^[JetDriverGeneratedModule], modules: [JetDriverDocModule], out: ^[LSPChoice]) {
+    ^has_run: false
+    loop module_ref in modules {
+        loop function in module_ref.functions {
+            if function.kind == .TopLevel && function.name == "run" { has_run = true }
+        }
+    }
+    if !has_run { return }
+    if jet_cli_prepare_request(snapshot, false, None, JetDriverCompileMode.Program) == .Prepared(prepared, _) {
+        ^request: prepared.move()
+        request.generated_modules = generated.move()
+        threads: request.compiler_threads.copy()
+        profile: request.profile.copy()
+        front: jet_driver_lowering_inputs_owned(request, None) !! {
+            lsp_write_log("could not inspect inlining: {err.message}").drop("a failed log write has nowhere to go")
+            return
+        }
+        if !front.compile.complete || front.compile.internal_problem != None { return }
+        inputs: front.inputs.move() ?? return
+        if inputs.entry_key == None { return }
+        decisions: jet_cli_decisions(inputs, build_options_stock("build"), threads, profile, front.compile.harden, false)
+        if !decisions.unbuilt.is_empty() { return }
+        ^rows: [JetCLIChoice]{}
+        jet_cli_inline_choices(decisions.report.inlines, ^rows)
+        loop row in rows {
+            out.push(LSPChoice{module_path: row.file.copy(), line: row.line, kind: row.kind.copy(), choice: "{row.choice} (stock build)"})
+        }
+    }
+}
+
+// The choices available even for libraries and incomplete programs.
 jet_cli_lsp_choices: fn(modules: [JetDriverDocModule]) -> [LSPChoice] {
     ^out: [LSPChoice]{}
     loop module_ref in modules {

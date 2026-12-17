@@ -4802,21 +4802,20 @@ ir_static_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, owner:
         if path == "core.data.plot" && member == "column" {
             return ir_fail_slot(^b, span, "Prelude static call core.data.plot.column")
         }
-        if rooted && path == "JetAtomic" && member == "new" {
-            return ir_atomic_new(^m, p, ^b, ty, args, span)
-        }
-        if rooted && path == "JetAtomicWord" && member == "new" {
+        // These rooted BuiltinStatic routes are constructors. Sema has
+        // resolved their names; the checked result selects the wrapper.
+        if rooted && path == "JetAtomicWord" {
             return ir_atomic_word_new(^m, p, ^b, ty, args, span)
         }
-        // `Atomic.try_new` takes the same frame word as `Atomic.new` and
-        // allocates nothing, so it is always Ok.
-        if rooted && path == "JetAtomic" && member == "try_new" {
+        if rooted && path == "JetAtomic" {
+            // Frame storage cannot fail to allocate, so the fallible
+            // constructor always yields Ok.
             if ir_type_view(m, p, ir_untag(m, p, ty)) == .Result(ok_ty, _) {
                 atomic: ir_atomic_new(^m, p, ^b, ok_ty, args, span)
                 if ir_failed(b) { return -1 }
                 return ir_result_box(^m, p, ^b, ty, true, atomic)
             }
-            return ir_fail_slot(^b, span, "Atomic.try_new of {ir_type_name(m, p, ty)}")
+            return ir_atomic_new(^m, p, ^b, ty, args, span)
         }
         ^symbol: "{path}.{member}"
         if rooted && path == "JetAuthority" {
