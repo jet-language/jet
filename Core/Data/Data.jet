@@ -1913,14 +1913,34 @@ priv __stream_remaining: fn<T>(stream: DataStream<T>) -> Int {
 // `KeyedStream.window(width, watermark: lateness, late: .Drop)` groups the keyed events
 // into tumbling windows. The watermark is the largest event time seen minus
 // the allowed lateness and never moves back; an event older than the
-// watermark is late and `.Drop` discards it. After each event every pending
+// watermark is late. Discard it or route its original value to the side
+// output, never both the output and a window. After each event every pending
 // window whose end is at or before the watermark is emitted, ordered by the
 // order its key was first seen, then by start; the windows still pending at
 // the end of the input are emitted in the same order.
 
-#Equatable
-LateEventDisposition: enum {
+priv __SendableCallback: struct {
+    crossing: String{""},
+
+    impl Marker {
+        sites: [.Function, .Method],
+    }
+}
+
+// Keep the callback behind the checked constructor: the sendability check
+// runs on a moved function argument, not on a surrounding enum payload.
+LateEventSink: struct<T> {
+    priv call: fn(T),
+}
+
+LateEventDisposition: enum<T> {
     Drop,
+    SideOutput(LateEventSink<T>),
+}
+
+#__SendableCallback
+side_output: fn<T>(callback: ^^fn(T)) -> LateEventDisposition<T> {
+    LateEventDisposition.SideOutput(LateEventSink<T>{call: callback.move()})
 }
 
 StreamEvent: struct<T> {
@@ -1941,6 +1961,7 @@ StreamEventTime: struct<T> {
     /// _f: key_stream
     /// true // => true
     /// ```
+    #__SendableCallback
     key_by: fn<K: Equatable>(^^self, key: ^^fn(T) -> K) -> KeyedStream<K, T> {
         KeyedStream<K, T>{events: stream_keyed<K, T>(self.events.move(), key)}
     }
@@ -1962,7 +1983,7 @@ KeyedStream: struct<K: Equatable, T> {
     /// _f: count_windows
     /// true // => true
     /// ```
-    window: fn(^^self, width: time.Duration, /, *, watermark: time.Duration, late: LateEventDisposition{.Drop}) -> Stream<Window<K, T>> {
+    window: fn(^^self, width: time.Duration, /, *, watermark: time.Duration, late: ^^LateEventDisposition<T>{.Drop}) -> Stream<Window<K, T>> {
         width_ns: width.ns
         lateness_ns: watermark.ns
         if width_ns <= 0 { panic("stream window duration must be positive, got {width_ns}ns") }
@@ -1976,14 +1997,15 @@ KeyedStream: struct<K: Equatable, T> {
         stream: self.events.move()
         loop keyed in stream {
             event_ns: stream_event_ns(keyed.event.event_time)
-            // `.Drop` is the one late-event disposition: a late event joins no window.
-            was_late: has_mark && event_ns < mark && late == LateEventDisposition.Drop
+            was_late: has_mark && event_ns < mark
             candidate: event_ns - lateness_ns
             if !has_mark || candidate > mark {
                 mark = candidate
                 has_mark = true
             }
-            if !was_late {
+            if was_late {
+                if late == .SideOutput(sink) { sink.call(keyed.event.value) }
+            } else {
                 ^key_index: keys.len()
                 loop (index, known) in keys {
                     if known == keyed.key {

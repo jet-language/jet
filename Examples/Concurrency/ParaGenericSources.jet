@@ -8,6 +8,33 @@ sum_view: fn(view: View<Int>) -> Int {
         .fold(fn() { 0 }, fn(acc: Int, x: Int) { acc + x }, fn(a: Int, b: Int) { a + b })
 }
 
+Counter: struct {
+    n: Int,
+}
+
+chunked: fn(view: View<Int>) {
+    hits: view.lazy().para(limit: 2)
+        .map(fn(x: Int) { x + 1 })
+        .positions(fn(x: Int) { x % 64 == 1 })
+        .to_list()
+    print("positions: {hits}")
+
+    seeds: Shared.new(Counter{n: 0})
+    merges: Shared.new(Counter{n: 0})
+    sum: view.lazy().para(limit: 2).reverse().fold(
+        fn() {
+            seeds.n += 1
+            0
+        },
+        fn(acc: Int, x: Int) { acc + x },
+        fn(a: Int, b: Int) {
+            merges.n += 1
+            a + b
+        },
+    )
+    print("chunked fold: {sum} seeds={seeds.n} merges={merges.n}")
+}
+
 run: fn() {
     list: [1, 2, 3, 4, 5, 6]
     mapped: list.para(limit: 2).map(fn(x: Int) { x * 10 })
@@ -24,4 +51,12 @@ run: fn() {
     print("fused: {fused}")
 
     print("view fold: {sum_view(list)}")
+
+    reversed: fixed.para(limit: 2).reverse()
+    print("reverse: {reversed}")
+    pairs: reversed.lazy().para(limit: 2).zip(fixed).to_list()
+    loop pair in pairs { print("zip: {pair.a} {pair.b}") }
+
+    many: [loop i in 0..<130 { i }]
+    chunked(many)
 }

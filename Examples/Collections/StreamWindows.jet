@@ -1,8 +1,7 @@
 // Event-time tumbling windows over a pull `Stream<T>`:
 // `with_event_time` stamps each element, `key_by` partitions by key, and
-// `window(width, watermark:, late: .Drop)` advances the watermark and drops
-// late events while emitting closed windows deterministically across tiers.
-use core.data
+// `window` either drops late events or sends their bare values to a callback.
+use data: core.data
 
 Event: struct {
     key: String,
@@ -29,4 +28,16 @@ run: fn() {
         loop ev in w.events { sum += ev.value.amount }
         print("{w.key}: count={w.events.len()} sum={sum}")
     }
+
+    routed: source()
+        .with_event_time(fn(e: Event) { e.at })
+        .key_by(fn(e: Event) { e.key.copy() })
+        .window(10s, watermark: 2s, late: data.side_output<Event>(fn(e: Event) {
+            print("late: {e.key} at {e.at} amount={e.amount}")
+        }))
+    ^accepted: 0
+    loop w in routed {
+        loop ev in w.events { accepted += ev.value.amount }
+    }
+    print("window total: {accepted}")
 }
