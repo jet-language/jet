@@ -1742,8 +1742,7 @@ ir_iterator_source: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, value: Int, cu
             member: ir_member_of_row(^m, p, cursor_row, field) ?? return ir_fail_slot(^b, span, "missing positional cursor field {field}")
             if member.boxed || m.types[member.ty].size != 8 { return ir_fail_slot(^b, span, "non-word positional cursor field {field}") }
             word: if field == "emitted" {
-                distance: ir_word_const(^m, ^b, member.offset)
-                ir_word_op(p, ^m, ^b, IROp.Add, boxed, distance)
+                ir_address_at(^m, ^b, boxed, member.offset)
             } else { ir_load_word(p, ^m, ^b, boxed, member.offset) }
             ir_emit(^b.f, IROp.Store, -1, adapter, 32 + index * 8, word, b.line)
         }
@@ -1885,15 +1884,17 @@ ir_iterator_next_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, cursor_ty: 
     _: ir_emit(^a.f, IROp.Return, -1, done, -1, -1, a.line)
 }
 
-// lazy.iterator_release(payload): drops the Iterator value an Iter's source
-// holds and frees its box, once, when the Iter is dropped (IterSources.jet
-// release16).
+// lazy.iterator_release(payload): the source owns the cursor, so retire it
+// as at scope end (Close before drop), then free its box once.
 ir_iterator_release_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, cursor_ty: TypeID, span: Span) {
     pointer_row: ir_pointer_row(^m)
     cursor_row: ir_value_type(^m, p, cursor_ty) ?? return ir_fail(^a, span, "type {ir_type_name(m, p, cursor_ty)}")
     aggregate: m.types[cursor_row].kind == .Aggregate
     payload: ir_new_slot(^a, if aggregate { cursor_row } else { pointer_row }, IRSlotKind.Param, ir_intern_name(^m, "payload"))
     value: if aggregate { payload } else { ir_load_at(m, ^a, payload, 0, cursor_row) }
+    glue: ir_close_glue(^m, p, ^a, cursor_row, false, span)
+    if ir_failed(a) { return }
+    if glue >= 0 { ir_close_call(^a, glue, value) }
     if ir_has_drop(m, a, value) { ir_emit(^a.f, IROp.Drop, -1, value, -1, -1, a.line) }
     bytes: ir_word_const(^m, ^a, ir_align8(m.types[cursor_row].size))
     ir_free(p, ^m, ^a, payload, bytes)

@@ -24,20 +24,33 @@ checked: fn(name: String, xs: [Reading]) -> Iter<Reading> {
     })
 }
 
-// A non-fused `Iter<String>`: `zip` does not fuse its left source after the
-// right side ends, so re-pulling after the first `None` pulls `after` from the
-// underlying source (logging every pull, including the `None` boundary and any
-// post-`None` pull).
-non_fused: fn(name: String, before: [String], after: [String]) -> Iter<String> {
-    ^all: before.copy()
-    all.push("<none>")
-    loop extra in after { all.push(extra.copy()) }
-    ^gates: [Int]{}
-    loop _ in 0..<before.len() { gates.push(1) }
-    all.lazy().map(fn(x: String) {
-        if x == "<none>" { print("  pull {name} -> None") } else { print("  pull {name} -> Val({x})") }
-        x
-    }).zip_short(gates.lazy()).map(fn(pair: {a: String, b: Int}) { pair.a })
+// Unlike zip, this cursor really can return another item after None.
+// Each optional entry describes exactly one pull, including the boundary.
+Probe: struct {
+    name: String,
+    pulls: Iter<String?>,
+
+    impl Iterator {
+        Item: String,
+        next: fn(^self) -> String? {
+            result: self.pulls.next() ?? return None
+            if result == .Val(item) {
+                print("  pull {self.name} -> Val({item})")
+            } else {
+                print("  pull {self.name} -> None")
+            }
+            result
+        }
+    }
+}
+
+non_fused: fn(name: String, pulls: [String?]) -> Probe {
+    Probe{name: name.copy(), pulls: pulls.lazy()}
+}
+
+// Pull the cursor as a single child, without collecting its output.
+source: fn(name: String, pulls: [String?]) -> Iter<String> {
+    [non_fused(name, pulls)].lazy().flatten()
 }
 
 show: fn(label: String, items: ^^Stream<String>) {
@@ -56,18 +69,16 @@ run: fn() {
     show("empty first, shortest", iter.interleave(traced("a", [String]{}), traced("b", ["b1", "b2"]), end: .Shortest))
     show("empty second, shortest", iter.interleave(traced("a", ["a1", "a2"]), traced("b", [String]{}), end: .Shortest))
 
-    // Non-fused source: a direct re-pull after `None` still pulls `p-after`
-    // from the underlying source, proving it is not fused; `interleave` stops
-    // pulling a spent source after its first `None` under both `.Longest` and
-    // `.Shortest`.
+    // The raw cursor resumes after None. In the interleaved streams the
+    // first None ends that input, so neither policy pulls its later value.
     print("non-fused direct probe:")
-    ^probe: non_fused("p", ["p1"], ["p-after"])
+    ^probe: non_fused("p", [Val("p1"), None, Val("p-after")])
     _: probe.next()
     _: probe.next()
     _: probe.next()
-    show("non-fused second, longest", iter.interleave(traced("a", ["a1", "a2", "a3"]), non_fused("b", ["b1"], ["b-after"])))
-    show("non-fused second, shortest", iter.interleave(traced("a", ["a1", "a2", "a3"]), non_fused("b", ["b1"], ["b-after"]), end: .Shortest))
-    show("non-fused empty first, longest", iter.interleave(non_fused("a", [String]{}, ["a-after"]), traced("b", ["b1", "b2"])))
+    show("non-fused second, longest", iter.interleave(traced("a", ["a1", "a2", "a3"]), source("b", [Val("b1"), None, Val("b-after")])))
+    show("non-fused second, shortest", iter.interleave(traced("a", ["a1", "a2", "a3"]), source("b", [Val("b1"), None, Val("b-after")]), end: .Shortest))
+    show("non-fused empty first, longest", iter.interleave(source("a", [None, Val("a-after")]), traced("b", ["b1", "b2"])))
 
     // A stopping consumer stops the pulls: nothing after the third item.
     print("take 3:")

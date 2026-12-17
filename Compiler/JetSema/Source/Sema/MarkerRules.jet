@@ -1197,7 +1197,7 @@ priv sema_marker_rules_check_menu_element: fn(ast_names: NameTable, tables: ASTT
     true
 }
 
-sema_marker_rules_validate_argument_signature: fn(type_delta: ^[InternerDelta], tables: ASTTables, marker: Marker, signature: TAppliedRuleSignature, expected_types: [TypeID], variadic_expected_type: TypeID, declared: Bool, owns_menu: Bool, registry: SemaScopeMembersMarkerRegistry, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, values: [SemaComptimeItemValue], facts: ^[SemaMarkerRuleArgumentFact], comptime_sources: ^[SemaComptimeItemSource], comptime_requests: ^[SemaComptimeRequest]) -> Bool {
+sema_marker_rules_validate_argument_signature: fn(type_delta: ^[InternerDelta], tables: ASTTables, marker: Marker, signature: TAppliedRuleSignature, expected_types: [TypeID], variadic_expected_type: TypeID, declared: Bool, owns_menu: Bool, registry: SemaScopeMembersMarkerRegistry, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, values: [SemaComptimeItemValue], facts: ^[SemaMarkerRuleArgumentFact], comptime_sources: ^[SemaComptimeItemSource], comptime_requests: ^[SemaComptimeRequest], static_site: Bool{false}) -> Bool {
     bindings: sema_marker_rules_marker_signature_bindings(program.registration_graph.interner.names, tables, check.tables_own, marker, signature, Val(registry.format_names)) ?? {
         failure: if sema_marker_is_hook(marker, MarkerHook.Rename) { sema_marker_rules_rename_error(program.registration_graph.interner.names, marker, signature, registry.format_names) } else { sema_marker_rules_signature_error(program.registration_graph.interner.names, marker, signature, declared) }
         check.diagnostics.push(failure)
@@ -1283,8 +1283,12 @@ sema_marker_rules_validate_argument_signature: fn(type_delta: ^[InternerDelta], 
                 binding.parameter_index == .Val(index) -> sema_marker_rules_observe_argument(^type_delta, tables, marker, binding.source_index, if index < expected_types.len() { expected_types[index] } else { type_none() }, capture_constant, argument, program, environment, ^check, values)
                 else -> sema_marker_rules_observe_argument(^type_delta, tables, marker, binding.source_index, variadic_expected_type, capture_constant, argument, program, environment, ^check, values)
             }
-            if declared && observed.diagnostics.len() > 0 { had_declared_expression_error = true }
-            loop diagnostic in observed.diagnostics { check.diagnostics.push(diagnostic) }
+            // A failed static argument probe belongs to the marker signature,
+            // not to a second, standalone expression diagnostic.
+            if !static_site || observed.checked {
+                if declared && !static_site && observed.diagnostics.len() > 0 { had_declared_expression_error = true }
+                loop diagnostic in observed.diagnostics { check.diagnostics.push(diagnostic) }
+            }
             if observed.comptime_source == .Val(source) {
                 sema_marker_rules_append_comptime_source(^comptime_sources, source)
             }
@@ -1349,24 +1353,34 @@ sema_marker_rules_observed_core: fn(observed: Type?, head: String) -> Bool {
     type_identity_equal(written, Type.Named{name: head.copy()})
 }
 
-// A builtin marker binds its arguments against its registered rule signature,
+// A marker binds its arguments against its registered or declared signature,
 // each argument checked in the scope of the site that carries it (E0930). The
 // sites: a local binding, a marked statement or block
 // (sema_marker_rules_check_statement_facts), a `#Context` block
 // (sema_marker_rules_check_context_fact), a function or method, and the
 // static-product sites (sema_marker_rules_check_static_sites). True when the
 // arguments bind or no registered rule governs the marker.
-sema_marker_rules_check_rule_signature: fn(type_delta: ^[InternerDelta], tables: ASTTables, marker: Marker, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
-    if marker.declaration_module != None { return true }
+sema_marker_rules_check_rule_signature: fn(type_delta: ^[InternerDelta], tables: ASTTables, marker: Marker, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, static_site: Bool{false}) -> Bool {
     graph: program.registration_graph
     if graph.marker_catalog == .Val(registry) {
-        rule_index: sema_marker_rules_builtin_index(program.registration_graph.interner.names, registry, marker) ?? return true
-        expected_types: ([loop _ in registry.applied_rules[rule_index].signature.params { Type?{None} }])
+        builtin: sema_marker_rules_builtin_index(graph.interner.names, registry, marker)
         ^facts: [SemaMarkerRuleArgumentFact]{}
         ^sources: [SemaComptimeItemSource]{}
         ^requests: [SemaComptimeRequest]{}
-        expected_types_id: [loop each_type in expected_types { if each_type == .Val(written) { types_intern_syntax(program.registration_graph.interner, ^type_delta, written) } else { type_none() } }]
-        return sema_marker_rules_validate_argument_signature(^type_delta, tables, marker, registry.applied_rules[rule_index].signature, expected_types_id, type_none(), false, registry.applied_rules[rule_index].owns_menu, registry, program, environment, ^check, [SemaComptimeItemValue]{}, ^facts, ^sources, ^requests)
+        if builtin == .Val(index) {
+            rule: registry.applied_rules[index]
+            expected_types: [loop _ in rule.signature.params { type_none() }]
+            return sema_marker_rules_validate_argument_signature(^type_delta, tables, marker, rule.signature, expected_types, type_none(), false, rule.owns_menu, registry, program, environment, ^check, [SemaComptimeItemValue]{}, ^facts, ^sources, ^requests)
+        }
+        // File and function-type facts have no later item/body argument pass.
+        // Resolve the declaration, not just the spelling in the builtin catalog.
+        if static_site {
+            resolved: sema_marker_module_resolve_application(graph, environment.module_identity, marker)
+            declaration: resolved.declaration ?? return true
+            if declaration.group != None { return true }
+            declared: sema_marker_rules_declared_signature(graph.interner, ^type_delta, graph.interner.names, declaration.params)
+            return sema_marker_rules_validate_argument_signature(^type_delta, tables, marker, declared.signature, declared.expected_types, declared.variadic_expected_type, true, false, registry, program, environment, ^check, [SemaComptimeItemValue]{}, ^facts, ^sources, ^requests, static_site: true)
+        }
     }
     true
 }
@@ -1685,7 +1699,7 @@ sema_marker_rules_check_static_sites: fn(type_delta: ^[InternerDelta], tables: A
     loop index in 0..<graph.modules[module_index].program.rule_facts.len() {
         site: graph.modules[module_index].program.rule_facts[index].site ?? skip
         if site != RuleSite.File && site != RuleSite.FunctionType { skip }
-        ^_: sema_marker_rules_check_rule_signature(^type_delta, tables, graph.modules[module_index].program.rule_facts[index].marker, program, environment, ^check)
+        ^_: sema_marker_rules_check_rule_signature(^type_delta, tables, graph.modules[module_index].program.rule_facts[index].marker, program, environment, ^check, static_site: true)
     }
     loop item_index in 0..<graph.modules[module_index].program.items.len() {
         sema_marker_rules_check_static_item(^type_delta, tables, graph.modules[module_index].program.items[item_index], program, environment, ^check)
@@ -2487,7 +2501,8 @@ sema_marker_rules_user_site_error: fn(ast_names: NameTable, tables: ASTTables, r
 sema_marker_rules_validate_user_sites: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, registry: SemaScopeMembersMarkerRegistry, program: Program, diagnostics: ^[Diagnostic]) {
     loop application in sema_marker_rules_applications(ast_names, program) {
         if sema_marker_rules_builtin_index(ast_names, registry, application.marker) != None { skip }
-        if sema_marker_rules_user_argument_error(type_table, ^type_delta, ast_names, program.tables, registry, application.marker) == .Val(error) {
+        static_site: application.site == Val(RuleSite.File) || application.site == Val(RuleSite.FunctionType)
+        if sema_marker_rules_user_argument_error(type_table, ^type_delta, ast_names, program.tables, registry, application.marker, static_site) == .Val(error) {
             diagnostics.push(error)
         }
         site: application.site ?? skip
@@ -2500,13 +2515,16 @@ sema_marker_rules_validate_user_sites: fn(type_table: Interner, type_delta: ^[In
 // literal argument fails only when its own type contradicts the parameter's
 // declared type; names and calls stay open for ordinary inference. A group
 // takes no parameters, so any parentheses after its name are E0930.
-sema_marker_rules_user_argument_error: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, registry: SemaScopeMembersMarkerRegistry, marker: Marker) -> Diagnostic? {
+sema_marker_rules_user_argument_error: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, registry: SemaScopeMembersMarkerRegistry, marker: Marker, static_site: Bool) -> Diagnostic? {
     user_index: sema_marker_rules_user_rule_index(ast_names, registry, marker) ?? return None
     rule: registry.marker_rules[user_index]
     if rule.group {
         if marker.args.len() == 0 && marker.span.end <= marker.name_span.end { return None }
         return Val(sema_error("E0930", Span{start: marker.name_span.start, end: marker.span.end}, "`#{ast_name_text(ast_names, marker.name)}` is a marker group and takes no arguments", "a group names a fixed stack of markers; it has no parameters for arguments to bind", "write `#{ast_name_text(ast_names, marker.name)}` without parentheses"))
     }
+    // Static sites bind and check the entire signature once in module scope,
+    // where names and calls can be checked alongside literal arguments.
+    if static_site { return None }
     declared: sema_marker_rules_declared_signature(type_table, ^type_delta, ast_names, rule.params)
     bindings: sema_marker_rules_marker_signature_bindings(ast_names, tables, tables, marker, declared.signature, Val(registry.format_names)) ?? return Val(sema_marker_rules_signature_error(ast_names, marker, declared.signature, true))
     loop binding in bindings {
