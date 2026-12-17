@@ -106,6 +106,24 @@ suspended near a deadline, after a crash, or for a release:
   shells (embedded shells leak FDs and deadlock siblings), never wrap read-only
   `jet check` or file sweeps in the build lock, and never overwrite a running
   lock script in-place (always replace via atomic `mv`).
+- **Pre-build & fast-iteration gates (durable anti-bottleneck rules).**
+  1. *Targeted package pre-check before full rebuild:* Before launching any full
+     `jet build Compiler/JetCLI` rebuild, run `jet check --keep-going` on the
+     modified packages first (15–30 s) and clear every compile error so full
+     builds never burn 4–8 minutes discovering 1-line typos or dependency
+     cycles.
+  2. *Pre-build criterion audit:* Before building a closeout candidate for a
+     card, run a read-only adversarial code audit against the exact Tower
+     criterion text so source-visible gaps (leftover hardcoded names, unmigrated
+     rows, missing web-execution assertions) are fixed *before* the build and
+     proof sweep instead of bouncing afterward.
+  3. *Reuse packed runtime on frontend-only rebuilds & sweep whole workspaces:*
+     When a bootstrap or compiler iteration touches only frontend packages (no
+     edits under `JetRuntime/`, `Core/`, `JetIR/`, `JetBackend/`, `JetWeb/`, or
+     `JetWasm/`), reuse the existing packed runtime directory and only rebuild
+     `jet-bare` + re-embed (cutting rebuild wall clock in half). Always sweep
+     the entire affected workspace with `--keep-going` to collect all remaining
+     errors in one pass rather than iterating one package at a time.
 - Never call an unrun runtime, tier, diagnostic, snapshot, or golden criterion
   green.
 
