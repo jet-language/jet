@@ -193,10 +193,39 @@ SemaCoreDemandRows: struct {
     keys: NameTable,
     modules: [Int],
     checked: [Bool],
+    // Deferred Core body keys indexed by run-wide SymbolID.id and DeclID row
+    // (`sema_core_demand_ensure_id_index`) so parallel module demand workers
+    // filter non-Core calls in O(1) without String allocations or serial hashing.
+    deferred_symbols: [U32:Int]{[U32:Int]{}},
+    deferred_decls: [Int:Int]{[Int:Int]{}},
+    indexed_count: Int{0},
 }
 
 sema_core_demand_rows_new: fn() -> SemaCoreDemandRows {
     SemaCoreDemandRows{keys: name_table_sized(256), modules: [Int]{-1}, checked: [Bool]{false}}
+}
+
+// Populates `rows.deferred_symbols` and `rows.deferred_decls` for any deferred
+// Core body rows added since the last build.
+sema_core_demand_ensure_id_index: fn(rows: ^SemaCoreDemandRows, decls: DeclTable, symbols: SymbolTable) {
+    total: rows.modules.len()
+    if total <= 1 || rows.indexed_count >= total { return }
+    start: if rows.indexed_count < 1 { 1 } else { rows.indexed_count }
+    loop row in start..<total {
+        key: rows.keys.texts[row]
+        if symbol_find(symbols, key) == .Val(sid) && !symbol_is_local(sid) {
+            if rows.deferred_symbols.get(sid.id) == None {
+                rows.deferred_symbols[sid.id] = row
+            }
+        }
+        if decl_table_find(decls, symbols, key) == .Val(did) {
+            drow: decl_id_index(did)
+            if rows.deferred_decls.get(drow) == None {
+                rows.deferred_decls[drow] = row
+            }
+        }
+    }
+    rows.indexed_count = total
 }
 
 // Whether any body waits for demand.
@@ -1006,6 +1035,7 @@ sema_check_registered_locate_diagnostics: fn(environment: SemaScopeEnvironment, 
 sema_core_demand_named: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, modules: [SemaGraphModuleResult], read_functions: ^[Int], read_facts: ^[Int], names: ^SemaCoreDemandNames, wave: ^NameTable, affected: ^[Int], host_hooks: SemaRegistrationHostHooks, threads: CompilerThreads) {
     loop read_functions.len() < modules.len() { read_functions.push(0) }
     loop read_facts.len() < modules.len() { read_facts.push(0) }
+    sema_core_demand_ensure_id_index(^graph.core_demand, graph.decls, graph.symbols)
     loop {
         if names.keys.len() > 0 || names.values.len() > 0 || names.full.len() > 0 {
             // A key named where a stand-in will not do is marked before any
@@ -1025,20 +1055,17 @@ sema_core_demand_named: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistratio
                 compiler_transfer_rows<String>(^names.keys, ^callees[part_index])
             }
         }
-        ^parts: sema_core_demand_read(modules, read_functions, threads)
+        ^parts: sema_core_demand_read(graph, modules, read_functions, read_facts, threads)
         loop part_index in 0..<parts.len() {
             first: parts[part_index].first
-            loop at in 0..<parts[part_index].from.len() {
+            loop at in 0..<parts[part_index].function_ends.len() {
                 module_index: first + at
-                sema_core_demand_apply_in_graph(^parts[part_index].reads, if at == 0 { 0 } else { parts[part_index].ends[at - 1] }, parts[part_index].ends[at], graph, ^names)
-                read_functions[module_index] = parts[part_index].from[at] + parts[part_index].counts[at]
-                loop position in read_facts[module_index]..<modules[module_index].call_facts.len() {
-                    if modules[module_index].call_facts[position].callee == .Val(callee) {
-                        sema_core_demand_symbol_key(graph.symbols, callee, ^names)
-                    }
-                }
-                read_facts[module_index] = modules[module_index].call_facts.len()
+                read_functions[module_index] = parts[part_index].function_ends[at]
+                read_facts[module_index] = parts[part_index].fact_ends[at]
             }
+            compiler_transfer_rows<String>(^names.values, ^parts[part_index].values)
+            compiler_transfer_rows<String>(^names.full, ^parts[part_index].full)
+            compiler_transfer_rows<String>(^names.keys, ^parts[part_index].keys)
         }
         if names.keys.len() == 0 && names.values.len() == 0 && names.full.len() == 0 {
             return
@@ -1046,20 +1073,20 @@ sema_core_demand_named: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistratio
     }
 }
 
-// The fewest body nodes a demand read gives a thread: walking a body costs
-// about as much per node as starting a thread costs per few thousand.
-SEMA_CORE_DEMAND_READ_NODES_PER_THREAD: 32768
+// The fewest body nodes + call facts a demand read gives a thread.
+SEMA_CORE_DEMAND_READ_NODES_PER_THREAD: 16384
 
-// One thread's demand read: the modules `first..<last`, each module's
-// first unread function (`from`) and how many it read (`counts`), and the
-// names the functions hold in walk order (`reads`), each module's ending
-// at `ends`.
+// One thread's resolved demand read: the modules `first..<last`, each module's
+// new read cursors (`function_ends`, `fact_ends`), and the already-filtered
+// deferred Core keys (`keys`) plus stand-in-ineligible keys (`full`, `values`)
+// in exact module, function, and call-fact walk order.
 SemaCoreDemandPart: struct {
     first: Int,
-    from: [Int],
-    counts: [Int],
-    reads: SemaCoreDemandReads,
-    ends: [Int],
+    function_ends: [Int],
+    fact_ends: [Int],
+    keys: [String],
+    full: [String],
+    values: [String],
 }
 
 // The names read bodies hold, in walk order (sema_core_demand_body_reads),
@@ -1090,61 +1117,143 @@ sema_core_demand_reads_new: fn() -> SemaCoreDemandReads {
     SemaCoreDemandReads{names: [SemaCoreDemandRead]{}, decls: [Int:Bool]{}, symbols: [U32:Bool]{}}
 }
 
-// Reads the functions of `modules` from `read_functions` on, in consecutive
-// module parts, one per admitted thread, weighed by their body nodes. Every
-// thread reads the modules in place. Returns the parts in module order,
-// every module in one.
-sema_core_demand_read: fn(modules: [SemaGraphModuleResult], read_functions: [Int], threads: CompilerThreads) -> [SemaCoreDemandPart] {
+// Reads and resolves unread functions and call-site facts of `modules` in
+// consecutive module parts, one per admitted thread, weighed by unread body
+// nodes and call facts. Every thread reads `graph` and `modules` in place.
+// Returns the parts in module order.
+sema_core_demand_read: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], read_functions: [Int], read_facts: [Int], threads: CompilerThreads) -> [SemaCoreDemandPart] {
     ^weights: [Int]{}
     ^work: 0
     loop module_index in 0..<modules.len() {
-        ^nodes: 0
+        ^weight: 0
         loop position in read_functions[module_index]..<modules[module_index].functions.len() {
-            nodes += modules[module_index].functions[position].tree.nodes.len()
+            weight += modules[module_index].functions[position].tree.nodes.len()
         }
-        weights.push(nodes)
-        work += nodes
+        unread_facts: modules[module_index].call_facts.len() - read_facts[module_index]
+        if unread_facts > 0 { weight += unread_facts }
+        weights.push(weight)
+        work += weight
     }
+    if work == 0 { return [SemaCoreDemandPart]{} }
     workers: compiler_threads_admit(threads, modules.len(), work, SEMA_CORE_DEMAND_READ_NODES_PER_THREAD, 0, 0)
     if workers <= 1 {
-        return [SemaCoreDemandPart]{sema_core_demand_read_part(modules, read_functions, 0, modules.len())}
+        return [SemaCoreDemandPart]{sema_core_demand_read_part(graph, modules, read_functions, read_facts, 0, modules.len())}
     }
-    sema_core_demand_read_parts(modules, read_functions, compiler_threads_partition(weights, workers), 0)
+    sema_core_demand_read_parts(graph, modules, read_functions, read_facts, compiler_threads_partition(weights, workers), 0)
 }
 
 // Reads parts `at..<bounds.len() - 1` (sema_core_demand_read_part), in
 // part order: the first part on its own thread, the ones after it the same
 // way, and the last on this one.
-sema_core_demand_read_parts: fn(modules: [SemaGraphModuleResult], read_functions: [Int], bounds: [Int], at: Int) -> [SemaCoreDemandPart] {
+sema_core_demand_read_parts: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], read_functions: [Int], read_facts: [Int], bounds: [Int], at: Int) -> [SemaCoreDemandPart] {
     ^done: [SemaCoreDemandPart]{}
     if at + 1 >= bounds.len() { return done }
     if at + 2 == bounds.len() {
-        done.push(sema_core_demand_read_part(modules, read_functions, bounds[at], bounds[at + 1]))
+        done.push(sema_core_demand_read_part(graph, modules, read_functions, read_facts, bounds[at], bounds[at + 1]))
         return done
     }
     sema_core_demand_read_threads: #Task(.Group) {
-        head: #Task sema_core_demand_read_part(modules, read_functions, bounds[at], bounds[at + 1])
-        ^rest: sema_core_demand_read_parts(modules, read_functions, bounds, at + 1)
+        head: #Task sema_core_demand_read_part(graph, modules, read_functions, read_facts, bounds[at], bounds[at + 1])
+        ^rest: sema_core_demand_read_parts(graph, modules, read_functions, read_facts, bounds, at + 1)
         done.push(compiler_threads_joined(head))
         compiler_transfer_rows<SemaCoreDemandPart>(^done, ^rest)
     }
     done
 }
 
-// One part's read: modules `first..<last`, each from its first unread
-// function.
-sema_core_demand_read_part: fn(modules: [SemaGraphModuleResult], read_functions: [Int], first: Int, last: Int) -> SemaCoreDemandPart {
-    ^read: SemaCoreDemandPart{first: first, from: [Int]{}, counts: [Int]{}, reads: sema_core_demand_reads_new(), ends: [Int]{}}
+// Pushes `id`'s key to `out` iff it (or its generic template) names an
+// unchecked deferred Core body in `graph.core_demand`.
+priv sema_core_demand_part_check_decl: fn(graph: SemaRegistrationGraph, id: DeclID, out: ^[String]) {
+    index: id.row.index()
+    if index >= graph.decls.rows.len() { return }
+    if graph.core_demand.deferred_decls.get(index) == .Val(row) {
+        if !graph.core_demand.checked[row] { out.push(graph.core_demand.keys.texts[row].copy()) }
+        return
+    }
+    key: decl_table_key(graph.decls, graph.symbols, id)
+    if key.ends_with(">") && sema_core_demand_deferred(graph, sema_core_demand_template_key(key)) {
+        out.push(key)
+    }
+}
+
+// Pushes run-wide `id`'s key to `out` iff it (or its generic template) names
+// an unchecked deferred Core body in `graph.core_demand`.
+priv sema_core_demand_part_check_symbol: fn(graph: SemaRegistrationGraph, id: SymbolID, out: ^[String]) {
+    if symbol_is_local(id) { return }
+    if graph.core_demand.deferred_symbols.get(id.id) == .Val(row) {
+        if !graph.core_demand.checked[row] { out.push(graph.core_demand.keys.texts[row].copy()) }
+        return
+    }
+    key: symbol_table_key(graph.symbols, id)
+    if key.ends_with(">") && sema_core_demand_deferred(graph, sema_core_demand_template_key(key)) {
+        out.push(key)
+    }
+}
+
+// One part's parallel read and resolution: modules `first..<last`, each from
+// its first unread function and first unread call-site fact.
+sema_core_demand_read_part: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], read_functions: [Int], read_facts: [Int], first: Int, last: Int) -> SemaCoreDemandPart {
+    ^part: SemaCoreDemandPart{first: first, function_ends: [Int]{}, fact_ends: [Int]{}, keys: [String]{}, full: [String]{}, values: [String]{}}
+    ^reads: sema_core_demand_reads_new()
+    has_deferred: graph.core_demand.modules.len() > 1
     loop module_index in first..<last {
         from: read_functions[module_index]
-        loop position in from..<modules[module_index].functions.len() {
-            sema_core_demand_body_reads(modules[module_index].functions[position], ^read.reads)
+        fn_len: modules[module_index].functions.len()
+        loop position in from..<fn_len {
+            sema_core_demand_body_reads(modules[module_index].functions[position], ^reads)
         }
-        read.from.push(from)
-        read.counts.push(modules[module_index].functions.len() - from)
-        read.ends.push(read.reads.names.len())
+        loop at in 0..<reads.names.len() {
+            whole: reads.names[at].full || reads.names[at].value
+            if reads.names[at].decl == .Val(id) {
+                if whole {
+                    if id.row.index() < graph.decls.rows.len() {
+                        if reads.names[at].value {
+                            part.values.push(decl_table_key(graph.decls, graph.symbols, id))
+                        } else {
+                            part.full.push(decl_table_key(graph.decls, graph.symbols, id))
+                        }
+                    }
+                } else if has_deferred {
+                    sema_core_demand_part_check_decl(graph, id, ^part.keys)
+                }
+            }
+            if reads.names[at].symbol == .Val(id) {
+                if whole {
+                    if !symbol_is_local(id) {
+                        part.full.push(symbol_table_key(graph.symbols, id))
+                    }
+                } else if has_deferred {
+                    sema_core_demand_part_check_symbol(graph, id, ^part.keys)
+                }
+            }
+            if reads.names[at].conversion.len() > 0 {
+                compiler_transfer_rows<String>(^part.full, ^reads.names[at].conversion)
+            }
+            if reads.names[at].transient_source == .Val(source) {
+                targets_err: if reads.names[at].transient_target == .Val(target) {
+                    sema_core_demand_is_err_type(graph.interner, target)
+                } else { true }
+                if targets_err {
+                    sema_core_demand_transient_source_into(graph, source, ^part.full)
+                }
+            }
+        }
+        if reads.names.len() > 0 { reads.names = [SemaCoreDemandRead]{} }
+        fact_len: modules[module_index].call_facts.len()
+        if has_deferred {
+            loop position in read_facts[module_index]..<fact_len {
+                if modules[module_index].call_facts[position].callee == .Val(callee) {
+                    if !symbol_is_local(callee) && reads.symbols.get(callee.id) == None {
+                        reads.symbols[callee.id] = true
+                        sema_core_demand_part_check_symbol(graph, callee, ^part.keys)
+                    }
+                }
+            }
+        }
+        part.function_ends.push(fn_len)
+        part.fact_ends.push(fact_len)
     }
-    read
+    part
 }
 
 // Demands the names `reads` holds from `start` to `end`, in order, each
@@ -1225,17 +1334,17 @@ sema_core_demand_transient_impl_matches: fn(head: String, leaf: String, implemen
     implementation.target_type_name == head || (head.contains(".") && implementation.target_type_name == leaf && head.ends_with(".{implementation.target_type_name}"))
 }
 
-sema_core_demand_transient_impl_push: fn(graph: SemaRegistrationGraph, implementation: SemaRegistrationImpl, names: ^SemaCoreDemandNames) {
+sema_core_demand_transient_impl_push_into: fn(graph: SemaRegistrationGraph, implementation: SemaRegistrationImpl, full_out: ^[String]) {
     loop method in implementation.methods {
-        if method.symbol.name == "transient" {
-            sema_core_demand_symbol_full(graph.symbols, method.symbol.id, ^names)
+        if method.symbol.name == "transient" && !symbol_is_local(method.symbol.id) {
+            full_out.push(symbol_table_key(graph.symbols, method.symbol.id))
         }
     }
 }
 
-// Demands `source`'s `impl Transient` (`transient`) symbol key when `source`
-// implements `Transient`.
-sema_core_demand_transient_source: fn(graph: SemaRegistrationGraph, source: TypeID, names: ^SemaCoreDemandNames) {
+// Demands `source`'s `impl Transient` (`transient`) symbol key into `full_out`
+// when `source` implements `Transient`.
+sema_core_demand_transient_source_into: fn(graph: SemaRegistrationGraph, source: TypeID, full_out: ^[String]) {
     head: sema_core_demand_type_head(graph.interner, source)
     if head == "" { return }
     ^leaf: head.copy()
@@ -1247,7 +1356,7 @@ sema_core_demand_transient_source: fn(graph: SemaRegistrationGraph, source: Type
             loop impl_row in graph.impl_trait_name_buckets[found] {
                 implementation: graph.modules[impl_row.module_index].impls[impl_row.row]
                 if sema_core_demand_transient_impl_matches(head, leaf, implementation) {
-                    sema_core_demand_transient_impl_push(graph, implementation, ^names)
+                    sema_core_demand_transient_impl_push_into(graph, implementation, ^full_out)
                 }
             }
         }
@@ -1263,10 +1372,16 @@ sema_core_demand_transient_source: fn(graph: SemaRegistrationGraph, source: Type
                 if trait_symbol.name == "Transient" { trait_matches = true }
             }
             if trait_matches && sema_core_demand_transient_impl_matches(head, leaf, implementation) {
-                sema_core_demand_transient_impl_push(graph, implementation, ^names)
+                sema_core_demand_transient_impl_push_into(graph, implementation, ^full_out)
             }
         }
     }
+}
+
+// Demands `source`'s `impl Transient` (`transient`) symbol key when `source`
+// implements `Transient`.
+sema_core_demand_transient_source: fn(graph: SemaRegistrationGraph, source: TypeID, names: ^SemaCoreDemandNames) {
+    sema_core_demand_transient_source_into(graph, source, ^names.full)
 }
 
 // Demands the deferred body `key` names; a call at type arguments names its

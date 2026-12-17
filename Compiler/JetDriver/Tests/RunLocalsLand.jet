@@ -188,3 +188,128 @@ RUN_LOCALS_STRUCT_SOURCE: "Point: struct {{\n    x: Int,\n    y: Int,\n}}\n\nmak
     assert(trace.contains("> comptime.build "), "no comptime batch was built:\n{trace}")
     run_locals_files.remove(path) !! panic("cannot remove the trace: {err:Debug}")
 }
+
+run_locals_multi_request: fn(path: String, files: [JetDriverAuthorizedSourceFile], threads: Int) -> JetDriverCompileRequest {
+    snapshot: JetDriverAuthorizedSourceSnapshot{
+        roots: [JetDriverAuthorizedSourceRoot]{
+            JetDriverAuthorizedSourceRoot{
+                canonical_path: "/run-locals-multi",
+                identity: "run-locals-multi-root",
+                allow_hardlinks: false,
+                files: files.copy(),
+            },
+        },
+        entry_root_identity: "run-locals-multi-root",
+        entry_path: "/run-locals-multi/main.jet",
+    }
+    ^core_rows: jet_cli_builtin_core_rows()
+    core_rows.extend(jet_driver_runtime_interface_sources())
+    ^request: jet_cli_driver_request(snapshot, core_rows, Val(threads), JetDriverCompileMode.Program)
+    request.schema_snapshots = Val(SchemaSnapshots{})
+    request.eval_config.native = Val(jet_cli_native_session_at(run_locals_runtime_dir()) ?? panic("the compiler under test has no runtime pack"))
+    request.trace_sink = Val(run_locals_sink(RunLocalsTrace{path: path.copy()}))
+    request
+}
+
+// Multi-module local-value splice parity: five separate modules each own
+// explicit `#run` locals and cross-module calls, so the parallel per-module
+// owner pass runs across compiler threads and must produce identical lowered
+// functions and full-recheck parity on 1 thread vs 4 threads.
+#Test("run_locals_multi_module_parallel_splice_parity") {
+    files: [JetDriverAuthorizedSourceFile]{
+        JetDriverAuthorizedSourceFile{
+            path: "/run-locals-multi/alpha.jet",
+            relative_path: "alpha.jet",
+            identity: "run-locals-multi-alpha",
+            source: `fact: fn(n: Int) -> Int {
+    if n <= 1 { return 1 }
+    n * fact(n - 1)
+}
+
+compute_a: fn(x: Int) -> Int {
+    base: #run fact(5)
+    base + x
+}
+`,
+        },
+        JetDriverAuthorizedSourceFile{
+            path: "/run-locals-multi/beta.jet",
+            relative_path: "beta.jet",
+            identity: "run-locals-multi-beta",
+            source: `use alpha
+
+compute_b: fn(x: Int) -> Int {
+    base: #run alpha.fact(6)
+    base + alpha.compute_a(x)
+}
+`,
+        },
+        JetDriverAuthorizedSourceFile{
+            path: "/run-locals-multi/gamma.jet",
+            relative_path: "gamma.jet",
+            identity: "run-locals-multi-gamma",
+            source: `repeat: fn(word: String, n: Int) -> String {
+    ^out: ""
+    loop _ in 0..<n { out = "{out}{word}" }
+    out
+}
+
+compute_c: fn() -> String {
+    tag: #run repeat("xy", 3)
+    "{tag}!"
+}
+`,
+        },
+        JetDriverAuthorizedSourceFile{
+            path: "/run-locals-multi/delta.jet",
+            relative_path: "delta.jet",
+            identity: "run-locals-multi-delta",
+            source: `use alpha
+
+sum_up: fn(n: Int) -> Int {
+    ^total: 0
+    loop i in 0..<n { total += i * i }
+    total
+}
+
+compute_d: fn(x: Int) -> Int {
+    k: #run sum_up(8)
+    k + alpha.compute_a(x)
+}
+`,
+        },
+        JetDriverAuthorizedSourceFile{
+            path: "/run-locals-multi/main.jet",
+            relative_path: "main.jet",
+            identity: "run-locals-multi-main",
+            source: `use alpha
+use beta
+use gamma
+use delta
+
+run: fn() {
+    top: #run alpha.fact(4)
+    print("{top} {beta.compute_b(2)} {gamma.compute_c()} {delta.compute_d(3)}")
+}
+`,
+        },
+    }
+    path: run_locals_files.join(run_locals_sys.temp_dir(), "jet-run-locals-multi-{run_locals_process.current_pid()}.trace")
+    ^lowered: [String]{}
+    loop threads in ([Int]{1, 4}) {
+        run_locals_files.write(path, "") !! panic("cannot start the trace: {err:Debug}")
+        ^request: run_locals_multi_request(path, files, threads)
+        request.recheck_verify = true
+        front: jet_driver_lowering_inputs(request, None)!
+        trace: run_locals_files.read(path) !! panic("cannot read the trace: {err:Debug}")
+        problems: [loop diagnostic in front.compile.diagnostics { "{diagnostic.code} {diagnostic.what}" }]
+        assert(front.compile.complete && front.compile.internal_problem == None && !jet_driver_has_errors(front.compile.diagnostics), "{threads} threads: multi-module splice did not compile: {front.compile.internal_problem:Debug} {problems:Debug}")
+        assert(trace.contains("counters.sema.local_values_spliced = "), "{threads} threads: local values did not splice:\n{trace}")
+        assert(!trace.contains("counters.sema.local_values_refused"), "{threads} threads: splice refused:\n{trace}")
+        assert(!trace.contains("> comptime.body.recheck"), "{threads} threads: unexpected full recheck:\n{trace}")
+        inputs: front.inputs ?? panic("{threads} threads: missing lowering inputs")
+        lowered.push("{inputs.functions:Debug}")
+    }
+    assert(lowered[0] == lowered[1], "multi-module local splice lowered differently on 4 threads vs 1 thread")
+    run_locals_files.remove(path) !! panic("cannot remove the trace: {err:Debug}")
+}

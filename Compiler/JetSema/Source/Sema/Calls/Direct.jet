@@ -1853,7 +1853,7 @@ sema_call_collect_inference_facts: fn(type_delta: ^[InternerDelta], tables: ASTT
         parameter_types.push(row.required.copy())
         argument_types.push(row.value.copy())
     }
-    SemaCallInferenceFacts{parameter_types: [loop each_type in parameter_types { types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, each_type)) }], argument_types: [loop each_type in argument_types { types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, each_type)) }], waiting: waiting, failed: failed, failed_expected: if failed_expected == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }, lambda_returns: lambda_returns}
+    SemaCallInferenceFacts{parameter_types: parameter_types, argument_types: argument_types, waiting: waiting, failed: failed, failed_expected: if failed_expected == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }, lambda_returns: lambda_returns}
 }
 
 // An argument that fails on its own (`facts.failed`) gave inference no type.
@@ -2088,6 +2088,14 @@ sema_call_lint_shared_loop_arguments: fn(type_delta: ^[InternerDelta], tables: A
 // A declared point's constructor (`event.point<T>()`, sema_core_point_constructor)
 // called in a body: a point is a module binding's identity, so its call is
 // valid only as such a binding's whole value.
+sema_call_point_in_body_row: fn(target: SemaCallDirectTarget, callable_row: SemaRegistrationCallableRow?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -[]> Bool {
+    if (check.scopes.location_function ?? environment.function_name) == "" || !module_is_core(target.symbol.module_identity) {
+        return false
+    }
+    row: callable_row.copy() ?? return false
+    sema_core_point_constructor(program.registration_graph, row)
+}
+
 sema_call_point_in_body: fn(target: SemaCallDirectTarget, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -[]> Bool {
     if (check.scopes.location_function ?? environment.function_name) == "" || !module_is_core(target.symbol.module_identity) {
         return false
@@ -2102,12 +2110,12 @@ sema_call_point_in_body: fn(target: SemaCallDirectTarget, program: SemaProgramTa
 // Core, in a body that runs when the program does. Only Core declares one
 // (E1806); Core's own calls are its wrappers, whose handles only build code
 // holds. The call is still checked past it.
-sema_call_service_out_of_phase: fn(target: SemaCallDirectTarget, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Diagnostic? {
+sema_call_service_out_of_phase_row: fn(target: SemaCallDirectTarget, callable_row: SemaRegistrationCallableRow?, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Diagnostic? {
     if module_is_core(environment.module_identity) || !module_is_core(target.symbol.module_identity) || sema_scope_build_time(check.scopes, environment, program) {
         return None
     }
     graph: program.registration_graph
-    row: sema_registration_callable_row_of(graph, target.symbol.id) ?? return None
+    row: callable_row.copy() ?? return None
     if row == .Function(declaring, index) {
         service: parser_service_import(program.registration_graph.interner.names, graph.modules[declaring].program.tables, graph.modules[declaring].functions[index].declaration) ?? return None
         why: if service.provider == "jet.compiler" { "the compiler API exposes read-only front-end facts to build and comptime code; it is not a runtime service" } else { "the build API declares build steps and reads checked build facts for build and comptime code; it is not a runtime service" }
@@ -2116,10 +2124,22 @@ sema_call_service_out_of_phase: fn(target: SemaCallDirectTarget, span: Span, pro
     None
 }
 
+sema_call_service_out_of_phase: fn(target: SemaCallDirectTarget, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Diagnostic? {
+    if module_is_core(environment.module_identity) || !module_is_core(target.symbol.module_identity) || sema_scope_build_time(check.scopes, environment, program) {
+        return None
+    }
+    sema_call_service_out_of_phase_row(target, sema_registration_callable_row_of(program.registration_graph, target.symbol.id), span, program, environment, check)
+}
+
 // With `binds_for_rules`, `bound_types` gets the type of the parameter each
 // argument binds to (sema_call_rules_bound_types).
 sema_call_direct_checked_from_target: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, target: SemaCallDirectTarget, call: Call, defaults: [SemaCallDefaultValue], expected: TypeID, bound_types: ^[TypeID], binds_for_rules: Bool{false}) -> SemaCallChecked? {
-    if sema_call_point_in_body(target, program, environment, check) {
+    callable_row: sema_registration_callable_row_of(program.registration_graph, target.symbol.id)
+    sema_call_direct_checked_from_target_row(^type_delta, tables, program, environment, ^check, target, callable_row, sema_name_text(program, check.context, call.name), call, defaults, expected, ^bound_types, binds_for_rules: binds_for_rules)
+}
+
+sema_call_direct_checked_from_target_row: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, target: SemaCallDirectTarget, callable_row: SemaRegistrationCallableRow?, call_name: String, call: Call, defaults: [SemaCallDefaultValue], expected: TypeID, bound_types: ^[TypeID], binds_for_rules: Bool{false}) -> SemaCallChecked? {
+    if sema_call_point_in_body_row(target, callable_row, program, environment, check) {
         check.diagnostics.push(sema_error("E0644", call.name_span, "`{target.symbol.name}` makes a point, which is declared only as a module binding's value", "a point is the module binding it initializes: the program makes its carrier at the first read and every reader shares it, and a call in a body would make a new, anonymous carrier each time it runs", "declare it at module level (`clicked: event.point<Int>()`) and use that binding; for a value that is local by design, use `event.new`, `event.hook` or `event.decision_hook`"))
         return None
     }
@@ -2128,11 +2148,11 @@ sema_call_direct_checked_from_target: fn(type_delta: ^[InternerDelta], tables: A
         loop argument in call.args { _: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
         return None
     }
-    if sema_call_service_out_of_phase(target, call.name_span, program, environment, check) == .Val(refused) {
+    if sema_call_service_out_of_phase_row(target, callable_row, call.name_span, program, environment, check) == .Val(refused) {
         check.diagnostics.push(refused)
     }
     params: sema_call_params_from_type(program.registration_graph.interner, type_delta, target.signature) ?? {
-        check.diagnostics.push(sema_call_not_callable(program.registration_graph.interner, type_delta, sema_name_text(program, check.context, call.name), target.signature, call.name_span))
+        check.diagnostics.push(sema_call_not_callable(program.registration_graph.interner, type_delta, call_name, target.signature, call.name_span))
         return None
     }
     ^args: call.args.copy()
@@ -2141,7 +2161,7 @@ sema_call_direct_checked_from_target: fn(type_delta: ^[InternerDelta], tables: A
     if target.suppress_positional_bool_lint {
         check.context.suppress_positional_bool_lint = true
     }
-    binding_opt: sema_call_bind_args(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, sema_name_text(program, check.context, call.name), params, ^args, call.name_span, ^check.diagnostics)
+    binding_opt: sema_call_bind_args(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, call_name, params, ^args, call.name_span, ^check.diagnostics)
     check.context.suppress_positional_bool_lint = was_suppressed_target
     binding: binding_opt ?? {
         sema_call_note_possible_arg_writes(program.registration_graph.interner.names, tables, call.args, ^check)
@@ -2157,11 +2177,11 @@ sema_call_direct_checked_from_target: fn(type_delta: ^[InternerDelta], tables: A
             inferred_facts.parameter_types.push(row.required.copy())
             inferred_facts.argument_types.push(row.value.copy())
         }
-        if !sema_call_variadic_slot_bounds_met(^type_delta, tables, target, sema_name_text(program, check.context, call.name), params, binding, source_args, program, environment, ^check) {
+        if !sema_call_variadic_slot_bounds_met(^type_delta, tables, target, call_name, params, binding, source_args, program, environment, ^check) {
             sema_call_note_possible_bound_writes(program.registration_graph.interner.names, tables, params, binding, source_args, ^check)
             return None
         }
-        if !sema_call_numeric_slot_arguments_met(^type_delta, tables, target, sema_name_text(program, check.context, call.name), params, binding, source_args, program, environment, ^check) {
+        if !sema_call_numeric_slot_arguments_met(^type_delta, tables, target, call_name, params, binding, source_args, program, environment, ^check) {
             sema_call_note_possible_bound_writes(program.registration_graph.interner.names, tables, params, binding, source_args, ^check)
             return None
         }
@@ -2184,23 +2204,24 @@ sema_call_direct_checked_from_target: fn(type_delta: ^[InternerDelta], tables: A
         loop diagnostic in inference_diagnostics { check.diagnostics.push(diagnostic) }
         sema_call_lambda_return_conflicts(program.registration_graph.interner, ^type_delta, inferred, inferred_facts.lambda_returns, params, binding, call.name_span, ^check.diagnostics)
         inferred_params: sema_call_params_from_type(program.registration_graph.interner, type_delta, inferred.signature) ?? {
-            check.diagnostics.push(sema_call_not_callable(program.registration_graph.interner, type_delta, sema_name_text(program, check.context, call.name), inferred.signature, call.name_span))
+            check.diagnostics.push(sema_call_not_callable(program.registration_graph.interner, type_delta, call_name, inferred.signature, call.name_span))
             return None
         }
         ^inferred_args: call.args.copy()
         was_suppressed: check.context.suppress_positional_bool_lint
         check.context.suppress_positional_bool_lint = true
-        inferred_binding_opt: sema_call_bind_args(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, sema_name_text(program, check.context, call.name), inferred_params, ^inferred_args, call.name_span, ^check.diagnostics)
+        inferred_binding_opt: sema_call_bind_args(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, call_name, inferred_params, ^inferred_args, call.name_span, ^check.diagnostics)
         check.context.suppress_positional_bool_lint = was_suppressed
         inferred_binding: inferred_binding_opt ?? return None
         if binds_for_rules { bound_types.extend(sema_call_rules_bound_types(program.registration_graph.interner, type_delta, inferred_params, inferred_binding, inferred_args)) }
-        return sema_call_direct_checked_resolved(^type_delta, tables, program, environment, ^check, inferred, inferred_params, ^inferred_args, ^^inferred_binding, call, defaults, expected, root_mark)
+        inferred_row: if inferred.symbol.id == target.symbol.id { callable_row.copy() } else { sema_registration_callable_row_of(program.registration_graph, inferred.symbol.id) }
+        return sema_call_direct_checked_resolved(^type_delta, tables, program, environment, ^check, inferred, inferred_row, call_name, inferred_params, ^inferred_args, ^^inferred_binding, call, defaults, expected, root_mark)
     }
     if binds_for_rules { bound_types.extend(sema_call_rules_bound_types(program.registration_graph.interner, type_delta, params, binding, args)) }
-    sema_call_direct_checked_resolved(^type_delta, tables, program, environment, ^check, target, params, ^args, ^^binding, call, defaults, expected, root_mark)
+    sema_call_direct_checked_resolved(^type_delta, tables, program, environment, ^check, target, callable_row, call_name, params, ^args, ^^binding, call, defaults, expected, root_mark)
 }
 
-sema_call_direct_checked_resolved: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, candidate: SemaCallDirectTarget, params: [SemaCallParam], args: ^[CallArg], binding_in: ^^SemaCallBinding, call: Call, defaults: [SemaCallDefaultValue], expected: TypeID, root_mark: Int) -> SemaCallChecked? {
+sema_call_direct_checked_resolved: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, candidate: SemaCallDirectTarget, callable_row: SemaRegistrationCallableRow?, call_name: String, params: [SemaCallParam], args: ^[CallArg], binding_in: ^^SemaCallBinding, call: Call, defaults: [SemaCallDefaultValue], expected: TypeID, root_mark: Int) -> SemaCallChecked? {
     ^binding: binding_in.move()
     if !sema_call_direct_target_generic_ready(program.registration_graph.interner, type_delta, candidate, ^check.diagnostics, call.name_span) {
         return None
@@ -2208,7 +2229,7 @@ sema_call_direct_checked_resolved: fn(type_delta: ^[InternerDelta], tables: ASTT
     // The settled type arguments decide what the callee's crossings carry
     // across threads (Ownership/GenericCrossings.jet).
     if candidate.generic_substitutions.len() > 0 {
-        sema_generic_call_note(^type_delta, sema_symbol_key(program, check.context, candidate.symbol.id), sema_name_text(program, check.context, call.name), candidate.generic_substitutions, call.name_span, environment, program, ^check.context)
+        sema_generic_call_note(^type_delta, sema_symbol_key(program, check.context, candidate.symbol.id), call_name, candidate.generic_substitutions, call.name_span, environment, program, ^check.context)
     }
     if binding.default_refs.len() > 0 {
         ^resolved_defaults: defaults
@@ -2222,7 +2243,7 @@ sema_call_direct_checked_resolved: fn(type_delta: ^[InternerDelta], tables: ASTT
     ^callee_facts: SemaContractCalleeFacts?{None}
     ^callee_facts_resolved: false
     graph: program.registration_graph
-    if sema_registration_callable_row_of(graph, candidate.symbol.id) == .Val(row) {
+    if callable_row == .Val(row) {
         callee_facts_resolved = true
         if row == {
             .Function(module_index, index) -> {
@@ -2242,12 +2263,12 @@ sema_call_direct_checked_resolved: fn(type_delta: ^[InternerDelta], tables: ASTT
             }
         }
     } else { abi = sema_call_direct_target_abi(candidate, program, environment, check) }
-    {^lowered, ^pins}: sema_call_check_bound_arguments_owned(^type_delta, tables, program, environment, ^check, sema_name_text(program, check.context, call.name), params, abi, true, binding, ^args, call.name_span) ?? {
+    {^lowered, ^pins}: sema_call_check_bound_arguments_owned(^type_delta, tables, program, environment, ^check, call_name, params, abi, true, binding, ^args, call.name_span) ?? {
         sema_call_direct_rejected_propagation(^type_delta, tables, candidate, call, root_mark, expected, program, environment, ^check)
         return None
     }
-    if !sema_ownership_callable_denies_panic(program.registration_graph.interner, type_delta, program, environment, candidate.symbol.id, candidate.signature) {
-        sema_ownership_check_borrowed_gaps_call(check.state, sema_name_text(program, check.context, call.name), call.name_span, check.scopes, ^check.diagnostics)
+    if sema_ownership_has_any_borrowed_gap(check.state) && !sema_ownership_callable_denies_panic(program.registration_graph.interner, type_delta, program, environment, candidate.symbol.id, candidate.signature) {
+        sema_ownership_check_borrowed_gaps_call(check.state, call_name, call.name_span, check.scopes, ^check.diagnostics)
     }
     sema_call_lint_shared_loop_arguments(^type_delta, tables, call.args, program, environment, ^check)
     if !callee_facts_resolved {
@@ -2266,7 +2287,7 @@ sema_call_direct_checked_resolved: fn(type_delta: ^[InternerDelta], tables: ASTT
     // instead of stopping inside the IR.
     if abi == .Val(callable_abi) && callable_abi.is_c_abi && !module_is_core(environment.module_identity) && sema_refuses_unbuilt(program) {
         if sema_checked_foreign_c_marshal_gap(^type_delta, graph, candidate.symbol.id) == .Val(gap) {
-            check.diagnostics.push(sema_error("E2104", call.name_span, "calling `{sema_name_text(program, check.context, call.name)}` is not built yet", "This `jet` cannot yet {gap}, and no other `jet` can build it.", "Remove the `{sema_name_text(program, check.context, call.name)}` call for now; native C ABI marshaling for it needs its Jet implementation first."))
+            check.diagnostics.push(sema_error("E2104", call.name_span, "calling `{call_name}` is not built yet", "This `jet` cannot yet {gap}, and no other `jet` can build it.", "Remove the `{call_name}` call for now; native C ABI marshaling for it needs its Jet implementation first."))
             return None
         }
     }
@@ -2400,25 +2421,28 @@ sema_call_written_arg_for_slot: fn(slots: [Int], slot: Int) -> Int? {
 // landed and whose `lower` answered a CompilerLowering is checked as the
 // call that lowering names (sema_rule_lowered_call).
 sema_call_check_direct_target_owned: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, target: SemaCallDirectTarget, call: Call, defaults: [SemaCallDefaultValue], expected: TypeID) -> SemaCallChecked? {
-    if sema_recorded_here(program, environment, check, target.symbol.id) {
-        sema_recorded_note(^type_delta, tables, program, environment, ^check, target.symbol.id, sema_name_text(program, check.context, call.name), call.name_span, call.args, target.type_args, None)
+    graph: program.registration_graph
+    callable_row: sema_registration_callable_row_of(graph, target.symbol.id)
+    call_name: sema_name_text(program, check.context, call.name)
+    heard_here: sema_call_rules_heard_here(check.scopes)
+    if heard_here && callable_row == .Val(row) && sema_recorded_callable_row(graph, row) {
+        sema_recorded_note(^type_delta, tables, program, environment, ^check, target.symbol.id, call_name, call.name_span, call.args, target.type_args, None)
     }
     ^rules: [SemaCallRule]{}
-    graph: program.registration_graph
-    if sema_call_rules_heard_here(check.scopes) {
-        rules = sema_call_rules_of_callee(^type_delta, graph, target.symbol.id)
+    if heard_here && callable_row == .Val(row) {
+        rules = sema_call_rules_of_callable_row(^type_delta, graph, row)
     }
     ^bound: [TypeID]{}
     if rules.len() == 0 {
-        return sema_call_direct_checked_from_target(^type_delta, tables, program, environment, ^check, target, call, defaults, expected, ^bound)
+        return sema_call_direct_checked_from_target_row(^type_delta, tables, program, environment, ^check, target, callable_row, call_name, call, defaults, expected, ^bound)
     }
     if sema_call_rules_wait_for_binding(tables, check.tables_own, call.args) {
         from: check.context.comptime_body_sources.len()
         ^held: [Diagnostic]{}
         sema_body_check_swap_diagnostics(^check, ^held)
-        checked: sema_call_direct_checked_from_target(^type_delta, tables, program, environment, ^check, target, call, defaults, expected, ^bound, binds_for_rules: true)
+        checked: sema_call_direct_checked_from_target_row(^type_delta, tables, program, environment, ^check, target, callable_row, call_name, call, defaults, expected, ^bound, binds_for_rules: true)
         sema_body_check_swap_diagnostics(^check, ^held)
-        hearing: sema_call_rules_hear(^type_delta, tables, rules, Val(target.symbol.id), sema_name_text(program, check.context, call.name), call.name_span, call.args, bound, target.type_args, None, type_none(), None, call.name_span, None, "", check.scopes.current, program, environment, ^check)
+        hearing: sema_call_rules_hear(^type_delta, tables, rules, Val(target.symbol.id), call_name, call.name_span, call.args, bound, target.type_args, None, type_none(), None, call.name_span, None, "", check.scopes.current, program, environment, ^check)
         if !hearing.rejected && !hearing.staged {
             if hearing.lowering == .Val(lowering) {
                 return sema_rule_lowered_call(^type_delta, tables, program, environment, ^check, rules[hearing.lowered_by], lowering, call.args, call.name_span, expected)
@@ -2426,17 +2450,17 @@ sema_call_check_direct_target_owned: fn(type_delta: ^[InternerDelta], tables: AS
         }
         return sema_call_rules_after_binding(hearing, from, held, checked, ^check)
     }
-    hearing: sema_call_rules_hear(^type_delta, tables, rules, Val(target.symbol.id), sema_name_text(program, check.context, call.name), call.name_span, call.args, bound, target.type_args, None, type_none(), None, call.name_span, None, "", check.scopes.current, program, environment, ^check)
+    hearing: sema_call_rules_hear(^type_delta, tables, rules, Val(target.symbol.id), call_name, call.name_span, call.args, bound, target.type_args, None, type_none(), None, call.name_span, None, "", check.scopes.current, program, environment, ^check)
     if hearing.rejected { return None }
     if !hearing.staged {
         if hearing.lowering == .Val(lowering) {
             return sema_rule_lowered_call(^type_delta, tables, program, environment, ^check, rules[hearing.lowered_by], lowering, call.args, call.name_span, expected)
         }
-        return sema_call_direct_checked_from_target(^type_delta, tables, program, environment, ^check, target, call, defaults, expected, ^bound)
+        return sema_call_direct_checked_from_target_row(^type_delta, tables, program, environment, ^check, target, callable_row, call_name, call, defaults, expected, ^bound)
     }
     ^held: [Diagnostic]{}
     sema_body_check_swap_diagnostics(^check, ^held)
-    checked: sema_call_direct_checked_from_target(^type_delta, tables, program, environment, ^check, target, call, defaults, expected, ^bound)
+    checked: sema_call_direct_checked_from_target_row(^type_delta, tables, program, environment, ^check, target, callable_row, call_name, call, defaults, expected, ^bound)
     sema_body_check_swap_diagnostics(^check, ^held)
     if sema_call_rules_hold(hearing, held, ^check) { return None }
     checked

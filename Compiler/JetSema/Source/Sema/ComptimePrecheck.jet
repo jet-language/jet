@@ -62,12 +62,17 @@ sema_comptime_value_for_symbol: fn(constants: [U64:SemaComptimeItemValue], modul
 // winning: the body pass's SemaProgramTables.constant_values.
 sema_comptime_landed_constants: fn(values: [SemaComptimeItemValue], symbols: SymbolTable) -> [U32:TComptimeValue] {
     ^landed: [U32:TComptimeValue]{}
-    loop value in values {
-        if value.kind != SemaComptimeItemKind.Constant { skip }
-        symbol: symbol_find(symbols, value.key) ?? skip
-        if landed.get(symbol.id) == None { landed[symbol.id] = value.value.copy() }
-    }
+    sema_comptime_landed_constants_extend(^landed, values, 0, symbols)
     landed
+}
+
+// Appends landed constants from `values[from..]` into `landed`, first row winning.
+sema_comptime_landed_constants_extend: fn(landed: ^[U32:TComptimeValue], values: [SemaComptimeItemValue], from: Int, symbols: SymbolTable) {
+    loop index in from..<values.len() {
+        if values[index].kind != SemaComptimeItemKind.Constant { skip }
+        symbol: symbol_find(symbols, values[index].key) ?? skip
+        if landed.get(symbol.id) == None { landed[symbol.id] = values[index].value.copy() }
+    }
 }
 
 sema_comptime_symbol_apply_values: fn(type_table: Interner, type_delta: [InternerDelta], symbol: ^Symbol, module_identity: ModuleID, constants: [U64:SemaComptimeItemValue]) {
@@ -798,7 +803,16 @@ sema_comptime_scope_refresh: fn(slot: ^SemaComptimeModuleScope, graph: SemaRegis
 // A compiler thread is admitted for at least this many bytes of comptime
 // source expressions, so a precheck wave with few item checks leaves them to
 // the run (sema_comptime_precheck_items).
-SEMA_PRECHECK_MIN_BYTES_PER_THREAD: 16384
+SEMA_PRECHECK_MIN_BYTES_PER_THREAD: 4096
+
+// Work estimate for one comptime item check: written expression bytes plus a
+// per-item base cost and prepared-local weight so short `#run` expressions
+// and rule batches with large prepared payloads fan out across worker threads
+// instead of serializing on one core.
+sema_comptime_precheck_weight: fn(source: SemaComptimeItemSource) -> Int {
+    span_bytes: if source.span.end > source.span.start { source.span.end - source.span.start } else { 0 }
+    span_bytes + 256 + source.prepared.len() * 2048
+}
 
 // The comptime sources of graph module `module_index`, read from the
 // pass's program tables. A source's constant dependencies come from the
@@ -871,7 +885,7 @@ sema_comptime_precheck_items: fn(type_delta: ^[InternerDelta], environments: ^[S
     if module_positions.len() == 0 { return checks }
     ^total: 0
     loop row in module_positions {
-        loop position in row { total += sources[position].span.end - sources[position].span.start }
+        loop position in row { total += sema_comptime_precheck_weight(sources[position]) }
     }
     if !seed && compiler_threads_admit(threads, sources.len(), total, SEMA_PRECHECK_MIN_BYTES_PER_THREAD, 0, 0) <= 1 {
         return checks
@@ -1041,7 +1055,7 @@ sema_comptime_precheck_wave: fn(type_delta: ^[InternerDelta], environment: ^Sema
             firsts.push(positions.len())
             ^module_heaviest: 0
             loop position in module_positions[row] {
-                weight: sources[position].span.end - sources[position].span.start
+                weight: sema_comptime_precheck_weight(sources[position])
                 positions.push(position)
                 job_modules.push(wave_module)
                 weights.push(weight)
@@ -1058,7 +1072,7 @@ sema_comptime_precheck_wave: fn(type_delta: ^[InternerDelta], environment: ^Sema
             firsts.push(positions.len())
             ^module_heaviest: 0
             loop position in module_positions[row] {
-                weight: sources[position].span.end - sources[position].span.start
+                weight: sema_comptime_precheck_weight(sources[position])
                 positions.push(position)
                 job_modules.push(wave_module)
                 weights.push(weight)

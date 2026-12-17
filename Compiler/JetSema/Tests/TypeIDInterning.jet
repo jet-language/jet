@@ -19,6 +19,7 @@ use {
     jet_driver.[jet_driver_canonical_effect_module, jet_driver_remap_parsed_program]
     jet_parser.[parse_source]
     jet_foundation.[
+        CompilerThreads,
         InternerDelta,
         NameTable,
         Program,
@@ -33,6 +34,7 @@ use {
         module_table,
         name_column_get,
         name_table_compilation,
+        type_syntax,
         types_intern_syntax,
     ]
 }
@@ -47,7 +49,7 @@ type_id_test_parse: fn(names: ^NameTable, name: String, source: String) -> Progr
     jet_driver_remap_parsed_program(^names, parsed.names, parsed.program.move())
 }
 
-type_id_test_graph: fn(names: [String], sources: [String]) -> SemaRegistrationGraph Err! {
+type_id_test_graph: fn(names: [String], sources: [String], threads: CompilerThreads{compiler_threads_single()}) -> SemaRegistrationGraph Err! {
     ^inputs: [SemaRegistrationModuleInput]{}
     ^edges: [SemaRegistrationImportEdge]{}
     ^table: module_table()
@@ -106,7 +108,7 @@ type_id_test_graph: fn(names: [String], sources: [String]) -> SemaRegistrationGr
     main_pkg: "pkg-{names[0]}"
     facts: SemaBuildFacts{package_name: "{main_pkg}", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
     main_id: module_intern(^table, "{main_pkg}.{names[0]}")
-    graph: sema_registration_prepare_graph(inputs, edges, main_pkg, main_id, effect_identity, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single(), compilation_names: ^^ast_names)!
+    graph: sema_registration_prepare_graph(inputs, edges, main_pkg, main_id, effect_identity, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads, compilation_names: ^^ast_names)!
     if !graph.complete || graph.internal_problem != None || sema_has_error_since(graph.diagnostics, 0) {
         panic("registration failed: {graph.diagnostics:Debug}")
     }
@@ -336,4 +338,93 @@ Holder: struct {
     assert(name_column_get(table.root_names, table.roots, "g.World") != None, "aliased g.World should resolve in type table")
     assert(name_column_get(table.root_names, table.roots, "Meter") != None, "explicitly imported Meter should resolve in type table")
     assert(name_column_get(table.root_names, table.roots, "World") == None, "bare foreign World must not leak into type table")
+}
+
+type_id_test_signature_rows: fn(graph: SemaRegistrationGraph) -> [String] {
+    ^rows: [String]{}
+    loop module_row in graph.modules {
+        loop f in module_row.functions {
+            sig: "{type_syntax(graph.interner, f.signature):Debug}"
+            params: [loop p in f.parameters { "{type_syntax(graph.interner, p.ty):Debug}" }]
+            rows.push("{module_row.module_name}:{ast_name_text(graph.interner.names, f.declaration.name)}={sig}|{params.join(",")}")
+        }
+        loop s in module_row.symbols {
+            if s.ty == .Val(ty) {
+                rows.push("sym:{module_row.module_name}:{s.name}={ty:Debug}")
+            }
+        }
+    }
+    rows
+}
+
+#Test("qualified_type_canonicalization_parity_across_threads_and_generic_shadowing") {
+    ^pad_lines: [String]{}
+    loop i in 0..<700 {
+        pad_lines.push("pad_fn_{i}: fn(v: Int, w: String) -> Int {{ v + w.len() }}")
+    }
+    pad: pad_lines.join("\n")
+    alpha_source: `Wrap: struct<T> {
+    item: T,
+}
+
+Point: struct {
+    x: Int,
+}
+`
+    beta_source: `Tag: struct {
+    id: Int,
+}
+`
+    // Primitive-only module (empty SemaQualifiedKeys fast path).
+    util_source: "add_one: fn(x: Int) -> Int {{\n    x + 1\n}}\n{pad}\n"
+    // Module with alias-qualified generic head (`a.Wrap<b.Tag>`), bare user
+    // type (`Screen`), and a bare type name (`Shadow`) also spelled as a
+    // generic type parameter.
+    main_source: `use {
+    a: alpha
+    b: beta
+    u: util
+}
+
+Screen: struct {
+    px: Int,
+}
+
+Shadow: struct {
+    code: Int,
+}
+
+take_wrapped: fn(w: a.Wrap<b.Tag>, s: Screen) -> a.Point {
+    _: w
+    _: s
+    a.Point{x: u.add_one(1)}
+}
+
+id_shadow: fn<Shadow>(x: Shadow) -> Shadow {
+    x
+}
+`
+    one: type_id_test_graph([String]{"main", "alpha", "beta", "util"}, [String]{main_source, alpha_source, beta_source, util_source}, compiler_threads_single())!
+    four: type_id_test_graph([String]{"main", "alpha", "beta", "util"}, [String]{main_source, alpha_source, beta_source, util_source}, CompilerThreads{cap: Val(4), cores: 4, memory_available: None})!
+    rows_one: type_id_test_signature_rows(one)
+    rows_four: type_id_test_signature_rows(four)
+    assert_eq(rows_one, rows_four)
+    // Verify canonicalization rewrote `a.Wrap<b.Tag>`, `Screen`, and `a.Point`,
+    // while keeping generic-parameter-shadowed `Shadow` un-rewritten.
+    ^saw_wrapped: false
+    ^saw_shadow: false
+    loop row in rows_one {
+        if row.starts_with("main:take_wrapped=") {
+            assert(row.contains("pkg-alpha.alpha.Wrap"), "expected canonicalized generic head: {row}")
+            assert(row.contains("pkg-beta.beta.Tag"), "expected canonicalized generic arg: {row}")
+            assert(row.contains("pkg-main.main.Screen"), "expected canonicalized bare user type: {row}")
+            assert(row.contains("pkg-alpha.alpha.Point"), "expected canonicalized return type: {row}")
+            saw_wrapped = true
+        }
+        if row.starts_with("main:id_shadow=") {
+            assert(!row.contains("pkg-main.main.Shadow"), "generic parameter Shadow must not be rewritten to nominal key: {row}")
+            saw_shadow = true
+        }
+    }
+    assert(saw_wrapped && saw_shadow, "missing expected function signatures in canonicalization test")
 }

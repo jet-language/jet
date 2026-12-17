@@ -58,7 +58,9 @@ use {
         JET_COMPTIME_TOOLCHAIN_PREFIX,
     ]
     core.build.[BuildGraph, BuildGraphNode]
+    build_crypto: core.crypto
     build_files: core.files
+    build_sys: core.sys
     jet_driver.[BuildPlanExecutable, BuildPlanExecution, BuildPlanSelection, BuildSessionGeneratedModule, BuildSessionOption, BuildSessionPlan, BuildSessionValue, build_plan_contributions, build_plan_execution, build_plan_generated, build_plan_selection]
     jet_pkg_model.[
         ContributionLayer,
@@ -418,7 +420,9 @@ jet_cli_build_package_as: fn(file: String, color: Bool, options: BuildOptions, b
     }
     // `build: fn`'s own reads are locked beside what it generated, under the
     // same `--locked` check.
-    ^generated_inputs: jet_cli_generated_lock_inputs(generated)
+    raw_hash_workers: threads ?? build_sys.cpu_count()
+    hash_workers: if raw_hash_workers < 1 { 1 } else { raw_hash_workers }
+    ^generated_inputs: jet_cli_generated_lock_inputs(generated, workers: hash_workers)
     loop input in jet_cli_comptime_lock_rows(root, build_reads) { generated_inputs.push(input) }
     if locked {
         if pkg_lock_record_generated_inputs(root, generated_inputs, true, BuildStamp.default()) == .Err(error) {
@@ -442,7 +446,7 @@ jet_cli_build_package_as: fn(file: String, color: Bool, options: BuildOptions, b
     // Each action output is locked beside what `build: fn` generated and
     // read, as a generated input of the targets. A locked build whose outputs
     // drift from their rows is refused, with the outputs restored.
-    outputs: jet_cli_action_output_lock_rows(root, produced)
+    outputs: jet_cli_action_output_lock_rows(root, produced, workers: hash_workers)
     drifted: if locked { jet_cli_locked_action_drift(root, outputs) } else { None }
     if drifted == .Val(path) {
         jet_cli_action_outputs_restore(root, before)
@@ -504,10 +508,26 @@ jet_cli_build_steps_read: fn(graph: BuildPlanExecution, path: String) -> Bool {
     false
 }
 
+// One generated module's `[[comptime_inputs]]` row.
+jet_cli_generated_lock_input: fn(source_file: BuildSessionGeneratedModule) -> ComptimeInput {
+    ComptimeInput{path: source_file.path.copy(), hash: "sha256:{pkg_sha256_hex(source_file.source.bytes())}"}
+}
+
 // The `[[comptime_inputs]]` rows of `generated`: each source's package-relative
 // path and the SHA-256 of its bytes.
-jet_cli_generated_lock_inputs: fn(generated: [BuildSessionGeneratedModule]) -> [ComptimeInput] {
-    inputs: [loop source_file in generated { ComptimeInput{path: source_file.path.copy(), hash: "sha256:{pkg_sha256_hex(source_file.source.bytes())}"} }]
+jet_cli_generated_lock_inputs: fn(generated: [BuildSessionGeneratedModule], *, workers: Int{1}) -> [ComptimeInput] {
+    if workers <= 1 || generated.len() <= 1 {
+        return [loop source_file in generated { jet_cli_generated_lock_input(source_file) }]
+    }
+    ^inputs: [ComptimeInput]{}
+    inputs.try_reserve(generated.len()) !! ()
+    hashed: #Task(.Group, limit: workers) {
+        tasks: [loop source_file in generated { #Task jet_cli_generated_lock_input(source_file) }]
+        loop (index, handle) in tasks {
+            row: handle.join() !! jet_cli_generated_lock_input(generated[index])
+            inputs.push(row)
+        }
+    }
     inputs
 }
 
@@ -556,14 +576,44 @@ jet_cli_action_outputs_restore: fn(root: String, outputs: [JetCLIActionOutput]) 
     }
 }
 
+JET_CLI_LOCK_HASH_CHUNK_BYTES: 1048576
+
+// Stream-hash one produced action output under `root` without holding the full
+// file bytes in memory. Returns None when the output was not written or cannot
+// be read as a regular file.
+jet_cli_action_output_lock_row: fn(root: String, path: String) -[FS]> ComptimeInput? {
+    ^reader: build_files.open(jet_cli_entry_join(root, path)) !! return None
+    ^hasher: build_crypto.Hasher.new()
+    loop {
+        chunk: reader.read_bytes(JET_CLI_LOCK_HASH_CHUNK_BYTES) !! return None
+        if chunk.len() == 0 { break }
+        hasher.update(chunk)
+    }
+    Val(ComptimeInput{path: path.copy(), hash: "sha256:{hasher.digest()}"})
+}
+
 // The `[[comptime_inputs]]` rows of the action outputs `produced` names: each
 // file's package-relative path and the SHA-256 of its bytes. An output the
 // graph didn't write has no row.
-jet_cli_action_output_lock_rows: fn(root: String, produced: [String]) -[FS]> [ComptimeInput] {
+jet_cli_action_output_lock_rows: fn(root: String, produced: [String], *, workers: Int{1}) -[FS]> [ComptimeInput] {
+    paths: jet_cli_action_output_paths(produced)
+    if paths.len() == 0 { return [ComptimeInput]{} }
     ^rows: [ComptimeInput]{}
-    loop path in jet_cli_action_output_paths(produced) {
-        bytes: build_files.read_bytes(jet_cli_entry_join(root, path)) !! skip
-        rows.push(ComptimeInput{path: path, hash: "sha256:{pkg_sha256_hex(bytes)}"})
+    rows.try_reserve(paths.len()) !! ()
+    if workers <= 1 || paths.len() == 1 {
+        loop path in paths {
+            if jet_cli_action_output_lock_row(root, path) == .Val(row) {
+                rows.push(row)
+            }
+        }
+        return rows
+    }
+    hashed: #Task(.Group, limit: workers) {
+        tasks: [loop path in paths { #Task jet_cli_action_output_lock_row(root, path) }]
+        loop (index, handle) in tasks {
+            row: handle.join() !! jet_cli_action_output_lock_row(root, paths[index])
+            if row == .Val(entry) { rows.push(entry) }
+        }
     }
     rows
 }

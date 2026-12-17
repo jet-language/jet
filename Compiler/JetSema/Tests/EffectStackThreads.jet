@@ -24,6 +24,10 @@ use {
         SemaUnitConversion,
         sema_collect_comptime_declarations,
         sema_comptime_graph_apply_values,
+        sema_effect_node_index,
+        sema_effect_node_index_symbol,
+        sema_effect_node_key_table,
+        sema_effect_node_key_table_built,
         sema_finalize_registration_graph,
         sema_graph_trail_init,
         sema_has_error_since,
@@ -31,7 +35,7 @@ use {
     ]
     jet_parser.[parse_source]
     jet_driver.[jet_driver_canonical_effect_module]
-    jet_foundation.[InternerDelta, CompilerThreads, Span, TComptimeValue, TYPE_ID_INT, compiler_threads_single, effect_vocabulary_module, jet_target_machine_hosted, module_intern, module_table, symbol_table_key]
+    jet_foundation.[InternerDelta, CompilerThreads, SYMBOL_LOCAL_BIT, Span, SymbolID, TComptimeValue, TYPE_ID_INT, compiler_threads_single, effect_vocabulary_module, jet_target_machine_hosted, module_intern, module_table, name_text_hash, symbol_table_key]
 }
 
 // `count` groups of a leaf, a function that calls through a function value,
@@ -135,4 +139,79 @@ effect_stack_threads_rows: fn(source: String, threads: CompilerThreads, failures
     if failures.len() > 0 {
         panic("EffectStackThreads collected {failures.len()} failures:\n{failures.join("\n")}")
     }
+}
+
+#Test("effect_type_param_forwarding_parity") {
+    source: `^hits: 0
+
+Scorer: trait {
+    score: fn(self) -> Int,
+}
+
+PureBox: struct {
+    n: Int,
+    impl Scorer {
+        score: fn(self) -> Int { self.n + hits }
+    }
+}
+
+forward_leaf: fn<T: Scorer>(item: T) -> Int {
+    item.score()
+}
+
+forward_mid: fn<T: Scorer>(item: T) -> Int {
+    forward_leaf(item)
+}
+
+run_forward: fn() -> Int {
+    scores: [Int]{forward_mid(PureBox{n: 7}), forward_mid(PureBox{n: 9})}
+    scores[0] + scores[1]
+}
+`
+    ^failures: [String]{}
+    single: effect_stack_threads_rows(source, compiler_threads_single(), ^failures)!
+    four: effect_stack_threads_rows(source, CompilerThreads{cap: Val(4), cores: 4, memory_available: None}, ^failures)!
+    if single.len() != four.len() {
+        failures.push("forwarding: one thread checked {single.len()} rows, four threads {four.len()}")
+    }
+    loop (row, text) in single {
+        if row < four.len() && four[row] != text {
+            failures.push("forwarding row {row}: one thread {text}, four threads {four[row]}")
+        }
+    }
+    if failures.len() > 0 {
+        panic("effect_type_param_forwarding_parity failed:\n{failures.join("\n")}")
+    }
+}
+
+#Test("effect_node_key_table_symbol_and_canonical_invariants") {
+    ^keys: [String]{"fn:m.alpha", "", "fn:m.beta", "fn:m.alpha", "fn:m.gamma"}
+    symbols: [U32]{U32{10}, U32{0}, U32{20}, U32{10}, U32{30}}
+    ^hashes: [loop k in keys { name_text_hash(k) }]
+    table: sema_effect_node_key_table_built(^^keys, symbols, ^^hashes)
+
+    // Canonical indices: first occurrence wins; empty key maps to -1.
+    assert_eq(table.canonical, [Int]{0, -1, 2, 0, 4})
+
+    // String lookup returns first canonical node and None for empty or missing keys.
+    assert_eq(sema_effect_node_index(table, "fn:m.alpha"), Val(0))
+    assert_eq(sema_effect_node_index(table, "fn:m.beta"), Val(2))
+    assert_eq(sema_effect_node_index(table, "fn:m.gamma"), Val(4))
+    assert_eq(sema_effect_node_index(table, ""), None)
+    assert_eq(sema_effect_node_index(table, "fn:m.missing"), None)
+
+    // SymbolID lookup returns exact canonical node and rejects 0, local-bit, and unknown ids.
+    assert_eq(sema_effect_node_index_symbol(table, SymbolID{id: U32{10}}), Val(0))
+    assert_eq(sema_effect_node_index_symbol(table, SymbolID{id: U32{20}}), Val(2))
+    assert_eq(sema_effect_node_index_symbol(table, SymbolID{id: U32{30}}), Val(4))
+    assert_eq(sema_effect_node_index_symbol(table, SymbolID{id: U32{0}}), None)
+    assert_eq(sema_effect_node_index_symbol(table, SymbolID{id: U32{99}}), None)
+    assert_eq(sema_effect_node_index_symbol(table, SymbolID{id: SYMBOL_LOCAL_BIT | U32{10}}), None)
+
+    // String-only wrapper produces identical canonical and string lookup results.
+    str_only: sema_effect_node_key_table([String]{"fn:m.alpha", "", "fn:m.beta", "fn:m.alpha", "fn:m.gamma"})
+    assert_eq(str_only.canonical, table.canonical)
+    assert_eq(sema_effect_node_index(str_only, "fn:m.alpha"), Val(0))
+    assert_eq(sema_effect_node_index(str_only, "fn:m.beta"), Val(2))
+    assert_eq(sema_effect_node_index_symbol(str_only, SymbolID{id: U32{10}}), None)
 }

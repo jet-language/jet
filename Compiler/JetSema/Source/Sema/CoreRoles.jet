@@ -31,6 +31,29 @@ sema_core_role: fn(markers: [Marker], graph: SemaRegistrationGraph, module_ident
 // jet_builtins marker `name` (`#Builtin.Role`, `#Builtin.Needs`).
 sema_core_builtin_marker: fn(marker: Marker, graph: SemaRegistrationGraph, module_identity: ModuleID, name: String) -> Bool {
     if marker.negated { return false }
+    if marker.declaration_module == .Val(decl_mod) {
+        decl_index: sema_registration_module_index(graph, decl_mod) ?? return false
+        if graph.modules[decl_index].module_name != CORE_BUILTINS_MODULE { return false }
+    } else {
+        written: sema_graph_name_text(graph, marker.name)
+        if written.contains(".") {
+            // Qualified access `Alias.Member` never renames `Member`.
+            if !written.ends_with(".{name}") { return false }
+        } else if written != name {
+            // Unqualified name differs: only reachable via an alias import of CORE_BUILTINS_MODULE.
+            mod_idx: sema_registration_module_index(graph, module_identity) ?? return false
+            if graph.modules[mod_idx].module_name != CORE_BUILTINS_MODULE {
+                ^imports_builtins: false
+                loop imp in graph.modules[mod_idx].imports {
+                    if sema_registration_module_index(graph, imp.target_module_identity) == .Val(ti) && graph.modules[ti].module_name == CORE_BUILTINS_MODULE {
+                        imports_builtins = true
+                        break
+                    }
+                }
+                if !imports_builtins { return false }
+            }
+        }
+    }
     resolved: sema_marker_module_resolve_application(graph, module_identity, marker)
     if resolved.status != "found" { return false }
     declaration: resolved.declaration ?? return false

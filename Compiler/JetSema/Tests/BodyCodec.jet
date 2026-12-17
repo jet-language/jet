@@ -1017,3 +1017,63 @@ body_codec_ahead: fn(failures: ^[String], graph: SemaRegistrationGraph, hooks: S
         failures.push("{mode}: the takes counted {cache.read} bytes read, not {total}")
     }
 }
+
+#Test("Core body decode notes truncated records and preserves key-cache parity across thread counts") {
+    ^failures: [String]{}
+    extra: body_codec_runs(BODY_CODEC_AHEAD_RUNS)
+    captured: (body_codec_check(^failures, "core", body_codec_hooks(), true, extra) !! None) ?? panic("BodyCodec could not check module `main`:\n{failures.join("\n")}")
+    core_bodies: captured.result.core_bodies.move()
+    bodies: sema_core_bodies_read(body_codec_file(captured.graph.interner, ^^core_bodies)) ?? panic("BodyCodec: the bodies file does not read back")
+    // Declare without `extra`, so the extra `run_*` records have unresolved
+    // keys while the base functions resolve, exercising both positive and
+    // negative cache entries on the same worker reader.
+    ^type_delta: [InternerDelta]{}
+    stage: (body_codec_declared(^type_delta, ^failures, "core", true, true, "") !! None) ?? panic("BodyCodec could not declare base module `main`:\n{failures.join("\n")}")
+    declared: stage.graph.move()
+    graph: declared.move() ?? panic("BodyCodec: the declaration pass lost its registration graph")
+    // Truncated and out-of-bounds record offsets must note unread rows cleanly.
+    ^bad_reader: BodyCodecIn{at: 0, end: 0, failed: false, symbols: [SymbolID]{}, decls: [DeclID]{}, modules: [ModuleID]{}}
+    ^bad_unread: [String]{}
+    assert(sema_core_body_decode([U8]{U8{1}, U8{8}, U8{65}}, 0, graph, 7, ^bad_reader, ^type_delta, ^bad_unread) == None)
+    assert(sema_core_body_decode([U8]{}, 1, graph, 9, ^bad_reader, ^type_delta, ^bad_unread) == None)
+    assert_eq(bad_unread, [String]{"record 7 of the Core bodies file does not read", "record 9 of the Core bodies file does not read"})
+    // Serial baseline decode on the partial graph.
+    count: bodies.head.count
+    ^shared: BodyCodecIn{at: 0, end: 0, failed: false, symbols: [SymbolID]{}, decls: [DeclID]{}, modules: [ModuleID]{}}
+    ^unread: [String]{}
+    ^loads: [String]{}
+    ^total: 0
+    loop position in 0..<count {
+        at: sema_core_bodies_offset(bodies.bytes, bodies.head, position)
+        end: if position + 1 < count { sema_core_bodies_offset(bodies.bytes, bodies.head, position + 1) } else { bodies.bytes.len() }
+        load: sema_core_body_decode(bodies.bytes, at, graph, position, ^shared, ^type_delta, ^unread)
+        if load == .Val(packet) {
+            total += end - at
+            loads.push("{packet:Debug}")
+        } else { loads.push("") }
+    }
+    assert_eq(unread.len(), 0)
+    ^lent: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
+    lent.core_bodies = Val(bodies.move())
+    loop cores in ([Int]{1, 4}) {
+        found: body_codec_records(lent)
+        ^cache: SemaCoreBodiesCache{}
+        sema_core_bodies_ahead_load(graph, lent, ^cache, ^^found, CompilerThreads{cap: Val(cores), cores: cores, memory_available: None})!
+        ^resolved_count: 0
+        ^unresolved_count: 0
+        loop position in 0..<count {
+            read_ahead: cache.ahead.has_key(U32{position})
+            if loads[position] == "" {
+                assert(!read_ahead, "cores={cores}: unresolved record {position} unexpectedly decoded")
+                unresolved_count += 1
+                skip
+            }
+            assert(read_ahead, "cores={cores}: resolved record {position} missing from ahead cache")
+            taken: sema_core_body_ahead_take(^cache, SymbolID{id: U32{position}}, ^type_delta) ?? panic("cores={cores}: missing ahead take {position}")
+            assert_eq("{taken:Debug}", loads[position])
+            resolved_count += 1
+        }
+        assert(resolved_count >= 6 && unresolved_count >= BODY_CODEC_AHEAD_RUNS, "cores={cores}: expected mixed resolved ({resolved_count}) and unresolved ({unresolved_count}) records")
+        assert_eq(cache.read, total)
+    }
+}

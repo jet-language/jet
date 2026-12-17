@@ -21,7 +21,7 @@
 //   - `own.branch_skew`: an owned slot is live on one incoming path and dead
 //     on another without a correlating boolean/word live flag, and is then
 //     dropped unconditionally or reaches scope exit.
-use jet_foundation.[CompilerThreads, Name, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_transfer_rows, name_count]
+use jet_foundation.[CompilerThreads, Name, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_transfer_rows, name_count]
 
 // Rule names reported in `IRLintFinding.rule`.
 IR_VERIFY_OWN_LEAK: "own.leak"
@@ -160,12 +160,6 @@ IRVerifyOwnFrame: struct {
     has_exit: Bool,
     back_state: IRVerifyOwnState,
     has_back: Bool,
-}
-
-// One worker thread's partition of functions and collected findings.
-IRVerifyOwnPart: struct {
-    functions: [IRFunction],
-    found: [IRLintFinding],
 }
 
 // Wrapper struct so recursive range walking can mutate the frame stack cleanly.
@@ -643,66 +637,61 @@ priv ir_verify_own_prescan: fn(context: IRVerifyOwnContext, f: IRFunction, owned
 // Verifies ownership and drop-once invariants for every function in `m`.
 // Returns all findings in deterministic function order regardless of thread count.
 ir_verify_own_module: fn(m: ^IRModule, pass: String, threads: CompilerThreads) -> [IRLintFinding] {
+    ir_verify_own_module_read(m, pass, threads)
+}
+
+// Read-only zero-move verification over `m`: worker tasks borrow `m`, `context`,
+// and `pass` immutably in place across index partitions without moving any
+// `IRFunction` out of `m.functions`.
+priv ir_verify_own_module_read: fn(m: IRModule, pass: String, threads: CompilerThreads) -> [IRLintFinding] {
     ^out: [IRLintFinding]{}
     context: ir_verify_own_context(m)
     ^weights: [Int]{}
+    weights.try_reserve(m.functions.len()) !! ()
     ^total: 0
     loop f in m.functions {
-        weights.push(1 + f.op.len())
-        total += 1 + f.op.len()
+        w: 1 + f.op.len()
+        weights.push(w)
+        total += w
     }
     workers: compiler_threads_admit(threads, weights.len(), total, IR_VERIFY_OWN_MIN_INSTRUCTIONS_PER_THREAD, 0, 0)
     if workers <= 1 {
         loop f in m.functions { ir_verify_own_function(m, context, f, pass, ^out) }
         return out
     }
-    ^functions: [IRFunction]{}
-    compiler_transfer_rows<IRFunction>(^functions, ^m.functions)
     bounds: compiler_threads_partition(weights, workers)
-    ^parts: [[IRFunction]]{}
-    ^part: workers - 1
-    loop part >= 0 {
-        ^rows: [IRFunction]{}
-        rows.try_reserve(functions.len() - bounds[part]) !! ()
-        loop functions.len() > bounds[part] {
-            row: functions.pop() ?? break
-            rows.push(row)
-        }
-        rows.reverse()
-        parts.push(^^rows)
-        part -= 1
+    done: ir_verify_own_ranges(m, context, pass, bounds, 0)
+    loop part in done.move() {
+        loop finding in part.move() { out.push(finding) }
     }
-    parts.reverse()
-    ^view: ir_opt_lend(^m)
-    ^done: ir_verify_own_threads(view, context, pass, ^parts, 0)
-    loop at in 0..<done.len() {
-        m.functions.extend(compiler_take_rows<IRFunction>(^done[at].functions))
-        out.extend(compiler_take_rows<IRLintFinding>(^done[at].found))
-    }
-    ir_opt_lend_into(^m, ^view)
     out
 }
 
-priv ir_verify_own_threads: fn(view: IRModule, context: IRVerifyOwnContext, pass: String, parts: ^[[IRFunction]], at: Int) -> [IRVerifyOwnPart] {
-    ^done: [IRVerifyOwnPart]{}
-    if at >= parts.len() { return done }
-    if at == parts.len() - 1 {
-        done.push(ir_verify_own_part(view, context, pass, compiler_take_rows<IRFunction>(^parts[at])))
+priv ir_verify_own_ranges: fn(m: IRModule, context: IRVerifyOwnContext, pass: String, bounds: [Int], at: Int) -> [[IRLintFinding]] {
+    parts: bounds.len() - 1
+    ^done: [[IRLintFinding]]{}
+    if at >= parts { return done }
+    start: bounds[at]
+    end: bounds[at + 1]
+    if at == parts - 1 {
+        done.push(ir_verify_own_module_range(m, context, pass, start, end))
         return done
     }
     verify_own_group: #Task(.Group) {
-        head: #Task ir_verify_own_part(view, context, pass, compiler_take_rows<IRFunction>(^parts[at]))
-        rest: ir_verify_own_threads(view, context, pass, ^parts, at + 1)
+        head: #Task ir_verify_own_module_range(m, context, pass, start, end)
+        rest: ir_verify_own_ranges(m, context, pass, bounds, at + 1)
         done.push(compiler_threads_joined(head))
         loop row in rest.move() { done.push(row) }
     }
     done
 }
 
-priv ir_verify_own_part: fn(view: IRModule, context: IRVerifyOwnContext, pass: String, functions: ^^[IRFunction]) -> IRVerifyOwnPart {
+priv ir_verify_own_module_range: fn(m: IRModule, context: IRVerifyOwnContext, pass: String, start: Int, end: Int) -> [IRLintFinding] {
     ^found: [IRLintFinding]{}
-    loop f in functions { ir_verify_own_function(view, context, f, pass, ^found) }
-    IRVerifyOwnPart{functions: functions.move(), found: found}
+    loop at in start..<end {
+        ir_verify_own_function(m, context, m.functions[at], pass, ^found)
+    }
+    found
 }
 
 // Checks a single function body.

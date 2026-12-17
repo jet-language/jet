@@ -19,16 +19,21 @@
 // copies and moves of scalars and the runtime's Int clone, none of which
 // writes a parameter or can publish a stop. E is the edge as built: drops
 // and Returns, no branch, so its nesting one level deeper changes nothing.
-use jet_foundation.[Type, compiler_threads_single, name_empty, TYPE_ID_BOOL, TYPE_ID_I64]
+use jet_foundation.[CompilerThreads, Type, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_threads_single, name_empty, TYPE_ID_BOOL, TYPE_ID_I64]
 
 // The most instructions a head (its test, If, arm and Return) may have.
 IR_OPT_ENTRY_LIMIT: 8
 
-ir_opt_entry: fn(m: IRModule, functions: ^[IRFunction], recursive: [Bool], keys: [String]) {
+ir_opt_entry: fn(m: IRModule, functions: ^[IRFunction], recursive: [Bool], keys: [String], threads: CompilerThreads{compiler_threads_single()}) {
     clone: ir_interned_name(m, "jet_rt_int_clone") ?? -2
     ^guards: [[IRFunction]]{}
     ^any: false
+    ^weights: [Int]{}
+    ^total: 0
     loop id in 0..<functions.len() {
+        weight: 1 + functions[id].op.len()
+        weights.push(weight)
+        total += weight
         ^row: [IRFunction]{}
         if recursive[id] {
             if ir_opt_entry_guard(m, functions[id], clone) == .Val(guard) {
@@ -41,12 +46,59 @@ ir_opt_entry: fn(m: IRModule, functions: ^[IRFunction], recursive: [Bool], keys:
     if !any {
         return
     }
-    loop id in 0..<functions.len() {
-        out: ir_opt_entry_build(functions[id], guards, keys) ?? {
-            skip
+    workers: compiler_threads_admit(threads, functions.len(), total, IR_OPT_MIN_INSTRUCTIONS_PER_THREAD, 0, 0)
+    if workers <= 1 {
+        loop id in 0..<functions.len() {
+            out: ir_opt_entry_build(functions[id], guards, keys) ?? {
+                skip
+            }
+            functions[id] = out.move()
         }
-        functions[id] = out.move()
+        return
     }
+    bounds: compiler_threads_partition(weights, workers)
+    ^parts: [[IRFunction]]{}
+    ^part: workers - 1
+    loop part >= 0 {
+        ^bodies: [IRFunction]{}
+        loop functions.len() > bounds[part] {
+            body: functions.pop() ?? break
+            bodies.push(body)
+        }
+        bodies.reverse()
+        parts.push(^^bodies)
+        part -= 1
+    }
+    parts.reverse()
+    ^done: ir_opt_entry_parts(^parts, guards, keys, 0)
+    loop at in 0..<done.len() {
+        functions.extend(compiler_take_rows<IRFunction>(^done[at]))
+    }
+}
+
+priv ir_opt_entry_parts: fn(parts: ^[[IRFunction]], guards: [[IRFunction]], keys: [String], at: Int) -> [[IRFunction]] {
+    ^done: [[IRFunction]]{}
+    if at >= parts.len() { return done }
+    if at == parts.len() - 1 {
+        done.push(ir_opt_entry_part(compiler_take_rows<IRFunction>(^parts[at]), guards, keys))
+        return done
+    }
+    ir_opt_entry_group: #Task(.Group) {
+        head: #Task ir_opt_entry_part(compiler_take_rows<IRFunction>(^parts[at]), guards, keys)
+        rest: ir_opt_entry_parts(^parts, guards, keys, at + 1)
+        done.push(compiler_threads_joined(head))
+        loop item in rest.move() { done.push(item) }
+    }
+    done
+}
+
+priv ir_opt_entry_part: fn(functions: ^^[IRFunction], guards: [[IRFunction]], keys: [String]) -> [IRFunction] {
+    ^out: functions.move()
+    loop id in 0..<out.len() {
+        built: ir_opt_entry_build(out[id], guards, keys) ?? skip
+        out[id] = built.move()
+    }
+    out
 }
 
 // The head of `g` as a function of g's parameters: its instructions up to
@@ -148,6 +200,17 @@ ir_opt_entry_reads: fn(m: IRModule, g: IRFunction, known: [Bool], at: Int) -> Bo
 // `caller` with its calls of guarded functions (`guards[g]`: g's head, or
 // no row) guarded; None when it has none.
 ir_opt_entry_build: fn(caller: IRFunction, guards: [[IRFunction]], keys: [String]) -> IRFunction? {
+    ^has_guarded_call: false
+    loop at in 0..<caller.op.len() {
+        if caller.op[at] == .Call {
+            callee: caller.a[at]
+            if callee >= 0 && callee < guards.len() && guards[callee].len() > 0 {
+                has_guarded_call = true
+                break
+            }
+        }
+    }
+    if !has_guarded_call { return None }
     ^lasts: [Int]{}
     ^any: false
     loop at in 0..<caller.op.len() {
@@ -304,5 +367,112 @@ ir_opt_entry_splice: fn(f: ^IRFunction, caller: IRFunction, guard: IRFunction, a
         }
         assert_eq(calls, 1)
         assert(guarded)
+    }
+}
+
+#Test("Entry guard rewriting produces identical IR across thread counts") {
+    ^one: ir_module_new()
+    ^four: ir_module_new()
+    word1: ir_scalar_type_row(^one, TYPE_ID_I64)
+    flag1: ir_scalar_type_row(^one, TYPE_ID_BOOL)
+    word4: ir_scalar_type_row(^four, TYPE_ID_I64)
+    flag4: ir_scalar_type_row(^four, TYPE_ID_BOOL)
+    ^g1: ir_function_new(^one, "g", "test:entry_par.jet.g", "", "entry_par.jet", 1)
+    ^g4: ir_function_new(^four, "g", "test:entry_par.jet.g", "", "entry_par.jet", 1)
+    n1: ir_slot(^g1, word1, IRSlotKind.Param, ir_intern_name(^one, "n"), 1)
+    n4: ir_slot(^g4, word4, IRSlotKind.Param, ir_intern_name(^four, "n"), 1)
+    g1.result = word1
+    g4.result = word4
+    two1: ir_slot(^g1, word1, IRSlotKind.Temp, -1, 0)
+    two4: ir_slot(^g4, word4, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^g1, IROp.Const, two1, 2, -1, -1, 2)
+    ^_: ir_emit(^g4, IROp.Const, two4, 2, -1, -1, 2)
+    small1: ir_slot(^g1, flag1, IRSlotKind.Temp, -1, 0)
+    small4: ir_slot(^g4, flag4, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^g1, IROp.Lt, small1, n1, two1, -1, 2)
+    ^_: ir_emit(^g4, IROp.Lt, small4, n4, two4, -1, 2)
+    ^_: ir_emit(^g1, IROp.If, -1, small1, -1, -1, 2)
+    ^_: ir_emit(^g4, IROp.If, -1, small4, -1, -1, 2)
+    ^_: ir_emit(^g1, IROp.Return, -1, n1, -1, -1, 2)
+    ^_: ir_emit(^g4, IROp.Return, -1, n4, -1, -1, 2)
+    ^_: ir_emit(^g1, IROp.End, -1, -1, -1, -1, 2)
+    ^_: ir_emit(^g4, IROp.End, -1, -1, -1, -1, 2)
+    one1: ir_slot(^g1, word1, IRSlotKind.Temp, -1, 0)
+    one4: ir_slot(^g4, word4, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^g1, IROp.Const, one1, 1, -1, -1, 3)
+    ^_: ir_emit(^g4, IROp.Const, one4, 1, -1, -1, 3)
+    less1: ir_slot(^g1, word1, IRSlotKind.Temp, -1, 0)
+    less4: ir_slot(^g4, word4, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^g1, IROp.Sub, less1, n1, one1, IR_OVERFLOW_WRAP, 3)
+    ^_: ir_emit(^g4, IROp.Sub, less4, n4, one4, IR_OVERFLOW_WRAP, 3)
+    got1: ir_slot(^g1, word1, IRSlotKind.Temp, -1, 0)
+    got4: ir_slot(^g4, word4, IRSlotKind.Temp, -1, 0)
+    args1: ir_args(^g1, [Int]{less1})
+    args4: ir_args(^g4, [Int]{less4})
+    ^_: ir_emit(^g1, IROp.Call, got1, 0, args1, 1, 3)
+    ^_: ir_emit(^g4, IROp.Call, got4, 0, args4, 1, 3)
+    sum1: ir_slot(^g1, word1, IRSlotKind.Temp, -1, 0)
+    sum4: ir_slot(^g4, word4, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^g1, IROp.Add, sum1, got1, n1, IR_OVERFLOW_WRAP, 3)
+    ^_: ir_emit(^g4, IROp.Add, sum4, got4, n4, IR_OVERFLOW_WRAP, 3)
+    ^_: ir_emit(^g1, IROp.Return, -1, sum1, -1, -1, 3)
+    ^_: ir_emit(^g4, IROp.Return, -1, sum4, -1, -1, 3)
+    ir_opt_compact(^g1)
+    ir_opt_compact(^g4)
+    ^fns1: [IRFunction]{g1}
+    ^fns4: [IRFunction]{g4}
+    ^recursive: [Bool]{true}
+    ^keys: [String]{"test:entry_par.jet.g"}
+    loop idx in 0..<900 {
+        key: "test:entry_par.jet.c{idx}"
+        ^c1: ir_function_new(^one, "c{idx}", key, "", "entry_par.jet", 10 + idx)
+        ^c4: ir_function_new(^four, "c{idx}", key, "", "entry_par.jet", 10 + idx)
+        p1: ir_slot(^c1, word1, IRSlotKind.Param, -1, 0)
+        p4: ir_slot(^c4, word4, IRSlotKind.Param, -1, 0)
+        c1.result = word1
+        c4.result = word4
+        k1: ir_slot(^c1, word1, IRSlotKind.Temp, -1, 0)
+        k4: ir_slot(^c4, word4, IRSlotKind.Temp, -1, 0)
+        ^_: ir_emit(^c1, IROp.Const, k1, idx + 1, -1, -1, 10 + idx)
+        ^_: ir_emit(^c4, IROp.Const, k4, idx + 1, -1, -1, 10 + idx)
+        ^acc1: p1
+        ^acc4: p4
+        loop _ in 0..<8 {
+            t1: ir_slot(^c1, word1, IRSlotKind.Temp, -1, 0)
+            t4: ir_slot(^c4, word4, IRSlotKind.Temp, -1, 0)
+            ^_: ir_emit(^c1, IROp.Add, t1, acc1, k1, IR_OVERFLOW_WRAP, 10 + idx)
+            ^_: ir_emit(^c4, IROp.Add, t4, acc4, k4, IR_OVERFLOW_WRAP, 10 + idx)
+            acc1 = t1
+            acc4 = t4
+        }
+        if idx % 2 == 0 {
+            r1: ir_slot(^c1, word1, IRSlotKind.Temp, -1, 0)
+            r4: ir_slot(^c4, word4, IRSlotKind.Temp, -1, 0)
+            ca1: ir_args(^c1, [Int]{acc1})
+            ca4: ir_args(^c4, [Int]{acc4})
+            ^_: ir_emit(^c1, IROp.Call, r1, 0, ca1, 1, 10 + idx)
+            ^_: ir_emit(^c4, IROp.Call, r4, 0, ca4, 1, 10 + idx)
+            out1: ir_slot(^c1, word1, IRSlotKind.Temp, -1, 0)
+            out4: ir_slot(^c4, word4, IRSlotKind.Temp, -1, 0)
+            ^_: ir_emit(^c1, IROp.Add, out1, r1, k1, IR_OVERFLOW_WRAP, 10 + idx)
+            ^_: ir_emit(^c4, IROp.Add, out4, r4, k4, IR_OVERFLOW_WRAP, 10 + idx)
+            ^_: ir_emit(^c1, IROp.Return, -1, out1, -1, -1, 10 + idx)
+            ^_: ir_emit(^c4, IROp.Return, -1, out4, -1, -1, 10 + idx)
+        } else {
+            ^_: ir_emit(^c1, IROp.Return, -1, acc1, -1, -1, 10 + idx)
+            ^_: ir_emit(^c4, IROp.Return, -1, acc4, -1, -1, 10 + idx)
+        }
+        ir_opt_compact(^c1)
+        ir_opt_compact(^c4)
+        fns1.push(c1)
+        fns4.push(c4)
+        recursive.push(false)
+        keys.push(key)
+    }
+    ir_opt_entry(one, ^fns1, recursive, keys, compiler_threads_single())
+    ir_opt_entry(four, ^fns4, recursive, keys, CompilerThreads{cap: Val(4), cores: 4, memory_available: None})
+    assert_eq(fns4.len(), fns1.len())
+    loop id in 0..<fns1.len() {
+        assert_eq(ir_function_text(four, fns4[id]), ir_function_text(one, fns1[id]))
     }
 }

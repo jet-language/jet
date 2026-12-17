@@ -1746,23 +1746,20 @@ sema_stmt_check_local_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTa
         }
     }
     required: if binding.symbol.ty == .Val(written_ty) { types_intern_syntax(program.registration_graph.interner, ^type_delta, written_ty) } else { TYPE_ID_UNIT }
-    ^expected: Type?{None}
+    ^expected_id: type_none()
     // A changeable number name whose type no use has decided yet takes the type of a
     // typed value written to it (`^total: 0` then `total = price` or
     // `total += price`), so a plain write's value is checked on its own and
     // decides it (sema_expr_number_target_retype).
     number_target: sema_expr_number_target_open(index, check)
-    required_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, required))
-    plain_self_typed: op == None && (sema_stmt_numeric_slot_self_typed(^type_delta, tables, expr, required_id, program, environment, check) || (number_target && sema_expr_number_target_value_typed(tables, expr, program, environment, check)))
-    if op == None && !plain_self_typed { expected = Val(types_syntax(program.registration_graph.interner, type_delta, required)) }
+    plain_self_typed: op == None && (sema_stmt_numeric_slot_self_typed(^type_delta, tables, expr, required, program, environment, check) || (number_target && sema_expr_number_target_value_typed(tables, expr, program, environment, check)))
+    if op == None && !plain_self_typed { expected_id = required }
     // The place type feeds the RHS for compound updates too, so
     // `price += 0.01` with `price: Decimal` or `x *= 2.0` with `x: F32`
     // reads the literal in the place's numeric carrier.
-    required_id2: if Val(required) == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, each_type)) } else { type_none() }
-    if op != None && sema_expr_decimal_literal_operand(tables, check.tables_own, expr, true) && (sema_expr_expects_machine_float(program.registration_graph.interner, ^type_delta, required_id2) || sema_expr_expects_decimal(program.registration_graph.interner, type_delta, if Val(required) == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, each_type)) } else { type_none() })) {
-        expected = Val(types_syntax(program.registration_graph.interner, type_delta, required))
+    if op != None && sema_expr_decimal_literal_operand(tables, check.tables_own, expr, true) && (sema_expr_expects_machine_float(program.registration_graph.interner, ^type_delta, required) || sema_expr_expects_decimal(program.registration_graph.interner, type_delta, required)) {
+        expected_id = required
     }
-    expected_id: if expected == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
     checked_value: sema_check_expression(^type_delta, tables, expr, expected_id, program, environment, ^check) ?? return None
     if number_target { sema_expr_number_target_retype(^type_delta, tables, index, checked_value.ty, name_span, program, environment, ^check) }
     if !sema_copy_site_check_guard_owned(^type_delta, tables, checked_value, program, environment, ^check, false) { return None }
@@ -1772,14 +1769,12 @@ sema_stmt_check_local_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTa
     ^checked: checked_value
     // A compound operand widens into the place's numeric type after
     // inference (`total += byte`).
-    if op != None && sema_stmt_compound_widens(program.registration_graph.interner, type_delta, checked, types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, required))) {
+    if op != None && sema_stmt_compound_widens(program.registration_graph.interner, type_delta, checked, required) {
         widen_line: sema_shared_source_line_at(environment.source_segments, checked.span) ?? 0
-        required_id3: types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, required))
-        checked = sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, checked, required_id3, checked.span, widen_line, ^check.diagnostics) ?? return None
+        checked = sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, checked, required, checked.span, widen_line, ^check.diagnostics) ?? return None
     }
     if plain_self_typed {
-        required_id4: types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, required))
-        checked = sema_stmt_numeric_slot_value(^type_delta, checked, required_id4, program, environment, ^check) ?? return None
+        checked = sema_stmt_numeric_slot_value(^type_delta, checked, required, program, environment, ^check) ?? return None
     }
     if op == None && sema_copy_site_check_assignment(^type_delta, tables, expr, program, environment, ^check) { return None }
     // A plain `name = …` gives a `Type{ uninit }`
@@ -1790,12 +1785,10 @@ sema_stmt_check_local_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTa
     ^tree_op: BinOp?{None}
     if op != None {
         operator: op
-        required_id5: types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, required))
-        result: sema_stmt_compound_result(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, operator, required_id5, checked.ty, expr, op_span, ^check)
+        result: sema_stmt_compound_result(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, operator, required, checked.ty, expr, op_span, ^check)
         if type_is_none(result) { return None }
-        if !sema_type_assignable(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, required)), result) {
-            required_id6: types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, required))
-            check.diagnostics.push(sema_slot_holds_mismatch(program.registration_graph.interner, ^type_delta, "`{name}`", "binding", required_id6, result, name_span))
+        if !sema_type_assignable(program.registration_graph.interner, type_delta, required, result) {
+            check.diagnostics.push(sema_slot_holds_mismatch(program.registration_graph.interner, ^type_delta, "`{name}`", "binding", required, result, name_span))
             return None
         }
         tree_op = Val(operator)
@@ -1861,14 +1854,14 @@ sema_stmt_check_local_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTa
         if owes_nothing { sema_linear_note_cleared(^check, binding.symbol) } else { sema_linear_note_write(^type_delta, program, environment, ^check, binding.symbol) }
     }
     line: sema_shared_source_line_at(environment.source_segments, name_span) ?? return None
-    ^local: checked_symbol_local(name, binding.symbol.span, binding.symbol.id, types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, required)))
+    ^local: checked_symbol_local(name, binding.symbol.span, binding.symbol.id, required)
     local.mutable = true
     span: Span{start: name_span.start, end: ast_over_expr_span(tables, check.tables_own, expr).end}
     ^value: checked.copy()
     if op != None {
         operator: op
-        read: sema_tree_node(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, required)), TExprKind.Local{local: local.copy()}, name_span)
-        if sema_stmt_precise_compound(type_delta, program.registration_graph.interner, operator, types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, required)), read, checked, span, check.context) == .Val(exact) {
+        read: sema_tree_node(program.registration_graph.interner, type_delta, required, TExprKind.Local{local: local.copy()}, name_span)
+        if sema_stmt_precise_compound(type_delta, program.registration_graph.interner, operator, required, read, checked, span, check.context) == .Val(exact) {
             value = exact
             tree_op = None
         }

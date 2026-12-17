@@ -96,8 +96,9 @@ use {
         SemaComptimeRenderMemo,
         SemaCallSiteFact,
         sema_call_rule_batch_item,
-        sema_rule_target_functions,
-        sema_rule_target_types,
+        sema_rule_target_cache_new,
+        sema_rule_target_functions_cached,
+        sema_rule_target_types_cached,
         SemaComptimeBodyPlace,
         SemaComptimeRequest,
         sema_collect_comptime_declarations,
@@ -160,9 +161,10 @@ use {
         SemaLintAllowance,
         sema_lint_allowances,
         sema_lint_allowed,
-        sema_finalize_bodies,
         sema_finalize_bodies_empty,
         sema_finalize_demand,
+        sema_finalize_generated_waves,
+        sema_finalize_user_bodies,
         sema_local_splice_demand_snapshot,
         sema_local_splice_demand_swap,
         SemaLocalSpliceDemand,
@@ -2102,6 +2104,27 @@ jet_driver_comptime_run_index: fn(checked_functions: [SemaComptimeFunctionResult
     index
 }
 
+// Reuses a carried run index (preserving `owners`, `node_keys`, `nodes`,
+// `checked_at`, `closure_rows`, `render`, and `value_functions`) by clearing
+// per-run transient prefetch/waiting state and indexing only the rows appended
+// since `from_functions` and `from_values`.
+jet_driver_comptime_run_index_extend: fn(index: ^JetDriverComptimeRunIndex, checked_functions: [SemaComptimeFunctionResult], from_functions: Int, values: [SemaComptimeItemValue], from_values: Int) {
+    jet_driver_comptime_prefetch_clear(^index)
+    loop node in 0..<index.waiting_at.len() {
+        if index.waiting_at[node] >= 0 { index.waiting_at[node] = -1 }
+    }
+    index.waiting_functions = [SemaComptimeFunctionResult]{}
+    index.pass_sites = [Int:[String]]{}
+    loop row in from_functions..<checked_functions.len() {
+        checked: checked_functions[row]
+        node: jet_driver_comptime_node_id(^index, checked.module_identity, checked.function_key)
+        if index.checked_at[node] < 0 { index.checked_at[node] = row }
+    }
+    loop row in from_values..<values.len() {
+        jet_driver_comptime_value_functions_note(^index.value_functions, values[row].key, values[row].value)
+    }
+}
+
 // Records the functions landed value `value` of constant `key` names into
 // `held` (ir_reach_held_add).
 jet_driver_comptime_value_functions_note: fn(held: ^IRReachHeld, key: String, value: TComptimeValue) {
@@ -3043,7 +3066,7 @@ jet_driver_comptime_prefetched: fn(index: ^JetDriverComptimeRunIndex, node: Int,
 // functions whose checks load from the Core library's check
 // (sema_comptime_walk_open). The result is the number of checks kept.
 jet_driver_comptime_prefetch: fn(environments: [SemaScopeEnvironment], programs: ^[SemaProgramTables], available: SemaComptimeAvailableConstants, index: ^JetDriverComptimeRunIndex, memory_plan: ^[SemaFunctionMemoryPlan], values: [SemaComptimeItemValue], prechecks: [SemaComptimeItemCheck?], host_hooks: SemaRegistrationHostHooks, threads: CompilerThreads) -> Int Err! {
-    jet_driver_comptime_prefetch_clear(^index)
+    jet_driver_comptime_prefetch_prune(^index)
     if !jet_driver_comptime_prefetches(threads) { return 0 }
     // A waiting check one of whose waits has landed is made again, as the
     // closure that reaches it would make it (jet_driver_comptime_function_closure),
@@ -3069,6 +3092,26 @@ jet_driver_comptime_prefetch: fn(environments: [SemaScopeEnvironment], programs:
         jet_driver_comptime_walk(jet_driver_comptime_prefetch_threads, inputs, sema_comptime_available_version(available), ^index, values.len(), ^walk, seeds, ^seen, ^kept, follows: true)!
     }
     kept
+}
+
+// Drops only prefetched checks that captured local body comptime sites
+// (`prefetched_marks >= 0`) and clears the waiting queue, retaining pure
+// prefetched checks across passes of the same run so they are not re-checked.
+jet_driver_comptime_prefetch_prune: fn(index: ^JetDriverComptimeRunIndex) {
+    loop node in 0..<index.nodes.len() {
+        if index.prefetched_marks[node] >= 0 {
+            if index.prefetched[node].len() > 0 {
+                index.prefetched[node] = [SemaComptimeFunctionResult]{}
+            }
+            if index.prefetched_has_refs[node] {
+                index.prefetched_refs[node] = [JetDriverComptimeFunctionRef]{}
+                index.prefetched_has_refs[node] = false
+            }
+            index.prefetched_marks[node] = -1
+        }
+    }
+    index.waited_jobs = [SemaComptimeFunctionJob]{}
+    index.waited_on = [[String]]{}
 }
 
 // Drops the checks and refs an earlier prefetch of the run kept that no
@@ -3425,6 +3468,11 @@ JetDriverComptimeStaging: struct {
     taken: [Int]{name_column()},
     declared: [SemaGraphModuleResult],
     sites: SemaComptimeValueSites,
+    sites_ready: Bool{false},
+    available: [SemaComptimeAvailableConstants]{[SemaComptimeAvailableConstants]{}},
+    run_index: [JetDriverComptimeRunIndex]{[JetDriverComptimeRunIndex]{}},
+    run_index_values: Int{0},
+    run_index_functions: Int{0},
     module_count: Int{0},
     type_count: Int{0},
     impl_count: Int{0},
@@ -3475,6 +3523,13 @@ JetDriverComptimeBatch: struct {
     foreign: [SemaCheckedForeignFunction]{[SemaCheckedForeignFunction]{}},
 }
 
+// A DSL literal item's module and key, recorded per item by a batch flush so
+// multiple `SemaComptimeItemKind.DSL` items can evaluate in one IR build/load.
+JetDriverComptimeDSLKey: struct {
+    module_identity: ModuleID,
+    key: String,
+}
+
 // What evaluating a batch did to the run.
 JetDriverComptimeFlush: struct {
     // The run's result when an entry ended the run.
@@ -3488,6 +3543,20 @@ JetDriverComptimeFlush: struct {
     // Whether a checked-text item's check refused its literal, reporting
     // here: the run goes on and fails at its end.
     rejected: Bool{false},
+    // Per-entry DSL outcomes from this flush, recorded into the run's
+    // `accepted_dsl` / `rejected_dsl` sets.
+    accepted_dsl: [JetDriverComptimeDSLKey]{[JetDriverComptimeDSLKey]{}},
+    rejected_dsl: [JetDriverComptimeDSLKey]{[JetDriverComptimeDSLKey]{}},
+}
+
+// Applies per-entry DSL outcomes from `flushed` to the run's sets.
+jet_driver_comptime_record_dsl_outcomes: fn(flushed: JetDriverComptimeFlush, accepted_dsl: ^SemaComptimeKeySet, rejected_dsl: ^SemaComptimeKeySet) {
+    loop item in flushed.rejected_dsl {
+        ^_: sema_comptime_key_set_add(^rejected_dsl, item.module_identity, item.key)
+    }
+    loop item in flushed.accepted_dsl {
+        ^_: sema_comptime_key_set_add(^accepted_dsl, item.module_identity, item.key)
+    }
 }
 
 // Work counters of one comptime run (#4601 scaling gate), written to the
@@ -4173,6 +4242,7 @@ jet_driver_comptime_any_available: fn(available: SemaComptimeAvailableConstants,
 // turn, alone: a module value's refusal reports, in the order the run
 // reaches it.
 jet_driver_comptime_batchable: fn(source: SemaComptimeItemSource) -> Bool {
+    if source.kind == SemaComptimeItemKind.DSL { return true }
     if source.kind == SemaComptimeItemKind.FieldDefault { return !source.baked_default }
     if source.kind == SemaComptimeItemKind.BodyExpression { return source.dsl.len() == 0 }
     source.kind == SemaComptimeItemKind.Constant && source.dsl.len() == 0
@@ -4375,12 +4445,24 @@ jet_driver_comptime_staged_flush: fn(
     ^target_values: [TComptimeValue]{}
     ^target_type_ids: [String]{}
     ^target_type_values: [TComptimeValue]{}
+    ^has_rule_targets: false
     loop entry in batch.entries {
-        if !sema_call_rule_batch_item(entry.source) && entry.source.name != "default" { skip }
-        if sema_call_rule_batch_item(entry.source) {
-            sema_rule_target_functions(^td_targets, tables.registration_graph, entry.source.prepared, ^target_wires, ^target_values)
+        if sema_call_rule_batch_item(entry.source) || entry.source.name == "default" {
+            has_rule_targets = true
+            break
         }
-        sema_rule_target_types(^td_targets, tables.registration_graph, entry.source.prepared, ^target_type_ids, ^target_type_values)
+    }
+    if has_rule_targets {
+        jet_driver_trace_step_begin(request.trace_sink, "comptime.rule_targets")
+        ^rule_cache: sema_rule_target_cache_new()
+        loop entry in batch.entries {
+            if !sema_call_rule_batch_item(entry.source) && entry.source.name != "default" { skip }
+            if sema_call_rule_batch_item(entry.source) {
+                sema_rule_target_functions_cached(^td_targets, tables.registration_graph, entry.source.prepared, ^rule_cache, ^target_wires, ^target_values)
+            }
+            sema_rule_target_types_cached(^td_targets, tables.registration_graph, entry.source.prepared, ^rule_cache, ^target_type_ids, ^target_type_values)
+        }
+        jet_driver_trace_step_end(request.trace_sink, "comptime.rule_targets", target_wires.len() + target_type_ids.len())
     }
     if td_targets.len() > 0 {
         if td_targets.pop() == .Val(mut_td) {
@@ -4474,6 +4556,8 @@ jet_driver_comptime_flush: fn(
                 if single.progressed { flushed.progressed = true }
                 loop refusal in single.refused { flushed.refused.push(refusal) }
                 if single.rejected { flushed.rejected = true }
+                loop accepted in single.accepted_dsl { flushed.accepted_dsl.push(accepted.copy()) }
+                loop rejected in single.rejected_dsl { flushed.rejected_dsl.push(rejected.copy()) }
                 if single.stop == .Val(stopped) {
                     if stopped.internal_problem == .Val(problem) {
                         if !stop_problems.contains(problem) {
@@ -4609,6 +4693,9 @@ jet_driver_comptime_flush_items: fn(
         } ?? false
         if dep_failed {
             ^_: name_intern(^failed_keys, source.key)
+            if source.kind == SemaComptimeItemKind.DSL {
+                flushed.rejected_dsl.push(JetDriverComptimeDSLKey{module_identity: source.module_identity, key: source.key.copy()})
+            }
             flushed.rejected = true
             skip
         }
@@ -4681,6 +4768,9 @@ jet_driver_comptime_flush_items: fn(
                 jet_driver_ice_record(^faults, "comptime item `{source.name}`", "comptime.eval", "internal", "the native comptime run failed internally: {problem.message}")
             }
             ^_: name_intern(^failed_keys, source.key)
+            if source.kind == SemaComptimeItemKind.DSL {
+                flushed.rejected_dsl.push(JetDriverComptimeDSLKey{module_identity: source.module_identity, key: source.key.copy()})
+            }
             flushed.rejected = true
             skip
         }
@@ -4705,6 +4795,7 @@ jet_driver_comptime_flush_items: fn(
             // lands as the run's value, as a refusal's reason does.
             if value == .Failed(report) && !sema_dsl_run_absent(native.types.interner[0], [InternerDelta]{}, evaluation, value) {
                 diagnostics.extend([loop diagnostic in sema_dsl_reports(graph, source.module_identity, evaluation.ty, evaluation.source_expression, report, evaluation.span, evaluation.code, evaluation.what, evaluation.fix) { jet_driver_attach_registration_source_location(diagnostic, graph, source.module_identity) }])
+                flushed.rejected_dsl.push(JetDriverComptimeDSLKey{module_identity: source.module_identity, key: source.key.copy()})
                 flushed.rejected = true
                 skip
             }
@@ -4718,9 +4809,11 @@ jet_driver_comptime_flush_items: fn(
             values.push(dsl_recorded)
             if dsl_errors.len() > 0 {
                 diagnostics.extend([loop diagnostic in dsl_errors { jet_driver_attach_registration_source_location(diagnostic, graph, source.module_identity) }])
+                flushed.rejected_dsl.push(JetDriverComptimeDSLKey{module_identity: source.module_identity, key: source.key.copy()})
                 flushed.rejected = true
                 skip
             }
+            flushed.accepted_dsl.push(JetDriverComptimeDSLKey{module_identity: source.module_identity, key: source.key.copy()})
             flushed.progressed = true
             skip
         }
@@ -5179,10 +5272,9 @@ jet_driver_run_comptime_carried: fn(
     ^td: [InternerDelta]{}
     ^program: sema_comptime_environment_tables(^td, staged, initial_values, graph_facts)
     environment: sema_comptime_environment(^program, initial_values, request.trace_sink)
-    // The run sets `sites` once it has items to check.
+    // The run sets `sites` once when not already carried.
     ^staging: carried_staging.pop() ?? JetDriverComptimeStaging{staged: false, program: [IRProgram]{}, landed: 0, declared: [SemaGraphModuleResult]{}, sites: sema_comptime_value_sites_empty()}
     staging.declared = declared.move()
-    staging.sites = sema_comptime_value_sites_empty()
     // Each in a one-row slot: a pass's prechecks move them into the threads'
     // shared state and back (moving a borrowed value out would copy the
     // whole graph once per pass).
@@ -5273,9 +5365,25 @@ jet_driver_comptime_run: fn(
     }
     // The module scope every item and function check of the run checks in.
     ^comptime_scopes: sema_comptime_scopes_init(sema_host_services(request.host_hooks))
-    // Constants' AST values, which staged values never change, read in place.
-    ^available: jet_driver_comptime_program_available(programs[0], values)
-    ^run_index: jet_driver_comptime_run_index(checked_functions, values)
+    // Constants' AST values, which staged values never change, read in place
+    // (or extended incrementally from the previous run's carried state).
+    ^available: if staging.available.len() > 0 && values.len() >= staging.available[0].counted_values && staging.available[0].typed == 0 {
+        ^reused_available: staging.available.pop() ?? jet_driver_comptime_program_available(programs[0], values)
+        sema_comptime_available_constants_add(^reused_available, values)
+        reused_available.move()
+    } else {
+        staging.available = [SemaComptimeAvailableConstants]{}
+        jet_driver_comptime_program_available(programs[0], values)
+    }
+    ^run_index: if staging.run_index.len() > 0 && checked_functions.len() >= staging.run_index_functions && values.len() >= staging.run_index_values {
+        ^reused_index: staging.run_index.pop() ?? jet_driver_comptime_run_index(checked_functions, values)
+        jet_driver_comptime_run_index_extend(^reused_index, checked_functions, staging.run_index_functions, values, staging.run_index_values)
+        reused_index.move()
+    } else {
+        staging.run_index = [JetDriverComptimeRunIndex]{}
+        jet_driver_comptime_run_index(checked_functions, values)
+    }
+    staging.run_index_values = values.len()
     // A refused module value (jet_driver_module_value_refused), a checked
     // text literal (JetDriverComptimeFlush.rejected) or an item whose check
     // or evaluation failed does not stop the run: the other items still
@@ -5300,7 +5408,10 @@ jet_driver_comptime_run: fn(
     // the first evaluated item that reaches a declaration: a value that
     // lands later changes only its own constant's row, which each build puts
     // first (jet_driver_comptime_stage).
-    staging.sites = jet_driver_comptime_program_sites(programs[0])
+    if !staging.sites_ready {
+        staging.sites = jet_driver_comptime_program_sites(programs[0])
+        staging.sites_ready = true
+    }
     // Items whose check and closure settled (jet_driver_comptime_settled)
     // with no waits are checked and, when jet_driver_comptime_batchable
     // admits them, wait in `batch` to be evaluated together on one IR
@@ -5333,6 +5444,7 @@ jet_driver_comptime_run: fn(
         ^next_pending: [SemaComptimeItemSource]{}
         ^wait_rows: [JetDriverComptimeWaitRow]{}
         ^made_progress: false
+        ^batch_has_awaited_dsl: false
         // Values computed ahead wait for a pass with no other item pending
         // (jet_driver_comptime_hold_ahead).
         held: jet_driver_comptime_hold_ahead(^pending)
@@ -5368,6 +5480,8 @@ jet_driver_comptime_run: fn(
         if batch.entries.len() > 0 && jet_driver_comptime_all_ahead(pending) && jet_driver_comptime_prefetch_awaits(run_index, batch) {
             flushed: jet_driver_comptime_staged_flush(request, batch, ^values, checked_functions, ^trace, ^programs, ^staging, ^counters, ^diagnostics, ^totality, ^inc_ct_plan)!
             batch = jet_driver_comptime_batch_new()
+            batch_has_awaited_dsl = false
+            jet_driver_comptime_record_dsl_outcomes(flushed, ^accepted_dsl, ^rejected_dsl)
             if flushed.progressed { made_progress = true }
             if flushed.stop == .Val(stopped) {
                 sema_comptime_body_work_flush(environments[0].comptime_body_publication, request.trace_sink, "sema.comptime")
@@ -5438,7 +5552,9 @@ jet_driver_comptime_run: fn(
                 if batch.entries.len() > 0 && !jet_driver_comptime_settled(source.local_value, jet_driver_first_blocking_error_since(checked_item.diagnostics, 0) != None, checked_item.complete, checked_item.waiting_dependencies) {
                     flushed: jet_driver_comptime_staged_flush(request, batch, ^values, checked_functions, ^trace, ^programs, ^staging, ^counters, ^diagnostics, ^totality, ^inc_ct_plan)!
                     batch = jet_driver_comptime_batch_new()
+                    batch_has_awaited_dsl = false
                     batch_deps = [String]{}
+                    jet_driver_comptime_record_dsl_outcomes(flushed, ^accepted_dsl, ^rejected_dsl)
                     if flushed.progressed { made_progress = true }
                     if flushed.stop == .Val(stopped) {
                         sema_comptime_body_work_flush(environments[0].comptime_body_publication, request.trace_sink, "sema.comptime")
@@ -5673,6 +5789,8 @@ jet_driver_comptime_run: fn(
                     jet_driver_comptime_forget_functions(^checked_functions, ^run_index, checked_mark)
                     flushed: jet_driver_comptime_staged_flush(request, batch, ^values, checked_functions, ^trace, ^programs, ^staging, ^counters, ^diagnostics, ^totality, ^inc_ct_plan)!
                     batch = jet_driver_comptime_batch_new()
+                    batch_has_awaited_dsl = false
+                    jet_driver_comptime_record_dsl_outcomes(flushed, ^accepted_dsl, ^rejected_dsl)
                     if flushed.progressed { made_progress = true }
                     if flushed.stop == .Val(stopped) {
                         sema_comptime_body_work_flush(environments[0].comptime_body_publication, request.trace_sink, "sema.comptime")
@@ -5796,6 +5914,9 @@ jet_driver_comptime_run: fn(
                                 }
                                 made_progress = true
                             }
+                            if name_find(batch.keys, checked_source.key) != None {
+                                batch_has_awaited_dsl = true
+                            }
                             waiting_dsl = true
                         }
                     }
@@ -5847,6 +5968,8 @@ jet_driver_comptime_run: fn(
                 if batch.entries.len() > 0 {
                     flushed: jet_driver_comptime_staged_flush(request, batch, ^values, checked_functions, ^trace, ^programs, ^staging, ^counters, ^diagnostics, ^totality, ^inc_ct_plan)!
                     batch = jet_driver_comptime_batch_new()
+                    batch_has_awaited_dsl = false
+                    jet_driver_comptime_record_dsl_outcomes(flushed, ^accepted_dsl, ^rejected_dsl)
                     if flushed.progressed { made_progress = true }
                     if flushed.stop == .Val(stopped) {
                         sema_comptime_body_work_flush(environments[0].comptime_body_publication, request.trace_sink, "sema.comptime")
@@ -5859,17 +5982,11 @@ jet_driver_comptime_run: fn(
                 ^alone: jet_driver_comptime_batch_new()
                 jet_driver_comptime_batch_add(^alone, source, comptime_request, ^closure.functions, closure.foreign.move(), false, holder_root: holder_root)
                 flushed: jet_driver_comptime_staged_flush(request, alone, ^values, checked_functions, ^trace, ^programs, ^staging, ^counters, ^diagnostics, ^totality, ^inc_ct_plan)!
+                jet_driver_comptime_record_dsl_outcomes(flushed, ^accepted_dsl, ^rejected_dsl)
                 if flushed.progressed { made_progress = true }
                 if flushed.stop == .Val(stopped) {
                     sema_comptime_body_work_flush(environments[0].comptime_body_publication, request.trace_sink, "sema.comptime")
                     return stopped
-                }
-                if source.kind == SemaComptimeItemKind.DSL {
-                    if flushed.rejected {
-                        ^_: sema_comptime_key_set_add(^rejected_dsl, source.module_identity, source.key)
-                    } else if flushed.progressed {
-                        ^_: sema_comptime_key_set_add(^accepted_dsl, source.module_identity, source.key)
-                    }
                 }
                 if jet_driver_module_values_refused(^environments[0], programs[0], ^comptime_scopes, available, flushed.refused, ^diagnostics) || flushed.rejected {
                     refused_any = true
@@ -5884,9 +6001,10 @@ jet_driver_comptime_run: fn(
         // waits too into the pass of the values computed ahead, when nothing
         // else is left: they join it unless they wait on it.
         carried: next_pending.len() == 0 && held.len() > 0
-        if batch.entries.len() > 0 && !carried && (!made_progress || next_pending.len() == 0 || jet_driver_comptime_batch_awaited(batch, wait_rows)) {
+        if batch.entries.len() > 0 && !carried && (!made_progress || next_pending.len() == 0 || batch_has_awaited_dsl || jet_driver_comptime_batch_awaited(batch, wait_rows)) {
             flushed: jet_driver_comptime_staged_flush(request, batch, ^values, checked_functions, ^trace, ^programs, ^staging, ^counters, ^diagnostics, ^totality, ^inc_ct_plan)!
             batch = jet_driver_comptime_batch_new()
+            jet_driver_comptime_record_dsl_outcomes(flushed, ^accepted_dsl, ^rejected_dsl)
             if flushed.progressed { made_progress = true }
             if flushed.stop == .Val(stopped) {
                 sema_comptime_body_work_flush(environments[0].comptime_body_publication, request.trace_sink, "sema.comptime")
@@ -5968,6 +6086,16 @@ jet_driver_comptime_run: fn(
     if inc_ct_plan.cache_dir != "" && inc_ct_plan.misses > 0 && !refused_any && totality.len() == 0 && jet_driver_first_blocking_error_since(diagnostics, run_start) == None && trace.stdout.len() == 0 && trace.stderr.len() == 0 && trace.debug_trace.len() == 0 && !trace.soft_stop {
         jet_inc_save_comptime_modules(^inc_ct_plan, programs[0].registration_graph, values)
     }
+    loop row in staging.run_index_values..<values.len() {
+        jet_driver_comptime_value_functions_note(^run_index.value_functions, values[row].key, values[row].value)
+    }
+    staging.run_index_values = values.len()
+    staging.run_index_functions = checked_functions.len()
+    available.typed = 0
+    staging.available = [SemaComptimeAvailableConstants]{}
+    staging.available.push(^^available)
+    staging.run_index = [JetDriverComptimeRunIndex]{}
+    staging.run_index.push(^^run_index)
     ^finished: jet_driver_comptime_run_result_owned(^^values, ^^checked_functions, ^^trace, true, false)
     sema_comptime_body_work_flush(environments[0].comptime_body_publication, request.trace_sink, "sema.comptime")
     finished.graph_finished = true
@@ -8625,9 +8753,9 @@ jet_driver_finalize_program: fn(
     inc_hooks: SemaRegistrationHostHooks{unit_conversion: request.host_hooks.unit_conversion, core_bodies: inc_core_bodies.move()}
     use_inc_hooks: inc_hooks.core_bodies != None
     body_graph: if use_inc_hooks {
-        sema_finalize_bodies(^td, graph, ^trail, stage, values, functions, inc_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
+        sema_finalize_user_bodies(^td, graph, ^trail, stage, values, functions, inc_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
     } else {
-        sema_finalize_bodies(^td, graph, ^trail, stage, values, functions, request.host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
+        sema_finalize_user_bodies(^td, graph, ^trail, stage, values, functions, request.host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
     }
     if request.incremental_dir != "" && request.mode == JetDriverCompileMode.Check && !inc_check_tainted {
         loop mod_res in bodies.modules {
@@ -8642,7 +8770,19 @@ jet_driver_finalize_program: fn(
         }
     }
     ^landing: JetDriverLanding{stopped: false, staging: compiler_take_rows<JetDriverComptimeStaging>(^carried_staging)}
-    early_graph: jet_driver_land_local_values(body_graph, ^bodies, SemaLocalSpliceInto.Undemanded, stage, ^values, ^functions, ^trace, request, ^landing, ^core_cache)!
+    pre_local_graph: jet_driver_land_local_values(body_graph, ^bodies, SemaLocalSpliceInto.Undemanded, stage, ^values, ^functions, ^trace, request, ^landing, ^core_cache)!
+    ^_pre_dirtied: false
+    pre_wave_graph: if use_inc_hooks {
+        jet_driver_land_body_comptime(pre_local_graph, ^bodies, false, stage, ^values, ^functions, ^trace, request, inc_hooks, ^landing, ^core_cache, ^_pre_dirtied)!
+    } else {
+        jet_driver_land_body_comptime(pre_local_graph, ^bodies, false, stage, ^values, ^functions, ^trace, request, request.host_hooks, ^landing, ^core_cache, ^_pre_dirtied)!
+    }
+    generated_graph: if use_inc_hooks {
+        sema_finalize_generated_waves(^td, pre_wave_graph, ^trail, values, functions, inc_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
+    } else {
+        sema_finalize_generated_waves(^td, pre_wave_graph, ^trail, values, functions, request.host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
+    }
+    early_graph: jet_driver_land_local_values(generated_graph, ^bodies, SemaLocalSpliceInto.Undemanded, stage, ^values, ^functions, ^trace, request, ^landing, ^core_cache)!
     ^demand_graph: if use_inc_hooks {
         sema_finalize_demand(^td, early_graph, ^trail, values, functions, inc_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
     } else {
@@ -8651,12 +8791,28 @@ jet_driver_finalize_program: fn(
     loop {
         held_functions: functions.len()
         demand_graph = jet_driver_land_local_values(demand_graph, ^bodies, SemaLocalSpliceInto.Unstamped, stage, ^values, ^functions, ^trace, request, ^landing, ^core_cache)!
+        ^post_dirtied: false
+        demand_graph = if use_inc_hooks {
+            jet_driver_land_body_comptime(demand_graph, ^bodies, true, stage, ^values, ^functions, ^trace, request, inc_hooks, ^landing, ^core_cache, ^post_dirtied)!
+        } else {
+            jet_driver_land_body_comptime(demand_graph, ^bodies, true, stage, ^values, ^functions, ^trace, request, request.host_hooks, ^landing, ^core_cache, ^post_dirtied)!
+        }
+        if post_dirtied {
+            demand_graph = if use_inc_hooks {
+                sema_finalize_generated_waves(^td, demand_graph, ^trail, values, functions, inc_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
+            } else {
+                sema_finalize_generated_waves(^td, demand_graph, ^trail, values, functions, request.host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
+            }
+            if functions.len() == held_functions && bodies.core_tally.rounds > 0 {
+                bodies.core_tally.rounds -= 1
+            }
+        }
         demand_graph = if use_inc_hooks {
             sema_finalize_demand(^td, demand_graph, ^trail, values, functions, inc_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
         } else {
             sema_finalize_demand(^td, demand_graph, ^trail, values, functions, request.host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
         }
-        if functions.len() == held_functions { break }
+        if functions.len() == held_functions && !post_dirtied { break }
     }
     compiler_transfer_rows<JetDriverComptimeStaging>(^carried_staging, ^landing.staging)
     // A traced run whose Core is the built-in one counts how its Core
@@ -8864,6 +9020,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
         capture_derives: request.core_seal && !comptime_batch,
         core_marker_laws: request.every_core_body && !comptime_batch,
         compilation_names: ^^loaded_names,
+        trace_sink: request.trace_sink,
     )!
     if eval_probes != None { registration_graph.eval_probes = eval_probes }
     registration_graph.entry_run_module = load.entry_run_module.copy()
@@ -9155,7 +9312,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     printed_soft_stop: trace.soft_stop
     printed_exit_code: trace.exit_code
     inc_sema_plan: if request.incremental_dir != "" && !loop_probe && !comptime_batch && request.eval_ask == None { jet_inc_prepare_sema_modules(request, ^finalize_graph, ^core_cache, comptime_run.values, unbound_core_digest) } else { JetDriverIncSemaPlan{cache_dir: "", module_keys: [String]{}, capture: [Bool]{}} }
-    ^inc_core_plan: if request.incremental_dir != "" && !loop_probe && !comptime_batch && request.eval_ask == None { jet_inc_prepare_core_bodies(request, ^finalize_graph, unbound_core_digest) } else { jet_inc_core_bodies_plan_empty() }
+    inc_core_plan: if request.incremental_dir != "" && !loop_probe && !comptime_batch && request.eval_ask == None { jet_inc_prepare_core_bodies(request, ^finalize_graph, unbound_core_digest) } else { jet_inc_core_bodies_plan_empty() }
     inc_core_save_plan: JetDriverIncCoreBodiesPlan{cache_dir: inc_core_plan.cache_dir.copy(), key: inc_core_plan.key.copy(), capture: inc_core_plan.capture, loaded: None}
     ^finalized: jet_driver_finalize_program(finalize_graph, ^trail, comptime_stage, ^comptime_run.values, ^comptime_run.functions, ^trace, request, ^comptime_run.carried_staging, ^core_cache, ^capture.inc_check_tainted, inc_core_plan.loaded.move())!
     if finalized.result.core_stand_in_rerun != "" {
@@ -9387,7 +9544,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
         }
     }
     if request.compiler_events {
-        loop event in jet_driver_checked_events(checked_graph, registration_graph) {
+        loop event in jet_driver_checked_events(checked_graph, registration_graph, threads: request.compiler_threads) {
             trace.events.push(event)
         }
     }

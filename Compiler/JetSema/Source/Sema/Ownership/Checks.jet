@@ -40,7 +40,8 @@ use jet_foundation.[
     TagMarker,
     TextEdit,
     Type,
-    type_is_once_fn,
+    function_metadata_is_once,
+    function_metadata_is_unique,
     TypeTupleField,
     UnOp,
     ViewProvenance,
@@ -1009,10 +1010,29 @@ sema_ownership_span_same: fn(left: Span, right: Span) -> Bool {
 // This is the representation-only part of the copy judgment. Nominal types
 // require the parent's trait registry and therefore are not guessed here;
 // callers receive `complete == false` for such a dependency.
+// Zero-allocation `#Once` / `#Unique` function-type checks directly over
+// `TypeView`, avoiding `types_syntax` heap materialization on every call arg.
+sema_type_id_is_once_fn: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if type_is_none(ty) { return false }
+    if types_view(type_table, type_delta, ty) == {
+        .Fn(_, _, _, _, metadata, _) -> function_metadata_is_once(metadata)
+        .Tagged(_, inner) -> sema_type_id_is_once_fn(type_table, type_delta, inner)
+        .Int | .IntN(_, _) | .Float | .Float32 | .Bool | .Char | .Measure(_) | .Quantity(_, _) | .Option(_) | .Result(_, _) | .FixedList(_, _) | .InlineRange(_, _, _) | .Never | .Named(_) | .String | .List(_) | .Map(_, _, _) | .Shared(_) | .TraitObject(_) | .Union(_) | .Case(_, _) | .Tuple(_) | .Apply(_, _) -> false
+    }
+}
+
+sema_type_id_is_unique_fn: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if type_is_none(ty) { return false }
+    if types_view(type_table, type_delta, ty) == {
+        .Fn(_, _, _, _, metadata, _) -> function_metadata_is_unique(metadata)
+        .Tagged(_, inner) -> sema_type_id_is_unique_fn(type_table, type_delta, inner)
+        .Int | .IntN(_, _) | .Float | .Float32 | .Bool | .Char | .Measure(_) | .Quantity(_, _) | .Option(_) | .Result(_, _) | .FixedList(_, _) | .InlineRange(_, _, _) | .Never | .Named(_) | .String | .List(_) | .Map(_, _, _) | .Shared(_) | .TraitObject(_) | .Union(_) | .Case(_, _) | .Tuple(_) | .Apply(_, _) -> false
+    }
+}
+
 sema_ownership_type_tuple_is_copy: fn(type_table: Interner, type_delta: ^[InternerDelta], fields: [TypeIDTupleField]) -> Bool {
     loop field in fields {
-        ty_id: types_intern_syntax(type_table, ^type_delta, types_syntax(type_table, type_delta, field.ty))
-        if !sema_ownership_type_is_copy(type_table, ^type_delta, ty_id) { return false }
+        if !sema_ownership_type_is_copy(type_table, ^type_delta, field.ty) { return false }
     }
     true
 }
@@ -3208,11 +3228,11 @@ sema_ownership_open_write_reference: fn(type_table: Interner, type_delta: ^[Inte
             param_ty: if info.symbol.ty == .Val(written_ty) { types_intern_syntax(type_table, ^type_delta, written_ty) } else { TYPE_ID_UNIT }
             // A `View<T>` lends read windows only; a `^` marker on it would
             // still be a read view, so the fix names `ViewMut<T>`.
-            read_view: if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, types_syntax(type_table, type_delta, param_ty)))) == .Apply(view_name, _) {
+            read_view: if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, param_ty)) == .Apply(view_name, _) {
                 view_name == "View"
             } else { false }
             if read_view {
-                diagnostics.push(sema_error("E0205", span, "cannot take a write window through {sema_type_show(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, types_syntax(type_table, type_delta, param_ty)))} — it has read access only", "a `View<T>` may inspect its owner's elements, but it cannot change them", "take the write window from a `ViewMut<T>` or from the mutable owner instead"))
+                diagnostics.push(sema_error("E0205", span, "cannot take a write window through {sema_type_show(type_table, type_delta, param_ty)} — it has read access only", "a `View<T>` may inspect its owner's elements, but it cannot change them", "take the write window from a `ViewMut<T>` or from the mutable owner instead"))
             } else {
                 diagnostics.push(sema_ownership_read_parameter_error("E0205", span, "cannot take a write window into `{places[0].root}`", "an unmarked parameter gives read access only; a write window needs write access", places[0].root, type_name(types_syntax(type_table, type_delta, param_ty))))
             }
@@ -4781,8 +4801,7 @@ sema_ownership_mark_move_with_gap: fn(type_delta: ^[InternerDelta], tables: ASTT
         // would have to copy). A function item names immutable code, so naming
         // it as a value moves nothing.
         root_ty: if info.symbol.ty == .Val(written_ty) { types_intern_syntax(program.registration_graph.interner, ^type_delta, written_ty) } else { TYPE_ID_UNIT }
-        root_ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, root_ty))
-        if sema_ownership_state_type_is_copy(^type_delta, program, environment, state, root_ty_id) || info.symbol.kind == SymbolKind.Function || info.string_view || (unmarked && sema_ownership_binding_lends(info)) || (unmarked && !sema_ownership_unmarked_moves_name(tables, own, expr)) {
+        if sema_ownership_state_type_is_copy(^type_delta, program, environment, state, root_ty) || info.symbol.kind == SymbolKind.Function || info.string_view || (unmarked && sema_ownership_binding_lends(info)) || (unmarked && !sema_ownership_unmarked_moves_name(tables, own, expr)) {
             loop place in places {
                 sema_ownership_note_place_reference(program.registration_graph.interner.names, tables, own, ^state, expr, place, ast_over_expr_span(tables, own, expr), scopes, AccessConvention.Move)
             }
@@ -5243,7 +5262,7 @@ sema_ownership_diag_expiring_secret_loan_change: fn(name: String, action: String
 
 // `ty` is the parameter's declared type, when `name` is that parameter.
 sema_ownership_diag_move_from_borrowed: fn(type_table: Interner, type_delta: ^[InternerDelta], name: String, ty: TypeID, span: Span) -> Diagnostic {
-    if !type_is_none(ty) && type_is_once_fn(types_syntax(type_table, type_delta, ty)) {
+    if sema_type_id_is_once_fn(type_table, type_delta, ty) {
         param_ty: TypeID{id: ty.id}
         return sema_error("E0120", span, "`{name}` is a call-scoped `#Once` parameter and cannot be moved out", "a plain `#Once` parameter may only be called once or passed to another plain `#Once` parameter during this call", "take ownership of the callback instead: `{name}: ^^{type_name(types_syntax(type_table, type_delta, param_ty))}`")
     }
@@ -5791,6 +5810,13 @@ sema_ownership_check_borrowed_gaps_loop_exit: fn(state: SemaOwnershipState, body
     }
 }
 
+sema_ownership_has_any_borrowed_gap: fn(state: SemaOwnershipState) -> Bool {
+    loop entry in state.moved {
+        if entry.borrowed_gap { return true }
+    }
+    false
+}
+
 sema_ownership_check_borrowed_gaps_call: fn(state: SemaOwnershipState, callee: String, span: Span, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) {
     loop entry in state.moved {
         if !entry.borrowed_gap { skip }
@@ -6182,7 +6208,7 @@ priv sema_ownership_expr_is_bare_ident: fn(tables: ASTTables, own: ASTTables, ex
 // field or element inside borrowed storage cannot be consumed (E0120).
 sema_ownership_call_once_fn: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, check: ^SemaBodyCheck, callee: ExprNode, signature: TypeID, span: Span) -> Bool {
     check.state.call_value_callees[sema_ownership_span_key(span)] = callee.copy()
-    if !type_is_once_fn(types_syntax(type_table, type_delta, signature)) { return true }
+    if !sema_type_id_is_once_fn(type_table, type_delta, signature) { return true }
     places: sema_ownership_places_from_expr_in_state(ast_names, tables, check.tables_own, callee, check.scopes, check.state)
     if places.len() == 0 { return true }
     bare: sema_ownership_expr_is_bare_ident(tables, check.tables_own, callee)

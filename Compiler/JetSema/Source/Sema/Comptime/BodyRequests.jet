@@ -13,6 +13,8 @@ use jet_foundation.[
     NodeKind,
     Span,
     SymbolKind,
+    SymbolTable,
+    TComptimeKey,
     TComptimeReport,
     TComptimeValue,
     TYPE_ID_BOOL,
@@ -28,6 +30,7 @@ use jet_foundation.[
     name_intern,
     name_table_sized,
     name_text,
+    symbol_find,
     types_intern_syntax,
     types_make,
     types_view,
@@ -324,6 +327,232 @@ sema_comptime_body_values_append_items: fn(publication: ^SemaComptimeBodyValues,
     if publication.work.tx == .Val(tx) {
         if tx.try_send(SemaComptimeBodyWorkEvent{operation: SemaComptimeBodyWorkOperation.Query, publication: true, rows: added.rows, index_builds: if new_generation { 1 } else { 0 }, indexed_rows: added.rows, key_utf8_bytes: added.key_utf8_bytes}) == .Err(_) {}
     }
+}
+
+priv sema_comptime_opt_string_equal: fn(left: String?, right: String?) -> Bool {
+    if left == {
+        .None -> right == None
+        .Val(lv) -> if right == .Val(rv) { lv == rv } else { false }
+    }
+}
+
+priv sema_comptime_key_equal: fn(left: TComptimeKey, right: TComptimeKey) -> Bool {
+    if left == {
+        .Int(a) -> if right == .Int(b) { a == b } else { false }
+        .BigInt(a) -> if right == .BigInt(b) { a == b } else { false }
+        .String(a) -> if right == .String(b) { a == b } else { false }
+        .Bool(a) -> if right == .Bool(b) { a == b } else { false }
+        .Char(a) -> if right == .Char(b) { a == b } else { false }
+        .Tuple(a) -> {
+            if right == .Tuple(b) {
+                if a.len() != b.len() { return false }
+                loop i in 0..<a.len() {
+                    if a[i].name != b[i].name || !sema_comptime_key_equal(a[i].key, b[i].key) { return false }
+                }
+                true
+            } else {
+                false
+            }
+        }
+        .Struct(na, fa) -> {
+            if right == .Struct(nb, fb) {
+                if na != nb || fa.len() != fb.len() { return false }
+                loop i in 0..<fa.len() {
+                    if fa[i].name != fb[i].name || !sema_comptime_key_equal(fa[i].key, fb[i].key) { return false }
+                }
+                true
+            } else {
+                false
+            }
+        }
+        .Enum(ta, va) -> if right == .Enum(tb, vb) { ta == tb && va == vb } else { false }
+    }
+}
+
+priv sema_comptime_report_equal: fn(left: TComptimeReport, right: TComptimeReport) -> Bool {
+    if left == {
+        .Clean(a) -> if right == .Clean(b) { a == b } else { false }
+        .Told(a) -> if right == .Told(b) { sema_comptime_value_equal(a, b) } else { false }
+    }
+}
+
+// Exact bitwise/structural equality for `TComptimeValue` (compares Float by
+// raw `bits` so `-0.0` and `NaN` payloads distinguish cleanly).
+sema_comptime_value_equal: fn(left: TComptimeValue, right: TComptimeValue) -> Bool {
+    if left == {
+        .Int(a) -> if right == .Int(b) { a == b } else { false }
+        .Float(_, bits_a) -> if right == .Float(_, bits_b) { bits_a == bits_b } else { false }
+        .Bool(a) -> if right == .Bool(b) { a == b } else { false }
+        .Char(a) -> if right == .Char(b) { a == b } else { false }
+        .String(a) -> if right == .String(b) { a == b } else { false }
+        .BigInt(a) -> if right == .BigInt(b) { a == b } else { false }
+        .Bytes(a) -> {
+            if right == .Bytes(b) {
+                if a.len() != b.len() { return false }
+                loop i in 0..<a.len() {
+                    if a[i] != b[i] { return false }
+                }
+                true
+            } else {
+                false
+            }
+        }
+        .List(a) -> {
+            if right == .List(b) {
+                if a.len() != b.len() { return false }
+                loop i in 0..<a.len() {
+                    if !sema_comptime_value_equal(a[i], b[i]) { return false }
+                }
+                true
+            } else {
+                false
+            }
+        }
+        .Map(a) -> {
+            if right == .Map(b) {
+                if a.len() != b.len() { return false }
+                loop i in 0..<a.len() {
+                    if !sema_comptime_key_equal(a[i].key, b[i].key) || !sema_comptime_value_equal(a[i].value, b[i].value) {
+                        return false
+                    }
+                }
+                true
+            } else {
+                false
+            }
+        }
+        .Struct(ta, fa) -> {
+            if right == .Struct(tb, fb) {
+                if ta != tb || fa.len() != fb.len() { return false }
+                loop i in 0..<fa.len() {
+                    if fa[i].name != fb[i].name || !sema_comptime_value_equal(fa[i].value, fb[i].value) { return false }
+                }
+                true
+            } else {
+                false
+            }
+        }
+        .Enum(ta, va, aa) -> {
+            if right == .Enum(tb, vb, ab) {
+                if ta != tb || va != vb || aa.len() != ab.len() { return false }
+                loop i in 0..<aa.len() {
+                    if !sema_comptime_opt_string_equal(aa[i].name, ab[i].name) || !sema_comptime_value_equal(aa[i].value, ab[i].value) {
+                        return false
+                    }
+                }
+                true
+            } else {
+                false
+            }
+        }
+        .Present(a) -> if right == .Present(b) { sema_comptime_value_equal(a, b) } else { false }
+        .Failed(a) -> if right == .Failed(b) { sema_comptime_report_equal(a, b) } else { false }
+        .Unit -> right == .Unit
+        .Function(a) -> if right == .Function(b) { a == b } else { false }
+    }
+}
+
+priv sema_comptime_body_place_equal: fn(left: SemaComptimeBodyPlace?, right: SemaComptimeBodyPlace?) -> Bool {
+    if left == {
+        .None -> right == None
+        .Val(a) -> {
+            if right == .Val(b) {
+                a.owner == b.owner && a.source.start == b.source.start && a.source.end == b.source.end && a.site.start == b.site.start && a.site.end == b.site.end
+            } else {
+                false
+            }
+        }
+    }
+}
+
+// Exact structural prefix verification: returns true iff `publication` and
+// `carried_constants` exactly equal the body publication and landed constants
+// built from `values[0..<publication.item_frontier]` against `symbols`.
+// Detects every interior mutation (key, destination_key, module_identity, kind,
+// ty, place, or deep TComptimeValue payload) as well as symbol-table changes,
+// with zero copies and zero hash-collision risk.
+sema_comptime_carried_prefix_matches: fn(
+    values_carried: Bool,
+    publication: SemaComptimeBodyValues,
+    carried_constants: [U32:TComptimeValue],
+    values: [SemaComptimeItemValue],
+    symbols: SymbolTable,
+) -> Bool {
+    if !values_carried || publication.dsl_only { return false }
+    carried_len: publication.item_frontier
+    if carried_len < 0 || carried_len > values.len() { return false }
+    if carried_len == 0 {
+        if publication.length != 0 || carried_constants.len() != 0 { return false }
+        if publication.facts == .Val(shared) {
+            guard: shared.guard_read()
+            if guard.value.len() > 0 && guard.value[0].values.len() != 0 { return false }
+        }
+        return true
+    }
+    ^seen_const: [U32:Bool]{}
+    if publication.length == 0 {
+        if publication.facts == .Val(shared) {
+            guard: shared.guard_read()
+            if guard.value.len() > 0 && guard.value[0].values.len() != 0 { return false }
+        }
+        loop index in 0..<carried_len {
+            item: values[index]
+            if sema_comptime_body_publishes(item.kind) { return false }
+            if item.kind == SemaComptimeItemKind.Constant {
+                symbol: symbol_find(symbols, item.key) ?? skip
+                if !seen_const.has_key(symbol.id) {
+                    seen_const[symbol.id] = true
+                    carried_val: carried_constants.get(symbol.id) ?? return false
+                    if !sema_comptime_value_equal(item.value, carried_val) { return false }
+                }
+            }
+        }
+        return seen_const.len() == carried_constants.len()
+    }
+    if publication.facts == .Val(shared) {
+        guard: shared.guard_read()
+        if guard.value.len() == 0 { return false }
+        if guard.value[0].values.len() != publication.length { return false }
+        ^body_cursor: 0
+        loop index in 0..<carried_len {
+            if sema_comptime_body_publishes(values[index].kind) {
+                if body_cursor >= guard.value[0].values.len() { return false }
+                if !sema_comptime_body_row_matches(values[index], guard.value[0].values[body_cursor]) {
+                    return false
+                }
+                body_cursor += 1
+            } else if values[index].kind == SemaComptimeItemKind.Constant {
+                symbol: symbol_find(symbols, values[index].key) ?? skip
+                if !seen_const.has_key(symbol.id) {
+                    seen_const[symbol.id] = true
+                    carried_val: carried_constants.get(symbol.id) ?? return false
+                    if !sema_comptime_value_equal(values[index].value, carried_val) { return false }
+                }
+            }
+        }
+        return body_cursor == publication.length && seen_const.len() == carried_constants.len()
+    }
+    false
+}
+
+priv sema_comptime_body_row_matches: fn(item: SemaComptimeItemValue, row: SemaComptimeBodyValue) -> Bool {
+    item.module_identity == row.module_identity && item.key == row.key && item.destination_key == row.destination_key && item.ty == row.ty && (item.kind == SemaComptimeItemKind.DSL) == row.dsl && sema_comptime_body_place_equal(item.place, row.place) && sema_comptime_value_equal(item.value, row.value)
+}
+
+// Incrementally extends a carried `SemaComptimeBodyValues` with `values[from..]`,
+// handling tails that contain no body-published items without panicking.
+sema_comptime_body_values_extend_items: fn(publication: ^SemaComptimeBodyValues, values: [SemaComptimeItemValue], from: Int) {
+    ^has_body: false
+    loop index in from..<values.len() {
+        if sema_comptime_body_publishes(values[index].kind) {
+            has_body = true
+            break
+        }
+    }
+    if has_body {
+        sema_comptime_body_values_append_items(^publication, values, from)
+    }
+    publication.item_frontier = values.len()
 }
 
 sema_comptime_body_values_replace: fn(context: ^SemaCheckContext, values: ^^[SemaComptimeBodyValue]) {

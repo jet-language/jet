@@ -16,10 +16,12 @@ use {
         name_find,
         name_index,
         name_intern,
+        TComptimeValue,
         type_id_remap,
     ]
     jet_sema.[
         SemaComptimeBodySource,
+        SemaComptimeBodyValues,
         SemaComptimeDeclarationStage,
         SemaComptimeFunctionResult,
         SemaComptimeGraphFacts,
@@ -38,6 +40,7 @@ use {
         SemaLocalSpliceInto,
         SemaPassFacts,
         SemaRegistrationGraph,
+        SemaRegistrationHostHooks,
         SemaRunDefaultAlias,
         SemaRunDefaultCache,
         SemaWindowParam,
@@ -47,6 +50,8 @@ use {
         sema_comptime_body_item_source,
         sema_comptime_generic_site,
         sema_comptime_key_set_add,
+        sema_comptime_key_set_has,
+        sema_comptime_key_set_len,
         sema_comptime_function_diagnostics,
         sema_comptime_local_values_ahead,
         sema_comptime_graph_apply_values,
@@ -57,6 +62,7 @@ use {
         SemaGraphTrail,
         sema_graph_trail_init,
         sema_graph_trail_undo,
+        sema_finalize_dirty_modules,
         sema_finalize_graph,
         sema_local_splice_demand_snapshot,
         sema_local_splice_demand_swap,
@@ -64,6 +70,7 @@ use {
         sema_local_value_splice,
         sema_local_values_blocked,
         sema_name_facts_empty,
+        sema_registration_module_index,
         sema_stage_declaration_modules,
     ]
 }
@@ -952,6 +959,9 @@ jet_driver_recheck_comptime_bodies: fn(
     body_stage: jet_driver_comptime_body_stage(stage, semantic_graph, body_sources)
     ^td: [InternerDelta]{}
     rechecked: sema_finalize_graph(^td, graph, ^trail, body_stage, values, comptime_functions, request.host_hooks, ^core_cache, request.compiler_threads, true, request.trace_sink)!
+    if request.trace_sink == .Val(sink) {
+        sink.progress("counters.comptime.body_recheck_modules", rechecked.result.modules.len(), -1)
+    }
     jet_driver_trace_step_end(request.trace_sink, "comptime.body.recheck", rechecked.result.modules.len())
     rechecked
 }
@@ -1144,6 +1154,288 @@ jet_driver_land_local_values: fn(
     registration
 }
 
+jet_driver_dirty_module_add: fn(dirty: ^[Int], seen: ^[Int:Bool], module_index: Int) {
+    if module_index < 0 || seen.get(module_index) != None { return }
+    seen[module_index] = true
+    dirty.push(module_index)
+}
+
+// Lands non-local body comptime sites (`#run` parameter defaults, `#Check` /
+// `#Lower` call rules, and any local site left unspliced) directly onto
+// unstamped `bodies.modules` before `sema_finalize_program`, rechecking only
+// the dirty modules that actually changed (and zero modules for accepted
+// non-lowering rules). Returns the moved registration graph with no staged
+// trail edits remaining.
+jet_driver_land_body_comptime: fn(
+    graph: ^^SemaRegistrationGraph,
+    bodies: ^SemaFinalizeBodies,
+    post_demand: Bool,
+    stage: SemaComptimeDeclarationStage,
+    values: ^[SemaComptimeItemValue],
+    functions: ^[SemaComptimeFunctionResult],
+    trace: ^JetDriverCompileTrace,
+    request: JetDriverCompileRequest,
+    host_hooks: SemaRegistrationHostHooks,
+    landing: ^JetDriverLanding,
+    core_cache: ^SemaCoreBodiesCache,
+    dirtied: ^Bool,
+) -> SemaRegistrationGraph Err! {
+    ^registration: graph.move()
+    if !jet_driver_local_values_open(bodies, stage, functions) { return registration }
+    ^tried: SemaComptimeKeySet{}
+    ^default_cache: SemaRunDefaultCache{}
+    ^pass: 0
+    loop pass < 256 {
+        pending_rows: jet_driver_pending_comptime_body_rows(bodies.modules, values)
+        if pending_rows.len() == 0 {
+            landing.stopped = false
+            break
+        }
+        ^pending: jet_driver_comptime_body_sources_at(bodies.modules, pending_rows)
+        if request.eval_config.native == None { jet_driver_comptime_unheard(^pending) }
+        if pending.len() == 0 {
+            landing.stopped = false
+            break
+        }
+        if sema_call_rules_held(pending) { break }
+        ^again: false
+        loop source in pending {
+            if !sema_comptime_key_set_add(^tried, source.module_identity, source.key) {
+                again = true
+            }
+        }
+        if again { break }
+        pass += 1
+        ^body_sources: [SemaComptimeItemSource]{}
+        ^run_sources: [SemaComptimeItemSource]{}
+        ^known: SemaComptimeKeySet{}
+        ^batch_primaries: SemaRunDefaultCache{}
+        ^default_aliases: [SemaRunDefaultAlias]{}
+        loop index in 0..<pending.len() {
+            if pending[index].rule != None { skip }
+            ^td_prep: [InternerDelta]{}
+            sema_run_default_prepare_source(^td_prep, registration, ^pending[index], bodies.modules)
+            sema_run_default_dedup_add(^td_prep, registration, pending[index], ^known, default_cache, ^batch_primaries, ^body_sources, ^run_sources, ^default_aliases)
+        }
+        before_batches: run_sources.len()
+        ^td_b: [InternerDelta]{}
+        batches: sema_call_rule_batches(^td_b, registration, ^pending, pass, ^run_sources, bodies.modules)
+        if td_b.pop() == .Val(d) {
+            ^mut_d: d
+            if delta_has_rows(mut_d) {
+                remap: interner_merge_delta(^registration.interner, ^mut_d)
+                loop si in before_batches..<run_sources.len() {
+                    run_sources[si].expected_type = type_id_remap(run_sources[si].expected_type, remap)
+                    loop pi in 0..<run_sources[si].prepared.len() {
+                        run_sources[si].prepared[pi].ty = type_id_remap(run_sources[si].prepared[pi].ty, remap)
+                    }
+                }
+            }
+        }
+        if run_sources.len() == 0 && default_aliases.len() > 0 {
+            ^dirty_modules: [Int]{}
+            ^dirty_seen: [Int:Bool]{}
+            loop alias in default_aliases {
+                if sema_registration_module_index(registration, alias.module_identity) == .Val(m) && m < bodies.modules.len() {
+                    jet_driver_dirty_module_add(^dirty_modules, ^dirty_seen, m)
+                }
+            }
+            dirty_modules.sort()
+            if post_demand {
+                ^has_stand_in: false
+                loop m in dirty_modules {
+                    loop func in bodies.modules[m].functions {
+                        if func.stand_in {
+                            has_stand_in = true
+                            break
+                        }
+                    }
+                    if has_stand_in { break }
+                }
+                if has_stand_in { break }
+            }
+            landed_aliases: sema_run_default_aliases_land(default_aliases, ^values)
+            if landed_aliases == 0 { break }
+            if dirty_modules.len() > 0 {
+                ^td_alias: [InternerDelta]{}
+                registration = sema_finalize_dirty_modules(^td_alias, ^^registration, dirty_modules, post_demand, values, functions, host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
+                dirtied = true
+                ^ok_dirty: true
+                loop m in dirty_modules {
+                    if !bodies.modules[m].complete || sema_local_values_blocked(bodies.modules[m].diagnostics) {
+                        ok_dirty = false
+                        break
+                    }
+                }
+                if !ok_dirty { break }
+            }
+            skip
+        }
+        if run_sources.len() == 0 { break }
+        ^run_diagnostics: [Diagnostic]{}
+        held_demand: sema_local_splice_demand_snapshot(^registration)
+        ^lent: jet_driver_carried_lend(^bodies.carried)
+        graph_facts: lent.graph_facts.move()
+        lent.graph_facts = None
+        ^body_types: 0
+        ^body_impls: 0
+        loop checked in bodies.modules {
+            body_types += checked.declarations.type_defs.len()
+            body_impls += checked.declarations.impls.len()
+        }
+        reuse_staging: landing.staging.len() > 0 && landing.staging[0].staged && landing.staging[0].module_count == bodies.modules.len() && landing.staging[0].type_count == body_types && landing.staging[0].impl_count == body_impls && values.len() >= landing.staging[0].landed
+        lent_declared: if reuse_staging { [SemaGraphModuleResult]{} } else { compiler_take_rows<SemaGraphModuleResult>(^bodies.modules) }
+        if !reuse_staging { landing.staging = [JetDriverComptimeStaging]{} }
+        jet_driver_trace_body_begin(request.trace_sink, "comptime.body.run", run_sources, pass)
+        ^run: jet_driver_run_comptime_carried(
+            registration,
+            lent_declared,
+            graph_facts,
+            run_sources,
+            values,
+            functions,
+            request,
+            ^run_diagnostics,
+            ^lent.memory_plan,
+            ^landing.staging,
+            ^core_cache,
+        )!
+        jet_driver_trace_step_end(request.trace_sink, "comptime.body.run", run_sources.len())
+        if !reuse_staging { bodies.modules = run.declared.move() }
+        jet_driver_carried_return(^bodies.carried, lent, run.graph_facts.move())
+        finished_registration: run.graph.move()
+        run.graph = None
+        partial_registration: run.partial_graph.move()
+        run.partial_graph = None
+        registration = jet_driver_comptime_take_registration(finished_registration, partial_registration)
+        ^_: sema_local_splice_demand_swap(^registration, held_demand)
+        if run.soft_stop || !run.complete || run.values.len() <= values.len() || run_diagnostics.len() > 0 {
+            sema_graph_trail_undo(^registration, ^run.trail)
+            break
+        }
+        sema_graph_trail_undo(^registration, ^run.trail)
+        old_values_len: values.len()
+        old_fn_len: functions.len()
+        ^next_values: run.values.move()
+        ^next_functions: run.functions.move()
+        ^_: sema_run_default_aliases_land(default_aliases, ^next_values)
+        ^td_land: [InternerDelta]{}
+        ^_: sema_call_rule_batches_land(registration.interner, ^td_land, batches, ^next_values)
+        if td_land.pop() == .Val(d) {
+            ^mut_d: d
+            if delta_has_rows(mut_d) {
+                remap: interner_merge_delta(^registration.interner, ^mut_d)
+                loop vi in 0..<next_values.len() {
+                    next_values[vi].ty = type_id_remap(next_values[vi].ty, remap)
+                    comptime_value_remap_types(^next_values[vi].value, remap)
+                }
+            }
+        }
+        // Classify landed rule answers: only rules that lowered or rejected
+        // dirty their module; accepted non-lowering rules strip cleanly.
+        ^dirty_rule_keys: SemaComptimeKeySet{}
+        loop vi in old_values_len..<next_values.len() {
+            if next_values[vi].value == .Present(_) || next_values[vi].value == .Struct(_, _) {
+                ^_: sema_comptime_key_set_add(^dirty_rule_keys, next_values[vi].module_identity, next_values[vi].key)
+            }
+        }
+        ^accepted_rule_keys: SemaComptimeKeySet{}
+        ^dirty_modules: [Int]{}
+        ^dirty_seen: [Int:Bool]{}
+        loop source in pending {
+            if source.rule == None || sema_comptime_key_set_has(dirty_rule_keys, source.module_identity, source.key) {
+                if sema_registration_module_index(registration, source.module_identity) == .Val(m) && m < bodies.modules.len() {
+                    jet_driver_dirty_module_add(^dirty_modules, ^dirty_seen, m)
+                }
+            } else {
+                ^_: sema_comptime_key_set_add(^accepted_rule_keys, source.module_identity, source.key)
+            }
+        }
+        loop alias in default_aliases {
+            if sema_registration_module_index(registration, alias.module_identity) == .Val(m) && m < bodies.modules.len() {
+                jet_driver_dirty_module_add(^dirty_modules, ^dirty_seen, m)
+            }
+        }
+        // Any newly-checked comptime function whose body already lives in
+        // `bodies.modules[m]` marks `m` dirty so the body pass replays the
+        // comptime-checked function result in place, matching full recheck.
+        loop fi in old_fn_len..<next_functions.len() {
+            cf: next_functions[fi]
+            if sema_registration_module_index(registration, cf.module_identity) == .Val(m) && m < bodies.modules.len() {
+                if dirty_seen.get(m) == None {
+                    loop func in bodies.modules[m].functions {
+                        if !func.stand_in && func.key == cf.function_key {
+                            jet_driver_dirty_module_add(^dirty_modules, ^dirty_seen, m)
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        dirty_modules.sort()
+        if post_demand {
+            ^has_stand_in: false
+            loop m in dirty_modules {
+                loop func in bodies.modules[m].functions {
+                    if func.stand_in {
+                        has_stand_in = true
+                        break
+                    }
+                }
+                if has_stand_in { break }
+            }
+            if has_stand_in { break }
+        }
+        landing.staging = run.carried_staging.move()
+        sema_run_default_cache_merge(^default_cache, batch_primaries)
+        loop fi in old_fn_len..<next_functions.len() {
+            next_functions[fi].demand_round = bodies.core_tally.rounds
+        }
+        values = next_values.move()
+        functions = next_functions.move()
+        jet_driver_comptime_trace_append(^trace, ^run.trace)
+        // Strip accepted non-lowering rule sites from untouched modules so
+        // their `comptime_body_sources` match a full recheck bit-for-bit.
+        if sema_comptime_key_set_len(accepted_rule_keys) > 0 {
+            loop m in 0..<bodies.modules.len() {
+                if dirty_seen.get(m) != None || bodies.modules[m].comptime_body_sources.len() == 0 { skip }
+                ^has_accepted: false
+                loop source in bodies.modules[m].comptime_body_sources {
+                    if source.rule != None && sema_comptime_key_set_has(accepted_rule_keys, source.module_identity, source.key) {
+                        has_accepted = true
+                        break
+                    }
+                }
+                if !has_accepted { skip }
+                ^kept_sources: [SemaComptimeBodySource]{}
+                ^taken_sources: compiler_take_rows<SemaComptimeBodySource>(^bodies.modules[m].comptime_body_sources)
+                taken_sources.reverse()
+                loop taken_sources.len() > 0 {
+                    source: taken_sources.pop() ?? break
+                    if source.rule != None && sema_comptime_key_set_has(accepted_rule_keys, source.module_identity, source.key) {
+                        skip
+                    }
+                    kept_sources.push(source)
+                }
+                bodies.modules[m].comptime_body_sources = kept_sources.move()
+            }
+        }
+        if dirty_modules.len() == 0 { skip }
+        ^td_dirty: [InternerDelta]{}
+        registration = sema_finalize_dirty_modules(^td_dirty, ^^registration, dirty_modules, post_demand, values, functions, host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
+        dirtied = true
+        ^ok_dirty: true
+        loop m in dirty_modules {
+            if !bodies.modules[m].complete || sema_local_values_blocked(bodies.modules[m].diagnostics) {
+                ok_dirty = false
+                break
+            }
+        }
+        if !ok_dirty { break }
+    }
+    registration
+}
+
 // A finalization's pass facts (its one carried row) lent to a comptime run
 // (jet_driver_run_comptime): the memory plan in the run's one-row slot, the
 // boxed edges and copy facts as its graph facts, and the fixed-length write
@@ -1152,6 +1444,9 @@ JetDriverLentFacts: struct {
     memory_plan: [SemaFunctionMemoryPlan],
     graph_facts: SemaComptimeGraphFacts?,
     fixed_length_write_params: [SemaWindowParam],
+    values_carried: Bool{false},
+    body_values: SemaComptimeBodyValues{SemaComptimeBodyValues{}},
+    constant_values: [U32:TComptimeValue]{[U32:TComptimeValue]{}},
 }
 
 // Moves the facts out of `carried` (sema_finalize_pass_close) for a
@@ -1162,6 +1457,9 @@ jet_driver_carried_lend: fn(carried: ^[SemaPassFacts]) -> JetDriverLentFacts {
     lent.memory_plan.push(facts.memory_plan.move())
     lent.graph_facts = Val(SemaComptimeGraphFacts{boxed_edges: facts.boxed_edges.move(), copy_facts: facts.copy_facts.move()})
     lent.fixed_length_write_params = facts.fixed_length_write_params.move()
+    lent.values_carried = facts.values_carried
+    lent.body_values = facts.body_values.move()
+    lent.constant_values = facts.constant_values.move()
     lent
 }
 
@@ -1172,7 +1470,7 @@ jet_driver_carried_return: fn(carried: ^[SemaPassFacts], lent: ^^JetDriverLentFa
     ^owned: lent.move()
     plan: owned.memory_plan.pop() ?? return
     graph_facts: returned.move()
-    carried.push(SemaPassFacts{memory_plan: plan.move(), fixed_length_write_params: owned.fixed_length_write_params.move(), boxed_edges: graph_facts.boxed_edges.move(), copy_facts: graph_facts.copy_facts.move()})
+    carried.push(SemaPassFacts{memory_plan: plan.move(), fixed_length_write_params: owned.fixed_length_write_params.move(), boxed_edges: graph_facts.boxed_edges.move(), copy_facts: graph_facts.copy_facts.move(), values_carried: owned.values_carried, body_values: owned.body_values.move(), constant_values: owned.constant_values.move()})
 }
 
 // Whether the body half of a finalization (`bodies`) over the declaration
@@ -1202,33 +1500,43 @@ jet_driver_local_sources_only: fn(modules: [SemaGraphModuleResult], rows: [JetDr
     true
 }
 
-// The pending body sources of `modules` a landing takes
-// (jet_driver_pending_comptime_body_rows), all but the calls a check rule
-// hears. A rule's batch reads only its call's row, which a landing leaves as
-// it was (sema_local_value_land), so the rule runs in the body passes after
-// finalization, where a pass of rules alone that rejects nothing and holds
-// no error stands without the full recheck (jet_driver_comptime_body_pass).
-// None, which ends the landing, when a heard call holds its errors until
-// its rule answers (that pass rechecks the program to report them), or is
-// written inside the span of a site the landing takes, whose value would
-// drop the call before its rule hears it.
+// The pending body sources of `modules` a local-value splice takes
+// (jet_driver_pending_comptime_body_rows): only local values and explicit
+// `name: #run value` locals whose spans do not enclose any pending rule call
+// or non-local body comptime site. Non-local sites and rules are handled
+// independently by `jet_driver_land_body_comptime` without blocking unrelated
+// local splices. Returns None when a heard call holds its errors until its
+// rule answers.
 jet_driver_landing_rows: fn(modules: [SemaGraphModuleResult], values: [SemaComptimeItemValue]) -> [JetDriverBodySourceRow]? {
     pending: jet_driver_pending_comptime_body_rows(modules, values)
-    ^rows: [JetDriverBodySourceRow]{}
-    ^heard: [JetDriverBodySourceRow]{}
+    ^candidates: [JetDriverBodySourceRow]{}
+    ^other: [JetDriverBodySourceRow]{}
     loop at in pending {
-        if modules[at.owner].comptime_body_sources[at.row].rule == None { rows.push(at) } else { heard.push(at) }
+        site: modules[at.owner].comptime_body_sources[at.row]
+        if site.rule != None {
+            if site.rule_held { return None }
+            other.push(at)
+        } else if site.local_value || site.local_binding {
+            candidates.push(at)
+        } else {
+            other.push(at)
+        }
     }
-    loop call in heard {
-        if modules[call.owner].comptime_body_sources[call.row].rule_held { return None }
-        within: modules[call.owner].comptime_body_sources[call.row].site_span
-        loop at in rows {
-            if at.owner != call.owner { skip }
-            site: modules[at.owner].comptime_body_sources[at.row].span
-            if within.start >= site.start && within.end <= site.end && modules[at.owner].comptime_body_sources[at.row].source_file == modules[call.owner].comptime_body_sources[call.row].source_file {
-                return None
+    ^rows: [JetDriverBodySourceRow]{}
+    loop at in candidates {
+        site: modules[at.owner].comptime_body_sources[at.row]
+        ^encloses: false
+        loop blocker in other {
+            if blocker.owner != at.owner { skip }
+            held: modules[blocker.owner].comptime_body_sources[blocker.row]
+            if held.source_file != site.source_file { skip }
+            within: if held.rule != None { held.site_span } else { held.span }
+            if within.start >= site.span.start && within.end <= site.span.end {
+                encloses = true
+                break
             }
         }
+        if !encloses { rows.push(at) }
     }
     Val(rows)
 }

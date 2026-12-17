@@ -14,6 +14,7 @@ use {
         SemaComptimeItemKind,
         SemaComptimeItemValue,
         SemaForeignProviderInput,
+        SemaPassFacts,
         SemaRegistrationForeignHandleFacts,
         SemaRegistrationGraph,
         SemaRegistrationHostHooks,
@@ -45,12 +46,16 @@ use {
         sema_comptime_body_values_replace,
         sema_comptime_body_values_truncate,
         sema_comptime_body_work_snapshot,
+        sema_comptime_carried_prefix_matches,
         sema_comptime_environment,
         sema_comptime_environment_tables,
         sema_comptime_graph_apply_values,
         sema_comptime_local_value_expr_calls,
+        sema_comptime_value_equal,
         sema_comptime_value_sites,
         sema_expression_lambda_merge_context_facts,
+        sema_finalize_pass_close,
+        sema_finalize_pass_open,
         sema_finalize_registration_graph,
         sema_graph_trail_init,
         sema_has_error_since,
@@ -72,6 +77,7 @@ use {
         Span,
         effect_vocabulary_module,
         TComptimeValue,
+        TTypeDef,
         TYPE_ID_BOOL,
         TYPE_ID_INT,
         ast_name_text,
@@ -730,4 +736,82 @@ run: fn() -> Int {
     }
     body_index_require(!has_dynamic, "immutable local reading a mutable module global must not be staged; diagnostics={checked.diagnostics:Debug}")
     body_index_require(has_static, "immutable local reading an immutable module constant remains eligible; diagnostics={checked.diagnostics:Debug}")
+}
+
+#Test("carried_prefix_matches_rejects_interior_mutations_and_rebuilds_cleanly") {
+    source: `C0: 1
+C2: 2
+C4: 3
+C6: 4
+`
+    ^graph: body_index_constant_graph([String]{source})!
+    c0_sym: graph.modules[0].constants[0].symbol.id
+    c2_sym: graph.modules[0].constants[1].symbol.id
+    c4_sym: graph.modules[0].constants[2].symbol.id
+    c6_sym: graph.modules[0].constants[3].symbol.id
+    c0_key: symbol_table_key(graph.symbols, c0_sym)
+    c2_key: symbol_table_key(graph.symbols, c2_sym)
+    c4_key: symbol_table_key(graph.symbols, c4_sym)
+    c6_key: symbol_table_key(graph.symbols, c6_sym)
+
+    c0: body_index_constant_value("constant.0", c0_key, 10)
+    b1_row: body_index_value("constant.0", "owner.one", Span{start: 1, end: 2}, Span{start: 3, end: 4}, 100)
+    b1: body_index_item(b1_row.copy(), SemaComptimeItemKind.BodyExpression)
+    c2: body_index_constant_value("constant.0", c2_key, 20)
+    b3_row: body_index_value("constant.0", "owner.two", Span{start: 5, end: 6}, Span{start: 7, end: 8}, 300)
+    b3: body_index_item(b3_row.copy(), SemaComptimeItemKind.BodyExpression)
+    c4: body_index_constant_value("constant.0", c4_key, 40)
+
+    values: [SemaComptimeItemValue]{c0.copy(), b1.copy(), c2.copy(), b3.copy(), c4.copy()}
+    ^type_delta: [InternerDelta]{}
+    ^carried: [SemaPassFacts]{}
+
+    // Pass 1: populates carried body_values and constant_values.
+    pass1: sema_finalize_pass_open(^type_delta, ^^graph, values, [TTypeDef]{}, compiler_threads_single(), None, ^carried)
+    graph = sema_finalize_pass_close(^^pass1, "test.pass1", None, ^carried)
+    body_index_require(carried.len() == 1, "pass close must carry one SemaPassFacts row")
+    body_index_require(sema_comptime_carried_prefix_matches(carried[0].values_carried, carried[0].body_values, carried[0].constant_values, values, graph.symbols), "identical prefix must match")
+
+    // Regression 1: interior body-value mutation with identical endpoints values[0] and values[4] MUST reject reuse and rebuild.
+    b1_mut_row: body_index_value("constant.0", "owner.one", Span{start: 1, end: 2}, Span{start: 3, end: 4}, 999)
+    b1_mut: body_index_item(b1_mut_row.copy(), SemaComptimeItemKind.BodyExpression)
+    interior_body_mut: [SemaComptimeItemValue]{c0.copy(), b1_mut.copy(), c2.copy(), b3.copy(), c4.copy()}
+    body_index_require(!sema_comptime_carried_prefix_matches(carried[0].values_carried, carried[0].body_values, carried[0].constant_values, interior_body_mut, graph.symbols), "interior body mutation must invalidate carried prefix")
+    pass2: sema_finalize_pass_open(^type_delta, ^^graph, interior_body_mut, [TTypeDef]{}, compiler_threads_single(), None, ^carried)
+    body_index_require(body_index_values_debug(pass2.environment.comptime_body_publication) == "{[SemaComptimeBodyValue]{b1_mut_row.copy(), b3_row.copy()}:Debug}", "pass2 must rebuild body_values with mutated interior row 999")
+    graph = sema_finalize_pass_close(^^pass2, "test.pass2", None, ^carried)
+
+    // Regression 2: interior constant-value mutation with identical endpoints values[0] and values[4] MUST reject reuse and rebuild.
+    c2_mut: body_index_constant_value("constant.0", c2_key, 777)
+    interior_const_mut: [SemaComptimeItemValue]{c0.copy(), b1_mut.copy(), c2_mut.copy(), b3.copy(), c4.copy()}
+    body_index_require(!sema_comptime_carried_prefix_matches(carried[0].values_carried, carried[0].body_values, carried[0].constant_values, interior_const_mut, graph.symbols), "interior constant mutation must invalidate carried prefix")
+    pass3: sema_finalize_pass_open(^type_delta, ^^graph, interior_const_mut, [TTypeDef]{}, compiler_threads_single(), None, ^carried)
+    c2_landed: pass3.program.constant_values.get(c2_sym.id) ?? panic("missing c2 after rebuild")
+    body_index_require(sema_comptime_value_equal(c2_landed, TComptimeValue.Int{value: 777}), "pass3 must rebuild constant_values with mutated interior constant 777")
+    graph = sema_finalize_pass_close(^^pass3, "test.pass3", None, ^carried)
+
+    // Regression 3: interior kind flip (BodyExpression -> DSL) and shortened prefix MUST reject reuse.
+    b1_dsl: body_index_item(b1_mut_row.copy(), SemaComptimeItemKind.DSL)
+    interior_kind_mut: [SemaComptimeItemValue]{c0.copy(), b1_dsl, c2_mut.copy(), b3.copy(), c4.copy()}
+    body_index_require(!sema_comptime_carried_prefix_matches(carried[0].values_carried, carried[0].body_values, carried[0].constant_values, interior_kind_mut, graph.symbols), "interior kind flip must invalidate carried prefix")
+    shortened: [SemaComptimeItemValue]{c0.copy(), b1_mut.copy()}
+    body_index_require(!sema_comptime_carried_prefix_matches(carried[0].values_carried, carried[0].body_values, carried[0].constant_values, shortened, graph.symbols), "shortened list must invalidate carried prefix")
+
+    // Regression 4: bitwise Float equality distinguishes +0.0 from -0.0.
+    pos_zero: TComptimeValue.Float{value: 0.0, bits: 0}
+    neg_zero: TComptimeValue.Float{value: -0.0, bits: -9223372036854775807 - 1}
+    body_index_require(!sema_comptime_value_equal(pos_zero, neg_zero), "float equality must compare raw bits")
+    body_index_require(sema_comptime_value_equal(pos_zero, TComptimeValue.Float{value: 0.0, bits: 0}), "identical float bits must match")
+
+    // Valid append: matching prefix + appended tail reuses carried tables and incrementally appends both body and constant rows.
+    b5_row: body_index_value("constant.0", "owner.three", Span{start: 9, end: 10}, Span{start: 11, end: 12}, 500)
+    b5: body_index_item(b5_row.copy(), SemaComptimeItemKind.BodyExpression)
+    c6: body_index_constant_value("constant.0", c6_key, 60)
+    extended: [SemaComptimeItemValue]{c0, b1_mut, c2_mut, b3, c4, b5, c6}
+    body_index_require(sema_comptime_carried_prefix_matches(carried[0].values_carried, carried[0].body_values, carried[0].constant_values, extended, graph.symbols), "valid append must match carried prefix")
+    pass4: sema_finalize_pass_open(^type_delta, ^^graph, extended, [TTypeDef]{}, compiler_threads_single(), None, ^carried)
+    body_index_require(body_index_values_debug(pass4.environment.comptime_body_publication) == "{[SemaComptimeBodyValue]{b1_mut_row, b3_row, b5_row}:Debug}", "pass4 must incrementally append b5_row")
+    c6_landed: pass4.program.constant_values.get(c6_sym.id) ?? panic("missing appended c6")
+    body_index_require(sema_comptime_value_equal(c6_landed, TComptimeValue.Int{value: 60}), "pass4 must incrementally append c6")
+    ^_: sema_finalize_pass_close(^^pass4, "test.pass4", None, ^carried)
 }

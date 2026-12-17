@@ -49,7 +49,7 @@
 // Selection reads every operand of an instruction before it writes the
 // instruction's result (the builder already emits `add s <- s, one`), so a
 // pass may make a result slot equal to an operand slot.
-use jet_foundation.[CompilerTaskGraph, CompilerTaskSchedule, CompilerTaskStart, CompilerThreads, Interner, Name, NameTable, Type, compiler_take_rows, compiler_task_schedule_done, compiler_task_schedule_finish, compiler_task_schedule_next, compiler_task_schedule_on, compiler_task_schedule_stuck, compiler_threads_admit, compiler_threads_failed, compiler_threads_joined, compiler_threads_partition, compiler_threads_single, compiler_threads_taken, compiler_transfer_rows, name_empty, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_INT]
+use jet_foundation.[CompilerThreads, CompilerTraceSink, Interner, Name, NameTable, compiler_apply_order, compiler_take_rows, compiler_threads_admit, compiler_threads_heaviest_first, compiler_threads_joined, compiler_threads_partition, compiler_threads_single, compiler_threads_taken, compiler_transfer_rows, name_empty, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_INT]
 
 // What the optimizer runs: the level, whether inlining keeps to the O1
 // limits at any level (`small`, the build option), which callees inlining
@@ -221,13 +221,15 @@ IR_FRAME_BOX_BYTES: 64
 // `#Inline(Always)` callees (ir_opt_module_start) and the inline Int facts
 // run (ir_opt_module_facts). The report's instruction counts stay 0;
 // ir_optimize_module_measured fills them.
-ir_optimize_module: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThreads) -> IROptReport {
+ir_optimize_module: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThreads, trace_sink: CompilerTraceSink?{None}) -> IROptReport {
     level: options.level
-    ^report: ir_opt_module_start(^m, options, threads)
+    ^report: ir_opt_module_start(^m, options, threads, trace_sink)
     if report.lint.len() > 0 { return report }
     names: ir_opt_dump_names(options)
     if level <= 0 {
-        ir_opt_inline_stop_frames(^m)
+        if trace_sink == .Val(sink) { sink.begin("ir.opt.inline_stop", "", -1, -1) }
+        ir_opt_inline_stop_frames(^m, threads)
+        if trace_sink == .Val(sink) { sink.end("ir.opt.inline_stop", m.functions.len()) }
         ir_opt_module_facts(^m, options, ^report, threads)
         ir_opt_dump(m, names, "after", ^report)
         return report
@@ -237,6 +239,8 @@ ir_optimize_module: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThr
     ^entry_lint: if options.verify { ir_lint_context(m) } else { ir_lint_context_none() }
     ^functions: [IRFunction]{}
     compiler_transfer_rows<IRFunction>(^functions, ^m.functions)
+    fn_count: functions.len()
+    if trace_sink == .Val(sink) { sink.begin("ir.opt.prepare", "", -1, -1) }
     ^keys: [String]{}
     loop f in functions { keys.push(ir_name(m, f.key)) }
     // Before the call graph: the `#unique<..>` calls this moves into callers
@@ -259,22 +263,23 @@ ir_optimize_module: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThr
         ir_opt_accumulate(^m, ^functions, order.recursive, keys)
     }
     if options.inline == .Auto && ir_opt_enabled(options, "entry") {
-        ir_opt_entry(m, ^functions, order.recursive, keys)
+        ir_opt_entry(m, ^functions, order.recursive, keys, threads)
     }
     sites: ir_opt_call_sites(calls)
     if level >= 1 { ir_opt_mark_cold(^functions, keys, calls) }
+    if trace_sink == .Val(sink) { sink.end("ir.opt.prepare", fn_count) }
     ^total: 0
     loop weight in weights { total += weight }
     workers: compiler_threads_admit(threads, functions.len(), total, IR_OPT_MIN_INSTRUCTIONS_PER_THREAD, 0, 0)
+    if trace_sink == .Val(sink) { sink.begin("ir.opt.scheduled", "", -1, -1) }
     if workers > 1 {
         ir_opt_scheduled(^m, ^functions, keys, order, sites, calls, weights, options, lint, workers, ^report)
     } else {
         ^view: ir_opt_lend(^m)
-        bodies: ir_opt_cells(^functions)
-        ir_opt_serial(view, bodies, keys, order.recursive, sites, options, lint, order.order, ^report)
+        ir_opt_serial_flat(view, ^functions, keys, order.recursive, sites, options, lint, order.order, ^report)
         ir_opt_lend_into(^m, ^view)
-        ir_opt_uncells(^functions, bodies)
     }
+    if trace_sink == .Val(sink) { sink.end("ir.opt.scheduled", fn_count) }
     if level >= 2 && ir_opt_enabled(options, "version") && ir_opt_enabled(options, "range") && ir_opt_enabled(options, "ssa") {
         ir_opt_version_entries(^m, ^functions, options, entry_lint, threads, ^report)
     }
@@ -294,7 +299,9 @@ ir_optimize_module: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThr
         do_strength: ir_opt_enabled(options, "strength")
         do_strip_mine: ir_opt_enabled(options, "stops")
         if do_licm || do_strength || do_strip_mine {
+            if trace_sink == .Val(sink) { sink.begin("ir.opt.post_loops", "", -1, -1) }
             ir_opt_post_loops(^m, ^functions, do_licm, do_strength, do_strip_mine, options, entry_lint, threads, ^report)
+            if trace_sink == .Val(sink) { sink.end("ir.opt.post_loops", fn_count) }
         }
     }
     if level >= 2 && ir_opt_enabled(options, "split") {
@@ -304,9 +311,15 @@ ir_optimize_module: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThr
         }
     }
     if ir_opt_enabled(options, "stops") { ir_opt_stop_facts(m, ^functions, threads) }
-    if ir_opt_enabled(options, "fold") { ^_: ir_opt_fold_identical(^m, ^functions, threads) }
+    if ir_opt_enabled(options, "fold") {
+        if trace_sink == .Val(sink) { sink.begin("ir.opt.fold", "", -1, -1) }
+        ^_: ir_opt_fold_identical(^m, ^functions, threads)
+        if trace_sink == .Val(sink) { sink.end("ir.opt.fold", fn_count) }
+    }
     compiler_transfer_rows<IRFunction>(^m.functions, ^functions)
-    ir_opt_inline_stop_frames(^m)
+    if trace_sink == .Val(sink) { sink.begin("ir.opt.inline_stop", "", -1, -1) }
+    ir_opt_inline_stop_frames(^m, threads)
+    if trace_sink == .Val(sink) { sink.end("ir.opt.inline_stop", m.functions.len()) }
     ir_opt_dump(m, names, "after", ^report)
     report
 }
@@ -345,18 +358,22 @@ ir_opt_dump: fn(m: IRModule, names: [String], stage: String, report: ^IROptRepor
 // `#Inline(Always)` callee is inlined (OptInline.jet
 // ir_opt_inline_marked_module), on every tier and under every `inline`
 // value, before any pass that reads the call graph.
-ir_opt_module_start: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThreads) -> IROptReport {
+ir_opt_module_start: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThreads, trace_sink: CompilerTraceSink?{None}) -> IROptReport {
     ^report: ir_opt_report(options.level)
     // The fast O0 route starts here too. Verify the graph as lowered,
     // before rewriting any slots. The caller reports findings through
     // the ordinary ICE census; panicking here would produce a guest stop.
     if options.verify_own {
+        if trace_sink == .Val(sink) { sink.begin("ir.opt.verify_own", "", -1, -1) }
         report.lint = ir_verify_own_module(^m, "ir.build", threads)
+        if trace_sink == .Val(sink) { sink.end("ir.opt.verify_own", m.functions.len()) }
         if report.lint.len() > 0 { return report }
     }
+    if trace_sink == .Val(sink) { sink.begin("ir.opt.start", "", -1, -1) }
     ir_opt_dump(m, ir_opt_dump_names(options), "before", ^report)
     if ir_opt_enabled(options, "retslot") { ^_: ir_opt_return_slots(^m, threads) }
     ir_opt_inline_marked_module(^m, ^report, threads)
+    if trace_sink == .Val(sink) { sink.end("ir.opt.start", m.functions.len()) }
     report
 }
 
@@ -483,8 +500,9 @@ ir_opt_bodies: fn(view: IRModule, functions: ^[IRFunction], work: IROptBodyWork,
     }
     workers: if work.serial { 1 } else { compiler_threads_admit(threads, count, total, IR_OPT_MIN_INSTRUCTIONS_PER_THREAD, 0, 0) }
     if workers <= 1 {
+        ^data_cache: if work.lint { ir_lint_data_cache(view) } else { [U8]{} }
         loop id in 0..<count {
-            ir_opt_body_run(view, work, options, lint, pass, ^functions[id], ^report, ^found)
+            ir_opt_body_run(view, work, options, lint, pass, ^functions[id], ^data_cache, ^report, ^found)
         }
         return
     }
@@ -547,14 +565,15 @@ ir_opt_bodies_part_run: fn(view: IRModule, functions: ^^[IRFunction], work: IROp
     ^rows: functions.move()
     ^part_report: ir_opt_report(options.level)
     ^part_found: [IRLintFinding]{}
+    ^data_cache: if work.lint { ir_lint_data_cache(view) } else { [U8]{} }
     loop id in 0..<rows.len() {
-        ir_opt_body_run(view, work, options, lint, pass, ^rows[id], ^part_report, ^part_found)
+        ir_opt_body_run(view, work, options, lint, pass, ^rows[id], ^data_cache, ^part_report, ^part_found)
     }
     IROptPartitionDone{functions: rows.move(), report: part_report, found: part_found}
 }
 
 // One body through `work` (IROptBodyWork).
-ir_opt_body_run: fn(view: IRModule, work: IROptBodyWork, options: IROptOptions, lint: IRLintContext, pass: String, f: ^IRFunction, report: ^IROptReport, found: ^[IRLintFinding]) {
+ir_opt_body_run: fn(view: IRModule, work: IROptBodyWork, options: IROptOptions, lint: IRLintContext, pass: String, f: ^IRFunction, data_cache: ^[U8], report: ^IROptReport, found: ^[IRLintFinding]) {
     if work.versions { ir_opt_version_body(view, ^f, options, lint, ^report) }
     if work.facts { ^_: ir_opt_ssa_facts(view, ^f, options, lint, ^report, work.facts_loops_only) }
     if work.licm && ir_opt_licm_with(view, work.stop_keys, work.safe_routes, work.routes, ^f) > 0 {
@@ -566,7 +585,7 @@ ir_opt_body_run: fn(view: IRModule, work: IROptBodyWork, options: IROptOptions, 
     if work.strip_mine && ir_opt_strip_mine_with(view, ^f, work.poll, work.trap, work.turn) > 0 {
         if options.verify { ^_: ir_opt_lint(view, lint, f, "stripmine", ^report) }
     }
-    if work.lint { ir_lint_function(view, lint, f, pass, ^found) }
+    if work.lint { ir_lint_function_cached(view, lint, f, pass, ^data_cache, ^found) }
     if !work.drop || f.asm {
         return
     }
@@ -729,14 +748,14 @@ ir_opt_mark_cold: fn(functions: ^[IRFunction], keys: [String], calls: OptCalls) 
     }
 }
 
-// The bodies the inliner reads (ir_opt_inline_build): function g's is the
-// one body in cells[slot[g]], read in place under that cell's read lock
-// (slot -1: no body to read). A pass takes its own function's body out of
-// its cell and puts it back (ir_opt_body_take, ir_opt_body_put), while every
-// other body stays readable in place, from any thread, never copied.
+// The bodies the inliner reads (ir_opt_inline_build): when `flat` is non-empty,
+// function g's finalized body sits directly at `flat[slot[g]]` and is read
+// lock-free in place; otherwise it sits in `cells[slot[g]]` under a read lock
+// (`slot -1`: no body to read).
 IROptCells: struct {
     slot: [Int],
     cells: [Shared<[IRFunction]>],
+    flat: [IRFunction]{[IRFunction]{}},
 }
 
 // Each body moves into a lock-guarded cell of its own, at its function's
@@ -781,11 +800,31 @@ ir_opt_serial: fn(view: IRModule, bodies: IROptCells, keys: [String], recursive:
     }
 }
 
+// Lock-free single-threaded bottom-up optimization in exact `ids` order:
+// zero Shared mutex cells, zero IRFunction copies. Every non-recursive callee
+// precedes its callers in `ids` and is already finalized in `bodies.flat`.
+ir_opt_serial_flat: fn(view: IRModule, functions: ^[IRFunction], keys: [String], recursive: [Bool], sites: [Int], options: IROptOptions, lint: IRLintContext, ids: [Int], report: ^IROptReport) {
+    count: functions.len()
+    if count == 0 { return }
+    compiler_apply_order<IRFunction>(^functions, ids)
+    functions.reverse()
+    ^bodies: IROptCells{slot: ([loop _ in 0..<count { -1 }]), cells: [Shared<[IRFunction]>]{}, flat: [IRFunction]{}}
+    bodies.flat.try_reserve(count) !! ()
+    loop id in ids {
+        body: functions.pop() ?? break
+        optimized: ir_opt_function(view, bodies, keys, body, recursive, sites, options, lint, ^report)
+        bodies.slot[id] = bodies.flat.len()
+        bodies.flat.push(optimized)
+    }
+    compiler_apply_order<IRFunction>(^bodies.flat, bodies.slot)
+    compiler_transfer_rows<IRFunction>(^functions, ^bodies.flat)
+}
+
 // ir_optimize_module with the report's instruction counts before and after
 // the passes (the decisions report shows them; a build never counts).
-ir_optimize_module_measured: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThreads) -> IROptReport {
+ir_optimize_module_measured: fn(m: ^IRModule, options: IROptOptions, threads: CompilerThreads, trace_sink: CompilerTraceSink?{None}) -> IROptReport {
     before: ir_opt_module_size(m)
-    ^report: ir_optimize_module(^m, options, threads)
+    ^report: ir_optimize_module(^m, options, threads, trace_sink)
     report.instructions_before = before
     report.instructions_after = ir_opt_module_size(m)
     report
@@ -1265,45 +1304,164 @@ ir_opt_callee_edges: fn(calls: OptCalls, recursive: [Bool], callee_start: ^[Int]
     callee_start.push(callees.len())
 }
 
-// The module's functions on `workers` threads, each as soon as the callees
-// it waits for (ir_opt_callee_edges) are final, so every callee it may
-// inline is final before it starts and no function waits on a function it
-// does not read. The schedule (compiler_task_schedule_on) hands out the
-// ready function with the longest chain of callers above it first, by
-// weight (ir_opt_flow_graph). Each body waits in a lock-guarded cell of its
-// own (ir_opt_cells); a worker takes its function's body out, optimizes it
-// while the inliner reads the final bodies of its callees in place in their
-// cells, never copied, and puts the final body back before it answers the
-// coordinator. The reports join in the bottom-up order the single-threaded
-// walk adds them in. A function's passes read only its own body and the
-// final bodies of the callees it may inline, so every body and every report
-// row is the one the single-threaded bottom-up walk produces, for any thread
-// count.
+// Lock-free levelized topological optimization on `workers` threads:
+// computes topological depth `level[id]` over `callee_start`/`callees` so
+// every non-recursive callee of every function in level `lvl` is already
+// finalized and immutable in `flow.bodies.flat` before level `lvl` starts.
+// Each level with enough work fans out across `lvl_workers` LPT-balanced
+// buckets inside `#Task(.Group)` borrowing `flow` immutably in place (zero
+// `Shared` cells, zero mutexes, zero channels, 1 `IROptReport` per worker
+// per level). Report rows are tagged with each function's `order.order` rank
+// and stably ordered at the end so every body and report row is bit-identical
+// to the single-threaded bottom-up walk for any thread count.
 ir_opt_scheduled: fn(m: ^IRModule, functions: ^[IRFunction], keys: ^^[String], order: OptOrder, sites: ^^[Int], calls: OptCalls, weights: [Int], options: IROptOptions, lint: ^^IRLintContext, workers: Int, report: ^IROptReport) {
     count: functions.len()
+    if count == 0 { return }
     ^callee_start: [Int]{}
     ^callees: [Int]{}
     ir_opt_callee_edges(calls, order.recursive, ^callee_start, ^callees)
-    ^schedule: compiler_task_schedule_on(ir_opt_flow_graph(callee_start, callees, order.order, weights), workers)
-    slots: schedule.workers
-    ^held: [[IROptReport]]{}
-    loop _ in 0..<count { held.push([IROptReport]{}) }
-    ^flow: IROptFlow{view: ir_opt_lend(^m), bodies: ir_opt_cells(^functions), keys: keys.move(), sites: sites.move(), lint: lint.move()}
-    { sender: jobs, receiver: claims }: channel<CompilerTaskStart>()
-    { sender: done, receiver: finished }: channel<IROptFlowDone>()
-    ir_opt_flow_claimers(flow, order.recursive, options, claims, done, slots, jobs, finished, ^schedule, ^held)
-    ir_opt_lend_into(^m, ^flow.view)
-    ir_opt_uncells(^functions, flow.bodies)
+    ^ranks: ([loop _ in 0..<count { 0 }])
+    loop pos in 0..<order.order.len() { ranks[order.order[pos]] = pos }
+    ^level: ([loop _ in 0..<count { 0 }])
+    ^max_level: 0
     loop id in order.order {
-        if held[id].len() > 0 { ir_opt_report_add(^report, ^held[id][0]) }
+        ^depth: 0
+        loop k in callee_start[id]..<callee_start[id + 1] {
+            callee_depth: level[callees[k]] + 1
+            if callee_depth > depth { depth = callee_depth }
+        }
+        level[id] = depth
+        if depth > max_level { max_level = depth }
     }
+    ^level_ids: [[Int]]{}
+    ^level_funcs: [[IRFunction]]{}
+    level_ids.try_reserve(max_level + 1) !! ()
+    level_funcs.try_reserve(max_level + 1) !! ()
+    loop _ in 0..<(max_level + 1) {
+        level_ids.push([Int]{})
+        level_funcs.push([IRFunction]{})
+    }
+    ^at: count
+    loop at > 0 {
+        at -= 1
+        body: functions.pop() ?? break
+        lvl: level[at]
+        level_ids[lvl].push(at)
+        level_funcs[lvl].push(body)
+    }
+    loop lvl in 0..<(max_level + 1) {
+        level_ids[lvl].reverse()
+        level_funcs[lvl].reverse()
+    }
+    ^flow: IROptFlow{
+        view: ir_opt_lend(^m),
+        bodies: IROptCells{slot: ([loop _ in 0..<count { -1 }]), cells: [Shared<[IRFunction]>]{}, flat: [IRFunction]{}},
+        keys: keys.move(),
+        sites: sites.move(),
+        lint: lint.move(),
+    }
+    flow.bodies.flat.try_reserve(count) !! ()
+    ^sched_report: ir_opt_report(options.level)
+    ^all_inline_ranks: [Int]{}
+    ^all_reduction_ranks: [Int]{}
+    ^all_step_ranks: [Int]{}
+    ^all_text_ranks: [Int]{}
+    ^all_dump_ranks: [Int]{}
+    ^all_lint_ranks: [Int]{}
+    loop lvl in 0..<(max_level + 1) {
+        cur_ids: compiler_take_rows<Int>(^level_ids[lvl])
+        ^cur_funcs: compiler_take_rows<IRFunction>(^level_funcs[lvl])
+        lvl_count: cur_ids.len()
+        if lvl_count == 0 { skip }
+        ^lvl_weights: [Int]{}
+        lvl_weights.try_reserve(lvl_count) !! ()
+        ^lvl_work: 0
+        loop id in cur_ids {
+            w: weights[id]
+            lvl_weights.push(w)
+            lvl_work += w
+        }
+        ^lvl_workers: if lvl_count < 4 || lvl_work < IR_OPT_MIN_INSTRUCTIONS_PER_THREAD { 1 } else { lvl_work /% IR_OPT_MIN_INSTRUCTIONS_PER_THREAD }
+        if lvl_workers > workers { lvl_workers = workers }
+        if lvl_workers > lvl_count { lvl_workers = lvl_count }
+        if lvl_workers <= 1 {
+            cur_funcs.reverse()
+            loop id in cur_ids {
+                body: cur_funcs.pop() ?? break
+                rank: ranks[id]
+                inlines_before: sched_report.inlines.len()
+                reductions_before: sched_report.reductions.len()
+                steps_before: sched_report.steps.len()
+                texts_before: sched_report.text_lengths.len()
+                dumps_before: sched_report.dumps.len()
+                lint_before: sched_report.lint.len()
+                optimized: ir_opt_function(flow.view, flow.bodies, flow.keys, body, order.recursive, flow.sites, options, flow.lint, ^sched_report)
+                flow.bodies.slot[id] = flow.bodies.flat.len()
+                flow.bodies.flat.push(optimized)
+                loop _ in inlines_before..<sched_report.inlines.len() { all_inline_ranks.push(rank) }
+                loop _ in reductions_before..<sched_report.reductions.len() { all_reduction_ranks.push(rank) }
+                loop _ in steps_before..<sched_report.steps.len() { all_step_ranks.push(rank) }
+                loop _ in texts_before..<sched_report.text_lengths.len() { all_text_ranks.push(rank) }
+                loop _ in dumps_before..<sched_report.dumps.len() { all_dump_ranks.push(rank) }
+                loop _ in lint_before..<sched_report.lint.len() { all_lint_ranks.push(rank) }
+            }
+            skip
+        }
+        heavy: compiler_threads_heaviest_first(lvl_weights)
+        ^bucket_load: ([loop _ in 0..<lvl_workers { 0 }])
+        ^bucket_of: ([loop _ in 0..<lvl_count { 0 }])
+        loop pos in heavy {
+            ^best: 0
+            loop b in 1..<lvl_workers {
+                if bucket_load[b] < bucket_load[best] { best = b }
+            }
+            bucket_of[pos] = best
+            bucket_load[best] = bucket_load[best] + lvl_weights[pos]
+        }
+        ^bucket_ids: ([loop _ in 0..<lvl_workers { [Int]{} }])
+        ^bucket_funcs: ([loop _ in 0..<lvl_workers { [IRFunction]{} }])
+        ^pos: lvl_count
+        loop pos > 0 {
+            pos -= 1
+            f: cur_funcs.pop() ?? break
+            b: bucket_of[pos]
+            bucket_ids[b].push(cur_ids[pos])
+            bucket_funcs[b].push(f)
+        }
+        ^done: ir_opt_level_threads(flow, order.recursive, ranks, options, ^bucket_ids, ^bucket_funcs, 0)
+        loop part_idx in 0..<done.len() {
+            ^part_funcs: compiler_take_rows<IRFunction>(^done[part_idx].functions)
+            part_funcs.reverse()
+            loop id in done[part_idx].ids {
+                opt_body: part_funcs.pop() ?? break
+                flow.bodies.slot[id] = flow.bodies.flat.len()
+                flow.bodies.flat.push(opt_body)
+            }
+            ir_opt_report_add(^sched_report, ^done[part_idx].report)
+            all_inline_ranks.extend(compiler_take_rows<Int>(^done[part_idx].inline_ranks))
+            all_reduction_ranks.extend(compiler_take_rows<Int>(^done[part_idx].reduction_ranks))
+            all_step_ranks.extend(compiler_take_rows<Int>(^done[part_idx].step_ranks))
+            all_text_ranks.extend(compiler_take_rows<Int>(^done[part_idx].text_ranks))
+            all_dump_ranks.extend(compiler_take_rows<Int>(^done[part_idx].dump_ranks))
+            all_lint_ranks.extend(compiler_take_rows<Int>(^done[part_idx].lint_ranks))
+        }
+    }
+    ir_opt_lend_into(^m, ^flow.view)
+    compiler_apply_order<IRFunction>(^flow.bodies.flat, flow.bodies.slot)
+    compiler_transfer_rows<IRFunction>(^functions, ^flow.bodies.flat)
+    ir_opt_sort_by_rank<IROptInlined>(^sched_report.inlines, all_inline_ranks)
+    ir_opt_sort_by_rank<String>(^sched_report.reductions, all_reduction_ranks)
+    ir_opt_sort_by_rank<String>(^sched_report.steps, all_step_ranks)
+    ir_opt_sort_by_rank<String>(^sched_report.text_lengths, all_text_ranks)
+    ir_opt_sort_by_rank<String>(^sched_report.dumps, all_dump_ranks)
+    ir_opt_sort_by_rank<IRLintFinding>(^sched_report.lint, all_lint_ranks)
+    ir_opt_report_add(^report, ^sched_report)
 }
 
-// What every optimizing worker reads in place while the schedule runs: the
-// lent module rows (ir_opt_lend), the body cells (ir_opt_cells), the keys,
-// the call sites and the IR Lint context. Only a function's own worker takes
-// its body out of its cell and puts it back; any worker reads a final body
-// in place.
+// What every optimizing worker reads immutably in place during a topological
+// level wave: the lent module rows (ir_opt_lend), the already-finalized
+// lower-level bodies (`bodies.flat`), the function keys, the direct call
+// site counts, and the IR Lint context.
 IROptFlow: struct {
     view: IRModule,
     bodies: IROptCells,
@@ -1312,122 +1470,150 @@ IROptFlow: struct {
     lint: IRLintContext,
 }
 
-// A worker's answer: the function `start` named and its report (one row),
-// or the failure that stopped the worker (node -1).
-IROptFlowDone: struct {
-    start: CompilerTaskStart,
-    reports: [IROptReport],
-    failure: TaskFailure?{None},
+// One worker's owned input bucket for a topological level wave.
+IROptLevelBucket: struct {
+    ids: [Int],
+    functions: [IRFunction],
 }
 
-// The schedule's graph: a function waits on each of its callee edges, and
-// weighs its own weight plus the heaviest chain of callers that wait on it,
-// so the start of a long chain goes first.
-ir_opt_flow_graph: fn(callee_start: [Int], callees: [Int], order: [Int], weights: [Int]) -> CompilerTaskGraph {
-    count: callee_start.len() - 1
-    ^waits: [Int]{}
-    ^dependents: [[Int]]{}
-    loop id in 0..<count {
-        waits.push(callee_start[id + 1] - callee_start[id])
-        dependents.push([Int]{})
+// One worker's completed output for a topological level wave: one merged
+// scalar report for the whole bucket plus per-row `order.order` ranks for
+// deterministic report-list merging.
+IROptLevelDone: struct {
+    ids: [Int],
+    functions: [IRFunction],
+    report: IROptReport,
+    inline_ranks: [Int],
+    reduction_ranks: [Int],
+    step_ranks: [Int],
+    text_ranks: [Int],
+    dump_ranks: [Int],
+    lint_ranks: [Int],
+}
+
+priv ir_opt_level_threads: fn(flow: IROptFlow, recursive: [Bool], ranks: [Int], options: IROptOptions, bucket_ids: ^[[Int]], bucket_funcs: ^[[IRFunction]], at: Int) -> [IROptLevelDone] {
+    ^done: [IROptLevelDone]{}
+    if at >= bucket_ids.len() { return done }
+    if at == bucket_ids.len() - 1 {
+        last_bucket: IROptLevelBucket{ids: compiler_take_rows<Int>(^bucket_ids[at]), functions: compiler_take_rows<IRFunction>(^bucket_funcs[at])}
+        done.push(ir_opt_level_chunk(flow, recursive, ranks, options, last_bucket))
+        return done
     }
-    loop id in 0..<count {
-        loop k in callee_start[id]..<callee_start[id + 1] { dependents[callees[k]].push(id) }
-    }
-    // Callers come after their callees bottom-up, so walking it backward
-    // weighs every caller before the callees it waits on.
-    ^chain: ([loop _ in 0..<count { 0 }])
-    ^at: order.len()
-    loop at > 0 {
-        at -= 1
-        id: order[at]
-        ^longest: 0
-        loop caller in dependents[id] {
-            if chain[caller] > longest { longest = chain[caller] }
+    head_bucket: IROptLevelBucket{ids: compiler_take_rows<Int>(^bucket_ids[at]), functions: compiler_take_rows<IRFunction>(^bucket_funcs[at])}
+    ir_opt_level_group: #Task(.Group) {
+        head: #Task ^^head_bucket {
+            ir_opt_level_chunk(flow, recursive, ranks, options, head_bucket)
         }
-        chain[id] = weights[id] + longest
+        rest: ir_opt_level_threads(flow, recursive, ranks, options, ^bucket_ids, ^bucket_funcs, at + 1)
+        done.push(compiler_threads_joined(head))
+        loop item in rest.move() { done.push(item) }
     }
-    CompilerTaskGraph{waits: waits.move(), dependents: dependents.move(), weights: chain.move()}
+    done
 }
 
-// Runs optimizing workers `tasks` down to 1, one task each, and the
-// coordinator (ir_opt_flow_coordinate) on the calling thread once they all
-// run. Every worker reads `flow`, `recursive` and `options` in place: nothing
-// writes or moves them before the group joins.
-ir_opt_flow_claimers: fn(flow: IROptFlow, recursive: [Bool], options: IROptOptions, claims: Receiver<CompilerTaskStart>, done: Sender<IROptFlowDone>, tasks: Int, jobs: Sender<CompilerTaskStart>, finished: Receiver<IROptFlowDone>, schedule: ^CompilerTaskSchedule, held: ^[[IROptReport]]) {
-    if tasks <= 0 {
-        ir_opt_flow_coordinate(jobs, finished, ^schedule, ^held)
-        return
+priv ir_opt_level_chunk: fn(flow: IROptFlow, recursive: [Bool], ranks: [Int], options: IROptOptions, owned_bucket: ^^IROptLevelBucket) -> IROptLevelDone {
+    ^bucket: owned_bucket.move()
+    ids: compiler_take_rows<Int>(^bucket.ids)
+    ^funcs: compiler_take_rows<IRFunction>(^bucket.functions)
+    funcs.reverse()
+    ^out_funcs: [IRFunction]{}
+    out_funcs.try_reserve(ids.len()) !! ()
+    ^part_report: ir_opt_report(options.level)
+    ^inline_ranks: [Int]{}
+    ^reduction_ranks: [Int]{}
+    ^step_ranks: [Int]{}
+    ^text_ranks: [Int]{}
+    ^dump_ranks: [Int]{}
+    ^lint_ranks: [Int]{}
+    loop id in ids {
+        body: funcs.pop() ?? break
+        rank: ranks[id]
+        inlines_before: part_report.inlines.len()
+        reductions_before: part_report.reductions.len()
+        steps_before: part_report.steps.len()
+        texts_before: part_report.text_lengths.len()
+        dumps_before: part_report.dumps.len()
+        lint_before: part_report.lint.len()
+        optimized: ir_opt_function(flow.view, flow.bodies, flow.keys, body, recursive, flow.sites, options, flow.lint, ^part_report)
+        out_funcs.push(optimized)
+        loop _ in inlines_before..<part_report.inlines.len() { inline_ranks.push(rank) }
+        loop _ in reductions_before..<part_report.reductions.len() { reduction_ranks.push(rank) }
+        loop _ in steps_before..<part_report.steps.len() { step_ranks.push(rank) }
+        loop _ in texts_before..<part_report.text_lengths.len() { text_ranks.push(rank) }
+        loop _ in dumps_before..<part_report.dumps.len() { dump_ranks.push(rank) }
+        loop _ in lint_before..<part_report.lint.len() { lint_ranks.push(rank) }
     }
-    ir_opt_flow_threads: #Task(.Group) {
-        head: #Task ir_opt_flow_guarded(flow, recursive, options, claims, done)
-        ir_opt_flow_claimers(flow, recursive, options, claims, done, tasks - 1, jobs, finished, ^schedule, ^held)
-        compiler_threads_joined(head)
+    IROptLevelDone{
+        ids: ids.move(),
+        functions: out_funcs.move(),
+        report: part_report,
+        inline_ranks: inline_ranks.move(),
+        reduction_ranks: reduction_ranks.move(),
+        step_ranks: step_ranks.move(),
+        text_ranks: text_ranks.move(),
+        dump_ranks: dump_ranks.move(),
+        lint_ranks: lint_ranks.move(),
     }
 }
 
-// Hands each ready function to the workers, and each answer back to the
-// schedule, until every function is final; then lets the workers go. A
-// worker's failure stops the run with the worker's own text.
-ir_opt_flow_coordinate: fn(jobs: Sender<CompilerTaskStart>, finished: Receiver<IROptFlowDone>, schedule: ^CompilerTaskSchedule, held: ^[[IROptReport]]) {
-    loop !compiler_task_schedule_done(schedule) {
-        if compiler_task_schedule_next(^schedule) == .Val(start) {
-            jobs.send(start) !! compiler_threads_failed(TaskFailure.Canceled)
-            skip
+// Stably reorders `rows` in ascending `ranks` order without copying elements,
+// preserving intra-function row order for equal ranks.
+priv ir_opt_sort_by_rank: fn<T>(rows: ^[T], ranks: [Int]) {
+    count: rows.len()
+    if count < 2 || ranks.len() != count { return }
+    ^sorted: true
+    loop i in 1..<count {
+        if ranks[i] < ranks[i - 1] {
+            sorted = false
+            break
         }
-        if compiler_task_schedule_stuck(schedule) {
-            ir_opt_flow_release(jobs, schedule.workers)
-            panic("the IR optimizer's schedule waits in a cycle")
+    }
+    if sorted { return }
+    ^order: [Int]{}
+    order.try_reserve(count) !! ()
+    ^scratch: [Int]{}
+    scratch.try_reserve(count) !! ()
+    loop index in 0..<count {
+        order.push(index)
+        scratch.push(0)
+    }
+    ^width: 1
+    loop width < count {
+        ^start: 0
+        loop start < count {
+            ^middle: start + width
+            if middle > count { middle = count }
+            ^end: start + width + width
+            if end > count { end = count }
+            ^left: start
+            ^right: middle
+            ^out: start
+            loop left < middle && right < end {
+                if ranks[order[right]] < ranks[order[left]] {
+                    scratch[out] = order[right]
+                    right += 1
+                } else {
+                    scratch[out] = order[left]
+                    left += 1
+                }
+                out += 1
+            }
+            loop left < middle {
+                scratch[out] = order[left]
+                left += 1
+                out += 1
+            }
+            loop right < end {
+                scratch[out] = order[right]
+                right += 1
+                out += 1
+            }
+            start = end
         }
-        ran: finished.receive() !! compiler_threads_failed(TaskFailure.Canceled)
-        if ran.failure == .Val(failure) {
-            ir_opt_flow_release(jobs, schedule.workers)
-            compiler_threads_failed(failure)
-        }
-        compiler_task_schedule_finish(^schedule, ran.start)
-        held[ran.start.node] = ran.reports.move()
+        loop index in 0..<count { order[index] = scratch[index] }
+        width += width
     }
-    ir_opt_flow_release(jobs, schedule.workers)
-}
-
-// One stop job (node -1) per worker.
-ir_opt_flow_release: fn(jobs: Sender<CompilerTaskStart>, workers: Int) {
-    loop _ in 0..<workers {
-        jobs.send(CompilerTaskStart{node: -1, slot: -1}) !! ()
-    }
-}
-
-// One optimizing worker. Its work runs on a task of its own
-// (ir_opt_flow_claimed), so a failure reaches the coordinator as an answer,
-// and the coordinator does not wait forever.
-ir_opt_flow_guarded: fn(flow: IROptFlow, recursive: [Bool], options: IROptOptions, claims: Receiver<CompilerTaskStart>, done: Sender<IROptFlowDone>) {
-    ir_opt_flow_guard: #Task(.Group) {
-        work: #Task ir_opt_flow_claimed(flow, recursive, options, claims, done)
-        work.join() !! ir_opt_flow_failed(done, IROptFlowDone{start: CompilerTaskStart{node: -1, slot: -1}, reports: [IROptReport]{}, failure: Val(err)})
-    }
-}
-
-// A worker's failure, to the coordinator; a refused send means the
-// coordinator is gone, with no one left to tell.
-ir_opt_flow_failed: fn(done: Sender<IROptFlowDone>, failed: ^^IROptFlowDone) {
-    done.send(failed) !! ()
-}
-
-// Optimizes each function the worker claims until a stop job: its body out
-// of its cell, through its passes (ir_opt_function), whose inliner reads
-// the final bodies of the callees it may inline in place in their cells,
-// and back into its cell, final.
-ir_opt_flow_claimed: fn(flow: IROptFlow, recursive: [Bool], options: IROptOptions, claims: Receiver<CompilerTaskStart>, done: Sender<IROptFlowDone>) {
-    loop {
-        start: claims.receive() !! break
-        id: start.node
-        if id < 0 { break }
-        body: ir_opt_body_take(flow.bodies.cells[id])
-        ^part: ir_opt_report(0)
-        out: ir_opt_function(flow.view, flow.bodies, flow.keys, body, recursive, flow.sites, options, flow.lint, ^part)
-        ir_opt_body_put(flow.bodies.cells[id], out)
-        done.send(IROptFlowDone{start: start, reports: [IROptReport]{part.move()}}) !! break
-    }
+    compiler_apply_order<T>(^rows, order)
 }
 
 // Instructions that do something (Nop and End excluded): the size inlining
@@ -2263,5 +2449,31 @@ ir_opt_tarjan_visit: fn(t: ^OptTarjan, calls: OptCalls, root: Int, work: ^[Int],
         loop id in 0..<one.functions.len() {
             assert_eq(ir_function_text(eight, eight.functions[id]), ir_function_text(one, one.functions[id]))
         }
+    }
+}
+
+#Test("Lock-free levelized ir_opt_scheduled matches 1-thread output across 4 threads on wide multi-level modules") {
+    ^options: ir_opt_options(1)
+    options.verify = true
+    ^one: ir_opt_slot_test_wide(400, false)
+    ^four: ir_opt_slot_test_wide(400, false)
+    alone: ir_optimize_module(^one, options, compiler_threads_single())
+    parallel: ir_optimize_module(^four, options, CompilerThreads{cap: Val(4), cores: 4, memory_available: None})
+    assert_eq(alone.lint.len(), 0)
+    assert_eq(parallel.lint.len(), 0)
+    assert_eq(parallel.inlined_calls, alone.inlined_calls)
+    assert_eq(parallel.direct_calls, alone.direct_calls)
+    assert_eq(parallel.folded, alone.folded)
+    assert_eq(parallel.dead_removed, alone.dead_removed)
+    assert_eq(parallel.inlines.len(), alone.inlines.len())
+    loop at in 0..<alone.inlines.len() {
+        assert_eq(parallel.inlines[at].caller, alone.inlines[at].caller)
+        assert_eq(parallel.inlines[at].callee, alone.inlines[at].callee)
+        assert_eq(parallel.inlines[at].line, alone.inlines[at].line)
+        assert_eq(parallel.inlines[at].reason, alone.inlines[at].reason)
+    }
+    assert_eq(four.functions.len(), one.functions.len())
+    loop id in 0..<one.functions.len() {
+        assert_eq(ir_function_text(four, four.functions[id]), ir_function_text(one, one.functions[id]))
     }
 }

@@ -183,10 +183,8 @@ SEMA_BODY_SCOPE_BYTES_PER_BINDING: 2048
 SEMA_CODEC_JOB_BYTES: 4096
 
 // The work one derived method's check counts for thread admission, like a
-// codec's (SEMA_CODEC_JOB_BYTES): its span is its type's derive marker. It
-// costs about an eighth of a codec's (the Core check's 2139 derived methods
-// took 1.15 s on one thread).
-SEMA_DERIVE_JOB_BYTES: 512
+// codec's (SEMA_CODEC_JOB_BYTES): its span is its type's derive marker.
+SEMA_DERIVE_JOB_BYTES: 4096
 
 // The module-level binding rows sema_registration_apply_graph_module gives
 // module `module_index`'s scope: its declarations, import bindings and
@@ -848,7 +846,7 @@ sema_check_stream_module_bodies: fn(type_delta: ^[InternerDelta], entered: ^[Sem
     sema_check_stream_body_parts(^type_delta, shared_env, shared_prog, pass, 0, workers, tokens, notes, taken.slot, ^placed, ^placed_deltas)
     ^env_back_guard: shared_env.guard_edit()
     bodies.scopes.push(sema_check_body_scope_back(^env_back_guard.value))
-    entered.push(env_back_guard.value.copy())
+    entered.push(replace(^env_back_guard.value, sema_scope_environment_init(module_none(), "", "", "", SemaSourceOrigin.Snapshot, [SemaSourceSegment]{}, [SemaScopeDeclaration]{})))
     sema_check_body_stream_place(^bodies, ^placed, ^placed_deltas, taken.tops)
     bodies.move()
 }
@@ -1257,7 +1255,7 @@ sema_check_module_jobs: fn(program: SemaProgramTables, module_index_value: Int, 
 // while their scope rows (sema_check_module_scope_rows) stay within this
 // bound, and always one when it holds none, or in a demand wave the lead's
 // next module.
-SEMA_BODY_STREAM_SCOPE_ROWS: 262144
+SEMA_BODY_STREAM_SCOPE_ROWS: 1048576
 
 // A body stream's schedule (sema_check_body_stream), owned by its lead and
 // edited on the lead's thread alone. Stream slot k holds `rows[k]` scope
@@ -1473,9 +1471,9 @@ sema_check_body_stream: fn(type_delta: ^[InternerDelta], pass: ^SemaCheckPass, h
     // The lead checks modules in the pass environment; the module tasks
     // prepare them in their own copies of its copy.
     // copy: the preparations' pass environment, apart from the lead's.
-    prep_environment: pass.environment.copy()
+    ^prep_environment: pass.environment.copy()
     args: SemaStreamFinishArgs{values: values.copy(), comptime_functions: comptime_functions.copy(), comptime_rows: comptime_rows.copy(), pending_obligations: pending_obligations, services: sema_host_services(host_hooks)}
-    sema_check_body_stream_lead(^type_delta, ^pass.environment, prep_environment, pass.program, pass.memory_plan, host_hooks, ^core_cache, args, kind, tokens, ^stream, phase, trace_sink, ^modules, ^checked_functions)
+    sema_check_body_stream_lead(^type_delta, ^pass.environment, ^prep_environment, ^pass.program, ^pass.memory_plan, host_hooks, ^core_cache, ^^args, kind, tokens, ^stream, phase, trace_sink, ^modules, ^checked_functions)
     if parallel_finish {
         sema_check_body_stream_collect(prep_environment, pass.program, ^stream, slot_of_orig, phase, trace_sink, ^modules, ^checked_functions)
     }
@@ -1505,14 +1503,18 @@ sema_check_body_stream_admit: fn(stream: ^SemaBodyStream, tokens: SemaStreamToke
 // checks on this thread, with the real host callbacks, the modules a task
 // left to it (sema_check_body_stream_done); in a demand wave it checks each
 // module in slot order as its bodies arrive
-// (sema_check_body_stream_demand_module). The tasks prepare in their own
-// copies of `prep_environment`, which they read in place, as they do
-// `program`, `memory_plan`, `args` and `tokens`.
-sema_check_body_stream_lead: fn(type_delta: ^[InternerDelta], environment: ^SemaScopeEnvironment, prep_environment: SemaScopeEnvironment, program: SemaProgramTables, memory_plan: SemaFunctionMemoryPlan, host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, args: SemaStreamFinishArgs, kind: SemaWaveKind, tokens: SemaStreamTokens, stream: ^SemaBodyStream, phase: String, trace_sink: CompilerTraceSink?, modules: ^[SemaGraphModuleResult], checked_functions: ^Int) {
+// (sema_check_body_stream_demand_module). `program`, `memory_plan`, and
+// `prep_environment` move into `shared_stream` for the duration of the group
+// without copying and move back once the group joins.
+sema_check_body_stream_lead: fn(type_delta: ^[InternerDelta], environment: ^SemaScopeEnvironment, prep_environment: ^SemaScopeEnvironment, program: ^SemaProgramTables, memory_plan: ^SemaFunctionMemoryPlan, host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, args: ^^SemaStreamFinishArgs, kind: SemaWaveKind, tokens: SemaStreamTokens, stream: ^SemaBodyStream, phase: String, trace_sink: CompilerTraceSink?, modules: ^[SemaGraphModuleResult], checked_functions: ^Int) {
     { sender: notes, receiver: arrivals }: channel<SemaStreamNote>()
     ^stream_jobs: 0
-    shared_prog: Shared{SemaBodyProgramShared{program: program.copy(), memory_plan: memory_plan.copy()}}
-    shared_stream: Shared{SemaStreamSharedInputs{prep_environment: prep_environment.copy(), program_shared: shared_prog, args: args.copy()}}
+    ^td_snap: [InternerDelta]{}
+    moved_program: replace(^program, sema_program_tables_snapshot(^td_snap))
+    moved_plan: replace(^memory_plan, SemaFunctionMemoryPlan{functions: [SemaFunctionMemoryFunction]{}, positions: [SemaFunctionMemoryKey:Int]{}, diagnostics: [Diagnostic]{}, complete: true})
+    moved_prep: replace(^prep_environment, sema_scope_environment_init(module_none(), "", "", "", SemaSourceOrigin.Snapshot, [SemaSourceSegment]{}, [SemaScopeDeclaration]{}))
+    shared_prog: Shared{SemaBodyProgramShared{program: moved_program.move(), memory_plan: moved_plan.move()}}
+    shared_stream: Shared{SemaStreamSharedInputs{prep_environment: moved_prep.move(), program_shared: shared_prog, args: args.move()}}
     sema_body_stream_group: #Task(.Group) {
         loop stream.lead < stream.rows.len() {
             loop {
@@ -1523,7 +1525,9 @@ sema_check_body_stream_lead: fn(type_delta: ^[InternerDelta], environment: ^Sema
             if !stream.parallel_finish {
                 held: stream.arrived.remove(stream.lead)
                 if held != None {
-                    stream_jobs += sema_check_body_stream_demand_module(^type_delta, ^environment, prep_environment, program, memory_plan, host_hooks, ^core_cache, args, kind, ^stream, held, phase, trace_sink, ^modules, ^checked_functions)
+                    stream_guard: shared_stream.guard_read()
+                    prog_guard: stream_guard.value.program_shared.guard_read()
+                    stream_jobs += sema_check_body_stream_demand_module(^type_delta, ^environment, stream_guard.value.prep_environment, prog_guard.value.program, prog_guard.value.memory_plan, host_hooks, ^core_cache, stream_guard.value.args, kind, ^stream, held, phase, trace_sink, ^modules, ^checked_functions)
                     skip
                 }
             }
@@ -1532,9 +1536,21 @@ sema_check_body_stream_lead: fn(type_delta: ^[InternerDelta], environment: ^Sema
             note: arrivals.receive() !! compiler_threads_failed(TaskFailure.Canceled)
             sema_check_body_stream_progress(^stream, note.checked, trace_sink)
             if note.done {
-                sema_check_body_stream_done(^type_delta, ^environment, program, memory_plan, host_hooks, ^core_cache, args, ^stream, phase, note)
+                stream_guard: shared_stream.guard_read()
+                prog_guard: stream_guard.value.program_shared.guard_read()
+                sema_check_body_stream_done(^type_delta, ^environment, prog_guard.value.program, prog_guard.value.memory_plan, host_hooks, ^core_cache, stream_guard.value.args, ^stream, phase, note)
             }
         }
+    }
+    if true {
+        ^stream_edit: shared_stream.guard_edit()
+        if true {
+            ^prog_edit: stream_edit.value.program_shared.guard_edit()
+            ^td_back: [InternerDelta]{}
+            program = replace(^prog_edit.value.program, sema_program_tables_snapshot(^td_back))
+            memory_plan = replace(^prog_edit.value.memory_plan, SemaFunctionMemoryPlan{functions: [SemaFunctionMemoryFunction]{}, positions: [SemaFunctionMemoryKey:Int]{}, diagnostics: [Diagnostic]{}, complete: true})
+        }
+        prep_environment = replace(^stream_edit.value.prep_environment, sema_scope_environment_init(module_none(), "", "", "", SemaSourceOrigin.Snapshot, [SemaSourceSegment]{}, [SemaScopeDeclaration]{}))
     }
     if !stream.parallel_finish && trace_sink == .Val(sink) { sink.progress("counters.{phase}.wave_jobs", stream_jobs, -1) }
 }

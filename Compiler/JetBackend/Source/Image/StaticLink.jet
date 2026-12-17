@@ -59,7 +59,7 @@
 // the input bytes when needed, and only live sections and global symbols get
 // rows. See "In-process linking" in Docs/Research/jet-backend-design-2026-10-01.md.
 use {
-    jet_foundation.[CompilerThreads, NameTable, compiler_threads_admit, compiler_threads_joined, compiler_threads_taken, compiler_threads_partition, compiler_threads_single, name_count, name_find, name_index, name_intern, name_table, name_table_sized]
+    jet_foundation.[CompilerThreads, NameTable, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_taken, compiler_threads_partition, compiler_threads_single, name_count, name_find, name_index, name_intern, name_table, name_table_sized]
     link_crypto: core.crypto
     link_hex: core.encoding.hex
 }
@@ -2830,9 +2830,8 @@ link_emit_section: fn(c: LinkContext, errors: ^[String], out: ^[U8], row: Int) {
 
 // The output `.eh_frame`: kept records with their relocations applied and
 // every FDE's CIE pointer recomputed, then the terminator.
-link_emit_eh: fn(c: ^LinkContext, out: ^[U8]) {
+link_emit_eh_errors: fn(c: LinkContext, out: ^[U8], errors: ^[String]) {
     base: out.len()
-    ^errors: [String]{}
     loop piece in 0..<c.ep_sec.len() {
         if !c.ep_keep[piece] { skip }
         s: c.ep_sec[piece]
@@ -2858,6 +2857,11 @@ link_emit_eh: fn(c: ^LinkContext, out: ^[U8]) {
         if cie >= 0 { link_put32(^out, pos + 4, c.ep_out[piece] + 4 - c.ep_out[cie]) }
     }
     loop _ in 0..<4 { out.push(U8{0}) }
+}
+
+link_emit_eh: fn(c: ^LinkContext, out: ^[U8]) {
+    ^errors: [String]{}
+    link_emit_eh_errors(c, ^out, ^errors)
     c.errors.extend(errors)
 }
 
@@ -2956,9 +2960,21 @@ LinkEhRecord: struct {
 // names its CIE by section offset and carries its pc_begin and pc_range at
 // that size, without augmentation data. Instructions are copied; each record
 // is padded to the address size.
-link_debug_frame: fn(c: ^LinkContext) -> [U8] {
+LinkFrameOut: struct {
+    bytes: [U8],
+    errors: [String],
+}
+
+link_debug_frame_if: fn(c: LinkContext) -> LinkFrameOut {
+    if !c.eh_debug { return LinkFrameOut{bytes: [U8]{}, errors: [String]{}} }
+    link_debug_frame_read(c)
+}
+
+link_debug_frame_read: fn(c: LinkContext) -> LinkFrameOut {
     ^eh: [U8]{}
-    link_emit_eh(^c, ^eh)
+    if c.eh_size > 0 { eh.try_reserve(c.eh_size + 4) !! () }
+    ^errors: [String]{}
+    link_emit_eh_errors(c, ^eh, ^errors)
     ^cies: [Int:LinkEhCie]{}
     ^records: [LinkEhRecord]{}
     ^wide: false
@@ -2971,8 +2987,8 @@ link_debug_frame: fn(c: ^LinkContext) -> [U8] {
         if {
             id == 0 -> {
                 cie: link_eh_cie(eh, at) ?? {
-                    link_error(^c, "an unwind CIE has no .debug_frame form")
-                    return [U8]{}
+                    errors.push("an unwind CIE has no .debug_frame form")
+                    return LinkFrameOut{bytes: [U8]{}, errors: errors.move()}
                 }
                 cies.add(at, cie).drop("record offsets are unique")
                 records.push(LinkEhRecord{at: at, end: end, cie_at: at, begin: 0, range: 0, instructions: 0})
@@ -2980,8 +2996,8 @@ link_debug_frame: fn(c: ^LinkContext) -> [U8] {
             else -> {
                 cie_at: at + 4 - id
                 cie: cies.get(cie_at) ?? {
-                    link_error(^c, "an unwind FDE names no CIE before it")
-                    return [U8]{}
+                    errors.push("an unwind FDE names no CIE before it")
+                    return LinkFrameOut{bytes: [U8]{}, errors: errors.move()}
                 }
                 ^p: at + 8
                 begin: link_eh_address(eh, ^p, cie.encoding, true)
@@ -2998,6 +3014,7 @@ link_debug_frame: fn(c: ^LinkContext) -> [U8] {
     }
     size: if wide { 8 } else { 4 }
     ^out: [U8]{}
+    if eh.len() > 0 { out.try_reserve(eh.len()) !! () }
     ^cie_out: [Int:Int]{}
     loop record in records {
         start: out.len()
@@ -3005,8 +3022,8 @@ link_debug_frame: fn(c: ^LinkContext) -> [U8] {
         if {
             record.cie_at == record.at -> {
                 cie: cies.get(record.at) ?? {
-                    link_error(^c, "an unwind CIE has no .debug_frame form")
-                    return [U8]{}
+                    errors.push("an unwind CIE has no .debug_frame form")
+                    return LinkFrameOut{bytes: [U8]{}, errors: errors.move()}
                 }
                 elf64_u32(^out, 0xffffffff)
                 // Version 4, augmentation "", address size, segment selector size 0.
@@ -3036,7 +3053,13 @@ link_debug_frame: fn(c: ^LinkContext) -> [U8] {
         }
         link_frame_finish(^out, start, size)
     }
-    out
+    LinkFrameOut{bytes: out.move(), errors: errors.move()}
+}
+
+link_debug_frame: fn(c: ^LinkContext) -> [U8] {
+    frame_out: link_debug_frame_read(c)
+    c.errors.extend(frame_out.errors.move())
+    frame_out.bytes.move()
 }
 
 // Whether the unwind tables can leave the loaded image for the side debug
@@ -3231,25 +3254,35 @@ link_no_pieces: fn() -> LinkPieces {
 
 // Append live row `row` to `out`, which is at the row's file offset: its
 // piece(s), which leave `pieces` once placed, else the row emitted in place.
-// Its reports join the link's in emit order either way.
-link_place_row: fn(c: ^LinkContext, out: ^[U8], pieces: ^LinkPieces, row: Int) {
+// Its reports join `errors` in emit order either way.
+link_place_row_errors: fn(c: LinkContext, out: ^[U8], pieces: ^LinkPieces, row: Int, errors: ^[String]) {
     if pieces.bytes.len() == 0 {
-        ^errors: [String]{}
         link_emit_section(c, ^errors, ^out, row)
-        c.errors.extend(errors)
         return
     }
     if {
         pieces.chunks[row].len() > 0 -> {
-            loop chunk in pieces.chunks[row] { out.extend(chunk[0..<chunk.len()]) }
-            pieces.chunks[row] = [[U8]]{}
+            ^chunks: compiler_take_rows<[U8]>(^pieces.chunks[row])
+            loop idx in 0..<chunks.len() {
+                ^chunk: compiler_take_rows<U8>(^chunks[idx])
+                out.extend(^^chunk)
+            }
         }
         else -> {
-            out.extend(pieces.bytes[row][0..<pieces.bytes[row].len()])
-            pieces.bytes[row] = [U8]{}
+            ^chunk: compiler_take_rows<U8>(^pieces.bytes[row])
+            out.extend(^^chunk)
         }
     }
-    c.errors.extend(pieces.errors[row].copy())
+    errors.extend(pieces.errors[row].copy())
+}
+
+// Append live row `row` to `out`, which is at the row's file offset: its
+// piece(s), which leave `pieces` once placed, else the row emitted in place.
+// Its reports join the link's in emit order either way.
+link_place_row: fn(c: ^LinkContext, out: ^[U8], pieces: ^LinkPieces, row: Int) {
+    ^errors: [String]{}
+    link_place_row_errors(c, ^out, ^pieces, row, ^errors)
+    c.errors.extend(errors)
 }
 
 // The live rows the image writer emits from file bytes, in emit order: the
@@ -3693,7 +3726,131 @@ link_local_syms_parts: fn(c: LinkContext, class_headers: [Int], obj: Int, bounds
     done
 }
 
+LinkSymtabOut: struct {
+    symtab: [U8],
+    strtab: [U8],
+    first_global: Int,
+}
+
+link_global_syms_range: fn(c: LinkContext, class_headers: [Int], start: Int, end: Int) -> LinkLocalSymPart {
+    ^symtab: [U8]{}
+    ^strtab: [U8]{}
+    span: end - start
+    if span > 64 {
+        symtab.try_reserve(span * 24) !! ()
+        strtab.try_reserve(span * 24) !! ()
+    }
+    loop g in start..<end {
+        if c.g_kind[g] != LINK_G_FILE || c.g_alias[g] >= 0 { skip }
+        s: c.g_section[g]
+        header: link_symbol_header(c, class_headers, s)
+        if header < 0 { skip }
+        class: c.live_class[c.live[s]]
+        if class == LINK_TDATA || class == LINK_TBSS { skip }
+        bind: if c.g_weak_def[g] { 2 } else { 1 }
+        kind: if class == LINK_TEXT { 2 } else { 1 }
+        link_image_symbol(^symtab, ^strtab, 0, c.g_name[g], (bind << 4) | kind, header, link_global_addr(c, g), c.g_size[g])
+    }
+    LinkLocalSymPart{symtab: symtab.move(), strtab: strtab.move()}
+}
+
+link_global_syms_parts: fn(c: LinkContext, class_headers: [Int], bounds: [Int], at: Int) -> [LinkLocalSymPart] {
+    last: bounds.len() - 2
+    if at > last { return [LinkLocalSymPart]{} }
+    if at == last {
+        return [LinkLocalSymPart]{link_global_syms_range(c, class_headers, bounds[at], bounds[at + 1])}
+    }
+    ^done: [LinkLocalSymPart]{}
+    link_global_sym_threads: #Task(.Group) {
+        head: #Task link_global_syms_range(c, class_headers, bounds[at], bounds[at + 1])
+        rest: link_global_syms_parts(c, class_headers, bounds, at + 1)
+        done.push(compiler_threads_joined(head))
+        loop item in rest.move() { done.push(item) }
+    }
+    done
+}
+
+link_append_sym_parts: fn(symtab: ^[U8], strtab: ^[U8], parts: ^^[LinkLocalSymPart]) {
+    loop part in parts.move() {
+        base: strtab.len()
+        ^chunk_sym: part.symtab.move()
+        loop row in 0..<(chunk_sym.len() /% 24) {
+            at: row * 24
+            name: Int{chunk_sym[at]} + (Int{chunk_sym[at + 1]} << 8) + (Int{chunk_sym[at + 2]} << 16) + (Int{chunk_sym[at + 3]} << 24)
+            dwarf_patch_u32(^chunk_sym, at, base + name)
+        }
+        symtab.extend(^^chunk_sym)
+        strtab.extend(part.strtab.move())
+    }
+}
+
+link_build_symtab: fn(c: LinkContext, class_headers: [Int], threads: CompilerThreads) -> LinkSymtabOut {
+    // Symbols: every named local function and object of a loaded section,
+    // then the globals defined in one.
+    ^strtab: [U8]{}
+    ^symtab: [U8]{}
+    if c.live_secs.len() > 256 {
+        ^sym_est: 1 + c.g_name.len()
+        loop obj in 0..<c.obj_name.len() { sym_est += c.obj_first_global[obj] }
+        strtab.try_reserve(1 + sym_est * 24) !! ()
+        symtab.try_reserve(sym_est * 24) !! ()
+    }
+    strtab.push(U8{0})
+    loop _ in 0..<24 { symtab.push(U8{0}) }
+    loop obj in 0..<c.obj_name.len() {
+        local_end: c.obj_first_global[obj]
+        sym_workers: if local_end >= 8192 { compiler_threads_admit(threads, local_end - 1, local_end - 1, 4096, 0, 0) } else { 1 }
+        if sym_workers > 1 {
+            ^bounds: [Int]{}
+            loop p in 0..<(sym_workers + 1) { bounds.push(1 + ((local_end - 1) * p).div_nonneg(sym_workers)) }
+            parts: link_local_syms_parts(c, class_headers, obj, bounds, 0)
+            link_append_sym_parts(^symtab, ^strtab, parts)
+            skip
+        }
+        sym_b: c.obj_symtab_buf[obj]
+        str_b: c.obj_strtab_buf[obj]
+        loop k in 1..<local_end {
+            at: link_sym_at(c, obj, k)
+            info: link_u8(c.bufs, sym_b, at + 4)
+            if (info & 15) != 1 && (info & 15) != 2 { skip }
+            name_offset: link_u32(c.bufs, sym_b, at)
+            if name_offset == 0 { skip }
+            s: link_sym_shndx(c, obj, k)
+            header: link_symbol_header(c, class_headers, s)
+            if header < 0 { skip }
+            link_image_symbol_from_buf(c.bufs, str_b, c.obj_strtab[obj] + name_offset, ^symtab, ^strtab, 0, info, header, link_sec_addr(c, s) + link_u64(c.bufs, sym_b, at + 8), link_u64(c.bufs, sym_b, at + 16))
+        }
+    }
+    first_global: symtab.len().div_nonneg(24)
+    g_count: c.g_name.len()
+    g_workers: if g_count >= 8192 { compiler_threads_admit(threads, g_count, g_count, 4096, 0, 0) } else { 1 }
+    if g_workers > 1 {
+        ^bounds: [Int]{}
+        loop p in 0..<(g_workers + 1) { bounds.push((g_count * p).div_nonneg(g_workers)) }
+        parts: link_global_syms_parts(c, class_headers, bounds, 0)
+        link_append_sym_parts(^symtab, ^strtab, parts)
+    } else {
+        loop g in 0..<g_count {
+            if c.g_kind[g] != LINK_G_FILE || c.g_alias[g] >= 0 { skip }
+            s: c.g_section[g]
+            header: link_symbol_header(c, class_headers, s)
+            if header < 0 { skip }
+            class: c.live_class[c.live[s]]
+            if class == LINK_TDATA || class == LINK_TBSS { skip }
+            bind: if c.g_weak_def[g] { 2 } else { 1 }
+            kind: if class == LINK_TEXT { 2 } else { 1 }
+            link_image_symbol(^symtab, ^strtab, 0, c.g_name[g], (bind << 4) | kind, header, link_global_addr(c, g), c.g_size[g])
+        }
+    }
+    LinkSymtabOut{symtab: symtab.move(), strtab: strtab.move(), first_global: first_global}
+}
+
 link_write_sections: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, debug_value: LinkDebug, pieces: ^LinkPieces, side: Bool, threads: CompilerThreads{compiler_threads_single()}) {
+    errors: link_write_sections_read(c, ^out, l, debug_value, ^pieces, side, threads)
+    c.errors.extend(errors)
+}
+
+link_write_sections_read: fn(c: LinkContext, out: ^[U8], l: LinkLayout, debug_value: LinkDebug, pieces: ^LinkPieces, side: Bool, threads: CompilerThreads) -> [String] {
     ^headers: [LinkSectionHeader]{}
     ^class_headers: [Int]{}
     loop _ in 0..<LINK_CLASSES { class_headers.push(-1) }
@@ -3720,92 +3877,65 @@ link_write_sections: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, debug_value:
             headers.push(LinkSectionHeader{name: ".got", kind: if side { LINK_SHT_NOBITS } else { LINK_SHT_PROGBITS }, flags: 3, addr: c.got_start, offset: link_file_offset(c, l, LINK_RELRO, c.got_start), size: 8 * c.got_keys.len(), link: 0, info: 0, align: 8, entry_size: 8})
         }
     }
-    sections: link_debug_bytes(^c, debug_value, ^pieces, l.text_start, l.text_end)
+    ^sections: [[U8]]{}
+    ^errors: [String]{}
+    ^frame: [U8]{}
+    ^frame_errors: [String]{}
+    ^symtab_out: LinkSymtabOut{symtab: [U8]{}, strtab: [U8]{}, first_global: 0}
+    if compiler_threads_admit(threads, 3, 3, 1, 0, 0) > 1 {
+        section_group: #Task(.Group) {
+            t_symtab: #Task link_build_symtab(c, class_headers, threads)
+            t_frame: #Task link_debug_frame_if(c)
+            debug_out: link_debug_bytes_read(c, debug_value, ^pieces, l.text_start, l.text_end, threads)
+            sections = debug_out.sections.move()
+            errors = debug_out.errors.move()
+            frame_out: compiler_threads_joined(t_frame)
+            frame = frame_out.bytes.move()
+            frame_errors = frame_out.errors.move()
+            symtab_out = compiler_threads_joined(t_symtab)
+        }
+    } else {
+        debug_out: link_debug_bytes_read(c, debug_value, ^pieces, l.text_start, l.text_end, threads)
+        sections = debug_out.sections.move()
+        errors = debug_out.errors.move()
+        frame_out: link_debug_frame_if(c)
+        frame = frame_out.bytes.move()
+        frame_errors = frame_out.errors.move()
+        symtab_out = link_build_symtab(c, class_headers, threads)
+    }
+    errors.extend(^^frame_errors)
+    ^tail_bytes: frame.len() + symtab_out.symtab.len() + symtab_out.strtab.len() + 4096
+    loop group in 0..<sections.len() { tail_bytes += sections[group].len() }
+    out.try_reserve(out.len() + tail_bytes) !! ()
     loop (group, name) in debug_value.names {
         start: out.len()
-        out.extend(sections[group].copy())
-        headers.push(LinkSectionHeader{name: name.copy(), kind: LINK_SHT_PROGBITS, flags: 0, addr: 0, offset: start, size: sections[group].len(), link: 0, info: 0, align: 1, entry_size: 0})
+        ^chunk: compiler_take_rows<U8>(^sections[group])
+        size: chunk.len()
+        out.extend(^^chunk)
+        headers.push(LinkSectionHeader{name: name.copy(), kind: LINK_SHT_PROGBITS, flags: 0, addr: 0, offset: start, size: size, link: 0, info: 0, align: 1, entry_size: 0})
     }
     if c.eh_debug {
-        frame: link_debug_frame(^c)
         frame_len: frame.len()
         elf64_pad(^out, 4)
         start: out.len()
         out.extend(^^frame)
         headers.push(LinkSectionHeader{name: ".debug_frame", kind: LINK_SHT_PROGBITS, flags: 0, addr: 0, offset: start, size: frame_len, link: 0, info: 0, align: 4, entry_size: 0})
     }
-
-    // Symbols: every named local function and object of a loaded section,
-    // then the globals defined in one.
-    ^strtab: [U8]{}
-    ^symtab: [U8]{}
-    if c.live_secs.len() > 256 {
-        ^sym_est: 1 + c.g_name.len()
-        loop obj in 0..<c.obj_name.len() { sym_est += c.obj_first_global[obj] }
-        strtab.try_reserve(1 + sym_est * 24) !! ()
-        symtab.try_reserve(sym_est * 24) !! ()
-    }
-    strtab.push(U8{0})
-    loop _ in 0..<24 { symtab.push(U8{0}) }
-    loop obj in 0..<c.obj_name.len() {
-        local_end: c.obj_first_global[obj]
-        sym_workers: if local_end >= 8192 { compiler_threads_admit(threads, local_end - 1, local_end - 1, 4096, 0, 0) } else { 1 }
-        if sym_workers > 1 {
-            capped: if sym_workers > 8 { 8 } else { sym_workers }
-            ^bounds: [Int]{}
-            loop p in 0..<(capped + 1) { bounds.push(1 + ((local_end - 1) * p).div_nonneg(capped)) }
-            parts: link_local_syms_parts(c, class_headers, obj, bounds, 0)
-            loop part in parts.move() {
-                base: strtab.len()
-                ^chunk_sym: part.symtab.move()
-                loop row in 0..<(chunk_sym.len() /% 24) {
-                    at: row * 24
-                    name: Int{chunk_sym[at]} + (Int{chunk_sym[at + 1]} << 8) + (Int{chunk_sym[at + 2]} << 16) + (Int{chunk_sym[at + 3]} << 24)
-                    dwarf_patch_u32(^chunk_sym, at, base + name)
-                }
-                symtab.extend(^^chunk_sym)
-                strtab.extend(part.strtab.move())
-            }
-            skip
-        }
-        sym_b: c.obj_symtab_buf[obj]
-        str_b: c.obj_strtab_buf[obj]
-        loop k in 1..<local_end {
-            at: link_sym_at(c, obj, k)
-            info: link_u8(c.bufs, sym_b, at + 4)
-            if (info & 15) != 1 && (info & 15) != 2 { skip }
-            name_offset: link_u32(c.bufs, sym_b, at)
-            if name_offset == 0 { skip }
-            s: link_sym_shndx(c, obj, k)
-            header: link_symbol_header(c, class_headers, s)
-            if header < 0 { skip }
-            link_image_symbol_from_buf(c.bufs, str_b, c.obj_strtab[obj] + name_offset, ^symtab, ^strtab, 0, info, header, link_sec_addr(c, s) + link_u64(c.bufs, sym_b, at + 8), link_u64(c.bufs, sym_b, at + 16))
-        }
-    }
-    first_global: symtab.len().div_nonneg(24)
-    loop g in 0..<c.g_name.len() {
-        if c.g_kind[g] != LINK_G_FILE || c.g_alias[g] >= 0 { skip }
-        s: c.g_section[g]
-        header: link_symbol_header(c, class_headers, s)
-        if header < 0 { skip }
-        class: c.live_class[c.live[s]]
-        if class == LINK_TDATA || class == LINK_TBSS { skip }
-        bind: if c.g_weak_def[g] { 2 } else { 1 }
-        kind: if class == LINK_TEXT { 2 } else { 1 }
-        link_image_symbol(^symtab, ^strtab, 0, c.g_name[g], (bind << 4) | kind, header, link_global_addr(c, g), c.g_size[g])
-    }
     elf64_pad(^out, 8)
     symtab_at: out.len()
+    ^symtab: symtab_out.symtab.move()
     symtab_len: symtab.len()
     out.extend(^^symtab)
     strtab_index: headers.len() + 2
-    headers.push(LinkSectionHeader{name: ".symtab", kind: LINK_SHT_SYMTAB, flags: 0, addr: 0, offset: symtab_at, size: symtab_len, link: strtab_index, info: first_global, align: 8, entry_size: 24})
+    headers.push(LinkSectionHeader{name: ".symtab", kind: LINK_SHT_SYMTAB, flags: 0, addr: 0, offset: symtab_at, size: symtab_len, link: strtab_index, info: symtab_out.first_global, align: 8, entry_size: 24})
     strtab_at: out.len()
+    ^strtab: symtab_out.strtab.move()
     strtab_len: strtab.len()
     out.extend(^^strtab)
     headers.push(LinkSectionHeader{name: ".strtab", kind: 3, flags: 0, addr: 0, offset: strtab_at, size: strtab_len, link: 0, info: 0, align: 1, entry_size: 0})
     shoff: link_write_section_headers(^out, 0, headers)
     link_elf_sections(^out, shoff, headers.len() + 2)
+    errors
 }
 
 // How many patchable zone sites the live code holds (c.zone_sites).

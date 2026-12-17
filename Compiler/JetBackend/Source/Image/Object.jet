@@ -41,7 +41,7 @@
 // it at link time and the library's calls reach the program's definition.
 use {
     core.collections.[Rows]
-    jet_foundation.[CompilerThreads, NameTable, RUNTIME_PROVIDER_HOOKS, compiler_threads_admit, compiler_threads_joined, compiler_threads_taken, compiler_threads_partition, compiler_threads_single, name_find, name_index, name_intern, name_table_sized]
+    jet_foundation.[CompilerThreads, NameTable, RUNTIME_PROVIDER_HOOKS, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_taken, compiler_threads_partition, compiler_threads_single, name_find, name_index, name_intern, name_table_sized]
 }
 
 ELF64_SECTION_HEADER_SIZE: 64
@@ -176,12 +176,44 @@ x64_object_section_size: fn(section: X64ObjectSection) -> Int {
     size + ELF64_RELA_SIZE * section.relas.len()
 }
 
+// Appends borrowed bytes `src` to `dst`, avoiding temporary slice allocation
+// for small payloads (most string literals and small functions).
+priv x64_object_append_bytes: fn(dst: ^[U8], src: [U8]) {
+    n: src.len()
+    if n == 0 { return }
+    if n <= 128 {
+        loop b in src { dst.push(b) }
+        return
+    }
+    dst.extend(src.copy())
+}
+
 // Appends `section`'s contents to `bytes`, where the section starts at `start`.
 x64_object_section_write: fn(bytes: ^[U8], start: Int, section: X64ObjectSection) {
-    bytes.extend(section.bytes[0..<section.bytes.len()])
+    x64_object_append_bytes(^bytes, section.bytes)
     loop piece in section.pieces {
         loop bytes.len() < start + piece.at { bytes.push(U8{section.fill}) }
-        bytes.extend(piece.bytes[0..<piece.bytes.len()])
+        x64_object_append_bytes(^bytes, piece.bytes)
+    }
+    loop row in section.relas {
+        x64_object_rela_put(^bytes, row.at, row.symbol, row.kind, row.addend)
+    }
+}
+
+// Moves `section`'s owned `bytes` and `pieces` buffers straight into `bytes`
+// with zero temporary whole-section slice allocation or second copy. Header
+// metadata (`kind`, `flags`, `link`, `info`, `align`, `entry_size`) stays intact.
+x64_object_section_write_take: fn(bytes: ^[U8], start: Int, section: ^X64ObjectSection) {
+    if section.bytes.len() > 0 {
+        ^chunk: compiler_take_rows<U8>(^section.bytes)
+        bytes.extend(^^chunk)
+    }
+    loop pi in 0..<section.pieces.len() {
+        loop bytes.len() < start + section.pieces[pi].at { bytes.push(U8{section.fill}) }
+        if section.pieces[pi].bytes.len() > 0 {
+            ^chunk: compiler_take_rows<U8>(^section.pieces[pi].bytes)
+            bytes.extend(^^chunk)
+        }
     }
     loop row in section.relas {
         x64_object_rela_put(^bytes, row.at, row.symbol, row.kind, row.addend)
@@ -517,7 +549,7 @@ x64_object_text_part: fn(functions: [X64CompiledFunction], offsets: [Int], sizes
         want: offset - part_base
         if !own {
             loop merged_text.len() < want { merged_text.push(U8{0xcc}) }
-            merged_text.extend(functions[index].code[0..<functions[index].code.len()])
+            x64_object_append_bytes(^merged_text, functions[index].code)
         }
         code: if own { compiler_threads_taken(^codes) } else { [U8]{} }
         reloc_count: functions[index].relocs.len()
@@ -1067,6 +1099,32 @@ X64ObjectLaid: struct {
     errors: [String]{[String]{}},
 }
 
+priv X64ObjectDataSections: struct {
+    data: [U8],
+    rodata: [U8],
+}
+
+priv x64_object_fill_data_sections: fn(items: [X64Data], order: [Int], rodata_size: Int, data_size: Int) -> X64ObjectDataSections {
+    ^rodata: [U8]{}
+    ^data: [U8]{}
+    if rodata_size > 0 { rodata.try_reserve(rodata_size) !! () }
+    if data_size > 0 { data.try_reserve(data_size) !! () }
+    loop index in order {
+        align: items[index].align
+        if {
+            x64_object_read_only(items[index]) -> {
+                elf64_pad(^rodata, align)
+                x64_object_append_bytes(^rodata, items[index].bytes)
+            }
+            else -> {
+                elf64_pad(^data, align)
+                x64_object_append_bytes(^data, items[index].bytes)
+            }
+        }
+    }
+    X64ObjectDataSections{data: data.move(), rodata: rodata.move()}
+}
+
 // The data, symbol and `.text` layout of x64_object_functions_threads,
 // which checked the exports, placed the functions (`offsets`, and with own
 // sections `function_symbols`, and per function id + 1 the row in
@@ -1087,53 +1145,47 @@ x64_object_lay: fn(program: X64ObjectModule, functions: [X64CompiledFunction], c
     }
     // `.data` and `.rodata` hold each object in x64_object_data_order. An
     // object nothing reaches is not written: a folded String the program
-    // reads no byte of costs no file bytes.
+    // reads no byte of costs no file bytes. Offsets and exact section sizes
+    // are computed first in O(data_count) arithmetic; the byte copies then
+    // overlap with `.text` workers below.
     ^data: [U8]{}
     ^data_align: 1
     ^rodata: [U8]{}
     ^rodata_align: 1
+    ^rodata_size: 0
+    ^data_size: 0
     data_count: program.data.len()
     ^data_offsets: [Int]{}
     data_offsets.try_reserve(data_count) !! ()
     loop _ in program.data { data_offsets.push(0) }
     ^placed: [Bool]{}
+    ^data_order: [Int]{}
     if !own_sections {
         placed.try_reserve(data_count) !! ()
         loop _ in program.data { placed.push(false) }
-        order: x64_object_data_order(program.data, functions, data_rows, ^placed)
-        ^rodata_est: 0
-        ^data_est: 0
-        loop index in order {
+        data_order = x64_object_data_order(program.data, functions, data_rows, ^placed)
+        loop index in data_order {
             align: program.data[index].align
+            len: program.data[index].bytes.len()
             if {
                 x64_object_read_only(program.data[index]) -> {
-                    rodata_est += program.data[index].bytes.len() + align
-                }
-                else -> { data_est += program.data[index].bytes.len() + align }
-            }
-        }
-        if rodata_est > 0 { rodata.try_reserve(rodata_est) !! () }
-        if data_est > 0 { data.try_reserve(data_est) !! () }
-        loop index in order {
-            align: program.data[index].align
-            if {
-                x64_object_read_only(program.data[index]) -> {
-                    elf64_pad(^rodata, align)
+                    if align > 1 { loop rodata_size % align != 0 { rodata_size += 1 } }
                     if align > rodata_align { rodata_align = align }
-                    data_offsets[index] = rodata.len()
-                    rodata.extend(program.data[index].bytes[0..<program.data[index].bytes.len()])
+                    data_offsets[index] = rodata_size
+                    rodata_size += len
                 }
                 else -> {
-                    elf64_pad(^data, align)
+                    if align > 1 { loop data_size % align != 0 { data_size += 1 } }
                     if align > data_align { data_align = align }
-                    data_offsets[index] = data.len()
-                    data.extend(program.data[index].bytes[0..<program.data[index].bytes.len()])
+                    data_offsets[index] = data_size
+                    data_size += len
                 }
             }
         }
     }
     // Per data object, its section's symbol.
     ^data_symbols: [Int]{}
+    if data_count > 0 { data_symbols.try_reserve(data_count) !! () }
     if {
         own_sections -> {
             loop index in 0..<program.data.len() {
@@ -1222,7 +1274,9 @@ x64_object_lay: fn(program: X64ObjectModule, functions: [X64CompiledFunction], c
     ^strtab_size: 1
     ^xindex_size: 0
     ^head_symtab: [U8]{}
+    head_symtab.try_reserve(symbols.len() * ELF64_SYMBOL_SIZE) !! ()
     ^head_xindex: [U8]{}
+    if extended { head_xindex.try_reserve(symbols.len() * 4) !! () }
     loop symbol in symbols {
         x64_object_symbol_put(^head_symtab, ^head_xindex, extended, 0, symbol.info, symbol.section, symbol.value, symbol.size)
     }
@@ -1254,7 +1308,26 @@ x64_object_lay: fn(program: X64ObjectModule, functions: [X64CompiledFunction], c
         part_codes.push(mine)
     }
     part_codes.reverse()
-    built: x64_object_text_parts(functions, offsets, sizes, function_rows, exported, extended, data_offsets, function_symbols, data_symbols, provider_hooks, program.runtime_symbols, bounds, ^part_codes)
+    ^built: [X64ObjectTextRows]{}
+    if {
+        !own_sections && workers > 1 && rodata_size + data_size >= 65536 -> {
+            x64_object_lay_data_group: #Task(.Group) {
+                fill_data: #Task x64_object_fill_data_sections(program.data, data_order, rodata_size, data_size)
+                built = x64_object_text_parts(functions, offsets, sizes, function_rows, exported, extended, data_offsets, function_symbols, data_symbols, provider_hooks, program.runtime_symbols, bounds, ^part_codes)
+                filled: compiler_threads_joined(fill_data)
+                data = filled.data.move()
+                rodata = filled.rodata.move()
+            }
+        }
+        else -> {
+            if !own_sections && rodata_size + data_size > 0 {
+                filled: x64_object_fill_data_sections(program.data, data_order, rodata_size, data_size)
+                data = filled.data.move()
+                rodata = filled.rodata.move()
+            }
+            built = x64_object_text_parts(functions, offsets, sizes, function_rows, exported, extended, data_offsets, function_symbols, data_symbols, provider_hooks, program.runtime_symbols, bounds, ^part_codes)
+        }
+    }
     // Without own sections: `.text` as each part's coalesced piece and
     // `.rela.text` as each part's, in function order (x64_object_file
     // writes them into the file).
@@ -1363,8 +1436,10 @@ x64_object_lay: fn(program: X64ObjectModule, functions: [X64CompiledFunction], c
         tail.push(X64ObjectSymbol{name: name, info: 0x10, section: 0, value: 0, size: 0})
     }
     ^tail_symtab: [U8]{}
+    tail_symtab.try_reserve(tail.len() * ELF64_SYMBOL_SIZE) !! ()
     ^tail_strtab: [U8]{}
     ^tail_xindex: [U8]{}
+    if extended { tail_xindex.try_reserve(tail.len() * 4) !! () }
     loop symbol in tail {
         name_at: if symbol.name == "" { 0 } else { strtab_size + elf64_string(^tail_strtab, symbol.name) }
         x64_object_symbol_put(^tail_symtab, ^tail_xindex, extended, name_at, symbol.info, symbol.section, symbol.value, symbol.size)
@@ -1417,7 +1492,7 @@ x64_object_materialize_one: fn(section: ^^X64ObjectSection) -> [U8] {
     size: x64_object_section_size(s)
     ^out: [U8]{}
     if size > 0 { out.try_reserve(size) !! () }
-    x64_object_section_write(^out, 0, s)
+    x64_object_section_write_take(^out, 0, ^s)
     out
 }
 
@@ -1760,9 +1835,9 @@ x64_object_file_assembled: fn(dwarf: ^^X64DwarfSections, text: ^^[X64ObjectPiece
     elf64_u16(^bytes, ELF64_SECTION_HEADER_SIZE)
     elf64_u16(^bytes, if count >= ELF64_OBJECT_SECTION_LIMIT { 0 } else { count })
     elf64_u16(^bytes, ELF64_OBJECT_SHSTRTAB)
-    loop (index, section) in sections {
-        elf64_pad(^bytes, section.align)
-        x64_object_section_write(^bytes, section_offsets[index], section)
+    loop index in 0..<sections.len() {
+        elf64_pad(^bytes, sections[index].align)
+        x64_object_section_write_take(^bytes, section_offsets[index], ^sections[index])
     }
     elf64_pad(^bytes, 8)
     elf64_section_header(^bytes, 0, 0, 0, 0, if count >= ELF64_OBJECT_SECTION_LIMIT { count } else { 0 }, 0, 0, 0, 0)

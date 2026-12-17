@@ -333,11 +333,26 @@ jet_cli_inc_build_options_eligible: fn(snapshot: JetDriverAuthorizedSourceSnapsh
     true
 }
 
-// Live eligibility gate including process-level keep-going and diagnostic env flags.
+// Pure live-control gate for Layer-0 whole-build caching (`jet build -O0 --incremental`).
+// `keep_going` defaults ON (`CLIControls.jet`) and produces identical output/artifacts on
+// clean builds; only an active `keep_going_report` (which must write its TSV header even on
+// zero failures) or non-empty `keep_going_skip` bypasses Layer-0 caching.
+jet_cli_inc_build_controls_eligible: fn(keep_going: Bool, keep_going_report: String?, keep_going_skip: [String], recheck_verify: Bool, emit_log_active: Bool) -> Bool {
+    if keep_going && (keep_going_report != None || keep_going_skip.len() > 0) {
+        return false
+    }
+    if recheck_verify || emit_log_active { return false }
+    true
+}
+
+// Live eligibility gate including process-level keep-going report/skip and diagnostic env flags.
 jet_cli_inc_build_eligible: fn(snapshot: JetDriverAuthorizedSourceSnapshot, options: BuildOptions, sbom: Bool) -> Bool {
-    if jet_cli_keep_going_enabled() { return false }
-    if (inc_cli_sys.get(ENV_JET_RECHECK_VERIFY) ?? "") == "1" { return false }
-    if inc_cli_sys.get(ENV_JET_X64_EMIT_LOG_REPORT) != None && inc_cli_sys.get(ENV_JET_X64_EMIT_LOG) != None {
+    keep_going: jet_cli_keep_going_enabled()
+    report: if keep_going { jet_cli_control_text("keep_going_report") } else { String?{None} }
+    skip_items: if keep_going { jet_cli_control_items("keep_going_skip") } else { [String]{} }
+    recheck_verify: (inc_cli_sys.get(ENV_JET_RECHECK_VERIFY) ?? "") == "1"
+    emit_log_active: inc_cli_sys.get(ENV_JET_X64_EMIT_LOG_REPORT) != None && inc_cli_sys.get(ENV_JET_X64_EMIT_LOG) != None
+    if !jet_cli_inc_build_controls_eligible(keep_going, report, skip_items, recheck_verify, emit_log_active) {
         return false
     }
     jet_cli_inc_build_options_eligible(snapshot, options, sbom)
@@ -954,18 +969,21 @@ jet_cli_inc_build_try_save: fn(
     clean_root: JetDriverAuthorizedSourceRoot{canonical_path: "/work/app", identity: "root", allow_hardlinks: false, files: [JetDriverAuthorizedSourceFile]{clean_file.copy()}}
     clean_snap: JetDriverAuthorizedSourceSnapshot{roots: [JetDriverAuthorizedSourceRoot]{clean_root}, entry_root_identity: "root", entry_path: "/work/app/Hello.jet"}
 
-    o0_opts: BuildOptions{
-        command: "build",
-        profile: "dev",
-        written: [BuildOptionChoice]{},
-        values: [BuildOptionChoice]{
-            BuildOptionChoice{name: "optimize", value: "O0", layer: BuildOptionLayer.Flag, written: "-O0", site: "", pinned: false},
-            BuildOptionChoice{name: "output_kind", value: "executable", layer: BuildOptionLayer.Stock, written: "", site: "", pinned: false},
-        },
+    ^o0_opts: build_options_stock("build")
+    loop i in 0..<o0_opts.values.len() {
+        if o0_opts.values[i].name == "optimize" {
+            o0_opts.values[i].value = "O0"
+        }
     }
     assert(jet_cli_inc_build_options_eligible(clean_snap, o0_opts, false), "dev -O0 static native build must be eligible")
     assert(!jet_cli_inc_build_options_eligible(clean_snap, o0_opts, true), "--sbom must be excluded")
     assert(!jet_cli_inc_build_options_eligible(clean_snap, build_options_stock("build"), false), "stock O2 build must be excluded")
+    assert(jet_cli_inc_build_controls_eligible(true, None, [String]{}, false, false), "default keep_going with no report/skip must remain eligible")
+    assert(jet_cli_inc_build_controls_eligible(false, Val("/tmp/kg.tsv"), [String]{"mod.fn"}, false, false), "disabled keep_going ignores report/skip")
+    assert(!jet_cli_inc_build_controls_eligible(true, Val("/tmp/kg.tsv"), [String]{}, false, false), "--keep-going-report must bypass Layer-0 build cache")
+    assert(!jet_cli_inc_build_controls_eligible(true, None, [String]{"mod.fn"}, false, false), "--keep-going-skip must bypass Layer-0 build cache")
+    assert(!jet_cli_inc_build_controls_eligible(true, None, [String]{}, true, false), "JET_RECHECK_VERIFY=1 must bypass Layer-0 build cache")
+    assert(!jet_cli_inc_build_controls_eligible(true, None, [String]{}, false, true), "x64 emit log report must bypass Layer-0 build cache")
 
     ^rel_opts: o0_opts.copy()
     rel_opts.profile = "release"

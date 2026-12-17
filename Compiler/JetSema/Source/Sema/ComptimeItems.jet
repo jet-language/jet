@@ -106,7 +106,7 @@ sema_comptime_dependencies_from_references: fn(graph: SemaRegistrationGraph, ref
     // other module is never looked up, so the scan skips it unhashed.
     ^wanted_modules: [U32:Bool]{}
     loop reference in references {
-        if reference.symbol.kind == SymbolKind.Constant {
+        if reference.symbol.kind == SymbolKind.Constant && !symbol_is_local(reference.symbol.id) {
             wanted[reference.symbol.id.id] = true
             wanted_modules[reference.symbol.module_identity.id] = true
         }
@@ -124,7 +124,7 @@ sema_comptime_dependencies_from_references: fn(graph: SemaRegistrationGraph, ref
     }
     ^seen: [U32:Bool]{}
     loop reference in references {
-        if reference.symbol.kind != SymbolKind.Constant { skip }
+        if reference.symbol.kind != SymbolKind.Constant || symbol_is_local(reference.symbol.id) { skip }
         if seen.get(reference.symbol.id.id) != None { skip }
         if staged.get((Int{reference.symbol.module_identity.id} << 32) | Int{reference.symbol.id.id}) != None {
             skip
@@ -1832,6 +1832,11 @@ sema_check_comptime_item: fn(environment: ^SemaScopeEnvironment, program: SemaPr
     sema_check_comptime_item_in(program.registration_graph.modules[environment.module_row].program.tables, environment, program, ^comptime_scopes, available, source)
 }
 
+// Sentinel prefix for a prepared local backed by a shared constant in
+// `values` (e.g. settled hooks' shared `Round`), lowered via `NodeKind.ConstRef`
+// so precheck and IR build never deep-copy or duplicate the constant payload.
+SEMA_COMPTIME_PREPARED_CONST_PREFIX: "__jet_const_ref:"
+
 // A body site's prepared locals read as their finished values in the staged
 // check, as they do in the owner body (sema_stmt_check_prepared_binding).
 // `module_identity` is the source module, the locals' symbol module;
@@ -1840,6 +1845,15 @@ sema_comptime_declare_prepared_locals: fn(type_delta: [InternerDelta], source: S
     ^_: sema_scope_enter(^table, ^state, "{source.key}#prepared")
     owner: sema_scope_local_owner_key(table)
     loop local in source.prepared {
+        if local.value == .String(ref_text) && ref_text.starts_with(SEMA_COMPTIME_PREPARED_CONST_PREFIX) && types_view(program.registration_graph.interner, type_delta, local.ty) != .String {
+            const_key: ref_text.slice(SEMA_COMPTIME_PREPARED_CONST_PREFIX.len(), ref_text.len())
+            const_id: sema_symbol_id_of(program, ^context, const_key)
+            const_symbol: Symbol{id: const_id, kind: SymbolKind.Constant, name: local.name.copy(), module_identity: module_identity, owner: None, span: local.span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, local.ty)), visibility: 0}
+            if !sema_scope_declare_local(^table, const_symbol, const_key, false, AccessConvention.Read, None, false) {
+                skip
+            }
+            skip
+        }
         key: symbol_key_text(SymbolKind.Local, module_name, owner, local.name)
         id: sema_symbol_id_of(program, ^context, key)
         symbol: Symbol{id: id, kind: SymbolKind.Local, name: local.name.copy(), module_identity: module_identity, owner: Val(owner.copy()), span: local.span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, local.ty)), visibility: 0}

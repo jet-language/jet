@@ -31,7 +31,7 @@
 // steps through those short lists instead of every function's instructions;
 // a row's second use in a function finds its number already given, so the
 // numbering is the same.
-use jet_foundation.[CompilerTraceSink, Interner, InternerMarks, InternerRemap, Name, TypeID, compiler_take_rows, compiler_threads_joined, compiler_threads_taken, compiler_transfer_rows, delta_has_rows, interner_empty, interner_merge_delta, name_column_get, name_column_set, name_column_sorted, name_column_value, name_count, name_empty, name_find, name_intern, name_text, type_id_remap]
+use jet_foundation.[CompilerTraceSink, Interner, InternerMarks, InternerRemap, Name, NameTable, TypeID, compiler_take_rows, compiler_threads_joined, compiler_threads_taken, compiler_transfer_rows, delta_has_rows, interner_empty, interner_merge_delta, name_column_get, name_column_set, name_column_set_hashed, name_column_value, name_count, name_empty, name_index, name_intern_hashed, type_id_remap]
 
 // A function the walk starts from: function `local` of part `part`.
 IRMergeRoot: struct {
@@ -47,17 +47,24 @@ IRMergeSide: struct {
     data_new: [Int],
 }
 
+// One part's key entry with its precomputed NameTable hash, eliminating both
+// per-part sorting and merge-time string hashing/comparisons.
+IRMergeKeyEntry: struct {
+    key: String,
+    hash: Int,
+    local: Int,
+}
+
 // A part's merge input, made on its build thread (ir_merge_prepare): its
-// key runs in ascending key order (the function run sorted), and per
-// function `local` the rows it uses, in walk order and each row once, as
-// (kind, row) pairs `uses[use_starts[local]..<use_starts[local + 1]]`
-// (kinds: IR_MERGE_USE_*).
+// hashed key entries (no sorting required), and per function `local` the
+// rows it uses, in walk order and each row once, as (kind, row) pairs
+// `uses[use_starts[local]..<use_starts[local + 1]]` (kinds: IR_MERGE_USE_*).
 IRMergePrep: struct {
-    functions: [{key: String, local: Int}],
-    types: [{key: String, local: Int}],
-    names: [{key: String, local: Int}],
-    texts: [{key: String, local: Int}],
-    constants: [{key: String, local: Int}],
+    functions: [IRMergeKeyEntry],
+    types: [IRMergeKeyEntry],
+    names: [IRMergeKeyEntry],
+    texts: [IRMergeKeyEntry],
+    constants: [IRMergeKeyEntry],
     use_starts: [Int],
     uses: [Int],
     call_starts: [Int],
@@ -128,6 +135,7 @@ IRMerge: struct {
     data_local: [Int],
     data_group: [[Int]],
     data_keys: [String],
+    data_hashes: [Int],
     data_texts: Int,
     data_ids: [Int],
     use_starts: [[Int]],
@@ -248,7 +256,10 @@ ir_merge_rows: fn(out: ^IRModule, parts: ^[IRModule], g: IRMerge, roots: [IRMerg
     if entry >= 0 { out.entry = g.sides[roots[entry].part].function_new[roots[entry].local] }
     // The walked names first, in walk order: walk name number `n` is id
     // `n + 1`, which the rewritten functions already hold (ir_merge_name).
-    loop (row, part) in g.name_part { _: ir_intern_name(^out, ir_name_at(parts[part], g.name_local[row])) }
+    loop (row, part) in g.name_part {
+        local: g.name_local[row]
+        _: name_intern_hashed(^out.names, parts[part].names.texts[local], parts[part].names.hashes[local])
+    }
     out.types.try_reserve(g.type_part.len()) !! ()
     out.type_key.try_reserve(g.type_part.len()) !! ()
     out.type_next_key.try_reserve(g.type_part.len()) !! ()
@@ -259,9 +270,12 @@ ir_merge_rows: fn(out: ^IRModule, parts: ^[IRModule], g: IRMerge, roots: [IRMerg
         ty_row.drop = ir_merge_named(^out, parts[part], ty_row.drop)
         ty_row.clone = ir_merge_named(^out, parts[part], ty_row.clone)
         out.types.push(ty_row)
-        key: ir_row_key(parts[part], local)
-        name_column_set(^out.type_rows_keys, ^out.type_rows, key, row)
-        out.type_key.push(name_find(out.type_rows_keys, key) ?? name_empty())
+        src_key_id: name_index(parts[part].type_key[local])
+        key_name: name_intern_hashed(^out.type_rows_keys, parts[part].type_rows_keys.texts[src_key_id], parts[part].type_rows_keys.hashes[src_key_id])
+        key_idx: name_index(key_name)
+        loop out.type_rows.len() <= key_idx { out.type_rows.push(-1) }
+        out.type_rows[key_idx] = row
+        out.type_key.push(key_name)
         out.type_next_key.push(-1)
     }
     // Each struct or tuple row's members as its layout placed them
@@ -323,7 +337,7 @@ ir_merge_rows: fn(out: ^IRModule, parts: ^[IRModule], g: IRMerge, roots: [IRMerg
             out.alloc_held[row] = reached
         }
         loop id in 1..<name_count(parts[part].c_abi_returns) {
-            _: name_intern(^out.c_abi_returns, name_text(parts[part].c_abi_returns, Name{id: U32{id}}))
+            _: name_intern_hashed(^out.c_abi_returns, parts[part].c_abi_returns.texts[id], parts[part].c_abi_returns.hashes[id])
         }
         // The part's variant lists the merged rows take, by list.
         ^shaped: [Int:Int]{}
@@ -363,7 +377,7 @@ ir_merge_rows: fn(out: ^IRModule, parts: ^[IRModule], g: IRMerge, roots: [IRMerg
     }
     loop group in 0..<g.data_texts {
         row: g.data_ids[group]
-        if row >= 0 { name_column_set(^out.data_rows_keys, ^out.data_rows, g.data_keys[group], row) }
+        if row >= 0 { name_column_set_hashed(^out.data_rows_keys, ^out.data_rows, g.data_keys[group], g.data_hashes[group], row) }
     }
     // A constant's static object (and a storage, memo or Shared site cell)
     // keeps its key: the runtime library finds its lifecycle guards and the
@@ -371,7 +385,7 @@ ir_merge_rows: fn(out: ^IRModule, parts: ^[IRModule], g: IRMerge, roots: [IRMerg
     loop group in g.data_texts..<g.data_keys.len() {
         row: g.data_ids[group]
         if row >= 0 {
-            name_column_set(^out.constant_rows_keys, ^out.constant_rows, g.data_keys[group], row)
+            name_column_set_hashed(^out.constant_rows_keys, ^out.constant_rows, g.data_keys[group], g.data_hashes[group], row)
         }
     }
     // A host literal's key names its function and a slot of its body, so the
@@ -389,7 +403,8 @@ ir_merge_rows: fn(out: ^IRModule, parts: ^[IRModule], g: IRMerge, roots: [IRMerg
 // Name `name` of `from` as a name of `out`.
 ir_merge_named: fn(out: ^IRModule, from: IRModule, name: Name) -> Name {
     if name.id == U32{0} { return name_empty() }
-    ir_name_of(^out, ir_name(from, name))
+    idx: Int{name.id}
+    name_intern_hashed(^out.names, from.names.texts[idx], from.names.hashes[idx])
 }
 
 // Member list `list` of part `part` (`from`) as a new member list of `out`:
@@ -479,11 +494,11 @@ ir_merge_new: fn(parts: [IRModule], prepared: ^^[IRMergePrep], roots: [IRMergeRo
     if preps.len() != parts.len() {
         panic("the merge has {preps.len()} part preparations for {parts.len()} parts")
     }
-    ^functions: [[{key: String, local: Int}]]{}
-    ^types: [[{key: String, local: Int}]]{}
-    ^names: [[{key: String, local: Int}]]{}
-    ^texts: [[{key: String, local: Int}]]{}
-    ^constants: [[{key: String, local: Int}]]{}
+    ^functions: [[IRMergeKeyEntry]]{}
+    ^types: [[IRMergeKeyEntry]]{}
+    ^names: [[IRMergeKeyEntry]]{}
+    ^texts: [[IRMergeKeyEntry]]{}
+    ^constants: [[IRMergeKeyEntry]]{}
     ^use_starts: [[Int]]{}
     ^uses: [[Int]]{}
     ^call_starts: [[Int]]{}
@@ -519,20 +534,21 @@ ir_merge_new: fn(parts: [IRModule], prepared: ^^[IRMergePrep], roots: [IRMergeRo
     addr_starts.reverse()
     addrs.reverse()
     ^function_keys: [String]{}
+    ^function_hashes: [Int]{}
     ^grouped: [IRMergeGroups]{}
     if {
         ir_merge_row_count(parts) < IR_MERGE_MIN_ROWS_FOR_THREADS -> {
-            ir_merge_group(functions, ^function_group, ^function_keys)
-            grouped.push(ir_merge_grouped(types, [[{key: String, local: Int}]]{}, type_counts))
-            grouped.push(ir_merge_grouped(names, [[{key: String, local: Int}]]{}, name_counts))
+            ir_merge_group(functions, ^function_group, ^function_keys, ^function_hashes)
+            grouped.push(ir_merge_grouped(types, [[IRMergeKeyEntry]]{}, type_counts))
+            grouped.push(ir_merge_grouped(names, [[IRMergeKeyEntry]]{}, name_counts))
             grouped.push(ir_merge_grouped(texts, constants, data_counts))
         }
         else -> {
             ir_merge_groups: #Task(.Group) {
-                typed: #Task ir_merge_grouped(types, [[{key: String, local: Int}]]{}, type_counts)
-                named: #Task ir_merge_grouped(names, [[{key: String, local: Int}]]{}, name_counts)
+                typed: #Task ir_merge_grouped(types, [[IRMergeKeyEntry]]{}, type_counts)
+                named: #Task ir_merge_grouped(names, [[IRMergeKeyEntry]]{}, name_counts)
                 data: #Task ir_merge_grouped(texts, constants, data_counts)
-                ir_merge_group(functions, ^function_group, ^function_keys)
+                ir_merge_group(functions, ^function_group, ^function_keys, ^function_hashes)
                 grouped.push(compiler_threads_joined(typed))
                 grouped.push(compiler_threads_joined(named))
                 grouped.push(compiler_threads_joined(data))
@@ -551,24 +567,38 @@ ir_merge_new: fn(parts: [IRModule], prepared: ^^[IRMergePrep], roots: [IRMergeRo
     type_ids: ir_merge_unset(type_groups.keys.len())
     name_ids: ir_merge_unset(name_groups.keys.len())
     data_ids: ir_merge_unset(data_groups.keys.len())
-    IRMerge{sides: sides, roots: roots.copy(), function_part: [Int]{}, function_local: [Int]{}, function_group: function_group, function_keys: function_keys, function_ids: function_ids, function_job: function_job, type_part: [Int]{}, type_local: [Int]{}, type_group: type_groups.groups.move(), type_keys: type_groups.keys.move(), type_ids: type_ids, name_part: [Int]{}, name_local: [Int]{}, name_group: name_groups.groups.move(), name_keys: name_groups.keys.move(), name_ids: name_ids, data_part: [Int]{}, data_local: [Int]{}, data_group: data_groups.groups.move(), data_keys: data_groups.keys.move(), data_texts: data_groups.texts, data_ids: data_ids, use_starts: use_starts.move(), uses: uses.move(), call_starts: call_starts.move(), calls: calls.move(), addr_starts: addr_starts.move(), addrs: addrs.move(), has_entry_check: has_entry_check}
+    IRMerge{sides: sides, roots: roots.copy(), function_part: [Int]{}, function_local: [Int]{}, function_group: function_group, function_keys: function_keys, function_ids: function_ids, function_job: function_job, type_part: [Int]{}, type_local: [Int]{}, type_group: type_groups.groups.move(), type_keys: type_groups.keys.move(), type_ids: type_ids, name_part: [Int]{}, name_local: [Int]{}, name_group: name_groups.groups.move(), name_keys: name_groups.keys.move(), name_ids: name_ids, data_part: [Int]{}, data_local: [Int]{}, data_group: data_groups.groups.move(), data_keys: data_groups.keys.move(), data_hashes: data_groups.hashes.move(), data_texts: data_groups.texts, data_ids: data_ids, use_starts: use_starts.move(), uses: uses.move(), call_starts: call_starts.move(), calls: calls.move(), addr_starts: addr_starts.move(), addrs: addrs.move(), has_entry_check: has_entry_check}
+}
+
+// Bound entries of a name column (`rows[id] >= 0`) with their precomputed
+// NameTable hashes, in table order (no sorting needed for hashed grouping).
+priv ir_merge_column_entries: fn(names: NameTable, rows: [Int]) -> [IRMergeKeyEntry] {
+    ^entries: [IRMergeKeyEntry]{}
+    if rows.len() > 0 { entries.try_reserve(rows.len()) !! () }
+    loop id in 0..<rows.len() {
+        if rows[id] >= 0 {
+            entries.push(IRMergeKeyEntry{key: names.texts[id].copy(), hash: names.hashes[id], local: rows[id]})
+        }
+    }
+    entries
 }
 
 // Part `m`'s merge input (IRMergePrep), made on the thread that built it:
-// its key runs as ir_merge_new groups them (each sorted; a constant whose
-// value is built at each read (-1) shares no row, so its run leaves it out:
-// name_column_sorted keeps rows >= 0), every spelling of its names by id,
-// and its functions' uses (ir_merge_uses).
+// its hashed key entries (no sorting; a constant whose value is built at each
+// read (-1) shares no row, so `ir_merge_column_entries` leaves it out), every
+// spelling of its names by id, and its functions' uses (ir_merge_uses).
 ir_merge_prepare: fn(m: IRModule) -> IRMergePrep {
-    ^functions: [{key: String, local: Int}]{}
-    loop (local, f) in m.functions { functions.push({key: ir_name(m, f.key), local: local}) }
-    functions.sort()
-    name_rows: name_count(m.names)
-    ^names: [{key: String, local: Int}]{}
-    names.try_reserve(name_rows) !! ()
-    loop id in 0..<name_rows { names.push({key: m.names.texts[id].copy(), local: id}) }
-    names.sort()
     fn_count: m.functions.len()
+    ^functions: [IRMergeKeyEntry]{}
+    if fn_count > 0 { functions.try_reserve(fn_count) !! () }
+    loop (local, f) in m.functions {
+        kid: Int{f.key.id}
+        functions.push(IRMergeKeyEntry{key: m.names.texts[kid].copy(), hash: m.names.hashes[kid], local: local})
+    }
+    name_rows: name_count(m.names)
+    ^names: [IRMergeKeyEntry]{}
+    names.try_reserve(name_rows) !! ()
+    loop id in 0..<name_rows { names.push(IRMergeKeyEntry{key: m.names.texts[id].copy(), hash: m.names.hashes[id], local: id}) }
     ^seen: IRMergeSeen{types: ir_merge_unset(m.types.len()), names: ir_merge_unset(name_rows), data: ir_merge_unset(m.data_start.len()), functions: ir_merge_unset(fn_count), calls: ir_merge_unset(fn_count), addrs: ir_merge_unset(fn_count)}
     ^use_starts: [Int]{}
     ^uses: [Int]{}
@@ -587,7 +617,7 @@ ir_merge_prepare: fn(m: IRModule) -> IRMergePrep {
     use_starts.push(uses.len())
     call_starts.push(calls.len())
     addr_starts.push(addrs.len())
-    IRMergePrep{functions: functions.move(), types: name_column_sorted(m.type_rows_keys, m.type_rows), names: names.move(), texts: name_column_sorted(m.data_rows_keys, m.data_rows), constants: name_column_sorted(m.constant_rows_keys, m.constant_rows), use_starts: use_starts.move(), uses: uses.move(), call_starts: call_starts.move(), calls: calls.move(), addr_starts: addr_starts.move(), addrs: addrs.move(), has_entry_check: has_entry_check}
+    IRMergePrep{functions: functions.move(), types: ir_merge_column_entries(m.type_rows_keys, m.type_rows), names: names.move(), texts: ir_merge_column_entries(m.data_rows_keys, m.data_rows), constants: ir_merge_column_entries(m.constant_rows_keys, m.constant_rows), use_starts: use_starts.move(), uses: uses.move(), call_starts: call_starts.move(), calls: calls.move(), addr_starts: addr_starts.move(), addrs: addrs.move(), has_entry_check: has_entry_check}
 }
 
 // What function `local` (`f`) uses, in the walk's order (ir_merge_scan
@@ -657,25 +687,27 @@ ir_merge_use: fn(seen: ^[Int], kind: Int, row: Int, local: Int, uses: ^[Int]) {
     uses.push(row)
 }
 
-// One kind's sharing groups (ir_merge_group): per part row its group and
-// per group its key, the groups of `runs` before those of `later`;
-// `texts`: how many groups `runs` has. `counts`: per part its rows.
+// One kind's sharing groups (ir_merge_group): per part row its group, per
+// group its key and precomputed hash, the groups of `runs` before those of
+// `later`; `texts`: how many groups `runs` has. `counts`: per part its rows.
 IRMergeGroups: struct {
     groups: [[Int]],
     keys: [String],
+    hashes: [Int],
     texts: Int,
 }
 
-ir_merge_grouped: fn(runs: ^^[[{key: String, local: Int}]], later: ^^[[{key: String, local: Int}]], counts: ^^[Int]) -> IRMergeGroups {
+ir_merge_grouped: fn(runs: ^^[[IRMergeKeyEntry]], later: ^^[[IRMergeKeyEntry]], counts: ^^[Int]) -> IRMergeGroups {
     leading: runs.move()
     trailing: later.move()
     ^grouped: [[Int]]{}
     loop count in counts.move() { grouped.push(ir_merge_unset(count)) }
     ^keys: [String]{}
-    ir_merge_group(leading, ^grouped, ^keys)
+    ^hashes: [Int]{}
+    ir_merge_group(leading, ^grouped, ^keys, ^hashes)
     texts: keys.len()
-    ir_merge_group(trailing, ^grouped, ^keys)
-    IRMergeGroups{groups: grouped, keys: keys, texts: texts}
+    ir_merge_group(trailing, ^grouped, ^keys, ^hashes)
+    IRMergeGroups{groups: grouped, keys: keys, hashes: hashes, texts: texts}
 }
 
 ir_merge_unset: fn(count: Int) -> [Int] {
@@ -685,88 +717,71 @@ ir_merge_unset: fn(count: Int) -> [Int] {
     rows
 }
 
-// Numbers the groups of `runs` (one ascending run per part) after the ones
-// already in `keys`: one group per distinct key, ascending, its key appended
-// to `keys` and its number put in `groups[part][local]` for each row with
-// that key. A row is in one group: every key names a row its module made for
-// it (IR.jet ir_intern_*, BuildStatic), so no data row has a text key and a
-// constant key.
-ir_merge_group: fn(runs: [[{key: String, local: Int}]], groups: ^[[Int]], keys: ^[String]) {
+priv ir_merge_group_rehash: fn(slots: ^[Int], keys_len: Int, base: Int, hashes: [Int], mask: ^Int) {
+    new_cap: slots.len() * 2
+    new_mask: new_cap - 1
+    ^next: [loop _ in 0..<new_cap { 0 }]
+    loop g in base..<keys_len {
+        ^slot: hashes[g] & new_mask
+        loop next[slot] != 0 { slot = (slot + 1) & new_mask }
+        next[slot] = g + 1
+    }
+    slots = next.move()
+    mask = new_mask
+}
+
+// Numbers the sharing groups of `runs` after the ones already in `keys`: one
+// group per distinct key in deterministic part-then-row order, using the
+// precomputed NameTable hashes in O(N) with zero sorting and zero re-hashing.
+// Final merged row order is decided by the reachability walk (`ir_merge_scan`),
+// never by group numbers.
+ir_merge_group: fn(runs: [[IRMergeKeyEntry]], groups: ^[[Int]], keys: ^[String], hashes: ^[Int]) {
     nparts: runs.len()
-    ^heads: ir_merge_unset(nparts)
-    ^active: [Int]{}
     ^max_run: 0
+    ^total: 0
     loop part in 0..<nparts {
-        heads[part] = 0
         rlen: runs[part].len()
-        if rlen > 0 {
-            active.push(part)
-            if rlen > max_run { max_run = rlen }
-        }
+        if rlen > max_run { max_run = rlen }
+        total += rlen
     }
-    if max_run > 0 { keys.try_reserve(keys.len() + max_run) !! () }
-    if nparts <= 62 {
-        loop active.len() > 0 {
-            ^least: active[0]
-            ^ties: 1 << least
-            loop idx in 1..<active.len() {
-                part: active[idx]
-                cmp: runs[part][heads[part]].key <=> runs[least][heads[least]].key
-                if cmp == .Less {
-                    least = part
-                    ties = 1 << part
-                } else if cmp == .Equal { ties = ties | (1 << part) }
-            }
-            group: keys.len()
-            keys.push(runs[least][heads[least]].key.copy())
-            ^i: 0
-            loop i < active.len() {
-                part: active[i]
-                if (ties & (1 << part)) == 0 {
-                    i += 1
-                    skip
-                }
-                ^h: heads[part]
-                rlen: runs[part].len()
-                loop h < rlen {
-                    if h > heads[part] && runs[part][h].key != keys[group] { break }
-                    local: runs[part][h].local
-                    if groups[part][local] >= 0 {
-                        panic("build part {part} row {local} has two sharing keys (bitmask)")
+    if total == 0 { return }
+    base: keys.len()
+    keys.try_reserve(base + max_run) !! ()
+    hashes.try_reserve(base + max_run) !! ()
+    ^cap: 16
+    loop cap < max_run * 2 { cap *= 2 }
+    ^mask: cap - 1
+    ^slots: [loop _ in 0..<cap { 0 }]
+    ^used: 0
+    loop part in 0..<nparts {
+        loop entry in runs[part] {
+            hash: entry.hash
+            ^slot: hash & mask
+            ^found: -1
+            loop {
+                stored: slots[slot]
+                if stored == 0 {
+                    found = keys.len()
+                    keys.push(entry.key.copy())
+                    hashes.push(hash)
+                    slots[slot] = found + 1
+                    used += 1
+                    if used * 2 >= slots.len() {
+                        ir_merge_group_rehash(^slots, keys.len(), base, hashes, ^mask)
                     }
-                    groups[part][local] = group
-                    h += 1
+                    break
                 }
-                heads[part] = h
-                if h >= rlen {
-                    last_part: active.pop() ?? break
-                    if i < active.len() { active[i] = last_part }
-                } else { i += 1 }
-            }
-        }
-        return
-    }
-    loop {
-        // The first part whose next key is the least; parts before it are past that key.
-        ^least: -1
-        loop part in 0..<nparts {
-            if heads[part] >= runs[part].len() { skip }
-            if least < 0 || runs[part][heads[part]].key < runs[least][heads[least]].key {
-                least = part
-            }
-        }
-        if least < 0 { break }
-        group: keys.len()
-        keys.push(runs[least][heads[least]].key.copy())
-        loop part in least..<nparts {
-            loop heads[part] < runs[part].len() && runs[part][heads[part]].key == keys[group] {
-                local: runs[part][heads[part]].local
-                if groups[part][local] >= 0 {
-                    panic("build part {part} row {local} has two sharing keys (general)")
+                existing: stored - 1
+                if hashes[existing] == hash && keys[existing] == entry.key {
+                    found = existing
+                    break
                 }
-                groups[part][local] = group
-                heads[part] = heads[part] + 1
+                slot = (slot + 1) & mask
             }
+            if groups[part][entry.local] >= 0 {
+                panic("build part {part} row {entry.local} has two sharing keys")
+            }
+            groups[part][entry.local] = found
         }
     }
 }
@@ -1072,7 +1087,8 @@ ir_merge_take_functions_and_rows: fn(out: ^IRModule, parts: ^[IRModule], g: IRMe
         ir_merge_rows(^out, ^parts, g, roots, entry, part_remaps)
     }
     out.functions.try_reserve(count) !! ()
-    loop _ in 0..<count { out.functions.push(ir_function_new(^out, "", "", "", "", 0)) }
+    empty_name: name_empty()
+    loop _ in 0..<count { out.functions.push(ir_function_named(empty_name, empty_name, empty_name, empty_name, 0)) }
     loop {
         ^part_taken: taken.pop() ?? break
         loop {

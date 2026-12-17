@@ -208,7 +208,15 @@ ir_opt_inline_weigh: fn(m: IRModule, bodies: IROptCells, caller: IRFunction, at:
     if caller.op[at] != .Call || callee_id < 0 || callee_id >= bodies.slot.len() || recursive[callee_id] || bodies.slot[callee_id] < 0 {
         return IROptInlineWeighed{cost: -1, size: 0, name: name_empty()}
     }
-    permit: bodies.cells[bodies.slot[callee_id]].guard_read()
+    idx: bodies.slot[callee_id]
+    if bodies.flat.len() > 0 {
+        if marked && !bodies.flat[idx].inline_always {
+            return IROptInlineWeighed{cost: -1, size: 0, name: name_empty()}
+        }
+        cost: ir_opt_inline_size(m, bodies.flat[idx], caller, at, limit)
+        return IROptInlineWeighed{cost: cost, size: if cost >= 0 { ir_opt_size(bodies.flat[idx]) } else { 0 }, name: bodies.flat[idx].name}
+    }
+    permit: bodies.cells[idx].guard_read()
     if permit.value.len() == 0 || (marked && !permit.value[0].inline_always) {
         return IROptInlineWeighed{cost: -1, size: 0, name: name_empty()}
     }
@@ -216,11 +224,17 @@ ir_opt_inline_weigh: fn(m: IRModule, bodies: IROptCells, caller: IRFunction, at:
     IROptInlineWeighed{cost: cost, size: if cost >= 0 { ir_opt_size(permit.value[0]) } else { 0 }, name: permit.value[0].name}
 }
 
-// The body of the callee of the Call at `at`, read in place under one read
-// lock, spliced into `out` (ir_opt_splice); whether, when `polled`, that
-// body is quiet (ir_opt_inline_quiet).
+// The body of the callee of the Call at `at`, read in place (lock-free when
+// `bodies.flat` is populated, else under one read lock), spliced into `out`
+// (ir_opt_splice); whether, when `polled`, that body is quiet
+// (ir_opt_inline_quiet).
 ir_opt_inline_spliced: fn(m: IRModule, bodies: IROptCells, out: ^IRFunction, caller: IRFunction, at: Int, polled: Bool) -> Bool {
-    permit: bodies.cells[bodies.slot[caller.a[at]]].guard_read()
+    idx: bodies.slot[caller.a[at]]
+    if bodies.flat.len() > 0 {
+        ir_opt_splice(m, ^out, caller, at, bodies.flat[idx])
+        return polled && ir_opt_inline_quiet(m, bodies.flat[idx])
+    }
+    permit: bodies.cells[idx].guard_read()
     ir_opt_splice(m, ^out, caller, at, permit.value[0])
     polled && ir_opt_inline_quiet(m, permit.value[0])
 }
@@ -1275,55 +1289,130 @@ ir_opt_inline_test_located: fn(divisor: Int?) -> Bool {
     }
 }
 
-// Fill offsets 72..88 of each inlined `jet_rt_require_stop` descriptor with a
-// static text listing the inlined caller frames (innermost first, matching
-// Trap.jet `  <name> at <file>:<line>\n`). This preserves full O0 backtraces
-// at O1 and O2 without disabling inlining or altering `.debug_jetline`.
-ir_opt_inline_stop_frames: fn(m: ^IRModule) {
-    stop_name: ir_interned_name(m, "jet_rt_require_stop") ?? return
-    ^pointer_row: -1
-    ^word_row: -1
-    loop fi in 0..<m.functions.len() {
+IROptStopFramePatch: struct {
+    at: Int,
+    desc: Int,
+    text: String,
+}
+
+IROptStopFrameFn: struct {
+    fi: Int,
+    patches: [IROptStopFramePatch],
+}
+
+priv ir_opt_inline_stop_frames_site_text: fn(m: IRModule, fi: Int, site: Int) -> String {
+    ^cur: site
+    ^parts: [String]{}
+    loop cur > 0 {
+        base: IR_INLINE_SITE_WORDS * (cur - 1)
+        if base + 2 >= m.functions[fi].inline_sites.len() { break }
+        parent_site: m.functions[fi].inline_sites[base + 1]
+        call_line: m.functions[fi].inline_sites[base + 2]
+        caller_id: if parent_site == 0 { fi } else { m.functions[fi].inline_sites[IR_INLINE_SITE_WORDS * (parent_site - 1)] }
+        if caller_id >= 0 && caller_id < m.functions.len() {
+            caller_name: ir_name(m, m.functions[caller_id].name)
+            caller_file: ir_name(m, m.functions[caller_id].source_file)
+            if caller_file != "" && !caller_file.starts_with("<corelib>/") && caller_name != "entry" && !caller_name.starts_with("__jet_") && !caller_name.starts_with("test.") && !caller_name.contains(".lambda@") {
+                parts.push("  {caller_name} at {caller_file}:{call_line}\n")
+            }
+        }
+        cur = parent_site
+    }
+    if parts.len() == 0 { return "" }
+    if parts.len() == 1 { return parts[0].copy() }
+    parts.join("")
+}
+
+priv ir_opt_inline_stop_frames_scan_range: fn(m: IRModule, stop_name: Int, from: Int, to: Int) -> [IROptStopFrameFn] {
+    ^out: [IROptStopFrameFn]{}
+    loop fi in from..<to {
         if m.functions[fi].inline_sites.len() == 0 { skip }
-        // Collect (instruction index, descriptor slot, data id, byte length)
-        // for every inlined jet_rt_require_stop call in function `fi`.
-        ^patch_at: [Int]{}
-        ^patch_desc: [Int]{}
-        ^patch_data: [Int]{}
-        ^patch_len: [Int]{}
+        ^patches: [IROptStopFramePatch]{}
+        ^site_cache: [Int:String]{}
         op_count: m.functions[fi].op.len()
         loop at in 0..<op_count {
             if m.functions[fi].op[at] != .CallRuntime || m.functions[fi].a[at] != stop_name { skip }
             site: ir_code_line_site(m.functions[fi].code_line[at])
             if site <= 0 || m.functions[fi].c[at] < 2 { skip }
-            ^cur: site
-            ^text: ""
-            loop cur > 0 {
-                base: IR_INLINE_SITE_WORDS * (cur - 1)
-                if base + 2 >= m.functions[fi].inline_sites.len() { break }
-                parent_site: m.functions[fi].inline_sites[base + 1]
-                call_line: m.functions[fi].inline_sites[base + 2]
-                caller_id: if parent_site == 0 { fi } else { m.functions[fi].inline_sites[IR_INLINE_SITE_WORDS * (parent_site - 1)] }
-                if caller_id >= 0 && caller_id < m.functions.len() {
-                    caller_name: ir_name(m, m.functions[caller_id].name)
-                    caller_file: ir_name(m, m.functions[caller_id].source_file)
-                    if caller_file != "" && !caller_file.starts_with("<corelib>/") && caller_name != "entry" && !caller_name.starts_with("__jet_") && !caller_name.starts_with("test.") && !caller_name.contains(".lambda@") {
-                        text = "{text}  {caller_name} at {caller_file}:{call_line}\n"
-                    }
-                }
-                cur = parent_site
+            text: if site_cache.get(site) == .Val(cached) {
+                cached.copy()
+            } else {
+                built: ir_opt_inline_stop_frames_site_text(m, fi, site)
+                site_cache[site] = built.copy()
+                built
             }
             if text == "" { skip }
-            bytes: text.bytes()
-            patch_at.push(at)
-            patch_desc.push(m.functions[fi].args[m.functions[fi].b[at] + 1])
-            patch_data.push(ir_intern_bytes(^m, bytes))
-            patch_len.push(bytes.len())
+            patches.push(IROptStopFramePatch{at: at, desc: m.functions[fi].args[m.functions[fi].b[at] + 1], text: text.move()})
         }
-        if patch_at.len() == 0 { skip }
-        if pointer_row < 0 { pointer_row = ir_pointer_row(^m) }
-        if word_row < 0 { word_row = ir_word_row(^m) }
-        ir_opt_inline_stop_frames_rewrite(^m.functions[fi], pointer_row, word_row, patch_at, patch_desc, patch_data, patch_len)
+        if patches.len() > 0 {
+            out.push(IROptStopFrameFn{fi: fi, patches: patches.move()})
+        }
+    }
+    out
+}
+
+priv ir_opt_inline_stop_frames_scan_parts: fn(m: IRModule, stop_name: Int, bounds: [Int], part: Int, workers: Int) -> [[IROptStopFrameFn]] {
+    ^done: [[IROptStopFrameFn]]{}
+    if part >= workers { return done }
+    from: bounds[part]
+    to: bounds[part + 1]
+    if part + 1 >= workers {
+        done.push(ir_opt_inline_stop_frames_scan_range(m, stop_name, from, to))
+        return done
+    }
+    ir_opt_stop_frames_group: #Task(.Group) {
+        head: #Task ir_opt_inline_stop_frames_scan_range(m, stop_name, from, to)
+        rest: ir_opt_inline_stop_frames_scan_parts(m, stop_name, bounds, part + 1, workers)
+        done.push(compiler_threads_joined(head))
+        loop item in rest.move() { done.push(item) }
+    }
+    done
+}
+
+// Fill offsets 72..88 of each inlined `jet_rt_require_stop` descriptor with a
+// static text listing the inlined caller frames (innermost first, matching
+// Trap.jet `  <name> at <file>:<line>\n`). This preserves full O0 backtraces
+// at O1 and O2 without disabling inlining or altering `.debug_jetline`.
+ir_opt_inline_stop_frames: fn(m: ^IRModule, threads: CompilerThreads{compiler_threads_single()}) {
+    stop_name: ir_interned_name(m, "jet_rt_require_stop") ?? return
+    ^weights: [Int]{}
+    ^total_ops: 0
+    loop fi in 0..<m.functions.len() {
+        if m.functions[fi].inline_sites.len() == 0 {
+            weights.push(1)
+        } else {
+            weight: 1 + m.functions[fi].op.len()
+            weights.push(weight)
+            total_ops += weight
+        }
+    }
+    if total_ops == 0 { return }
+    workers: compiler_threads_admit(threads, m.functions.len(), total_ops, IR_OPT_MIN_INSTRUCTIONS_PER_THREAD, 0, 0)
+    chunks: if workers <= 1 {
+        [[IROptStopFrameFn]]{ir_opt_inline_stop_frames_scan_range(m, stop_name, 0, m.functions.len())}
+    } else {
+        bounds: compiler_threads_partition(weights, workers)
+        ir_opt_inline_stop_frames_scan_parts(m, stop_name, bounds, 0, workers)
+    }
+    ^pointer_row: -1
+    ^word_row: -1
+    loop chunk in chunks.move() {
+        loop entry in chunk.move() {
+            ^patch_at: [Int]{}
+            ^patch_desc: [Int]{}
+            ^patch_data: [Int]{}
+            ^patch_len: [Int]{}
+            loop patch in entry.patches {
+                bytes: patch.text.bytes()
+                patch_at.push(patch.at)
+                patch_desc.push(patch.desc)
+                patch_data.push(ir_intern_bytes(^m, bytes))
+                patch_len.push(bytes.len())
+            }
+            if pointer_row < 0 { pointer_row = ir_pointer_row(^m) }
+            if word_row < 0 { word_row = ir_word_row(^m) }
+            ir_opt_inline_stop_frames_rewrite(^m.functions[entry.fi], pointer_row, word_row, patch_at, patch_desc, patch_data, patch_len)
+        }
     }
 }
 
@@ -1428,4 +1517,58 @@ ir_opt_inline_stop_frames_rewrite: fn(f: ^IRFunction, pointer_row: Int, word_row
         }
     }
     assert_eq(found_text, "  middle at t06.jet:9\n  run at t06.jet:13\n")
+}
+
+#Test("Inlined stop frames produce identical IR across thread counts") {
+    ^one: ir_module_new()
+    ^four: ir_module_new()
+    ptr1: ir_pointer_row(^one)
+    word1: ir_word_row(^one)
+    stop1: ir_intern_name(^one, "jet_rt_require_stop")
+    ptr4: ir_pointer_row(^four)
+    word4: ir_word_row(^four)
+    stop4: ir_intern_name(^four, "jet_rt_require_stop")
+    ^in1: ir_function_new(^one, "inner", "test:sf_par.jet.inner", "", "sf_par.jet", 1)
+    ^in4: ir_function_new(^four, "inner", "test:sf_par.jet.inner", "", "sf_par.jet", 1)
+    ^_: ir_emit(^in1, IROp.Return, -1, -1, -1, -1, 1)
+    ^_: ir_emit(^in4, IROp.Return, -1, -1, -1, -1, 1)
+    one.functions.push(in1)
+    four.functions.push(in4)
+    loop idx in 0..<800 {
+        ^f1: ir_function_new(^one, "caller_{idx}", "test:sf_par.jet.caller_{idx}", "", "sf_par.jet", 10 + idx)
+        ^f4: ir_function_new(^four, "caller_{idx}", "test:sf_par.jet.caller_{idx}", "", "sf_par.jet", 10 + idx)
+        f1.inline_sites = [Int]{0, 0, 20 + idx}
+        f4.inline_sites = [Int]{0, 0, 20 + idx}
+        desc1: ir_slot(^f1, ptr1, IRSlotKind.Temp, -1, 0)
+        desc4: ir_slot(^f4, ptr4, IRSlotKind.Temp, -1, 0)
+        zero1: ir_slot(^f1, word1, IRSlotKind.Temp, -1, 0)
+        zero4: ir_slot(^f4, word4, IRSlotKind.Temp, -1, 0)
+        ^_: ir_emit(^f1, IROp.StackAddress, desc1, 88, 8, -1, 10 + idx)
+        ^_: ir_emit(^f4, IROp.StackAddress, desc4, 88, 8, -1, 10 + idx)
+        ^_: ir_emit(^f1, IROp.Const, zero1, 0, -1, -1, 10 + idx)
+        ^_: ir_emit(^f4, IROp.Const, zero4, 0, -1, -1, 10 + idx)
+        // Emit two stops at the same inline site (site 1) plus padding ops to admit 4 threads.
+        inlined_line: ir_code_line_at(2, 1)
+        loop _ in 0..<2 {
+            a1: ir_args(^f1, [Int]{zero1, desc1})
+            a4: ir_args(^f4, [Int]{zero4, desc4})
+            ^_: ir_emit(^f1, IROp.CallRuntime, -1, stop1, a1, 2, inlined_line)
+            ^_: ir_emit(^f4, IROp.CallRuntime, -1, stop4, a4, 2, inlined_line)
+        }
+        loop _ in 0..<8 {
+            ^_: ir_emit(^f1, IROp.Const, zero1, 0, -1, -1, 10 + idx)
+            ^_: ir_emit(^f4, IROp.Const, zero4, 0, -1, -1, 10 + idx)
+        }
+        ^_: ir_emit(^f1, IROp.Return, -1, -1, -1, -1, 10 + idx)
+        ^_: ir_emit(^f4, IROp.Return, -1, -1, -1, -1, 10 + idx)
+        one.functions.push(f1)
+        four.functions.push(f4)
+    }
+    ir_opt_inline_stop_frames(^one, compiler_threads_single())
+    ir_opt_inline_stop_frames(^four, CompilerThreads{cap: Val(4), cores: 4, memory_available: None})
+    assert_eq(four.functions.len(), one.functions.len())
+    assert_eq(four.data_start.len(), one.data_start.len())
+    loop fi in 0..<one.functions.len() {
+        assert_eq(ir_function_text(four, four.functions[fi]), ir_function_text(one, one.functions[fi]))
+    }
 }

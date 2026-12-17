@@ -33,12 +33,94 @@
 //   directory at 0 (the runtime library's block's is
 //   X64_JETLINE_RUNTIME_DIRECTORY, Jetline.jet), then the names and the
 //   paths, each string once, NUL terminated.
-use jet_foundation.[compiler_take_rows]
+use jet_foundation.[CompilerThreads, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_single]
+
+LinkDebugBytesOut: struct {
+    sections: [[U8]],
+    errors: [String],
+}
+
+LinkJetlineTaskOut: struct {
+    bytes: [U8],
+    ok: Bool,
+}
+
+LinkLinePruneOut: struct {
+    bytes: [U8],
+    offsets: [Int:Int],
+}
+
+LinkListsPruneOut: struct {
+    bytes: [U8],
+    tables: [Int:Int],
+}
+
+link_jetline_task: fn(bytes: ^^[U8], text_start: Int, text_end: Int) -> LinkJetlineTaskOut {
+    ^owned: bytes.move()
+    ok: link_jetline_link(^owned, text_start, text_end)
+    LinkJetlineTaskOut{bytes: owned.move(), ok: ok}
+}
+
+link_line_prune_task: fn(bytes: ^^[U8], text_start: Int, text_end: Int) -> LinkLinePruneOut {
+    ^owned: bytes.move()
+    ^offsets: [Int:Int]{}
+    if owned.len() > 0 { link_line_prune(^owned, text_start, text_end, ^offsets) }
+    LinkLinePruneOut{bytes: owned.move(), offsets: offsets.move()}
+}
+
+link_lists_prune_task: fn(bytes: ^^[U8], referred: [Int], ranges: Bool) -> LinkListsPruneOut {
+    ^owned: bytes.move()
+    ^tables: [Int:Int]{}
+    if owned.len() > 0 { link_lists_prune(^owned, referred, ^tables, ranges: ranges) }
+    LinkListsPruneOut{bytes: owned.move(), tables: tables.move()}
+}
+
+link_debug_prune_groups: fn(c: LinkContext, debug_value: LinkDebug, groups: ^[[U8]], info: Int, abbrev: Int, line: Int, lists: Int, ranges: Int, addr: Int, text_start: Int, text_end: Int, multi: Bool) {
+    if link_debug_all_live(c, debug_value, info, line, addr, groups, text_start, text_end) {
+        return
+    }
+    planned: if addr >= 0 { link_info_plan(groups[info], groups[abbrev], groups[addr], text_start, text_end) } else { link_info_plan(groups[info], groups[abbrev], [U8]{}, text_start, text_end) }
+    plan: planned ?? return
+    ^line_offsets: [Int:Int]{}
+    ^list_tables: [Int:Int]{}
+    ^range_tables: [Int:Int]{}
+    if multi && ((if line >= 0 { 1 } else { 0 }) + (if lists >= 0 { 1 } else { 0 }) + (if ranges >= 0 { 1 } else { 0 })) > 1 {
+        line_in: if line >= 0 { compiler_take_rows<U8>(^groups[line]) } else { [U8]{} }
+        lists_in: if lists >= 0 { compiler_take_rows<U8>(^groups[lists]) } else { [U8]{} }
+        prune_group: #Task(.Group) {
+            t_line: #Task ^^line_in {
+                link_line_prune_task(line_in, text_start, text_end)
+            }
+            t_lists: #Task ^^lists_in {
+                link_lists_prune_task(lists_in, plan.list_refs, false)
+            }
+            if ranges >= 0 { link_lists_prune(^groups[ranges], plan.range_refs, ^range_tables, ranges: true) }
+            line_done: compiler_threads_joined(t_line)
+            if line >= 0 {
+                groups[line] = line_done.bytes.move()
+                line_offsets = line_done.offsets.move()
+            }
+            lists_done: compiler_threads_joined(t_lists)
+            if lists >= 0 {
+                groups[lists] = lists_done.bytes.move()
+                list_tables = lists_done.tables.move()
+            }
+        }
+    } else {
+        if line >= 0 { link_line_prune(^groups[line], text_start, text_end, ^line_offsets) }
+        if lists >= 0 { link_lists_prune(^groups[lists], plan.list_refs, ^list_tables) }
+        if ranges >= 0 { link_lists_prune(^groups[ranges], plan.range_refs, ^range_tables, ranges: true) }
+    }
+    link_info_rewrite(^groups[info], plan, line_offsets, list_tables, range_tables)
+}
 
 // The bytes of each debug group in `debug.names` order, relocated, with
-// the dropped functions' records removed.
-link_debug_bytes: fn(c: ^LinkContext, debug_value: LinkDebug, pieces: ^LinkPieces, text_start: Int, text_end: Int) -> [[U8]] {
+// the dropped functions' records removed. Reads `c` immutably and returns any
+// errors separately so callers can overlap it with `.debug_frame` and `.symtab`.
+link_debug_bytes_read: fn(c: LinkContext, debug_value: LinkDebug, pieces: ^LinkPieces, text_start: Int, text_end: Int, threads: CompilerThreads) -> LinkDebugBytesOut {
     ^groups: [[U8]]{}
+    groups.try_reserve(debug_value.names.len()) !! ()
+    ^errors: [String]{}
     loop group in 0..<debug_value.names.len() {
         ^bytes: [U8]{}
         rows: debug_value.rows[group]
@@ -46,13 +128,13 @@ link_debug_bytes: fn(c: ^LinkContext, debug_value: LinkDebug, pieces: ^LinkPiece
             rows.len() == 1 && c.live_addr[rows[0]] == 0 && pieces.bytes.len() > 0 && pieces.chunks[rows[0]].len() == 0 -> {
                 row: rows[0]
                 bytes = compiler_take_rows<U8>(^pieces.bytes[row])
-                c.errors.extend(pieces.errors[row].copy())
+                errors.extend(pieces.errors[row].copy())
             }
             else -> {
                 if debug_value.sizes[group] > 0 { bytes.try_reserve(debug_value.sizes[group]) !! () }
                 loop row in rows {
                     link_pad_to(^bytes, c.live_addr[row], 0)
-                    link_place_row(^c, ^bytes, ^pieces, row)
+                    link_place_row_errors(c, ^bytes, ^pieces, row, ^errors)
                 }
             }
         }
@@ -65,6 +147,7 @@ link_debug_bytes: fn(c: ^LinkContext, debug_value: LinkDebug, pieces: ^LinkPiece
     ^lists: -1
     ^ranges: -1
     ^addr: -1
+    ^jetline: -1
     loop (group, name) in debug_value.names {
         if name == {
             ".debug_info" -> info = group
@@ -73,26 +156,41 @@ link_debug_bytes: fn(c: ^LinkContext, debug_value: LinkDebug, pieces: ^LinkPiece
             ".debug_loclists" -> lists = group
             ".debug_rnglists" -> ranges = group
             ".debug_addr" -> addr = group
+            ".debug_jetline" -> jetline = group
             else -> {}
         }
-        if name == ".debug_jetline" && !link_jetline_link(^groups[group], text_start, text_end) {
-            c.errors.push("malformed .debug_jetline: a block's records, strings or rows run past it")
+    }
+    multi: compiler_threads_admit(threads, 4, 4, 1, 0, 0) > 1
+    if multi && jetline >= 0 && info >= 0 && abbrev >= 0 {
+        jetline_in: compiler_take_rows<U8>(^groups[jetline])
+        jetline_group: #Task(.Group) {
+            t_jetline: #Task ^^jetline_in {
+                link_jetline_task(jetline_in, text_start, text_end)
+            }
+            link_debug_prune_groups(c, debug_value, ^groups, info, abbrev, line, lists, ranges, addr, text_start, text_end, true)
+            jetline_done: compiler_threads_joined(t_jetline)
+            groups[jetline] = jetline_done.bytes.move()
+            if !jetline_done.ok {
+                errors.push("malformed .debug_jetline: a block's records, strings or rows run past it")
+            }
         }
+        return LinkDebugBytesOut{sections: groups.move(), errors: errors.move()}
     }
-    if info < 0 || abbrev < 0 { return groups }
-    if link_debug_all_live(c, debug_value, info, line, addr, groups, text_start, text_end) {
-        return groups
+    if jetline >= 0 && !link_jetline_link(^groups[jetline], text_start, text_end) {
+        errors.push("malformed .debug_jetline: a block's records, strings or rows run past it")
     }
-    planned: if addr >= 0 { link_info_plan(groups[info], groups[abbrev], groups[addr], text_start, text_end) } else { link_info_plan(groups[info], groups[abbrev], [U8]{}, text_start, text_end) }
-    plan: planned ?? return groups
-    ^line_offsets: [Int:Int]{}
-    if line >= 0 { link_line_prune(^groups[line], text_start, text_end, ^line_offsets) }
-    ^list_tables: [Int:Int]{}
-    if lists >= 0 { link_lists_prune(^groups[lists], plan.list_refs, ^list_tables) }
-    ^range_tables: [Int:Int]{}
-    if ranges >= 0 { link_lists_prune(^groups[ranges], plan.range_refs, ^range_tables, ranges: true) }
-    link_info_rewrite(^groups[info], plan, line_offsets, list_tables, range_tables)
-    groups
+    if info >= 0 && abbrev >= 0 {
+        link_debug_prune_groups(c, debug_value, ^groups, info, abbrev, line, lists, ranges, addr, text_start, text_end, multi)
+    }
+    LinkDebugBytesOut{sections: groups.move(), errors: errors.move()}
+}
+
+// The bytes of each debug group in `debug.names` order, relocated, with
+// the dropped functions' records removed.
+link_debug_bytes: fn(c: ^LinkContext, debug_value: LinkDebug, pieces: ^LinkPieces, text_start: Int, text_end: Int) -> [[U8]] {
+    out: link_debug_bytes_read(c, debug_value, ^pieces, text_start, text_end, compiler_threads_single())
+    c.errors.extend(out.errors.move())
+    out.sections.move()
 }
 
 // Whether every DWARF unit in `debug` comes from a Jet object whose executable

@@ -12,10 +12,10 @@ use jet_foundation.[
     body_each_stmt_child,
     body_node,
     diagnostic_with_rights,
-    interner_empty,
-    name_column,
-    name_column_set,
-    name_column_table,
+    name_text_hash,
+    symbol_find,
+    symbol_is_local,
+    symbol_is_none,
     symbol_key,
 ]
 
@@ -62,16 +62,24 @@ sema_pure_root_expr: fn(root: String, modules: [SemaGraphModuleResult], decls: D
         // The call fact is read in place from its module (the call index
         // keeps positions in the same order as `call_facts`).
         fact: sema_effect_find_fact(calls, modules[module_index].call_facts, sema_effect_caller_slot(calls, module_index, owner.key), node.span)
-        ^key: ""
+        ^callee_at_opt: Int?{None}
+        ^has_fact_callee: false
         if fact == .Val(at) {
             if modules[module_index].call_facts[at].callee == .Val(callee) {
-                key = symbol_key(symbols, owner.tree.symbols, callee)
+                if !symbol_is_none(callee) {
+                    has_fact_callee = true
+                    if !symbol_is_local(callee) {
+                        callee_at_opt = sema_effect_node_index_symbol(calls.node_by_key, callee)
+                    } else {
+                        callee_at_opt = sema_effect_node_index(calls.node_by_key, symbol_key(symbols, owner.tree.symbols, callee))
+                    }
+                }
             }
         }
-        if key == "" && node.kind == .Call(callee, _, _) {
-            key = decl_table_key(decls, symbols, callee)
+        if !has_fact_callee && node.kind == .Call(callee, _, _) {
+            callee_at_opt = sema_effect_node_index(calls.node_by_key, decl_table_key(decls, symbols, callee))
         }
-        if sema_effect_node_index(calls.node_by_key, key) == .Val(callee_at) {
+        if callee_at_opt == .Val(callee_at) {
             position: places[callee_at]
             callee_body: modules[position.module_index].functions[position.function_index]
             if !shallow {
@@ -89,7 +97,7 @@ sema_pure_root_expr: fn(root: String, modules: [SemaGraphModuleResult], decls: D
                     }
                 }
                 call: if node.kind == {
-                    .Call(_, _, _) -> sema_effect_decl_label(key)
+                    .Call(_, _, _) -> sema_effect_decl_label(calls.node_by_key.keys[callee_at])
                     .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> sema_effect_node_call_api(decls, symbols, node.kind)
                 }
                 if impure { return Val(sema_pure_root_diagnostic(root, call, ^path, node.span)) }
@@ -187,13 +195,23 @@ check_pure_program_root: fn(entry_key: String, modules: [SemaGraphModuleResult],
 // impure, as a declared `-[]>` bound reports it.
 sema_pure_root_find: fn(entry_key: String, modules: [SemaGraphModuleResult], decls: DeclTable, symbols: SymbolTable, shallow: Bool) -> Diagnostic? {
     ^places: [SemaPureRootPosition]{}
-    ^node_by_key: SemaEffectNodeKeys{names: name_column_table(), nodes: name_column()}
+    ^keys: [String]{}
+    ^node_symbols: [U32]{}
+    ^key_hashes: [Int]{}
     loop module_index in 0..<modules.len() {
         loop function_index in 0..<modules[module_index].functions.len() {
-            name_column_set(^node_by_key.names, ^node_by_key.nodes, modules[module_index].functions[function_index].key, places.len())
+            key: modules[module_index].functions[function_index].key
+            keys.push(key.copy())
+            ^sym_id: U32{0}
+            if symbol_find(symbols, key) == .Val(sid) && !symbol_is_local(sid) {
+                sym_id = sid.id
+            }
+            node_symbols.push(sym_id)
+            key_hashes.push(name_text_hash(key))
             places.push(SemaPureRootPosition{module_index: module_index, function_index: function_index})
         }
     }
+    node_by_key: sema_effect_node_key_table_built(^^keys, node_symbols, ^^key_hashes)
     // One call index serves every module; each lookup names its module.
     calls: SemaEffectCallIndex{modules: [loop module_row in modules { sema_effect_module_calls(module_row.call_facts) }], node_by_key: node_by_key}
     at: sema_effect_node_index(calls.node_by_key, entry_key) ?? return None

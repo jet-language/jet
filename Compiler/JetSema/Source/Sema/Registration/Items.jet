@@ -19,6 +19,7 @@ use {
         RUNTIME_GENERIC_HANDLES,
         CallContractRow,
         CompilerThreads,
+        CompilerTraceSink,
         ConstDef,
         DeclID,
         DeclTable,
@@ -149,6 +150,7 @@ use {
         import_walk_bindings,
         interner,
         interner_merge_delta,
+        interner_remap_types_is_identity,
         interner_with_names,
         ir_native_provider_handle_row,
         ir_runtime_handle_row,
@@ -4481,24 +4483,25 @@ priv sema_registration_prepare_phase1: fn(type_table: Interner, ast_names: ^Name
     settings: owned_job.settings.move()
     codecs: owned_job.codecs.move()
     module_text_value: owned_job.module_text.move()
+    source_bytes: owned.source.bytes()
     ^module_row: SemaRegistrationModule{
-        package_identity: owned.package_identity.copy(),
-        module_identity: owned.module_identity.copy(),
-        module_name: owned.module_name.copy(),
-        core_source_alias: owned.core_source_alias.copy(),
-        module_path: owned.module_path.copy(),
-        declared_module: owned.declared_module.copy(),
+        package_identity: owned.package_identity.move(),
+        module_identity: owned.module_identity,
+        module_name: owned.module_name.move(),
+        core_source_alias: owned.core_source_alias.move(),
+        module_path: owned.module_path.move(),
+        declared_module: owned.declared_module.move(),
         package: owned.meta.package.copy(),
         memory_kernel: owned.meta.memory_kernel,
         toolchain: owned.meta.toolchain,
         native_admission: owned.meta.native_admission.copy(),
-        source_file: owned.source_file.copy(),
-        source_segments: owned.source_segments.copy(),
-        source_origin: owned.source_origin.copy(),
+        source_file: owned.source_file.move(),
+        source_segments: owned.source_segments.move(),
+        source_origin: owned.source_origin.move(),
         program: replace(^owned.program, ast_program()),
-        source: owned.source.copy(),
-        source_bytes: owned.source.bytes(),
-        load_error_spans: owned.load_error_spans.copy(),
+        source: owned.source.move(),
+        source_bytes: source_bytes.move(),
+        load_error_spans: owned.load_error_spans.move(),
         symbols: [Symbol]{},
         declarations: [Item]{},
         symbol_names: name_table_sized(16),
@@ -4514,10 +4517,10 @@ priv sema_registration_prepare_phase1: fn(type_table: Interner, ast_names: ^Name
         import_binding_names: name_table_sized(16),
         import_binding_values: [Int]{-1},
         declared_trait_impls: sema_type_metadata_declared_new(),
-        namespace: owned.namespace.copy(),
-        namespace_names: owned.namespace_names.copy(),
-        namespace_private: owned.namespace_private.copy(),
-        namespace_refs: owned.namespace_refs.copy(),
+        namespace: owned.namespace.move(),
+        namespace_names: owned.namespace_names.move(),
+        namespace_private: owned.namespace_private.move(),
+        namespace_refs: owned.namespace_refs.move(),
         // Items expanded from a template declared in another module spell
         // names its own source never does: every namespace name binds.
         namespace_full: templates.len() > 0,
@@ -5100,7 +5103,7 @@ sema_registration_function_remap_types: fn(func: ^SemaRegistrationFunction, rema
 }
 
 sema_registration_module_remap_types: fn(module_row: ^SemaRegistrationModule, remap: InternerRemap) {
-    if remap.types.len() == 0 { return }
+    if remap.types.len() == 0 || interner_remap_types_is_identity(remap) { return }
     loop fi in 0..<module_row.functions.len() {
         sema_registration_function_remap_types(^module_row.functions[fi], remap)
     }
@@ -5148,10 +5151,63 @@ sema_registration_flush_delta: fn(graph: ^SemaRegistrationGraph, delta_list: ^[I
         ^mut_d: d
         if delta_has_rows(mut_d) {
             remap: interner_merge_delta(^graph.interner, ^mut_d)
-            loop mi in 0..<graph.modules.len() {
-                sema_registration_module_remap_types(^graph.modules[mi], remap)
+            if remap.types.len() > 0 && !interner_remap_types_is_identity(remap) {
+                loop mi in 0..<graph.modules.len() {
+                    sema_registration_module_remap_types(^graph.modules[mi], remap)
+                }
             }
         }
+    }
+}
+
+priv SEMA_REGISTRATION_REMAP_MIN_WORK_PER_THREAD: 64
+
+priv SemaRegistrationRemapJob: struct {
+    slot: Int,
+    module_row: SemaRegistrationModule,
+    remap: InternerRemap,
+}
+
+priv SemaRegistrationRemapDone: struct {
+    slot: Int,
+    module_row: SemaRegistrationModule,
+}
+
+priv sema_registration_remap_weight: fn(row: SemaRegistrationModule) -> Int {
+    row.functions.len() + row.foreign_functions.len() + row.nominals.len() * 4 + row.impls.len() * 4 + row.constants.len() + 1
+}
+
+priv sema_registration_remap_part: fn(jobs: ^^[SemaRegistrationRemapJob]) -> [SemaRegistrationRemapDone] {
+    ^owned: jobs.move()
+    ^done: [SemaRegistrationRemapDone]{}
+    loop owned.len() > 0 {
+        job: owned.pop() ?? break
+        ^row: job.module_row.move()
+        sema_registration_module_remap_types(^row, job.remap)
+        done.push(SemaRegistrationRemapDone{slot: job.slot, module_row: row.move()})
+    }
+    done
+}
+
+priv sema_registration_remap_place: fn(done: ^[SemaRegistrationRemapDone], slots: ^[SemaRegistrationModule?]) {
+    loop done.len() > 0 {
+        item: done.pop() ?? break
+        slots[item.slot] = Val(item.module_row.move())
+    }
+}
+
+priv sema_registration_remap_workers: fn(parts: ^[[SemaRegistrationRemapJob]], slots: ^[SemaRegistrationModule?]) Err! {
+    part: parts.pop() ?? return
+    if parts.len() == 0 {
+        ^done: sema_registration_remap_part(^^part)
+        sema_registration_remap_place(^done, ^slots)
+        return
+    }
+    sema_reg_remap_threads: #Task(.Group) {
+        head: #Task sema_registration_remap_part(^^part)
+        sema_registration_remap_workers(^parts, ^slots)!
+        ^done: compiler_threads_joined(head)
+        sema_registration_remap_place(^done, ^slots)
     }
 }
 
@@ -6353,6 +6409,344 @@ sema_registration_populate_imports: fn(type_delta: ^[InternerDelta], graph: ^Sem
     }
 }
 
+priv SEMA_REGISTRATION_IMPORT_MIN_WORK_PER_THREAD: 32
+
+priv SemaRegistrationImportAction: enum {
+    Binding{import_index: Int, binding: SemaRegistrationImportBinding, reexport: SemaRegistrationExport?},
+    CoreSubmodule{import_index: Int, source_text: String, submodule: String, original: String, local: String, span: Span, visibility: Int, submodule_index: Int?},
+    CoreLeaf{import_index: Int, leaf_text: String, original: String, local: String, leaf_identity: ModuleID, target_index: Int, span: Span, visibility: Int},
+    Diagnostic{diagnostic: Diagnostic},
+    NamespaceCollisions{import_count: Int},
+}
+
+priv sema_registration_plan_import_twice: fn(module_row: SemaRegistrationModule, declaration: ImportDecl, local: String, span: Span, seen_names: NameTable, seen_import_indices: [Int]) -[]> Diagnostic {
+    if (declaration.is_pub || declaration.is_package_pub) && !sema_registration_module_has_name(module_row, local) {
+        if name_find(seen_names, local) == .Val(found) {
+            earlier_idx: seen_import_indices[name_index(found)]
+            if earlier_idx >= 0 {
+                used: module_row.imports[earlier_idx].declaration
+                if !used.is_pub && !used.is_package_pub {
+                    return sema_error("E0105", span, "`{local}` is both imported and re-exported", "a `use` row binds `{local}` in this module, and the re-export binds it again", "delete `{local}` from the `use` line; the re-export already binds it here")
+                }
+            }
+        }
+    }
+    sema_defined_twice(local, "imported names share the module namespace", span)
+}
+
+priv sema_registration_plan_record_seen: fn(seen_names: ^NameTable, seen_import_indices: ^[Int], local: String, import_index: Int) {
+    if name_find(seen_names, local) == None {
+        id: name_index(name_intern(^seen_names, local))
+        loop seen_import_indices.len() <= id { seen_import_indices.push(-1) }
+        seen_import_indices[id] = import_index
+    }
+}
+
+priv sema_registration_plan_imports_module: fn(graph: SemaRegistrationGraph, module_index_value: Int, import_module_indices: ^[Int]) -> [SemaRegistrationImportAction] {
+    ^actions: [SemaRegistrationImportAction]{}
+    ^local_delta: [InternerDelta]{}
+    ^seen_names: name_table_sized(16)
+    ^seen_import_indices: [Int]{-1}
+    source_identity: graph.modules[module_index_value].module_identity
+    source_text: module_text(graph.module_table, source_identity)
+    source_package: graph.modules[module_index_value].package_identity
+    import_count: graph.modules[module_index_value].imports.len()
+    namespace_from: if graph.modules[module_index_value].namespace_import_split < 0 { import_count } else { graph.modules[module_index_value].namespace_import_split }
+    loop import_index in 0..<import_count {
+        if import_index == namespace_from {
+            actions.push(SemaRegistrationImportAction.NamespaceCollisions{import_count: import_index})
+        }
+        namespace_binds: import_index >= namespace_from
+        declaration: graph.modules[module_index_value].imports[import_index].declaration
+        target_identity: graph.modules[module_index_value].imports[import_index].target_module_identity
+        target_index: sema_registration_cached_module_index(graph, target_identity, ^import_module_indices) ?? {
+            actions.push(SemaRegistrationImportAction.Diagnostic{diagnostic: sema_error("E0003", declaration.span, "the import target is not in the declaration graph", "qualified imports resolve through the exact loaded module identity", "retain the loader's source and module identity for this import")})
+            skip
+        }
+        target_name: graph.modules[target_index].module_name
+        if !sema_toolchain_admits(graph, module_index_value, target_name) && sema_toolchain_private_module(graph, target_index) {
+            actions.push(SemaRegistrationImportAction.Diagnostic{diagnostic: sema_toolchain_private_error(graph, module_index_value, target_name, declaration.span)})
+        }
+        if declaration.kind == {
+            .Unqualified(_, _, items, _, _) -> {
+                loop item in items {
+                    local: sema_registration_import_local(graph.interner.names, item)
+                    submodule: "{target_name}.{sema_graph_name_text(graph, item.original)}"
+                    if (target_name == "core" || target_name.starts_with("core.")) && core_module_export(submodule) != None {
+                        if sema_registration_module_has_name(graph.modules[module_index_value], local) || name_find(seen_names, local) != None {
+                            actions.push(SemaRegistrationImportAction.Diagnostic{diagnostic: sema_registration_plan_import_twice(graph.modules[module_index_value], declaration, local, declaration.span, seen_names, seen_import_indices)})
+                            skip
+                        }
+                        if !sema_toolchain_admits(graph, module_index_value, submodule) && sema_toolchain_declares(graph, target_index, sema_graph_name_text(graph, item.original)) {
+                            actions.push(SemaRegistrationImportAction.Diagnostic{diagnostic: sema_toolchain_private_error(graph, module_index_value, submodule, declaration.span)})
+                        }
+                        import_visibility: graph.modules[module_index_value].imports[import_index].visibility
+                        submodule_index: sema_registration_core_unit_index(graph, submodule)
+                        sema_registration_plan_record_seen(^seen_names, ^seen_import_indices, local, import_index)
+                        actions.push(SemaRegistrationImportAction.CoreSubmodule{import_index: import_index, source_text: source_text.copy(), submodule: submodule, original: ast_name_text(graph.interner.names, item.original), local: local, span: declaration.span, visibility: import_visibility, submodule_index: submodule_index})
+                        skip
+                    }
+                    ^export_index: target_index
+                    if sema_registration_direct_symbol(graph.interner.names, graph.modules[target_index], sema_graph_name_text(graph, item.original)) == None {
+                        slot: graph.modules[target_index].namespace_slot
+                        if slot >= 0 {
+                            if sema_registration_namespace_entry_hashed(graph, slot, sema_graph_name_text(graph, item.original), name_text_hash(sema_graph_name_text(graph, item.original))) == .Val(entry) {
+                                export_index = graph.namespace_entry_modules[entry]
+                            }
+                        }
+                    }
+                    resolved: sema_registration_resolve_export(^local_delta, graph, export_index, sema_graph_name_text(graph, item.original), source_identity, source_package)
+                    if resolved == {
+                        .Val(export) -> {
+                            duplicate: sema_registration_module_has_name(graph.modules[module_index_value], local) || name_find(seen_names, local) != None || (namespace_binds && sema_registration_namespace_function_conflict(graph, module_index_value, local, sema_graph_name_text(graph, item.original), export.source_module_identity))
+                            if {
+                                duplicate -> {
+                                    actions.push(SemaRegistrationImportAction.Diagnostic{diagnostic: sema_registration_plan_import_twice(graph.modules[module_index_value], declaration, local, declaration.span, seen_names, seen_import_indices)})
+                                }
+                                else -> {
+                                    origin_index: sema_registration_cached_module_index(graph, export.source_module_identity, ^import_module_indices)
+                                    reexport: if declaration.is_pub || declaration.is_package_pub {
+                                        reexport_symbol: Symbol{id: export.symbol.id.copy(), kind: export.symbol.kind.copy(), name: local.copy(), module_identity: export.symbol.module_identity.copy(), owner: export.symbol.owner.copy(), span: export.symbol.span.copy(), ty: export.symbol.ty.copy(), visibility: export.symbol.visibility}
+                                        Val(SemaRegistrationExport{name: local.copy(), symbol: reexport_symbol, declaration_position: export.declaration_position.copy(), source_module_identity: export.source_module_identity.copy(), visibility: if declaration.is_pub { 2 } else { 1 }, target_symbol_row: export.target_symbol_row})
+                                    } else {
+                                        SemaRegistrationExport?{None}
+                                    }
+                                    ^target_row: export.target_symbol_row
+                                    if target_row < 0 && origin_index == .Val(owner_idx) && export.symbol.kind != SymbolKind.Constant {
+                                        if sema_registration_symbol_position(graph.modules[owner_idx], export.symbol.name, name_text_hash(export.symbol.name)) == .Val(row) && graph.modules[owner_idx].symbols[row].id == export.symbol.id {
+                                            target_row = row
+                                        } else if sema_graph_name_text(graph, item.original) != export.symbol.name && sema_registration_symbol_position(graph.modules[owner_idx], sema_graph_name_text(graph, item.original), name_text_hash(sema_graph_name_text(graph, item.original))) == .Val(row) && graph.modules[owner_idx].symbols[row].id == export.symbol.id {
+                                            target_row = row
+                                        }
+                                    }
+                                    binding_symbol: if {
+                                        target_row >= 0 -> Symbol{id: export.symbol.id.copy(), kind: export.symbol.kind.copy(), name: local.copy(), module_identity: export.symbol.module_identity.copy(), owner: export.symbol.owner.copy(), span: export.symbol.span.copy(), ty: None, visibility: export.symbol.visibility}
+                                        else -> {
+                                            exp_ty: sema_registration_export_ty(^local_delta, graph, export)
+                                            Symbol{id: export.symbol.id.copy(), kind: export.symbol.kind.copy(), name: local.copy(), module_identity: export.symbol.module_identity.copy(), owner: export.symbol.owner.copy(), span: export.symbol.span.copy(), ty: if type_is_none(exp_ty) { None } else { Val(types_syntax(graph.interner, local_delta, exp_ty)) }, visibility: export.symbol.visibility}
+                                        }
+                                    }
+                                    sema_registration_plan_record_seen(^seen_names, ^seen_import_indices, local, import_index)
+                                    actions.push(SemaRegistrationImportAction.Binding{import_index: import_index, binding: SemaRegistrationImportBinding{original: ast_name_text(graph.interner.names, item.original), local: local, symbol: binding_symbol, declaration_position: export.declaration_position.copy(), target_module_identity: export.source_module_identity.copy(), target_module_index: origin_index, target_symbol_row: target_row, visibility: export.visibility}, reexport: reexport})
+                                }
+                            }
+                        }
+                        .None -> {
+                            if (target_name == "core" || target_name.starts_with("core.")) && core_module_has_member(target_name, sema_graph_name_text(graph, item.original)) && sema_registration_direct_symbol(graph.interner.names, graph.modules[target_index], sema_graph_name_text(graph, item.original)) == None {
+                                if sema_registration_module_has_name(graph.modules[module_index_value], local) || name_find(seen_names, local) != None || (namespace_binds && sema_registration_namespace_function_owner(graph, module_index_value, local)) {
+                                    actions.push(SemaRegistrationImportAction.Diagnostic{diagnostic: sema_registration_plan_import_twice(graph.modules[module_index_value], declaration, local, declaration.span, seen_names, seen_import_indices)})
+                                    skip
+                                }
+                                leaf_identity: graph.modules[target_index].module_identity
+                                leaf_text: module_text(graph.module_table, leaf_identity)
+                                import_visibility: graph.modules[module_index_value].imports[import_index].visibility
+                                sema_registration_plan_record_seen(^seen_names, ^seen_import_indices, local, import_index)
+                                actions.push(SemaRegistrationImportAction.CoreLeaf{import_index: import_index, leaf_text: leaf_text, original: ast_name_text(graph.interner.names, item.original), local: local, leaf_identity: leaf_identity, target_index: target_index, span: declaration.span, visibility: import_visibility})
+                                skip
+                            }
+                            direct: sema_registration_direct_symbol(graph.interner.names, graph.modules[target_index], sema_graph_name_text(graph, item.original))
+                            ^private_template: false
+                            ^declared_private: false
+                            if direct == .Val(private_export) {
+                                if private_export.declaration_position == .Val(position) {
+                                    owner: sema_registration_module_index(graph, private_export.source_module_identity) ?? -1
+                                    if owner >= 0 && graph.modules[owner].declarations[position] == .Module(declared) && ast_module_is_template(declared) {
+                                        private_template = true
+                                    }
+                                }
+                                declared_private = !sema_registration_visible(private_export.visibility, source_identity, source_package, graph.modules[target_index].module_identity, graph.modules[target_index].package_identity)
+                            }
+                            if {
+                                private_template -> {
+                                    actions.push(SemaRegistrationImportAction.Diagnostic{diagnostic: sema_error("E0609", declaration.span, "`{sema_graph_name_text(graph, item.original)}` is private in module `{target_name}`", "only public items can be brought into scope with `use`", "remove `priv` from `{sema_graph_name_text(graph, item.original)}: module` in the defining file")})
+                                }
+                                direct != None && !declared_private && sema_registration_core_private(graph, graph.modules[target_index], sema_graph_name_text(graph, item.original), source_identity) -> {
+                                    actions.push(SemaRegistrationImportAction.Diagnostic{diagnostic: sema_registration_core_private_error(ast_name_text(graph.interner.names, item.original), target_name, declaration.span)})
+                                }
+                                direct != None -> {
+                                    actions.push(SemaRegistrationImportAction.Diagnostic{diagnostic: sema_error("E0609", declaration.span, "`{sema_graph_name_text(graph, item.original)}` is private in module `{target_name}`", "only visible declarations can be selected through an import", "make the declaration public or keep the use in its defining module")})
+                                }
+                                sema_registration_module_declares_child(graph.interner.names, graph.modules[export_index], sema_graph_name_text(graph, item.original)) -> {
+                                    actions.push(SemaRegistrationImportAction.Diagnostic{diagnostic: sema_registration_private_child_module_error(sema_graph_name_text(graph, item.original), target_name, declaration.span)})
+                                }
+                                else -> {
+                                    actions.push(SemaRegistrationImportAction.Diagnostic{diagnostic: sema_error("E0611", declaration.span, "`{sema_graph_name_text(graph, item.original)}` is not defined in module `{target_name}`", "an import member must name one registered declaration", "declare or import the member before selecting it")})
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .File(_, _) | .Module(_, _) -> {
+                if !sema_registration_file_import_taken_over(graph.interner.names, graph.modules[module_index_value], graph.modules[module_index_value].imports[import_index]) {
+                    alias_text: sema_graph_name_text(graph, declaration.alias)
+                    duplicate: sema_registration_module_has_name(graph.modules[module_index_value], alias_text) || name_find(seen_names, alias_text) != None
+                    if {
+                        duplicate -> {
+                            actions.push(SemaRegistrationImportAction.Diagnostic{diagnostic: sema_registration_plan_import_twice(graph.modules[module_index_value], declaration, alias_text, declaration.alias_span, seen_names, seen_import_indices)})
+                        }
+                        else -> {
+                            import_visibility: graph.modules[module_index_value].imports[import_index].visibility
+                            target_text: module_text(graph.module_table, target_identity)
+                            module_symbol: Symbol{id: symbol_find(graph.symbols, symbol_key_text(SymbolKind.Import, source_text, target_text, alias_text)) ?? panic("the module import `{alias_text}` of `{source_text}` has no symbol (sema_registration_mint_module_imports)"), kind: SymbolKind.Import, name: alias_text.copy(), module_identity: target_identity, owner: None, span: declaration.alias_span, ty: None, visibility: import_visibility}
+                            sema_registration_plan_record_seen(^seen_names, ^seen_import_indices, alias_text, import_index)
+                            actions.push(SemaRegistrationImportAction.Binding{import_index: import_index, binding: SemaRegistrationImportBinding{original: target_name.copy(), local: ast_name_text(graph.interner.names, declaration.alias), symbol: module_symbol, declaration_position: None, target_module_identity: target_identity, target_module_index: Val(target_index), visibility: import_visibility}, reexport: None})
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if namespace_from >= import_count {
+        actions.push(SemaRegistrationImportAction.NamespaceCollisions{import_count: import_count})
+    }
+    actions
+}
+
+priv sema_registration_plan_imports_range: fn(graph: SemaRegistrationGraph, from: Int, to: Int) -> [[SemaRegistrationImportAction]] {
+    ^indices: [Int]{}
+    [loop mod_idx in from..<to { sema_registration_plan_imports_module(graph, mod_idx, ^indices) }]
+}
+
+priv sema_registration_plan_imports_parts: fn(graph: SemaRegistrationGraph, bounds: [Int], at: Int) -> [[[SemaRegistrationImportAction]]] Err! {
+    ^done: [[[SemaRegistrationImportAction]]]{}
+    if at + 1 >= bounds.len() { return done }
+    from: bounds[at]
+    to: bounds[at + 1]
+    if at + 2 == bounds.len() {
+        done.push(sema_registration_plan_imports_range(graph, from, to))
+        return done
+    }
+    sema_reg_imports_group: #Task(.Group) {
+        head: #Task sema_registration_plan_imports_range(graph, from, to)
+        rest: sema_registration_plan_imports_parts(graph, bounds, at + 1)!
+        done.push(compiler_threads_joined(head))
+        loop part in rest.move() { done.push(part) }
+    }
+    done
+}
+
+priv sema_registration_apply_import_plan: fn(graph: ^SemaRegistrationGraph, module_index_value: Int, actions: ^^[SemaRegistrationImportAction]) {
+    loop action in actions.move() {
+        if action == {
+            .Binding(import_index, binding, reexport) -> {
+                if reexport == .Val(exp) {
+                    graph.modules[module_index_value].exports.push(exp)
+                }
+                sema_registration_push_import_binding(^graph, module_index_value, import_index, ^^binding)
+            }
+            .CoreSubmodule(import_index, source_text, submodule, original, local, span, visibility, submodule_index) -> {
+                submodule_identity: module_intern(^graph.module_table, submodule)
+                module_symbol: Symbol{id: symbol_mint(^graph.symbols, SymbolKind.Import, source_text, submodule, local), kind: SymbolKind.Import, name: local.copy(), module_identity: submodule_identity, owner: None, span: span, ty: None, visibility: visibility}
+                sema_registration_push_import_binding(^graph, module_index_value, import_index, SemaRegistrationImportBinding{original: original, local: local, symbol: module_symbol, declaration_position: None, target_module_identity: submodule_identity, target_module_index: submodule_index, visibility: visibility})
+            }
+            .CoreLeaf(import_index, leaf_text, original, local, leaf_identity, target_index, span, visibility) -> {
+                leaf_symbol: Symbol{id: symbol_mint(^graph.symbols, SymbolKind.Foreign, leaf_text, "", original), kind: SymbolKind.Foreign, name: local.copy(), module_identity: leaf_identity, owner: None, span: span, ty: None, visibility: visibility}
+                sema_registration_push_import_binding(^graph, module_index_value, import_index, SemaRegistrationImportBinding{original: original, local: local, symbol: leaf_symbol, declaration_position: None, target_module_identity: leaf_identity, target_module_index: Val(target_index), visibility: visibility})
+            }
+            .Diagnostic(diagnostic) -> {
+                sema_registration_push_graph_diagnostic(^graph, module_index_value, diagnostic)
+            }
+            .NamespaceCollisions(import_count) -> {
+                sema_registration_namespace_collisions(^graph, module_index_value, import_count)
+            }
+        }
+    }
+}
+
+priv sema_registration_populate_all_imports: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, threads: CompilerThreads) Err! {
+    ^weights: [Int]{}
+    ^work: 0
+    loop mod_idx in 0..<graph.modules.len() {
+        ^weight: 1
+        loop imp in graph.modules[mod_idx].imports {
+            if imp.declaration.kind == .Unqualified(_, _, items, _, _) {
+                weight += items.len()
+            } else {
+                weight += 1
+            }
+        }
+        weights.push(weight)
+        work += weight
+    }
+    workers: compiler_threads_admit(threads, weights.len(), work, SEMA_REGISTRATION_IMPORT_MIN_WORK_PER_THREAD, 0, 0)
+    if workers <= 1 {
+        ^import_module_indices: [Int]{}
+        loop mod_idx in 0..<graph.modules.len() {
+            sema_registration_populate_imports(^type_delta, ^graph, mod_idx, ^import_module_indices)
+            sema_inline_modules_check_imports(^graph, mod_idx)
+        }
+        return
+    }
+    ^parts: sema_registration_plan_imports_parts(graph, compiler_threads_partition(weights, workers), 0)!
+    parts.reverse()
+    ^mod_idx: 0
+    loop parts.len() > 0 {
+        ^part: parts.pop() ?? break
+        part.reverse()
+        loop part.len() > 0 {
+            actions: part.pop() ?? break
+            sema_registration_apply_import_plan(^graph, mod_idx, ^^actions)
+            sema_inline_modules_check_imports(^graph, mod_idx)
+            mod_idx += 1
+        }
+    }
+}
+
+priv SEMA_REGISTRATION_TEMPLATE_IMPORT_MIN_MODULES_PER_THREAD: 16
+
+priv sema_registration_imported_templates_range: fn(ast_names: NameTable, prepared_inputs: [SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], generic_module_index: SemaGenericModuleIndex, table: ModuleTable, from: Int, to: Int) -> [[SemaGenericModuleImport]] {
+    [loop index in from..<to { sema_generic_modules_imported(ast_names, prepared_inputs, edges, generic_module_index, prepared_inputs[index].module_identity, table) }]
+}
+
+priv sema_registration_imported_templates_parts: fn(ast_names: NameTable, prepared_inputs: [SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], generic_module_index: SemaGenericModuleIndex, table: ModuleTable, bounds: [Int], at: Int) -> [[[SemaGenericModuleImport]]] Err! {
+    ^done: [[[SemaGenericModuleImport]]]{}
+    if at + 1 >= bounds.len() { return done }
+    from: bounds[at]
+    to: bounds[at + 1]
+    if at + 2 == bounds.len() {
+        done.push(sema_registration_imported_templates_range(ast_names, prepared_inputs, edges, generic_module_index, table, from, to))
+        return done
+    }
+    sema_reg_tpl_imports_group: #Task(.Group) {
+        head: #Task sema_registration_imported_templates_range(ast_names, prepared_inputs, edges, generic_module_index, table, from, to)
+        rest: sema_registration_imported_templates_parts(ast_names, prepared_inputs, edges, generic_module_index, table, bounds, at + 1)!
+        done.push(compiler_threads_joined(head))
+        loop part in rest.move() { done.push(part) }
+    }
+    done
+}
+
+priv sema_registration_collect_imported_templates: fn(ast_names: NameTable, prepared_inputs: [SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], generic_module_index: SemaGenericModuleIndex, table: ModuleTable, threads: CompilerThreads) -> [[SemaGenericModuleImport]] Err! {
+    count: prepared_inputs.len()
+    workers: compiler_threads_admit(threads, count, count, SEMA_REGISTRATION_TEMPLATE_IMPORT_MIN_MODULES_PER_THREAD, 0, 0)
+    if workers <= 1 {
+        return [loop index in 0..<count { sema_generic_modules_imported(ast_names, prepared_inputs, edges, generic_module_index, prepared_inputs[index].module_identity, table) }]
+    }
+    ^weights: [Int]{}
+    loop _ in 0..<count { weights.push(1) }
+    ^parts: sema_registration_imported_templates_parts(ast_names, prepared_inputs, edges, generic_module_index, table, compiler_threads_partition(weights, workers), 0)!
+    ^out: [[SemaGenericModuleImport]]{}
+    parts.reverse()
+    loop parts.len() > 0 {
+        ^part: parts.pop() ?? break
+        part.reverse()
+        loop part.len() > 0 {
+            entry: part.pop() ?? break
+            out.push(entry)
+        }
+    }
+    out
+}
+
+priv sema_registration_trace_begin: fn(trace_sink: CompilerTraceSink?, name: String) {
+    if trace_sink == .Val(sink) { sink.begin(name, "", -1, -1) }
+}
+
+priv sema_registration_trace_end: fn(trace_sink: CompilerTraceSink?, name: String, items: Int) {
+    if trace_sink == .Val(sink) { sink.end(name, items) }
+}
+
 // The id of each file or module import's binding of the module at
 // `module_index`. A module that re-exports one
 // (sema_registration_resolve_export) may be read before its own imports
@@ -6550,7 +6944,7 @@ sema_registration_prepare_graph: fn(inputs: ^^[SemaRegistrationModuleInput], edg
     sema_registration_prepare_graph_with_hooks(inputs, edges, package_identity, entry_module_identity, canonical_effect_module_identity, module_table, foreign_providers, target_machine, build_facts, counting, threads, no_hooks, ^no_cache, compilation_names: compilation_names, attach_derives: false, capture_derives: capture_derives, core_marker_laws: core_marker_laws)!
 }
 
-sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], package_identity: String, entry_module_identity: ModuleID, canonical_effect_module_identity: ModuleID, module_table: ^^ModuleTable, foreign_providers: [SemaForeignProviderInput], target_machine: TargetMachine, build_facts: SemaBuildFacts, counting: Bool, threads: CompilerThreads, derive_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, compilation_names: ^^NameTable, attach_derives: Bool{true}, capture_derives: Bool{false}, core_marker_laws: Bool{false}) -> SemaRegistrationGraph Err! {
+sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], package_identity: String, entry_module_identity: ModuleID, canonical_effect_module_identity: ModuleID, module_table: ^^ModuleTable, foreign_providers: [SemaForeignProviderInput], target_machine: TargetMachine, build_facts: SemaBuildFacts, counting: Bool, threads: CompilerThreads, derive_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, compilation_names: ^^NameTable, attach_derives: Bool{true}, capture_derives: Bool{false}, core_marker_laws: Bool{false}, trace_sink: CompilerTraceSink?{None}) -> SemaRegistrationGraph Err! {
     ^graph_interner: interner()
     ^prep_delta: [InternerDelta]{}
     ^ast_names: compilation_names.move()
@@ -6563,6 +6957,7 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
     // source module and takes no catalog families.
     ^prepared_inputs: inputs.move()
     ^table: module_table.move()
+    sema_registration_trace_begin(trace_sink, "register.pre_ast")
     sema_registration_retain_original_error_module(^prepared_inputs, ^table, ^diagnostics)
     sema_core_derives_attach(^prepared_inputs, table, derive_hooks, ^core_cache, attach_derives, capture_derives)
     units_names: SEMA_UNITS_CATALOG_NAMES
@@ -6606,10 +7001,7 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
     // Imported templates are read off every input in place first: the loop
     // below consumes the inputs, and a template module may precede its
     // importer.
-    ^imported_templates: [[SemaGenericModuleImport]]{}
-    loop index in 0..<prepared_inputs.len() {
-        imported_templates.push(sema_generic_modules_imported(ast_names, prepared_inputs, edges, generic_module_index, prepared_inputs[index].module_identity, table))
-    }
+    ^imported_templates: sema_registration_collect_imported_templates(ast_names, prepared_inputs, edges, generic_module_index, table, threads)!
     // Each dependency's row of `build_facts.package_settings`, by a
     // pass-local id of its package identity (-1 at id 0, the empty identity,
     // and for every package without a row).
@@ -6667,15 +7059,25 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
         symbols.module_identity = input.module_identity.copy()
         jobs.push(SemaRegistrationPrepareJob{input: input.move(), module_text: input_text, symbols: symbols.move(), templates: templates.move(), settings: settings, codecs: module_codecs.move(), decode_shape: decode_shape})
     }
+    sema_registration_trace_end(trace_sink, "register.pre_ast", jobs.len())
+    sema_registration_trace_begin(trace_sink, "register.prepare_rows")
     ^prepared: sema_registration_prepare_rows(graph_interner, ^ast_names, jobs, threads)!
+    sema_registration_trace_end(trace_sink, "register.prepare_rows", prepared.len())
+    sema_registration_trace_begin(trace_sink, "register.delta_merge")
     graph_interner.names = ast_names.move()
     // Each prepared row moves out (front to back) into its module row, after
-    // its diagnostics, as one module after another reported them.
+    // its diagnostics, as one module after another reported them. Interner
+    // deltas merge serially in exact module order; non-identity type remaps
+    // then run in parallel across compiler threads and return to exact slots.
     prepared.reverse()
     job_settings.reverse()
     // Each prepared module's range, then the builtin range. A duplicate
     // keeps no range: its keys are its first row's, which the graph holds.
     ^symbol_ranges: [SymbolKeys]{}
+    ^module_slots: [SemaRegistrationModule?]{}
+    ^remap_jobs: [SemaRegistrationRemapJob]{}
+    ^remap_weights: [Int]{}
+    ^remap_work: 0
     loop prepared.len() > 0 {
         row: prepared.pop() ?? break
         loop diagnostic in row.diagnostics { diagnostics.push(diagnostic) }
@@ -6688,20 +7090,73 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
                 diagnostics.push(sema_defined_twice_optional(module_text(table, module_row.module_identity), "module identities must be unique in one declaration graph", None))
             }
             else -> {
+                slot_idx: module_slots.len()
+                module_rows[identity] = slot_idx
+                symbol_ranges.push(row.symbols.move())
+                ^pending_remap: InternerRemap?{None}
                 if row.type_delta == .Val(d) {
                     ^mut_d: d
                     if delta_has_rows(mut_d) {
                         remap: interner_merge_delta(^graph_interner, ^mut_d)
-                        sema_registration_module_remap_types(^module_row, remap)
+                        if remap.types.len() > 0 && !interner_remap_types_is_identity(remap) {
+                            pending_remap = Val(remap)
+                        }
                     }
                 }
-                module_rows[identity] = modules.len()
-                modules.push(module_row)
-                symbol_ranges.push(row.symbols.move())
+                if pending_remap == .Val(remap) {
+                    w: sema_registration_remap_weight(module_row)
+                    remap_weights.push(w)
+                    remap_work += w
+                    remap_jobs.push(SemaRegistrationRemapJob{slot: slot_idx, module_row: module_row.move(), remap: remap})
+                    module_slots.push(None)
+                } else {
+                    module_slots.push(Val(module_row.move()))
+                }
             }
         }
     }
+    if remap_jobs.len() > 0 {
+        remap_workers: compiler_threads_admit(threads, remap_jobs.len(), remap_work, SEMA_REGISTRATION_REMAP_MIN_WORK_PER_THREAD, 0, 0)
+        if remap_workers <= 1 {
+            loop remap_jobs.len() > 0 {
+                job: remap_jobs.pop() ?? break
+                ^row: job.module_row.move()
+                sema_registration_module_remap_types(^row, job.remap)
+                module_slots[job.slot] = Val(row.move())
+            }
+        } else {
+            ^remap_loads: [Int]{}
+            loop _ in 0..<remap_workers { remap_loads.push(0) }
+            ^remap_owners: [Int]{}
+            loop _ in 0..<remap_weights.len() { remap_owners.push(0) }
+            loop pos in compiler_threads_heaviest_first(remap_weights) {
+                ^least: 0
+                loop w in 1..<remap_workers {
+                    if remap_loads[w] < remap_loads[least] { least = w }
+                }
+                remap_owners[pos] = least
+                remap_loads[least] = remap_loads[least] + remap_weights[pos]
+            }
+            ^remap_parts: [[SemaRegistrationRemapJob]]{}
+            loop _ in 0..<remap_workers { remap_parts.push([SemaRegistrationRemapJob]{}) }
+            remap_jobs.reverse()
+            ^pos: 0
+            loop remap_jobs.len() > 0 {
+                job: remap_jobs.pop() ?? break
+                remap_parts[remap_owners[pos]].push(^^job)
+                pos += 1
+            }
+            sema_registration_remap_workers(^remap_parts, ^module_slots)!
+        }
+    }
+    module_slots.reverse()
+    loop module_slots.len() > 0 {
+        slot: module_slots.pop() ?? break
+        modules.push(compiler_threads_slot_taken(slot))
+    }
     symbol_ranges.push(builtin)
+    sema_registration_trace_end(trace_sink, "register.delta_merge", modules.len())
+    sema_registration_trace_begin(trace_sink, "register.index_markers")
     if package_identity == "" || module_is_none(entry_module_identity) {
         diagnostics.push(sema_error_optional("E0003", None, "the declaration graph is missing its package or entry identity", "cross-module lookup must use one exact graph identity", "provide the loader's canonical package and entry module identities"))
     }
@@ -6777,6 +7232,7 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
     } else {
         graph.internal_problem = Val("the canonical Prelude marker registry is unavailable")
         graph.complete = false
+        sema_registration_trace_end(trace_sink, "register.index_markers", graph.modules.len())
         return graph
     }
     sema_registration_attach_namespace_impls(^type_delta, ^graph)
@@ -6802,6 +7258,8 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
             }
         }
     }
+    sema_registration_trace_end(trace_sink, "register.index_markers", graph.modules.len())
+    sema_registration_trace_begin(trace_sink, "register.imports")
 
     // Per-module packed span sets (`sema_registration_span_key`), avoiding
     // string formatting and hashing across every import edge.
@@ -6955,15 +7413,11 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
         sema_registration_mint_module_imports(^graph, module_index_value)
         module_index_value += 1
     }
-    ^import_module_indices: [Int]{}
-    module_index_value = 0
-    loop module_index_value < graph.modules.len() {
-        sema_registration_populate_imports(^type_delta, ^graph, module_index_value, ^import_module_indices)
-        sema_inline_modules_check_imports(^graph, module_index_value)
-        module_index_value += 1
-    }
+    sema_registration_populate_all_imports(^type_delta, ^graph, threads)!
     sema_registration_flush_delta(^graph, ^type_delta)
     sema_registration_index_package_reach(^graph)
+    sema_registration_trace_end(trace_sink, "register.imports", graph.modules.len())
+    sema_registration_trace_begin(trace_sink, "register.qualify")
     graph = sema_comptime_use_check(^type_delta, graph, threads)!
     if type_delta.len() > 0 { ^_: type_delta.pop() }
     graph = sema_registration_canonicalize_qualified_types(^type_delta, graph, threads)!
@@ -6997,6 +7451,8 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
         }
         if removed { sema_registration_move_item_rows(^graph.modules[erased_index], moved) }
     }
+    sema_registration_trace_end(trace_sink, "register.qualify", graph.modules.len())
+    sema_registration_trace_begin(trace_sink, "register.user_templates")
     // User derives and declared marker
     // bodies expand over the complete graph's reflection and register their
     // generated items before any body is checked.
@@ -7005,12 +7461,14 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
     loop row_index in 0..<graph.modules.len() {
         items_before += graph.modules[row_index].program.items.len()
     }
-    sema_registration_expand_user_templates(^type_delta, ^graph)
+    sema_registration_expand_user_templates(^type_delta, ^graph, threads: threads)!
     sema_registration_flush_delta(^graph, ^type_delta)
     ^items_after: 0
     loop row_index in 0..<graph.modules.len() {
         items_after += graph.modules[row_index].program.items.len()
     }
+    sema_registration_trace_end(trace_sink, "register.user_templates", graph.modules.len())
+    sema_registration_trace_begin(trace_sink, "register.post_index")
     sema_registration_bind_namespaces(^graph, own_symbols, items_after != items_before, threads)!
     sema_registration_index_callables(^graph)
     sema_registration_index_impl_traits(^type_delta, ^graph, threads)!
@@ -7049,6 +7507,7 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
     sema_registration_seed_interner(^graph)
     sema_registration_index_nominal_views(^type_delta, ^graph)
     sema_registration_flush_delta(^graph, ^type_delta)
+    sema_registration_trace_end(trace_sink, "register.post_index", graph.modules.len())
     graph
 }
 

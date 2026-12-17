@@ -42,6 +42,7 @@ use {
         SwitchArm,
         SymbolID,
         SymbolKind,
+        TAppliedRuleCatalog,
         TComptimeEnumArg,
         TComptimeField,
         TComptimeValue,
@@ -209,6 +210,9 @@ use {
         ast_view_owned,
         core_module_export,
         module_text,
+        name_find,
+        name_intern,
+        name_table_sized,
         symbol_table_key,
         type_is_none,
         type_name,
@@ -1136,32 +1140,115 @@ sema_rule_collect_target_wires: fn(value: TComptimeValue, out: ^[String: [String
     }
 }
 
-// Appends on-demand `FunctionInfo` records for the unique `CallTargetRef`
-// targets referenced in a call-site rule batch into parallel `out_wires` and
-// `out_values` lists so callers can merge `type_delta` and remap in place.
-sema_rule_target_functions: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, prepared: [SemaComptimePreparedLocal], out_wires: ^[String], out_values: ^[TComptimeValue]) {
+// Reusable per-flush cache for `sema_rule_target_functions_cached` and
+// `sema_rule_target_types_cached`: indexes modules by name and nominals by
+// both `identity_key` and `module_name.name` in O(1), deduplicates wires and
+// type identities via `NameTable`, and builds `SemaComptimeReflectionTypeInfoCache`
+// (whole-graph layout engine) at most once per flush.
+SemaRuleTargetCache: struct {
+    catalog: [TAppliedRuleCatalog]{[TAppliedRuleCatalog]{}},
+    type_info_cache: [SemaComptimeReflectionTypeInfoCache]{[SemaComptimeReflectionTypeInfoCache]{}},
+    type_info_builds: Int{0},
+    modules_indexed: Bool{false},
+    module_by_name: [String: [Int]]{[String: [Int]]{}},
+    nominals_indexed: Bool{false},
+    nominal_by_key: [String: Int]{[String: Int]{}},
+    seen_wires: NameTable{name_table_sized(16)},
+    seen_identities: NameTable{name_table_sized(32)},
+    marker_registries: [SemaScopeMembersMarkerRegistry?]{[SemaScopeMembersMarkerRegistry?]{}},
+}
+
+sema_rule_target_cache_new: fn() -> SemaRuleTargetCache {
+    SemaRuleTargetCache{}
+}
+
+priv sema_rule_target_cache_ensure_catalog: fn(cache: ^SemaRuleTargetCache) {
+    if cache.catalog.len() == 0 {
+        cache.catalog.push(sema_user_template_catalog())
+    }
+}
+
+priv sema_rule_target_cache_ensure_modules: fn(graph: SemaRegistrationGraph, cache: ^SemaRuleTargetCache) {
+    if cache.modules_indexed { return }
+    cache.modules_indexed = true
+    loop mod_idx in 0..<graph.modules.len() {
+        mname: graph.modules[mod_idx].module_name
+        if cache.module_by_name.get(mname) == .Val(existing) {
+            ^updated: existing.copy()
+            updated.push(mod_idx)
+            cache.module_by_name["{mname}"] = updated.move()
+        } else {
+            cache.module_by_name["{mname}"] = [Int]{mod_idx}
+        }
+        cache.marker_registries.push(None)
+    }
+}
+
+priv sema_rule_target_cache_ensure_nominals: fn(graph: SemaRegistrationGraph, cache: ^SemaRuleTargetCache) {
+    if cache.nominals_indexed { return }
+    cache.nominals_indexed = true
+    loop mod_idx in 0..<graph.modules.len() {
+        mod_name: graph.modules[mod_idx].module_name
+        nom_count: graph.modules[mod_idx].nominals.len()
+        loop ni in 0..<nom_count {
+            packed: (mod_idx << 32) | ni
+            ik: graph.modules[mod_idx].nominals[ni].identity_key
+            if ik != "" && !cache.nominal_by_key.has_key(ik) {
+                cache.nominal_by_key["{ik}"] = packed
+            }
+            mn: "{mod_name}.{graph.modules[mod_idx].nominals[ni].symbol.name}"
+            if !cache.nominal_by_key.has_key(mn) {
+                cache.nominal_by_key[mn.move()] = packed
+            }
+        }
+    }
+}
+
+priv sema_rule_target_cache_ensure_type_info: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, cache: ^SemaRuleTargetCache) {
+    if cache.type_info_cache.len() == 0 {
+        cache.type_info_cache.push(sema_comptime_reflection_type_info_cache(^type_delta, graph))
+        cache.type_info_builds += 1
+    }
+}
+
+// Appends on-demand `FunctionInfo` records for unique `CallTargetRef` targets
+// using a shared per-flush `SemaRuleTargetCache`.
+sema_rule_target_functions_cached: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, prepared: [SemaComptimePreparedLocal], cache: ^SemaRuleTargetCache, out_wires: ^[String], out_values: ^[TComptimeValue]) {
     ^wires: [String: [String]]{}
     loop local in prepared {
         if local.name != SEMA_CALL_RULE_EXPRS_LOCAL { skip }
         sema_rule_collect_target_wires(local.value, ^wires)
     }
     if wires.len() == 0 { return }
-    catalog: sema_user_template_catalog()
+    ^has_new: false
     loop (wire, pair) in wires {
-        if pair.len() != 2 || out_wires.contains(wire) { skip }
+        if pair.len() == 2 && name_find(cache.seen_wires, wire) == None {
+            has_new = true
+            break
+        }
+    }
+    if !has_new { return }
+    sema_rule_target_cache_ensure_catalog(^cache)
+    sema_rule_target_cache_ensure_modules(graph, ^cache)
+    catalog: cache.catalog[0].copy()
+    loop (wire, pair) in wires {
+        if pair.len() != 2 || name_find(cache.seen_wires, wire) != None { skip }
         mod_name: pair[0]
         canonical: pair[1]
+        mod_indices: cache.module_by_name.get(mod_name) ?? skip
         dot: canonical.partition(".")
-        loop mod_idx in 0..<graph.modules.len() {
+        ^matched_wire: false
+        loop mod_idx in mod_indices {
+            if matched_wire { break }
             mod_row: graph.modules[mod_idx]
-            if mod_row.module_name != mod_name { skip }
-            ^registry: SemaScopeMembersMarkerRegistry?{None}
             if dot.sep == "" {
                 loop func_row in mod_row.functions {
                     if sema_graph_name_text(graph, func_row.declaration.name) != canonical { skip }
-                    markers: sema_comptime_reflection_written_markers(graph, ^type_delta, mod_row.module_identity, mod_row.program, catalog, func_row.declaration.markers, ^registry) ?? [TComptimeValue]{}
+                    markers: sema_comptime_reflection_written_markers(graph, ^type_delta, mod_row.module_identity, mod_row.program, catalog, func_row.declaration.markers, ^cache.marker_registries[mod_idx]) ?? [TComptimeValue]{}
+                    ^_: name_intern(^cache.seen_wires, wire)
                     out_wires.push("{wire}")
                     out_values.push(sema_comptime_reflection_function_info(graph, ^type_delta, mod_idx, func_row.declaration, "{mod_row.module_name}", "{wire}", "{mod_row.package_identity}", mod_row, markers, [SemaInferenceBinding]{}))
+                    matched_wire = true
                     break
                 }
             } else {
@@ -1171,48 +1258,109 @@ sema_rule_target_functions: fn(type_delta: ^[InternerDelta], graph: SemaRegistra
                     if nominal.symbol.name != owner_name { skip }
                     loop method in nominal.methods {
                         if sema_graph_name_text(graph, method.declaration.name) != method_name { skip }
-                        markers: sema_comptime_reflection_written_markers(graph, ^type_delta, mod_row.module_identity, mod_row.program, catalog, method.declaration.markers, ^registry) ?? [TComptimeValue]{}
+                        markers: sema_comptime_reflection_written_markers(graph, ^type_delta, mod_row.module_identity, mod_row.program, catalog, method.declaration.markers, ^cache.marker_registries[mod_idx]) ?? [TComptimeValue]{}
+                        ^_: name_intern(^cache.seen_wires, wire)
                         out_wires.push("{wire}")
                         out_values.push(sema_comptime_reflection_function_info(graph, ^type_delta, mod_idx, method.declaration, "{mod_row.module_name}", "{wire}", "{mod_row.package_identity}", mod_row, markers, [SemaInferenceBinding]{}))
+                        matched_wire = true
                         break
                     }
                     break
                 }
             }
-            break
         }
     }
+}
+
+// Appends on-demand `FunctionInfo` records for the unique `CallTargetRef`
+// targets referenced in a call-site rule batch into parallel `out_wires` and
+// `out_values` lists so callers can merge `type_delta` and remap in place.
+sema_rule_target_functions: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, prepared: [SemaComptimePreparedLocal], out_wires: ^[String], out_values: ^[TComptimeValue]) {
+    ^cache: sema_rule_target_cache_new()
+    loop existing in out_wires { ^_: name_intern(^cache.seen_wires, existing) }
+    sema_rule_target_functions_cached(^type_delta, graph, prepared, ^cache, ^out_wires, ^out_values)
 }
 
 // Walks `TComptimeValue` structures from a call-site rule batch's prepared
 // columns, collecting unique nominal `Type.identity` strings referenced
 // anywhere inside `Type` values (including nested `generic_bindings` and
 // `signature` types).
-sema_rule_collect_type_identities: fn(value: TComptimeValue, out: ^[String]) {
+priv sema_rule_collect_type_identities_seen: fn(value: TComptimeValue, seen: ^NameTable, out: ^[String]) {
     if value == .Struct(st_name, fields) {
         if st_name == "Type" {
             loop field in fields {
                 if field.name == "identity" && field.value == .String(text) {
-                    if text != "" && text != "_" && !out.contains(text) {
+                    if text != "" && text != "_" && name_find(seen, text) == None {
+                        ^_: name_intern(^seen, text)
                         out.push("{text}")
                     }
                 } else if field.name == "generic_bindings" || field.name == "signature" {
-                    sema_rule_collect_type_identities(field.value, ^out)
+                    sema_rule_collect_type_identities_seen(field.value, ^seen, ^out)
                 }
             }
             return
         }
         loop field in fields {
-            sema_rule_collect_type_identities(field.value, ^out)
+            sema_rule_collect_type_identities_seen(field.value, ^seen, ^out)
         }
         return
     }
     if value == .Present(inner) {
-        sema_rule_collect_type_identities(inner, ^out)
+        sema_rule_collect_type_identities_seen(inner, ^seen, ^out)
         return
     }
     if value == .List(items) {
-        loop item in items { sema_rule_collect_type_identities(item, ^out) }
+        loop item in items { sema_rule_collect_type_identities_seen(item, ^seen, ^out) }
+    }
+}
+
+sema_rule_collect_type_identities: fn(value: TComptimeValue, out: ^[String]) {
+    ^seen: name_table_sized(out.len() + 16)
+    loop existing in out { ^_: name_intern(^seen, existing) }
+    sema_rule_collect_type_identities_seen(value, ^seen, ^out)
+}
+
+// Appends on-demand `TypeInfo` records for unique nominal `Type` identities
+// using a shared per-flush `SemaRuleTargetCache`.
+sema_rule_target_types_cached: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, prepared: [SemaComptimePreparedLocal], cache: ^SemaRuleTargetCache, out_identities: ^[String], out_values: ^[TComptimeValue]) {
+    ^identities: [String]{}
+    ^collected_seen: name_table_sized(32)
+    loop local in prepared {
+        if local.name == SEMA_CALL_RULE_TYPES_LOCAL || local.name == SEMA_CALL_RULE_EXPRS_LOCAL || local.name == SEMA_CALL_RULE_FUNCTIONS_LOCAL || local.function_source != None {
+            sema_rule_collect_type_identities_seen(local.value, ^collected_seen, ^identities)
+        }
+    }
+    if identities.len() == 0 { return }
+    ^has_new: false
+    loop id in identities {
+        if name_find(cache.seen_identities, id) == None {
+            has_new = true
+            break
+        }
+    }
+    if !has_new { return }
+    sema_rule_target_cache_ensure_catalog(^cache)
+    sema_rule_target_cache_ensure_nominals(graph, ^cache)
+    sema_rule_target_cache_ensure_type_info(^type_delta, graph, ^cache)
+    catalog: cache.catalog[0].copy()
+    ^cursor: 0
+    loop cursor < identities.len() {
+        identity: "{identities[cursor]}"
+        cursor += 1
+        if name_find(cache.seen_identities, identity) != None { skip }
+        // Strip any `<...>` specialization suffix when matching the declaring nominal.
+        part: identity.partition("<")
+        head: if part.sep != "" { part.head.move() } else { "{identity}" }
+        packed: cache.nominal_by_key.get(head) ?? skip
+        mod_idx: packed >> 32
+        nom_row: packed & 0xffffffff
+        resolved: sema_comptime_reflection_type_info_cached(graph, ^type_delta, graph.modules[mod_idx].module_identity, graph.modules[mod_idx].nominals[nom_row].symbol.name, catalog, [TypeID]{}, ^cache.type_info_cache[0])
+        if resolved == .Val(info) {
+            ^_: name_intern(^cache.seen_identities, identity)
+            out_identities.push(identity)
+            sema_rule_collect_type_identities_seen(info, ^collected_seen, ^identities)
+            out_values.push(info)
+        }
     }
 }
 
@@ -1220,39 +1368,9 @@ sema_rule_collect_type_identities: fn(value: TComptimeValue, out: ^[String]) {
 // referenced in a call-site rule batch into parallel `out_identities` and
 // `out_values` lists so callers can merge `type_delta` and remap in place.
 sema_rule_target_types: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, prepared: [SemaComptimePreparedLocal], out_identities: ^[String], out_values: ^[TComptimeValue]) {
-    ^identities: [String]{}
-    loop local in prepared {
-        if local.name == SEMA_CALL_RULE_TYPES_LOCAL || local.name == SEMA_CALL_RULE_EXPRS_LOCAL || local.name == SEMA_CALL_RULE_FUNCTIONS_LOCAL || local.function_source != None {
-            sema_rule_collect_type_identities(local.value, ^identities)
-        }
-    }
-    if identities.len() == 0 { return }
-    catalog: sema_user_template_catalog()
-    ^cache: sema_comptime_reflection_type_info_cache(^type_delta, graph)
-    ^cursor: 0
-    loop cursor < identities.len() {
-        identity: "{identities[cursor]}"
-        cursor += 1
-        if out_identities.contains(identity) { skip }
-        // Strip any `<...>` specialization suffix when matching the declaring nominal.
-        part: identity.partition("<")
-        head: if part.sep != "" { part.head.move() } else { "{identity}" }
-        ^resolved: TComptimeValue?{None}
-        loop mod_idx in 0..<graph.modules.len() {
-            mod_row: graph.modules[mod_idx]
-            loop nominal in mod_row.nominals {
-                if nominal.identity_key != head && "{mod_row.module_name}.{nominal.symbol.name}" != head { skip }
-                resolved = sema_comptime_reflection_type_info_cached(graph, ^type_delta, mod_row.module_identity, nominal.symbol.name, catalog, [TypeID]{}, ^cache)
-                break
-            }
-            if resolved != None { break }
-        }
-        if resolved == .Val(info) {
-            out_identities.push(identity)
-            sema_rule_collect_type_identities(info, ^identities)
-            out_values.push(info)
-        }
-    }
+    ^cache: sema_rule_target_cache_new()
+    loop existing in out_identities { ^_: name_intern(^cache.seen_identities, existing) }
+    sema_rule_target_types_cached(^type_delta, graph, prepared, ^cache, ^out_identities, ^out_values)
 }
 
 // The text of a String literal with no hole; None for one with a hole.
@@ -1984,4 +2102,18 @@ sema_rule_unwrap_lowering_wrapper: fn(tables: ASTTables, own: ASTTables, express
     }
     if sema_scope_is_lowering_splice_root(splice_roots, callee) { return callee }
     expression
+}
+
+#Test("Rule target type identity collection deduplicates in first-seen order") {
+    t_a: TComptimeValue.Struct{type_name: "Type", fields: [TComptimeField]{TComptimeField{name: "identity", value: TComptimeValue.String{value: "pkg:mod.Alpha"}}}}
+    t_b: TComptimeValue.Struct{type_name: "Type", fields: [TComptimeField]{TComptimeField{name: "identity", value: TComptimeValue.String{value: "pkg:mod.Beta"}}}}
+    t_dup: TComptimeValue.Struct{type_name: "Type", fields: [TComptimeField]{TComptimeField{name: "identity", value: TComptimeValue.String{value: "pkg:mod.Alpha"}}}}
+    nested: TComptimeValue.List{values: [TComptimeValue]{t_a, TComptimeValue.Present{value: t_b}, t_dup}}
+    ^out: [String]{}
+    sema_rule_collect_type_identities(nested, ^out)
+    assert_eq(out, [String]{"pkg:mod.Alpha", "pkg:mod.Beta"})
+    cache: sema_rule_target_cache_new()
+    assert_eq(cache.type_info_builds, 0)
+    assert(!cache.modules_indexed)
+    assert(!cache.nominals_indexed)
 }

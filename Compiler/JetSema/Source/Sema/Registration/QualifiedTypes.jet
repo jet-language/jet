@@ -22,11 +22,13 @@ use jet_foundation.[
     compiler_threads_heaviest_first,
     compiler_threads_slot_taken,
     module_is_core,
-    module_text,
     name_column,
     name_column_get,
     name_column_set,
     name_column_table,
+    name_find,
+    name_intern,
+    name_table_sized,
     type_identity_equal,
     TypeID,
     Interner,
@@ -89,22 +91,14 @@ sema_registration_canonicalize_qualified_types: fn(type_delta: ^[InternerDelta],
 }
 
 priv sema_registration_bind_definition_generic_modules: fn(graph: ^SemaRegistrationGraph) {
-    ^def_names: [String]{}
-    ^def_ids: [ModuleID]{}
-    loop m in graph.modules {
-        def_names.push(module_text(graph.module_table, m.module_identity))
-        def_ids.push(m.module_identity)
-    }
     loop mi in 0..<graph.modules.len() {
         loop fi in 0..<graph.modules[mi].functions.len() {
             def_mod: graph.modules[mi].functions[fi].declaration.definition_module
             if def_mod == "" || graph.modules[mi].functions[fi].generic_params.len() == 0 { skip }
-            loop di in 0..<def_names.len() {
-                if def_names[di] == def_mod {
-                    loop gi in 0..<graph.modules[mi].functions[fi].generic_params.len() {
-                        graph.modules[mi].functions[fi].generic_params[gi].module_identity = def_ids[di]
-                    }
-                    break
+            if sema_registration_module_index_text(graph, def_mod) == .Val(di) {
+                def_id: graph.modules[di].module_identity
+                loop gi in 0..<graph.modules[mi].functions[fi].generic_params.len() {
+                    graph.modules[mi].functions[fi].generic_params[gi].module_identity = def_id
                 }
             }
         }
@@ -112,12 +106,10 @@ priv sema_registration_bind_definition_generic_modules: fn(graph: ^SemaRegistrat
             loop fi in 0..<graph.modules[mi].nominals[ni].methods.len() {
                 def_mod: graph.modules[mi].nominals[ni].methods[fi].declaration.definition_module
                 if def_mod == "" || graph.modules[mi].nominals[ni].methods[fi].generic_params.len() == 0 { skip }
-                loop di in 0..<def_names.len() {
-                    if def_names[di] == def_mod {
-                        loop gi in 0..<graph.modules[mi].nominals[ni].methods[fi].generic_params.len() {
-                            graph.modules[mi].nominals[ni].methods[fi].generic_params[gi].module_identity = def_ids[di]
-                        }
-                        break
+                if sema_registration_module_index_text(graph, def_mod) == .Val(di) {
+                    def_id: graph.modules[di].module_identity
+                    loop gi in 0..<graph.modules[mi].nominals[ni].methods[fi].generic_params.len() {
+                        graph.modules[mi].nominals[ni].methods[fi].generic_params[gi].module_identity = def_id
                     }
                 }
             }
@@ -127,7 +119,7 @@ priv sema_registration_bind_definition_generic_modules: fn(graph: ^SemaRegistrat
 
 // A program with less source per admitted thread finds its keys and types on
 // the calling thread.
-SEMA_QUALIFIED_MIN_BYTES_PER_THREAD: 65536
+SEMA_QUALIFIED_MIN_BYTES_PER_THREAD: 16384
 
 // What a module's qualified scan reads besides the graph: every graph
 // module's keys.
@@ -170,66 +162,89 @@ sema_registration_qualified_take: fn(slot: ^^SemaGraphScanFound?) -> SemaQualifi
 // its import bindings' symbol types, an import binding being a copy of its
 // declaring module's symbol, written in that module's names.
 sema_registration_qualified_types: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, jobs: SemaQualifiedJobs) -> [TypeID] {
+    sema_registration_qualified_types_for(^type_delta, graph, graph.modules[module_index], module_index, jobs)
+}
+
+priv sema_registration_qualified_types_for: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, mod_row: SemaRegistrationModule, module_index: Int, jobs: SemaQualifiedJobs) -> [TypeID] {
     ^slots: [TypeID]{}
-    sema_registration_qualified_function_types(graph, ^type_delta, graph.modules[module_index].functions, jobs, module_index, ^slots)
-    loop nominal in graph.modules[module_index].nominals {
+    sema_registration_qualified_function_types(graph, ^type_delta, mod_row.functions, jobs, module_index, ^slots)
+    loop nominal in mod_row.nominals {
         sema_registration_qualified_function_types(graph, ^type_delta, nominal.methods, jobs, module_index, ^slots)
     }
-    loop implementation in graph.modules[module_index].impls {
+    loop implementation in mod_row.impls {
         sema_registration_qualified_function_types(graph, ^type_delta, implementation.methods, jobs, module_index, ^slots)
     }
-    loop symbol in graph.modules[module_index].symbols {
+    // Index only declarations carrying a non-empty `definition_module` once
+    // in O(C + F + M) so symbol canonicalization stays O(S) and never
+    // interns or scans declarations for ordinary modules (99%+ have none).
+    ^def_constants: [U32:Int]{}
+    loop ci in 0..<mod_row.constants.len() {
+        if mod_row.constants[ci].declaration.definition_module != "" {
+            sid: mod_row.constants[ci].symbol.id.id
+            if !def_constants.has_key(sid) { def_constants[sid] = ci }
+        }
+    }
+    ^def_functions: [U32:Int]{}
+    loop fi in 0..<mod_row.functions.len() {
+        if mod_row.functions[fi].declaration.definition_module != "" {
+            sid: mod_row.functions[fi].symbol.id.id
+            if !def_functions.has_key(sid) { def_functions[sid] = fi }
+        }
+    }
+    ^def_nom_methods: [U32:Int]{}
+    loop ni in 0..<mod_row.nominals.len() {
+        loop mi in 0..<mod_row.nominals[ni].methods.len() {
+            if mod_row.nominals[ni].methods[mi].declaration.definition_module != "" {
+                sid: mod_row.nominals[ni].methods[mi].symbol.id.id
+                if !def_nom_methods.has_key(sid) { def_nom_methods[sid] = (ni << 32) | mi }
+            }
+        }
+    }
+    ^def_impl_methods: [U32:Int]{}
+    loop ii in 0..<mod_row.impls.len() {
+        loop mi in 0..<mod_row.impls[ii].methods.len() {
+            if mod_row.impls[ii].methods[mi].declaration.definition_module != "" {
+                sid: mod_row.impls[ii].methods[mi].symbol.id.id
+                if !def_impl_methods.has_key(sid) { def_impl_methods[sid] = (ii << 32) | mi }
+            }
+        }
+    }
+    has_def_const: def_constants.len() > 0
+    has_def_fn: def_functions.len() > 0 || def_nom_methods.len() > 0 || def_impl_methods.len() > 0
+    loop symbol in mod_row.symbols {
         ^resolved: type_none()
         ^handled_def_mod: false
         if symbol.ty == .Val(ty) {
-            if symbol.kind == SymbolKind.Constant {
-                loop constant in graph.modules[module_index].constants {
-                    if constant.symbol.id == symbol.id && constant.declaration.definition_module != "" {
-                        interned: types_intern_syntax(graph.interner, ^type_delta, ty)
-                        cand: sema_type_resolve_declared(^type_delta, graph, interned, graph.modules[module_index].module_identity, constant.declaration.definition_module, constant.declaration.site_names)
-                        if !type_identity_equal(types_syntax(graph.interner, type_delta, cand), ty) { resolved = cand }
-                        handled_def_mod = true
-                        break
-                    }
+            if symbol.kind == SymbolKind.Constant && has_def_const {
+                if def_constants.get(symbol.id.id) == .Val(ci) {
+                    interned: types_intern_syntax(graph.interner, ^type_delta, ty)
+                    cand: sema_type_resolve_declared(^type_delta, graph, interned, mod_row.module_identity, mod_row.constants[ci].declaration.definition_module, mod_row.constants[ci].declaration.site_names)
+                    if !type_identity_equal(types_syntax(graph.interner, type_delta, cand), ty) { resolved = cand }
+                    handled_def_mod = true
                 }
-            } else if symbol.kind == SymbolKind.Function {
-                interned: types_intern_syntax(graph.interner, ^type_delta, ty)
-                loop function in graph.modules[module_index].functions {
-                    if function.symbol.id == symbol.id && function.declaration.definition_module != "" {
-                        gparams: [loop tp in function.declaration.type_params { TGenericParam{name: ast_name_text(graph.interner.names, tp.name), bounds: [SymbolID]{}} }]
-                        cand: sema_type_resolve_declared_with_generics(^type_delta, graph, interned, graph.modules[module_index].module_identity, gparams, function.declaration.definition_module, function.declaration.site_names)
-                        if !type_identity_equal(types_syntax(graph.interner, type_delta, cand), ty) { resolved = cand }
-                        handled_def_mod = true
-                        break
-                    }
-                }
-                if !handled_def_mod {
-                    loop nominal in graph.modules[module_index].nominals {
-                        loop method in nominal.methods {
-                            if method.symbol.id == symbol.id && method.declaration.definition_module != "" {
-                                gparams: [loop tp in method.declaration.type_params { TGenericParam{name: ast_name_text(graph.interner.names, tp.name), bounds: [SymbolID]{}} }]
-                                cand: sema_type_resolve_declared_with_generics(^type_delta, graph, interned, graph.modules[module_index].module_identity, gparams, method.declaration.definition_module, method.declaration.site_names)
-                                if !type_identity_equal(types_syntax(graph.interner, type_delta, cand), ty) { resolved = cand }
-                                handled_def_mod = true
-                                break
-                            }
-                        }
-                        if handled_def_mod { break }
-                    }
-                }
-                if !handled_def_mod {
-                    loop implementation in graph.modules[module_index].impls {
-                        loop method in implementation.methods {
-                            if method.symbol.id == symbol.id && method.declaration.definition_module != "" {
-                                gparams: [loop tp in method.declaration.type_params { TGenericParam{name: ast_name_text(graph.interner.names, tp.name), bounds: [SymbolID]{}} }]
-                                cand: sema_type_resolve_declared_with_generics(^type_delta, graph, interned, graph.modules[module_index].module_identity, gparams, method.declaration.definition_module, method.declaration.site_names)
-                                if !type_identity_equal(types_syntax(graph.interner, type_delta, cand), ty) { resolved = cand }
-                                handled_def_mod = true
-                                break
-                            }
-                        }
-                        if handled_def_mod { break }
-                    }
+            } else if symbol.kind == SymbolKind.Function && has_def_fn {
+                if def_functions.get(symbol.id.id) == .Val(fi) {
+                    interned: types_intern_syntax(graph.interner, ^type_delta, ty)
+                    gparams: [loop tp in mod_row.functions[fi].declaration.type_params { TGenericParam{name: ast_name_text(graph.interner.names, tp.name), bounds: [SymbolID]{}} }]
+                    cand: sema_type_resolve_declared_with_generics(^type_delta, graph, interned, mod_row.module_identity, gparams, mod_row.functions[fi].declaration.definition_module, mod_row.functions[fi].declaration.site_names)
+                    if !type_identity_equal(types_syntax(graph.interner, type_delta, cand), ty) { resolved = cand }
+                    handled_def_mod = true
+                } else if def_nom_methods.get(symbol.id.id) == .Val(packed) {
+                    ni: packed >> 32
+                    mi: packed & 0xffffffff
+                    interned: types_intern_syntax(graph.interner, ^type_delta, ty)
+                    gparams: [loop tp in mod_row.nominals[ni].methods[mi].declaration.type_params { TGenericParam{name: ast_name_text(graph.interner.names, tp.name), bounds: [SymbolID]{}} }]
+                    cand: sema_type_resolve_declared_with_generics(^type_delta, graph, interned, mod_row.module_identity, gparams, mod_row.nominals[ni].methods[mi].declaration.definition_module, mod_row.nominals[ni].methods[mi].declaration.site_names)
+                    if !type_identity_equal(types_syntax(graph.interner, type_delta, cand), ty) { resolved = cand }
+                    handled_def_mod = true
+                } else if def_impl_methods.get(symbol.id.id) == .Val(packed) {
+                    ii: packed >> 32
+                    mi: packed & 0xffffffff
+                    interned: types_intern_syntax(graph.interner, ^type_delta, ty)
+                    gparams: [loop tp in mod_row.impls[ii].methods[mi].declaration.type_params { TGenericParam{name: ast_name_text(graph.interner.names, tp.name), bounds: [SymbolID]{}} }]
+                    cand: sema_type_resolve_declared_with_generics(^type_delta, graph, interned, mod_row.module_identity, gparams, mod_row.impls[ii].methods[mi].declaration.definition_module, mod_row.impls[ii].methods[mi].declaration.site_names)
+                    if !type_identity_equal(types_syntax(graph.interner, type_delta, cand), ty) { resolved = cand }
+                    handled_def_mod = true
                 }
             }
         }
@@ -238,7 +253,7 @@ sema_registration_qualified_types: fn(type_delta: ^[InternerDelta], graph: SemaR
         }
         slots.push(resolved)
     }
-    loop import in graph.modules[module_index].imports {
+    loop import in mod_row.imports {
         loop binding in import.bindings {
             if binding.symbol.ty != None && sema_registration_module_index(graph, binding.symbol.module_identity) == .Val(source) {
                 slots.push(sema_registration_qualified_symbol_type(graph.interner, ^type_delta, binding.symbol, jobs, source))
@@ -272,6 +287,7 @@ sema_registration_qualified_function_types: fn(graph: SemaRegistrationGraph, typ
 
 // The symbol's type with module `source`'s keys, if it has one they change.
 sema_registration_qualified_symbol_type: fn(type_table: Interner, type_delta: ^[InternerDelta], symbol: Symbol, jobs: SemaQualifiedJobs, source: Int) -> TypeID {
+    if jobs.keys[source].types.len() == 0 { return type_none() }
     if symbol.ty == .Val(ty) {
         interned: types_intern_syntax(type_table, ^type_delta, ty)
         return sema_registration_canonical_type(type_table, ^type_delta, interned, jobs.keys[source])
@@ -355,27 +371,39 @@ sema_registration_qualified_next: fn(slots: ^[TypeID]) -> TypeID { slots.pop() ?
 // their spelling, as does a name some generic parameter or associated type
 // of the module spells, which means that parameter where it is written.
 sema_registration_module_qualified_keys: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int) -> SemaQualifiedKeys {
+    sema_registration_module_qualified_keys_for(^type_delta, graph, graph.modules[module_index], module_index)
+}
+
+priv sema_registration_module_qualified_keys_for: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, mod_row: SemaRegistrationModule, module_index: Int) -> SemaQualifiedKeys {
     ^names: [String]{}
-    loop function in graph.modules[module_index].functions {
-        sema_registration_function_qualified_names(graph.interner, type_delta, function, ^names)
+    ^seen_names: name_table_sized(64)
+    loop function in mod_row.functions {
+        sema_registration_function_qualified_names(graph.interner, type_delta, function, ^names, ^seen_names)
     }
-    loop nominal in graph.modules[module_index].nominals {
-        loop method in nominal.methods { sema_registration_function_qualified_names(graph.interner, type_delta, method, ^names) }
+    loop nominal in mod_row.nominals {
+        loop method in nominal.methods { sema_registration_function_qualified_names(graph.interner, type_delta, method, ^names, ^seen_names) }
     }
-    loop implementation in graph.modules[module_index].impls {
+    loop implementation in mod_row.impls {
         loop method in implementation.methods {
-            sema_registration_function_qualified_names(graph.interner, type_delta, method, ^names)
+            sema_registration_function_qualified_names(graph.interner, type_delta, method, ^names, ^seen_names)
         }
     }
-    loop symbol in graph.modules[module_index].symbols {
-        if symbol.ty == .Val(ty) { sema_registration_type_qualified_names(graph.interner, type_delta, types_intern_syntax(graph.interner, ^type_delta, ty), ^names) }
+    loop symbol in mod_row.symbols {
+        if symbol.ty == .Val(ty) { sema_registration_type_qualified_names(graph.interner, type_delta, types_intern_syntax(graph.interner, ^type_delta, ty), ^names, ^seen_names) }
     }
     ^keys: SemaQualifiedKeys{}
-    identity: graph.modules[module_index].module_identity
+    identity: mod_row.module_identity
+    ^param_names: name_table_sized(1)
+    ^param_names_built: false
     loop name in names {
         if sema_registration_canonical_spelling(graph, name) { skip }
-        if !name.contains(".") && (!sema_registration_bare_user_type(graph, module_index, identity, name) || sema_registration_module_spells_parameter(graph.interner.names, graph.modules[module_index], name)) {
-            skip
+        if !name.contains(".") {
+            if !sema_registration_bare_user_type(graph, module_index, identity, name) { skip }
+            if !param_names_built {
+                param_names = sema_registration_module_parameter_names(graph.interner.names, mod_row)
+                param_names_built = true
+            }
+            if name_find(param_names, name) != None { skip }
         }
         written: types_make(graph.interner, ^type_delta, TypeView.Named{name: name.copy()})
         resolved: sema_type_resolve_declared(^type_delta, graph, written, identity)
@@ -405,6 +433,36 @@ sema_registration_canonical_spelling: fn(graph: SemaRegistrationGraph, name: Str
 sema_registration_bare_user_type: fn(graph: SemaRegistrationGraph, module_index: Int, identity: ModuleID, name: String) -> Bool {
     found: sema_registration_lookup_name_at(graph, module_index, identity, name) ?? return false
     !module_is_core(found.source_module_identity)
+}
+
+// Builds the set of all generic parameters, impl conditions, and associated
+// types spelled anywhere in `module_row` once per module for O(1) lookup.
+priv sema_registration_module_parameter_names: fn(ast_names: NameTable, module_row: SemaRegistrationModule) -> NameTable {
+    ^table: name_table_sized(32)
+    loop function in module_row.functions {
+        loop parameter in function.generic_params { ^_: name_intern(^table, parameter.name) }
+        loop condition in function.impl_conditions { ^_: name_intern(^table, ast_name_text(ast_names, condition.name)) }
+    }
+    loop nominal in module_row.nominals {
+        loop parameter in nominal.generic_params { ^_: name_intern(^table, parameter.name) }
+        loop method in nominal.methods {
+            loop parameter in method.generic_params { ^_: name_intern(^table, parameter.name) }
+            loop condition in method.impl_conditions { ^_: name_intern(^table, ast_name_text(ast_names, condition.name)) }
+        }
+    }
+    loop implementation in module_row.impls {
+        loop method in implementation.methods {
+            loop parameter in method.generic_params { ^_: name_intern(^table, parameter.name) }
+            loop condition in method.impl_conditions { ^_: name_intern(^table, ast_name_text(ast_names, condition.name)) }
+        }
+        loop associated in implementation.associated_type_impls {
+            ^_: name_intern(^table, ast_name_text(ast_names, associated.name))
+        }
+        loop associated in implementation.associated_types {
+            ^_: name_intern(^table, ast_name_text(ast_names, associated.declaration.name))
+        }
+    }
+    table
 }
 
 // Whether one of the module's generic parameters, impl conditions or
@@ -445,25 +503,62 @@ sema_registration_function_spells_parameter: fn(ast_names: NameTable, function: 
     false
 }
 
-sema_registration_function_qualified_names: fn(type_table: Interner, type_delta: [InternerDelta], function: SemaRegistrationFunction, names: ^[String]) {
-    sema_registration_type_qualified_names(type_table, type_delta, function.signature, ^names)
+sema_registration_function_qualified_names: fn(type_table: Interner, type_delta: [InternerDelta], function: SemaRegistrationFunction, names: ^[String], seen: ^NameTable) {
+    sema_registration_type_qualified_names(type_table, type_delta, function.signature, ^names, ^seen)
     loop parameter in function.parameters {
-        sema_registration_type_qualified_names(type_table, type_delta, parameter.ty, ^names)
+        sema_registration_type_qualified_names(type_table, type_delta, parameter.ty, ^names, ^seen)
+    }
+}
+
+priv sema_registration_collect_keyed_name: fn(name: String, keys: SemaQualifiedKeys, found: ^[String], actuals: ^[TypeID]) {
+    if name == "" || name.starts_with("type:") { return }
+    resolved: sema_registration_qualified_key(keys, name)
+    if type_is_none(resolved) { return }
+    if !found.contains(name) {
+        found.push(name.copy())
+        actuals.push(resolved)
+    }
+}
+
+priv sema_registration_collect_keyed_names: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, keys: SemaQualifiedKeys, found: ^[String], actuals: ^[TypeID]) {
+    if types_view(type_table, type_delta, ty) == {
+        .Never -> sema_registration_collect_keyed_name("Never", keys, ^found, ^actuals)
+        .Named(name) -> sema_registration_collect_keyed_name(name, keys, ^found, ^actuals)
+        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .Case(_, inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Quantity(inner, _) -> {
+            sema_registration_collect_keyed_names(type_table, type_delta, inner, keys, ^found, ^actuals)
+        }
+        .Map(key, _, value) -> {
+            sema_registration_collect_keyed_names(type_table, type_delta, key, keys, ^found, ^actuals)
+            sema_registration_collect_keyed_names(type_table, type_delta, value, keys, ^found, ^actuals)
+        }
+        .Result(ok, err) -> {
+            sema_registration_collect_keyed_names(type_table, type_delta, ok, keys, ^found, ^actuals)
+            sema_registration_collect_keyed_names(type_table, type_delta, err, keys, ^found, ^actuals)
+        }
+        .Fn(params, ret, _, _, _, _) -> {
+            loop param in params { sema_registration_collect_keyed_names(type_table, type_delta, param, keys, ^found, ^actuals) }
+            if !type_is_none(ret) { sema_registration_collect_keyed_names(type_table, type_delta, ret, keys, ^found, ^actuals) }
+        }
+        .Apply(name, args) -> {
+            sema_registration_collect_keyed_name(name, keys, ^found, ^actuals)
+            loop arg in args { sema_registration_collect_keyed_names(type_table, type_delta, arg, keys, ^found, ^actuals) }
+        }
+        .Tuple(fields) -> {
+            loop field in fields { sema_registration_collect_keyed_names(type_table, type_delta, field.ty, keys, ^found, ^actuals) }
+        }
+        .Union(members) -> {
+            loop member in members { sema_registration_collect_keyed_names(type_table, type_delta, member, keys, ^found, ^actuals) }
+        }
+        .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> {}
     }
 }
 
 // `ty` with `keys`, or None when it writes no name they key.
 sema_registration_canonical_type: fn(type_table: Interner, type_delta: ^[InternerDelta], ty: TypeID, keys: SemaQualifiedKeys) -> TypeID {
     if keys.types.len() == 0 { return type_none() }
-    ^names: [String]{}
-    sema_registration_type_qualified_names(type_table, type_delta, ty, ^names)
     ^found: [String]{}
-    actuals: [loop name in names {
-        resolved: sema_registration_qualified_key(keys, name)
-        if type_is_none(resolved) { skip }
-        found.push(name)
-        resolved
-    }]
+    ^actuals: [TypeID]{}
+    sema_registration_collect_keyed_names(type_table, type_delta, ty, keys, ^found, ^actuals)
     if found.len() == 0 { return type_none() }
     substituted: sema_inference_substitute_type(type_table, ^type_delta, ty, found, actuals)
     sema_registration_canonical_heads(type_table, ^type_delta, substituted, keys)
@@ -573,40 +668,44 @@ sema_registration_canonical_heads: fn(type_table: Interner, type_delta: ^[Intern
 // The alias-qualified and bare type names in `ty`: `Named` types and generic
 // heads (`alias.Name`, `alias.Name<T>`), canonical keys among them
 // (sema_registration_canonical_spelling).
-sema_registration_type_qualified_names: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, names: ^[String]) {
+sema_registration_type_qualified_names: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, names: ^[String], seen: ^NameTable) {
     if types_view(type_table, type_delta, ty) == {
-        .Never -> sema_registration_push_qualified_name("Never", ^names)
-        .Named(name) -> sema_registration_push_qualified_name(name, ^names)
+        .Never -> sema_registration_push_qualified_name("Never", ^names, ^seen)
+        .Named(name) -> sema_registration_push_qualified_name(name, ^names, ^seen)
         .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .Case(_, inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Quantity(inner, _) -> {
-            sema_registration_type_qualified_names(type_table, type_delta, inner, ^names)
+            sema_registration_type_qualified_names(type_table, type_delta, inner, ^names, ^seen)
         }
         .Map(key, _, value) -> {
-            sema_registration_type_qualified_names(type_table, type_delta, key, ^names)
-            sema_registration_type_qualified_names(type_table, type_delta, value, ^names)
+            sema_registration_type_qualified_names(type_table, type_delta, key, ^names, ^seen)
+            sema_registration_type_qualified_names(type_table, type_delta, value, ^names, ^seen)
         }
         .Result(ok, err) -> {
-            sema_registration_type_qualified_names(type_table, type_delta, ok, ^names)
-            sema_registration_type_qualified_names(type_table, type_delta, err, ^names)
+            sema_registration_type_qualified_names(type_table, type_delta, ok, ^names, ^seen)
+            sema_registration_type_qualified_names(type_table, type_delta, err, ^names, ^seen)
         }
         .Fn(params, ret, _, _, _, _) -> {
-            loop param in params { sema_registration_type_qualified_names(type_table, type_delta, param, ^names) }
-            if !type_is_none(ret) { sema_registration_type_qualified_names(type_table, type_delta, ret, ^names) }
+            loop param in params { sema_registration_type_qualified_names(type_table, type_delta, param, ^names, ^seen) }
+            if !type_is_none(ret) { sema_registration_type_qualified_names(type_table, type_delta, ret, ^names, ^seen) }
         }
         .Apply(name, args) -> {
-            sema_registration_push_qualified_name(name, ^names)
-            loop arg in args { sema_registration_type_qualified_names(type_table, type_delta, arg, ^names) }
+            sema_registration_push_qualified_name(name, ^names, ^seen)
+            loop arg in args { sema_registration_type_qualified_names(type_table, type_delta, arg, ^names, ^seen) }
         }
         .Tuple(fields) -> {
-            loop field in fields { sema_registration_type_qualified_names(type_table, type_delta, field.ty, ^names) }
+            loop field in fields { sema_registration_type_qualified_names(type_table, type_delta, field.ty, ^names, ^seen) }
         }
         .Union(members) -> {
-            loop member in members { sema_registration_type_qualified_names(type_table, type_delta, member, ^names) }
+            loop member in members { sema_registration_type_qualified_names(type_table, type_delta, member, ^names, ^seen) }
         }
         .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> {}
     }
 }
 
 // An alias-qualified name, a bare one an import may bind, or a canonical key.
-sema_registration_push_qualified_name: fn(name: String, names: ^[String]) {
-    if name != "" && !name.starts_with("type:") && !names.contains(name) { names.push(name.copy()) }
+sema_registration_push_qualified_name: fn(name: String, names: ^[String], seen: ^NameTable) {
+    if name == "" || name.starts_with("type:") { return }
+    if name_find(seen, name) == None {
+        ^_: name_intern(^seen, name)
+        names.push(name.copy())
+    }
 }

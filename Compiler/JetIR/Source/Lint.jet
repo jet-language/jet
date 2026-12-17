@@ -51,7 +51,7 @@
 // prints (`ir.build`), and every compile-time batch and the comptime entry
 // program are linted before their x86-64 compile (`eval.batch`,
 // `eval.entry`, JetEval Native.jet).
-use jet_foundation.[BUILTIN_STATIC_ROWS, CompilerThreads, FunctionCallMetadata, IR_RUNTIME_HANDLES, Name, RUNTIME_C_EXPORTS, RUNTIME_C_EXPORT_ABIS, Type, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_transfer_rows, effect_vocabulary_enum_names, effect_vocabulary_list_view_count, effect_vocabulary_lowered, ir_key_first_at, name_column_table, name_count, name_find, name_intern, type_name, TypeID, type_is_none]
+use jet_foundation.[BUILTIN_STATIC_ROWS, CompilerThreads, FunctionCallMetadata, IR_RUNTIME_HANDLES, Name, RUNTIME_C_EXPORTS, RUNTIME_C_EXPORT_ABIS, Type, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, effect_vocabulary_enum_names, effect_vocabulary_list_view_count, effect_vocabulary_lowered, ir_key_first_at, name_column_table, name_count, name_find, name_intern, type_name, TypeID, type_is_none]
 use jet_timing_check.[timing_check_ir]
 
 // One finding. `function` is "name [key]" ("-" for a module row), `key`
@@ -406,50 +406,50 @@ ir_lint_kinds_text: fn(kinds: Int) -> String {
 
 // Every finding of module `m` after pass `pass`: its type rows, then each
 // function in order. A function's checks read only its own body, the type
-// rows and the context, so the functions split into consecutive parts
+// rows and the context, so the functions split into consecutive index ranges
 // (compiler_threads_partition by size), one thread each, their findings
-// joined in part order: the rows are the same for any thread count. `m`
-// comes back as it was.
+// joined in part order: the rows are the same for any thread count. `m` is
+// never mutated or moved out.
 ir_lint_module: fn(m: ^IRModule, pass: String, threads: CompilerThreads) -> [IRLintFinding] {
-    ^out: [IRLintFinding]{}
-    ir_lint_types(m, pass, ^out)
-    context: ir_lint_context(m)
+    ir_lint_module_read(m, pass, threads)
+}
+
+ir_lint_module_read: fn(m: IRModule, pass: String, threads: CompilerThreads) -> [IRLintFinding] {
     ^weights: [Int]{}
+    weights.try_reserve(m.functions.len()) !! ()
     ^total: 0
     loop f in m.functions {
-        weights.push(1 + f.op.len())
-        total += 1 + f.op.len()
+        w: 1 + f.op.len()
+        weights.push(w)
+        total += w
     }
     workers: compiler_threads_admit(threads, weights.len(), total, IR_LINT_MIN_INSTRUCTIONS_PER_THREAD, 0, 0)
     if workers <= 1 {
-        loop f in m.functions { ir_lint_function(m, context, f, pass, ^out) }
+        ^out: [IRLintFinding]{}
+        ir_lint_types(m, pass, ^out)
+        context: ir_lint_context(m)
+        ^data_cache: ir_lint_data_cache(m)
+        loop f in m.functions { ir_lint_function_cached(m, context, f, pass, ^data_cache, ^out) }
         return out
     }
-    ^functions: [IRFunction]{}
-    compiler_transfer_rows<IRFunction>(^functions, ^m.functions)
+    ^out: [IRLintFinding]{}
+    ^context: ir_lint_context_none()
+    ir_lint_prep: #Task(.Group) {
+        types_task: #Task ir_lint_types_list(m, pass)
+        context = ir_lint_context(m)
+        out = compiler_threads_joined(types_task)
+    }
     bounds: compiler_threads_partition(weights, workers)
-    // Parts leave the list last-first: part `workers - 1` pops first.
-    ^parts: [[IRFunction]]{}
-    ^part: workers - 1
-    loop part >= 0 {
-        ^rows: [IRFunction]{}
-        rows.try_reserve(functions.len() - bounds[part]) !! ()
-        loop functions.len() > bounds[part] {
-            row: functions.pop() ?? break
-            rows.push(row)
-        }
-        rows.reverse()
-        parts.push(^^rows)
-        part -= 1
+    done: ir_lint_ranges(m, context, pass, bounds, 0)
+    loop part in done.move() {
+        loop finding in part.move() { out.push(finding) }
     }
-    parts.reverse()
-    ^view: ir_opt_lend(^m)
-    ^done: ir_lint_threads(view, context, pass, ^parts, 0)
-    loop at in 0..<done.len() {
-        m.functions.extend(compiler_take_rows<IRFunction>(^done[at].functions))
-        out.extend(compiler_take_rows<IRLintFinding>(^done[at].found))
-    }
-    ir_opt_lend_into(^m, ^view)
+    out
+}
+
+ir_lint_types_list: fn(m: IRModule, pass: String) -> [IRLintFinding] {
+    ^out: [IRLintFinding]{}
+    ir_lint_types(m, pass, ^out)
     out
 }
 
@@ -457,51 +457,62 @@ ir_lint_module: fn(m: ^IRModule, pass: String, threads: CompilerThreads) -> [IRL
 // least this many IR instructions, a few milliseconds of checks.
 IR_LINT_MIN_INSTRUCTIONS_PER_THREAD: 50000
 
-// One thread's functions, in module order, and their findings.
-IRLintPart: struct {
-    functions: [IRFunction],
-    found: [IRLintFinding],
-}
-
-// Checks `parts[at..]`: one thread per part, each part moved into its
-// thread, the last part on this thread; returns the parts in part order.
-// Every thread reads the module's rows but its functions (`view`,
-// ir_opt_lend), the context and the pass in
-// place: nothing writes or moves them before the group joins.
-ir_lint_threads: fn(view: IRModule, context: IRLintContext, pass: String, parts: ^[[IRFunction]], at: Int) -> [IRLintPart] {
-    ^done: [IRLintPart]{}
-    if at >= parts.len() { return done }
-    if at == parts.len() - 1 {
-        done.push(ir_lint_part(view, context, pass, compiler_take_rows<IRFunction>(^parts[at])))
+// Checks `bounds[at]..<bounds[parts]`: one thread per part, the last part on
+// this thread; returns findings in part order. Every thread borrows `m`,
+// `context`, and `pass` immutably in place without moving `m.functions`.
+ir_lint_ranges: fn(m: IRModule, context: IRLintContext, pass: String, bounds: [Int], at: Int) -> [[IRLintFinding]] {
+    parts: bounds.len() - 1
+    ^done: [[IRLintFinding]]{}
+    if at >= parts { return done }
+    start: bounds[at]
+    end: bounds[at + 1]
+    if at == parts - 1 {
+        done.push(ir_lint_range(m, context, pass, start, end))
         return done
     }
-    head_rows: compiler_take_rows<IRFunction>(^parts[at])
     ir_lint_group: #Task(.Group) {
-        head: #Task ^^head_rows {
-            ir_lint_part(view, context, pass, head_rows)
-        }
-        rest: ir_lint_threads(view, context, pass, ^parts, at + 1)
+        head: #Task ir_lint_range(m, context, pass, start, end)
+        rest: ir_lint_ranges(m, context, pass, bounds, at + 1)
         done.push(compiler_threads_joined(head))
         loop item in rest.move() { done.push(item) }
     }
     done
 }
 
-ir_lint_part: fn(view: IRModule, context: IRLintContext, pass: String, functions: ^^[IRFunction]) -> IRLintPart {
-    rows: functions.move()
+ir_lint_range: fn(m: IRModule, context: IRLintContext, pass: String, start: Int, end: Int) -> [IRLintFinding] {
     ^found: [IRLintFinding]{}
-    loop f in rows { ir_lint_function(view, context, f, pass, ^found) }
-    IRLintPart{functions: rows.move(), found: found.move()}
+    ^data_cache: ir_lint_data_cache(m)
+    loop at in start..<end {
+        ir_lint_function_cached(m, context, m.functions[at], pass, ^data_cache, ^found)
+    }
+    found
+}
+
+// Per-worker byte cache of `IR_LINT_ROW_*` states for `ConstText` data rows,
+// avoiding any whole-module serial instruction pre-scan on the lead thread.
+ir_lint_data_cache: fn(m: IRModule) -> [U8] {
+    count: m.data_start.len()
+    ^cache: [U8]{}
+    cache.try_reserve(count) !! ()
+    loop _ in 0..<count { cache.push(U8{0}) }
+    cache
 }
 
 // The context of `m`'s functions (IRLintContext), read before the
-// optimizer takes the bodies out.
+// optimizer takes the bodies out. `ConstText` / `ConstBigInt` static rows
+// are validated lazily on worker threads during linting.
 ir_lint_context: fn(m: IRModule) -> IRLintContext {
+    fn_count: m.functions.len()
     ^param_start: [Int]{}
+    param_start.try_reserve(fn_count + 1) !! ()
     ^params: [Int]{}
+    params.try_reserve(fn_count * 2) !! ()
     ^results: [Int]{}
+    results.try_reserve(fn_count) !! ()
     ^function_names: [Name]{}
+    function_names.try_reserve(fn_count) !! ()
     ^marked: [Bool]{}
+    if m.marked_inlined { marked.try_reserve(fn_count) !! () }
     loop f in m.functions {
         param_start.push(params.len())
         loop slot in 0..<f.param_count {
@@ -514,18 +525,15 @@ ir_lint_context: fn(m: IRModule) -> IRLintContext {
     param_start.push(params.len())
     name_rows: name_count(m.names)
     ^kind_bits: [Int]{}
+    kind_bits.try_reserve(m.types.len()) !! ()
     ^drop_functions: [Int]{}
+    drop_functions.try_reserve(m.types.len()) !! ()
     loop ty in m.types {
         kind_bits.push(ir_lint_kind_bit(ty.kind))
         drop_functions.push(if ty.drop.id == U32{0} { -1 } else { ir_named_function(m, ty.drop) ?? -1 })
     }
     data_rows: m.data_start.len()
-    ^data_texts: [Int]{}
-    loop _ in 0..<data_rows { data_texts.push(IR_LINT_ROW_UNCHECKED) }
-    ^name_decimals: [Int]{}
-    loop _ in 0..<name_rows { name_decimals.push(IR_LINT_ROW_UNCHECKED) }
-    ir_lint_static_rows(m, ^data_texts, ^name_decimals)
-    IRLintContext{param_start: param_start.move(), params: params.move(), results: results.move(), function_names: function_names.move(), names: name_rows, data: data_rows, kind_bits: kind_bits.move(), drop_functions: drop_functions.move(), data_texts: data_texts.move(), name_decimals: name_decimals.move(), modes: ir_lint_modes(), typings: ir_lint_typings(), marked: marked.move()}
+    IRLintContext{param_start: param_start.move(), params: params.move(), results: results.move(), function_names: function_names.move(), names: name_rows, data: data_rows, kind_bits: kind_bits.move(), drop_functions: drop_functions.move(), data_texts: [Int]{}, name_decimals: [Int]{}, modes: ir_lint_modes(), typings: ir_lint_typings(), marked: marked.move()}
 }
 
 // The empty context: a module with no functions, names, data or types.
@@ -533,27 +541,21 @@ ir_lint_context_none: fn() -> IRLintContext {
     IRLintContext{param_start: [Int]{0}, params: [Int]{}, results: [Int]{}, function_names: [Name]{}, names: 0, data: 0, kind_bits: [Int]{}, drop_functions: [Int]{}, data_texts: [Int]{}, name_decimals: [Int]{}, modes: [Int]{}, typings: [IRLintTyping]{}}
 }
 
-// What each data row a ConstText of `m` reads and each name row a
-// ConstBigInt reads holds (IR_LINT_ROW_*), each row read once.
-ir_lint_static_rows: fn(m: IRModule, data_texts: ^[Int], name_decimals: ^[Int]) {
-    loop f in m.functions {
-        code: if f.a.len() < f.op.len() { f.a.len() } else { f.op.len() }
-        loop at in 0..<code {
-            row: f.a[at]
-            if row < 0 { skip }
-            if f.op[at] == .ConstText && row < data_texts.len() && data_texts[row] == IR_LINT_ROW_UNCHECKED {
-                state: if {
-                    ir_data_is_object(m, row) -> IR_LINT_ROW_OBJECT
-                    ir_lint_utf8(m.data_bytes, m.data_start[row], m.data_start[row] + m.data_len[row]) -> IR_LINT_ROW_TEXT
-                    else -> IR_LINT_ROW_BAD
-                }
-                data_texts[row] = state
-            }
-            if f.op[at] == .ConstBigInt && row < name_decimals.len() && name_decimals[row] == IR_LINT_ROW_UNCHECKED {
-                name_decimals[row] = if ir_lint_decimal(ir_name_at(m, row)) { IR_LINT_ROW_TEXT } else { IR_LINT_ROW_BAD }
-            }
-        }
+// Validate one `ConstText` data row on demand, memoizing in the caller's
+// per-worker `cache` when sized for `m.data_start`.
+ir_lint_check_data_text: fn(m: IRModule, row: Int, cache: ^[U8]) -> Int {
+    if row < 0 || row >= m.data_start.len() { return IR_LINT_ROW_UNCHECKED }
+    if row < cache.len() {
+        cached: Int{cache[row]}
+        if cached != IR_LINT_ROW_UNCHECKED { return cached }
     }
+    state: if {
+        ir_data_is_object(m, row) -> IR_LINT_ROW_OBJECT
+        ir_lint_utf8(m.data_bytes, m.data_start[row], m.data_start[row] + m.data_len[row]) -> IR_LINT_ROW_TEXT
+        else -> IR_LINT_ROW_BAD
+    }
+    if row < cache.len() { cache[row] = U8{state} }
+    state
 }
 
 // Whether `bytes[start..<end]` is well-formed UTF-8: no overlong form,
@@ -774,6 +776,11 @@ ir_lint_untag: fn(m: IRModule, ty: TypeID) -> TypeID {
 // Every finding of function `f` of a module whose type rows, names and data
 // are `m`'s and whose functions `context` describes, after pass `pass`.
 ir_lint_function: fn(m: IRModule, context: IRLintContext, f: IRFunction, pass: String, out: ^[IRLintFinding]) {
+    ^data_cache: [U8]{}
+    ir_lint_function_cached(m, context, f, pass, ^data_cache, ^out)
+}
+
+ir_lint_function_cached: fn(m: IRModule, context: IRLintContext, f: IRFunction, pass: String, data_cache: ^[U8], out: ^[IRLintFinding]) {
     before: out.len()
     if ir_lint_arena(m, f, pass, ^out) {
         if f.asm {
@@ -781,7 +788,7 @@ ir_lint_function: fn(m: IRModule, context: IRLintContext, f: IRFunction, pass: S
                 out.push(ir_lint_finding(pass, IR_LINT_ARENA, "an asm leaf with {f.op.len()} instructions"))
             }
         } else {
-            ir_lint_instructions(m, context, f, pass, ^out)
+            ir_lint_instructions(m, context, f, pass, ^data_cache, ^out)
             if out.len() == before { ir_lint_timing(m, f, pass, ^out) }
         }
     }
@@ -884,7 +891,7 @@ ir_lint_timing: fn(m: IRModule, f: IRFunction, pass: String, out: ^[IRLintFindin
 // control (ir_lint_control) in the same walk. A row whose fields are slots
 // or not read is checked from its mode (ir_lint_modes) in the loop; every
 // control opcode's row has a field ir_lint_role reads.
-ir_lint_instructions: fn(m: IRModule, context: IRLintContext, f: IRFunction, pass: String, out: ^[IRLintFinding]) {
+ir_lint_instructions: fn(m: IRModule, context: IRLintContext, f: IRFunction, pass: String, data_cache: ^[U8], out: ^[IRLintFinding]) {
     slots: f.slot_type.len()
     ^open: [Int]{}
     ^elses: [Int]{}
@@ -895,7 +902,7 @@ ir_lint_instructions: fn(m: IRModule, context: IRLintContext, f: IRFunction, pas
             typing: context.typings[code]
             sound: ir_lint_operands(m, context, f, at, IR_LINT_OPS[code], pass, ^out)
             if typing == .Control { ir_lint_control(f, at, pass, ^open, ^elses, ^out) } else if sound {
-                ir_lint_typing(m, context, f, at, typing, pass, ^out)
+                ir_lint_typing(m, context, f, at, typing, pass, ^data_cache, ^out)
             }
             skip
         }
@@ -920,7 +927,7 @@ ir_lint_instructions: fn(m: IRModule, context: IRLintContext, f: IRFunction, pas
             sound = false
         }
         if sound && mode & IR_LINT_TYPED != 0 {
-            ir_lint_typing(m, context, f, at, context.typings[code], pass, ^out)
+            ir_lint_typing(m, context, f, at, context.typings[code], pass, ^data_cache, ^out)
         }
     }
     if open.len() > 0 {
@@ -1067,7 +1074,7 @@ ir_lint_row_text: fn(m: IRModule, row: Int) -> String {
 
 // Instruction `at`'s typing rule `typing` (its operands are in range). Two
 // slots of one type row pass a layout check before any row is read.
-ir_lint_typing: fn(m: IRModule, context: IRLintContext, f: IRFunction, at: Int, typing: IRLintTyping, pass: String, out: ^[IRLintFinding]) {
+ir_lint_typing: fn(m: IRModule, context: IRLintContext, f: IRFunction, at: Int, typing: IRLintTyping, pass: String, data_cache: ^[U8], out: ^[IRLintFinding]) {
     dst: f.dst[at]
     a: f.a[at]
     b: f.b[at]
@@ -1075,7 +1082,10 @@ ir_lint_typing: fn(m: IRModule, context: IRLintContext, f: IRFunction, at: Int, 
     if typing == {
         .Empty | .Control -> {}
         .Text -> {
-            state: if a < context.data_texts.len() { context.data_texts[a] } else { IR_LINT_ROW_UNCHECKED }
+            ^state: if a < context.data_texts.len() { context.data_texts[a] } else { IR_LINT_ROW_UNCHECKED }
+            if state == IR_LINT_ROW_UNCHECKED {
+                state = ir_lint_check_data_text(m, a, ^data_cache)
+            }
             if state == IR_LINT_ROW_OBJECT {
                 out.push(ir_lint_at(f, at, pass, IR_LINT_STATIC, "data row {a} is a static object, not text"))
             }
@@ -1085,7 +1095,11 @@ ir_lint_typing: fn(m: IRModule, context: IRLintContext, f: IRFunction, at: Int, 
             ir_lint_word_result(m, context, f, at, IR_LINT_STATIC, pass, ^out)
         }
         .BigInt -> {
-            if a < context.name_decimals.len() && context.name_decimals[a] == IR_LINT_ROW_BAD {
+            ^state: if a < context.name_decimals.len() { context.name_decimals[a] } else { IR_LINT_ROW_UNCHECKED }
+            if state == IR_LINT_ROW_UNCHECKED && a >= 0 && a < context.names {
+                state = if ir_lint_decimal(ir_name_at(m, a)) { IR_LINT_ROW_TEXT } else { IR_LINT_ROW_BAD }
+            }
+            if state == IR_LINT_ROW_BAD {
                 out.push(ir_lint_at(f, at, pass, IR_LINT_STATIC, "name row {a} is not a decimal integer"))
             }
         }

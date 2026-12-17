@@ -11,10 +11,12 @@ use {
     jet_foundation.[
         ASTTables,
         COMPILER_EVENT_SETTLED,
+        CompilerThreads,
         DIAGNOSTIC_ERROR,
         Diagnostic,
         ExprNode,
         InternerDelta,
+        InternerRemap,
         ModuleID,
         Span,
         TComptimeValue,
@@ -23,6 +25,10 @@ use {
         ast_stmt_expr,
         ast_stmt_kind,
         compiler_take_rows,
+        compiler_threads_admit,
+        compiler_threads_joined,
+        compiler_threads_single,
+        comptime_value_remap_types,
         module_is_core,
         stage_hook_settled,
         type_none,
@@ -30,6 +36,7 @@ use {
     ]
     jet_parser.[parse_generated_source]
     jet_sema.[
+        SEMA_COMPTIME_PREPARED_CONST_PREFIX,
         SemaComptimeFunctionResult,
         SemaComptimeItemKind,
         SemaComptimeItemSource,
@@ -42,7 +49,7 @@ use {
         SemaGraphResult,
         SemaRegistrationGraph,
         sema_call_rule_rejects,
-        sema_comptime_reflection_drop_types,
+        sema_comptime_reflection_dropped_types,
         sema_fact_declared_value,
         sema_graph_trail_undo,
     ]
@@ -55,37 +62,106 @@ JET_DRIVER_SETTLED_ROUND_LOCAL: "__jet_settled_round"
 // The key prefix of a hook's item; its value is the hook's answer.
 JET_DRIVER_SETTLED_KEY: "settled."
 
+// The single shared constant key holding the settled Round for all hooks in a
+// run, referenced via ConstRef instead of duplicating Round across every hook's
+// prepared local, precheck CtLit, and IR static blob.
+JET_DRIVER_SETTLED_ROUND_KEY: "settled.__round"
+
+// The prepared local value instructing sema_comptime_declare_prepared_locals to
+// bind the local as a zero-copy ConstRef to `JET_DRIVER_SETTLED_ROUND_KEY`.
+priv jet_driver_settled_round_ref: fn() -> TComptimeValue {
+    TComptimeValue.String{value: "{SEMA_COMPTIME_PREPARED_CONST_PREFIX}{JET_DRIVER_SETTLED_ROUND_KEY}"}
+}
+
 // The settled round's `functions`: the FunctionInfo of each function, written
 // method and `#Test` the checked program declares
 // (jet_eval_compiler_services_functions), each Type of a type
 // `registration` has no row for read as none. The round is a constant of
 // the hook's program, so each record keeps only the fields its Core record
 // rows declare (sema_fact_declared_value).
-jet_driver_settled_functions: fn(registration: SemaRegistrationGraph, graph: SemaGraphResult) -> TComptimeValue {
+jet_driver_settled_functions: fn(registration: SemaRegistrationGraph, graph: SemaGraphResult, threads: CompilerThreads{compiler_threads_single()}) -> TComptimeValue {
     ^reflected: [InternerDelta]{}
     ^listed: TComptimeValue.List{values: jet_eval_compiler_services_functions(registration, graph, ^reflected, methods: true, root_only: true, tests: true)}
-    jet_driver_settled_records(^listed, ^reflected)
+    jet_driver_settled_records(^listed, ^reflected, threads)
     listed
 }
 
 // The settled round's `types`: the TypeInfo of each struct, enum and distinct
 // type the checked program declares (jet_eval_compiler_services_types), keeping
 // only the fields its Core record rows declare (sema_fact_declared_value).
-jet_driver_settled_types: fn(registration: SemaRegistrationGraph) -> TComptimeValue {
+jet_driver_settled_types: fn(registration: SemaRegistrationGraph, threads: CompilerThreads{compiler_threads_single()}) -> TComptimeValue {
     ^reflected: [InternerDelta]{}
     ^listed: TComptimeValue.List{values: jet_eval_compiler_services_types(registration, ^reflected, root_only: true)}
-    jet_driver_settled_records(^listed, ^reflected)
+    jet_driver_settled_records(^listed, ^reflected, threads)
     listed
 }
 
+priv jet_driver_settled_records_chunk: fn(chunk: ^^[TComptimeValue], dropped: InternerRemap) -> [TComptimeValue] {
+    ^rows: chunk.move()
+    has_remap: dropped.types.len() > 0
+    loop index in 0..<rows.len() {
+        if has_remap { comptime_value_remap_types(^rows[index], dropped) }
+        rows[index] = sema_fact_declared_value(rows[index])
+    }
+    rows
+}
+
+priv jet_driver_settled_records_parts: fn(parts: ^[[TComptimeValue]], dropped: InternerRemap, done: ^[[TComptimeValue]]) {
+    if parts.len() == 0 { return }
+    part: parts.pop() ?? return
+    if parts.len() == 0 {
+        done.push(jet_driver_settled_records_chunk(^^part, dropped))
+        return
+    }
+    settled_records_threads: #Task(.Group) {
+        head: #Task jet_driver_settled_records_chunk(^^part, dropped)
+        jet_driver_settled_records_parts(^parts, dropped, ^done)
+        done.push(compiler_threads_joined(head))
+    }
+}
+
 // Drop transient handles across the same list as before, then replace each
-// producer row with its declared value before folding the next. Only one row
-// needs both representations live, not two complete reflection lists.
-jet_driver_settled_records: fn(listed: ^TComptimeValue, reflected: ^[InternerDelta]) {
-    sema_comptime_reflection_drop_types(^listed, ^reflected)
+// producer row with its declared value before folding the next. Parallelizes
+// row normalization across `threads` in deterministic order.
+jet_driver_settled_records: fn(listed: ^TComptimeValue, reflected: ^[InternerDelta], threads: CompilerThreads{compiler_threads_single()}) {
+    dropped: sema_comptime_reflection_dropped_types(^reflected)
     if listed.in_place() == .List(rows) {
-        loop index in 0..<rows.len() {
-            rows[index] = sema_fact_declared_value(rows[index])
+        count: rows.len()
+        workers: compiler_threads_admit(threads, count, count, 64, 0, 0)
+        if workers <= 1 {
+            has_remap: dropped.types.len() > 0
+            loop index in 0..<count {
+                if has_remap { comptime_value_remap_types(^rows[index], dropped) }
+                rows[index] = sema_fact_declared_value(rows[index])
+            }
+            return
+        }
+        ^taken: compiler_take_rows<TComptimeValue>(^rows)
+        taken.reverse()
+        chunk_size: (count + workers - 1) /% workers
+        ^parts: [[TComptimeValue]]{}
+        loop taken.len() > 0 {
+            ^chunk: [TComptimeValue]{}
+            ^n: 0
+            loop n < chunk_size && taken.len() > 0 {
+                row: taken.pop() ?? break
+                chunk.push(row)
+                n += 1
+            }
+            parts.push(^^chunk)
+        }
+        parts.reverse()
+        ^done: [[TComptimeValue]]{}
+        jet_driver_settled_records_parts(^parts, dropped, ^done)
+        // `done` holds chunks in reverse order (last popped chunk pushed first);
+        // popping from `done` restores exact forward chunk order.
+        loop done.len() > 0 {
+            ^chunk: done.pop() ?? break
+            chunk.reverse()
+            loop chunk.len() > 0 {
+                row: chunk.pop() ?? break
+                rows.push(row)
+            }
         }
     }
 }
@@ -215,11 +291,11 @@ jet_driver_settled_hooks: fn(
         hooks = jet_driver_settled_runnable_hooks(^^hooks, checked, diagnostics)
     }
     if hooks.len() == 0 { return JetDriverSettledRun{registration: registration.move(), internal_problem: None} }
-    // The first item's prepared local owns the round. Only additional hooks
-    // need a separate value; keep no extra round beside the run's queue.
+    // Every hook references one shared `Round` constant via `ConstRef`
+    // (`JET_DRIVER_SETTLED_ROUND_KEY`), avoiding deep-copying `Round` per hook
+    // in precheck, IR staging, and native load.
     ^sources: [SemaComptimeItemSource]{}
     loop hook in hooks {
-        round: if sources.len() == 0 { jet_driver_settled_round(checked, registration) } else { sources[0].prepared[0].value.copy() }
         call: jet_driver_settled_call(^registration, hook.name) ?? {
             return JetDriverSettledRun{registration: registration.move(), internal_problem: if had_prior_errors { None } else { Val("the call of the settled hook `{hook.name}` did not parse") }}
         }
@@ -234,12 +310,27 @@ jet_driver_settled_hooks: fn(
             tables: [ASTTables]{call.tables.move()},
             expected_type: hook.answer.copy(),
             span: hook.span.copy(),
-            dependencies: [String]{},
+            dependencies: [String]{JET_DRIVER_SETTLED_ROUND_KEY},
             dsl: [SemaDSLEvaluation]{},
             prepared: [SemaComptimePreparedLocal]{
-                SemaComptimePreparedLocal{name: JET_DRIVER_SETTLED_ROUND_LOCAL, ty: hook.round.copy(), value: round.move(), span: hook.span.copy()},
+                SemaComptimePreparedLocal{name: JET_DRIVER_SETTLED_ROUND_LOCAL, ty: hook.round.copy(), value: jet_driver_settled_round_ref(), span: hook.span.copy()},
             },
         })
+    }
+    jet_driver_trace_step_begin(request.trace_sink, "comptime.settled.round")
+    round: jet_driver_settled_round(checked, registration, threads: request.compiler_threads)
+    jet_driver_trace_step_end(request.trace_sink, "comptime.settled.round", hooks.len())
+    ^run_values: compiler_take_rows<SemaComptimeItemValue>(^values)
+    run_values.push(SemaComptimeItemValue{
+        module_identity: hooks[0].module_identity.copy(),
+        key: JET_DRIVER_SETTLED_ROUND_KEY,
+        destination_key: JET_DRIVER_SETTLED_ROUND_KEY,
+        kind: SemaComptimeItemKind.Constant,
+        value: round.move(),
+        ty: hooks[0].round.copy(),
+    })
+    if request.trace_sink == .Val(sink) {
+        sink.progress("counters.comptime.settled_round_shared", hooks.len(), -1)
     }
     ^memory_plan: [SemaFunctionMemoryPlan]{}
     ^run_diagnostics: [Diagnostic]{}
@@ -249,13 +340,14 @@ jet_driver_settled_hooks: fn(
         lent_declared,
         None,
         sources,
-        compiler_take_rows<SemaComptimeItemValue>(^values),
+        run_values,
         compiler_take_rows<SemaComptimeFunctionResult>(^functions),
         request,
         ^run_diagnostics,
         ^memory_plan,
         ^core_cache,
     )!
+    run_values = [SemaComptimeItemValue]{}
     checked.modules = run.declared.move()
     if !had_prior_errors {
         ^framed: [Diagnostic]{}
@@ -278,6 +370,7 @@ jet_driver_settled_hooks: fn(
             values.push(value)
             skip
         }
+        if value.key == JET_DRIVER_SETTLED_ROUND_KEY { skip }
         answered += 1
         ^fallback: Span{start: 0, end: 0}
         ^home: ModuleID?{None}
@@ -452,7 +545,7 @@ jet_driver_settled_projection: fn(
             internal_problem: Val("the call of the settled projection `{projection.module_name}.{projection.function_name}` did not parse"),
         }
     }
-    round: jet_driver_settled_round(checked, registration)
+    round: jet_driver_settled_round(checked, registration, threads: request.compiler_threads)
     item_key: "{JET_DRIVER_SETTLED_PROJECTION_KEY}{projection.module_name}.{projection.function_name}"
     sources: [SemaComptimeItemSource]{
         SemaComptimeItemSource{
@@ -466,14 +559,23 @@ jet_driver_settled_projection: fn(
             tables: [ASTTables]{call.tables.move()},
             expected_type: TypeID{id: target_answer.id},
             span: Span{start: target_span.start, end: target_span.end},
-            dependencies: [String]{},
+            dependencies: [String]{JET_DRIVER_SETTLED_ROUND_KEY},
             dsl: [SemaDSLEvaluation]{},
             prepared: [SemaComptimePreparedLocal]{
-                SemaComptimePreparedLocal{name: JET_DRIVER_SETTLED_ROUND_LOCAL, ty: TypeID{id: target_round.id}, value: round, span: Span{start: target_span.start, end: target_span.end}},
+                SemaComptimePreparedLocal{name: JET_DRIVER_SETTLED_ROUND_LOCAL, ty: TypeID{id: target_round.id}, value: jet_driver_settled_round_ref(), span: Span{start: target_span.start, end: target_span.end}},
                 SemaComptimePreparedLocal{name: JET_DRIVER_SETTLED_MODE_LOCAL, ty: TypeID{id: target_mode.id}, value: TComptimeValue.String{value: "{projection.mode}"}, span: Span{start: target_span.start, end: target_span.end}},
             },
         },
     }
+    ^run_values: compiler_take_rows<SemaComptimeItemValue>(^values)
+    run_values.push(SemaComptimeItemValue{
+        module_identity: ModuleID{id: target_module.id},
+        key: JET_DRIVER_SETTLED_ROUND_KEY,
+        destination_key: JET_DRIVER_SETTLED_ROUND_KEY,
+        kind: SemaComptimeItemKind.Constant,
+        value: round.move(),
+        ty: TypeID{id: target_round.id},
+    })
     ^memory_plan: [SemaFunctionMemoryPlan]{}
     ^run_diagnostics: [Diagnostic]{}
     lent_declared: compiler_take_rows<SemaGraphModuleResult>(^checked.modules)
@@ -482,13 +584,14 @@ jet_driver_settled_projection: fn(
         lent_declared,
         None,
         sources,
-        compiler_take_rows<SemaComptimeItemValue>(^values),
+        run_values,
         compiler_take_rows<SemaComptimeFunctionResult>(^functions),
         request,
         ^run_diagnostics,
         ^memory_plan,
         ^core_cache,
     )!
+    run_values = [SemaComptimeItemValue]{}
     checked.modules = run.declared.move()
     jet_driver_comptime_diagnostics_add(^diagnostics, run_diagnostics)
     finished_registration: run.graph.move()
@@ -501,6 +604,7 @@ jet_driver_settled_projection: fn(
     ^output: String?{None}
     ^malformed: String?{None}
     loop value in run.values.move() {
+        if value.key == JET_DRIVER_SETTLED_ROUND_KEY { skip }
         if value.key != item_key {
             values.push(value)
             skip

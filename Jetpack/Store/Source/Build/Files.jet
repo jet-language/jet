@@ -107,41 +107,112 @@ build_capture_input: fn(base: String, input: String) -[FS]> ActionInputCapture B
     Ok(ActionInputCapture{snapshot: ActionInputSnapshot{path: input.copy(), digest: streamed.digest.copy(), byte_len: streamed.byte_len, executable: streamed.executable}, source: path})
 }
 
+// One regular file discovered while walking an action's bound folders, waiting
+// for its streaming SHA-256 digest to fill `snapshots[slot]`.
+BuildFolderPendingFile: struct {
+    slot: Int,
+    host_path: String,
+    path: String,
+    size: Int,
+}
+
+// One folder file streamed and hashed; else the build I/O error naming it.
+build_snapshot_folder_file: fn(action_name: String, host_path: String, path: String, size: Int) -[FS]> {snapshot: ActionInputSnapshot?, error: BuildIOError?} {
+    if build_stream_host_digest(host_path) == {
+        .Ok(digest) -> {snapshot: Val(ActionInputSnapshot{path: path.copy(), digest: digest, byte_len: size}), error: None}
+        .Err(err) -> {snapshot: None, error: Val(BuildIOError.new(err.kind, "couldn't read `{path}` in the folder step `{action_name}` reads: {err.message}"))}
+    }
+}
+
 // Every file of each folder `action` reads whole, as the input snapshots its
 // key hashes: `<folder>/<relative path>` and the file's digest. A link inside
 // the folder is hashed as its target text (what it leads to is hashed where
 // it lies); one that leads out of the folder is refused. The `.jet` and
 // `.git` folders and what a `.gitignore` excludes are skipped. The folder is
-// bound into the work tree, so no byte is copied.
+// bound into the work tree, so no byte is copied. Regular files are hashed on
+// parallel tasks (one per core) and checked in walked order so errors stay
+// deterministic.
 build_snapshot_folders: fn(base: String, action: HermeticBuildAction) -[FS, Env]> [ActionInputSnapshot] BuildIOError! {
     ^snapshots: [ActionInputSnapshot]{}
+    ^pending: [BuildFolderPendingFile]{}
+    ^walk_error: BuildIOError?{None}
+    empty_digest: ContentDigest.from_bytes([U8]{})
     loop folder in action.folders {
-        root: build_folder_source(base, folder) !! return Err(err)
-        if !files.is_dir(root) {
-            return Err(BuildIOError.new(.NotFound, "step `{action.name}` reads the folder `{folder.path}`, and `{root}` is not a folder"))
+        root: build_folder_source(base, folder) !! {
+            walk_error = Val(err)
+            break
         }
-        real: files.realpath(root) !! return Err(BuildIOError.from(err))
+        if !files.is_dir(root) {
+            walk_error = Val(BuildIOError.new(.NotFound, "step `{action.name}` reads the folder `{folder.path}`, and `{root}` is not a folder"))
+            break
+        }
+        real: files.realpath(root) !! {
+            walk_error = Val(BuildIOError.from(err))
+            break
+        }
         loop walked in files.walk(real, Val(".gitignore")) {
-            entry: walked !! return Err(BuildIOError.from(err))
+            entry: walked !! {
+                walk_error = Val(BuildIOError.from(err))
+                break
+            }
             if entry.is_dir || build_folder_skipped(entry.relative) { skip }
             path: if folder.path == "." { entry.relative.copy() } else { "{folder.path}/{entry.relative}" }
-            info: files.stat(entry.path) !! return Err(BuildIOError.from(err))
+            info: files.stat(entry.path) !! {
+                walk_error = Val(BuildIOError.from(err))
+                break
+            }
             if info.is_symlink {
-                resolved: files.realpath(entry.path) !! return Err(BuildIOError.new(.NotFound, "`{path}` in the folder step `{action.name}` reads is a link that leads nowhere"))
-                if resolved == real || !cli_paths.is_relative_to(cli_paths.of(resolved), cli_paths.of(real)) {
-                    return Err(BuildIOError.new(.PermissionDenied, "`{path}` in the folder step `{action.name}` reads is a link that leads out of it, to `{resolved}`"))
+                resolved: files.realpath(entry.path) !! {
+                    walk_error = Val(BuildIOError.new(.NotFound, "`{path}` in the folder step `{action.name}` reads is a link that leads nowhere"))
+                    break
                 }
-                target: files.read_link(entry.path) !! return Err(BuildIOError.from(err))
+                if resolved == real || !cli_paths.is_relative_to(cli_paths.of(resolved), cli_paths.of(real)) {
+                    walk_error = Val(BuildIOError.new(.PermissionDenied, "`{path}` in the folder step `{action.name}` reads is a link that leads out of it, to `{resolved}`"))
+                    break
+                }
+                target: files.read_link(entry.path) !! {
+                    walk_error = Val(BuildIOError.from(err))
+                    break
+                }
                 snapshots.push(ActionInputSnapshot{path: path, digest: ContentDigest.from_bytes("link:{target}".bytes()), byte_len: 0})
                 skip
             }
             if !info.is_file {
-                return Err(BuildIOError.new(.InvalidInput, "`{path}` in the folder step `{action.name}` reads is neither a file, a folder nor a link"))
+                walk_error = Val(BuildIOError.new(.InvalidInput, "`{path}` in the folder step `{action.name}` reads is neither a file, a folder nor a link"))
+                break
             }
-            digest: build_stream_host_digest(entry.path) !! return Err(BuildIOError.new(err.kind, "couldn't read `{path}` in the folder step `{action.name}` reads: {err.message}"))
-            snapshots.push(ActionInputSnapshot{path: path, digest: digest, byte_len: info.size})
+            pending.push(BuildFolderPendingFile{slot: snapshots.len(), host_path: entry.path.copy(), path: path, size: info.size})
+            snapshots.push(ActionInputSnapshot{path: "", digest: empty_digest.copy(), byte_len: 0})
+        }
+        if walk_error != None { break }
+    }
+    ^failure: BuildIOError?{None}
+    if pending.len() == 1 {
+        row: pending[0]
+        read: build_snapshot_folder_file(action.name, row.host_path, row.path, row.size)
+        if read.snapshot == {
+            .Val(snapshot) -> { snapshots[row.slot] = snapshot }
+            .None -> {
+                failure = Val(read.error.copy() ?? BuildIOError.new(.Other, "reading `{row.path}` stopped"))
+            }
+        }
+    } else if pending.len() > 1 {
+        folder_digests: #Task(.Group, limit: sys.cpu_count()) {
+            reads: [loop row in pending { #Task build_snapshot_folder_file(action.name, row.host_path, row.path, row.size) }]
+            loop (index, handle) in reads {
+                read: handle.join() !! {snapshot: None, error: Val(BuildIOError.new(.Other, "reading `{pending[index].path}` stopped"))}
+                if failure != None { skip }
+                if read.snapshot == {
+                    .Val(snapshot) -> { snapshots[pending[index].slot] = snapshot }
+                    .None -> {
+                        failure = Val(read.error.copy() ?? BuildIOError.new(.Other, "reading `{pending[index].path}` stopped"))
+                    }
+                }
+            }
         }
     }
+    if failure == .Val(error) { return Err(error) }
+    if walk_error == .Val(error) { return Err(error) }
     Ok(snapshots)
 }
 
