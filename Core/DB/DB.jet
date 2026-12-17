@@ -4823,13 +4823,16 @@ priv db_open: fn(path: String, failure: String) -> Store {
 /// kept // => true
 /// ```
 open: fn(path: String) -[DB.Read, State]> Store {
-    ^opened: Store?{None}
-    effects.DB.open(path, fn(^opened, selected: String) {
-        if opened != None { return }
+    opened: Shared{Store?{None}}
+    effects.DB.open(path, fn(selected: String) {
+        ^guard: opened.guard_edit()
+        if guard.value != None { return }
         failure: if selected == ":memory:" { "in-memory database open failed" } else { "database open failed" }
-        opened = Val(db_open(selected, failure))
+        guard.value = Val(db_open(selected, failure))
     })
-    opened ?? panic("database open failed")
+    guard: opened.guard_read()
+    if guard.value == .Val(store) { return Store{state: store.state.copy()} }
+    panic("database open failed")
 }
 
 /// A database that lives in memory and ends when it closes.
