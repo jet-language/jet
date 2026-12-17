@@ -8,10 +8,14 @@
 // body, whose table layout the word does not have: ir_call_row hands it to
 // ir_enum_set_call, which builds the word operation below. Display reaches
 // the word through ir_enum_set_render.
-use jet_foundation.[BodyCallArg, Span, TClosureOp, TFuncKind, Type, jet_layout_one_bit_shift, type_carrier_identity, TYPE_ID_BOOL, TYPE_ID_INT, TYPE_ID_UNIT, TypeID, TypeView, interner, type_is_none, type_none, type_or, type_view]
+use jet_foundation.[BodyCallArg, FnBody, MODULE_CORE_PREFIX, Span, TClosureOp, TFuncKind, Type, body_node, body_stmt, core_role_spellings, jet_layout_one_bit_shift, type_carrier_identity, TYPE_ID_BOOL, TYPE_ID_INT, TYPE_ID_UNIT, TypeID, TypeView, interner, type_is_none, type_none, type_or, type_view]
 
 // The Core module whose `Set` methods a bit set answers itself.
 IR_ENUM_SET_MODULE: "core.collections.set"
+IR_ENUM_SET_STORAGE_KEY: #run {
+    roles: core_role_spellings(embed_file("toolchain:Core/Collections/Set.jet"), [String]{"SetStorage"})
+    "{MODULE_CORE_PREFIX}{IR_ENUM_SET_MODULE}.{roles[0].owner}"
+}
 
 // The call of Core `Set` function row `row` at `type_args`, when the Set it
 // works on is stored as bits: the receiver's (`receiver`, -1 for a static)
@@ -39,8 +43,7 @@ ir_enum_set_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, type_a
             if ir_type_view(m, p, ir_untag(m, p, result_ty)) == .Option(inner) { inner } else { return None }
         } else { result_ty }
         if ir_bit_set_def(m, p, static_set_ty) == None { return None }
-        // The nullary static returning the set itself constructs the empty set.
-        if function.params.is_empty() && args.is_empty() && static_set_ty == result_ty {
+        if args.is_empty() && static_set_ty == result_ty && ir_enum_set_empty_constructor(function) {
             set_row: ir_value_type(^m, p, result_ty) ?? return Val(ir_type_fail(m, p, ^b, span, result_ty))
             empty: ir_word_const(^m, ^b, 0)
             return Val(ir_bit_set_make(m, ^b, set_row, empty))
@@ -78,7 +81,7 @@ ir_enum_set_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, type_a
         return Val(ir_enum_set_update_word(^m, p, ^b, set_row, receiver, operands, function.name, span))
     }
     if ir_enum_set_closure_op(function.name) == .Val(closure_op) {
-        elem: ir_set_element(m, p, ir_untag(m, p, set_ty))
+        elem: ir_enum_set_element(m, p, set_ty)
         if type_is_none(elem) { return Val(ir_type_fail(m, p, ^b, span, set_ty)) }
         elem_row: ir_value_type(^m, p, elem) ?? return Val(ir_type_fail(m, p, ^b, span, elem))
         list_id: ir_type_make(^m, p, TypeView.List{element: elem})
@@ -145,12 +148,43 @@ ir_enum_set_symbol: fn(name: String) -> String? {
     }
 }
 
-// Whether `owner` is the Core `Set` struct core.collections.set declares,
-// plain or at its element type.
+// Resolve the actual declaration: a local type with the same leaf is not
+// the Core storage role, even if its element would fit in a word.
+ir_enum_set_storage: fn(p: IRProgram, name: String) -> Bool {
+    definition: ir_type_def(p, name) ?? return false
+    p.types[definition].key == IR_ENUM_SET_STORAGE_KEY
+}
+
 ir_enum_set_owner: fn(m: IRModule, p: IRProgram, owner: TypeID) -> Bool {
-    view: ir_type_view(m, p, ir_untag(m, p, owner))
-    if view == .Named(name) { return name == "Set" || name.ends_with(".Set") }
-    if view == .Apply(name, _) { return name == "Set" || name.ends_with(".Set") }
+    name: ir_nominal_name(m, p, ir_untag(m, p, owner)) ?? return false
+    ir_enum_set_storage(p, name)
+}
+
+ir_enum_set_element: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) && args.len() == 1 && ir_enum_set_storage(p, name) {
+        return args[0]
+    }
+    type_none()
+}
+
+// Require the direct wrapper initializer: its only field is the result
+// of the corresponding backing-table constructor, with no entries. A
+// nullary factory alone (e.g. one returning a prefilled set) is not proof.
+ir_enum_set_empty_constructor: fn(function: FnBody) -> Bool {
+    if !function.params.is_empty() || function.body.len() != 1 { return false }
+    stmt: body_stmt(function.tree, function.body[0])
+    value: if stmt == .Return(result, _) {
+        result ?? return false
+    } else if stmt == .ExprStmt(expr, _) { expr } else { return false }
+    literal: body_node(function.tree, value)
+    wrapped: if literal.kind == .Move(inner) { inner } else { value }
+    if body_node(function.tree, wrapped).kind == .StructLit(fields) && fields.len() == 1 {
+        field: body_node(function.tree, fields[0].value)
+        initializer: if field.kind == .Move(inner) { inner } else { fields[0].value }
+        if body_node(function.tree, initializer).kind == .StaticCall(owner, _, method, _, args) {
+            return owner == .User(_) && method.name == function.name && args.is_empty()
+        }
+    }
     false
 }
 
@@ -214,7 +248,7 @@ ir_set_values: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, elem: TypeID, items
 // The enum definition of a Set stored as bits, None for any other type.
 ir_bit_set_def: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Int? {
     if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
-        if (name != "Set" && !name.ends_with(".Set")) || args.len() != 1 { return None }
+        if args.len() != 1 || !ir_enum_set_storage(p, name) { return None }
         if ir_type_view(m, p, ir_untag(m, p, args[0])) == .Apply(_, _) { return None }
         enum_name: ir_nominal_name(m, p, ir_untag(m, p, args[0])) ?? return None
         definition: ir_type_def(p, enum_name) ?? return None
@@ -314,7 +348,7 @@ ir_bit_set_list: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, word: Int, cases:
 // `Set.from(source)` / `source.to_set()` of a Set stored as bits: the bit
 // of each element of the List or Iter `source`.
 ir_bit_set_from: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, set_row: Int, source: Int, span: Span) -> Int {
-    elem: ir_set_element(m, p, ir_untag(m, p, ty))
+    elem: ir_enum_set_element(m, p, ty)
     if type_is_none(elem) { return ir_type_fail(m, p, ^b, span, ty) }
     elem_row: ir_value_type(^m, p, elem) ?? return ir_type_fail(m, p, ^b, span, elem)
     source_ty: ir_lazy_slot_type(m, p, b, source)
@@ -428,7 +462,7 @@ ir_bit_set_from_bits: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, inputs: [Int
 
 // A Set builtin on a Set stored as bits (`ir_enum_set_symbol`'s keys).
 ir_bit_set_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, route: String, symbol: String, set_row: Int, definition: Int, subject: Int, operands: [Int], span: Span) -> Int? {
-    elem: ir_set_element(m, p, ir_untag(m, p, ir_row_ty(m, p, set_row)))
+    elem: ir_enum_set_element(m, p, ir_row_ty(m, p, set_row))
     if type_is_none(elem) { return None }
     elem_row: ir_value_type(^m, p, elem) ?? return Val(ir_type_fail(m, p, ^b, span, elem))
     cases: ir_bit_set_cases(p, definition)

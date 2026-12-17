@@ -8256,6 +8256,17 @@ ir_core_channel_mem_leaf: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, operatio
     if operation == IRRuntimeIntrinsicKind.TypeMeta {
         meta: ir_lazy_meta(^m, p, ^b, element_ty, span)
         if meta < 0 { return -1 }
+        // The runtime owns a transferred slot until delivery. Discarding it
+        // must run Close before storage drop, even for a storage-free value.
+        row: ir_value_type(^m, p, element_ty) ?? return ir_type_fail(m, p, ^b, span, element_ty)
+        glue: ir_close_glue(^m, p, ^b, row, false, span)
+        if ir_failed(b) { return -1 }
+        if glue >= 0 {
+            retire: ir_lazy_helper(^m, p, ^b, "retire", element_ty, span)
+            if retire < 0 { return -1 }
+            address: ir_lazy_address(^m, ^b, retire)
+            ir_emit(^b.f, IROp.Store, -1, meta, 16, address, b.line)
+        }
         return ir_core_word_int(^m, p, ^b, meta, span)
     }
     if operation == IRRuntimeIntrinsicKind.TypeLedgered {

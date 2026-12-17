@@ -983,7 +983,7 @@ sema_marker_rules_observe_argument: fn(type_delta: ^[InternerDelta], environment
     reference_start: check.context.name_references.len()
     request_start: check.context.comptime_requests.len()
     sema_body_check_swap_diagnostics(^check, ^diagnostics)
-    ^checked: sema_check_expression(^type_delta, environment_tables, argument, checked_expected, program, environment, ^check)
+    checked: sema_check_expression(^type_delta, environment_tables, argument, checked_expected, program, environment, ^check)
     sema_body_check_swap_diagnostics(^check, ^diagnostics)
     sema_ownership_fork_rollback(^check.state, probe_fork)
     sema_ownership_fork_close(^check.state, probe_fork)
@@ -992,20 +992,9 @@ sema_marker_rules_observe_argument: fn(type_delta: ^[InternerDelta], environment
     ^staged_source: SemaComptimeItemSource?{None}
     ^observed_type: Type?{None}
     if checked == .Val(value) {
-        required: checked_expected
-        if !type_is_none(required) {
-            required_type: required
-            ^assignable: Val(sema_type_assignable(program.registration_graph.interner, type_delta, required_type, value.ty))
-            assignable = sema_type_assignable_in_graph_with_generics(^type_delta, graph, required_type, value.ty, environment.module_identity, environment.generic_params)
-            if {
-                assignable == (Val(false)) -> {
-                    diagnostics.push(sema_type_mismatch(^type_delta, required_type, value.ty, value.span, program))
-                    checked = None
-                }
-                assignable == None -> { checked = None }
-            }
-        }
-        if checked != None {
+        // The marker signature reports an incompatible argument. This probe
+        // is not a binding; keep only errors from the expression itself.
+        if type_is_none(checked_expected) || sema_type_assignable_in_graph_with_generics(^type_delta, graph, checked_expected, value.ty, environment.module_identity, environment.generic_params) == (Val(true)) {
             checked_value = true
             observed_type = Val(types_syntax(program.registration_graph.interner, type_delta, value.ty))
             if capture_constant {
@@ -2532,13 +2521,20 @@ sema_marker_rules_user_argument_error: fn(type_table: Interner, type_delta: ^[In
     bindings: sema_marker_rules_marker_signature_bindings(ast_names, tables, tables, marker, declared.signature, Val(registry.format_names)) ?? return Val(sema_marker_rules_signature_error(ast_names, marker, declared.signature, true))
     loop binding in bindings {
         argument: sema_marker_rules_marker_expression(marker, binding.source_index) ?? return Val(sema_marker_rules_signature_error(ast_names, marker, declared.signature, true))
-        actual: sema_marker_rules_literal_kind(tables, argument) ?? skip
-        wanted: (if binding.parameter_index == .Val(index) { if index < declared.expected_types.len() { sema_marker_rules_declared_kind(type_table, type_delta, declared.expected_types[index]) } else { None } } else { sema_marker_rules_declared_kind(type_table, type_delta, declared.variadic_expected_type) }) ?? skip
-        if actual != wanted {
+        expected: if binding.parameter_index == .Val(index) { if index < declared.expected_types.len() { declared.expected_types[index] } else { type_none() } } else { declared.variadic_expected_type }
+        if sema_marker_rules_literal_mismatch(type_table, type_delta, tables, argument, expected) {
             return Val(sema_marker_rules_signature_error(ast_names, marker, declared.signature, true))
         }
     }
     None
+}
+
+// A literal already rejected by the marker signature must not also be
+// staged as a binding to the parameter's type.
+sema_marker_rules_literal_mismatch: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, argument: ExprNode, expected: TypeID) -> Bool {
+    actual: sema_marker_rules_literal_kind(tables, argument) ?? return false
+    wanted: sema_marker_rules_declared_kind(type_table, type_delta, expected) ?? return false
+    actual != wanted
 }
 
 sema_marker_rules_literal_kind: fn(tables: ASTTables, argument: ExprNode) -> String? {

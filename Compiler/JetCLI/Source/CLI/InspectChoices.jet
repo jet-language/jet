@@ -43,8 +43,8 @@
 //   store of a type parameter, with the bytes an ID and an entry take
 //   (JetIR BuildLineage.jet ir_lineage_layout_rows).
 use {
-    jet_driver.[BuildSessionOption, JetDriverBuildQueryScope, JetDriverCompileMode, JetDriverSourceDocument, JetDriverVerbOutput, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USAGE, build_plan_selection, jet_driver_entry_build_probe, jet_driver_present_diagnostics, jet_driver_query_build_plan]
-    jet_foundation.[CompilerThreads, DeclTable, FnBody, SymbolTable, body_node, build_options_stock, build_options_with_code, decl_table_key, module_is_core, symbol_key_leaf]
+    jet_driver.[BuildSessionOption, JetDriverBuildQueryScope, JetDriverCompileMode, JetDriverSourceDocument, JetDriverVerbOutput, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USAGE, build_plan_selection, jet_driver_display_path, jet_driver_entry_build_probe, jet_driver_entry_root_path, jet_driver_present_diagnostics, jet_driver_query_build_plan]
+    jet_foundation.[CompilerThreads, DeclTable, FnBody, MODULE_CORE_PREFIX, SymbolTable, body_node, build_options_stock, build_options_with_code, decl_table_key, module_is_core, symbol_key_leaf]
     jet_ir.[IROptInlined]
     jet_sema.[sema_call_builtin_static_is_prelude_ctor]
 }
@@ -145,12 +145,11 @@ jet_cli_storage_choices: fn(functions: [FnBody]) -> [JetCLIChoice] {
     out
 }
 
-// The inlining choices: one per inlined call site, at the call's line. A
-// caller with no source file is Core's or generated, and the report lists
-// the program's own code, as the placement choices do.
-jet_cli_inline_choices: fn(rows: [IROptInlined], out: ^[JetCLIChoice]) {
+// One row per inlined call site. Skip generated and Core callers, and
+// restrict target reports to the same display path as the source choices.
+jet_cli_inline_choices: fn(rows: [IROptInlined], out: ^[JetCLIChoice], target: String{""}) {
     loop row in rows {
-        if row.file == "" { skip }
+        if row.file == "" || row.file.starts_with(MODULE_CORE_PREFIX) || (target != "" && row.file != target) { skip }
         choice: JetCLIChoice{kind: "inlining", file: row.file.copy(), line: row.line, function: row.caller.copy(), choice: "{row.callee} inlined: {row.reason}"}
         if !jet_cli_choice_seen(out, choice) { out.push(choice) }
     }
@@ -449,10 +448,20 @@ jet_cli_inspect_choices_host: fn(job: JetCLIInspectJob, source: String) -> JetDr
             jet_cli_context_choices(inputs.functions, ^choices)
             jet_cli_live_read_choices(inputs.functions, inputs.decls, inputs.symbols, ^choices)
             jet_cli_policy_choices(inputs.functions, inputs.decls, inputs.symbols, ^choices)
+            // Source sites use the entry-root-relative display path. Layout
+            // and linkage below are whole-program choices without a site.
+            target: if job.scope == "target" { jet_driver_display_path(jet_driver_entry_root_path(sources), sources.entry_path) } else { "" }
+            if target != "" {
+                ^selected: [JetCLIChoice]{}
+                loop choice in choices.move() {
+                    if choice.file == target { selected.push(choice) }
+                }
+                choices = selected
+            }
             if inputs.entry_key != None {
                 threads: CompilerThreads{cap: compiler_threads.cap.copy(), cores: compiler_threads.cores, memory_available: jet_cli_memory_available()}
                 decisions: jet_cli_decisions(inputs, build, threads, job.profile, front.compile.harden, false)
-                jet_cli_inline_choices(decisions.report.inlines, ^choices)
+                jet_cli_inline_choices(decisions.report.inlines, ^choices, target: target)
                 loop row in decisions.layouts.move() {
                     choices.push(JetCLIChoice{kind: "layout", file: "", line: 0, function: "", choice: row})
                 }

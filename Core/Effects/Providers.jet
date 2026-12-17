@@ -9,6 +9,9 @@
 // clock is pure, while a database backed by `Shared` still accesses state.
 use {
     core.collections.map.[Map]
+    sys: core.sys
+    db: core.db
+    core.db.[DBError, DBScope, DBValue, SQL, Store]
     jet_builtins.[ResolveError]
     rt_crypto: jet.runtime.crypto
     rt_files: jet.runtime.files
@@ -850,7 +853,11 @@ SystemClock: struct {
         /// SystemClock{}.now_ms() > 0 // => true
         /// ```
         now_ms: fn(self) -[Time]> Int {
-            if rt_time.wall_override_ms() == .Val(millis) { return millis }
+            // A fixed launch timestamp supplies the default provider only.
+            // An installed Time provider never consults the host handoff.
+            if rt_time.wall_override_ms() == .Val(millis) {
+                return FixedClock{at_ms: millis}.now_ms()
+            }
             sample: rt_time.wall_sample()
             if sample.pre_epoch { return 0 }
             sample.epoch_seconds * 1000 + sample.fraction_ns /% 1000000
@@ -1206,10 +1213,15 @@ FaultingRand: struct {
 // Env (machine service)
 // ---------------------------------------------------------------------------
 
-#FX(Env)
+#FX(Env, State.Replace)
 #Effect(parent: Env, access: .Replaces, action: "reads and changes environment variables", default: HostEnvironment)
 Env: trait {
-    get: fn(self, name: String) -[Env.Read]> String?
+    get: fn(self, name: String) -[Env.Read]> String?,
+    present: fn(self, name: String) -[Env.Read]> Bool { self.get(name) != None }
+    // A lookup-only provider never falls back to the host for other calls.
+    set: fn(self, name: String, value: String) -[Env.Replace]> sys.EnvError! { Err(sys.EnvError.InvalidValue) }
+    remove: fn(self, name: String) -[Env.Replace]> Bool sys.EnvError! { Err(sys.EnvError.InvalidName) }
+    entries: fn(self) -[Env.Read]> [{name: [U8], value: [U8]}] { [{name: [U8], value: [U8]}]{} }
 }
 
 #FX(Env.Read)
@@ -1232,12 +1244,29 @@ HostEnvironment: struct {
             raw: rt_sys.env_value(name) ?? return None
             Val(String.from_bytes(raw) !! return None)
         }
+
+        // A non-Unicode value is present even though get cannot decode it.
+        present: fn(self, name: String) -[Env.Read]> Bool { rt_sys.env_value(name) != None }
+
+        set: fn(self, name: String, value: String) -[Env.Replace]> sys.EnvError! {
+            rt_sys.env_set(name, value)!
+        }
+
+        remove: fn(self, name: String) -[Env.Replace]> Bool sys.EnvError! {
+            rt_sys.env_remove(name)!
+        }
+
+        entries: fn(self) -[Env.Read]> [{name: [U8], value: [U8]}] {
+            sys.env_columns(rt_sys.env_columns())
+        }
     }
 }
 
-// Pure in-memory environment map for deterministic tests.
+// The literal supplies the initial map. On the first edit, take a private
+// copy; subsequent reads and edits through this provider share that map.
 MemoryEnvironment: struct {
     vars: [String:String],
+    changes: Shared<[String:String]?>{Shared{[String:String]?{None}}},
 
     impl Env {
         /// The map's value for `name`, if any.
@@ -1250,8 +1279,42 @@ MemoryEnvironment: struct {
         /// environment.get("SHELL") ?? "unset" // => unset
         /// ```
         get: fn(self, name: String) -> String? {
-            if self.vars.get(name) == .Val(val) { Val(val.copy()) } else { None }
+            guard: self.changes.guard_read()
+            if guard.value == .Val(current) { return current.get(name) }
+            self.vars.get(name)
         }
+
+        set: fn(self, name: String, value: String) sys.EnvError! {
+            ^guard: self.changes.guard_edit()
+            if guard.value == None { guard.value = Val(self.vars.copy()) }
+            if guard.value.in_place() == .Val(current) { current[name.copy()] = value.copy() }
+            Ok()
+        }
+
+        remove: fn(self, name: String) -> Bool sys.EnvError! {
+            ^guard: self.changes.guard_edit()
+            if guard.value == None { guard.value = Val(self.vars.copy()) }
+            if guard.value.in_place() == .Val(current) { return Ok(current.remove(name) != None) }
+            Ok(false)
+        }
+
+        entries: fn(self) -> [{name: [U8], value: [U8]}] {
+            ^result: [{name: [U8], value: [U8]}]{}
+            guard: self.changes.guard_read()
+            current: guard.value ?? self.vars
+            loop (name, value) in current {
+                result.push({name: name.bytes(), value: value.bytes()})
+            }
+            result
+        }
+    }
+}
+
+// An unavailable environment: no visible names, and both writes refused
+// by the trait's read-only defaults.
+FaultingEnv: struct {
+    impl Env {
+        get: fn(self, name: String) -> String? { None }
     }
 }
 
@@ -1403,6 +1466,9 @@ StubProcessRunner: struct {
 #FX(DB, State)
 #Effect(parent: DB, access: .Replaces, action: "uses a database", default: HostDatabase)
 DB: trait {
+    open: fn(self, path: String) -[DB.Read, State]> Store,
+    query: fn(self, scope: DBScope, sql: SQL) -[DB.Read, State]> [[String:DBValue]] DBError!,
+    execute: fn(self, scope: DBScope, sql: SQL) -[DB.Replace, State]> Int DBError!,
     get_row: fn(self, key: String) -[DB.Read, State]> String?,
     put_row: fn(self, key: String, value: String) -[DB.Read, DB.Replace, State]> Bool,
 }
@@ -1423,20 +1489,32 @@ DBReplace: trait {}
 #Effect(parent: DB, leaf: "Schema", access: .Replaces, action: "changes a database schema")
 DBSchema: trait {}
 
-// Default host database provider placeholder.
+// Keep statement classification, row policy and transaction handling in
+// core.db. Only its internal migration path can admit schema statements.
 HostDatabase: struct {
     impl DB {
-        /// Answers `None` for any key on the default unbound host handle.
+        open: fn(self, path: String) -[DB.Read, State]> Store {
+            db.db_open(path, if path == ":memory:" { "in-memory database open failed" } else { "database open failed" })
+        }
+
+        query: fn(self, scope: DBScope, sql: SQL) -[DB.Read, State]> [[String:DBValue]] DBError! {
+            db.scope_query(scope, sql, false)!
+        }
+
+        execute: fn(self, scope: DBScope, sql: SQL) -[DB.Replace, State]> Int DBError! {
+            db.scope_execute(scope, sql, false)!
+        }
+
+        /// Reads a key from the process-local database.
         ///
         /// ```jet
         /// HostDatabase{}.get_row("user:1") ?? "absent" // => absent
         /// ```
         get_row: fn(self, key: String) -[DB.Read, State]> String? {
-            if key == "" { return None }
-            None
+            db.provider_get_row(key)
         }
 
-        /// False only for an empty key and value.
+        /// Stores a row unless the pair is empty or the write fails.
         ///
         /// ```jet
         /// HostDatabase{}.put_row("user:1", "ada") // => true
@@ -1444,7 +1522,7 @@ HostDatabase: struct {
         /// ```
         put_row: fn(self, key: String, value: String) -[DB.Read, DB.Replace, State]> Bool {
             if key == "" && value == "" { return false }
-            true
+            db.provider_put_row(key, value)
         }
     }
 }
@@ -1475,6 +1553,21 @@ MemoryDatabase: struct {
     }
 
     impl DB {
+        // Never open a file or accept a file-backed scope from the caller.
+        open: fn(self, path: String) -> Store {
+            db.db_open(":memory:", "in-memory database open failed")
+        }
+
+        query: fn(self, scope: DBScope, sql: SQL) -> [[String:DBValue]] DBError! {
+            if !db.memory_scope(scope) { return Err(DBError.Denied) }
+            db.scope_query(scope, sql, false)!
+        }
+
+        execute: fn(self, scope: DBScope, sql: SQL) -> Int DBError! {
+            if !db.memory_scope(scope) { return Err(DBError.Denied) }
+            db.scope_execute(scope, sql, false)!
+        }
+
         /// The row stored at `key`, if any.
         ///
         /// ```jet

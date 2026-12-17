@@ -37,6 +37,7 @@ use jet_foundation.[
     MODULE_CORE_PREFIX,
     NameTable,
     Span,
+    SymbolKind,
     TComptimeField,
     TComptimeValue,
     TPanicLoc,
@@ -70,6 +71,7 @@ use jet_foundation.[
     slots_index_bits,
     slots_parts,
     symbol_key,
+    symbol_key_text,
     type_a_name,
     type_carrier_identity,
     type_count,
@@ -84,6 +86,7 @@ use jet_foundation.[
 // The carrier's type head. Syntax registry rows are data, not compiled
 // constants (BuiltinOwners.jet), so the Source side spells the head directly.
 IR_LINEAGE_HEAD: "Lineage"
+IR_LINEAGE_MODULE: #run { "{MODULE_CORE_PREFIX}core.collections.lineage" }
 
 // The stop text when every lineage tag is in use (single mint mechanism).
 IR_LINEAGE_SPENT: "every Slots lineage tag is in use: this program made 4294967295 stores and store copies that added"
@@ -1033,8 +1036,8 @@ ir_lineage_site_elements: fn(p: IRProgram, function: FnBody, node: BodyNode, out
 // `core.collections.lineage` to compile-time constants from `p.pools`.
 ir_lineage_query: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, key: String, element: TypeID) -> Int? {
     parts: key.rpartition(".")
-    if parts.head != "{MODULE_CORE_PREFIX}core.collections.lineage" { return None }
     if parts.tail != "single" && parts.tail != "add_only" && parts.tail != "index_bits" { return None }
+    if key != symbol_key_text(SymbolKind.Function, IR_LINEAGE_MODULE, "", parts.tail) { return None }
     fact: ir_lineage_fact(m, p, element)
     if parts.tail == "single" {
         bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
@@ -1645,7 +1648,9 @@ ir_slots_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, span: Sp
 // Calls generic Core `core.collections.lineage.Slots.<method>` at `element_id`
 // with already-evaluated IR argument `slots` (`moves` marks consumed args).
 ir_slots_core_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, method: String, element_id: TypeID, slots: [Int], moves: [Bool], span: Span) -> Int {
-    key: "{MODULE_CORE_PREFIX}core.collections.lineage.Slots.{method}"
+    // Registration keys a method by the complete type symbol, not its path.
+    owner: symbol_key_text(SymbolKind.Type, IR_LINEAGE_MODULE, "", "Slots")
+    key: symbol_key_text(SymbolKind.Function, IR_LINEAGE_MODULE, owner, method)
     row: ir_function_row(p, key) ?? return ir_fail_slot(^b, span, "missing Core Slots.{method} ({key})")
     ir_call_row_emit(^m, p, ^b, row, [TypeID]{element_id}, slots, moves, [IRWriteBack]{}, [IRWriteBack]{}, [IRBoxLend]{}, span)
 }

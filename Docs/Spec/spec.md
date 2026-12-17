@@ -3998,10 +3998,10 @@ Audit: struct {
 record: fn(event: String) -[Audit]> { log.info(event) }
 ```
 
-The parent is an open Prelude effect (a struct such as `Log`, not an enum
-family such as `FS` and not a deny-only row) or another library effect
-without cases that the module can name, and following parents ends without a
-cycle; otherwise the declaration is E0758. A row that names the kind may do
+The parent is an open provider trait such as `Log` or another open library
+effect the module can name. Only a provider trait can name a family with
+leaf traits as its parent (`#Effect(parent: FS)`). A deny-only parent or a
+cycle is also invalid (E0758). A row that names the kind may do
 what its parent may; a `#FX(…)` above it may narrow that, and one that widens
 it is E0758. The kind takes the parent's irreversibility unless its own
 `impl Effect` block gives one. Denying the parent denies every kind of it:

@@ -113,15 +113,15 @@ usize_max: fn() -> U64 { SYS_TARGET_USIZE_MAX }
     assert((maximum & U64{255}) == U64{255})
 }
 
-// Source owns validation, Unicode policy and child overlays. The existing
-// process cell remains the sole writer until the pinned Shared root lands.
+// Source owns validation, Unicode policy and child overlays. The installed
+// environment supplies both individual variables and consistent snapshots.
 get: fn(var_name: String) -[Env.Read]> String? { effects.Env.get(var_name) }
 
 #Repeatable("setting a variable to the same value twice leaves the environment as setting it once")
 set: fn(var_name: String, value: String) -[Env.Replace]> EnvError! {
     validate_env_name(var_name)!
     if has_nul(value) { return Err(EnvError.InvalidValue) }
-    sys_rt.env_set(var_name, value)!
+    effects.Env.set(var_name, value)!
 }
 
 #Test("set refuses an invalid name or value as an EnvError and leaves the variable alone") {
@@ -141,7 +141,7 @@ set: fn(var_name: String, value: String) -[Env.Replace]> EnvError! {
 #Repeatable("removing a variable twice leaves the environment as removing it once")
 unset: fn(var_name: String) -[Env.Replace]> Bool EnvError! {
     validate_env_name(var_name)!
-    sys_rt.env_remove(var_name)!
+    effects.Env.remove(var_name)!
 }
 
 /// The names of every environment variable, in key order. A name or value
@@ -175,9 +175,9 @@ priv __startup_env: fn() -> [{name: [U8], value: [U8]}] {
     env_columns(sys_rt.startup_env_columns())
 }
 
-// Snapshot once, under the existing host cell's lock. No per-name rereads.
-priv __env_snapshot: fn() -> [{name: [U8], value: [U8]}] {
-    env_columns(sys_rt.env_columns())
+// Keep raw names and values together so vars can diagnose non-Unicode data.
+priv __env_snapshot: fn() -[Env.Read]> [{name: [U8], value: [U8]}] {
+    effects.Env.entries()
 }
 
 // The task's current working directory for `context.dir`.
@@ -189,16 +189,9 @@ priv context_dir_current: fn() -> String {
 }
 
 // The task's effective environment map for `context.env`.
-priv context_env_current: fn() -> [String:String] {
-    ^found: [String:String]{}
-    loop entry in __env_snapshot() {
-        var_name: String.from_bytes(entry.name) !! skip
-        found[var_name] = String.from_bytes(entry.value) !! skip
-    }
-    found
-}
+priv context_env_current: fn() -> [String:String] { environment() }
 
-priv __env_present: fn(var_name: String) -[Env.Read]> Bool { sys_rt.env_value(var_name) != None }
+priv __env_present: fn(var_name: String) -[Env.Read]> Bool { effects.Env.present(var_name) }
 
 priv env_columns: fn(columns: [[U8]]) -> [{name: [U8], value: [U8]}] {
     ^entries: [{name: [U8], value: [U8]}]{}

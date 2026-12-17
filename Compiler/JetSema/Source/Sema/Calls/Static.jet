@@ -76,10 +76,12 @@ use jet_foundation.[
     foundation_named_type,
     interner,
     jet_target_layout_atomic_scalar_type,
+    marker_find_text,
     module_is_core,
     module_is_none,
     owned_trait,
     owned_trait_conversion,
+    owned_trait_requested,
     sema_casing_canonical,
     sema_collection_kind,
     slots_parts,
@@ -445,6 +447,14 @@ sema_call_static_append_registered: fn(type_delta: ^[InternerDelta], tables: AST
     if !sema_registration_visible(function.symbol.visibility, environment.module_identity, environment.package_identity, owner_module, owner_package) {
         return
     }
+    if module_is_core(owner_module) && args.len() == function.parameters.len() {
+        if args.len() == 1 && marker_find_text(graph.interner.names, function.declaration.markers, "ShortcutLiteral") != None {
+            sema_call_shortcut_literal(graph.interner.names, tables, check.tables_own, args[0], ^check.diagnostics)
+        }
+        if args.len() == 2 && sema_call_static_vault_owner(graph, nominal, function) {
+            if !sema_call_secret_owner_accepts(^type_delta, tables, args, owner_name, function.symbol.name, program, environment, ^check) { return }
+        }
+    }
 
     // As for an exported function, the method names types as its owning module
     // sees them (`X25519SecretKey` is `core.crypto`'s own), so it resolves there
@@ -803,21 +813,6 @@ sema_call_builtin_static_infallible_row: fn(owner: String, arity: Int) -> Builti
         }
     }
     None
-}
-
-// Whether Core nominal `owner_symbol` declares static method `method` with
-// `arity` non-self parameters (and no declared effect row when `pure_only`).
-sema_call_static_core_declares_arity: fn(graph: SemaRegistrationGraph, owner_symbol: SymbolID, method: String, arity: Int, pure_only: Bool) -> Bool {
-    owner_row: sema_type_graph_nominal_row(graph, owner_symbol) ?? return false
-    owner: graph.modules[owner_row.module_index].nominals[owner_row.row]
-    loop function in owner.methods {
-        if sema_graph_name_text(graph, function.declaration.name) != method { skip }
-        if function.declaration.params.len() != arity { skip }
-        if arity > 0 && function.declaration.params[0].name == NAME_SELF { skip }
-        if pure_only && function.declaration.declared_effects != None { skip }
-        return true
-    }
-    false
 }
 
 sema_call_builtin_static_bound: fn(bindings: [SemaInferenceBinding], name: String) -> Bool {
@@ -1798,17 +1793,6 @@ sema_call_try_static_method: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     }
     fixed: sema_call_try_memory_fixed(^type_delta, tables, owner_symbol, method, args, span, expected, program, environment, ^check)
     if fixed.handled { return fixed }
-    if args.len() == 2 && type_name_value == "ExpiringSecret" && module_is_core(owner_symbol.module_identity) && sema_call_static_core_declares_arity(program.registration_graph, owner_symbol.id, method, 2, false) {
-        if !sema_call_expiring_secret_new_accepts(^type_delta, tables, args, program, environment, ^check) {
-            return SemaMethodSpecialCheck{handled: true, value: None}
-        }
-    }
-    // E2938 (`UIShortcut.cmd`): the command-key
-    // constructor fixes its key before code generation.
-    if method == "cmd" && args.len() == 1 && type_name_value == "UIShortcut" && module_is_core(owner_symbol.module_identity) {
-        sema_call_ui_shortcut_cmd_key(program.registration_graph.interner.names, tables, check.tables_own, args[0], ^check.diagnostics)
-    }
-
     if type_name_value == "Slots" && module_is_core(owner_symbol.module_identity) && static_args.len() == 2 {
         builtin: sema_call_try_builtin_static(^type_delta, tables, type_name_value, "", method, static_args, type_args, args, span, expected, program, environment, ^check)
         if builtin.handled { return builtin }
@@ -2398,15 +2382,33 @@ sema_call_static_argument_checks_under: fn(type_delta: ^[InternerDelta], tables:
     false
 }
 
-// `ExpiringSecret.new` owns only the closed secret family (E0112 at the value).
+// The vault's move-only wrapper declares !Copy and takes ownership of
+// the payload it wraps. A borrowing static or an unrelated result is not
+// a secret constructor.
+sema_call_static_vault_owner: fn(graph: SemaRegistrationGraph, nominal: SemaRegistrationNominal, function: SemaRegistrationFunction) -> Bool {
+    if function.declaration.params.len() != 2 || function.parameters[0].convention != AccessConvention.Move { return false }
+    index: sema_registration_module_index(graph, nominal.symbol.module_identity) ?? return false
+    declaring: graph.modules[index]
+    if declaring.module_name != "core.crypto.vault" { return false }
+    result: function.declaration.return_type ?? return false
+    if result == .Apply(head, types) && head == nominal.symbol.name && types.len() == 1 && type_identity_equal(types[0], function.declaration.params[0].ty) {
+        if nominal.source == .SourceAST(item) && item == .Struct(definition) {
+            tables: declaring.program.tables
+            return owned_trait_requested(graph.interner.names, tables, tables, definition.type_markers, "Copy") == (Val(false))
+        }
+    }
+    false
+}
+
+// Only the closed secret family can be stored here (E0112 at the value).
 // The value argument is probed: the ordinary source call that follows checks
 // and moves it once.
-sema_call_expiring_secret_new_accepts: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+sema_call_secret_owner_accepts: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], owner: String, method: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     ^accepted: true
     ^probe_diagnostics: [Diagnostic]{}
     value: sema_probe_expression(^type_delta, tables, args[0].expr, type_none(), program, environment, ^check, ^probe_diagnostics)
     if value == .Val(checked_value) && !sema_is_expiring_secret_member_type(program.registration_graph.interner, type_delta, sema_call_resolved_type(^type_delta, checked_value.ty, environment, program)) {
-        check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`ExpiringSecret.new` cannot own {sema_type_show(program.registration_graph.interner, type_delta, checked_value.ty)}", "expiring secrets accept only the closed, move-only secret family with audited zeroizing Drop behavior", "convert text or bytes to `crypto.Secret`, or use `crypto.SigningKey` / `crypto.X25519SecretKey`"))
+        check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`{owner}.{method}` cannot own {sema_type_show(program.registration_graph.interner, type_delta, checked_value.ty)}", "expiring secrets accept only the closed, move-only secret family with audited zeroizing Drop behavior", "convert text or bytes to `crypto.Secret`, or use `crypto.SigningKey` / `crypto.X25519SecretKey`"))
         accepted = false
     }
     accepted
@@ -2624,9 +2626,9 @@ sema_range_runtime_conversion: fn(head: String, method: String, span: Span) -> D
     sema_error("E0136", span, "making a `{head}` from a runtime value can fail", "only a literal is checked at compile time; a runtime number needs the fallible form so a bad value is handled", "write `{head}.{method}(raw)?` and handle the failure")
 }
 
-// E2938: `UIShortcut.cmd` takes one positional, non-empty plain string
+// E2938: #ShortcutLiteral requires one positional, non-empty plain string
 // literal; a dynamic key goes through `core.ui.host.shortcut`.
-sema_call_ui_shortcut_cmd_key: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, argument: CallArg, diagnostics: ^[Diagnostic]) {
+sema_call_shortcut_literal: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, argument: CallArg, diagnostics: ^[Diagnostic]) {
     labeled: argument.label != None
     written: sema_expr_without_parens(tables, own, argument.expr)
     if ast_over_expr_kind(tables, own, written) == .Str {

@@ -10,6 +10,7 @@ use jet_foundation.[
     Span,
     body_each_expr_child,
     body_each_stmt_child,
+    body_node_index,
     effect_scope_covers,
     types_view,
 ]
@@ -24,13 +25,18 @@ sema_effect_check_wait_under_lock: fn(type_table: Interner, type_delta: [Interne
             }
         }
         if !has_candidate { skip }
-        // Compiler-owned calls may have no declaration node. Index their
-        // checked rows once, then consult only sites visited in the body
+        // A checked call can carry a bound, or resolve by symbol even when
+        // its declaration has no local node. Only visit sites in the body
         // (not the loop condition or a nested lambda's deferred body).
         ^waits: [Int:Int]{}
         loop site in modules[module_index].call_facts {
             if sema_shared_access_effects_cover_wait(site.facts.effect_bound) {
                 waits[site.span.start] = site.span.end
+            } else if site.callee == .Val(symbol) {
+                target: sema_effect_node_index_symbol(calls.node_by_key, symbol) ?? skip
+                if target >= 0 && target < solved.len() && sema_wait_under_lock_row_waits(solved[target]) {
+                    waits[site.span.start] = site.span.end
+                }
             }
         }
         ^index: modules[module_index].diagnostics.len()
@@ -73,9 +79,8 @@ priv sema_wait_under_lock_module_suppressed: fn(type_table: Interner, type_delta
 
 priv sema_wait_under_lock_matches_loop: fn(tree: BodyTree, condition: Int, loop_span: Span, diag_span: Span) -> Bool {
     if diag_span.start < loop_span.start || diag_span.end > loop_span.end { return false }
-    cond_index: condition - tree.node_base
-    if cond_index < 0 || cond_index >= tree.nodes.len() { return false }
-    cond_span: tree.nodes[cond_index].span
+    // Unlike statement IDs, expression IDs can have gaps in a checked body.
+    cond_span: tree.nodes[body_node_index(tree, condition)].span
     cond_span.end == diag_span.end || (cond_span.start <= diag_span.start && diag_span.end <= cond_span.end)
 }
 
@@ -88,9 +93,7 @@ priv sema_wait_under_lock_stmts_wait: fn(type_table: Interner, type_delta: [Inte
     }
     loop work.len() > 0 {
         node_id: work.pop() ?? break
-        node_index: node_id - tree.node_base
-        if node_index < 0 || node_index >= tree.nodes.len() { skip }
-        node: tree.nodes[node_index]
+        node: tree.nodes[body_node_index(tree, node_id)]
         if node.kind == .Lambda(_) { skip }
         if waits.get(node.span.start) == Val(node.span.end) { return true }
         if sema_wait_under_lock_node_waits(type_table, type_delta, node.kind, calls, solved) { return true }
