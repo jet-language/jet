@@ -773,9 +773,7 @@ SemaEffectNode: struct {
     memo_span: Span?{None},
     // `module.name` in call paths and the source file name in reports.
     display_key: String{""},
-    // Whether this is core.web's JET_APP_PORT or JET_DEV read, the platform
-    // port's env reads the driver leaves out: the function that fills the
-    // AppPortEnv or AppDevEnv role (sema_effect_platform_env_read).
+    // Platform env reads must stay visible to the driver's budget walk.
     platform_env: Bool{false},
     // Whether this is the function that fills the AppEnqueue role, the
     // deferred job-enqueue boundary (sema_effect_is_deferred_enqueue).
@@ -1045,7 +1043,16 @@ sema_effect_node_value_target: fn(node: SemaEffectNode, at: Int) -> Int {
 SemaEffectScopedCall: struct {
     callee: String,
     published: String,
-    scoped: String,
+    scope: String,
+}
+
+// A publisher can declare a root but solve to a more precise leaf, as
+// core.http.get does for Net.Read. Scope that leaf without widening it or
+// replacing a scope already established by the callee.
+sema_effect_scoped_name: fn(call: SemaEffectScopedCall, callee_key: String, name: String) -> String? {
+    if call.callee != callee_key { return None }
+    if name != call.published && (effect_scope_is_scoped(name) || !effect_scope_covers(call.published, name)) { return None }
+    Val(effect_scope_name(name, call.scope))
 }
 
 // The effect facts a function's body gives its effect source: its `#FX(…)`
@@ -9509,13 +9516,12 @@ sema_effect_record_scope: fn(nodes: ^[SemaEffectNode], facts: SemaEffectCallInde
     sema_effect_node_rare_open(^nodes[node_index])
     if nodes[node_index].rare.in_place() == .Val(rare) {
         if scope == .Val(name) {
-            scoped: effect_scope_name(published, name)
             loop call in rare.scoped_calls {
-                if call.callee == callee_key && call.scoped == scoped {
+                if call.callee == callee_key && call.scope == name {
                     return
                 }
             }
-            rare.scoped_calls.push(SemaEffectScopedCall{callee: callee_key, published: published, scoped: scoped})
+            rare.scoped_calls.push(SemaEffectScopedCall{callee: callee_key, published: published, scope: name})
         } else if !rare.bare_scope_callees.contains(callee_key) {
             rare.bare_scope_callees.push(callee_key)
         }
@@ -10624,11 +10630,10 @@ sema_effect_seal_plain: fn(node: SemaEffectNode) -> Bool {
     !node.platform_env
 }
 
-// Whether a Core function filling `role` is one of the platform port's env
-// reads (JetDriver Pipeline.jet jet_driver_toolchain_env_read): core.web's
-// JET_APP_PORT read (AppPortEnv) or its JET_DEV read (AppDevEnv).
+// The driver's budget walk skips these Core calls. Sealing a caller over
+// one would instead attribute the platform's read to the caller itself.
 sema_effect_platform_env_read: fn(role: String) -> Bool {
-    role == "AppPortEnv" || role == "AppDevEnv"
+    role == "AppPortEnv" || role == "AppDevEnv" || role == "AppTraceEnv"
 }
 
 SemaEffectBitOrder: struct {
@@ -10791,9 +10796,9 @@ sema_effect_solve: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> [[String]] {
                     effect_name: names.texts[id]
                     ^renamed: false
                     loop call in rare.scoped_calls {
-                        if call.callee != callee_key || call.published != effect_name { skip }
+                        scoped: sema_effect_scoped_name(call, callee_key, effect_name) ?? skip
                         renamed = true
-                        scoped_id: sema_effect_intern_bit(^names, call.scoped)
+                        scoped_id: sema_effect_intern_bit(^names, scoped)
                         if scoped_id < 0 { return sema_effect_solve_slow(nodes, callers) }
                         add_bits |= 1 << scoped_id
                     }
@@ -10862,10 +10867,10 @@ sema_effect_solve_scoped: fn(solved: ^[[String]], pending: ^[SemaEffectPending],
     rare: node.rare.copy() ?? SEMA_EFFECT_NODE_NO_RARE
     ^renamed: false
     loop call in rare.scoped_calls {
-        if call.callee != callee_key || call.published != name { skip }
+        scoped: sema_effect_scoped_name(call, callee_key, name) ?? skip
         renamed = true
-        if sema_effect_set_add(^solved[caller], call.scoped) {
-            pending.push(SemaEffectPending{node: caller, name: call.scoped.copy()})
+        if sema_effect_set_add(^solved[caller], scoped) {
+            pending.push(SemaEffectPending{node: caller, name: scoped})
         }
     }
     if renamed && !rare.bare_scope_callees.contains(callee_key) {
@@ -12948,9 +12953,9 @@ sema_effect_vocabulary_irreversible: fn(effect_name: String) -> Bool {
 sema_effect_region_add_scoped: fn(inferred: ^[String], scoped_calls: [SemaEffectScopedCall], bare_scope_callees: [String], callee_key: String, name: String) {
     ^renamed: false
     loop call in scoped_calls {
-        if call.callee != callee_key || call.published != name { skip }
+        scoped: sema_effect_scoped_name(call, callee_key, name) ?? skip
         renamed = true
-        sema_effect_set_add(^inferred, call.scoped)
+        sema_effect_set_add(^inferred, scoped)
     }
     if !renamed || bare_scope_callees.contains(callee_key) { sema_effect_set_add(^inferred, name) }
 }
