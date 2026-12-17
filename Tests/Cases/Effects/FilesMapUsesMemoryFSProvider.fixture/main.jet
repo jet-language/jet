@@ -1,5 +1,5 @@
 // Proves `files.map` routes through `#Context(FS: MemoryFS)` without touching
-// host OS files (discharging `FS` to `State.Replace`), and proves
+// host OS files, even though the host mapping path and advice carry FS.Read.
 // `testing.world` installs nanosecond-accurate `WorldClock` and deterministic
 // `Rand` via `#Context`.
 use {
@@ -9,7 +9,9 @@ use {
     core.effects.[MemoryFS]
 }
 
-map_in_memory: fn() -[State.Replace]> String IOError! {
+// Provider writes discharge to State.Replace. The raw calls in map's host
+// branch and in advise are not provider calls and retain their static bound.
+map_in_memory: fn() -[FS.Read, State.Replace]> String IOError! {
     fs: MemoryFS.new().with_file("/virtual/greeting.txt", "hello world")
     ^summary: ""
     #Context(FS: fs) {
@@ -45,7 +47,9 @@ map_in_memory: fn() -[State.Replace]> String IOError! {
     Ok(summary)
 }
 
-world_context_precision: fn() -[Time, Rand, State.Replace]> String {
+// world captures its callback in the runtime closure, so its effects are
+// inferred rather than passed through from just the callback body.
+world_context_precision: fn() -> String {
     lines: Shared{[String]{}}
     first_draw: Shared{[Int]{}}
     second_draw: Shared{[Int]{}}
@@ -79,7 +83,7 @@ world_context_precision: fn() -[Time, Rand, State.Replace]> String {
     "{clock_line} rand_match={same_rand}"
 }
 
-run: fn() -[IO, Time, Rand, State.Replace]> {
+run: fn() {
     print(map_in_memory() !! "map-failed")
     print(world_context_precision())
 }
