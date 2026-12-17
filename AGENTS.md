@@ -34,9 +34,11 @@ idea, name its flaws and engineer concrete alternatives.
 
 Unless the owner directs specific work, take the largest Pareto gain first,
 even when it is architectural or hard: rank candidates by measured share of the
-gap (a `jet perf` profile where possible), skip tail items worth under a tenth
-of the largest open one unless they unblock it, and re-rank when a measurement
-disproves an estimate.
+gap (a `jet perf` profile where possible) and re-rank when a measurement
+disproves an estimate. **Hard rule — zero tail optimizations:** never spend
+work on tail optimizations (items worth under a tenth of the largest open gap)
+unless the owner explicitly requests one or zero Pareto improvements remain
+verified first.
 
 ## Repository layout
 
@@ -67,10 +69,9 @@ live work state; only the owner may delete audits or final reports.
 
 A violation stops the affected work until fixed at the root.
 
-- **I1 — Safety.** Safe Jet is memory-safe and type-safe by default, and safe
-  Jet cannot leak memory: every value it allocates is freed, and only `#Unsafe`
-  code may leak. Unsafe operations appear only in `#Unsafe("reason")` blocks or
-  functions and vetted runtime internals.
+- **I1 — Safety.** Safe Jet is memory-safe, type-safe and leak-free by default;
+  unsafe operations appear only in `#Unsafe("reason")` blocks or functions and
+  vetted runtime internals.
 - **I2 — Hidden backend.** A backend rejection of checked code is an internal
   compiler error (exit 101), never a user error.
 - **I3 — Sema owns checks.** All language checking lives in sema; codegen lowers
@@ -142,27 +143,27 @@ A violation stops the affected work until fixed at the root.
   not spawn workers.
 - **Machine safety and Priority-0 landing:** build output and scratch stay
   outside the repo (`Tools/Agent/roots.env`). At most one heavy job (compiler
-  build, full suite, timed benchmark, release admit) runs at a time, serialized
-  by an atomic `mkdir` lock (never `flock` in agent shells; never lock read-only
-  `jet check` or file sweeps). `dev` integration is Priority 0: small closer
-  batches (2–5 ready cards, one build), never bundled into a mega-wave. Never
-  let the scratch disk pass 75% full; delete scratch once its work lands.
+  build, full suite, timed benchmark, release admit, or large `jet check`) runs
+  at a time, serialized by an atomic `mkdir` lock (never `flock` in agent
+  shells; never lock read-only small file sweeps). Leave interactive CPU and RAM
+  headroom so the host desktop never freezes or swaps: run background compiler
+  and test jobs at low priority (`nice -n 15 ionice -c 3`), keep ample RAM free
+  (never overlap multiple multi-gigabyte `jet check`/`jet build` jobs or
+  unserialized workspace test fanouts), and cap threads below host saturation.
+  `dev` integration is Priority 0. Batch sizing is an explicit wall-clock
+  optimization problem between monoliths (which compound breakage and stall
+  closures) and over-fragmentation (which burns wall clock repeating compiler
+  builds and verification passes): group ready cards into appropriately scoped
+  bundles (typically 2–5 ready cards, or more when tightly coupled under one
+  rebuild) that amortize build/test cost while delivering steady card closures,
+  and isolate mega-refactors. Never let the scratch disk pass 75% full; delete
+  scratch once its work lands.
 
 ## Workflow and verification
 
 - **Collect-all:** prefer `--keep-going` sweeps to serial rebuilds; before
   landing a stricter rule, guard or gate, sweep every Jet source and fix every
   hit in the same batch.
-- **Release preflight, then one admit:** before any `admit`, run every admit
-  stage that can run alone on the candidate (the registry suite with all
-  shards, a one-round speed gate and throughput cell, the golden/ui/cases
-  suites, `--check-gate`) at once, collect every failure, and fix or
-  disposition all of them in one batch. An admit confirms a candidate already
-  known green; never start one to discover failures. Size its memory scope
-  (`SLOT_MEMORY_MAX`) to the stages it runs together.
-- **Use the authorized fan-out:** while a heavy job runs, keep every
-  authorized subagent slot writing code on disjoint cards; the orchestrator
-  never idles workers waiting on a build or admit.
 - **Verification scoped to the claim:** Run the exact narrow proof for your
   change: a code review for structural or cutover claims, a targeted test for
   behavior, per-tier runs for tier claims, the close gate below for
@@ -197,7 +198,7 @@ These hold rules this contract no longer states. Run them before landing;
 
 | Rule | Check |
 |---|---|
-| Folder names, example names | `Tests/Guards/CompilerGuards/AcronymPathCase`, `Tests/Guards/example_names.jet` |
+| Folder names, example names | `Tests/Guards/AcronymPathCase`, `Tests/Guards/example_names.jet` |
 | Greenfield: no retired forms | `Tests/Guards/greenfield.jet`, `Tests/Guards/retirement_ratchet.jet` |
 | Agent docs name real paths and AGENTS.md headings; no harness config; no ok-only goldens; path-only compiler deps; skills do not contradict this contract | `Tests/Guards/agents_contract.jet`, `Tools/Agent/SkillRules.jet` |
 | No personal or machine data, no build output in commits | `jet Tools/Agent/LaneCheck.jet --personal-info` |
