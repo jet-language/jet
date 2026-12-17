@@ -82,6 +82,17 @@ priv syntax_ledger_name_len: fn(text: String) -> Int {
     end
 }
 
+// A file import can qualify a constant. Resolve its leaf against the same
+// unique declaration, leaving the row delimiter for the caller to check.
+priv syntax_ledger_unqualified: fn(text: String) -> String {
+    end: syntax_ledger_name_len(text)
+    bytes: text.bytes()
+    if end > 0 && end < bytes.len() && (Int{bytes[end]}) == 46 {
+        return syntax_ledger_tail(text, end + 1)
+    }
+    text.copy()
+}
+
 priv syntax_ledger_resolve_constant: fn(syntax_files: [CoreDeclarationFile], name: String) -> String? {
     ^found: String?{None}
     ^count: 0
@@ -118,11 +129,12 @@ priv syntax_ledger_parse_row: fn(raw_line: String, syntax_files: [CoreDeclaratio
         spelling = literal.value.copy()
         after = literal.rest.copy()
     } else {
-        end: syntax_ledger_name_len(value)
+        reference: syntax_ledger_unqualified(value)
+        end: syntax_ledger_name_len(reference)
         if end == 0 { return None }
-        const_name: String.from_bytes_lossy(value.bytes()[0..<end])
+        const_name: String.from_bytes_lossy(reference.bytes()[0..<end])
         spelling = syntax_ledger_resolve_constant(syntax_files, const_name) ?? return None
-        after = syntax_ledger_tail(value, end)
+        after = syntax_ledger_tail(reference, end)
     }
     separator: after.trim_start()
     if separator.copy() == "}}" || separator.copy() == "}}," { return Val(SyntaxLexicalEntry{spelling: spelling, meaning: ""}) }
@@ -131,9 +143,10 @@ priv syntax_ledger_parse_row: fn(raw_line: String, syntax_files: [CoreDeclaratio
     if !field.starts_with("meaning:") { return None }
     value_text: field.removeprefix("meaning:").trim_start()
     if !value_text.starts_with("\"") {
-        end: syntax_ledger_name_len(value_text)
-        if String.from_bytes_lossy(value_text.bytes()[0..<end]) != "IDENT_RULE_TEXT" { return None }
-        rest: syntax_ledger_tail(value_text, end).trim()
+        reference: syntax_ledger_unqualified(value_text)
+        end: syntax_ledger_name_len(reference)
+        if String.from_bytes_lossy(reference.bytes()[0..<end]) != "IDENT_RULE_TEXT" { return None }
+        rest: syntax_ledger_tail(reference, end).trim()
         if rest != "}}" && rest != "}}," { return None }
         return Val(SyntaxLexicalEntry{spelling: spelling, meaning: IDENT_RULE_TEXT})
     }

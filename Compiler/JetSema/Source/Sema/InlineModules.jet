@@ -3489,19 +3489,20 @@ sema_inline_bind_constants: fn(ast_names: ^NameTable, tables: ^ASTTables, body: 
     }
 }
 
-sema_inline_lift_constant: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite: ^SemaInlineRewrite, constant: ConstDef, path: String) -> Item {
+sema_inline_lift_constant: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite: ^SemaInlineRewrite, constant: ConstDef, path: String, owners: ^SemaInlineAliases) -> Item {
     ^member: constant
     interned_name_3430_0: name_intern(^ast_names, sema_inline_member_name(path, ast_name_text(ast_names, constant.name)))
     member.name = interned_name_3430_0
+    sema_inline_alias_put(^owners, ast_name_text(ast_names, member.name), path.copy())
     member.value = sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, constant.value)
     member.ty = sema_inline_rewrite_optional_type(rewrite, constant.ty)
     Item.Const{value: member}
 }
 
-// Lifts the member functions of every module nested in `body` (module
+// Lifts the functions and constants of every module nested in `body` (module
 // `parent`) under their member identities, each body rewritten with the
 // bindings sema_inline_collect_nested made for its module; `owners` maps each
-// lifted function to its module's path.
+// lifted member to its module's path.
 sema_inline_lift_nested: fn(ast_names: ^NameTable, tables: ^ASTTables, body: [Item], parent: String, nested: [SemaInlineModuleSurface], bindings: [SemaInlineRewrite], lifted: ^[Item], owners: ^SemaInlineAliases, diagnostics: ^[Diagnostic]) {
     loop item in body {
         if item == .Module(child) && ast_module_is_code(child) {
@@ -3526,7 +3527,7 @@ sema_inline_lift_nested: fn(ast_names: ^NameTable, tables: ^ASTTables, body: [It
                         lifted.push(Item.Func{value: member})
                     }
                     .Const(constant) -> {
-                        lifted.push(sema_inline_lift_constant(^ast_names, ^tables, ^rewrite, constant, path))
+                        lifted.push(sema_inline_lift_constant(^ast_names, ^tables, ^rewrite, constant, path, ^owners))
                     }
                     .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
                 }
@@ -3618,6 +3619,12 @@ sema_inline_rewrite_item: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite:
             updated.methods = sema_inline_rewrite_funcs(^ast_names, ^tables, ^rewrite, definition.methods)
             Item.Impl{value: updated}
         }
+        // The earlier type pass did not yet have the module surfaces for qualified calls and reads.
+        .Const(definition) -> {
+            ^updated: definition.copy()
+            sema_inline_rewrite_const(^ast_names, ^tables, ^rewrite, ^updated)
+            Item.Const{value: updated}
+        }
         .Test(definition) -> {
             ^updated: definition.copy()
             saved: rewrite.locals.len()
@@ -3630,7 +3637,7 @@ sema_inline_rewrite_item: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite:
         // copy: the rewrite walks the module program by borrowed payload views (Jet has no
         // consuming match), so an unchanged item kind is copied into the rebuilt program, while the
         // caller's program keeps the original.
-        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Module(_) | .Comptime(_) -> item.copy()
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Module(_) | .Comptime(_) -> item.copy()
     }
 }
 
@@ -3853,7 +3860,7 @@ sema_inline_modules_lower: fn(ast_names: ^NameTable, program: ^Program, diagnost
         sema_inline_peer_constants(^ast_names, ^program.tables, nested[index].path, peers, ^nested_bindings[index])
     }
     ^lowered_items: [Item]{}
-    // Each lifted member function's module path: the file pass rewrites its
+    // Each lifted member's module path: the file pass rewrites its
     // body as that module's, so its `priv` reads stay inside.
     ^owners: SemaInlineAliases{}
     loop item_index in 0..<program.items.len() {
@@ -3890,7 +3897,7 @@ sema_inline_modules_lower: fn(ast_names: ^NameTable, program: ^Program, diagnost
                             lifted.push(Item.Func{value: member})
                         }
                         .Const(constant) -> {
-                            lifted.push(sema_inline_lift_constant(^ast_names, ^program.tables, ^siblings, constant, ast_name_text(ast_names, definition.name)))
+                            lifted.push(sema_inline_lift_constant(^ast_names, ^program.tables, ^siblings, constant, module_path, ^owners))
                         }
                         .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
                     }
@@ -3927,6 +3934,8 @@ sema_inline_modules_lower: fn(ast_names: ^NameTable, program: ^Program, diagnost
         calls.sibling_module = ""
         if item == .Func(function) {
             calls.sibling_module = sema_inline_alias_of(owners, ast_name_text(ast_names, function.name)) ?? ""
+        } else if item == .Const(constant) {
+            calls.sibling_module = sema_inline_alias_of(owners, ast_name_text(ast_names, constant.name)) ?? ""
         }
         rewritten.push(sema_inline_rewrite_item(^ast_names, ^program.tables, ^calls, item))
     }
@@ -4107,6 +4116,39 @@ sema_inline_test_run_call: fn(ast_names: NameTable, source: String) -[]> {callee
         }
     }
     {callee: callee, codes: ([loop diagnostic in diagnostics { diagnostic.code.copy() }])}
+}
+
+#Test("a file comptime constant calls a function and reads a constant from a peer fragment") {
+    source: "common: module {{\n    scale: fn(n: Int) -> Int {{ n }}\n\n    BASE: 7\n}}\n"
+    peer: parse_source(source.bytes())
+    assert(peer.diagnostics.is_empty())
+    ^members: [SemaInlinePeer]{}
+    if peer.program.items[0] == .Module(definition) && definition.body == .Val(body) {
+        sema_inline_fragment_members(peer.names, body, "common", ModuleID{id: U32{1}}, ^members)
+    } else { panic("expected the defining fragment") }
+
+    consumer: "TOTAL: #run common.scale(common.BASE)\n\ncommon: module {{}}\n"
+    ^parsed: parse_source(consumer.bytes())
+    assert(parsed.diagnostics.is_empty())
+    ^diagnostics: [Diagnostic]{}
+    _: sema_inline_modules_lower(^parsed.names, ^parsed.program, ^diagnostics, members)
+    assert(diagnostics.is_empty())
+    if parsed.program.items[0] == .Const(constant) {
+        assert(constant.is_comptime)
+        assert(ast_expr_kind(parsed.program.tables, constant.value) == .Call)
+        call: ast_expr_call(parsed.program.tables, constant.value).call
+        assert(ast_name_text(parsed.names, call.name) == sema_inline_member_name("common", "scale"))
+        assert(call.args.len() == 1)
+        arg: call.args[0].expr
+        assert(ast_expr_kind(parsed.program.tables, arg) == .Ident)
+        assert(ast_name_text(parsed.names, ast_expr_ident(parsed.program.tables, arg).name) == sema_inline_member_name("common", "BASE"))
+    } else { panic("expected the file constant") }
+}
+
+#Test("only the file constant is outside the private member's module") {
+    source: "bank: module {{\n    priv seed: fn() -> Int {{ 7 }}\n\n    LOCAL: #run bank.seed()\n\n    inner: module {{\n        CHILD: #run bank.seed()\n    }}\n}}\n\nOUTSIDE: #run bank.seed()\n"
+    lowered: sema_inline_test_run_call(name_table_compilation(), source)
+    assert(lowered.codes.len() == 1 && lowered.codes[0] == "E0605")
 }
 
 #Test("re-exports between inline modules resolve through a chain written in any order") {
