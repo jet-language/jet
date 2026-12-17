@@ -20,10 +20,9 @@
 // program that names one can name the very cell the library's code uses:
 // one copy per process.
 //
-// A function that holds a trait value, or reaches one that does, is built
-// but not exported (ir_core_open): its dynamic calls and drops select among
-// the implementations the library knows, which a program's own types are
-// not among, so a program builds it itself.
+// A function that holds a trait value, dispatches an effect, or reaches
+// either is built but not exported (ir_core_open). The program builds it
+// with its own trait implementations and effect providers.
 //
 // Beside the exports the library lists its facts (ir_core_facts_text): one
 // row per Core function key, IR_CORE_SEALED when the function and all it
@@ -84,7 +83,7 @@ IR_CORE_EXCLUSIONS: [IRCoreExclusion]{
     IRCoreExclusion{reason: "intrinsic", exported: false},
     // The library could not build it (IRCoreLibrary.skipped).
     IRCoreExclusion{reason: "skipped", exported: false},
-    // It holds or reaches a trait value (ir_core_open).
+    // It holds a trait value, dispatches an effect or reaches either (ir_core_open).
     IRCoreExclusion{reason: "open_dispatch", exported: false},
     // It is `#Inline(Always)`: a program inlines its body.
     IRCoreExclusion{reason: "inline_always", exported: true},
@@ -498,17 +497,13 @@ ir_core_spread: fn(callers: [[Int]], seeds: ^^[Bool]) -> [Bool] {
     reached
 }
 
-// Per function of the built library module `m`: whether it holds a trait
-// value (a slot of a trait object type: its dynamic calls and drops select
-// among the implementations the library knows, BuildTraits.jet), or calls,
-// takes the address of or drops through (a type's drop glue) a function
-// that does (`callers`, ir_core_callers). Such a function is not exported:
-// a program's trait values can reach it, whose implementations the library
-// lacks.
+// A trait object slot or an effect call makes dispatch program-dependent.
+// An effect call lowered to its default provider can leave no trait slot.
+// Keep both kinds of function and their callers out of the exports.
 ir_core_open: fn(p: IRProgram, m: IRModule, callers: [[Int]]) -> [Bool] {
     ^holds: [Bool]{}
     loop f in m.functions {
-        ^held: false
+        ^held: f.effect_dispatch
         loop row in f.slot_type {
             if row >= 0 && row < m.types.len() && (ir_trait_row(m, row) || ir_type_view(m, p, ir_untag(m, p, ir_module_row_ty(m, row))) == .TraitObject(_)) {
                 held = true

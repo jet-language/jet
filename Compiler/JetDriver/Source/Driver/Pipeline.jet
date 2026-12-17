@@ -1264,16 +1264,23 @@ jet_driver_doc_modules: fn(request: JetDriverCompileRequest, load: JetDriverLoad
             }
             root: request.authorized_sources.roots[unit.root_index]
             if unit.file_index < 0 && unit.source_origin == SemaSourceOrigin.CompilerGenerated && request.doc_generated_modules {
-                // A module `build: fn` generated sits where its path names
-                // under its package root.
-                generated: (loop (row_index, row) in request.generated_modules {
-                    if row.package_identity == unit.package_identity && row.relative_path == unit.relative_path {
-                        break row_index
-                    }
-                } ?? -1)
-                if generated < 0 { skip }
-                physical_path = jet_driver_physical_path(root.canonical_path, unit.relative_path)
-                source = request.generated_modules[generated].source.copy()
+                if jet_driver_foreign_is_synthetic_module(unit.module_name) {
+                    // Foreign overlays were moved out of their source modules.
+                    // Their checked spans address the assembled provider source,
+                    // not a file produced by the package's build.
+                    source = registered.source.copy()
+                } else {
+                    // A module `build: fn` generated sits where its path names
+                    // under its package root.
+                    generated: (loop (row_index, row) in request.generated_modules {
+                        if row.package_identity == unit.package_identity && row.relative_path == unit.relative_path {
+                            break row_index
+                        }
+                    } ?? -1)
+                    if generated < 0 { skip }
+                    physical_path = jet_driver_physical_path(root.canonical_path, unit.relative_path)
+                    source = request.generated_modules[generated].source.copy()
+                }
             } else {
                 if unit.file_index < 0 || unit.source_origin != SemaSourceOrigin.Snapshot || unit.file_index >= root.files.len() {
                     skip
@@ -4604,7 +4611,9 @@ jet_driver_comptime_flush: fn(
     ^native: jet_eval_native_load(built, jet_driver_comptime_eval_config(request.eval_config, None, None), threads: request.compiler_threads, x64_inc: jet_inc_comptime_x64_config(request, graph))
     // One configuration runs the batch's items, its query host answering
     // each; jet_driver_comptime_flush_items sets what is the item's own.
-    ^config: jet_driver_comptime_eval_config(request.eval_config, None, Val(jet_driver_comptime_compiler_for_graph(request, graph)))
+    // The graph lent its interner to the batch. Resolve target markers
+    // against the names that jet_eval_native_load keeps with its types.
+    ^config: jet_driver_comptime_eval_config(request.eval_config, None, Val(jet_driver_comptime_compiler_for_graph(request, graph, native.types.interner[0].names)))
     if request.trace_sink == .Val(sink) { sink.end("comptime.load", 1) }
     handed: values.len()
     config.target_functions = target_pool.pop() ?? [String: TComptimeValue]{}
