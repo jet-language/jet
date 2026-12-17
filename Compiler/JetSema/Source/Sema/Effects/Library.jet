@@ -29,7 +29,6 @@
 use jet_foundation.[
     ast_name_text,
     NAME_SELF,
-    name_empty,
     EFFECT_VOCABULARY_LEAVES,
     EFFECT_VOCABULARY_ROOTS,
     MARKER_EFFECT,
@@ -595,7 +594,7 @@ sema_library_effect_parent: fn(effects: ^[SemaLibraryEffect], graph: SemaRegistr
         }
         return SemaLibraryEffectParent{limit: [String]{written.name.copy()}, ancestors: [String]{written.name.copy()}, access: effect_vocabulary_access(written.name), problem: None, blocked: false}
     }
-    view: sema_library_effect_view(graph.interner.names, effects, graph.modules[module_index])
+    view: sema_library_effect_view(module_index, effects, graph.modules[module_index])
     found: sema_library_effect_find(view, written.name) ?? return sema_library_effect_parent_problem(sema_error("E0758", written.span, "the parent `{written.name}` of `{name}` is no effect", "a package effect is a kind of an open Prelude effect such as `Log`, or of a package effect this module can name", "write `parent: Log`, the name of a package effect, or `alias.Name` for one from an imported package"))
     row: sema_library_effect_row(effects, found.token) ?? return sema_library_effect_parent_problem(sema_library_effect_parent_family(name, written))
     if effects[row].cases.len() > 0 {
@@ -667,11 +666,11 @@ sema_library_effect_view_has: fn(names: [SemaLibraryEffectName], written: String
 // The library effect names `source` may write: its own package's bare,
 // Prelude `Emit<T>` bare, each imported package's under its alias, and each
 // member import's (`use pkg.[Name]`) bare under its local name.
-sema_library_effect_view: fn(ast_names: NameTable, effects: [SemaLibraryEffect], source: SemaRegistrationModule) -> [SemaLibraryEffectName] {
+sema_library_effect_view: fn(source_index: Int, effects: [SemaLibraryEffect], source: SemaRegistrationModule) -> [SemaLibraryEffectName] {
     ^names: [SemaLibraryEffectName]{}
     if effects.len() == 0 { return names }
     loop declared in effects {
-        if declared.package_identity == source.package_identity {
+        if declared.module_index == source_index {
             // The package's own kind of a Prelude root keeps the bare name
             // for the root: the package names its kind only through rows
             // other packages write with its alias. An `#Effect` provider trait
@@ -692,7 +691,7 @@ sema_library_effect_view: fn(ast_names: NameTable, effects: [SemaLibraryEffect],
     }
     loop declared in effects {
         if declared.package_identity == "core.prelude" {
-            if declared.package_identity == source.package_identity { skip }
+            if declared.module_index == source_index { skip }
             if !sema_library_effect_view_has(names, declared.name) { sema_library_effect_add_names(^names, "", declared) }
             skip
         }
@@ -702,21 +701,16 @@ sema_library_effect_view: fn(ast_names: NameTable, effects: [SemaLibraryEffect],
         }
     }
     loop import_row in source.imports {
-        if import_row.target_package_identity == source.package_identity { skip }
-        alias: import_row.declaration.alias
-        if alias != name_empty() {
-            loop declared in effects {
-                if declared.package_identity == import_row.target_package_identity {
-                    sema_library_effect_add_names(^names, "{ast_name_text(ast_names, alias)}.", declared)
-                }
-            }
-        }
         // A member import binds each item it names to the module that
         // declares it (re-exports followed); a library effect among them is
         // written bare under the import's local name.
         loop binding in import_row.bindings {
             owner: binding.target_module_index ?? skip
             loop declared in effects {
+                if binding.symbol.kind == .Import {
+                    if declared.module_index == owner { sema_library_effect_add_names(^names, "{binding.local}.", declared) }
+                    skip
+                }
                 if declared.module_index != owner || declared.name != binding.original { skip }
                 if sema_library_effect_names_its_root(declared.parent, binding.local) { skip }
                 if !sema_library_effect_view_has(names, binding.local) { sema_library_effect_add_names_as(^names, "", binding.local, declared) }

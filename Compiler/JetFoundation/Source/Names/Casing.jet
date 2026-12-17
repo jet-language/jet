@@ -256,6 +256,46 @@ sema_casing_canonical: fn(name: String, case: SemaNameCase) -> String {
     "{leading}{out}"
 }
 
+// Catalog lookup and quoted imports must agree even for acronym stems.
+file_module_name: fn(relative_path: String) -> String {
+    ^parts: relative_path.split("/").to_list()
+    file_name: parts.pop() ?? "module.jet"
+    ^name_parts: file_name.split(".").to_list()
+    if name_parts.len() > 1 { ^_: name_parts.pop() }
+    ^raw: name_parts.join(".")
+    if raw.len() == 0 { raw = "module" }
+    raw_bytes: raw.bytes()
+    ^alias: ""
+    ^index: 0
+    loop index < raw_bytes.len() {
+        byte: Int{raw_bytes[index]}
+        if {
+            (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) || byte == 95 -> {
+                alias = "{alias}{String.from_bytes([raw_bytes[index]]) !! "_"}"
+                index += 1
+            }
+            byte >= 128 -> {
+                alias = "{alias}_"
+                width: if {
+                    byte >= 240 -> 4
+                    byte >= 224 -> 3
+                    byte >= 192 -> 2
+                    else -> 1
+                }
+                index += width
+            }
+            else -> {
+                alias = "{alias}_"
+                index += 1
+            }
+        }
+    }
+    if alias.len() == 0 { alias = "module" }
+    first: Int{alias.bytes()[0]}
+    if first >= 48 && first <= 57 { alias = "_{alias}" }
+    sema_casing_canonical(alias, .Snake)
+}
+
 // The applied acronym lexicon: every initials-formed word in current Jet
 // names, in canonical caps, read while building from `ACRONYMS` in
 // Compiler/JetFoundation/Data/Syntax/Acronyms.jet, its one home.

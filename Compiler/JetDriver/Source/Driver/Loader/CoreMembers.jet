@@ -132,6 +132,10 @@ jet_driver_member_import: fn(ast_names: ^NameTable, declaration: ImportDecl, imp
                 return None
             }
             names_member = core_module_has_member(owner, member) || core_module_has_type(owner, member)
+        } else if jet_driver_find_package_by_root(packages, unit.root_index) == .Val(pkg) && jet_driver_find_dependency(packages[pkg], parts[0]) != None {
+            // Start at the dependency root. Once all declarations are loaded,
+            // exported child modules take precedence over ordinary members.
+            names_member = true
         } else if parts.len() == 2 {
             // A path that names a module is that module import, ahead of a
             // member of the same spelling: the module never silently loses.
@@ -145,7 +149,7 @@ jet_driver_member_import: fn(ast_names: ^NameTable, declaration: ImportDecl, imp
         local_span: declaration.alias_span
         owner_name: name_intern(^ast_names, owner)
         member_name: name_intern(^ast_names, member)
-        return Val(ImportDecl{kind: ImportKind.Unqualified{module_alias: owner_name, module_alias_span: owner_span, items: [ImportedItem]{ImportedItem{original: member_name, alias: local}}, items_span: member_span, span: declaration.span}, alias: owner_name, alias_span: owner_span, span: declaration.span, item_spans: [Span]{member_span}, local_spans: [Span]{local_span}, is_pub: declaration.is_pub, is_package_pub: declaration.is_package_pub, inline_version: None, comptime_span: declaration.comptime_span.copy()})
+        return Val(ImportDecl{kind: ImportKind.Unqualified{module_alias: owner_name, module_alias_span: owner_span, items: [ImportedItem]{ImportedItem{original: member_name, alias: local}}, items_span: member_span, span: declaration.span}, alias: owner_name, alias_span: owner_span, span: declaration.span, item_spans: [Span]{member_span}, local_spans: [Span]{local_span}, is_pub: declaration.is_pub, is_package_pub: declaration.is_package_pub, inline_version: declaration.inline_version.copy(), comptime_span: declaration.comptime_span.copy()})
     }
     None
 }
@@ -236,17 +240,7 @@ jet_driver_imported_owner_declares: fn(ast_names: NameTable, declaration: Import
     }
     target_index: target ?? return false
     target_unit: source_units[target_index]
-    if jet_driver_unit_text_declares(request, target_unit, member) { return true }
-    // A package file stands for the package namespace: any file of it can
-    // declare the member.
-    if !jet_driver_unit_is_namespace_member(target_unit) { return false }
-    loop (unit_index, candidate) in source_units {
-        if unit_index == target_index || candidate.root_index != target_unit.root_index || !jet_driver_unit_is_namespace_member(candidate) {
-            skip
-        }
-        if jet_driver_unit_text_declares(request, candidate, member) { return true }
-    }
-    false
+    jet_driver_unit_text_declares(request, target_unit, member)
 }
 
 // The file or module import row of `imports` that `alias` names.

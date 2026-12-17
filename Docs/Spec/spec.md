@@ -142,7 +142,7 @@ vocabulary](vocabulary.md).
   application of a package marker charges its role (`Meta.Note`, `Meta.Check`,
   `Meta.Generate`, or `Meta.Wrap`) to the declaring package (deny-only, E1220).
   A fixed named group sets `group: #[…]` with at least two non-gate members.
-  Markers declared in the current module or package namespace may be bare;
+  Markers declared in the current module may be bare;
   imported markers qualify with their PascalCase import alias (`#Web.Get`,
   E0087 if lowercase, E1023 if undeclared, E0605 if private, E0086 if
   ambiguous). See
@@ -4996,9 +4996,12 @@ use {
 ```
 
 A quoted path is relative to the directory of the file containing the `use`.
-The `.jet` suffix is implicit. A path cannot escape its project with `..`.
-The last path segment supplies the default namespace; `alias: path` gives
-either form an explicit alias.
+The `.jet` suffix is optional. A path cannot escape its pinned root (**E0602**).
+The filename stem in acronym-aware snake_case supplies the default alias:
+`use self_docs` and `use "./SelfDocs.jet"` bind `self_docs` to the same physical
+module when they select that file. An explicit `alias:` overrides either default.
+A second spelling does not create another type identity or break an import
+cycle (**E0604**).
 
 Two or more imports are written as one `use { … }` block with one row per
 line. A row is any import: a module path, `path#version`, a member
@@ -5029,11 +5032,15 @@ member list names its members unrenamed: a renamed member is its own
 `alias: owner.name` row. A row takes one alias, so `alias:` with a member
 list is an error, and an empty block is an error.
 
-An unquoted module name is resolved by recursively searching from the project
-root for `name.jet` and for `name/run.jet`; `core` is a compiler-provided
-namespace.
-A realized `library` package is another module-search root, so its public
-items are used with the same `use package;` and `package.item` syntax. The
+An unquoted name selects one file by its canonical stem or `name/run.jet`
+under the authorized root. An ambiguous name is **E0606**; use a quoted path.
+`core` is compiler-provided. For a declared dependency, `use pkg` and
+`use local: pkg` select the same library root: the unique file named after
+the package, otherwise `name/run.jet`, `run.jet`, `module.jet` in that order,
+or the sole source. Discovery order never selects among multiple candidates.
+`use pkg.child` and `use local: pkg.child` descend through exported modules;
+a module takes precedence over a member. A root can re-export an individual
+binding by a bare path such as `man_page: self_docs.man_page`. The
 package must already be realized: compilation does not realize dependencies on
 demand. An `executable` package belongs on `PATH`, not in `use`; naming one in an
 import is an error. If a package omits `kind`, its staged `bin/` output or top-level
@@ -5053,41 +5060,33 @@ closure; opening that closure never fetches a source or contacts the network.
 The UI fixture is
 `Tests/UI/DependencyPackageErrors/`.
 
-A package is one namespace. A package is a directory with a
-`package.jet`, holding every `.jet` file below it except the files of nested
-packages, or a single file that begins with a `package: { }` header. Its
-files see each other's top-level names without any
-import; a file of a package that imports another file by path is **E0623**,
-and a top-level name declared in two files of one package is **E0624**.
-Only loose files, which have no header and no `package.jet` above them,
-import files by relative path. Files of one package may refer to each other
-in a cycle; packages themselves are acyclic, and one package uses another
-with `use package.[names]`, which reaches every name of the dependency outside its `priv` and `priv(package)` modules, in
-any of its files. An executable package has one `run: fn`, except that each
-file an `outputs:` entry names keeps its own `run: fn`; a
-library package has none (**E0625**). An `outputs:` entry `file.callable`
-names the member file whose stem is `file`, at any depth, and a callable it
-declares. The UI fixtures are `Tests/UI/PackageFileImport/`,
-`package_duplicate_name/`, and `library_package_run/`.
-Library helpers consumed as `package.helper(...)` are declared at package
-scope. Wrapping those helpers in an inline module adds another namespace; a
-library output name does not flatten that module's members.
+Each source file is a module, in a package or loose. A package is a directory
+with `package.jet`, excluding nested packages, or a file beginning with a
+`package: { }` header. Membership governs discovery, tests, outputs, access
+and implementation coherence; it does not put sibling declarations in scope.
+Two files may both declare `helper`. Import the other file by name or relative
+path and qualify its members, or explicitly select the names to bind. Imports
+are acyclic. `use pkg.[names]` selects exports of the dependency root, not
+all declarations found under it. A library output never flattens a module.
+
+An executable package has one `run: fn`, except that each file an `outputs:`
+entry names keeps its own `run: fn`; a library package has none (**E0625**).
+An `outputs:` entry `file.callable` names the member file whose stem is `file`,
+at any depth, and a callable it declares.
 
 An explicit local import alias selects its bound module, even when a public
 Core module has the same short name. Struct and enum identity comes from the
 declaring module, not the leaf spelling: two modules' `Limits` records retain
 their own fields and are different types, even if their field shapes agree.
 
-Cross-file access is qualified:
+With `use scoring`, cross-file access is qualified:
 
 ```jet
 score: scoring.score(91);
 ```
 
-Every declaration and struct field is public by default and crosses a file
-boundary. Privacy belongs to a `priv module`, whose
-contents only its enclosing module uses, and to a `priv` struct field, which
-only its type's module reads and writes.
+Public by default means available through an import, not automatically in
+scope. Visibility restrictions apply independently of how a file is imported.
 
 ```jet
 greet: fn() -> String {
@@ -5128,9 +5127,13 @@ run: fn() {
 
 `math: module` declares a file module. The loader searches beside the file for
 `math.jet`, then for `math/module.jet`. Neither file is **E0607**; finding both
-is **E0606**. `math: module { ... }` is inline and adds the `math` namespace to
-the containing file; it performs no file lookup. A struct declared in an inline
-module prints by its own name: `geo.Point{x: 1, y: 2}` prints `Point { x: 1, y: 2 }`.
+is **E0606**. `math: module { ... }` performs no file lookup. Explicit blocks
+at the same module path in different files of one package extend one logical
+module. Members share a declaration table (duplicates are **E0105**), but
+each body retains its defining file's imports, lexical context and source
+locations. Identical paths in different packages remain distinct. A struct
+in an inline module prints by its own name: `geo.Point{x: 1, y: 2}` prints
+`Point { x: 1, y: 2 }`.
 
 Qualified access always works. `use math.clamp` imports one member, and
 `use math.[clamp, lerp]` imports a member group. The `.[ ]` member-list form
@@ -5140,9 +5143,14 @@ imports are rejected with **E0612**. An unqualified import of an undefined
 member is **E0611**, and importing an item from a module that is not in scope is
 **E0610**.
 
+Keep public exports short: `jet_cli.man_page`, not `jet_cli.jet_cli_man_page`.
+Repeating the package or module prefix on a public top-level name is a Tidy
+lint (**L3406**), not a request for a wildcard import. Foreign ABI names are
+exempt. Check for collisions and update callers when shortening a name.
+
 Declarations are public by default. `priv`
 is the only hiding form: a `priv` declaration at the top level of a package is
-usable by every file of that package, and inside a module by that module and
+accessible through imports by every file of that package, and inside a module by that module and
 its children (`priv(package)` there widens it to the package). `priv name:
 module` keeps a module's contents to its enclosing module, and `priv(package)
 module name` keeps them inside the package; a `priv` struct field is usable

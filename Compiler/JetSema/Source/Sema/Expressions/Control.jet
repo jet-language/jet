@@ -50,7 +50,6 @@ use jet_foundation.[
     TryConvert,
     Type,
     UnOp,
-    module_is_core,
     module_text,
     AST_EMPTY_CALL_ARG_FLAGS,
     diagnostic_with_alternative_edit,
@@ -926,9 +925,6 @@ sema_failure_declared_conversion: fn(type_delta: ^[InternerDelta], source: TypeI
     instance: head != None
     name: sema_failure_declared_conversion_name(head ?? sema_failure_conversion_leaf(program.registration_graph.interner, type_delta, source), sema_failure_conversion_leaf(program.registration_graph.interner, type_delta, target))
     index: sema_scope_resolve_index(scopes, name) ?? {
-        if sema_failure_namespace_conversion(type_delta, name, instance, environment, program) == .Val(key) {
-            return Val(key)
-        }
         return sema_failure_dependency_conversion(^type_delta, name, source, target, instance, environment, program)
     }
     if scopes.bindings[index].symbol.kind != SymbolKind.Function { return None }
@@ -949,29 +945,7 @@ sema_failure_conversion_takes_instance: fn(type_table: Interner, type_delta: [In
     false
 }
 
-// A conversion declared in another member file of the same package. Its routine is a
-// generated name no source spells, so the namespace never binds it into this file's
-// scope; the package is still one namespace, so its routine applies here.
-sema_failure_namespace_conversion: fn(type_delta: [InternerDelta], name: String, instance: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables) -> String? {
-    if !sema_registration_package_is_namespace(environment.package_identity) || module_is_core(environment.module_identity) {
-        return None
-    }
-    graph: program.registration_graph
-    loop module_row in graph.modules {
-        if module_row.package_identity != environment.package_identity { skip }
-        loop function in module_row.functions {
-            if function.symbol.name == name {
-                if instance && !sema_failure_conversion_takes_instance(graph.interner, type_delta, function.signature) { skip }
-                return Val(symbol_table_key(graph.symbols, function.symbol.id))
-            }
-        }
-    }
-    None
-}
-
-// A conversion declared in a package this one depends on: `impl B.From(A)`
-// lives with A or B, so it is found in the package that declares either
-// side and applies here as it does there.
+// Look up conversions by the package owning a resolved side, not bare names.
 sema_failure_dependency_conversion: fn(type_delta: ^[InternerDelta], name: String, source: TypeID, target: TypeID, instance: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables) -> String? {
     graph: program.registration_graph
     sides: [Type]{types_syntax(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, source)), types_syntax(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, target))}
@@ -979,7 +953,6 @@ sema_failure_dependency_conversion: fn(type_delta: ^[InternerDelta], name: Strin
         side_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, side)
         row: sema_type_resolve_nominal_row(^type_delta, graph, side_id, environment.module_identity) ?? skip
         package: graph.modules[row.module_index].package_identity
-        if package == environment.package_identity { skip }
         loop module_row in graph.modules {
             if module_row.package_identity != package { skip }
             loop function in module_row.functions {

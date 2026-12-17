@@ -2,6 +2,11 @@
 // The result explicitly reports when a source form lies beyond this checker
 // slice so consumers cannot treat its checked tree as a complete semantic program.
 use jet_foundation.[
+    file_module_name,
+    module_is_core,
+    sema_casing_snake_words,
+    sema_casing_split_words,
+    name_text_hash,
     FnBody,
     CompilerThreads,
     CompilerTraceSink,
@@ -522,6 +527,7 @@ sema_check_registration_module_tail: fn(type_delta: ^[InternerDelta], tables: AS
     sema_check_soft_public_uses(program, module_index_value, generated_references, generated_calls, ^module_result)
     sema_check_module_value_consumers(program, module_index_value, generated_references, ^module_result)
     sema_name_wins_check_module(environment, program, module_index_value, ^module_result)
+    sema_check_module_prefixes(program.registration_graph.interner.names, program.registration_graph.modules[module_index_value], ^module_result.diagnostics)
     sema_doc_obligations_check_module(environment, program, module_index_value, ^module_result)
     if trace_sink == .Val(sink) {
         sink.progress("counters.{counter_phase}.items_scanned", run.items_scanned, -1)
@@ -530,6 +536,41 @@ sema_check_registration_module_tail: fn(type_delta: ^[InternerDelta], tables: AS
         sink.progress("counters.{counter_phase}.impl_rows_scanned", run.impl_rows_scanned, -1)
     }
     module_result.move()
+}
+
+// Compare whole words, preferring the longest qualifier. A public rename
+// can collide in an importing file, so this lint never attaches an edit.
+sema_check_module_prefixes: fn(ast_names: NameTable, row: SemaRegistrationModule, diagnostics: ^[Diagnostic]) {
+    if module_is_core(row.module_identity) { return }
+    package_name: sema_casing_snake_words(row.package.name)
+    ^owners: [String]{file_module_name(row.source_file), sema_casing_snake_words(row.module_name), package_name.copy()}
+    if row.declared_module != "" {
+        parts: row.declared_module.split(".").to_list()
+        owners.push(sema_casing_snake_words(parts[parts.len() - 1]))
+    }
+    if package_name.starts_with("jet_") { owners.push(package_name.slice(4, package_name.len())) }
+    loop item in row.program.items {
+        name: sema_registration_root_name(ast_names, item)
+        if name == "" || name.starts_with("_") { skip }
+        span: sema_registration_root_span(item)
+        if span.end > row.source.count_bytes() || span.start >= span.end || row.source.slice(span.start, span.end) != name { skip }
+        if item == .Func(function) {
+            if function.compiler_generated || function.inline_foreign != None || sema_function_is_guest_import(ast_names, row.program.tables, function) || sema_function_is_guest_export(ast_names, row.program.tables, function) { skip }
+        }
+        position: sema_registration_symbol_position(row, name, name_text_hash(name)) ?? skip
+        if row.symbols[position].visibility < 2 || row.symbols[position].kind == .Foreign { skip }
+        normalized: sema_casing_snake_words(name)
+        ^owner: ""
+        loop candidate in owners {
+            if candidate.len() > owner.len() && normalized.starts_with("{candidate}_") { owner = candidate.copy() }
+        }
+        if owner == "" { skip }
+        words: sema_casing_split_words(name)
+        count: sema_casing_split_words(owner).len()
+        if count >= words.len() { skip }
+        shorter: words.slice(count, words.len()).join(if name.contains("_") { "_" } else { "" })
+        diagnostics.push(sema_lint("L3406", span, "Public name `{name}` repeats `{owner}`", "The package or module qualifier already identifies this export.", "Consider `{shorter}` if available, or choose a distinct shorter name and update callers."))
+    }
 }
 
 // Whether this compile refuses what no `jet` has built yet (the "not built

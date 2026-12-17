@@ -591,10 +591,10 @@ a generator built and run in one build, whose output another target compiles:
 [`Tests/Cases/BuildEntry/run_steps_run_a_host_tool.case`](../../../Tests/Cases/BuildEntry/run_steps_run_a_host_tool.case).
 
 A target's sources are package-relative paths, and the first is its entry.
-Every source a target lists is part of it: the others share the entry's
-namespace, as the modules `b.generate` produces do, so
-`b.add_executable("app", ["main.jet", "helper.jet"], [])` lets `main.jet` call
-what `helper.jet` declares by name. Before any action runs or the lock is
+Listing a source makes it part of the target, not part of the entry's scope.
+For `b.add_executable("app", ["main.jet", "helper.jet"], [])`, `main.jet`
+can write `use helper` and call `helper.answer()`. Generated files from
+`b.generate` are modules too. Before any action runs or the lock is
 written, `jet build` refuses a selected target that lists a source which is
 neither a file, a generated module, nor an output a build action declares
 (E2105). An action's output is the action's to produce: the target compiles

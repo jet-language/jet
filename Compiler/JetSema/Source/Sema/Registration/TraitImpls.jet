@@ -10,7 +10,7 @@
 // prepared (sema_trait_impls_foreign).
 use {
     jet_lexer.[lex_generated, lexed_sweep_names]
-    jet_foundation.[ASTTables, AST_EMPTY_CALL_ARG_FLAGS, AST_NODE_GENERATED, CallArg, Func, Item, ModuleTable, NAME_SELF, NameTable, Span, StmtNode, TraitImplBlock, TraitMethodSig, Type, TypeID, ast_add_expr_field, ast_add_expr_ident, ast_add_expr_method_call, ast_add_stmt_expr, ast_copy_func, ast_func, ast_merge_late_names, ast_name_text, ast_tables, ast_tables_swap, import_walk_bindings, module_index, module_is_core, module_text, name_count, name_empty, name_find, name_index, name_intern, name_pair_find_slot, name_pair_slot, name_table, name_table_merge_resolved, name_table_resolve, name_table_sized, owned_trait, type_name]
+    jet_foundation.[ASTTables, AST_EMPTY_CALL_ARG_FLAGS, AST_NODE_GENERATED, CallArg, Func, Item, ModuleTable, NAME_SELF, NameTable, Span, StmtNode, TraitImplBlock, TraitMethodSig, Type, TypeID, ast_add_expr_field, ast_add_expr_ident, ast_add_expr_method_call, ast_add_stmt_expr, ast_copy_func, ast_func, ast_merge_late_names, ast_name_text, ast_tables, ast_tables_swap, import_walk_bindings, module_index, module_text, name_count, name_empty, name_find, name_index, name_intern, name_pair_find_slot, name_pair_slot, name_table, name_table_merge_resolved, name_table_resolve, name_table_sized, owned_trait, type_name]
     jet_parser.[parse_generated_source, parse_lexed_with_source, parser_line_starts]
 }
 
@@ -234,12 +234,7 @@ sema_trait_impls_fill_blocks: fn(blocks: ^[TraitImplBlock], first: ^^SemaTraitIm
 // declares gains that trait's default bodies for the methods it doesn't
 // write, as one of its own module's traits gives them in its preparation
 // (sema_trait_impls_synthesize). The impl names the trait by a selective
-// import's local name, by a module import's `alias.Trait`, by the bare name
-// another member of its package namespace declares, or by the bare name of
-// the one trait of that name another package declares where the impl sees
-// it; an import of a namespaced package offers each member's traits. A trait
-// the module declares hides an imported one, an import hides a namespace
-// member's, and a namespace member's hides another package's.
+// import's local name or by a module import's `alias.Trait`.
 // The traits are read in place: only the bodies an impl gains are copied. A
 // trait the compiler owns and a `using` delegation are left to the impl's
 // own preparation.
@@ -349,15 +344,14 @@ sema_trait_impls_foreign_methods: fn(ast_names: NameTable, inputs: [SemaRegistra
 }
 
 // The trait another module declares that an impl in input `position` names
-// `written`: through the module's own imports first, then by the other
-// members of its package namespace, then as the one trait of that name
-// another package declares.
+// `written` through an explicit import in that file.
 sema_trait_impls_named: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], position: Int, edges: [SemaRegistrationImportEdge], edges_by_source: [Int:[Int]], positions: [Int:Int], written: String) -> SemaTraitImplForeign? {
     identity: module_index(inputs[position].module_identity)
     qualified: written.split_once(".")
     if edges_by_source.get(identity) == .Val(source_edges) {
         loop edge_index in source_edges {
             edge: edges[edge_index]
+            if edge.source_scope != "" { skip }
             target: positions.get(module_index(edge.target_module_identity)) ?? skip
             loop binding in import_walk_bindings(ast_names, edge.declaration) {
                 if binding.original == .Val(original) {
@@ -372,67 +366,13 @@ sema_trait_impls_named: fn(ast_names: NameTable, inputs: [SemaRegistrationModule
             }
         }
     }
-    member: sema_trait_impls_offered(ast_names, inputs, position, position, written)
-    if member != None || qualified != None { return member }
-    sema_trait_impls_unique_owner(ast_names, inputs, position, edges, positions, written)
-}
-
-// The one trait named `written` that a module of another package declares
-// and input `position` sees, as the checker resolves a bare type name the
-// module neither declares nor imports (sema_type_graph_unique_type_owner):
-// two such traits name none, unless exactly one is in a package that
-// `position`'s package imports. Core's traits are left to their own routes.
-sema_trait_impls_unique_owner: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], position: Int, edges: [SemaRegistrationImportEdge], positions: [Int:Int], written: String) -> SemaTraitImplForeign? {
-    ^found: SemaTraitImplForeign?{None}
-    ^seen: 0
-    ^imported: SemaTraitImplForeign?{None}
-    ^seen_imported: 0
-    loop (index, input) in inputs {
-        if input.package_identity == inputs[position].package_identity || module_is_core(input.module_identity) {
-            skip
-        }
-        item: sema_trait_impls_declared(ast_names, input.program.items, written) ?? skip
-        if input.program.items[item] == .Trait(definition) {
-            visibility: sema_registration_visibility(definition.is_pub, definition.is_package_pub)
-            if !sema_registration_visible(visibility, inputs[position].module_identity, inputs[position].package_identity, input.module_identity, input.package_identity) {
-                skip
-            }
-        }
-        seen += 1
-        found = Val(SemaTraitImplForeign{position: index, item: item})
-        if sema_trait_impls_package_imports(inputs, position, edges, positions, input.package_identity) {
-            seen_imported += 1
-            imported = Val(SemaTraitImplForeign{position: index, item: item})
-        }
-    }
-    if seen == 1 { return found }
-    if seen_imported == 1 { return imported }
     None
 }
 
-// Whether a module of input `position`'s package imports a module of the
-// package `package_identity`.
-sema_trait_impls_package_imports: fn(inputs: [SemaRegistrationModuleInput], position: Int, edges: [SemaRegistrationImportEdge], positions: [Int:Int], package_identity: String) -> Bool {
-    loop edge in edges {
-        if edge.target_package_identity != package_identity { skip }
-        source: positions.get(module_index(edge.source_module_identity)) ?? skip
-        if inputs[source].package_identity == inputs[position].package_identity { return true }
-    }
-    false
-}
-
-// The trait `name` that input `target` offers an importer: its own, or for a
-// module of a package namespace, any member's but input `except`'s.
 sema_trait_impls_offered: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], target: Int, except: Int, name: String) -> SemaTraitImplForeign? {
-    loop (position, input) in inputs {
-        if position == except { skip }
-        if position != target && (inputs[target].namespace == "" || input.namespace != inputs[target].namespace) {
-            skip
-        }
-        item: sema_trait_impls_declared(ast_names, input.program.items, name) ?? skip
-        return Val(SemaTraitImplForeign{position: position, item: item})
-    }
-    None
+    if target == except { return None }
+    item: sema_trait_impls_declared(ast_names, inputs[target].program.items, name) ?? return None
+    Val(SemaTraitImplForeign{position: target, item: item})
 }
 
 // The index among `items` of the trait named `name`, if they declare one.

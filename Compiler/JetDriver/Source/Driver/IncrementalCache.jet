@@ -122,7 +122,6 @@ use {
         module_is_core,
         module_text,
         name_find,
-        name_index,
         name_intern,
         name_table_compilation,
         name_table_sized,
@@ -1090,58 +1089,14 @@ priv jet_inc_comptime_kind_from_tag: fn(tag: Int) -> SemaComptimeItemKind? {
 
 priv JetIncDepGraph: struct {
     adj: [[Int]],
-    mod_ns: [Int],
-    ns_names: [String],
-    ns_hashes: [String],
-    ns_out_edges: [[Int]],
 }
 
-// Builds an O(N log N + E log E) dependency graph for non-Core modules:
-// each package namespace gets one deterministic `ns_hashes[slot]` over its
-// sorted `(mod_text, item_hash)` pairs and a deduplicated list of outgoing
-// external import targets `ns_out_edges[slot]`, avoiding any O(N^2) sibling
-// clique while preserving transitive soundness across namespaces.
-priv jet_inc_build_dep_graph: fn(graph: SemaRegistrationGraph, is_core: [Bool], mod_texts: [String], item_hashes: [String]) -> JetIncDepGraph {
+// Import edges and the physical owners of shared module members determine
+// the transitive input set. Mere package membership is not an import.
+priv jet_inc_build_dep_graph: fn(graph: SemaRegistrationGraph, is_core: [Bool]) -> JetIncDepGraph {
     count: graph.modules.len()
-    ^ns_table: name_table_sized(8)
-    ^ns_names: [String]{}
-    ^ns_buckets: [[Int]]{}
-    ^mod_ns: [Int]{}
-    loop idx in 0..<count {
-        if is_core[idx] || graph.modules[idx].namespace == "" {
-            mod_ns.push(-1)
-            skip
-        }
-        ns: graph.modules[idx].namespace
-        slot: name_index(name_intern(^ns_table, ns))
-        loop ns_buckets.len() <= slot {
-            ns_buckets.push([Int]{})
-            ns_names.push("")
-        }
-        ns_names[slot] = "{ns}"
-        ns_buckets[slot].push(idx)
-        mod_ns.push(slot)
-    }
-    ns_count: ns_buckets.len()
-    ^ns_hashes: [String]{}
-    loop slot in 0..<ns_count {
-        if ns_buckets[slot].len() == 0 {
-            ns_hashes.push("")
-            skip
-        }
-        ^entries: [String]{}
-        loop m in ns_buckets[slot] {
-            entries.push("{mod_texts[m]}={item_hashes[m]}")
-        }
-        entries.sort()
-        ^nbuf: body_codec_out()
-        body_codec_put_list_string(^nbuf, entries)
-        ns_hashes.push(sha256_hex_of_bytes(nbuf.bytes))
-    }
     ^adj: [[Int]]{}
     loop _ in 0..<count { adj.push([Int]{}) }
-    ^ns_out_edges: [[Int]]{}
-    loop _ in 0..<ns_count { ns_out_edges.push([Int]{}) }
     loop edge in graph.edges {
         src_id: Int{edge.source_module_identity.id}
         dst_id: Int{edge.target_module_identity.id}
@@ -1149,51 +1104,20 @@ priv jet_inc_build_dep_graph: fn(graph: SemaRegistrationGraph, is_core: [Bool], 
             src: graph.module_rows[src_id]
             dst: graph.module_rows[dst_id]
             if src >= 0 && dst >= 0 && src < count && dst < count && src != dst && !is_core[src] && !is_core[dst] {
-                src_ns: mod_ns[src]
-                dst_ns: mod_ns[dst]
-                if src_ns >= 0 {
-                    if src_ns != dst_ns {
-                        ns_out_edges[src_ns].push(dst)
-                    }
-                } else {
-                    adj[src].push(dst)
-                }
+                adj[src].push(dst)
             }
         }
     }
-    loop slot in 0..<ns_count {
-        if ns_out_edges[slot].len() > 1 {
-            ns_out_edges[slot].sort()
-            ^uniq: [Int]{}
-            ^prev: -1
-            loop dst in ns_out_edges[slot] {
-                if dst != prev {
-                    uniq.push(dst)
-                    prev = dst
-                }
-            }
-            ns_out_edges[slot] = uniq.move()
-        }
+    loop index in 0..<count {
+        loop peer in graph.modules[index].extension_bindings { adj[index].push(peer.module_index) }
     }
-    JetIncDepGraph{
-        adj: adj.move(),
-        mod_ns: mod_ns.move(),
-        ns_names: ns_names.move(),
-        ns_hashes: ns_hashes.move(),
-        ns_out_edges: ns_out_edges.move(),
-    }
+    JetIncDepGraph{adj: adj.move()}
 }
 
-// Runs O(V + E) BFS over import edges and namespace external out-edges from
-// `start`, returning sorted dependency entries (`ns:{name}={ns_hash}` for
-// reached namespaces and `{mod_text}={item_hash}` for standalone modules).
 priv jet_inc_transitive_dep_entries: fn(dep_graph: JetIncDepGraph, mod_texts: [String], item_hashes: [String], start: Int) -> [String] {
     count: dep_graph.adj.len()
-    ns_count: dep_graph.ns_hashes.len()
     ^seen: [Bool]{}
     loop _ in 0..<count { seen.push(false) }
-    ^seen_ns: [Bool]{}
-    loop _ in 0..<ns_count { seen_ns.push(false) }
     seen[start] = true
     ^queue: [Int]{start}
     ^head: 0
@@ -1201,27 +1125,13 @@ priv jet_inc_transitive_dep_entries: fn(dep_graph: JetIncDepGraph, mod_texts: [S
     loop head < queue.len() {
         cur: queue[head]
         head += 1
-        cur_ns: dep_graph.mod_ns[cur]
-        if cur_ns >= 0 {
-            if !seen_ns[cur_ns] {
-                seen_ns[cur_ns] = true
-                dep_entries.push("ns:{dep_graph.ns_names[cur_ns]}={dep_graph.ns_hashes[cur_ns]}")
-                loop ext in dep_graph.ns_out_edges[cur_ns] {
-                    if ext >= 0 && ext < count && !seen[ext] {
-                        seen[ext] = true
-                        queue.push(ext)
-                    }
-                }
-            }
-        } else {
-            if cur != start {
-                dep_entries.push("{mod_texts[cur]}={item_hashes[cur]}")
-            }
-            loop next in dep_graph.adj[cur] {
-                if next >= 0 && next < count && !seen[next] {
-                    seen[next] = true
-                    queue.push(next)
-                }
+        if cur != start {
+            dep_entries.push("{mod_texts[cur]}={item_hashes[cur]}")
+        }
+        loop next in dep_graph.adj[cur] {
+            if next >= 0 && next < count && !seen[next] {
+                seen[next] = true
+                queue.push(next)
             }
         }
     }
@@ -1317,15 +1227,7 @@ jet_inc_prepare_sema_modules: fn(request: JetDriverCompileRequest, graph: ^SemaR
     graph.interner.names = sig_out.names.move()
     // Fold each non-Core module's landed comptime values into its SigHash.
     jet_inc_fold_comptime_sig_hashes(graph, is_core, comptime_values, ^sig_hashes)
-    dep_graph: jet_inc_build_dep_graph(graph, is_core, mod_texts, sig_hashes)
-    // Cache transitive dep entries per namespace (identical for all files in
-    // the same namespace).
-    ^ns_dep_ready: [Bool]{}
-    ^ns_dep_cache: [[String]]{}
-    loop _ in 0..<dep_graph.ns_hashes.len() {
-        ns_dep_ready.push(false)
-        ns_dep_cache.push([String]{})
-    }
+    dep_graph: jet_inc_build_dep_graph(graph, is_core)
     context: sema_core_bodies_context(graph)
     bf: graph.build_facts
     git_stamp: if bf.stamp_git == .Val(s) { "{s}" } else { "" }
@@ -1345,11 +1247,6 @@ jet_inc_prepare_sema_modules: fn(request: JetDriverCompileRequest, graph: ^SemaR
             inc_bodies.push(None)
             skip
         }
-        ns_slot: dep_graph.mod_ns[idx]
-        if ns_slot >= 0 && !ns_dep_ready[ns_slot] {
-            ns_dep_cache[ns_slot] = jet_inc_transitive_dep_entries(dep_graph, mod_texts, sig_hashes, idx)
-            ns_dep_ready[ns_slot] = true
-        }
         src_hash: sha256_hex(row.source)
         edition: if row.package.edition == .Val(s) { "{s}" } else { "" }
         pkg_log: if row.package.log == .Val(s) { "{s}" } else { "" }
@@ -1364,15 +1261,11 @@ jet_inc_prepare_sema_modules: fn(request: JetDriverCompileRequest, graph: ^SemaR
         body_codec_put_string(^kbuf, mod_texts[idx])
         body_codec_put_bool(^kbuf, row.memory_kernel)
         body_codec_put_bool(^kbuf, row.toolchain)
-        body_codec_put_string(^kbuf, row.namespace)
+        body_codec_put_string(^kbuf, row.package_identity)
         body_codec_put_string(^kbuf, src_hash)
         body_codec_put_string(^kbuf, sig_hashes[idx])
-        if ns_slot >= 0 {
-            body_codec_put_list_string(^kbuf, ns_dep_cache[ns_slot])
-        } else {
-            dep_entries: jet_inc_transitive_dep_entries(dep_graph, mod_texts, sig_hashes, idx)
-            body_codec_put_list_string(^kbuf, dep_entries)
-        }
+        dep_entries: jet_inc_transitive_dep_entries(dep_graph, mod_texts, sig_hashes, idx)
+        body_codec_put_list_string(^kbuf, dep_entries)
         key: sha256_hex_of_bytes(kbuf.bytes)
         path: jet_inc_entry_path(request.incremental_dir, "sema", key)
         ^loaded_opt: SemaCoreBodies?{None}
@@ -1762,13 +1655,7 @@ jet_inc_prepare_comptime_modules: fn(request: JetDriverCompileRequest, graph: ^S
         src_hashes.push(sha256_hex(row.source))
         mod_texts.push("{module_text(graph.module_table, row.module_identity)}")
     }
-    dep_graph: jet_inc_build_dep_graph(graph, is_core, mod_texts, src_hashes)
-    ^ns_dep_ready: [Bool]{}
-    ^ns_dep_cache: [[String]]{}
-    loop _ in 0..<dep_graph.ns_hashes.len() {
-        ns_dep_ready.push(false)
-        ns_dep_cache.push([String]{})
-    }
+    dep_graph: jet_inc_build_dep_graph(graph, is_core)
     context: sema_core_bodies_context(graph)
     bf: graph.build_facts
     git_stamp: if bf.stamp_git == .Val(s) { "{s}" } else { "" }
@@ -1791,11 +1678,6 @@ jet_inc_prepare_comptime_modules: fn(request: JetDriverCompileRequest, graph: ^S
             hit_modules.push(false)
             skip
         }
-        ns_slot: if is_core[idx] { -1 } else { dep_graph.mod_ns[idx] }
-        if ns_slot >= 0 && !ns_dep_ready[ns_slot] {
-            ns_dep_cache[ns_slot] = jet_inc_transitive_dep_entries(dep_graph, mod_texts, src_hashes, idx)
-            ns_dep_ready[ns_slot] = true
-        }
         mod_id: graph.modules[idx].module_identity
         edition: if graph.modules[idx].package.edition == .Val(s) { "{s}" } else { "" }
         pkg_log: if graph.modules[idx].package.log == .Val(s) { "{s}" } else { "" }
@@ -1811,12 +1693,10 @@ jet_inc_prepare_comptime_modules: fn(request: JetDriverCompileRequest, graph: ^S
         body_codec_put_string(^kbuf, mod_texts[idx])
         body_codec_put_bool(^kbuf, graph.modules[idx].memory_kernel)
         body_codec_put_bool(^kbuf, graph.modules[idx].toolchain)
-        body_codec_put_string(^kbuf, graph.modules[idx].namespace)
+        body_codec_put_string(^kbuf, graph.modules[idx].package_identity)
         body_codec_put_string(^kbuf, src_hashes[idx])
         if is_core[idx] {
             body_codec_put_list_string(^kbuf, [String]{})
-        } else if ns_slot >= 0 {
-            body_codec_put_list_string(^kbuf, ns_dep_cache[ns_slot])
         } else {
             dep_entries: jet_inc_transitive_dep_entries(dep_graph, mod_texts, src_hashes, idx)
             body_codec_put_list_string(^kbuf, dep_entries)

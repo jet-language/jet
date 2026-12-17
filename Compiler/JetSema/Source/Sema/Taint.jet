@@ -4,6 +4,7 @@
 // the registration graph's declaration identities; it is never reconstructed
 // from the generated checked tree and it does not maintain a second name registry.
 use jet_foundation.[
+    name_text_hash,
     ast_name_is,
     ast_name_text,
     NAME_SELF,
@@ -943,28 +944,14 @@ sema_taint_collect_items: fn(type_delta: ^[InternerDelta], catalog: ^SemaTaintCa
 sema_taint_import_module: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, name: String) -> ModuleID {
     module_index: sema_registration_module_index(graph, module_identity) ?? return module_none()
     module_row: graph.modules[module_index]
-    // The package names bind after the imports before
-    // `namespace_import_split`, unless the module declares the name itself.
-    namespace_from: if module_row.namespace_import_split < 0 { module_row.imports.len() } else { module_row.namespace_import_split }
-    loop (import_index, import) in module_row.imports {
-        if import_index == namespace_from {
-            namespace: sema_taint_namespace_module(graph, module_index, name)
-            if !module_is_none(namespace) { return namespace }
-        }
+    loop import in module_row.imports {
         loop binding in import.bindings {
             if binding.local == name { return binding.target_module_identity }
         }
         if sema_graph_name_text(graph, import.declaration.alias) == name { return import.target_module_identity }
     }
-    if namespace_from >= module_row.imports.len() {
-        return sema_taint_namespace_module(graph, module_index, name)
-    }
-    module_none()
-}
-
-sema_taint_namespace_module: fn(graph: SemaRegistrationGraph, module_index: Int, name: String) -> ModuleID {
     if sema_registration_module_has_name(graph.modules[module_index], name) { return module_none() }
-    owner: sema_registration_namespace_owner(graph, module_index, name) ?? return module_none()
+    owner: sema_registration_extension_owner_at(graph, module_index, name, name_text_hash(name)) ?? return module_none()
     graph.modules[owner.module_index].module_identity
 }
 
@@ -1044,14 +1031,13 @@ sema_taint_method_callable: fn(type_table: Interner, type_delta: ^[InternerDelta
     sema_taint_find_callable(state.catalog, state.frames[state.top].module_identity, owner, method)
 }
 
-// The functions a bare name in module `module_identity` reaches beyond its
-// own: each import binding's, by its name in the imported module, and each
-// package member's the module scope binds (sema_registration_bind_namespaces).
+// Beyond a file's own functions, bare names come only from explicit
+// imports and lifted members of the same logical module.
 sema_taint_callable_scope: fn(graph: SemaRegistrationGraph, catalog: SemaTaintCatalog, module_identity: ModuleID) -> SemaTaintSlots {
     module_index: sema_registration_module_index(graph, module_identity) ?? return sema_taint_slots()
     // Sized to the names it can bind: a flow state keeps each module's
     // scope it built (SemaTaintFlowState.scopes).
-    ^names: graph.modules[module_index].namespace_bindings.len()
+    ^names: graph.modules[module_index].extension_bindings.len()
     loop import in graph.modules[module_index].imports { names += import.bindings.len() }
     ^scope: SemaTaintSlots{keys: name_table_sized(2 * names + 2), rows: [Int]{-1}}
     loop import in graph.modules[module_index].imports {
@@ -1060,7 +1046,7 @@ sema_taint_callable_scope: fn(graph: SemaRegistrationGraph, catalog: SemaTaintCa
             _: sema_taint_slot_add(^scope, binding.local, slot)
         }
     }
-    loop owner in graph.modules[module_index].namespace_bindings {
+    loop owner in graph.modules[module_index].extension_bindings {
         name: graph.modules[owner.module_index].symbols[owner.row].name
         slot: sema_taint_index_row(catalog.callable_index, graph.modules[owner.module_index].module_identity, "", name) ?? skip
         _: sema_taint_slot_add(^scope, name, slot)

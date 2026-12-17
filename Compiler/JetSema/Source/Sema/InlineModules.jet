@@ -48,6 +48,8 @@ use {
         ConstDef,
         ContextField,
         ContractClause,
+        ModuleID,
+        module_is_core,
         Diagnostic,
         EnumDef,
         EnumLitArg,
@@ -2631,7 +2633,7 @@ sema_inline_rewrite_impl: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite:
 // ---------------------------------------------------------------------------
 // Inline module type hoisting.
 
-sema_inline_hoist_module: fn(ast_names: ^NameTable, tables: ^ASTTables, code_module: ModuleDef, source_path: String, hoist: ^SemaInlineHoist) -> SemaInlineHoisted {
+sema_inline_hoist_module: fn(ast_names: ^NameTable, tables: ^ASTTables, code_module: ModuleDef, source_path: String, hoist: ^SemaInlineHoist, peers: [SemaInlinePeer]) -> SemaInlineHoisted {
     ^updated: code_module
     if code_module.instance_identity != None {
         return SemaInlineHoisted{code_module: updated, paths: [String]{}, types: SemaInlineTypes{}}
@@ -2645,6 +2647,14 @@ sema_inline_hoist_module: fn(ast_names: ^NameTable, tables: ^ASTTables, code_mod
     // As for member functions, a plain `priv` module already hides every
     // member, so its member types record no `priv` of their own.
     hides_members: !code_module.is_pub && !code_module.is_package_pub
+    loop peer in peers {
+        if peer.kind != .Type || peer.path != source_path { skip }
+        ty: Type.Named{name: peer.lifted.copy()}
+        sema_inline_type_put(^direct_types, peer.name, ty.copy())
+        sema_inline_type_put(^direct_types, "{source_path}.{peer.name}", ty.copy())
+        sema_inline_type_put(^direct_types, "{ast_name_text(ast_names, module_name)}.{peer.name}", ty.copy())
+        direct_names.push(peer.name.copy())
+    }
     loop inner in body {
         ^name: ""
         if inner == {
@@ -2688,7 +2698,7 @@ sema_inline_hoist_module: fn(ast_names: ^NameTable, tables: ^ASTTables, code_mod
                 if {
                     ast_module_is_code(child) -> {
                         child_path: "{source_path}.{ast_name_text(ast_names, child.name)}"
-                        hoisted: sema_inline_hoist_module(^ast_names, ^tables, child, child_path, ^hoist)
+                        hoisted: sema_inline_hoist_module(^ast_names, ^tables, child, child_path, ^hoist, peers)
                         loop full_path in hoisted.paths {
                             sema_inline_type_put(^descendant_types, full_path, sema_inline_type_of(hoisted.types, full_path) ?? skip)
                             descendant_paths.push(full_path)
@@ -3393,6 +3403,15 @@ sema_inline_scope_surfaces: fn(nested: [SemaInlineModuleSurface], context: Strin
     scope
 }
 
+sema_inline_peer_constants: fn(ast_names: ^NameTable, tables: ^ASTTables, path: String, peers: [SemaInlinePeer], rewrite: ^SemaInlineRewrite) {
+    loop peer in peers {
+        if peer.path != path || peer.kind != .Constant { skip }
+        id: name_intern(^ast_names, peer.lifted)
+        value: ast_add_expr_ident(^tables, id, peer.span, AST_NODE_GENERATED)
+        sema_inline_value_put(tables, ^rewrite.values, peer.name, value)
+    }
+}
+
 // A module's own constants, read bare inside it, name their lifted member
 // identities; a local or parameter of the same name shadows one.
 sema_inline_bind_constants: fn(ast_names: ^NameTable, tables: ^ASTTables, body: [Item], path: String, rewrite: ^SemaInlineRewrite) {
@@ -3550,9 +3569,131 @@ sema_inline_rewrite_item: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite:
     }
 }
 
+// A fragment shares names, never expression nodes, tables or import scopes.
+// The physical owner remains part of every lifted member reference.
+SemaInlinePeerKind: enum {
+    Function,
+    Constant,
+    Type,
+    Module,
+}
+
+SemaInlinePeer: struct {
+    path: String,
+    name: String,
+    lifted: String,
+    owner: ModuleID,
+    kind: SemaInlinePeerKind,
+    hidden: Bool,
+    span: Span,
+}
+
+sema_inline_fragment_members: fn(ast_names: NameTable, body: [Item], path: String, owner: ModuleID, members: ^[SemaInlinePeer]) {
+    loop item in body {
+        name: sema_registration_root_name(ast_names, item)
+        if name == "" { skip }
+        ^kind: SemaInlinePeerKind.Type
+        ^hidden: sema_inline_private_type_span(item) != None
+        if item == .Func(f) {
+            kind = .Function
+            hidden = !f.is_pub && !f.is_package_pub
+        } else if item == .Const(c) {
+            kind = .Constant
+            hidden = !c.is_pub && !c.is_package_pub
+        } else if item == .Module(child) {
+            if !ast_module_is_code(child) { skip }
+            nested: child.body ?? skip
+            kind = .Module
+            hidden = !child.is_pub && !child.is_package_pub
+            sema_inline_fragment_members(ast_names, nested, "{path}.{name}", owner, ^members)
+        }
+        lifted: if kind == .Type { sema_inline_type_name(sema_inline_type_alias(path), name) } else { sema_inline_member_name(path, name) }
+        members.push(SemaInlinePeer{path: path.copy(), name: name.copy(), lifted: lifted, owner: owner, kind: kind, hidden: hidden, span: sema_registration_root_span(item)})
+    }
+}
+
+sema_inline_collect_fragments: fn(ast_names: NameTable, inputs: ^[SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], diagnostics: ^[Diagnostic]) {
+    ^rows: [U32:Int]{}
+    ^groups: [String:[Int]]{}
+    ^members: [String:[SemaInlinePeer]]{}
+    ^first: [String:Int]{}
+    ^conflicts: [String:Bool]{}
+    loop index in 0..<inputs.len() {
+        identity: inputs[index].module_identity
+        rows[identity.id] = index
+        if inputs[index].namespace == "" || module_is_core(identity) { skip }
+        loop item in inputs[index].program.items {
+            if item == .Module(definition) && ast_module_is_code(definition) && definition.body == .Val(body) {
+                root: ast_name_text(ast_names, definition.name)
+                key: "{inputs[index].package_identity}/{root}"
+                ^owners: groups.get(key) ?? [Int]{}
+                if owners.contains(index) { skip }
+                owners.push(index)
+                groups[key] = owners.move()
+                ^table: members.get(key) ?? [SemaInlinePeer]{}
+                ^incoming: [SemaInlinePeer]{}
+                sema_inline_fragment_members(ast_names, body, root, identity, ^incoming)
+                loop member in incoming {
+                    slot: "{key}:{member.path}.{member.name}"
+                    if first.get(slot) == .Val(position) {
+                        prior: table[position]
+                        if prior.owner == identity || (prior.kind == .Module && member.kind == .Module) { skip }
+                        conflicts["{index}:{member.path}.{member.name}"] = true
+                        problem: sema_defined_twice(member.name, "module declarations share one namespace", member.span)
+                        diagnostics.push(sema_diagnostic_with_source_location(problem, inputs[index].source_segments))
+                        skip
+                    }
+                    first[slot] = table.len()
+                    table.push(member.copy())
+                }
+                members[key] = table.move()
+            }
+        }
+    }
+    loop index in 0..<inputs.len() {
+        if inputs[index].namespace == "" { skip }
+        ^peers: [SemaInlinePeer]{}
+        loop item in inputs[index].program.items {
+            if item == .Module(definition) && ast_module_is_code(definition) && definition.body != None {
+                key: "{inputs[index].package_identity}/{ast_name_text(ast_names, definition.name)}"
+                table: members.get(key) ?? skip
+                loop member in table {
+                    if conflicts.get("{index}:{member.path}.{member.name}") == None {
+                        peers.push(member.copy())
+                    }
+                }
+            }
+        }
+        inputs[index].inline_members = peers.move()
+    }
+    // Orphan checks need the defining package, not every spelling in it.
+    loop edge in edges {
+        if edge.source_scope != "" { skip }
+        source: rows.get(edge.source_module_identity.id) ?? skip
+        target: rows.get(edge.target_module_identity.id) ?? skip
+        if inputs[source].namespace == "" || inputs[source].package_identity != inputs[target].package_identity { skip }
+        if edge.declaration.kind == .Unqualified(_, _, items, _, _) {
+            types: sema_error_conversion_local_types(ast_names, inputs[target].program.items)
+            loop item in items {
+                if types.contains(ast_name_text(ast_names, item.original)) {
+                    inputs[source].imported_package_types.push(sema_registration_import_local(ast_names, item))
+                }
+            }
+        }
+    }
+}
+
+sema_inline_extend_surface: fn(surface: ^SemaInlineModuleSurface, peers: [SemaInlinePeer]) {
+    loop peer in peers {
+        if peer.path != surface.path { skip }
+        if peer.kind == .Function { ^_: name_intern(^surface.functions, peer.name) } else if peer.kind == .Constant { ^_: name_intern(^surface.constants, peer.name) } else { skip }
+        if peer.hidden { sema_inline_private_put(^surface.private_members, peer.name, peer.span) }
+    }
+}
+
 // Lowers `program`'s inline modules in place; a program without one is left
 // untouched (not copied).
-sema_inline_modules_lower: fn(ast_names: ^NameTable, program: ^Program, diagnostics: ^[Diagnostic]) -> SemaInlinePreparedBindings {
+sema_inline_modules_lower: fn(ast_names: ^NameTable, program: ^Program, diagnostics: ^[Diagnostic], peers: [SemaInlinePeer]{[SemaInlinePeer]{}}) -> SemaInlinePreparedBindings {
     if !sema_inline_modules_any_body(program.items) { return SemaInlinePreparedBindings{} }
 
     // 0. A module body declares each name once, at every depth.
@@ -3572,10 +3713,17 @@ sema_inline_modules_lower: fn(ast_names: ^NameTable, program: ^Program, diagnost
     //    names. Each inline module is hoisted in place; every other item
     //    stays where it is.
     ^hoist: SemaInlineHoist{declarations: [Item]{}, exported: SemaInlineTypes{}, has_exported: false, private_types: SemaInlinePrivateNames{}}
+    loop peer in peers {
+        if peer.kind != .Type { skip }
+        path: "{peer.path}.{peer.name}"
+        sema_inline_type_put(^hoist.exported, path, Type.Named{name: peer.lifted.copy()})
+        if peer.hidden { sema_inline_private_put(^hoist.private_types, path, peer.span) }
+        hoist.has_exported = true
+    }
     loop index in 0..<program.items.len() {
         ^hoisted: Item?{None}
         if program.items[index] == .Module(definition) && ast_module_is_code(definition) {
-            lowered: sema_inline_hoist_module(^ast_names, ^program.tables, definition, ast_name_text(ast_names, definition.name), ^hoist)
+            lowered: sema_inline_hoist_module(^ast_names, ^program.tables, definition, ast_name_text(ast_names, definition.name), ^hoist, peers)
             hoisted = Val(Item.Module{value: lowered.code_module.copy()})
         }
         // The module item's view ends above, so its slot takes the hoisted item.
@@ -3610,6 +3758,7 @@ sema_inline_modules_lower: fn(ast_names: ^NameTable, program: ^Program, diagnost
                 ^_: name_intern(^inline_names, ast_name_text(ast_names, definition.name))
                 ^surface: SemaInlineModuleSurface{name: ast_name_text(ast_names, definition.name), path: ast_name_text(ast_names, definition.name), private_to: None}
                 sema_inline_surface_members(ast_names, ^surface, body, !definition.is_pub && !definition.is_package_pub)
+                sema_inline_extend_surface(^surface, peers)
                 surfaces.push(surface)
             }
         }
@@ -3624,6 +3773,19 @@ sema_inline_modules_lower: fn(ast_names: ^NameTable, program: ^Program, diagnost
                 sema_inline_collect_nested(ast_names, body, ast_name_text(ast_names, definition.name), program.imports, surfaces, file_aliases, sema_inline_module_aliases(ast_names, definition, ast_name_text(ast_names, definition.name), program.imports, SemaInlineAliases{}), ^nested, ^nested_bindings)
             }
         }
+    }
+    loop peer in peers {
+        if peer.kind != .Module { skip }
+        path: "{peer.path}.{peer.name}"
+        present: loop surface in nested { if surface.path == path { break true } } ?? false
+        if present { skip }
+        nested.push(SemaInlineModuleSurface{name: path.copy(), path: path.copy(), private_to: if peer.hidden { Val(peer.path.copy()) } else { None }})
+        nested_bindings.push(sema_inline_rewrite_empty())
+    }
+    loop index in 0..<nested.len() {
+        sema_inline_extend_surface(^nested[index], peers)
+        nested_bindings[index].siblings = nested[index].functions.copy()
+        sema_inline_peer_constants(^ast_names, ^program.tables, nested[index].path, peers, ^nested_bindings[index])
     }
     ^lowered_items: [Item]{}
     // Each lifted member function's module path: the file pass rewrites its
@@ -3650,7 +3812,9 @@ sema_inline_modules_lower: fn(ast_names: ^NameTable, program: ^Program, diagnost
                     surfaces[surface_index] = updated_surface
                 }
                 ^lifted: [Item]{}
-                sema_inline_bind_constants(^ast_names, ^program.tables, body, ast_name_text(ast_names, definition.name), ^siblings)
+                module_path: ast_name_text(ast_names, definition.name)
+                sema_inline_peer_constants(^ast_names, ^program.tables, module_path, peers, ^siblings)
+                sema_inline_bind_constants(^ast_names, ^program.tables, body, module_path, ^siblings)
                 loop inner in body {
                     if inner == {
                         .Func(function) -> {

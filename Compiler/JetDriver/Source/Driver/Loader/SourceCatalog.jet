@@ -2,6 +2,7 @@
 // tree or an authorized snapshot, indexed by path and module alias.
 use {
     jet_foundation.[
+        file_module_name,
         Diagnostic,
         SourceFile,
         NameTable,
@@ -21,45 +22,6 @@ use {
         pkg_inline_deps_valid_package_name,
         pkg_inline_deps_version_matches,
     ]
-}
-
-jet_driver_default_module_alias: fn(relative_path: String) -> String {
-    ^parts: relative_path.split("/").to_list()
-    file_name: parts.pop() ?? "module.jet"
-    ^name_parts: file_name.split(".").to_list()
-    if name_parts.len() > 1 { ^_: name_parts.pop() }
-    ^raw: name_parts.join(".")
-    if raw.len() == 0 { raw = "module" }
-    raw_bytes: raw.bytes()
-    ^alias: ""
-    ^index: 0
-    loop index < raw_bytes.len() {
-        byte: Int{raw_bytes[index]}
-        if {
-            (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) || byte == 95 -> {
-                alias = "{alias}{String.from_bytes([raw_bytes[index]]) !! "_"}"
-                index += 1
-            }
-            byte >= 128 -> {
-                alias = "{alias}_"
-                width: if {
-                    byte >= 240 -> 4
-                    byte >= 224 -> 3
-                    byte >= 192 -> 2
-                    else -> 1
-                }
-                index += width
-            }
-            else -> {
-                alias = "{alias}_"
-                index += 1
-            }
-        }
-    }
-    if alias.len() == 0 { alias = "module" }
-    first: Int{alias.bytes()[0]}
-    if first >= 48 && first <= 57 { alias = "_{alias}" }
-    alias
 }
 
 // Script admissions are host-opened roots, not invented package manifests.
@@ -210,7 +172,7 @@ jet_driver_build_source_catalog: fn(request: JetDriverCompileRequest) -> JetDriv
                     file_index: file_index,
                     root_identity: root.identity.copy(),
                     package_identity: package.identity.copy(),
-                    module_name: jet_driver_default_module_alias(file.relative_path),
+                    module_name: file_module_name(file.relative_path),
                     path: unit_path.copy(),
                     relative_path: file.relative_path.copy(),
                     source_segments: jet_driver_unparsed_source_segments_hashed(^^unit_path, file.source.count_bytes(), SemaSourceOrigin.Snapshot, "sha256:{sha256_hex(file.source)}"),
@@ -255,9 +217,8 @@ jet_driver_build_source_catalog: fn(request: JetDriverCompileRequest) -> JetDriv
                 relative_path: generated.relative_path.copy(),
                 source_segments: source_segments.move(),
                 source_origin: SemaSourceOrigin.CompilerGenerated,
-                // A generated module shares its package's namespace; a package
-                // without a manifest (a lone build file) or with an inline one
-                // shares it with its entry file below.
+                // Generated files participate in package discovery and explicit
+                // module extensions on the same terms as handwritten files.
                 in_namespace: true,
             },
         )
@@ -309,11 +270,8 @@ jet_driver_build_source_catalog: fn(request: JetDriverCompileRequest) -> JetDriv
         }
         co_root_packages.push(if co_row >= 0 { packages[co_row].identity.copy() } else { "" })
     }
-    // Handwritten code uses what its `build: fn` generates by name (spec
-    // "Programmable builds"): in a package without a manifest, or whose
-    // manifest is its entry file's inline `package: { … }` block, the entry
-    // file joins the namespace of the modules generated for its package, and
-    // so does every other source a build target lists beside it.
+    // In a build without a separate manifest, group the entry, listed
+    // sources and generated modules for discovery, not name lookup.
     entry_generates: loop generated in request.generated_modules {
         if generated.package_identity == entry_package_identity {
             break true
