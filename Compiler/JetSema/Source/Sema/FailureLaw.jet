@@ -1620,13 +1620,26 @@ sema_failure_alias_target_is_error: fn(type_delta: ^[InternerDelta], target_name
     resolved: sema_type_graph_lookup_symbol(^type_delta, graph, module_identity, target_name) ?? return None
     row: sema_type_graph_resolved_nominal_row(graph, resolved) ?? return None
     home: graph.modules[row.module_index]
-    sema_failure_items_nominal_is_error(^type_delta, home.program.items, home.module_identity, sema_error_conversion_leaf(target_name), seen, environment, program)
+    sema_failure_items_nominal_is_error(^type_delta, home.program.items, home.module_identity, home.nominals[row.row].symbol.name, seen, environment, program)
 }
 
 // The declaring module wins, then a name it imports
 // (`use core.encoding.[HexError]`); other graph modules supply the rest.
-sema_failure_nominal_is_error: fn(type_delta: ^[InternerDelta], leaf: String, seen: [Int], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool? {
+sema_failure_nominal_is_error: fn(type_delta: ^[InternerDelta], name: String, seen: [Int], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool? {
     graph: program.registration_graph
+    // A qualified member's source spelling need not be its lifted name.
+    // Resolve the full path before falling back to a leaf lookup.
+    if name.contains(".") {
+        if environment.definition_module != "" && !environment.site_names.contains(name) {
+            if sema_registration_module_index_text(graph, environment.definition_module) == .Val(owner) {
+                defined: sema_failure_alias_target_is_error(^type_delta, name, graph.modules[owner].module_identity, seen, environment, program)
+                if defined != None { return defined }
+            }
+        }
+        qualified: sema_failure_alias_target_is_error(^type_delta, name, environment.module_identity, seen, environment, program)
+        if qualified != None { return qualified }
+    }
+    leaf: sema_error_conversion_leaf(name)
     if environment.definition_module != "" && !environment.site_names.contains(leaf) {
         if sema_registration_module_index_text(graph, environment.definition_module) == .Val(def_row) {
             def_identity: graph.modules[def_row].module_identity
@@ -1671,12 +1684,12 @@ sema_failure_domain_is_error: fn(type_delta: ^[InternerDelta], ty: TypeID, seen:
         .Never -> return true
         .Named(name) -> {
             if name == "Err" { return true }
-            declared: sema_failure_nominal_is_error(^type_delta, sema_error_conversion_leaf(name), seen, environment, program)
+            declared: sema_failure_nominal_is_error(^type_delta, name, seen, environment, program)
             if declared == .Val(value) { return value }
             return sema_core_error_type(name)
         }
         .Apply(name, _) -> {
-            declared: sema_failure_nominal_is_error(^type_delta, sema_error_conversion_leaf(name), seen, environment, program)
+            declared: sema_failure_nominal_is_error(^type_delta, name, seen, environment, program)
             if declared == .Val(value) { return value }
             return sema_core_error_type(name)
         }

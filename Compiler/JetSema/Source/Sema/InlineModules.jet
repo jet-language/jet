@@ -1606,7 +1606,7 @@ sema_inline_rewrite_expr: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite:
             }
             ^updated: call.copy()
             if {
-                name_find(rewrite.siblings, ast_name_text(ast_names, call.name)) != None -> {
+                !sema_inline_is_local(rewrite, ast_name_text(ast_names, call.name)) && name_find(rewrite.siblings, ast_name_text(ast_names, call.name)) != None -> {
                     interned_name_1573_0: name_intern(^ast_names, sema_inline_member_name(rewrite.sibling_module, ast_name_text(ast_names, call.name)))
                     updated.name = interned_name_1573_0
                 }
@@ -2964,15 +2964,7 @@ sema_inline_rewrite_exported: fn(ast_names: ^NameTable, tables: ^ASTTables, item
             // module path (`impl inner.Loud.inner.Shout`), so it binds to the
             // hoisted declarations the module's own impls bind to.
             .Impl(definition) -> {
-                ^updated: definition.move()
-                interned_name_2934_0: name_intern(^ast_names, sema_inline_mapped_name(rewrite, ast_name_text(ast_names, updated.type_name)))
-                updated.type_name = interned_name_2934_0
-                if updated.trait_name != name_empty() {
-                    trait_name: ast_name_text(ast_names, updated.trait_name)
-                    updated.trait_name = name_intern(^ast_names, sema_inline_mapped_name(rewrite, trait_name))
-                }
-                updated.methods = sema_inline_rewrite_funcs(^ast_names, ^tables, ^rewrite, updated.methods)
-                mapped.push(Item.Impl{value: updated})
+                mapped.push(Item.Impl{value: sema_inline_rewrite_impl(^ast_names, ^tables, ^rewrite, definition)})
             }
             .Const(definition) -> {
                 ^updated: definition.move()
@@ -3018,7 +3010,10 @@ sema_inline_rewrite_exported: fn(ast_names: ^NameTable, tables: ^ASTTables, item
                 updated.base = sema_inline_rewrite_type(rewrite, updated.base)
                 mapped.push(Item.Distinct{value: updated})
             }
-            .UnitFamily(_) | .Trait(_) | .Comptime(_) -> {
+            .Trait(definition) -> {
+                mapped.push(Item.Trait{value: sema_inline_rewrite_trait(^ast_names, ^tables, ^rewrite, definition)})
+            }
+            .UnitFamily(_) | .Comptime(_) -> {
                 mapped.push(item)
             }
         }
@@ -3808,6 +3803,9 @@ sema_inline_modules_lower: fn(ast_names: ^NameTable, program: ^Program, diagnost
         exported.private_types = hoist.private_types.copy()
         sema_inline_bind_type_imports(ast_names, program.imports, ^exported, ^type_imports)
         program.items = sema_inline_rewrite_exported(^ast_names, ^program.tables, replace(^program.items, [Item]{}), ^exported)
+        // Hoisted members can also name types from a different inline
+        // module. Only now are all the file's qualified paths known.
+        hoist.declarations = sema_inline_rewrite_exported(^ast_names, ^program.tables, replace(^hoist.declarations, [Item]{}), ^exported)
         loop diagnostic in exported.diagnostics { diagnostics.push(diagnostic) }
     }
 
