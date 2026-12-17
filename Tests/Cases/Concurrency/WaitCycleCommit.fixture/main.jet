@@ -1,12 +1,23 @@
-use time: core.time
+use core.process.[args]
 
 Account: struct {
     balance: Int,
 }
 
-commit_other: fn(first: Shared<Account>, second: Shared<Account>) -[Time.Wait, State]> Int {
+commit_other: fn(first: Shared<Account>, second: Shared<Account>, holder: Bool, tx: ^^Sender<Int>, rx: ^^Receiver<Int>) -[Time.Wait, State]> Int {
+    if !holder {
+        #Transact {
+            second.balance += 1
+            tx.send(1) !! panic("signal staged")
+            _: rx.receive() !! panic("wait for guard")
+        }
+        return 1
+    }
+    // Take the permit after staging, so the other task blocks at commit,
+    // not on the read that makes its private copy.
+    _: rx.receive() !! panic("wait for stage")
     held: first.guard_edit()
-    time.sleep(80ms)
+    tx.send(1) !! panic("signal guard")
     #Transact {
         second.balance += 1
     }
@@ -16,8 +27,11 @@ commit_other: fn(first: Shared<Account>, second: Shared<Account>) -[Time.Wait, S
 run: fn() {
     a: Shared{Account{balance: 10}}
     b: Shared{Account{balance: 20}}
-    left: #Task commit_other(a, b)
-    right: #Task commit_other(b, a)
+    { sender: left_tx, receiver: right_rx }: channel<Int>(capacity: 1)
+    { sender: right_tx, receiver: left_rx }: channel<Int>(capacity: 1)
+    left_holds: args()[0] == "left"
+    left: #Task commit_other(a, b, left_holds, ^^left_tx, ^^left_rx)
+    right: #Task commit_other(b, a, !left_holds, ^^right_tx, ^^right_rx)
     if left.join() == {
         .Ok(_) -> { print("left: finished") }
         .Err(.Panicked(reason)) -> { print("left: {reason}") }

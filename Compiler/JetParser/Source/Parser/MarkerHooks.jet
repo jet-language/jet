@@ -10,6 +10,8 @@
 use {
     jet_foundation.[
         CORE_BARE_MARKERS,
+        MARKER_EFFECT,
+        MARKER_TARGET,
         Marker,
         MarkerHook,
         ParseResult,
@@ -35,7 +37,8 @@ ParserFileHead: struct {
     name: String,
     sites: [String],
     lexical: Bool{false},
-    hook: MarkerHook?{None},
+    module_before_import: Bool{false},
+    target_argument: Bool{false},
 }
 
 priv parser_file_head_paths: fn() -> [String] {
@@ -49,9 +52,11 @@ priv parser_file_heads: fn(sources: [String]) -> [ParserFileHead] {
     loop rule in registration_marker_rules() {
         module_site: rule.sites.contains("Module")
         lexical: module_site && rule.inherits && rule.policy_scopes.contains("Module")
-        hook: marker_hook_of_declaration(rule.name)
-        if rule.sites.contains("File") || lexical || (module_site && hook == Val(MarkerHook.FX)) {
-            heads.push(ParserFileHead{name: rule.name.move(), sites: rule.sites.move(), lexical: lexical, hook: hook})
+        // A module effect list before imports caps the implicit module.
+        cap: module_site && (rule.signature.variadic_source_type ?? "") == MARKER_EFFECT
+        if rule.sites.contains("File") || lexical || cap {
+            target: rule.signature.params.len() == 1 && rule.signature.params[0].source_type == MARKER_TARGET
+            heads.push(ParserFileHead{name: rule.name.move(), sites: rule.sites.move(), lexical: lexical, module_before_import: cap, target_argument: target})
         }
     }
     // Bare Core markers are source declarations, not Prelude signature

@@ -783,8 +783,18 @@ ir_lineage_copy_reset: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, a
 //    return type holds a carrier (`ir_lineage_held`).
 // ---------------------------------------------------------------------------
 
-// Whether StaticCall owner `path` is a primitive lineage or slots constructor.
-ir_lineage_new_path: fn(path: String) -> Bool { path == "jet_std.JetLineage" || path == "jet_std.JetSlots" }
+// A primitive store factory is a nullary Prelude call returning its own
+// carrier. Share the element lookup between transparency and site counting.
+ir_lineage_primitive_element: fn(p: IRProgram, tree: BodyTree, node: BodyNode) -> TypeID? {
+    if node.kind == .StaticCall(owner, _, _, _, args) && args.is_empty() && owner == .Prelude(_, path, _) {
+        made: ir_interner_untag(p.interner, body_type(p.interner, tree, node.id))
+        if type_view(p.interner, made) == .Apply(head, types) && !types.is_empty() {
+            if path == "jet_std.JetLineage" && ir_lineage_head(head) { return Val(types[0]) }
+            if path == "jet_std.JetSlots" && ir_lineage_slots_head(head) { return Val(types[0]) }
+        }
+    }
+    None
+}
 
 // Fast check whether any `Lineage` or `Slots` type is interned in `p`.
 ir_lineage_program_has_stores: fn(p: IRProgram) -> Bool {
@@ -891,7 +901,7 @@ ir_lineage_transparent: fn(p: IRProgram) -> [Bool] {
             loop node in function.tree.nodes {
                 kind: node.kind
                 if kind == .StaticCall(owner, _, method, _, _) {
-                    is_prim: if owner == .Prelude(_, path, _) { method.name == "new" && ir_lineage_new_path(path) } else { false }
+                    is_prim: ir_lineage_primitive_element(p, function.tree, node) != None
                     is_trans: owner == .User(_) && ir_lineage_marked(p, marks, ir_symbol_key(p, method.symbol))
                     if is_prim || is_trans {
                         sites += 1
@@ -989,12 +999,8 @@ ir_lineage_mark_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID) 
 ir_lineage_site_elements: fn(p: IRProgram, function: FnBody, node: BodyNode, out: ^[TypeID]) {
     transparent: ir_lineage_marked(p, p.lineage_transparent, function.key)
     if node.kind == .StaticCall(owner, _, method, _, _) {
-        if owner == .Prelude(_, path, _) && method.name == "new" && ir_lineage_new_path(path) {
-            if transparent { return }
-            made: body_type(p.interner, function.tree, node.id)
-            if type_view(p.interner, ir_interner_untag(p.interner, made)) == .Apply(_, args) && args.len() >= 1 {
-                out.push(args[0])
-            }
+        if ir_lineage_primitive_element(p, function.tree, node) == .Val(element) {
+            if !transparent { out.push(element) }
             return
         }
         if owner == .User(_) && ir_lineage_marked(p, p.lineage_transparent, ir_symbol_key(p, method.symbol)) {

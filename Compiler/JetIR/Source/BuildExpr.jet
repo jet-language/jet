@@ -6202,7 +6202,21 @@ ir_precise_route: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, type
             return ir_fail_slot(^b, span, "precise builtin {type_name}.{function}")
         }
     }
-    by_value: function == "new" || function == "from_parts" || (function.starts_with("from_") && function != "from_str")
+    // A numeric construction produces the route's owner from other types.
+    // Operations on an existing owner and parsing from text only read inputs.
+    result: if ir_type_view(m, p, ty) == .Option(inner) { inner } else { ty }
+    ^by_value: ir_short_name(ir_nominal_name(m, p, result) ?? "") == type_name
+    loop slot in slots {
+        if slot < 0 {
+            by_value = false
+            break
+        }
+        input: ir_untag(m, p, ir_row_ty(m, p, b.f.slot_type[slot]))
+        if input == TYPE_ID_STRING || ir_short_name(ir_nominal_name(m, p, input) ?? "") == type_name {
+            by_value = false
+            break
+        }
+    }
     ^borrowed: [Bool]{}
     loop _ in slots { borrowed.push(!by_value) }
     ir_route(^m, p, ^b, "jet_{type_key}_{function}", slots, borrowed, ty, span)
