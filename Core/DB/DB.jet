@@ -4742,13 +4742,13 @@ priv DB_MEMORY_OPENED: Shared{0}
 // the provider boundary. A provider may decline an operation, but cannot
 // replay it (even a query can write via RETURNING).
 priv ProviderQueryBox: struct {
-    rows: [[String:DBValue]]?
-    failure: DBError?
+    rows: [[String:DBValue]]?,
+    failure: DBError?,
 }
 
 priv ProviderExecuteBox: struct {
-    changed: Int?
-    failure: DBError?
+    changed: Int?,
+    failure: DBError?,
 }
 
 priv provider_query: fn(scope: DBScope, sql: SQL) -[DB.Read, State]> [[String:DBValue]] DBError! {
@@ -4761,9 +4761,10 @@ priv provider_query: fn(scope: DBScope, sql: SQL) -[DB.Read, State]> [[String:DB
             .Err(error) -> { guard.value.failure = Val(error) }
         }
     })
-    ^guard: outcome.guard_edit()
-    if guard.value.rows.take() == .Val(found) { return Ok(found) }
-    Err(guard.value.failure.take() ?? DBError.Denied)
+    guard: outcome.guard_read()
+    if guard.value.rows == .Val(found) { return Ok(found.copy()) }
+    if guard.value.failure == .Val(error) { return Err(error.copy()) }
+    Err(DBError.Denied)
 }
 
 priv provider_execute: fn(scope: DBScope, sql: SQL) -[DB.Replace, State]> Int DBError! {
@@ -4776,9 +4777,10 @@ priv provider_execute: fn(scope: DBScope, sql: SQL) -[DB.Replace, State]> Int DB
             .Err(error) -> { guard.value.failure = Val(error) }
         }
     })
-    ^guard: outcome.guard_edit()
-    if guard.value.changed.take() == .Val(count) { return Ok(count) }
-    Err(guard.value.failure.take() ?? DBError.Denied)
+    guard: outcome.guard_read()
+    if guard.value.changed == .Val(count) { return Ok(count) }
+    if guard.value.failure == .Val(error) { return Err(error.copy()) }
+    Err(DBError.Denied)
 }
 
 priv memory_scope: fn(scope: DBScope) -> Bool {
