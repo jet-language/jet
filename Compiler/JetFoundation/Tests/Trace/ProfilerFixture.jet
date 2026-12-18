@@ -2,42 +2,19 @@
 // The view and export half is the case
 // Tests/Cases/JetPerfTracePartsViews/perf_source_profile_view_preserves_ranges_and_coverage_states.case;
 // its fixtures/profile/<state>.jettrace files are the exact bytes these builders produce.
-use jet_foundation.[
-    JetSymbolRef,
-    SourceIdentity,
-    TraceAllocation,
-    TraceBrowser,
-    TraceCounter,
-    TraceGameDrawEvent,
-    TraceGameFrame,
-    TraceHardware,
-    TraceIO,
-    TraceLock,
-    TraceNative,
-    TraceProfile,
-    TraceProfileRow,
-    TraceProfileSource,
-    TraceReceiptSection,
-    TraceSample,
-    TraceSkeleton,
-    TraceSourceMap,
-    TraceSpan,
-    TraceTask,
-    TraceToolchain,
-    build_skeleton_bytes,
-    capture_policy_default_exclusions,
-    sha256_hex,
-    trace_profile_unsupported,
-    trace_source_map_jet_with_source,
-    verify_jettrace,
-]
+use carriers: jet_foundation.carriers
+use {
+    sha256: jet_foundation.sha256
+    shared5: jet_foundation.shared5
+    trace: jet_foundation.jet_trace
+}
 
 PERF_PROFILE_FIXTURE_SOURCE: "run: fn() {{\n    hot()\n}}\nhot: fn() {{\n}}\ncold: fn() {{\n}}\n"
 
 PERF_PROFILE_FIXTURE_STATES: [String]{"captured", "no_samples", "unsupported", "truncated", "dropped"}
 
-perf_profile_fixture_row: fn(clock: String, name: String, start_line: U64, end_column: U64, sample_count: U64) -> TraceProfileRow {
-    TraceProfileRow{
+perf_profile_fixture_row: fn(clock: String, name: String, start_line: U64, end_column: U64, sample_count: U64) -> carriers.TraceProfileRow {
+    carriers.TraceProfileRow{
         clock: clock.copy(),
         allocation_count: None,
         dtlb_miss_count: None,
@@ -48,22 +25,22 @@ perf_profile_fixture_row: fn(clock: String, name: String, start_line: U64, end_c
         page_fault_count: None,
         sample_count: sample_count,
         sample_weight: sample_count,
-        source: TraceProfileSource{path: "profile.jet", sha256: sha256_hex(PERF_PROFILE_FIXTURE_SOURCE), start_line: start_line, start_column: U64{1}, end_line: start_line, end_column: end_column},
-        symbol: JetSymbolRef{path: "profile.jet", name: name.copy()},
+        source: carriers.TraceProfileSource{path: "profile.jet", sha256: sha256.hex2(PERF_PROFILE_FIXTURE_SOURCE), start_line: start_line, start_column: U64{1}, end_line: start_line, end_column: end_column},
+        symbol: carriers.JetSymbolRef{path: "profile.jet", name: name.copy()},
     }
 }
 
-perf_profile_fixture_profile: fn(state: String) -> TraceProfile {
+perf_profile_fixture_profile: fn(state: String) -> carriers.TraceProfile {
     hot_wall: perf_profile_fixture_row("wall", "hot", U64{4}, U64{7}, U64{37})
     hot_cpu: perf_profile_fixture_row("cpu", "hot", U64{4}, U64{7}, U64{11})
     cold_wall: perf_profile_fixture_row("wall", "cold", U64{6}, U64{8}, U64{1})
     if state == {
-        "captured" -> return TraceProfile{
+        "captured" -> return carriers.TraceProfile{
             method: "sampling",
-            counters: [TraceCounter]{},
+            counters: [carriers.TraceCounter]{},
             status: "captured",
             coverage: "complete",
-            rows: [TraceProfileRow]{hot_wall, hot_cpu, cold_wall},
+            rows: [carriers.TraceProfileRow]{hot_wall, hot_cpu, cold_wall},
             row_limit: U64{4096},
             rows_truncated: false,
             overhead_ns: Val(U64{3}),
@@ -77,12 +54,12 @@ perf_profile_fixture_profile: fn(state: String) -> TraceProfile {
             window_cpu_ns: Val(U64{4000000}),
             window_reason: "published by the runtime at its exit seam",
         }
-        "no_samples" -> return TraceProfile{
+        "no_samples" -> return carriers.TraceProfile{
             method: "sampling",
-            counters: [TraceCounter]{},
+            counters: [carriers.TraceCounter]{},
             status: "no_samples",
             coverage: "none",
-            rows: [TraceProfileRow]{},
+            rows: [carriers.TraceProfileRow]{},
             row_limit: U64{4096},
             rows_truncated: false,
             overhead_ns: None,
@@ -96,13 +73,13 @@ perf_profile_fixture_profile: fn(state: String) -> TraceProfile {
             window_cpu_ns: None,
             window_reason: "the runtime published no run window",
         }
-        "unsupported" -> return trace_profile_unsupported("source sampling is unsupported for fixture")
-        "truncated" -> return TraceProfile{
+        "unsupported" -> return carriers.trace_profile_unsupported("source sampling is unsupported for fixture")
+        "truncated" -> return carriers.TraceProfile{
             method: "sampling",
-            counters: [TraceCounter]{},
+            counters: [carriers.TraceCounter]{},
             status: "truncated",
             coverage: "partial",
-            rows: [TraceProfileRow]{hot_wall},
+            rows: [carriers.TraceProfileRow]{hot_wall},
             row_limit: U64{4096},
             rows_truncated: true,
             overhead_ns: None,
@@ -116,12 +93,12 @@ perf_profile_fixture_profile: fn(state: String) -> TraceProfile {
             window_cpu_ns: None,
             window_reason: "the runtime has no process CPU clock on this target",
         }
-        "dropped" -> return TraceProfile{
+        "dropped" -> return carriers.TraceProfile{
             method: "sampling",
-            counters: [TraceCounter]{},
+            counters: [carriers.TraceCounter]{},
             status: "truncated",
             coverage: "partial",
-            rows: [TraceProfileRow]{hot_wall},
+            rows: [carriers.TraceProfileRow]{hot_wall},
             row_limit: U64{4096},
             rows_truncated: true,
             overhead_ns: None,
@@ -140,48 +117,48 @@ perf_profile_fixture_profile: fn(state: String) -> TraceProfile {
 }
 
 perf_profile_fixture: fn(state: String) -> [U8] {
-    ^identity: SourceIdentity{path: "profile.jet", sha256: sha256_hex(PERF_PROFILE_FIXTURE_SOURCE), symbols: [{name: String, kind: String}]{}}
+    ^identity: carriers.SourceIdentity{path: "profile.jet", sha256: sha256.hex2(PERF_PROFILE_FIXTURE_SOURCE), symbols: [{name: String, kind: String}]{}}
     loop name in ([String]{"cold", "hot", "run"}) { identity.symbols.push({name: name, kind: "fn"}) }
-    source_map: trace_source_map_jet_with_source("profile.jet", PERF_PROFILE_FIXTURE_SOURCE) !! panic(err.message)
-    skeleton: TraceSkeleton{
+    source_map: carriers.trace_source_map_jet_with_source("profile.jet", PERF_PROFILE_FIXTURE_SOURCE) !! panic(err.message)
+    skeleton: shared5.TraceSkeleton{
         command: "run",
         argv: [String]{"run", "profile.jet"},
-        toolchain: TraceToolchain{jet_version: "fixture", compiler_build_id: "profile-fixture", stdlib_id: "profile-stdlib", runner_id: "profile-runner"},
-        hardware: TraceHardware{cpu_arch: "x86_64", logical_cpus: U64{1}, os: "fixture", target: "profile-target"},
-        capture_policy: capture_policy_default_exclusions(),
-        samples: [TraceSample]{},
+        toolchain: carriers.TraceToolchain{jet_version: "fixture", compiler_build_id: "profile-fixture", stdlib_id: "profile-stdlib", runner_id: "profile-runner"},
+        hardware: carriers.TraceHardware{cpu_arch: "x86_64", logical_cpus: U64{1}, os: "fixture", target: "profile-target"},
+        capture_policy: carriers.capture_policy_default_exclusions(),
+        samples: [carriers.TraceSample]{},
         profile: perf_profile_fixture_profile(state),
-        allocations: [TraceAllocation]{},
-        browser: [TraceBrowser]{},
-        game_frames: [TraceGameFrame]{},
-        game_draw_events: [TraceGameDrawEvent]{},
-        tasks: [TraceTask]{},
-        locks: [TraceLock]{},
-        io: [TraceIO]{},
-        native: [TraceNative]{},
-        spans: [TraceSpan]{},
-        receipt_sections: [TraceReceiptSection]{},
-        source_identity: [SourceIdentity]{identity},
-        source_maps: [TraceSourceMap]{source_map},
+        allocations: [carriers.TraceAllocation]{},
+        browser: [carriers.TraceBrowser]{},
+        game_frames: [carriers.TraceGameFrame]{},
+        game_draw_events: [carriers.TraceGameDrawEvent]{},
+        tasks: [carriers.TraceTask]{},
+        locks: [carriers.TraceLock]{},
+        io: [carriers.TraceIO]{},
+        native: [carriers.TraceNative]{},
+        spans: [carriers.TraceSpan]{},
+        receipt_sections: [shared5.TraceReceiptSection]{},
+        source_identity: [carriers.SourceIdentity]{identity},
+        source_maps: [carriers.TraceSourceMap]{source_map},
     }
-    build_skeleton_bytes(skeleton) !! panic(err.message)
+    trace.build_skeleton_bytes(skeleton) !! panic(err.message)
 }
 
 #Test("perf_source_profile_view_preserves_ranges_and_coverage_states capture") {
     captured: perf_profile_fixture("captured")
-    _: verify_jettrace(captured) !! panic(err.message)
+    _: trace.verify_jettrace(captured) !! panic(err.message)
     text: String.from_bytes(captured) !! panic("captured trace is not UTF-8")
     markers: [String]{
         "\"method\":\"sampling\"",
         "\"execution_count\":null",
         "\"sample_count\":37",
         "\"sample_weight\":37",
-        "\"sha256\":\"{sha256_hex(PERF_PROFILE_FIXTURE_SOURCE)}\"",
+        "\"sha256\":\"{sha256.hex2(PERF_PROFILE_FIXTURE_SOURCE)}\"",
         "\"start_line\":4",
         "\"end_column\":7",
     }
     loop marker in markers { assert(text.contains(marker), "{marker}: {text}") }
     loop state in PERF_PROFILE_FIXTURE_STATES {
-        _: verify_jettrace(perf_profile_fixture(state)) !! panic("{state}: {err.message}")
+        _: trace.verify_jettrace(perf_profile_fixture(state)) !! panic("{state}: {err.message}")
     }
 }

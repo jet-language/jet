@@ -1,67 +1,54 @@
 // Assemble with the Compiler source unit. Exercises the real authorized
 // loader/checker/lowerer; no disk source mutation or synthesized `run`.
 use {
-    jet_driver.[
-        JET_DRIVER_CORE_SOURCE_ROOT,
-        JetDriverAuthorizedSourceFile,
-        JetDriverAuthorizedSourceRoot,
-        JetDriverAuthorizedSourceSnapshot,
-        JetDriverCompileMode,
-        JetDriverCompileRequest,
-        JetDriverCoreSource,
-        JetDriverLoweringInputsResult,
-        jet_driver_checked_projection,
-        jet_driver_core_text,
-        jet_driver_compile,
-        jet_driver_has_errors,
-        jet_driver_invocation_run,
-        jet_driver_load,
-        jet_driver_lowering_inputs,
-        jet_driver_module_display,
-        jet_driver_registration_module_inputs,
-        jet_driver_schema_pending_breaks,
-        jet_driver_source_query,
-    ]
-    jet_cli.[jet_cli_checked_semindex, jet_cli_driver_request]
-    jet_sema.[SchemaSnapshot, SchemaSnapshots, SemaForeignProviderInput, SnapshotField, sema_schema_snapshots_get, sema_schema_snapshots_put]
-    jet_foundation.[DeepChecks, Diagnostic, Item, Span, TComptimeValue]
-    jet_eval.[jet_eval_default_config]
-    jet_parser.[parse_source]
+    shared4: jet_driver.shared4
+    shared5: jet_cli.shared5
+    schema_2: jet_sema.schema
+    build_options: jet_foundation.build_options
+    eval_values: jet_eval.eval_values
+    parser: jet_parser.shared
+}
+use {
+    foundation: jet_foundation.common
+    pipeline: jet_driver.pipeline
+    schema_mod: jet_driver.schema
+    shared3: jet_sema.shared3
+    source_queries: jet_driver.source_queries
 }
 
 seams_require: fn(ok: Bool, detail: String) {
     if !ok { panic("CLISeams: {detail}") }
 }
 
-seams_request: fn(source: String, mode: JetDriverCompileMode) -> JetDriverCompileRequest {
-    snapshot: JetDriverAuthorizedSourceSnapshot{
-        roots: [JetDriverAuthorizedSourceRoot]{
-            JetDriverAuthorizedSourceRoot{
+seams_request: fn(source: String, mode: shared4.CompileMode) -> shared4.CompileRequest {
+    snapshot: shared4.AuthorizedSourceSnapshot{
+        roots: [shared4.AuthorizedSourceRoot]{
+            shared4.AuthorizedSourceRoot{
                 canonical_path: "/seams-fixture",
                 identity: "seams-root",
                 allow_hardlinks: false,
-                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/seams-fixture/main.jet", relative_path: "main.jet", identity: "seams-file", source: source.copy()}},
+                files: [shared4.AuthorizedSourceFile]{shared4.AuthorizedSourceFile{path: "/seams-fixture/main.jet", relative_path: "main.jet", identity: "seams-file", source: source.copy()}},
             },
         },
         entry_root_identity: "seams-root",
         entry_path: "/seams-fixture/main.jet",
     }
-    ^request: jet_cli_driver_request(snapshot, [JetDriverCoreSource]{}, Val(1), mode)
-    request.schema_snapshots = Val(SchemaSnapshots{})
+    ^request: shared5.driver_request(snapshot, [shared4.CoreSource]{}, Val(1), mode)
+    request.schema_snapshots = Val(shared3.Snapshots{})
     request
 }
 
-seams_package_request: fn(version: String?) -> JetDriverCompileRequest {
-    ^request: seams_request("serve: fn() {{ undefined_call() }}", JetDriverCompileMode.Doc)
+seams_package_request: fn(version: String?) -> shared4.CompileRequest {
+    ^request: seams_request("serve: fn() {{ undefined_call() }}", shared4.CompileMode.Doc)
     ^manifest: "name: \"seams_package\"\n"
     if version == .Val(value) { manifest = "{manifest}version: \"{value}\"\n" }
-    request.authorized_sources.roots[0].files.push(JetDriverAuthorizedSourceFile{path: "/seams-fixture/package.jet", relative_path: "package.jet", identity: "seams-manifest", source: manifest})
+    request.authorized_sources.roots[0].files.push(shared4.AuthorizedSourceFile{path: "/seams-fixture/package.jet", relative_path: "package.jet", identity: "seams-manifest", source: manifest})
     request
 }
 
 // The name of the checked function the compile stopped before lowering names
 // as its executable entry; None for a library or a compile that failed.
-seams_entry_name: fn(front: JetDriverLoweringInputsResult) -> String? {
+seams_entry_name: fn(front: pipeline.LoweringInputsResult) -> String? {
     if front.inputs == .Val(checked) {
         if checked.entry_key == .Val(key) {
             loop function in checked.functions {
@@ -72,11 +59,11 @@ seams_entry_name: fn(front: JetDriverLoweringInputsResult) -> String? {
     None
 }
 
-seams_registration_inputs: fn(request: JetDriverCompileRequest, expected_source_rows: Int) Err! {
-    ^load: jet_driver_load(request)!
-    seams_require(load.complete && !jet_driver_has_errors(load.diagnostics), "registration fixture uses the real completed loader")
-    ^diagnostics: [Diagnostic]{}
-    inputs: jet_driver_registration_module_inputs(^load.modules, load.source_units, load.source_files, load.packages, [SemaForeignProviderInput]{}, ^diagnostics, request.core_sources, false) ?? panic("canonical registration inputs missing")
+seams_registration_inputs: fn(request: shared4.CompileRequest, expected_source_rows: Int) Err! {
+    ^load: shared4.load2(request)!
+    seams_require(load.complete && !shared4.has_errors2(load.diagnostics), "registration fixture uses the real completed loader")
+    ^diagnostics: [foundation.Diagnostic]{}
+    inputs: shared4.registration_module_inputs(^load.modules, load.source_units, load.source_files, load.packages, [shared3.ForeignProviderInput]{}, ^diagnostics, request.core_sources, false) ?? panic("canonical registration inputs missing")
     seams_require(diagnostics.len() == 0 && inputs.len() == load.modules.len(), "one canonical registration input per loaded module")
     ^source_rows: 0
     loop position in 0..<inputs.len() {
@@ -86,7 +73,7 @@ seams_registration_inputs: fn(request: JetDriverCompileRequest, expected_source_
         unit: load.source_units[module_row.source_unit_index]
         seams_require(row.package_identity == module_row.package_identity && row.module_identity == module_row.module_identity && row.module_name == module_row.module_name, "canonical module identities and registration order survive")
         // An embedded Core unit's module path is its module name, never its file.
-        expected_module_path: if unit.embedded { unit.module_name.copy() } else { jet_driver_module_display(unit.relative_path) }
+        expected_module_path: if unit.embedded { unit.module_name.copy() } else { pipeline.module_display(unit.relative_path) }
         seams_require(row.module_path == expected_module_path && row.source_file == unit.path && row.source_origin == unit.source_origin, "canonical source location and origin survive")
         seams_require(row.source_segments.len() == unit.source_segments.len(), "canonical source segment count survives")
         loop segment_index in 0..<row.source_segments.len() {
@@ -101,7 +88,7 @@ seams_registration_inputs: fn(request: JetDriverCompileRequest, expected_source_
         }
         // The metadata ABI fallback is the one Core unit with no catalog file.
         if unit.root_index >= 0 || unit.file_index >= 0 { source_rows += 1 } else {
-            seams_require(row.source == "" && unit.root_identity == JET_DRIVER_CORE_SOURCE_ROOT, "only explicit metadata ABI fallback lacks a catalog source file")
+            seams_require(row.source == "" && unit.root_identity == shared4.CORE_SOURCE_ROOT, "only explicit metadata ABI fallback lacks a catalog source file")
         }
     }
     seams_require(source_rows == expected_source_rows, "source and metadata-only rows remain distinct: {source_rows} source rows of {inputs.len()}, expected {expected_source_rows}")
@@ -109,26 +96,26 @@ seams_registration_inputs: fn(request: JetDriverCompileRequest, expected_source_
 
 seams_checked_projection: fn() Err! {
     source: "serve: fn() -> Int {{ 7 }}"
-    retained: jet_driver_checked_projection(seams_request(source, JetDriverCompileMode.Program))!
+    retained: pipeline.checked_projection2(seams_request(source, shared4.CompileMode.Program))!
     seams_require(retained.compile.complete && retained.compile.internal_problem == None, "retained Check stops after the actual completed front end")
     entry: retained.entry_module ?? panic("checked canonical entry missing")
     seams_require(retained.source_modules.contains(entry) && retained.compile.doc_modules[entry].source == source && retained.compile.doc_modules[entry].physical_path == "/seams-fixture/main.jet", "canonical entry binds the owned immutable source")
-    index: jet_cli_checked_semindex(retained.compile)
+    index: shared5.checked_semindex(retained.compile)
     seams_require(index.definition_facts.len() > 0, "existing SemIndex consumes the same settled checked rows")
     seams_require(retained.compile.doc_name_ledger != None && retained.compile.doc_memory_facts != None && retained.compile.doc_gate_ledger != None, "retained checked ledgers are not fabricated or discarded")
-    fallback_request: seams_request("use tools: core.devtools\nserve: fn() -> Int {{ 7 }}", JetDriverCompileMode.Program)
+    fallback_request: seams_request("use tools: core.devtools\nserve: fn() -> Int {{ 7 }}", shared4.CompileMode.Program)
     seams_registration_inputs(fallback_request, 1)!
-    fallback: jet_driver_checked_projection(fallback_request)!
+    fallback: pipeline.checked_projection2(fallback_request)!
     // Program mode also checks the compiler-owned Prelude effect module, which is never a Review source,
     // and every program loads the same Core modules, so the fallback adds just core.devtools.
     seams_require(fallback.compile.complete && fallback.compile.doc_modules.len() == retained.compile.doc_modules.len() + 1 && fallback.source_modules.len() == 1, "explicit ABI-only Core fallback stays checked but is not a Review source: {fallback.compile.doc_modules.map(fn(row) { row.module_name })} over {retained.compile.doc_modules.map(fn(row) { row.module_name })}")
-    ^real_request: seams_request("use tools: core.devtools\nserve: fn() -> Int {{ 7 }}", JetDriverCompileMode.Program)
-    real_request.core_sources = [JetDriverCoreSource]{
-        {module_name: "core.devtools", alias: "core_devtools_fixture", path: "Core/devtools-fixture.jet", owner: "", owned_members: [String]{}, runtime: false, text: jet_driver_core_text("")},
-        {module_name: "core.devtools.fixture_private", alias: "core_devtools_fixture_private", path: "Core/devtools-fixture-private.jet", owner: "core.devtools", owned_members: [String]{}, runtime: false, text: jet_driver_core_text("")},
+    ^real_request: seams_request("use tools: core.devtools\nserve: fn() -> Int {{ 7 }}", shared4.CompileMode.Program)
+    real_request.core_sources = [shared4.CoreSource]{
+        {module_name: "core.devtools", alias: "core_devtools_fixture", path: "Core/devtools-fixture.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text("")},
+        {module_name: "core.devtools.fixture_private", alias: "core_devtools_fixture_private", path: "Core/devtools-fixture-private.jet", owner: "core.devtools", owned_members: [String]{}, runtime: false, text: shared4.core_text("")},
     }
     seams_registration_inputs(real_request, 3)!
-    real: jet_driver_checked_projection(real_request)!
+    real: pipeline.checked_projection2(real_request)!
     seams_require(real.compile.complete && real.compile.doc_modules.len() == retained.compile.doc_modules.len() + 2 && real.source_modules.len() == 3, "empty real Core source and its private source remain source owners: {real.compile.doc_modules.map(fn(row) { row.module_name })}")
     ^found_core: false
     ^found_private: false
@@ -141,11 +128,11 @@ seams_checked_projection: fn() Err! {
         if module_row.module_name == "core.devtools.fixture_private" { found_private = true }
     }
     seams_require(found_core && found_private, "private and public Core source identities survive the bijection")
-    empty: jet_driver_checked_projection(seams_request("", JetDriverCompileMode.Program))!
+    empty: pipeline.checked_projection2(seams_request("", shared4.CompileMode.Program))!
     seams_require(empty.compile.complete && empty.source_modules.len() == 1, "an empty authorized file is still a real source owner")
-    failed: jet_driver_checked_projection(seams_request("serve: fn() {{ undefined_call() }}", JetDriverCompileMode.Program))!
+    failed: pipeline.checked_projection2(seams_request("serve: fn() {{ undefined_call() }}", shared4.CompileMode.Program))!
     seams_require(!failed.compile.complete && failed.source_modules.len() == 0 && failed.entry_module == None, "failed checking does not publish a complete projection")
-    legacy: jet_driver_compile(seams_request(source, JetDriverCompileMode.Doc))!
+    legacy: pipeline.compile2(seams_request(source, shared4.CompileMode.Doc))!
     seams_require(legacy.complete && legacy.doc_modules.filter(fn(row) { !row.module_name.starts_with("core.") }).len() == 1, "legacy Doc projects the one user module beside the Core modules every program loads: {legacy.doc_modules.map(fn(row) { row.module_name })}")
 }
 
@@ -153,68 +140,68 @@ seams_checked_projection: fn() Err! {
     seams_checked_projection()!
     // A valid parse with an intentionally undefined body succeeds in the
     // load-only query. A semantic check instead would report E0102.
-    load_request: seams_request("serve: fn() {{ undefined_call() }}", JetDriverCompileMode.Doc)
-    loaded: jet_driver_source_query(load_request)!
+    load_request: seams_request("serve: fn() {{ undefined_call() }}", shared4.CompileMode.Doc)
+    loaded: source_queries.source_query(load_request)!
     seams_require(loaded.complete && loaded.diagnostics.len() == 0 && loaded.modules.filter(fn(row) { !row.module_name.starts_with("core.") }).len() == 1, "load-only, not a disguised check: {loaded.modules.map(fn(row) { row.module_name })}")
     seams_require(loaded.modules[0].physical_path == "/seams-fixture/main.jet" && loaded.modules[0].source == "serve: fn() {{ undefined_call() }}", "exact authorized source provenance")
     seams_require(loaded.entry_package_version == None, "loose source has no declared package version")
     loop version in ([String?]{Val("2.3.4"), None, Val("")}) {
-        package_loaded: jet_driver_source_query(seams_package_request(version))!
+        package_loaded: source_queries.source_query(seams_package_request(version))!
         seams_require(package_loaded.complete && package_loaded.entry_package_version == version, "exact declared version distinguishes omitted and empty")
     }
-    inline_loaded: jet_driver_source_query(seams_request("package: {{ name: \"inline_seams\", version: \"4.5.6\" }}\nserve: fn() {{ undefined_call() }}", JetDriverCompileMode.Doc))!
+    inline_loaded: source_queries.source_query(seams_request("package: {{ name: \"inline_seams\", version: \"4.5.6\" }}\nserve: fn() {{ undefined_call() }}", shared4.CompileMode.Doc))!
     seams_require(inline_loaded.complete && inline_loaded.entry_package_version == (Val("4.5.6")), "inline Package version comes from the same loader")
     ^entry_version: seams_package_request(Val("7.8.9"))
-    entry_version.authorized_sources.roots.push(JetDriverAuthorizedSourceRoot{canonical_path: "/seams-other", identity: "seams-other-root", allow_hardlinks: false, files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/seams-other/package.jet", relative_path: "package.jet", identity: "seams-other-manifest", source: "name: \"other\"\nversion: \"1.1.1\"\n"}}})
-    selected_version: jet_driver_source_query(entry_version)!
+    entry_version.authorized_sources.roots.push(shared4.AuthorizedSourceRoot{canonical_path: "/seams-other", identity: "seams-other-root", allow_hardlinks: false, files: [shared4.AuthorizedSourceFile]{shared4.AuthorizedSourceFile{path: "/seams-other/package.jet", relative_path: "package.jet", identity: "seams-other-manifest", source: "name: \"other\"\nversion: \"1.1.1\"\n"}}})
+    selected_version: source_queries.source_query(entry_version)!
     seams_require(selected_version.complete && selected_version.entry_package_version == (Val("7.8.9")), "version is selected by entry package identity, not root order")
-    malformed: jet_driver_source_query(seams_request("serve: fn( {{", JetDriverCompileMode.Doc))!
+    malformed: source_queries.source_query(seams_request("serve: fn( {{", shared4.CompileMode.Doc))!
     seams_require(!malformed.complete && malformed.diagnostics.len() > 0, "loader failures preserved")
     // Named jobs remain callable under their declared name, even with a stock
     // run: the same declared body is the checked entry of every mode, and the
     // executing modes evaluate it.
     job_source: "#Job serve: fn() -> Int {{ 7 }}\ncaller: fn() -> Int {{ serve() }}\nrun: fn() {{ }}"
-    loop mode in ([JetDriverCompileMode]{JetDriverCompileMode.Program, JetDriverCompileMode.Doc}) {
+    loop mode in ([shared4.CompileMode]{shared4.CompileMode.Program, shared4.CompileMode.Doc}) {
         ^request: seams_request(job_source, mode)
         request.selected_entry = Val("serve")
-        front: jet_driver_lowering_inputs(request, None)!
-        seams_require(front.compile.complete && front.compile.internal_problem == None && !jet_driver_has_errors(front.compile.diagnostics), "named job check: {mode:Debug} {front.compile.internal_problem:Debug} {front.compile.diagnostics.map(fn(diagnostic) { "{diagnostic.code} {diagnostic.what}" })}")
+        front: pipeline.lowering_inputs(request, None)!
+        seams_require(front.compile.complete && front.compile.internal_problem == None && !shared4.has_errors2(front.compile.diagnostics), "named job check: {mode:Debug} {front.compile.internal_problem:Debug} {front.compile.diagnostics.map(fn(diagnostic) { "{diagnostic.code} {diagnostic.what}" })}")
         seams_require(seams_entry_name(front) == Val("serve"), "entry is the declared function, not a run wrapper")
     }
-    loop mode in ([JetDriverCompileMode]{JetDriverCompileMode.Eval, JetDriverCompileMode.RootRun}) {
+    loop mode in ([shared4.CompileMode]{shared4.CompileMode.Eval, shared4.CompileMode.RootRun}) {
         ^request: seams_request(job_source, mode)
         request.selected_entry = Val("serve")
-        front: jet_driver_lowering_inputs(request, None)!
-        seams_require(front.compile.complete && front.compile.internal_problem == None && !jet_driver_has_errors(front.compile.diagnostics), "named job compile: {mode:Debug} {front.compile.internal_problem:Debug} {front.compile.diagnostics.map(fn(diagnostic) { "{diagnostic.code} {diagnostic.what}" })}")
+        front: pipeline.lowering_inputs(request, None)!
+        seams_require(front.compile.complete && front.compile.internal_problem == None && !shared4.has_errors2(front.compile.diagnostics), "named job compile: {mode:Debug} {front.compile.internal_problem:Debug} {front.compile.diagnostics.map(fn(diagnostic) { "{diagnostic.code} {diagnostic.what}" })}")
         seams_require(seams_entry_name(front) == Val("serve"), "entry is the declared function, not a run wrapper")
         inputs: front.inputs.move() ?? panic("selected checked inputs missing")
         // The entry builds and loads; with no runtime image (a test has no
         // toolchain) it can't run, and says so rather than guessing a value.
         // Its native execution is the feature examples' (`jet eval`).
-        run: jet_driver_invocation_run(inputs, [TComptimeValue]{}, jet_eval_default_config(), Span{start: 0, end: 0})
+        run: shared4.invocation_run(inputs, [foundation.TComptimeValue]{}, eval_values.default_config(), foundation.Span{start: 0, end: 0})
         evaluated: run.result ?? panic(run.problem ?? "selected entry did not build")
         refused: evaluated.error ?? panic("an entry without the runtime image ran")
         seams_require(evaluated.value == None && refused.diagnostic.what.contains("jet_runtime.image"), "selected declared body needs the runtime image")
     }
     // A named generator does not need a synthetic or pre-existing run body.
-    ^generate: seams_request("#Job generate_files: fn() -> Int {{ 3 }}", JetDriverCompileMode.Program)
+    ^generate: seams_request("#Job generate_files: fn() -> Int {{ 3 }}", shared4.CompileMode.Program)
     generate.selected_entry = Val("generate_files")
-    generated: jet_driver_lowering_inputs(generate, None)!
+    generated: pipeline.lowering_inputs(generate, None)!
     seams_require(generated.compile.complete && generated.compile.internal_problem == None && seams_entry_name(generated) == Val("generate_files"), "generate selects declared Job without fn run")
     // `lower_entry`: with no selected Output and no manifest entry, the
     // executable entry is the entry module's `run: fn`; without one the package
     // lowers as a library, with no entry.
-    plain: jet_driver_lowering_inputs(seams_request("helper: fn() -> Int {{ 1 }}\nrun: fn() {{ print(helper()) }}", JetDriverCompileMode.Program), None)!
+    plain: pipeline.lowering_inputs(seams_request("helper: fn() -> Int {{ 1 }}\nrun: fn() {{ print(helper()) }}", shared4.CompileMode.Program), None)!
     seams_require(plain.compile.complete && seams_entry_name(plain) == Val("run"), "no-output package selects its `run: fn` as the executable entry")
-    library: jet_driver_lowering_inputs(seams_request("helper: fn() -> Int {{ 1 }}", JetDriverCompileMode.Program), None)!
+    library: pipeline.lowering_inputs(seams_request("helper: fn() -> Int {{ 1 }}", shared4.CompileMode.Program), None)!
     // True unless the compile returns its checked inputs with no entry.
     library_entry: if library.inputs == .Val(checked) { checked.entry_key != None } else { true }
     seams_require(library.compile.complete && !library_entry, "no `run: fn` and no outputs: library, no entry")
     // Eval's existing canonical purity pass must attribute a transitive effect
     // through checked calls, including calls nested in a conditional.
-    ^pure: seams_request("leaf: fn() {{ print(\"effect\") }}\nhelper: fn() {{ if true {{ leaf() }} }}\nevaluate: fn() {{ helper() }}\nrun: fn() {{ }}", JetDriverCompileMode.Eval)
+    ^pure: seams_request("leaf: fn() {{ print(\"effect\") }}\nhelper: fn() {{ if true {{ leaf() }} }}\nevaluate: fn() {{ helper() }}\nrun: fn() {{ }}", shared4.CompileMode.Eval)
     pure.selected_entry = Val("evaluate")
-    impure: jet_driver_compile(pure)!
+    impure: pipeline.compile2(pure)!
     ^chain: false
     loop diagnostic in impure.diagnostics {
         if diagnostic.code == "E3401" {
@@ -224,31 +211,31 @@ seams_checked_projection: fn() Err! {
     }
     seams_require(chain && !impure.complete, "eval pure root rejects effect")
     // Build's E0910 uses the populated semantic graph, not advisory status.
-    ^schema: seams_request("#Codable(published) Account: struct {{\n    name: String,\n    verified: Bool,\n}}\nrun: fn() {{ }}", JetDriverCompileMode.Doc)
-    baseline: SchemaSnapshot{schema_version: U32{1}, type_name: "Account", published_version: "1.0.0", squashed_before: None, fields: [SnapshotField]{SnapshotField{name: "name", ty: "String"}}}
-    ^baselines: SchemaSnapshots{}
-    sema_schema_snapshots_put(^baselines, "Account", ^^baseline)
+    ^schema: seams_request("#Codable(published) Account: struct {{\n    name: String,\n    verified: Bool,\n}}\nrun: fn() {{ }}", shared4.CompileMode.Doc)
+    baseline: schema_2.Snapshot{schema_version: U32{1}, type_name: "Account", published_version: "1.0.0", squashed_before: None, fields: [shared3.SnapshotField]{shared3.SnapshotField{name: "name", ty: "String"}}}
+    ^baselines: shared3.Snapshots{}
+    schema_2.snapshots_put(^baselines, "Account", ^^baseline)
     schema.schema_snapshots = Val(baselines)
-    breaking: jet_driver_compile(schema)!
+    breaking: pipeline.compile2(schema)!
     ^schema_error: false
     loop diagnostic in breaking.diagnostics {
         if diagnostic.code == "E0910" { schema_error = true }
     }
     seams_require(schema_error && !breaking.complete, "schema fails in the checker")
-    ^schema_check: seams_request("#Codable(published) Account: struct {{\n    name: String,\n    verified: Bool,\n}}\nserve: fn() {{ }}", JetDriverCompileMode.Program)
+    ^schema_check: seams_request("#Codable(published) Account: struct {{\n    name: String,\n    verified: Bool,\n}}\nserve: fn() {{ }}", shared4.CompileMode.Program)
     schema_check.schema_snapshots = Val(baselines)
-    schema_retained: jet_driver_checked_projection(schema_check)!
+    schema_retained: pipeline.checked_projection2(schema_check)!
     seams_require(!schema_retained.compile.complete && schema_retained.source_modules.len() == 0, "retained schema failure is still a checker failure")
     ingress: schema_retained.schema_ingress ?? panic("supplied schema input was discarded")
     if ingress == {
         .Supplied(snapshots) -> {
-            expected_baseline: SchemaSnapshot{schema_version: U32{1}, type_name: "Account", published_version: "1.0.0", squashed_before: None, fields: [SnapshotField]{SnapshotField{name: "name", ty: "String"}}}
-            seams_require(sema_schema_snapshots_get(snapshots, "Account") == Val((expected_baseline)), "supplied schema map remains a distinct actual input")
+            expected_baseline: schema_2.Snapshot{schema_version: U32{1}, type_name: "Account", published_version: "1.0.0", squashed_before: None, fields: [shared3.SnapshotField]{shared3.SnapshotField{name: "name", ty: "String"}}}
+            seams_require(shared3.snapshots_get(snapshots, "Account") == Val((expected_baseline)), "supplied schema map remains a distinct actual input")
         }
         .Cache(_, _) -> panic("supplied schema map was confused with a disk cache read")
     }
-    parsed: parse_source("#Codable(published) Account: struct {{\n    name: String,\n    verified: Bool,\n}}".bytes())
-    pending: jet_driver_schema_pending_breaks(parsed.names, [[Item]{parsed.program.items[0].copy()}], baselines)
+    parsed: parser.parse_source("#Codable(published) Account: struct {{\n    name: String,\n    verified: Bool,\n}}".bytes())
+    pending: schema_mod.pending_breaks(parsed.names, [[foundation.Item]{parsed.program.items[0].copy()}], baselines)
     seams_require(pending == ([String]{"Account"}), "status reuses advisory sema diff")
 }
 
@@ -256,22 +243,22 @@ seams_checked_projection: fn() Err! {
 // command line's `--deep-checks` fills, and the compiler resolves that one
 // field the same way for both: off unless asked, every holder for `all`, each
 // holder a scope selects, and a scope that keeps none refused.
-seams_deep_request: fn(deep_checks: DeepChecks) -> JetDriverCompileRequest {
-    ^request: seams_request("package: {{ name: \"tree\" }}\ncheck: fn(size: Int) {{\n    #On(.Deep) {{\n        assert(size > 0, \"size\")\n    }}\n}}\nleaf: fn() -> Int {{ 1 }}\nrun: fn() {{ check(leaf()) }}", JetDriverCompileMode.Program)
+seams_deep_request: fn(deep_checks: build_options.DeepChecks) -> shared4.CompileRequest {
+    ^request: seams_request("package: {{ name: \"tree\" }}\ncheck: fn(size: Int) {{\n    #On(.Deep) {{\n        assert(size > 0, \"size\")\n    }}\n}}\nleaf: fn() -> Int {{ 1 }}\nrun: fn() {{ check(leaf()) }}", shared4.CompileMode.Program)
     request.deep_checks = deep_checks.copy()
     request
 }
 
-seams_deep_kept: fn(deep_checks: DeepChecks) -> [String] Err! {
-    front: jet_driver_lowering_inputs(seams_deep_request(deep_checks), None)!
-    seams_require(front.compile.complete && !jet_driver_has_errors(front.compile.diagnostics) && front.inputs != None, "deep-check compile: {front.compile.diagnostics.map(fn(diagnostic) { "{diagnostic.code} {diagnostic.what}" })}")
+seams_deep_kept: fn(deep_checks: build_options.DeepChecks) -> [String] Err! {
+    front: pipeline.lowering_inputs(seams_deep_request(deep_checks), None)!
+    seams_require(front.compile.complete && !shared4.has_errors2(front.compile.diagnostics) && front.inputs != None, "deep-check compile: {front.compile.diagnostics.map(fn(diagnostic) { "{diagnostic.code} {diagnostic.what}" })}")
     ^kept: [String]{}
     if front.inputs == .Val(checked) { kept = checked.deep_checks.copy() }
     kept
 }
 
 seams_deep_refused: fn(scope: String) -> [String] Err! {
-    front: jet_driver_lowering_inputs(seams_deep_request(DeepChecks{scopes: [String]{scope}}), None)!
+    front: pipeline.lowering_inputs(seams_deep_request(build_options.DeepChecks{scopes: [String]{scope}}), None)!
     seams_require(!front.compile.complete, "`{scope}` keeps no deep check, so the compile stops")
     ^codes: [String]{}
     loop diagnostic in front.compile.diagnostics { codes.push(diagnostic.code.copy()) }
@@ -279,13 +266,13 @@ seams_deep_refused: fn(scope: String) -> [String] Err! {
 }
 
 #Test("embedded_deep_checks") {
-    stock: seams_request("run: fn() {{ }}", JetDriverCompileMode.Program)
+    stock: seams_request("run: fn() {{ }}", shared4.CompileMode.Program)
     seams_require(!stock.deep_checks.all && stock.deep_checks.scopes.len() == 0, "a request no options reach keeps no deep check")
-    seams_require(seams_deep_kept(DeepChecks{})!.len() == 0, "off keeps no holder")
-    every: seams_deep_kept(DeepChecks{all: true})!
+    seams_require(seams_deep_kept(build_options.DeepChecks{})!.len() == 0, "off keeps no holder")
+    every: seams_deep_kept(build_options.DeepChecks{all: true})!
     seams_require(every.len() == 1, "the bare request keeps the one holder, not {every.len()}")
-    seams_require(seams_deep_kept(DeepChecks{scopes: [String]{"tree"}})! == every, "the package scope keeps its holder")
-    seams_require(seams_deep_kept(DeepChecks{scopes: [String]{"tree.check"}})! == every, "the function scope keeps its holder")
+    seams_require(seams_deep_kept(build_options.DeepChecks{scopes: [String]{"tree"}})! == every, "the package scope keeps its holder")
+    seams_require(seams_deep_kept(build_options.DeepChecks{scopes: [String]{"tree.check"}})! == every, "the function scope keeps its holder")
     seams_require(seams_deep_refused("tree.leaf")! == [String]{"E2121"}, "a scope whose declarations hold none is E2121")
     seams_require(seams_deep_refused("tree.nowhere")! == [String]{"E2120"}, "a scope naming no declaration is E2120")
     seams_require(seams_deep_refused("forest.check")! == [String]{"E2122"}, "a scope whose prefix names no module is E2122")
@@ -294,10 +281,10 @@ seams_deep_refused: fn(scope: String) -> [String] Err! {
 // A method's holder is named by its type's path and by its own, as a free
 // function's is by its name: how many holders the scope keeps.
 seams_deep_method_kept: fn(scope: String) -> Int Err! {
-    ^request: seams_request("package: {{ name: \"tree\" }}\nTree: struct {{\n    size: Int,\n\n    check: fn(self) {{\n        #On(.Deep) assert(self.size == 1, \"tree check failed\")\n    }}\n}}\nrun: fn() {{ Tree{{size: 1}}.check() }}", JetDriverCompileMode.Program)
-    request.deep_checks = DeepChecks{scopes: [String]{scope}}
-    front: jet_driver_lowering_inputs(request, None)!
-    seams_require(front.compile.complete && !jet_driver_has_errors(front.compile.diagnostics), "`{scope}` compile: {front.compile.diagnostics.map(fn(diagnostic) { "{diagnostic.code} {diagnostic.what}" })}")
+    ^request: seams_request("package: {{ name: \"tree\" }}\nTree: struct {{\n    size: Int,\n\n    check: fn(self) {{\n        #On(.Deep) assert(self.size == 1, \"tree check failed\")\n    }}\n}}\nrun: fn() {{ Tree{{size: 1}}.check() }}", shared4.CompileMode.Program)
+    request.deep_checks = build_options.DeepChecks{scopes: [String]{scope}}
+    front: pipeline.lowering_inputs(request, None)!
+    seams_require(front.compile.complete && !shared4.has_errors2(front.compile.diagnostics), "`{scope}` compile: {front.compile.diagnostics.map(fn(diagnostic) { "{diagnostic.code} {diagnostic.what}" })}")
     if front.inputs == .Val(checked) { return checked.deep_checks.len() }
     0
 }

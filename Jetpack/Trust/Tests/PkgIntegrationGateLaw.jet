@@ -3,12 +3,13 @@
 // No API invented here; this uses the original writer contracts at cutover.
 // PENDING-SAME-HEAD nested package-test admission.
 use {
-    jet_pkg_model.[PackageGateError]
-    jetpack_trust.[trust_add_grant, trust_add_pattern, trust_grant_hash, trust_parse_grant_selector]
+    gate_policy: jet_pkg_model.gate_policy
+    trust_command_text: jetpack_trust.trust_command_text
     files: core.files
 }
+use trust_gate
 
-s5_trust_gate_diagnostics: fn(error: PackageGateError) {
+s5_trust_gate_diagnostics: fn(error: gate_policy.PackageGateError) {
     ^found: false
     loop diagnostic in error.diagnostics {
         if diagnostic.code == "E3415" && diagnostic.what.contains("trust_grant") && diagnostic.what.contains("package.jet") {
@@ -18,7 +19,7 @@ s5_trust_gate_diagnostics: fn(error: PackageGateError) {
     assert(found)
 }
 
-s5_trust_gate_refuses: fn(result: Bool PackageGateError!) {
+s5_trust_gate_refuses: fn(result: Bool gate_policy.PackageGateError!) {
     if result == {
         .Err(error) -> { s5_trust_gate_diagnostics(error) }
         .Ok(_) -> panic("trust writer must refuse")
@@ -26,12 +27,12 @@ s5_trust_gate_refuses: fn(result: Bool PackageGateError!) {
 }
 
 #Test("trust writers refuse before touching the store") {
-    root: trust_test_gate_dir("s5-gate-law")
+    root: trust_gate.trust_test_gate_dir("s5-gate-law")
     files.write(files.join(root, "package.jet"), "name: \"law\"\nversion: \"0.1.0\"\npolicy: {{ trust_grant: .Forbid }}\n") !! panic("original package policy")
     store: files.join(root, "trust")
-    grant: trust_parse_grant_selector("build:audited", "repo") !! panic("original grant selector")
-    s5_trust_gate_refuses(trust_add_grant(store, root, grant))
-    s5_trust_gate_refuses(trust_grant_hash(store, root, "audited"))
-    s5_trust_gate_refuses(trust_add_pattern(store, root, "/reviewed/*"))
+    grant: trust_command_text.trust_parse_grant_selector("build:audited", "repo") !! panic("original grant selector")
+    s5_trust_gate_refuses(trust_command_text.trust_add_grant(store, root, grant))
+    s5_trust_gate_refuses(trust_command_text.trust_grant_hash(store, root, "audited"))
+    s5_trust_gate_refuses(trust_command_text.trust_add_pattern(store, root, "/reviewed/*"))
     assert(!files.exists(store))
 }

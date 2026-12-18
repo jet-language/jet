@@ -20,12 +20,18 @@
 // the one global that `unit.sync_sole_end` stores 0 into, and each entry
 // point but SOLE_ENTERED must load it.
 use {
-    jet_backend.[X64Flow, X64ImageFunction, X64Insn, X64_COND_NAMES, x64_decode, x64_image_function_find, x64_image_functions, x64_image_segments, X64Segment, x64_link_runtime_image, x64_link_runtime_pack]
-    jet_foundation.[compiler_threads_single]
-    guards.[guards_enter_root]
+    decoder: jet_backend.decoder
+    threads: jet_foundation.threads
+    repo_root: guards.repo_root
     sole_files: core.files
     sole_process: core.process
     sole_sys: core.sys
+}
+use {
+    backend: jet_backend.common
+    jet_backend.encoder.[X64_COND_NAMES]
+    loader: jet_backend.loader
+    runtime_pack: jet_backend.runtime_pack
 }
 
 SOLE_ROOTS: [String]{
@@ -101,8 +107,8 @@ SOLE_IMPLICIT: [Int]{0, 1, 2, 3, 6, 7, 11}
 
 SoleImage: struct {
     bytes: [U8],
-    functions: [X64ImageFunction],
-    segments: [X64Segment],
+    functions: [loader.X64ImageFunction],
+    segments: [loader.X64Segment],
 }
 
 SoleRegister: struct {
@@ -175,18 +181,18 @@ sole_runtime_object_path: fn() -> String {
 sole_runtime_image: fn() -> SoleImage {
     path: sole_runtime_object_path()
     object: sole_files.read_bytes(path) !! panic("the compiler under test has no runtime object at {path}")
-    pack: x64_link_runtime_pack([String]{path.copy()}, [[U8]]{object.move()}, [String]{})
+    pack: runtime_pack.x64_link_runtime_pack([String]{path.copy()}, [[U8]]{object.move()}, [String]{})
     assert(pack.errors.len() == 0, "the runtime object packs: {pack.errors.join("; ")}")
-    image: x64_link_runtime_image(path, pack.bytes.move(), compiler_threads_single())
+    image: runtime_pack.x64_link_runtime_image(path, pack.bytes.move(), threads.compiler_threads_single())
     assert(image.errors.len() == 0, "the pack prelinks: {image.errors.join("; ")}")
-    read: x64_image_functions(image.bytes)
+    read: loader.x64_image_functions(image.bytes)
     assert(read.failure == "", "the runtime image names its functions: {read.failure}")
-    segments: x64_image_segments(image.bytes)
+    segments: backend.x64_image_segments(image.bytes)
     assert(segments.failure == "", "the runtime image has its segments: {segments.failure}")
     SoleImage{bytes: image.bytes.copy(), functions: read.functions.copy(), segments: segments.segments.copy()}
 }
 
-sole_function: fn(image: SoleImage, name: String) -> X64ImageFunction {
+sole_function: fn(image: SoleImage, name: String) -> loader.X64ImageFunction {
     loop function in image.functions {
         if function.name == name { return function.copy() }
     }
@@ -194,7 +200,7 @@ sole_function: fn(image: SoleImage, name: String) -> X64ImageFunction {
 }
 
 sole_name: fn(image: SoleImage, address: Int) -> String {
-    found: x64_image_function_find(image.functions, address)
+    found: loader.x64_image_function_find(image.functions, address)
     if found < 0 || image.functions[found].start != address { return "" }
     image.functions[found].name.copy()
 }
@@ -237,7 +243,7 @@ sole_flag_address: fn(image: SoleImage) -> Int {
     loop _ in 0..<16 { loaded.push(-1) }
     ^pc: function.start
     loop pc < function.start + function.size {
-        insn: x64_decode(image.bytes, sole_offset(image, pc), pc) ?? panic("unit.sync_sole_end: no instruction decodes at +{pc - function.start}")
+        insn: decoder.x64_decode(image.bytes, sole_offset(image, pc), pc) ?? panic("unit.sync_sole_end: no instruction decodes at +{pc - function.start}")
         if insn.mnemonic == "lea" && insn.operands.len() == 2 && insn.reaches {
             reg: sole_register(insn.operands[0])
             if reg.index >= 0 && reg.width == 64 { loaded[reg.index] = insn.reach }
@@ -332,7 +338,7 @@ sole_unknown: fn() -> SoleValue { SoleValue{known: false, value: 0} }
 sole_known: fn(value: Int) -> SoleValue { SoleValue{known: true, value: value} }
 
 // The value `operand` reads; a QWORD load of `sync_sole` reads `mode`.
-sole_read: fn(state: SoleState, operand: String, insn: X64Insn, flag: Int, mode: Int) -> SoleValue {
+sole_read: fn(state: SoleState, operand: String, insn: decoder.X64Insn, flag: Int, mode: Int) -> SoleValue {
     if sole_memory(operand) == .Val(memory) {
         if memory.base == -2 {
             if insn.reaches && insn.reach == flag && memory.size == "QWORD" { return SoleValue{known: true, value: mode, sole: true} }
@@ -370,7 +376,7 @@ sole_read: fn(state: SoleState, operand: String, insn: X64Insn, flag: Int, mode:
 }
 
 // The address `lea` computes from `operand`.
-sole_address: fn(state: SoleState, operand: String, insn: X64Insn) -> SoleValue {
+sole_address: fn(state: SoleState, operand: String, insn: decoder.X64Insn) -> SoleValue {
     memory: sole_memory(operand) ?? return sole_unknown()
     if memory.base == -2 && insn.reaches { return sole_known(insn.reach) }
     if memory.simple && memory.base >= 0 && state.kinds[memory.base] == 1 { return sole_known(state.values[memory.base] + memory.disp) }
@@ -500,14 +506,14 @@ sole_key: fn(pc: Int, state: SoleState) -> String {
     key
 }
 
-sole_hit: fn(function: X64ImageFunction, pc: Int, site: String, text: String, walk: ^SoleWalk) {
+sole_hit: fn(function: loader.X64ImageFunction, pc: Int, site: String, text: String, walk: ^SoleWalk) {
     hit: "{function.name}+{pc - function.start}: {text}"
     if sole_has(walk.hits, hit) { return }
     walk.hits.push(hit)
     walk.sites.push("{function.name}: {site}")
 }
 
-sole_call: fn(function: X64ImageFunction, pc: Int, callee: String, walk: ^SoleWalk) {
+sole_call: fn(function: loader.X64ImageFunction, pc: Int, callee: String, walk: ^SoleWalk) {
     if sole_has(SOLE_ROOTS, callee) || sole_has(SOLE_CALLS, callee) { return }
     target: if callee == "" { "a jump out to no function start" } else { callee.copy() }
     stranger: "{function.name}+{pc - function.start}: {target}"
@@ -515,7 +521,7 @@ sole_call: fn(function: X64ImageFunction, pc: Int, callee: String, walk: ^SoleWa
 }
 
 // One instruction that leaves to the next: its effect on the state.
-sole_step: fn(state: ^SoleState, insn: X64Insn, op: String, flag: Int, mode: Int, walk: ^SoleWalk) {
+sole_step: fn(state: ^SoleState, insn: decoder.X64Insn, op: String, flag: Int, mode: Int, walk: ^SoleWalk) {
     operands: insn.operands
     count: operands.len()
     if sole_has(SOLE_QUIET, op) { return }
@@ -611,7 +617,7 @@ sole_step: fn(state: ^SoleState, insn: X64Insn, op: String, flag: Int, mode: Int
 }
 
 // Walks `function` with every load of `sync_sole` (at `flag`) reading `mode`.
-sole_walk: fn(image: SoleImage, function: X64ImageFunction, flag: Int, mode: Int) -> SoleWalk {
+sole_walk: fn(image: SoleImage, function: loader.X64ImageFunction, flag: Int, mode: Int) -> SoleWalk {
     ^walk: SoleWalk{hits: [String]{}, sites: [String]{}, strangers: [String]{}, returns: 0, reads: 0}
     ^seen: [String:Bool]{}
     ^work: [SoleItem]{SoleItem{pc: function.start, state: sole_entry_state()}}
@@ -628,7 +634,7 @@ sole_walk: fn(image: SoleImage, function: X64ImageFunction, flag: Int, mode: Int
             seen[key] = true
             steps += 1
             assert(steps <= SOLE_STEP_LIMIT, "{function.name}: the walk passed {SOLE_STEP_LIMIT} steps")
-            insn: x64_decode(image.bytes, sole_offset(image, pc), pc) ?? panic("{function.name}: no instruction decodes at +{pc - function.start}")
+            insn: decoder.x64_decode(image.bytes, sole_offset(image, pc), pc) ?? panic("{function.name}: no instruction decodes at +{pc - function.start}")
             assert(!insn.invalid, "{function.name}: no instruction starts at +{pc - function.start}")
             words: insn.mnemonic.split(" ").to_list()
             op: words[words.len() - 1]
@@ -685,7 +691,7 @@ sole_walk: fn(image: SoleImage, function: X64ImageFunction, flag: Int, mode: Int
 }
 
 #Test("a shared value's single-thread fast path runs no locked instruction") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     image: sole_runtime_image()
     flag: sole_flag_address(image)
     ^hits: [String]{}

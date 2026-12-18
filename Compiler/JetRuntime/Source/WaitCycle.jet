@@ -38,64 +38,52 @@
 // its own line's site from its own stack, waits until all have, and stops
 // with the whole cycle.
 
-WAIT_CYCLE_JOIN: I64{1}
-
-WAIT_CYCLE_EDIT: I64{2}
-
-WAIT_CYCLE_READ: I64{3}
-
-WAIT_CYCLE_RECEIVE: I64{4}
-
-WAIT_CYCLE_SEND: I64{5}
-
-WAIT_CYCLE_SELECT: I64{6}
-
-WAIT_CYCLE_REACQUIRE: I64{7}
-
-WAIT_CYCLE_COMMIT: I64{8}
-
-WAIT_CYCLE_STM_GATE: I64{9}
+use {
+    alloc
+    text_mod: text
+    trap
+}
 
 // The scheduler root's wait lock (Scheduler.jet Scheduler272).
-WAIT_CYCLE_LOCK: I64{264}
+LOCK: I64{264}
 
 // The most tasks a walk follows.
-WAIT_CYCLE_STEPS: I64{4096}
+STEPS: I64{4096}
 
 // Control272 starts zeroed: four inline cells and a list of [cell, next].
-WAIT_CYCLE_READ_INLINE: I64{4}
+READ_INLINE: I64{4}
 
-WAIT_CYCLE_READ_NODE_BYTES: I64{16}
+READ_NODE_BYTES: I64{16}
 
 // The scheduler owns this word list. Its waitLock264 covers both spawned
 // tasks and the main task control, including growth and both holder scans.
-wait_cycle_armed: fn() -> I64 { wrapping(scheduler_root + I64{296}) }
+cycle_armed: fn() -> I64 { wrapping(shared3.root8 + I64{296}) }
 
-wait_cycle_armed_add: fn(control: I64) {
-    header: wait_cycle_armed()
-    count: sync_load(header)
-    entries: sync_load(wrapping(header + I64{16}))
+armed_add: fn(control: I64) {
+    header: cycle_armed()
+    count: shared3.sync_load(header)
+    entries: shared3.sync_load(wrapping(header + I64{16}))
     ^at: I64{0}
     loop at < count {
-        if (sync_load(wrapping(entries + at * I64{8})) == control) { return }
+        if (shared3.sync_load(wrapping(entries + at * I64{8})) == control) { return }
         at += I64{1}
     }
-    thread_words_grow(header, count + I64{1})
-    grown: sync_load(wrapping(header + I64{16}))
-    sync_store(wrapping(grown + count * I64{8}), control)
-    sync_store(header, count + I64{1})
+    shared3.words_grow(header, count + I64{1})
+    grown: shared3.sync_load(wrapping(header + I64{16}))
+    shared3.sync_store(wrapping(grown + count * I64{8}), control)
+    shared3.sync_store(header, count + I64{1})
 }
 
-wait_cycle_armed_remove: fn(control: I64) {
-    header: wait_cycle_armed()
-    count: sync_load(header)
-    entries: sync_load(wrapping(header + I64{16}))
+armed_remove: fn(control: I64) {
+    header: cycle_armed()
+    count: shared3.sync_load(header)
+    entries: shared3.sync_load(wrapping(header + I64{16}))
     ^at: I64{0}
     loop at < count {
-        if (sync_load(wrapping(entries + at * I64{8})) == control) {
+        if (shared3.sync_load(wrapping(entries + at * I64{8})) == control) {
             last: count - I64{1}
-            sync_store(wrapping(entries + at * I64{8}), sync_load(wrapping(entries + last * I64{8})))
-            sync_store(header, last)
+            shared3.sync_store(wrapping(entries + at * I64{8}), shared3.sync_load(wrapping(entries + last * I64{8})))
+            shared3.sync_store(header, last)
             return
         }
         at += I64{1}
@@ -107,33 +95,431 @@ wait_cycle_armed_remove: fn(control: I64) {
 // waitLock here. The walk scans only armed controls under waitLock; leaving
 // the wait takes that lock before the task can release a permit and free a
 // node (including guard drops on unwind).
-wait_cycle_read_slot: fn(control: I64, cell: I64) -> I64 {
+read_slot: fn(control: I64, cell: I64) -> I64 {
     ^at: I64{0}
-    loop at < WAIT_CYCLE_READ_INLINE {
+    loop at < READ_INLINE {
         slot: wrapping(control + I64{240} + at * I64{8})
-        if (sync_load(slot) == cell) { return slot }
+        if (shared3.sync_load(slot) == cell) { return slot }
         at += I64{1}
     }
     I64{0}
 }
 
-wait_cycle_read_hold_add: fn(control: I64, cell: I64) {
+// Match permits, not distinct cells: a task may hold several reads of one.
+cycle_read_count: fn(control: I64, cell: I64) -> I64 {
+    ^count: I64{0}
+    ^at: I64{0}
+    loop at < READ_INLINE {
+        if (shared3.sync_load(wrapping(control + I64{240} + at * I64{8})) == cell) { count += I64{1} }
+        at += I64{1}
+    }
+    ^node: shared3.sync_load(wrapping(control + I64{232}))
+    loop node != I64{0} {
+        if (shared3.sync_load(node) == cell) { count += I64{1} }
+        node = shared3.sync_load(wrapping(node + I64{8}))
+    }
+    count
+}
+
+cycle_lock: fn() -> I64 {
+    root: shared3.root8
+    if (root == I64{0}) { I64{0} } else { wrapping(root + LOCK) }
+}
+
+// The control of the task that `control`'s armed JOIN wait waits on, or 0:
+// the wait is not armed or the joined task already finished. Under waitLock264.
+cycle_holder: fn(control: I64) -> I64 {
+    if (shared3.sync_load(wrapping(control + I64{176})) == I64{0}) { return I64{0} }
+    kind: shared3.sync_load(wrapping(control + I64{160}))
+    target: shared3.sync_load(wrapping(control + I64{168}))
+    if (kind == shared3.JOIN) {
+        if (shared3.sync_load(wrapping(target + I64{24})) != I64{0}) { return I64{0} }
+        return shared3.sync_load(wrapping(target + I64{8}))
+    }
+    if (kind == shared3.STM_GATE) {
+        shared3.mutex_lock(target)
+        owner: shared3.sync_load(wrapping(target + I64{32}))
+        shared3.mutex_unlock(target)
+        return if (owner > I64{1}) { owner } else { I64{0} }
+    }
+    I64{0}
+}
+
+// Formats a comma/and-joined list of holder controls onto `text`.
+format_holders: fn(holders: I64, text: I64) {
+    count: shared3.sync_load(holders)
+    ^at: I64{0}
+    loop at < count {
+        if (at > I64{0}) {
+            shared3.cycle_push(text, if (at == count - I64{1}) { shared3.rt_static_text(" and ") } else { shared3.rt_static_text(", ") })
+        }
+        shared3.cycle_name(text, walk_at(holders, at), false)
+        at += I64{1}
+    }
+}
+
+// All tasks holding or ahead of `member`'s Shared wait (`kind` in EDIT, READ,
+// REACQUIRE, COMMIT) on `cell`, with all-holders semantics: returns the count
+// of distinct holders added to `walk` / named on `text`, or 0 when any holder
+// is unnamed, un-armed, or already delivered. Under waitLock264.
+shared_holders: fn(member: I64, cell: I64, kind: I64, walk: I64, text: I64) -> I64 {
+    mutex: wrapping(cell + I64{8})
+    shared3.mutex_lock(mutex)
+    writer: shared3.sync_load(wrapping(cell + I64{32}))
+    readers: shared3.sync_load(wrapping(cell + I64{24}))
+    writers_waiting: shared3.sync_load(wrapping(cell + I64{40}))
+    if (writer > I64{1}) { shared3.control_retain(writer) }
+    shared3.mutex_unlock(mutex)
+
+    holders: walk_new()
+    ^known: true
+    if (writer == I64{1}) {
+        known = false
+    } else if (writer > I64{1}) {
+        armed: shared3.sync_load(wrapping(writer + I64{176})) != I64{0} && shared3.sync_load(wrapping(writer + I64{184})) == I64{0}
+        shared3.control_drop(writer)
+        if (!armed || writer == member || !shared3.walk_add(holders, writer)) { known = false }
+    }
+
+    if (known && kind != shared3.CYCLE_READ && readers > I64{0}) {
+        ^found_reads: I64{0}
+        header: cycle_armed()
+        armed_count: shared3.sync_load(header)
+        entries: shared3.sync_load(wrapping(header + I64{16}))
+        ^at: I64{0}
+        loop known && at < armed_count {
+            other: shared3.sync_load(wrapping(entries + at * I64{8}))
+            matched_here: cycle_read_count(other, cell)
+            if (matched_here > I64{0}) {
+                found_reads += matched_here
+                if (other == member || shared3.sync_load(wrapping(other + I64{184})) != I64{0} || !shared3.walk_add(holders, other)) {
+                    known = false
+                }
+            }
+            at += I64{1}
+        }
+        if (found_reads != readers) { known = false }
+    }
+
+    if (known && kind == shared3.CYCLE_READ && writers_waiting > I64{0}) {
+        ^found_writers: I64{0}
+        header: cycle_armed()
+        armed_count: shared3.sync_load(header)
+        entries: shared3.sync_load(wrapping(header + I64{16}))
+        ^at: I64{0}
+        loop known && at < armed_count {
+            other: shared3.sync_load(wrapping(entries + at * I64{8}))
+            other_kind: shared3.sync_load(wrapping(other + I64{160}))
+            other_target: shared3.sync_load(wrapping(other + I64{168}))
+            is_writer_wait: other_kind == shared3.EDIT || other_kind == shared3.COMMIT || other_kind == shared3.REACQUIRE
+            if (is_writer_wait && other_target == cell) {
+                found_writers += I64{1}
+                if (other == member || shared3.sync_load(wrapping(other + I64{184})) != I64{0} || !shared3.walk_add(holders, other)) {
+                    known = false
+                }
+            }
+            at += I64{1}
+        }
+        if (found_writers < writers_waiting) { known = false }
+    }
+
+    count: shared3.sync_load(holders)
+    if (!known || count == I64{0}) {
+        walk_drop(holders)
+        return I64{0}
+    }
+    if (walk != I64{0}) {
+        ^at: I64{0}
+        loop at < count {
+            if !shared3.walk_add(walk, walk_at(holders, at)) {
+                walk_drop(holders)
+                return I64{0}
+            }
+            at += I64{1}
+        }
+    }
+    if (text != I64{0}) {
+        format_holders(holders, text)
+    }
+    walk_drop(holders)
+    count
+}
+
+// All sender holders across every channel in a timerless select (`target` is
+// `{count, receivers}`): returns the distinct holder count only if EVERY
+// channel arm's senders are named and armed (otherwise some arm could still
+// make progress, so returns 0). Under waitLock264.
+select_senders: fn(target: I64, walk: I64, text: I64) -> I64 {
+    if (target == I64{0}) { return I64{0} }
+    chan_count: shared3.sync_load(target)
+    receivers: shared3.sync_load(wrapping(target + I64{8}))
+    if (chan_count <= I64{0} || receivers == I64{0}) { return I64{0} }
+    holders: walk_new()
+    ^at: I64{0}
+    loop at < chan_count {
+        chan: shared3.sync_load(wrapping(receivers + at * I64{8}))
+        if (shared3.senders2(chan, holders, I64{0}) == I64{0}) {
+            walk_drop(holders)
+            return I64{0}
+        }
+        at += I64{1}
+    }
+    count: shared3.sync_load(holders)
+    if (count == I64{0}) {
+        walk_drop(holders)
+        return I64{0}
+    }
+    if (walk != I64{0}) {
+        at = I64{0}
+        loop at < count {
+            if !shared3.walk_add(walk, walk_at(holders, at)) {
+                walk_drop(holders)
+                return I64{0}
+            }
+            at += I64{1}
+        }
+    }
+    if (text != I64{0}) {
+        format_holders(holders, text)
+    }
+    walk_drop(holders)
+    count
+}
+
+// A walk's tasks in the order it reached them, Walk24: count0 capacity8
+// data16, a control per word.
+walk_new: fn() -> I64 {
+    walk: alloc.jet_rt_alloc(I64{24}, I64{8})
+    shared3.sync_store(walk, I64{0})
+    shared3.sync_store(wrapping(walk + I64{8}), I64{8})
+    shared3.sync_store(wrapping(walk + I64{16}), alloc.jet_rt_alloc(I64{64}, I64{8}))
+    walk
+}
+
+walk_drop: fn(walk: I64) {
+    alloc.jet_rt_free(shared3.sync_load(wrapping(walk + I64{16})), shared3.sync_load(wrapping(walk + I64{8})) * I64{8}, I64{8})
+    alloc.jet_rt_free(walk, I64{24}, I64{8})
+}
+
+walk_at: fn(walk: I64, at: I64) -> I64 {
+    shared3.sync_load(wrapping(shared3.sync_load(wrapping(walk + I64{16})) + at * I64{8}))
+}
+
+// Adds the holders of `member`'s wait to `walk`. False when `member` is in
+// no armed wait, is already stopping with a cycle, is canceled (its cancel
+// wakes it, Scheduler.jet scheduler_control_cancel), or waits on no holder
+// the walk can follow. Under waitLock264.
+cycle_follow: fn(walk: I64, member: I64) -> Bool {
+    if (shared3.sync_load(wrapping(member + I64{176})) == I64{0} || shared3.sync_load(wrapping(member + I64{184})) != I64{0} || shared3.sync_load(wrapping(member + I64{16})) != I64{0}) {
+        return false
+    }
+    kind: shared3.sync_load(wrapping(member + I64{160}))
+    target: shared3.sync_load(wrapping(member + I64{168}))
+    if {
+        (kind == shared3.RECEIVE) -> shared3.senders2(target, walk, I64{0}) > I64{0}
+        (kind == shared3.SEND) -> shared3.receivers2(target, walk, I64{0}) > I64{0}
+        (kind == shared3.SELECT) -> select_senders(target, walk, I64{0}) > I64{0}
+        (kind == shared3.JOIN || kind == shared3.STM_GATE) -> {
+            holder: cycle_holder(member)
+            holder != I64{0} && holder != member && shared3.walk_add(walk, holder)
+        }
+        else -> shared_holders(member, target, kind, walk, I64{0}) > I64{0}
+    }
+}
+
+// The cycle `control`'s armed wait closes, as the walk of its tasks, or 0
+// when a holder the walk reaches can still move on: it is in no armed wait,
+// or the walk cannot follow its wait. Under the wait lock.
+cycle_find: fn(control: I64) -> I64 {
+    walk: walk_new()
+    ^_: shared3.walk_add(walk, control)
+    ^at: I64{0}
+    loop {
+        if (at >= shared3.sync_load(walk)) { break }
+        if !cycle_follow(walk, walk_at(walk, at)) {
+            walk_drop(walk)
+            return I64{0}
+        }
+        at += I64{1}
+    }
+    walk
+}
+
+// Record: refs0 count8 remaining16, then per task 24B: control0 line8
+// site16. Each task of the cycle holds a reference until it has stopped.
+cycle_record_bytes: fn(length: I64) -> I64 { I64{24} + length * I64{24} }
+
+cycle_entry: fn(record: I64, at: I64) -> I64 { wrapping(record + I64{24} + at * I64{24}) }
+
+// Delivers the cycle of the tasks of `walk`: its record to each task, then
+// each task's wake. Under the wait lock.
+deliver: fn(walk: I64) {
+    length: shared3.sync_load(walk)
+    bytes: cycle_record_bytes(length)
+    record: alloc.jet_rt_alloc(bytes, I64{8})
+    shared3.zero3(record, bytes)
+    shared3.sync_store(record, length)
+    shared3.sync_store(wrapping(record + I64{8}), length)
+    shared3.sync_store(wrapping(record + I64{16}), length)
+    ^at: I64{0}
+    loop at < length {
+        member: walk_at(walk, at)
+        entry: cycle_entry(record, at)
+        shared3.sync_store(entry, member)
+        shared3.sync_store(wrapping(entry + I64{8}), cycle_line(member))
+        at += I64{1}
+    }
+    at = I64{0}
+    loop at < length {
+        member: shared3.sync_load(cycle_entry(record, at))
+        shared3.sync_store(wrapping(member + I64{184}), record)
+        cycle_wake(member)
+        at += I64{1}
+    }
+}
+
+// Wakes an armed wait: a join's, receive's, send's or select's park, the STM
+// gate's condition, or a lock's condition (EDIT, READ, REACQUIRE, COMMIT).
+cycle_wake: fn(member: I64) {
+    kind: shared3.sync_load(wrapping(member + I64{160}))
+    if (kind == shared3.JOIN || kind == shared3.RECEIVE || kind == shared3.SEND || kind == shared3.SELECT) {
+        shared3.park_wake(shared3.sync_load(wrapping(member + I64{176})))
+        return
+    }
+    target: shared3.sync_load(wrapping(member + I64{168}))
+    if (kind == shared3.STM_GATE) {
+        shared3.mutex_lock(target)
+        shared3.cond_notify_all(wrapping(target + I64{24}))
+        shared3.mutex_unlock(target)
+        return
+    }
+    mutex: wrapping(target + I64{8})
+    shared3.mutex_lock(mutex)
+    shared3.cond_notify_all(wrapping(target + I64{16}))
+    shared3.mutex_unlock(mutex)
+}
+
+// One task's line: `task 2 (reader)  waits to join task 3`, or for a
+// receive `task 2  waits to receive from a channel only task 3 and task 4
+// send on`. Under the wait lock.
+cycle_line: fn(member: I64) -> I64 {
+    text: text_mod.jet_rt_string_builder_new()
+    shared3.cycle_name(text, member, true)
+    kind: shared3.sync_load(wrapping(member + I64{160}))
+    target: shared3.sync_load(wrapping(member + I64{168}))
+    if (kind == shared3.RECEIVE) {
+        shared3.cycle_push(text, shared3.rt_static_text("  waits to receive from a channel only "))
+        senders: shared3.senders2(target, I64{0}, text)
+        shared3.cycle_push(text, if (senders == I64{1}) { shared3.rt_static_text(" sends on") } else { shared3.rt_static_text(" send on") })
+        return text
+    }
+    if (kind == shared3.SEND) {
+        shared3.cycle_push(text, shared3.rt_static_text("  waits to send on a full channel only "))
+        receivers: shared3.receivers2(target, I64{0}, text)
+        shared3.cycle_push(text, if (receivers == I64{1}) { shared3.rt_static_text(" receives on") } else { shared3.rt_static_text(" receive on") })
+        return text
+    }
+    if (kind == shared3.SELECT) {
+        shared3.cycle_push(text, shared3.rt_static_text("  waits to select on channels only "))
+        senders: select_senders(target, I64{0}, text)
+        shared3.cycle_push(text, if (senders == I64{1}) { shared3.rt_static_text(" sends on") } else { shared3.rt_static_text(" send on") })
+        return text
+    }
+    if (kind == shared3.JOIN) {
+        shared3.cycle_push(text, shared3.rt_static_text("  waits to join "))
+        shared3.cycle_name(text, cycle_holder(member), false)
+        return text
+    }
+    if (kind == shared3.STM_GATE) {
+        shared3.cycle_push(text, shared3.rt_static_text("  waits to enter a transaction "))
+        shared3.cycle_name(text, cycle_holder(member), false)
+        shared3.cycle_push(text, shared3.rt_static_text(" holds"))
+        return text
+    }
+    shared3.cycle_push(
+        text,
+        if {
+            (kind == shared3.EDIT) -> shared3.rt_static_text("  waits to edit a Shared value ")
+            (kind == shared3.REACQUIRE) -> shared3.rt_static_text("  waits to reacquire a Shared value ")
+            (kind == shared3.COMMIT) -> shared3.rt_static_text("  waits to commit a transaction over a Shared value ")
+            else -> shared3.rt_static_text("  waits to read a Shared value ")
+        },
+    )
+    ^_: shared_holders(member, target, kind, I64{0}, text)
+    shared3.cycle_push(text, shared3.rt_static_text(" holds"))
+    text
+}
+
+// An unnamed task's label is its spawn site, `task@N`
+// (ObserveMessages.jet observe_msg_task_label).
+unnamed: fn(label: I64) -> Bool {
+    prefix: shared3.rt_static_text("task@")
+    length: shared3.rt_text_len(prefix)
+    shared3.rt_text_len(label) >= length && shared3.rt_text_equal_bytes(shared3.rt_text_data(label), shared3.rt_text_data(prefix), length)
+}
+
+// Whether a task of the cycle `record` is the root.
+holds_root: fn(record: I64) -> Bool {
+    length: shared3.sync_load(wrapping(record + I64{8}))
+    ^at: I64{0}
+    loop at < length {
+        if shared3.control_is_root(shared3.sync_load(cycle_entry(record, at))) { return true }
+        at += I64{1}
+    }
+    false
+}
+
+cycle_release: fn(record: I64) {
+    if (shared3.sync_add(record, I64{-1}) != I64{1}) {
+        return
+    }
+    length: shared3.sync_load(wrapping(record + I64{8}))
+    ^at: I64{0}
+    loop at < length {
+        entry: cycle_entry(record, at)
+        text_mod.jet_rt_string_drop(shared3.sync_load(wrapping(entry + I64{8})))
+        text_mod.jet_rt_string_drop(shared3.sync_load(wrapping(entry + I64{16})))
+        at += I64{1}
+    }
+    alloc.jet_rt_free(record, cycle_record_bytes(length), I64{8})
+}
+
+shared3: module {
+JOIN: I64{1}
+
+EDIT: I64{2}
+
+CYCLE_READ: I64{3}
+
+RECEIVE: I64{4}
+
+SEND: I64{5}
+
+SELECT: I64{6}
+
+REACQUIRE: I64{7}
+
+COMMIT: I64{8}
+
+STM_GATE: I64{9}
+
+read_hold_add: fn(control: I64, cell: I64) {
     if (control == I64{0}) { return }
-    slot: wait_cycle_read_slot(control, I64{0})
+    slot: read_slot(control, I64{0})
     if (slot != I64{0}) {
         sync_store(slot, cell)
         return
     }
     head: wrapping(control + I64{232})
-    node: jet_rt_alloc(WAIT_CYCLE_READ_NODE_BYTES, I64{8})
+    node: alloc.jet_rt_alloc(READ_NODE_BYTES, I64{8})
     sync_store(node, cell)
     sync_store(wrapping(node + I64{8}), sync_load(head))
     sync_store(head, node)
 }
 
-wait_cycle_read_hold_remove: fn(control: I64, cell: I64) {
+read_hold_remove: fn(control: I64, cell: I64) {
     if (control == I64{0}) { return }
-    slot: wait_cycle_read_slot(control, cell)
+    slot: read_slot(control, cell)
     ^link: wrapping(control + I64{232})
     ^node: sync_load(link)
     if (slot != I64{0}) {
@@ -147,34 +533,13 @@ wait_cycle_read_hold_remove: fn(control: I64, cell: I64) {
     }
     if (node != I64{0}) {
         sync_store(link, sync_load(wrapping(node + I64{8})))
-        jet_rt_free(node, WAIT_CYCLE_READ_NODE_BYTES, I64{8})
+        alloc.jet_rt_free(node, READ_NODE_BYTES, I64{8})
     }
-}
-
-// Match permits, not distinct cells: a task may hold several reads of one.
-wait_cycle_read_count: fn(control: I64, cell: I64) -> I64 {
-    ^count: I64{0}
-    ^at: I64{0}
-    loop at < WAIT_CYCLE_READ_INLINE {
-        if (sync_load(wrapping(control + I64{240} + at * I64{8})) == cell) { count += I64{1} }
-        at += I64{1}
-    }
-    ^node: sync_load(wrapping(control + I64{232}))
-    loop node != I64{0} {
-        if (sync_load(node) == cell) { count += I64{1} }
-        node = sync_load(wrapping(node + I64{8}))
-    }
-    count
-}
-
-wait_cycle_lock: fn() -> I64 {
-    root: scheduler_root
-    if (root == I64{0}) { I64{0} } else { wrapping(root + WAIT_CYCLE_LOCK) }
 }
 
 // Notes the wait `control` is about to make, which its next unbounded park
 // arms (wait_cycle_arm); kind 0 clears it.
-wait_cycle_note: fn(control: I64, kind: I64, target: I64) {
+cycle_note: fn(control: I64, kind: I64, target: I64) {
     if (control == I64{0}) {
         return
     }
@@ -185,255 +550,76 @@ wait_cycle_note: fn(control: I64, kind: I64, target: I64) {
 // Arms `control`'s noted wait before it parks on `slot` (1: a lock's
 // condition poll) and delivers the cycle the wait closes, if any. False,
 // and nothing armed, with no noted wait or no scheduler.
-wait_cycle_arm: fn(control: I64, slot: I64) -> Bool {
+cycle_arm: fn(control: I64, slot: I64) -> Bool {
     if (control == I64{0} || sync_load(wrapping(control + I64{160})) == I64{0}) { return false }
-    lock: wait_cycle_lock()
+    lock: cycle_lock()
     if (lock == I64{0}) { return false }
-    sync_mutex_lock(lock)
+    mutex_lock(lock)
     sync_store(wrapping(control + I64{176}), slot)
-    wait_cycle_armed_add(control)
-    walk: wait_cycle_find(control)
+    armed_add(control)
+    walk: cycle_find(control)
     if (walk != I64{0}) {
-        wait_cycle_deliver(walk)
-        wait_cycle_walk_drop(walk)
+        deliver(walk)
+        walk_drop(walk)
     }
-    sync_mutex_unlock(lock)
+    mutex_unlock(lock)
     true
 }
 
 // Disarms an armed wait once its park returned.
-wait_cycle_disarm: fn(control: I64) {
-    lock: wait_cycle_lock()
-    sync_mutex_lock(lock)
+disarm: fn(control: I64) {
+    lock: cycle_lock()
+    mutex_lock(lock)
     sync_store(wrapping(control + I64{176}), I64{0})
-    wait_cycle_armed_remove(control)
-    sync_mutex_unlock(lock)
+    armed_remove(control)
+    mutex_unlock(lock)
 }
 
-wait_cycle_delivered: fn(control: I64) -> Bool {
+cycle_delivered: fn(control: I64) -> Bool {
     control != I64{0} && sync_load(wrapping(control + I64{184})) != I64{0}
 }
 
 // Leaves a lock's armed wait: disarmed and its note cleared.
-wait_cycle_leave: fn(control: I64) {
-    wait_cycle_disarm(control)
-    wait_cycle_note(control, I64{0}, I64{0})
+cycle_leave: fn(control: I64) {
+    disarm(control)
+    cycle_note(control, I64{0}, I64{0})
 }
 
 // The Shared writer word of an edit permit taken now: the taking task's
 // control, retained while it holds the permit, or 1 outside any task.
-wait_cycle_writer: fn() -> I64 {
-    control: scheduler_control_current()
+cycle_writer: fn() -> I64 {
+    control: control_current()
     if (control == I64{0}) { return I64{1} }
-    scheduler_control_retain(control)
+    control_retain(control)
     control
 }
 
 // Releases a writer word wait_cycle_writer returned. Never under the
 // value's mutex: the last reference frees the control.
-wait_cycle_writer_drop: fn(writer: I64) {
-    if (writer > I64{1}) { scheduler_control_drop(writer) }
-}
-
-// The control of the task that `control`'s armed JOIN wait waits on, or 0:
-// the wait is not armed or the joined task already finished. Under waitLock264.
-wait_cycle_holder: fn(control: I64) -> I64 {
-    if (sync_load(wrapping(control + I64{176})) == I64{0}) { return I64{0} }
-    kind: sync_load(wrapping(control + I64{160}))
-    target: sync_load(wrapping(control + I64{168}))
-    if (kind == WAIT_CYCLE_JOIN) {
-        if (sync_load(wrapping(target + I64{24})) != I64{0}) { return I64{0} }
-        return sync_load(wrapping(target + I64{8}))
-    }
-    if (kind == WAIT_CYCLE_STM_GATE) {
-        sync_mutex_lock(target)
-        owner: sync_load(wrapping(target + I64{32}))
-        sync_mutex_unlock(target)
-        return if (owner > I64{1}) { owner } else { I64{0} }
-    }
-    I64{0}
-}
-
-// Formats a comma/and-joined list of holder controls onto `text`.
-wait_cycle_format_holders: fn(holders: I64, text: I64) {
-    count: sync_load(holders)
-    ^at: I64{0}
-    loop at < count {
-        if (at > I64{0}) {
-            wait_cycle_push(text, if (at == count - I64{1}) { rt_static_text(" and ") } else { rt_static_text(", ") })
-        }
-        wait_cycle_name(text, wait_cycle_walk_at(holders, at), false)
-        at += I64{1}
-    }
-}
-
-// All tasks holding or ahead of `member`'s Shared wait (`kind` in EDIT, READ,
-// REACQUIRE, COMMIT) on `cell`, with all-holders semantics: returns the count
-// of distinct holders added to `walk` / named on `text`, or 0 when any holder
-// is unnamed, un-armed, or already delivered. Under waitLock264.
-wait_cycle_shared_holders: fn(member: I64, cell: I64, kind: I64, walk: I64, text: I64) -> I64 {
-    mutex: wrapping(cell + I64{8})
-    sync_mutex_lock(mutex)
-    writer: sync_load(wrapping(cell + I64{32}))
-    readers: sync_load(wrapping(cell + I64{24}))
-    writers_waiting: sync_load(wrapping(cell + I64{40}))
-    if (writer > I64{1}) { scheduler_control_retain(writer) }
-    sync_mutex_unlock(mutex)
-
-    holders: wait_cycle_walk_new()
-    ^known: true
-    if (writer == I64{1}) {
-        known = false
-    } else if (writer > I64{1}) {
-        armed: sync_load(wrapping(writer + I64{176})) != I64{0} && sync_load(wrapping(writer + I64{184})) == I64{0}
-        scheduler_control_drop(writer)
-        if (!armed || writer == member || !wait_cycle_walk_add(holders, writer)) { known = false }
-    }
-
-    if (known && kind != WAIT_CYCLE_READ && readers > I64{0}) {
-        ^found_reads: I64{0}
-        header: wait_cycle_armed()
-        armed_count: sync_load(header)
-        entries: sync_load(wrapping(header + I64{16}))
-        ^at: I64{0}
-        loop known && at < armed_count {
-            other: sync_load(wrapping(entries + at * I64{8}))
-            matched_here: wait_cycle_read_count(other, cell)
-            if (matched_here > I64{0}) {
-                found_reads += matched_here
-                if (other == member || sync_load(wrapping(other + I64{184})) != I64{0} || !wait_cycle_walk_add(holders, other)) {
-                    known = false
-                }
-            }
-            at += I64{1}
-        }
-        if (found_reads != readers) { known = false }
-    }
-
-    if (known && kind == WAIT_CYCLE_READ && writers_waiting > I64{0}) {
-        ^found_writers: I64{0}
-        header: wait_cycle_armed()
-        armed_count: sync_load(header)
-        entries: sync_load(wrapping(header + I64{16}))
-        ^at: I64{0}
-        loop known && at < armed_count {
-            other: sync_load(wrapping(entries + at * I64{8}))
-            other_kind: sync_load(wrapping(other + I64{160}))
-            other_target: sync_load(wrapping(other + I64{168}))
-            is_writer_wait: other_kind == WAIT_CYCLE_EDIT || other_kind == WAIT_CYCLE_COMMIT || other_kind == WAIT_CYCLE_REACQUIRE
-            if (is_writer_wait && other_target == cell) {
-                found_writers += I64{1}
-                if (other == member || sync_load(wrapping(other + I64{184})) != I64{0} || !wait_cycle_walk_add(holders, other)) {
-                    known = false
-                }
-            }
-            at += I64{1}
-        }
-        if (found_writers < writers_waiting) { known = false }
-    }
-
-    count: sync_load(holders)
-    if (!known || count == I64{0}) {
-        wait_cycle_walk_drop(holders)
-        return I64{0}
-    }
-    if (walk != I64{0}) {
-        ^at: I64{0}
-        loop at < count {
-            if !wait_cycle_walk_add(walk, wait_cycle_walk_at(holders, at)) {
-                wait_cycle_walk_drop(holders)
-                return I64{0}
-            }
-            at += I64{1}
-        }
-    }
-    if (text != I64{0}) {
-        wait_cycle_format_holders(holders, text)
-    }
-    wait_cycle_walk_drop(holders)
-    count
-}
-
-// All sender holders across every channel in a timerless select (`target` is
-// `{count, receivers}`): returns the distinct holder count only if EVERY
-// channel arm's senders are named and armed (otherwise some arm could still
-// make progress, so returns 0). Under waitLock264.
-wait_cycle_select_senders: fn(target: I64, walk: I64, text: I64) -> I64 {
-    if (target == I64{0}) { return I64{0} }
-    chan_count: sync_load(target)
-    receivers: sync_load(wrapping(target + I64{8}))
-    if (chan_count <= I64{0} || receivers == I64{0}) { return I64{0} }
-    holders: wait_cycle_walk_new()
-    ^at: I64{0}
-    loop at < chan_count {
-        chan: sync_load(wrapping(receivers + at * I64{8}))
-        if (channel_senders(chan, holders, I64{0}) == I64{0}) {
-            wait_cycle_walk_drop(holders)
-            return I64{0}
-        }
-        at += I64{1}
-    }
-    count: sync_load(holders)
-    if (count == I64{0}) {
-        wait_cycle_walk_drop(holders)
-        return I64{0}
-    }
-    if (walk != I64{0}) {
-        at = I64{0}
-        loop at < count {
-            if !wait_cycle_walk_add(walk, wait_cycle_walk_at(holders, at)) {
-                wait_cycle_walk_drop(holders)
-                return I64{0}
-            }
-            at += I64{1}
-        }
-    }
-    if (text != I64{0}) {
-        wait_cycle_format_holders(holders, text)
-    }
-    wait_cycle_walk_drop(holders)
-    count
-}
-
-// A walk's tasks in the order it reached them, Walk24: count0 capacity8
-// data16, a control per word.
-wait_cycle_walk_new: fn() -> I64 {
-    walk: jet_rt_alloc(I64{24}, I64{8})
-    sync_store(walk, I64{0})
-    sync_store(wrapping(walk + I64{8}), I64{8})
-    sync_store(wrapping(walk + I64{16}), jet_rt_alloc(I64{64}, I64{8}))
-    walk
-}
-
-wait_cycle_walk_drop: fn(walk: I64) {
-    jet_rt_free(sync_load(wrapping(walk + I64{16})), sync_load(wrapping(walk + I64{8})) * I64{8}, I64{8})
-    jet_rt_free(walk, I64{24}, I64{8})
-}
-
-wait_cycle_walk_at: fn(walk: I64, at: I64) -> I64 {
-    sync_load(wrapping(sync_load(wrapping(walk + I64{16})) + at * I64{8}))
+writer_drop: fn(writer: I64) {
+    if (writer > I64{1}) { control_drop(writer) }
 }
 
 // Adds `control` to `walk` unless the walk has it; false once the walk
 // holds WAIT_CYCLE_STEPS tasks.
-wait_cycle_walk_add: fn(walk: I64, control: I64) -> Bool {
+walk_add: fn(walk: I64, control: I64) -> Bool {
     count: sync_load(walk)
     ^at: I64{0}
     loop at < count {
-        if (wait_cycle_walk_at(walk, at) == control) { return true }
+        if (walk_at(walk, at) == control) { return true }
         at += I64{1}
     }
-    if (count >= WAIT_CYCLE_STEPS) { return false }
+    if (count >= STEPS) { return false }
     capacity: sync_load(wrapping(walk + I64{8}))
     data_value: sync_load(wrapping(walk + I64{16}))
     if (count == capacity) {
-        grown: jet_rt_alloc(capacity * I64{16}, I64{8})
+        grown: alloc.jet_rt_alloc(capacity * I64{16}, I64{8})
         at = I64{0}
         loop at < count {
             sync_store(wrapping(grown + at * I64{8}), sync_load(wrapping(data_value + at * I64{8})))
             at += I64{1}
         }
-        jet_rt_free(data_value, capacity * I64{8}, I64{8})
+        alloc.jet_rt_free(data_value, capacity * I64{8}, I64{8})
         sync_store(wrapping(walk + I64{8}), capacity * I64{2})
         sync_store(wrapping(walk + I64{16}), grown)
     }
@@ -442,196 +628,43 @@ wait_cycle_walk_add: fn(walk: I64, control: I64) -> Bool {
     true
 }
 
-// Adds the holders of `member`'s wait to `walk`. False when `member` is in
-// no armed wait, is already stopping with a cycle, is canceled (its cancel
-// wakes it, Scheduler.jet scheduler_control_cancel), or waits on no holder
-// the walk can follow. Under waitLock264.
-wait_cycle_follow: fn(walk: I64, member: I64) -> Bool {
-    if (sync_load(wrapping(member + I64{176})) == I64{0} || sync_load(wrapping(member + I64{184})) != I64{0} || sync_load(wrapping(member + I64{16})) != I64{0}) {
-        return false
-    }
-    kind: sync_load(wrapping(member + I64{160}))
-    target: sync_load(wrapping(member + I64{168}))
-    if {
-        (kind == WAIT_CYCLE_RECEIVE) -> channel_senders(target, walk, I64{0}) > I64{0}
-        (kind == WAIT_CYCLE_SEND) -> channel_receivers(target, walk, I64{0}) > I64{0}
-        (kind == WAIT_CYCLE_SELECT) -> wait_cycle_select_senders(target, walk, I64{0}) > I64{0}
-        (kind == WAIT_CYCLE_JOIN || kind == WAIT_CYCLE_STM_GATE) -> {
-            holder: wait_cycle_holder(member)
-            holder != I64{0} && holder != member && wait_cycle_walk_add(walk, holder)
-        }
-        else -> wait_cycle_shared_holders(member, target, kind, walk, I64{0}) > I64{0}
-    }
-}
-
-// The cycle `control`'s armed wait closes, as the walk of its tasks, or 0
-// when a holder the walk reaches can still move on: it is in no armed wait,
-// or the walk cannot follow its wait. Under the wait lock.
-wait_cycle_find: fn(control: I64) -> I64 {
-    walk: wait_cycle_walk_new()
-    ^_: wait_cycle_walk_add(walk, control)
-    ^at: I64{0}
-    loop {
-        if (at >= sync_load(walk)) { break }
-        if !wait_cycle_follow(walk, wait_cycle_walk_at(walk, at)) {
-            wait_cycle_walk_drop(walk)
-            return I64{0}
-        }
-        at += I64{1}
-    }
-    walk
-}
-
-// Record: refs0 count8 remaining16, then per task 24B: control0 line8
-// site16. Each task of the cycle holds a reference until it has stopped.
-wait_cycle_record_bytes: fn(length: I64) -> I64 { I64{24} + length * I64{24} }
-
-wait_cycle_entry: fn(record: I64, at: I64) -> I64 { wrapping(record + I64{24} + at * I64{24}) }
-
-// Delivers the cycle of the tasks of `walk`: its record to each task, then
-// each task's wake. Under the wait lock.
-wait_cycle_deliver: fn(walk: I64) {
-    length: sync_load(walk)
-    bytes: wait_cycle_record_bytes(length)
-    record: jet_rt_alloc(bytes, I64{8})
-    thread_zero(record, bytes)
-    sync_store(record, length)
-    sync_store(wrapping(record + I64{8}), length)
-    sync_store(wrapping(record + I64{16}), length)
-    ^at: I64{0}
-    loop at < length {
-        member: wait_cycle_walk_at(walk, at)
-        entry: wait_cycle_entry(record, at)
-        sync_store(entry, member)
-        sync_store(wrapping(entry + I64{8}), wait_cycle_line(member))
-        at += I64{1}
-    }
-    at = I64{0}
-    loop at < length {
-        member: sync_load(wait_cycle_entry(record, at))
-        sync_store(wrapping(member + I64{184}), record)
-        wait_cycle_wake(member)
-        at += I64{1}
-    }
-}
-
-// Wakes an armed wait: a join's, receive's, send's or select's park, the STM
-// gate's condition, or a lock's condition (EDIT, READ, REACQUIRE, COMMIT).
-wait_cycle_wake: fn(member: I64) {
-    kind: sync_load(wrapping(member + I64{160}))
-    if (kind == WAIT_CYCLE_JOIN || kind == WAIT_CYCLE_RECEIVE || kind == WAIT_CYCLE_SEND || kind == WAIT_CYCLE_SELECT) {
-        sync_park_wake(sync_load(wrapping(member + I64{176})))
-        return
-    }
-    target: sync_load(wrapping(member + I64{168}))
-    if (kind == WAIT_CYCLE_STM_GATE) {
-        sync_mutex_lock(target)
-        sync_cond_notify_all(wrapping(target + I64{24}))
-        sync_mutex_unlock(target)
-        return
-    }
-    mutex: wrapping(target + I64{8})
-    sync_mutex_lock(mutex)
-    sync_cond_notify_all(wrapping(target + I64{16}))
-    sync_mutex_unlock(mutex)
-}
-
-wait_cycle_push: fn(text: I64, part: I64) {
+cycle_push: fn(text: I64, part: I64) {
     rt_text_append(text, rt_text_data(part), rt_text_len(part))
-}
-
-// One task's line: `task 2 (reader)  waits to join task 3`, or for a
-// receive `task 2  waits to receive from a channel only task 3 and task 4
-// send on`. Under the wait lock.
-wait_cycle_line: fn(member: I64) -> I64 {
-    text: jet_rt_string_builder_new()
-    wait_cycle_name(text, member, true)
-    kind: sync_load(wrapping(member + I64{160}))
-    target: sync_load(wrapping(member + I64{168}))
-    if (kind == WAIT_CYCLE_RECEIVE) {
-        wait_cycle_push(text, rt_static_text("  waits to receive from a channel only "))
-        senders: channel_senders(target, I64{0}, text)
-        wait_cycle_push(text, if (senders == I64{1}) { rt_static_text(" sends on") } else { rt_static_text(" send on") })
-        return text
-    }
-    if (kind == WAIT_CYCLE_SEND) {
-        wait_cycle_push(text, rt_static_text("  waits to send on a full channel only "))
-        receivers: channel_receivers(target, I64{0}, text)
-        wait_cycle_push(text, if (receivers == I64{1}) { rt_static_text(" receives on") } else { rt_static_text(" receive on") })
-        return text
-    }
-    if (kind == WAIT_CYCLE_SELECT) {
-        wait_cycle_push(text, rt_static_text("  waits to select on channels only "))
-        senders: wait_cycle_select_senders(target, I64{0}, text)
-        wait_cycle_push(text, if (senders == I64{1}) { rt_static_text(" sends on") } else { rt_static_text(" send on") })
-        return text
-    }
-    if (kind == WAIT_CYCLE_JOIN) {
-        wait_cycle_push(text, rt_static_text("  waits to join "))
-        wait_cycle_name(text, wait_cycle_holder(member), false)
-        return text
-    }
-    if (kind == WAIT_CYCLE_STM_GATE) {
-        wait_cycle_push(text, rt_static_text("  waits to enter a transaction "))
-        wait_cycle_name(text, wait_cycle_holder(member), false)
-        wait_cycle_push(text, rt_static_text(" holds"))
-        return text
-    }
-    wait_cycle_push(
-        text,
-        if {
-            (kind == WAIT_CYCLE_EDIT) -> rt_static_text("  waits to edit a Shared value ")
-            (kind == WAIT_CYCLE_REACQUIRE) -> rt_static_text("  waits to reacquire a Shared value ")
-            (kind == WAIT_CYCLE_COMMIT) -> rt_static_text("  waits to commit a transaction over a Shared value ")
-            else -> rt_static_text("  waits to read a Shared value ")
-        },
-    )
-    ^_: wait_cycle_shared_holders(member, target, kind, I64{0}, text)
-    wait_cycle_push(text, rt_static_text(" holds"))
-    text
 }
 
 // A task by its observed id, `task 2`, and with `labeled` its label: ` (name)`
 // for a task spawned with one, ` (main)` for the root, which is task 1. A
 // task past the registry's cap has no id: `a task`.
-wait_cycle_name: fn(text: I64, control: I64, labeled: Bool) {
+cycle_name: fn(text: I64, control: I64, labeled: Bool) {
     id: sync_load(wrapping(control + I64{56}))
     if (id == I64{0}) {
-        if !scheduler_control_is_root(control) {
-            wait_cycle_push(text, rt_static_text("a task"))
+        if !control_is_root(control) {
+            cycle_push(text, rt_static_text("a task"))
             return
         }
-        wait_cycle_push(text, rt_static_text("task 1"))
-        if labeled { wait_cycle_push(text, rt_static_text(" (main)")) }
+        cycle_push(text, rt_static_text("task 1"))
+        if labeled { cycle_push(text, rt_static_text(" (main)")) }
         return
     }
-    wait_cycle_push(text, rt_static_text("task "))
+    cycle_push(text, rt_static_text("task "))
     rt_text_push_number(text, id)
-    if (!labeled || observe_root == I64{0}) {
+    if (!labeled || root7 == I64{0}) {
         return
     }
-    sync_mutex_lock(observe_root)
-    node: observe_task_find(id)
+    mutex_lock(root7)
+    node: task_find(id)
     label: if (node == I64{0}) { I64{0} } else { sync_load(wrapping(node + I64{32})) }
-    if (label != I64{0} && !wait_cycle_unnamed(label)) {
-        wait_cycle_push(text, rt_static_text(" ("))
-        wait_cycle_push(text, label)
-        wait_cycle_push(text, rt_static_text(")"))
+    if (label != I64{0} && !unnamed(label)) {
+        cycle_push(text, rt_static_text(" ("))
+        cycle_push(text, label)
+        cycle_push(text, rt_static_text(")"))
     }
-    sync_mutex_unlock(observe_root)
-}
-
-// An unnamed task's label is its spawn site, `task@N`
-// (ObserveMessages.jet observe_msg_task_label).
-wait_cycle_unnamed: fn(label: I64) -> Bool {
-    prefix: rt_static_text("task@")
-    length: rt_text_len(prefix)
-    rt_text_len(label) >= length && rt_text_equal_bytes(rt_text_data(label), rt_text_data(prefix), length)
+    mutex_unlock(root7)
 }
 
 // `main.jet:41`: the innermost frame of the running task's chain whose file
 // is not Core's (Fault.jet trace_text lines, `function\tfile\tline`), or 0.
-wait_cycle_site: fn() -> I64 {
+cycle_site: fn() -> I64 {
     trace: trace_text()
     if (trace == I64{0}) { return I64{0} }
     data_value: rt_text_data(trace)
@@ -647,15 +680,15 @@ wait_cycle_site: fn() -> I64 {
         ^line: file
         loop line < end && rt_text_byte(wrapping(data_value + line)) != (I64{9}) { line += I64{1} }
         file_len: line - file
-        if (line < end && file_len > I64{0} && !trap_core_site(wrapping(data_value + file), file_len)) {
-            site = jet_rt_string_builder_new()
+        if (line < end && file_len > I64{0} && !core_site(wrapping(data_value + file), file_len)) {
+            site = text_mod.jet_rt_string_builder_new()
             rt_text_append(site, wrapping(data_value + file), file_len)
-            wait_cycle_push(site, rt_static_text(":"))
+            cycle_push(site, rt_static_text(":"))
             rt_text_append(site, wrapping(data_value + line + I64{1}), end - line - I64{1})
         }
         start = end + I64{1}
     }
-    jet_rt_string_drop(trace)
+    text_mod.jet_rt_string_drop(trace)
     site
 }
 
@@ -667,81 +700,56 @@ wait_cycle_site: fn() -> I64 {
 // task of it first waits for that stop's dump (PerfSamples.jet
 // perf_flight_await), so an observed run's dump holds every task of the
 // cycle where it waited.
-wait_cycle_stop: fn(control: I64) {
+cycle_stop: fn(control: I64) {
     record: sync_load(wrapping(control + I64{184}))
     length: sync_load(wrapping(record + I64{8}))
     ^at: I64{0}
     loop at < length {
-        entry: wait_cycle_entry(record, at)
+        entry: cycle_entry(record, at)
         if (sync_load(entry) == control) {
-            sync_store(wrapping(entry + I64{16}), wait_cycle_site())
+            sync_store(wrapping(entry + I64{16}), cycle_site())
             at = length
         }
         at += I64{1}
     }
     remaining: wrapping(record + I64{16})
-    if (sync_add(remaining, I64{-1}) == I64{1}) { sync_wake(remaining, I64{2147483647}) } else {
+    if (sync_add(remaining, I64{-1}) == I64{1}) { wake2(remaining, I64{2147483647}) } else {
         ^left: sync_load(remaining)
         loop left != (I64{0}) {
-            ^_: sync_wait(remaining, left, I64{-1})
+            ^_: wait2(remaining, left, I64{-1})
             left = sync_load(remaining)
         }
     }
-    root: scheduler_control_is_root(control)
-    if (!root && wait_cycle_holds_root(record)) { perf_flight_await() }
-    message: jet_rt_string_builder_new()
+    root: control_is_root(control)
+    if (!root && holds_root(record)) { perf_flight_await() }
+    message: text_mod.jet_rt_string_builder_new()
     // A joiner reads a failed task's reason as its first line unless the
     // reason reads as a panic (Task.jet task_panic_message), so a task's
     // stop says so and its joiner gets every line of the cycle. The root's
     // first line is its report's `what`.
-    if root { wait_cycle_push(message, rt_static_text("Tasks wait on each other")) } else {
-        wait_cycle_push(message, rt_static_text("panic: deadlock: tasks wait on each other"))
+    if root { cycle_push(message, rt_static_text("Tasks wait on each other")) } else {
+        cycle_push(message, rt_static_text("panic: deadlock: tasks wait on each other"))
     }
     at = I64{0}
     loop at < length {
-        entry: wait_cycle_entry(record, at)
-        wait_cycle_push(message, rt_static_text("\n  "))
-        wait_cycle_push(message, sync_load(wrapping(entry + I64{8})))
+        entry: cycle_entry(record, at)
+        cycle_push(message, rt_static_text("\n  "))
+        cycle_push(message, sync_load(wrapping(entry + I64{8})))
         site: sync_load(wrapping(entry + I64{16}))
         if (site != I64{0}) {
-            wait_cycle_push(message, rt_static_text("  "))
-            wait_cycle_push(message, site)
+            cycle_push(message, rt_static_text("  "))
+            cycle_push(message, site)
         }
         at += I64{1}
     }
-    lock: wait_cycle_lock()
-    sync_mutex_lock(lock)
+    lock: cycle_lock()
+    mutex_lock(lock)
     sync_store(wrapping(control + I64{184}), I64{0})
-    sync_mutex_unlock(lock)
-    wait_cycle_release(record)
-    if root { trap_located_stop(rt_static_text("E3006"), message) } else {
-        jet_rt_panic_message(rt_text_data(message), rt_text_len(message))
+    mutex_unlock(lock)
+    cycle_release(record)
+    if root { located_stop(rt_static_text("E3006"), message) } else {
+        trap.jet_rt_panic_message(rt_text_data(message), rt_text_len(message))
     }
-    jet_rt_string_drop(message)
+    text_mod.jet_rt_string_drop(message)
 }
-
-// Whether a task of the cycle `record` is the root.
-wait_cycle_holds_root: fn(record: I64) -> Bool {
-    length: sync_load(wrapping(record + I64{8}))
-    ^at: I64{0}
-    loop at < length {
-        if scheduler_control_is_root(sync_load(wait_cycle_entry(record, at))) { return true }
-        at += I64{1}
-    }
-    false
-}
-
-wait_cycle_release: fn(record: I64) {
-    if (sync_add(record, I64{-1}) != I64{1}) {
-        return
-    }
-    length: sync_load(wrapping(record + I64{8}))
-    ^at: I64{0}
-    loop at < length {
-        entry: wait_cycle_entry(record, at)
-        jet_rt_string_drop(sync_load(wrapping(entry + I64{8})))
-        jet_rt_string_drop(sync_load(wrapping(entry + I64{16})))
-        at += I64{1}
-    }
-    jet_rt_free(record, wait_cycle_record_bytes(length), I64{8})
 }

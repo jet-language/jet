@@ -9,27 +9,25 @@
 // flags (`-O0`, `--profile`) select the optimization the listing is for.
 use {
     cli_files: core.files
-    jet_driver.[
-        JetDriverAuthorizedSourceSnapshot,
-        JetDriverCompileResult,
-        JetDriverLoweringInputs,
-        JetDriverVerbOutput,
-        JET_DRIVER_EXIT_OK,
-        JET_DRIVER_EXIT_USAGE,
-        JET_DRIVER_EXIT_USER_ERROR,
-    ]
-    jet_foundation.[build_options_value]
-    jet_ir.[IRX64Result, IR_INLINE_SITE_WORDS, ir_code_line_site, ir_code_line_source, ir_kept_copies_table, ir_kept_site_kind, ir_name]
+    shared4: jet_driver.shared4
+    build_options: jet_foundation.build_options
+    x64_module: jet_ir.x64_module
+}
+use {
+    kept_checks: jet_ir.kept_checks
+    shared3: jet_ir.shared3
+    status
+    verbs: jet_driver.verbs
 }
 
-JET_CLI_EXPLAIN_CHECKS_USAGE: "jet explain checks <file>[:<line>] [--json]"
+USAGE2: "jet explain checks <file>[:<line>] [--json]"
 
 // One listed site: `kind` is what the code keeps there, `category` one of
 // `check`, `copy`, `allocation`; `function` is the function whose machine
 // code holds it and `inlined_from` the function the code was inlined from
 // (empty for the function's own code); `count` how many such sites the line
 // keeps there.
-JetCLIExplainCheck: struct {
+ExplainCheck: struct {
     line: Int,
     category: String,
     kind: String,
@@ -38,102 +36,41 @@ JetCLIExplainCheck: struct {
     count: Int,
 }
 
-// The file and line the command line names, then the same compile `jet emit
-// --asm` runs, under the same build flags.
-jet_cli_explain_checks: fn(jet_argv: [String], args: [String], color: Bool, json: Bool, threads: Int?) -[FS, Env]> JetCLIPlan {
-    fix: "run `{JET_CLI_EXPLAIN_CHECKS_USAGE}`"
-    if args.len() != 3 {
-        message: if args.len() < 3 { "`jet explain checks` needs the file to explain" } else { "`jet explain checks` explains one file or line" }
-        return jet_cli_fail("E2104", message, jet_cli_why("E2104"), fix, color, JET_DRIVER_EXIT_USAGE)
-    }
-    ^file: "{args[2]}"
-    ^line: 0
-    colon: jet_cli_effects_line_colon(file)
-    if colon >= 0 {
-        written_line: file.slice((colon + 1)..<file.len())
-        line = Int.parse(written_line) !! return jet_cli_fail("E2104", "`:{written_line}` is not a line number", jet_cli_why("E2104"), "write the line as a whole number", color, JET_DRIVER_EXIT_USAGE)
-        file = file.slice(0..<colon)
-    }
-    if !cli_files.is_file(file) && cli_files.is_file("{file}.jet") {
-        file = "{file}.jet"
-    }
-    source: cli_files.read(file) !! return jet_cli_fail("E2105", "can't find the file `{file}`", jet_cli_why("E2105"), "check the spelling, or run jet from the folder that contains it", color, JET_DRIVER_EXIT_USER_ERROR)
-    if line > 0 {
-        lines: jet_cli_effects_line_count(source)
-        if line > lines {
-            return jet_cli_fail("E2104", "line {line} is past the end of `{file}`, which has {lines} lines", jet_cli_why("E2104"), "name a line from 1 to {lines}", color, JET_DRIVER_EXIT_USAGE)
-        }
-    }
-    if jet_cli_build_options(jet_argv, "build", file, source, color, false) == {
-        .Refused(refusal) -> refusal
-        .Selected(options, _) -> JetCLIPlan.Emit{
-            request: JetCLIEmitRequest{
-                file: file,
-                source: source,
-                color: color,
-                json: json,
-                tier: "checks",
-                function: None,
-                options: options,
-                threads: threads.copy(),
-                invocation: None,
-                out_file: None,
-                line: line,
-            },
-        }
-    }
-}
-
-// The listing of `request.file` (or its `request.line`) from the optimized
-// pre-link program of the checked snapshot.
-jet_cli_explain_checks_result: fn(request: JetCLIEmitRequest, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs?, snapshot: JetDriverAuthorizedSourceSnapshot) -> JetDriverVerbOutput {
-    built: jet_cli_emit_compiled(request, "explain checks", result, ^^inputs, snapshot)
-    if built.move() == {
-        .Stopped(output) -> output
-        .Compiled(compiled, stderr, _) -> {
-            sites: jet_cli_explain_checks_sites(compiled, request.file, request.line, jet_cli_effects_line_count(request.source))
-            opt: build_options_value(request.options, "optimize")
-            rendered: if request.json { jet_cli_explain_checks_json(request.file, request.line, opt, sites) } else { jet_cli_explain_checks_text(request.file, request.line, opt, sites) }
-            JetDriverVerbOutput{stdout: rendered, stderr: stderr, exit_code: JET_DRIVER_EXIT_OK}
-        }
-    }
-}
-
 // Every kept site whose source is `file` (on `line`, 0 every line), one row
 // per source line from 0 to `lines`, identical sites of one line and
 // function folded into one with a count. Only functions with machine code
 // are read: an inlined or optimized-away function's own body keeps nothing,
 // and its inlined code is read where it was inlined.
-jet_cli_explain_checks_sites: fn(compiled: IRX64Result, file: String, line: Int, lines: Int) -> [[JetCLIExplainCheck]] {
-    copies: ir_kept_copies_table(compiled.program)
-    ^by_line: [[JetCLIExplainCheck]]{}
-    loop _ in 0..<(lines + 1) { by_line.push([JetCLIExplainCheck]{}) }
+sites2: fn(compiled: x64_module.IRX64Result, file: String, line: Int, lines: Int) -> [[ExplainCheck]] {
+    copies: kept_checks.kept_copies_table(compiled.program)
+    ^by_line: [[ExplainCheck]]{}
+    loop _ in 0..<(lines + 1) { by_line.push([ExplainCheck]{}) }
     ^folded: [String:Int]{}
     loop (index, f) in compiled.program.functions {
         if index >= compiled.functions.len() || compiled.functions[index].code.len() == 0 { skip }
         loop at in 0..<f.op.len() {
             code_line: f.code_line[at]
-            at_line: ir_code_line_source(code_line)
+            at_line: shared3.code_line_source(code_line)
             if at_line <= 0 || (line > 0 && at_line != line) { skip }
             ^origin: f.source_file
             ^inlined_from: ""
-            site: ir_code_line_site(code_line)
+            site: shared3.code_line_site(code_line)
             if site > 0 {
-                callee: f.inline_sites[(site - 1) * IR_INLINE_SITE_WORDS]
+                callee: f.inline_sites[(site - 1) * shared3.INLINE_SITE_WORDS]
                 if callee >= 0 && callee < compiled.program.functions.len() {
                     origin = compiled.program.functions[callee].source_file
-                    inlined_from = ir_name(compiled.program, compiled.program.functions[callee].name)
+                    inlined_from = shared3.name2(compiled.program, compiled.program.functions[callee].name)
                 }
             }
-            if !jet_cli_explain_checks_same_file(ir_name(compiled.program, origin), file) { skip }
-            kept: ir_kept_site_kind(compiled.program, f, at, copies) ?? skip
+            if !same_file(shared3.name2(compiled.program, origin), file) { skip }
+            kept: kept_checks.kept_site_kind(compiled.program, f, at, copies) ?? skip
             key: "{at_line}\n{kept.kind}\n{index}\n{inlined_from}"
             if folded.get(key) == .Val(known) {
                 by_line[at_line][known].count += 1
                 skip
             }
             folded[key] = by_line[at_line].len()
-            by_line[at_line].push(JetCLIExplainCheck{line: at_line, category: kept.category.copy(), kind: kept.kind.copy(), function: ir_name(compiled.program, f.name), inlined_from: inlined_from, count: 1})
+            by_line[at_line].push(ExplainCheck{line: at_line, category: kept.category.copy(), kind: kept.kind.copy(), function: shared3.name2(compiled.program, f.name), inlined_from: inlined_from, count: 1})
         }
     }
     by_line
@@ -141,13 +78,13 @@ jet_cli_explain_checks_sites: fn(compiled: IRX64Result, file: String, line: Int,
 
 // Whether IR source file `source` (a path from the package root) is the
 // file `file` the command line names.
-jet_cli_explain_checks_same_file: fn(source: String, file: String) -> Bool {
+same_file: fn(source: String, file: String) -> Bool {
     start: if file.starts_with("./") { 2 } else { 0 }
     named: file.slice(start..<file.len())
     source != "" && (source == named || source.ends_with("/{named}") || named.ends_with("/{source}"))
 }
 
-jet_cli_explain_checks_text: fn(file: String, line: Int, opt: String, sites: [[JetCLIExplainCheck]]) -> String {
+text5: fn(file: String, line: Int, opt: String, sites: [[ExplainCheck]]) -> String {
     place: if line > 0 { "{file}:{line}" } else { "{file}" }
     ^checks: 0
     ^copies: 0
@@ -169,35 +106,98 @@ jet_cli_explain_checks_text: fn(file: String, line: Int, opt: String, sites: [[J
         return "No run-time check, copy or allocation is kept in `{place}` at {opt}\n"
     }
     lines.push("")
-    lines.push("{jet_cli_explain_checks_noun(checks, "run-time check", "run-time checks")}, {jet_cli_explain_checks_noun(copies, "copy", "copies")} and {jet_cli_explain_checks_noun(allocations, "allocation", "allocations")} kept in `{place}` at {opt}")
+    lines.push("{noun2(checks, "run-time check", "run-time checks")}, {noun2(copies, "copy", "copies")} and {noun2(allocations, "allocation", "allocations")} kept in `{place}` at {opt}")
     "{lines.join("\n")}\n"
 }
 
-jet_cli_explain_checks_noun: fn(count: Int, one: String, many: String) -> String {
+noun2: fn(count: Int, one: String, many: String) -> String {
     if count == 1 { "1 {one}" } else { "{count} {many}" }
 }
 
-jet_cli_explain_checks_json: fn(file: String, line: Int, opt: String, sites: [[JetCLIExplainCheck]]) -> String {
-    ^values: [JetCLIStatusValue]{}
+json5: fn(file: String, line: Int, opt: String, sites: [[ExplainCheck]]) -> String {
+    ^values: [status.Value2]{}
     loop at_line in sites {
         loop item in at_line {
             values.push(
-                jet_cli_status_object([JetCLIStatusField]{
-                    jet_cli_status_field("line", jet_cli_status_int(item.line)),
-                    jet_cli_status_field("category", jet_cli_status_text(item.category)),
-                    jet_cli_status_field("kind", jet_cli_status_text(item.kind)),
-                    jet_cli_status_field("function", jet_cli_status_text(item.function)),
-                    jet_cli_status_field("inlined_from", if item.inlined_from != "" { jet_cli_status_text(item.inlined_from) } else { JetCLIStatusValue.Null }),
-                    jet_cli_status_field("count", jet_cli_status_int(item.count)),
+                status.object3([status.Field2]{
+                    status.field4("line", status.int2(item.line)),
+                    status.field4("category", status.text10(item.category)),
+                    status.field4("kind", status.text10(item.kind)),
+                    status.field4("function", status.text10(item.function)),
+                    status.field4("inlined_from", if item.inlined_from != "" { status.text10(item.inlined_from) } else { status.Value2.Null }),
+                    status.field4("count", status.int2(item.count)),
                 }),
             )
         }
     }
-    fields: [JetCLIStatusField]{
-        jet_cli_status_field("file", jet_cli_status_text(file)),
-        jet_cli_status_field("line", if line > 0 { jet_cli_status_int(line) } else { JetCLIStatusValue.Null }),
-        jet_cli_status_field("opt", jet_cli_status_text(opt)),
-        jet_cli_status_field("sites", jet_cli_status_array(values)),
+    fields: [status.Field2]{
+        status.field4("file", status.text10(file)),
+        status.field4("line", if line > 0 { status.int2(line) } else { status.Value2.Null }),
+        status.field4("opt", status.text10(opt)),
+        status.field4("sites", status.array3(values)),
     }
-    "{jet_cli_status_render("explain.checks", true, fields)}\n"
+    "{status.render10("explain.checks", true, fields)}\n"
+}
+
+shared5: module {
+// The file and line the command line names, then the same compile `jet emit
+// --asm` runs, under the same build flags.
+explain_checks2: fn(jet_argv: [String], args: [String], color: Bool, json: Bool, threads: Int?) -[FS, Env]> Plan4 {
+    fix: "run `{USAGE2}`"
+    if args.len() != 3 {
+        message: if args.len() < 3 { "`jet explain checks` needs the file to explain" } else { "`jet explain checks` explains one file or line" }
+        return fail2("E2104", message, why3("E2104"), fix, color, verbs.EXIT_USAGE2)
+    }
+    ^file: "{args[2]}"
+    ^line: 0
+    colon: effects_line_colon(file)
+    if colon >= 0 {
+        written_line: file.slice((colon + 1)..<file.len())
+        line = Int.parse(written_line) !! return fail2("E2104", "`:{written_line}` is not a line number", why3("E2104"), "write the line as a whole number", color, verbs.EXIT_USAGE2)
+        file = file.slice(0..<colon)
+    }
+    if !cli_files.is_file(file) && cli_files.is_file("{file}.jet") {
+        file = "{file}.jet"
+    }
+    source: cli_files.read(file) !! return fail2("E2105", "can't find the file `{file}`", why3("E2105"), "check the spelling, or run jet from the folder that contains it", color, verbs.EXIT_USER_ERROR2)
+    if line > 0 {
+        lines: effects_line_count(source)
+        if line > lines {
+            return fail2("E2104", "line {line} is past the end of `{file}`, which has {lines} lines", why3("E2104"), "name a line from 1 to {lines}", color, verbs.EXIT_USAGE2)
+        }
+    }
+    if build_options2(jet_argv, "build", file, source, color, false) == {
+        .Refused(refusal) -> refusal
+        .Selected(options, _) -> Plan4.Emit{
+            request: EmitRequest{
+                file: file,
+                source: source,
+                color: color,
+                json: json,
+                tier: "checks",
+                function: None,
+                options: options,
+                threads: threads.copy(),
+                invocation: None,
+                out_file: None,
+                line: line,
+            },
+        }
+    }
+}
+
+// The listing of `request.file` (or its `request.line`) from the optimized
+// pre-link program of the checked snapshot.
+result3: fn(request: EmitRequest, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs?, snapshot: shared4.AuthorizedSourceSnapshot) -> verbs.VerbOutput {
+    built: emit_compiled(request, "explain checks", result, ^^inputs, snapshot)
+    if built.move() == {
+        .Stopped(output) -> output
+        .Compiled(compiled, stderr, _) -> {
+            sites: sites2(compiled, request.file, request.line, effects_line_count(request.source))
+            opt: build_options.options_value(request.options, "optimize")
+            rendered: if request.json { json5(request.file, request.line, opt, sites) } else { text5(request.file, request.line, opt, sites) }
+            verbs.VerbOutput{stdout: rendered, stderr: stderr, exit_code: verbs.EXIT_OK2}
+        }
+    }
+}
 }

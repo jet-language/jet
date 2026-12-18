@@ -4,7 +4,7 @@
 // Unicode normalization is never implicit: NFC and NFD spellings that differ in
 // bytes are distinct names.
 
-PATH_LAW_RESERVED_NAMES: #run { [String]{
+RESERVED_NAMES: #run { [String]{
     "CON",
     "PRN",
     "AUX",
@@ -31,7 +31,7 @@ PATH_LAW_RESERVED_NAMES: #run { [String]{
 
 // Path-law failure (E1299) with a stable code the CLI and tests match on.
 #Error
-PathLawError: struct {
+LawError: struct {
     code: String,
     path: String,
     detail: String,
@@ -52,28 +52,28 @@ PathLawError: struct {
 // Reject one path component under the native ingest law; Nix admission
 // (`allow_nix_store_symlinks`) accepts exactly Nix's own component law: any
 // byte except `/` and NUL, not `.`/`..`.
-pkg_validate_path_component: fn(name: [U8], *, allow_nix_store_symlinks: Bool{false}) PathLawError! {
+pkg_validate_path_component: fn(name: [U8], *, allow_nix_store_symlinks: Bool{false}) LawError! {
     if name.len() == 0 {
-        return Err(PathLawError{code: "empty", path: "", detail: "empty path component"})
+        return Err(LawError{code: "empty", path: "", detail: "empty path component"})
     }
     if name.contains(U8{0}) {
-        return Err(PathLawError{code: "nul", path: pkg_lossy_text(name), detail: "NUL byte in path component"})
+        return Err(LawError{code: "nul", path: pkg_lossy_text(name), detail: "NUL byte in path component"})
     }
     if name == ".".bytes() || name == "..".bytes() {
-        return Err(PathLawError{code: "dot", path: pkg_lossy_text(name), detail: "`.` and `..` are not store path components"})
+        return Err(LawError{code: "dot", path: pkg_lossy_text(name), detail: "`.` and `..` are not store path components"})
     }
     if allow_nix_store_symlinks {
         return
     }
     if name.contains(U8{92}) {
-        return Err(PathLawError{code: "backslash", path: pkg_lossy_text(name), detail: "backslash is not a portable path component outside Nix admission"})
+        return Err(LawError{code: "backslash", path: pkg_lossy_text(name), detail: "backslash is not a portable path component outside Nix admission"})
     }
     last: Int{name[name.len() - 1]}
     if last == 46 || last == 32 {
-        return Err(PathLawError{code: "trailing-alias", path: pkg_lossy_text(name), detail: "trailing `.` or space is a Windows alias and is rejected"})
+        return Err(LawError{code: "trailing-alias", path: pkg_lossy_text(name), detail: "trailing `.` or space is a Windows alias and is rejected"})
     }
     if pkg_path_law_is_windows_reserved(name) {
-        return Err(PathLawError{code: "reserved", path: pkg_lossy_text(name), detail: "Windows reserved device name"})
+        return Err(LawError{code: "reserved", path: pkg_lossy_text(name), detail: "Windows reserved device name"})
     }
 }
 
@@ -81,9 +81,9 @@ pkg_validate_path_component: fn(name: [U8], *, allow_nix_store_symlinks: Bool{fa
 // unless `allow_nix_store_symlinks`; the empty path is the output root
 // itself. An interior `.` is skipped while a leading `.` and every `..` are
 // rejected.
-pkg_validate_rel_path: fn(rel: String, *, allow_nix_store_symlinks: Bool{false}) PathLawError! {
+pkg_validate_rel_path: fn(rel: String, *, allow_nix_store_symlinks: Bool{false}) LawError! {
     if rel.starts_with("/") {
-        return Err(PathLawError{code: "absolute", path: rel.copy(), detail: "store paths must be relative"})
+        return Err(LawError{code: "absolute", path: rel.copy(), detail: "store paths must be relative"})
     }
     parts: rel.split("/").to_list()
     loop index in 0..<parts.len() {
@@ -92,11 +92,11 @@ pkg_validate_rel_path: fn(rel: String, *, allow_nix_store_symlinks: Bool{false})
             "" -> skip
             "." -> {
                 if index == 0 {
-                    return Err(PathLawError{code: "dot", path: rel.copy(), detail: "`.` and `..` are not store path components"})
+                    return Err(LawError{code: "dot", path: rel.copy(), detail: "`.` and `..` are not store path components"})
                 }
                 skip
             }
-            ".." -> return Err(PathLawError{code: "dot", path: rel.copy(), detail: "`.` and `..` are not store path components"})
+            ".." -> return Err(LawError{code: "dot", path: rel.copy(), detail: "`.` and `..` are not store path components"})
             else -> {}
         }
         pkg_validate_path_component(part.bytes(), allow_nix_store_symlinks: allow_nix_store_symlinks)!
@@ -104,14 +104,14 @@ pkg_validate_rel_path: fn(rel: String, *, allow_nix_store_symlinks: Bool{false})
 }
 
 // Reject case-fold collisions among sibling directory entry names.
-pkg_reject_casefold_collisions: fn(names: [[U8]]) PathLawError! {
+pkg_reject_casefold_collisions: fn(names: [[U8]]) LawError! {
     ^folded: [String:[U8]]{}
     loop name in names {
         key: pkg_hex_bytes(pkg_ascii_fold(name))
         if folded.get(key) == {
             .Val(prior) -> {
                 if prior != name {
-                    return Err(PathLawError{code: "case-fold", path: pkg_lossy_text(name), detail: "collides with `{pkg_lossy_text(prior)}` under ASCII case-folding"})
+                    return Err(LawError{code: "case-fold", path: pkg_lossy_text(name), detail: "collides with `{pkg_lossy_text(prior)}` under ASCII case-folding"})
                 }
             }
             .None -> folded[key] = name.copy()
@@ -142,7 +142,7 @@ pkg_path_law_is_windows_reserved: fn(name: [U8]) -> Bool {
         upper.push(if code >= 97 && code <= 122 { U8{code - 32} } else { name[index] })
     }
     text: String.from_bytes(upper) !! return false
-    PATH_LAW_RESERVED_NAMES.contains(text)
+    RESERVED_NAMES.contains(text)
 }
 
 // `String::from_utf8_lossy`: each invalid byte becomes U+FFFD.

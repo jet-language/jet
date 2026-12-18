@@ -1,76 +1,81 @@
+use {
+    alloc
+    text_mod: text
+}
+
 // Native Authority is one owning List24 of byte-sorted unique rights, each a
 // String value (RT_TEXT_VALUE_BYTES apart). Producers and glue share this
 // layout.
 //
 // The sort orders `count` 8-byte addresses of texts at `data_value`.
-authority_sift: fn(data_value: I64, start: I64, count: I64) {
+sift: fn(data_value: I64, start: I64, count: I64) {
     ^root: start
     loop root < (count /% I64{2}) {
         ^child: root * I64{2} + I64{1}
-        if (child + I64{1} < count && jet_rt_string_compare(rt_text_word(wrapping(data_value + child * I64{8})), rt_text_word(wrapping(data_value + (child + I64{1}) * I64{8}))) < I64{0}) {
+        if (child + I64{1} < count && text_mod.jet_rt_string_compare(shared3.rt_text_word(wrapping(data_value + child * I64{8})), shared3.rt_text_word(wrapping(data_value + (child + I64{1}) * I64{8}))) < I64{0}) {
             child += I64{1}
         }
-        if (jet_rt_string_compare(rt_text_word(wrapping(data_value + root * I64{8})), rt_text_word(wrapping(data_value + child * I64{8}))) >= I64{0}) {
+        if (text_mod.jet_rt_string_compare(shared3.rt_text_word(wrapping(data_value + root * I64{8})), shared3.rt_text_word(wrapping(data_value + child * I64{8}))) >= I64{0}) {
             return
         }
-        coll_i64_swap(data_value, root, child)
+        shared3.coll_i64_swap(data_value, root, child)
         root = child
     }
 }
 
-authority_sort: fn(data_value: I64, count: I64) {
+sort2: fn(data_value: I64, count: I64) {
     ^root: count /% I64{2}
     loop root > (I64{0}) {
         root -= I64{1}
-        authority_sift(data_value, root, count)
+        sift(data_value, root, count)
     }
     ^end: count
     loop end > (I64{1}) {
         end -= I64{1}
-        coll_i64_swap(data_value, I64{0}, end)
-        authority_sift(data_value, I64{0}, end)
+        shared3.coll_i64_swap(data_value, I64{0}, end)
+        sift(data_value, I64{0}, end)
     }
 }
 
 // The address of right `at`'s String value.
-authority_right: fn(value: I64, at: I64) -> I64 {
-    wrapping(rt_text_word(wrapping(value + DATA_SEQUENCE_DATA)) + at * RT_TEXT_VALUE_BYTES)
+right2: fn(value: I64, at: I64) -> I64 {
+    wrapping(shared3.rt_text_word(wrapping(value + shared3.DATA_SEQUENCE_DATA)) + at * shared3.RT_TEXT_VALUE_BYTES)
 }
 
 // The rights' column holds String values.
 #Export(c) jet_authority_from_rights: fn(slots: I64, count: I64) -> I64 {
     // Match list_in: a null pointer or nonpositive length denotes an empty list.
     length: if (slots == I64{0} || count <= I64{0}) { I64{0} } else { count }
-    result: data_sequence_new(length, RT_TEXT_VALUE_BYTES)
+    result: shared3.data_sequence_new(length, shared3.RT_TEXT_VALUE_BYTES)
     if (length == I64{0}) { return result }
     // Sort borrowed addresses, then clone only the unique rights.
-    order: jet_rt_alloc(length * I64{8}, I64{8})
+    order: alloc.jet_rt_alloc(length * I64{8}, I64{8})
     ^at: I64{0}
     loop at < length {
-        rt_text_store(wrapping(order + at * I64{8}), wrapping(slots + at * RT_TEXT_VALUE_BYTES))
+        shared3.rt_text_store(wrapping(order + at * I64{8}), wrapping(slots + at * shared3.RT_TEXT_VALUE_BYTES))
         at += I64{1}
     }
-    authority_sort(order, length)
+    sort2(order, length)
     at = I64{0}
     ^unique: I64{0}
     ^previous: I64{0}
     loop at < length {
-        right: rt_text_word(wrapping(order + at * I64{8}))
-        if (at == I64{0} || !jet_rt_string_eq(previous, right)) {
-            jet_rt_string_clone_into(authority_right(result, unique), right)
+        right: shared3.rt_text_word(wrapping(order + at * I64{8}))
+        if (at == I64{0} || !text_mod.jet_rt_string_eq(previous, right)) {
+            text_mod.jet_rt_string_clone_into(right2(result, unique), right)
             unique += I64{1}
         }
         previous = right
         at += I64{1}
     }
-    jet_rt_free(order, length * I64{8}, I64{8})
-    rt_text_store(wrapping(result + DATA_SEQUENCE_LENGTH), unique)
+    alloc.jet_rt_free(order, length * I64{8}, I64{8})
+    shared3.rt_text_store(wrapping(result + shared3.DATA_SEQUENCE_LENGTH), unique)
     result
 }
 
 #Export(c) jet_rt_handle_clone_jet_authority: fn(value: I64) -> I64 {
-    result: jet_rt_alloc(DATA_SEQUENCE_BYTES, I64{8})
-    data_text_list_copy_into(value, result)
+    result: alloc.jet_rt_alloc(shared3.DATA_SEQUENCE_BYTES, I64{8})
+    shared3.data_text_list_copy_into(value, result)
     result
 }
 
@@ -78,16 +83,16 @@ authority_right: fn(value: I64, at: I64) -> I64 {
     if (value == I64{0}) {
         return
     }
-    coll_text_list_drop(value)
-    jet_rt_free(value, DATA_SEQUENCE_BYTES, I64{8})
+    shared3.coll_text_list_drop(value)
+    alloc.jet_rt_free(value, shared3.DATA_SEQUENCE_BYTES, I64{8})
 }
 
 #Export(c) jet_rt_handle_eq_jet_authority: fn(left: I64, right: I64) -> Bool {
-    length: rt_text_word(wrapping(left + DATA_SEQUENCE_LENGTH))
-    if (length != rt_text_word(wrapping(right + DATA_SEQUENCE_LENGTH))) { return false }
+    length: shared3.rt_text_word(wrapping(left + shared3.DATA_SEQUENCE_LENGTH))
+    if (length != shared3.rt_text_word(wrapping(right + shared3.DATA_SEQUENCE_LENGTH))) { return false }
     ^at: I64{0}
     loop at < length {
-        if (!jet_rt_string_eq(authority_right(left, at), authority_right(right, at))) {
+        if (!text_mod.jet_rt_string_eq(right2(left, at), right2(right, at))) {
             return false
         }
         at += I64{1}
@@ -95,27 +100,13 @@ authority_right: fn(value: I64, at: I64) -> I64 {
     true
 }
 
-// The one covers rule (spec.md "Effect scopes"), which the compiler's checks
-// ask too (jet_foundation EffectScope.jet): a right covers itself and every
-// any leaf below it, a bare right covers every scoped instance of itself and
-// leaves, and a scoped right (`FS.Read("repo")`) covers only scoped rights
-// its scope's law admits. Paths cover by whole components after
-// normalization, hosts by ASCII-case-insensitive equality without a trailing
-// `.`, and every other scope by equality.
-//
-// The byte offset of the `("` that opens `right`'s scope argument, or -1
-// when `right` is bare.
-authority_scope_open: fn(right: I64) -> I64 {
-    authority_scope_open_bytes(rt_text_data(right), rt_text_len(right))
-}
-
-authority_scope_open_bytes: fn(data_value: I64, length: I64) -> I64 {
-    if (length < I64{4} || rt_text_byte(wrapping(wrapping(data_value + length) - I64{1})) != I64{41} || rt_text_byte(wrapping(wrapping(data_value + length) - I64{2})) != I64{34}) {
+scope_open_bytes: fn(data_value: I64, length: I64) -> I64 {
+    if (length < I64{4} || shared3.rt_text_byte(wrapping(wrapping(data_value + length) - I64{1})) != I64{41} || shared3.rt_text_byte(wrapping(wrapping(data_value + length) - I64{2})) != I64{34}) {
         return I64{-1}
     }
     ^at: I64{0}
     loop at + (I64{4}) <= length {
-        if (rt_text_byte(wrapping(data_value + at)) == I64{40} && rt_text_byte(wrapping(wrapping(data_value + at) + I64{1})) == I64{34}) {
+        if (shared3.rt_text_byte(wrapping(data_value + at)) == I64{40} && shared3.rt_text_byte(wrapping(wrapping(data_value + at) + I64{1})) == I64{34}) {
             return at
         }
         at += I64{1}
@@ -125,104 +116,64 @@ authority_scope_open_bytes: fn(data_value: I64, length: I64) -> I64 {
 
 // Whether the bare right `held[0..held_len]` covers `need[0..need_len]`:
 // itself, and every leaf below it.
-authority_base_covers: fn(held: I64, held_len: I64, need: I64, need_len: I64) -> Bool {
-    if (held_len > need_len || !rt_text_equal_bytes(held, need, held_len)) { return false }
-    held_len == need_len || rt_text_byte(wrapping(need + held_len)) == I64{46}
+base_covers: fn(held: I64, held_len: I64, need: I64, need_len: I64) -> Bool {
+    if (held_len > need_len || !shared3.rt_text_equal_bytes(held, need, held_len)) { return false }
+    held_len == need_len || shared3.rt_text_byte(wrapping(need + held_len)) == I64{46}
 }
 
 // The scope law of a right's root: 1 for the paths of `FS`, 2 for the hosts
 // of `Net`, 0 for every other root, whose scopes cover by equality.
-authority_scope_kind: fn(base: I64, length: I64) -> I64 {
+scope_kind: fn(base: I64, length: I64) -> I64 {
     ^root: I64{0}
-    loop root < length && rt_text_byte(wrapping(base + root)) != (I64{46}) { root += I64{1} }
-    if (root == I64{2} && rt_text_byte(base) == I64{70} && rt_text_byte(wrapping(base + I64{1})) == I64{83}) {
+    loop root < length && shared3.rt_text_byte(wrapping(base + root)) != (I64{46}) { root += I64{1} }
+    if (root == I64{2} && shared3.rt_text_byte(base) == I64{70} && shared3.rt_text_byte(wrapping(base + I64{1})) == I64{83}) {
         return I64{1}
     }
-    if (root == I64{3} && rt_text_byte(base) == I64{78} && rt_text_byte(wrapping(base + I64{1})) == I64{101} && rt_text_byte(wrapping(base + I64{2})) == I64{116}) {
+    if (root == I64{3} && shared3.rt_text_byte(base) == I64{78} && shared3.rt_text_byte(wrapping(base + I64{1})) == I64{101} && shared3.rt_text_byte(wrapping(base + I64{2})) == I64{116}) {
         return I64{2}
     }
     I64{0}
 }
 
-// `path[0..length]` normalized into `out` (capacity `length + 1`), returning
-// the bytes written: `.` and empty components go, and `..` takes back the
-// component before it. An absolute path keeps its leading `/`, and a `..`
-// above it stays at the root; a `..` above a relative start is kept.
-authority_path_normal: fn(path: I64, length: I64, out: I64) -> I64 {
-    rooted: length > I64{0} && rt_text_byte(path) == I64{47}
-    floor: if rooted { I64{1} } else { I64{0} }
-    if rooted { rt_text_put(out, I64{47}) }
-    ^used: floor
-    ^at: I64{0}
-    loop at < length {
-        start: at
-        loop at < length && rt_text_byte(wrapping(path + at)) != (I64{47}) { at += I64{1} }
-        size: at - start
-        at += I64{1}
-        if (size == I64{0} || (size == I64{1} && rt_text_byte(wrapping(path + start)) == I64{46})) {
-            skip
-        }
-        if (size == I64{2} && rt_text_byte(wrapping(path + start)) == I64{46} && rt_text_byte(wrapping(wrapping(path + start) + I64{1})) == I64{46}) {
-            ^last: used
-            loop last > floor && rt_text_byte(wrapping(wrapping(out + last) - I64{1})) != (I64{47}) {
-                last -= I64{1}
-            }
-            parent_is_up: used - last == I64{2} && rt_text_byte(wrapping(out + last)) == I64{46} && rt_text_byte(wrapping(wrapping(out + last) + I64{1})) == I64{46}
-            if (used > floor && !parent_is_up) {
-                used = if last > floor { last - I64{1} } else { floor }
-                skip
-            }
-            if rooted { skip }
-        }
-        if used > floor {
-            rt_text_put(wrapping(out + used), I64{47})
-            used += I64{1}
-        }
-        coll_copy(wrapping(path + start), wrapping(out + used), size)
-        used += size
-    }
-    used
-}
-
 // The path law: `held` covers `need` when its normalized components are a
 // prefix of the need's and the need does not climb past them with a kept
 // `..` (`..` never covers `../..`, nor `.` covers `../a`).
-authority_path_covers: fn(held: I64, held_len: I64, need: I64, need_len: I64) -> Bool {
-    held_out: jet_rt_alloc(held_len + I64{1}, I64{1})
-    need_out: jet_rt_alloc(need_len + I64{1}, I64{1})
-    h: authority_path_normal(held, held_len, held_out)
-    n: authority_path_normal(need, need_len, need_out)
-    prefix: h == I64{0} || (h <= n && rt_text_equal_bytes(held_out, need_out, h) && (h == n || rt_text_byte(wrapping(need_out + h)) == I64{47} || (h == I64{1} && rt_text_byte(held_out) == I64{47})))
+path_covers: fn(held: I64, held_len: I64, need: I64, need_len: I64) -> Bool {
+    held_out: alloc.jet_rt_alloc(held_len + I64{1}, I64{1})
+    need_out: alloc.jet_rt_alloc(need_len + I64{1}, I64{1})
+    h: shared3.path_normal(held, held_len, held_out)
+    n: shared3.path_normal(need, need_len, need_out)
+    prefix: h == I64{0} || (h <= n && shared3.rt_text_equal_bytes(held_out, need_out, h) && (h == n || shared3.rt_text_byte(wrapping(need_out + h)) == I64{47} || (h == I64{1} && shared3.rt_text_byte(held_out) == I64{47})))
     // Only a relative need keeps a `..`, and only at its start or right
     // after a prefix made of `..` alone.
     rest: if (h == I64{0}) { I64{0} } else { h + I64{1} }
-    climbs: rest + I64{2} <= n && rt_text_byte(need_out) != I64{47} && rt_text_byte(wrapping(need_out + rest)) == I64{46} && rt_text_byte(wrapping(wrapping(need_out + rest) + I64{1})) == I64{46} && (rest + I64{2} == n || rt_text_byte(wrapping(wrapping(need_out + rest) + I64{2})) == I64{47})
-    jet_rt_free(held_out, held_len + I64{1}, I64{1})
-    jet_rt_free(need_out, need_len + I64{1}, I64{1})
+    climbs: rest + I64{2} <= n && shared3.rt_text_byte(need_out) != I64{47} && shared3.rt_text_byte(wrapping(need_out + rest)) == I64{46} && shared3.rt_text_byte(wrapping(wrapping(need_out + rest) + I64{1})) == I64{46} && (rest + I64{2} == n || shared3.rt_text_byte(wrapping(wrapping(need_out + rest) + I64{2})) == I64{47})
+    alloc.jet_rt_free(held_out, held_len + I64{1}, I64{1})
+    alloc.jet_rt_free(need_out, need_len + I64{1}, I64{1})
     prefix && !climbs
 }
 
 // A host's length without the one trailing `.` of a fully qualified name.
-authority_host_len: fn(host: I64, length: I64) -> I64 {
-    if (length > I64{0} && rt_text_byte(wrapping(wrapping(host + length) - I64{1})) == I64{46}) {
+host_len: fn(host: I64, length: I64) -> I64 {
+    if (length > I64{0} && shared3.rt_text_byte(wrapping(wrapping(host + length) - I64{1})) == I64{46}) {
         return length - I64{1}
     }
     length
 }
 
 // The ASCII lower case of one byte.
-authority_lower: fn(byte: I64) -> I64 {
+lower2: fn(byte: I64) -> I64 {
     if (byte >= I64{65} && byte <= I64{90}) { return byte + I64{32} }
     byte
 }
 
 // The host law: equality after ASCII lower-casing.
-authority_host_covers: fn(held: I64, held_len: I64, need: I64, need_len: I64) -> Bool {
-    h: authority_host_len(held, held_len)
-    if (h != authority_host_len(need, need_len)) { return false }
+host_covers: fn(held: I64, held_len: I64, need: I64, need_len: I64) -> Bool {
+    h: host_len(held, held_len)
+    if (h != host_len(need, need_len)) { return false }
     ^at: I64{0}
     loop at < h {
-        if (authority_lower(rt_text_byte(wrapping(held + at))) != authority_lower(rt_text_byte(wrapping(need + at)))) {
+        if (lower2(shared3.rt_text_byte(wrapping(held + at))) != lower2(shared3.rt_text_byte(wrapping(need + at)))) {
             return false
         }
         at += I64{1}
@@ -230,93 +181,89 @@ authority_host_covers: fn(held: I64, held_len: I64, need: I64, need_len: I64) ->
     true
 }
 
-authority_covers: fn(held: I64, requested: I64) -> Bool {
-    authority_covers_bytes(rt_text_data(held), rt_text_len(held), rt_text_data(requested), rt_text_len(requested))
-}
-
 // The covers rule over `held[0..length]` and `requested[0..other]`.
-authority_covers_bytes: fn(held: I64, length: I64, requested: I64, other: I64) -> Bool {
-    if (length == other && rt_text_equal_bytes(held, requested, length)) { return true }
-    held_open: authority_scope_open_bytes(held, length)
-    need_open: authority_scope_open_bytes(requested, other)
+covers_bytes: fn(held: I64, length: I64, requested: I64, other: I64) -> Bool {
+    if (length == other && shared3.rt_text_equal_bytes(held, requested, length)) { return true }
+    held_open: scope_open_bytes(held, length)
+    need_open: scope_open_bytes(requested, other)
     held_base: if (held_open < I64{0}) { length } else { held_open }
     need_base: if (need_open < I64{0}) { other } else { need_open }
-    if !authority_base_covers(held, held_base, requested, need_base) { return false }
+    if !base_covers(held, held_base, requested, need_base) { return false }
     if (held_open < I64{0}) { return true }
     if (need_open < I64{0}) { return false }
     held_scope: wrapping(wrapping(held + held_open) + I64{2})
     held_scope_len: length - held_open - I64{4}
     need_scope: wrapping(wrapping(requested + need_open) + I64{2})
     need_scope_len: other - need_open - I64{4}
-    kind: authority_scope_kind(held, held_base)
+    kind: scope_kind(held, held_base)
     if (kind == I64{1}) {
-        return authority_path_covers(held_scope, held_scope_len, need_scope, need_scope_len)
+        return path_covers(held_scope, held_scope_len, need_scope, need_scope_len)
     }
     if (kind == I64{2}) {
-        return authority_host_covers(held_scope, held_scope_len, need_scope, need_scope_len)
+        return host_covers(held_scope, held_scope_len, need_scope, need_scope_len)
     }
-    held_scope_len == need_scope_len && rt_text_equal_bytes(held_scope, need_scope, held_scope_len)
+    held_scope_len == need_scope_len && shared3.rt_text_equal_bytes(held_scope, need_scope, held_scope_len)
 }
 
 // The one covers rule as the jet.runtime.authority binding `covers`
 // (Public/Authority.jet), which the compiler's checks call (jet_foundation
 // Policy/EffectScope.jet): whether the right `held` covers the right `need`.
 #Export(c) jet_authority_right_covers: fn(held: I64, need: I64) -> Bool {
-    authority_covers(held, need)
+    shared3.covers2(held, need)
 }
 
 // A `with` that asks for a right none of the held rights covers: the
 // registered E0712 stop at the asking line (Trap.jet trap_located_stop), exit
 // 70, whose message is the row's `what`.
-authority_narrow_failure: fn(requested: I64) -> I64 {
-    length: rt_text_len(requested)
-    if (length > I64{9223372036854775807} - I64{40}) { rt_seq_capacity_overflow_stop() }
-    message: rt_text_builder_with_capacity(length + I64{40})
-    jet_rt_string_builder_push(message, rt_static_text("No held authority covers `"))
-    rt_text_append(message, rt_text_data(requested), length)
-    jet_rt_string_builder_push(message, rt_static_text("`"))
-    trap_located_stop(rt_static_text("E0712"), message)
-    jet_rt_string_drop(message)
+narrow_failure: fn(requested: I64) -> I64 {
+    length: shared3.rt_text_len(requested)
+    if (length > I64{9223372036854775807} - I64{40}) { shared3.rt_seq_capacity_overflow_stop() }
+    message: shared3.rt_text_builder_with_capacity(length + I64{40})
+    text_mod.jet_rt_string_builder_push(message, shared3.rt_static_text("No held authority covers `"))
+    shared3.rt_text_append(message, shared3.rt_text_data(requested), length)
+    text_mod.jet_rt_string_builder_push(message, shared3.rt_static_text("`"))
+    shared3.located_stop(shared3.rt_static_text("E0712"), message)
+    text_mod.jet_rt_string_drop(message)
     I64{0}  // the stopped handle when a task body published the stop
 }
 
 #Export(c) jet_authority_with: fn(value: I64, requested: I64) -> I64 {
-    length: rt_text_word(wrapping(value + DATA_SEQUENCE_LENGTH))
+    length: shared3.rt_text_word(wrapping(value + shared3.DATA_SEQUENCE_LENGTH))
     ^at: I64{0}
     loop at < length {
-        if (authority_covers(authority_right(value, at), requested)) {
-            result: data_sequence_new(I64{1}, RT_TEXT_VALUE_BYTES)
-            jet_rt_string_clone_into(authority_right(result, I64{0}), requested)
-            rt_text_store(wrapping(result + DATA_SEQUENCE_LENGTH), I64{1})
+        if (shared3.covers2(right2(value, at), requested)) {
+            result: shared3.data_sequence_new(I64{1}, shared3.RT_TEXT_VALUE_BYTES)
+            text_mod.jet_rt_string_clone_into(right2(result, I64{0}), requested)
+            shared3.rt_text_store(wrapping(result + shared3.DATA_SEQUENCE_LENGTH), I64{1})
             return result
         }
         at += I64{1}
     }
-    authority_narrow_failure(requested)
+    narrow_failure(requested)
 }
 
 #Export(c) jet_authority_without: fn(value: I64, requested: I64) -> I64 {
-    length: rt_text_word(wrapping(value + DATA_SEQUENCE_LENGTH))
+    length: shared3.rt_text_word(wrapping(value + shared3.DATA_SEQUENCE_LENGTH))
     ^at: I64{0}
     ^kept: I64{0}
     loop at < length {
-        if (!authority_covers(requested, authority_right(value, at))) {
+        if (!shared3.covers2(requested, right2(value, at))) {
             kept += I64{1}
         }
         at += I64{1}
     }
-    result: data_sequence_new(kept, RT_TEXT_VALUE_BYTES)
+    result: shared3.data_sequence_new(kept, shared3.RT_TEXT_VALUE_BYTES)
     at = I64{0}
     kept = I64{0}
     loop at < length {
-        right: authority_right(value, at)
-        if (!authority_covers(requested, right)) {
-            jet_rt_string_clone_into(authority_right(result, kept), right)
+        right: right2(value, at)
+        if (!shared3.covers2(requested, right)) {
+            text_mod.jet_rt_string_clone_into(right2(result, kept), right)
             kept += I64{1}
         }
         at += I64{1}
     }
-    rt_text_store(wrapping(result + DATA_SEQUENCE_LENGTH), kept)
+    shared3.rt_text_store(wrapping(result + shared3.DATA_SEQUENCE_LENGTH), kept)
     result
 }
 
@@ -324,18 +271,18 @@ authority_narrow_failure: fn(requested: I64) -> I64 {
 // trailing LF, as the String value at `out`. A process policy and the checked
 // plugin boundary both send this text.
 #Export(c) jet_authority_to_wire_into: fn(out: I64, value: I64) {
-    jet_rt_string_builder_finish_into(out, rt_authority_to_wire(value))
+    text_mod.jet_rt_string_builder_finish_into(out, rt_authority_to_wire(value))
 }
 
 // jet_authority_to_wire_into's text as a fresh handle.
 rt_authority_to_wire: fn(value: I64) -> I64 {
-    result: jet_rt_string_builder_new()
-    length: rt_text_word(wrapping(value + DATA_SEQUENCE_LENGTH))
+    result: text_mod.jet_rt_string_builder_new()
+    length: shared3.rt_text_word(wrapping(value + shared3.DATA_SEQUENCE_LENGTH))
     ^at: I64{0}
     loop at < length {
-        if at != (I64{0}) { rt_text_push_word(result, I64{10}, I64{1}) }
-        right: authority_right(value, at)
-        rt_text_append(result, rt_text_data(right), rt_text_len(right))
+        if at != (I64{0}) { shared3.rt_text_push_word(result, I64{10}, I64{1}) }
+        right: right2(value, at)
+        shared3.rt_text_append(result, shared3.rt_text_data(right), shared3.rt_text_len(right))
         at += I64{1}
     }
     result
@@ -344,14 +291,14 @@ rt_authority_to_wire: fn(value: I64) -> I64 {
 // The workspace rights are AUTHORITY_PROCESS_GRANTS' workspace rows
 // (ProcessGrants.jet), each an owned copy.
 #Export(c) jet_authority_workspace: fn() -> I64 {
-    result: data_sequence_new(PROCESS_GRANT_WORKSPACE_COUNT, RT_TEXT_VALUE_BYTES)
+    result: shared3.data_sequence_new(shared3.PROCESS_GRANT_WORKSPACE_COUNT, shared3.RT_TEXT_VALUE_BYTES)
     ^at: I64{0}
-    loop at < PROCESS_GRANT_WORKSPACE_COUNT {
-        right: process_grant_workspace(at)
-        rt_text_copy_into(authority_right(result, at), rt_text_data(right), rt_text_len(right))
+    loop at < shared3.PROCESS_GRANT_WORKSPACE_COUNT {
+        right: shared3.process_grant_workspace(at)
+        shared3.rt_text_copy_into(right2(result, at), shared3.rt_text_data(right), shared3.rt_text_len(right))
         at += I64{1}
     }
-    rt_text_store(wrapping(result + DATA_SEQUENCE_LENGTH), PROCESS_GRANT_WORKSPACE_COUNT)
+    shared3.rt_text_store(wrapping(result + shared3.DATA_SEQUENCE_LENGTH), shared3.PROCESS_GRANT_WORKSPACE_COUNT)
     result
 }
 
@@ -400,15 +347,15 @@ priv jet_rt_effect_scope_init: fn() {
     if (effect_scope_roots != I64{0}) {
         return
     }
-    roots: jet_rt_alloc(I64{8}, I64{8})
-    sync_store(roots, I64{0})
+    roots: alloc.jet_rt_alloc(I64{8}, I64{8})
+    shared3.sync_store(roots, I64{0})
     effect_scope_roots = roots
 }
 
-effect_scope_slot: fn() -> I64 { wrapping(context_current() + CONTEXT_EFFECT_SCOPE) }
+effect_scope_slot: fn() -> I64 { wrapping(shared3.current2() + shared3.EFFECT_SCOPE) }
 
 effect_scope_marker: fn(descriptor: I64, length: I64) -> Bool {
-    length > I64{0} && rt_text_byte(descriptor) == I64{64}
+    length > I64{0} && shared3.rt_text_byte(descriptor) == I64{64}
 }
 
 // Enters the frame of static `descriptor[0..length]` under the one in force
@@ -417,21 +364,21 @@ effect_scope_marker: fn(descriptor: I64, length: I64) -> Bool {
 // A frame already in force (a recursive call) enters nothing.
 #Export(c) jet_rt_effect_scope_enter: fn(descriptor: I64, length: I64) -> I64 {
     slot: effect_scope_slot()
-    previous: sync_load(slot)
+    previous: shared3.sync_load(slot)
     if (previous == I64{0} && effect_scope_marker(descriptor, length)) {
-        if (authority_scope_kind(wrapping(descriptor + I64{1}), length - I64{1}) != I64{2} || effect_scope_launch_net() == I64{0}) { return previous }
+        if (scope_kind(wrapping(descriptor + I64{1}), length - I64{1}) != I64{2} || effect_scope_launch_net() == I64{0}) { return previous }
     }
     ^at: previous
     loop at != (I64{0}) {
-        if (sync_load(wrapping(at + I64{8})) == descriptor) { return previous }
-        at = sync_load(at)
+        if (shared3.sync_load(wrapping(at + I64{8})) == descriptor) { return previous }
+        at = shared3.sync_load(at)
     }
-    sync_store(slot, effect_scope_node(previous, descriptor, length))
+    shared3.sync_store(slot, effect_scope_node(previous, descriptor, length))
     previous
 }
 
 #Export(c) jet_rt_effect_scope_leave: fn(previous: I64) {
-    sync_store(effect_scope_slot(), previous)
+    shared3.sync_store(effect_scope_slot(), previous)
 }
 
 // The interned frame of `descriptor` under `parent` (0: none in force). A
@@ -441,35 +388,35 @@ effect_scope_node: fn(parent: I64, descriptor: I64, length: I64) -> I64 {
     list: if (parent == I64{0}) { effect_scope_roots } else { wrapping(parent + I64{24}) }
     ^fresh: I64{0}
     loop {
-        head: sync_load(list)
+        head: shared3.sync_load(list)
         ^node: head
         loop node != (I64{0}) {
-            if (sync_load(wrapping(node + I64{8})) == descriptor) {
-                if (fresh != I64{0}) { jet_rt_free(fresh, EFFECT_SCOPE_NODE_BYTES, I64{8}) }
+            if (shared3.sync_load(wrapping(node + I64{8})) == descriptor) {
+                if (fresh != I64{0}) { alloc.jet_rt_free(fresh, EFFECT_SCOPE_NODE_BYTES, I64{8}) }
                 return node
             }
-            node = sync_load(wrapping(node + I64{32}))
+            node = shared3.sync_load(wrapping(node + I64{32}))
         }
         if (fresh == I64{0}) {
-            fresh = jet_rt_alloc(EFFECT_SCOPE_NODE_BYTES, I64{8})
-            sync_store(fresh, parent)
-            sync_store(wrapping(fresh + I64{8}), descriptor)
-            sync_store(wrapping(fresh + I64{16}), length)
-            sync_store(wrapping(fresh + I64{24}), I64{0})
+            fresh = alloc.jet_rt_alloc(EFFECT_SCOPE_NODE_BYTES, I64{8})
+            shared3.sync_store(fresh, parent)
+            shared3.sync_store(wrapping(fresh + I64{8}), descriptor)
+            shared3.sync_store(wrapping(fresh + I64{16}), length)
+            shared3.sync_store(wrapping(fresh + I64{24}), I64{0})
         }
-        sync_store(wrapping(fresh + I64{32}), head)
-        if (sync_cas(list, head, fresh) == head) { return fresh }
+        shared3.sync_store(wrapping(fresh + I64{32}), head)
+        if (shared3.sync_cas(list, head, fresh) == head) { return fresh }
     }
 }
 
 // The innermost frame when it is the marker of a publisher of root kind
 // `kind` (1 FS, 2 Net; authority_scope_kind), else 0.
 effect_scope_publisher: fn(kind: I64) -> I64 {
-    node: sync_load(effect_scope_slot())
+    node: shared3.sync_load(effect_scope_slot())
     if (node == I64{0}) { return I64{0} }
-    data_value: sync_load(wrapping(node + I64{8}))
-    size: sync_load(wrapping(node + I64{16}))
-    if (!effect_scope_marker(data_value, size) || authority_scope_kind(wrapping(data_value + I64{1}), size - I64{1}) != kind) {
+    data_value: shared3.sync_load(wrapping(node + I64{8}))
+    size: shared3.sync_load(wrapping(node + I64{16}))
+    if (!effect_scope_marker(data_value, size) || scope_kind(wrapping(data_value + I64{1}), size - I64{1}) != kind) {
         return I64{0}
     }
     node
@@ -479,7 +426,7 @@ effect_scope_line_end: fn(data_value: I64, size: I64, at: I64) -> I64 {
     ^end: at
     // Handoff encodes each LF as US. Neither occurs in a scope argument.
     loop end < size {
-        byte: rt_text_byte(wrapping(data_value + end))
+        byte: shared3.rt_text_byte(wrapping(data_value + end))
         if (byte == I64{10} || byte == I64{31}) { break }
         end += I64{1}
     }
@@ -493,31 +440,31 @@ effect_scope_line_end: fn(data_value: I64, size: I64, at: I64) -> I64 {
 // bytes written, or -1 when the path resolves to nothing.
 effect_scope_resolve: fn(path: I64, length: I64, follow: Bool, work: I64, out: I64) -> I64 {
     if (length == I64{0} || length >= I64{4096}) { return I64{-1} }
-    if (follow || rt_text_byte(wrapping(wrapping(path + length) - I64{1})) == I64{47}) {
+    if (follow || shared3.rt_text_byte(wrapping(wrapping(path + length) - I64{1})) == I64{47}) {
         return effect_scope_resolve_prefix(path, length, work, out)
     }
     ^start: length
-    loop start > (I64{0}) && rt_text_byte(wrapping(wrapping(path + start) - I64{1})) != (I64{47}) {
+    loop start > (I64{0}) && shared3.rt_text_byte(wrapping(wrapping(path + start) - I64{1})) != (I64{47}) {
         start -= I64{1}
     }
     size: length - start
     name: wrapping(path + start)
-    dot: size == I64{1} && rt_text_byte(name) == I64{46}
-    up: size == I64{2} && rt_text_byte(name) == I64{46} && rt_text_byte(wrapping(name + I64{1})) == I64{46}
+    dot: size == I64{1} && shared3.rt_text_byte(name) == I64{46}
+    up: size == I64{2} && shared3.rt_text_byte(name) == I64{46} && shared3.rt_text_byte(wrapping(name + I64{1})) == I64{46}
     if (dot || up) { return effect_scope_resolve_prefix(path, length, work, out) }
     ^used: I64{0}
     if (start == I64{0}) {
-        here: rt_static_text(".")
-        used = effect_scope_resolve_prefix(rt_text_data(here), I64{1}, work, out)
+        here: shared3.rt_static_text(".")
+        used = effect_scope_resolve_prefix(shared3.rt_text_data(here), I64{1}, work, out)
     } else {
         used = effect_scope_resolve_prefix(path, if (start == I64{1}) { I64{1} } else { start - I64{1} }, work, out)
     }
     if (used < I64{0}) { return used }
-    if (used != I64{1} || rt_text_byte(out) != I64{47}) {
-        rt_text_put(wrapping(out + used), I64{47})
+    if (used != I64{1} || shared3.rt_text_byte(out) != I64{47}) {
+        shared3.rt_text_put(wrapping(out + used), I64{47})
         used += I64{1}
     }
-    coll_copy(name, wrapping(out + used), size)
+    shared3.coll_copy(name, wrapping(out + used), size)
     used + size
 }
 
@@ -530,46 +477,37 @@ effect_scope_resolve_prefix: fn(path: I64, length: I64, work: I64, out: I64) -> 
     ^cut: length
     loop {
         if (cut == I64{0}) {
-            rt_text_put(work, I64{46})
-            rt_text_put(wrapping(work + I64{1}), I64{0})
+            shared3.rt_text_put(work, I64{46})
+            shared3.rt_text_put(wrapping(work + I64{1}), I64{0})
         } else {
-            coll_copy(path, work, cut)
-            rt_text_put(wrapping(work + cut), I64{0})
+            shared3.coll_copy(path, work, cut)
+            shared3.rt_text_put(wrapping(work + cut), I64{0})
         }
-        errno: process_realpath(work, real)
+        errno: shared3.process_realpath(work, real)
         if (errno == I64{0}) { break }
         if ((errno != I64{2} && errno != I64{20}) || cut == I64{0}) { return I64{-1} }
-        loop cut > (I64{0}) && rt_text_byte(wrapping(wrapping(path + cut) - I64{1})) == (I64{47}) {
+        loop cut > (I64{0}) && shared3.rt_text_byte(wrapping(wrapping(path + cut) - I64{1})) == (I64{47}) {
             cut -= I64{1}
         }
-        loop cut > (I64{0}) && rt_text_byte(wrapping(wrapping(path + cut) - I64{1})) != (I64{47}) {
+        loop cut > (I64{0}) && shared3.rt_text_byte(wrapping(wrapping(path + cut) - I64{1})) != (I64{47}) {
             cut -= I64{1}
         }
-        loop cut > (I64{1}) && rt_text_byte(wrapping(wrapping(path + cut) - I64{1})) == (I64{47}) {
+        loop cut > (I64{1}) && shared3.rt_text_byte(wrapping(wrapping(path + cut) - I64{1})) == (I64{47}) {
             cut -= I64{1}
         }
     }
     ^used: I64{0}
-    loop rt_text_byte(wrapping(real + used)) != (I64{0}) { used += I64{1} }
-    coll_copy(real, work, used)
+    loop shared3.rt_text_byte(wrapping(real + used)) != (I64{0}) { used += I64{1} }
+    shared3.coll_copy(real, work, used)
     if (cut < length) {
-        if (rt_text_byte(wrapping(path + cut)) != I64{47}) {
-            rt_text_put(wrapping(work + used), I64{47})
+        if (shared3.rt_text_byte(wrapping(path + cut)) != I64{47}) {
+            shared3.rt_text_put(wrapping(work + used), I64{47})
             used += I64{1}
         }
-        coll_copy(wrapping(path + cut), wrapping(work + used), length - cut)
+        shared3.coll_copy(wrapping(path + cut), wrapping(work + used), length - cut)
         used += length - cut
     }
-    authority_path_normal(work, used, out)
-}
-
-// Whether resolved path `root[0..root_len]` contains resolved path
-// `path[0..length]`: itself, or a path below it by whole components.
-effect_scope_contains: fn(root: I64, root_len: I64, path: I64, length: I64) -> Bool {
-    if (root_len == I64{1} && rt_text_byte(root) == I64{47}) {
-        return length > I64{0} && rt_text_byte(path) == I64{47}
-    }
-    root_len <= length && rt_text_equal_bytes(root, path, root_len) && (root_len == length || rt_text_byte(wrapping(path + root_len)) == I64{47})
+    shared3.path_normal(work, used, out)
 }
 
 // Whether scope `scope[0..scope_len]` of root kind `kind` covers resource
@@ -578,10 +516,10 @@ effect_scope_contains: fn(root: I64, root_len: I64, path: I64, length: I64) -> B
 // directory; a host covers by authority_host_covers.
 effect_scope_scope_covers: fn(kind: I64, scope: I64, scope_len: I64, resource: I64, length: I64, work: I64) -> Bool {
     if (length < I64{0}) { return false }
-    if (kind == I64{2}) { return authority_host_covers(scope, scope_len, resource, length) }
+    if (kind == I64{2}) { return host_covers(scope, scope_len, resource, length) }
     root: wrapping(work + EFFECT_SCOPE_ROOT)
     root_len: effect_scope_resolve(scope, scope_len, true, work, root)
-    root_len >= I64{0} && effect_scope_contains(root, root_len, resource, length)
+    root_len >= I64{0} && shared3.effect_scope_contains(root, root_len, resource, length)
 }
 
 // A descriptor's verdict on effect `base[0..base_len]` of root kind `kind`
@@ -593,14 +531,14 @@ effect_scope_row_verdict: fn(data_value: I64, size: I64, base: I64, base_len: I6
     ^allowed: false
     loop at < size {
         end: effect_scope_line_end(data_value, size, at)
-        deny: rt_text_byte(wrapping(data_value + at)) == I64{33}
+        deny: shared3.rt_text_byte(wrapping(data_value + at)) == I64{33}
         entry: if deny { wrapping(wrapping(data_value + at) + I64{1}) } else { wrapping(data_value + at) }
         entry_len: if deny { end - at - I64{1} } else { end - at }
-        open: authority_scope_open_bytes(entry, entry_len)
+        open: scope_open_bytes(entry, entry_len)
         entry_base: if (open < I64{0}) { entry_len } else { open }
-        if (authority_scope_kind(entry, entry_base) == kind) {
+        if (scope_kind(entry, entry_base) == kind) {
             if !deny { speaks = true }
-            if (authority_base_covers(entry, entry_base, base, base_len) && (open < I64{0} || effect_scope_scope_covers(kind, wrapping(wrapping(entry + open) + I64{2}), entry_len - open - I64{4}, resource, length, work))) {
+            if (base_covers(entry, entry_base, base, base_len) && (open < I64{0} || effect_scope_scope_covers(kind, wrapping(wrapping(entry + open) + I64{2}), entry_len - open - I64{4}, resource, length, work))) {
                 if deny { return I64{2} }
                 allowed = true
             }
@@ -612,26 +550,26 @@ effect_scope_row_verdict: fn(data_value: I64, size: I64, base: I64, base_len: I6
 }
 
 effect_scope_verdict: fn(node: I64, base: I64, base_len: I64, kind: I64, resource: I64, length: I64, work: I64) -> I64 {
-    effect_scope_row_verdict(sync_load(wrapping(node + I64{8})), sync_load(wrapping(node + I64{16})), base, base_len, kind, resource, length, work)
+    effect_scope_row_verdict(shared3.sync_load(wrapping(node + I64{8})), shared3.sync_load(wrapping(node + I64{16})), base, base_len, kind, resource, length, work)
 }
 
 // The first frame in force above `marker` that refuses its effect over
 // `resource[0..length]`, its verdict stored at `verdict`; 0 when every
 // frame admits it.
 effect_scope_refusing: fn(marker: I64, resource: I64, length: I64, work: I64, verdict: I64) -> I64 {
-    base: wrapping(sync_load(wrapping(marker + I64{8})) + I64{1})
-    base_len: sync_load(wrapping(marker + I64{16})) - I64{1}
-    kind: authority_scope_kind(base, base_len)
-    ^node: sync_load(marker)
+    base: wrapping(shared3.sync_load(wrapping(marker + I64{8})) + I64{1})
+    base_len: shared3.sync_load(wrapping(marker + I64{16})) - I64{1}
+    kind: scope_kind(base, base_len)
+    ^node: shared3.sync_load(marker)
     loop node != (I64{0}) {
-        if !effect_scope_marker(sync_load(wrapping(node + I64{8})), sync_load(wrapping(node + I64{16}))) {
+        if !effect_scope_marker(shared3.sync_load(wrapping(node + I64{8})), shared3.sync_load(wrapping(node + I64{16}))) {
             found: effect_scope_verdict(node, base, base_len, kind, resource, length, work)
             if (found != I64{0}) {
-                sync_store(verdict, found)
+                shared3.sync_store(verdict, found)
                 return node
             }
         }
-        node = sync_load(node)
+        node = shared3.sync_load(node)
     }
     I64{0}
 }
@@ -640,26 +578,127 @@ effect_scope_refusing: fn(marker: I64, resource: I64, length: I64, work: I64, ve
 // `resource[0..length]`: E0749 when a denial in its row covers it, else
 // E0740 (the row's scopes do not reach it).
 effect_scope_cause: fn(node: I64, verdict: I64, marker: I64, resource: I64, length: I64) -> I64 {
-    data_value: sync_load(wrapping(node + I64{8}))
-    size: sync_load(wrapping(node + I64{16}))
+    data_value: shared3.sync_load(wrapping(node + I64{8}))
+    size: shared3.sync_load(wrapping(node + I64{16}))
     name_end: effect_scope_line_end(data_value, size, I64{0})
-    text: jet_rt_string_builder_new()
-    jet_rt_string_builder_push(text, if (verdict == I64{2}) { rt_static_text("Jet.ProhibitedEffectReached: `") } else { rt_static_text("Jet.EffectBoundExceeded: `") })
-    rt_text_append(text, data_value, name_end)
-    jet_rt_string_builder_push(text, rt_static_text("` reached "))
-    rt_text_append(text, wrapping(sync_load(wrapping(marker + I64{8})) + I64{1}), sync_load(wrapping(marker + I64{16})) - I64{1})
-    jet_rt_string_builder_push(text, rt_static_text("(\""))
-    rt_text_append(text, resource, length)
-    jet_rt_string_builder_push(text, if (verdict == I64{2}) { rt_static_text("\"), which its row denies: -[") } else { rt_static_text("\"), outside its row's scopes -[") })
+    text: text_mod.jet_rt_string_builder_new()
+    text_mod.jet_rt_string_builder_push(text, if (verdict == I64{2}) { shared3.rt_static_text("Jet.ProhibitedEffectReached: `") } else { shared3.rt_static_text("Jet.EffectBoundExceeded: `") })
+    shared3.rt_text_append(text, data_value, name_end)
+    text_mod.jet_rt_string_builder_push(text, shared3.rt_static_text("` reached "))
+    shared3.rt_text_append(text, wrapping(shared3.sync_load(wrapping(marker + I64{8})) + I64{1}), shared3.sync_load(wrapping(marker + I64{16})) - I64{1})
+    text_mod.jet_rt_string_builder_push(text, shared3.rt_static_text("(\""))
+    shared3.rt_text_append(text, resource, length)
+    text_mod.jet_rt_string_builder_push(text, if (verdict == I64{2}) { shared3.rt_static_text("\"), which its row denies: -[") } else { shared3.rt_static_text("\"), outside its row's scopes -[") })
     ^at: name_end + I64{1}
     loop at < size {
         end: effect_scope_line_end(data_value, size, at)
-        if (at != name_end + I64{1}) { jet_rt_string_builder_push(text, rt_static_text(", ")) }
-        rt_text_append(text, wrapping(data_value + at), end - at)
+        if (at != name_end + I64{1}) { text_mod.jet_rt_string_builder_push(text, shared3.rt_static_text(", ")) }
+        shared3.rt_text_append(text, wrapping(data_value + at), end - at)
         at = end + I64{1}
     }
-    jet_rt_string_builder_push(text, rt_static_text("]>"))
+    text_mod.jet_rt_string_builder_push(text, shared3.rt_static_text("]>"))
     text
+}
+
+// Borrow the private launch row only for the duration of the check. It is
+// independent of the task's written frames, including on a redirect.
+effect_scope_launch_net: fn() -> I64 {
+    key: shared3.rt_static_text("net_scope")
+    shared3.host_handoff_find_bytes(shared3.rt_text_data(key), shared3.rt_text_len(key))
+}
+
+// Whether the Net leaf about to reach `host` (a Text, without brackets or
+// port) may, as effect_scope_admit_path; a refusal's cause is written at
+// `error` as the leaf's 24-byte error text value.
+effect_scope_admit_host: fn(host: I64, error: I64) -> Bool {
+    marker: effect_scope_publisher(I64{2})
+    row: effect_scope_launch_net()
+    if (row != I64{0}) {
+        root: shared3.rt_static_text("Net")
+        base: if (marker == I64{0}) { shared3.rt_text_data(root) } else { wrapping(shared3.sync_load(wrapping(marker + I64{8})) + I64{1}) }
+        base_len: if (marker == I64{0}) { shared3.rt_text_len(root) } else { shared3.sync_load(wrapping(marker + I64{16})) - I64{1} }
+        refusal: effect_scope_row_verdict(row, shared3.host_handoff_value_len(row), base, base_len, I64{2}, shared3.rt_text_data(host), shared3.rt_text_len(host), I64{0})
+        if (refusal != I64{0}) {
+            shared3.rt_text_settle(error, if (refusal == I64{2}) { shared3.rt_static_text("Jet.ProhibitedEffectReached: application authority denies this host") } else { shared3.rt_static_text("Jet.EffectBoundExceeded: host outside application authority") })
+            return false
+        }
+    }
+    if (marker == I64{0}) { return true }
+    verdict: alloc.jet_rt_alloc(I64{8}, I64{8})
+    node: effect_scope_refusing(marker, shared3.rt_text_data(host), shared3.rt_text_len(host), I64{0}, verdict)
+    if (node != I64{0}) {
+        shared3.rt_text_settle(error, effect_scope_cause(node, shared3.sync_load(verdict), marker, shared3.rt_text_data(host), shared3.rt_text_len(host)))
+    }
+    alloc.jet_rt_free(verdict, I64{8}, I64{8})
+    node == I64{0}
+}
+
+shared3: module {
+// The one covers rule (spec.md "Effect scopes"), which the compiler's checks
+// ask too (jet_foundation EffectScope.jet): a right covers itself and every
+// any leaf below it, a bare right covers every scoped instance of itself and
+// leaves, and a scoped right (`FS.Read("repo")`) covers only scoped rights
+// its scope's law admits. Paths cover by whole components after
+// normalization, hosts by ASCII-case-insensitive equality without a trailing
+// `.`, and every other scope by equality.
+//
+// The byte offset of the `("` that opens `right`'s scope argument, or -1
+// when `right` is bare.
+scope_open2: fn(right: I64) -> I64 {
+    scope_open_bytes(rt_text_data(right), rt_text_len(right))
+}
+
+// `path[0..length]` normalized into `out` (capacity `length + 1`), returning
+// the bytes written: `.` and empty components go, and `..` takes back the
+// component before it. An absolute path keeps its leading `/`, and a `..`
+// above it stays at the root; a `..` above a relative start is kept.
+path_normal: fn(path: I64, length: I64, out: I64) -> I64 {
+    rooted: length > I64{0} && rt_text_byte(path) == I64{47}
+    floor: if rooted { I64{1} } else { I64{0} }
+    if rooted { rt_text_put(out, I64{47}) }
+    ^used: floor
+    ^at: I64{0}
+    loop at < length {
+        start: at
+        loop at < length && rt_text_byte(wrapping(path + at)) != (I64{47}) { at += I64{1} }
+        size: at - start
+        at += I64{1}
+        if (size == I64{0} || (size == I64{1} && rt_text_byte(wrapping(path + start)) == I64{46})) {
+            skip
+        }
+        if (size == I64{2} && rt_text_byte(wrapping(path + start)) == I64{46} && rt_text_byte(wrapping(wrapping(path + start) + I64{1})) == I64{46}) {
+            ^last: used
+            loop last > floor && rt_text_byte(wrapping(wrapping(out + last) - I64{1})) != (I64{47}) {
+                last -= I64{1}
+            }
+            parent_is_up: used - last == I64{2} && rt_text_byte(wrapping(out + last)) == I64{46} && rt_text_byte(wrapping(wrapping(out + last) + I64{1})) == I64{46}
+            if (used > floor && !parent_is_up) {
+                used = if last > floor { last - I64{1} } else { floor }
+                skip
+            }
+            if rooted { skip }
+        }
+        if used > floor {
+            rt_text_put(wrapping(out + used), I64{47})
+            used += I64{1}
+        }
+        coll_copy(wrapping(path + start), wrapping(out + used), size)
+        used += size
+    }
+    used
+}
+
+covers2: fn(held: I64, requested: I64) -> Bool {
+    covers_bytes(rt_text_data(held), rt_text_len(held), rt_text_data(requested), rt_text_len(requested))
+}
+
+// Whether resolved path `root[0..root_len]` contains resolved path
+// `path[0..length]`: itself, or a path below it by whole components.
+effect_scope_contains: fn(root: I64, root_len: I64, path: I64, length: I64) -> Bool {
+    if (root_len == I64{1} && rt_text_byte(root) == I64{47}) {
+        return length > I64{0} && rt_text_byte(path) == I64{47}
+    }
+    root_len <= length && rt_text_equal_bytes(root, path, root_len) && (root_len == length || rt_text_byte(wrapping(path + root_len)) == I64{47})
 }
 
 // Whether the FS leaf about to touch `path` (a Text) may. A leaf no FS
@@ -670,9 +709,9 @@ effect_scope_cause: fn(node: I64, verdict: I64, marker: I64, resource: I64, leng
 effect_scope_admit_path: fn(path: I64, follow: Bool, operation: I64, error: I64) -> Bool {
     marker: effect_scope_publisher(I64{1})
     if (marker == I64{0}) { return true }
-    resolved: jet_rt_alloc(I64{24}, I64{8})
-    context_dir_resolve_into(resolved, path)
-    work: jet_rt_alloc(EFFECT_SCOPE_WORK_BYTES, I64{8})
+    resolved: alloc.jet_rt_alloc(I64{24}, I64{8})
+    dir_resolve_into(resolved, path)
+    work: alloc.jet_rt_alloc(EFFECT_SCOPE_WORK_BYTES, I64{8})
     ^resource: wrapping(work + EFFECT_SCOPE_RESOURCE)
     ^length: effect_scope_resolve(rt_text_data(resolved), rt_text_len(resolved), follow, work, resource)
     verdict: wrapping(work + EFFECT_SCOPE_VERDICT)
@@ -685,41 +724,9 @@ effect_scope_admit_path: fn(path: I64, follow: Bool, operation: I64, error: I64)
         cause: effect_scope_cause(node, sync_load(verdict), marker, resource, length)
         ^_: compiler_fs_error(HOST_IO_KIND_PERMISSION_DENIED, operation, resolved, I64{0}, cause, error)
     }
-    jet_rt_free(work, EFFECT_SCOPE_WORK_BYTES, I64{8})
-    jet_rt_string_drop(resolved)
-    jet_rt_free(resolved, I64{24}, I64{8})
+    alloc.jet_rt_free(work, EFFECT_SCOPE_WORK_BYTES, I64{8})
+    text_mod.jet_rt_string_drop(resolved)
+    alloc.jet_rt_free(resolved, I64{24}, I64{8})
     node == I64{0}
 }
-
-// Borrow the private launch row only for the duration of the check. It is
-// independent of the task's written frames, including on a redirect.
-effect_scope_launch_net: fn() -> I64 {
-    key: rt_static_text("net_scope")
-    host_handoff_find_bytes(rt_text_data(key), rt_text_len(key))
-}
-
-// Whether the Net leaf about to reach `host` (a Text, without brackets or
-// port) may, as effect_scope_admit_path; a refusal's cause is written at
-// `error` as the leaf's 24-byte error text value.
-effect_scope_admit_host: fn(host: I64, error: I64) -> Bool {
-    marker: effect_scope_publisher(I64{2})
-    row: effect_scope_launch_net()
-    if (row != I64{0}) {
-        root: rt_static_text("Net")
-        base: if (marker == I64{0}) { rt_text_data(root) } else { wrapping(sync_load(wrapping(marker + I64{8})) + I64{1}) }
-        base_len: if (marker == I64{0}) { rt_text_len(root) } else { sync_load(wrapping(marker + I64{16})) - I64{1} }
-        refusal: effect_scope_row_verdict(row, host_handoff_value_len(row), base, base_len, I64{2}, rt_text_data(host), rt_text_len(host), I64{0})
-        if (refusal != I64{0}) {
-            rt_text_settle(error, if (refusal == I64{2}) { rt_static_text("Jet.ProhibitedEffectReached: application authority denies this host") } else { rt_static_text("Jet.EffectBoundExceeded: host outside application authority") })
-            return false
-        }
-    }
-    if (marker == I64{0}) { return true }
-    verdict: jet_rt_alloc(I64{8}, I64{8})
-    node: effect_scope_refusing(marker, rt_text_data(host), rt_text_len(host), I64{0}, verdict)
-    if (node != I64{0}) {
-        rt_text_settle(error, effect_scope_cause(node, sync_load(verdict), marker, rt_text_data(host), rt_text_len(host)))
-    }
-    jet_rt_free(verdict, I64{8}, I64{8})
-    node == I64{0}
 }

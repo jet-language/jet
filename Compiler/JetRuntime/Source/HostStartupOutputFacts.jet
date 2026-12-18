@@ -1,3 +1,8 @@
+use {
+    alloc
+    host_startup
+}
+
 // Unactivated private native startup supplier: not included or published.
 // The paired NORMAL checked Source out-record must qualify these storage fields:
 // columns U64 @0; term [U8] LEN @8, CAP @16, DATA @24; size32/align8.
@@ -5,7 +10,7 @@
 host_output_utf8: fn(value: I64, length: I64) -> Bool {
     ^at: I64{0}
     loop at < length {
-        width: rt_text_valid_width(wrapping(value + at), length - at, I64{1})
+        width: shared3.rt_text_valid_width(wrapping(value + at), length - at, I64{1})
         if (width < I64{0}) { return false }
         at = wrapping(at + width)
     }
@@ -20,10 +25,10 @@ host_output_columns: fn(value: I64, output: I64) -> Bool {
     ^width: U64{0}
     // `value` borrows a complete immutable startup NUL string; `output` lends
     // one writable U64 word.
-    if (rt_text_byte(value) == I64{43}) { at = I64{1} }
-    if (rt_text_byte(wrapping(value + at)) == I64{0}) { return false }
+    if (shared3.rt_text_byte(value) == I64{43}) { at = I64{1} }
+    if (shared3.rt_text_byte(wrapping(value + at)) == I64{0}) { return false }
     loop {
-        byte: rt_text_byte(wrapping(value + at))
+        byte: shared3.rt_text_byte(wrapping(value + at))
         if (byte == I64{0}) { break }
         if (byte < I64{48} || byte > I64{57}) { return false }
         digit: wrapping(U64{byte - I64{48}})
@@ -35,7 +40,7 @@ host_output_columns: fn(value: I64, output: I64) -> Bool {
     }
     if (width == U64{0}) { return false }
     bits: wrapping(I64{width & U64{9223372036854775807}}) | (if (width >= U64{9223372036854775808}) { I64{-9223372036854775808} } else { I64{0} })
-    rt_text_store(output, bits)
+    shared3.rt_text_store(output, bits)
     true
 }
 
@@ -43,7 +48,7 @@ host_output_columns: fn(value: I64, output: I64) -> Bool {
 // ASCII followed by invalid UTF8 must yield true, not an early ASCII match.
 host_output_unicode: fn(value: I64) -> Bool {
     if (value == I64{0}) { return true }
-    length: host_startup_byte_length(value)
+    length: shared3.byte_length(value)
     ^at: I64{0}
     ^ascii_state: I64{0}
     ^ascii_found: false
@@ -51,10 +56,10 @@ host_output_unicode: fn(value: I64) -> Bool {
     // `value` borrows `length` immutable captured startup bytes; no pointer
     // escapes.
     loop at < length {
-        width: rt_text_valid_width(wrapping(value + at), length - at, I64{1})
+        width: shared3.rt_text_valid_width(wrapping(value + at), length - at, I64{1})
         if (width < I64{0}) { return true }
         if (width == I64{1}) {
-            byte: rt_text_byte(wrapping(value + at))
+            byte: shared3.rt_text_byte(wrapping(value + at))
             upper: if (byte >= I64{97} && byte <= I64{122}) { byte - I64{32} } else { byte }
             if (length <= I64{5}) { short_word |= (upper << (at * I64{8})) }
             if (!ascii_found) {
@@ -80,9 +85,9 @@ host_output_unicode: fn(value: I64) -> Bool {
 host_output_environment_key: fn(scratch: I64, first: I64, second: I64, length: I64) -> I64 {
     // The held Host lock lends 16 writable bytes of its existing ioctl scratch;
     // the canonical lookup retains no key pointer.
-    rt_text_store(scratch, first)
-    rt_text_store(wrapping(scratch + I64{8}), second)
-    host_environment_value_bytes(scratch, length)
+    shared3.rt_text_store(scratch, first)
+    shared3.rt_text_store(wrapping(scratch + I64{8}), second)
+    host_startup.host_environment_value_bytes(scratch, length)
 }
 
 // Flags: stdout1,stderr2,noColor4,forceColor8,unicode16,columnsSome32,termSome64.
@@ -90,19 +95,19 @@ host_output_environment_key: fn(scratch: I64, first: I64, second: I64, length: I
 #Export(c) jet_cli_host_startup_output_facts_raw: fn(output: I64) -> I64 {
     // `output` exclusively borrows the paired initialized empty Source
     // out-record; no owner is overwritten.
-    rt_text_store(output, I64{0})
-    rt_text_store(wrapping(output + I64{8}), I64{0})
-    rt_text_store(wrapping(output + I64{16}), I64{0})
-    rt_text_store(wrapping(output + I64{24}), I64{0})
-    if (host_argc == I64{-1}) {
-        host_arguments_refused()
+    shared3.rt_text_store(output, I64{0})
+    shared3.rt_text_store(wrapping(output + I64{8}), I64{0})
+    shared3.rt_text_store(wrapping(output + I64{16}), I64{0})
+    shared3.rt_text_store(wrapping(output + I64{24}), I64{0})
+    if (host_startup.host_argc == I64{-1}) {
+        shared3.host_arguments_refused()
         // Captured refusal is not all-false success. Paired Foreign Propagate
         // executes BEFORE reading flags/out-fields or constructing any facts.
         return I64{0}
     }
     ^flags: I64{0}
-    if host_is_tty(I64{1}) { flags |= I64{1} }
-    if host_is_tty(I64{2}) { flags |= I64{2} }
+    if shared3.is_tty(I64{1}) { flags |= I64{1} }
+    if shared3.is_tty(I64{2}) { flags |= I64{2} }
     ^term_value: I64{0}
     ^no_color: I64{0}
     ^force_color: I64{0}
@@ -110,9 +115,9 @@ host_output_environment_key: fn(scratch: I64, first: I64, second: I64, length: I
     ^lc_all: I64{0}
     ^lc_ctype: I64{0}
     ^lang: I64{0}
-    host_lock()
+    shared3.lock2()
     #Raw("Host startup already initialized its process-lifetime mapping; the held lock owns ioctl scratch32..47 and FIRST raw lookup only borrows the immutable captured index") {
-        scratch: wrapping(host_root + I64{32})
+        scratch: wrapping(shared3.root6 + I64{32})
         term_value = host_output_environment_key(scratch, I64{1297237332}, I64{0}, I64{4})
         no_color = host_output_environment_key(scratch, I64{5931043137586679630}, I64{0}, I64{8})
         force_color = host_output_environment_key(scratch, I64{5711513503522770758}, I64{5394252}, I64{11})
@@ -121,7 +126,7 @@ host_output_environment_key: fn(scratch: I64, first: I64, second: I64, length: I
         lc_ctype = host_output_environment_key(scratch, I64{4994590205196321612}, I64{0}, I64{8})
         lang = host_output_environment_key(scratch, I64{1196310860}, I64{0}, I64{4})
     }
-    host_unlock()
+    shared3.unlock2()
     // No failure/report/decode/allocation occurs while the Host lock is held.
     if (no_color != I64{0}) { flags |= I64{4} }
     if (force_color != I64{0}) { flags |= I64{8} }
@@ -131,25 +136,27 @@ host_output_environment_key: fn(scratch: I64, first: I64, second: I64, length: I
     if (locale == I64{0}) { locale = lang }
     if host_output_unicode(locale) { flags |= I64{16} }
     if (term_value != I64{0}) {
-        length: host_startup_byte_length(term_value)
+        length: shared3.byte_length(term_value)
         if (length > I64{0} && host_output_utf8(term_value, length)) {
             // U8 elements are packed bytes; the canonical List buffer still
             // uses alignment8. Reuse the actual allocator's layout predicate
             // and refusal before any allocation/copy/publication. A captured
             // refusal must reach the paired Foreign Propagate before decode.
-            if !alloc_layout_valid(length, I64{8}) {
-                rt_trap_invalid_box_layout()
+            if !shared3.layout_valid(length, I64{8}) {
+                shared3.rt_trap_invalid_box_layout()
                 return I64{0}
             }
-            buf_data: jet_rt_alloc(length, I64{8})
-            rt_text_bytes_copy(buf_data, term_value, length)
+            buf_data: alloc.jet_rt_alloc(length, I64{8})
+            shared3.rt_text_bytes_copy(buf_data, term_value, length)
             // The paired Source owner receives the sole native U8 buffer with
             // exact LEN/CAP/DATA; no raw pointer is cast into a List value.
-            rt_text_store(wrapping(output + I64{8}), length)
-            rt_text_store(wrapping(output + I64{16}), length)
-            rt_text_store(wrapping(output + I64{24}), buf_data)
+            shared3.rt_text_store(wrapping(output + I64{8}), length)
+            shared3.rt_text_store(wrapping(output + I64{16}), length)
+            shared3.rt_text_store(wrapping(output + I64{24}), buf_data)
             flags |= I64{64}
         }
     }
     flags
 }
+
+shared3: module {}

@@ -1,26 +1,90 @@
 // Offline syntax and policy branches of crates/jet-cli. The dictionary is Jet-owned data;
 // source-site policy/fact queries belong to the loader.
 use {
-    jet_foundation.[
-        CORE_MODULE_EXPORTS,
-        DiagnosticExplanation,
-        SYNTAX_LEXICAL_LEDGER,
-        TAppliedRule,
-        TAppliedRuleSignature,
-        applied_rule_signature_render,
-        diagnostic_explanation_render,
-        diagnostic_registry_row,
-        policy_key_parse,
-        policy_key_name,
-    ]
-    jet_driver.[JET_DRIVER_EXIT_USER_ERROR]
-    jet_pkg_model.[pkg_strictness_table]
+    core_modules: jet_foundation.core_modules
+    verbs: jet_driver.verbs
+    package_facts: jet_pkg_model.package_facts
+}
+use {
+    applied_rules: jet_foundation.applied_rules
+    explain: jet_foundation.explain
+    foundation: jet_foundation.common
+    lexical_ledger: jet_foundation.lexical_ledger
+    marker_source: jet_foundation.marker_source
+    policy: jet_foundation.policy
+    status
+    syntax_dictionary
+    syntax_dictionary_data.[SYNTAX_ROWS]
 }
 
+// A written form with no dictionary token, explained by its
+// SYNTAX_LEXICAL_LEDGER row: the row's whole spelling, or one of its
+// ` / `-separated forms, when the row writes its own meaning. A name such as
+// `café` reads the row for names, whose meaning is the identifier rule the
+// character table's generator writes.
+ledger_explanation: fn(query: String) -> explain.DiagnosticExplanation? {
+    wanted: query.trim()
+    loop entry in lexical_ledger.SYNTAX_LEXICAL_LEDGER {
+        if entry.meaning == "" { skip }
+        if entry.spelling != wanted && !entry.spelling.split(" / ").to_list().contains(wanted) { skip }
+        return Val(explain.DiagnosticExplanation{code: query.trim(), stage: "syntax registry", meaning: entry.meaning.copy(), what: Val(entry.meaning.copy()), why: None, fix: None, example: None})
+    }
+    None
+}
+
+// `marker_argument_declarations`: the `core.compiler.lang` menus the signature
+// names, sorted, once each.
+rule_argument_declarations: fn(signature: applied_rules.TAppliedRuleSignature) -> String {
+    ^menus: [String]{}
+    loop module_row in core_modules.CORE_MODULE_EXPORTS {
+        if module_row.module_name == "core.compiler.lang" { menus = module_row.members.copy() }
+    }
+    ^named: [String]{}
+    loop param in signature.params { named.push(param.source_type.copy()) }
+    if signature.variadic_source_type == .Val(source_type) { named.push(source_type.copy()) }
+    ^declarations: [String]{}
+    loop name in named {
+        if menus.contains(name) { declarations.push("`core.compiler.lang.{name}`") }
+    }
+    declarations.sort()
+    ^unique: [String]{}
+    loop declaration in declarations {
+        if unique.len() == 0 || unique[unique.len() - 1] != declaration { unique.push(declaration) }
+    }
+    if unique.len() == 0 { return "" }
+    " Argument declarations: {unique.join(", ")}."
+}
+
+// `rule_explanation`: one registered rule row's typed signature, sites and
+// status (the signature says whether parentheses may and must appear).
+rule_explanation: fn(rule: applied_rules.TAppliedRule) -> explain.DiagnosticExplanation {
+    signature: rule.signature
+    ^required: 0
+    loop param in signature.params {
+        if param.default_source == None { required += 1 }
+    }
+    arguments: if {
+        required > 0 || (signature.params.len() == 0 && signature.variadic != None) -> "required"
+        signature.params.len() > 0 || signature.variadic != None -> "optional"
+        else -> "none"
+    }
+    fix: "move the rule to one of its registered sites"
+    what: "arguments: {arguments}; repeatable: {rule.repeatable}; attachment sites: [{rule.sites.join(", ")}].{rule_argument_declarations(signature)}"
+    explain.DiagnosticExplanation{code: rule.name.copy(), stage: "rule applicability", meaning: "`#{rule.name}{marker_source.applied_rule_signature_render(signature)}`", what: Val(what), why: Val("resolution is {rule.resolution}; site-bound authority never becomes ambient policy"), fix: Val(fix), example: None}
+}
+
+rule_named: fn(rules: [applied_rules.TAppliedRule], name: String) -> applied_rules.TAppliedRule? {
+    loop rule in rules {
+        if rule.name == name { return Val(rule.copy()) }
+    }
+    None
+}
+
+shared5: module {
 // Source queries must be selected before syntax typo classification. build_fact_name:
 // these names resolve against a loader-owned writer chain.
-jet_cli_explain_build_fact_name: fn(query: String) -> String? {
-    name: jet_cli_ascii_lower(query.trim())
+explain_build_fact_name: fn(query: String) -> String? {
+    name: syntax_dictionary.ascii_lower(query.trim())
     fixed: if name == {
         "#package.name" | "build.package.name" -> Val("Build.Package.Name")
         "#package.version" | "build.package.version" -> Val("Build.Package.Version")
@@ -48,69 +112,54 @@ jet_cli_explain_build_fact_name: fn(query: String) -> String? {
 }
 
 // None leaves diagnostic, build-fact, and registration-row queries to their owners.
-jet_cli_explain_syntax: fn(query: String, verbose: Bool, color: Bool, json: Bool) -> JetCLIPlan? {
-    if jet_cli_syntax_lookup(query) == .Val(index) {
-        row: JET_CLI_SYNTAX_ROWS[index]
-        explanation: jet_cli_syntax_explanation(query) ?? panic("a syntax row has its explanation")
+explain_syntax: fn(query: String, verbose: Bool, color: Bool, json: Bool) -> Plan4? {
+    if syntax_dictionary.syntax_lookup(query) == .Val(index) {
+        row: SYNTAX_ROWS[index]
+        explanation: syntax_dictionary.syntax_explanation(query) ?? panic("a syntax row has its explanation")
         if verbose && !json {
-            text: "{diagnostic_explanation_render(explanation, color)}\nRegistry name: {row.registry_name}\n"
-            return Val(jet_cli_renderable(text, false))
+            text: "{explain.diagnostic_explanation_render(explanation, color)}\nRegistry name: {row.registry_name}\n"
+            return Val(renderable(text, false))
         }
-        return Val(jet_cli_explanation_output(explanation, color, json))
+        return Val(explanation_output(explanation, color, json))
     }
-    if jet_cli_ledger_explanation(query) == .Val(explanation) {
-        return Val(jet_cli_explanation_output(explanation, color, json))
+    if ledger_explanation(query) == .Val(explanation) {
+        return Val(explanation_output(explanation, color, json))
     }
-    if jet_cli_syntax_query(query) {
-        row: diagnostic_registry_row("E2106") ?? panic("syntax query diagnostic is registered")
-        closest: jet_cli_syntax_nearest(query)
+    if syntax_dictionary.syntax_query(query) {
+        row: foundation.diagnostic_registry_row("E2106") ?? panic("syntax query diagnostic is registered")
+        closest: syntax_dictionary.syntax_nearest(query)
         what: row.what.replace("{{token}}", query)
         fix: row.fix.replace("{{closest}}", closest)
-        return Val(jet_cli_inspect_b_report("E2106", what, row.why, fix, color, json, JET_DRIVER_EXIT_USER_ERROR))
-    }
-    None
-}
-
-// A written form with no dictionary token, explained by its
-// SYNTAX_LEXICAL_LEDGER row: the row's whole spelling, or one of its
-// ` / `-separated forms, when the row writes its own meaning. A name such as
-// `café` reads the row for names, whose meaning is the identifier rule the
-// character table's generator writes.
-jet_cli_ledger_explanation: fn(query: String) -> DiagnosticExplanation? {
-    wanted: query.trim()
-    loop entry in SYNTAX_LEXICAL_LEDGER {
-        if entry.meaning == "" { skip }
-        if entry.spelling != wanted && !entry.spelling.split(" / ").to_list().contains(wanted) { skip }
-        return Val(DiagnosticExplanation{code: query.trim(), stage: "syntax registry", meaning: entry.meaning.copy(), what: Val(entry.meaning.copy()), why: None, fix: None, example: None})
+        return Val(report6("E2106", what, row.why, fix, color, json, verbs.EXIT_USER_ERROR2))
     }
     None
 }
 
 // Call only for a standalone query, after syntax lookup, lookup does.
-jet_cli_explain_policy: fn(query: String, color: Bool, json: Bool) -> JetCLIPlan? {
-    key: policy_key_parse(query.trim()) ?? return None
-    name: policy_key_name(key)
-    explanation: DiagnosticExplanation{code: name.copy(), stage: "policy", meaning: "compiler-owned scoped policy `{name}`", what: Val("`{name}` participates in the package → module → function → block policy ladder."), why: Val("one registry owns applicability, inheritance, conflicts, and provenance"), fix: Val("inspect the semantic index at the target site for the effective value and full declaration chain"), example: None}
-    Val(jet_cli_explanation_output(explanation, color, json))
+explain_policy: fn(query: String, color: Bool, json: Bool) -> Plan4? {
+    key: policy.key_parse(query.trim()) ?? return None
+    name: policy.key_name2(key)
+    explanation: explain.DiagnosticExplanation{code: name.copy(), stage: "policy", meaning: "compiler-owned scoped policy `{name}`", what: Val("`{name}` participates in the package → module → function → block policy ladder."), why: Val("one registry owns applicability, inheritance, conflicts, and provenance"), fix: Val("inspect the semantic index at the target site for the effective value and full declaration chain"), example: None}
+    Val(explanation_output(explanation, color, json))
 }
 
 // `jet explain strictness`: render the single strictness table of package.jet.
-jet_cli_explain_strictness: fn(color: Bool, json: Bool) -> JetCLIPlan {
-    rows: pkg_strictness_table()
+explain_strictness: fn(color: Bool, json: Bool) -> Plan4 {
+    rows: package_facts.pkg_strictness_table()
     if json {
-        ^items: [JetCLIStatusValue]{}
+        ^items: [status.Value2]{}
         loop row in rows {
             items.push(
-                jet_cli_status_object(
-                    [JetCLIStatusField]{
-                        jet_cli_status_field("level", jet_cli_status_text(row.spelling)),
-                        jet_cli_status_field("keys", jet_cli_status_texts(row.keys)),
-                        jet_cli_status_field("summary", jet_cli_status_text(row.summary)),
+                status.object3(
+                    [status.Field2]{
+                        status.field4("level", status.text10(row.spelling)),
+                        status.field4("keys", status.texts2(row.keys)),
+                        status.field4("summary", status.text10(row.summary)),
                     },
                 ),
             )
         }
-        return jet_cli_done("{jet_cli_status_json(jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("field", jet_cli_status_text("strictness")), jet_cli_status_field("levels", JetCLIStatusValue.Array{values: items})}))}\n", "", 0)
+        return done2("{status.json9(status.object3([status.Field2]{status.field4("field", status.text10("strictness")), status.field4("levels", status.Value2.Array{values: items})}))}\n", "", 0)
     }
     ^lines: [String]{"Package Strictness Levels (`strictness:` in `package.jet`)", ""}
     loop row in rows {
@@ -121,53 +170,6 @@ jet_cli_explain_strictness: fn(color: Bool, json: Bool) -> JetCLIPlan {
     lines.push("")
     lines.push("Note: Levels only tighten. Pick a lower level and add individual keys to loosen one setting.")
     _: color
-    jet_cli_done("{lines.join("\n")}\n", "", 0)
+    done2("{lines.join("\n")}\n", "", 0)
 }
-
-// `marker_argument_declarations`: the `core.compiler.lang` menus the signature
-// names, sorted, once each.
-jet_cli_rule_argument_declarations: fn(signature: TAppliedRuleSignature) -> String {
-    ^menus: [String]{}
-    loop module_row in CORE_MODULE_EXPORTS {
-        if module_row.module_name == "core.compiler.lang" { menus = module_row.members.copy() }
-    }
-    ^named: [String]{}
-    loop param in signature.params { named.push(param.source_type.copy()) }
-    if signature.variadic_source_type == .Val(source_type) { named.push(source_type.copy()) }
-    ^declarations: [String]{}
-    loop name in named {
-        if menus.contains(name) { declarations.push("`core.compiler.lang.{name}`") }
-    }
-    declarations.sort()
-    ^unique: [String]{}
-    loop declaration in declarations {
-        if unique.len() == 0 || unique[unique.len() - 1] != declaration { unique.push(declaration) }
-    }
-    if unique.len() == 0 { return "" }
-    " Argument declarations: {unique.join(", ")}."
-}
-
-// `rule_explanation`: one registered rule row's typed signature, sites and
-// status (the signature says whether parentheses may and must appear).
-jet_cli_rule_explanation: fn(rule: TAppliedRule) -> DiagnosticExplanation {
-    signature: rule.signature
-    ^required: 0
-    loop param in signature.params {
-        if param.default_source == None { required += 1 }
-    }
-    arguments: if {
-        required > 0 || (signature.params.len() == 0 && signature.variadic != None) -> "required"
-        signature.params.len() > 0 || signature.variadic != None -> "optional"
-        else -> "none"
-    }
-    fix: "move the rule to one of its registered sites"
-    what: "arguments: {arguments}; repeatable: {rule.repeatable}; attachment sites: [{rule.sites.join(", ")}].{jet_cli_rule_argument_declarations(signature)}"
-    DiagnosticExplanation{code: rule.name.copy(), stage: "rule applicability", meaning: "`#{rule.name}{applied_rule_signature_render(signature)}`", what: Val(what), why: Val("resolution is {rule.resolution}; site-bound authority never becomes ambient policy"), fix: Val(fix), example: None}
-}
-
-jet_cli_rule_named: fn(rules: [TAppliedRule], name: String) -> TAppliedRule? {
-    loop rule in rules {
-        if rule.name == name { return Val(rule.copy()) }
-    }
-    None
 }

@@ -20,24 +20,27 @@
 use {
     core_library_files: core.files
     core_library_sys: core.sys
-    jet_driver.[
-        JetDriverSourceDocument,
-        JetDriverCompileMode,
-        JetDriverLoweringInputs,
-        JetDriverVerbOutput,
-        jet_driver_check_outcome,
-        jet_driver_checked_declarations,
-        jet_driver_core_interface_bytes,
-        jet_driver_core_interface_units,
-        jet_driver_lowering_inputs,
-        jet_driver_present_diagnostics,
-        jet_driver_runtime_interface_sources,
-    ]
-    jet_eval.[JetEvalNativeSession]
-    jet_foundation.[Interner, InternerDelta, CompilerThreads, FnBody, compiler_take_rows, compiler_threads_join, compiler_threads_leave, compiler_transfer_rows, interner_empty, symbol_table]
-    jet_ir.[IRCoreExport, IRCoreLibrary, IRSourceTexts, ir_build_core_library, ir_core_exports_text, ir_core_facts_text, ir_lint_module, ir_opt_options, ir_optimize_module, ir_thread_exports, ir_x64_compile_module, ir_x64_library_object]
-    jet_pkg_model.[JET_VERSION]
-    jet_sema.[SemaCoreBody, SemaCoreCaptures, sema_core_bodies_bytes, sema_core_bodies_problem, sema_core_seal_bound]
+    source_documents: jet_driver.source_documents
+    eval: jet_eval.shared
+    foundation: jet_foundation.common
+    shared3: jet_ir.shared3
+    shared4_mod: jet_pkg_model.shared4
+    shared3_mod: jet_sema.shared3
+}
+use {
+    build_core: jet_ir.build_core
+    build_library_mod: jet_ir.build_library
+    core_bodies: jet_sema.core_bodies
+    core_interface: jet_driver.core_interface
+    core_seal: jet_sema.core_seal
+    pipeline: jet_driver.pipeline
+    runtime_interface: jet_driver.runtime_interface
+    shared4: jet_driver.shared4
+    threads_mod: jet_foundation.threads
+    type_i_ds: jet_foundation.type_i_ds
+    types: jet_foundation.types
+    verbs: jet_driver.verbs
+    x64_module: jet_ir.x64_module
 }
 
 // The Core packages the toolchain does not ship as machine code: each one
@@ -47,7 +50,7 @@ use {
 // own level. Tests/Guards/core_shipped.jet recounts the files and holds
 // this list to that rule: a package that crosses the share either way fails
 // it until it moves.
-JET_CLI_CORE_LOWERED: [String]{
+CORE_LOWERED: [String]{
     "actor",
     "app",
     "archive",
@@ -97,7 +100,7 @@ JET_CLI_CORE_LOWERED: [String]{
 // `{prefix}.skipped`, one per failure that left its root out. The Core
 // check's phases and the library's `ir.build`, `ir.lint`, `ir.opt`, `ir.x64`
 // and `ir.object` go to `trace_sink`, as the runtime library's do.
-JetCLICoreLibrary: struct {
+CoreLibrary: struct {
     bytes: [U8],
     problem: String,
 }
@@ -107,17 +110,17 @@ JetCLICoreLibrary: struct {
 // the check's seal lines (`{prefix}.seal`) and Core bodies file
 // (`{prefix}.bodies`), and the threads its machine code compiles on. Else
 // the problem that stopped the Core check.
-JetCLICoreLibraryIR: struct {
+IR: struct {
     stopped: String?,
-    library: [IRCoreLibrary],
+    library: [build_core.CoreLibrary],
     issues: [String],
     seal: String,
     bodies: [U8],
-    threads: CompilerThreads,
+    threads: threads_mod.CompilerThreads,
 }
 
-jet_cli_core_library_stopped: fn(problem: String, threads: CompilerThreads) -> JetCLICoreLibraryIR {
-    JetCLICoreLibraryIR{stopped: Val(problem.copy()), library: [IRCoreLibrary]{}, issues: [String]{}, seal: "", bodies: [U8]{}, threads: threads.copy()}
+stopped2: fn(problem: String, threads: threads_mod.CompilerThreads) -> IR {
+    IR{stopped: Val(problem.copy()), library: [build_core.CoreLibrary]{}, issues: [String]{}, seal: "", bodies: [U8]{}, threads: threads.copy()}
 }
 
 // The Core library's check, IR build, lint and O2 optimizer, as the
@@ -126,18 +129,18 @@ jet_cli_core_library_stopped: fn(problem: String, threads: CompilerThreads) -> J
 // jet_cli_runtime_library); the check's compile-time code runs in `native`,
 // a session over the runtime image without Core. The compiler's identity
 // is settled before (jet_cli_core_identity).
-jet_cli_core_library_ir: fn(native: JetEvalNativeSession, compiler_threads: CompilerThreads, trace_sink: JetCLITraceSink?) -> JetCLICoreLibraryIR Err! {
+ir2: fn(native: eval.Session, compiler_threads: threads_mod.CompilerThreads, trace_sink: shared5.TraceSink?) -> IR Err! {
     if trace_sink == .Val(sink) { sink.begin("runtime.core", "", -1, -1) }
-    built: jet_cli_core_library_lowered(native, compiler_threads, trace_sink)!
+    built: lowered2(native, compiler_threads, trace_sink)!
     if trace_sink == .Val(sink) { sink.end("runtime.core", -1) }
     built
 }
 
-jet_cli_core_library_lowered: fn(native: JetEvalNativeSession, compiler_threads: CompilerThreads, trace_sink: JetCLITraceSink?) -> JetCLICoreLibraryIR Err! {
-    checked: jet_cli_core_checked(native, compiler_threads.cap, trace_sink)!
+lowered2: fn(native: eval.Session, compiler_threads: threads_mod.CompilerThreads, trace_sink: shared5.TraceSink?) -> IR Err! {
+    checked: core_checked2(native, compiler_threads.cap, trace_sink)!
     ^inputs: if checked.move() == {
         .Stopped(output) -> {
-            return jet_cli_core_library_stopped("The Core check of the Core library stopped:\n{output.stderr}{output.stdout}", compiler_threads)
+            return stopped2("The Core check of the Core library stopped:\n{output.stderr}{output.stdout}", compiler_threads)
         }
         .Checked(found) -> found.move()
     }
@@ -145,18 +148,18 @@ jet_cli_core_library_lowered: fn(native: JetEvalNativeSession, compiler_threads:
     // whole, on a task of its own while the library's IR builds; nothing
     // else reads the captures.
     captures: inputs.core_bodies.move()
-    inputs.core_bodies = SemaCoreCaptures{bodies: [SemaCoreBody]{}, context: ""}
-    bodies_file: jet_cli_core_bodies_file(inputs.interner, captures, trace_sink)
-    declarations: jet_driver_checked_declarations(^inputs)
+    inputs.core_bodies = shared3_mod.CoreCaptures{bodies: [shared3_mod.CoreBody]{}, context: ""}
+    bodies_file: core_bodies_file(inputs.interner, captures, trace_sink)
+    declarations: shared4.checked_declarations(^inputs)
     if trace_sink == .Val(sink) { sink.begin("ir.build", "", -1, -1) }
-    ^library: ir_build_core_library(inputs.functions.move(), inputs.decls, inputs.symbols.move(), inputs.interner.move(), declarations.type_defs.move(), declarations.impls.move(), inputs.sources.move(), declarations.constants.move(), declarations.foreign.move(), inputs.entry_module_identity, JET_CLI_CORE_LOWERED, compiler_threads)
+    ^library: build_core.library(inputs.functions.move(), inputs.decls, inputs.symbols.move(), inputs.interner.move(), declarations.type_defs.move(), declarations.impls.move(), inputs.sources.move(), declarations.constants.move(), declarations.foreign.move(), inputs.entry_module_identity, CORE_LOWERED, compiler_threads)
     if trace_sink == .Val(sink) { sink.end("ir.build", library.program.functions.len()) }
-    ^issues: compiler_take_rows<String>(^library.errors)
+    ^issues: foundation.compiler_take_rows<String>(^library.errors)
     loop failure in library.failures {
         issues.push("{failure.name} [{failure.key}]: {failure.message} at {failure.source_file}:{failure.span.start}..{failure.span.end}")
     }
     // The memory term is read now: the front end before this holds most of it.
-    threads: CompilerThreads{cap: compiler_threads.cap.copy(), cores: compiler_threads.cores, memory_available: jet_cli_memory_available()}
+    threads: threads_mod.CompilerThreads{cap: compiler_threads.cap.copy(), cores: compiler_threads.cores, memory_available: shared5.memory_available2()}
     // What the library build left of the Core check (its modules, its
     // declaration table, its module table) is never read again: it drops on
     // a detached task while the library is linted, optimized and compiled,
@@ -166,37 +169,37 @@ jet_cli_core_library_lowered: fn(native: JetEvalNativeSession, compiler_threads:
     // The seal keeps an S only on a function the library's machine code
     // seals (JetSema CoreSeal.jet sema_core_seal_bound), so a program reads
     // it by key with no Core facts beside it.
-    seal: sema_core_seal_bound(inputs.core_seal.move(), jet_cli_core_facts(ir_core_facts_text(library.facts).bytes()).sealed).join("\n")
+    seal: core_seal.bound2(inputs.core_seal.move(), shared5.core_facts2(build_core.core_facts_text(library.facts).bytes()).sealed).join("\n")
     inputs.core_seal = [String]{}
     if bodies_file.problem == .Val(problem) {
         issues.push("the Core bodies file does not read back: {problem}")
     }
     bodies: bodies_file.bytes.move()
-    inputs.functions = [FnBody]{}
-    inputs.symbols = symbol_table()
-    inputs.interner = interner_empty()
-    inputs.sources = IRSourceTexts{}
+    inputs.functions = [foundation.FnBody]{}
+    inputs.symbols = types.symbol_table()
+    inputs.interner = type_i_ds.interner_empty()
+    inputs.sources = shared3.SourceTexts{}
     checked_rest: inputs.move()
     released: #Task ^^checked_rest { checked_rest.modules.len() }
     released.detach()
     if issues.len() == 0 {
         if trace_sink == .Val(sink) { sink.begin("ir.opt", "", -1, -1) }
-        report: ir_optimize_module(^library.program, ir_opt_options(2), threads)
-        loop finding in report.lint { issues.push(jet_cli_runtime_lint_issue(finding)) }
+        report: shared3.optimize_module(^library.program, shared3.options2(2), threads)
+        loop finding in report.lint { issues.push(shared5.runtime_lint_issue(finding)) }
         if trace_sink == .Val(sink) { sink.end("ir.opt", library.program.functions.len()) }
         if trace_sink == .Val(sink) { sink.begin("ir.lint", "", -1, -1) }
-        loop finding in ir_lint_module(^library.program, "ir.opt", threads) {
-            issues.push(jet_cli_runtime_lint_issue(finding))
+        loop finding in shared3.module2(^library.program, "ir.opt", threads) {
+            issues.push(shared5.runtime_lint_issue(finding))
         }
         if trace_sink == .Val(sink) { sink.end("ir.lint", library.program.functions.len()) }
     }
-    JetCLICoreLibraryIR{stopped: None, library: [IRCoreLibrary]{library.move()}, issues: issues.move(), seal: seal, bodies: bodies.move(), threads: threads}
+    IR{stopped: None, library: [build_core.CoreLibrary]{library.move()}, issues: issues.move(), seal: seal, bodies: bodies.move(), threads: threads}
 }
 
 // The Core bodies file (`{prefix}.bodies`) of the Core check's captures, and
 // what is wrong with it (None when nothing is), as the `runtime.core.bodies`
 // span.
-JetCLICoreBodiesFile: struct {
+CoreBodiesFile: struct {
     bytes: [U8],
     problem: String?,
 }
@@ -204,45 +207,25 @@ JetCLICoreBodiesFile: struct {
 // A compile reads only the header of the bodies file and the records it
 // looks up, so the build reads it whole: a file a compile would misread is
 // the build's error (sema_core_bodies_problem).
-jet_cli_core_bodies_file: fn(type_table: Interner, captures: ^^SemaCoreCaptures, trace_sink: JetCLITraceSink?) -> JetCLICoreBodiesFile {
+core_bodies_file: fn(type_table: foundation.Interner, captures: ^^shared3_mod.CoreCaptures, trace_sink: shared5.TraceSink?) -> CoreBodiesFile {
     if trace_sink == .Val(sink) { sink.begin("runtime.core.bodies", "", -1, -1) }
     held: captures.move()
-    bytes: sema_core_bodies_bytes(type_table, [InternerDelta]{}, held.bodies.move(), held.context)
-    problem: sema_core_bodies_problem(bytes)
+    bytes: core_bodies.bytes2(type_table, [foundation.InternerDelta]{}, held.bodies.move(), held.context)
+    problem: core_bodies.problem2(bytes)
     if trace_sink == .Val(sink) { sink.end("runtime.core.bodies", bytes.len()) }
-    JetCLICoreBodiesFile{bytes: bytes, problem: problem}
-}
-
-// The Core library end-to-end on its background task: check, IR build, O2
-// optimize, lint, then once the runtime's thread receipt arrives on
-// `threads_arrival`, compile machine code (`ir.x64`, `ir.object`) and write
-// all Core artifacts in parallel with the runtime's web partition. It shares
-// the process's compiler threads with the runtime build while it compiles
-// (compiler_threads_join), and leaves them while it waits for the receipt.
-jet_cli_core_library_built: fn(native: JetEvalNativeSession, prefix: String, threads_arrival: Receiver<[String]?>, compiler_threads: CompilerThreads, trace_sink: JetCLITraceSink?) -> JetCLICoreLibrary Err! {
-    compiler_threads_join()
-    built: jet_cli_core_library_ir(native, compiler_threads, trace_sink)!
-    compiler_threads_leave()
-    if built.stopped != None {
-        return jet_cli_core_library_made(built, prefix, [String]{}, trace_sink)!
-    }
-    runtime_threads: if threads_arrival.receive() == { .Val(runtime_threads) -> runtime_threads, .None -> return JetCLICoreLibrary{bytes: [U8]{}, problem: ""}, .Err(_) -> return JetCLICoreLibrary{bytes: [U8]{}, problem: ""} }
-    compiler_threads_join()
-    made: jet_cli_core_library_made(built, prefix, runtime_threads, trace_sink)!
-    compiler_threads_leave()
-    made
+    CoreBodiesFile{bytes: bytes, problem: problem}
 }
 
 // The Core library's machine code (jet_cli_core_library) from its IR
 // `built`, as the `runtime.core.object` span, at `prefix`, once the
 // runtime's thread receipt `runtime_threads` is known (Request.jet
 // jet_cli_runtime_with_core). A Core check that stopped is the problem.
-jet_cli_core_library_made: fn(built: ^^JetCLICoreLibraryIR, prefix: String, runtime_threads: [String], trace_sink: JetCLITraceSink?) -> JetCLICoreLibrary Err! {
+made2: fn(built: ^^IR, prefix: String, runtime_threads: [String], trace_sink: shared5.TraceSink?) -> CoreLibrary Err! {
     ^owned: built.move()
-    if owned.stopped == .Val(problem) { return JetCLICoreLibrary{bytes: [U8]{}, problem: problem} }
-    library: owned.library.pop() ?? return JetCLICoreLibrary{bytes: [U8]{}, problem: "the Core library IR was lost"}
+    if owned.stopped == .Val(problem) { return CoreLibrary{bytes: [U8]{}, problem: problem} }
+    library: owned.library.pop() ?? return CoreLibrary{bytes: [U8]{}, problem: "the Core library IR was lost"}
     if trace_sink == .Val(sink) { sink.begin("runtime.core.object", "", -1, -1) }
-    made: jet_cli_core_library(prefix, library, owned.issues.move(), owned.seal, owned.bodies.move(), runtime_threads, owned.threads, trace_sink)!
+    made: core_library(prefix, library, owned.issues.move(), owned.seal, owned.bodies.move(), runtime_threads, owned.threads, trace_sink)!
     if trace_sink == .Val(sink) { sink.end("runtime.core.object", made.bytes.len()) }
     made
 }
@@ -251,20 +234,20 @@ jet_cli_core_library_made: fn(built: ^^JetCLICoreLibraryIR, prefix: String, runt
 // `found` its build and lint left, the Core check's `seal` lines and its
 // Core bodies file `bodies`, once the runtime's thread receipt
 // `runtime_threads` is known.
-jet_cli_core_library: fn(prefix: String, library: ^^IRCoreLibrary, found: ^^[String], seal: String, bodies_in: ^^[U8], runtime_threads: [String], threads: CompilerThreads, trace_sink: JetCLITraceSink?) -> JetCLICoreLibrary {
+core_library: fn(prefix: String, library: ^^build_core.CoreLibrary, found: ^^[String], seal: String, bodies_in: ^^[U8], runtime_threads: [String], threads: threads_mod.CompilerThreads, trace_sink: shared5.TraceSink?) -> CoreLibrary {
     bodies: bodies_in.move()
     ^issues: found.move()
     if issues.len() == 0 {
-        thread_exports: ir_thread_exports(library.program, library.exports, runtime_threads)
+        thread_exports: build_library_mod.thread_exports(library.program, library.exports, runtime_threads)
         if trace_sink == .Val(sink) { sink.begin("ir.x64", "", -1, -1) }
-        compiled: ir_x64_compile_module(library.program.move(), threads)
+        compiled: shared3.x64_compile_module(library.program.move(), threads)
         if trace_sink == .Val(sink) { sink.end("ir.x64", compiled.functions.len()) }
         if trace_sink == .Val(sink) { sink.begin("ir.object", "", -1, -1) }
         // A section per function and data object, numbered past ELF's 16-bit
         // indices through section 0 and `.symtab_shndx`: the image keeps every
         // global of it, and a full link of a program bound to Core keeps only
         // the sections that program reaches (JetCLI Host.jet).
-        ^object: ir_x64_library_object(compiled, library.exports, library.data, true, true)
+        ^object: x64_module.x64_library_object(compiled, library.exports, library.data, true, true)
         if trace_sink == .Val(sink) { sink.end("ir.object", object.bytes.len()) }
         if object.errors.len() == 0 {
             o_bytes: object.bytes.move()
@@ -288,13 +271,13 @@ jet_cli_core_library: fn(prefix: String, library: ^^IRCoreLibrary, found: ^^[Str
             skipped_text: skipped.join("\n")
             ^write_err: ""
             write_core_files: #Task(.Group) {
-                t_obj: #Task jet_cli_core_write_bytes(p_obj, o_bytes, "cannot write the Core object")
-                t_exports: #Task jet_cli_core_write_exports(p_exports, rows)
-                t_facts: #Task jet_cli_core_write_facts(p_facts, facts)
-                t_seal: #Task jet_cli_core_write_text(p_seal, seal, "cannot write the Core seal")
-                t_bodies: #Task jet_cli_core_write_bytes(p_bodies, bodies, "cannot write the Core bodies")
-                t_threads: #Task jet_cli_core_write_text(p_threads, thread_exports.join("\n"), "cannot write the Core thread receipt")
-                t_skipped: #Task jet_cli_core_write_text(p_skipped, skipped_text, "cannot write the skipped Core roots")
+                t_obj: #Task core_write_bytes(p_obj, o_bytes, "cannot write the Core object")
+                t_exports: #Task core_write_exports(p_exports, rows)
+                t_facts: #Task core_write_facts(p_facts, facts)
+                t_seal: #Task core_write_text(p_seal, seal, "cannot write the Core seal")
+                t_bodies: #Task core_write_bytes(p_bodies, bodies, "cannot write the Core bodies")
+                t_threads: #Task core_write_text(p_threads, thread_exports.join("\n"), "cannot write the Core thread receipt")
+                t_skipped: #Task core_write_text(p_skipped, skipped_text, "cannot write the skipped Core roots")
                 write_errs: [String]{
                     t_obj.join() !! "cannot write the Core object",
                     t_exports.join() !! "cannot write the Core exports",
@@ -316,53 +299,32 @@ jet_cli_core_library: fn(prefix: String, library: ^^IRCoreLibrary, found: ^^[Str
             rel_skipped.detach()
             rel_bodies: #Task ^^bodies { bodies.len() }
             rel_bodies.detach()
-            if write_err != "" { return JetCLICoreLibrary{bytes: [U8]{}, problem: write_err} }
-            return JetCLICoreLibrary{bytes: o_bytes.move(), problem: ""}
+            if write_err != "" { return CoreLibrary{bytes: [U8]{}, problem: write_err} }
+            return CoreLibrary{bytes: o_bytes.move(), problem: ""}
         }
-        compiler_transfer_rows<String>(^issues, ^object.errors)
+        foundation.compiler_transfer_rows<String>(^issues, ^object.errors)
     }
-    core_library_files.write("{prefix}.issues", issues.join("\n")) !! return JetCLICoreLibrary{bytes: [U8]{}, problem: "cannot write the Core library findings: {err:Debug}"}
-    JetCLICoreLibrary{bytes: [U8]{}, problem: "Core library lowering failed; see {prefix}.issues"}
+    core_library_files.write("{prefix}.issues", issues.join("\n")) !! return CoreLibrary{bytes: [U8]{}, problem: "cannot write the Core library findings: {err:Debug}"}
+    CoreLibrary{bytes: [U8]{}, problem: "Core library lowering failed; see {prefix}.issues"}
 }
 
-jet_cli_core_write_bytes: fn(path: String, bytes: [U8], label: String) -> String {
+core_write_bytes: fn(path: String, bytes: [U8], label: String) -> String {
     core_library_files.write_bytes(path, bytes) !! return "{label}: {err:Debug}"
     ""
 }
 
-jet_cli_core_write_text: fn(path: String, text: String, label: String) -> String {
+core_write_text: fn(path: String, text: String, label: String) -> String {
     core_library_files.write(path, text) !! return "{label}: {err:Debug}"
     ""
 }
 
-jet_cli_core_write_exports: fn(path: String, rows: [IRCoreExport]) -> String {
-    core_library_files.write(path, ir_core_exports_text(rows)) !! return "cannot write the Core exports: {err:Debug}"
+core_write_exports: fn(path: String, rows: [shared3.CoreExport]) -> String {
+    core_library_files.write(path, build_core.core_exports_text(rows)) !! return "cannot write the Core exports: {err:Debug}"
     ""
 }
 
-jet_cli_core_write_facts: fn(path: String, facts: [String]) -> String {
-    core_library_files.write(path, ir_core_facts_text(facts)) !! return "cannot write the Core facts: {err:Debug}"
-    ""
-}
-
-// The Core interface (JetDriver CoreInterface.jet) of each unit of the Core
-// built into this jet and of the runtime interface modules that ride with
-// it, written as `{prefix}.interface`, as the `runtime.core.interface` span.
-// It reads no Core check, so the runtime library build runs it on its own
-// task (Request.jet jet_cli_runtime_with_core). Else the problem that
-// stopped it.
-jet_cli_core_interface_made: fn(prefix: String, compiler_threads: CompilerThreads, trace_sink: JetCLITraceSink?) -> String Err! {
-    if trace_sink == .Val(sink) { sink.begin("runtime.core.interface", "", -1, -1) }
-    ^rows: jet_cli_builtin_core_rows()
-    rows.extend(jet_driver_runtime_interface_sources())
-    made: jet_driver_core_interface_units(^^rows, compiler_threads)!
-    if made.problem == .Val(problem) {
-        if trace_sink == .Val(sink) { sink.end("runtime.core.interface", 0) }
-        return "cannot make the Core interface: {problem}"
-    }
-    bytes: jet_driver_core_interface_bytes(made.units)
-    if trace_sink == .Val(sink) { sink.end("runtime.core.interface", bytes.len()) }
-    core_library_files.write_bytes("{prefix}.interface", bytes) !! return "cannot write the Core interface: {err:Debug}"
+core_write_facts: fn(path: String, facts: [String]) -> String {
+    core_library_files.write(path, build_core.core_facts_text(facts)) !! return "cannot write the Core facts: {err:Debug}"
     ""
 }
 
@@ -376,9 +338,89 @@ jet_cli_core_interface_made: fn(prefix: String, compiler_threads: CompilerThread
 // problem). The compile state the lowering inputs leave behind drops on a
 // detached task while the library's IR builds
 // (JetDriverCompileRequest.release_state_aside), not as the check returns.
-JetCLICoreChecked: enum {
-    Checked(inputs: JetDriverLoweringInputs),
-    Stopped(output: JetDriverVerbOutput),
+CoreChecked: enum {
+    Checked(inputs: shared4.LoweringInputs),
+    Stopped(output: verbs.VerbOutput),
+}
+
+// The Core check runs on `threads` (None: the CLI's default, Request.jet
+// jet_cli_driver_request), the cap of the runtime build beside it.
+core_checked2: fn(native: eval.Session, threads: Int?, trace_sink: shared5.TraceSink?) -> CoreChecked Err! {
+    scratch: core_library_files.temp_dir("jet-core-library") !! return CoreChecked.Stopped{output: shared5.maintenance_error("E2105", "couldn't create a scratch directory for the Core entry: {shared5.io_error_text(err)}", None, false, false)}
+    entry: "{scratch.path}/core.jet"
+    source: shared5.core_check_source()
+    core_library_files.write(entry, source) !! return CoreChecked.Stopped{output: shared5.maintenance_error("E2105", "couldn't write the Core entry `{entry}`: {shared5.io_error_text(err)}", None, false, false)}
+    prepared: if shared5.prepare_snapshot(entry, entry, [source_documents.SourceDocument]{}, false, true) == {
+        .Refused(refusal) -> shared5.Prepared.Refused{output: refusal}
+        .Held(snapshot) -> shared5.prepare_request(snapshot, false, threads, shared4.CompileMode.Check, None, "", None, true)
+    }
+    if prepared.move() == {
+        .Refused(output) -> CoreChecked.Stopped{output: output}
+        .Prepared(request, snapshot) -> {
+            ^selected: request
+            selected.every_core_body = true
+            selected.core_seal = true
+            selected.trace_sink = shared5.trace_boxed(trace_sink)
+            selected.release_state_aside = true
+            // The Core library's Core bodies carry the local values this
+            // check computes (JetSema Comptime/LocalValues.jet).
+            selected.eval_config.native = Val(native)
+            front: pipeline.lowering_inputs(selected, None)!
+            if trace_sink == .Val(sink) { sink.begin("core_check.diagnostics", "", -1, -1) }
+            diagnostics: verbs.present_diagnostics(front.compile.diagnostics, snapshot, front.compile.generated_source_files)
+            if trace_sink == .Val(sink) { sink.end("core_check.diagnostics", diagnostics.len()) }
+            if front.compile.internal_problem == .Val(problem) {
+                return CoreChecked.Stopped{output: shared5.ice2(problem)}
+            }
+            if shared5.errors2(diagnostics).len() > 0 {
+                return CoreChecked.Stopped{output: verbs.check_outcome("Core", source, diagnostics, false, false)}
+            }
+            inputs: front.inputs.move() ?? return CoreChecked.Stopped{output: shared5.ice2("the Core check stopped before lowering without a diagnostic")}
+            CoreChecked.Checked{inputs: inputs}
+        }
+    }
+}
+
+shared5: module {
+// The Core library end-to-end on its background task: check, IR build, O2
+// optimize, lint, then once the runtime's thread receipt arrives on
+// `threads_arrival`, compile machine code (`ir.x64`, `ir.object`) and write
+// all Core artifacts in parallel with the runtime's web partition. It shares
+// the process's compiler threads with the runtime build while it compiles
+// (compiler_threads_join), and leaves them while it waits for the receipt.
+built2: fn(native: eval.Session, prefix: String, threads_arrival: Receiver<[String]?>, compiler_threads: threads_mod.CompilerThreads, trace_sink: TraceSink?) -> CoreLibrary Err! {
+    threads_mod.compiler_threads_join()
+    built: ir2(native, compiler_threads, trace_sink)!
+    threads_mod.compiler_threads_leave()
+    if built.stopped != None {
+        return made2(built, prefix, [String]{}, trace_sink)!
+    }
+    runtime_threads: if threads_arrival.receive() == { .Val(runtime_threads) -> runtime_threads, .None -> return CoreLibrary{bytes: [U8]{}, problem: ""}, .Err(_) -> return CoreLibrary{bytes: [U8]{}, problem: ""} }
+    threads_mod.compiler_threads_join()
+    made: made2(built, prefix, runtime_threads, trace_sink)!
+    threads_mod.compiler_threads_leave()
+    made
+}
+
+// The Core interface (JetDriver CoreInterface.jet) of each unit of the Core
+// built into this jet and of the runtime interface modules that ride with
+// it, written as `{prefix}.interface`, as the `runtime.core.interface` span.
+// It reads no Core check, so the runtime library build runs it on its own
+// task (Request.jet jet_cli_runtime_with_core). Else the problem that
+// stopped it.
+core_interface_made: fn(prefix: String, compiler_threads: threads_mod.CompilerThreads, trace_sink: TraceSink?) -> String Err! {
+    if trace_sink == .Val(sink) { sink.begin("runtime.core.interface", "", -1, -1) }
+    ^rows: builtin_core_rows()
+    rows.extend(runtime_interface.sources2())
+    made: core_interface.units2(^^rows, compiler_threads)!
+    if made.problem == .Val(problem) {
+        if trace_sink == .Val(sink) { sink.end("runtime.core.interface", 0) }
+        return "cannot make the Core interface: {problem}"
+    }
+    bytes: core_interface.bytes2(made.units)
+    if trace_sink == .Val(sink) { sink.end("runtime.core.interface", bytes.len()) }
+    core_library_files.write_bytes("{prefix}.interface", bytes) !! return "cannot write the Core interface: {err:Debug}"
+    ""
 }
 
 // The compiler build's `runtime` step gives the `jet-bare` it just linked
@@ -389,52 +431,15 @@ JetCLICoreChecked: enum {
 // never read here: one an earlier build left behind would name another
 // compiler. Set before the Core check and the runtime's compile start, so
 // neither reads it while it is written; else the problem that stopped it.
-jet_cli_core_identity: fn() -> String {
-    if core_library_sys.get(JET_CLI_COMPILER_IDENTITY_ENV) != None { return "" }
-    ^identity: jet_cli_identity_part() ?? ""
+core_identity: fn() -> String {
+    if core_library_sys.get(COMPILER_IDENTITY_ENV) != None { return "" }
+    ^identity: identity_part() ?? ""
     if identity == "" {
         executable: core_library_sys.executable()
-        image: core_library_files.read_bytes(executable) !! return "couldn't read this jet `{executable}` to name the compiler: {jet_cli_io_error_text(err)}"
-        identity = "jet@{JET_VERSION}#{jet_cli_image_digest(image)}"
+        image: core_library_files.read_bytes(executable) !! return "couldn't read this jet `{executable}` to name the compiler: {io_error_text(err)}"
+        identity = "jet@{shared4_mod.JET_VERSION}#{image_digest2(image)}"
     }
-    core_library_sys.set(JET_CLI_COMPILER_IDENTITY_ENV, identity) !! return "couldn't set `{JET_CLI_COMPILER_IDENTITY_ENV}` to name the compiler: {err:Debug}"
+    core_library_sys.set(COMPILER_IDENTITY_ENV, identity) !! return "couldn't set `{COMPILER_IDENTITY_ENV}` to name the compiler: {err:Debug}"
     ""
 }
-
-// The Core check runs on `threads` (None: the CLI's default, Request.jet
-// jet_cli_driver_request), the cap of the runtime build beside it.
-jet_cli_core_checked: fn(native: JetEvalNativeSession, threads: Int?, trace_sink: JetCLITraceSink?) -> JetCLICoreChecked Err! {
-    scratch: core_library_files.temp_dir("jet-core-library") !! return JetCLICoreChecked.Stopped{output: jet_cli_maintenance_error("E2105", "couldn't create a scratch directory for the Core entry: {jet_cli_io_error_text(err)}", None, false, false)}
-    entry: "{scratch.path}/core.jet"
-    source: jet_cli_core_check_source()
-    core_library_files.write(entry, source) !! return JetCLICoreChecked.Stopped{output: jet_cli_maintenance_error("E2105", "couldn't write the Core entry `{entry}`: {jet_cli_io_error_text(err)}", None, false, false)}
-    prepared: if jet_cli_prepare_snapshot(entry, entry, [JetDriverSourceDocument]{}, false, true) == {
-        .Refused(refusal) -> JetCLIPrepared.Refused{output: refusal}
-        .Held(snapshot) -> jet_cli_prepare_request(snapshot, false, threads, JetDriverCompileMode.Check, None, "", None, true)
-    }
-    if prepared.move() == {
-        .Refused(output) -> JetCLICoreChecked.Stopped{output: output}
-        .Prepared(request, snapshot) -> {
-            ^selected: request
-            selected.every_core_body = true
-            selected.core_seal = true
-            selected.trace_sink = jet_cli_trace_boxed(trace_sink)
-            selected.release_state_aside = true
-            // The Core library's Core bodies carry the local values this
-            // check computes (JetSema Comptime/LocalValues.jet).
-            selected.eval_config.native = Val(native)
-            front: jet_driver_lowering_inputs(selected, None)!
-            if trace_sink == .Val(sink) { sink.begin("core_check.diagnostics", "", -1, -1) }
-            diagnostics: jet_driver_present_diagnostics(front.compile.diagnostics, snapshot, front.compile.generated_source_files)
-            if trace_sink == .Val(sink) { sink.end("core_check.diagnostics", diagnostics.len()) }
-            if front.compile.internal_problem == .Val(problem) {
-                return JetCLICoreChecked.Stopped{output: jet_cli_ice(problem)}
-            }
-            if jet_cli_errors(diagnostics).len() > 0 {
-                return JetCLICoreChecked.Stopped{output: jet_driver_check_outcome("Core", source, diagnostics, false, false)}
-            }
-            inputs: front.inputs.move() ?? return JetCLICoreChecked.Stopped{output: jet_cli_ice("the Core check stopped before lowering without a diagnostic")}
-            JetCLICoreChecked.Checked{inputs: inputs}
-        }
-    }
 }

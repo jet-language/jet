@@ -15,40 +15,44 @@ use {
     files: core.files
     process: core.process
     sys: core.sys
-    jet_driver.[JetDriverCompileMode, jet_driver_present_diagnostics]
-    jet_cli.[jet_cli_compile_file]
-    jet_foundation.[DIAGNOSTIC_ERROR, DIAGNOSTIC_LINT, Diagnostic, TextEdit]
-    jet_parser.[parse_source]
+    shared4: jet_driver.shared4
+    shared5: jet_cli.shared5
+    diagnostic_mod: jet_foundation.diagnostic
+    parser: jet_parser.shared
+}
+use {
+    foundation: jet_foundation.common
+    verbs: jet_driver.verbs
 }
 
-failure_marks_compile_all: fn(file: String) -> [Diagnostic] Err! {
-    checked: jet_cli_compile_file(file, false, None, JetDriverCompileMode.Program)!
+failure_marks_compile_all: fn(file: String) -> [foundation.Diagnostic] Err! {
+    checked: shared5.compile_file(file, false, None, shared4.CompileMode.Program)!
     if checked == {
         .Refused(refusal) -> panic("{file}: {refusal.stderr}")
         .Compiled(result, snapshot) -> {
             if result.internal_problem != None { panic("{file}: internal compiler failure") }
-            return jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
+            return verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
         }
     }
 }
 
-failure_marks_compile: fn(file: String) -> [Diagnostic] Err! {
-    ^errors: [Diagnostic]{}
+failure_marks_compile: fn(file: String) -> [foundation.Diagnostic] Err! {
+    ^errors: [foundation.Diagnostic]{}
     loop diagnostic in failure_marks_compile_all(file)! {
-        if diagnostic.severity == DIAGNOSTIC_ERROR { errors.push(diagnostic) }
+        if diagnostic.severity == diagnostic_mod.ERROR { errors.push(diagnostic) }
     }
     errors
 }
 
-failure_marks_lints: fn(file: String) -> [Diagnostic] Err! {
-    ^lints: [Diagnostic]{}
+failure_marks_lints: fn(file: String) -> [foundation.Diagnostic] Err! {
+    ^lints: [foundation.Diagnostic]{}
     loop diagnostic in failure_marks_compile_all(file)! {
-        if diagnostic.severity == DIAGNOSTIC_LINT { lints.push(diagnostic) }
+        if diagnostic.severity == foundation.LINT { lints.push(diagnostic) }
     }
     lints
 }
 
-failure_marks_show: fn(diagnostics: [Diagnostic]) -> String {
+failure_marks_show: fn(diagnostics: [foundation.Diagnostic]) -> String {
     rows: [loop item in diagnostics { "{item.code}: {item.what}" }]
     rows.join(" | ")
 }
@@ -58,14 +62,14 @@ FailureMarkEditRef: struct {
     edit: Int,
 }
 
-failure_marks_edit_at: fn(diagnostics: [Diagnostic], pair: FailureMarkEditRef) -> TextEdit {
+failure_marks_edit_at: fn(diagnostics: [foundation.Diagnostic], pair: FailureMarkEditRef) -> foundation.TextEdit {
     if pair.edit < 0 {
         return diagnostics[pair.diag].edit.copy() ?? panic("missing fix_edit")
     }
     diagnostics[pair.diag].fix_edits[pair.edit].copy()
 }
 
-failure_marks_apply_edits: fn(source: String, diagnostics: [Diagnostic]) -> String {
+failure_marks_apply_edits: fn(source: String, diagnostics: [foundation.Diagnostic]) -> String {
     ^refs: [FailureMarkEditRef]{}
     loop d in 0..<diagnostics.len() {
         if diagnostics[d].edit != None { refs.push(FailureMarkEditRef{diag: d, edit: -1}) }
@@ -103,7 +107,7 @@ failure_marks_apply_edits: fn(source: String, diagnostics: [Diagnostic]) -> Stri
     assert(fixed.contains("with_tricky(\"a ) {{inner(\")\")}}\", `raw )`)!"), "string/raw-string call mark misplaced:\n{fixed}")
     assert(fixed.contains("make_box([String]{{\"x\"}})!.count"), "receiver typed list call mark should use clean ?. chaining:\n{fixed}")
     assert(fixed.contains("parse_one(\"z\")!"), "plain call mark misplaced:\n{fixed}")
-    parsed: parse_source(fixed.bytes())
+    parsed: parser.parse_source(fixed.bytes())
     if parsed.diagnostics.len() > 0 {
         panic("formatted output failed to parse ({parsed.diagnostics.len()} diagnostics):\n{fixed}")
     }
@@ -133,8 +137,8 @@ failure_marks_apply_edits: fn(source: String, diagnostics: [Diagnostic]) -> Stri
     }
 }
 
-failure_marks_for_entry: fn(file: String) -> [Diagnostic] Err! {
-    ^errors: [Diagnostic]{}
+failure_marks_for_entry: fn(file: String) -> [foundation.Diagnostic] Err! {
+    ^errors: [foundation.Diagnostic]{}
     loop diagnostic in failure_marks_compile(file)! {
         if diagnostic.origin == .Val(origin) {
             if !origin.path.ends_with(file) { skip }
@@ -193,7 +197,7 @@ failure_marks_for_entry: fn(file: String) -> [Diagnostic] Err! {
         panic("expected 0 errors for stale ! marks, got {stale_errs.len()}: {failure_marks_show(stale_errs)}")
     }
     stale_lints: failure_marks_lints(stale_path)!
-    ^l0537: [Diagnostic]{}
+    ^l0537: [foundation.Diagnostic]{}
     loop item in stale_lints {
         if item.code == "L0537" { l0537.push(item) }
     }

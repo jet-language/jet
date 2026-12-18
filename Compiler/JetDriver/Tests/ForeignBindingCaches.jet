@@ -3,21 +3,18 @@
 // inline foreign alias collision, namespace re-export, and split ABI/wrapper
 // binding caches.
 use {
-    jet_driver.[
-        JetDriverAuthorizedSourceFile,
-        JetDriverCompileMode,
-        JetDriverCompileRequest,
-        JetDriverCompileResult,
-        jet_driver_active_foreign_cache_directories,
-        jet_driver_compile,
-    ]
-    jet_pkg_model.[
-        pkg_binder_descriptor,
-    ]
+    shared4: jet_driver.shared4
+    binder_descriptor: jet_pkg_model.binder_descriptor
+}
+use {
+    cli_seams
+    driver: jet_driver
+    method_idioms
+    pipeline: jet_driver.pipeline
 }
 
-foreign_cache_file: fn(relative: String, source: String) -> JetDriverAuthorizedSourceFile {
-    JetDriverAuthorizedSourceFile{
+foreign_cache_file: fn(relative: String, source: String) -> shared4.AuthorizedSourceFile {
+    shared4.AuthorizedSourceFile{
         path: "/seams-fixture/{relative}",
         relative_path: relative.copy(),
         identity: "cache:{relative}",
@@ -25,14 +22,14 @@ foreign_cache_file: fn(relative: String, source: String) -> JetDriverAuthorizedS
     }
 }
 
-foreign_cache_compile: fn(source: String, caches: [JetDriverAuthorizedSourceFile]) -> JetDriverCompileResult Err! {
-    ^request: seams_request(source, JetDriverCompileMode.Program)
-    request.core_sources = idiom_core_rows()
+foreign_cache_compile: fn(source: String, caches: [shared4.AuthorizedSourceFile]) -> shared4.CompileResult Err! {
+    ^request: cli_seams.seams_request(source, shared4.CompileMode.Program)
+    request.core_sources = method_idioms.idiom_core_rows()
     request.authorized_sources.roots[0].foreign_cache_files = caches.copy()
-    jet_driver_compile(request)!
+    pipeline.compile2(request)!
 }
 
-foreign_cache_errors: fn(result: JetDriverCompileResult) -> [String] {
+foreign_cache_errors: fn(result: shared4.CompileResult) -> [String] {
     ^errors: [String]{}
     loop diagnostic in result.diagnostics {
         if diagnostic.severity == 1 { errors.push("{diagnostic.code}: {diagnostic.what}") }
@@ -41,7 +38,7 @@ foreign_cache_errors: fn(result: JetDriverCompileResult) -> [String] {
 }
 
 #Test("active foreign cache directories include active languages and exclude planned roots") {
-    dirs: jet_driver_active_foreign_cache_directories()
+    dirs: driver.jet_driver_active_foreign_cache_directories()
     assert(dirs.contains(".jet/bindings/c"), "missing c")
     assert(dirs.contains(".jet/bindings/cpp"), "missing cpp")
     assert(dirs.contains(".jet/bindings/js"), "missing js")
@@ -68,7 +65,7 @@ foreign_cache_errors: fn(result: JetDriverCompileResult) -> [String] {
         "}}",
         "",
     }
-    caches: [JetDriverAuthorizedSourceFile]{
+    caches: [shared4.AuthorizedSourceFile]{
         foreign_cache_file(".jet/bindings/js/plotly.jet", "scatter: fn() -> Int {{ return 7 }}\n"),
         foreign_cache_file(".jet/bindings/js/d3.jet", "select: fn() -> Int {{ return 8 }}\n"),
     }
@@ -78,8 +75,8 @@ foreign_cache_errors: fn(result: JetDriverCompileResult) -> [String] {
 }
 
 #Test("active js canonical-stamped cache is accepted while planned swift stays reserved") {
-    js_desc: pkg_binder_descriptor("js") ?? panic("missing js descriptor")
-    caches: [JetDriverAuthorizedSourceFile]{
+    js_desc: binder_descriptor.pkg_binder_descriptor("js") ?? panic("missing js descriptor")
+    caches: [shared4.AuthorizedSourceFile]{
         foreign_cache_file(".jet/bindings/js/plotly.jet", "// jet-ffi-descriptor={js_desc.stamp()}\nscatter: fn() -> Int {{ return 7 }}\n"),
     }
     ok_result: foreign_cache_compile("use plot: js.plotly\n\nrun: fn() {{}}\n", caches)!
@@ -96,7 +93,7 @@ foreign_cache_errors: fn(result: JetDriverCompileResult) -> [String] {
 }
 
 #Test("inline module foreign imports and pub namespace re-exports resolve through binding cache") {
-    caches: [JetDriverAuthorizedSourceFile]{
+    caches: [shared4.AuthorizedSourceFile]{
         foreign_cache_file(".jet/bindings/js/plotly.jet", "scatter: fn() -> Int {{ return 7 }}\n"),
         foreign_cache_file(".jet/bindings/js/d3.jet", "select: fn() -> Int {{ return 8 }}\n"),
     }
@@ -146,19 +143,19 @@ foreign_cache_errors: fn(result: JetDriverCompileResult) -> [String] {
 }
 
 #Test("foreign js import without cache does not invent symbols") {
-    result: foreign_cache_compile("use plot: js.plotly\n\nrun: fn() {{ print(plot.scatter()) }}\n", [JetDriverAuthorizedSourceFile]{})!
+    result: foreign_cache_compile("use plot: js.plotly\n\nrun: fn() {{ print(plot.scatter()) }}\n", [shared4.AuthorizedSourceFile]{})!
     errors: foreign_cache_errors(result)
     assert(errors.len() >= 1 && errors.join("; ").contains("scatter"), errors.join("; "))
 }
 
 #Test("com import is honestly Windows-gated with E3260 on non-Windows host") {
-    result: foreign_cache_compile("use excel: com.excel\n\nrun: fn() {{ print(1) }}\n", [JetDriverAuthorizedSourceFile]{})!
+    result: foreign_cache_compile("use excel: com.excel\n\nrun: fn() {{ print(1) }}\n", [shared4.AuthorizedSourceFile]{})!
     errors: foreign_cache_errors(result)
     assert(errors.len() == 1 && errors[0].starts_with("E3260: ") && errors[0].contains("needs a Windows host"), errors.join("; "))
 }
 
 #Test("foreign member list rejects one invalid dotted member with E0611 without partial import") {
-    result: foreign_cache_compile("use c.[zlib.missing, sqlite3]\n\nrun: fn() {{ print(1) }}\n", [JetDriverAuthorizedSourceFile]{})!
+    result: foreign_cache_compile("use c.[zlib.missing, sqlite3]\n\nrun: fn() {{ print(1) }}\n", [shared4.AuthorizedSourceFile]{})!
     errors: foreign_cache_errors(result)
     assert(errors.len() == 1 && errors[0].starts_with("E0611: ") && errors[0].contains("foreign library namespace"), errors.join("; "))
 }
@@ -175,14 +172,14 @@ foreign_cache_errors: fn(result: JetDriverCompileResult) -> [String] {
         "run: fn() {{ print(1) }}",
         "",
     }
-    result: foreign_cache_compile(source.join("\n"), [JetDriverAuthorizedSourceFile]{})!
+    result: foreign_cache_compile(source.join("\n"), [shared4.AuthorizedSourceFile]{})!
     errors: foreign_cache_errors(result)
     assert(errors.len() == 1 && errors[0].starts_with("E0105: ") && errors[0].contains("The import name `lib` is used twice"), errors.join("; "))
 }
 
 #Test("cobol cache without descriptor stamp fails closed with E3208") {
     cobol_cache: "#Import c.jet_cobol_payroll: module {{\n    apply_minor: fn(value: Int) -> Int = \"jet_cobol_payroll_apply_minor\"\n}}\n"
-    caches: [JetDriverAuthorizedSourceFile]{
+    caches: [shared4.AuthorizedSourceFile]{
         foreign_cache_file(".jet/bindings/cobol/payroll.jet", cobol_cache),
     }
     result: foreign_cache_compile("use payroll: cobol.payroll\n\nrun: fn() {{ print(payroll.apply_minor(1)) }}\n", caches)!
@@ -191,7 +188,7 @@ foreign_cache_errors: fn(result: JetDriverCompileResult) -> [String] {
 }
 
 #Test("split ABI and safe wrapper caches for cpp and py resolve without duplicate definition") {
-    cpp_desc: pkg_binder_descriptor("cpp") ?? panic("missing cpp descriptor")
+    cpp_desc: binder_descriptor.pkg_binder_descriptor("cpp") ?? panic("missing cpp descriptor")
     cpp_cache: [String]{
         "// jet-ffi-descriptor={cpp_desc.stamp()}",
         "#Import c.jet_cpp_counter: module {{",
@@ -210,7 +207,7 @@ foreign_cache_errors: fn(result: JetDriverCompileResult) -> [String] {
         "}}",
         "",
     }
-    py_desc: pkg_binder_descriptor("py") ?? panic("missing py descriptor")
+    py_desc: binder_descriptor.pkg_binder_descriptor("py") ?? panic("missing py descriptor")
     py_cache: [String]{
         "// jet-ffi-descriptor={py_desc.stamp()}",
         "#Import c.jet_py_ops: module {{",
@@ -229,7 +226,7 @@ foreign_cache_errors: fn(result: JetDriverCompileResult) -> [String] {
         "}}",
         "",
     }
-    caches: [JetDriverAuthorizedSourceFile]{
+    caches: [shared4.AuthorizedSourceFile]{
         foreign_cache_file(".jet/bindings/cpp/counter.jet", cpp_cache.join("\n")),
         foreign_cache_file(".jet/bindings/py/ops.jet", py_cache.join("\n")),
     }

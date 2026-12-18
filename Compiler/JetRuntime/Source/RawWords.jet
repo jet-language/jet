@@ -1,43 +1,5 @@
 use core_mem: core.mem
 
-// The runtime's raw memory primitives. Runtime code that reads or writes a
-// native layout (text headers and buffers, exact-Int carriers, Dyn trees,
-// glue carriers, formatter workspaces, C-ABI out slots) reaches its words and
-// bytes through the first four, moves and fills bytes through the copy
-// leaves, and calls a native code address through the call leaves; each
-// caller states at its own site which live storage or code the address
-// lends or owns. The allocator, the atomics and the OS layer keep their own
-// leaves. The `rt_text_` prefix is historical: the text header was the first
-// layout these served.
-priv rt_text_word: fn(address: I64) -> I64 {
-    #Raw("address borrows an initialized aligned word in a live native layout the caller holds") {
-        return os_load_i64(address)
-    }
-}
-
-priv rt_text_store: fn(address: I64, value: I64) {
-    #Raw("address is an aligned word of native storage the caller owns or holds the lock for") {
-        os_store_i64(address, value)
-    }
-}
-
-priv rt_text_byte: fn(address: I64) -> I64 {
-    #Raw("address borrows an initialized byte inside the caller's live buffer") {
-        return os_load_u8(address)
-    }
-}
-
-priv rt_text_put: fn(address: I64, value: I64) {
-    #Raw("address is one exclusively owned writable byte and value is a byte") {
-        os_store_u8(address, value)
-    }
-}
-
-#Unsafe("address is a valid aligned pointer to T owned or synchronized by the caller")
-priv rt_ptr: fn<T>(address: I64) -> core_mem.Ptr<T> {
-    core_mem.Ptr<T>.from_addr(address)
-}
-
 // memmove for native lowering: moves `count` bytes from `source` to `target`;
 // the ranges may overlap. List growth, Map insertion and Map removal move
 // their entries with one call instead of a per-element IR loop. Up to 128
@@ -211,35 +173,12 @@ RT_FILL_STRING_FROM: I64{2048}
     I64{0}
 }
 
-// Whether the `len` bytes at `data_value` hold no NUL byte, 32 bytes a step
-// as strlen goes (Text.jet jet_rt_c_string_pack's scan): each step reads the
-// 32-aligned block holding its first byte and keeps the lanes of the range.
-rt_text_c_clean: fn(data_value: I64, len: I64) -> Bool {
-    if (len <= I64{0}) { return true }
-    #Raw("each 32-aligned block read holds a byte of the len readable bytes at data_value, and an aligned block never crosses a page") {
-        ^block: data_value & I64{-32}
-        ^offset: data_value & I64{31}
-        ^left: len
-        loop {
-            lanes: I64{32} - offset
-            width: if (left < lanes) { left } else { lanes }
-            mask: (os_zero_mask_32_i64(block) >> offset) & wrapping((I64{1} << width) - I64{1})
-            if (mask != I64{0}) { return false }
-            left -= width
-            if (left <= I64{0}) { return true }
-            block = wrapping(block + I64{32})
-            offset = I64{0}
-        }
-    }
-    true
-}
-
 // The first of `count` bytes at `source` equal to the low byte of `value`,
 // or 0 for none: the word-at-a-time search of the runtime's text
 // (Text.jet rt_text_find_byte), which reads no byte past `count`.
 #Export(c) memchr: fn(source: I64, value: I64, count: I64) -> I64 {
     if (count <= I64{0}) { return I64{0} }
-    found: rt_text_find_byte(source, count, value & I64{255}, I64{0}, false)
+    found: shared3.rt_text_find_byte(source, count, value & I64{255}, I64{0}, false)
     if (found < I64{0}) { I64{0} } else { wrapping(source + found) }
 }
 
@@ -288,56 +227,124 @@ rt_low_bit: fn(mask: I64) -> I64 {
     I64{0}
 }
 
+priv coll_call_box_two: fn(code: I64, holder: I64, argument: I64) -> I64 {
+    #Raw("checked code(box, argument) address; the box and argument stay live for the synchronous call") {
+        return os_call_address_two_i64(code, holder, argument)
+    }
+}
+
+shared3: module {
+// The runtime's raw memory primitives. Runtime code that reads or writes a
+// native layout (text headers and buffers, exact-Int carriers, Dyn trees,
+// glue carriers, formatter workspaces, C-ABI out slots) reaches its words and
+// bytes through the first four, moves and fills bytes through the copy
+// leaves, and calls a native code address through the call leaves; each
+// caller states at its own site which live storage or code the address
+// lends or owns. The allocator, the atomics and the OS layer keep their own
+// leaves. The `rt_text_` prefix is historical: the text header was the first
+// layout these served.
+priv(package) rt_text_word: fn(address: I64) -> I64 {
+    #Raw("address borrows an initialized aligned word in a live native layout the caller holds") {
+        return os_load_i64(address)
+    }
+}
+
+priv(package) rt_text_store: fn(address: I64, value: I64) {
+    #Raw("address is an aligned word of native storage the caller owns or holds the lock for") {
+        os_store_i64(address, value)
+    }
+}
+
+priv(package) rt_text_byte: fn(address: I64) -> I64 {
+    #Raw("address borrows an initialized byte inside the caller's live buffer") {
+        return os_load_u8(address)
+    }
+}
+
+priv(package) rt_text_put: fn(address: I64, value: I64) {
+    #Raw("address is one exclusively owned writable byte and value is a byte") {
+        os_store_u8(address, value)
+    }
+}
+
+#Unsafe("address is a valid aligned pointer to T owned or synchronized by the caller")
+priv(package) rt_ptr: fn<T>(address: I64) -> core_mem.Ptr<T> {
+    core_mem.Ptr<T>.from_addr(address)
+}
+
+// Whether the `len` bytes at `data_value` hold no NUL byte, 32 bytes a step
+// as strlen goes (Text.jet jet_rt_c_string_pack's scan): each step reads the
+// 32-aligned block holding its first byte and keeps the lanes of the range.
+rt_text_c_clean: fn(data_value: I64, len: I64) -> Bool {
+    if (len <= I64{0}) { return true }
+    #Raw("each 32-aligned block read holds a byte of the len readable bytes at data_value, and an aligned block never crosses a page") {
+        ^block: data_value & I64{-32}
+        ^offset: data_value & I64{31}
+        ^left: len
+        loop {
+            lanes: I64{32} - offset
+            width: if (left < lanes) { left } else { lanes }
+            mask: (os_zero_mask_32_i64(block) >> offset) & wrapping((I64{1} << width) - I64{1})
+            if (mask != I64{0}) { return false }
+            left -= width
+            if (left <= I64{0}) { return true }
+            block = wrapping(block + I64{32})
+            offset = I64{0}
+        }
+    }
+    true
+}
+
 // Calls of a checked native code address on word arguments, for the
 // synchronous duration of the call: generated callbacks and closure
 // adapters, image entries and runtime exports the caller installed.
-priv coll_call1: fn(code: I64, a: I64) -> I64 {
+priv(package) coll_call1: fn(code: I64, a: I64) -> I64 {
     #Raw("checked native value-returning callback; its raw argument stays valid for the synchronous call") {
         return os_call1_i64(code, a)
     }
 }
 
-priv coll_call2: fn(code: I64, a: I64, b: I64) -> I64 {
+priv(package) coll_call2: fn(code: I64, a: I64, b: I64) -> I64 {
     #Raw("checked native value-returning callback; both raw arguments stay valid for the synchronous call") {
         return os_call2_i64(code, a, b)
     }
 }
 
-priv coll_call3: fn(code: I64, a: I64, b: I64, c: I64) -> I64 {
+priv(package) coll_call3: fn(code: I64, a: I64, b: I64, c: I64) -> I64 {
     #Raw("checked unary closure adapter with borrowed environment, input and output slots") {
         return os_call3_i64(code, a, b, c)
     }
 }
 
-priv coll_call4: fn(code: I64, a: I64, b: I64, c: I64, d: I64) -> I64 {
+priv(package) coll_call4: fn(code: I64, a: I64, b: I64, c: I64, d: I64) -> I64 {
     #Raw("checked binary closure adapter with live environment, inputs and output slots") {
         return os_call4_i64(code, a, b, c, d)
     }
 }
 
-priv coll_call1_unit: fn(code: I64, a: I64) {
+priv(package) coll_call1_unit: fn(code: I64, a: I64) {
     #Raw("checked native Unit callback; its raw argument stays valid for the synchronous call") {
         os_call1_unit_i64(code, a)
     }
 }
 
-priv coll_call2_unit: fn(code: I64, a: I64, b: I64) {
+priv(package) coll_call2_unit: fn(code: I64, a: I64, b: I64) {
     #Raw("checked Unit clone callback; source remains live and target lends writable output storage") {
         os_call2_unit_i64(code, a, b)
     }
 }
 
-priv coll_call5: fn(code: I64, a: I64, b: I64, c: I64, d: I64, e: I64) -> I64 {
+priv(package) coll_call5: fn(code: I64, a: I64, b: I64, c: I64, d: I64, e: I64) -> I64 {
     #Raw("checked native entry or runtime export whose System V signature takes five words, all live for the synchronous call") {
         return os_call5_i64(code, a, b, c, d, e)
     }
 }
 
-priv coll_call0_unit: fn(code: I64) {
+priv(package) coll_call0_unit: fn(code: I64) {
     #Raw("checked executable System V void(void) address") { os_call0_unit(code) }
 }
 
-priv coll_call3_unit: fn(code: I64, a: I64, b: I64, c: I64) {
+priv(package) coll_call3_unit: fn(code: I64, a: I64, b: I64, c: I64) {
     #Raw("checked native Unit callback; its three raw arguments stay valid for the synchronous call") {
         os_call3_unit_i64(code, a, b, c)
     }
@@ -345,14 +352,9 @@ priv coll_call3_unit: fn(code: I64, a: I64, b: I64, c: I64) {
 
 // The audited code(box) and code(box, argument) ABIs of a closure or named-fn
 // box: `holder` is the box, live for the synchronous call.
-priv coll_call_box: fn(code: I64, holder: I64) -> I64 {
+priv(package) coll_call_box: fn(code: I64, holder: I64) -> I64 {
     #Raw("checked code(box) address; the box stays live for the synchronous call") {
         return os_call_address_i64(code, holder)
     }
 }
-
-priv coll_call_box_two: fn(code: I64, holder: I64, argument: I64) -> I64 {
-    #Raw("checked code(box, argument) address; the box and argument stay live for the synchronous call") {
-        return os_call_address_two_i64(code, holder, argument)
-    }
 }

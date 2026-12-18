@@ -1,18 +1,11 @@
-// . One process-wide stdout buffer: lines on a TTY,
-// blocks on files/pipes. stderr is unbuffered and drains stdout first.
-// All state is protected by the same lock, including the cached TTY fact.
-// The runtime object's init/fini arrays own startup and normal-exit draining.
-// Layout: lock @0, stdout length @8, TTY @16, a print line's elision @24,
-// ioctl scratch @32, the failed-print claim @104 (HOST_PRINT_FAILED), the
-// program-main word @112 (HOST_PROGRAM_MAIN), the latest stdout write
-// failure @120 (HOST_STDOUT_FAILURE), HOST_STDOUT_BYTES stdout bytes @128,
-// then the number formatting workspace (HOST_FORMAT_SCRATCH). The mapping
-// is process-lifetime runtime metadata.
-^host_root: I64{0}
+use {
+    exit_codes
+    text
+}
 
 // The stdout buffer's bytes: a file or pipe is written 64 KiB at a time, a
 // terminal at each LF (host_stdout_write).
-HOST_STDOUT_BYTES: I64{65536}
+STDOUT_BYTES: I64{65536}
 
 // The word host_stdout_flush_locked stores each failed write's failure in
 // (-errno or HOST_WRITE_ZERO). A print line written straight into the
@@ -20,43 +13,43 @@ HOST_STDOUT_BYTES: I64{65536}
 // end, so a write that failed mid-line, whose result the line's pieces do
 // not return (Text.jet rt_sink_append, rt_sink_reserve), still ends the
 // print (host_print_failed).
-HOST_STDOUT_FAILURE: I64{120}
+STDOUT_FAILURE: I64{120}
 
 // 1 once jet_rt_host_program_start ran: the process runs a Jet program's
 // own main, so its normal end owns the status of the last stdout flush
 // (jet_rt_stdout_flush). A host that loads the runtime as a library keeps
 // its own exit status.
-HOST_PROGRAM_MAIN: I64{112}
+PROGRAM_MAIN: I64{112}
 
 // The thread id of the first print whose stdout write failed
 // (host_print_failed): one claim wins, so the process writes one
 // `error: stdout:` line however many tasks print at once.
-HOST_PRINT_FAILED: I64{104}
+PRINT_FAILED: I64{104}
 
 // Where a print holding the output lock formats a Float's shortest digits
 // (Display.jet display_scratch): its DISPLAY_SCRATCH_BYTES follow the
 // buffer.
-HOST_FORMAT_SCRATCH: I64{65664}
+FORMAT_SCRATCH: I64{65664}
 
 // The host root's mapping: its words, the buffer at 128 and the formatting
 // workspace, in whole pages. The last 72 bytes, after the workspace
 // (ends at 68352), belong to UIBackends.jet.
-HOST_ROOT_BYTES: I64{69632}
+ROOT_BYTES2: I64{69632}
 
-#[Export(c), Startup(1, if_linked: [host_root])]
+#[Export(c), Startup(1, if_linked: [shared3.root6])]
 priv jet_rt_host_init: fn() {
-    if (host_root != I64{0}) {
+    if (shared3.root6 != I64{0}) {
         return
     }
     // Runtime startup owns a fresh anonymous mapping before any program thread
     // exists.
-    root: alloc_map(HOST_ROOT_BYTES, HOST_ROOT_BYTES)
+    root: shared3.map2(ROOT_BYTES2, ROOT_BYTES2)
     // TCGETS identifies the stream once; any failure means non-terminal.
     // TCGETS writes its termios into the fresh mapping's scratch at 32 and
     // retains no pointer.
-    tty: host_sys_ioctl(I64{1}, I64{21505}, wrapping(root + I64{32}))
-    rt_text_store(wrapping(root + I64{16}), if (tty == I64{0}) { I64{1} } else { I64{0} })
-    host_root = root
+    tty: shared3.host_sys_ioctl(I64{1}, I64{21505}, wrapping(root + I64{32}))
+    shared3.rt_text_store(wrapping(root + I64{16}), if (tty == I64{0}) { I64{1} } else { I64{0} })
+    shared3.root6 = root
 }
 
 // SIGPIPE is ignored for program mains, not for host-loaded libraries. The
@@ -67,71 +60,30 @@ priv jet_rt_host_init: fn() {
 #Export(c) jet_rt_host_program_start: fn() {
     // SIG_IGN: no signal handler or restorer runs for ignored SIGPIPE.
     status: os_rt_sigaction_i64(I64{13}, I64{1}, I64{0}, I64{0}, I64{0}, I64{0})
-    if (status < I64{0}) { host_sigpipe_refused() }
+    if (status < I64{0}) { shared3.host_sigpipe_refused() }
     // The init arrays ran first and mapped the root (jet_rt_host_init).
-    if (host_root != I64{0}) { rt_text_store(wrapping(host_root + HOST_PROGRAM_MAIN), I64{1}) }
-}
-
-host_lock: fn() { sync_mutex_lock(host_root) }
-
-host_unlock: fn() { sync_mutex_unlock(host_root) }
-
-// Linux returns -errno; retry only interrupted writes and advance after a short
-// write. Linux errno occupies 1..4095, so -4096 is a distinct private
-// WriteZero fact, never an OS errno or a boxed exact-Int carrier.
-HOST_WRITE_ZERO: I64{-4096}
-
-host_write_all: fn(fd: I64, bytes: I64, length: I64) -> I64 {
-    ^at: I64{0}
-    loop at < length {
-        count: host_sys_write(fd, wrapping(bytes + at), wrapping(length - at))
-        if (count == I64{-4}) { skip }
-        if (count < I64{0}) { return count }
-        if (count == I64{0}) { return HOST_WRITE_ZERO }
-        at = wrapping(at + count)
-    }
-    I64{0}
+    if (shared3.root6 != I64{0}) { shared3.rt_text_store(wrapping(shared3.root6 + PROGRAM_MAIN), I64{1}) }
 }
 
 // `length` bytes, then an LF, to `fd` with no buffer, a writev a pass
 // (os_writev_i64 with word 10), retrying interrupted ones: 0, -errno or
 // HOST_WRITE_ZERO, as host_write_all. Under `jet perf run` each writev is
 // counted and timed as a HostSyscalls.jet wrapper counts its call.
-host_write_line: fn(fd: I64, bytes: I64, length: I64) -> I64 {
+write_line: fn(fd: I64, bytes: I64, length: I64) -> I64 {
     // The caller lends length readable bytes.
     ^at: I64{0}
     loop at <= length {
-        table: perf_system
-        row: if (table == I64{0}) { I64{0} } else { perf_syscall_row(table, I64{20}) }
-        began: if (row == I64{0}) { I64{0} } else { perf_syscall_now() }
+        table: shared3.perf_system
+        row: if (table == I64{0}) { I64{0} } else { shared3.perf_syscall_row(table, I64{20}) }
+        began: if (row == I64{0}) { I64{0} } else { shared3.perf_syscall_now() }
         count: os_writev_i64(fd, wrapping(bytes + at), wrapping(length - at), I64{10}, I64{1})
-        perf_syscall_spent(row, began)
+        shared3.perf_syscall_spent(row, began)
         if (count == I64{-4}) { skip }
-        if (count == I64{0}) { return HOST_WRITE_ZERO }
+        if (count == I64{0}) { return shared3.WRITE_ZERO }
         if (count < I64{0}) { return count }
         at = wrapping(at + count)
     }
     I64{0}
-}
-
-// One register of the processor's identification: CPUID with `leaf` in
-// eax and `subleaf` in ecx, then `register`, one of HOST_CPUID_EAX, _EBX,
-// _ECX and _EDX. Every register reads 0 on WebAssembly (JetWeb Leaf.jet).
-HOST_CPUID_EAX: I64{0}
-
-HOST_CPUID_EBX: I64{1}
-
-HOST_CPUID_ECX: I64{2}
-
-HOST_CPUID_EDX: I64{3}
-
-host_cpuid: fn(leaf: I64, subleaf: I64, register: I64) -> I64 {
-    #Raw("cpuid only reports processor identification") {
-        if (register == HOST_CPUID_EAX) { return os_cpuid_eax_i64(leaf, subleaf) }
-        if (register == HOST_CPUID_EBX) { return os_cpuid_ebx_i64(leaf, subleaf) }
-        if (register == HOST_CPUID_ECX) { return os_cpuid_ecx_i64(leaf, subleaf) }
-        return os_cpuid_edx_i64(leaf, subleaf)
-    }
 }
 
 // 1 while `jet debug` runs an evaluation in the stopped program, which
@@ -141,200 +93,45 @@ host_cpuid: fn(leaf: I64, subleaf: I64, register: I64) -> I64 {
 // from the kernel and shows, and stderr leaves the program's pending stdout
 // bytes in the buffer: an evaluation's print never joins the program's
 // output.
-^host_stdout_direct: I64{0}
+^stdout_direct: I64{0}
 
 priv _host_stdout_direct_write: fn(value: I64) {
     #Raw("jet debug patches host_stdout_direct out of band through X64_DEBUG_EVAL_STORAGE") {
-        host_stdout_direct = value
+        stdout_direct = value
     }
-}
-
-// Caller holds the lock. Writes the pending bytes, retrying an interrupted
-// write (EINTR) and going on after a short one. Preserve unwritten bytes
-// after a failed/short flush, so a subsequent explicit flush has the same
-// pending suffix, not duplicates. A failure is also stored at
-// HOST_STDOUT_FAILURE.
-host_stdout_flush_locked: fn() -> I64 {
-    length: rt_text_word(wrapping(host_root + I64{8}))
-    bytes: wrapping(host_root + I64{128})
-    ^at: I64{0}
-    ^failure: I64{0}
-    loop at < length {
-        count: host_sys_write(I64{1}, wrapping(bytes + at), wrapping(length - at))
-        if (count == I64{-4}) { skip }
-        if (count <= I64{0}) {
-            failure = if (count == I64{0}) { HOST_WRITE_ZERO } else { count }
-            break
-        }
-        at = wrapping(at + count)
-    }
-    if (failure != I64{0}) { rt_text_store(wrapping(host_root + HOST_STDOUT_FAILURE), failure) }
-    remaining: wrapping(length - at)
-    if (at != I64{0}) {
-        ^index: I64{0}
-        loop index < remaining {
-            rt_text_put(wrapping(bytes + index), rt_text_byte(wrapping(wrapping(bytes + at) + index)))
-            index = wrapping(index + I64{1})
-        }
-    }
-    rt_text_store(wrapping(host_root + I64{8}), remaining)
-    failure
-}
-
-// Bytes are borrowed, never copied into an intermediate String/line
-// allocation (host_stdout_put_locked). The output lock is elided while one
-// thread runs (Sync.jet sync_sole_enter). Each write is a sync event of a
-// recording or replay (RecordReplay.jet), logged under the lock.
-host_stdout_write: fn(bytes: I64, length: I64, line: Bool, flush: Bool) -> I64 {
-    if (host_stdout_direct != I64{0}) {
-        if (line) { return host_write_line(I64{1}, bytes, length) }
-        return host_write_all(I64{1}, bytes, length)
-    }
-    ticket: replay_take(REPLAY_PRINT, I64{0})
-    replay_output_check(ticket, REPLAY_PRINT, bytes, length, line)
-    sole: sync_sole_enter(host_root)
-    ^failure: host_stdout_put_locked(bytes, length)
-    if (failure == I64{0} && line) { failure = host_stdout_line_end_locked() }
-    if (failure == I64{0} && flush) { failure = host_stdout_flush_locked() }
-    replay_output_log(REPLAY_PRINT, bytes, length, line)
-    sync_sole_exit(host_root, sole)
-    replay_give(ticket)
-    failure
-}
-
-// Caller holds the output lock and lends `length` bytes. They go into the
-// HOST_STDOUT_BYTES buffer a run at a time (a word copy): a full buffer is
-// written out, and on a terminal so is each run that ends in an LF (line
-// buffering). 0, or the failure of the write that dropped the rest.
-host_stdout_put_locked: fn(bytes: I64, length: I64) -> I64 {
-    ^failure: I64{0}
-    ^index: I64{0}
-    ^pending: rt_text_word(wrapping(host_root + I64{8}))
-    tty: rt_text_word(wrapping(host_root + I64{16})) != I64{0}
-    loop index < length {
-        room: wrapping(HOST_STDOUT_BYTES - pending)
-        left: wrapping(length - index)
-        ^run: if (left < room) { left } else { room }
-        ^ends_line: false
-        if (tty && run > I64{0}) {
-            lf: rt_line_run(wrapping(bytes + index), run)
-            ends_line = rt_text_byte(wrapping(bytes + index + lf - I64{1})) == I64{10}
-            run = lf
-        }
-        rt_text_bytes_copy(wrapping(host_root + I64{128} + pending), wrapping(bytes + index), run)
-        pending = wrapping(pending + run)
-        index = wrapping(index + run)
-        if (pending == HOST_STDOUT_BYTES || ends_line) {
-            rt_text_store(wrapping(host_root + I64{8}), pending)
-            failure = host_stdout_flush_locked()
-            if (failure != I64{0}) { return failure }
-            pending = rt_text_word(wrapping(host_root + I64{8}))
-        }
-    }
-    rt_text_store(wrapping(host_root + I64{8}), pending)
-    I64{0}
 }
 
 // Caller holds the output lock: print's LF. A full buffer is written out
 // first, and the LF flushes on a terminal or when it fills the buffer.
-host_stdout_line_end_locked: fn() -> I64 {
+stdout_line_end_locked: fn() -> I64 {
     ^failure: I64{0}
-    ^pending: rt_text_word(wrapping(host_root + I64{8}))
-    if (pending == HOST_STDOUT_BYTES) {
-        failure = host_stdout_flush_locked()
+    ^pending: shared3.rt_text_word(wrapping(shared3.root6 + I64{8}))
+    if (pending == STDOUT_BYTES) {
+        failure = shared3.stdout_flush_locked()
         if (failure != I64{0}) { return failure }
-        pending = rt_text_word(wrapping(host_root + I64{8}))
+        pending = shared3.rt_text_word(wrapping(shared3.root6 + I64{8}))
     }
-    rt_text_put(wrapping(host_root + I64{128} + pending), I64{10})
+    shared3.rt_text_put(wrapping(shared3.root6 + I64{128} + pending), I64{10})
     pending = wrapping(pending + I64{1})
-    rt_text_store(wrapping(host_root + I64{8}), pending)
-    if (pending == HOST_STDOUT_BYTES || rt_text_word(wrapping(host_root + I64{16})) != I64{0}) {
-        failure = host_stdout_flush_locked()
+    shared3.rt_text_store(wrapping(shared3.root6 + I64{8}), pending)
+    if (pending == STDOUT_BYTES || shared3.rt_text_word(wrapping(shared3.root6 + I64{16})) != I64{0}) {
+        failure = shared3.stdout_flush_locked()
     }
     failure
-}
-
-// Caller holds the output lock: where `count` (at most HOST_STDOUT_BYTES)
-// more bytes, none an LF, go in the buffer, a full buffer written out first;
-// 0 when that write failed and the bytes are dropped.
-// host_stdout_commit_locked then publishes them.
-host_stdout_reserve_locked: fn(count: I64) -> I64 {
-    ^pending: rt_text_word(wrapping(host_root + I64{8}))
-    if (wrapping(pending + count) > HOST_STDOUT_BYTES) {
-        if (host_stdout_flush_locked() != I64{0}) { return I64{0} }
-        pending = rt_text_word(wrapping(host_root + I64{8}))
-    }
-    wrapping(host_root + I64{128} + pending)
-}
-
-host_stdout_commit_locked: fn(count: I64) {
-    rt_text_store(wrapping(host_root + I64{8}), wrapping(rt_text_word(wrapping(host_root + I64{8})) + count))
-}
-
-// Display.jet display_scratch's workspace while a print holds the output
-// lock.
-host_format_scratch: fn() -> I64 { wrapping(host_root + HOST_FORMAT_SCRATCH) }
-
-host_stderr_write: fn(bytes: I64, length: I64) -> I64 {
-    ticket: replay_take(REPLAY_EPRINT, I64{0})
-    replay_output_check(ticket, REPLAY_EPRINT, bytes, length, false)
-    host_lock()
-    // An stdout failure must not suppress the requested stderr report.
-    if (host_stdout_direct == I64{0}) { ^_: host_stdout_flush_locked() }
-    failure: host_write_all(I64{2}, bytes, length)
-    replay_output_log(REPLAY_EPRINT, bytes, length, false)
-    host_unlock()
-    replay_give(ticket)
-    failure
-}
-
-host_stderr_line: fn(bytes: I64, length: I64) -> I64 {
-    ticket: replay_take(REPLAY_EPRINT, I64{0})
-    replay_output_check(ticket, REPLAY_EPRINT, bytes, length, true)
-    host_lock()
-    if (host_stdout_direct == I64{0}) { ^_: host_stdout_flush_locked() }
-    failure: host_write_line(I64{2}, bytes, length)
-    replay_output_log(REPLAY_EPRINT, bytes, length, true)
-    host_unlock()
-    replay_give(ticket)
-    failure
-}
-
-host_is_tty: fn(fd: I64) -> Bool {
-    host_lock()
-    // The held host lock lends enough scratch for Linux TCGETS.
-    result: host_sys_ioctl(fd, I64{21505}, wrapping(host_root + I64{32}))
-    host_unlock()
-    return result == I64{0}
 }
 
 // Runtime-private host fact for TUI capability sampling: raw native fd, not Int.
 #Export(c) jet_rt_host_is_tty: fn(fd: I64) -> I64 {
-    if host_is_tty(fd & I64{4294967295}) { I64{1} } else { I64{0} }
+    if shared3.is_tty(fd & I64{4294967295}) { I64{1} } else { I64{0} }
 }
 
 // core.term.jet_term_is_terminal_raw: only stdin, stdout and stderr are
 // standard streams; any other Int reads false. The binding lends the fd as
 // its exact-Int carrier, read saturated (Int.jet int_saturated).
 #Export(c) jet_term_is_terminal_raw: fn(fd_int: I64) -> Bool {
-    fd: int_saturated(fd_int)
+    fd: shared3.saturated(fd_int)
     if (fd < I64{0} || fd > I64{2}) { return false }
-    host_is_tty(fd)
-}
-
-// Pending stdout written before something else happens: a report on
-// stderr, a read of stdin, a child's start, a wait, a comptime answer. A
-// failed write leaves its bytes pending for the next flush, so a stop's
-// report is never lost to a stdout that cannot be written; the end of the
-// program owns the failure (jet_rt_stdout_flush).
-host_stdout_drain: fn() {
-    // A terminal host fault may precede the runtime's init array.
-    if (host_root == I64{0}) {
-        return
-    }
-    host_lock()
-    ^_: host_stdout_flush_locked()
-    host_unlock()
+    shared3.is_tty(fd)
 }
 
 // The last stdout flush of a program that ends with status 0: the
@@ -349,21 +146,21 @@ host_stdout_drain: fn() {
 // runtime-fini: 1 when host_root
 #Export(c) jet_rt_stdout_flush: fn() {
     // A terminal host fault may precede the runtime's init array.
-    if (host_root == I64{0}) {
+    if (shared3.root6 == I64{0}) {
         return
     }
-    host_lock()
-    failure: host_stdout_flush_locked()
-    host_unlock()
-    if (rt_text_word(wrapping(host_root + HOST_PROGRAM_MAIN)) != I64{0}) { host_print_failed(failure) }
+    shared3.lock2()
+    failure: shared3.stdout_flush_locked()
+    shared3.unlock2()
+    if (shared3.rt_text_word(wrapping(shared3.root6 + PROGRAM_MAIN)) != I64{0}) { print_failed(failure) }
 }
 
 // Linux EPIPE as a write's failure: the reader of stdout closed its end.
-HOST_EPIPE: I64{-32}
+EPIPE: I64{-32}
 
 // The status a closed reader ends a program with: 128 + SIGPIPE (13), as a
 // shell reports a writer that SIGPIPE's default action ends.
-HOST_EXIT_BROKEN_PIPE: I64{141}
+EXIT_BROKEN_PIPE: I64{141}
 
 // print returns no error, so a stdout write it cannot make (`failure`: 0,
 // -errno or HOST_WRITE_ZERO) ends the process here, with the output lock
@@ -377,106 +174,83 @@ HOST_EXIT_BROKEN_PIPE: I64{141}
 // comptime code reports the failure to the compiler. A debugger
 // evaluation's direct output (host_stdout_direct) belongs to the debugger,
 // never to the program.
-host_print_failed: fn(failure: I64) {
-    if (failure == I64{0} || host_stdout_direct != I64{0}) {
+print_failed: fn(failure: I64) {
+    if (failure == I64{0} || stdout_direct != I64{0}) {
         return
     }
-    if (host_root != I64{0}) {
-        tid: thread_tid()
-        owner: sync_cas(wrapping(host_root + HOST_PRINT_FAILED), I64{0}, tid)
+    if (shared3.root6 != I64{0}) {
+        tid: shared3.tid2()
+        owner: shared3.sync_cas(wrapping(shared3.root6 + PRINT_FAILED), I64{0}, tid)
         if (owner != I64{0} && owner != tid) {
             // Another thread's failed print owns the report and the exit:
             // park until its exit_group ends the process, writing nothing.
-            loop { ^_: host_sys_pause() }
+            loop { ^_: shared3.host_sys_pause() }
         }
     }
-    status: if (failure == HOST_EPIPE) { HOST_EXIT_BROKEN_PIPE } else { EXIT_USER_ERROR }
-    line: jet_rt_string_builder_new()
+    status: if (failure == EPIPE) { EXIT_BROKEN_PIPE } else { exit_codes.EXIT_USER_ERROR }
+    line: text.jet_rt_string_builder_new()
     if (line == I64{0}) {
         // The line's allocation failed: the same end, with no message.
-        trap_stop(I64{1}, I64{0}, I64{0}, I64{0}, I64{0})
-        trap_defect_exit(status)
+        shared3.stop4(I64{1}, I64{0}, I64{0}, I64{0}, I64{0})
+        shared3.defect_exit(status)
         return
     }
-    jet_rt_string_builder_push(line, rt_static_text("error: stdout: "))
+    text.jet_rt_string_builder_push(line, shared3.rt_static_text("error: stdout: "))
     if {
-        (failure == HOST_WRITE_ZERO) -> {
-            cause: host_write_zero_text()
-            jet_rt_string_builder_push(line, cause)
-            jet_rt_string_drop(cause)
+        (failure == shared3.WRITE_ZERO) -> {
+            cause: shared3.host_write_zero_text()
+            text.jet_rt_string_builder_push(line, cause)
+            text.jet_rt_string_drop(cause)
         }
-        else -> host_errno_append(line, wrapping(I64{0} - failure))
+        else -> shared3.host_errno_append(line, wrapping(I64{0} - failure))
     }
-    jet_rt_string_builder_push(line, rt_static_text("\n"))
-    bytes: rt_text_data(line)
-    length: rt_text_len(line)
+    text.jet_rt_string_builder_push(line, shared3.rt_static_text("\n"))
+    bytes: shared3.rt_text_data(line)
+    length: shared3.rt_text_len(line)
     // The stop's message is the line less its `error: ` and its LF.
-    trap_stop(I64{1}, wrapping(bytes + I64{7}), wrapping(length - I64{8}), I64{0}, I64{0})
-    if (failure != HOST_EPIPE) { ^_: host_write_all(I64{2}, bytes, length) }
-    trap_defect_exit(status)
+    shared3.stop4(I64{1}, wrapping(bytes + I64{7}), wrapping(length - I64{8}), I64{0}, I64{0})
+    if (failure != EPIPE) { ^_: shared3.write_all(I64{2}, bytes, length) }
+    shared3.defect_exit(status)
 }
 
 // A fork's hold on stdout (RouteSys.jet jet_sys_fork_raw): the lock, with
 // pending bytes drained first so the child never re-emits bytes the parent
 // already printed. The forking thread blocks on the lock and never parks a
 // fiber, as for the fork gate.
-host_fork_hold: fn() {
-    if (host_root == I64{0}) {
+fork_hold2: fn() {
+    if (shared3.root6 == I64{0}) {
         return
     }
-    sync_thread_lock(host_root)
-    ^_: host_stdout_flush_locked()
+    shared3.thread_lock(shared3.root6)
+    ^_: shared3.stdout_flush_locked()
 }
 
 // The parent unlocks. The child, whose only thread is the forking one,
 // stores the lock's initial state.
-host_fork_release: fn(child: Bool) {
-    if (host_root == I64{0}) {
+fork_release2: fn(child: Bool) {
+    if (shared3.root6 == I64{0}) {
         return
     }
-    if child { sync_store(host_root, I64{0}) } else { host_unlock() }
-}
-
-// The fault report's flush (Fault.jet): skipped when the lock is held, since
-// the faulting thread may hold it mid-write and would wait forever.
-host_stdout_flush_fault: fn() {
-    if (host_root == I64{0}) {
-        return
-    }
-    if !sync_mutex_try_lock(host_root) {
-        return
-    }
-    ^_: host_stdout_flush_locked()
-    host_unlock()
+    if child { shared3.sync_store(shared3.root6, I64{0}) } else { shared3.unlock2() }
 }
 
 // TestCapture.jet jet_rt_test_capture_print_hook once a thread holds test
 // state, else 0: a program that never runs a test prints straight through.
-^host_print_capture_code: I64{0}
-
-host_print_capture_install: fn(code: I64) {
-    #Raw("an idempotent install: every writer stores the same code address") {
-        host_print_capture_code = code
-    }
-}
+^print_capture_code: I64{0}
 
 // print in every program, one that owns its main included (JetIR
 // EntryOwned.jet): one stdout buffer, so print, eprint and the stop and
 // fault reports keep their order on every main. A failed write ends the
 // process (host_print_failed).
 #Export(c) jet_term_write_stdout_line: fn(value: I64, flush: Bool) {
-    capture: host_print_capture_code
-    if (capture != I64{0} && coll_call1(capture, value) != I64{0}) {
+    capture: print_capture_code
+    if (capture != I64{0} && shared3.coll_call1(capture, value) != I64{0}) {
         return
     }
     // `value` is a borrowed text (a handle or a layout A value); stdout
     // copies its bytes before returning.
-    host_print_failed(host_stdout_write(rt_text_data(value), rt_text_len(value), true, flush))
+    print_failed(shared3.stdout_write(shared3.rt_text_data(value), shared3.rt_text_len(value), true, flush))
 }
-
-// The text sink of the stdout buffer itself (Text.jet rt_sink_append): a
-// builder is a nonzero aligned address, so 1 is never one.
-HOST_STDOUT_SINK: I64{1}
 
 // A print whose line is pieces, a String literal's parts or one number
 // (JetIR BuildExpr.jet ir_print), writes them straight into the stdout
@@ -489,13 +263,13 @@ HOST_STDOUT_SINK: I64{1}
 // instead, which jet_term_stdout_line_end prints as
 // jet_term_write_stdout_line does.
 #Export(c) jet_term_stdout_line_begin: fn() -> I64 {
-    if (host_stdout_direct != I64{0} || host_print_capture_code != I64{0} || replay_mode != REPLAY_OFF) {
-        return rt_text_builder_with_capacity(I64{0})
+    if (stdout_direct != I64{0} || print_capture_code != I64{0} || shared3.replay_mode != shared3.REPLAY_OFF) {
+        return shared3.rt_text_builder_with_capacity(I64{0})
     }
-    sole: sync_sole_enter(host_root)
-    rt_text_store(wrapping(host_root + I64{24}), if sole { I64{1} } else { I64{0} })
-    rt_text_store(wrapping(host_root + HOST_STDOUT_FAILURE), I64{0})
-    HOST_STDOUT_SINK
+    sole: shared3.sync_sole_enter(shared3.root6)
+    shared3.rt_text_store(wrapping(shared3.root6 + I64{24}), if sole { I64{1} } else { I64{0} })
+    shared3.rt_text_store(wrapping(shared3.root6 + STDOUT_FAILURE), I64{0})
+    shared3.STDOUT_SINK
 }
 
 // `flush` writes the buffer out after the line's LF. A builder line is
@@ -503,18 +277,251 @@ HOST_STDOUT_SINK: I64{1}
 // write the line made that failed, one of its pieces' included
 // (HOST_STDOUT_FAILURE), ends the process once the lock is let go.
 #Export(c) jet_term_stdout_line_end: fn(sink: I64, flush: Bool) {
-    if (sink != HOST_STDOUT_SINK) {
+    if (sink != shared3.STDOUT_SINK) {
         if (sink == I64{0}) {
             return
         }
-        if (scheduler_stop_pending() == I64{0}) { jet_term_write_stdout_line(sink, flush) }
-        jet_rt_string_drop(sink)
+        if (shared3.stop_pending() == I64{0}) { jet_term_write_stdout_line(sink, flush) }
+        text.jet_rt_string_drop(sink)
         return
     }
-    if (host_stdout_line_end_locked() == I64{0} && flush) {
-        ^_: host_stdout_flush_locked()
+    if (stdout_line_end_locked() == I64{0} && flush) {
+        ^_: shared3.stdout_flush_locked()
     }
-    failure: rt_text_word(wrapping(host_root + HOST_STDOUT_FAILURE))
-    sync_sole_exit(host_root, rt_text_word(wrapping(host_root + I64{24})) != I64{0})
-    host_print_failed(failure)
+    failure: shared3.rt_text_word(wrapping(shared3.root6 + STDOUT_FAILURE))
+    shared3.sync_sole_exit(shared3.root6, shared3.rt_text_word(wrapping(shared3.root6 + I64{24})) != I64{0})
+    print_failed(failure)
+}
+
+shared3: module {
+// . One process-wide stdout buffer: lines on a TTY,
+// blocks on files/pipes. stderr is unbuffered and drains stdout first.
+// All state is protected by the same lock, including the cached TTY fact.
+// The runtime object's init/fini arrays own startup and normal-exit draining.
+// Layout: lock @0, stdout length @8, TTY @16, a print line's elision @24,
+// ioctl scratch @32, the failed-print claim @104 (HOST_PRINT_FAILED), the
+// program-main word @112 (HOST_PROGRAM_MAIN), the latest stdout write
+// failure @120 (HOST_STDOUT_FAILURE), HOST_STDOUT_BYTES stdout bytes @128,
+// then the number formatting workspace (HOST_FORMAT_SCRATCH). The mapping
+// is process-lifetime runtime metadata.
+^root6: I64{0}
+
+lock2: fn() { mutex_lock(root6) }
+
+unlock2: fn() { mutex_unlock(root6) }
+
+// Linux returns -errno; retry only interrupted writes and advance after a short
+// write. Linux errno occupies 1..4095, so -4096 is a distinct private
+// WriteZero fact, never an OS errno or a boxed exact-Int carrier.
+WRITE_ZERO: I64{-4096}
+
+write_all: fn(fd: I64, bytes: I64, length: I64) -> I64 {
+    ^at: I64{0}
+    loop at < length {
+        count: host_sys_write(fd, wrapping(bytes + at), wrapping(length - at))
+        if (count == I64{-4}) { skip }
+        if (count < I64{0}) { return count }
+        if (count == I64{0}) { return WRITE_ZERO }
+        at = wrapping(at + count)
+    }
+    I64{0}
+}
+
+// One register of the processor's identification: CPUID with `leaf` in
+// eax and `subleaf` in ecx, then `register`, one of HOST_CPUID_EAX, _EBX,
+// _ECX and _EDX. Every register reads 0 on WebAssembly (JetWeb Leaf.jet).
+CPUID_EAX: I64{0}
+
+CPUID_EBX: I64{1}
+
+CPUID_ECX: I64{2}
+
+CPUID_EDX: I64{3}
+
+cpuid: fn(leaf: I64, subleaf: I64, register: I64) -> I64 {
+    #Raw("cpuid only reports processor identification") {
+        if (register == CPUID_EAX) { return os_cpuid_eax_i64(leaf, subleaf) }
+        if (register == CPUID_EBX) { return os_cpuid_ebx_i64(leaf, subleaf) }
+        if (register == CPUID_ECX) { return os_cpuid_ecx_i64(leaf, subleaf) }
+        return os_cpuid_edx_i64(leaf, subleaf)
+    }
+}
+
+// Caller holds the lock. Writes the pending bytes, retrying an interrupted
+// write (EINTR) and going on after a short one. Preserve unwritten bytes
+// after a failed/short flush, so a subsequent explicit flush has the same
+// pending suffix, not duplicates. A failure is also stored at
+// HOST_STDOUT_FAILURE.
+stdout_flush_locked: fn() -> I64 {
+    length: rt_text_word(wrapping(root6 + I64{8}))
+    bytes: wrapping(root6 + I64{128})
+    ^at: I64{0}
+    ^failure: I64{0}
+    loop at < length {
+        count: host_sys_write(I64{1}, wrapping(bytes + at), wrapping(length - at))
+        if (count == I64{-4}) { skip }
+        if (count <= I64{0}) {
+            failure = if (count == I64{0}) { WRITE_ZERO } else { count }
+            break
+        }
+        at = wrapping(at + count)
+    }
+    if (failure != I64{0}) { rt_text_store(wrapping(root6 + STDOUT_FAILURE), failure) }
+    remaining: wrapping(length - at)
+    if (at != I64{0}) {
+        ^index: I64{0}
+        loop index < remaining {
+            rt_text_put(wrapping(bytes + index), rt_text_byte(wrapping(wrapping(bytes + at) + index)))
+            index = wrapping(index + I64{1})
+        }
+    }
+    rt_text_store(wrapping(root6 + I64{8}), remaining)
+    failure
+}
+
+// Bytes are borrowed, never copied into an intermediate String/line
+// allocation (host_stdout_put_locked). The output lock is elided while one
+// thread runs (Sync.jet sync_sole_enter). Each write is a sync event of a
+// recording or replay (RecordReplay.jet), logged under the lock.
+stdout_write: fn(bytes: I64, length: I64, line: Bool, flush: Bool) -> I64 {
+    if (stdout_direct != I64{0}) {
+        if (line) { return write_line(I64{1}, bytes, length) }
+        return write_all(I64{1}, bytes, length)
+    }
+    ticket: replay_take(REPLAY_PRINT, I64{0})
+    replay_output_check(ticket, REPLAY_PRINT, bytes, length, line)
+    sole: sync_sole_enter(root6)
+    ^failure: stdout_put_locked(bytes, length)
+    if (failure == I64{0} && line) { failure = stdout_line_end_locked() }
+    if (failure == I64{0} && flush) { failure = stdout_flush_locked() }
+    replay_output_log(REPLAY_PRINT, bytes, length, line)
+    sync_sole_exit(root6, sole)
+    replay_give(ticket)
+    failure
+}
+
+// Caller holds the output lock and lends `length` bytes. They go into the
+// HOST_STDOUT_BYTES buffer a run at a time (a word copy): a full buffer is
+// written out, and on a terminal so is each run that ends in an LF (line
+// buffering). 0, or the failure of the write that dropped the rest.
+stdout_put_locked: fn(bytes: I64, length: I64) -> I64 {
+    ^failure: I64{0}
+    ^index: I64{0}
+    ^pending: rt_text_word(wrapping(root6 + I64{8}))
+    tty: rt_text_word(wrapping(root6 + I64{16})) != I64{0}
+    loop index < length {
+        room: wrapping(STDOUT_BYTES - pending)
+        left: wrapping(length - index)
+        ^run: if (left < room) { left } else { room }
+        ^ends_line: false
+        if (tty && run > I64{0}) {
+            lf: rt_line_run(wrapping(bytes + index), run)
+            ends_line = rt_text_byte(wrapping(bytes + index + lf - I64{1})) == I64{10}
+            run = lf
+        }
+        rt_text_bytes_copy(wrapping(root6 + I64{128} + pending), wrapping(bytes + index), run)
+        pending = wrapping(pending + run)
+        index = wrapping(index + run)
+        if (pending == STDOUT_BYTES || ends_line) {
+            rt_text_store(wrapping(root6 + I64{8}), pending)
+            failure = stdout_flush_locked()
+            if (failure != I64{0}) { return failure }
+            pending = rt_text_word(wrapping(root6 + I64{8}))
+        }
+    }
+    rt_text_store(wrapping(root6 + I64{8}), pending)
+    I64{0}
+}
+
+// Caller holds the output lock: where `count` (at most HOST_STDOUT_BYTES)
+// more bytes, none an LF, go in the buffer, a full buffer written out first;
+// 0 when that write failed and the bytes are dropped.
+// host_stdout_commit_locked then publishes them.
+stdout_reserve_locked: fn(count: I64) -> I64 {
+    ^pending: rt_text_word(wrapping(root6 + I64{8}))
+    if (wrapping(pending + count) > STDOUT_BYTES) {
+        if (stdout_flush_locked() != I64{0}) { return I64{0} }
+        pending = rt_text_word(wrapping(root6 + I64{8}))
+    }
+    wrapping(root6 + I64{128} + pending)
+}
+
+stdout_commit_locked: fn(count: I64) {
+    rt_text_store(wrapping(root6 + I64{8}), wrapping(rt_text_word(wrapping(root6 + I64{8})) + count))
+}
+
+// Display.jet display_scratch's workspace while a print holds the output
+// lock.
+format_scratch: fn() -> I64 { wrapping(root6 + FORMAT_SCRATCH) }
+
+stderr_write: fn(bytes: I64, length: I64) -> I64 {
+    ticket: replay_take(REPLAY_EPRINT, I64{0})
+    replay_output_check(ticket, REPLAY_EPRINT, bytes, length, false)
+    lock2()
+    // An stdout failure must not suppress the requested stderr report.
+    if (stdout_direct == I64{0}) { ^_: stdout_flush_locked() }
+    failure: write_all(I64{2}, bytes, length)
+    replay_output_log(REPLAY_EPRINT, bytes, length, false)
+    unlock2()
+    replay_give(ticket)
+    failure
+}
+
+stderr_line: fn(bytes: I64, length: I64) -> I64 {
+    ticket: replay_take(REPLAY_EPRINT, I64{0})
+    replay_output_check(ticket, REPLAY_EPRINT, bytes, length, true)
+    lock2()
+    if (stdout_direct == I64{0}) { ^_: stdout_flush_locked() }
+    failure: write_line(I64{2}, bytes, length)
+    replay_output_log(REPLAY_EPRINT, bytes, length, true)
+    unlock2()
+    replay_give(ticket)
+    failure
+}
+
+is_tty: fn(fd: I64) -> Bool {
+    lock2()
+    // The held host lock lends enough scratch for Linux TCGETS.
+    result: host_sys_ioctl(fd, I64{21505}, wrapping(root6 + I64{32}))
+    unlock2()
+    return result == I64{0}
+}
+
+// Pending stdout written before something else happens: a report on
+// stderr, a read of stdin, a child's start, a wait, a comptime answer. A
+// failed write leaves its bytes pending for the next flush, so a stop's
+// report is never lost to a stdout that cannot be written; the end of the
+// program owns the failure (jet_rt_stdout_flush).
+stdout_drain: fn() {
+    // A terminal host fault may precede the runtime's init array.
+    if (root6 == I64{0}) {
+        return
+    }
+    lock2()
+    ^_: stdout_flush_locked()
+    unlock2()
+}
+
+// The fault report's flush (Fault.jet): skipped when the lock is held, since
+// the faulting thread may hold it mid-write and would wait forever.
+stdout_flush_fault: fn() {
+    if (root6 == I64{0}) {
+        return
+    }
+    if !mutex_try_lock(root6) {
+        return
+    }
+    ^_: stdout_flush_locked()
+    unlock2()
+}
+
+print_capture_install: fn(code: I64) {
+    #Raw("an idempotent install: every writer stores the same code address") {
+        print_capture_code = code
+    }
+}
+
+// The text sink of the stdout buffer itself (Text.jet rt_sink_append): a
+// builder is a nonzero aligned address, so 1 is never one.
+STDOUT_SINK: I64{1}
 }

@@ -1,3 +1,12 @@
+use {
+    alloc
+    float_bits
+    shared_mod: shared
+    text
+    thread
+    trap
+}
+
 // Native fields. Inner references/mutations are non-atomic. Canonical TLS
 // Shared88 is atomic; handles must not cross threads. Composition dependency:
 // DataSequences.jet at 6d4fa9ba6 (cite, not copy).
@@ -27,66 +36,60 @@ LAYOUT_EPS: Float{0.0000001}
 
 ^layout_registry_root: I64{0}
 
-// Thread-confined native Layout storage lends each initialized aligned word it
-// reads and owns each it writes. RawWords.jet performs the access.
-layout_word: fn(address: I64) -> I64 { rt_text_word(address) }
+layout_float: fn(address: I64) -> Float { float_bits.rt_f64_from_bits(shared5.layout_word(address)) }
 
-layout_put: fn(address: I64, value: I64) { rt_text_store(address, value) }
-
-layout_float: fn(address: I64) -> Float { rt_f64_from_bits(layout_word(address)) }
-
-layout_float_put: fn(address: I64, value: Float) { layout_put(address, rt_f64_bits(value)) }
+layout_float_put: fn(address: I64, value: Float) { shared5.layout_put(address, float_bits.rt_f64_bits(value)) }
 
 layout_abs: fn(value: Float) -> Float { if (value < Float{0.0}) { -value } else { value } }
 
 layout_list_init: fn(header: I64) {
-    layout_put(header, I64{0})
-    layout_put(wrapping(header + I64{8}), I64{0})
-    layout_put(wrapping(header + I64{16}), I64{8})
+    shared5.layout_put(header, I64{0})
+    shared5.layout_put(wrapping(header + I64{8}), I64{0})
+    shared5.layout_put(wrapping(header + I64{16}), I64{8})
 }
 
 layout_list_clear: fn(header: I64, stride: I64) {
-    capacity: layout_word(wrapping(header + I64{8}))
+    capacity: shared5.layout_word(wrapping(header + I64{8}))
     if (capacity != I64{0}) {
-        jet_rt_free(layout_word(wrapping(header + I64{16})), capacity * stride, I64{8})
+        alloc.jet_rt_free(shared5.layout_word(wrapping(header + I64{16})), capacity * stride, I64{8})
     }
     layout_list_init(header)
 }
 
-layout_list_publish: fn(header: I64) { layout_put(header, layout_word(header) + I64{1}) }
+layout_list_publish: fn(header: I64) { shared5.layout_put(header, shared5.layout_word(header) + I64{1}) }
 
-layout_inner_retain: fn(inner: I64) { layout_put(inner, layout_word(inner) + I64{1}) }
+layout_inner_retain: fn(inner: I64) { shared5.layout_put(inner, shared5.layout_word(inner) + I64{1}) }
 
 layout_conflicts_clear: fn(inner: I64) {
     header: wrapping(inner + I64{112})
     ^at: I64{0}
-    loop at < layout_word(header) {
-        jet_rt_string_drop(wrapping(layout_word(wrapping(header + I64{16})) + at * RT_TEXT_VALUE_BYTES))
+    loop at < shared5.layout_word(header) {
+        text.jet_rt_string_drop(wrapping(shared5.layout_word(wrapping(header + I64{16})) + at * shared3.RT_TEXT_VALUE_BYTES))
         at += I64{1}
     }
-    layout_put(header, I64{0})
-    layout_put(wrapping(inner + LAYOUT_INNER_INFEASIBLE), I64{0})
+    shared5.layout_put(header, I64{0})
+    shared5.layout_put(wrapping(inner + LAYOUT_INNER_INFEASIBLE), I64{0})
 }
 
 layout_inner_release: fn(inner: I64) {
-    references: layout_word(inner) - I64{1}
-    layout_put(inner, references)
+    references: shared5.layout_word(inner) - I64{1}
+    shared5.layout_put(inner, references)
     if (references != I64{0}) {
         return
     }
-    jet_rt_string_drop(wrapping(inner + LAYOUT_INNER_NAME))
+    text.jet_rt_string_drop(wrapping(inner + LAYOUT_INNER_NAME))
     variables: wrapping(inner + I64{16})
     ^at: I64{0}
-    loop at < layout_word(variables) {
-        slot: wrapping(layout_word(wrapping(variables + I64{16})) + at * LAYOUT_VARIABLE_BYTES)
-        jet_rt_string_drop(slot)
-        jet_rt_string_drop(wrapping(slot + RT_TEXT_VALUE_BYTES))
+    loop at < shared5.layout_word(variables) {
+        slot: wrapping(shared5.layout_word(wrapping(variables + I64{16})) + at * LAYOUT_VARIABLE_BYTES)
+        text.jet_rt_string_drop(slot)
+        text.jet_rt_string_drop(wrapping(slot + shared3.RT_TEXT_VALUE_BYTES))
         at += I64{1}
     }
     rows: wrapping(inner + I64{40})
     at = I64{0}
-    loop at < layout_word(rows) {
-        jet_rt_string_drop(wrapping(wrapping(layout_word(wrapping(rows + I64{16})) + at * LAYOUT_ROW_BYTES) + LAYOUT_ROW_LABEL))
+    loop at < shared5.layout_word(rows) {
+        text.jet_rt_string_drop(wrapping(wrapping(shared5.layout_word(wrapping(rows + I64{16})) + at * LAYOUT_ROW_BYTES) + LAYOUT_ROW_LABEL))
         at += I64{1}
     }
     layout_conflicts_clear(inner)
@@ -94,43 +97,43 @@ layout_inner_release: fn(inner: I64) {
     layout_list_clear(rows, LAYOUT_ROW_BYTES)
     layout_list_clear(wrapping(inner + I64{64}), I64{16})
     layout_list_clear(wrapping(inner + I64{88}), I64{8})
-    layout_list_clear(wrapping(inner + I64{112}), RT_TEXT_VALUE_BYTES)
-    jet_rt_free(inner, LAYOUT_INNER_BYTES, I64{8})
+    layout_list_clear(wrapping(inner + I64{112}), shared3.RT_TEXT_VALUE_BYTES)
+    alloc.jet_rt_free(inner, LAYOUT_INNER_BYTES, I64{8})
 }
 
-#[Export(c), Startup(3, if_linked: [layout_registry_root, layout_literal_root])]
+#[Export(c), Startup(3, if_linked: [layout_registry_root, shared5.layout_literal_root])]
 priv jet_rt_layout_init: fn() {
     if (layout_registry_root != I64{0}) {
         return
     }
-    layout_literals_init()
+    shared5.layout_literals_init()
     // site8 + immutable initial List24 + descriptor72. Child descriptors zero.
-    root: jet_rt_alloc(I64{104}, I64{8})
-    coll_zero(root, I64{104})
+    root: alloc.jet_rt_alloc(I64{104}, I64{8})
+    shared3.coll_zero(root, I64{104})
     layout_list_init(wrapping(root + I64{8}))
-    layout_put(wrapping(root + I64{32}), I64{24})
+    shared5.layout_put(wrapping(root + I64{32}), I64{24})
     layout_registry_root = root
 }
 
 rt_layout_registry_drop_address: fn() -> I64 {
     // Native-approved RuntimeLibrary FunctionAddress intrinsic (arity 1).
-    loop { jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 layout_registry: fn() -> I64 {
-    key: jet_rt_tls_shared_key(layout_registry_root, I64{0})
-    ^shared: jet_rt_tls_get(key)
+    key: thread.jet_rt_tls_shared_key(layout_registry_root, I64{0})
+    ^shared: thread.jet_rt_tls_get(key)
     if (shared == I64{0}) {
-        shared = jet_rt_native_shared_new(wrapping(layout_registry_root + I64{8}), wrapping(layout_registry_root + I64{32}), rt_layout_registry_drop_address())
-        jet_rt_tls_set(key, shared)
+        shared = shared_mod.jet_rt_native_shared_new(wrapping(layout_registry_root + I64{8}), wrapping(layout_registry_root + I64{32}), rt_layout_registry_drop_address())
+        thread.jet_rt_tls_set(key, shared)
     }
-    layout_word(wrapping(shared + I64{64}))
+    shared5.layout_word(wrapping(shared + I64{64}))
 }
 
 #Export(c) jet_rt_layout_registry_drop: fn(slot: I64) -> I64 {
     ^at: I64{0}
-    loop at < layout_word(slot) {
-        layout_inner_release(layout_word(wrapping(layout_word(wrapping(slot + I64{16})) + at * I64{8})))
+    loop at < shared5.layout_word(slot) {
+        layout_inner_release(shared5.layout_word(wrapping(shared5.layout_word(wrapping(slot + I64{16})) + at * I64{8})))
         at += I64{1}
     }
     layout_list_clear(slot, I64{8})
@@ -138,23 +141,23 @@ layout_registry: fn() -> I64 {
 }
 
 layout_expr_copy: fn(value: I64) -> I64 {
-    result: jet_rt_alloc(LAYOUT_EXPR_BYTES, I64{8})
-    coll_copy(value, result, LAYOUT_EXPR_BYTES)
+    result: alloc.jet_rt_alloc(LAYOUT_EXPR_BYTES, I64{8})
+    shared3.coll_copy(value, result, LAYOUT_EXPR_BYTES)
     result
 }
 
 #Export(c) jet_rt_handle_clone_lin_expr: fn(value: I64) -> I64 { layout_expr_copy(value) }
 
 #Export(c) jet_rt_handle_drop_lin_expr: fn(value: I64) {
-    if (value != I64{0}) { jet_rt_free(value, LAYOUT_EXPR_BYTES, I64{8}) }
+    if (value != I64{0}) { alloc.jet_rt_free(value, LAYOUT_EXPR_BYTES, I64{8}) }
 }
 
 layout_handle_copy: fn(value: I64) -> I64 {
-    result: jet_rt_alloc(I64{16}, I64{8})
-    inner: layout_word(value)
+    result: alloc.jet_rt_alloc(I64{16}, I64{8})
+    inner: shared5.layout_word(value)
     layout_inner_retain(inner)
-    layout_put(result, inner)
-    layout_put(wrapping(result + I64{8}), layout_word(wrapping(value + I64{8})))
+    shared5.layout_put(result, inner)
+    shared5.layout_put(wrapping(result + I64{8}), shared5.layout_word(wrapping(value + I64{8})))
     result
 }
 
@@ -162,8 +165,8 @@ layout_handle_drop: fn(value: I64) {
     if (value == I64{0}) {
         return
     }
-    layout_inner_release(layout_word(value))
-    jet_rt_free(value, I64{16}, I64{8})
+    layout_inner_release(shared5.layout_word(value))
+    alloc.jet_rt_free(value, I64{16}, I64{8})
 }
 
 #Export(c) jet_rt_handle_clone_handle: fn(value: I64) -> I64 { layout_handle_copy(value) }
@@ -173,3 +176,13 @@ layout_handle_drop: fn(value: I64) {
 #Export(c) jet_rt_handle_clone_constraint: fn(value: I64) -> I64 { layout_handle_copy(value) }
 
 #Export(c) jet_rt_handle_drop_constraint: fn(value: I64) { layout_handle_drop(value) }
+
+shared3: module {}
+
+shared5: module {
+// Thread-confined native Layout storage lends each initialized aligned word it
+// reads and owns each it writes. RawWords.jet performs the access.
+layout_word: fn(address: I64) -> I64 { shared3.rt_text_word(address) }
+
+layout_put: fn(address: I64, value: I64) { shared3.rt_text_store(address, value) }
+}

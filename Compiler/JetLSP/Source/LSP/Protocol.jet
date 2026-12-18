@@ -4,9 +4,22 @@
 use {
     core.encoding.[Dyn]
     lsp_protocol_term: core.term
-    jet_foundation.[foundation_parse_protocol_json_with_limit, foundation_json_integer, foundation_json_quote]
+    protocol_json: jet_foundation.protocol_json
+}
+use json: jet_foundation.json
+
+is_object: fn(value: Dyn) -> Bool {
+    if value == {
+        .Object(_) -> true
+        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> false
+    }
 }
 
+invalid_request: fn() -> shared.LSPRPCError {
+    shared.LSPRPCError{code: -32600, message: "Invalid Request"}
+}
+
+shared: module {
 #Error
 LSPRPCError: struct {
     code: Int,
@@ -15,7 +28,7 @@ LSPRPCError: struct {
 
 // A member of a JSON object; None when absent or when `value` is not an
 // object.
-lsp_member: fn(value: Dyn, key: String) -> Dyn? {
+member2: fn(value: Dyn, key: String) -> Dyn? {
     if value == {
         .Object(fields) -> {
             loop entry in fields {
@@ -27,51 +40,40 @@ lsp_member: fn(value: Dyn, key: String) -> Dyn? {
     None
 }
 
-lsp_text_member: fn(value: Dyn, key: String) -> String? {
-    if (lsp_member(value, key) ?? return None) == .Text(text) { return Val(text) }
+text_member: fn(value: Dyn, key: String) -> String? {
+    if (member2(value, key) ?? return None) == .Text(text) { return Val(text) }
     None
 }
 
-lsp_bool_member: fn(value: Dyn, key: String) -> Bool {
-    if (lsp_member(value, key) ?? return false) == .Bool(flag) { return flag }
+bool_member: fn(value: Dyn, key: String) -> Bool {
+    if (member2(value, key) ?? return false) == .Bool(flag) { return flag }
     false
 }
 
 // The member of a request's params.
-lsp_param: fn(params: Dyn?, key: String) -> Dyn? { lsp_member(params ?? return None, key) }
-
-lsp_is_object: fn(value: Dyn) -> Bool {
-    if value == {
-        .Object(_) -> true
-        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> false
-    }
-}
-
-lsp_invalid_request: fn() -> LSPRPCError {
-    LSPRPCError{code: -32600, message: "Invalid Request"}
-}
+param2: fn(params: Dyn?, key: String) -> Dyn? { member2(params ?? return None, key) }
 
 // A JSON-RPC 2.0 message: an object whose `method` is a string, whose `id`
 // (when present) is a string, an integer or null, and whose `params` (when
 // present) is an array or object. A null `params` reads as no params, as a
 // request that takes none (`shutdown`) is often sent that way.
-lsp_parse_rpc_message: fn(body: String) -> Dyn LSPRPCError! {
-    message: foundation_parse_protocol_json_with_limit(body, LSP_MAX_MESSAGE_BYTES) ?? return Err(LSPRPCError{code: -32700, message: "Parse error"})
-    if !lsp_is_object(message) { return Err(lsp_invalid_request()) }
-    if lsp_text_member(message, "jsonrpc") != Val("2.0") { return Err(lsp_invalid_request()) }
-    if lsp_text_member(message, "method") == None { return Err(lsp_invalid_request()) }
-    if lsp_member(message, "id") == .Val(id) {
+parse_rpc_message: fn(body: String) -> Dyn LSPRPCError! {
+    message: protocol_json.parse_protocol_json_with_limit(body, MAX_MESSAGE_BYTES) ?? return Err(LSPRPCError{code: -32700, message: "Parse error"})
+    if !is_object(message) { return Err(invalid_request()) }
+    if text_member(message, "jsonrpc") != Val("2.0") { return Err(invalid_request()) }
+    if text_member(message, "method") == None { return Err(invalid_request()) }
+    if member2(message, "id") == .Val(id) {
         valid: if id == {
             .Null | .Text(_) -> true
-            .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> foundation_json_integer(id) != None
+            .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> protocol_json.json_integer(id) != None
         }
-        if !valid { return Err(lsp_invalid_request()) }
+        if !valid { return Err(invalid_request()) }
     }
-    if lsp_member(message, "params") == .Val(params) {
+    if member2(message, "params") == .Val(params) {
         if params == {
             .Null | .Array(_) | .Object(_) -> {}
             .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) -> {
-                return Err(lsp_invalid_request())
+                return Err(invalid_request())
             }
         }
     }
@@ -80,31 +82,32 @@ lsp_parse_rpc_message: fn(body: String) -> Dyn LSPRPCError! {
 
 // The id of a message refused as invalid, when it is a readable string or
 // integer, so the refusal reaches the request that caused it; else null.
-lsp_refused_id: fn(body: String) -> Dyn {
-    message: foundation_parse_protocol_json_with_limit(body, LSP_MAX_MESSAGE_BYTES) ?? return Dyn.Null
-    id: lsp_member(message, "id") ?? return Dyn.Null
-    if id == .Text(_) || foundation_json_integer(id) != None { return id }
+refused_id: fn(body: String) -> Dyn {
+    message: protocol_json.parse_protocol_json_with_limit(body, MAX_MESSAGE_BYTES) ?? return Dyn.Null
+    id: member2(message, "id") ?? return Dyn.Null
+    if id == .Text(_) || protocol_json.json_integer(id) != None { return id }
     Dyn.Null
 }
 
-lsp_serialize_id: fn(id: Dyn) -> String {
-    if id == .Text(text) { return foundation_json_quote(text) }
-    if foundation_json_integer(id) == .Val(number) { return "{number}" }
+serialize_id: fn(id: Dyn) -> String {
+    if id == .Text(text) { return json.quote2(text) }
+    if protocol_json.json_integer(id) == .Val(number) { return "{number}" }
     "null"
 }
 
-lsp_response: fn(id: Dyn, result_json: String) -> String {
-    "{{\"jsonrpc\":\"2.0\",\"id\":{lsp_serialize_id(id)},\"result\":{result_json}}}"
+response4: fn(id: Dyn, result_json: String) -> String {
+    "{{\"jsonrpc\":\"2.0\",\"id\":{serialize_id(id)},\"result\":{result_json}}}"
 }
 
-lsp_error_response: fn(id: Dyn, code: Int, message: String) -> String {
-    "{{\"jsonrpc\":\"2.0\",\"id\":{lsp_serialize_id(id)},\"error\":{{\"code\":{code},\"message\":{foundation_json_quote(message)}}}}}"
+error_response: fn(id: Dyn, code: Int, message: String) -> String {
+    "{{\"jsonrpc\":\"2.0\",\"id\":{serialize_id(id)},\"error\":{{\"code\":{code},\"message\":{json.quote2(message)}}}}}"
 }
 
 // The server's log is standard error; standard output carries only protocol
 // messages.
-lsp_write_log: fn(message: String) -[IO, Time.Wait]> IOError! {
+write_log: fn(message: String) -[IO, Time.Wait]> IOError! {
     ^stderr: lsp_protocol_term.stderr()
     stderr.write_line("[jet-lsp] {message}") !! return Err(err)
     stderr.flush() !! return Err(err)
+}
 }

@@ -12,14 +12,22 @@
 // what the heap proof could not bound. JSON carries exact bytes, each
 // stack's call path, and the runtime symbols whose frames it leaves out.
 use {
-    jet_driver.[JetDriverCompileMode, JetDriverIceRow, JetDriverSourceDocument, JetDriverVerbOutput, JET_DRIVER_EXIT_OK, jet_driver_entry_root_path, jet_driver_ice_record, jet_driver_present_diagnostics]
-    jet_foundation.[CompilerThreads, FnBody, build_options_stock]
-    jet_ir.[IRX64StackBound, ir_entry_wrapped_key, ir_x64_compile_module, ir_x64_stack_bounds]
+    shared4: jet_driver.shared4
+    threads_mod: jet_foundation.threads
+    x64_stack: jet_ir.x64_stack
+}
+use {
+    build_options: jet_foundation.build_options
+    foundation: jet_foundation.common
+    shared3: jet_ir.shared3
+    source_documents: jet_driver.source_documents
+    status
+    verbs: jet_driver.verbs
 }
 
 // The heap bound sema proved for function `key`, which no function calls:
 // `bytes`, or -1 and `why` ("unbounded, <why> via <path>").
-JetCLIMemorySema: struct {
+MemorySema: struct {
     key: String,
     bytes: Int,
     why: String,
@@ -27,22 +35,22 @@ JetCLIMemorySema: struct {
 
 // The heap bounds sema stamped on the functions no function calls
 // (FnBody.heap: "N B" or "unbounded, <why> via <path>").
-jet_cli_memory_sema: fn(functions: [FnBody]) -> [JetCLIMemorySema] {
-    ^rows: [JetCLIMemorySema]{}
+memory_sema: fn(functions: [foundation.FnBody]) -> [MemorySema] {
+    ^rows: [MemorySema]{}
     loop function in functions {
         if function.heap == "" { skip }
         if function.heap.starts_with("unbounded") {
-            rows.push(JetCLIMemorySema{key: function.key.copy(), bytes: -1, why: function.heap.copy()})
+            rows.push(MemorySema{key: function.key.copy(), bytes: -1, why: function.heap.copy()})
             skip
         }
         bytes: Int.parse(function.heap.remove_suffix(" B")) !! -1
-        rows.push(JetCLIMemorySema{key: function.key.copy(), bytes: bytes, why: if bytes < 0 { function.heap.copy() } else { "" }})
+        rows.push(MemorySema{key: function.key.copy(), bytes: bytes, why: if bytes < 0 { function.heap.copy() } else { "" }})
     }
     rows
 }
 
 // The row of `sema` for function `key`, else -1.
-jet_cli_memory_sema_row: fn(sema: [JetCLIMemorySema], key: String) -> Int {
+memory_sema_row: fn(sema: [MemorySema], key: String) -> Int {
     loop (row, proved) in sema {
         if proved.key == key { return row }
     }
@@ -51,30 +59,30 @@ jet_cli_memory_sema_row: fn(sema: [JetCLIMemorySema], key: String) -> Int {
 
 // The function whose sema bounds an entry row reports: a generated entry
 // function reports the entry it runs.
-jet_cli_memory_entry_key: fn(key: String) -> String {
-    ir_entry_wrapped_key(key) ?? key.copy()
+memory_entry_key: fn(key: String) -> String {
+    shared3.entry_wrapped_key(key) ?? key.copy()
 }
 
 // `bytes` as the report prints them: "212 B" below 1024, else KB with one
 // decimal, rounded ("1.4 KB").
-jet_cli_memory_size: fn(bytes: Int) -> String {
+memory_size: fn(bytes: Int) -> String {
     if bytes < 1024 { return "{bytes} B" }
     tenths: (bytes * 10 + 512) /% 1024
     "{tenths /% 10}.{tenths % 10} KB"
 }
 
 // Why one entry's stack has no bound, with its call path.
-jet_cli_memory_stack_why: fn(bound: IRX64StackBound) -> String {
+memory_stack_why: fn(bound: x64_stack.IRX64StackBound) -> String {
     chain: bound.path.join(" -> ")
     if bound.open == "recursion" { return "recursion via {chain} (add #MaxDepth(n))" }
     "a call through a function value the program cannot seal via {chain}"
 }
 
 // The report of each entry's `bounds` row, `keys` its function's key.
-jet_cli_memory_report: fn(bounds: [IRX64StackBound], keys: [String], sema: [JetCLIMemorySema], scope: String, file: String, profile: String, level: Int, json: Bool) -> String {
-    rows: [loop key in keys { jet_cli_memory_sema_row(sema, key) }]
+memory_report: fn(bounds: [x64_stack.IRX64StackBound], keys: [String], sema: [MemorySema], scope: String, file: String, profile: String, level: Int, json: Bool) -> String {
+    rows: [loop key in keys { memory_sema_row(sema, key) }]
     if !json {
-        stacks: [loop bound in bounds { if bound.bytes >= 0 { "stack {jet_cli_memory_size(bound.bytes)}" } else { "stack unbounded" } }]
+        stacks: [loop bound in bounds { if bound.bytes >= 0 { "stack {memory_size(bound.bytes)}" } else { "stack unbounded" } }]
         ^name_width: 0
         ^stack_width: 0
         loop (index, bound) in bounds {
@@ -85,50 +93,51 @@ jet_cli_memory_report: fn(bounds: [IRX64StackBound], keys: [String], sema: [JetC
         ^notes: ""
         loop (index, bound) in bounds {
             row: rows[index]
-            heap: if row < 0 { "" } else if sema[row].bytes >= 0 { "heap {jet_cli_memory_size(sema[row].bytes)}" } else { "heap unbounded" }
-            line: if heap == "" { "{jet_cli_pad(bound.name, name_width)}  {stacks[index]}" } else { "{jet_cli_pad(bound.name, name_width)}  {jet_cli_pad(stacks[index], stack_width)}  {heap}" }
+            heap: if row < 0 { "" } else if sema[row].bytes >= 0 { "heap {memory_size(sema[row].bytes)}" } else { "heap unbounded" }
+            line: if heap == "" { "{shared5.pad2(bound.name, name_width)}  {stacks[index]}" } else { "{shared5.pad2(bound.name, name_width)}  {shared5.pad2(stacks[index], stack_width)}  {heap}" }
             text = "{text}{line}\n"
-            if bound.bytes < 0 { notes = "{notes}{bound.name}: stack unbounded, {jet_cli_memory_stack_why(bound)}\n" }
+            if bound.bytes < 0 { notes = "{notes}{bound.name}: stack unbounded, {memory_stack_why(bound)}\n" }
             if row >= 0 && sema[row].bytes < 0 { notes = "{notes}{bound.name}: heap {sema[row].why}\n" }
         }
         return "{text}{notes}"
     }
-    ^entries: [JetCLIStatusValue]{}
+    ^entries: [status.Value2]{}
     loop (index, bound) in bounds {
         row: rows[index]
-        heap_bytes: if row >= 0 && sema[row].bytes >= 0 { jet_cli_status_int(sema[row].bytes) } else { JetCLIStatusValue.Null }
-        heap_why: if row >= 0 && sema[row].bytes < 0 { jet_cli_status_text(sema[row].why) } else { JetCLIStatusValue.Null }
+        heap_bytes: if row >= 0 && sema[row].bytes >= 0 { status.int2(sema[row].bytes) } else { status.Value2.Null }
+        heap_why: if row >= 0 && sema[row].bytes < 0 { status.text10(sema[row].why) } else { status.Value2.Null }
         entries.push(
-            jet_cli_status_object(
+            status.object3(
                 [
-                    jet_cli_status_field("name", jet_cli_status_text(bound.name)),
-                    jet_cli_status_field("stack_bytes", if bound.bytes >= 0 { jet_cli_status_int(bound.bytes) } else { JetCLIStatusValue.Null }),
-                    jet_cli_status_field("unbounded", jet_cli_status_text(bound.open)),
-                    jet_cli_status_field("path", jet_cli_status_texts(bound.path)),
-                    jet_cli_status_field("heap_bytes", heap_bytes),
-                    jet_cli_status_field("heap_unbounded", heap_why),
-                    jet_cli_status_field("runtime_not_counted", jet_cli_status_texts(bound.runtime)),
+                    status.field4("name", status.text10(bound.name)),
+                    status.field4("stack_bytes", if bound.bytes >= 0 { status.int2(bound.bytes) } else { status.Value2.Null }),
+                    status.field4("unbounded", status.text10(bound.open)),
+                    status.field4("path", status.texts2(bound.path)),
+                    status.field4("heap_bytes", heap_bytes),
+                    status.field4("heap_unbounded", heap_why),
+                    status.field4("runtime_not_counted", status.texts2(bound.runtime)),
                 ],
             ),
         )
     }
-    fields: [JetCLIStatusField]{
-        jet_cli_status_field("scope", jet_cli_status_text(scope)),
-        jet_cli_status_field("source", jet_cli_status_text(file)),
-        jet_cli_status_field("profile", jet_cli_status_text(profile)),
-        jet_cli_status_field("level", jet_cli_status_int(level)),
-        jet_cli_status_field("entries", jet_cli_status_array(entries)),
+    fields: [status.Field2]{
+        status.field4("scope", status.text10(scope)),
+        status.field4("source", status.text10(file)),
+        status.field4("profile", status.text10(profile)),
+        status.field4("level", status.int2(level)),
+        status.field4("entries", status.array3(entries)),
     }
-    "{jet_cli_status_render("inspect.memory", true, fields)}\n"
+    "{status.render10("inspect.memory", true, fields)}\n"
 }
 
+shared5: module {
 // The checked Program compile of the authorized sources under the job's
 // profile, the check failure every inspect plane reports, then the native
 // program's selection and its stack bounds. A fault on the way is the ICE
 // report `jet build` gives it.
-jet_cli_inspect_memory_host: fn(job: JetCLIInspectJob, source: String) -> JetDriverVerbOutput Err! {
-    ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-    prepared: jet_cli_prepare_overlays(job.file, job.file, [JetDriverSourceDocument]{}, job.color, job.threads, JetDriverCompileMode.Program)
+host12: fn(job: Job, source: String) -> verbs.VerbOutput Err! {
+    ^output: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
+    prepared: prepare_overlays(job.file, job.file, [source_documents.SourceDocument]{}, job.color, job.threads, shared4.CompileMode.Program)
     if prepared == {
         .Refused(refusal) -> { output = refusal.move() }
         .Prepared(value, snapshot) -> {
@@ -136,39 +145,40 @@ jet_cli_inspect_memory_host: fn(job: JetCLIInspectJob, source: String) -> JetDri
             request.profile = job.profile.copy()
             sources: request.authorized_sources
             compiler_threads: request.compiler_threads.copy()
-            front: jet_cli_lowering_inputs(request, None)!
-            errors: jet_cli_errors(jet_driver_present_diagnostics(front.compile.diagnostics, sources, front.compile.generated_source_files))
+            front: lowering_inputs2(request, None)!
+            errors: errors2(verbs.present_diagnostics(front.compile.diagnostics, sources, front.compile.generated_source_files))
             if errors.len() > 0 {
-                jet_cli_inspect_finish(job, jet_cli_inspect_check_failed(job, source, errors))
+                finish4(job, check_failed(job, source, errors))
             }
             if front.compile.internal_problem == .Val(problem) {
-                jet_cli_inspect_finish(job, jet_cli_ice(problem))
+                finish4(job, ice2(problem))
             }
-            inputs: front.inputs.move() ?? jet_cli_inspect_finish(job, jet_cli_ice("the checked compile of `{job.file}` has no lowering inputs"))
-            if inputs.entry_key == None { jet_cli_inspect_finish(job, jet_cli_native_report(job.file, "inspect memory", JetCLINativeFailure.NoEntry, job.color)) }
-            sema: jet_cli_memory_sema(inputs.functions)
-            ^build: build_options_stock("build")
+            inputs: front.inputs.move() ?? finish4(job, ice2("the checked compile of `{job.file}` has no lowering inputs"))
+            if inputs.entry_key == None { finish4(job, native_report(job.file, "inspect memory", NativeFailure.NoEntry, job.color)) }
+            sema: memory_sema(inputs.functions)
+            ^build: build_options.options_stock("build")
             if job.build == .Val(given) { build = given.copy() }
-            runtime: jet_cli_runtime_exports(jet_cli_runtime_dir())
+            runtime: runtime_exports2(runtime_dir2())
             if runtime.failure == .Val(failure) {
-                jet_cli_inspect_finish(job, jet_cli_native_report(job.file, "inspect memory", failure, job.color))
+                finish4(job, native_report(job.file, "inspect memory", failure, job.color))
             }
-            ^census: [JetDriverIceRow]{}
-            built: jet_cli_native_program(front.compile, inputs, None, build, runtime, ^census, job.file, jet_driver_entry_root_path(snapshot))
+            ^census: [shared4.Row]{}
+            built: native_program(front.compile, inputs, None, build, runtime, ^census, job.file, shared4.entry_root_path(snapshot))
             if built.failure == .Val(failure) {
-                jet_cli_inspect_finish(job, jet_cli_native_report(job.file, "inspect memory", failure, job.color))
+                finish4(job, native_report(job.file, "inspect memory", failure, job.color))
             }
-            threads: CompilerThreads{cap: compiler_threads.cap.copy(), cores: compiler_threads.cores, memory_available: jet_cli_memory_available()}
-            compiled: ir_x64_compile_module(built.program.move(), threads)
+            threads: threads_mod.CompilerThreads{cap: compiler_threads.cap.copy(), cores: compiler_threads.cores, memory_available: memory_available2()}
+            compiled: shared3.x64_compile_module(built.program.move(), threads)
             loop error in compiled.errors {
-                jet_driver_ice_record(^census, "-", "ir.x64", "select", error)
+                shared4.record2(^census, "-", "ir.x64", "select", error)
             }
-            if census.len() > 0 { jet_cli_inspect_finish(job, jet_cli_ice_census(job.file, census)) }
-            bounds: ir_x64_stack_bounds(compiled)
-            keys: [loop bound in bounds { jet_cli_memory_entry_key(compiled.program.names.texts[Int{compiled.program.functions[bound.entry].key.id}]) }]
-            report: jet_cli_memory_report(bounds, keys, sema, job.scope, job.file, job.profile, jet_cli_native_level(build), job.json)
-            jet_cli_inspect_finish(job, JetDriverVerbOutput{stdout: report, stderr: "", exit_code: JET_DRIVER_EXIT_OK})
+            if census.len() > 0 { finish4(job, ice_census(job.file, census)) }
+            bounds: x64_stack.bounds2(compiled)
+            keys: [loop bound in bounds { memory_entry_key(compiled.program.names.texts[Int{compiled.program.functions[bound.entry].key.id}]) }]
+            report: memory_report(bounds, keys, sema, job.scope, job.file, job.profile, native_level(build), job.json)
+            finish4(job, verbs.VerbOutput{stdout: report, stderr: "", exit_code: verbs.EXIT_OK2})
         }
     }
     output
+}
 }

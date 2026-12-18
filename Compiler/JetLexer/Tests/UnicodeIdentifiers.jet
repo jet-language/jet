@@ -1,9 +1,10 @@
 // Unicode identifier lexing: UAX #31 + Mathematical Compatibility Notation +
 // Default-Ignorable Exclusion + NFC identifier interning (strings/comments raw).
 use {
-    jet_foundation.[name_text]
-    jet_lexer.[TOKEN_IDENT, TOKEN_STRING, lex]
+    names_mod: jet_foundation.names
+    lexer: jet_lexer.shared
 }
+use terminators: jet_lexer.terminators
 
 #Test("unicode_identifiers_normalize_to_nfc_while_keeping_spans_and_raw_strings") {
     nfd_name: "café"
@@ -13,21 +14,21 @@ use {
     assert_eq(nfc_name.bytes().len(), 5)
 
     source: "{nfd_name}: \"{nfd_name}\"\n{nfc_name}: 1\n"
-    lexed: lex(source.bytes())
+    lexed: terminators.lex(source.bytes())
     assert(lexed.diagnostics.is_empty(), "NFD and NFC identifiers lex cleanly")
 
     ^ident_names: [String]{}
     ^ident_lens: [Int]{}
     ^string_text: ""
     loop token in lexed.tokens {
-        if token.kind == TOKEN_IDENT {
-            ident_names.push(name_text(lexed.tables.names, token.text))
+        if token.kind == lexer.TOKEN_IDENT {
+            ident_names.push(names_mod.name_text(lexed.tables.names, token.text))
             ident_lens.push(token.span.end - token.span.start)
         }
-        if token.kind == TOKEN_STRING && token.literal >= 0 {
+        if token.kind == lexer.TOKEN_STRING && token.literal >= 0 {
             lit: lexed.tables.literals[token.literal]
             if lit.string_parts.len() > 0 {
-                string_text = name_text(lexed.tables.names, lit.string_parts[0].text)
+                string_text = names_mod.name_text(lexed.tables.names, lit.string_parts[0].text)
             }
         }
     }
@@ -44,11 +45,11 @@ use {
 
 #Test("unicode_identifiers_accept_devanagari_and_math_and_reject_default_ignorables") {
     // Accepted: Hindi/Devanagari with combining marks, math starts & continues.
-    accepted: lex("नमस्ते: 1\nप्रकार: 2\nv₀: 3\nx²: 4\n∂f: 5\n∇: 6\n∞: 7\n".bytes())
+    accepted: terminators.lex("नमस्ते: 1\nप्रकार: 2\nv₀: 3\nx²: 4\n∂f: 5\n∇: 6\n∞: 7\n".bytes())
     assert(accepted.diagnostics.is_empty(), "Devanagari and math profile identifiers lex cleanly")
     ^names: [String]{}
     loop token in accepted.tokens {
-        if token.kind == TOKEN_IDENT { names.push(name_text(accepted.tables.names, token.text)) }
+        if token.kind == lexer.TOKEN_IDENT { names.push(names_mod.name_text(accepted.tables.names, token.text)) }
     }
     assert_eq(names.len(), 7)
     assert_eq(names[0], "नमस्ते")
@@ -68,7 +69,7 @@ use {
         "ⓐ: 1\n",
     }
     loop sample in rejected_inputs {
-        bad: lex(sample.bytes())
+        bad: terminators.lex(sample.bytes())
         assert(bad.diagnostics.len() > 0, "invisible or circled scalar must emit lexer diagnostic")
         assert_eq(bad.diagnostics[0].code, "E0001")
     }

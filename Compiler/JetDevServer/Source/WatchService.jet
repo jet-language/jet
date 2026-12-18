@@ -12,11 +12,12 @@ use {
     core.files.[LinkPolicy]
     core.time.[Stopwatch]
     core.watcher.[WatchHandle]
-    jet_foundation.[foundation_json_quote]
-    jet_driver.[JetDriverSourceDocument]
-    jet_lsp.[LSPChecker]
-    jetpack_foundation.[PACKAGE_FILE]
+    json: jet_foundation.json
+    source_documents: jet_driver.source_documents
+    check: jet_lsp.check
+    syntax_registry: jetpack_foundation.syntax_registry
 }
+use vocabulary.[ChangeKind, RootKind]
 
 WATCH_POLL_INTERVAL_MS: Int{5}
 
@@ -196,12 +197,12 @@ InvalidationReceipt: struct {
 }
 
 watch_json_optional: fn(value: String?) -> String {
-    if value == .Val(text) { foundation_json_quote(text) } else { "null" }
+    if value == .Val(text) { json.quote2(text) } else { "null" }
 }
 
 watch_json_strings: fn(items: [String]) -> String {
     ^parts: [String]{}
-    loop item in items { parts.push(foundation_json_quote(item)) }
+    loop item in items { parts.push(json.quote2(item)) }
     parts.join(",")
 }
 
@@ -212,7 +213,7 @@ watch_json_optional_strings: fn(items: [String?]) -> String {
 }
 
 watch_json_dev_entries: fn(entries: [DevWatchEntry]) -> String {
-    parts: [loop entry in entries { "{{\"path\":{foundation_json_quote(entry.path)},\"change_kind\":{foundation_json_quote(entry.change_kind)},\"game_kind\":{foundation_json_quote(entry.game_kind)},\"old_digest\":{watch_json_optional(entry.old_digest)},\"new_digest\":{watch_json_optional(entry.new_digest)}}}" }]
+    parts: [loop entry in entries { "{{\"path\":{json.quote2(entry.path)},\"change_kind\":{json.quote2(entry.change_kind)},\"game_kind\":{json.quote2(entry.game_kind)},\"old_digest\":{watch_json_optional(entry.old_digest)},\"new_digest\":{watch_json_optional(entry.new_digest)}}}" }]
     parts.join(",")
 }
 
@@ -429,7 +430,7 @@ WatchGraph: struct {
 
     classify: fn(path: String) -> RootKind {
         name: watch_ascii_lower(watch_files.basename(path))
-        if name == PACKAGE_FILE || name.ends_with(".manifest") || name == "web.manifest.json" {
+        if name == syntax_registry.PACKAGE_FILE || name.ends_with(".manifest") || name == "web.manifest.json" {
             return RootKind.Manifest
         }
         if name == "lock" || name.ends_with(".lock") || path.ends_with(".jet/lock") {
@@ -460,7 +461,7 @@ WatchGraph: struct {
         entry_dir: watch_files.dirname(entry)
         project: watch_manifest_root(entry_dir) ?? entry_dir
         stem: watch_files.stem(entry)
-        graph.add_extra(watch_files.join(project, PACKAGE_FILE), RootKind.Manifest)
+        graph.add_extra(watch_files.join(project, syntax_registry.PACKAGE_FILE), RootKind.Manifest)
         graph.add_extra(watch_files.join(project, ".jet/lock"), RootKind.Lock)
         shell: watch_files.join(entry_dir, "{stem}.html")
         graph.add_extra(shell, RootKind.HTML)
@@ -492,8 +493,8 @@ WatchGraph: struct {
     }
 
     // The graph of `entry` over the modules the checker loaded for it.
-    discover: fn(entry: String, checker: LSPChecker) -> WatchGraph {
-        checked: checker.check(entry, [JetDriverSourceDocument]{})
+    discover: fn(entry: String, checker: check.Checker) -> WatchGraph {
+        checked: checker.check(entry, [source_documents.SourceDocument]{})
         ^seen: [String:Bool]{}
         loop loaded in checked.modules {
             if {
@@ -596,7 +597,7 @@ watch_children: fn(path: String) -> [String] {
 watch_manifest_root: fn(start: String) -> String? {
     ^candidate: watch_files.normalize(start)
     loop {
-        if watch_files.is_file(watch_files.join(candidate, PACKAGE_FILE)) { return Val(candidate) }
+        if watch_files.is_file(watch_files.join(candidate, syntax_registry.PACKAGE_FILE)) { return Val(candidate) }
         parent: watch_files.dirname(candidate)
         if parent == candidate || parent == "" { return None }
         candidate = parent
@@ -890,7 +891,7 @@ WatchSession: struct {
     edit_started: Stopwatch?,
     events: WatchEvents,
 
-    open: fn(entry: String, checker: LSPChecker) -> WatchSession {
+    open: fn(entry: String, checker: check.Checker) -> WatchSession {
         WatchSession.from_graph(WatchGraph.discover(entry, checker))
     }
 
@@ -899,7 +900,7 @@ WatchSession: struct {
         WatchSession{graph: graph.move(), generation: 0, applied_generation: 0, coalesce_ms: WATCH_COALESCE_MS, edit_started: None, events: events}
     }
 
-    reopen: fn(^self, entry: String, checker: LSPChecker) {
+    reopen: fn(^self, entry: String, checker: check.Checker) {
         graph: WatchGraph.discover(entry, checker)
         self.events.refresh(graph.watched_paths())
         self.graph = graph
@@ -1046,7 +1047,7 @@ WatchSession: struct {
 
     // Acknowledges `receipt` with the dependencies its rebuild loaded; a
     // change to the set of imports rediscovers the graph.
-    acknowledge_with_dependencies: fn(^self, receipt: InvalidationReceipt, dependencies: [String], checker: LSPChecker) {
+    acknowledge_with_dependencies: fn(^self, receipt: InvalidationReceipt, dependencies: [String], checker: check.Checker) {
         entry: self.graph.entry_path() ?? {
             self.acknowledge(receipt, checker)
             return
@@ -1084,7 +1085,7 @@ WatchSession: struct {
         self.events.refresh(self.graph.watched_paths())
     }
 
-    acknowledge: fn(^self, receipt: InvalidationReceipt, checker: LSPChecker) {
+    acknowledge: fn(^self, receipt: InvalidationReceipt, checker: check.Checker) {
         if receipt.generation > self.applied_generation {
             self.applied_generation = receipt.generation
         }

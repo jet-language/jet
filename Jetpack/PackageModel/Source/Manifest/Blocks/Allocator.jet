@@ -1,29 +1,30 @@
 // The hosted whole-program allocator fact (`allocator:`), parsed once into the
 // compiler's `MirAllocatorPolicy`. v1 ships the hidden system heap and its
 // counting/capping wrapper; unknown values fail closed.
-use jet_foundation.[AllocatorPolicy, ByteSize]
+use target_facts: jet_foundation.target_facts
+use byte_text
 
-pkg_bad_allocator: fn(detail: String) -> PackageParseError {
-    PackageParseError.BadAllocatorPolicy{detail: detail.copy()}
+pkg_bad_allocator: fn(detail: String) -> shared4.PackageParseError {
+    shared4.PackageParseError.BadAllocatorPolicy{detail: detail.copy()}
 }
 
-pkg_parse_program_allocator: fn(value: String) -> AllocatorPolicy PackageParseError! {
-    compact: pkg_without_whitespace(value)
-    if compact == "mem.Heap" { return Ok(AllocatorPolicy.HostedDefault) }
-    args: pkg_strip_wrapped(compact, "mem.Counting.over(", ")") ?? return Err(pkg_bad_allocator("`allocator:` must be `mem.Heap` or `mem.Counting.over(mem.Heap, cap: <bytes>)`"))
-    parts: pkg_top_level_commas(args)
+pkg_parse_program_allocator: fn(value: String) -> target_facts.AllocatorPolicy shared4.PackageParseError! {
+    compact: shared4.pkg_without_whitespace(value)
+    if compact == "mem.Heap" { return Ok(target_facts.AllocatorPolicy.HostedDefault) }
+    args: shared4.pkg_strip_wrapped(compact, "mem.Counting.over(", ")") ?? return Err(pkg_bad_allocator("`allocator:` must be `mem.Heap` or `mem.Counting.over(mem.Heap, cap: <bytes>)`"))
+    parts: shared4.pkg_top_level_commas(args)
     if parts.len() == 0 || parts[0] != "mem.Heap" || parts.len() > 2 {
         return Err(pkg_bad_allocator("`mem.Counting.over` wraps `mem.Heap` and accepts only the optional `cap:` argument"))
     }
-    if parts.len() == 1 { return Ok(AllocatorPolicy.Counting{cap: None}) }
+    if parts.len() == 1 { return Ok(target_facts.AllocatorPolicy.Counting{cap: None}) }
     if !parts[1].starts_with("cap:") {
         return Err(pkg_bad_allocator("the counting allocator's optional argument is spelled `cap:`"))
     }
     bytes: pkg_parse_allocator_bytes(parts[1].removeprefix("cap:"))!
-    Ok(AllocatorPolicy.Counting{cap: Val(ByteSize{bytes: bytes})})
+    Ok(target_facts.AllocatorPolicy.Counting{cap: Val(target_facts.ByteSize{bytes: bytes})})
 }
 
-pkg_parse_allocator_bytes: fn(value: String) -> Int PackageParseError! {
+pkg_parse_allocator_bytes: fn(value: String) -> Int shared4.PackageParseError! {
     ^digits: value
     ^multiplier: 1
     if value.cut_last(".") == {
@@ -41,13 +42,14 @@ pkg_parse_allocator_bytes: fn(value: String) -> Int PackageParseError! {
         }
         .None -> {}
     }
-    count: pkg_parse_u64(digits.replace("_", "")) ?? return Err(pkg_bad_allocator("`cap:` must be a positive whole-byte quantity such as `2.gb`"))
-    if count == 0 || count > PKG_MAX_U64_IN_INT /% multiplier {
+    count: shared4.pkg_parse_u64(digits.replace("_", "")) ?? return Err(pkg_bad_allocator("`cap:` must be a positive whole-byte quantity such as `2.gb`"))
+    if count == 0 || count > shared4.PKG_MAX_U64_IN_INT /% multiplier {
         return Err(pkg_bad_allocator("`cap:` must be a positive byte quantity that fits in 64 bits"))
     }
     Ok(count * multiplier)
 }
 
+shared4: module {
 // The largest byte count an `Int` carries; the u64 range beyond it is refused
 // as not fitting.
 PKG_MAX_U64_IN_INT: 9223372036854775807
@@ -89,7 +91,7 @@ pkg_without_whitespace: fn(value: String) -> String {
     ^out: [U8]{}
     ^index: 0
     loop index < raw.len() {
-        width: pkg_bytes_space_width(raw, index)
+        width: byte_text.pkg_bytes_space_width(raw, index)
         if width > 0 {
             index += width
             skip
@@ -97,5 +99,6 @@ pkg_without_whitespace: fn(value: String) -> String {
         out.push(raw[index])
         index += 1
     }
-    pkg_bytes_text(out, 0, out.len())
+    byte_text.pkg_bytes_text(out, 0, out.len())
+}
 }

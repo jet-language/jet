@@ -1,8 +1,14 @@
 // Bounded source-identified preview/playground host; rendering stays with Canvas.
 use {
     time: core.time
-    jet_foundation.[JetDevtoolsSourceSpan, foundation_json_escape, jettrace_has_control]
+    event_body: jet_foundation.event_body
     core.ui.[UIPreviewDevice]
+}
+use {
+    json: jet_foundation.json
+    shared.[JetDevtoolsFreshnessState]
+    shared5: jet_foundation.shared5
+    vocabulary.[CanvasPreviewAccessibility, CanvasPreviewEffect, CanvasPreviewError, CanvasPreviewInput, CanvasPreviewLifecycle, CanvasPreviewStatus, CanvasPreviewTheme]
 }
 
 CANVAS_PREVIEW_SCHEMA_VERSION: Int{1}
@@ -38,13 +44,13 @@ CanvasPreviewSourceIdentity: struct {
     source_id: String,
     build_id: String,
     revision: String,
-    span: JetDevtoolsSourceSpan,
+    span: event_body.JetDevtoolsSourceSpan,
 
     validate: fn(self) CanvasPreviewError! {
-        preview_text(self.source_id, "source id", CANVAS_PREVIEW_MAX_TEXT_BYTES)!
-        preview_text(self.build_id, "build id", CANVAS_PREVIEW_MAX_TEXT_BYTES)!
-        preview_text(self.revision, "revision", CANVAS_PREVIEW_MAX_TEXT_BYTES)!
-        if !preview_span_valid(self.span) {
+        text2(self.source_id, "source id", CANVAS_PREVIEW_MAX_TEXT_BYTES)!
+        text2(self.build_id, "build id", CANVAS_PREVIEW_MAX_TEXT_BYTES)!
+        text2(self.revision, "revision", CANVAS_PREVIEW_MAX_TEXT_BYTES)!
+        if !span_valid(self.span) {
             return Err(CanvasPreviewError.InvalidSource{reason: "source span is invalid"})
         }
         if self.span.source_id != self.source_id {
@@ -54,7 +60,7 @@ CanvasPreviewSourceIdentity: struct {
 
     to_json: fn(self) -> String {
         span: self.span
-        "{{\"source_id\":\"{foundation_json_escape(self.source_id)}\",\"build_id\":\"{foundation_json_escape(self.build_id)}\",\"revision\":\"{foundation_json_escape(self.revision)}\",\"span\":{{\"source_id\":\"{foundation_json_escape(span.source_id)}\",\"file\":\"{foundation_json_escape(span.file)}\",\"start_line\":{span.start_line},\"start_column\":{span.start_column},\"end_line\":{span.end_line},\"end_column\":{span.end_column}}}}}"
+        "{{\"source_id\":\"{json.escape2(self.source_id)}\",\"build_id\":\"{json.escape2(self.build_id)}\",\"revision\":\"{json.escape2(self.revision)}\",\"span\":{{\"source_id\":\"{json.escape2(span.source_id)}\",\"file\":\"{json.escape2(span.file)}\",\"start_line\":{span.start_line},\"start_column\":{span.start_column},\"end_line\":{span.end_line},\"end_column\":{span.end_column}}}}}"
     }
 }
 
@@ -165,10 +171,10 @@ CanvasPreviewTraits: struct {
     }
 
     validate: fn(self) CanvasPreviewError! {
-        preview_text(self.locale, "locale", 128)!
-        preview_text(self.theme.as_str(), "theme", 128)!
-        preview_text(self.accessibility.as_str(), "accessibility", 128)!
-        preview_text(self.lifecycle.as_str(), "lifecycle", 128)!
+        text2(self.locale, "locale", 128)!
+        text2(self.theme.as_str(), "theme", 128)!
+        text2(self.accessibility.as_str(), "accessibility", 128)!
+        text2(self.lifecycle.as_str(), "lifecycle", 128)!
     }
 }
 
@@ -196,7 +202,7 @@ impl CanvasPreviewEffect {
     }
 
     validate: fn(self) CanvasPreviewError! {
-        preview_text(self.capability(), "preview effect", 256)!
+        text2(self.capability(), "preview effect", 256)!
     }
 }
 
@@ -212,7 +218,7 @@ CanvasPreviewAuthority: struct {
     }
 
     with_capability: fn(self, capability: String) -> CanvasPreviewAuthority CanvasPreviewError! {
-        preview_text(capability, "authority right", 256)!
+        text2(capability, "authority right", 256)!
         ^widened: self
         widened.capabilities[capability] = true
         widened
@@ -236,7 +242,7 @@ CanvasPreviewAuthority: struct {
     attenuate: fn(self, capabilities: [String]) -> CanvasPreviewAuthority CanvasPreviewError! {
         ^narrowed: CanvasPreviewAuthority.new(self.loopback_only)
         loop capability in capabilities {
-            preview_text(capability, "authority right", 256)!
+            text2(capability, "authority right", 256)!
             if !self.allows_capability(capability) {
                 return Err(CanvasPreviewError.CapabilityDenied{capability: capability.copy()})
             }
@@ -249,7 +255,7 @@ CanvasPreviewAuthority: struct {
 impl CanvasPreviewInput {
     validate: fn(self) CanvasPreviewError! {
         if self == .Text(value) {
-            preview_text(value, "preview input", CANVAS_PREVIEW_MAX_INPUT_BYTES)!
+            text2(value, "preview input", CANVAS_PREVIEW_MAX_INPUT_BYTES)!
         }
         if self == .Float(value) {
             if !value.is_finite() {
@@ -279,7 +285,7 @@ CanvasPreviewInputOverride: struct {
     }
 
     validate: fn(self) CanvasPreviewError! {
-        preview_text(self.name, "preview input name", 256)!
+        text2(self.name, "preview input name", 256)!
         self.value.validate()!
     }
 }
@@ -291,7 +297,7 @@ CanvasPreviewContext: struct {
     resident_bytes: Int,
 
     new: fn(id: String, source: CanvasPreviewSourceIdentity, values: [CanvasPreviewInputOverride]) -> CanvasPreviewContext CanvasPreviewError! {
-        preview_text(id, "preview context id", 256)!
+        text2(id, "preview context id", 256)!
         source.validate()!
         ^context: CanvasPreviewContext{id: id.copy(), source: source.copy(), values: [String:CanvasPreviewInput]{}, resident_bytes: 0}
         loop value in values {
@@ -316,11 +322,11 @@ CanvasPreviewCallback: struct {
     id: String,
 
     checked: fn(id: String) -> CanvasPreviewCallback CanvasPreviewError! {
-        preview_text(id, "preview callback id", 256)!
+        text2(id, "preview callback id", 256)!
         CanvasPreviewCallback{id: id.copy()}
     }
 
-    validate: fn(self) CanvasPreviewError! { preview_text(self.id, "preview callback id", 256)! }
+    validate: fn(self) CanvasPreviewError! { text2(self.id, "preview callback id", 256)! }
 }
 
 CanvasPreviewDescriptor: struct {
@@ -373,7 +379,7 @@ CanvasPreviewDescriptor: struct {
     }
 
     validate: fn(self) CanvasPreviewError! {
-        preview_text(self.name, "preview name", 256)!
+        text2(self.name, "preview name", 256)!
         self.callback.validate()!
         self.source.validate()!
         self.viewport.validate()!
@@ -387,14 +393,14 @@ CanvasPreviewDescriptor: struct {
         ^keys: self.inputs.keys().to_list()
         keys.sort()
         loop name in keys {
-            preview_text(name, "preview input name", 256)!
+            text2(name, "preview input name", 256)!
             self.inputs[name].validate()!
         }
         if self.inputs.len() > CANVAS_PREVIEW_MAX_INPUTS {
             return Err(CanvasPreviewError.TooManyInputs)
         }
         if self.context_id == .Val(context_id) {
-            preview_text(context_id, "preview context id", 256)!
+            text2(context_id, "preview context id", 256)!
         }
     }
 }
@@ -458,8 +464,8 @@ CanvasPreviewDiagnostic: struct {
     source: CanvasPreviewSourceIdentity,
 
     new: fn(code: String, message: String, source: CanvasPreviewSourceIdentity, max_bytes: Int) -> CanvasPreviewDiagnostic CanvasPreviewError! {
-        preview_text(code, "preview diagnostic code", 128)!
-        preview_text(message, "preview diagnostic", max_bytes)!
+        text2(code, "preview diagnostic code", 128)!
+        text2(message, "preview diagnostic", max_bytes)!
         source.validate()!
         CanvasPreviewDiagnostic{code: code.copy(), message: message.copy(), source: source.copy()}
     }
@@ -476,8 +482,8 @@ CanvasPreviewRenderError: struct {
     message: String,
 
     new: fn(code: String, message: String) -> CanvasPreviewRenderError CanvasPreviewError! {
-        preview_text(code, "preview render error code", 128)!
-        preview_text(message, "preview render error", CANVAS_PREVIEW_MAX_DIAGNOSTIC_BYTES)!
+        text2(code, "preview render error code", 128)!
+        text2(message, "preview render error", CANVAS_PREVIEW_MAX_DIAGNOSTIC_BYTES)!
         CanvasPreviewRenderError{code: code.copy(), message: message.copy()}
     }
 }
@@ -503,12 +509,12 @@ CanvasPreviewSnapshot: struct<T> {
 
     to_json: fn(self) -> String {
         diagnostic: if {
-            self.diagnostic == .Val(value) -> "{{\"code\":\"{foundation_json_escape(value.code)}\",\"message\":\"{foundation_json_escape(value.message)}\",\"source\":{value.source.to_json()}}}"
+            self.diagnostic == .Val(value) -> "{{\"code\":\"{json.escape2(value.code)}\",\"message\":\"{json.escape2(value.message)}\",\"source\":{value.source.to_json()}}}"
             else -> "null"
         }
         current_source: if self.current == .Val(frame) { frame.source.to_json() } else { "null" }
         last_good_source: if self.last_good == .Val(frame) { frame.source.to_json() } else { "null" }
-        "{{\"schema_version\":{CANVAS_PREVIEW_SCHEMA_VERSION},\"session_id\":\"{foundation_json_escape(self.session_id)}\",\"name\":\"{foundation_json_escape(self.name)}\",\"kind\":\"{self.kind.as_str()}\",\"status\":\"{self.status.as_str()}\",\"freshness\":\"{self.freshness.as_str()}\",\"current\":{self.current != None},\"last_good\":{self.last_good != None},\"current_source\":{current_source},\"last_good_source\":{last_good_source},\"diagnostic\":{diagnostic},\"sequence\":{self.sequence}}}"
+        "{{\"schema_version\":{CANVAS_PREVIEW_SCHEMA_VERSION},\"session_id\":\"{json.escape2(self.session_id)}\",\"name\":\"{json.escape2(self.name)}\",\"kind\":\"{self.kind.as_str()}\",\"status\":\"{self.status.as_str()}\",\"freshness\":\"{self.freshness.as_str()}\",\"current\":{self.current != None},\"last_good\":{self.last_good != None},\"current_source\":{current_source},\"last_good_source\":{last_good_source},\"diagnostic\":{diagnostic},\"sequence\":{self.sequence}}}"
     }
 }
 
@@ -554,8 +560,8 @@ CanvasPreviewSession: struct<T> {
     }
 
     with_policy: fn(id: String, secret: String, authority: CanvasPreviewAuthority, policy: CanvasPreviewPolicy) -> CanvasPreviewSession<T> CanvasPreviewError! {
-        preview_text(id, "preview session id", 256)!
-        preview_text(secret, "preview session secret", 256)!
+        text2(id, "preview session id", 256)!
+        text2(secret, "preview session secret", 256)!
         policy.validate()!
         CanvasPreviewSession<T>{id: id.copy(), secret: secret.copy(), authority: authority.copy(), policy: policy, registry: CanvasPreviewRegistry.empty(), records: [String:CanvasPreviewRecord<T>]{}, clients: [String:CanvasPreviewClientLease]{}, resident_bytes: 0, sequence: 0, closed: false}
     }
@@ -721,7 +727,7 @@ CanvasPreviewSession: struct<T> {
             requested[requested_effect.order_key()] = true
         }
         declared_keys: [loop declared in descriptor.effects { declared.order_key() }]
-        if sorted_keys(requested) != declared_keys {
+        if shared3.sorted_keys(requested) != declared_keys {
             return Err(CanvasPreviewError.EffectSetMismatch)
         }
         loop declared in descriptor.effects {
@@ -734,7 +740,7 @@ CanvasPreviewSession: struct<T> {
     connect: fn(^self, client_id: String, presented_secret: String, loopback: Bool) -> CanvasPreviewConnection CanvasPreviewError! {
         self.ensure_open()!
         _: self.prune_expired_at(time.instant())
-        preview_text(client_id, "preview client id", 256)!
+        text2(client_id, "preview client id", 256)!
         self.authorize_connection(presented_secret, loopback)!
         self.open_client(client_id, loopback, 0)!
     }
@@ -801,8 +807,8 @@ CanvasPreviewSession: struct<T> {
     to_json: fn(self) -> String {
         ^snapshots: [String]{}
         loop snapshot in self.snapshots() { snapshots.push(snapshot.to_json()) }
-        selected: [loop name in sorted_keys(self.registry.selected) { "\"{foundation_json_escape(name)}\"" }]
-        "{{\"schema_version\":{CANVAS_PREVIEW_SCHEMA_VERSION},\"session_id\":\"{foundation_json_escape(self.id)}\",\"closed\":{self.closed},\"selected\":[{selected.join(",")}],\"resident_bytes\":{self.resident_bytes},\"sequence\":{self.sequence},\"previews\":[{snapshots.join(",")}]}}"
+        selected: [loop name in shared3.sorted_keys(self.registry.selected) { "\"{json.escape2(name)}\"" }]
+        "{{\"schema_version\":{CANVAS_PREVIEW_SCHEMA_VERSION},\"session_id\":\"{json.escape2(self.id)}\",\"closed\":{self.closed},\"selected\":[{selected.join(",")}],\"resident_bytes\":{self.resident_bytes},\"sequence\":{self.sequence},\"previews\":[{snapshots.join(",")}]}}"
     }
 
     open_client: fn(^self, client_id: String, loopback: Bool, cursor: Int) -> CanvasPreviewConnection CanvasPreviewError! {
@@ -818,7 +824,7 @@ CanvasPreviewSession: struct<T> {
     }
 
     authorize_connection: fn(self, presented_secret: String, loopback: Bool) CanvasPreviewError! {
-        if !preview_constant_time_equal(self.secret, presented_secret) {
+        if !constant_time_equal(self.secret, presented_secret) {
             return Err(CanvasPreviewError.Unauthorized)
         }
         if self.authority.loopback_only && !loopback {
@@ -939,9 +945,9 @@ CanvasPreviewRegistry: struct {
         ^descriptors_value: [String]{}
         loop descriptor in self.sorted_descriptors() {
             viewport: descriptor.viewport
-            descriptors_value.push("{{\"name\":\"{foundation_json_escape(descriptor.name)}\",\"kind\":\"{descriptor.kind.as_str()}\",\"callback\":\"{foundation_json_escape(descriptor.callback.id)}\",\"source\":{descriptor.source.to_json()},\"viewport\":{{\"device\":\"{canvas_preview_device_text(viewport.device)}\",\"width\":{viewport.width},\"height\":{viewport.height},\"scale\":{viewport.scale}}},\"selected\":{self.selected.has_key(descriptor.name)}}}")
+            descriptors_value.push("{{\"name\":\"{json.escape2(descriptor.name)}\",\"kind\":\"{descriptor.kind.as_str()}\",\"callback\":\"{json.escape2(descriptor.callback.id)}\",\"source\":{descriptor.source.to_json()},\"viewport\":{{\"device\":\"{canvas_preview_device_text(viewport.device)}\",\"width\":{viewport.width},\"height\":{viewport.height},\"scale\":{viewport.scale}}},\"selected\":{self.selected.has_key(descriptor.name)}}}")
         }
-        selected: [loop name in sorted_keys(self.selected) { "\"{foundation_json_escape(name)}\"" }]
+        selected: [loop name in shared3.sorted_keys(self.selected) { "\"{json.escape2(name)}\"" }]
         "{{\"schema_version\":{CANVAS_PREVIEW_SCHEMA_VERSION},\"selected\":[{selected.join(",")}],\"contexts\":{self.contexts.len()},\"descriptors\":[{descriptors_value.join(",")}]}}"
     }
 }
@@ -993,21 +999,21 @@ impl CanvasPreviewError {
     }
 }
 
-preview_text: fn(value: String, field: String, max_bytes: Int) CanvasPreviewError! {
+text2: fn(value: String, field: String, max_bytes: Int) CanvasPreviewError! {
     if value.trim() == "" {
         return Err(CanvasPreviewError.InvalidText{field: field.copy(), reason: "must not be empty"})
     }
     if value.bytes().len() > max_bytes {
         return Err(CanvasPreviewError.InvalidText{field: field.copy(), reason: "exceeds the bounded text size"})
     }
-    if jettrace_has_control(value) {
+    if shared5.jettrace_has_control(value) {
         return Err(CanvasPreviewError.InvalidText{field: field.copy(), reason: "must not contain control characters"})
     }
 }
 
 // A devtools source span: named, one-based, and not ending before it starts.
-preview_span_valid: fn(span: JetDevtoolsSourceSpan) -> Bool {
-    if span.source_id.trim() == "" || span.file.trim() == "" || jettrace_has_control(span.source_id) || jettrace_has_control(span.file) {
+span_valid: fn(span: event_body.JetDevtoolsSourceSpan) -> Bool {
+    if span.source_id.trim() == "" || span.file.trim() == "" || shared5.jettrace_has_control(span.source_id) || shared5.jettrace_has_control(span.file) {
         return false
     }
     if span.start_line == 0 || span.start_column == 0 || span.end_line == 0 || span.end_column == 0 {
@@ -1018,7 +1024,7 @@ preview_span_valid: fn(span: JetDevtoolsSourceSpan) -> Bool {
 
 // Compares every byte position of the longer secret, so the time taken does
 // not depend on where the first difference sits.
-preview_constant_time_equal: fn(left: String, right: String) -> Bool {
+constant_time_equal: fn(left: String, right: String) -> Bool {
     left_bytes: left.bytes()
     right_bytes: right.bytes()
     width: if left_bytes.len() > right_bytes.len() { left_bytes.len() } else { right_bytes.len() }
@@ -1030,3 +1036,7 @@ preview_constant_time_equal: fn(left: String, right: String) -> Bool {
     }
     difference == 0
 }
+
+shared: module {}
+
+shared3: module {}

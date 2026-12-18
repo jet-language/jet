@@ -5,33 +5,50 @@
 // entry, and digests of its source, closure, arguments and target, never a
 // source, argument or environment value.
 use {
-    jet_driver.[jet_driver_run_receipt_frame]
+    run_receipt: jet_driver.run_receipt
     cli_files: core.files
     cli_sys: core.sys
     production_crypto: core.crypto
-    jet_backend.[x64_process_env]
+    loader: jet_backend.loader
     jet_environment_names.[ENV_JET_LAUNCH_HANDOFF]
-    jet_foundation.[HandoffEntry, handoff_encode, handoff_merge]
-    jet_pkg_model.[WorkspaceDeclarationCache]
-    jetpack_foundation.[
-        DEVELOPMENT_RECEIPT_CLOSURE_DIGEST_KEY,
-        DEVELOPMENT_RECEIPT_DIRECTORY_KEY,
-        DEVELOPMENT_RECEIPT_ENTRY_KEY,
-        DEVELOPMENT_RECEIPT_INPUT_COUNT_DIGEST_KEY,
-        DEVELOPMENT_RECEIPT_INPUT_COUNT_KEY,
-        DEVELOPMENT_RECEIPT_INPUT_DIGEST_KEY,
-        DEVELOPMENT_RECEIPT_SOURCE_DIGEST_KEY,
-        DEVELOPMENT_RECEIPT_TARGET_DIGEST_KEY,
-        DEVELOPMENT_RECEIPT_TARGET_KEY,
-        PACKAGE_FILE,
-        UNIFIED_LOCK_FILE,
-    ]
+    evidence_io: jet_foundation.evidence_io
+    shared5_mod: jet_pkg_model.shared5
+    development_receipt: jetpack_foundation.development_receipt
+}
+use {
+    project_root
+    syntax_registry: jetpack_foundation.syntax_registry
 }
 
-JET_CLI_PRODUCTION_TARGET: "native"
+PRODUCTION_TARGET: "native"
 
+// `source_file` relative to `root`, else its file name.
+production_entry: fn(source_file: String, root: String) -> String {
+    if shared5.production_relative(source_file, root) == .Val(relative) {
+        if relative != "" && relative != "." { return relative }
+    }
+    parts: source_file.split("/").to_list()
+    name: parts[parts.len() - 1].copy()
+    if name == "" { "<unknown>" } else { name }
+}
+
+// The closure's frames for the `kind` file ("manifest" or "lock") of the
+// package that holds the source (`package`, its manifest root): its kind, its
+// path relative to `root`, and its digest. A package without that file, or a
+// source outside any package, adds nothing.
+production_project_input: fn(closure: ^[U8], package: String?, root: String, kind: String) {
+    found: package.copy() ?? return
+    path: if kind == "manifest" { "{found}/{syntax_registry.PACKAGE_FILE}" } else { "{found}/{syntax_registry.UNIFIED_LOCK_FILE}" }
+    bytes: cli_files.read_bytes(path) !! return
+    run_receipt.frame2(^closure, kind.bytes())
+    relative: shared5.production_relative(path, root) ?? kind.copy()
+    run_receipt.frame2(^closure, relative.bytes())
+    run_receipt.frame2(^closure, shared5.source_hash3(bytes).bytes())
+}
+
+shared5: module {
 // One variable a launched program gets over jet's own environment.
-JetCLIEnvVar: struct {
+EnvVar: struct {
     name: String,
     value: String,
 }
@@ -41,113 +58,89 @@ JetCLIEnvVar: struct {
 // one failure of one run writes one receipt wherever it runs. `cache` is the
 // command's discovery cache: its walk climbs the directories the pinned
 // toolchain check climbed (jet_cli_pinned_toolchain).
-jet_cli_production_receipt_env: fn(cache: ^WorkspaceDeclarationCache, file: String, program_args: [String]) -> [JetCLIEnvVar] {
+env3: fn(cache: ^shared5_mod.WorkspaceDeclarationCache, file: String, program_args: [String]) -> [EnvVar] {
     cwd: cli_sys.current_dir() !! "."
     source_file: if file.starts_with("/") { file.copy() } else { "{cwd}/{file}" }
-    root: jet_cli_selected_project_root(^cache, jet_cli_parent(source_file) ?? ".") !! cwd.move()
-    entry: jet_cli_production_entry(source_file, root)
-    source_digest: jet_cli_source_hash(cli_files.read_bytes(source_file) !! [U8]{})
+    root: project_root.selected_project_root(^cache, parent2(source_file) ?? ".") !! cwd.move()
+    entry: production_entry(source_file, root)
+    source_digest: source_hash3(cli_files.read_bytes(source_file) !! [U8]{})
 
     ^closure: "jet-production-closure-v1".bytes()
     closure.push(U8{0})
-    jet_driver_run_receipt_frame(^closure, entry.bytes())
-    jet_driver_run_receipt_frame(^closure, source_digest.bytes())
-    package: jet_cli_manifest_root(jet_cli_parent(source_file) ?? ".")
-    jet_cli_production_project_input(^closure, package, root, "manifest")
-    jet_cli_production_project_input(^closure, package, root, "lock")
-    closure_digest: jet_cli_source_hash(closure)
+    run_receipt.frame2(^closure, entry.bytes())
+    run_receipt.frame2(^closure, source_digest.bytes())
+    package: manifest_root(parent2(source_file) ?? ".")
+    production_project_input(^closure, package, root, "manifest")
+    production_project_input(^closure, package, root, "lock")
+    closure_digest: source_hash3(closure)
 
     ^inputs: "jet-production-inputs-v1".bytes()
     inputs.push(U8{0})
-    loop argument in program_args { jet_driver_run_receipt_frame(^inputs, argument.bytes()) }
-    input_digest: jet_cli_source_hash(inputs)
+    loop argument in program_args { run_receipt.frame2(^inputs, argument.bytes()) }
+    input_digest: source_hash3(inputs)
     count: "{program_args.len()}"
-    count_digest: jet_cli_source_hash(count.bytes())
-    target_digest: jet_cli_source_hash(JET_CLI_PRODUCTION_TARGET.bytes())
+    count_digest: source_hash3(count.bytes())
+    target_digest: source_hash3(PRODUCTION_TARGET.bytes())
 
     ^identity: "jet-production-failure-v1".bytes()
     identity.push(U8{0})
-    jet_driver_run_receipt_frame(^identity, entry.bytes())
-    jet_driver_run_receipt_frame(^identity, source_digest.bytes())
-    jet_driver_run_receipt_frame(^identity, closure_digest.bytes())
-    jet_driver_run_receipt_frame(^identity, input_digest.bytes())
-    jet_driver_run_receipt_frame(^identity, JET_CLI_PRODUCTION_TARGET.bytes())
+    run_receipt.frame2(^identity, entry.bytes())
+    run_receipt.frame2(^identity, source_digest.bytes())
+    run_receipt.frame2(^identity, closure_digest.bytes())
+    run_receipt.frame2(^identity, input_digest.bytes())
+    run_receipt.frame2(^identity, PRODUCTION_TARGET.bytes())
     id: production_crypto.sha256(identity).hex()
     short: String.from_bytes(id.bytes().slice(0, 16)) !! panic("jet_cli_production_receipt_env: a hex id is ASCII")
     base: if root.ends_with("/") { root.copy() } else { "{root}/" }
 
-    payload: handoff_encode([HandoffEntry]{
-        HandoffEntry{key: DEVELOPMENT_RECEIPT_DIRECTORY_KEY, value: "{base}.jet/reports/production-{short}"},
-        HandoffEntry{key: DEVELOPMENT_RECEIPT_ENTRY_KEY, value: entry},
-        HandoffEntry{key: DEVELOPMENT_RECEIPT_SOURCE_DIGEST_KEY, value: source_digest},
-        HandoffEntry{key: DEVELOPMENT_RECEIPT_CLOSURE_DIGEST_KEY, value: closure_digest},
-        HandoffEntry{key: DEVELOPMENT_RECEIPT_INPUT_DIGEST_KEY, value: input_digest},
-        HandoffEntry{key: DEVELOPMENT_RECEIPT_INPUT_COUNT_KEY, value: count},
-        HandoffEntry{key: DEVELOPMENT_RECEIPT_INPUT_COUNT_DIGEST_KEY, value: count_digest},
-        HandoffEntry{key: DEVELOPMENT_RECEIPT_TARGET_KEY, value: JET_CLI_PRODUCTION_TARGET},
-        HandoffEntry{key: DEVELOPMENT_RECEIPT_TARGET_DIGEST_KEY, value: target_digest},
+    payload: evidence_io.handoff_encode([evidence_io.HandoffEntry]{
+        evidence_io.HandoffEntry{key: development_receipt.DIRECTORY_KEY, value: "{base}.jet/reports/production-{short}"},
+        evidence_io.HandoffEntry{key: development_receipt.ENTRY_KEY, value: entry},
+        evidence_io.HandoffEntry{key: development_receipt.SOURCE_DIGEST_KEY, value: source_digest},
+        evidence_io.HandoffEntry{key: development_receipt.CLOSURE_DIGEST_KEY, value: closure_digest},
+        evidence_io.HandoffEntry{key: development_receipt.INPUT_DIGEST_KEY, value: input_digest},
+        evidence_io.HandoffEntry{key: development_receipt.INPUT_COUNT_KEY, value: count},
+        evidence_io.HandoffEntry{key: development_receipt.INPUT_COUNT_DIGEST_KEY, value: count_digest},
+        evidence_io.HandoffEntry{key: development_receipt.TARGET_KEY, value: PRODUCTION_TARGET},
+        evidence_io.HandoffEntry{key: development_receipt.TARGET_DIGEST_KEY, value: target_digest},
     })
-    [JetCLIEnvVar]{JetCLIEnvVar{name: ENV_JET_LAUNCH_HANDOFF, value: payload}}
-}
-
-// `source_file` relative to `root`, else its file name.
-jet_cli_production_entry: fn(source_file: String, root: String) -> String {
-    if jet_cli_production_relative(source_file, root) == .Val(relative) {
-        if relative != "" && relative != "." { return relative }
-    }
-    parts: source_file.split("/").to_list()
-    name: parts[parts.len() - 1].copy()
-    if name == "" { "<unknown>" } else { name }
+    [EnvVar]{EnvVar{name: ENV_JET_LAUNCH_HANDOFF, value: payload}}
 }
 
 // `path` below `root`.
-jet_cli_production_relative: fn(path: String, root: String) -> String? {
+production_relative: fn(path: String, root: String) -> String? {
     if path == root { return Val("") }
     prefix: if root.ends_with("/") { root.copy() } else { "{root}/" }
     if path.starts_with(prefix) { return Val(path.removeprefix(prefix)) }
     None
 }
 
-// The closure's frames for the `kind` file ("manifest" or "lock") of the
-// package that holds the source (`package`, its manifest root): its kind, its
-// path relative to `root`, and its digest. A package without that file, or a
-// source outside any package, adds nothing.
-jet_cli_production_project_input: fn(closure: ^[U8], package: String?, root: String, kind: String) {
-    found: package.copy() ?? return
-    path: if kind == "manifest" { "{found}/{PACKAGE_FILE}" } else { "{found}/{UNIFIED_LOCK_FILE}" }
-    bytes: cli_files.read_bytes(path) !! return
-    jet_driver_run_receipt_frame(^closure, kind.bytes())
-    relative: jet_cli_production_relative(path, root) ?? kind.copy()
-    jet_driver_run_receipt_frame(^closure, relative.bytes())
-    jet_driver_run_receipt_frame(^closure, jet_cli_source_hash(bytes).bytes())
-}
-
 // Merges any multiple ENV_JET_LAUNCH_HANDOFF entries in `vars` into one entry.
-jet_cli_merge_launch_vars: fn(vars: [JetCLIEnvVar]) -> [JetCLIEnvVar] {
+merge_launch_vars: fn(vars: [EnvVar]) -> [EnvVar] {
     ^handoff: ""
-    ^merged: [JetCLIEnvVar]{}
+    ^merged: [EnvVar]{}
     loop variable in vars {
         if variable.name == ENV_JET_LAUNCH_HANDOFF {
-            handoff = handoff_merge(handoff, variable.value)
+            handoff = evidence_io.handoff_merge(handoff, variable.value)
         } else {
-            merged.push(JetCLIEnvVar{name: "{variable.name}", value: "{variable.value}"})
+            merged.push(EnvVar{name: "{variable.name}", value: "{variable.value}"})
         }
     }
     if handoff != "" {
-        merged.push(JetCLIEnvVar{name: ENV_JET_LAUNCH_HANDOFF, value: handoff})
+        merged.push(EnvVar{name: ENV_JET_LAUNCH_HANDOFF, value: handoff})
     }
     merged
 }
 
 // jet's environment rows with `vars` set over them (merging all private
 // launch-handoff contributions into one JET_LAUNCH_HANDOFF entry).
-jet_cli_launch_env: fn(vars: [JetCLIEnvVar]) -> [String]? {
+launch_env: fn(vars: [EnvVar]) -> [String]? {
     if vars.len() == 0 { return None }
-    merged: jet_cli_merge_launch_vars(vars)
+    merged: merge_launch_vars(vars)
     ^prefixes: [String]{"{ENV_JET_LAUNCH_HANDOFF}="}
     loop variable in merged { prefixes.push("{variable.name}=") }
     ^rows: [String]{}
-    loop row in x64_process_env() {
+    loop row in loader.x64_process_env() {
         overridden: loop prefix in prefixes {
             if row.starts_with(prefix) {
                 break true
@@ -157,4 +150,5 @@ jet_cli_launch_env: fn(vars: [JetCLIEnvVar]) -> [String]? {
     }
     loop variable in merged { rows.push("{variable.name}={variable.value}") }
     Val(rows)
+}
 }

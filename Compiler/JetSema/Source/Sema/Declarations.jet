@@ -1,68 +1,140 @@
 // Declaration-side signature projection. This preserves call obligations and
 // default source identity while lowering parser Func metadata into foundation
 // Type, rather than reconstructing it at call sites.
-use jet_foundation.[
-    ast_over_name_text,
-    NAME_RUN,
-    name_empty,
-    ASTTables,
-    AccessConvention,
-    CallContractRow,
-    CallLabel,
-    EffectRowEntry,
-    Func,
-    FunctionCallMetadata,
-    FunctionDefaultRef,
-    Item,
-    ModuleID,
-    ParamZone,
-    Type,
-    failure_contract_effective_type,
-    failure_contract_from_return_type,
-    failure_contract_source,
-    owned_trait,
-    type_is_failure_inferred_mark,
-    type_with_effective_parameter_fn_return,
-    ViewProvenanceMap,
-    ast_over_expr_span,
-    TYPE_ID_UNIT,
-    TypeID,
-    Interner,
-    interner,
-    TYPE_ID_I64,
-    TYPE_ID_INT,
-    TYPE_ID_NEVER,
-    TFailureCarrier,
-    InternerDelta,
-    type_is_none,
-    TypeView,
-    types_make,
-    type_none,
-    types_intern_syntax,
-    types_syntax,
-    types_view,
-    ast_name_text,
-]
+use foundation: jet_foundation.common
+use {
+    comptime: jet_foundation.comptime
+    names_mod: jet_foundation.names
+    overlay: jet_foundation.overlay
+    types: jet_foundation.types
+}
 
-sema_effective_return_type: fn(type_table: Interner, type_delta: ^[InternerDelta], return_type: TypeID) -> TypeID {
+// Whether a top-level `run` with `return_type` has the entry's `Err!`: it
+// writes no return, or writes `Err!`. A `run` that names its errors keeps
+// them.
+entry_run_has_err: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], return_type: foundation.TypeID) -> Bool {
+    written: foundation.TypeID{id: return_type.id}
+    if foundation.type_is_none(written) { return true }
+    if foundation.types_view(type_table, type_delta, written) == .Result(_, err) { return foundation.type_is_failure_inferred_mark(foundation.types_syntax(type_table, type_delta, err)) }
+    false
+}
+
+// The success of that `run`: its written success, `Unit` when it writes no
+// return.
+entry_run_success: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], return_type: foundation.TypeID) -> foundation.TypeID {
+    if !foundation.type_is_none(return_type) && foundation.types_view(type_table, type_delta, return_type) == .Result(ok, _) { return ok }
+    foundation.TYPE_ID_UNIT
+}
+
+// `export_signature`: failure inference's infallible rail is not a second
+// Component value. Keep genuinely fallible and diverging returns.
+guest_export_value_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], return_type: foundation.TypeID) -> foundation.TypeID {
+    value: foundation.TypeID{id: return_type.id}
+    if foundation.type_is_none(value) { return foundation.type_none() }
+    if foundation.types_view(type_table, type_delta, value) == .Result(ok, err) && foundation.types_view(type_table, type_delta, err) == .Never {
+        if foundation.types_view(type_table, type_delta, ok) == .Never { return value }
+        return ok
+    }
+    value
+}
+
+function_param_types: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], func: foundation.Func) -> [foundation.TypeID] {
+    ^params: [foundation.TypeID]{}
+    loop parameter_index in 0..<func.params.len() {
+        ty: types.type_with_effective_parameter_fn_return(func.params[parameter_index].ty)
+        ty_id: foundation.types_intern_syntax(type_table, ^type_delta, ty)
+        if func.params[parameter_index].variadic { params.push(foundation.types_make(type_table, ^type_delta, foundation.TypeView.List{element: ty_id})) } else {
+            params.push(ty_id)
+        }
+    }
+    params
+}
+
+function_param_contract: fn(ast_names: names_mod.NameTable, func: foundation.Func) -> [foundation.CallContractRow]? {
+    ^contract: [foundation.CallContractRow]{}
+    ^has_contract: false
+    loop parameter_index in 0..<func.params.len() {
+        ^label: func.params[parameter_index].name
+        implicit_local_label: func.params[parameter_index].zone == foundation.ParamZone.Either && func.params[parameter_index].public_label == None
+        if func.params[parameter_index].public_label != None {
+            label = (func.params[parameter_index].public_label ?? foundation.CallLabel{name: names_mod.name_empty(), span: func.params[parameter_index].name_span}).name
+        }
+        if func.params[parameter_index].zone == foundation.ParamZone.PositionalOnly || implicit_local_label {
+            label = names_mod.name_empty()
+        }
+        contract.push(foundation.CallContractRow{label: names_mod.ast_name_text(ast_names, label), zone: func.params[parameter_index].zone})
+        if label != names_mod.name_empty() || func.params[parameter_index].zone != foundation.ParamZone.Either {
+            has_contract = true
+        }
+    }
+    if has_contract { Val(contract) } else { None }
+}
+
+function_call_metadata: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, func: foundation.Func, owner_key: String, fallback_source_file: String, fallback_source_origin: shared3.SourceOrigin, source_segments: [shared3.SourceSegment]) -> foundation.FunctionCallMetadata {
+    ^names: [String]{}
+    ^defaults: [foundation.FunctionDefaultRef?]{}
+    ^variadic: [Bool]{}
+    ^conventions: [foundation.AccessConvention]{}
+    loop (index, parameter) in func.params {
+        names.push(foundation.ast_over_name_text(ast_names, own, parameter.name))
+        variadic.push(parameter.variadic)
+        conventions.push(parameter.convention)
+        if parameter.default == {
+            .Val(default_expr) -> {
+                span: overlay.ast_over_expr_span(tables, own, default_expr)
+                source_file: shared3.source_file_at(source_segments, fallback_source_file, fallback_source_origin, span)
+                defaults.push(Val(foundation.FunctionDefaultRef{source_file: source_file, owner_key: owner_key.copy(), parameter_index: index, span: span}))
+            }
+            .None -> defaults.push(None)
+        }
+    }
+    foundation.FunctionCallMetadata{
+        names: names,
+        defaults: defaults,
+        variadic: variadic,
+        conventions: conventions,
+    }
+}
+
+#Test("sema_effective_return_type projects plain returns to Never! and keeps Result carriers intact") {
+    table: foundation.interner()
+    ^td: [foundation.InternerDelta]{}
+    plain_i64: shared3.effective_return_type(table, ^td, foundation.TYPE_ID_I64)
+    assert(foundation.types_view(table, td, plain_i64) == foundation.TypeView.Result{ok: foundation.TYPE_ID_I64, err: foundation.TYPE_ID_NEVER})
+    assert(shared3.failure_carrier2(table, ^td, plain_i64) == foundation.TFailureCarrier.Infallible)
+    plain_unit: shared3.effective_return_type(table, ^td, foundation.type_none())
+    assert(foundation.types_view(table, td, plain_unit) == foundation.TypeView.Result{ok: foundation.TYPE_ID_UNIT, err: foundation.TYPE_ID_NEVER})
+    assert(shared3.failure_carrier2(table, ^td, plain_unit) == foundation.TFailureCarrier.Infallible)
+    err_ty: foundation.types_make(table, ^td, foundation.TypeView.Named{name: "MyErr"})
+    fallible: foundation.types_make(table, ^td, foundation.TypeView.Result{ok: foundation.TYPE_ID_INT, err: err_ty})
+    eff_fallible: shared3.effective_return_type(table, ^td, fallible)
+    assert(foundation.types_view(table, td, eff_fallible) == foundation.TypeView.Result{ok: foundation.TYPE_ID_INT, err: err_ty})
+    assert(shared3.failure_carrier2(table, ^td, eff_fallible) == foundation.TFailureCarrier.Result{success: foundation.TYPE_ID_INT, error: err_ty})
+    opt_ty: foundation.types_make(table, ^td, foundation.TypeView.Option{inner: foundation.TYPE_ID_INT})
+    assert(shared3.effective_return_type(table, ^td, opt_ty) == opt_ty)
+    assert(shared3.effective_return_type(table, ^td, foundation.TYPE_ID_NEVER) == foundation.TYPE_ID_NEVER)
+}
+
+shared3: module {
+effective_return_type: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], return_type: foundation.TypeID) -> foundation.TypeID {
     // Imported declarations and local calls use the same canonical failure
     // projection; a written success type is not the callable's Result type.
-    written: if type_is_none(return_type) { Type?{None} } else { Val(types_syntax(type_table, type_delta, return_type)) }
-    types_intern_syntax(type_table, ^type_delta, failure_contract_effective_type(failure_contract_from_return_type(written)))
+    written: if foundation.type_is_none(return_type) { foundation.Type?{None} } else { Val(foundation.types_syntax(type_table, type_delta, return_type)) }
+    foundation.types_intern_syntax(type_table, ^type_delta, comptime.failure_contract_effective_type(comptime.failure_contract_from_return_type(written)))
 }
 
 // The compiler-owned traits OWNED_TRAITS marks `raw_return` are raw protocol
 // ABIs (String, Bool, Ordering, Dyn, and same-type arithmetic), never the
 // implicit failure carrier, for user and derived impls alike.
-sema_raw_protocol_trait: fn(trait_name: String?) -> Bool {
+raw_protocol_trait: fn(trait_name: String?) -> Bool {
     name: trait_name.copy() ?? return false
-    owned: owned_trait(name) ?? return false
+    owned: foundation.owned_trait(name) ?? return false
     owned.raw_return
 }
 
 // Whether a trait-impl method keeps its declared return raw.
-sema_raw_protocol_function_return: fn(trait_name: String?, implementation_generated: Bool, func: Func) -> Bool {
-    if sema_raw_protocol_trait(trait_name) { return true }
+raw_protocol_function_return: fn(trait_name: String?, implementation_generated: Bool, func: foundation.Func) -> Bool {
+    if raw_protocol_trait(trait_name) { return true }
     func.compiler_generated && (implementation_generated || func.state_types.len() > 0)
 }
 
@@ -70,34 +142,34 @@ sema_raw_protocol_function_return: fn(trait_name: String?, implementation_genera
 // (Unit when omitted); every other return projects through the failure rail.
 // A raw return is never inferred (sema_failure_inference_candidate), so a
 // written `Err!` there keeps the `Err` it was written with.
-sema_checked_return_type: fn(type_table: Interner, type_delta: ^[InternerDelta], return_type: TypeID, raw_protocol_return: Bool) -> TypeID {
+checked_return_type: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], return_type: foundation.TypeID, raw_protocol_return: Bool) -> foundation.TypeID {
     if raw_protocol_return {
-        written: TypeID{id: return_type.id}
-        if type_is_none(written) { return TYPE_ID_UNIT }
-        if types_view(type_table, type_delta, written) == .Result(_, err) && type_is_failure_inferred_mark(types_syntax(type_table, type_delta, err)) { return sema_effective_return_type(type_table, ^type_delta, return_type) }
+        written: foundation.TypeID{id: return_type.id}
+        if foundation.type_is_none(written) { return foundation.TYPE_ID_UNIT }
+        if foundation.types_view(type_table, type_delta, written) == .Result(_, err) && foundation.type_is_failure_inferred_mark(foundation.types_syntax(type_table, type_delta, err)) { return effective_return_type(type_table, ^type_delta, return_type) }
         return written
     }
-    sema_effective_return_type(type_table, ^type_delta, return_type)
+    effective_return_type(type_table, ^type_delta, return_type)
 }
 
 // The stable provenance of a callable's effective failure route, projected from
 // its written return type.
-sema_failure_contract_source: fn(type_table: Interner, type_delta: [InternerDelta], return_type: TypeID) -> String {
-    failure_contract_source(failure_contract_from_return_type(if type_is_none(return_type) { Type?{None} } else { Val(types_syntax(type_table, type_delta, return_type)) }))
+failure_contract_source2: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], return_type: foundation.TypeID) -> String {
+    comptime.failure_contract_source(comptime.failure_contract_from_return_type(if foundation.type_is_none(return_type) { foundation.Type?{None} } else { Val(foundation.types_syntax(type_table, type_delta, return_type)) }))
 }
 
 // Whether `return_type` is a body's written `Err!`, the inferred failure
 // route (its sema_failure_contract_source is "inferred Err!"), read without
 // rendering the contract.
-sema_failure_contract_is_default: fn(type_table: Interner, type_delta: [InternerDelta], return_type: TypeID) -> Bool {
-    failure_contract_from_return_type(if type_is_none(return_type) { Type?{None} } else { Val(types_syntax(type_table, type_delta, return_type)) }) == .Default(_, _)
+failure_contract_is_default: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], return_type: foundation.TypeID) -> Bool {
+    comptime.failure_contract_from_return_type(if foundation.type_is_none(return_type) { foundation.Type?{None} } else { Val(foundation.types_syntax(type_table, type_delta, return_type)) }) == .Default(_, _)
 }
 
 // Whether `return_type` writes no failure contract (`-> Int`, or none), so
 // the callable permits no errors.
-sema_return_writes_no_contract: fn(type_table: Interner, type_delta: [InternerDelta], return_type: TypeID) -> Bool {
-    if (!type_is_none(return_type) && types_view(type_table, type_delta, return_type) == .Result(_, _)) { return false }
-    failure_contract_from_return_type(if type_is_none(return_type) { Type?{None} } else { Val(types_syntax(type_table, type_delta, return_type)) }) == .ProvenUnreachable(_)
+return_writes_no_contract: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], return_type: foundation.TypeID) -> Bool {
+    if (!foundation.type_is_none(return_type) && foundation.types_view(type_table, type_delta, return_type) == .Result(_, _)) { return false }
+    comptime.failure_contract_from_return_type(if foundation.type_is_none(return_type) { foundation.Type?{None} } else { Val(foundation.types_syntax(type_table, type_delta, return_type)) }) == .ProvenUnreachable(_)
 }
 
 // A top-level `run: fn` that writes no return has `Err!`, the same contract
@@ -108,118 +180,31 @@ sema_return_writes_no_contract: fn(type_table: Interner, type_delta: [InternerDe
 // names the conversion. Every other function that writes none permits no
 // errors. A `run` that returns a value misses the entry contract (E1321) as
 // written.
-sema_entry_run_default_contract: fn(type_table: Interner, type_delta: ^[InternerDelta], inputs: ^[SemaRegistrationModuleInput]) {
+entry_run_default_contract: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], inputs: ^[RegistrationModuleInput]) {
     loop index in 0..<inputs.len() {
         loop item_index in 0..<inputs[index].program.items.len() {
-            if inputs[index].program.items[item_index] == .Func(function) && function.name == NAME_RUN && sema_entry_run_has_err(type_table, type_delta, if function.return_type == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }) {
+            if inputs[index].program.items[item_index] == .Func(function) && function.name == names_mod.NAME_RUN && entry_run_has_err(type_table, type_delta, if function.return_type == .Val(each_type) { foundation.types_intern_syntax(type_table, ^type_delta, each_type) } else { foundation.type_none() }) {
                 ^entry: function.copy()
-                ret_id: if entry.return_type == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }
-                ok_id: sema_entry_run_success(type_table, type_delta, ret_id)
-                named_id: types_make(type_table, ^type_delta, TypeView.Named{name: "Err"})
-                entry.return_type = Val(types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Result{ok: ok_id, err: named_id})))
-                inputs[index].program.items[item_index] = Item.Func{value: entry.move()}
+                ret_id: if entry.return_type == .Val(each_type) { foundation.types_intern_syntax(type_table, ^type_delta, each_type) } else { foundation.type_none() }
+                ok_id: entry_run_success(type_table, type_delta, ret_id)
+                named_id: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: "Err"})
+                entry.return_type = Val(foundation.types_syntax(type_table, type_delta, foundation.types_make(type_table, ^type_delta, foundation.TypeView.Result{ok: ok_id, err: named_id})))
+                inputs[index].program.items[item_index] = foundation.Item.Func{value: entry.move()}
             }
         }
-    }
-}
-
-// Whether a top-level `run` with `return_type` has the entry's `Err!`: it
-// writes no return, or writes `Err!`. A `run` that names its errors keeps
-// them.
-sema_entry_run_has_err: fn(type_table: Interner, type_delta: [InternerDelta], return_type: TypeID) -> Bool {
-    written: TypeID{id: return_type.id}
-    if type_is_none(written) { return true }
-    if types_view(type_table, type_delta, written) == .Result(_, err) { return type_is_failure_inferred_mark(types_syntax(type_table, type_delta, err)) }
-    false
-}
-
-// The success of that `run`: its written success, `Unit` when it writes no
-// return.
-sema_entry_run_success: fn(type_table: Interner, type_delta: [InternerDelta], return_type: TypeID) -> TypeID {
-    if !type_is_none(return_type) && types_view(type_table, type_delta, return_type) == .Result(ok, _) { return ok }
-    TYPE_ID_UNIT
-}
-
-// `export_signature`: failure inference's infallible rail is not a second
-// Component value. Keep genuinely fallible and diverging returns.
-sema_guest_export_value_type: fn(type_table: Interner, type_delta: [InternerDelta], return_type: TypeID) -> TypeID {
-    value: TypeID{id: return_type.id}
-    if type_is_none(value) { return type_none() }
-    if types_view(type_table, type_delta, value) == .Result(ok, err) && types_view(type_table, type_delta, err) == .Never {
-        if types_view(type_table, type_delta, ok) == .Never { return value }
-        return ok
-    }
-    value
-}
-
-sema_function_param_types: fn(type_table: Interner, type_delta: ^[InternerDelta], func: Func) -> [TypeID] {
-    ^params: [TypeID]{}
-    loop parameter_index in 0..<func.params.len() {
-        ty: type_with_effective_parameter_fn_return(func.params[parameter_index].ty)
-        ty_id: types_intern_syntax(type_table, ^type_delta, ty)
-        if func.params[parameter_index].variadic { params.push(types_make(type_table, ^type_delta, TypeView.List{element: ty_id})) } else {
-            params.push(ty_id)
-        }
-    }
-    params
-}
-
-sema_function_param_contract: fn(ast_names: NameTable, func: Func) -> [CallContractRow]? {
-    ^contract: [CallContractRow]{}
-    ^has_contract: false
-    loop parameter_index in 0..<func.params.len() {
-        ^label: func.params[parameter_index].name
-        implicit_local_label: func.params[parameter_index].zone == ParamZone.Either && func.params[parameter_index].public_label == None
-        if func.params[parameter_index].public_label != None {
-            label = (func.params[parameter_index].public_label ?? CallLabel{name: name_empty(), span: func.params[parameter_index].name_span}).name
-        }
-        if func.params[parameter_index].zone == ParamZone.PositionalOnly || implicit_local_label {
-            label = name_empty()
-        }
-        contract.push(CallContractRow{label: ast_name_text(ast_names, label), zone: func.params[parameter_index].zone})
-        if label != name_empty() || func.params[parameter_index].zone != ParamZone.Either {
-            has_contract = true
-        }
-    }
-    if has_contract { Val(contract) } else { None }
-}
-
-sema_function_call_metadata: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, func: Func, owner_key: String, fallback_source_file: String, fallback_source_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment]) -> FunctionCallMetadata {
-    ^names: [String]{}
-    ^defaults: [FunctionDefaultRef?]{}
-    ^variadic: [Bool]{}
-    ^conventions: [AccessConvention]{}
-    loop (index, parameter) in func.params {
-        names.push(ast_over_name_text(ast_names, own, parameter.name))
-        variadic.push(parameter.variadic)
-        conventions.push(parameter.convention)
-        if parameter.default == {
-            .Val(default_expr) -> {
-                span: ast_over_expr_span(tables, own, default_expr)
-                source_file: sema_source_file_at(source_segments, fallback_source_file, fallback_source_origin, span)
-                defaults.push(Val(FunctionDefaultRef{source_file: source_file, owner_key: owner_key.copy(), parameter_index: index, span: span}))
-            }
-            .None -> defaults.push(None)
-        }
-    }
-    FunctionCallMetadata{
-        names: names,
-        defaults: defaults,
-        variadic: variadic,
-        conventions: conventions,
     }
 }
 
 // An inline foreign (`#FFI`) function has no Jet body and no failure rail:
 // calls bind to its raw scalar ABI return, which codegen emits unwrapped.
 // `tables` are the AST tables of the module that declares `func`.
-sema_function_symbol_type: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, func: Func, raw_protocol_return: Bool, owner_key: String, fallback_source_file: String, fallback_source_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment]) -> TypeID {
-    effect_bound: if func.is_pure { Val([EffectRowEntry]{}) } else { None }
-    param_types: sema_function_param_types(type_table, ^type_delta, func)
-    ret_raw_id: if func.return_type == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }
-    ret_checked_id: sema_checked_return_type(type_table, ^type_delta, ret_raw_id, raw_protocol_return || func.inline_foreign != None)
-    ret_prov: sema_signature_view_provenance(type_table, type_delta, func.return_view_provenance, func.declared_return_view_provenance, ret_raw_id)
-    types_make(type_table, ^type_delta, TypeView.Fn{params: param_types, ret: ret_checked_id, effect_bound: effect_bound, param_contract: sema_function_param_contract(ast_names, func), call_metadata: Val(sema_function_call_metadata(ast_names, tables, own, func, owner_key, fallback_source_file, fallback_source_origin, source_segments)), return_view_provenance: ret_prov})
+function_symbol_type: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, func: foundation.Func, raw_protocol_return: Bool, owner_key: String, fallback_source_file: String, fallback_source_origin: SourceOrigin, source_segments: [SourceSegment]) -> foundation.TypeID {
+    effect_bound: if func.is_pure { Val([foundation.EffectRowEntry]{}) } else { None }
+    param_types: function_param_types(type_table, ^type_delta, func)
+    ret_raw_id: if func.return_type == .Val(each_type) { foundation.types_intern_syntax(type_table, ^type_delta, each_type) } else { foundation.type_none() }
+    ret_checked_id: checked_return_type(type_table, ^type_delta, ret_raw_id, raw_protocol_return || func.inline_foreign != None)
+    ret_prov: signature_view_provenance(type_table, type_delta, func.return_view_provenance, func.declared_return_view_provenance, ret_raw_id)
+    foundation.types_make(type_table, ^type_delta, foundation.TypeView.Fn{params: param_types, ret: ret_checked_id, effect_bound: effect_bound, param_contract: function_param_contract(ast_names, func), call_metadata: Val(function_call_metadata(ast_names, tables, own, func, owner_key, fallback_source_file, fallback_source_origin, source_segments)), return_view_provenance: ret_prov})
 }
 
 // A function's return-view contract is published on its signature; with a
@@ -229,12 +214,12 @@ sema_function_symbol_type: fn(type_table: Interner, type_delta: ^[InternerDelta]
 // any body check runs. A trait method publishes its declared contract the same
 // way, so a call through the trait (a trait object's dynamic dispatch or a
 // bounded type parameter) keeps the receiver lent as a direct method call does.
-sema_signature_view_provenance: fn(type_table: Interner, type_delta: [InternerDelta], inferred: ViewProvenanceMap?, declared_map: ViewProvenanceMap?, return_type: TypeID) -> ViewProvenanceMap? {
+signature_view_provenance: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], inferred: foundation.ViewProvenanceMap?, declared_map: foundation.ViewProvenanceMap?, return_type: foundation.TypeID) -> foundation.ViewProvenanceMap? {
     // copy: the signature publishes its own provenance map, while the inferred map stays on
     // the registered declaration (a read parameter).
     if inferred != None { return inferred.copy() }
     declared: declared_map.copy() ?? return None
-    mutable: if !type_is_none(return_type) { sema_ownership_is_window_type(type_table, type_delta, return_type) } else { false }
+    mutable: if !foundation.type_is_none(return_type) { ownership_is_window_type(type_table, type_delta, return_type) } else { false }
     // copy: `published` gets its mutable flags rewritten, while the declared map stays on
     // the caller's registered declaration.
     ^published: declared.copy()
@@ -245,22 +230,4 @@ sema_signature_view_provenance: fn(type_table: Interner, type_delta: [InternerDe
     }
     Val(published)
 }
-
-#Test("sema_effective_return_type projects plain returns to Never! and keeps Result carriers intact") {
-    table: interner()
-    ^td: [InternerDelta]{}
-    plain_i64: sema_effective_return_type(table, ^td, TYPE_ID_I64)
-    assert(types_view(table, td, plain_i64) == TypeView.Result{ok: TYPE_ID_I64, err: TYPE_ID_NEVER})
-    assert(sema_failure_carrier(table, ^td, plain_i64) == TFailureCarrier.Infallible)
-    plain_unit: sema_effective_return_type(table, ^td, type_none())
-    assert(types_view(table, td, plain_unit) == TypeView.Result{ok: TYPE_ID_UNIT, err: TYPE_ID_NEVER})
-    assert(sema_failure_carrier(table, ^td, plain_unit) == TFailureCarrier.Infallible)
-    err_ty: types_make(table, ^td, TypeView.Named{name: "MyErr"})
-    fallible: types_make(table, ^td, TypeView.Result{ok: TYPE_ID_INT, err: err_ty})
-    eff_fallible: sema_effective_return_type(table, ^td, fallible)
-    assert(types_view(table, td, eff_fallible) == TypeView.Result{ok: TYPE_ID_INT, err: err_ty})
-    assert(sema_failure_carrier(table, ^td, eff_fallible) == TFailureCarrier.Result{success: TYPE_ID_INT, error: err_ty})
-    opt_ty: types_make(table, ^td, TypeView.Option{inner: TYPE_ID_INT})
-    assert(sema_effective_return_type(table, ^td, opt_ty) == opt_ty)
-    assert(sema_effective_return_type(table, ^td, TYPE_ID_NEVER) == TYPE_ID_NEVER)
 }

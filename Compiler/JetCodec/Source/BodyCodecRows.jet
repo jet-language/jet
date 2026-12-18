@@ -21,139 +21,22 @@
 // reader in `indexed` mode takes it (BodyCodecIn.strings).
 use {
     body_codec_math: core.math
-    jet_foundation.[
-        ASTExprKind,
-        ASTPatternKind,
-        ASTStmtKind,
-        ASTTables,
-        BinMatchPart,
-        BinOp,
-        Binding,
-        Call,
-        CallArg,
-        CallClose,
-        CtValue,
-        DeclID,
-        DeclRow,
-        EnumLitArg,
-        ExprField,
-        ExprMember,
-        ExprNode,
-        ExprPair,
-        IndexKind,
-        Lambda,
-        ListPatRest,
-        LoopHead,
-        MapPatEntry,
-        MarkedKind,
-        Marker,
-        ModuleID,
-        NAME_WELL_KNOWN_COUNT,
-        Name,
-        NameTable,
-        NamedSpan,
-        NodeRange,
-        OrFallback,
-        PatSlot,
-        PatternNode,
-        PatternTypeHead,
-        PipeStep,
-        ast_name_text,
-        name_empty,
-        name_table_compilation,
-        SYMBOL_LOCAL_BIT,
-        StmtNode,
-        StrMatchPart,
-        StrPart,
-        StructPatField,
-        Span,
-        SwitchArm,
-        SymbolID,
-        SymbolKind,
-        TComptimeEnumArg,
-        TComptimeField,
-        TComptimeMapEntry,
-        TComptimeValue,
-        TaskGroupArgs,
-        TryConvert,
-        TupleField,
-        Type,
-        TypeID,
-        TypedLitBody,
-        ast_add_expr_binary,
-        ast_add_expr_int,
-        ast_add_expr_str,
-        ast_add_pattern_variant,
-        ast_add_stmt_return,
-        ast_expr_equal,
-        ast_expr_int,
-        ast_pattern_equal,
-        ast_pattern_variant,
-        ast_program,
-        ast_stmt_equal,
-        ast_tables,
-        ast_tables_apply_node_names,
-        ast_tables_collect_node_names,
-        comptime_type_id_row,
-        name_index,
-        name_intern,
-        name_intern_bytes,
-        name_table_sized,
-        name_text,
-    ]
+    foundation: jet_foundation.common
+}
+use {
+    comptime_mod: jet_foundation.comptime_mod
+    items: jet_foundation.items
+    names_mod: jet_foundation.names
+    nodes: jet_foundation.nodes
+    types: jet_foundation.types
+    views: jet_foundation.views
 }
 
-// The bytes a put wrote, and the ids and, in `indexed` mode, the strings
-// they name by position.
-BodyCodecOut: struct {
-    bytes: [U8],
-    symbols: [SymbolID],
-    decls: [DeclID],
-    modules: [ModuleID],
-    // Each listed id's position, by its id.
-    symbol_at: [U32:Int],
-    decl_at: [Int:Int],
-    module_at: [U32:Int],
-    indexed: Bool{false},
-    strings: [String]{[String]{}},
-    // The listed strings' spellings, and each one's position in `strings`
-    // by its id there (-1 before it is listed: id 0, the empty spelling,
-    // is in the table from the start).
-    string_names: NameTable{name_table_sized(2)},
-    string_at: [Int]{[Int]{-1}},
-    types: [TypeID]{[TypeID]{}},
-    type_at: [U32:Int]{[U32:Int]{}},
-    names: NameTable{name_table_compilation()},
+body_codec_out: fn() -> shared.BodyCodecOut {
+    shared.BodyCodecOut{bytes: [U8]{}, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names_mod.ModuleID]{}, symbol_at: [U32:Int]{}, decl_at: [Int:Int]{}, module_at: [U32:Int]{}}
 }
 
-body_codec_out: fn() -> BodyCodecOut {
-    BodyCodecOut{bytes: [U8]{}, symbols: [SymbolID]{}, decls: [DeclID]{}, modules: [ModuleID]{}, symbol_at: [U32:Int]{}, decl_at: [Int:Int]{}, module_at: [U32:Int]{}}
-}
-
-// Where a get is in the bytes it reads (up to `end`), whether a read ran past
-// `end` or met a malformed value, and the ids the bytes name by position.
-// Once a read fails every later one reads a zero, an empty value or an
-// enum's fallback variant, so a failed get still ends; the caller checks
-// `failed`. Each string a get reads is the one String `spellings` holds for
-// its spelling (body_codec_get_string), so the strings a body repeats share
-// it, and so do those of every body read with one pool the caller keeps; in
-// `indexed` mode it is the one of `strings` at the position the bytes hold.
-BodyCodecIn: struct {
-    at: Int,
-    end: Int,
-    failed: Bool,
-    symbols: [SymbolID],
-    decls: [DeclID],
-    modules: [ModuleID],
-    spellings: NameTable{name_table_sized(2)},
-    indexed: Bool{false},
-    strings: [String]{[String]{}},
-    types: [TypeID]{[TypeID]{}},
-    names: [Name]{[Name]{}},
-    name_table: NameTable{name_table_compilation()},
-}
-
-body_codec_put_uvarint: fn(out: ^BodyCodecOut, value: Int) {
+body_codec_put_uvarint: fn(out: ^shared.BodyCodecOut, value: Int) {
     ^rest: value
     loop {
         low: rest & 127
@@ -166,7 +49,7 @@ body_codec_put_uvarint: fn(out: ^BodyCodecOut, value: Int) {
     }
 }
 
-body_codec_get_uvarint: fn(bytes: [U8], input: ^BodyCodecIn) -> Int {
+body_codec_get_uvarint: fn(bytes: [U8], input: ^shared.BodyCodecIn) -> Int {
     if input.failed { return 0 }
     ^value: 0
     ^shift: 0
@@ -181,6 +64,387 @@ body_codec_get_uvarint: fn(bytes: [U8], input: ^BodyCodecIn) -> Int {
         if byte < 128 { return value }
         shift += 7
     }
+}
+
+// A string that is not UTF-8, or a position past the listed strings: the
+// read fails.
+body_codec_malformed: fn(input: ^shared.BodyCodecIn) -> String {
+    input.failed = true
+    ""
+}
+
+
+body_codec_put_u16: fn(out: ^shared.BodyCodecOut, value: U16) {
+    body_codec_put_uvarint(^out, Int{value})
+}
+
+body_codec_put_u32: fn(out: ^shared.BodyCodecOut, value: U32) {
+    body_codec_put_uvarint(^out, Int{value})
+}
+
+body_codec_put_u64: fn(out: ^shared.BodyCodecOut, value: U64) {
+    body_codec_put_uvarint(^out, Int{value})
+}
+
+body_codec_put_i8: fn(out: ^shared.BodyCodecOut, value: I8) { shared.body_codec_put_int(^out, Int{value}) }
+
+body_codec_put_i16: fn(out: ^shared.BodyCodecOut, value: I16) {
+    shared.body_codec_put_int(^out, Int{value})
+}
+
+body_codec_put_i32: fn(out: ^shared.BodyCodecOut, value: I32) {
+    shared.body_codec_put_int(^out, Int{value})
+}
+
+body_codec_put_i64: fn(out: ^shared.BodyCodecOut, value: I64) {
+    shared.body_codec_put_int(^out, Int{value})
+}
+
+// A value too wide for its integer type: the read fails.
+body_codec_too_wide: fn(input: ^shared.BodyCodecIn) -> Int {
+    input.failed = true
+    0
+}
+
+body_codec_get_u16: fn(bytes: [U8], input: ^shared.BodyCodecIn) -> U16 {
+    value: body_codec_get_uvarint(bytes, ^input)
+    checked(U16{value}) ?? U16{body_codec_too_wide(^input)}
+}
+
+body_codec_get_u32: fn(bytes: [U8], input: ^shared.BodyCodecIn) -> U32 {
+    value: body_codec_get_uvarint(bytes, ^input)
+    checked(U32{value}) ?? U32{body_codec_too_wide(^input)}
+}
+
+body_codec_get_u64: fn(bytes: [U8], input: ^shared.BodyCodecIn) -> U64 {
+    value: body_codec_get_uvarint(bytes, ^input)
+    checked(U64{value}) ?? U64{body_codec_too_wide(^input)}
+}
+
+body_codec_get_i8: fn(bytes: [U8], input: ^shared.BodyCodecIn) -> I8 {
+    value: shared.body_codec_get_int(bytes, ^input)
+    checked(I8{value}) ?? I8{body_codec_too_wide(^input)}
+}
+
+body_codec_get_i16: fn(bytes: [U8], input: ^shared.BodyCodecIn) -> I16 {
+    value: shared.body_codec_get_int(bytes, ^input)
+    checked(I16{value}) ?? I16{body_codec_too_wide(^input)}
+}
+
+body_codec_get_i32: fn(bytes: [U8], input: ^shared.BodyCodecIn) -> I32 {
+    value: shared.body_codec_get_int(bytes, ^input)
+    checked(I32{value}) ?? I32{body_codec_too_wide(^input)}
+}
+
+body_codec_get_i64: fn(bytes: [U8], input: ^shared.BodyCodecIn) -> I64 {
+    value: shared.body_codec_get_int(bytes, ^input)
+    checked(I64{value}) ?? I64{body_codec_too_wide(^input)}
+}
+
+body_codec_get_u32_of: fn(value: Int, input: ^shared.BodyCodecIn) -> U32 {
+    checked(U32{value}) ?? U32{body_codec_too_wide(^input)}
+}
+
+body_codec_put_list_tcomptimevalue: fn(out: ^shared.BodyCodecOut, values: [foundation.TComptimeValue]) {
+    shared.body_codec_put_count(^out, values.len())
+    loop value in values { shared.body_codec_put_tcomptimevalue(^out, value) }
+}
+
+body_codec_get_list_tcomptimevalue: fn(bytes: [U8], input: ^shared.BodyCodecIn) -> [foundation.TComptimeValue] {
+    count: shared.body_codec_get_count(bytes, ^input, 1)
+    ^values: [foundation.TComptimeValue]{}
+    loop _ in 0..<count { values.push(shared.body_codec_get_tcomptimevalue(bytes, ^input)) }
+    values
+}
+
+body_codec_put_list_tcomptimefield: fn(out: ^shared.BodyCodecOut, values: [comptime_mod.TComptimeField]) {
+    shared.body_codec_put_count(^out, values.len())
+    loop value in values { shared.put_tcomptimefield(^out, value) }
+}
+
+body_codec_get_list_tcomptimefield: fn(bytes: [U8], input: ^shared.BodyCodecIn) -> [comptime_mod.TComptimeField] {
+    count: shared.body_codec_get_count(bytes, ^input, 1)
+    ^values: [comptime_mod.TComptimeField]{}
+    loop _ in 0..<count { values.push(shared.get_tcomptimefield(bytes, ^input)) }
+    values
+}
+
+body_codec_put_list_tcomptimemapentry: fn(out: ^shared.BodyCodecOut, values: [comptime_mod.TComptimeMapEntry]) {
+    shared.body_codec_put_count(^out, values.len())
+    loop value in values { shared.put_tcomptimemapentry(^out, value) }
+}
+
+body_codec_get_list_tcomptimemapentry: fn(bytes: [U8], input: ^shared.BodyCodecIn) -> [comptime_mod.TComptimeMapEntry] {
+    count: shared.body_codec_get_count(bytes, ^input, 1)
+    ^values: [comptime_mod.TComptimeMapEntry]{}
+    loop _ in 0..<count { values.push(shared.get_tcomptimemapentry(bytes, ^input)) }
+    values
+}
+
+body_codec_put_list_tcomptimeenumarg: fn(out: ^shared.BodyCodecOut, values: [comptime_mod.TComptimeEnumArg]) {
+    shared.body_codec_put_count(^out, values.len())
+    loop value in values { shared.put_tcomptimeenumarg(^out, value) }
+}
+
+body_codec_get_list_tcomptimeenumarg: fn(bytes: [U8], input: ^shared.BodyCodecIn) -> [comptime_mod.TComptimeEnumArg] {
+    count: shared.body_codec_get_count(bytes, ^input, 1)
+    ^values: [comptime_mod.TComptimeEnumArg]{}
+    loop _ in 0..<count { values.push(shared.get_tcomptimeenumarg(bytes, ^input)) }
+    values
+}
+
+// --- Flat SoA AST handles and ASTTables columns ---
+
+body_codec_put_noderange: fn(out: ^shared.BodyCodecOut, value: nodes.NodeRange) {
+    body_codec_put_u32(^out, value.start)
+    body_codec_put_u32(^out, value.len)
+}
+
+body_codec_get_noderange: fn(bytes: [U8], input: ^shared.BodyCodecIn) -> nodes.NodeRange {
+    start: body_codec_get_u32(bytes, ^input)
+    len: body_codec_get_u32(bytes, ^input)
+    nodes.NodeRange{start: start, len: len}
+}
+
+body_codec_put_u32_col: fn(out: ^shared.BodyCodecOut, values: [U32]) {
+    shared.body_codec_put_count(^out, values.len())
+    loop v in values { body_codec_put_u32(^out, v) }
+}
+
+body_codec_get_u32_col: fn(bytes: [U8], input: ^shared.BodyCodecIn) -> [U32] {
+    count: shared.body_codec_get_count(bytes, ^input, 1)
+    ^values: [U32]{}
+    loop _ in 0..<count { values.push(body_codec_get_u32(bytes, ^input)) }
+    values
+}
+
+body_codec_put_i32_col: fn(out: ^shared.BodyCodecOut, values: [I32]) {
+    shared.body_codec_put_count(^out, values.len())
+    loop v in values { body_codec_put_i32(^out, v) }
+}
+
+body_codec_get_i32_col: fn(bytes: [U8], input: ^shared.BodyCodecIn) -> [I32] {
+    count: shared.body_codec_get_count(bytes, ^input, 1)
+    ^values: [I32]{}
+    loop _ in 0..<count { values.push(body_codec_get_i32(bytes, ^input)) }
+    values
+}
+
+body_codec_put_int_col: fn(out: ^shared.BodyCodecOut, values: [Int]) {
+    shared.body_codec_put_count(^out, values.len())
+    loop v in values { shared.body_codec_put_int(^out, v) }
+}
+
+body_codec_get_int_col: fn(bytes: [U8], input: ^shared.BodyCodecIn) -> [Int] {
+    count: shared.body_codec_get_count(bytes, ^input, 1)
+    ^values: [Int]{}
+    loop _ in 0..<count { values.push(shared.body_codec_get_int(bytes, ^input)) }
+    values
+}
+
+body_codec_put_float_col: fn(out: ^shared.BodyCodecOut, values: [Float]) {
+    shared.body_codec_put_count(^out, values.len())
+    loop v in values { shared.body_codec_put_float(^out, v) }
+}
+
+body_codec_get_float_col: fn(bytes: [U8], input: ^shared.BodyCodecIn) -> [Float] {
+    count: shared.body_codec_get_count(bytes, ^input, 1)
+    ^values: [Float]{}
+    loop _ in 0..<count { values.push(shared.body_codec_get_float(bytes, ^input)) }
+    values
+}
+
+body_codec_put_string_col: fn(out: ^shared.BodyCodecOut, values: [String]) {
+    shared.body_codec_put_count(^out, values.len())
+    loop v in values { shared.body_codec_put_string(^out, v) }
+}
+
+body_codec_get_string_col: fn(bytes: [U8], input: ^shared.BodyCodecIn) -> [String] {
+    count: shared.body_codec_get_count(bytes, ^input, 1)
+    ^values: [String]{}
+    loop _ in 0..<count { values.push(shared.body_codec_get_string(bytes, ^input)) }
+    values
+}
+
+body_codec_put_bool_col: fn(out: ^shared.BodyCodecOut, values: [Bool]) {
+    shared.body_codec_put_count(^out, values.len())
+    loop v in values { shared.body_codec_put_bool(^out, v) }
+}
+
+body_codec_get_bool_col: fn(bytes: [U8], input: ^shared.BodyCodecIn) -> [Bool] {
+    count: shared.body_codec_get_count(bytes, ^input, 1)
+    ^values: [Bool]{}
+    loop _ in 0..<count { values.push(shared.body_codec_get_bool(bytes, ^input)) }
+    values
+}
+
+// The node columns of `t` up to `extra`, with the columns that hold inline
+// Name words (expr_a, expr_b, extra) taken from `words`.
+body_codec_put_asttables_nodes: fn(out: ^shared.BodyCodecOut, t: foundation.ASTTables, words: foundation.ASTTables) {
+    body_codec_put_u32(^out, t.expr_base)
+    body_codec_put_u32(^out, t.stmt_base)
+    body_codec_put_u32(^out, t.pattern_base)
+
+    shared.body_codec_put_count(^out, t.expr_tag.len())
+    loop v in t.expr_tag { shared.body_codec_put_astexprkind(^out, v) }
+    body_codec_put_u32_col(^out, t.expr_span_start)
+    body_codec_put_u32_col(^out, t.expr_span_end)
+    body_codec_put_int_col(^out, t.expr_fact_id)
+    body_codec_put_u32_col(^out, words.expr_a)
+    body_codec_put_u32_col(^out, words.expr_b)
+
+    shared.body_codec_put_count(^out, t.stmt_tag.len())
+    loop v in t.stmt_tag { shared.body_codec_put_aststmtkind(^out, v) }
+    body_codec_put_u32_col(^out, t.stmt_a)
+    body_codec_put_u32_col(^out, t.stmt_b)
+
+    shared.body_codec_put_count(^out, t.pattern_tag.len())
+    loop v in t.pattern_tag { shared.body_codec_put_astpatternkind(^out, v) }
+    body_codec_put_u32_col(^out, t.pattern_a)
+    body_codec_put_u32_col(^out, t.pattern_b)
+
+    body_codec_put_u32_col(^out, words.extra)
+}
+
+// The node columns of `t` that hold its `count` inline Name words, each word
+// NAME_WELL_KNOWN_COUNT. A word is an id of the writer's NameTable, set by
+// the order its compile interned the spellings, which its parse threads
+// interleave, so it differs between two compiles of one tree. The names go
+// after the columns as their text, and the reader replaces each word with
+// its name (ast_tables_apply_node_names), which reads only whether a word is
+// well-known.
+body_codec_blank_node_names: fn(t: foundation.ASTTables, count: Int) -> foundation.ASTTables {
+    ^words: nodes.ast_tables()
+    words.expr_tag = t.expr_tag.copy()
+    words.expr_a = t.expr_a.copy()
+    words.expr_b = t.expr_b.copy()
+    words.stmt_tag = t.stmt_tag.copy()
+    words.stmt_a = t.stmt_a.copy()
+    words.pattern_tag = t.pattern_tag.copy()
+    words.pattern_a = t.pattern_a.copy()
+    words.extra = t.extra.copy()
+    blank: [loop _ in 0..<count { names_mod.Name{id: U32{names_mod.NAME_WELL_KNOWN_COUNT}} }]
+    _: views.ast_tables_apply_node_names(^words, blank)
+    words
+}
+
+#Test("SoA ASTTables and Program binary codec round-trip identically") {
+    ^names: names_mod.name_table_compilation()
+    n_42: names_mod.name_intern(^names, "42")
+    n_hi: names_mod.name_intern(^names, "hi=")
+    n_ok: names_mod.name_intern(^names, "Ok")
+    n_v: names_mod.name_intern(^names, "v")
+    ^t: nodes.ast_tables()
+    s1: foundation.Span{start: 0, end: 2}
+    s2: foundation.Span{start: 5, end: 8}
+    s3: foundation.Span{start: 0, end: 8}
+    e1: views.ast_add_expr_int(^t, 42, s1, None, n_42, 1000000000001)
+    e2: views.ast_add_expr_str(^t, [foundation.StrPart]{foundation.StrPart.Lit{text: n_hi}, foundation.StrPart.Interp{expr: e1, format: None}}, s2, 1000000000002)
+    e3: views.ast_add_expr_binary(^t, foundation.BinOp.Add, e1, e2, s3, 1000000000003)
+    st: views.ast_add_stmt_return(^t, Val(e3), s3)
+    pat: views.ast_add_pattern_variant(^t, n_ok, [foundation.PatSlot]{foundation.PatSlot.Bind{name: n_v, span: s1}}, true, s1)
+    t.call_closes.push(nodes.CallClose{name_start: 1, close_end: 7})
+
+    ^prog: items.ast_program()
+    prog.script_body.push(st)
+    prog.tables = t
+
+    ^out: body_codec_out()
+    out.names = names.move()
+    shared.body_codec_put_program(^out, prog)
+    ^inp: shared.BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names_mod.ModuleID]{}, name_table: out.names.move()}
+    decoded: shared.body_codec_get_program(out.bytes, ^inp)
+    assert(!inp.failed)
+    assert_eq(inp.at, out.bytes.len())
+    assert_eq(decoded.script_body.len(), 1)
+    assert(views.ast_stmt_equal(prog.tables, st, decoded.tables, decoded.script_body[0]))
+    assert(views.ast_expr_equal(prog.tables, e3, decoded.tables, e3))
+    assert(views.ast_pattern_equal(prog.tables, pat, decoded.tables, pat))
+    assert_eq(decoded.tables.call_closes.len(), 1)
+    assert_eq(decoded.tables.call_closes[0].close_end, 7)
+
+    // Re-encoding must produce identical bytes.
+    ^out2: body_codec_out()
+    out2.names = inp.name_table.move()
+    shared.body_codec_put_program(^out2, decoded)
+    assert_eq(out2.bytes, out.bytes)
+
+    // Decoding into a fresh NameTable must re-intern inline node Name words cleanly.
+    ^fresh_names: names_mod.name_table_compilation()
+    _: names_mod.name_intern(^fresh_names, "shift_id_a")
+    _: names_mod.name_intern(^fresh_names, "shift_id_b")
+    ^inp2: shared.BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names_mod.ModuleID]{}, name_table: fresh_names}
+    decoded2: shared.body_codec_get_program(out.bytes, ^inp2)
+    assert(!inp2.failed)
+    assert_eq(names_mod.ast_name_text(inp2.name_table, foundation.ast_expr_int(decoded2.tables, e1).raw), "42")
+    assert_eq(names_mod.ast_name_text(inp2.name_table, foundation.ast_pattern_variant(decoded2.tables, pat).variant), "Ok")
+}
+
+#Test("A node's Name word writes the same bytes whatever id its writer's NameTable gave it") {
+    ^encoded: [[U8]]{}
+    loop shift in 0..<2 {
+        ^names: names_mod.name_table_compilation()
+        loop extra in 0..<shift { _: names_mod.name_intern(^names, "shift_{extra}") }
+        n_raw: names_mod.name_intern(^names, "probe_42")
+        n_variant: names_mod.name_intern(^names, "ProbeVariant")
+        n_v: names_mod.name_intern(^names, "probe_v")
+        ^t: nodes.ast_tables()
+        s: foundation.Span{start: 0, end: 2}
+        _: views.ast_add_expr_int(^t, 42, s, None, n_raw, 1000000000001)
+        _: views.ast_add_pattern_variant(^t, n_variant, [foundation.PatSlot]{foundation.PatSlot.Bind{name: n_v, span: s}}, true, s)
+        ^out: body_codec_out()
+        out.names = names.move()
+        shared.body_codec_put_asttables(^out, t)
+        encoded.push(out.bytes.move())
+    }
+    assert_eq(encoded[0], encoded[1])
+}
+
+shared: module {
+// The bytes a put wrote, and the ids and, in `indexed` mode, the strings
+// they name by position.
+BodyCodecOut: struct {
+    bytes: [U8],
+    symbols: [foundation.SymbolID],
+    decls: [foundation.DeclID],
+    modules: [names_mod.ModuleID],
+    // Each listed id's position, by its id.
+    symbol_at: [U32:Int],
+    decl_at: [Int:Int],
+    module_at: [U32:Int],
+    indexed: Bool{false},
+    strings: [String]{[String]{}},
+    // The listed strings' spellings, and each one's position in `strings`
+    // by its id there (-1 before it is listed: id 0, the empty spelling,
+    // is in the table from the start).
+    string_names: names_mod.NameTable{names_mod.name_table_sized(2)},
+    string_at: [Int]{[Int]{-1}},
+    types: [foundation.TypeID]{[foundation.TypeID]{}},
+    type_at: [U32:Int]{[U32:Int]{}},
+    names: names_mod.NameTable{names_mod.name_table_compilation()},
+}
+
+// Where a get is in the bytes it reads (up to `end`), whether a read ran past
+// `end` or met a malformed value, and the ids the bytes name by position.
+// Once a read fails every later one reads a zero, an empty value or an
+// enum's fallback variant, so a failed get still ends; the caller checks
+// `failed`. Each string a get reads is the one String `spellings` holds for
+// its spelling (body_codec_get_string), so the strings a body repeats share
+// it, and so do those of every body read with one pool the caller keeps; in
+// `indexed` mode it is the one of `strings` at the position the bytes hold.
+BodyCodecIn: struct {
+    at: Int,
+    end: Int,
+    failed: Bool,
+    symbols: [foundation.SymbolID],
+    decls: [foundation.DeclID],
+    modules: [names_mod.ModuleID],
+    spellings: names_mod.NameTable{names_mod.name_table_sized(2)},
+    indexed: Bool{false},
+    strings: [String]{[String]{}},
+    types: [foundation.TypeID]{[foundation.TypeID]{}},
+    names: [names_mod.Name]{[names_mod.Name]{}},
+    name_table: names_mod.NameTable{names_mod.name_table_compilation()},
 }
 
 body_codec_put_count: fn(out: ^BodyCodecOut, count: Int) {
@@ -246,7 +510,7 @@ body_codec_get_bool: fn(bytes: [U8], input: ^BodyCodecIn) -> Bool {
 // listed there the first time it is put.
 body_codec_put_string: fn(out: ^BodyCodecOut, value: String) {
     if out.indexed {
-        id: name_index(name_intern(^out.string_names, value))
+        id: names_mod.name_index(names_mod.name_intern(^out.string_names, value))
         loop out.string_at.len() <= id { out.string_at.push(-1) }
         if out.string_at[id] >= 0 {
             body_codec_put_uvarint(^out, out.string_at[id])
@@ -278,32 +542,24 @@ body_codec_get_string: fn(bytes: [U8], input: ^BodyCodecIn) -> String {
     at: input.at
     input.at = at + size
     // A spelling that is not UTF-8 resolves to "" (name_intern_bytes).
-    text: name_text(input.spellings, name_intern_bytes(^input.spellings, bytes, at, at + size))
+    text: names_mod.name_text(input.spellings, names_mod.name_intern_bytes(^input.spellings, bytes, at, at + size))
     if text.len() == 0 { return body_codec_malformed(^input) }
     text
 }
-
-// A string that is not UTF-8, or a position past the listed strings: the
-// read fails.
-body_codec_malformed: fn(input: ^BodyCodecIn) -> String {
-    input.failed = true
-    ""
-}
-
 
 // A Name: a well-known id (`< NAME_WELL_KNOWN_COUNT`) inline as `id * 2`; any
 // other in `indexed` mode as its position in `out.strings` times 2 plus 1 (so
 // it shares the unit's string block, resolved once into `input.names` on load),
 // or inline text after `1` when not indexed.
-body_codec_put_name: fn(out: ^BodyCodecOut, value: Name) {
-    idx: name_index(value)
-    if idx < NAME_WELL_KNOWN_COUNT {
+body_codec_put_name: fn(out: ^BodyCodecOut, value: names_mod.Name) {
+    idx: names_mod.name_index(value)
+    if idx < names_mod.NAME_WELL_KNOWN_COUNT {
         body_codec_put_uvarint(^out, idx * 2)
         return
     }
-    text: ast_name_text(out.names, value)
+    text: names_mod.ast_name_text(out.names, value)
     if out.indexed {
-        id: name_index(name_intern(^out.string_names, text))
+        id: names_mod.name_index(names_mod.name_intern(^out.string_names, text))
         loop out.string_at.len() <= id { out.string_at.push(-1) }
         if out.string_at[id] >= 0 {
             body_codec_put_uvarint(^out, out.string_at[id] * 2 + 1)
@@ -319,30 +575,30 @@ body_codec_put_name: fn(out: ^BodyCodecOut, value: Name) {
     body_codec_put_string(^out, text)
 }
 
-body_codec_get_name: fn(bytes: [U8], input: ^BodyCodecIn) -> Name {
+body_codec_get_name: fn(bytes: [U8], input: ^BodyCodecIn) -> names_mod.Name {
     raw: body_codec_get_uvarint(bytes, ^input)
-    if input.failed { return name_empty() }
+    if input.failed { return names_mod.name_empty() }
     if raw & 1 == 0 {
         id: raw >> 1
-        if id < NAME_WELL_KNOWN_COUNT { return Name{id: U32{id}} }
+        if id < names_mod.NAME_WELL_KNOWN_COUNT { return names_mod.Name{id: U32{id}} }
         input.failed = true
-        return name_empty()
+        return names_mod.name_empty()
     }
     if input.indexed {
         position: raw >> 1
         if position < input.names.len() {
             resolved: input.names[position]
-            if name_index(resolved) != 2147483647 { return resolved }
+            if names_mod.name_index(resolved) != 2147483647 { return resolved }
             input.failed = true
-            return name_empty()
+            return names_mod.name_empty()
         }
-        if position < input.strings.len() { return name_intern(^input.name_table, input.strings[position]) }
+        if position < input.strings.len() { return names_mod.name_intern(^input.name_table, input.strings[position]) }
         input.failed = true
-        return name_empty()
+        return names_mod.name_empty()
     }
     text: body_codec_get_string(bytes, ^input)
-    if input.failed { return name_empty() }
-    name_intern(^input.name_table, text)
+    if input.failed { return names_mod.name_empty() }
+    names_mod.name_intern(^input.name_table, text)
 }
 
 body_codec_put_float: fn(out: ^BodyCodecOut, value: Float) {
@@ -369,82 +625,15 @@ body_codec_put_u8: fn(out: ^BodyCodecOut, value: U8) {
     body_codec_put_uvarint(^out, Int{value})
 }
 
-body_codec_put_u16: fn(out: ^BodyCodecOut, value: U16) {
-    body_codec_put_uvarint(^out, Int{value})
-}
-
-body_codec_put_u32: fn(out: ^BodyCodecOut, value: U32) {
-    body_codec_put_uvarint(^out, Int{value})
-}
-
-body_codec_put_u64: fn(out: ^BodyCodecOut, value: U64) {
-    body_codec_put_uvarint(^out, Int{value})
-}
-
-body_codec_put_i8: fn(out: ^BodyCodecOut, value: I8) { body_codec_put_int(^out, Int{value}) }
-
-body_codec_put_i16: fn(out: ^BodyCodecOut, value: I16) {
-    body_codec_put_int(^out, Int{value})
-}
-
-body_codec_put_i32: fn(out: ^BodyCodecOut, value: I32) {
-    body_codec_put_int(^out, Int{value})
-}
-
-body_codec_put_i64: fn(out: ^BodyCodecOut, value: I64) {
-    body_codec_put_int(^out, Int{value})
-}
-
-// A value too wide for its integer type: the read fails.
-body_codec_too_wide: fn(input: ^BodyCodecIn) -> Int {
-    input.failed = true
-    0
-}
-
 body_codec_get_u8: fn(bytes: [U8], input: ^BodyCodecIn) -> U8 {
     value: body_codec_get_uvarint(bytes, ^input)
     checked(U8{value}) ?? U8{body_codec_too_wide(^input)}
 }
 
-body_codec_get_u16: fn(bytes: [U8], input: ^BodyCodecIn) -> U16 {
-    value: body_codec_get_uvarint(bytes, ^input)
-    checked(U16{value}) ?? U16{body_codec_too_wide(^input)}
-}
-
-body_codec_get_u32: fn(bytes: [U8], input: ^BodyCodecIn) -> U32 {
-    value: body_codec_get_uvarint(bytes, ^input)
-    checked(U32{value}) ?? U32{body_codec_too_wide(^input)}
-}
-
-body_codec_get_u64: fn(bytes: [U8], input: ^BodyCodecIn) -> U64 {
-    value: body_codec_get_uvarint(bytes, ^input)
-    checked(U64{value}) ?? U64{body_codec_too_wide(^input)}
-}
-
-body_codec_get_i8: fn(bytes: [U8], input: ^BodyCodecIn) -> I8 {
-    value: body_codec_get_int(bytes, ^input)
-    checked(I8{value}) ?? I8{body_codec_too_wide(^input)}
-}
-
-body_codec_get_i16: fn(bytes: [U8], input: ^BodyCodecIn) -> I16 {
-    value: body_codec_get_int(bytes, ^input)
-    checked(I16{value}) ?? I16{body_codec_too_wide(^input)}
-}
-
-body_codec_get_i32: fn(bytes: [U8], input: ^BodyCodecIn) -> I32 {
-    value: body_codec_get_int(bytes, ^input)
-    checked(I32{value}) ?? I32{body_codec_too_wide(^input)}
-}
-
-body_codec_get_i64: fn(bytes: [U8], input: ^BodyCodecIn) -> I64 {
-    value: body_codec_get_int(bytes, ^input)
-    checked(I64{value}) ?? I64{body_codec_too_wide(^input)}
-}
-
 // A symbol: a local one (SYMBOL_LOCAL_BIT) and id 0 as `id * 2 + 1`, any
 // other as its position in `out.symbols` times 2.
-body_codec_put_symbolid: fn(out: ^BodyCodecOut, value: SymbolID) {
-    if value.id == 0 || value.id & SYMBOL_LOCAL_BIT != 0 {
+body_codec_put_symbolid: fn(out: ^BodyCodecOut, value: foundation.SymbolID) {
+    if value.id == 0 || value.id & types.SYMBOL_LOCAL_BIT != 0 {
         body_codec_put_uvarint(^out, Int{value.id} * 2 + 1)
         return
     }
@@ -454,27 +643,23 @@ body_codec_put_symbolid: fn(out: ^BodyCodecOut, value: SymbolID) {
     }
     at: out.symbols.len()
     out.symbol_at[value.id] = at
-    out.symbols.push(SymbolID{id: value.id})
+    out.symbols.push(foundation.SymbolID{id: value.id})
     body_codec_put_uvarint(^out, at * 2)
 }
 
-body_codec_get_symbolid: fn(bytes: [U8], input: ^BodyCodecIn) -> SymbolID {
+body_codec_get_symbolid: fn(bytes: [U8], input: ^BodyCodecIn) -> foundation.SymbolID {
     value: body_codec_get_uvarint(bytes, ^input)
-    if value & 1 == 1 { return SymbolID{id: body_codec_get_u32_of(value >> 1, ^input)} }
+    if value & 1 == 1 { return foundation.SymbolID{id: body_codec_get_u32_of(value >> 1, ^input)} }
     at: value >> 1
     if at >= input.symbols.len() {
         input.failed = true
-        return SymbolID{id: U32{0}}
+        return foundation.SymbolID{id: U32{0}}
     }
     input.symbols[at]
 }
 
-body_codec_get_u32_of: fn(value: Int, input: ^BodyCodecIn) -> U32 {
-    checked(U32{value}) ?? U32{body_codec_too_wide(^input)}
-}
-
 // A declaration: its position in `out.decls`.
-body_codec_put_declid: fn(out: ^BodyCodecOut, value: DeclID) {
+body_codec_put_declid: fn(out: ^BodyCodecOut, value: foundation.DeclID) {
     row: value.row.index()
     if out.decl_at.get(row) == .Val(at) {
         body_codec_put_uvarint(^out, at)
@@ -482,25 +667,25 @@ body_codec_put_declid: fn(out: ^BodyCodecOut, value: DeclID) {
     }
     at: out.decls.len()
     out.decl_at[row] = at
-    out.decls.push(DeclID{row: value.row})
+    out.decls.push(foundation.DeclID{row: value.row})
     body_codec_put_uvarint(^out, at)
 }
 
-body_codec_get_declid: fn(bytes: [U8], input: ^BodyCodecIn) -> DeclID {
+body_codec_get_declid: fn(bytes: [U8], input: ^BodyCodecIn) -> foundation.DeclID {
     at: body_codec_get_uvarint(bytes, ^input)
     if at >= input.decls.len() {
         // Only a read that failed has no declaration, and its body is never
         // used: the first row of an empty table stands in.
         input.failed = true
-        ^rows: Rows<DeclRow>{}
-        return DeclID{row: rows.add(DeclRow{symbol: SymbolID{id: U32{0}}, kind: SymbolKind.Function})}
+        ^rows: Rows<types.DeclRow>{}
+        return foundation.DeclID{row: rows.add(types.DeclRow{symbol: foundation.SymbolID{id: U32{0}}, kind: types.SymbolKind.Function})}
     }
     input.decls[at]
 }
 
 // A module: id 0 (no module) as 0, any other as its position in
 // `out.modules` plus 1.
-body_codec_put_moduleid: fn(out: ^BodyCodecOut, value: ModuleID) {
+body_codec_put_moduleid: fn(out: ^BodyCodecOut, value: names_mod.ModuleID) {
     if value.id == 0 {
         body_codec_put_uvarint(^out, 0)
         return
@@ -511,23 +696,23 @@ body_codec_put_moduleid: fn(out: ^BodyCodecOut, value: ModuleID) {
     }
     at: out.modules.len()
     out.module_at[value.id] = at
-    out.modules.push(ModuleID{id: value.id})
+    out.modules.push(names_mod.ModuleID{id: value.id})
     body_codec_put_uvarint(^out, at + 1)
 }
 
-body_codec_get_moduleid: fn(bytes: [U8], input: ^BodyCodecIn) -> ModuleID {
+body_codec_get_moduleid: fn(bytes: [U8], input: ^BodyCodecIn) -> names_mod.ModuleID {
     at: body_codec_get_uvarint(bytes, ^input)
-    if at == 0 { return ModuleID{id: U32{0}} }
+    if at == 0 { return names_mod.ModuleID{id: U32{0}} }
     if at > input.modules.len() {
         input.failed = true
-        return ModuleID{id: U32{0}}
+        return names_mod.ModuleID{id: U32{0}}
     }
     input.modules[at - 1]
 }
 
 // A type id: well-known constants (0..=16) inline as `id * 2 + 1`, any other
 // as its position in `out.types` times 2.
-body_codec_put_typeid: fn(out: ^BodyCodecOut, value: TypeID) {
+body_codec_put_typeid: fn(out: ^BodyCodecOut, value: foundation.TypeID) {
     if value.id <= 16 {
         body_codec_put_uvarint(^out, Int{value.id} * 2 + 1)
         return
@@ -538,17 +723,17 @@ body_codec_put_typeid: fn(out: ^BodyCodecOut, value: TypeID) {
     }
     at: out.types.len()
     out.type_at[value.id] = at
-    out.types.push(TypeID{id: value.id})
+    out.types.push(foundation.TypeID{id: value.id})
     body_codec_put_uvarint(^out, at * 2)
 }
 
-body_codec_get_typeid: fn(bytes: [U8], input: ^BodyCodecIn) -> TypeID {
+body_codec_get_typeid: fn(bytes: [U8], input: ^BodyCodecIn) -> foundation.TypeID {
     value: body_codec_get_uvarint(bytes, ^input)
-    if value & 1 == 1 { return TypeID{id: body_codec_get_u32_of(value >> 1, ^input)} }
+    if value & 1 == 1 { return foundation.TypeID{id: body_codec_get_u32_of(value >> 1, ^input)} }
     at: value >> 1
     if at >= input.types.len() {
         input.failed = true
-        return TypeID{id: U32{0}}
+        return foundation.TypeID{id: U32{0}}
     }
     input.types[at]
 }
@@ -561,8 +746,8 @@ body_codec_get_typeid: fn(bytes: [U8], input: ^BodyCodecIn) -> TypeID {
 // reader replaces the field with the row it resolves. So the bytes of a
 // check are the same in every compile. Every other value is written as it
 // is, a variant's position first.
-body_codec_put_tcomptimevalue: fn(out: ^BodyCodecOut, value: TComptimeValue) {
-    if comptime_type_id_row(value) == .Val(row) && value == .Struct(type_name, fields) {
+body_codec_put_tcomptimevalue: fn(out: ^BodyCodecOut, value: foundation.TComptimeValue) {
+    if comptime_mod.type_id_row(value) == .Val(row) && value == .Struct(type_name, fields) {
         body_codec_put_tag(^out, 15)
         body_codec_put_typeid(^out, row)
         body_codec_put_string(^out, type_name)
@@ -570,9 +755,9 @@ body_codec_put_tcomptimevalue: fn(out: ^BodyCodecOut, value: TComptimeValue) {
         loop field in fields {
             if field.name == "handle" {
                 body_codec_put_string(^out, field.name)
-                body_codec_put_tcomptimevalue(^out, TComptimeValue.Int{value: 0})
+                body_codec_put_tcomptimevalue(^out, foundation.TComptimeValue.Int{value: 0})
             } else {
-                body_codec_put_tcomptimefield(^out, field)
+                put_tcomptimefield(^out, field)
             }
         }
         return
@@ -605,7 +790,7 @@ body_codec_put_tcomptimevalue: fn(out: ^BodyCodecOut, value: TComptimeValue) {
         }
         .Bytes(bytes) -> {
             body_codec_put_tag(^out, 6)
-            body_codec_put_list_u8(^out, bytes)
+            put_list_u8(^out, bytes)
         }
         .List(values) -> {
             body_codec_put_tag(^out, 7)
@@ -632,7 +817,7 @@ body_codec_put_tcomptimevalue: fn(out: ^BodyCodecOut, value: TComptimeValue) {
         }
         .Failed(report) -> {
             body_codec_put_tag(^out, 12)
-            body_codec_put_tcomptimereport(^out, report)
+            put_tcomptimereport(^out, report)
         }
         .Unit -> { body_codec_put_tag(^out, 13) }
         .Function(key) -> {
@@ -642,206 +827,73 @@ body_codec_put_tcomptimevalue: fn(out: ^BodyCodecOut, value: TComptimeValue) {
     }
 }
 
-body_codec_get_tcomptimevalue: fn(bytes: [U8], input: ^BodyCodecIn) -> TComptimeValue {
+body_codec_get_tcomptimevalue: fn(bytes: [U8], input: ^BodyCodecIn) -> foundation.TComptimeValue {
     position: body_codec_get_tag(bytes, ^input, 16, 13)
     if position == {
-        0 -> TComptimeValue.Int{value: body_codec_get_int(bytes, ^input)}
+        0 -> foundation.TComptimeValue.Int{value: body_codec_get_int(bytes, ^input)}
         1 -> {
             number: body_codec_get_float(bytes, ^input)
             bits: body_codec_get_int(bytes, ^input)
-            TComptimeValue.Float{value: number, bits: bits}
+            foundation.TComptimeValue.Float{value: number, bits: bits}
         }
-        2 -> TComptimeValue.Bool{value: body_codec_get_bool(bytes, ^input)}
-        3 -> TComptimeValue.Char{value: body_codec_get_int(bytes, ^input)}
-        4 -> TComptimeValue.String{value: body_codec_get_string(bytes, ^input)}
-        5 -> TComptimeValue.BigInt{decimal: body_codec_get_string(bytes, ^input)}
-        6 -> TComptimeValue.Bytes{value: body_codec_get_list_u8(bytes, ^input)}
-        7 -> TComptimeValue.List{values: body_codec_get_list_tcomptimevalue(bytes, ^input)}
-        8 -> TComptimeValue.Map{entries: body_codec_get_list_tcomptimemapentry(bytes, ^input)}
+        2 -> foundation.TComptimeValue.Bool{value: body_codec_get_bool(bytes, ^input)}
+        3 -> foundation.TComptimeValue.Char{value: body_codec_get_int(bytes, ^input)}
+        4 -> foundation.TComptimeValue.String{value: body_codec_get_string(bytes, ^input)}
+        5 -> foundation.TComptimeValue.BigInt{decimal: body_codec_get_string(bytes, ^input)}
+        6 -> foundation.TComptimeValue.Bytes{value: get_list_u8(bytes, ^input)}
+        7 -> foundation.TComptimeValue.List{values: body_codec_get_list_tcomptimevalue(bytes, ^input)}
+        8 -> foundation.TComptimeValue.Map{entries: body_codec_get_list_tcomptimemapentry(bytes, ^input)}
         9 -> {
             type_name: body_codec_get_string(bytes, ^input)
             fields: body_codec_get_list_tcomptimefield(bytes, ^input)
-            TComptimeValue.Struct{type_name: type_name, fields: fields}
+            foundation.TComptimeValue.Struct{type_name: type_name, fields: fields}
         }
         10 -> {
             type_name: body_codec_get_string(bytes, ^input)
             variant: body_codec_get_string(bytes, ^input)
             args: body_codec_get_list_tcomptimeenumarg(bytes, ^input)
-            TComptimeValue.Enum{type_name: type_name, variant: variant, args: args}
+            foundation.TComptimeValue.Enum{type_name: type_name, variant: variant, args: args}
         }
-        11 -> TComptimeValue.Present{value: body_codec_get_tcomptimevalue(bytes, ^input)}
-        12 -> TComptimeValue.Failed{report: body_codec_get_tcomptimereport(bytes, ^input)}
-        14 -> TComptimeValue.Function{key: body_codec_get_string(bytes, ^input)}
+        11 -> foundation.TComptimeValue.Present{value: body_codec_get_tcomptimevalue(bytes, ^input)}
+        12 -> foundation.TComptimeValue.Failed{report: get_tcomptimereport(bytes, ^input)}
+        14 -> foundation.TComptimeValue.Function{key: body_codec_get_string(bytes, ^input)}
         15 -> {
             row: body_codec_get_typeid(bytes, ^input)
             type_name: body_codec_get_string(bytes, ^input)
             ^fields: body_codec_get_list_tcomptimefield(bytes, ^input)
             loop at in 0..<fields.len() {
                 if fields[at].name == "handle" {
-                    fields[at].value = TComptimeValue.Int{value: Int{row.id}}
+                    fields[at].value = foundation.TComptimeValue.Int{value: Int{row.id}}
                 }
             }
-            TComptimeValue.Struct{type_name: type_name, fields: fields}
+            foundation.TComptimeValue.Struct{type_name: type_name, fields: fields}
         }
-        else -> TComptimeValue.Unit
+        else -> foundation.TComptimeValue.Unit
     }
 }
 
-body_codec_put_list_tcomptimevalue: fn(out: ^BodyCodecOut, values: [TComptimeValue]) {
-    body_codec_put_count(^out, values.len())
-    loop value in values { body_codec_put_tcomptimevalue(^out, value) }
-}
-
-body_codec_get_list_tcomptimevalue: fn(bytes: [U8], input: ^BodyCodecIn) -> [TComptimeValue] {
-    count: body_codec_get_count(bytes, ^input, 1)
-    ^values: [TComptimeValue]{}
-    loop _ in 0..<count { values.push(body_codec_get_tcomptimevalue(bytes, ^input)) }
-    values
-}
-
-body_codec_put_list_tcomptimefield: fn(out: ^BodyCodecOut, values: [TComptimeField]) {
-    body_codec_put_count(^out, values.len())
-    loop value in values { body_codec_put_tcomptimefield(^out, value) }
-}
-
-body_codec_get_list_tcomptimefield: fn(bytes: [U8], input: ^BodyCodecIn) -> [TComptimeField] {
-    count: body_codec_get_count(bytes, ^input, 1)
-    ^values: [TComptimeField]{}
-    loop _ in 0..<count { values.push(body_codec_get_tcomptimefield(bytes, ^input)) }
-    values
-}
-
-body_codec_put_list_tcomptimemapentry: fn(out: ^BodyCodecOut, values: [TComptimeMapEntry]) {
-    body_codec_put_count(^out, values.len())
-    loop value in values { body_codec_put_tcomptimemapentry(^out, value) }
-}
-
-body_codec_get_list_tcomptimemapentry: fn(bytes: [U8], input: ^BodyCodecIn) -> [TComptimeMapEntry] {
-    count: body_codec_get_count(bytes, ^input, 1)
-    ^values: [TComptimeMapEntry]{}
-    loop _ in 0..<count { values.push(body_codec_get_tcomptimemapentry(bytes, ^input)) }
-    values
-}
-
-body_codec_put_list_tcomptimeenumarg: fn(out: ^BodyCodecOut, values: [TComptimeEnumArg]) {
-    body_codec_put_count(^out, values.len())
-    loop value in values { body_codec_put_tcomptimeenumarg(^out, value) }
-}
-
-body_codec_get_list_tcomptimeenumarg: fn(bytes: [U8], input: ^BodyCodecIn) -> [TComptimeEnumArg] {
-    count: body_codec_get_count(bytes, ^input, 1)
-    ^values: [TComptimeEnumArg]{}
-    loop _ in 0..<count { values.push(body_codec_get_tcomptimeenumarg(bytes, ^input)) }
-    values
-}
-
-// --- Flat SoA AST handles and ASTTables columns ---
-
-body_codec_put_exprnode: fn(out: ^BodyCodecOut, value: ExprNode) {
+body_codec_put_exprnode: fn(out: ^BodyCodecOut, value: foundation.ExprNode) {
     body_codec_put_u32(^out, value.id)
 }
 
-body_codec_get_exprnode: fn(bytes: [U8], input: ^BodyCodecIn) -> ExprNode {
-    ExprNode{id: body_codec_get_u32(bytes, ^input)}
+body_codec_get_exprnode: fn(bytes: [U8], input: ^BodyCodecIn) -> foundation.ExprNode {
+    foundation.ExprNode{id: body_codec_get_u32(bytes, ^input)}
 }
 
-body_codec_put_stmtnode: fn(out: ^BodyCodecOut, value: StmtNode) {
+body_codec_put_stmtnode: fn(out: ^BodyCodecOut, value: foundation.StmtNode) {
     body_codec_put_u32(^out, value.id)
 }
 
-body_codec_get_stmtnode: fn(bytes: [U8], input: ^BodyCodecIn) -> StmtNode {
-    StmtNode{id: body_codec_get_u32(bytes, ^input)}
+body_codec_get_stmtnode: fn(bytes: [U8], input: ^BodyCodecIn) -> foundation.StmtNode {
+    foundation.StmtNode{id: body_codec_get_u32(bytes, ^input)}
 }
 
-body_codec_put_patternnode: fn(out: ^BodyCodecOut, value: PatternNode) {
+body_codec_put_patternnode: fn(out: ^BodyCodecOut, value: foundation.PatternNode) {
     body_codec_put_u32(^out, value.id)
 }
 
-body_codec_get_patternnode: fn(bytes: [U8], input: ^BodyCodecIn) -> PatternNode {
-    PatternNode{id: body_codec_get_u32(bytes, ^input)}
-}
-
-body_codec_put_noderange: fn(out: ^BodyCodecOut, value: NodeRange) {
-    body_codec_put_u32(^out, value.start)
-    body_codec_put_u32(^out, value.len)
-}
-
-body_codec_get_noderange: fn(bytes: [U8], input: ^BodyCodecIn) -> NodeRange {
-    start: body_codec_get_u32(bytes, ^input)
-    len: body_codec_get_u32(bytes, ^input)
-    NodeRange{start: start, len: len}
-}
-
-body_codec_put_u32_col: fn(out: ^BodyCodecOut, values: [U32]) {
-    body_codec_put_count(^out, values.len())
-    loop v in values { body_codec_put_u32(^out, v) }
-}
-
-body_codec_get_u32_col: fn(bytes: [U8], input: ^BodyCodecIn) -> [U32] {
-    count: body_codec_get_count(bytes, ^input, 1)
-    ^values: [U32]{}
-    loop _ in 0..<count { values.push(body_codec_get_u32(bytes, ^input)) }
-    values
-}
-
-body_codec_put_i32_col: fn(out: ^BodyCodecOut, values: [I32]) {
-    body_codec_put_count(^out, values.len())
-    loop v in values { body_codec_put_i32(^out, v) }
-}
-
-body_codec_get_i32_col: fn(bytes: [U8], input: ^BodyCodecIn) -> [I32] {
-    count: body_codec_get_count(bytes, ^input, 1)
-    ^values: [I32]{}
-    loop _ in 0..<count { values.push(body_codec_get_i32(bytes, ^input)) }
-    values
-}
-
-body_codec_put_int_col: fn(out: ^BodyCodecOut, values: [Int]) {
-    body_codec_put_count(^out, values.len())
-    loop v in values { body_codec_put_int(^out, v) }
-}
-
-body_codec_get_int_col: fn(bytes: [U8], input: ^BodyCodecIn) -> [Int] {
-    count: body_codec_get_count(bytes, ^input, 1)
-    ^values: [Int]{}
-    loop _ in 0..<count { values.push(body_codec_get_int(bytes, ^input)) }
-    values
-}
-
-body_codec_put_float_col: fn(out: ^BodyCodecOut, values: [Float]) {
-    body_codec_put_count(^out, values.len())
-    loop v in values { body_codec_put_float(^out, v) }
-}
-
-body_codec_get_float_col: fn(bytes: [U8], input: ^BodyCodecIn) -> [Float] {
-    count: body_codec_get_count(bytes, ^input, 1)
-    ^values: [Float]{}
-    loop _ in 0..<count { values.push(body_codec_get_float(bytes, ^input)) }
-    values
-}
-
-body_codec_put_string_col: fn(out: ^BodyCodecOut, values: [String]) {
-    body_codec_put_count(^out, values.len())
-    loop v in values { body_codec_put_string(^out, v) }
-}
-
-body_codec_get_string_col: fn(bytes: [U8], input: ^BodyCodecIn) -> [String] {
-    count: body_codec_get_count(bytes, ^input, 1)
-    ^values: [String]{}
-    loop _ in 0..<count { values.push(body_codec_get_string(bytes, ^input)) }
-    values
-}
-
-body_codec_put_bool_col: fn(out: ^BodyCodecOut, values: [Bool]) {
-    body_codec_put_count(^out, values.len())
-    loop v in values { body_codec_put_bool(^out, v) }
-}
-
-body_codec_get_bool_col: fn(bytes: [U8], input: ^BodyCodecIn) -> [Bool] {
-    count: body_codec_get_count(bytes, ^input, 1)
-    ^values: [Bool]{}
-    loop _ in 0..<count { values.push(body_codec_get_bool(bytes, ^input)) }
-    values
+body_codec_get_patternnode: fn(bytes: [U8], input: ^BodyCodecIn) -> foundation.PatternNode {
+    foundation.PatternNode{id: body_codec_get_u32(bytes, ^input)}
 }
 
 // Serialize all flat SoA columns of `ASTTables` once per Program so every
@@ -849,9 +901,9 @@ body_codec_get_bool_col: fn(bytes: [U8], input: ^BodyCodecIn) -> [Bool] {
 // A node's inline Name word (ast_tables_collect_node_names) is written as the
 // list of names after the columns; its word in the columns is written as
 // NAME_WELL_KNOWN_COUNT (body_codec_blank_node_names).
-body_codec_put_asttables: fn(out: ^BodyCodecOut, t: ASTTables) {
-    ^node_names: [Name]{}
-    ast_tables_collect_node_names(t, ^node_names)
+body_codec_put_asttables: fn(out: ^BodyCodecOut, t: foundation.ASTTables) {
+    ^node_names: [names_mod.Name]{}
+    views.ast_tables_collect_node_names(t, ^node_names)
     if {
         node_names.len() == 0 -> body_codec_put_asttables_nodes(^out, t, t)
         else -> body_codec_put_asttables_nodes(^out, t, body_codec_blank_node_names(t, node_names.len()))
@@ -867,21 +919,21 @@ body_codec_put_asttables: fn(out: ^BodyCodecOut, t: ASTTables) {
     body_codec_put_count(^out, t.list_pattern.len())
     loop v in t.list_pattern { body_codec_put_patternnode(^out, v) }
     body_codec_put_count(^out, t.list_type.len())
-    loop v in t.list_type { body_codec_put_type(^out, v) }
+    loop v in t.list_type { put_type(^out, v) }
     body_codec_put_count(^out, t.list_call_arg.len())
     loop v in t.list_call_arg { body_codec_put_callarg(^out, v) }
     body_codec_put_count(^out, t.list_str_part.len())
     loop v in t.list_str_part { body_codec_put_strpart(^out, v) }
     body_codec_put_count(^out, t.list_str_match_part.len())
-    loop v in t.list_str_match_part { body_codec_put_strmatchpart(^out, v) }
+    loop v in t.list_str_match_part { put_strmatchpart(^out, v) }
     body_codec_put_count(^out, t.list_bin_match_part.len())
-    loop v in t.list_bin_match_part { body_codec_put_binmatchpart(^out, v) }
+    loop v in t.list_bin_match_part { put_binmatchpart(^out, v) }
     body_codec_put_count(^out, t.list_expr_member.len())
     loop v in t.list_expr_member { body_codec_put_exprmember(^out, v) }
     body_codec_put_count(^out, t.list_expr_pair.len())
     loop v in t.list_expr_pair { body_codec_put_exprpair(^out, v) }
     body_codec_put_count(^out, t.list_bin_op.len())
-    loop v in t.list_bin_op { body_codec_put_binop(^out, v) }
+    loop v in t.list_bin_op { put_binop(^out, v) }
     body_codec_put_bool_col(^out, t.list_bool)
     body_codec_put_count(^out, t.list_expr_field.len())
     loop v in t.list_expr_field { body_codec_put_exprfield(^out, v) }
@@ -938,63 +990,13 @@ body_codec_put_asttables: fn(out: ^BodyCodecOut, t: ASTTables) {
     loop n in node_names { body_codec_put_name(^out, n) }
 }
 
-// The node columns of `t` up to `extra`, with the columns that hold inline
-// Name words (expr_a, expr_b, extra) taken from `words`.
-body_codec_put_asttables_nodes: fn(out: ^BodyCodecOut, t: ASTTables, words: ASTTables) {
-    body_codec_put_u32(^out, t.expr_base)
-    body_codec_put_u32(^out, t.stmt_base)
-    body_codec_put_u32(^out, t.pattern_base)
-
-    body_codec_put_count(^out, t.expr_tag.len())
-    loop v in t.expr_tag { body_codec_put_astexprkind(^out, v) }
-    body_codec_put_u32_col(^out, t.expr_span_start)
-    body_codec_put_u32_col(^out, t.expr_span_end)
-    body_codec_put_int_col(^out, t.expr_fact_id)
-    body_codec_put_u32_col(^out, words.expr_a)
-    body_codec_put_u32_col(^out, words.expr_b)
-
-    body_codec_put_count(^out, t.stmt_tag.len())
-    loop v in t.stmt_tag { body_codec_put_aststmtkind(^out, v) }
-    body_codec_put_u32_col(^out, t.stmt_a)
-    body_codec_put_u32_col(^out, t.stmt_b)
-
-    body_codec_put_count(^out, t.pattern_tag.len())
-    loop v in t.pattern_tag { body_codec_put_astpatternkind(^out, v) }
-    body_codec_put_u32_col(^out, t.pattern_a)
-    body_codec_put_u32_col(^out, t.pattern_b)
-
-    body_codec_put_u32_col(^out, words.extra)
-}
-
-// The node columns of `t` that hold its `count` inline Name words, each word
-// NAME_WELL_KNOWN_COUNT. A word is an id of the writer's NameTable, set by
-// the order its compile interned the spellings, which its parse threads
-// interleave, so it differs between two compiles of one tree. The names go
-// after the columns as their text, and the reader replaces each word with
-// its name (ast_tables_apply_node_names), which reads only whether a word is
-// well-known.
-body_codec_blank_node_names: fn(t: ASTTables, count: Int) -> ASTTables {
-    ^words: ast_tables()
-    words.expr_tag = t.expr_tag.copy()
-    words.expr_a = t.expr_a.copy()
-    words.expr_b = t.expr_b.copy()
-    words.stmt_tag = t.stmt_tag.copy()
-    words.stmt_a = t.stmt_a.copy()
-    words.pattern_tag = t.pattern_tag.copy()
-    words.pattern_a = t.pattern_a.copy()
-    words.extra = t.extra.copy()
-    blank: [loop _ in 0..<count { Name{id: U32{NAME_WELL_KNOWN_COUNT}} }]
-    _: ast_tables_apply_node_names(^words, blank)
-    words
-}
-
-body_codec_get_asttables: fn(bytes: [U8], input: ^BodyCodecIn) -> ASTTables {
+body_codec_get_asttables: fn(bytes: [U8], input: ^BodyCodecIn) -> foundation.ASTTables {
     expr_base: body_codec_get_u32(bytes, ^input)
     stmt_base: body_codec_get_u32(bytes, ^input)
     pattern_base: body_codec_get_u32(bytes, ^input)
 
     c_et: body_codec_get_count(bytes, ^input, 1)
-    ^expr_tag: [ASTExprKind]{}
+    ^expr_tag: [foundation.ASTExprKind]{}
     loop _ in 0..<c_et { expr_tag.push(body_codec_get_astexprkind(bytes, ^input)) }
     expr_span_start: body_codec_get_u32_col(bytes, ^input)
     expr_span_end: body_codec_get_u32_col(bytes, ^input)
@@ -1003,13 +1005,13 @@ body_codec_get_asttables: fn(bytes: [U8], input: ^BodyCodecIn) -> ASTTables {
     expr_b: body_codec_get_u32_col(bytes, ^input)
 
     c_st: body_codec_get_count(bytes, ^input, 1)
-    ^stmt_tag: [ASTStmtKind]{}
+    ^stmt_tag: [foundation.ASTStmtKind]{}
     loop _ in 0..<c_st { stmt_tag.push(body_codec_get_aststmtkind(bytes, ^input)) }
     stmt_a: body_codec_get_u32_col(bytes, ^input)
     stmt_b: body_codec_get_u32_col(bytes, ^input)
 
     c_pt: body_codec_get_count(bytes, ^input, 1)
-    ^pattern_tag: [ASTPatternKind]{}
+    ^pattern_tag: [foundation.ASTPatternKind]{}
     loop _ in 0..<c_pt { pattern_tag.push(body_codec_get_astpatternkind(bytes, ^input)) }
     pattern_a: body_codec_get_u32_col(bytes, ^input)
     pattern_b: body_codec_get_u32_col(bytes, ^input)
@@ -1020,119 +1022,119 @@ body_codec_get_asttables: fn(bytes: [U8], input: ^BodyCodecIn) -> ASTTables {
     strings: body_codec_get_string_col(bytes, ^input)
 
     c_le: body_codec_get_count(bytes, ^input, 1)
-    ^list_expr: [ExprNode]{}
+    ^list_expr: [foundation.ExprNode]{}
     loop _ in 0..<c_le { list_expr.push(body_codec_get_exprnode(bytes, ^input)) }
     c_ls: body_codec_get_count(bytes, ^input, 1)
-    ^list_stmt: [StmtNode]{}
+    ^list_stmt: [foundation.StmtNode]{}
     loop _ in 0..<c_ls { list_stmt.push(body_codec_get_stmtnode(bytes, ^input)) }
     c_lp: body_codec_get_count(bytes, ^input, 1)
-    ^list_pattern: [PatternNode]{}
+    ^list_pattern: [foundation.PatternNode]{}
     loop _ in 0..<c_lp { list_pattern.push(body_codec_get_patternnode(bytes, ^input)) }
     c_lt: body_codec_get_count(bytes, ^input, 1)
-    ^list_type: [Type]{}
-    loop _ in 0..<c_lt { list_type.push(body_codec_get_type(bytes, ^input)) }
+    ^list_type: [foundation.Type]{}
+    loop _ in 0..<c_lt { list_type.push(get_type(bytes, ^input)) }
     c_lca: body_codec_get_count(bytes, ^input, 1)
-    ^list_call_arg: [CallArg]{}
+    ^list_call_arg: [foundation.CallArg]{}
     loop _ in 0..<c_lca { list_call_arg.push(body_codec_get_callarg(bytes, ^input)) }
     c_lsp: body_codec_get_count(bytes, ^input, 1)
-    ^list_str_part: [StrPart]{}
+    ^list_str_part: [foundation.StrPart]{}
     loop _ in 0..<c_lsp { list_str_part.push(body_codec_get_strpart(bytes, ^input)) }
     c_lsmp: body_codec_get_count(bytes, ^input, 1)
-    ^list_str_match_part: [StrMatchPart]{}
-    loop _ in 0..<c_lsmp { list_str_match_part.push(body_codec_get_strmatchpart(bytes, ^input)) }
+    ^list_str_match_part: [foundation.StrMatchPart]{}
+    loop _ in 0..<c_lsmp { list_str_match_part.push(get_strmatchpart(bytes, ^input)) }
     c_lbmp: body_codec_get_count(bytes, ^input, 1)
-    ^list_bin_match_part: [BinMatchPart]{}
-    loop _ in 0..<c_lbmp { list_bin_match_part.push(body_codec_get_binmatchpart(bytes, ^input)) }
+    ^list_bin_match_part: [foundation.BinMatchPart]{}
+    loop _ in 0..<c_lbmp { list_bin_match_part.push(get_binmatchpart(bytes, ^input)) }
     c_lem: body_codec_get_count(bytes, ^input, 1)
-    ^list_expr_member: [ExprMember]{}
+    ^list_expr_member: [foundation.ExprMember]{}
     loop _ in 0..<c_lem { list_expr_member.push(body_codec_get_exprmember(bytes, ^input)) }
     c_lep: body_codec_get_count(bytes, ^input, 1)
-    ^list_expr_pair: [ExprPair]{}
+    ^list_expr_pair: [foundation.ExprPair]{}
     loop _ in 0..<c_lep { list_expr_pair.push(body_codec_get_exprpair(bytes, ^input)) }
     c_lbo: body_codec_get_count(bytes, ^input, 1)
-    ^list_bin_op: [BinOp]{}
-    loop _ in 0..<c_lbo { list_bin_op.push(body_codec_get_binop(bytes, ^input)) }
+    ^list_bin_op: [foundation.BinOp]{}
+    loop _ in 0..<c_lbo { list_bin_op.push(get_binop(bytes, ^input)) }
     list_bool: body_codec_get_bool_col(bytes, ^input)
     c_lef: body_codec_get_count(bytes, ^input, 1)
-    ^list_expr_field: [ExprField]{}
+    ^list_expr_field: [foundation.ExprField]{}
     loop _ in 0..<c_lef { list_expr_field.push(body_codec_get_exprfield(bytes, ^input)) }
     c_lela: body_codec_get_count(bytes, ^input, 1)
-    ^list_enum_lit_arg: [EnumLitArg]{}
+    ^list_enum_lit_arg: [foundation.EnumLitArg]{}
     loop _ in 0..<c_lela { list_enum_lit_arg.push(body_codec_get_enumlitarg(bytes, ^input)) }
     c_ltf: body_codec_get_count(bytes, ^input, 1)
-    ^list_tuple_field: [TupleField]{}
+    ^list_tuple_field: [foundation.TupleField]{}
     loop _ in 0..<c_ltf { list_tuple_field.push(body_codec_get_tuplefield(bytes, ^input)) }
     c_lps: body_codec_get_count(bytes, ^input, 1)
-    ^list_pipe_step: [PipeStep]{}
+    ^list_pipe_step: [foundation.PipeStep]{}
     loop _ in 0..<c_lps { list_pipe_step.push(body_codec_get_pipestep(bytes, ^input)) }
     c_lsa: body_codec_get_count(bytes, ^input, 1)
-    ^list_switch_arm: [SwitchArm]{}
+    ^list_switch_arm: [foundation.SwitchArm]{}
     loop _ in 0..<c_lsa { list_switch_arm.push(body_codec_get_switcharm(bytes, ^input)) }
     c_lns: body_codec_get_count(bytes, ^input, 1)
-    ^list_named_span: [NamedSpan]{}
+    ^list_named_span: [foundation.NamedSpan]{}
     loop _ in 0..<c_lns { list_named_span.push(body_codec_get_namedspan(bytes, ^input)) }
     c_lpsl: body_codec_get_count(bytes, ^input, 1)
-    ^list_pat_slot: [PatSlot]{}
+    ^list_pat_slot: [foundation.PatSlot]{}
     loop _ in 0..<c_lpsl { list_pat_slot.push(body_codec_get_patslot(bytes, ^input)) }
     c_lspf: body_codec_get_count(bytes, ^input, 1)
-    ^list_struct_pat_field: [StructPatField]{}
+    ^list_struct_pat_field: [foundation.StructPatField]{}
     loop _ in 0..<c_lspf { list_struct_pat_field.push(body_codec_get_structpatfield(bytes, ^input)) }
     c_lmpe: body_codec_get_count(bytes, ^input, 1)
-    ^list_map_pat_entry: [MapPatEntry]{}
+    ^list_map_pat_entry: [foundation.MapPatEntry]{}
     loop _ in 0..<c_lmpe { list_map_pat_entry.push(body_codec_get_mappatentry(bytes, ^input)) }
 
     c_ik: body_codec_get_count(bytes, ^input, 1)
-    ^index_kinds: [IndexKind]{}
+    ^index_kinds: [foundation.IndexKind]{}
     loop _ in 0..<c_ik { index_kinds.push(body_codec_get_indexkind(bytes, ^input)) }
     c_ca: body_codec_get_count(bytes, ^input, 1)
-    ^calls: [Call]{}
+    ^calls: [foundation.Call]{}
     loop _ in 0..<c_ca { calls.push(body_codec_get_call(bytes, ^input)) }
     c_tlb: body_codec_get_count(bytes, ^input, 1)
-    ^typed_lit_bodies: [TypedLitBody]{}
+    ^typed_lit_bodies: [foundation.TypedLitBody]{}
     loop _ in 0..<c_tlb { typed_lit_bodies.push(body_codec_get_typedlitbody(bytes, ^input)) }
     c_tc: body_codec_get_count(bytes, ^input, 1)
-    ^try_converts: [TryConvert]{}
+    ^try_converts: [foundation.TryConvert]{}
     loop _ in 0..<c_tc { try_converts.push(body_codec_get_tryconvert(bytes, ^input)) }
     c_of: body_codec_get_count(bytes, ^input, 1)
-    ^or_fallbacks: [OrFallback]{}
+    ^or_fallbacks: [foundation.OrFallback]{}
     loop _ in 0..<c_of { or_fallbacks.push(body_codec_get_orfallback(bytes, ^input)) }
     c_la: body_codec_get_count(bytes, ^input, 1)
-    ^lambdas: [Lambda]{}
+    ^lambdas: [foundation.Lambda]{}
     loop _ in 0..<c_la { lambdas.push(body_codec_get_lambda(bytes, ^input)) }
     c_cv: body_codec_get_count(bytes, ^input, 1)
-    ^ct_values: [CtValue]{}
+    ^ct_values: [foundation.CtValue]{}
     loop _ in 0..<c_cv { ct_values.push(body_codec_get_ctvalue(bytes, ^input)) }
     c_bi: body_codec_get_count(bytes, ^input, 1)
-    ^bindings: [Binding]{}
+    ^bindings: [foundation.Binding]{}
     loop _ in 0..<c_bi { bindings.push(body_codec_get_binding(bytes, ^input)) }
     c_lh: body_codec_get_count(bytes, ^input, 1)
-    ^loop_heads: [LoopHead]{}
+    ^loop_heads: [foundation.LoopHead]{}
     loop _ in 0..<c_lh { loop_heads.push(body_codec_get_loophead(bytes, ^input)) }
     c_mkk: body_codec_get_count(bytes, ^input, 1)
-    ^marked_kinds: [MarkedKind]{}
+    ^marked_kinds: [foundation.MarkedKind]{}
     loop _ in 0..<c_mkk { marked_kinds.push(body_codec_get_markedkind(bytes, ^input)) }
     c_mk: body_codec_get_count(bytes, ^input, 1)
-    ^markers: [Marker]{}
+    ^markers: [foundation.Marker]{}
     loop _ in 0..<c_mk { markers.push(body_codec_get_marker(bytes, ^input)) }
     c_tga: body_codec_get_count(bytes, ^input, 1)
-    ^task_group_args: [TaskGroupArgs]{}
+    ^task_group_args: [foundation.TaskGroupArgs]{}
     loop _ in 0..<c_tga { task_group_args.push(body_codec_get_taskgroupargs(bytes, ^input)) }
     c_pth: body_codec_get_count(bytes, ^input, 1)
-    ^pattern_type_heads: [PatternTypeHead]{}
+    ^pattern_type_heads: [foundation.PatternTypeHead]{}
     loop _ in 0..<c_pth { pattern_type_heads.push(body_codec_get_patterntypehead(bytes, ^input)) }
     c_lpr: body_codec_get_count(bytes, ^input, 1)
-    ^list_pat_rests: [ListPatRest]{}
+    ^list_pat_rests: [foundation.ListPatRest]{}
     loop _ in 0..<c_lpr { list_pat_rests.push(body_codec_get_listpatrest(bytes, ^input)) }
 
     c_cc: body_codec_get_count(bytes, ^input, 1)
-    ^call_closes: [CallClose]{}
+    ^call_closes: [nodes.CallClose]{}
     loop _ in 0..<c_cc { call_closes.push(body_codec_get_callclose(bytes, ^input)) }
 
     c_nn: body_codec_get_count(bytes, ^input, 1)
-    ^node_names: [Name]{}
+    ^node_names: [names_mod.Name]{}
     loop _ in 0..<c_nn { node_names.push(body_codec_get_name(bytes, ^input)) }
 
-    ^tables: ASTTables{
+    ^tables: foundation.ASTTables{
         expr_base: expr_base,
         stmt_base: stmt_base,
         pattern_base: pattern_base,
@@ -1189,80 +1191,9 @@ body_codec_get_asttables: fn(bytes: [U8], input: ^BodyCodecIn) -> ASTTables {
         list_pat_rests: list_pat_rests,
         call_closes: call_closes,
     }
-    if !input.failed && !ast_tables_apply_node_names(^tables, node_names) {
+    if !input.failed && !views.ast_tables_apply_node_names(^tables, node_names) {
         input.failed = true
     }
     tables
 }
-
-#Test("SoA ASTTables and Program binary codec round-trip identically") {
-    ^names: name_table_compilation()
-    n_42: name_intern(^names, "42")
-    n_hi: name_intern(^names, "hi=")
-    n_ok: name_intern(^names, "Ok")
-    n_v: name_intern(^names, "v")
-    ^t: ast_tables()
-    s1: Span{start: 0, end: 2}
-    s2: Span{start: 5, end: 8}
-    s3: Span{start: 0, end: 8}
-    e1: ast_add_expr_int(^t, 42, s1, None, n_42, 1000000000001)
-    e2: ast_add_expr_str(^t, [StrPart]{StrPart.Lit{text: n_hi}, StrPart.Interp{expr: e1, format: None}}, s2, 1000000000002)
-    e3: ast_add_expr_binary(^t, BinOp.Add, e1, e2, s3, 1000000000003)
-    st: ast_add_stmt_return(^t, Val(e3), s3)
-    pat: ast_add_pattern_variant(^t, n_ok, [PatSlot]{PatSlot.Bind{name: n_v, span: s1}}, true, s1)
-    t.call_closes.push(CallClose{name_start: 1, close_end: 7})
-
-    ^prog: ast_program()
-    prog.script_body.push(st)
-    prog.tables = t
-
-    ^out: body_codec_out()
-    out.names = names.move()
-    body_codec_put_program(^out, prog)
-    ^inp: BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: [SymbolID]{}, decls: [DeclID]{}, modules: [ModuleID]{}, name_table: out.names.move()}
-    decoded: body_codec_get_program(out.bytes, ^inp)
-    assert(!inp.failed)
-    assert_eq(inp.at, out.bytes.len())
-    assert_eq(decoded.script_body.len(), 1)
-    assert(ast_stmt_equal(prog.tables, st, decoded.tables, decoded.script_body[0]))
-    assert(ast_expr_equal(prog.tables, e3, decoded.tables, e3))
-    assert(ast_pattern_equal(prog.tables, pat, decoded.tables, pat))
-    assert_eq(decoded.tables.call_closes.len(), 1)
-    assert_eq(decoded.tables.call_closes[0].close_end, 7)
-
-    // Re-encoding must produce identical bytes.
-    ^out2: body_codec_out()
-    out2.names = inp.name_table.move()
-    body_codec_put_program(^out2, decoded)
-    assert_eq(out2.bytes, out.bytes)
-
-    // Decoding into a fresh NameTable must re-intern inline node Name words cleanly.
-    ^fresh_names: name_table_compilation()
-    _: name_intern(^fresh_names, "shift_id_a")
-    _: name_intern(^fresh_names, "shift_id_b")
-    ^inp2: BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: [SymbolID]{}, decls: [DeclID]{}, modules: [ModuleID]{}, name_table: fresh_names}
-    decoded2: body_codec_get_program(out.bytes, ^inp2)
-    assert(!inp2.failed)
-    assert_eq(ast_name_text(inp2.name_table, ast_expr_int(decoded2.tables, e1).raw), "42")
-    assert_eq(ast_name_text(inp2.name_table, ast_pattern_variant(decoded2.tables, pat).variant), "Ok")
-}
-
-#Test("A node's Name word writes the same bytes whatever id its writer's NameTable gave it") {
-    ^encoded: [[U8]]{}
-    loop shift in 0..<2 {
-        ^names: name_table_compilation()
-        loop extra in 0..<shift { _: name_intern(^names, "shift_{extra}") }
-        n_raw: name_intern(^names, "probe_42")
-        n_variant: name_intern(^names, "ProbeVariant")
-        n_v: name_intern(^names, "probe_v")
-        ^t: ast_tables()
-        s: Span{start: 0, end: 2}
-        _: ast_add_expr_int(^t, 42, s, None, n_raw, 1000000000001)
-        _: ast_add_pattern_variant(^t, n_variant, [PatSlot]{PatSlot.Bind{name: n_v, span: s}}, true, s)
-        ^out: body_codec_out()
-        out.names = names.move()
-        body_codec_put_asttables(^out, t)
-        encoded.push(out.bytes.move())
-    }
-    assert_eq(encoded[0], encoded[1])
 }

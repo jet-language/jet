@@ -13,32 +13,17 @@
 // package (root or a dependency) whose module defines them, matching each
 // module's on-disk path against the loader's dependency roots.
 use {
-    jet_foundation.[
-        AUTHORITY_PANIC_ROOT,
-        AuthorityRecord,
-        AuthorityVerdict,
-        Diagnostic,
-        NameTable,
-        Span,
-        authority_covers,
-        authority_covers_any,
-        authority_expert_only,
-        authority_holds,
-        authority_is_deny_only,
-        authority_parse_rights,
-        authority_record_denies,
-        authority_root,
-        authority_verdict,
-        diagnostic_from_registry,
-        diagnostic_with_rights,
-        diagnostic_with_source_path,
-        effect_scope_is_scoped,
-        name_column,
-        name_column_get,
-        name_column_set,
-        name_column_table,
-    ]
+    authority_mod: jet_foundation.authority
     files: core.files
+}
+use {
+    diagnostic_mod: jet_foundation.diagnostic
+    diagnostics_mod: jet_foundation.diagnostics
+    effect_scope: jet_foundation.effect_scope
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+    overlay_policy
+    record
 }
 
 EFFECT_ROOT_PACKAGE: "root"
@@ -57,55 +42,40 @@ PackageEffectSummary: struct {
     pass_through: [String]{[String]{}},
 }
 
-// Sema's summary and solved effects of each program function by its key
-// (`{alias}.{key}`): a key's id in `keys` binds its row in `rows`, which
-// indexes `summaries` and `solved`.
-EffectBudgetFunctions: struct {
-    keys: NameTable{name_column_table()},
-    rows: [Int]{name_column()},
-    summaries: [PackageEffectSummary]{[PackageEffectSummary]{}},
-    solved: [[String]]{[[String]]{}},
-}
-
 // Adds the function `key`, replacing an earlier row of the same key.
-pkg_effect_functions_add: fn(functions: ^EffectBudgetFunctions, key: String, summary: ^^PackageEffectSummary, solved: ^^[String]) {
-    if name_column_get(functions.keys, functions.rows, key) == .Val(row) {
+pkg_effect_functions_add: fn(functions: ^shared8.Functions, key: String, summary: ^^PackageEffectSummary, solved: ^^[String]) {
+    if names_mod.name_column_get(functions.keys, functions.rows, key) == .Val(row) {
         functions.summaries[row] = summary.move()
         functions.solved[row] = solved.move()
         return
     }
-    name_column_set(^functions.keys, ^functions.rows, key, functions.summaries.len())
+    names_mod.name_column_set(^functions.keys, ^functions.rows, key, functions.summaries.len())
     functions.summaries.push(^^summary)
     functions.solved.push(^^solved)
 }
 
-pkg_effect_summary_of: fn(functions: EffectBudgetFunctions, key: String) -> PackageEffectSummary? {
-    row: name_column_get(functions.keys, functions.rows, key) ?? return None
-    Val(functions.summaries[row].copy())
-}
-
-pkg_effect_solved_of: fn(functions: EffectBudgetFunctions, key: String) -> [String]? {
-    row: name_column_get(functions.keys, functions.rows, key) ?? return None
+pkg_effect_solved_of: fn(functions: shared8.Functions, key: String) -> [String]? {
+    row: names_mod.name_column_get(functions.keys, functions.rows, key) ?? return None
     Val(functions.solved[row].copy())
 }
 
 // A dependency import of the entry module and the root-side span where it
 // crosses the budget boundary (`ImportKind::Module` name span, or the
 // module-alias span of an unqualified import).
-EffectBudgetImport: struct {
+Import: struct {
     name: String,
-    span: Span,
+    span: foundation.Span,
 }
 
 // The selected runnable output of the entry module (`ConstDef.resolved_output`
 // with `selected`): its defining module and semantic name.
-EffectBudgetOutput: struct {
+Output: struct {
     module_index: Int,
     semantic_name: String,
 }
 
 // One loaded module as the budget reads it.
-EffectBudgetModule: struct {
+Module: struct {
     path: String,
     alias: String,
     // The effect key of every function, method, and trait-impl method the
@@ -113,26 +83,15 @@ EffectBudgetModule: struct {
     // (sema_effect_chain_name). A program-wide key is `{alias}.{key}`.
     function_keys: [String],
     // The witness span of each `function_keys` entry, at its position.
-    function_spans: [Span],
-    imports: [EffectBudgetImport],
+    function_spans: [foundation.Span],
+    imports: [Import],
     // Whether the module declares the `build(Build)` entry.
     has_build_entry: Bool,
 }
 
-// The checked program as the budget reads it.
-EffectBudgetProgram: struct {
-    entry: Int,
-    modules: [EffectBudgetModule],
-    // Each dependency's name and, at its position in `dep_roots`, its source
-    // root (`deps:` and hangar-realized `use`).
-    dep_names: [String],
-    dep_roots: [String],
-    selected_output: EffectBudgetOutput?,
-}
-
-EffectBudgetWitness: struct {
+Witness: struct {
     path: String,
-    span: Span,
+    span: foundation.Span,
 }
 
 // One package's (root, or a dependency) aggregated effects.
@@ -144,11 +103,11 @@ PackageEffects: struct {
     // reached function that reaches it down to the function that performs
     // it; the last entry is the effect's site (E1220, E0749).
     effect_chains: [String:[String]],
-    effect_witnesses: [String:EffectBudgetWitness],
+    effect_witnesses: [String:Witness],
     // Function identities where a deniable Panic stop enters the graph.
     panic_sites: [String],
     // Root-side source location where a dependency crosses the boundary.
-    boundary_span: Span?,
+    boundary_span: foundation.Span?,
     // Pass-through parameter positions reached inside this package.
     pass_through_positions: [String]{[String]{}},
 }
@@ -170,7 +129,7 @@ pkg_effect_is_memory_right: fn(name: String) -> Bool {
     bytes > 0
 }
 
-pkg_dependency_boundary_span: fn(program: EffectBudgetProgram, dependency: String) -> Span? {
+pkg_dependency_boundary_span: fn(program: shared8.BudgetProgram, dependency: String) -> foundation.Span? {
     if program.entry < 0 || program.entry >= program.modules.len() { return None }
     loop import in program.modules[program.entry].imports {
         if import.name == dependency { return Val(import.span) }
@@ -183,7 +142,7 @@ pkg_dependency_boundary_span: fn(program: EffectBudgetProgram, dependency: Strin
 // else `root`. Each root and module path collapses once. A collapsed path
 // within a collapsed root other than `.` starts with that root's text, so
 // only those roots take the exact test (pkg_authority_path_within).
-pkg_effect_module_owners: fn(program: EffectBudgetProgram) -> [String] {
+pkg_effect_module_owners: fn(program: shared8.BudgetProgram) -> [String] {
     ^order: [loop (index, _) in program.dep_names { index }]
     dep_names: program.dep_names
     order.sort_by(fn(left: Int, right: Int) { dep_names[left] <=> dep_names[right] })
@@ -197,7 +156,7 @@ pkg_effect_owner_among: fn(names: [String], paths: [String], roots: [String], pa
     target: files.collapse(path)
     loop (index, name) in names {
         if roots[index] != "." && !target.starts_with(roots[index]) { skip }
-        if pkg_authority_path_within(path, paths[index]) { return name.copy() }
+        if shared5.pkg_authority_path_within(path, paths[index]) { return name.copy() }
     }
     EFFECT_ROOT_PACKAGE
 }
@@ -208,7 +167,7 @@ pkg_effect_owner_among: fn(names: [String], paths: [String], roots: [String], pa
 // contribute nothing. An effect's chain stays inside the package it is
 // attributed to: a call into another package leaves that package's effects
 // with it.
-pkg_compute_package_effects: fn(program: EffectBudgetProgram, functions: EffectBudgetFunctions) -> [PackageEffects] {
+pkg_compute_package_effects: fn(program: shared8.BudgetProgram, functions: shared8.Functions) -> [PackageEffects] {
     reachable: pkg_effect_entry_reachable_keys(program, functions, "run")
     module_owners: pkg_effect_module_owners(program)
     // Each program function's package, by its key.
@@ -221,7 +180,7 @@ pkg_compute_package_effects: fn(program: EffectBudgetProgram, functions: EffectB
     ^by_package: [String:PackageEffects]{}
     loop (index, loaded) in program.modules {
         owner: module_owners[index]
-        ^aggregate: by_package.get(owner) ?? PackageEffects{name: owner.copy(), effects: [String]{}, effect_chains: [String:[String]]{}, effect_witnesses: [String:EffectBudgetWitness]{}, panic_sites: [String]{}, boundary_span: None}
+        ^aggregate: by_package.get(owner) ?? PackageEffects{name: owner.copy(), effects: [String]{}, effect_chains: [String:[String]]{}, effect_witnesses: [String:Witness]{}, panic_sites: [String]{}, boundary_span: None}
         if aggregate.boundary_span == None && owner != EFFECT_ROOT_PACKAGE {
             aggregate.boundary_span = pkg_dependency_boundary_span(program, owner)
         }
@@ -235,9 +194,9 @@ pkg_compute_package_effects: fn(program: EffectBudgetProgram, functions: EffectB
     ^out: [PackageEffects]{}
     loop name in names {
         ^entry: by_package[name].copy()
-        entry.effects = authority_holds(entry.effects)
-        entry.panic_sites = authority_holds(entry.panic_sites)
-        entry.pass_through_positions = pkg_overlay_sorted_unique(entry.pass_through_positions)
+        entry.effects = authority_mod.holds2(entry.effects)
+        entry.panic_sites = authority_mod.holds2(entry.panic_sites)
+        entry.pass_through_positions = overlay_policy.pkg_overlay_sorted_unique(entry.pass_through_positions)
         loop chain in entry.effect_chains.values() {
             if chain.len() == 0 { skip }
             site: chain[chain.len() - 1]
@@ -250,7 +209,7 @@ pkg_compute_package_effects: fn(program: EffectBudgetProgram, functions: EffectB
     out
 }
 
-pkg_effect_witness: fn(program: EffectBudgetProgram, site: String) -> EffectBudgetWitness? {
+pkg_effect_witness: fn(program: shared8.BudgetProgram, site: String) -> Witness? {
     loop loaded in program.modules {
         prefix: "{loaded.alias}."
         if !site.starts_with(prefix) { skip }
@@ -261,51 +220,17 @@ pkg_effect_witness: fn(program: EffectBudgetProgram, site: String) -> EffectBudg
             if function_key == key { at = position }
         }
         if at < 0 { skip }
-        return Val(EffectBudgetWitness{path: loaded.path.copy(), span: loaded.function_spans[at]})
+        return Val(Witness{path: loaded.path.copy(), span: loaded.function_spans[at]})
     }
     None
 }
 
-// The semantic roots the driver can select: a selected runnable output, else
-// the canonical `run` wrapper, else (for `run` only) the compiler-host
-// `build` entry so its pre-runtime budget is not silently dropped. The
-// qualified spelling wins over the short one.
-pkg_effect_entry_candidates: fn(program: EffectBudgetProgram, functions: EffectBudgetFunctions, default_entry: String) -> [String] {
-    if program.selected_output == {
-        .Val(output) -> {
-            if output.module_index >= 0 && output.module_index < program.modules.len() {
-                alias: program.modules[output.module_index].alias
-                candidate_values: [String]{"{alias}.{output.semantic_name}", output.semantic_name.copy()}
-                loop candidate in candidate_values {
-                    if pkg_effect_summary_of(functions, candidate) != None { return [String]{candidate} }
-                }
-                return [String]{}
-            }
-        }
-        .None -> {}
-    }
-    if program.entry < 0 || program.entry >= program.modules.len() {
-        if pkg_effect_summary_of(functions, default_entry) != None { return [String]{default_entry} }
-        return [String]{}
-    }
-    entry_module: program.modules[program.entry]
-    ^candidates: [String]{"{entry_module.alias}.{default_entry}", default_entry}
-    if default_entry == "run" && entry_module.has_build_entry {
-        candidates.push("{entry_module.alias}.{EFFECT_BUILD_ENTRY}")
-        candidates.push(EFFECT_BUILD_ENTRY)
-    }
-    loop candidate in candidates {
-        if pkg_effect_summary_of(functions, candidate) != None { return [String]{candidate} }
-    }
-    [String]{}
-}
-
-pkg_effect_entry_reachable_keys: fn(program: EffectBudgetProgram, functions: EffectBudgetFunctions, default_entry: String) -> [String:Bool] {
-    ^pending: pkg_effect_entry_candidates(program, functions, default_entry)
+pkg_effect_entry_reachable_keys: fn(program: shared8.BudgetProgram, functions: shared8.Functions, default_entry: String) -> [String:Bool] {
+    ^pending: shared8.pkg_effect_entry_candidates(program, functions, default_entry)
     ^reachable: [String:Bool]{}
     loop pending.len() > 0 {
         key: pending.pop() ?? break
-        summary: pkg_effect_summary_of(functions, key) ?? skip
+        summary: shared8.pkg_effect_summary_of(functions, key) ?? skip
         if reachable.has_key(key) { skip }
         reachable[key] = true
         loop edge in summary.edges { pending.push(edge) }
@@ -320,11 +245,11 @@ pkg_effect_key_is_reachable: fn(key: String, reachable: [String:Bool]) -> Bool {
     reachable.has_key(parts[parts.len() - 1])
 }
 
-pkg_collect_effects_for_key: fn(key: String, reachable: [String:Bool], functions: EffectBudgetFunctions, owners: [String:String], aggregate: ^PackageEffects) {
+pkg_collect_effects_for_key: fn(key: String, reachable: [String:Bool], functions: shared8.Functions, owners: [String:String], aggregate: ^PackageEffects) {
     if !pkg_effect_key_is_reachable(key, reachable) {
         return
     }
-    if pkg_effect_summary_of(functions, key) == .Val(summary) {
+    if shared8.pkg_effect_summary_of(functions, key) == .Val(summary) {
         loop pos in summary.pass_through {
             aggregate.pass_through_positions.push("{pos}")
         }
@@ -347,26 +272,26 @@ pkg_collect_effects_for_key: fn(key: String, reachable: [String:Bool], functions
 // Append to `chain` the static path from `key` down to the deepest function
 // of `key`'s package that directly performs (or maximally may perform)
 // `effect`.
-pkg_effect_chain: fn(key: String, effect_name: String, functions: EffectBudgetFunctions, owners: [String:String], seen: ^[String:Bool], chain: ^[String]) {
+pkg_effect_chain: fn(key: String, effect_name: String, functions: shared8.Functions, owners: [String:String], seen: ^[String:Bool], chain: ^[String]) {
     if seen.has_key(key) {
         return
     }
     seen[key] = true
     chain.push(key.copy())
-    summary: pkg_effect_summary_of(functions, key) ?? return
+    summary: shared8.pkg_effect_summary_of(functions, key) ?? return
     if summary.maximal {
         return
     }
     loop direct in summary.direct {
-        if authority_covers(direct, effect_name) {
+        if authority_mod.covers(direct, effect_name) {
             return
         }
     }
     owner: owners.get(key)
-    loop callee in authority_holds(summary.edges) {
+    loop callee in authority_mod.holds2(summary.edges) {
         if owners.get(callee) != owner { skip }
         effects: pkg_effect_solved_of(functions, callee) ?? skip
-        if authority_covers_any(effects, effect_name) || pkg_effect_any_covers(effects, effect_name) {
+        if authority_mod.covers_any(effects, effect_name) || pkg_effect_any_covers(effects, effect_name) {
             pkg_effect_chain(callee, effect_name, functions, owners, ^seen, ^chain)
             return
         }
@@ -376,22 +301,22 @@ pkg_effect_chain: fn(key: String, effect_name: String, functions: EffectBudgetFu
 // Whether any candidate effect covers `effect` (`effect_covers(candidate, effect)`).
 pkg_effect_any_covers: fn(candidates: [String], effect_name: String) -> Bool {
     loop candidate in candidates {
-        if authority_covers(candidate, effect_name) { return true }
+        if authority_mod.covers(candidate, effect_name) { return true }
     }
     false
 }
 
 // The first function on a static path from `key` where a deniable Panic stop
 // enters the graph.
-pkg_panic_site: fn(key: String, functions: EffectBudgetFunctions, seen: ^[String:Bool]) -> String? {
+pkg_panic_site: fn(key: String, functions: shared8.Functions, seen: ^[String:Bool]) -> String? {
     if seen.has_key(key) { return None }
     seen[key] = true
-    summary: pkg_effect_summary_of(functions, key) ?? return None
+    summary: shared8.pkg_effect_summary_of(functions, key) ?? return None
     if summary.maximal || summary.edges.contains(EFFECT_PANIC_EDGE) { return Val(key) }
     loop direct in summary.direct {
-        if authority_root(direct) == AUTHORITY_PANIC_ROOT { return Val(key) }
+        if authority_mod.root2(direct) == authority_mod.PANIC_ROOT { return Val(key) }
     }
-    loop callee in authority_holds(summary.edges) {
+    loop callee in authority_mod.holds2(summary.edges) {
         site: pkg_panic_site(callee, functions, ^seen) ?? skip
         return Val(site)
     }
@@ -404,7 +329,7 @@ pkg_effect_summary_line: fn(entries: [PackageEffects]) -> String {
     loop entry in entries {
         loop effect_name in entry.effects { all.push(effect_name.copy()) }
     }
-    all = authority_holds(all)
+    all = authority_mod.holds2(all)
     if all.len() == 0 { return "effects: none" }
     ^dependency_count: 0
     loop entry in entries {
@@ -425,7 +350,7 @@ pkg_effect_entry_for: fn(entries: [PackageEffects], name: String) -> PackageEffe
 }
 
 // Budget rows share the authority parser; deny-only rights remain enforceable.
-pkg_effect_budget_rights: fn(names: [String]) -> [String] { authority_parse_rights(names) }
+pkg_effect_budget_rights: fn(names: [String]) -> [String] { authority_mod.parse_rights(names) }
 
 // Whole-graph enforcement: with `authority` declared, a dependency reaching
 // an effect outside its limit or inside `deny` fails with E1220, naming the
@@ -445,12 +370,12 @@ pkg_effect_budget_rights: fn(names: [String]) -> [String] { authority_parse_righ
 // that writes it, and equal keys in two packages need not name one locked
 // library, so `allow` lends a dependency none of its library grants; the
 // dependency's own grant line names its own keys.
-pkg_effect_enforce: fn(entries: [PackageEffects], manifest: PackageFacts) -> [Diagnostic] {
+pkg_effect_enforce: fn(entries: [PackageEffects], manifest: shared4.PackageFacts) -> [foundation.Diagnostic] {
     pkg_effect_enforce_against_allow(entries, manifest, manifest.authority.allow)
 }
 
-pkg_effect_enforce_against_allow: fn(entries: [PackageEffects], manifest: PackageFacts, written_allow: [String]?) -> [Diagnostic] {
-    if !manifest.effects_enabled { return [Diagnostic]{} }
+pkg_effect_enforce_against_allow: fn(entries: [PackageEffects], manifest: shared4.PackageFacts, written_allow: [String]?) -> [foundation.Diagnostic] {
+    if !manifest.effects_enabled { return [foundation.Diagnostic]{} }
     allow: if manifest.authority.allow == {
         .Val(names) -> Val(pkg_effect_budget_rights(names))
         .None -> None
@@ -462,9 +387,9 @@ pkg_effect_enforce_against_allow: fn(entries: [PackageEffects], manifest: Packag
     deny: pkg_effect_budget_rights(manifest.authority.deny ?? [String]{})
     // The root's own `allow` and `deny` rows are one record, and so is each
     // grant line, so an allow lifts a denial only inside its own record.
-    root_record: AuthorityRecord{allow: allow.copy() ?? [String]{}, deny: deny.copy()}
-    no_records: [AuthorityRecord]{}
-    ^diagnostics: [Diagnostic]{}
+    root_record: authority_mod.Record3{allow: allow.copy() ?? [String]{}, deny: deny.copy()}
+    no_records: [authority_mod.Record3]{}
+    ^diagnostics: [foundation.Diagnostic]{}
     loop package in entries {
         root: package.name == EFFECT_ROOT_PACKAGE
         granted: if root { None } else { pkg_effect_grant_for(manifest, package.name) }
@@ -476,23 +401,23 @@ pkg_effect_enforce_against_allow: fn(entries: [PackageEffects], manifest: Packag
         ^root_missing: [String]{}
         if root && limit == .Val(rights) {
             loop effect_name in package.effects {
-                if authority_is_deny_only(effect_name) { skip }
-                if authority_verdict(no_records, rights, effect_name) != AuthorityVerdict.Allowed {
+                if foundation.is_deny_only(effect_name) { skip }
+                if authority_mod.verdict(no_records, rights, effect_name) != authority_mod.Verdict.Allowed {
                     root_missing.push("{effect_name}")
                 }
             }
         }
         loop effect_name in package.effects {
-            is_panic: authority_root(effect_name) == AUTHORITY_PANIC_ROOT
-            deny_only: authority_is_deny_only(effect_name)
-            root_denied: !root && authority_record_denies(root_record, effect_name)
-            line_denied: !root && authority_record_denies(AuthorityRecord{allow: granted.copy() ?? [String]{}, deny: line_deny.copy()}, effect_name)
+            is_panic: authority_mod.root2(effect_name) == authority_mod.PANIC_ROOT
+            deny_only: foundation.is_deny_only(effect_name)
+            root_denied: !root && authority_mod.record_denies(root_record, effect_name)
+            line_denied: !root && authority_mod.record_denies(authority_mod.Record3{allow: granted.copy() ?? [String]{}, deny: line_deny.copy()}, effect_name)
             inside_deny: root_denied || line_denied
             if !deny_only && !inside_deny && granted != None {
-                if authority_verdict(no_records, granted, effect_name) == AuthorityVerdict.Allowed { skip }
+                if authority_mod.verdict(no_records, granted, effect_name) == authority_mod.Verdict.Allowed { skip }
             }
             outside_limit: if limit == {
-                .Val(rights) -> !deny_only && authority_verdict(no_records, rights, effect_name) != AuthorityVerdict.Allowed
+                .Val(rights) -> !deny_only && authority_mod.verdict(no_records, rights, effect_name) != authority_mod.Verdict.Allowed
                 .None -> false
             }
             if !outside_limit && !inside_deny { skip }
@@ -508,7 +433,7 @@ pkg_effect_enforce_against_allow: fn(entries: [PackageEffects], manifest: Packag
             if site == .Val(function) {
                 if package.effect_witnesses.get(function) == .Val(witness) {
                     diagnostic.span = Val(witness.span.copy())
-                    diagnostic = diagnostic_with_source_path(diagnostic, witness.path, 0)
+                    diagnostic = diagnostic_mod.with_source_path(diagnostic, witness.path, 0)
                 }
             }
             diagnostics.push(diagnostic)
@@ -522,7 +447,7 @@ pkg_effect_enforce_against_allow: fn(entries: [PackageEffects], manifest: Packag
 pkg_effect_without_library_grants: fn(rights: [String]) -> [String] {
     ^out: [String]{}
     loop right in rights {
-        if authority_root(right) == "FFI" && effect_scope_is_scoped(right) { skip }
+        if authority_mod.root2(right) == "FFI" && effect_scope.is_scoped(right) { skip }
         // copy: the borrowed manifest row stays the root's limit.
         out.push(right.copy())
     }
@@ -532,9 +457,9 @@ pkg_effect_without_library_grants: fn(rights: [String]) -> [String] {
 // The parsed `authority.grants` row of one dependency, if any. A line of
 // expert entries only lends expert effects (sema's E0777 check) and is no
 // limit, and neither is a line that writes no `allow`.
-pkg_effect_grant_for: fn(manifest: PackageFacts, dependency: String) -> [String]? {
+pkg_effect_grant_for: fn(manifest: shared4.PackageFacts, dependency: String) -> [String]? {
     loop grant in manifest.authority.grants {
-        if grant.package == dependency && grant.allow == .Val(allow) && !authority_expert_only(allow) {
+        if grant.package == dependency && grant.allow == .Val(allow) && !authority_mod.expert_only(allow) {
             return Val(pkg_effect_budget_rights(allow))
         }
     }
@@ -542,7 +467,7 @@ pkg_effect_grant_for: fn(manifest: PackageFacts, dependency: String) -> [String]
 }
 
 // The `deny` list of one dependency's `authority.grants` line, if any.
-pkg_effect_grant_deny: fn(manifest: PackageFacts, dependency: String) -> [String] {
+pkg_effect_grant_deny: fn(manifest: shared4.PackageFacts, dependency: String) -> [String] {
     loop grant in manifest.authority.grants {
         if grant.package == dependency { return pkg_effect_budget_rights(grant.deny) }
     }
@@ -555,7 +480,7 @@ pkg_effect_grant_deny: fn(manifest: PackageFacts, dependency: String) -> [String
 PackageEffectReach: struct {
     effect_name: String,
     chain: [String],
-    witness: EffectBudgetWitness?,
+    witness: Witness?,
 }
 
 // A dependency whose inferred effect row reaches effects the row the project
@@ -577,12 +502,12 @@ PackageEffectGain: struct {
 // `jet fetch` writes the lock. A lock that can't be read or parsed records
 // nothing either, and a `locked` check refuses it (E1205, E1214) rather than
 // read it as a lock that records no rows.
-pkg_lock_record_effect_rows: fn(project_root: String, entries: [PackageEffects], locked: Bool) -[FS, Env, Time]> [PackageEffectGain] LockError! {
-    loaded: if locked { pkg_lock_load_strict_reported(project_root)! } else { pkg_lock_load(project_root) }
+pkg_lock_record_effect_rows: fn(project_root: String, entries: [PackageEffects], locked: Bool) -[FS, Env, Time]> [PackageEffectGain] shared5.LockError! {
+    loaded: if locked { record.pkg_lock_load_strict_reported(project_root)! } else { shared5.pkg_lock_load(project_root) }
     ^lock: loaded ?? return Ok([PackageEffectGain]{})
     grants: if lock.authority == {
         .Val(authority) -> authority.grants.copy()
-        .None -> [PackageGrant]{}
+        .None -> [shared4.PackageGrant]{}
     }
     ^gains: [PackageEffectGain]{}
     ^changed: false
@@ -597,11 +522,11 @@ pkg_lock_record_effect_rows: fn(project_root: String, entries: [PackageEffects],
             // A deny-only right (`Panic`, `Mem`, `Time.Wait`) is never
             // granted, so the lock records none: a stop is refused by a
             // budget's `deny` (E1220), not recorded as a widening.
-            if authority_is_deny_only(effect_name) { skip }
-            if authority_covers_any(recorded, effect_name) { skip }
+            if foundation.is_deny_only(effect_name) { skip }
+            if authority_mod.covers_any(recorded, effect_name) { skip }
             gained.push(effect_name.copy())
             chain: entry.effect_chains.get(effect_name) ?? [String]{}
-            ^witness: EffectBudgetWitness?{None}
+            ^witness: Witness?{None}
             if chain.len() > 0 { witness = entry.effect_witnesses.get(chain[chain.len() - 1]) }
             reaches.push(PackageEffectReach{effect_name: effect_name.copy(), chain: chain, witness: witness})
         }
@@ -622,22 +547,22 @@ pkg_lock_record_effect_rows: fn(project_root: String, entries: [PackageEffects],
         loop grant in grants {
             if grant.package == package.name && grant.allow == .Val(allow) { granted = allow.copy() }
         }
-        package.effect_authority = Val(if granted.len() == 0 { EFFECT_AUTHORITY_PACKAGE } else { EFFECT_AUTHORITY_PACKAGE_GRANTS })
-        package.effects = authority_holds(row)
+        package.effect_authority = Val(if granted.len() == 0 { shared8.EFFECT_AUTHORITY_PACKAGE } else { shared8.EFFECT_AUTHORITY_PACKAGE_GRANTS })
+        package.effects = authority_mod.holds2(row)
         package.required_effects = package.effects.copy()
         package.granted_effects = granted.copy()
         package.effect_grants = granted
-        package.pass_through_positions = pkg_overlay_sorted_unique(merged_pass)
+        package.pass_through_positions = overlay_policy.pkg_overlay_sorted_unique(merged_pass)
         lock.packages[index] = package
         changed = true
     }
     if locked || !changed { return Ok(gains) }
-    pkg_lock_write_atomically(project_root, pkg_lock_write(lock).bytes()) !! return Err(
-        LockError.Reported(
-            diagnostic_from_registry(
+    shared5.pkg_lock_write_atomically(project_root, shared5.pkg_lock_write(lock).bytes()) !! return Err(
+        shared5.LockError.Reported(
+            diagnostics_mod.diagnostic_from_registry(
                 "E3502",
                 None,
-                "the dependency effect rows could not update `{pkg_lock_file_path(project_root)}`",
+                "the dependency effect rows could not update `{shared5.pkg_lock_file_path(project_root)}`",
                 "the project lock update is transactional and the filesystem rejected it: {err.message()}",
                 "make the project lock directory writable and rerun the build",
             ),
@@ -649,18 +574,18 @@ pkg_lock_record_effect_rows: fn(project_root: String, entries: [PackageEffects],
 // E3513: `--locked` refuses a dependency whose inferred effect row gained an
 // effect the project lock doesn't record for it, at the function that
 // performs it, with the call path into the dependency.
-pkg_lock_e3513: fn(dependency: String, reach: PackageEffectReach) -> Diagnostic {
-    ^diagnostic: diagnostic_from_registry(
+pkg_lock_e3513: fn(dependency: String, reach: PackageEffectReach) -> foundation.Diagnostic {
+    ^diagnostic: diagnostics_mod.diagnostic_from_registry(
         "E3513",
         None,
         "dependency `{dependency}` now reaches `{reach.effect_name}`, which `.jet/lock` doesn't record for it",
         "`--locked` requires each dependency's inferred effect row to stay within the row the project lock records",
         "review the change to `{dependency}`, then rerun without `--locked` to record its wider row",
     )
-    diagnostic = diagnostic_with_rights(diagnostic, "invocation", reach.chain, [String]{}, None)
+    diagnostic = diagnostic_mod.with_rights(diagnostic, "invocation", reach.chain, [String]{}, None)
     if reach.witness == .Val(witness) {
         diagnostic.span = Val(witness.span)
-        diagnostic = diagnostic_with_source_path(diagnostic, witness.path, 0)
+        diagnostic = diagnostic_mod.with_source_path(diagnostic, witness.path, 0)
     }
     diagnostic
 }
@@ -676,56 +601,56 @@ pkg_lock_widened_note: fn(dependency: String, reach: PackageEffectReach) -> Stri
 // `chain` is the call path into the dependency, down to the function that
 // performs the effect (`site`). A library effect names the dependency's own
 // library key, which only its grant line can name.
-pkg_e1220_path: fn(dependency: String, effect_name: String, site: String?, chain: [String]) -> Diagnostic {
-    fix: if authority_root(effect_name) == "FFI" && effect_scope_is_scoped(effect_name) { "grant `{effect_name}` to `{dependency}` in `authority.grants` (the key names `{dependency}`'s own library), or drop the dependency" } else { "add `{effect_name}` to `authority.allow`, grant it to `{dependency}` in `authority.grants`, or drop the dependency" }
-    diagnostic: diagnostic_from_registry(
+pkg_e1220_path: fn(dependency: String, effect_name: String, site: String?, chain: [String]) -> foundation.Diagnostic {
+    fix: if authority_mod.root2(effect_name) == "FFI" && effect_scope.is_scoped(effect_name) { "grant `{effect_name}` to `{dependency}` in `authority.grants` (the key names `{dependency}`'s own library), or drop the dependency" } else { "add `{effect_name}` to `authority.allow`, grant it to `{dependency}` in `authority.grants`, or drop the dependency" }
+    diagnostic: diagnostics_mod.diagnostic_from_registry(
         "E1220",
         None,
         "`{dependency}`{pkg_e1220_location(site)} uses the `{effect_name}` effect, which this package's budget doesn't allow",
         "an `authority` budget fails the build when package code or any dependency reaches an effect you didn't list — supply-chain review as a compile error",
         fix,
     )
-    diagnostic_with_rights(diagnostic, "invocation", chain, [String]{}, None)
+    diagnostic_mod.with_rights(diagnostic, "invocation", chain, [String]{}, None)
 }
 
 // E1220 under a grant line: the line is the dependency's whole limit, so an
 // effect it leaves out fails even when `allow` lists it. This is what an
 // update that widens a dependency's reach meets.
-pkg_e1220_grant: fn(dependency: String, effect_name: String, site: String?, chain: [String]) -> Diagnostic {
-    diagnostic: diagnostic_from_registry(
+pkg_e1220_grant: fn(dependency: String, effect_name: String, site: String?, chain: [String]) -> foundation.Diagnostic {
+    diagnostic: diagnostics_mod.diagnostic_from_registry(
         "E1220",
         None,
         "`{dependency}`{pkg_e1220_location(site)} uses the `{effect_name}` effect, which its `authority.grants` line doesn't grant",
         "a dependency's grant line is its whole limit, in place of `allow`, so a version that reaches further stops the build",
         "keep the version that fits its line, add `{effect_name}` to `{dependency}`'s line in `authority.grants`, or drop the dependency",
     )
-    diagnostic_with_rights(diagnostic, "invocation", chain, [String]{}, None)
+    diagnostic_mod.with_rights(diagnostic, "invocation", chain, [String]{}, None)
 }
 
 // E1220 for an effect the package's `deny` row refuses: the denial binds
 // every dependency, so neither `allow` nor a grant line lets it through.
-pkg_e1220_denied: fn(dependency: String, effect_name: String, site: String?, chain: [String]) -> Diagnostic {
-    diagnostic: diagnostic_from_registry(
+pkg_e1220_denied: fn(dependency: String, effect_name: String, site: String?, chain: [String]) -> foundation.Diagnostic {
+    diagnostic: diagnostics_mod.diagnostic_from_registry(
         "E1220",
         None,
         "`{dependency}`{pkg_e1220_location(site)} uses the `{effect_name}` effect, which this package's `authority.deny` row denies",
         "a `deny` row prohibits an effect for every dependency, transitively, and wins over `allow` and every `authority.grants` line",
         "keep a version of `{dependency}` that doesn't reach `{effect_name}`, remove `{effect_name}` from `authority.deny`, or drop the dependency",
     )
-    diagnostic_with_rights(diagnostic, "invocation", chain, [String]{}, None)
+    diagnostic_mod.with_rights(diagnostic, "invocation", chain, [String]{}, None)
 }
 
 // E1220 for an effect the dependency's own grant line denies: the line's
 // `deny` list wins over that line's `allow` and over the root's `allow`.
-pkg_e1220_line_denied: fn(dependency: String, effect_name: String, site: String?, chain: [String]) -> Diagnostic {
-    diagnostic: diagnostic_from_registry(
+pkg_e1220_line_denied: fn(dependency: String, effect_name: String, site: String?, chain: [String]) -> foundation.Diagnostic {
+    diagnostic: diagnostics_mod.diagnostic_from_registry(
         "E1220",
         None,
         "`{dependency}`{pkg_e1220_location(site)} uses the `{effect_name}` effect, which its `authority.grants` line denies",
         "a grant line's `deny` list refuses what it names for that one dependency, whatever `allow` or the line's own `allow` grants",
         "keep a version of `{dependency}` that doesn't reach `{effect_name}`, remove `{effect_name}` from `{dependency}`'s `deny` list in `authority.grants`, or drop the dependency",
     )
-    diagnostic_with_rights(diagnostic, "invocation", chain, [String]{}, None)
+    diagnostic_mod.with_rights(diagnostic, "invocation", chain, [String]{}, None)
 }
 
 pkg_e1220_location: fn(site: String?) -> String {
@@ -755,27 +680,93 @@ pkg_e0749_suggested_allow: fn(written_allow: [String]?, missing: [String], effec
 // E0749: the root package's own code reaches an effect its written `allow`
 // row leaves out. `chain` runs from the first reached function that reaches
 // it down to the one that performs it, which the report names.
-pkg_e0749_outside_allow: fn(effect_name: String, chain: [String], written_allow: [String]?, missing: [String]) -> Diagnostic {
+pkg_e0749_outside_allow: fn(effect_name: String, chain: [String], written_allow: [String]?, missing: [String]) -> foundation.Diagnostic {
     site: if chain.len() > 0 { chain[chain.len() - 1].copy() } else { "the package's code" }
     suggested: pkg_e0749_suggested_allow(written_allow, missing, effect_name)
-    diagnostic: diagnostic_from_registry(
+    diagnostic: diagnostics_mod.diagnostic_from_registry(
         "E0749",
         None,
         "`{site}` reaches the `{effect_name}` effect, which the package's `authority: {{ allow: […] }}` row doesn't list",
         "a written `allow` row is a ceiling: the package's code and every call it makes may use only the listed effects and the floor every program holds (`IO`, `Mem.Alloc`, `Exec.Args`)",
         "add `{effect_name}` to `authority.allow` — for example `authority: {{ allow: [{suggested}] }}` — or remove the call that reaches it",
     )
-    diagnostic_with_rights(diagnostic, "invocation", chain, [String]{}, None)
+    diagnostic_mod.with_rights(diagnostic, "invocation", chain, [String]{}, None)
 }
 
 // E1220 a package denial keeps the panic provenance visible
 // and offers the same exits as function-scope prohibition.
-pkg_e1220_panic: fn(dependency: String, panic_site: String, span: Span?) -> Diagnostic {
-    diagnostic_from_registry(
+pkg_e1220_panic: fn(dependency: String, panic_site: String, span: foundation.Span?) -> foundation.Diagnostic {
+    diagnostics_mod.diagnostic_from_registry(
         "E1220",
         span,
         "`{dependency}` uses the `Panic` effect at `{panic_site}`, which this package's budget doesn't allow",
         "the package denies stops from `{panic_site}`; a dependency that can stop cannot cross this budget boundary",
         "return a fallible result for expected failure, or add facts or a `#Requires`/refinement proof for a programmer-error stop; `Panic` is deny-only and cannot be allowed or granted",
     )
+}
+
+shared4: module {}
+
+shared5: module {}
+
+shared8: module {
+// Sema's summary and solved effects of each program function by its key
+// (`{alias}.{key}`): a key's id in `keys` binds its row in `rows`, which
+// indexes `summaries` and `solved`.
+Functions: struct {
+    keys: names_mod.NameTable{names_mod.name_column_table()},
+    rows: [Int]{names_mod.name_column()},
+    summaries: [PackageEffectSummary]{[PackageEffectSummary]{}},
+    solved: [[String]]{[[String]]{}},
+}
+
+pkg_effect_summary_of: fn(functions: Functions, key: String) -> PackageEffectSummary? {
+    row: names_mod.name_column_get(functions.keys, functions.rows, key) ?? return None
+    Val(functions.summaries[row].copy())
+}
+
+// The checked program as the budget reads it.
+BudgetProgram: struct {
+    entry: Int,
+    modules: [Module],
+    // Each dependency's name and, at its position in `dep_roots`, its source
+    // root (`deps:` and hangar-realized `use`).
+    dep_names: [String],
+    dep_roots: [String],
+    selected_output: Output?,
+}
+
+// The semantic roots the driver can select: a selected runnable output, else
+// the canonical `run` wrapper, else (for `run` only) the compiler-host
+// `build` entry so its pre-runtime budget is not silently dropped. The
+// qualified spelling wins over the short one.
+pkg_effect_entry_candidates: fn(program: BudgetProgram, functions: Functions, default_entry: String) -> [String] {
+    if program.selected_output == {
+        .Val(output) -> {
+            if output.module_index >= 0 && output.module_index < program.modules.len() {
+                alias: program.modules[output.module_index].alias
+                candidate_values: [String]{"{alias}.{output.semantic_name}", output.semantic_name.copy()}
+                loop candidate in candidate_values {
+                    if pkg_effect_summary_of(functions, candidate) != None { return [String]{candidate} }
+                }
+                return [String]{}
+            }
+        }
+        .None -> {}
+    }
+    if program.entry < 0 || program.entry >= program.modules.len() {
+        if pkg_effect_summary_of(functions, default_entry) != None { return [String]{default_entry} }
+        return [String]{}
+    }
+    entry_module: program.modules[program.entry]
+    ^candidates: [String]{"{entry_module.alias}.{default_entry}", default_entry}
+    if default_entry == "run" && entry_module.has_build_entry {
+        candidates.push("{entry_module.alias}.{EFFECT_BUILD_ENTRY}")
+        candidates.push(EFFECT_BUILD_ENTRY)
+    }
+    loop candidate in candidates {
+        if pkg_effect_summary_of(functions, candidate) != None { return [String]{candidate} }
+    }
+    [String]{}
+}
 }

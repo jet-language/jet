@@ -1,3 +1,16 @@
+use {
+    alloc
+    deadline_mod: deadline
+    host_files
+    host_net_carriers
+    host_sockets
+    net_unix
+    scheduler
+    text
+    trap
+    world
+}
+
 // Preserve blocking Unix connect in a detached worker. The caller's
 // deadline/cancellation never interrupts or joins that worker; if abandoned,
 // its last job reference closes the completed native fd. Job64: atomic
@@ -10,120 +23,122 @@ NET_UNIX_JOB_STATUS: I64{48}
 NET_UNIX_JOB_PARK: I64{56}
 
 rt_net_unix_connect_worker_address: fn() -> I64 {
-    loop { jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
-net_unix_connect_job_drop: fn(job: I64) {
-    if (sync_add(job, I64{-1}) != I64{1}) {
+job_drop: fn(job: I64) {
+    if (shared3.sync_add(job, I64{-1}) != I64{1}) {
         return
     }
-    jet_rt_string_drop(wrapping(job + NET_UNIX_JOB_PATH))
-    jet_fd_drop_raw(net_word(job, NET_UNIX_JOB_FD))
-    sync_park_drop(net_word(job, NET_UNIX_JOB_PARK))
-    jet_rt_free(job, NET_UNIX_JOB_BYTES, I64{8})
+    text.jet_rt_string_drop(wrapping(job + NET_UNIX_JOB_PATH))
+    host_files.jet_fd_drop_raw(shared3.net_word(job, NET_UNIX_JOB_FD))
+    shared3.park_drop(shared3.net_word(job, NET_UNIX_JOB_PARK))
+    alloc.jet_rt_free(job, NET_UNIX_JOB_BYTES, I64{8})
 }
 
 #Export(c) jet_rt_net_unix_connect_worker: fn(job: I64) -> I64 {
     path: wrapping(job + NET_UNIX_JOB_PATH)
-    ^status: net_unix_path_status(path)
+    ^status: shared3.net_unix_path_status(path)
     ^state: I64{0}
     // A pathname too long for sockaddr_un is tried through its directory
     // (net_socket_unix_call); the call reports when no alias fits.
-    if (status == HOST_UNIX_PATH_TOO_LONG) { status = I64{0} }
+    if (status == shared3.HOST_UNIX_PATH_TOO_LONG) { status = I64{0} }
     if (status == I64{0}) {
         // CLOEXEC without NONBLOCK: this detached worker alone may block.
-        descriptor: host_sys_socket(I64{1}, I64{524289}, I64{0})
+        descriptor: shared3.host_sys_socket(I64{1}, I64{524289}, I64{0})
         if (descriptor < I64{0}) { status = descriptor } else {
-            state = jet_fd_adopt_unbuffered_raw(descriptor, I64{0})
-            scratch: jet_rt_alloc(I64{32}, I64{8})
-            called: jet_socket_unix_connect_raw(state, path, scratch)
-            if (called == HOST_UNIX_PATH_TOO_LONG) { status = called } else if (called < I64{0}) {
-                status = -net_word(scratch, I64{8})
+            state = host_files.jet_fd_adopt_unbuffered_raw(descriptor, I64{0})
+            scratch: alloc.jet_rt_alloc(I64{32}, I64{8})
+            called: host_sockets.jet_socket_unix_connect_raw(state, path, scratch)
+            if (called == shared3.HOST_UNIX_PATH_TOO_LONG) { status = called } else if (called < I64{0}) {
+                status = -shared3.net_word(scratch, I64{8})
             } else {
                 // std switches to nonblocking only after successful connect.
-                status = host_sys_fcntl(descriptor, I64{4}, I64{2048})
+                status = shared3.host_sys_fcntl(descriptor, I64{4}, I64{2048})
             }
-            jet_rt_free(scratch, I64{32}, I64{8})
+            alloc.jet_rt_free(scratch, I64{32}, I64{8})
             if (status < I64{0}) {
-                jet_fd_drop_raw(state)
+                host_files.jet_fd_drop_raw(state)
                 state = I64{0}
             }
         }
     }
-    net_put(job, NET_UNIX_JOB_FD, state)
-    net_put(job, NET_UNIX_JOB_STATUS, status)
-    sync_store(wrapping(job + I64{8}), I64{1})
-    sync_park_wake(net_word(job, NET_UNIX_JOB_PARK))
-    net_unix_connect_job_drop(job)
+    shared3.net_put(job, NET_UNIX_JOB_FD, state)
+    shared3.net_put(job, NET_UNIX_JOB_STATUS, status)
+    shared3.sync_store(wrapping(job + I64{8}), I64{1})
+    shared3.park_wake(shared3.net_word(job, NET_UNIX_JOB_PARK))
+    job_drop(job)
     I64{0}
 }
 
 // jet_net_unix_connect: the worker result is polled each 5ms park; an ambient or
 // explicit deadline/cancellation stops the wait, never the worker.
-net_unix_connect_run: fn(path: I64, output: I64, error: I64) -> I64 {
-    operation: rt_static_text("unix connect")
-    began: perf_samples_io_start()
-    job: jet_rt_alloc(NET_UNIX_JOB_BYTES, I64{8})
-    thread_zero(job, NET_UNIX_JOB_BYTES)
-    net_put(job, I64{0}, I64{2})
-    jet_rt_string_clone_into(wrapping(job + NET_UNIX_JOB_PATH), path)
-    net_put(job, NET_UNIX_JOB_PARK, sync_park_new())
-    worker: thread_spawn(rt_net_unix_connect_worker_address(), job)
+connect_run: fn(path: I64, output: I64, error: I64) -> I64 {
+    operation: shared3.rt_static_text("unix connect")
+    began: shared3.io_start()
+    job: alloc.jet_rt_alloc(NET_UNIX_JOB_BYTES, I64{8})
+    shared3.zero3(job, NET_UNIX_JOB_BYTES)
+    shared3.net_put(job, I64{0}, I64{2})
+    text.jet_rt_string_clone_into(wrapping(job + NET_UNIX_JOB_PATH), path)
+    shared3.net_put(job, NET_UNIX_JOB_PARK, shared3.park_new())
+    worker: shared3.spawn2(rt_net_unix_connect_worker_address(), job)
     ^result: I64{0}
     if (worker < I64{0}) {
-        ^_: net_route_errno(operation, path, -worker, error)
-        net_unix_connect_job_drop(job)
+        ^_: shared3.net_route_errno(operation, path, -worker, error)
+        job_drop(job)
     } else {
-        ^_: thread_detach(worker)
-        wait_kind: host_net_wait_kind()
+        ^_: shared3.detach2(worker)
+        wait_kind: shared3.host_net_wait_kind()
         loop {
             // The seed receives a completed result before entering a wait:
             // neither a zero deadline nor cancellation replaces ready success.
-            if (sync_load(wrapping(job + I64{8})) != I64{0}) {
-                status: net_word(job, NET_UNIX_JOB_STATUS)
+            if (shared3.sync_load(wrapping(job + I64{8})) != I64{0}) {
+                status: shared3.net_word(job, NET_UNIX_JOB_STATUS)
                 if (status == I64{0}) {
                     // Under `jet perf run` the connect is recorded
                     // (PerfSamples.jet PERF_SAMPLES_IO_CONNECT).
-                    perf_samples_io_peer(began, PERF_SAMPLES_IO_CONNECT, I64{0}, net_word(job, NET_UNIX_JOB_FD))
-                    net_put(output, I64{0}, jet_socket_stream_from_fd_raw(net_word(job, NET_UNIX_JOB_FD)))
-                    net_put(job, NET_UNIX_JOB_FD, I64{0})
+                    shared3.io_peer(began, shared3.IO_CONNECT, I64{0}, shared3.net_word(job, NET_UNIX_JOB_FD))
+                    shared3.net_put(output, I64{0}, host_net_carriers.jet_socket_stream_from_fd_raw(shared3.net_word(job, NET_UNIX_JOB_FD)))
+                    shared3.net_put(job, NET_UNIX_JOB_FD, I64{0})
                     result = I64{1}
-                } else if (status == HOST_UNIX_PATH_NUL || status == HOST_UNIX_PATH_TOO_LONG) {
-                    ^_: net_unix_path_refused(status, operation, path, error)
-                } else { ^_: net_route_errno(operation, path, -status, error) }
+                } else if (status == shared3.HOST_UNIX_PATH_NUL || status == shared3.HOST_UNIX_PATH_TOO_LONG) {
+                    ^_: net_unix.path_refused(status, operation, path, error)
+                } else { ^_: shared3.net_route_errno(operation, path, -status, error) }
                 break
             }
-            if (scheduler_yield(wait_kind, net_word(job, NET_UNIX_JOB_PARK), I64{5000000}) != I64{0}) {
-                ^_: net_route_wait_stop(operation, error)
+            if (shared3.yield2(wait_kind, shared3.net_word(job, NET_UNIX_JOB_PARK), I64{5000000}) != I64{0}) {
+                ^_: shared3.net_route_wait_stop(operation, error)
                 break
             }
         }
-        jet_rt_string_drop(wait_kind)
+        text.jet_rt_string_drop(wait_kind)
     }
-    net_unix_connect_job_drop(job)
+    job_drop(job)
     result
 }
 
 #Export(c) jet_net_unix_connect: fn(path: I64, output: I64, error: I64) -> I64 {
-    jet_rt_world_reject_uncontrolled(I64{1})
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    net_unix_connect_run(path, output, error)
+    world.jet_rt_world_reject_uncontrolled(I64{1})
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    connect_run(path, output, error)
 }
 
 #Export(c) jet_net_unix_connect_deadline: fn(path: I64, deadline: I64, output: I64, error: I64) -> I64 {
-    operation: rt_static_text("unix connect")
+    operation: shared3.rt_static_text("unix connect")
     // The binding lends its Int nanoseconds as their exact-Int carrier, read
     // saturated (Int.jet int_saturated).
-    milliseconds: int_saturated(deadline) / I64{1000000}
+    milliseconds: shared3.saturated(deadline) / I64{1000000}
     if (milliseconds < I64{0}) {
-        return net_route_fail(NET_ERROR_INVALID_INPUT, operation, I64{0}, rt_static_text("network timeout must be non-negative"), I64{0}, error)
+        return shared3.net_route_fail(NET_ERROR_INVALID_INPUT, operation, I64{0}, shared3.rt_static_text("network timeout must be non-negative"), I64{0}, error)
     }
-    jet_rt_world_reject_uncontrolled(I64{1})
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    save: jet_rt_alloc(I64{16}, I64{8})
-    net_route_deadline_push(milliseconds, save)
-    result: net_unix_connect_run(path, output, error)
-    jet_ctx_pop_deadline(save)
-    jet_rt_free(save, I64{16}, I64{8})
+    world.jet_rt_world_reject_uncontrolled(I64{1})
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    save: alloc.jet_rt_alloc(I64{16}, I64{8})
+    shared3.net_route_deadline_push(milliseconds, save)
+    result: connect_run(path, output, error)
+    deadline_mod.jet_ctx_pop_deadline(save)
+    alloc.jet_rt_free(save, I64{16}, I64{8})
     result
 }
+
+shared3: module {}

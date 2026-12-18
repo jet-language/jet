@@ -7,40 +7,20 @@
 // `.jet/test/<profile>/<suite>.rows`.
 use {
     crypto: core.crypto
-    jet_testkit.[kit_exec_select_runs]
+    exec: jet_testkit.exec
     files: core.files
     json: core.encoding.json
     logictest: core.db.logictest
     process: core.process
     sys: core.sys
     time: core.time
-    jet_environment_names.[
-        ENV_JETPACK_BIN,
-        ENV_JETPACK_TEST_REPO_ROOT,
-        ENV_JET_BIN,
-        ENV_JET_COMPILER_IDENTITY,
-        ENV_JET_LAUNCH_HANDOFF,
-        ENV_JET_PROJECT_ROOT,
-        ENV_JET_SCRATCH_ROOT,
-        ENV_JET_TEST_SUITE_MEMORY,
-        ENV_JET_TOOLCHAIN_ROOT,
-        ENV_PREFIX_JETPACK_BOOTSTRAP,
-    ]
-    jet_testkit.[
-        KitHistory,
-        KitPoolRun,
-        kit_claim_jobs,
-        kit_exec_available_memory,
-        kit_execute_budget,
-        kit_history_key,
-        kit_history_load,
-        kit_pool_run,
-        kit_pool_save,
-        kit_golden_discover,
-        kit_schedule_claims,
-        kit_state_dir,
-    ]
-    jet_testkit.[KIT_EXIT_ICE]
+    environment_names: jet_environment_names
+    kit: jet_testkit.kit
+    exit_codes: jet_testkit.exit_codes
+}
+use {
+    golden: jet_testkit.golden
+    testkit: jet_testkit.common
 }
 
 // The runs a `packages` or `core` run makes at once (pool_runs): a quarter of
@@ -69,7 +49,7 @@ COVERAGE_TREES: [String]{"Compiler", "Jetpack", "Tests"}
 // and agent-workload sources, UI and CLI diagnostic snapshots, goldens,
 // conformance witnesses, fuzz corpora): a #Test there is input text, not a
 // test some package owes a run.
-TEST_INPUT_TREES: [String]{"Tests/AgentWorkloads", "Tests/Cases", "Tests/CLI", "Tests/Conformance", "Tests/Fuzz", "Tests/Run", "Tests/UI", "Tests/UILint"}
+INPUT_TREES: [String]{"Tests/AgentWorkloads", "Tests/Cases", "Tests/CLI", "Tests/Conformance", "Tests/Fuzz", "Tests/Run", "Tests/UI", "Tests/UILint"}
 
 // The packages the compiler assembles from their sources instead of building
 // them as packages, so they have no standalone `jet test`: the bootstrap chain
@@ -127,12 +107,12 @@ SuiteSetup: struct {
 
 suite_setup: fn(rows: TestRows) -> SuiteSetup? {
     jet: sys.get("JET") ?? ""
-    root: sys.get(ENV_JET_PROJECT_ROOT) ?? ""
+    root: sys.get(environment_names.ENV_JET_PROJECT_ROOT) ?? ""
     if jet == "" || root == "" {
         rows.fail("setup", "JET or JET_PROJECT_ROOT is unset: run the suite through `jet test Compiler --profile <profile>`")
         return None
     }
-    identity: sys.get(ENV_JET_COMPILER_IDENTITY) ?? ""
+    identity: sys.get(environment_names.ENV_JET_COMPILER_IDENTITY) ?? ""
     version: identity.split("#").to_list()[0].copy()
     if !version.contains("@") {
         rows.fail("setup", "JET_COMPILER_IDENTITY `{identity}` names no `name@version`: set the jet under test's identity")
@@ -148,14 +128,14 @@ suite_setup: fn(rows: TestRows) -> SuiteSetup? {
 // A child jet in the checkout, without the profile run's own settings, so a
 // child `jet test` runs its own tests and writes its own evidence.
 jet_command: fn(setup: SuiteSetup, jet: String, args: [String]) -> ProcessSpec {
-    jet_child(setup, jet, args).env(ENV_JET_TOOLCHAIN_ROOT, setup.checkout)
+    jet_child(setup, jet, args).env(environment_names.ENV_JET_TOOLCHAIN_ROOT, setup.checkout)
 }
 
 // A child jet on the engine unit in `project`: it reads the toolchain tree
 // Assemble.jet staged beside the project, so it runs without
 // JET_TOOLCHAIN_ROOT.
 jetpack_unit_command: fn(setup: SuiteSetup, args: [String], project: String) -> ProcessSpec {
-    jet_child(setup, setup.jet, args).cwd(project).env_remove(ENV_JET_TOOLCHAIN_ROOT)
+    jet_child(setup, setup.jet, args).cwd(project).env_remove(environment_names.ENV_JET_TOOLCHAIN_ROOT)
 }
 
 // The child jet of both: the profile run's own settings removed, and the
@@ -164,10 +144,10 @@ jetpack_unit_command: fn(setup: SuiteSetup, args: [String], project: String) -> 
 jet_child: fn(setup: SuiteSetup, jet: String, args: [String]) -> ProcessSpec {
     ^argv: [String]{jet}
     loop arg in args { argv.push(arg.copy()) }
-    ^spec: process.cmd(argv).cwd(setup.checkout).env(ENV_JETPACK_TEST_REPO_ROOT, setup.checkout)
+    ^spec: process.cmd(argv).cwd(setup.checkout).env(environment_names.ENV_JETPACK_TEST_REPO_ROOT, setup.checkout)
     names: sys.vars() !! [String]{}
     loop name in names {
-        if name.starts_with("JET_TEST_") || name.starts_with("JET_NATIVE_TEST_") || name == ENV_JET_LAUNCH_HANDOFF {
+        if name.starts_with("JET_TEST_") || name.starts_with("JET_NATIVE_TEST_") || name == environment_names.ENV_JET_LAUNCH_HANDOFF {
             spec = spec.env_remove(name)
         }
     }
@@ -235,13 +215,13 @@ package_tree_rows: fn(rows: TestRows, only: String) {
             rows.skip(package, "assembled by the compiler from its sources, not built as a package")
         }
     }
-    ^sources: [TestSource]{}
+    ^sources: [Source]{}
     ^listing: ""
-    if test_sources(setup) == {
+    if sources2(setup) == {
         .Ok(found) -> { sources = found }
         .Err(error) -> { listing = error.message.copy() }  // copy: the result is dropped
     }
-    held: test_names_by_run(setup, sources)
+    held: names_by_run(setup, sources)
     // A script (a `#!` file) is no package's source: `jet test <script>` runs
     // its #Tests, a run of its own beside the packages.
     ^candidates: packages.copy()
@@ -271,7 +251,7 @@ package_tree_rows: fn(rows: TestRows, only: String) {
             args.push("--filter")
             args.push(filter)
         }
-        specs.push(jet_command(setup, setup.jet, args).env(ENV_JET_BIN, setup.jet))
+        specs.push(jet_command(setup, setup.jet, args).env(environment_names.ENV_JET_BIN, setup.jet))
         paths.push(run)
     }
     results: pool_runs(setup, "compiler-packages", paths, specs) !! {
@@ -319,15 +299,15 @@ package_tree_rows: fn(rows: TestRows, only: String) {
         rows.fail(COVERAGE_ROW, listing)
         return
     }
-    test_coverage_rows(rows, setup, members, sources, TestRuns{ran: ran, broke: broke, unit: unit})
+    coverage_rows(rows, setup, members, sources, Runs{ran: ran, broke: broke, unit: unit})
 }
 
 // The #Test names of each run's sources: a script's are its own, any other
 // source's its owner's (test_owner).
-test_names_by_run: fn(setup: SuiteSetup, sources: [TestSource]) -> [String:[String]] {
+names_by_run: fn(setup: SuiteSetup, sources: [Source]) -> [String:[String]] {
     ^held: [String:[String]]{}
     loop source in sources {
-        run: if source.script { source.path.copy() } else { test_owner(setup.checkout, source.path) }
+        run: if source.script { source.path.copy() } else { owner2(setup.checkout, source.path) }
         if run == "" { skip }
         ^names: held.get(run) ?? [String]{}
         loop name in source.names { names.push(name.copy()) }
@@ -360,7 +340,7 @@ run_filter: fn(rows: TestRows, run: String, names: [String]) -> String? {
 // source: always without a filter. It holds before anything is assembled;
 // the unit's map then names the exact claims (jetpack_prepare,
 // jetpack_engine_rows).
-engine_selected: fn(rows: TestRows, sources: [TestSource]) -> Bool {
+engine_selected: fn(rows: TestRows, sources: [Source]) -> Bool {
     if rows.filter == "" { return true }
     sections: JETPACK_ENGINE_SECTIONS.split(",").to_list()
     loop source in sources {
@@ -387,18 +367,18 @@ ENGINE_BUILD_RUN: "Jetpack hosted engine build"
 // the kit's state history keeps (kit_schedule_claims, kit_pool_save); a run
 // never measured claims PACKAGE_MEMORY. Without a state directory every run is
 // unmeasured.
-pool_runs: fn(setup: SuiteSetup, suite: String, paths: [String], specs: [ProcessSpec]) -> [KitPoolRun] Err! {
-    state: kit_state_dir(setup.checkout) !! ""
+pool_runs: fn(setup: SuiteSetup, suite: String, paths: [String], specs: [ProcessSpec]) -> [kit.PoolRun] Err! {
+    state: kit.state_dir(setup.checkout) !! ""
     dir: if state == "" { "" } else { files.join(state, "history") }
-    history: if dir == "" { [String:KitHistory]{} } else { kit_history_load(dir, [suite]) }
+    history: if dir == "" { [String:kit.History]{} } else { kit.history_load(dir, [suite]) }
     ^keys: [String]{}
-    loop path in paths { keys.push(kit_history_key(suite, path)) }
-    available: kit_exec_available_memory()
+    loop path in paths { keys.push(kit.history_key(suite, path)) }
+    available: testkit.kit_exec_available_memory()
     requested: suite_memory_request()
-    jobs: kit_claim_jobs(0, PACKAGE_MEMORY, sys.cpu_count(), PACKAGE_JOBS, PACKAGE_JOBS_MAX, specs.len())
-    schedule: kit_schedule_claims(keys, history, PACKAGE_MEMORY, jobs, kit_execute_budget(requested, available), available)
-    runs: kit_pool_run(specs, schedule)!
-    if dir != "" { kit_pool_save(dir, suite, paths, history, runs) }
+    jobs: kit.claim_jobs(0, PACKAGE_MEMORY, sys.cpu_count(), PACKAGE_JOBS, PACKAGE_JOBS_MAX, specs.len())
+    schedule: kit.schedule_claims(keys, history, PACKAGE_MEMORY, jobs, kit.execute_budget(requested, available), available)
+    runs: kit.pool_run(specs, schedule)!
+    if dir != "" { kit.pool_save(dir, suite, paths, history, runs) }
     runs
 }
 
@@ -422,7 +402,7 @@ JetpackPrep: struct {
 // needs no engine.
 jetpack_prepare: fn(rows: TestRows, setup: SuiteSetup) -> JetpackPrep {
     scratch: files.join(setup.checkout, JETPACK_ENGINE_SCRATCH)
-    ^prep: JetpackPrep{assembled: "", map: JetpackMap{claims: [JetpackClaim]{}, files: [String]{}}, engine: sys.get(ENV_JETPACK_BIN) ?? "", build: None, error: ""}
+    ^prep: JetpackPrep{assembled: "", map: JetpackMap{claims: [JetpackClaim]{}, files: [String]{}}, engine: sys.get(environment_names.ENV_JETPACK_BIN) ?? "", build: None, error: ""}
     assembled: jetpack_assemble(setup, scratch, "aot") !! {
         prep.error = err.message.copy()
         return prep
@@ -472,7 +452,7 @@ jetpack_engine_rows: fn(rows: TestRows, setup: SuiteSetup, prep: JetpackPrep, bu
         args.push("--filter")
         args.push(rows.filter.copy())
     }
-    receipt: jetpack_unit_command(setup, args, files.join(prep.assembled, "project")).env(ENV_JET_BIN, setup.jet).env(ENV_JETPACK_BIN, prep.engine).run() !! {
+    receipt: jetpack_unit_command(setup, args, files.join(prep.assembled, "project")).env(environment_names.ENV_JET_BIN, setup.jet).env(environment_names.ENV_JETPACK_BIN, prep.engine).run() !! {
         rows.fail(unit, "couldn't run `jet test` on the engine unit: {err:Debug}")
         return none
     }
@@ -527,8 +507,8 @@ jetpack_claim_id: fn(claim: JetpackClaim) -> String { "Jetpack/{claim.section}: 
 // (JET_BIN) runs the assembler and its Jet tool.
 jetpack_assemble: fn(setup: SuiteSetup, scratch: String, mode: String) -> String Err! {
     script: files.join(setup.checkout, "Jetpack/Bootstrap/Assemble.jet")
-    bootstrap: ENV_PREFIX_JETPACK_BOOTSTRAP
-    ran: jet_command(setup, setup.jet, [String]{script.copy(), mode}).env(ENV_JET_BIN, setup.jet).env("{bootstrap}SCRATCH", scratch).env("{bootstrap}TEST_AREAS", JETPACK_ENGINE_SECTIONS).env_remove("{bootstrap}SOURCE_ROOT").env_remove("{bootstrap}AREAS").env_remove("{bootstrap}OWN_AREA").run() !! return Err("couldn't run `{setup.jet} {script} {mode}`: {err:Debug}")
+    bootstrap: environment_names.ENV_PREFIX_JETPACK_BOOTSTRAP
+    ran: jet_command(setup, setup.jet, [String]{script.copy(), mode}).env(environment_names.ENV_JET_BIN, setup.jet).env("{bootstrap}SCRATCH", scratch).env("{bootstrap}TEST_AREAS", JETPACK_ENGINE_SECTIONS).env_remove("{bootstrap}SOURCE_ROOT").env_remove("{bootstrap}AREAS").env_remove("{bootstrap}OWN_AREA").run() !! return Err("couldn't run `{setup.jet} {script} {mode}`: {err:Debug}")
     if !ran.success {
         return Err("`Assemble.jet {mode}` exited {ran.code}: {failure_line(ran.errors)}")
     }
@@ -607,14 +587,14 @@ package_dirs: fn(checkout: String, relative: String, members: [String], found: ^
     }
     listed: files.list_dir(directory) !! return Err("couldn't list `{relative}`: {err:Debug}")
     loop entry in listed {
-        if !entry.is_dir || test_data_dir(entry.name) { skip }
+        if !entry.is_dir || data_dir(entry.name) { skip }
         package_dirs(checkout, "{relative}/{entry.name}", members, ^found) !! return Err(err.message.copy())
     }
 }
 
 // A directory no package search enters: hidden, or fixtures, which are test
 // data and not packages under test.
-test_data_dir: fn(name: String) -> Bool {
+data_dir: fn(name: String) -> Bool {
     name.starts_with(".") || name.ends_with(".fixture") || name == "fixtures" || name == "Fixtures"
 }
 
@@ -662,7 +642,7 @@ COVERAGE_ROW: "#Test coverage"
 // A .jet file under COVERAGE_TREES that declares #Tests: its path
 // from the checkout, their names, and whether it is a script (a `#!` file),
 // whose #Tests only `jet test <script>` runs.
-TestSource: struct {
+Source: struct {
     path: String,
     names: [String],
     script: Bool,
@@ -671,18 +651,18 @@ TestSource: struct {
 // Every TestSource outside test data and TEST_INPUT_TREES. The trees are
 // walked, not asked of git: batches and releases run from an export with no
 // repository.
-test_sources: fn(setup: SuiteSetup) -> [TestSource] Err! {
+sources2: fn(setup: SuiteSetup) -> [Source] Err! {
     ^paths: [String]{}
     loop tree in COVERAGE_TREES {
         jet_sources(setup.checkout, tree, ^paths) !! return Err(err.message.copy())
     }
     paths.sort()
-    ^sources: [TestSource]{}
+    ^sources: [Source]{}
     loop path in paths {
         text: files.read(files.join(setup.checkout, path)) !! return Err("couldn't read `{path}`: {err:Debug}")
-        names: test_names(text)
+        names: names2(text)
         if names.len() > 0 {
-            sources.push(TestSource{path: path.copy(), names: names, script: text.starts_with("#!")})
+            sources.push(Source{path: path.copy(), names: names, script: text.starts_with("#!")})
         }
     }
     Ok(sources)
@@ -694,7 +674,7 @@ jet_sources: fn(checkout: String, relative: String, found: ^[String]) Err! {
     listed: files.list_dir(files.join(checkout, relative)) !! return Err("couldn't list `{relative}`: {err:Debug}")
     loop entry in listed {
         path: "{relative}/{entry.name}"
-        if entry.is_dir && !test_data_dir(entry.name) && !TEST_INPUT_TREES.contains(path) {
+        if entry.is_dir && !data_dir(entry.name) && !INPUT_TREES.contains(path) {
             jet_sources(checkout, path, ^found) !! return Err(err.message.copy())
         }
         if !entry.is_dir && entry.name.ends_with(".jet") { found.push(path) }
@@ -703,7 +683,7 @@ jet_sources: fn(checkout: String, relative: String, found: ^[String]) Err! {
 
 // What the packages suite ran: the names each run (a package or a script)
 // reported, the runs whose own row failed, and the engine unit.
-TestRuns: struct {
+Runs: struct {
     ran: [String:[String]],
     broke: [String],
     unit: JetpackUnit,
@@ -718,10 +698,10 @@ TestRuns: struct {
 // for the Jetpack sources no package owns. Every #Test no run reports is
 // named in the failing row: a package no
 // gate should run is deleted, not left unrun.
-test_coverage_rows: fn(rows: TestRows, setup: SuiteSetup, members: [String], sources: [TestSource], runs: TestRuns) {
+coverage_rows: fn(rows: TestRows, setup: SuiteSetup, members: [String], sources: [Source], runs: Runs) {
     ^problems: [String]{}
     loop source in sources {
-        owner: if source.script { source.path.copy() } else { test_owner(setup.checkout, source.path) }
+        owner: if source.script { source.path.copy() } else { owner2(setup.checkout, source.path) }
         if members.contains(owner) || runs.broke.contains(owner) { skip }
         in_unit: runs.unit.files.contains(source.path)
         ^reported: [String]{}
@@ -758,7 +738,7 @@ test_coverage_rows: fn(rows: TestRows, setup: SuiteSetup, members: [String], sou
 }
 
 // The nearest directory above a checkout path with a package.jet, else "".
-test_owner: fn(checkout: String, path: String) -> String {
+owner2: fn(checkout: String, path: String) -> String {
     ^directory: files.dirname(path)
     loop {
         if directory == "" || directory == "." || directory == "/" { return "" }
@@ -770,7 +750,7 @@ test_owner: fn(checkout: String, path: String) -> String {
 }
 
 // The names of the `#Test("<name>")` declarations in a source text.
-test_names: fn(text: String) -> [String] {
+names2: fn(text: String) -> [String] {
     ^names: [String]{}
     loop line in text.split("\n") {
         declaration: line.trim()
@@ -808,7 +788,7 @@ core_rows: fn(rows: TestRows) {
             rows.fail(path, "couldn't read `{path}`: {err:Debug}")
             skip
         }
-        declared: test_names(text)
+        declared: names2(text)
         if declared.len() == 0 { skip }
         tested.push(path.copy())
         names.push(declared)
@@ -825,7 +805,7 @@ core_rows: fn(rows: TestRows) {
             at.push({file: index, level: level})
         }
     }
-    runs: kit_exec_select_runs(ids, held, rows.filter)
+    runs: exec.kit_exec_select_runs(ids, held, rows.filter)
     ^specs: [ProcessSpec]{}
     ^run_ids: [String]{}
     loop run in runs {
@@ -888,7 +868,7 @@ inline_census_rows: fn(rows: TestRows) {
         rows.fail("inline census", "couldn't create a scratch directory: {err:Debug}")
         return
     }
-    discovered: kit_golden_discover(setup.checkout, [String]{CENSUS_EXAMPLES})
+    discovered: golden.kit_golden_discover(setup.checkout, [String]{CENSUS_EXAMPLES})
     ^examples: [Int]{}
     loop (index, entry) in discovered {
         if entry.path.ends_with(".jet") { examples.push(index) }
@@ -905,7 +885,7 @@ inline_census_rows: fn(rows: TestRows) {
             rows.fail(path, "couldn't read `{path}`: {err:Debug}")
             skip
         }
-        if test_names(text).len() > 0 { core.push(index) }
+        if names2(text).len() > 0 { core.push(index) }
     }
     // The compiler's build needs the stack the bootstrap chain gives it.
     current: sys.stack_limit() !! {
@@ -1019,7 +999,7 @@ FUZZ_RUNS: "differential"
 
 FUZZ_MANIFEST: "manifest.tsv"
 
-FUZZ_INTERNAL_EXIT: KIT_EXIT_ICE
+FUZZ_INTERNAL_EXIT: exit_codes.KIT_EXIT_ICE
 
 FUZZ_TIMEOUT_MS: 120000
 
@@ -1198,15 +1178,15 @@ fuzz_pins: fn(directory: String) -> [String:String] {
 // a FUZZ_MEMORY claim each.
 fuzz_jobs: fn(count: Int) -> Int {
     requested: suite_memory_request()
-    kit_claim_jobs(kit_execute_budget(requested, kit_exec_available_memory()), FUZZ_MEMORY, sys.cpu_count(), PACKAGE_JOBS, PACKAGE_JOBS_MAX, count)
+    kit.claim_jobs(kit.execute_budget(requested, testkit.kit_exec_available_memory()), FUZZ_MEMORY, sys.cpu_count(), PACKAGE_JOBS, PACKAGE_JOBS_MAX, count)
 }
 
 // The memory budget in bytes `jet test` hands the suite in
 // JET_TEST_SUITE_MEMORY; 0 (size from the machine) when it is unset.
 suite_memory_request: fn() -> Int {
-    text: sys.get(ENV_JET_TEST_SUITE_MEMORY) ?? return 0
+    text: sys.get(environment_names.ENV_JET_TEST_SUITE_MEMORY) ?? return 0
     if text == "" { return 0 }
-    Int.parse(text) !! panic("suite_memory_request: jet test sets {ENV_JET_TEST_SUITE_MEMORY} to whole bytes, not `{text}`")
+    Int.parse(text) !! panic("suite_memory_request: jet test sets {environment_names.ENV_JET_TEST_SUITE_MEMORY} to whole bytes, not `{text}`")
 }
 
 // A child jet on one fuzz program `cwd` holds, bounded by FUZZ_TIMEOUT_MS.
@@ -1309,9 +1289,9 @@ selfhost_rows: fn(rows: TestRows) {
         }
     }
     pack: files.join(files.dirname(setup.jet), "jet-runtime")
-    s2: compiler_stage(rows, setup, setup.jet, "s2", files.join(stages, "s2"), pack) ?? return
+    s2: stage2(rows, setup, setup.jet, "s2", files.join(stages, "s2"), pack) ?? return
     rows.pass("s2 builds")
-    s3: compiler_stage(rows, setup, s2, "s3", files.join(stages, "s3"), pack) ?? return
+    s3: stage2(rows, setup, s2, "s3", files.join(stages, "s3"), pack) ?? return
     rows.pass("s3 builds")
     if {
         same_build(s2, s3) -> rows.pass("fixed point")
@@ -1330,10 +1310,10 @@ build_lock: fn(setup: SuiteSetup) -> FileLock Err! {
 // `builder` builds Compiler cold under its own identity, and the `jet` (and
 // `jet.o`) it built move to `directory`, beside the runtime `pack`. The new
 // jet's path, or a failing `<stage> builds` row.
-compiler_stage: fn(rows: TestRows, setup: SuiteSetup, builder: String, stage: String, directory: String, pack: String) -> String? {
+stage2: fn(rows: TestRows, setup: SuiteSetup, builder: String, stage: String, directory: String, pack: String) -> String? {
     id: "{stage} builds"
     output: files.join(setup.checkout, BUILD_OUTPUT)
-    receipt: compiler_build(setup, builder, output, None) !! {
+    receipt: build2(setup, builder, output, None) !! {
         rows.fail(id, err.message)
         return None
     }
@@ -1352,14 +1332,14 @@ compiler_stage: fn(rows: TestRows, setup: SuiteSetup, builder: String, stage: St
 // `builder`, identified as the chain does (`name@version#<sha256 of the
 // builder>`), with the trace written to `trace` when given. Cold: the build
 // builds its own Core library too, as each chain stage does.
-compiler_build: fn(setup: SuiteSetup, builder: String, output: String, trace: String?) -> ProcessReceipt Err! {
+build2: fn(setup: SuiteSetup, builder: String, output: String, trace: String?) -> ProcessReceipt Err! {
     bytes: files.read_bytes(builder) !! return Err("couldn't read `{builder}`: {err:Debug}")
     if files.exists(output) {
         files.remove_all(output) !! return Err("couldn't clear `{output}`: {err:Debug}")
     }
     current: sys.stack_limit() !! return Err("couldn't read the stack limit: {err:Debug}")
     sys.set_stack_limit(Val(BUILD_STACK), current.hard) !! return Err("couldn't raise the stack limit: {err:Debug}")
-    ^spec: jet_command(setup, builder, [String]{"build", "--profile", "ship", "Compiler", "--", "--rebuild-core"}).env(ENV_JET_COMPILER_IDENTITY, "{setup.version}#{crypto.sha256(bytes).hex()}")
+    ^spec: jet_command(setup, builder, [String]{"build", "--profile", "ship", "Compiler", "--", "--rebuild-core"}).env(environment_names.ENV_JET_COMPILER_IDENTITY, "{setup.version}#{crypto.sha256(bytes).hex()}")
     if trace == .Val(path) { spec = spec.env("JET_TRACE_FILE", path) }
     receipt: spec.run() !! return Err("couldn't run `{builder} build --profile ship Compiler -- --rebuild-core`: {err:Debug}")
     Ok(receipt)
@@ -1408,7 +1388,7 @@ perf_rows: fn(rows: TestRows) {
     }
     trace: files.join(scratch.path, "trace.jsonl")
     output: files.join(setup.checkout, BUILD_OUTPUT)
-    receipt: compiler_build(setup, setup.jet, output, Val(trace)) !! {
+    receipt: build2(setup, setup.jet, output, Val(trace)) !! {
         rows.fail("self-compile", err.message)
         return
     }
@@ -1510,14 +1490,14 @@ sqllogictest_rows: fn(rows: TestRows) {
         rows.fail(SQLLOGICTEST_ROW, "{SQLLOGICTEST_CORPUS}/manifest.tsv has no `commit` row")
         return
     }
-    scratch: sys.get(ENV_JET_SCRATCH_ROOT) ?? ""
+    scratch: sys.get(environment_names.ENV_JET_SCRATCH_ROOT) ?? ""
     cache: "{scratch}/cache/sqllogictest/{commit}"
     ^absent: 0
     loop file in pinned {
         if file.skip == "" && file.home == "cache" && rows.selects("{SQLLOGICTEST_ROW}: {file.path}") && (scratch == "" || !files.is_file(files.join(cache, file.path))) { absent += 1 }
     }
     if absent > 0 {
-        lack: if scratch == "" { "{ENV_JET_SCRATCH_ROOT} is not set" } else { "{absent} of them are not in {cache}" }
+        lack: if scratch == "" { "{environment_names.ENV_JET_SCRATCH_ROOT} is not set" } else { "{absent} of them are not in {cache}" }
         rows.fail(SQLLOGICTEST_ROW, "the run needs the corpus cache files and {lack}; fetch them with: {sqllogictest_fetch(commit)}")
         return
     }

@@ -3,6 +3,20 @@
 // the selected compilation target. Encoder and shared code tables live in
 // EvidenceEncode/EvidenceCodecTables.
 
+use {
+    derivation_store
+    derivation_store.[add]
+    derivation_types
+    derivations_mod: derivations
+    evidence
+    evidence.[expectation_validate]
+    evidence_encode
+    evidence_report
+    evidence_report.[try_from_records]
+    evidence_schedule
+    names: "../AST/Names.jet"
+}
+
 EvidenceCursor: struct {
     bytes: [U8],
     at: Int,
@@ -20,14 +34,14 @@ evidence_checked_offset: fn(at: U64, length: U64, maximum: U64) -> U64? {
 }
 
 EvidenceDecoded: struct {
-    records: [EvidenceRecord],
-    derivations: [DerivationRecord],
+    records: [evidence.Record2],
+    derivations: [common.DerivationRecord],
 }
 
-evidence_get_number: fn(cursor: ^EvidenceCursor, width: Int) -> U64 EvidenceCodecError! {
+evidence_get_number: fn(cursor: ^EvidenceCursor, width: Int) -> U64 shared3.EvidenceCodecError! {
     // read_byte checks only bounds; read_u16/u32/u64 check addition first.
-    end: if width == 1 { cursor.at + 1 } else { (Int{evidence_checked_offset(U64{cursor.at}, U64{width}, cursor.usize_max) ?? return Err(evidence_codec_error("evidence report offset overflow"))}) }
-    if end > cursor.bytes.len() { return Err(evidence_codec_error("truncated evidence report")) }
+    end: if width == 1 { cursor.at + 1 } else { (Int{evidence_checked_offset(U64{cursor.at}, U64{width}, cursor.usize_max) ?? return Err(shared3.evidence_codec_error("evidence report offset overflow"))}) }
+    if end > cursor.bytes.len() { return Err(shared3.evidence_codec_error("truncated evidence report")) }
     ^value: U64{0}
     loop _ in 0..<width {
         value = (value << 8) | U64{cursor.bytes[cursor.at]}
@@ -36,56 +50,56 @@ evidence_get_number: fn(cursor: ^EvidenceCursor, width: Int) -> U64 EvidenceCode
     Ok(value)
 }
 
-evidence_get_byte: fn(cursor: ^EvidenceCursor) -> Int EvidenceCodecError! {
+evidence_get_byte: fn(cursor: ^EvidenceCursor) -> Int shared3.EvidenceCodecError! {
     Ok(Int{evidence_get_number(^cursor, 1)!})
 }
 
-evidence_get_string: fn(cursor: ^EvidenceCursor) -> String EvidenceCodecError! {
+evidence_get_string: fn(cursor: ^EvidenceCursor) -> String shared3.EvidenceCodecError! {
     length: evidence_get_number(^cursor, 8)!
     if length > cursor.usize_max {
-        return Err(evidence_codec_error("evidence report field length is too large"))
+        return Err(shared3.evidence_codec_error("evidence report field length is too large"))
     }
     if length > (U64{1048576}) {
-        return Err(evidence_codec_error("evidence report field exceeds the 1 MiB limit"))
+        return Err(shared3.evidence_codec_error("evidence report field exceeds the 1 MiB limit"))
     }
-    end: Int{evidence_checked_offset(U64{cursor.at}, length, cursor.usize_max) ?? return Err(evidence_codec_error("evidence report field offset overflow"))}
+    end: Int{evidence_checked_offset(U64{cursor.at}, length, cursor.usize_max) ?? return Err(shared3.evidence_codec_error("evidence report field offset overflow"))}
     if end > cursor.bytes.len() {
-        return Err(evidence_codec_error("truncated evidence report field"))
+        return Err(shared3.evidence_codec_error("truncated evidence report field"))
     }
     start: cursor.at
     cursor.at = end
     // The cursor advances before UTF-8 conversion, including on its error rail.
-    text: String.from_bytes(cursor.bytes[start..<end].copy()) !! return Err(evidence_codec_error("non-UTF-8 evidence report field"))
+    text: String.from_bytes(cursor.bytes[start..<end].copy()) !! return Err(shared3.evidence_codec_error("non-UTF-8 evidence report field"))
     Ok(text)
 }
 
-evidence_get_len: fn(cursor: ^EvidenceCursor) -> Int EvidenceCodecError! {
+evidence_get_len: fn(cursor: ^EvidenceCursor) -> Int shared3.EvidenceCodecError! {
     raw_length: evidence_get_number(^cursor, 4)!
     if raw_length > cursor.usize_max {
-        return Err(evidence_codec_error("evidence report collection length is too large"))
+        return Err(shared3.evidence_codec_error("evidence report collection length is too large"))
     }
     if raw_length > (U64{10000}) {
-        return Err(evidence_codec_error("evidence report collection is too large"))
+        return Err(shared3.evidence_codec_error("evidence report collection is too large"))
     }
     Ok(Int{raw_length})
 }
 
-evidence_get_optional: fn(cursor: ^EvidenceCursor) -> String? EvidenceCodecError! {
+evidence_get_optional: fn(cursor: ^EvidenceCursor) -> String? shared3.EvidenceCodecError! {
     marker: evidence_get_byte(^cursor)!
     if marker == {
         0 -> Ok(None)
         1 -> Ok(Val(evidence_get_string(^cursor)!))
-        else -> Err(evidence_codec_error("unknown optional string marker {marker}"))
+        else -> Err(shared3.evidence_codec_error("unknown optional string marker {marker}"))
     }
 }
 
-evidence_decode_derivation: fn(cursor: ^EvidenceCursor) -> DerivationRecord EvidenceCodecError! {
+evidence_decode_derivation: fn(cursor: ^EvidenceCursor) -> common.DerivationRecord shared3.EvidenceCodecError! {
     id: evidence_get_string(^cursor)!
     subject: evidence_get_string(^cursor)!
     claim: evidence_get_string(^cursor)!
     producer: evidence_get_string(^cursor)!
     method_code: evidence_get_byte(^cursor)!
-    method: DerivationMethod.from_int(method_code) !! return Err(evidence_codec_error("unknown derivation method {method_code}"))
+    method: derivation_types.DerivationMethod.from_int(method_code) !! return Err(shared3.evidence_codec_error("unknown derivation method {method_code}"))
     rule: evidence_get_string(^cursor)!
     ^premises: [String]{}
     premise_count: evidence_get_len(^cursor)!
@@ -98,65 +112,65 @@ evidence_decode_derivation: fn(cursor: ^EvidenceCursor) -> DerivationRecord Evid
     assumption_count: evidence_get_len(^cursor)!
     loop _ in 0..<assumption_count { assumptions.push(evidence_get_string(^cursor)!) }
     disposition_code: evidence_get_byte(^cursor)!
-    disposition: DerivationDisposition.from_int(disposition_code) !! return Err(evidence_codec_error("unknown derivation disposition {disposition_code}"))
+    disposition: derivation_types.DerivationDisposition.from_int(disposition_code) !! return Err(shared3.evidence_codec_error("unknown derivation disposition {disposition_code}"))
     observation_marker: evidence_get_byte(^cursor)!
     observation: if observation_marker == {
         0 -> None
-        1 -> Val(DerivationObservation{event_id: evidence_get_optional(^cursor)!, counterexample_id: evidence_get_optional(^cursor)!})
+        1 -> Val(derivations_mod.DerivationObservation{event_id: evidence_get_optional(^cursor)!, counterexample_id: evidence_get_optional(^cursor)!})
         else -> {
-            return Err(evidence_codec_error("unknown derivation observation marker {observation_marker}"))
+            return Err(shared3.evidence_codec_error("unknown derivation observation marker {observation_marker}"))
         }
     }
     payload_marker: evidence_get_byte(^cursor)!
     payload: if payload_marker == {
         0 -> None
-        1 -> Val(DerivationPayload.FrameSchedule{schedule: evidence_decode_frame_schedule(evidence_get_string(^cursor)!)!})
+        1 -> Val(derivations_mod.DerivationPayload.FrameSchedule{schedule: evidence_schedule.evidence_decode_frame_schedule(evidence_get_string(^cursor)!)!})
         2 -> {
             ^writers: [String]{}
             writer_count: evidence_get_len(^cursor)!
             loop _ in 0..<writer_count { writers.push(evidence_get_string(^cursor)!) }
-            Val(DerivationPayload.BuildFactChain{writers: writers})
+            Val(derivations_mod.DerivationPayload.BuildFactChain{writers: writers})
         }
         else -> {
-            return Err(evidence_codec_error("unknown derivation payload marker {payload_marker}"))
+            return Err(shared3.evidence_codec_error("unknown derivation payload marker {payload_marker}"))
         }
     }
-    ^value: derivation_record(subject, claim, producer, method, rule, premises, derivation_identity(source, build, run, target))
-    value.assumptions = derivation_strings_sorted_unique(assumptions)
+    ^value: derivations_mod.derivation_record(subject, claim, producer, method, rule, premises, derivations_mod.derivation_identity(source, build, run, target))
+    value.assumptions = derivations_mod.derivation_strings_sorted_unique(assumptions)
     value.disposition = disposition
     value.observation = observation
     if payload == {
-        .Val(item) -> { value = derivation_record_with_payload(value, item) }
+        .Val(item) -> { value = derivations_mod.derivation_record_with_payload(value, item) }
         .None -> {}
     }
     if value.id != id {
-        return Err(evidence_codec_error("derivation {id} has a non-canonical identity"))
+        return Err(shared3.evidence_codec_error("derivation {id} has a non-canonical identity"))
     }
     Ok(value)
 }
 
 EvidenceDecodedRecord: struct {
-    record: EvidenceRecord,
-    derivation: DerivationRecord?,
+    record: evidence.Record2,
+    derivation: common.DerivationRecord?,
 }
 
-evidence_decode_record: fn(cursor: ^EvidenceCursor) -> EvidenceDecodedRecord EvidenceCodecError! {
+evidence_decode_record: fn(cursor: ^EvidenceCursor) -> EvidenceDecodedRecord shared3.EvidenceCodecError! {
     kind_code: evidence_get_byte(^cursor)!
     producer_code: evidence_get_byte(^cursor)!
     facet_code: evidence_get_byte(^cursor)!
     encoded_outcome: evidence_get_byte(^cursor)!
     completeness: evidence_get_byte(^cursor)!
     if completeness > 2 {
-        return Err(evidence_codec_error("unknown evidence completeness {completeness}"))
+        return Err(shared3.evidence_codec_error("unknown evidence completeness {completeness}"))
     }
-    kind: EvidenceKind.from_int(kind_code) !! return Err(evidence_codec_error("unknown evidence kind {kind_code}"))
-    producer: EvidenceProducerKind.from_int(producer_code) !! return Err(evidence_codec_error("unknown evidence producer {producer_code}"))
-    facet: EvidenceFacet.from_int(facet_code) !! return Err(evidence_codec_error("unknown evidence facet {facet_code}"))
+    kind: evidence.Kind2.from_int(kind_code) !! return Err(shared3.evidence_codec_error("unknown evidence kind {kind_code}"))
+    producer: evidence.ProducerKind.from_int(producer_code) !! return Err(shared3.evidence_codec_error("unknown evidence producer {producer_code}"))
+    facet: evidence.Facet.from_int(facet_code) !! return Err(shared3.evidence_codec_error("unknown evidence facet {facet_code}"))
     outcome_code: encoded_outcome & 127
-    outcome: EvidenceOutcome.from_int(outcome_code) !! return Err(evidence_codec_error("unknown evidence outcome {outcome_code}"))
-    expectation: if (encoded_outcome & 128) != 0 { EvidenceExpectation.ExpectedFailure } else { EvidenceExpectation.Ordinary }
-    if evidence_expectation_validate(expectation, outcome) == {
-        .Err(error) -> return Err(evidence_codec_error(evidence_expectation_error_text(error)))
+    outcome: evidence.Outcome.from_int(outcome_code) !! return Err(shared3.evidence_codec_error("unknown evidence outcome {outcome_code}"))
+    expectation: if (encoded_outcome & 128) != 0 { evidence.Expectation.ExpectedFailure } else { evidence.Expectation.Ordinary }
+    if expectation_validate(expectation, outcome) == {
+        .Err(error) -> return Err(shared3.evidence_codec_error(evidence.expectation_error_text(error)))
         .Ok(_) -> {}
     }
     count: evidence_get_number(^cursor, 8)!
@@ -165,16 +179,16 @@ evidence_decode_record: fn(cursor: ^EvidenceCursor) -> EvidenceDecodedRecord Evi
     report_id: evidence_get_string(^cursor)!
     claim_id: evidence_get_string(^cursor)!
     evidence_id: evidence_get_string(^cursor)!
-    source: EvidenceSource{path: evidence_get_string(^cursor)!, line: line, column: column}
-    build: EvidenceBuild{toolchain: evidence_get_string(^cursor)!, target: evidence_get_string(^cursor)!, profile: evidence_get_string(^cursor)!}
-    revision: EvidenceRevision{source: evidence_get_string(^cursor)!, build: evidence_get_string(^cursor)!, revision: evidence_get_string(^cursor)!}
+    source: evidence.Source{path: evidence_get_string(^cursor)!, line: line, column: column}
+    build: evidence.Build{toolchain: evidence_get_string(^cursor)!, target: evidence_get_string(^cursor)!, profile: evidence_get_string(^cursor)!}
+    revision: evidence.Revision{source: evidence_get_string(^cursor)!, build: evidence_get_string(^cursor)!, revision: evidence_get_string(^cursor)!}
     detail: evidence_get_string(^cursor)!
-    ^attachments: [EvidenceAttachment]{}
+    ^attachments: [evidence.Attachment]{}
     attachment_count: evidence_get_len(^cursor)!
     loop _ in 0..<attachment_count {
-        attachments.push(EvidenceAttachment{name: evidence_get_string(^cursor)!, value: evidence_get_string(^cursor)!})
+        attachments.push(evidence.Attachment{name: evidence_get_string(^cursor)!, value: evidence_get_string(^cursor)!})
     }
-    ^diagnostics: [EvidenceDiagnostic]{}
+    ^diagnostics: [evidence.Diagnostic2]{}
     diagnostic_count: evidence_get_len(^cursor)!
     loop _ in 0..<diagnostic_count {
         code: evidence_get_string(^cursor)!
@@ -182,89 +196,89 @@ evidence_decode_record: fn(cursor: ^EvidenceCursor) -> EvidenceDecodedRecord Evi
         marker: evidence_get_byte(^cursor)!
         // Main-ratified strict marker admission.
         if marker > 1 {
-            return Err(evidence_codec_error("unknown evidence diagnostic source marker {marker}"))
+            return Err(shared3.evidence_codec_error("unknown evidence diagnostic source marker {marker}"))
         }
         diagnostic_source: if {
             marker == 1 -> {
                 diagnostic_line: U32{Int{evidence_get_number(^cursor, 4)!}}
                 diagnostic_column: U32{Int{evidence_get_number(^cursor, 4)!}}
-                Val(EvidenceSource{path: evidence_get_string(^cursor)!, line: diagnostic_line, column: diagnostic_column})
+                Val(evidence.Source{path: evidence_get_string(^cursor)!, line: diagnostic_line, column: diagnostic_column})
             }
             else -> None
         }
-        diagnostics.push(EvidenceDiagnostic{code: code, message: message, source: diagnostic_source})
+        diagnostics.push(evidence.Diagnostic2{code: code, message: message, source: diagnostic_source})
     }
-    ^chain: [EvidenceChainLink]{}
+    ^chain: [evidence.ChainLink]{}
     chain_count: evidence_get_len(^cursor)!
     loop _ in 0..<chain_count {
-        chain.push(EvidenceChainLink{evidence_id: evidence_get_string(^cursor)!, relation: evidence_get_string(^cursor)!})
+        chain.push(evidence.ChainLink{evidence_id: evidence_get_string(^cursor)!, relation: evidence_get_string(^cursor)!})
     }
     reason: evidence_get_string(^cursor)!
     derivation_id: evidence_get_string(^cursor)!
-    reference: if derivation_id == "" { None } else { Val(DerivationRef{id: derivation_id}) }
+    reference: if derivation_id == "" { None } else { Val(common.DerivationRef{id: derivation_id}) }
     definition_marker: evidence_get_byte(^cursor)!
     definition: if definition_marker == {
         0 -> None
         1 -> Val(evidence_decode_derivation(^cursor)!)
         else -> {
-            return Err(evidence_codec_error("unknown derivation definition marker {definition_marker}"))
+            return Err(shared3.evidence_codec_error("unknown derivation definition marker {definition_marker}"))
         }
     }
     completeness_value: if completeness == {
-        0 -> EvidenceCompleteness.Complete
-        1 -> EvidenceCompleteness.Incomplete{reason: reason}
-        else -> EvidenceCompleteness.Unavailable{reason: reason}
+        0 -> evidence.Completeness.Complete
+        1 -> evidence.Completeness.Incomplete{reason: reason}
+        else -> evidence.Completeness.Unavailable{reason: reason}
     }
-    record: EvidenceRecord{identity: EvidenceIdentity{report_id: report_id, claim_id: claim_id, evidence_id: evidence_id}, kind: kind, facet: facet, producer: producer, outcome: outcome, expectation: expectation, count: count, source: source, build: build, revision: revision, detail: detail, attachments: attachments, diagnostics: diagnostics, completeness: completeness_value, chain: chain, derivation: reference}
+    record: evidence.Record2{identity: evidence.Identity{report_id: report_id, claim_id: claim_id, evidence_id: evidence_id}, kind: kind, facet: facet, producer: producer, outcome: outcome, expectation: expectation, count: count, source: source, build: build, revision: revision, detail: detail, attachments: attachments, diagnostics: diagnostics, completeness: completeness_value, chain: chain, derivation: reference}
     Ok(EvidenceDecodedRecord{record: record, derivation: definition})
 }
 
-evidence_decode_report_bytes: fn(bytes: [U8], usize_max: U64) -> EvidenceDecoded EvidenceCodecError! {
+evidence_decode_report_bytes: fn(bytes: [U8], usize_max: U64) -> EvidenceDecoded shared3.EvidenceCodecError! {
     if bytes.len() > 16777216 {
-        return Err(evidence_codec_error("evidence report exceeds the 16 MiB limit"))
+        return Err(shared3.evidence_codec_error("evidence report exceeds the 16 MiB limit"))
     }
-    if bytes.len() < 8 { return Err(evidence_codec_error("invalid evidence report magic")) }
-    magic: EVIDENCE_REPORT_MAGIC.bytes()
+    if bytes.len() < 8 { return Err(shared3.evidence_codec_error("invalid evidence report magic")) }
+    magic: evidence_report.MAGIC.bytes()
     loop index in 0..<8 {
         if bytes[index] != magic[index] {
-            return Err(evidence_codec_error("invalid evidence report magic"))
+            return Err(shared3.evidence_codec_error("invalid evidence report magic"))
         }
     }
     ^cursor: evidence_cursor(bytes, 8, usize_max)
     version: U16{Int{evidence_get_number(^cursor, 2)!}}
-    if version != EVIDENCE_REPORT_VERSION {
-        return Err(evidence_codec_error("unsupported evidence report schema version {version}"))
+    if version != evidence_report.REPORT_VERSION {
+        return Err(shared3.evidence_codec_error("unsupported evidence report schema version {version}"))
     }
-    ^records: [EvidenceRecord]{}
-    ^derivations: [DerivationRecord]{}
+    ^records: [evidence.Record2]{}
+    ^derivations: [common.DerivationRecord]{}
     // Each derivation's row in `derivations`, by its id.
-    ^definition_ids: name_column_table()
-    ^definitions: name_column()
+    ^definition_ids: names.name_column_table()
+    ^definitions: names.name_column()
     loop cursor.at < cursor.bytes.len() {
         if records.len() >= 10000 {
-            return Err(evidence_codec_error("too many evidence report records"))
+            return Err(shared3.evidence_codec_error("too many evidence report records"))
         }
         decoded: evidence_decode_record(^cursor)!
         if decoded.derivation == {
             .Val(derivation) -> {
-                if decoded.record.derivation != Val(derivation_record_reference(derivation)) {
-                    return Err(evidence_codec_error("evidence record {decoded.record.identity.evidence_id} has a derivation reference mismatch"))
+                if decoded.record.derivation != Val(derivations_mod.derivation_record_reference(derivation)) {
+                    return Err(shared3.evidence_codec_error("evidence record {decoded.record.identity.evidence_id} has a derivation reference mismatch"))
                 }
-                if name_column_get(definition_ids, definitions, derivation.id) == {
+                if names.name_column_get(definition_ids, definitions, derivation.id) == {
                     .Val(index) -> {
                         if derivations[index] != derivation {
-                            return Err(evidence_codec_error("conflicting derivation definition {derivation.id}"))
+                            return Err(shared3.evidence_codec_error("conflicting derivation definition {derivation.id}"))
                         }
                     }
                     .None -> {
-                        name_column_set(^definition_ids, ^definitions, derivation.id, derivations.len())
+                        names.name_column_set(^definition_ids, ^definitions, derivation.id, derivations.len())
                         derivations.push(derivation)
                     }
                 }
             }
             .None -> {
                 if decoded.record.derivation != None {
-                    return Err(evidence_codec_error("evidence record {decoded.record.identity.evidence_id} has an unresolved derivation reference"))
+                    return Err(shared3.evidence_codec_error("evidence record {decoded.record.identity.evidence_id} has an unresolved derivation reference"))
                 }
             }
         }
@@ -273,37 +287,41 @@ evidence_decode_report_bytes: fn(bytes: [U8], usize_max: U64) -> EvidenceDecoded
     Ok(EvidenceDecoded{records: records, derivations: derivations})
 }
 
-evidence_report_from_bytes: fn(bytes: [U8], usize_max: U64) -> EvidenceReport EvidenceCodecError! {
+evidence_report_from_bytes: fn(bytes: [U8], usize_max: U64) -> evidence_report.EvidenceReport shared3.EvidenceCodecError! {
     decoded: evidence_decode_report_bytes(bytes, usize_max)!
     report_id: if decoded.records.len() == 0 { "test-run" } else { decoded.records[0].identity.report_id.copy() }
-    if evidence_report_try_from_records(report_id, decoded.records.copy(), decoded.derivations.copy()) == {
+    if try_from_records(report_id, decoded.records.copy(), decoded.derivations.copy()) == {
         .Ok(report) -> Ok(report)
-        .Err(error) -> Err(evidence_codec_error(evidence_merge_error_text(error)))
+        .Err(error) -> Err(shared3.evidence_codec_error(evidence_report.evidence_merge_error_text(error)))
     }
 }
 
-derivation_store_decode: fn(bytes: [U8], usize_max: U64) -> DerivationStore EvidenceCodecError! {
-    magic: DERIVATION_STORE_MAGIC.bytes()
+derivation_store_decode: fn(bytes: [U8], usize_max: U64) -> derivation_store.DerivationStore shared3.EvidenceCodecError! {
+    magic: evidence_encode.DERIVATION_STORE_MAGIC.bytes()
     if bytes.len() < magic.len() {
-        return Err(evidence_codec_error("invalid derivation relation magic"))
+        return Err(shared3.evidence_codec_error("invalid derivation relation magic"))
     }
     loop index in 0..<magic.len() {
         if bytes[index] != magic[index] {
-            return Err(evidence_codec_error("invalid derivation relation magic"))
+            return Err(shared3.evidence_codec_error("invalid derivation relation magic"))
         }
     }
     ^cursor: evidence_cursor(bytes, magic.len(), usize_max)
     count: Int{evidence_get_number(^cursor, 4)!}
-    ^store: derivation_store_new()
+    ^store: derivation_store.store_new()
     loop _ in 0..<count {
         record: evidence_decode_derivation(^cursor)!
-        if derivation_store_add(^store, record) == {
+        if add(^store, record) == {
             .Ok(_) -> {}
-            .Err(error) -> return Err(evidence_codec_error(error.message))
+            .Err(error) -> return Err(shared3.evidence_codec_error(error.message))
         }
     }
     if cursor.at != cursor.bytes.len() {
-        return Err(evidence_codec_error("derivation relation has trailing bytes"))
+        return Err(shared3.evidence_codec_error("derivation relation has trailing bytes"))
     }
     Ok(store)
 }
+
+common: module {}
+
+shared3: module {}

@@ -1,24 +1,34 @@
+use {
+    alloc
+    compiler_env
+    env_overlay
+    host_startup
+    int
+    logical_environment
+    scheduler
+}
+
 // The one logical environment writer is already LogicalEnvironment.jet. These C
 // result adapters add no OS environment writes.
 #Export(c) jet_std_env_try_set: fn(name: I64, value: I64, error: I64) -> I64 {
-    status: jet_rt_logical_env_set(name, value)
-    if jet_scheduler_native_propagate() != (I64{0}) { return I64{0} }
+    status: logical_environment.jet_rt_logical_env_set(name, value)
+    if scheduler.jet_scheduler_native_propagate() != (I64{0}) { return I64{0} }
     if status == (I64{0}) { return I64{1} }
     kind: if status == (I64{-1}) { I64{0} } else { I64{1} }
-    encoding_store(error, env_overlay_error_new(kind))
+    shared3.encoding_store(error, env_overlay.error_new(kind))
     I64{0}
 }
 
 #Export(c) jet_std_env_unset: fn(name: I64, removed: I64, error: I64) -> I64 {
-    status: jet_rt_logical_env_unset(name)
-    if jet_scheduler_native_propagate() != (I64{0}) { return I64{0} }
+    status: logical_environment.jet_rt_logical_env_unset(name)
+    if scheduler.jet_scheduler_native_propagate() != (I64{0}) { return I64{0} }
     if status < (I64{0}) {
-        encoding_store(error, env_overlay_error_new(I64{0}))
+        shared3.encoding_store(error, env_overlay.error_new(I64{0}))
         return I64{0}
     }
     // `removed` lends exactly one writable C bool byte; no adjacent padding
     // belongs to this output.
-    rt_text_put(removed, status)
+    shared3.rt_text_put(removed, status)
     I64{1}
 }
 
@@ -29,38 +39,40 @@
 // A set variable's value bytes, in storage of the List's own alignment
 // (`data_out`, `length_out`); 0 when `name` is unset.
 #Export(c) jet_sys_env_value_raw: fn(name: I64, data_out: I64, length_out: I64) -> I64 {
-    if jet_rt_logical_env_get_os(name, data_out, length_out) == (I64{0}) { return I64{0} }
-    length: rt_text_word(length_out)
-    raw: rt_text_word(data_out)
-    rt_text_store(data_out, host_startup_bytes(raw, length))
-    if length != (I64{0}) { jet_rt_free(raw, length, I64{1}) }
+    if logical_environment.jet_rt_logical_env_get_os(name, data_out, length_out) == (I64{0}) { return I64{0} }
+    length: shared3.rt_text_word(length_out)
+    raw: shared3.rt_text_word(data_out)
+    shared3.rt_text_store(data_out, host_startup.startup_bytes(raw, length))
+    if length != (I64{0}) { alloc.jet_rt_free(raw, length, I64{1}) }
     I64{1}
 }
 
 // The program's environment, then the startup one, as alternating name and
 // value byte Lists: the rows land at `data_out` and their count returns.
 #Export(c) jet_sys_env_columns_raw: fn(data_out: I64) -> I64 {
-    header: jet_rt_alloc(I64{24}, I64{8})
-    jet_rt_logical_env_columns(header)
+    header: alloc.jet_rt_alloc(I64{24}, I64{8})
+    compiler_env.jet_rt_logical_env_columns(header)
     env_route_columns(header, data_out)
 }
 
 #Export(c) jet_sys_startup_env_columns_raw: fn(data_out: I64) -> I64 {
-    header: jet_rt_alloc(I64{24}, I64{8})
-    jet_rt_startup_env_columns(header)
+    header: alloc.jet_rt_alloc(I64{24}, I64{8})
+    compiler_env.jet_rt_startup_env_columns(header)
     env_route_columns(header, data_out)
 }
 
 // Moves the exactly sized rows of a columns List header to `data_out`, frees
 // the header and returns the row count.
 env_route_columns: fn(header: I64, data_out: I64) -> I64 {
-    length: rt_text_word(header)
-    rt_text_store(data_out, rt_text_word(wrapping(header + I64{16})))
-    jet_rt_free(header, I64{24}, I64{8})
+    length: shared3.rt_text_word(header)
+    shared3.rt_text_store(data_out, shared3.rt_text_word(wrapping(header + I64{16})))
+    alloc.jet_rt_free(header, I64{24}, I64{8})
     length
 }
 
 // The host's order of two names' bytes as an Int: -1, 0 or 1.
 #Export(c) jet_sys_env_key_compare_raw: fn(left: I64, left_length: I64, right: I64, right_length: I64) -> I64 {
-    jet_int_owned_from_i64(env_key_order(left, left_length, right, right_length))
+    int.jet_int_owned_from_i64(compiler_env.env_key_order(left, left_length, right, right_length))
 }
+
+shared3: module {}

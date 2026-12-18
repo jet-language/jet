@@ -1,69 +1,42 @@
 // Read-only unsafe inspection over module rows.
-use jet_foundation.[ast_module_is_code, Diagnostic, marker_is_raw_spelling, RuleSite, Span, Call, CallArg, Field, Func, ImplDef, Item, Program, Type, GateSet, PolicyDeclaration, PolicyKey, PolicyScope, PolicyValue, policy_resolve_with_gates, policy_default_gate_value, policy_gate_allows, policy_gate_forbidding, policy_scope_name, policy_value_display, type_nominal_heads_equal, ASTTables, ExprNode, StmtNode, ast_expr_binary, ast_expr_call, ast_expr_call_value, ast_expr_compare_chain, ast_expr_copy, ast_expr_deref, ast_expr_enum_lit, ast_expr_err, ast_expr_field, ast_expr_ident, ast_expr_if, ast_expr_index, ast_expr_int, ast_expr_kind, ast_expr_list_lit, ast_expr_map_lit, ast_expr_method_call, ast_expr_ok, ast_expr_opt_field, ast_expr_or_fallback, ast_expr_paren, ast_expr_pattern_test, ast_expr_pipe, ast_expr_place, ast_expr_present, ast_expr_ptr_from_addr, ast_expr_range, ast_expr_raw_of, ast_expr_slice, ast_expr_spread, ast_expr_str, ast_expr_struct_lit, ast_expr_tainted, ast_expr_try, ast_expr_tuple_lit, ast_expr_typed_lit, ast_expr_unary, ast_stmt_assign, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_defer, ast_stmt_defer_close, ast_stmt_expr, ast_stmt_kind, ast_stmt_loop, ast_stmt_marked, ast_stmt_return, ast_stmt_scope_member, ast_stmt_switch, ast_stmt_task_group, ast_stmt_val, ast_stmt_emit, ast_lvalue, TypeID, Interner, InternerDelta, types_intern_syntax, types_view, NAME_SELF, NameTable, ast_name_is, ast_name_text, name_empty, ast_view_owned]
-use jet_foundation.[ast_expr_lambda]
-
-SemaGateModule: struct {
-    source: String,
-    program: Program,
-    // Outer package/organization declarations, supplied by the package owner.
-    declarations: [PolicyDeclaration]{[PolicyDeclaration]{}},
-    // A path relative to the owning package; None for compiler/private sources.
-    policy_path: String?{None},
-    unsafe_paths: [String]?{None},
-    // `policy.memory`: the package-relative kernel files, the only ones whose
-    // gates may hold a raw memory operation (E3113). None: no kernel rule (a
-    // single program, Core, compiler-private sources); empty: no kernel file.
-    memory_kernel: [String]?{None},
-    expert: Bool?{None},
-    // The owning package's loader identity ("" for none); the mapping-keeper
-    // rule reads it (sema_unsafe_mapping_keepers).
-    package_identity: String{""},
-    // A composed runtime unit's sources (sema_unsafe_unit_map): the kernel
-    // rule reads each operation's own source path, not the unit's.
-    unit: SemaUnitMap?{None},
+use items_mod: jet_foundation.items
+use {
+    foundation: jet_foundation.common
+    gates_mod: jet_foundation.gates
+    marker_names: jet_foundation.marker_names
+    names_mod: jet_foundation.names
+    policy_mod: jet_foundation.policy
+    statements_mod: jet_foundation.statements
 }
 
 // One source of a composed unit: its path as its `// [unit source: PATH]`
 // mark names it, the byte offset where its first line starts, and that
 // line's number in the unit.
-SemaUnitSource: struct {
+UnitSource: struct {
     path: String,
     start: Int,
     line: Int,
 }
 
-SemaUnitMap: struct {
-    sources: [SemaUnitSource],
+UnitMap: struct {
+    sources: [UnitSource],
     // The byte offset each unit line starts at.
     line_starts: [Int],
 }
 
 UnsafeInspection: struct {
-    gates: [UnsafeGateInspection],
+    gates: [shared3.UnsafeGateInspection],
     diagnostics: [UnsafeDiagnostic],
 }
 
 UnsafeDiagnostic: struct {
     source: String,
-    diagnostic: Diagnostic,
-}
-
-UnsafeGateInspection: struct {
-    source: String,
-    span: Span,
-    reason: String?,
-    mode: String,
-    provenance: [String],
-    operations: [UnsafeOperationInspection],
-    // The gate's raw memory operations that carry no obligation (a
-    // `core.mem` call, pointer stepping); the kernel rule reads them with
-    // `operations`.
-    memory_operations: [SemaUnsafeOperation]{[SemaUnsafeOperation]{}},
+    diagnostic: foundation.Diagnostic,
 }
 
 UnsafeOperationInspection: struct {
     kind: String,
-    span: Span,
+    span: foundation.Span,
     required: [String],
     asserted: [String],
     discharged: Bool,
@@ -71,9 +44,9 @@ UnsafeOperationInspection: struct {
     address: [String]{[String]{}},
 }
 
-SemaUnsafeOperation: struct {
+UnsafeOperation: struct {
     kind: String,
-    span: Span,
+    span: foundation.Span,
     required: [String],
     // The names the operation's address is computed from: locals and
     // parameters, and `self.field` for a field of the receiver. Empty for an
@@ -85,11 +58,11 @@ SemaUnsafeOperation: struct {
 // (`pointer.offset(1)`, `mem.alloc_raw(…)`), a `core.mem` call only
 // (`mem.copy(…)`), or a direct call of one of the runtime's raw intrinsics
 // (JetBackend Source/OS/Linux.jet).
-SEMA_RAW_METHOD: "method"
+RAW_METHOD: "method"
 
-SEMA_RAW_MEM: "mem"
+RAW_MEM: "mem"
 
-SEMA_RAW_CALL: "call"
+RAW_CALL: "call"
 
 // One raw memory operation: the name it is written with (every name it
 // starts when `prefix`), its form, the kind an operation of it reports (the
@@ -97,7 +70,7 @@ SEMA_RAW_CALL: "call"
 // call, how many leading arguments are addresses. A system call row counts
 // only when its first argument is one of `syscalls`: a number or an
 // `OS_SYS_` constant of the memory family.
-SemaRawOperation: struct {
+RawOperation: struct {
     name: String,
     form: String,
     prefix: Bool,
@@ -111,54 +84,54 @@ SemaRawOperation: struct {
 // rows with obligations, and the memory kernel rule (E3113) refuses each row
 // outside a package's kernel files. Docs/Spec/safety.md's ratchet spots the
 // same families in text.
-SEMA_UNSAFE_RAW_OPERATIONS: [SemaRawOperation]{
-    {name: "volatile_read", form: SEMA_RAW_METHOD, prefix: false, kind: "volatile_read", required: [String]{"valid_ptr", "aligned"}, pointers: 0, syscalls: [String]{}},
-    {name: "volatile_write", form: SEMA_RAW_METHOD, prefix: false, kind: "volatile_write", required: [String]{"valid_ptr", "aligned", "no_alias"}, pointers: 0, syscalls: [String]{}},
-    {name: "cast_ptr", form: SEMA_RAW_METHOD, prefix: false, kind: "pointer_cast", required: [String]{"valid_ptr", "aligned"}, pointers: 0, syscalls: [String]{}},
-    {name: "alloc_raw", form: SEMA_RAW_METHOD, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
-    {name: "free_raw", form: SEMA_RAW_METHOD, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
+UNSAFE_RAW_OPERATIONS: [RawOperation]{
+    {name: "volatile_read", form: RAW_METHOD, prefix: false, kind: "volatile_read", required: [String]{"valid_ptr", "aligned"}, pointers: 0, syscalls: [String]{}},
+    {name: "volatile_write", form: RAW_METHOD, prefix: false, kind: "volatile_write", required: [String]{"valid_ptr", "aligned", "no_alias"}, pointers: 0, syscalls: [String]{}},
+    {name: "cast_ptr", form: RAW_METHOD, prefix: false, kind: "pointer_cast", required: [String]{"valid_ptr", "aligned"}, pointers: 0, syscalls: [String]{}},
+    {name: "alloc_raw", form: RAW_METHOD, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
+    {name: "free_raw", form: RAW_METHOD, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
     // The memory sentry's account of an OS mapping: only the kernel's mapping
     // primitives keep it (SEMA_MAPPING_KEEPERS).
-    {name: "mapped", form: SEMA_RAW_MEM, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
-    {name: "unmapping", form: SEMA_RAW_MEM, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
-    {name: "offset", form: SEMA_RAW_METHOD, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
-    {name: "byte_offset", form: SEMA_RAW_METHOD, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
-    {name: "copy", form: SEMA_RAW_MEM, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
-    {name: "fill", form: SEMA_RAW_MEM, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
-    {name: "list_append", form: SEMA_RAW_MEM, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
-    {name: "list_copy", form: SEMA_RAW_MEM, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
-    {name: "window", form: SEMA_RAW_MEM, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
-    {name: "address_of", form: SEMA_RAW_MEM, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
+    {name: "mapped", form: RAW_MEM, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
+    {name: "unmapping", form: RAW_MEM, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
+    {name: "offset", form: RAW_METHOD, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
+    {name: "byte_offset", form: RAW_METHOD, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
+    {name: "copy", form: RAW_MEM, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
+    {name: "fill", form: RAW_MEM, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
+    {name: "list_append", form: RAW_MEM, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
+    {name: "list_copy", form: RAW_MEM, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
+    {name: "window", form: RAW_MEM, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
+    {name: "address_of", form: RAW_MEM, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
     // Raw reads and writes, byte copies and moves, atomic words.
-    {name: "os_load_", form: SEMA_RAW_CALL, prefix: true, kind: "", required: [String]{}, pointers: 1, syscalls: [String]{}},
-    {name: "os_store_", form: SEMA_RAW_CALL, prefix: true, kind: "", required: [String]{}, pointers: 1, syscalls: [String]{}},
-    {name: "os_copy", form: SEMA_RAW_CALL, prefix: true, kind: "", required: [String]{}, pointers: 2, syscalls: [String]{}},
-    {name: "os_move_", form: SEMA_RAW_CALL, prefix: true, kind: "", required: [String]{}, pointers: 2, syscalls: [String]{}},
-    {name: "os_fill_", form: SEMA_RAW_CALL, prefix: true, kind: "", required: [String]{}, pointers: 1, syscalls: [String]{}},
-    {name: "os_cas_", form: SEMA_RAW_CALL, prefix: true, kind: "", required: [String]{}, pointers: 1, syscalls: [String]{}},
-    {name: "os_swap_", form: SEMA_RAW_CALL, prefix: true, kind: "", required: [String]{}, pointers: 1, syscalls: [String]{}},
-    {name: "os_fetch_", form: SEMA_RAW_CALL, prefix: true, kind: "", required: [String]{}, pointers: 1, syscalls: [String]{}},
+    {name: "os_load_", form: RAW_CALL, prefix: true, kind: "", required: [String]{}, pointers: 1, syscalls: [String]{}},
+    {name: "os_store_", form: RAW_CALL, prefix: true, kind: "", required: [String]{}, pointers: 1, syscalls: [String]{}},
+    {name: "os_copy", form: RAW_CALL, prefix: true, kind: "", required: [String]{}, pointers: 2, syscalls: [String]{}},
+    {name: "os_move_", form: RAW_CALL, prefix: true, kind: "", required: [String]{}, pointers: 2, syscalls: [String]{}},
+    {name: "os_fill_", form: RAW_CALL, prefix: true, kind: "", required: [String]{}, pointers: 1, syscalls: [String]{}},
+    {name: "os_cas_", form: RAW_CALL, prefix: true, kind: "", required: [String]{}, pointers: 1, syscalls: [String]{}},
+    {name: "os_swap_", form: RAW_CALL, prefix: true, kind: "", required: [String]{}, pointers: 1, syscalls: [String]{}},
+    {name: "os_fetch_", form: RAW_CALL, prefix: true, kind: "", required: [String]{}, pointers: 1, syscalls: [String]{}},
     // A call of a native code address.
-    {name: "os_call", form: SEMA_RAW_CALL, prefix: true, kind: "", required: [String]{}, pointers: 1, syscalls: [String]{}},
+    {name: "os_call", form: RAW_CALL, prefix: true, kind: "", required: [String]{}, pointers: 1, syscalls: [String]{}},
     // Mappings: the wrappers, their untracked forms, and a raw system call of
     // the memory family (mmap 9, mprotect 10, munmap 11, mremap 25, madvise
     // 28, memfd_create 319).
-    {name: "os_map", form: SEMA_RAW_CALL, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
-    {name: "os_map_with", form: SEMA_RAW_CALL, prefix: false, kind: "", required: [String]{}, pointers: 1, syscalls: [String]{}},
-    {name: "os_unmap", form: SEMA_RAW_CALL, prefix: false, kind: "", required: [String]{}, pointers: 1, syscalls: [String]{}},
-    {name: "os_map_untracked_i64", form: SEMA_RAW_CALL, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
-    {name: "os_unmap_untracked_i64", form: SEMA_RAW_CALL, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
-    {name: "os_remap_untracked_i64", form: SEMA_RAW_CALL, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
-    {name: "os_syscall", form: SEMA_RAW_CALL, prefix: true, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{"9", "10", "11", "25", "28", "319", "OS_SYS_MPROTECT", "OS_SYS_MUNMAP", "OS_SYS_MREMAP", "OS_SYS_MADVISE", "OS_SYS_MEMFD_CREATE", "OS_SYS_BRK"}},
+    {name: "os_map", form: RAW_CALL, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
+    {name: "os_map_with", form: RAW_CALL, prefix: false, kind: "", required: [String]{}, pointers: 1, syscalls: [String]{}},
+    {name: "os_unmap", form: RAW_CALL, prefix: false, kind: "", required: [String]{}, pointers: 1, syscalls: [String]{}},
+    {name: "os_map_untracked_i64", form: RAW_CALL, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
+    {name: "os_unmap_untracked_i64", form: RAW_CALL, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
+    {name: "os_remap_untracked_i64", form: RAW_CALL, prefix: false, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{}},
+    {name: "os_syscall", form: RAW_CALL, prefix: true, kind: "", required: [String]{}, pointers: 0, syscalls: [String]{"9", "10", "11", "25", "28", "319", "OS_SYS_MPROTECT", "OS_SYS_MUNMAP", "OS_SYS_MREMAP", "OS_SYS_MADVISE", "OS_SYS_MEMFD_CREATE", "OS_SYS_BRK"}},
 }
 
 // The operation of SEMA_UNSAFE_RAW_OPERATIONS the method call
 // `receiver.method(args)` performs, pushed to `out`; nothing for any other.
-sema_unsafe_method_operation: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, method: String, receiver: ExprNode, args: [CallArg], span: Span, out: ^[SemaUnsafeOperation]) {
-    loop row in SEMA_UNSAFE_RAW_OPERATIONS {
-        if row.form == SEMA_RAW_CALL || method != row.name { skip }
-        if row.form == SEMA_RAW_MEM && !sema_unsafe_mem_receiver(ast_names, tables, receiver) { skip }
-        out.push(SemaUnsafeOperation{kind: if row.kind == "" { method.copy() } else { row.kind.copy() }, span: span, required: row.required.copy(), address: sema_unsafe_operation_roots(type_table, ^type_delta, ast_names, tables, method, receiver, args)})
+unsafe_method_operation: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, method: String, receiver: foundation.ExprNode, args: [foundation.CallArg], span: foundation.Span, out: ^[UnsafeOperation]) {
+    loop row in UNSAFE_RAW_OPERATIONS {
+        if row.form == RAW_CALL || method != row.name { skip }
+        if row.form == RAW_MEM && !unsafe_mem_receiver(ast_names, tables, receiver) { skip }
+        out.push(UnsafeOperation{kind: if row.kind == "" { method.copy() } else { row.kind.copy() }, span: span, required: row.required.copy(), address: unsafe_operation_roots(type_table, ^type_delta, ast_names, tables, method, receiver, args)})
         return
     }
 }
@@ -166,84 +139,69 @@ sema_unsafe_method_operation: fn(type_table: Interner, type_delta: ^[InternerDel
 // The operation of SEMA_UNSAFE_RAW_OPERATIONS the direct call `name(args)`
 // performs, pushed to `out` with the roots of its leading address arguments;
 // nothing for any other call.
-sema_unsafe_call_operation: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, name: String, args: [CallArg], span: Span, out: ^[SemaUnsafeOperation]) {
-    loop row in SEMA_UNSAFE_RAW_OPERATIONS {
-        if row.form != SEMA_RAW_CALL { skip }
+unsafe_call_operation: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, name: String, args: [foundation.CallArg], span: foundation.Span, out: ^[UnsafeOperation]) {
+    loop row in UNSAFE_RAW_OPERATIONS {
+        if row.form != RAW_CALL { skip }
         if !(if row.prefix { name.starts_with(row.name) } else { name == row.name }) { skip }
-        if row.syscalls.len() > 0 && (args.len() == 0 || !row.syscalls.contains(sema_unsafe_syscall_name(type_table, ^type_delta, ast_names, tables, args[0].expr))) {
+        if row.syscalls.len() > 0 && (args.len() == 0 || !row.syscalls.contains(unsafe_syscall_name(type_table, ^type_delta, ast_names, tables, args[0].expr))) {
             skip
         }
         ^roots: [String]{}
         loop index in 0..<row.pointers {
-            if index < args.len() { sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, args[index].expr, ^roots) }
+            if index < args.len() { unsafe_address_roots(type_table, ^type_delta, ast_names, tables, args[index].expr, ^roots) }
         }
-        out.push(SemaUnsafeOperation{kind: if row.kind == "" { name.copy() } else { row.kind.copy() }, span: span, required: row.required.copy(), address: roots})
+        out.push(UnsafeOperation{kind: if row.kind == "" { name.copy() } else { row.kind.copy() }, span: span, required: row.required.copy(), address: roots})
         return
     }
 }
 
 // A system call's number as written: a literal, `I64{n}`, or an `OS_SYS_`
 // constant; empty for any other expression.
-sema_unsafe_syscall_name: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, expression: ExprNode) -> String {
-    if ast_expr_kind(tables, expression) == {
-        .Int -> "{ast_expr_int(tables, expression).value}"
-        .Ident -> ast_name_text(ast_names, ast_expr_ident(tables, expression).name)
-        .Paren -> sema_unsafe_syscall_name(type_table, ^type_delta, ast_names, tables, ast_expr_paren(tables, expression).value)
+unsafe_syscall_name: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, expression: foundation.ExprNode) -> String {
+    if foundation.ast_expr_kind(tables, expression) == {
+        .Int -> "{foundation.ast_expr_int(tables, expression).value}"
+        .Ident -> names_mod.ast_name_text(ast_names, foundation.ast_expr_ident(tables, expression).name)
+        .Paren -> unsafe_syscall_name(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_paren(tables, expression).value)
         .TypedLit -> {
-            typed_lit_view: ast_expr_typed_lit(tables, expression)
-            if typed_lit_view.body == .Value(inner) { sema_unsafe_syscall_name(type_table, ^type_delta, ast_names, tables, inner) } else { "" }
+            typed_lit_view: foundation.ast_expr_typed_lit(tables, expression)
+            if typed_lit_view.body == .Value(inner) { unsafe_syscall_name(type_table, ^type_delta, ast_names, tables, inner) } else { "" }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> ""
     }
 }
 
-sema_unsafe_inspect: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, modules: [SemaGateModule], gates: GateSet) -> UnsafeInspection {
-    ^result: UnsafeInspection{gates: [], diagnostics: []}
-    loop row in modules {
-        ^declarations: row.declarations.copy()
-        loop declaration in row.program.policy_declarations { declarations.push(declaration.copy()) }
-        loop item in row.program.items {
-            sema_unsafe_visit_item(type_table, ^type_delta, ast_names, item, row.source, declarations, row.program, gates, ^result)
-        }
-    }
-    sema_unsafe_package_surface(type_table, ^type_delta, ast_names, modules, ^result)
-    result.gates = [loop fresh_item in result.gates { fresh_item }]
-    result.gates.sort_by(fn(a: UnsafeGateInspection, b: UnsafeGateInspection) { (a.source <=> b.source).then(a.span.start <=> b.span.start).then(a.span.end <=> b.span.end) })
-    result
+unsafe_diagnostic: fn(result: ^UnsafeInspection, source: String, code: String, span: foundation.Span?, what: String, why: String, fix: String) {
+    result.diagnostics.push(UnsafeDiagnostic{source: source.copy(), diagnostic: shared3.error_optional(code, span, what, why, fix)})
 }
 
-sema_unsafe_diagnostic: fn(result: ^UnsafeInspection, source: String, code: String, span: Span?, what: String, why: String, fix: String) {
-    result.diagnostics.push(UnsafeDiagnostic{source: source.copy(), diagnostic: sema_error_optional(code, span, what, why, fix)})
-}
-
-sema_unsafe_package_surface: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, modules: [SemaGateModule], result: ^UnsafeInspection) {
+unsafe_package_surface: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, modules: [shared3.GateModule], result: ^UnsafeInspection) {
     loop row in modules {
-        sema_unsafe_mapping_keepers(row, ^result)
+        unsafe_mapping_keepers(row, ^result)
         path: row.policy_path ?? skip
         if row.unsafe_paths == .Val(allowed) {
-            if !sema_unsafe_path_within(path, allowed) {
+            if !unsafe_path_within(path, allowed) {
                 loop gate in result.gates {
                     if gate.source != row.source { skip }
-                    sema_unsafe_diagnostic(^result, row.source, "E2960", Val(gate.span), "Package policy `policy.raw` rejects `#Raw` at `{path}`", "The package policy gives `{path}` an explicit ceiling, so this source use is outside the team's declared boundary.", "Change the source or update `policy.raw` in `package.jet`.")
+                    unsafe_diagnostic(^result, row.source, "E2960", Val(gate.span), "Package policy `policy.raw` rejects `#Raw` at `{path}`", "The package policy gives `{path}` an explicit ceiling, so this source use is outside the team's declared boundary.", "Change the source or update `policy.raw` in `package.jet`.")
                 }
             }
         }
         if row.memory_kernel == .Val(kernel) {
-            if row.unit == .Val(unit) { sema_unsafe_unit_kernel(type_table, ^type_delta, ast_names, row, unit, path, kernel, ^result) } else {
-                within: sema_unsafe_path_within(path, kernel)
+            if row.unit == .Val(unit) { unsafe_unit_kernel(type_table, ^type_delta, ast_names, row, unit, path, kernel, ^result) } else {
+                within: unsafe_path_within(path, kernel)
                 if within {
                     loop item in row.program.items {
-                        sema_unsafe_kernel_item(type_table, ^type_delta, ast_names, item, row.program, row.source, ^result)
+                        unsafe_kernel_item(type_table, ^type_delta, ast_names, item, row.program, row.source, ^result)
                     }
                 }
                 if !within {
                     loop gate in result.gates {
                         if gate.source != row.source { skip }
                         loop operation in gate.operations {
-                            sema_unsafe_memory_refusal(^result, row.source, path, kernel.len() == 0, operation.kind, operation.span, "")
+                            unsafe_memory_refusal(^result, row.source, path, kernel.len() == 0, operation.kind, operation.span, "")
                         }
                         loop operation in gate.memory_operations {
-                            sema_unsafe_memory_refusal(^result, row.source, path, kernel.len() == 0, operation.kind, operation.span, "")
+                            unsafe_memory_refusal(^result, row.source, path, kernel.len() == 0, operation.kind, operation.span, "")
                         }
                     }
                 }
@@ -251,18 +209,18 @@ sema_unsafe_package_surface: fn(type_table: Interner, type_delta: ^[InternerDelt
         }
         if row.expert != (Val(false)) { skip }
         if row.program.no_prelude {
-            sema_unsafe_expert_diagnostic(^result, row.source, "#NoPrelude", path, None)
+            unsafe_expert_diagnostic(^result, row.source, "#NoPrelude", path, None)
         }
         loop item in row.program.items {
-            if sema_unsafe_expert_item(row.program.tables, item) == .Val(found) {
-                sema_unsafe_expert_diagnostic(^result, row.source, found.name, path, Val(found.span))
+            if unsafe_expert_item(row.program.tables, item) == .Val(found) {
+                unsafe_expert_diagnostic(^result, row.source, found.name, path, Val(found.span))
             }
         }
     }
 }
 
 // True when `path` is one of `prefixes` or inside one of them.
-sema_unsafe_path_within: fn(path: String, prefixes: [String]) -> Bool {
+unsafe_path_within: fn(path: String, prefixes: [String]) -> Bool {
     loop prefix in prefixes {
         if path == prefix || path.starts_with("{prefix}/") { return true }
     }
@@ -273,11 +231,11 @@ sema_unsafe_path_within: fn(path: String, prefixes: [String]) -> Bool {
 // fix names the safe type that replaces it, then the kernel field. `at` names
 // the operation's own source and line in the headline when the file is a
 // composed unit, whose location is the unit's.
-sema_unsafe_memory_refusal: fn(result: ^UnsafeInspection, source: String, path: String, no_kernel: Bool, kind: String, span: Span, at: String) {
+unsafe_memory_refusal: fn(result: ^UnsafeInspection, source: String, path: String, no_kernel: Bool, kind: String, span: foundation.Span, at: String) {
     safe: if kind == "alloc_raw" || kind == "free_raw" { "hold the memory in a `[T]` list or an owner a kernel file hands out" } else { "read and write through a `[T]` list or a `View<T>` a kernel owner hands out" }
     field: if no_kernel { "name the package's kernel files in `package.jet`: `policy: {{ memory: .Kernel([\"{path}\"]) }}`" } else { "add `{path}` to `policy.memory` in `package.jet`" }
     site: if at == "" { "" } else { " at {at}" }
-    result.diagnostics.push(UnsafeDiagnostic{source: source.copy(), diagnostic: sema_error_optional("E3113", Val(span), "`{kind}`{site} is a raw memory operation outside the package's memory kernel", "Raw memory operations stand only in the kernel files `policy.memory` names, so the package's memory safety is audited in one place.", "Outside the kernel, {safe}; to make `{path}` a kernel file, {field}.")})
+    result.diagnostics.push(UnsafeDiagnostic{source: source.copy(), diagnostic: shared3.error_optional("E3113", Val(span), "`{kind}`{site} is a raw memory operation outside the package's memory kernel", "Raw memory operations stand only in the kernel files `policy.memory` names, so the package's memory safety is audited in one place.", "Outside the kernel, {safe}; to make `{path}` a kernel file, {field}.")})
 }
 
 // The only sources outside Core that may keep the memory sentry's account of
@@ -286,7 +244,7 @@ sema_unsafe_memory_refusal: fn(result: ^UnsafeInspection, source: String, path: 
 // checkout path, as a composed runtime unit's source marks name it (the
 // runtime unit holds the OS layer too). Core's Region keeps its own; Core
 // is never inspected.
-SEMA_MAPPING_KEEPERS: [{package: String, path: String, checkout: String}]{
+MAPPING_KEEPERS: [{package: String, path: String, checkout: String}]{
     {package: "package:11:jet_backend:", path: "Source/OS/Linux.jet", checkout: "Compiler/JetBackend/Source/OS/Linux.jet"},
 }
 
@@ -295,8 +253,8 @@ SEMA_MAPPING_KEEPERS: [{package: String, path: String, checkout: String}]{
 // kernel file: a mapping the sentry counts live must be one a mapping
 // primitive just made, so every other mapping goes through those
 // primitives.
-sema_unsafe_mapping_keepers: fn(row: SemaGateModule, result: ^UnsafeInspection) {
-    loop keeper in SEMA_MAPPING_KEEPERS {
+unsafe_mapping_keepers: fn(row: shared3.GateModule, result: ^UnsafeInspection) {
+    loop keeper in MAPPING_KEEPERS {
         if row.package_identity.starts_with(keeper.package) && row.policy_path == (Val(keeper.path)) {
             return
         }
@@ -306,14 +264,14 @@ sema_unsafe_mapping_keepers: fn(row: SemaGateModule, result: ^UnsafeInspection) 
         if gate.source != row.source { skip }
         loop operation in gate.memory_operations {
             if operation.kind != "mapped" && operation.kind != "unmapping" { skip }
-            if row.unit == .Val(unit) && sema_unsafe_last_at(starts, operation.span.start) == .Val(index) {
+            if row.unit == .Val(unit) && unsafe_last_at(starts, operation.span.start) == .Val(index) {
                 ^kept: false
-                loop keeper in SEMA_MAPPING_KEEPERS {
+                loop keeper in MAPPING_KEEPERS {
                     if unit.sources[index].path == keeper.checkout { kept = true }
                 }
                 if kept { skip }
             }
-            result.diagnostics.push(UnsafeDiagnostic{source: row.source.copy(), diagnostic: sema_error_optional("E3113", Val(operation.span), "`{operation.kind}` keeps the memory sentry's account of a mapping outside the kernel's mapping primitives", "Only a mapping primitive knows the pages it just mapped or is about to unmap, so only it may tell the sentry they are live or gone.", "Map and unmap through the kernel's primitives (`Region.reserve`, or JetBackend's `os_map`, `os_map_with` and `os_unmap`) instead.")})
+            result.diagnostics.push(UnsafeDiagnostic{source: row.source.copy(), diagnostic: shared3.error_optional("E3113", Val(operation.span), "`{operation.kind}` keeps the memory sentry's account of a mapping outside the kernel's mapping primitives", "Only a mapping primitive knows the pages it just mapped or is about to unmap, so only it may tell the sentry they are live or gone.", "Map and unmap through the kernel's primitives (`Region.reserve`, or JetBackend's `os_map`, `os_map_with` and `os_unmap`) instead.")})
         }
     }
 }
@@ -323,12 +281,12 @@ sema_unsafe_mapping_keepers: fn(row: SemaGateModule, result: ^UnsafeInspection) 
 // assemble_runtime) writes before each source it holds. The composer keeps
 // every line of a source, a dropped import as an empty line, so a source's
 // line numbers count from the line after its mark.
-SEMA_UNSAFE_UNIT_SOURCE_MARK: "// [unit source: "
+UNSAFE_UNIT_SOURCE_MARK: "// [unit source: "
 
 // True for the runtime's own packages (SEMA_GUEST_RUNTIME_PACKAGES), the
 // only ones whose unit marks name sources.
-sema_unsafe_runtime_package: fn(package_identity: String) -> Bool {
-    loop prefix in SEMA_GUEST_RUNTIME_PACKAGES {
+unsafe_runtime_package: fn(package_identity: String) -> Bool {
+    loop prefix in shared3.RUNTIME_PACKAGES {
         if package_identity.starts_with(prefix) { return true }
     }
     false
@@ -337,17 +295,17 @@ sema_unsafe_runtime_package: fn(package_identity: String) -> Bool {
 // The unit map of a runtime package file whose `text` carries unit source
 // marks; None for any other file, so no other package's comment can rename
 // where its operations stand.
-sema_unsafe_unit_map: fn(package_identity: String, text: String) -> SemaUnitMap? {
-    if !sema_unsafe_runtime_package(package_identity) || !text.contains(SEMA_UNSAFE_UNIT_SOURCE_MARK) {
+unsafe_unit_map: fn(package_identity: String, text: String) -> UnitMap? {
+    if !unsafe_runtime_package(package_identity) || !text.contains(UNSAFE_UNIT_SOURCE_MARK) {
         return None
     }
-    ^unit: SemaUnitMap{sources: [SemaUnitSource]{}, line_starts: [Int]{}}
+    ^unit: UnitMap{sources: [UnitSource]{}, line_starts: [Int]{}}
     ^offset: 0
     loop line in text.split("\n") {
         unit.line_starts.push(offset)
         offset += line.count_bytes() + 1
-        if line.starts_with(SEMA_UNSAFE_UNIT_SOURCE_MARK) && line.ends_with("]") {
-            unit.sources.push(SemaUnitSource{path: line.removeprefix(SEMA_UNSAFE_UNIT_SOURCE_MARK).removesuffix("]"), start: offset, line: unit.line_starts.len() + 1})
+        if line.starts_with(UNSAFE_UNIT_SOURCE_MARK) && line.ends_with("]") {
+            unit.sources.push(UnitSource{path: line.removeprefix(UNSAFE_UNIT_SOURCE_MARK).removesuffix("]"), start: offset, line: unit.line_starts.len() + 1})
         }
     }
     Val(unit)
@@ -355,7 +313,7 @@ sema_unsafe_unit_map: fn(package_identity: String, text: String) -> SemaUnitMap?
 
 // The index of the last entry of `starts` at or before `offset`; None before
 // the first.
-sema_unsafe_last_at: fn(starts: [Int], offset: Int) -> Int? {
+unsafe_last_at: fn(starts: [Int], offset: Int) -> Int? {
     ^low: 0
     ^high: starts.len()
     loop low < high {
@@ -369,21 +327,21 @@ sema_unsafe_last_at: fn(starts: [Int], offset: Int) -> Int? {
 // A composed unit holds many sources: each raw operation answers to the
 // source it stands in, and a refusal names that source and its line. Each
 // item of a kernel source answers the kernel address rule (E3114).
-sema_unsafe_unit_kernel: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, row: SemaGateModule, unit: SemaUnitMap, path: String, kernel: [String], result: ^UnsafeInspection) {
+unsafe_unit_kernel: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, row: shared3.GateModule, unit: UnitMap, path: String, kernel: [String], result: ^UnsafeInspection) {
     starts: [loop source in unit.sources { source.start }]
     loop gate in result.gates {
         if gate.source != row.source { skip }
         loop operation in gate.operations {
-            sema_unsafe_unit_refusal(^result, row.source, unit, starts, path, kernel, operation.kind, operation.span)
+            unsafe_unit_refusal(^result, row.source, unit, starts, path, kernel, operation.kind, operation.span)
         }
         loop operation in gate.memory_operations {
-            sema_unsafe_unit_refusal(^result, row.source, unit, starts, path, kernel, operation.kind, operation.span)
+            unsafe_unit_refusal(^result, row.source, unit, starts, path, kernel, operation.kind, operation.span)
         }
     }
     loop item in row.program.items {
-        index: sema_unsafe_last_at(starts, sema_compiler_index_item_span(item).start) ?? skip
-        if sema_unsafe_path_within(unit.sources[index].path, kernel) {
-            sema_unsafe_kernel_item(type_table, ^type_delta, ast_names, item, row.program, row.source, ^result)
+        index: unsafe_last_at(starts, shared3.compiler_index_item_span(item).start) ?? skip
+        if unsafe_path_within(unit.sources[index].path, kernel) {
+            unsafe_kernel_item(type_table, ^type_delta, ast_names, item, row.program, row.source, ^result)
         }
     }
 }
@@ -391,18 +349,18 @@ sema_unsafe_unit_kernel: fn(type_table: Interner, type_delta: ^[InternerDelta], 
 // E3113 for a raw operation of a composed unit whose own source is no kernel
 // file, naming that source and line; one in the unit's import header answers
 // to the unit's own `path`.
-sema_unsafe_unit_refusal: fn(result: ^UnsafeInspection, source: String, unit: SemaUnitMap, starts: [Int], path: String, kernel: [String], kind: String, span: Span) {
-    index: sema_unsafe_last_at(starts, span.start) ?? -1
+unsafe_unit_refusal: fn(result: ^UnsafeInspection, source: String, unit: UnitMap, starts: [Int], path: String, kernel: [String], kind: String, span: foundation.Span) {
+    index: unsafe_last_at(starts, span.start) ?? -1
     if index < 0 {
-        sema_unsafe_memory_refusal(^result, source, path, kernel.len() == 0, kind, span, "")
+        unsafe_memory_refusal(^result, source, path, kernel.len() == 0, kind, span, "")
         return
     }
     owner: unit.sources[index]
-    if sema_unsafe_path_within(owner.path, kernel) {
+    if unsafe_path_within(owner.path, kernel) {
         return
     }
-    line: (sema_unsafe_last_at(unit.line_starts, span.start) ?? 0) + 2 - owner.line
-    sema_unsafe_memory_refusal(^result, source, owner.path, kernel.len() == 0, kind, span, "{owner.path}:{line}")
+    line: (unsafe_last_at(unit.line_starts, span.start) ?? 0) + 2 - owner.line
+    unsafe_memory_refusal(^result, source, owner.path, kernel.len() == 0, kind, span, "{owner.path}:{line}")
 }
 
 // A kernel file hands out owners and views, never raw addresses. Code outside
@@ -411,35 +369,35 @@ sema_unsafe_unit_refusal: fn(result: ^UnsafeInspection, source: String, unit: Se
 // integer or pointer of the caller's choosing to a raw memory operation's
 // address (E3114). An `#Unsafe` function is exempt: each caller vouches for
 // it in its own gate.
-sema_unsafe_kernel_item: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, item: Item, program: Program, source: String, result: ^UnsafeInspection) {
+unsafe_kernel_item: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, item: foundation.Item, program: foundation.Program, source: String, result: ^UnsafeInspection) {
     if item == {
-        .Func(function) -> { sema_unsafe_kernel_function(type_table, ^type_delta, ast_names, program.tables, function, "", [Field]{}, source, ^result) }
+        .Func(function) -> { unsafe_kernel_function(type_table, ^type_delta, ast_names, program.tables, function, "", [foundation.Field]{}, source, ^result) }
         .Struct(definition) -> {
             loop function in definition.methods {
-                sema_unsafe_kernel_function(type_table, ^type_delta, ast_names, program.tables, function, ast_name_text(ast_names, definition.name), definition.fields, source, ^result)
+                unsafe_kernel_function(type_table, ^type_delta, ast_names, program.tables, function, names_mod.ast_name_text(ast_names, definition.name), definition.fields, source, ^result)
             }
             loop implementation in definition.trait_impls {
                 loop function in implementation.methods {
-                    sema_unsafe_kernel_function(type_table, ^type_delta, ast_names, program.tables, function, ast_name_text(ast_names, definition.name), definition.fields, source, ^result)
+                    unsafe_kernel_function(type_table, ^type_delta, ast_names, program.tables, function, names_mod.ast_name_text(ast_names, definition.name), definition.fields, source, ^result)
                 }
             }
         }
         .Enum(definition) -> {
             loop function in definition.methods {
-                sema_unsafe_kernel_function(type_table, ^type_delta, ast_names, program.tables, function, ast_name_text(ast_names, definition.name), [Field]{}, source, ^result)
+                unsafe_kernel_function(type_table, ^type_delta, ast_names, program.tables, function, names_mod.ast_name_text(ast_names, definition.name), [foundation.Field]{}, source, ^result)
             }
             loop implementation in definition.trait_impls {
                 loop function in implementation.methods {
-                    sema_unsafe_kernel_function(type_table, ^type_delta, ast_names, program.tables, function, ast_name_text(ast_names, definition.name), [Field]{}, source, ^result)
+                    unsafe_kernel_function(type_table, ^type_delta, ast_names, program.tables, function, names_mod.ast_name_text(ast_names, definition.name), [foundation.Field]{}, source, ^result)
                 }
             }
         }
         .Impl(implementation) -> {
-            sema_unsafe_kernel_impl(type_table, ^type_delta, ast_names, implementation, program, source, ^result)
+            unsafe_kernel_impl(type_table, ^type_delta, ast_names, implementation, program, source, ^result)
         }
         .Module(row) -> {
-            if ast_module_is_code(row) && row.body == .Val(items) {
-                loop child in items { sema_unsafe_kernel_item(type_table, ^type_delta, ast_names, child, program, source, ^result) }
+            if items_mod.ast_module_is_code(row) && row.body == .Val(items) {
+                loop child in items { unsafe_kernel_item(type_table, ^type_delta, ast_names, child, program, source, ^result) }
             }
         }
         .Test(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Comptime(_) -> {}
@@ -447,19 +405,19 @@ sema_unsafe_kernel_item: fn(type_table: Interner, type_delta: ^[InternerDelta], 
 }
 
 // An `impl` block's methods see the fields of the record it extends.
-sema_unsafe_kernel_impl: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, implementation: ImplDef, program: Program, source: String, result: ^UnsafeInspection) {
+unsafe_kernel_impl: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, implementation: foundation.ImplDef, program: foundation.Program, source: String, result: ^UnsafeInspection) {
     loop item in program.items {
         if item == .Struct(definition) {
             if definition.name == implementation.type_name {
                 loop function in implementation.methods {
-                    sema_unsafe_kernel_function(type_table, ^type_delta, ast_names, program.tables, function, ast_name_text(ast_names, definition.name), definition.fields, source, ^result)
+                    unsafe_kernel_function(type_table, ^type_delta, ast_names, program.tables, function, names_mod.ast_name_text(ast_names, definition.name), definition.fields, source, ^result)
                 }
                 return
             }
         }
     }
     loop function in implementation.methods {
-        sema_unsafe_kernel_function(type_table, ^type_delta, ast_names, program.tables, function, ast_name_text(ast_names, implementation.type_name), [Field]{}, source, ^result)
+        unsafe_kernel_function(type_table, ^type_delta, ast_names, program.tables, function, names_mod.ast_name_text(ast_names, implementation.type_name), [foundation.Field]{}, source, ^result)
     }
 }
 
@@ -468,15 +426,15 @@ sema_unsafe_kernel_impl: fn(type_table: Interner, type_delta: ^[InternerDelta], 
 // record `owner` it belongs to, read as `self.field`. Each local computed
 // from one joins them; a raw operation inside the function whose address
 // comes from one is refused, once per origin.
-sema_unsafe_kernel_function: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, function: Func, owner: String, fields: [Field], source: String, result: ^UnsafeInspection) {
+unsafe_kernel_function: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, function: foundation.Func, owner: String, fields: [foundation.Field], source: String, result: ^UnsafeInspection) {
     ^names: [String]{}
-    if function.is_pub && !sema_raw_func_has_duty(function) {
+    if function.is_pub && !shared3.raw_func_has_duty(function) {
         loop param in function.params {
-            if sema_unsafe_address_type(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, param.ty)) { names.push(ast_name_text(ast_names, param.name)) }
+            if unsafe_address_type(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, param.ty)) { names.push(names_mod.ast_name_text(ast_names, param.name)) }
         }
     }
     loop field in fields {
-        if field.is_pub && sema_unsafe_address_type(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, field.ty)) { names.push("self.{ast_name_text(ast_names, field.name)}") }
+        if field.is_pub && unsafe_address_type(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, field.ty)) { names.push("self.{names_mod.ast_name_text(ast_names, field.name)}") }
     }
     if names.len() == 0 {
         return
@@ -486,18 +444,18 @@ sema_unsafe_kernel_function: fn(type_table: Interner, type_delta: ^[InternerDelt
     loop index in 0..<names.len() { origins.push(index) }
     // A marked value block's locals are inside the parser's synthetic
     // lambda, not in the enclosing function's statement walk.
-    ^value_bodies: [[StmtNode]]{}
+    ^value_bodies: [[foundation.StmtNode]]{}
     loop gate in result.gates {
         if gate.source != source || gate.span.start < function.span.start || gate.span.end > function.span.end { skip }
-        marked: sema_user_wrap_marked_value(tables, gate.span) ?? skip
+        marked: shared3.user_wrap_marked_value(tables, gate.span) ?? skip
         body: sema_unsafe_value_body(tables, marked) ?? skip
         value_bodies.push(body)
     }
     loop {
         known: names.len()
-        sema_unsafe_address_locals(type_table, ^type_delta, ast_names, tables, function.body, ^names, ^origins)
+        unsafe_address_locals(type_table, ^type_delta, ast_names, tables, function.body, ^names, ^origins)
         loop body in value_bodies {
-            sema_unsafe_address_locals(type_table, ^type_delta, ast_names, tables, body, ^names, ^origins)
+            unsafe_address_locals(type_table, ^type_delta, ast_names, tables, body, ^names, ^origins)
         }
         if names.len() == known { break }
     }
@@ -505,10 +463,10 @@ sema_unsafe_kernel_function: fn(type_table: Interner, type_delta: ^[InternerDelt
     loop gate in result.gates {
         if gate.source != source { skip }
         loop operation in gate.operations {
-            sema_unsafe_kernel_address(ast_names, function, owner, operation.kind, operation.span, operation.address, names, origins, ^reported, source, ^result)
+            unsafe_kernel_address(ast_names, function, owner, operation.kind, operation.span, operation.address, names, origins, ^reported, source, ^result)
         }
         loop operation in gate.memory_operations {
-            sema_unsafe_kernel_address(ast_names, function, owner, operation.kind, operation.span, operation.address, names, origins, ^reported, source, ^result)
+            unsafe_kernel_address(ast_names, function, owner, operation.kind, operation.span, operation.address, names, origins, ^reported, source, ^result)
         }
     }
 }
@@ -517,55 +475,55 @@ sema_unsafe_kernel_function: fn(type_table: Interner, type_delta: ^[InternerDelt
 // (Compiler/Prelude/Intrinsics.rows), not a declared type, so it has no
 // core_type_head row; type_nominal_heads_equal still accepts only its bare
 // export and `<corelib>/core.mem.Ptr`.
-SEMA_CORE_PTR: "Ptr"
+CORE_PTR: "Ptr"
 
 // An `Int`, 64-bit integer or pointer (Core's `Ptr`, by its bare export or
 // its Core identity): a type that can carry an address.
-sema_unsafe_address_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == {
+unsafe_address_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    if foundation.types_view(type_table, type_delta, ty) == {
         .Int -> true
         .IntN(_, bits) -> bits == 64
-        .Apply(name, _) -> type_nominal_heads_equal(name, SEMA_CORE_PTR)
-        .Option(inner) -> sema_unsafe_address_type(type_table, type_delta, inner)
+        .Apply(name, _) -> foundation.type_nominal_heads_equal(name, CORE_PTR)
+        .Option(inner) -> unsafe_address_type(type_table, type_delta, inner)
         .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
 // Add each local of `body` whose value is computed from one of `names`,
 // with the origin it came from.
-sema_unsafe_address_locals: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, body: [StmtNode], names: ^[String], origins: ^[Int]) {
+unsafe_address_locals: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, body: [foundation.StmtNode], names: ^[String], origins: ^[Int]) {
     loop statement in body {
-        if ast_stmt_kind(tables, statement) == .Val {
-            binding: ast_stmt_val(tables, statement).binding
-            sema_unsafe_address_local(type_table, ^type_delta, ast_names, tables, ast_name_text(ast_names, binding.name), binding.init, ^names, ^origins)
+        if foundation.ast_stmt_kind(tables, statement) == .Val {
+            binding: foundation.ast_stmt_val(tables, statement).binding
+            unsafe_address_local(type_table, ^type_delta, ast_names, tables, names_mod.ast_name_text(ast_names, binding.name), binding.init, ^names, ^origins)
         }
-        if ast_stmt_kind(tables, statement) == .Assign {
-            av: ast_stmt_assign(tables, statement)
-            if ast_expr_kind(tables, av.place) == .Ident {
-                name: ast_expr_ident(tables, av.place).name
-                sema_unsafe_address_local(type_table, ^type_delta, ast_names, tables, ast_name_text(ast_names, name), av.value, ^names, ^origins)
+        if foundation.ast_stmt_kind(tables, statement) == .Assign {
+            av: foundation.ast_stmt_assign(tables, statement)
+            if foundation.ast_expr_kind(tables, av.place) == .Ident {
+                name: foundation.ast_expr_ident(tables, av.place).name
+                unsafe_address_local(type_table, ^type_delta, ast_names, tables, names_mod.ast_name_text(ast_names, name), av.value, ^names, ^origins)
             }
         }
-        if ast_stmt_kind(tables, statement) == .Marked {
-            marked_view: ast_stmt_marked(tables, statement)
+        if foundation.ast_stmt_kind(tables, statement) == .Marked {
+            marked_view: foundation.ast_stmt_marked(tables, statement)
             if marked_view.kind == .Unsafe(_, _) {
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                nested: ast_view_owned(marked_view.body)
-                sema_unsafe_address_locals(type_table, ^type_delta, ast_names, tables, nested, ^names, ^origins)
+                nested: foundation.ast_view_owned(marked_view.body)
+                unsafe_address_locals(type_table, ^type_delta, ast_names, tables, nested, ^names, ^origins)
             }
         }
-        loop nested in sema_unsafe_nested_bodies(tables, statement) {
-            sema_unsafe_address_locals(type_table, ^type_delta, ast_names, tables, nested, ^names, ^origins)
+        loop nested in shared3.unsafe_nested_bodies(tables, statement) {
+            unsafe_address_locals(type_table, ^type_delta, ast_names, tables, nested, ^names, ^origins)
         }
     }
 }
 
-sema_unsafe_address_local: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, name: String, value: ExprNode, names: ^[String], origins: ^[Int]) {
+unsafe_address_local: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, name: String, value: foundation.ExprNode, names: ^[String], origins: ^[Int]) {
     if name == "" || names.contains(name) {
         return
     }
     ^roots: [String]{}
-    sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, value, ^roots)
+    unsafe_address_roots(type_table, ^type_delta, ast_names, tables, value, ^roots)
     loop index in 0..<names.len() {
         if !roots.contains(names[index]) { skip }
         names.push(name.copy())
@@ -576,7 +534,7 @@ sema_unsafe_address_local: fn(type_table: Interner, type_delta: ^[InternerDelta]
 
 // Refuse a raw operation inside `function` whose address comes from one of
 // `names`; each origin is reported once.
-sema_unsafe_kernel_address: fn(ast_names: NameTable, function: Func, owner: String, kind: String, span: Span, address: [String], names: [String], origins: [Int], reported: ^[Int], source: String, result: ^UnsafeInspection) {
+unsafe_kernel_address: fn(ast_names: names_mod.NameTable, function: foundation.Func, owner: String, kind: String, span: foundation.Span, address: [String], names: [String], origins: [Int], reported: ^[Int], source: String, result: ^UnsafeInspection) {
     if span.start < function.span.start || span.end > function.span.end {
         return
     }
@@ -586,11 +544,11 @@ sema_unsafe_kernel_address: fn(ast_names: NameTable, function: Func, owner: Stri
         origin: names[origins[index]]
         if origin.starts_with("self.") {
             field: origin.slice(5, origin.len())
-            sema_unsafe_diagnostic(^result, source, "E3114", Val(span), "`{owner}.{field}` carries a caller-chosen address to `{kind}`", "Code outside the kernel files sets the public field `{field}` without a gate, so the address `{kind}` uses would skip the kernel's audit.", "Make `{field}` a `priv` field, so only the kernel files set it.")
+            unsafe_diagnostic(^result, source, "E3114", Val(span), "`{owner}.{field}` carries a caller-chosen address to `{kind}`", "Code outside the kernel files sets the public field `{field}` without a gate, so the address `{kind}` uses would skip the kernel's audit.", "Make `{field}` a `priv` field, so only the kernel files set it.")
             skip
         }
         prefix: if owner == "" { "" } else { "{owner}." }
-        sema_unsafe_diagnostic(^result, source, "E3114", Val(span), "`{prefix}{ast_name_text(ast_names, function.name)}` carries the caller-chosen address `{origin}` to `{kind}`", "Code outside the kernel files calls `{prefix}{ast_name_text(ast_names, function.name)}` without a gate, so the address `{kind}` uses would skip the kernel's audit.", "Take an owner or a `View<T>` in place of `{origin}`, or write `-[Raw]>` on `{prefix}{ast_name_text(ast_names, function.name)}` so each caller scrubs with `#Raw(\"…\")`.")
+        unsafe_diagnostic(^result, source, "E3114", Val(span), "`{prefix}{names_mod.ast_name_text(ast_names, function.name)}` carries the caller-chosen address `{origin}` to `{kind}`", "Code outside the kernel files calls `{prefix}{names_mod.ast_name_text(ast_names, function.name)}` without a gate, so the address `{kind}` uses would skip the kernel's audit.", "Take an owner or a `View<T>` in place of `{origin}`, or write `-[Raw]>` on `{prefix}{names_mod.ast_name_text(ast_names, function.name)}` so each caller scrubs with `#Raw(\"…\")`.")
     }
 }
 
@@ -599,109 +557,109 @@ sema_unsafe_kernel_address: fn(ast_names: NameTable, function: Func, owner: Stri
 // within what its base names (`p.offset(i)`, `list[i]`), so only the base
 // counts; `*x` and `mem.address_of(x)` take the address of a place the
 // function owns, so they name nothing.
-sema_unsafe_address_roots: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, expression: ExprNode, out: ^[String]) {
-    if ast_expr_kind(tables, expression) == {
+unsafe_address_roots: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, expression: foundation.ExprNode, out: ^[String]) {
+    if foundation.ast_expr_kind(tables, expression) == {
         .Ident -> {
-            name: ast_expr_ident(tables, expression).name
-            if !out.contains(ast_name_text(ast_names, name)) { out.push(ast_name_text(ast_names, name)) }
+            name: foundation.ast_expr_ident(tables, expression).name
+            if !out.contains(names_mod.ast_name_text(ast_names, name)) { out.push(names_mod.ast_name_text(ast_names, name)) }
         }
         .Field -> {
-            field_view: ast_expr_field(tables, expression)
-            if ast_expr_kind(tables, field_view.base) == .Ident && ast_expr_ident(tables, field_view.base).name == NAME_SELF {
-                receiver_field: "self.{ast_name_text(ast_names, field_view.member)}"
+            field_view: foundation.ast_expr_field(tables, expression)
+            if foundation.ast_expr_kind(tables, field_view.base) == .Ident && foundation.ast_expr_ident(tables, field_view.base).name == names_mod.NAME_SELF {
+                receiver_field: "self.{names_mod.ast_name_text(ast_names, field_view.member)}"
                 if !out.contains(receiver_field) { out.push(receiver_field) }
                 return
             }
-            sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, field_view.base, ^out)
+            unsafe_address_roots(type_table, ^type_delta, ast_names, tables, field_view.base, ^out)
         }
-        .PtrFromAddr -> sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, ast_expr_ptr_from_addr(tables, expression).addr, ^out)
+        .PtrFromAddr -> unsafe_address_roots(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_ptr_from_addr(tables, expression).addr, ^out)
         .MethodCall -> {
-            method_call_view: ast_expr_method_call(tables, expression)
+            method_call_view: foundation.ast_expr_method_call(tables, expression)
             method: method_call_view.method
-            if ast_name_is(ast_names, method, "offset") || ast_name_text(ast_names, method) == "byte_offset" {
+            if names_mod.ast_name_is(ast_names, method, "offset") || names_mod.ast_name_text(ast_names, method) == "byte_offset" {
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                sema_unsafe_pointer_roots(type_table, ^type_delta, ast_names, tables, method_call_view.receiver, ast_view_owned(method_call_view.args), ^out)
+                unsafe_pointer_roots(type_table, ^type_delta, ast_names, tables, method_call_view.receiver, foundation.ast_view_owned(method_call_view.args), ^out)
                 return
             }
-            if ast_name_is(ast_names, method, "address_of") && sema_unsafe_mem_receiver(ast_names, tables, method_call_view.receiver) {
+            if names_mod.ast_name_is(ast_names, method, "address_of") && unsafe_mem_receiver(ast_names, tables, method_call_view.receiver) {
                 return
             }
-            sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, method_call_view.receiver, ^out)
-            loop argument in method_call_view.args { sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, argument.expr, ^out) }
+            unsafe_address_roots(type_table, ^type_delta, ast_names, tables, method_call_view.receiver, ^out)
+            loop argument in method_call_view.args { unsafe_address_roots(type_table, ^type_delta, ast_names, tables, argument.expr, ^out) }
         }
         .Call -> {
-            call: ast_expr_call(tables, expression).call
-            loop argument in call.args { sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, argument.expr, ^out) }
+            call: foundation.ast_expr_call(tables, expression).call
+            loop argument in call.args { unsafe_address_roots(type_table, ^type_delta, ast_names, tables, argument.expr, ^out) }
         }
         .CallValue -> {
-            call_value_view: ast_expr_call_value(tables, expression)
-            sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, call_value_view.callee, ^out)
-            loop argument in call_value_view.args { sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, argument.expr, ^out) }
+            call_value_view: foundation.ast_expr_call_value(tables, expression)
+            unsafe_address_roots(type_table, ^type_delta, ast_names, tables, call_value_view.callee, ^out)
+            loop argument in call_value_view.args { unsafe_address_roots(type_table, ^type_delta, ast_names, tables, argument.expr, ^out) }
         }
         .Binary -> {
-            binary_view: ast_expr_binary(tables, expression)
-            sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, binary_view.left, ^out)
-            sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, binary_view.right, ^out)
+            binary_view: foundation.ast_expr_binary(tables, expression)
+            unsafe_address_roots(type_table, ^type_delta, ast_names, tables, binary_view.left, ^out)
+            unsafe_address_roots(type_table, ^type_delta, ast_names, tables, binary_view.right, ^out)
         }
-        .Index -> sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, ast_expr_index(tables, expression).base, ^out)
-        .Slice -> sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, ast_expr_slice(tables, expression).base, ^out)
-        .Deref -> sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, ast_expr_deref(tables, expression).value, ^out)
-        .Unary -> sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, ast_expr_unary(tables, expression).operand, ^out)
-        .Copy -> sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, ast_expr_copy(tables, expression).value, ^out)
-        .Place -> sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, ast_expr_place(tables, expression).value, ^out)
-        .OptField -> sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, ast_expr_opt_field(tables, expression).base, ^out)
-        .Paren -> sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, ast_expr_paren(tables, expression).value, ^out)
-        .Spread -> sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, ast_expr_spread(tables, expression).value, ^out)
-        .Tainted -> sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, ast_expr_tainted(tables, expression).value, ^out)
-        .Present -> sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, ast_expr_present(tables, expression).value, ^out)
-        .Ok -> sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, ast_expr_ok(tables, expression).value, ^out)
-        .Err -> sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, ast_expr_err(tables, expression).value, ^out)
-        .Try -> sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, ast_expr_try(tables, expression).value, ^out)
+        .Index -> unsafe_address_roots(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_index(tables, expression).base, ^out)
+        .Slice -> unsafe_address_roots(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_slice(tables, expression).base, ^out)
+        .Deref -> unsafe_address_roots(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_deref(tables, expression).value, ^out)
+        .Unary -> unsafe_address_roots(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_unary(tables, expression).operand, ^out)
+        .Copy -> unsafe_address_roots(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_copy(tables, expression).value, ^out)
+        .Place -> unsafe_address_roots(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_place(tables, expression).value, ^out)
+        .OptField -> unsafe_address_roots(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_opt_field(tables, expression).base, ^out)
+        .Paren -> unsafe_address_roots(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_paren(tables, expression).value, ^out)
+        .Spread -> unsafe_address_roots(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_spread(tables, expression).value, ^out)
+        .Tainted -> unsafe_address_roots(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_tainted(tables, expression).value, ^out)
+        .Present -> unsafe_address_roots(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_present(tables, expression).value, ^out)
+        .Ok -> unsafe_address_roots(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_ok(tables, expression).value, ^out)
+        .Err -> unsafe_address_roots(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_err(tables, expression).value, ^out)
+        .Try -> unsafe_address_roots(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_try(tables, expression).value, ^out)
         .If -> {
-            if_view: ast_expr_if(tables, expression)
-            sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, if_view.then_value, ^out)
-            sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, if_view.else_value, ^out)
+            if_view: foundation.ast_expr_if(tables, expression)
+            unsafe_address_roots(type_table, ^type_delta, ast_names, tables, if_view.then_value, ^out)
+            unsafe_address_roots(type_table, ^type_delta, ast_names, tables, if_view.else_value, ^out)
         }
         .OrFallback -> {
-            or_fallback_view: ast_expr_or_fallback(tables, expression)
-            sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, or_fallback_view.value, ^out)
-            if or_fallback_view.fallback == .Value(fallback_value) { sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, fallback_value, ^out) }
+            or_fallback_view: foundation.ast_expr_or_fallback(tables, expression)
+            unsafe_address_roots(type_table, ^type_delta, ast_names, tables, or_fallback_view.value, ^out)
+            if or_fallback_view.fallback == .Value(fallback_value) { unsafe_address_roots(type_table, ^type_delta, ast_names, tables, fallback_value, ^out) }
         }
         .Pipe -> {
-            pipe_view: ast_expr_pipe(tables, expression)
-            sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, pipe_view.head, ^out)
-            loop step in pipe_view.steps { sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, step.value, ^out) }
+            pipe_view: foundation.ast_expr_pipe(tables, expression)
+            unsafe_address_roots(type_table, ^type_delta, ast_names, tables, pipe_view.head, ^out)
+            loop step in pipe_view.steps { unsafe_address_roots(type_table, ^type_delta, ast_names, tables, step.value, ^out) }
         }
         .StructLit -> {
-            struct_lit_view: ast_expr_struct_lit(tables, expression)
-            loop field in struct_lit_view.fields { sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, field.value, ^out) }
+            struct_lit_view: foundation.ast_expr_struct_lit(tables, expression)
+            loop field in struct_lit_view.fields { unsafe_address_roots(type_table, ^type_delta, ast_names, tables, field.value, ^out) }
         }
         .TupleLit -> {
-            tuple_lit_view: ast_expr_tuple_lit(tables, expression)
-            loop field in tuple_lit_view.fields { sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, field.value, ^out) }
+            tuple_lit_view: foundation.ast_expr_tuple_lit(tables, expression)
+            loop field in tuple_lit_view.fields { unsafe_address_roots(type_table, ^type_delta, ast_names, tables, field.value, ^out) }
         }
         .ListLit -> {
-            list_lit_view: ast_expr_list_lit(tables, expression)
-            loop value in list_lit_view.elements { sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, value, ^out) }
+            list_lit_view: foundation.ast_expr_list_lit(tables, expression)
+            loop value in list_lit_view.elements { unsafe_address_roots(type_table, ^type_delta, ast_names, tables, value, ^out) }
         }
         .TypedLit -> {
-            typed_lit_view: ast_expr_typed_lit(tables, expression)
+            typed_lit_view: foundation.ast_expr_typed_lit(tables, expression)
             if typed_lit_view.body == {
                 .Fields(fields) -> {
-                    loop field in fields { sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, field.value, ^out) }
+                    loop field in fields { unsafe_address_roots(type_table, ^type_delta, ast_names, tables, field.value, ^out) }
                 }
                 .Elements(values) -> {
-                    loop value in values { sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, value, ^out) }
+                    loop value in values { unsafe_address_roots(type_table, ^type_delta, ast_names, tables, value, ^out) }
                 }
-                .Value(value) -> sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, value, ^out)
+                .Value(value) -> unsafe_address_roots(type_table, ^type_delta, ast_names, tables, value, ^out)
                 .Entries(_) | .ByteText(_) | .Empty -> {}
             }
         }
         .EnumLit -> {
-            enum_lit_view: ast_expr_enum_lit(tables, expression)
+            enum_lit_view: foundation.ast_expr_enum_lit(tables, expression)
             loop argument in enum_lit_view.args {
                 if argument == {
-                    .Positional(value) | .Named(_, value) -> sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, value, ^out)
+                    .Positional(value) | .Named(_, value) -> unsafe_address_roots(type_table, ^type_delta, ast_names, tables, value, ^out)
                 }
             }
         }
@@ -710,16 +668,16 @@ sema_unsafe_address_roots: fn(type_table: Interner, type_delta: ^[InternerDelta]
 }
 
 // `mem.op(pointer, …)` takes its pointer first; `pointer.op(…)` is its receiver.
-sema_unsafe_pointer_roots: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, receiver: ExprNode, args: [CallArg], out: ^[String]) {
-    if sema_unsafe_mem_receiver(ast_names, tables, receiver) {
-        if args.len() > 0 { sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, args[0].expr, ^out) }
+unsafe_pointer_roots: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, receiver: foundation.ExprNode, args: [foundation.CallArg], out: ^[String]) {
+    if unsafe_mem_receiver(ast_names, tables, receiver) {
+        if args.len() > 0 { unsafe_address_roots(type_table, ^type_delta, ast_names, tables, args[0].expr, ^out) }
         return
     }
-    sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, receiver, ^out)
+    unsafe_address_roots(type_table, ^type_delta, ast_names, tables, receiver, ^out)
 }
 
-sema_unsafe_mem_receiver: fn(ast_names: NameTable, tables: ASTTables, receiver: ExprNode) -> Bool {
-    ast_expr_kind(tables, receiver) == .Ident && ast_name_is(ast_names, ast_expr_ident(tables, receiver).name, "mem")
+unsafe_mem_receiver: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, receiver: foundation.ExprNode) -> Bool {
+    foundation.ast_expr_kind(tables, receiver) == .Ident && names_mod.ast_name_is(ast_names, foundation.ast_expr_ident(tables, receiver).name, "mem")
 }
 
 // The address roots of a raw operation's pointer operand: `copy(to, from,
@@ -728,7 +686,7 @@ sema_unsafe_mem_receiver: fn(ast_names: NameTable, tables: ASTTables, receiver: 
 // after the List, and `window` takes its pointer before its count. The
 // sentry's mapping account (`mapped`, `unmapping`) reads and writes no
 // memory, so it has none.
-sema_unsafe_operation_roots: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, method: String, receiver: ExprNode, args: [CallArg]) -> [String] {
+unsafe_operation_roots: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, method: String, receiver: foundation.ExprNode, args: [foundation.CallArg]) -> [String] {
     ^roots: [String]{}
     pointers: if method == {
         "alloc_raw" | "address_of" | "mapped" | "unmapping" -> 0
@@ -736,61 +694,61 @@ sema_unsafe_operation_roots: fn(type_table: Interner, type_delta: ^[InternerDelt
         "fill" | "list_copy" -> 1
         "window" -> args.len() - 1
         "list_append" -> {
-            if args.len() > 1 { sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, args[1].expr, ^roots) }
+            if args.len() > 1 { unsafe_address_roots(type_table, ^type_delta, ast_names, tables, args[1].expr, ^roots) }
             return roots
         }
         else -> {
-            sema_unsafe_pointer_roots(type_table, ^type_delta, ast_names, tables, receiver, args, ^roots)
+            unsafe_pointer_roots(type_table, ^type_delta, ast_names, tables, receiver, args, ^roots)
             return roots
         }
     }
     loop index in 0..<pointers {
-        if index < args.len() { sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, args[index].expr, ^roots) }
+        if index < args.len() { unsafe_address_roots(type_table, ^type_delta, ast_names, tables, args[index].expr, ^roots) }
     }
     roots
 }
 
-sema_unsafe_expert_diagnostic: fn(result: ^UnsafeInspection, source: String, subject: String, path: String, span: Span?) {
-    sema_unsafe_diagnostic(^result, source, "E2960", span, "Package policy `policy.expert` rejects `{subject}` at `{path}`", "The package policy gives `{path}` an explicit ceiling, so this source use is outside the team's declared boundary.", "Change the source or update `policy.expert` in `package.jet`.")
+unsafe_expert_diagnostic: fn(result: ^UnsafeInspection, source: String, subject: String, path: String, span: foundation.Span?) {
+    unsafe_diagnostic(^result, source, "E2960", span, "Package policy `policy.expert` rejects `{subject}` at `{path}`", "The package policy gives `{path}` an explicit ceiling, so this source use is outside the team's declared boundary.", "Change the source or update `policy.expert` in `package.jet`.")
 }
 
-sema_unsafe_expert_function: fn(tables: ASTTables, function: Func) -> {name: String, span: Span}? {
-    sema_unsafe_expert_body(tables, function.body)
+unsafe_expert_function: fn(tables: foundation.ASTTables, function: foundation.Func) -> {name: String, span: foundation.Span}? {
+    unsafe_expert_body(tables, function.body)
 }
 
-sema_unsafe_expert_item: fn(tables: ASTTables, item: Item) -> {name: String, span: Span}? {
+unsafe_expert_item: fn(tables: foundation.ASTTables, item: foundation.Item) -> {name: String, span: foundation.Span}? {
     if item == {
-        .Func(function) -> return sema_unsafe_expert_function(tables, function)
+        .Func(function) -> return unsafe_expert_function(tables, function)
         .Struct(definition) -> {
             loop function in definition.methods {
-                if sema_unsafe_expert_function(tables, function) == .Val(found) { return Val(found) }
+                if unsafe_expert_function(tables, function) == .Val(found) { return Val(found) }
             }
             loop implementation in definition.trait_impls {
                 loop function in implementation.methods {
-                    if sema_unsafe_expert_function(tables, function) == .Val(found) { return Val(found) }
+                    if unsafe_expert_function(tables, function) == .Val(found) { return Val(found) }
                 }
             }
         }
         .Enum(definition) -> {
             loop function in definition.methods {
-                if sema_unsafe_expert_function(tables, function) == .Val(found) { return Val(found) }
+                if unsafe_expert_function(tables, function) == .Val(found) { return Val(found) }
             }
             loop implementation in definition.trait_impls {
                 loop function in implementation.methods {
-                    if sema_unsafe_expert_function(tables, function) == .Val(found) { return Val(found) }
+                    if unsafe_expert_function(tables, function) == .Val(found) { return Val(found) }
                 }
             }
         }
         .Impl(implementation) -> {
             loop function in implementation.methods {
-                if sema_unsafe_expert_function(tables, function) == .Val(found) { return Val(found) }
+                if unsafe_expert_function(tables, function) == .Val(found) { return Val(found) }
             }
         }
-        .Test(test) -> return sema_unsafe_expert_body(tables, test.body)
+        .Test(test) -> return unsafe_expert_body(tables, test.body)
         .Module(row) -> {
-            if ast_module_is_code(row) && row.body == .Val(items) {
+            if items_mod.ast_module_is_code(row) && row.body == .Val(items) {
                 loop child in items {
-                    if sema_unsafe_expert_item(tables, child) == .Val(found) { return Val(found) }
+                    if unsafe_expert_item(tables, child) == .Val(found) { return Val(found) }
                 }
             }
         }
@@ -799,12 +757,12 @@ sema_unsafe_expert_item: fn(tables: ASTTables, item: Item) -> {name: String, spa
     None
 }
 
-sema_unsafe_expert_body: fn(tables: ASTTables, body: [StmtNode]) -> {name: String, span: Span}? {
+unsafe_expert_body: fn(tables: foundation.ASTTables, body: [foundation.StmtNode]) -> {name: String, span: foundation.Span}? {
     loop statement in body {
-        if ast_stmt_kind(tables, statement) == {
-            .AuthorityScope -> return Val({name: "#FX", span: ast_stmt_authority_scope(tables, statement).span})
+        if foundation.ast_stmt_kind(tables, statement) == {
+            .AuthorityScope -> return Val({name: "#FX", span: foundation.ast_stmt_authority_scope(tables, statement).span})
             .Marked -> {
-                marked_view: ast_stmt_marked(tables, statement)
+                marked_view: foundation.ast_stmt_marked(tables, statement)
                 if marked_view.kind == {
                     .Impure(_, _) -> return Val({name: "#Impure", span: marked_view.span})
                     .Shield -> return Val({name: "#Shield", span: marked_view.span})
@@ -817,56 +775,56 @@ sema_unsafe_expert_body: fn(tables: ASTTables, body: [StmtNode]) -> {name: Strin
                 }
             }
             .Val -> {
-                binding: ast_stmt_val(tables, statement).binding
+                binding: foundation.ast_stmt_val(tables, statement).binding
                 if binding.uninit { return Val({name: "uninit", span: binding.name_span.copy()}) }
             }
             .Expr | .Assign | .Return | .Switch | .Jump | .Loop | .TaskGroup | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose | .Defer -> {}
         }
-        loop nested in sema_unsafe_nested_bodies(tables, statement) {
-            if sema_unsafe_expert_body(tables, nested) == .Val(found) { return Val(found) }
+        loop nested in shared3.unsafe_nested_bodies(tables, statement) {
+            if unsafe_expert_body(tables, nested) == .Val(found) { return Val(found) }
         }
     }
     None
 }
 
-sema_unsafe_visit_item: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, item: Item, source: String, declarations: [PolicyDeclaration], program: Program, gates: GateSet, result: ^UnsafeInspection) {
+unsafe_visit_item: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, item: foundation.Item, source: String, declarations: [foundation.PolicyDeclaration], program: foundation.Program, gates: gates_mod.GateSet, result: ^UnsafeInspection) {
     if item == {
         .Func(function) -> {
-            sema_unsafe_visit_function(type_table, ^type_delta, ast_names, function, source, declarations, program, gates, ^result)
+            unsafe_visit_function(type_table, ^type_delta, ast_names, function, source, declarations, program, gates, ^result)
         }
         .Struct(definition) -> {
             loop function in definition.methods {
-                sema_unsafe_visit_function(type_table, ^type_delta, ast_names, function, source, declarations, program, gates, ^result)
+                unsafe_visit_function(type_table, ^type_delta, ast_names, function, source, declarations, program, gates, ^result)
             }
             loop implementation in definition.trait_impls {
                 loop function in implementation.methods {
-                    sema_unsafe_visit_function(type_table, ^type_delta, ast_names, function, source, declarations, program, gates, ^result)
+                    unsafe_visit_function(type_table, ^type_delta, ast_names, function, source, declarations, program, gates, ^result)
                 }
             }
         }
         .Enum(definition) -> {
             loop function in definition.methods {
-                sema_unsafe_visit_function(type_table, ^type_delta, ast_names, function, source, declarations, program, gates, ^result)
+                unsafe_visit_function(type_table, ^type_delta, ast_names, function, source, declarations, program, gates, ^result)
             }
             loop implementation in definition.trait_impls {
                 loop function in implementation.methods {
-                    sema_unsafe_visit_function(type_table, ^type_delta, ast_names, function, source, declarations, program, gates, ^result)
+                    unsafe_visit_function(type_table, ^type_delta, ast_names, function, source, declarations, program, gates, ^result)
                 }
             }
         }
         .Impl(implementation) -> {
             loop function in implementation.methods {
-                sema_unsafe_visit_function(type_table, ^type_delta, ast_names, function, source, declarations, program, gates, ^result)
+                unsafe_visit_function(type_table, ^type_delta, ast_names, function, source, declarations, program, gates, ^result)
             }
         }
         .Test(test) -> {
-            sema_unsafe_plain_body(type_table, ^type_delta, ast_names, program.tables, test.body, source, declarations, gates, ^result)
+            unsafe_plain_body(type_table, ^type_delta, ast_names, program.tables, test.body, source, declarations, gates, ^result)
             sema_unsafe_visit_rule_gates(type_table, ^type_delta, ast_names, program, test.span, source, declarations, gates, ^result)
         }
         .Module(row) -> {
-            if ast_module_is_code(row) && row.body == .Val(items) {
+            if items_mod.ast_module_is_code(row) && row.body == .Val(items) {
                 loop child in items {
-                    sema_unsafe_visit_item(type_table, ^type_delta, ast_names, child, source, declarations, program, gates, ^result)
+                    unsafe_visit_item(type_table, ^type_delta, ast_names, child, source, declarations, program, gates, ^result)
                 }
             }
         }
@@ -874,43 +832,43 @@ sema_unsafe_visit_item: fn(type_table: Interner, type_delta: ^[InternerDelta], a
     }
 }
 
-sema_unsafe_visit_function: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, function: Func, source: String, declarations: [PolicyDeclaration], program: Program, gates: GateSet, result: ^UnsafeInspection) {
-    if !sema_raw_func_has_duty(function) {
-        sema_unsafe_plain_body(type_table, ^type_delta, ast_names, program.tables, function.body, source, declarations, gates, ^result)
+unsafe_visit_function: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, function: foundation.Func, source: String, declarations: [foundation.PolicyDeclaration], program: foundation.Program, gates: gates_mod.GateSet, result: ^UnsafeInspection) {
+    if !shared3.raw_func_has_duty(function) {
+        unsafe_plain_body(type_table, ^type_delta, ast_names, program.tables, function.body, source, declarations, gates, ^result)
         sema_unsafe_visit_rule_gates(type_table, ^type_delta, ast_names, program, function.span, source, declarations, gates, ^result)
         return
     }
     ^source_has_reason: false
     loop application in program.rule_facts {
-        if application.target == (Val(function.span)) && marker_is_raw_spelling(ast_name_text(ast_names, application.marker.name)) && application.marker.args.len() > 0 {
+        if application.target == (Val(function.span)) && marker_names.marker_is_raw_spelling(names_mod.ast_name_text(ast_names, application.marker.name)) && application.marker.args.len() > 0 {
             source_has_reason = true
         }
     }
-    sema_unsafe_visit_gate(type_table, ^type_delta, ast_names, program.tables, function.span, function.unsafe_span ?? function.span, true, (if function.unsafe_reason != name_empty() { Val(ast_name_text(ast_names, function.unsafe_reason)) } else { None }), source_has_reason, function.body, source, declarations, gates, ^result)
+    unsafe_visit_gate(type_table, ^type_delta, ast_names, program.tables, function.span, function.unsafe_span ?? function.span, true, (if function.unsafe_reason != names_mod.name_empty() { Val(names_mod.ast_name_text(ast_names, function.unsafe_reason)) } else { None }), source_has_reason, function.body, source, declarations, gates, ^result)
     sema_unsafe_visit_rule_gates(type_table, ^type_delta, ast_names, program, function.span, source, declarations, gates, ^result)
 }
 
 // Only unwrap the parser's inline value block, never an ordinary closure.
 // Keep the final expression in the sequence so it is inspected as well.
-priv sema_unsafe_value_body: fn(tables: ASTTables, marked: ExprNode) -> [StmtNode]? {
-    if !sema_expr_is_inline_value_block(tables, marked) { return None }
+priv sema_unsafe_value_body: fn(tables: foundation.ASTTables, marked: foundation.ExprNode) -> [foundation.StmtNode]? {
+    if !shared3.expr_is_inline_value_block(tables, marked) { return None }
     ^value: marked
-    loop ast_expr_kind(tables, value) == .Paren { value = ast_expr_paren(tables, value).value }
-    call: ast_expr_call_value(tables, value)
-    lambda: ast_expr_lambda(tables, call.callee).lambda
+    loop foundation.ast_expr_kind(tables, value) == .Paren { value = foundation.ast_expr_paren(tables, value).value }
+    call: foundation.ast_expr_call_value(tables, value)
+    lambda: foundation.ast_expr_lambda(tables, call.callee).lambda
     if lambda.body == .Block(body) { return Val(body.copy()) }
     None
 }
 
-priv sema_unsafe_visit_rule_gates: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, program: Program, scope_span: Span, source: String, declarations: [PolicyDeclaration], gates: GateSet, result: ^UnsafeInspection) {
+priv sema_unsafe_visit_rule_gates: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, program: foundation.Program, scope_span: foundation.Span, source: String, declarations: [foundation.PolicyDeclaration], gates: gates_mod.GateSet, result: ^UnsafeInspection) {
     // The parser records inner rules first. Visit enclosing value blocks
     // first so their nested statement gates are not also rebuilt as empty.
     ^index: program.rule_facts.len()
     loop index > 0 {
         index -= 1
         application: program.rule_facts[index]
-        if application.site != (Val(RuleSite.Block)) && application.site != (Val(RuleSite.Expression)) { skip }
-        if !marker_is_raw_spelling(ast_name_text(ast_names, application.marker.name)) { skip }
+        if application.site != (Val(items_mod.RuleSite.Block)) && application.site != (Val(items_mod.RuleSite.Expression)) { skip }
+        if !marker_names.marker_is_raw_spelling(names_mod.ast_name_text(ast_names, application.marker.name)) { skip }
         target: application.target ?? skip
         if target.start < scope_span.start || target.end > scope_span.end { skip }
         ^already: false
@@ -921,126 +879,126 @@ priv sema_unsafe_visit_rule_gates: fn(type_table: Interner, type_delta: ^[Intern
             }
         }
         if already { skip }
-        unsafe_arg: sema_marked_unsafe_reason(ast_names, program.tables, program.tables, application.marker)
-        ^operand: sema_user_wrap_marked_value(program.tables, target)
-        ^body: [StmtNode]{}
+        unsafe_arg: shared3.marked_unsafe_reason(ast_names, program.tables, program.tables, application.marker)
+        ^operand: shared3.user_wrap_marked_value(program.tables, target)
+        ^body: [foundation.StmtNode]{}
         if operand == .Val(marked) && sema_unsafe_value_body(program.tables, marked) == .Val(statements) {
             body = statements
             operand = None
         }
-        sema_unsafe_visit_gate(type_table, ^type_delta, ast_names, program.tables, target, target, false, unsafe_arg.reason, unsafe_arg.has_reason_expr, body, source, declarations, gates, ^result, operand: operand)
+        unsafe_visit_gate(type_table, ^type_delta, ast_names, program.tables, target, target, false, unsafe_arg.reason, unsafe_arg.has_reason_expr, body, source, declarations, gates, ^result, operand: operand)
     }
 }
 
 // A body outside any `#Raw` gate: walk to find nested gates.
-sema_unsafe_plain_body: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, body: [StmtNode], source: String, declarations: [PolicyDeclaration], gates: GateSet, result: ^UnsafeInspection) {
-    sema_unsafe_plain_walk(type_table, ^type_delta, ast_names, tables, body, source, declarations, gates, ^result)
+unsafe_plain_body: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, body: [foundation.StmtNode], source: String, declarations: [foundation.PolicyDeclaration], gates: gates_mod.GateSet, result: ^UnsafeInspection) {
+    unsafe_plain_walk(type_table, ^type_delta, ast_names, tables, body, source, declarations, gates, ^result)
 }
 
-sema_unsafe_plain_walk: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, body: [StmtNode], source: String, declarations: [PolicyDeclaration], gates: GateSet, result: ^UnsafeInspection) {
+unsafe_plain_walk: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, body: [foundation.StmtNode], source: String, declarations: [foundation.PolicyDeclaration], gates: gates_mod.GateSet, result: ^UnsafeInspection) {
     loop statement in body {
-        if ast_stmt_kind(tables, statement) == .Marked {
-            marked_view: ast_stmt_marked(tables, statement)
+        if foundation.ast_stmt_kind(tables, statement) == .Marked {
+            marked_view: foundation.ast_stmt_marked(tables, statement)
             if marked_view.kind == .Unsafe(audit, audit_expr) {
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                nested: ast_view_owned(marked_view.body)
+                nested: foundation.ast_view_owned(marked_view.body)
                 span: marked_view.span
-                sema_unsafe_visit_gate(type_table, ^type_delta, ast_names, tables, span, span, false, (if audit != name_empty() { Val(ast_name_text(ast_names, audit)) } else { None }), audit_expr != None, nested, source, declarations, gates, ^result)
+                unsafe_visit_gate(type_table, ^type_delta, ast_names, tables, span, span, false, (if audit != names_mod.name_empty() { Val(names_mod.ast_name_text(ast_names, audit)) } else { None }), audit_expr != None, nested, source, declarations, gates, ^result)
                 skip
             }
         }
-        loop nested in sema_unsafe_nested_bodies(tables, statement) {
-            sema_unsafe_plain_walk(type_table, ^type_delta, ast_names, tables, nested, source, declarations, gates, ^result)
+        loop nested in shared3.unsafe_nested_bodies(tables, statement) {
+            unsafe_plain_walk(type_table, ^type_delta, ast_names, tables, nested, source, declarations, gates, ^result)
         }
     }
 }
 
-sema_unsafe_nested_gates: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, body: [StmtNode], source: String, declarations: [PolicyDeclaration], gates: GateSet, result: ^UnsafeInspection) {
+unsafe_nested_gates: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, body: [foundation.StmtNode], source: String, declarations: [foundation.PolicyDeclaration], gates: gates_mod.GateSet, result: ^UnsafeInspection) {
     loop statement in body {
-        if ast_stmt_kind(tables, statement) == .Marked && ast_stmt_marked(tables, statement).kind == .Unsafe(_, _) {
-            marked_view: ast_stmt_marked(tables, statement)
+        if foundation.ast_stmt_kind(tables, statement) == .Marked && foundation.ast_stmt_marked(tables, statement).kind == .Unsafe(_, _) {
+            marked_view: foundation.ast_stmt_marked(tables, statement)
             if marked_view.kind == .Unsafe(audit, audit_expr) {
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                nested: ast_view_owned(marked_view.body)
+                nested: foundation.ast_view_owned(marked_view.body)
                 span: marked_view.span
-                sema_unsafe_visit_gate(type_table, ^type_delta, ast_names, tables, span, span, false, (if audit != name_empty() { Val(ast_name_text(ast_names, audit)) } else { None }), audit_expr != None, nested, source, declarations, gates, ^result)
+                unsafe_visit_gate(type_table, ^type_delta, ast_names, tables, span, span, false, (if audit != names_mod.name_empty() { Val(names_mod.ast_name_text(ast_names, audit)) } else { None }), audit_expr != None, nested, source, declarations, gates, ^result)
             }
         } else {
-            loop nested in sema_unsafe_nested_bodies(tables, statement) {
-                sema_unsafe_nested_gates(type_table, ^type_delta, ast_names, tables, nested, source, declarations, gates, ^result)
+            loop nested in shared3.unsafe_nested_bodies(tables, statement) {
+                unsafe_nested_gates(type_table, ^type_delta, ast_names, tables, nested, source, declarations, gates, ^result)
             }
         }
     }
 }
 
-sema_unsafe_visit_gate: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, target: Span, span: Span, _is_function: Bool, reason: String?, _source_has_reason: Bool, body: [StmtNode], source: String, declarations: [PolicyDeclaration], gates: GateSet, result: ^UnsafeInspection, operand: ExprNode?{None}) {
-    ^outer: [PolicyDeclaration]{}
-    ^site: [PolicyDeclaration]{}
+unsafe_visit_gate: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, target: foundation.Span, span: foundation.Span, _is_function: Bool, reason: String?, _source_has_reason: Bool, body: [foundation.StmtNode], source: String, declarations: [foundation.PolicyDeclaration], gates: gates_mod.GateSet, result: ^UnsafeInspection, operand: foundation.ExprNode?{None}) {
+    ^outer: [foundation.PolicyDeclaration]{}
+    ^site: [foundation.PolicyDeclaration]{}
     loop declaration in declarations {
-        if declaration.key != PolicyKey.Unsafe { skip }
-        if declaration.scope == PolicyScope.Organization || declaration.scope == PolicyScope.Package || declaration.scope == PolicyScope.Module {
+        if declaration.key != statements_mod.PolicyKey.Unsafe { skip }
+        if declaration.scope == statements_mod.PolicyScope.Organization || declaration.scope == statements_mod.PolicyScope.Package || declaration.scope == statements_mod.PolicyScope.Module {
             outer.push(declaration.copy())
         }
         if declaration.target == (Val(target)) { site.push(declaration.copy()) }
     }
     ^chain: outer
     loop declaration in site { chain.push(declaration) }
-    effective: if policy_resolve_with_gates(PolicyKey.Unsafe, chain, gates) == {
+    effective: if gates_mod.policy_resolve_with_gates(statements_mod.PolicyKey.Unsafe, chain, gates) == {
         .Ok(policy) -> policy
         .Err(_) -> {
             // An allowed `--gate raw=allow` cannot widen an owning `.Forbid`.
-            forbidding: policy_gate_forbidding(PolicyKey.Unsafe, chain)
-            if policy_gate_allows(gates, PolicyKey.Unsafe) && forbidding == .Val(policy) {
-                result.diagnostics.push(UnsafeDiagnostic{source: source.copy(), diagnostic: sema_gate_denied(PolicyKey.Unsafe, "{source}:{span.start}..{span.end}", Val(span), policy.source)})
+            forbidding: gates_mod.policy_gate_forbidding(statements_mod.PolicyKey.Unsafe, chain)
+            if gates_mod.policy_gate_allows(gates, statements_mod.PolicyKey.Unsafe) && forbidding == .Val(policy) {
+                result.diagnostics.push(UnsafeDiagnostic{source: source.copy(), diagnostic: shared3.gate_denied(statements_mod.PolicyKey.Unsafe, "{source}:{span.start}..{span.end}", Val(span), policy.source)})
             } else {
-                sema_unsafe_diagnostic(^result, source, "E0355", Val(span), "audited gate denied by effective policy", "an organization or package policy can refuse an audited escape, including its invocation gate", "remove `--gate raw=allow` or change the owning policy")
+                unsafe_diagnostic(^result, source, "E0355", Val(span), "audited gate denied by effective policy", "an organization or package policy can refuse an audited escape, including its invocation gate", "remove `--gate raw=allow` or change the owning policy")
             }
             None
         }
     }
-    value: effective.map(fn(policy) { policy.value }) ?? policy_default_gate_value(PolicyKey.Unsafe)
-    if value == PolicyValue.Forbid {
-        sema_unsafe_diagnostic(^result, source, "E3105", Val(span), "organization or package policy forbids raw code", "a lexical `#Raw` gate cannot widen the effective safety floor", "remove the low-level operation or change the outer policy through its owner")
+    value: effective.map(fn(policy) { policy.value }) ?? gates_mod.policy_default_gate_value(statements_mod.PolicyKey.Unsafe)
+    if value == statements_mod.PolicyValue.Forbid {
+        unsafe_diagnostic(^result, source, "E3105", Val(span), "organization or package policy forbids raw code", "a lexical `#Raw` gate cannot widen the effective safety floor", "remove the low-level operation or change the outer policy through its owner")
     }
     ^provenance: [String]{}
     if effective == .Val(policy) {
         loop declaration in policy.provenance {
-            provenance.push("{policy_scope_name(declaration.scope)}:{declaration.source}:{declaration.span.start}..{declaration.span.end}={policy_value_display(declaration.value)}")
+            provenance.push("{policy_mod.scope_name2(declaration.scope)}:{declaration.source}:{declaration.span.start}..{declaration.span.end}={policy_mod.value_display(declaration.value)}")
         }
     }
-    ^gate: UnsafeGateInspection{source: source.copy(), span: span, reason: reason.copy(), mode: sema_unsafe_mode(value), provenance: provenance, operations: []}
-    sema_unsafe_scan_sequence(type_table, ^type_delta, ast_names, tables, body, ^gate)
+    ^gate: shared3.UnsafeGateInspection{source: source.copy(), span: span, reason: reason.copy(), mode: unsafe_mode(value), provenance: provenance, operations: []}
+    unsafe_scan_sequence(type_table, ^type_delta, ast_names, tables, body, ^gate)
     if operand == .Val(expression) {
-        ^operations: [SemaUnsafeOperation]{}
-        sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, expression, ^operations)
-        sema_unsafe_discharge(^^operations, ^gate)
+        ^operations: [UnsafeOperation]{}
+        unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, expression, ^operations)
+        unsafe_discharge(^^operations, ^gate)
     }
     result.gates.push(gate)
-    sema_unsafe_nested_gates(type_table, ^type_delta, ast_names, tables, body, source, declarations, gates, ^result)
+    unsafe_nested_gates(type_table, ^type_delta, ast_names, tables, body, source, declarations, gates, ^result)
 }
 
-sema_unsafe_mode: fn(value: PolicyValue) -> String {
+unsafe_mode: fn(value: statements_mod.PolicyValue) -> String {
     if value == {
         .Forbid -> "Forbid"
         .Enabled | .Limit(_) | .Default | .GateOnly | .Allow | .NoEager | .Only -> "GateOnly"
     }
 }
 
-sema_unsafe_scan_sequence: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, body: [StmtNode], gate: ^UnsafeGateInspection) {
-    ^pending: [SemaUnsafeOperation]{}
+unsafe_scan_sequence: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, body: [foundation.StmtNode], gate: ^shared3.UnsafeGateInspection) {
+    ^pending: [UnsafeOperation]{}
     loop statement in body {
-        sema_unsafe_discharge(pending, ^gate)
+        unsafe_discharge(pending, ^gate)
         pending = []
-        if ast_stmt_kind(tables, statement) == .Marked && ast_stmt_marked(tables, statement).kind == .Unsafe(_, _) { skip }
-        sema_unsafe_shallow_operations(type_table, ^type_delta, ast_names, tables, statement, ^pending)
-        loop nested in sema_unsafe_nested_bodies(tables, statement) {
-            sema_unsafe_scan_sequence(type_table, ^type_delta, ast_names, tables, nested, ^gate)
+        if foundation.ast_stmt_kind(tables, statement) == .Marked && foundation.ast_stmt_marked(tables, statement).kind == .Unsafe(_, _) { skip }
+        unsafe_shallow_operations(type_table, ^type_delta, ast_names, tables, statement, ^pending)
+        loop nested in shared3.unsafe_nested_bodies(tables, statement) {
+            unsafe_scan_sequence(type_table, ^type_delta, ast_names, tables, nested, ^gate)
         }
     }
-    sema_unsafe_discharge(pending, ^gate)
+    unsafe_discharge(pending, ^gate)
 }
 
-sema_unsafe_discharge: fn(operations: ^^[SemaUnsafeOperation], gate: ^UnsafeGateInspection) {
+unsafe_discharge: fn(operations: ^^[UnsafeOperation], gate: ^shared3.UnsafeGateInspection) {
     loop operation in operations.move() {
         if operation.required.len() == 0 {
             gate.memory_operations.push(operation)
@@ -1050,286 +1008,337 @@ sema_unsafe_discharge: fn(operations: ^^[SemaUnsafeOperation], gate: ^UnsafeGate
     }
 }
 
-sema_unsafe_shallow_operations: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, statement: StmtNode, out: ^[SemaUnsafeOperation]) {
-    if ast_stmt_kind(tables, statement) == {
-        .Expr -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, ast_stmt_expr(tables, statement).expr, ^out)
-        .DeferClose -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, ast_stmt_defer_close(tables, statement).close, ^out)
+unsafe_shallow_operations: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, statement: foundation.StmtNode, out: ^[UnsafeOperation]) {
+    if foundation.ast_stmt_kind(tables, statement) == {
+        .Expr -> unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, foundation.ast_stmt_expr(tables, statement).expr, ^out)
+        .DeferClose -> unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, foundation.ast_stmt_defer_close(tables, statement).close, ^out)
         .Return -> {
-            return_view: ast_stmt_return(tables, statement)
-            if return_view.value == .Val(expression) { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, expression, ^out) }
+            return_view: foundation.ast_stmt_return(tables, statement)
+            if return_view.value == .Val(expression) { unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, expression, ^out) }
         }
-        .Val -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, ast_stmt_val(tables, statement).binding.init, ^out)
+        .Val -> unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, foundation.ast_stmt_val(tables, statement).binding.init, ^out)
         .Assign -> {
-            assign_view: ast_stmt_assign(tables, statement)
-            if ast_lvalue(tables, assign_view.place) == {
+            assign_view: foundation.ast_stmt_assign(tables, statement)
+            if foundation.ast_lvalue(tables, assign_view.place) == {
                 .Index(base, index, _, _) -> {
-                    sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, base, ^out)
-                    sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, index, ^out)
+                    unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, base, ^out)
+                    unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, index, ^out)
                 }
-                .Field(base, _, _) -> { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, base, ^out) }
+                .Field(base, _, _) -> { unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, base, ^out) }
                 .Local(_, _) -> {}
             }
-            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, assign_view.value, ^out)
+            unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, assign_view.value, ^out)
         }
-        .ComptimeIf -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, ast_stmt_comptime_if(tables, statement).cond, ^out)
+        .ComptimeIf -> unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, foundation.ast_stmt_comptime_if(tables, statement).cond, ^out)
         .Loop -> {
-            loop_view: ast_stmt_loop(tables, statement)
+            loop_view: foundation.ast_stmt_loop(tables, statement)
             if loop_view.head == {
                 .Forever -> {}
-                .While(cond) -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, cond, ^out)
+                .While(cond) -> unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, cond, ^out)
                 .Counted(init, cond, step) -> {
-                    sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, init.init, ^out)
-                    sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, cond, ^out)
-                    if step == .Val(value) { sema_unsafe_shallow_operations(type_table, ^type_delta, ast_names, tables, value, ^out) }
+                    unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, init.init, ^out)
+                    unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, cond, ^out)
+                    if step == .Val(value) { unsafe_shallow_operations(type_table, ^type_delta, ast_names, tables, value, ^out) }
                 }
                 .For(_, _, _, kind, _) -> {
                     if kind == {
                         .Range(start, end, step, _) -> {
-                            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, start, ^out)
-                            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, end, ^out)
-                            if step == .Val(value) { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, value, ^out) }
+                            unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, start, ^out)
+                            unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, end, ^out)
+                            if step == .Val(value) { unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, value, ^out) }
                         }
                         .In(collection, step, _) | .InMut(collection, step, _) -> {
-                            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, collection, ^out)
-                            if step == .Val(value) { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, value, ^out) }
+                            unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, collection, ^out)
+                            if step == .Val(value) { unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, value, ^out) }
                         }
                     }
                 }
             }
         }
-        .Switch -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, ast_stmt_switch(tables, statement).subject, ^out)
-        .ComptimeSwitch -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, ast_stmt_comptime_switch(tables, statement).subject, ^out)
+        .Switch -> unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, foundation.ast_stmt_switch(tables, statement).subject, ^out)
+        .ComptimeSwitch -> unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, foundation.ast_stmt_comptime_switch(tables, statement).subject, ^out)
         .Marked -> {
-            marked_view: ast_stmt_marked(tables, statement)
+            marked_view: foundation.ast_stmt_marked(tables, statement)
             if marked_view.kind == .ContextBlock(fields) {
-                loop field in fields { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, field.value, ^out) }
+                loop field in fields { unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, field.value, ^out) }
             }
         }
         .ScopeMember -> {
-            scope_member_view: ast_stmt_scope_member(tables, statement)
-            loop argument in scope_member_view.args { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, argument, ^out) }
+            scope_member_view: foundation.ast_stmt_scope_member(tables, statement)
+            loop argument in scope_member_view.args { unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, argument, ^out) }
         }
-        .Emit -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, ast_stmt_emit(tables, statement).value, ^out)
+        .Emit -> unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, foundation.ast_stmt_emit(tables, statement).value, ^out)
         .Jump | .Defer | .TaskGroup | .AuthorityScope | .ComptimeBlock -> {}
     }
 }
 
-sema_unsafe_expr_operations: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, expression: ExprNode, out: ^[SemaUnsafeOperation]) {
-    if ast_expr_kind(tables, expression) == {
+unsafe_expr_operations: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, expression: foundation.ExprNode, out: ^[UnsafeOperation]) {
+    if foundation.ast_expr_kind(tables, expression) == {
         .PtrFromAddr -> {
-            ptr_view: ast_expr_ptr_from_addr(tables, expression)
+            ptr_view: foundation.ast_expr_ptr_from_addr(tables, expression)
             ^roots: [String]{}
-            sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, ptr_view.addr, ^roots)
-            out.push(SemaUnsafeOperation{kind: "pointer_from_address", span: ptr_view.span.copy(), required: ["valid_ptr", "aligned"], address: roots})
-            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, ptr_view.addr, ^out)
+            unsafe_address_roots(type_table, ^type_delta, ast_names, tables, ptr_view.addr, ^roots)
+            out.push(UnsafeOperation{kind: "pointer_from_address", span: ptr_view.span.copy(), required: ["valid_ptr", "aligned"], address: roots})
+            unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, ptr_view.addr, ^out)
         }
         .Deref -> {
-            deref_view: ast_expr_deref(tables, expression)
+            deref_view: foundation.ast_expr_deref(tables, expression)
             ^roots: [String]{}
-            sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, deref_view.value, ^roots)
-            out.push(SemaUnsafeOperation{kind: "dereference", span: deref_view.span.copy(), required: ["valid_ptr", "aligned"], address: roots})
-            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, deref_view.value, ^out)
+            unsafe_address_roots(type_table, ^type_delta, ast_names, tables, deref_view.value, ^roots)
+            out.push(UnsafeOperation{kind: "dereference", span: deref_view.span.copy(), required: ["valid_ptr", "aligned"], address: roots})
+            unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, deref_view.value, ^out)
         }
         .RawOf -> {
-            raw_view: ast_expr_raw_of(tables, expression)
-            out.push(SemaUnsafeOperation{kind: "raw_pointer", span: raw_view.span.copy(), required: ["no_alias"]})
-            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, raw_view.value, ^out)
+            raw_view: foundation.ast_expr_raw_of(tables, expression)
+            out.push(UnsafeOperation{kind: "raw_pointer", span: raw_view.span.copy(), required: ["no_alias"]})
+            unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, raw_view.value, ^out)
         }
         .MethodCall -> {
-            method_call_view: ast_expr_method_call(tables, expression)
+            method_call_view: foundation.ast_expr_method_call(tables, expression)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_unsafe_method_operation(type_table, ^type_delta, ast_names, tables, ast_name_text(ast_names, method_call_view.method), method_call_view.receiver, ast_view_owned(method_call_view.args), method_call_view.method_span, ^out)
-            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, method_call_view.receiver, ^out)
-            loop argument in method_call_view.args { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, argument.expr, ^out) }
+            unsafe_method_operation(type_table, ^type_delta, ast_names, tables, names_mod.ast_name_text(ast_names, method_call_view.method), method_call_view.receiver, foundation.ast_view_owned(method_call_view.args), method_call_view.method_span, ^out)
+            unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, method_call_view.receiver, ^out)
+            loop argument in method_call_view.args { unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, argument.expr, ^out) }
         }
         .Call -> {
-            call: ast_expr_call(tables, expression).call
-            sema_unsafe_call_operation(type_table, ^type_delta, ast_names, tables, ast_name_text(ast_names, call.name), call.args, call.name_span, ^out)
-            loop argument in call.args { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, argument.expr, ^out) }
+            call: foundation.ast_expr_call(tables, expression).call
+            unsafe_call_operation(type_table, ^type_delta, ast_names, tables, names_mod.ast_name_text(ast_names, call.name), call.args, call.name_span, ^out)
+            loop argument in call.args { unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, argument.expr, ^out) }
         }
         .Str -> {
-            str_view: ast_expr_str(tables, expression)
+            str_view: foundation.ast_expr_str(tables, expression)
             loop part in str_view.parts {
-                if part == .Interp(value, _) { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, value, ^out) }
+                if part == .Interp(value, _) { unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, value, ^out) }
             }
         }
         .Binary -> {
-            binary_view: ast_expr_binary(tables, expression)
-            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, binary_view.left, ^out)
-            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, binary_view.right, ^out)
+            binary_view: foundation.ast_expr_binary(tables, expression)
+            unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, binary_view.left, ^out)
+            unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, binary_view.right, ^out)
         }
         .Index -> {
-            index_view: ast_expr_index(tables, expression)
-            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, index_view.base, ^out)
-            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, index_view.index, ^out)
+            index_view: foundation.ast_expr_index(tables, expression)
+            unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, index_view.base, ^out)
+            unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, index_view.index, ^out)
         }
         .Range -> {
-            range_view: ast_expr_range(tables, expression)
-            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, range_view.start, ^out)
-            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, range_view.end, ^out)
+            range_view: foundation.ast_expr_range(tables, expression)
+            unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, range_view.start, ^out)
+            unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, range_view.end, ^out)
         }
         .CompareChain -> {
-            compare_chain_view: ast_expr_compare_chain(tables, expression)
-            loop operand in compare_chain_view.operands { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, operand, ^out) }
+            compare_chain_view: foundation.ast_expr_compare_chain(tables, expression)
+            loop operand in compare_chain_view.operands { unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, operand, ^out) }
         }
         .ListLit -> {
-            list_lit_view: ast_expr_list_lit(tables, expression)
-            loop operand in list_lit_view.elements { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, operand, ^out) }
+            list_lit_view: foundation.ast_expr_list_lit(tables, expression)
+            loop operand in list_lit_view.elements { unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, operand, ^out) }
         }
         .Slice -> {
-            slice_view: ast_expr_slice(tables, expression)
-            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, slice_view.base, ^out)
-            if slice_view.range == .Val(value) { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, value, ^out) } else {
-                sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, slice_view.start, ^out)
-                sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, slice_view.end, ^out)
+            slice_view: foundation.ast_expr_slice(tables, expression)
+            unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, slice_view.base, ^out)
+            if slice_view.range == .Val(value) { unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, value, ^out) } else {
+                unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, slice_view.start, ^out)
+                unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, slice_view.end, ^out)
             }
         }
-        .Unary -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, ast_expr_unary(tables, expression).operand, ^out)
-        .Copy -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, ast_expr_copy(tables, expression).value, ^out)
-        .Place -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, ast_expr_place(tables, expression).value, ^out)
-        .Field -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, ast_expr_field(tables, expression).base, ^out)
-        .OptField -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, ast_expr_opt_field(tables, expression).base, ^out)
-        .Paren -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, ast_expr_paren(tables, expression).value, ^out)
-        .Spread -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, ast_expr_spread(tables, expression).value, ^out)
-        .Tainted -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, ast_expr_tainted(tables, expression).value, ^out)
-        .Present -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, ast_expr_present(tables, expression).value, ^out)
-        .Ok -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, ast_expr_ok(tables, expression).value, ^out)
-        .Err -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, ast_expr_err(tables, expression).value, ^out)
+        .Unary -> unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_unary(tables, expression).operand, ^out)
+        .Copy -> unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_copy(tables, expression).value, ^out)
+        .Place -> unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_place(tables, expression).value, ^out)
+        .Field -> unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_field(tables, expression).base, ^out)
+        .OptField -> unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_opt_field(tables, expression).base, ^out)
+        .Paren -> unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_paren(tables, expression).value, ^out)
+        .Spread -> unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_spread(tables, expression).value, ^out)
+        .Tainted -> unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_tainted(tables, expression).value, ^out)
+        .Present -> unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_present(tables, expression).value, ^out)
+        .Ok -> unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_ok(tables, expression).value, ^out)
+        .Err -> unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_err(tables, expression).value, ^out)
         .Pipe -> {
-            pipe_view: ast_expr_pipe(tables, expression)
-            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, pipe_view.head, ^out)
-            loop step in pipe_view.steps { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, step.value, ^out) }
+            pipe_view: foundation.ast_expr_pipe(tables, expression)
+            unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, pipe_view.head, ^out)
+            loop step in pipe_view.steps { unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, step.value, ^out) }
         }
         .StructLit -> {
-            struct_lit_view: ast_expr_struct_lit(tables, expression)
-            loop field in struct_lit_view.fields { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, field.value, ^out) }
+            struct_lit_view: foundation.ast_expr_struct_lit(tables, expression)
+            loop field in struct_lit_view.fields { unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, field.value, ^out) }
         }
         .TypedLit -> {
-            typed_lit_view: ast_expr_typed_lit(tables, expression)
+            typed_lit_view: foundation.ast_expr_typed_lit(tables, expression)
             if typed_lit_view.body == {
                 .Fields(fields) -> {
-                    loop field in fields { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, field.value, ^out) }
+                    loop field in fields { unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, field.value, ^out) }
                 }
                 .Elements(values) -> {
-                    loop value in values { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, value, ^out) }
+                    loop value in values { unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, value, ^out) }
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, entry.key, ^out)
-                        sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, entry.value, ^out)
+                        unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, entry.key, ^out)
+                        unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, entry.value, ^out)
                     }
                 }
-                .Value(value) -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, value, ^out)
+                .Value(value) -> unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, value, ^out)
                 .ByteText(_) | .Empty -> {}
             }
         }
         .EnumLit -> {
-            enum_lit_view: ast_expr_enum_lit(tables, expression)
+            enum_lit_view: foundation.ast_expr_enum_lit(tables, expression)
             loop argument in enum_lit_view.args {
                 if argument == {
                     .Positional(value) | .Named(_, value) -> {
-                        sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, value, ^out)
+                        unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, value, ^out)
                     }
                 }
             }
         }
         .MapLit -> {
-            map_lit_view: ast_expr_map_lit(tables, expression)
+            map_lit_view: foundation.ast_expr_map_lit(tables, expression)
             loop entry in map_lit_view.entries {
-                sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, entry.key, ^out)
-                sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, entry.value, ^out)
+                unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, entry.key, ^out)
+                unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, entry.value, ^out)
             }
         }
         .TupleLit -> {
-            tuple_lit_view: ast_expr_tuple_lit(tables, expression)
-            loop field in tuple_lit_view.fields { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, field.value, ^out) }
+            tuple_lit_view: foundation.ast_expr_tuple_lit(tables, expression)
+            loop field in tuple_lit_view.fields { unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, field.value, ^out) }
         }
         .CallValue -> {
-            call_value_view: ast_expr_call_value(tables, expression)
-            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, call_value_view.callee, ^out)
-            loop argument in call_value_view.args { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, argument.expr, ^out) }
+            call_value_view: foundation.ast_expr_call_value(tables, expression)
+            unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, call_value_view.callee, ^out)
+            loop argument in call_value_view.args { unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, argument.expr, ^out) }
         }
         .Try -> {
-            try_view: ast_expr_try(tables, expression)
-            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, try_view.value, ^out)
-            if try_view.context == .Val(value) { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, value, ^out) }
+            try_view: foundation.ast_expr_try(tables, expression)
+            unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, try_view.value, ^out)
+            if try_view.context == .Val(value) { unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, value, ^out) }
         }
-        .PatternTest -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, ast_expr_pattern_test(tables, expression).subject, ^out)
+        .PatternTest -> unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, foundation.ast_expr_pattern_test(tables, expression).subject, ^out)
         .OrFallback -> {
-            or_fallback_view: ast_expr_or_fallback(tables, expression)
-            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, or_fallback_view.value, ^out)
+            or_fallback_view: foundation.ast_expr_or_fallback(tables, expression)
+            unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, or_fallback_view.value, ^out)
             if or_fallback_view.fallback == {
                 .Value(fallback_value) | .Return(.Val(fallback_value), _) -> {
-                    sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, fallback_value, ^out)
+                    unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, fallback_value, ^out)
                 }
                 .Block(body, block_value, _) -> {
-                    loop statement in body { sema_unsafe_shallow_operations(type_table, ^type_delta, ast_names, tables, statement, ^out) }
+                    loop statement in body { unsafe_shallow_operations(type_table, ^type_delta, ast_names, tables, statement, ^out) }
                     if block_value == .Val(nested_value) {
-                        sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, nested_value, ^out)
+                        unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, nested_value, ^out)
                     }
                 }
                 .Panic(_, args) -> {
-                    loop argument in args { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, argument.expr, ^out) }
+                    loop argument in args { unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, argument.expr, ^out) }
                 }
                 .Return(_, _) | .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
             }
         }
         .If -> {
-            if_view: ast_expr_if(tables, expression)
-            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, if_view.cond, ^out)
-            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, if_view.then_value, ^out)
-            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, if_view.else_value, ^out)
+            if_view: foundation.ast_expr_if(tables, expression)
+            unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, if_view.cond, ^out)
+            unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, if_view.then_value, ^out)
+            unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, if_view.else_value, ^out)
         }
         .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Ident | .UnitLit | .OptMethodCall | .Absent | .Todo | .NoElse | .Lambda | .ComptimeName | .TypeValue -> {}
     }
 }
 
+shared3: module {
+GateModule: struct {
+    source: String,
+    program: foundation.Program,
+    // Outer package/organization declarations, supplied by the package owner.
+    declarations: [foundation.PolicyDeclaration]{[foundation.PolicyDeclaration]{}},
+    // A path relative to the owning package; None for compiler/private sources.
+    policy_path: String?{None},
+    unsafe_paths: [String]?{None},
+    // `policy.memory`: the package-relative kernel files, the only ones whose
+    // gates may hold a raw memory operation (E3113). None: no kernel rule (a
+    // single program, Core, compiler-private sources); empty: no kernel file.
+    memory_kernel: [String]?{None},
+    expert: Bool?{None},
+    // The owning package's loader identity ("" for none); the mapping-keeper
+    // rule reads it (sema_unsafe_mapping_keepers).
+    package_identity: String{""},
+    // A composed runtime unit's sources (sema_unsafe_unit_map): the kernel
+    // rule reads each operation's own source path, not the unit's.
+    unit: UnitMap?{None},
+}
+
+UnsafeGateInspection: struct {
+    source: String,
+    span: foundation.Span,
+    reason: String?,
+    mode: String,
+    provenance: [String],
+    operations: [UnsafeOperationInspection],
+    // The gate's raw memory operations that carry no obligation (a
+    // `core.mem` call, pointer stepping); the kernel rule reads them with
+    // `operations`.
+    memory_operations: [UnsafeOperation]{[UnsafeOperation]{}},
+}
+
+unsafe_inspect: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, modules: [GateModule], gates: gates_mod.GateSet) -> UnsafeInspection {
+    ^result: UnsafeInspection{gates: [], diagnostics: []}
+    loop row in modules {
+        ^declarations: row.declarations.copy()
+        loop declaration in row.program.policy_declarations { declarations.push(declaration.copy()) }
+        loop item in row.program.items {
+            unsafe_visit_item(type_table, ^type_delta, ast_names, item, row.source, declarations, row.program, gates, ^result)
+        }
+    }
+    unsafe_package_surface(type_table, ^type_delta, ast_names, modules, ^result)
+    result.gates = [loop fresh_item in result.gates { fresh_item }]
+    result.gates.sort_by(fn(a: UnsafeGateInspection, b: UnsafeGateInspection) { (a.source <=> b.source).then(a.span.start <=> b.span.start).then(a.span.end <=> b.span.end) })
+    result
+}
+
 // The nested statement bodies, excluding `#Raw` blocks: nested gates own
 // their proofs.
-sema_unsafe_nested_bodies: fn(tables: ASTTables, statement: StmtNode) -> [[StmtNode]] {
-    if ast_stmt_kind(tables, statement) == {
+unsafe_nested_bodies: fn(tables: foundation.ASTTables, statement: foundation.StmtNode) -> [[foundation.StmtNode]] {
+    if foundation.ast_stmt_kind(tables, statement) == {
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Loop -> [ast_view_owned(ast_stmt_loop(tables, statement).body)]
+        .Loop -> [foundation.ast_view_owned(foundation.ast_stmt_loop(tables, statement).body)]
         .Marked -> {
-            marked_view: ast_stmt_marked(tables, statement)
+            marked_view: foundation.ast_stmt_marked(tables, statement)
             if marked_view.kind == .Unsafe(_, _) { return [] }
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            [ast_view_owned(marked_view.body)]
+            [foundation.ast_view_owned(marked_view.body)]
         }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Defer -> [ast_view_owned(ast_stmt_defer(tables, statement).body)]
+        .Defer -> [foundation.ast_view_owned(foundation.ast_stmt_defer(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .TaskGroup -> [ast_view_owned(ast_stmt_task_group(tables, statement).body)]
+        .TaskGroup -> [foundation.ast_view_owned(foundation.ast_stmt_task_group(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .AuthorityScope -> [ast_view_owned(ast_stmt_authority_scope(tables, statement).body)]
+        .AuthorityScope -> [foundation.ast_view_owned(foundation.ast_stmt_authority_scope(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .ComptimeBlock -> [ast_view_owned(ast_stmt_comptime_block(tables, statement).body)]
+        .ComptimeBlock -> [foundation.ast_view_owned(foundation.ast_stmt_comptime_block(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .ScopeMember -> [ast_view_owned(ast_stmt_scope_member(tables, statement).body)]
+        .ScopeMember -> [foundation.ast_view_owned(foundation.ast_stmt_scope_member(tables, statement).body)]
         .Switch -> {
-            switch_view: ast_stmt_switch(tables, statement)
-            ^out: [[StmtNode]]{}
+            switch_view: foundation.ast_stmt_switch(tables, statement)
+            ^out: [[foundation.StmtNode]]{}
             loop arm in switch_view.arms { out.push(arm.body.copy()) }
             // copy: `out.push` stores its own `body`; `body` is used again below.
             if switch_view.else_body == .Val(body) { out.push(body.copy()) }
             out
         }
         .ComptimeSwitch -> {
-            switch_view: ast_stmt_comptime_switch(tables, statement)
-            ^out: [[StmtNode]]{}
+            switch_view: foundation.ast_stmt_comptime_switch(tables, statement)
+            ^out: [[foundation.StmtNode]]{}
             loop arm in switch_view.arms { out.push(arm.body.copy()) }
             // copy: `out.push` stores its own `body`; `body` is used again below.
             if switch_view.else_body == .Val(body) { out.push(body.copy()) }
             out
         }
         .ComptimeIf -> {
-            comptime_if_view: ast_stmt_comptime_if(tables, statement)
+            comptime_if_view: foundation.ast_stmt_comptime_if(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            ^out: [[StmtNode]]{ast_view_owned(comptime_if_view.then_body)}
+            ^out: [[foundation.StmtNode]]{foundation.ast_view_owned(comptime_if_view.then_body)}
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             if comptime_if_view.else_body == .Val(body) { out.push(body.copy()) }
             out
         }
         .Expr | .Val | .Assign | .Return | .Jump | .Emit | .DeferClose -> []
     }
+}
 }

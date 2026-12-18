@@ -5,6 +5,11 @@
 // receives the facts of the compiler's own placement
 // (jet_target_layout_native_struct_facts, jet_target_layout_native_enum_facts).
 
+use {
+    names_mod: "../AST/Names.jet"
+    sha256
+}
+
 JET_TARGET_LAYOUT_FACT_VERSION: "layout-facts-v2"
 
 // The widest struct an enum case holds inline. An enum whose layout is
@@ -62,33 +67,23 @@ FieldLayoutFacts: struct {
     stride: Int?,
 }
 
-// The one physical-layout result consumed by sema, IR lowering and reflection.
-// `stores`: the layout holds an `ID<T>` or a `Slots<T>`, whose bytes the
-// whole program's stores of `T` set; the bytes here take each at its
-// conservative layout (jet_target_layout_native_type).
-LayoutFacts: struct {
-    bytes: ByteLayout?,
-    fields: [FieldLayoutFacts],
-    stores: Bool{false},
-}
-
 // The `guarantee` reflection reports for a layout that holds an `ID<T>` or
 // a `Slots<T>` (LayoutFacts.stores): the bytes are the program's own, set
 // by its stores of `T`. The compiler's checks read the facts at the
 // conservative layout, and the program build answers a run-time read with
 // its own bytes (JetIR ir_lineage_reflect_row).
-LAYOUT_GUARANTEE_STORES: "set by the program's stores"
+GUARANTEE_STORES: "set by the program's stores"
 
 CheckedLayoutFacts: struct {
-    physical: LayoutFacts,
-    alignment: LayoutAlignmentFact?,
+    physical: common.Facts2,
+    alignment: common.LayoutAlignmentFact?,
 }
 
 JetTargetLayout: struct {
     triple: String,
     pointer_size: Int,
     pointer_alignment: Int,
-    facts: LayoutCapabilityFacts,
+    facts: common.LayoutCapabilityFacts,
 }
 
 JetLayoutAlignmentError: enum {
@@ -100,7 +95,7 @@ JetLayoutAlignmentError: enum {
 }
 
 JetLayoutAlignmentResult: enum {
-    Accepted(value: LayoutAlignmentFact),
+    Accepted(value: common.LayoutAlignmentFact),
     Rejected(error: JetLayoutAlignmentError),
 }
 
@@ -115,7 +110,7 @@ JetCheckedLayoutResult: enum {
 TargetLayoutQualifiedItem: struct {
     qualified_name: String,
     core: Bool,
-    item: Item,
+    item: common.Item,
 }
 
 // One exact source-name resolution produced by sema. The owner is the
@@ -132,18 +127,18 @@ TargetLayoutNameResolution: struct {
 // required explicitly so sema cannot infer a host default. The registry's name
 // indexes (first row per name) are built once with the engine, not per query.
 TargetLayoutEngine: struct {
-    names: NameTable,
+    names: names_mod.NameTable,
     target: JetTargetLayout,
-    items: [Item],
+    items: [common.Item],
     qualified_items: [TargetLayoutQualifiedItem],
     name_resolutions: [TargetLayoutNameResolution],
     // The first row of each item name, qualified name and resolution key
     // (jet_target_layout_resolution_key), at the key's id in its table.
-    item_keys: NameTable,
+    item_keys: names_mod.NameTable,
     item_positions: [Int],
-    qualified_keys: NameTable,
+    qualified_keys: names_mod.NameTable,
     qualified_positions: [Int],
-    resolution_keys: NameTable,
+    resolution_keys: names_mod.NameTable,
     resolution_positions: [Int],
 }
 
@@ -154,10 +149,10 @@ TargetLayoutEngine: struct {
 // queries; each query owns only its recursion tracking and completed layouts.
 JetTargetLayoutQuery: struct {
     // 1 while the identity's layout is being computed, else 0.
-    active_keys: NameTable,
+    active_keys: names_mod.NameTable,
     active: [Int],
     cycle_hits: Int,
-    completed_keys: NameTable,
+    completed_keys: names_mod.NameTable,
     completed_positions: [Int],
     completed: [ByteLayout?],
     // The query laid out an `ID<T>` or a `Slots<T>` (LayoutFacts.stores).
@@ -170,25 +165,25 @@ jet_target_layout_resolution_key: fn(owner: String, source: String) -> String {
 
 jet_target_layout_query: fn() -> JetTargetLayoutQuery {
     JetTargetLayoutQuery{
-        active_keys: name_column_table(),
-        active: name_column(),
+        active_keys: names_mod.name_column_table(),
+        active: names_mod.name_column(),
         cycle_hits: 0,
-        completed_keys: name_column_table(),
-        completed_positions: name_column(),
+        completed_keys: names_mod.name_column_table(),
+        completed_positions: names_mod.name_column(),
         completed: [ByteLayout?]{},
     }
 }
 
 jet_target_layout_active: fn(query: JetTargetLayoutQuery, identity: String) -> Bool {
-    (name_column_get(query.active_keys, query.active, identity) ?? 0) == 1
+    (names_mod.name_column_get(query.active_keys, query.active, identity) ?? 0) == 1
 }
 
 jet_target_layout_set_active: fn(query: ^JetTargetLayoutQuery, identity: String, active: Bool) {
-    name_column_set(^query.active_keys, ^query.active, identity, if active { 1 } else { 0 })
+    names_mod.name_column_set(^query.active_keys, ^query.active, identity, if active { 1 } else { 0 })
 }
 
-jet_target_layout_support_unknown: fn() -> LayoutSupportFacts {
-    LayoutSupportFacts{
+jet_target_layout_support_unknown: fn() -> common.LayoutSupportFacts {
+    common.LayoutSupportFacts{
         proven: false,
         alignments: [Int]{},
         max_size: None,
@@ -198,8 +193,8 @@ jet_target_layout_support_unknown: fn() -> LayoutSupportFacts {
     }
 }
 
-jet_target_layout_support_exact: fn(triple: String, address_bound: Int) -> LayoutSupportFacts {
-    LayoutSupportFacts{
+jet_target_layout_support_exact: fn(triple: String, address_bound: Int) -> common.LayoutSupportFacts {
+    common.LayoutSupportFacts{
         proven: true,
         alignments: JET_LAYOUT_PORTABLE_ALIGNMENT_BASELINE,
         max_size: Val(address_bound),
@@ -209,8 +204,8 @@ jet_target_layout_support_exact: fn(triple: String, address_bound: Int) -> Layou
     }
 }
 
-jet_target_layout_support_with_abi: fn(support: LayoutSupportFacts, abi: String) -> LayoutSupportFacts {
-    LayoutSupportFacts{
+jet_target_layout_support_with_abi: fn(support: common.LayoutSupportFacts, abi: String) -> common.LayoutSupportFacts {
+    common.LayoutSupportFacts{
         proven: support.proven,
         alignments: support.alignments.copy(),
         max_size: support.max_size.copy(),
@@ -220,7 +215,7 @@ jet_target_layout_support_with_abi: fn(support: LayoutSupportFacts, abi: String)
     }
 }
 
-jet_target_layout_supports_alignment: fn(support: LayoutSupportFacts, alignment: Int) -> Bool {
+jet_target_layout_supports_alignment: fn(support: common.LayoutSupportFacts, alignment: Int) -> Bool {
     if !support.proven || alignment <= 0 { return false }
     loop candidate in support.alignments {
         if candidate == alignment { return true }
@@ -277,7 +272,7 @@ jet_target_layout_from_triple_and_version: fn(triple: String, package_version: S
     unknown: jet_target_layout_support_unknown()
     support: if jet_target_layout_known_triple(triple) { jet_target_layout_support_exact(triple, address_bound) } else { unknown }
     foreign: jet_target_layout_support_with_abi(support, "C")
-    layout_facts: LayoutCapabilityFacts{
+    layout_facts: common.LayoutCapabilityFacts{
         fact_version: JET_TARGET_LAYOUT_FACT_VERSION,
         target_profile: triple.copy(),
         execution_modes: [String]{"aot"},
@@ -305,7 +300,7 @@ jet_target_layout_from_triple: fn(triple: String, package_version: String) -> Je
 
 // Reuse the already selected driver machine. This is the only adapter allowed
 // to move machine layout facts into a physical layout engine.
-jet_target_layout_from_machine: fn(machine: TargetMachine) -> JetTargetLayout {
+jet_target_layout_from_machine: fn(machine: common.TargetMachine) -> JetTargetLayout {
     pointer_size: jet_target_layout_pointer_size(machine.triple)
     JetTargetLayout{
         triple: machine.triple.copy(),
@@ -341,7 +336,7 @@ jet_target_layout_frame_optional_int: fn(bytes: ^[U8], value: Int?) {
     jet_target_layout_frame(^bytes, jet_target_layout_u64_bytes(actual))
 }
 
-jet_target_layout_frame_support: fn(bytes: ^[U8], support: LayoutSupportFacts) {
+jet_target_layout_frame_support: fn(bytes: ^[U8], support: common.LayoutSupportFacts) {
     jet_target_layout_frame_bool(^bytes, support.proven)
     loop alignment in support.alignments {
         jet_target_layout_frame(^bytes, jet_target_layout_u64_bytes(alignment))
@@ -353,7 +348,7 @@ jet_target_layout_frame_support: fn(bytes: ^[U8], support: LayoutSupportFacts) {
     jet_target_layout_frame_string(^bytes, support.provenance)
 }
 
-jet_target_layout_cache_identity: fn(facts: LayoutCapabilityFacts) -> String {
+jet_target_layout_cache_identity: fn(facts: common.LayoutCapabilityFacts) -> String {
     ^bytes: [U8]{}
     jet_target_layout_frame_string(^bytes, facts.fact_version)
     jet_target_layout_frame_string(^bytes, facts.target_profile)
@@ -367,7 +362,7 @@ jet_target_layout_cache_identity: fn(facts: LayoutCapabilityFacts) -> String {
     jet_target_layout_frame_support(^bytes, facts.global_placement)
     jet_target_layout_frame_support(^bytes, facts.heap_allocator)
     jet_target_layout_frame_support(^bytes, facts.foreign_by_value_abi)
-    "{JET_TARGET_LAYOUT_FACT_VERSION}:{sha256_hex_bytes(sha256_bytes(bytes))}"
+    "{JET_TARGET_LAYOUT_FACT_VERSION}:{sha256.hex_bytes(sha256.bytes2(bytes))}"
 }
 
 jet_target_layout_check_alignment: fn(target: JetTargetLayout, requested: Int, natural: Int, target_mode: Bool) -> JetLayoutAlignmentResult {
@@ -388,7 +383,7 @@ jet_target_layout_check_alignment: fn(target: JetTargetLayout, requested: Int, n
         return JetLayoutAlignmentResult.Rejected{error: JetLayoutAlignmentError.Unsupported{requested: requested, effective: effective, profile: target.facts.target_profile.copy()}}
     }
     JetLayoutAlignmentResult.Accepted{
-        value: LayoutAlignmentFact{
+        value: common.LayoutAlignmentFact{
             requested_alignment: requested,
             effective_alignment: effective,
             target_mode: target_mode,
@@ -398,29 +393,29 @@ jet_target_layout_check_alignment: fn(target: JetTargetLayout, requested: Int, n
     }
 }
 
-jet_target_layout_engine: fn(names: NameTable, items: [Item], target: JetTargetLayout) -> TargetLayoutEngine {
+jet_target_layout_engine: fn(names: names_mod.NameTable, items: [common.Item], target: JetTargetLayout) -> TargetLayoutEngine {
     jet_target_layout_engine_with_registry(names, items, [TargetLayoutQualifiedItem]{}, [TargetLayoutNameResolution]{}, target)
 }
 
 // The engine takes the qualified registry and its resolutions: a caller
 // builds them for this engine alone, so they move in instead of copying
 // every registered item a second time.
-jet_target_layout_engine_with_registry: fn(names: NameTable, items: [Item], qualified_items: ^^[TargetLayoutQualifiedItem], name_resolutions: ^^[TargetLayoutNameResolution], target: JetTargetLayout) -> TargetLayoutEngine {
-    ^item_keys: name_column_table(items.len())
-    ^item_positions: name_column(items.len())
+jet_target_layout_engine_with_registry: fn(names: names_mod.NameTable, items: [common.Item], qualified_items: ^^[TargetLayoutQualifiedItem], name_resolutions: ^^[TargetLayoutNameResolution], target: JetTargetLayout) -> TargetLayoutEngine {
+    ^item_keys: names_mod.name_column_table(items.len())
+    ^item_positions: names_mod.name_column(items.len())
     loop position in 0..<items.len() {
-        name_column_set_first(^item_keys, ^item_positions, jet_target_layout_item_name(names, items[position]), position)
+        names_mod.name_column_set_first(^item_keys, ^item_positions, jet_target_layout_item_name(names, items[position]), position)
     }
-    ^qualified_keys: name_column_table(qualified_items.len())
-    ^qualified_positions: name_column(qualified_items.len())
+    ^qualified_keys: names_mod.name_column_table(qualified_items.len())
+    ^qualified_positions: names_mod.name_column(qualified_items.len())
     loop position in 0..<qualified_items.len() {
-        name_column_set_first(^qualified_keys, ^qualified_positions, qualified_items[position].qualified_name, position)
+        names_mod.name_column_set_first(^qualified_keys, ^qualified_positions, qualified_items[position].qualified_name, position)
     }
-    ^resolution_keys: name_column_table(name_resolutions.len())
-    ^resolution_positions: name_column(name_resolutions.len())
+    ^resolution_keys: names_mod.name_column_table(name_resolutions.len())
+    ^resolution_positions: names_mod.name_column(name_resolutions.len())
     loop position in 0..<name_resolutions.len() {
         key: jet_target_layout_resolution_key(name_resolutions[position].owner_qualified_name, name_resolutions[position].source_name)
-        name_column_set_first(^resolution_keys, ^resolution_positions, key, position)
+        names_mod.name_column_set_first(^resolution_keys, ^resolution_positions, key, position)
     }
     TargetLayoutEngine{names: names.copy(), target: target.copy(), items: items.copy(), qualified_items: qualified_items.move(), name_resolutions: name_resolutions.move(), item_keys: item_keys, item_positions: item_positions, qualified_keys: qualified_keys, qualified_positions: qualified_positions, resolution_keys: resolution_keys, resolution_positions: resolution_positions}
 }
@@ -430,9 +425,9 @@ jet_target_layout_engine_target: fn(engine: TargetLayoutEngine) -> JetTargetLayo
 }
 
 // `module_text` is the declaring module identity's text ("" for none).
-jet_target_layout_struct_facts_in_module: fn(type_table: Interner, type_delta: ^[InternerDelta], engine: TargetLayoutEngine, definition: StructDef, module_text_value: String) -> LayoutFacts {
+jet_target_layout_struct_facts_in_module: fn(type_table: common.Interner, type_delta: ^[common.InternerDelta], engine: TargetLayoutEngine, definition: common.StructDef, module_text_value: String) -> common.Facts2 {
     ^query: jet_target_layout_query()
-    def_name: ast_name_text(engine.names, definition.name)
+    def_name: names_mod.ast_name_text(engine.names, definition.name)
     identity: if module_text_value == "" { def_name } else { "{module_text_value}.{def_name}" }
     ^facts: jet_target_layout_struct_facts_inner_named(type_table, ^type_delta, engine, definition, identity, identity, ^query)
     facts.stores = query.stores
@@ -445,78 +440,78 @@ jet_layout_integer_backing_name: fn(name: String) -> Bool {
     jet_layout_integer_backing_tag(name) != None
 }
 
-jet_layout_integer_backing_tag: fn(name: String) -> CEnumTag? {
+jet_layout_integer_backing_tag: fn(name: String) -> common.CEnumTag? {
     if name == {
-        "U8" -> Val(CEnumTag.U8)
-        "I8" -> Val(CEnumTag.I8)
-        "U16" -> Val(CEnumTag.U16)
-        "I16" -> Val(CEnumTag.I16)
-        "U32" -> Val(CEnumTag.U32)
-        "I32" -> Val(CEnumTag.I32)
-        "U64" -> Val(CEnumTag.U64)
-        "I64" -> Val(CEnumTag.I64)
+        "U8" -> Val(common.CEnumTag.U8)
+        "I8" -> Val(common.CEnumTag.I8)
+        "U16" -> Val(common.CEnumTag.U16)
+        "I16" -> Val(common.CEnumTag.I16)
+        "U32" -> Val(common.CEnumTag.U32)
+        "I32" -> Val(common.CEnumTag.I32)
+        "U64" -> Val(common.CEnumTag.U64)
+        "I64" -> Val(common.CEnumTag.I64)
         else -> None
     }
 }
 
 // The C ABI tag of `#Layout(c)` / `#Layout(c, U8)`. An integer backing
 // `#Layout(U8)` is no C layout: see jet_target_layout_enum_backing.
-jet_layout_integer_backing_tag_of_name: fn(name: Name) -> CEnumTag? {
+jet_layout_integer_backing_tag_of_name: fn(name: names_mod.Name) -> common.CEnumTag? {
     if {
-        name == NAME_U8 -> Val(CEnumTag.U8)
-        name == NAME_I8 -> Val(CEnumTag.I8)
-        name == NAME_U16 -> Val(CEnumTag.U16)
-        name == NAME_I16 -> Val(CEnumTag.I16)
-        name == NAME_U32 -> Val(CEnumTag.U32)
-        name == NAME_I32 -> Val(CEnumTag.I32)
-        name == NAME_U64 -> Val(CEnumTag.U64)
-        name == NAME_I64 -> Val(CEnumTag.I64)
+        name == names_mod.NAME_U8 -> Val(common.CEnumTag.U8)
+        name == names_mod.NAME_I8 -> Val(common.CEnumTag.I8)
+        name == names_mod.NAME_U16 -> Val(common.CEnumTag.U16)
+        name == names_mod.NAME_I16 -> Val(common.CEnumTag.I16)
+        name == names_mod.NAME_U32 -> Val(common.CEnumTag.U32)
+        name == names_mod.NAME_I32 -> Val(common.CEnumTag.I32)
+        name == names_mod.NAME_U64 -> Val(common.CEnumTag.U64)
+        name == names_mod.NAME_I64 -> Val(common.CEnumTag.I64)
         else -> None
     }
 }
 
-jet_layout_integer_backing_spelling_of_name: fn(name: Name) -> String? {
+jet_layout_integer_backing_spelling_of_name: fn(name: names_mod.Name) -> String? {
     if {
-        name == NAME_U8 -> Val("U8")
-        name == NAME_I8 -> Val("I8")
-        name == NAME_U16 -> Val("U16")
-        name == NAME_I16 -> Val("I16")
-        name == NAME_U32 -> Val("U32")
-        name == NAME_I32 -> Val("I32")
-        name == NAME_U64 -> Val("U64")
-        name == NAME_I64 -> Val("I64")
+        name == names_mod.NAME_U8 -> Val("U8")
+        name == names_mod.NAME_I8 -> Val("I8")
+        name == names_mod.NAME_U16 -> Val("U16")
+        name == names_mod.NAME_I16 -> Val("I16")
+        name == names_mod.NAME_U32 -> Val("U32")
+        name == names_mod.NAME_I32 -> Val("I32")
+        name == names_mod.NAME_U64 -> Val("U64")
+        name == names_mod.NAME_I64 -> Val("I64")
         else -> None
     }
 }
 
-jet_target_layout_enum_c_tag: fn(tables: ASTTables, own: ASTTables, definition: EnumDef) -> CEnumTag? {
+jet_target_layout_enum_c_tag: fn(tables: common.ASTTables, own: common.ASTTables, definition: common.EnumDef) -> common.CEnumTag? {
     marker: loop candidate in definition.type_markers {
-        if candidate.name == NAME_LAYOUT {
+        if candidate.name == names_mod.NAME_LAYOUT {
             break candidate.copy()
         }
     } ?? return None
     layout_expr: jet_target_layout_marker_expression(marker, 0) ?? return None
-    layout_name: if ast_over_expr_kind(tables, own, layout_expr) == .Ident { ast_over_expr_ident(tables, own, layout_expr).name } else { name_empty() }
-    if layout_name != NAME_C && layout_name != NAME_CAP_C { return None }
-    enum_tag: jet_target_layout_marker_expression(marker, 1) ?? return Val(CEnumTag.CInt)
-    if ast_over_expr_kind(tables, own, enum_tag) == .Ident {
-        return jet_layout_integer_backing_tag_of_name(ast_over_expr_ident(tables, own, enum_tag).name)
+    layout_name: if common.ast_over_expr_kind(tables, own, layout_expr) == .Ident { common.ast_over_expr_ident(tables, own, layout_expr).name } else { names_mod.name_empty() }
+    if layout_name != names_mod.NAME_C && layout_name != names_mod.NAME_CAP_C { return None }
+    enum_tag: jet_target_layout_marker_expression(marker, 1) ?? return Val(common.CEnumTag.CInt)
+    if common.ast_over_expr_kind(tables, own, enum_tag) == .Ident {
+        return jet_layout_integer_backing_tag_of_name(common.ast_over_expr_ident(tables, own, enum_tag).name)
     }
     None
 }
 
 // The integer backing of `#Layout(U8) E: enum { … }`: its type name, None for
 // every other enum.
-jet_target_layout_enum_backing: fn(tables: ASTTables, definition: EnumDef) -> String? {
+jet_target_layout_enum_backing: fn(tables: common.ASTTables, definition: common.EnumDef) -> String? {
     marker: loop candidate in definition.type_markers {
-        if candidate.name == NAME_LAYOUT {
+        if candidate.name == names_mod.NAME_LAYOUT {
             break candidate.copy()
         }
     } ?? return None
     if marker.args.len() != 1 { return None }
     layout_expr: jet_target_layout_marker_expression(marker, 0) ?? return None
-    if ast_expr_kind(tables, layout_expr) == .Ident {
-        return jet_layout_integer_backing_spelling_of_name(ast_expr_ident(tables, layout_expr).name)
+    if common.ast_expr_kind(tables, layout_expr) == .Ident {
+        return jet_layout_integer_backing_spelling_of_name(common.ast_expr_ident(tables, layout_expr).name)
     }
     None
 }
@@ -545,7 +540,7 @@ jet_layout_integer_backing_max: fn(name: String) -> Int {
     }
 }
 
-jet_target_layout_marker_expression: fn(marker: Marker, index: Int) -> ExprNode? {
+jet_target_layout_marker_expression: fn(marker: common.Marker, index: Int) -> common.ExprNode? {
     if index < 0 || index >= marker.args.len() { return None }
     if marker.args[index] == {
         .Expr(value) -> Val(value)
@@ -553,46 +548,46 @@ jet_target_layout_marker_expression: fn(marker: Marker, index: Int) -> ExprNode?
     }
 }
 
-jet_target_layout_enum_facts_in_module: fn(type_table: Interner, type_delta: ^[InternerDelta], engine: TargetLayoutEngine, definition: EnumDef, module_text_value: String) -> LayoutFacts {
+jet_target_layout_enum_facts_in_module: fn(type_table: common.Interner, type_delta: ^[common.InternerDelta], engine: TargetLayoutEngine, definition: common.EnumDef, module_text_value: String) -> common.Facts2 {
     ^query: jet_target_layout_query()
-    def_name: ast_name_text(engine.names, definition.name)
+    def_name: names_mod.ast_name_text(engine.names, definition.name)
     identity: if module_text_value == "" { def_name } else { "{module_text_value}.{def_name}" }
     jet_target_layout_enum_facts_inner_named(type_table, ^type_delta, engine, definition, identity, identity, ^query)
 }
 
 // A distinct type takes its base's bytes, the bytes a field of the type is
 // laid out with.
-jet_target_layout_distinct_facts_in_module: fn(type_table: Interner, type_delta: ^[InternerDelta], engine: TargetLayoutEngine, definition: DistinctDef, module_text_value: String) -[Mem.Alloc]> LayoutFacts {
+jet_target_layout_distinct_facts_in_module: fn(type_table: common.Interner, type_delta: ^[common.InternerDelta], engine: TargetLayoutEngine, definition: common.DistinctDef, module_text_value: String) -[Mem.Alloc]> common.Facts2 {
     ^query: jet_target_layout_query()
-    def_name: ast_name_text(engine.names, definition.name)
+    def_name: names_mod.ast_name_text(engine.names, definition.name)
     identity: if module_text_value == "" { def_name } else { "{module_text_value}.{def_name}" }
     if !jet_target_layout_enter(^query, identity) {
-        return LayoutFacts{bytes: None, fields: [FieldLayoutFacts]{}}
+        return common.Facts2{bytes: None, fields: [FieldLayoutFacts]{}}
     }
-    base_id: types_intern_syntax(type_table, ^type_delta, definition.base)
-    LayoutFacts{bytes: jet_target_layout_native_type(type_table, ^type_delta, engine, base_id, identity, ^query), fields: [FieldLayoutFacts]{}}
+    base_id: common.types_intern_syntax(type_table, ^type_delta, definition.base)
+    common.Facts2{bytes: jet_target_layout_native_type(type_table, ^type_delta, engine, base_id, identity, ^query), fields: [FieldLayoutFacts]{}}
 }
 
-jet_target_layout_type_facts: fn(type_table: Interner, type_delta: ^[InternerDelta], engine: TargetLayoutEngine, ty: TypeID) -> ByteLayout? {
+jet_target_layout_type_facts: fn(type_table: common.Interner, type_delta: ^[common.InternerDelta], engine: TargetLayoutEngine, ty: common.TypeID) -> ByteLayout? {
     ^query: jet_target_layout_query()
     jet_target_layout_type_inner(type_table, ^type_delta, engine, ty, "", ^query)
 }
 
-jet_target_layout_struct_facts_inner_named: fn(type_table: Interner, type_delta: ^[InternerDelta], engine: TargetLayoutEngine, definition: StructDef, identity: String, owner_qualified_name: String, query: ^JetTargetLayoutQuery) -> LayoutFacts {
-    field_names: [loop field in definition.fields if field.computed == None { ast_name_text(engine.names, field.name) }]
+jet_target_layout_struct_facts_inner_named: fn(type_table: common.Interner, type_delta: ^[common.InternerDelta], engine: TargetLayoutEngine, definition: common.StructDef, identity: String, owner_qualified_name: String, query: ^JetTargetLayoutQuery) -> common.Facts2 {
+    field_names: [loop field in definition.fields if field.computed == None { names_mod.ast_name_text(engine.names, field.name) }]
     layout: definition.layout ?? return jet_target_layout_native_struct_facts(type_table, ^type_delta, engine, definition, identity, ^query)
     if !jet_target_layout_struct_layout_is_physical(layout) {
         return jet_target_layout_unknown(field_names)
     }
     if !jet_target_layout_enter(^query, identity) { return jet_target_layout_unknown(field_names) }
     ^names: [String]{}
-    ^types: [Type]{}
+    ^types: [common.Type]{}
     loop field in definition.fields {
         if field.computed != None { skip }
-        names.push(ast_name_text(engine.names, field.name))
+        names.push(names_mod.ast_name_text(engine.names, field.name))
         types.push(field.ty.copy())
     }
-    types_id: [loop each_type in types { types_intern_syntax(type_table, ^type_delta, each_type) }]
+    types_id: [loop each_type in types { common.types_intern_syntax(type_table, ^type_delta, each_type) }]
     facts: jet_target_layout_aggregate(type_table, ^type_delta, engine, names, types_id, owner_qualified_name, ^query)
     jet_target_layout_set_active(^query, identity, false)
     if layout == {
@@ -659,18 +654,18 @@ jet_target_layout_aggregate_size: fn(end: Int) -> Int? {
 // The bytes the native code generator gives struct `definition`: its members
 // placed by jet_target_layout_place, reordered unless it has a `#Layout`.
 // Unknown when any member's bytes are.
-jet_target_layout_native_struct_facts: fn(type_table: Interner, type_delta: ^[InternerDelta], engine: TargetLayoutEngine, definition: StructDef, identity: String, query: ^JetTargetLayoutQuery) -> LayoutFacts {
+jet_target_layout_native_struct_facts: fn(type_table: common.Interner, type_delta: ^[common.InternerDelta], engine: TargetLayoutEngine, definition: common.StructDef, identity: String, query: ^JetTargetLayoutQuery) -> common.Facts2 {
     ^names: [String]{}
-    ^types: [Type]{}
+    ^types: [common.Type]{}
     loop field in definition.fields {
         if field.computed != None { skip }
-        names.push(ast_name_text(engine.names, field.name))
+        names.push(names_mod.ast_name_text(engine.names, field.name))
         types.push(field.ty.copy())
     }
     if !jet_target_layout_enter(^query, identity) { return jet_target_layout_unknown(names) }
     ^layouts: [ByteLayout]{}
     loop ty in types {
-        ty_id: types_intern_syntax(type_table, ^type_delta, ty)
+        ty_id: common.types_intern_syntax(type_table, ^type_delta, ty)
         layout: jet_target_layout_native_type(type_table, ^type_delta, engine, ty_id, identity, ^query)
         if layout == .Val(known) { layouts.push(known) } else { break }
     }
@@ -681,13 +676,13 @@ jet_target_layout_native_struct_facts: fn(type_table: Interner, type_delta: ^[In
 
 // The facts of a struct or record of members `names` of bytes `layouts`, as
 // the native code generator places them (jet_target_layout_place).
-jet_target_layout_native_aggregate_facts: fn(names: [String], layouts: [ByteLayout], reorder: Bool) -> LayoutFacts {
+jet_target_layout_native_aggregate_facts: fn(names: [String], layouts: [ByteLayout], reorder: Bool) -> common.Facts2 {
     sizes: [loop layout in layouts { layout.size }]
     aligns: [loop layout in layouts { layout.alignment }]
     placed: jet_target_layout_place(sizes, aligns, 0, reorder) ?? return jet_target_layout_unknown(names)
     size: jet_target_layout_aggregate_size(placed.end) ?? return jet_target_layout_unknown(names)
     fields: [loop index in 0..<names.len() { FieldLayoutFacts{name: names[index].copy(), offset: Val(placed.offsets[index]), size: Val(layouts[index].size), alignment: Val(layouts[index].alignment), stride: Val(layouts[index].stride)} }]
-    LayoutFacts{bytes: Val(ByteLayout{size: size, alignment: 8, stride: size}), fields: fields}
+    common.Facts2{bytes: Val(ByteLayout{size: size, alignment: 8, stride: size}), fields: fields}
 }
 
 // The bytes a value of `ty` takes as a member of a struct the native code
@@ -704,8 +699,8 @@ jet_target_layout_native_aggregate_facts: fn(names: [String], layouts: [ByteLayo
 // it (JetTargetLayoutQuery.stores).
 // Core declarations are carried by the runtime, not by their declared fields,
 // and stay unknown.
-jet_target_layout_native_type: fn(type_table: Interner, type_delta: ^[InternerDelta], engine: TargetLayoutEngine, ty: TypeID, owner_qualified_name: String, query: ^JetTargetLayoutQuery) -> ByteLayout? {
-    if types_view(type_table, type_delta, ty) == {
+jet_target_layout_native_type: fn(type_table: common.Interner, type_delta: ^[common.InternerDelta], engine: TargetLayoutEngine, ty: common.TypeID, owner_qualified_name: String, query: ^JetTargetLayoutQuery) -> ByteLayout? {
+    if common.types_view(type_table, type_delta, ty) == {
         .Int | .Float | .Char | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Shared(_) -> Val(jet_target_layout_scalar(8))
         .Bool -> Val(jet_target_layout_scalar(1))
         .Float32 -> Val(jet_target_layout_scalar(4))
@@ -734,7 +729,7 @@ jet_target_layout_native_type: fn(type_table: Interner, type_delta: ^[InternerDe
                 query.stores = true
                 return Val(ByteLayout{size: 40, alignment: 8, stride: 40})
             }
-            if (name == "Lineage" || (name.ends_with(".Lineage") && core_identity_names_bare_export(name, "Lineage"))) && builtin_carrier_named("Lineage") && args.len() == 1 {
+            if (name == "Lineage" || (name.ends_with(".Lineage") && common.core_identity_names_bare_export(name, "Lineage"))) && common.builtin_carrier_named("Lineage") && args.len() == 1 {
                 query.stores = true
                 return Val(jet_target_layout_scalar(8))
             }
@@ -748,7 +743,7 @@ jet_target_layout_native_type: fn(type_table: Interner, type_delta: ^[InternerDe
 // The bytes the native code generator gives a record (`{x: U8, y: Int}`): its
 // members in their written order, never reordered (JetIR BuildTypes.jet
 // ir_tuple_members_in), placed as a struct's are.
-jet_target_layout_native_record: fn(type_table: Interner, type_delta: ^[InternerDelta], engine: TargetLayoutEngine, fields: [TypeIDTupleField], owner_qualified_name: String, query: ^JetTargetLayoutQuery) -> LayoutFacts {
+jet_target_layout_native_record: fn(type_table: common.Interner, type_delta: ^[common.InternerDelta], engine: TargetLayoutEngine, fields: [common.TypeIDTupleField], owner_qualified_name: String, query: ^JetTargetLayoutQuery) -> common.Facts2 {
     names: [loop field in fields { field.name.copy() }]
     ^layouts: [ByteLayout]{}
     loop field in fields {
@@ -757,9 +752,9 @@ jet_target_layout_native_record: fn(type_table: Interner, type_delta: ^[Interner
     jet_target_layout_native_aggregate_facts(names, layouts, false)
 }
 
-jet_target_layout_native_named: fn(type_table: Interner, type_delta: ^[InternerDelta], engine: TargetLayoutEngine, name: String, owner_qualified_name: String, query: ^JetTargetLayoutQuery) -> ByteLayout? {
+jet_target_layout_native_named: fn(type_table: common.Interner, type_delta: ^[common.InternerDelta], engine: TargetLayoutEngine, name: String, owner_qualified_name: String, query: ^JetTargetLayoutQuery) -> ByteLayout? {
     numeric: jet_target_layout_numeric_type(name)
-    if !type_is_none(numeric) {
+    if !common.type_is_none(numeric) {
         return jet_target_layout_native_type(type_table, ^type_delta, engine, numeric, owner_qualified_name, ^query)
     }
     if name == {
@@ -771,27 +766,27 @@ jet_target_layout_native_named: fn(type_table: Interner, type_delta: ^[InternerD
     }
     resolved_name: jet_target_layout_resolved_name(engine, owner_qualified_name, name)
     numeric_resolved: jet_target_layout_numeric_type(resolved_name)
-    if !type_is_none(numeric_resolved) {
+    if !common.type_is_none(numeric_resolved) {
         return jet_target_layout_native_type(type_table, ^type_delta, engine, numeric_resolved, owner_qualified_name, ^query)
     }
-    if resolved_name == name && name_column_get(engine.item_keys, engine.item_positions, name) == .Val(position) {
+    if resolved_name == name && names_mod.name_column_get(engine.item_keys, engine.item_positions, name) == .Val(position) {
         return jet_target_layout_native_item(type_table, ^type_delta, engine, engine.items[position], name, ^query)
     }
-    position: name_column_get(engine.qualified_keys, engine.qualified_positions, resolved_name) ?? return None
+    position: names_mod.name_column_get(engine.qualified_keys, engine.qualified_positions, resolved_name) ?? return None
     if engine.qualified_items[position].core { return None }
     jet_target_layout_native_item(type_table, ^type_delta, engine, engine.qualified_items[position].item, engine.qualified_items[position].qualified_name, ^query)
 }
 
-jet_target_layout_native_item: fn(type_table: Interner, type_delta: ^[InternerDelta], engine: TargetLayoutEngine, item: Item, identity: String, query: ^JetTargetLayoutQuery) -> ByteLayout? {
+jet_target_layout_native_item: fn(type_table: common.Interner, type_delta: ^[common.InternerDelta], engine: TargetLayoutEngine, item: common.Item, identity: String, query: ^JetTargetLayoutQuery) -> ByteLayout? {
     if item == {
         .Struct(definition) -> {
-            if !ast_struct_is_data(definition) || definition.type_params.len() > 0 { return None }
+            if !common.ast_struct_is_data(definition) || definition.type_params.len() > 0 { return None }
             jet_target_layout_native_struct_facts(type_table, ^type_delta, engine, definition, identity, ^query).bytes
         }
         .Enum(_) -> Val(jet_target_layout_scalar(8))
         .Distinct(definition) -> {
             if !jet_target_layout_enter(^query, identity) { return None }
-            base_id: types_intern_syntax(type_table, ^type_delta, definition.base)
+            base_id: common.types_intern_syntax(type_table, ^type_delta, definition.base)
             bytes: jet_target_layout_native_type(type_table, ^type_delta, engine, base_id, identity, ^query)
             jet_target_layout_set_active(^query, identity, false)
             bytes
@@ -800,7 +795,7 @@ jet_target_layout_native_item: fn(type_table: Interner, type_delta: ^[InternerDe
             if definition.type_params.len() > 0 || !jet_target_layout_enter(^query, identity) {
                 return None
             }
-            target_id: types_intern_syntax(type_table, ^type_delta, definition.target)
+            target_id: common.types_intern_syntax(type_table, ^type_delta, definition.target)
             bytes: jet_target_layout_native_type(type_table, ^type_delta, engine, target_id, identity, ^query)
             jet_target_layout_set_active(^query, identity, false)
             bytes
@@ -809,8 +804,8 @@ jet_target_layout_native_item: fn(type_table: Interner, type_delta: ^[InternerDe
     }
 }
 
-jet_target_layout_enum_facts_inner_named: fn(type_table: Interner, type_delta: ^[InternerDelta], engine: TargetLayoutEngine, definition: EnumDef, identity: String, owner_qualified_name: String, query: ^JetTargetLayoutQuery) -> LayoutFacts {
-    variant_names: [loop variant in definition.variants { ast_name_text(engine.names, variant.name) }]
+jet_target_layout_enum_facts_inner_named: fn(type_table: common.Interner, type_delta: ^[common.InternerDelta], engine: TargetLayoutEngine, definition: common.EnumDef, identity: String, owner_qualified_name: String, query: ^JetTargetLayoutQuery) -> common.Facts2 {
+    variant_names: [loop variant in definition.variants { names_mod.ast_name_text(engine.names, variant.name) }]
     enum_tag: definition.c_tag ?? return jet_target_layout_native_enum_facts(type_table, ^type_delta, engine, definition, identity, ^query)
     if !jet_target_layout_enter(^query, identity) { return jet_target_layout_unknown(variant_names) }
     tag_layout: jet_target_layout_scalar(jet_target_layout_enum_tag_size(enum_tag))
@@ -823,19 +818,19 @@ jet_target_layout_enum_facts_inner_named: fn(type_table: Interner, type_delta: ^
                 payloads_known.push(true)
             }
             .Single(ty, _) -> {
-                ty_id: types_intern_syntax(type_table, ^type_delta, ty)
+                ty_id: common.types_intern_syntax(type_table, ^type_delta, ty)
                 payload: jet_target_layout_type_inner(type_table, ^type_delta, engine, ty_id, owner_qualified_name, ^query)
                 payloads.push(payload.copy())
                 payloads_known.push(payload != None)
             }
             .Named(fields) -> {
                 ^names: [String]{}
-                ^types: [Type]{}
+                ^types: [common.Type]{}
                 loop field in fields {
-                    names.push(ast_name_text(engine.names, field.name))
+                    names.push(names_mod.ast_name_text(engine.names, field.name))
                     types.push(field.ty.copy())
                 }
-                types_id: [loop each_type in types { types_intern_syntax(type_table, ^type_delta, each_type) }]
+                types_id: [loop each_type in types { common.types_intern_syntax(type_table, ^type_delta, each_type) }]
                 payload: jet_target_layout_aggregate(type_table, ^type_delta, engine, names, types_id, owner_qualified_name, ^query).bytes
                 payloads.push(payload.copy())
                 payloads_known.push(payload != None)
@@ -872,16 +867,16 @@ jet_target_layout_enum_facts_inner_named: fn(type_table: Interner, type_delta: ^
         variant: definition.variants[index]
         if payloads[index] == {
             Val(payload) -> {
-                facts.push(FieldLayoutFacts{name: ast_name_text(engine.names, variant.name), offset: Val(payload_offset), size: Val(payload.size), alignment: Val(payload.alignment), stride: Val(payload.stride)})
+                facts.push(FieldLayoutFacts{name: names_mod.ast_name_text(engine.names, variant.name), offset: Val(payload_offset), size: Val(payload.size), alignment: Val(payload.alignment), stride: Val(payload.stride)})
             }
             None -> {
-                facts.push(FieldLayoutFacts{name: ast_name_text(engine.names, variant.name), offset: Val(0), size: Val(tag_layout.size), alignment: Val(tag_layout.alignment), stride: Val(tag_layout.stride)})
+                facts.push(FieldLayoutFacts{name: names_mod.ast_name_text(engine.names, variant.name), offset: Val(0), size: Val(tag_layout.size), alignment: Val(tag_layout.alignment), stride: Val(tag_layout.stride)})
             }
         }
         index += 1
     }
     jet_target_layout_set_active(^query, identity, false)
-    LayoutFacts{bytes: bytes, fields: facts}
+    common.Facts2{bytes: bytes, fields: facts}
 }
 
 // The bytes the native code generator gives enum `definition` without a C
@@ -893,8 +888,8 @@ jet_target_layout_enum_facts_inner_named: fn(type_table: Interner, type_delta: ^
 // its own. A case's facts are its payload's offset and bytes in the box; a
 // case without a payload reports its tag word. A generic enum lays out per
 // instance and stays unknown.
-jet_target_layout_native_enum_facts: fn(type_table: Interner, type_delta: ^[InternerDelta], engine: TargetLayoutEngine, definition: EnumDef, identity: String, query: ^JetTargetLayoutQuery) -> LayoutFacts {
-    variant_names: [loop variant in definition.variants { ast_name_text(engine.names, variant.name) }]
+jet_target_layout_native_enum_facts: fn(type_table: common.Interner, type_delta: ^[common.InternerDelta], engine: TargetLayoutEngine, definition: common.EnumDef, identity: String, query: ^JetTargetLayoutQuery) -> common.Facts2 {
+    variant_names: [loop variant in definition.variants { names_mod.ast_name_text(engine.names, variant.name) }]
     if definition.type_params.len() > 0 || !jet_target_layout_enter(^query, identity) {
         return jet_target_layout_unknown(variant_names)
     }
@@ -905,7 +900,7 @@ jet_target_layout_native_enum_facts: fn(type_table: Interner, type_delta: ^[Inte
         ^aligns: [Int]{}
         ^known: true
         loop shared in definition.fields {
-            ty_id: types_intern_syntax(type_table, ^type_delta, shared.ty)
+            ty_id: common.types_intern_syntax(type_table, ^type_delta, shared.ty)
             if !jet_target_layout_variant_member(type_table, ^type_delta, engine, ty_id, identity, ^query, ^sizes, ^aligns) {
                 known = false
                 break
@@ -915,17 +910,17 @@ jet_target_layout_native_enum_facts: fn(type_table: Interner, type_delta: ^[Inte
             if variant.payload == {
                 .Unit -> {
                     if definition.fields.len() == 0 {
-                        facts.push(FieldLayoutFacts{name: ast_name_text(engine.names, variant.name), offset: Val(0), size: Val(word.size), alignment: Val(word.alignment), stride: Val(word.stride)})
+                        facts.push(FieldLayoutFacts{name: names_mod.ast_name_text(engine.names, variant.name), offset: Val(0), size: Val(word.size), alignment: Val(word.alignment), stride: Val(word.stride)})
                         skip
                     }
                 }
                 .Single(ty, _) -> {
-                    ty_id2: types_intern_syntax(type_table, ^type_delta, ty)
+                    ty_id2: common.types_intern_syntax(type_table, ^type_delta, ty)
                     known = jet_target_layout_variant_member(type_table, ^type_delta, engine, ty_id2, identity, ^query, ^sizes, ^aligns)
                 }
                 .Named(fields) -> {
                     loop field in fields {
-                        ty_id3: types_intern_syntax(type_table, ^type_delta, field.ty)
+                        ty_id3: common.types_intern_syntax(type_table, ^type_delta, field.ty)
                         if !jet_target_layout_variant_member(type_table, ^type_delta, engine, ty_id3, identity, ^query, ^sizes, ^aligns) {
                             known = false
                             break
@@ -937,7 +932,7 @@ jet_target_layout_native_enum_facts: fn(type_table: Interner, type_delta: ^[Inte
         if known {
             if jet_target_layout_place(sizes, aligns, 8, false) == .Val(placed) {
                 if jet_layout_align_up(placed.end - 8, placed.alignment) == .Val(stride) {
-                    facts.push(FieldLayoutFacts{name: ast_name_text(engine.names, variant.name), offset: Val(8), size: Val(placed.end - 8), alignment: Val(placed.alignment), stride: Val(stride)})
+                    facts.push(FieldLayoutFacts{name: names_mod.ast_name_text(engine.names, variant.name), offset: Val(8), size: Val(placed.end - 8), alignment: Val(placed.alignment), stride: Val(stride)})
                     skip
                 }
             }
@@ -946,14 +941,14 @@ jet_target_layout_native_enum_facts: fn(type_table: Interner, type_delta: ^[Inte
         return jet_target_layout_unknown(variant_names)
     }
     jet_target_layout_set_active(^query, identity, false)
-    LayoutFacts{bytes: Val(word), fields: facts}
+    common.Facts2{bytes: Val(word), fields: facts}
 }
 
 // Appends the slot an enum case's payload member of `ty` takes in the case's
 // box to `sizes` and `aligns`: its own bytes, or one 8-byte pointer when it is
 // wider than JET_TARGET_LAYOUT_VARIANT_INLINE_BYTES. False when its bytes are
 // unknown.
-priv jet_target_layout_variant_member: fn(type_table: Interner, type_delta: ^[InternerDelta], engine: TargetLayoutEngine, ty: TypeID, identity: String, query: ^JetTargetLayoutQuery, sizes: ^[Int], aligns: ^[Int]) -> Bool {
+priv jet_target_layout_variant_member: fn(type_table: common.Interner, type_delta: ^[common.InternerDelta], engine: TargetLayoutEngine, ty: common.TypeID, identity: String, query: ^JetTargetLayoutQuery, sizes: ^[Int], aligns: ^[Int]) -> Bool {
     member: jet_target_layout_native_type(type_table, ^type_delta, engine, ty, identity, ^query) ?? return false
     boxed: member.size > JET_TARGET_LAYOUT_VARIANT_INLINE_BYTES
     sizes.push(if boxed { 8 } else { member.size })
@@ -961,7 +956,7 @@ priv jet_target_layout_variant_member: fn(type_table: Interner, type_delta: ^[In
     true
 }
 
-jet_target_layout_aggregate: fn(type_table: Interner, type_delta: ^[InternerDelta], engine: TargetLayoutEngine, names: [String], types: [TypeID], owner_qualified_name: String, query: ^JetTargetLayoutQuery) -> LayoutFacts {
+jet_target_layout_aggregate: fn(type_table: common.Interner, type_delta: ^[common.InternerDelta], engine: TargetLayoutEngine, names: [String], types: [common.TypeID], owner_qualified_name: String, query: ^JetTargetLayoutQuery) -> common.Facts2 {
     ^cursor: Val(0)
     ^aggregate_alignment: Val(1)
     ^facts: [FieldLayoutFacts]{}
@@ -990,7 +985,7 @@ jet_target_layout_aggregate: fn(type_table: Interner, type_delta: ^[InternerDelt
         }
         index += 1
     }
-    LayoutFacts{bytes: jet_target_layout_aggregate_bytes(cursor, aggregate_alignment), fields: facts}
+    common.Facts2{bytes: jet_target_layout_aggregate_bytes(cursor, aggregate_alignment), fields: facts}
 }
 
 jet_target_layout_enum_bytes: fn(all_known: Bool, size: Int, alignment: Int) -> ByteLayout? {
@@ -1011,8 +1006,8 @@ jet_target_layout_aggregate_bytes: fn(cursor: Int?, aggregate_alignment: Int?) -
     Val(ByteLayout{size: size, alignment: alignment, stride: size})
 }
 
-jet_target_layout_type_inner: fn(type_table: Interner, type_delta: ^[InternerDelta], engine: TargetLayoutEngine, ty: TypeID, owner_qualified_name: String, query: ^JetTargetLayoutQuery) -> ByteLayout? {
-    if types_view(type_table, type_delta, ty) == {
+jet_target_layout_type_inner: fn(type_table: common.Interner, type_delta: ^[common.InternerDelta], engine: TargetLayoutEngine, ty: common.TypeID, owner_qualified_name: String, query: ^JetTargetLayoutQuery) -> ByteLayout? {
+    if common.types_view(type_table, type_delta, ty) == {
         .Int | .Float -> Val(jet_target_layout_scalar(8))
         .Bool -> Val(jet_target_layout_scalar(1))
         .Char -> Val(jet_target_layout_scalar(4))
@@ -1024,16 +1019,16 @@ jet_target_layout_type_inner: fn(type_table: Interner, type_delta: ^[InternerDel
         .String | .List(_) -> jet_target_layout_pointer_layout(engine.target)
         .FixedList(element, length) -> {
             element_layout: jet_target_layout_type_inner(type_table, ^type_delta, engine, element, owner_qualified_name, ^query) ?? return None
-            count: measure_literal_value(length) ?? return None
+            count: common.measure_literal_value(length) ?? return None
             size: jet_layout_checked_mul(element_layout.stride, count) ?? return None
             Val(ByteLayout{size: size, alignment: element_layout.alignment, stride: size})
         }
         .InlineRange(base, _, _) | .Tagged(_, base) | .Quantity(base, _) -> jet_target_layout_type_inner(type_table, ^type_delta, engine, base, owner_qualified_name, ^query)
-        .Never -> jet_target_layout_named_type(type_table, ^type_delta, engine, "Never", [TypeID]{}, owner_qualified_name, ^query)
+        .Never -> jet_target_layout_named_type(type_table, ^type_delta, engine, "Never", [common.TypeID]{}, owner_qualified_name, ^query)
         .Named(name) -> {
-            bits: atomic_word_bits(name)
+            bits: common.atomic_word_bits(name)
             if bits > 0 { return jet_target_layout_atomic_word_layout(engine, bits) }
-            jet_target_layout_named_type(type_table, ^type_delta, engine, name, [TypeID]{}, owner_qualified_name, ^query)
+            jet_target_layout_named_type(type_table, ^type_delta, engine, name, [common.TypeID]{}, owner_qualified_name, ^query)
         }
         .Apply(name, args) -> {
             if name == "Ptr" && args.len() == 1 {
@@ -1053,10 +1048,10 @@ jet_target_layout_type_inner: fn(type_table: Interner, type_delta: ^[InternerDel
 }
 
 jet_target_layout_is_atomic_name: fn(name: String) -> Bool {
-    atomic_carrier_named(name)
+    common.atomic_carrier_named(name)
 }
 
-jet_target_layout_atomic_layout: fn(type_table: Interner, type_delta: [InternerDelta], engine: TargetLayoutEngine, args: [TypeID]) -> ByteLayout? {
+jet_target_layout_atomic_layout: fn(type_table: common.Interner, type_delta: [common.InternerDelta], engine: TargetLayoutEngine, args: [common.TypeID]) -> ByteLayout? {
     if {
         !jet_target_layout_supports_atomic_word(engine.target) -> None
         args.len() != 1 -> None
@@ -1075,24 +1070,24 @@ jet_target_layout_atomic_word_layout: fn(engine: TargetLayoutEngine, bits: Int) 
 // Whether `Set<args[0]>` is stored as bits, one 8-byte word with a bit per
 // case: its element names an enum of 1 to 64 cases with no payloads and no
 // type parameters.
-jet_target_layout_bit_set: fn(type_table: Interner, type_delta: [InternerDelta], engine: TargetLayoutEngine, name: String, args: [TypeID], owner_qualified_name: String) -> Bool {
+jet_target_layout_bit_set: fn(type_table: common.Interner, type_delta: [common.InternerDelta], engine: TargetLayoutEngine, name: String, args: [common.TypeID], owner_qualified_name: String) -> Bool {
     if name != "Set" || args.len() != 1 { return false }
     element: if {
-        types_view(type_table, type_delta, args[0]) == .Named(element_name) -> element_name.copy()
+        common.types_view(type_table, type_delta, args[0]) == .Named(element_name) -> element_name.copy()
         else -> {
             return false
         }
     }
     resolved: jet_target_layout_resolved_name(engine, owner_qualified_name, element)
-    if resolved == element && name_column_get(engine.item_keys, engine.item_positions, element) == .Val(position) {
+    if resolved == element && names_mod.name_column_get(engine.item_keys, engine.item_positions, element) == .Val(position) {
         return jet_layout_bits_enum(engine.items[position])
     }
-    position: name_column_get(engine.qualified_keys, engine.qualified_positions, resolved) ?? return false
+    position: names_mod.name_column_get(engine.qualified_keys, engine.qualified_positions, resolved) ?? return false
     jet_layout_bits_enum(engine.qualified_items[position].item)
 }
 
 // Whether `item` is an enum a Set stores as bits.
-jet_layout_bits_enum: fn(item: Item) -> Bool {
+jet_layout_bits_enum: fn(item: common.Item) -> Bool {
     if item == .Enum(definition) {
         if definition.type_params.len() > 0 || definition.variants.len() == 0 || definition.variants.len() > 64 {
             return false
@@ -1120,47 +1115,47 @@ jet_layout_one_bit_shift: fn(value: Int) -> Int? {
 
 jet_target_layout_resolved_name: fn(engine: TargetLayoutEngine, owner_qualified_name: String, source_name: String) -> String {
     key: jet_target_layout_resolution_key(owner_qualified_name, source_name)
-    position: name_column_get(engine.resolution_keys, engine.resolution_positions, key) ?? return source_name.copy()
+    position: names_mod.name_column_get(engine.resolution_keys, engine.resolution_positions, key) ?? return source_name.copy()
     engine.name_resolutions[position].qualified_name.copy()
 }
 
-jet_target_layout_named_item: fn(type_table: Interner, type_delta: ^[InternerDelta], engine: TargetLayoutEngine, item: Item, identity: String, registry_key: String, args: [TypeID], query: ^JetTargetLayoutQuery) -> ByteLayout? {
-    key: type_identity_key(types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Apply{name: registry_key.copy(), args: args.copy()})))
+jet_target_layout_named_item: fn(type_table: common.Interner, type_delta: ^[common.InternerDelta], engine: TargetLayoutEngine, item: common.Item, identity: String, registry_key: String, args: [common.TypeID], query: ^JetTargetLayoutQuery) -> ByteLayout? {
+    key: common.type_identity_key(common.types_syntax(type_table, type_delta, common.types_make(type_table, ^type_delta, common.TypeView.Apply{name: registry_key.copy(), args: args.copy()})))
     if !jet_target_layout_active(query, identity) {
-        if name_column_get(query.completed_keys, query.completed_positions, key) == .Val(position) {
+        if names_mod.name_column_get(query.completed_keys, query.completed_positions, key) == .Val(position) {
             return query.completed[position].copy()
         }
     }
     cycle_hits: query.cycle_hits
     result: if item == {
-        .Struct(definition) -> if ast_struct_is_data(definition) { jet_target_layout_struct_facts_inner_named(type_table, ^type_delta, engine, definition, identity, identity, ^query).bytes } else { None }
+        .Struct(definition) -> if common.ast_struct_is_data(definition) { jet_target_layout_struct_facts_inner_named(type_table, ^type_delta, engine, definition, identity, identity, ^query).bytes } else { None }
         .Enum(definition) -> jet_target_layout_enum_facts_inner_named(type_table, ^type_delta, engine, definition, identity, identity, ^query).bytes
         .Distinct(definition) -> {
             if !jet_target_layout_enter(^query, identity) { return None }
-            base_id: types_intern_syntax(type_table, ^type_delta, definition.base)
+            base_id: common.types_intern_syntax(type_table, ^type_delta, definition.base)
             bytes: jet_target_layout_type_inner(type_table, ^type_delta, engine, base_id, identity, ^query)
             jet_target_layout_set_active(^query, identity, false)
             bytes
         }
         .TypeAlias(definition) -> {
             if !jet_target_layout_enter(^query, identity) { return None }
-            target_id: types_intern_syntax(type_table, ^type_delta, definition.target)
+            target_id: common.types_intern_syntax(type_table, ^type_delta, definition.target)
             bytes: jet_target_layout_type_inner(type_table, ^type_delta, engine, target_id, identity, ^query)
             jet_target_layout_set_active(^query, identity, false)
             bytes
         }
         .Func(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> None
     }
-    if cycle_hits == query.cycle_hits && name_column_get(query.completed_keys, query.completed_positions, key) == None {
-        name_column_set(^query.completed_keys, ^query.completed_positions, key, query.completed.len())
+    if cycle_hits == query.cycle_hits && names_mod.name_column_get(query.completed_keys, query.completed_positions, key) == None {
+        names_mod.name_column_set(^query.completed_keys, ^query.completed_positions, key, query.completed.len())
         query.completed.push(result.copy())
     }
     result
 }
 
-jet_target_layout_named_type: fn(type_table: Interner, type_delta: ^[InternerDelta], engine: TargetLayoutEngine, name: String, args: [TypeID], owner_qualified_name: String, query: ^JetTargetLayoutQuery) -> ByteLayout? {
+jet_target_layout_named_type: fn(type_table: common.Interner, type_delta: ^[common.InternerDelta], engine: TargetLayoutEngine, name: String, args: [common.TypeID], owner_qualified_name: String, query: ^JetTargetLayoutQuery) -> ByteLayout? {
     numeric: jet_target_layout_numeric_type(name)
-    if !type_is_none(numeric) {
+    if !common.type_is_none(numeric) {
         return jet_target_layout_type_inner(type_table, ^type_delta, engine, numeric, owner_qualified_name, ^query)
     }
     if name == {
@@ -1174,16 +1169,16 @@ jet_target_layout_named_type: fn(type_table: Interner, type_delta: ^[InternerDel
     resolved_name: jet_target_layout_resolved_name(engine, owner_qualified_name, name)
     if resolved_name != name {
         numeric_resolved: jet_target_layout_numeric_type(resolved_name)
-        if !type_is_none(numeric_resolved) {
+        if !common.type_is_none(numeric_resolved) {
             return jet_target_layout_type_inner(type_table, ^type_delta, engine, numeric_resolved, owner_qualified_name, ^query)
         }
-        position: name_column_get(engine.qualified_keys, engine.qualified_positions, resolved_name) ?? return None
+        position: names_mod.name_column_get(engine.qualified_keys, engine.qualified_positions, resolved_name) ?? return None
         return jet_target_layout_named_item(type_table, ^type_delta, engine, engine.qualified_items[position].item, engine.qualified_items[position].qualified_name, "qualified:{position}", args, ^query)
     }
-    if name_column_get(engine.item_keys, engine.item_positions, name) == .Val(position) {
+    if names_mod.name_column_get(engine.item_keys, engine.item_positions, name) == .Val(position) {
         return jet_target_layout_named_item(type_table, ^type_delta, engine, engine.items[position], name, "item:{position}", args, ^query)
     }
-    position: name_column_get(engine.qualified_keys, engine.qualified_positions, name) ?? return None
+    position: names_mod.name_column_get(engine.qualified_keys, engine.qualified_positions, name) ?? return None
     jet_target_layout_named_item(type_table, ^type_delta, engine, engine.qualified_items[position].item, engine.qualified_items[position].qualified_name, "qualified:{position}", args, ^query)
 }
 
@@ -1193,29 +1188,29 @@ jet_target_layout_pointer_layout: fn(target: JetTargetLayout) -> ByteLayout? {
     Val(ByteLayout{size: size, alignment: target.pointer_alignment, stride: size})
 }
 
-jet_target_layout_numeric_type: fn(name: String) -> TypeID {
+jet_target_layout_numeric_type: fn(name: String) -> common.TypeID {
     if name == {
-        "Int" -> TYPE_ID_INT
-        "Float" | "F64" -> TYPE_ID_FLOAT
-        "F32" -> TYPE_ID_FLOAT32
-        "I8" -> TYPE_ID_I8
-        "U8" -> TYPE_ID_U8
-        "I16" -> TYPE_ID_I16
-        "U16" -> TYPE_ID_U16
-        "I32" -> TYPE_ID_I32
-        "U32" -> TYPE_ID_U32
-        "I64" -> TYPE_ID_I64
-        "U64" -> TYPE_ID_U64
-        else -> type_none()
+        "Int" -> common.TYPE_ID_INT
+        "Float" | "F64" -> common.TYPE_ID_FLOAT
+        "F32" -> common.TYPE_ID_FLOAT32
+        "I8" -> common.TYPE_ID_I8
+        "U8" -> common.TYPE_ID_U8
+        "I16" -> common.TYPE_ID_I16
+        "U16" -> common.TYPE_ID_U16
+        "I32" -> common.TYPE_ID_I32
+        "U32" -> common.TYPE_ID_U32
+        "I64" -> common.TYPE_ID_I64
+        "U64" -> common.TYPE_ID_U64
+        else -> common.type_none()
     }
 }
 
-jet_target_layout_item_name: fn(names: NameTable, item: Item) -> String {
+jet_target_layout_item_name: fn(names: names_mod.NameTable, item: common.Item) -> String {
     if item == {
-        .Struct(definition) -> if ast_struct_is_data(definition) { ast_name_text(names, definition.name) } else { "" }
-        .Enum(definition) -> ast_name_text(names, definition.name)
-        .Distinct(definition) -> ast_name_text(names, definition.name)
-        .TypeAlias(definition) -> ast_name_text(names, definition.name)
+        .Struct(definition) -> if common.ast_struct_is_data(definition) { names_mod.ast_name_text(names, definition.name) } else { "" }
+        .Enum(definition) -> names_mod.ast_name_text(names, definition.name)
+        .Distinct(definition) -> names_mod.ast_name_text(names, definition.name)
+        .TypeAlias(definition) -> names_mod.ast_name_text(names, definition.name)
         .Func(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> ""
     }
 }
@@ -1232,7 +1227,7 @@ jet_target_layout_scalar_alignment: fn(size: Int) -> Int {
     }
 }
 
-jet_target_layout_enum_tag_size: fn(enum_tag: CEnumTag) -> Int {
+jet_target_layout_enum_tag_size: fn(enum_tag: common.CEnumTag) -> Int {
     if enum_tag == {
         .CInt -> 4
         .U8 | .I8 -> 1
@@ -1242,17 +1237,17 @@ jet_target_layout_enum_tag_size: fn(enum_tag: CEnumTag) -> Int {
     }
 }
 
-jet_target_layout_aligned_struct_facts: fn(facts: LayoutFacts, alignment: Int) -> LayoutFacts {
+jet_target_layout_aligned_struct_facts: fn(facts: common.Facts2, alignment: Int) -> common.Facts2 {
     if alignment <= 0 || !jet_layout_is_power_of_two(alignment) {
-        return LayoutFacts{bytes: None, fields: facts.fields.copy()}
+        return common.Facts2{bytes: None, fields: facts.fields.copy()}
     }
     bytes: facts.bytes ?? return facts
-    size: jet_layout_align_up(bytes.size, alignment) ?? return LayoutFacts{bytes: None, fields: facts.fields.copy()}
+    size: jet_layout_align_up(bytes.size, alignment) ?? return common.Facts2{bytes: None, fields: facts.fields.copy()}
     effective: if bytes.alignment > alignment { bytes.alignment } else { alignment }
-    LayoutFacts{bytes: Val(ByteLayout{size: size, alignment: effective, stride: size}), fields: facts.fields.copy()}
+    common.Facts2{bytes: Val(ByteLayout{size: size, alignment: effective, stride: size}), fields: facts.fields.copy()}
 }
 
-jet_target_layout_struct_layout_is_physical: fn(layout: StructLayout) -> Bool {
+jet_target_layout_struct_layout_is_physical: fn(layout: common.StructLayout) -> Bool {
     if layout == {
         .C | .CAligned(_, _) | .Columnar -> true
     }
@@ -1262,29 +1257,29 @@ jet_target_layout_unknown_field: fn(name: String) -> FieldLayoutFacts {
     FieldLayoutFacts{name: name.copy(), offset: None, size: None, alignment: None, stride: None}
 }
 
-jet_target_layout_unknown: fn(names: [String]) -> LayoutFacts {
+jet_target_layout_unknown: fn(names: [String]) -> common.Facts2 {
     fields: [loop name in names { jet_target_layout_unknown_field(name) }]
-    LayoutFacts{bytes: None, fields: fields}
+    common.Facts2{bytes: None, fields: fields}
 }
 
-jet_target_layout_atomic_scalar_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == {
+jet_target_layout_atomic_scalar_type: fn(type_table: common.Interner, type_delta: [common.InternerDelta], ty: common.TypeID) -> Bool {
+    if common.types_view(type_table, type_delta, ty) == {
         .Bool | .Int -> true
         .IntN(_, bits) -> bits == 32 || bits == 64
         .Named(_) | .Never -> {
-            name: type_written_head(types_syntax(type_table, type_delta, ty))
+            name: common.type_written_head(common.types_syntax(type_table, type_delta, ty))
             if name == "Bool" { return true }
             numeric: jet_target_layout_numeric_type(name)
-            if type_is_none(numeric) { return false }
+            if common.type_is_none(numeric) { return false }
             jet_target_layout_atomic_scalar_type(type_table, type_delta, numeric)
         }
         .Float | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
-jet_target_layout_atomic_add_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+jet_target_layout_atomic_add_type: fn(type_table: common.Interner, type_delta: [common.InternerDelta], ty: common.TypeID) -> Bool {
     if !jet_target_layout_atomic_scalar_type(type_table, type_delta, ty) { return false }
-    if types_view(type_table, type_delta, ty) == {
+    if common.types_view(type_table, type_delta, ty) == {
         .Bool -> false
         .Never -> true
         .Named(name) -> name != "Bool"
@@ -1345,21 +1340,21 @@ jet_layout_align_up: fn(value: Int, alignment: Int) -> Int? {
 }
 
 #Test("raw pointer layout uses the selected target without pointee layout") {
-    type_table: interner()
-    ^type_delta: [InternerDelta]{}
+    type_table: common.interner()
+    ^type_delta: [common.InternerDelta]{}
     loop triple in ([String]{"x86_64-unknown-linux-gnu", "wasm32-unknown-unknown"}) {
         target: jet_target_layout_from_triple(triple, "0.0.1")
-        engine: jet_target_layout_engine(name_table_compilation(), [Item]{}, target)
+        engine: jet_target_layout_engine(names_mod.name_table_compilation(), [common.Item]{}, target)
         pointer_size: if triple.starts_with("wasm32-") { 4 } else { 8 }
-        loop pointee in ([Type]{Type.Int, Type.Named{name: "UnresolvedPointee"}}) {
-            pointer: types_intern_syntax(type_table, ^type_delta, Type.Apply{name: "Ptr", args: [Type]{pointee}})
+        loop pointee in ([common.Type]{common.Type.Int, common.Type.Named{name: "UnresolvedPointee"}}) {
+            pointer: common.types_intern_syntax(type_table, ^type_delta, common.Type.Apply{name: "Ptr", args: [common.Type]{pointee}})
             layout: jet_target_layout_type_facts(type_table, ^type_delta, engine, pointer) ?? panic("raw pointer layout is missing")
             assert(layout.size == pointer_size)
             assert(layout.alignment == pointer_size)
             assert(layout.stride == pointer_size)
         }
-        loop args in ([[Type]]{[Type]{}, [Type]{Type.Int, Type.Bool}}) {
-            bad_ptr: types_intern_syntax(type_table, ^type_delta, Type.Apply{name: "Ptr", args: args})
+        loop args in ([[common.Type]]{[common.Type]{}, [common.Type]{common.Type.Int, common.Type.Bool}}) {
+            bad_ptr: common.types_intern_syntax(type_table, ^type_delta, common.Type.Apply{name: "Ptr", args: args})
             assert(jet_target_layout_type_facts(type_table, ^type_delta, engine, bad_ptr) == None)
         }
     }
@@ -1379,4 +1374,16 @@ jet_layout_align_up: fn(value: Int, alignment: Int) -> Int? {
     assert(jet_target_layout_pointer_bytes("") == None)
     unknown: jet_target_layout_from_triple("mips-unknown-linux-gnu", "0.0.1")
     assert(jet_target_layout_pointer_layout(unknown) == None)
+}
+
+common: module {
+// The one physical-layout result consumed by sema, IR lowering and reflection.
+// `stores`: the layout holds an `ID<T>` or a `Slots<T>`, whose bytes the
+// whole program's stores of `T` set; the bytes here take each at its
+// conservative layout (jet_target_layout_native_type).
+Facts2: struct {
+    bytes: ByteLayout?,
+    fields: [FieldLayoutFacts],
+    stores: Bool{false},
+}
 }

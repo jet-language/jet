@@ -3,31 +3,48 @@
 // errno for a failure, else the call's value. A credential change runs on
 // every thread (Thread.jet thread_setxid), as musl's does.
 
+use {
+    alloc
+    context
+    float_bits
+    host
+    host_net_lookup
+    host_net_poller
+    host_process
+    host_startup
+    host_syscalls
+    int
+    route_testing
+    scheduler_mod: scheduler
+    text_mod: text
+    thread
+}
+
 sys_some: fn(some: I64, value: I64) -> I64 {
     // `some` lends a writable C-ABI Option success word.
-    rt_text_store(some, jet_int_owned_from_i64(value))
+    shared3.rt_text_store(some, int.jet_int_owned_from_i64(value))
     I64{1}
 }
 
 // Unix identity calls cannot fail, so each is Some.
 #Export(c) jet_sys_getppid_raw: fn(some: I64) -> I64 {
-    sys_some(some, host_sys_getppid())
+    sys_some(some, shared3.host_sys_getppid())
 }
 
 #Export(c) jet_sys_geteuid_raw: fn(some: I64) -> I64 {
-    sys_some(some, host_sys_geteuid())
+    sys_some(some, shared3.host_sys_geteuid())
 }
 
 #Export(c) jet_sys_getgid_raw: fn(some: I64) -> I64 {
-    sys_some(some, host_sys_getgid())
+    sys_some(some, shared3.host_sys_getgid())
 }
 
 #Export(c) jet_sys_getegid_raw: fn(some: I64) -> I64 {
-    sys_some(some, host_sys_getegid())
+    sys_some(some, shared3.host_sys_getegid())
 }
 
 #Export(c) jet_sys_getpgrp_raw: fn(some: I64) -> I64 {
-    sys_some(some, host_sys_getpgrp())
+    sys_some(some, shared3.host_sys_getpgrp())
 }
 
 // getgroups(0, NULL): the count (or -1).
@@ -37,7 +54,7 @@ sys_some: fn(some: I64, value: I64) -> I64 {
 
 // getgroups(size, list): the kernel's count, or -1.
 sys_groups: fn(size: I64, list: I64) -> I64 {
-    count: host_sys_getgroups(size, list)
+    count: host_syscalls.host_sys_getgroups(size, list)
     if (count < I64{0}) { I64{-1} } else { count }
 }
 
@@ -45,22 +62,22 @@ sys_groups: fn(size: I64, list: I64) -> I64 {
 // List is [count, gid0..., gid(capacity-1)], every slot an owned exact Int;
 // failure is never interpreted here.
 #Export(c) jet_sys_groups_fill_raw: fn(capacity: I64, data_out: I64) -> I64 {
-    native: jet_int_owned_to_i64(capacity)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    native: int.jet_int_owned_to_i64(capacity)
+    if (scheduler_mod.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     // Eight bytes of slack keep the last u32 read inside the allocation.
-    gids: jet_rt_alloc(native * I64{4} + I64{8}, I64{8})
-    thread_zero(gids, native * I64{4} + I64{8})
+    gids: alloc.jet_rt_alloc(native * I64{4} + I64{8}, I64{8})
+    shared3.zero3(gids, native * I64{4} + I64{8})
     count: sys_groups(native, gids)
     length: native + I64{1}
-    data_value: jet_rt_alloc(length * I64{8}, I64{8})
-    trap_store(data_value, jet_int_owned_from_i64(count))
+    data_value: alloc.jet_rt_alloc(length * I64{8}, I64{8})
+    shared3.store7(data_value, int.jet_int_owned_from_i64(count))
     ^at: I64{0}
     loop at < native {
-        trap_store(wrapping(data_value + (at + I64{1}) * I64{8}), jet_int_owned_from_i64(net_load_uint(wrapping(gids + at * I64{4}), I64{4})))
+        shared3.store7(wrapping(data_value + (at + I64{1}) * I64{8}), int.jet_int_owned_from_i64(shared3.net_load_uint(wrapping(gids + at * I64{4}), I64{4})))
         at += I64{1}
     }
-    jet_rt_free(gids, native * I64{4} + I64{8}, I64{8})
-    trap_store(data_out, data_value)
+    alloc.jet_rt_free(gids, native * I64{4} + I64{8}, I64{8})
+    shared3.store7(data_out, data_value)
     length
 }
 
@@ -80,30 +97,30 @@ sys_groups: fn(size: I64, list: I64) -> I64 {
 // is drained first so the child never re-emits bytes the parent already
 // printed. The forking thread blocks on each lock and never parks a fiber.
 #Export(c) jet_sys_fork_raw: fn(available: I64, value: I64, errno: I64) {
-    comptime_serve_refuse(COMPTIME_REFUSED_PROCESS)
-    net_fork_hold()
-    scheduler: scheduler_root
-    if (scheduler != I64{0}) { sync_thread_lock(scheduler) }
-    root: thread_tls_registry
+    shared3.refuse(shared3.COMPTIME_REFUSED_PROCESS)
+    host_net_poller.net_fork_hold()
+    scheduler: shared3.root8
+    if (scheduler != I64{0}) { shared3.thread_lock(scheduler) }
+    root: shared3.tls_registry
     if (root != I64{0}) {
-        thread_fork_gate_hold(root)
-        sync_thread_lock(root)
+        thread.fork_gate_hold(root)
+        shared3.thread_lock(root)
     }
-    host_fork_hold()
-    alloc_fork_hold()
-    result: host_sys_fork()
+    host.fork_hold2()
+    alloc.fork_hold()
+    result: shared3.host_sys_fork()
     child: result == I64{0}
-    alloc_fork_release()
+    alloc.fork_release()
     if (root != I64{0}) {
-        if child { sync_store(root, I64{0}) } else { sync_thread_unlock(root) }
-        thread_fork_gate_release(root)
+        if child { shared3.sync_store(root, I64{0}) } else { shared3.thread_unlock(root) }
+        thread.fork_gate_release(root)
     }
     if (scheduler != I64{0}) {
-        if child { sync_store(scheduler, I64{0}) } else { sync_thread_unlock(scheduler) }
+        if child { shared3.sync_store(scheduler, I64{0}) } else { shared3.thread_unlock(scheduler) }
     }
-    host_fork_release(child)
-    net_fork_release(child)
-    host_sample_out(result, available, value, errno)
+    host.fork_release2(child)
+    host_net_poller.net_fork_release(child)
+    shared3.host_sample_out(result, available, value, errno)
 }
 
 // musl's NGROUPS_MAX: initgroups sets at most this many groups.
@@ -118,7 +135,7 @@ SYS_NSCD_GROUPS_MAX: I64{65536}
 sys_read_full: fn(fd: I64, at: I64, size: I64) -> I64 {
     ^got: I64{0}
     loop got < size {
-        count: host_sys_read(fd, wrapping(at + got), size - got)
+        count: shared3.host_sys_read(fd, wrapping(at + got), size - got)
         if (count < I64{0}) { return count }
         if (count == I64{0}) { break }
         got += count
@@ -133,75 +150,75 @@ sys_read_full: fn(fd: I64, at: I64, size: I64) -> I64 {
 // key length word, byteswapped, exceeds LOGIN_NAME_MAX, so it ends as not
 // found without a query; this does the same.
 sys_nscd_initgroups: fn(user: I64, length: I64, found: I64) -> I64 {
-    net_put(found, I64{0}, I64{0})
-    net_put(found, I64{8}, I64{0})
+    shared3.net_put(found, I64{0}, I64{0})
+    shared3.net_put(found, I64{8}, I64{0})
     ^swapped: false
     loop {
-        fd: host_sys_socket(I64{1}, I64{524289}, I64{0})
+        fd: shared3.host_sys_socket(I64{1}, I64{524289}, I64{0})
         // EAFNOSUPPORT: musl reads the answer from /dev/null, not found.
         if (fd < I64{0}) { return if (fd == I64{-97}) { I64{0} } else { fd } }
         if (swapped || length >= I64{256}) {
-            ^_: host_sys_close(fd)
+            ^_: shared3.host_sys_close(fd)
             return I64{0}
         }
         // sockaddr_un{AF_UNIX, "/var/run/nscd/socket"}: musl's 23 bytes.
-        address: jet_rt_alloc(I64{24}, I64{8})
-        thread_zero(address, I64{24})
-        net_store_uint(address, I64{2}, I64{1})
-        path: rt_static_text("/var/run/nscd/socket")
-        rt_text_bytes_copy(wrapping(address + I64{2}), rt_text_data(path), rt_text_len(path))
-        ^status: host_sys_connect(fd, address, I64{23})
-        jet_rt_free(address, I64{24}, I64{8})
+        address: alloc.jet_rt_alloc(I64{24}, I64{8})
+        shared3.zero3(address, I64{24})
+        shared3.net_store_uint(address, I64{2}, I64{1})
+        path: shared3.rt_static_text("/var/run/nscd/socket")
+        shared3.rt_text_bytes_copy(wrapping(address + I64{2}), shared3.rt_text_data(path), shared3.rt_text_len(path))
+        ^status: shared3.host_sys_connect(fd, address, I64{23})
+        alloc.jet_rt_free(address, I64{24}, I64{8})
         if (status < I64{0}) {
-            ^_: host_sys_close(fd)
+            ^_: shared3.host_sys_close(fd)
             // No nscd running (or none this user may reach): not found.
             if (status == I64{-13} || status == I64{-111} || status == I64{-2}) { return I64{0} }
             return status
         }
         // {NSCDVERSION 2, GETINITGR 15, key length} then the key and its NUL.
-        request: jet_rt_alloc(length + I64{13}, I64{4})
-        net_store_uint(request, I64{4}, I64{2})
-        net_store_uint(wrapping(request + I64{4}), I64{4}, I64{15})
-        net_store_uint(wrapping(request + I64{8}), I64{4}, length + I64{1})
-        rt_text_bytes_copy(wrapping(request + I64{12}), user, length + I64{1})
+        request: alloc.jet_rt_alloc(length + I64{13}, I64{4})
+        shared3.net_store_uint(request, I64{4}, I64{2})
+        shared3.net_store_uint(wrapping(request + I64{4}), I64{4}, I64{15})
+        shared3.net_store_uint(wrapping(request + I64{8}), I64{4}, length + I64{1})
+        shared3.rt_text_bytes_copy(wrapping(request + I64{12}), user, length + I64{1})
         // MSG_NOSIGNAL.
-        status = host_sys_sendto(fd, request, length + I64{13}, I64{16384}, I64{0}, I64{0})
-        jet_rt_free(request, length + I64{13}, I64{4})
+        status = shared3.host_sys_sendto(fd, request, length + I64{13}, I64{16384}, I64{0}, I64{0})
+        alloc.jet_rt_free(request, length + I64{13}, I64{4})
         if (status < I64{0}) {
-            ^_: host_sys_close(fd)
+            ^_: shared3.host_sys_close(fd)
             return status
         }
         // {version, found, group count}.
-        header: jet_rt_alloc(I64{12}, I64{4})
-        thread_zero(header, I64{12})
+        header: alloc.jet_rt_alloc(I64{12}, I64{4})
+        shared3.zero3(header, I64{12})
         status = sys_read_full(fd, header, I64{12})
-        version: net_load_uint(header, I64{4})
-        known: net_load_uint(wrapping(header + I64{4}), I64{4})
-        count: net_i32(net_load_uint(wrapping(header + I64{8}), I64{4}))
-        jet_rt_free(header, I64{12}, I64{4})
+        version: shared3.net_load_uint(header, I64{4})
+        known: shared3.net_load_uint(wrapping(header + I64{4}), I64{4})
+        count: shared3.net_i32(shared3.net_load_uint(wrapping(header + I64{8}), I64{4}))
+        alloc.jet_rt_free(header, I64{12}, I64{4})
         if (status >= I64{0} && status < I64{12}) {
-            ^_: host_sys_close(fd)
+            ^_: shared3.host_sys_close(fd)
             swapped = true
             skip
         }
         if (status < I64{0} || version != I64{2} || known == I64{0}) {
-            ^_: host_sys_close(fd)
+            ^_: shared3.host_sys_close(fd)
             if (status < I64{0}) { return status }
             return if (version != I64{2}) { I64{-5} } else { I64{0} }
         }
         if (count < I64{0} || count > SYS_NSCD_GROUPS_MAX) {
-            ^_: host_sys_close(fd)
+            ^_: shared3.host_sys_close(fd)
             return I64{-12}
         }
-        groups: jet_rt_alloc(count * I64{4} + I64{4}, I64{4})
+        groups: alloc.jet_rt_alloc(count * I64{4} + I64{4}, I64{4})
         status = sys_read_full(fd, groups, count * I64{4})
-        ^_: host_sys_close(fd)
+        ^_: shared3.host_sys_close(fd)
         if (status < I64{0} || status < count * I64{4}) {
-            jet_rt_free(groups, count * I64{4} + I64{4}, I64{4})
+            alloc.jet_rt_free(groups, count * I64{4} + I64{4}, I64{4})
             return if (status < I64{0}) { status } else { I64{-5} }
         }
-        net_put(found, I64{0}, groups)
-        net_put(found, I64{8}, count)
+        shared3.net_put(found, I64{0}, groups)
+        shared3.net_put(found, I64{8}, count)
         return I64{0}
     }
 }
@@ -210,7 +227,7 @@ sys_nscd_initgroups: fn(user: I64, length: I64, found: I64) -> I64 {
 sys_strchr: fn(at: I64, c: I64) -> I64 {
     ^p: at
     loop {
-        b: rt_text_byte(p)
+        b: shared3.rt_text_byte(p)
         if (b == c) { return p }
         if (b == I64{0}) { return I64{0} }
         p = wrapping(p + I64{1})
@@ -220,8 +237,8 @@ sys_strchr: fn(at: I64, c: I64) -> I64 {
 sys_streq: fn(a: I64, b: I64) -> Bool {
     ^at: I64{0}
     loop {
-        x: rt_text_byte(wrapping(a + at))
-        if (x != rt_text_byte(wrapping(b + at))) { return false }
+        x: shared3.rt_text_byte(wrapping(a + at))
+        if (x != shared3.rt_text_byte(wrapping(b + at))) { return false }
         if (x == I64{0}) { return true }
         at += I64{1}
     }
@@ -233,37 +250,37 @@ sys_streq: fn(a: I64, b: I64) -> Bool {
 // -errno. `look` is an errno cell (HostNetLookup.jet LK_ERRNO) the
 // /etc/group reader writes, which stays musl's errno for initgroups.
 sys_grouplist: fn(user: I64, length: I64, gid: I64, list: I64, look: I64) -> I64 {
-    net_store_uint(list, I64{4}, gid)
+    shared3.net_store_uint(list, I64{4}, gid)
     ^n: I64{1}
-    found: jet_rt_alloc(I64{16}, I64{8})
+    found: alloc.jet_rt_alloc(I64{16}, I64{8})
     ^status: sys_nscd_initgroups(user, length, found)
-    nscd: net_word(found, I64{0})
-    nscd_count: net_word(found, I64{8})
-    jet_rt_free(found, I64{16}, I64{8})
+    nscd: shared3.net_word(found, I64{0})
+    nscd_count: shared3.net_word(found, I64{8})
+    alloc.jet_rt_free(found, I64{16}, I64{8})
     if (status < I64{0}) { return status }
-    reader: lk_open(look, rt_static_text("/etc/group"))
+    reader: host_net_lookup.lk_open(look, shared3.rt_static_text("/etc/group"))
     if (reader == I64{0}) {
-        errno: net_word(look, LK_ERRNO)
+        errno: shared3.net_word(look, host_net_lookup.LK_ERRNO)
         if (errno != I64{2} && errno != I64{20}) { status = I64{0} - errno }
     } else {
         status = sys_group_file(user, gid, list, look, reader, nscd, nscd_count, n)
-        lk_close(reader)
+        host_net_lookup.lk_close(reader)
         if (status >= I64{0}) { n = status }
     }
     if (status >= I64{0}) {
         ^at: I64{0}
         loop at < nscd_count {
-            group: net_load_uint(wrapping(nscd + at * I64{4}), I64{4})
+            group: shared3.net_load_uint(wrapping(nscd + at * I64{4}), I64{4})
             at += I64{1}
             if (group == gid) { skip }
             n += I64{1}
             if (n <= SYS_NGROUPS_MAX) {
-                net_store_uint(wrapping(list + (n - I64{1}) * I64{4}), I64{4}, group)
+                shared3.net_store_uint(wrapping(list + (n - I64{1}) * I64{4}), I64{4}, group)
             }
         }
         status = n
     }
-    if (nscd != I64{0}) { jet_rt_free(nscd, nscd_count * I64{4} + I64{4}, I64{4}) }
+    if (nscd != I64{0}) { alloc.jet_rt_free(nscd, nscd_count * I64{4} + I64{4}, I64{4}) }
     status
 }
 
@@ -273,35 +290,35 @@ sys_grouplist: fn(user: I64, length: I64, gid: I64, list: I64, look: I64) -> I64
 sys_group_file: fn(user: I64, gid: I64, list: I64, look: I64, reader: I64, nscd: I64, nscd_count: I64, start: I64) -> I64 {
     ^n: start
     ^capacity: I64{256}
-    ^line: jet_rt_alloc(capacity, I64{1})
+    ^line: alloc.jet_rt_alloc(capacity, I64{1})
     ^status: I64{0}
     loop {
         // getline: through the newline, NUL-terminated; none at end of file.
         ^l: I64{0}
         ^ended: false
         loop {
-            c: lk_getc(look, reader)
+            c: host_net_lookup.lk_getc(look, reader)
             if (c < I64{0}) {
-                ended = l == I64{0} || !lk_eof(reader)
+                ended = l == I64{0} || !host_net_lookup.lk_eof(reader)
                 break
             }
             if (l + I64{2} > capacity) {
-                grown: jet_rt_alloc(capacity * I64{2}, I64{1})
-                rt_text_bytes_copy(grown, line, l)
-                jet_rt_free(line, capacity, I64{1})
+                grown: alloc.jet_rt_alloc(capacity * I64{2}, I64{1})
+                shared3.rt_text_bytes_copy(grown, line, l)
+                alloc.jet_rt_free(line, capacity, I64{1})
                 line = grown
                 capacity *= I64{2}
             }
-            rt_text_put(wrapping(line + l), c)
+            shared3.rt_text_put(wrapping(line + l), c)
             l += I64{1}
             if (c == I64{10}) { break }
         }
         if ended {
-            if !lk_eof(reader) { status = I64{0} - net_word(look, LK_ERRNO) }
+            if !host_net_lookup.lk_eof(reader) { status = I64{0} - shared3.net_word(look, host_net_lookup.LK_ERRNO) }
             break
         }
-        rt_text_put(wrapping(line + l), I64{0})
-        rt_text_put(wrapping(line + l - I64{1}), I64{0})
+        shared3.rt_text_put(wrapping(line + l), I64{0})
+        shared3.rt_text_put(wrapping(line + l - I64{1}), I64{0})
         // name:password:gid:members, the name at least one byte.
         first: sys_strchr(wrapping(line + I64{1}), I64{58})
         if (first == I64{0}) { skip }
@@ -310,27 +327,27 @@ sys_group_file: fn(user: I64, gid: I64, list: I64, look: I64, reader: I64, nscd:
         ^s: wrapping(second + I64{1})
         ^group: I64{0}
         loop {
-            digit: rt_text_byte(s) - I64{48}
+            digit: shared3.rt_text_byte(s) - I64{48}
             if (digit < I64{0} || digit > I64{9}) { break }
             group = (group * I64{10} + digit) & I64{4294967295}
             s = wrapping(s + I64{1})
         }
-        if (rt_text_byte(s) != I64{58}) { skip }
+        if (shared3.rt_text_byte(s) != I64{58}) { skip }
         ^at: I64{0}
         loop at < nscd_count {
             entry: wrapping(nscd + at * I64{4})
-            if (net_load_uint(entry, I64{4}) == group) { net_store_uint(entry, I64{4}, gid) }
+            if (shared3.net_load_uint(entry, I64{4}) == group) { shared3.net_store_uint(entry, I64{4}, gid) }
             at += I64{1}
         }
         // Members split at each comma; as in musl, the byte after a comma
         // is never itself taken as a separator.
         ^member: wrapping(s + I64{1})
         ^matched: false
-        if (rt_text_byte(member) != I64{0}) {
+        if (shared3.rt_text_byte(member) != I64{0}) {
             ^p: member
-            loop rt_text_byte(p) != (I64{0}) {
-                if (rt_text_byte(p) == I64{44}) {
-                    rt_text_put(p, I64{0})
+            loop shared3.rt_text_byte(p) != (I64{0}) {
+                if (shared3.rt_text_byte(p) == I64{44}) {
+                    shared3.rt_text_put(p, I64{0})
                     if (!matched && sys_streq(user, member)) { matched = true }
                     p = wrapping(p + I64{1})
                     member = p
@@ -342,10 +359,10 @@ sys_group_file: fn(user: I64, gid: I64, list: I64, look: I64, reader: I64, nscd:
         if !matched { skip }
         n += I64{1}
         if (n <= SYS_NGROUPS_MAX) {
-            net_store_uint(wrapping(list + (n - I64{1}) * I64{4}), I64{4}, group)
+            shared3.net_store_uint(wrapping(list + (n - I64{1}) * I64{4}), I64{4}, group)
         }
     }
-    jet_rt_free(line, capacity, I64{1})
+    alloc.jet_rt_free(line, capacity, I64{1})
     if (status < I64{0}) { status } else { n }
 }
 
@@ -353,127 +370,127 @@ sys_group_file: fn(user: I64, gid: I64, list: I64, look: I64, reader: I64, nscd:
 // every thread. Core checked NUL absence. More groups than NGROUPS_MAX fail
 // with the errno musl leaves: 0, or the /etc/group open's ENOENT/ENOTDIR.
 #Export(c) jet_sys_initgroups_raw: fn(user: I64, group: I64, available: I64, value: I64, errno: I64) {
-    native: jet_int_owned_to_i64(group)
-    if (jet_scheduler_native_propagate() != I64{0}) {
+    native: int.jet_int_owned_to_i64(group)
+    if (scheduler_mod.jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    name: fd_c_path(user)
-    list: jet_rt_alloc(SYS_NGROUPS_MAX * I64{4}, I64{4})
-    look: jet_rt_alloc(I64{8}, I64{8})
-    net_put(look, LK_ERRNO, I64{0})
-    n: sys_grouplist(name, rt_text_len(user), native & I64{4294967295}, list, look)
-    left: net_word(look, LK_ERRNO)
-    jet_rt_free(look, I64{8}, I64{8})
-    fd_c_path_drop(name, user)
+    name: shared3.fd_c_path(user)
+    list: alloc.jet_rt_alloc(SYS_NGROUPS_MAX * I64{4}, I64{4})
+    look: alloc.jet_rt_alloc(I64{8}, I64{8})
+    shared3.net_put(look, host_net_lookup.LK_ERRNO, I64{0})
+    n: sys_grouplist(name, shared3.rt_text_len(user), native & I64{4294967295}, list, look)
+    left: shared3.net_word(look, host_net_lookup.LK_ERRNO)
+    alloc.jet_rt_free(look, I64{8}, I64{8})
+    shared3.fd_c_path_drop(name, user)
     if (n > SYS_NGROUPS_MAX) {
-        jet_rt_free(list, SYS_NGROUPS_MAX * I64{4}, I64{4})
-        host_sample_fields(I64{-1}, left, available, value, errno)
+        alloc.jet_rt_free(list, SYS_NGROUPS_MAX * I64{4}, I64{4})
+        host_process.host_sample_fields(I64{-1}, left, available, value, errno)
         return
     }
-    result: if (n < I64{0}) { n } else { thread_setxid(I64{116}, n, list, I64{0}) }
-    jet_rt_free(list, SYS_NGROUPS_MAX * I64{4}, I64{4})
-    host_sample_out(result, available, value, errno)
+    result: if (n < I64{0}) { n } else { shared3.setxid(I64{116}, n, list, I64{0}) }
+    alloc.jet_rt_free(list, SYS_NGROUPS_MAX * I64{4}, I64{4})
+    shared3.host_sample_out(result, available, value, errno)
 }
 
 // mkfifo(path, mode as u32): mknod(path, mode | S_IFIFO, 0).
 #Export(c) jet_sys_mkfifo_raw: fn(path: I64, mode: I64, available: I64, value: I64, errno: I64) {
-    native: jet_int_owned_to_i64(mode)
-    if (jet_scheduler_native_propagate() != I64{0}) {
+    native: int.jet_int_owned_to_i64(mode)
+    if (scheduler_mod.jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    name: fd_c_fs_path(path)
-    result: host_sys_mknod(name, native & I64{4294967295} | I64{4096}, I64{0})
-    fd_c_fs_path_drop(name)
-    host_sample_out(result, available, value, errno)
+    name: shared3.fd_c_fs_path(path)
+    result: host_syscalls.host_sys_mknod(name, native & I64{4294967295} | I64{4096}, I64{0})
+    shared3.fd_c_fs_path_drop(name)
+    shared3.host_sample_out(result, available, value, errno)
 }
 
 // mknod(path, mode as u32, dev): Core.sys.mknod passes the file-type bits
 // (S_IFCHR or S_IFBLK) in `mode` and the Linux dev_t of makedev(major, minor).
 #Export(c) jet_sys_mknod_raw: fn(path: I64, mode: I64, dev: I64, available: I64, value: I64, errno: I64) {
-    native_mode: jet_int_owned_to_i64(mode)
-    if (jet_scheduler_native_propagate() != I64{0}) {
+    native_mode: int.jet_int_owned_to_i64(mode)
+    if (scheduler_mod.jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    native_dev: jet_int_owned_to_i64(dev)
-    if (jet_scheduler_native_propagate() != I64{0}) {
+    native_dev: int.jet_int_owned_to_i64(dev)
+    if (scheduler_mod.jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    name: fd_c_fs_path(path)
-    result: host_sys_mknod(name, native_mode & I64{4294967295}, native_dev)
-    fd_c_fs_path_drop(name)
-    host_sample_out(result, available, value, errno)
+    name: shared3.fd_c_fs_path(path)
+    result: host_syscalls.host_sys_mknod(name, native_mode & I64{4294967295}, native_dev)
+    shared3.fd_c_fs_path_drop(name)
+    shared3.host_sample_out(result, available, value, errno)
 }
 
 // mlockall(flags): Core passes MCL_CURRENT 1 | MCL_ONFAULT 4, plus
 // MCL_FUTURE 2. ONFAULT locks each page as it is first touched, so the
 // runtime's reserved fiber stacks and slab regions are never populated.
 #Export(c) jet_sys_mlockall_raw: fn(flags: I64, available: I64, value: I64, errno: I64) {
-    native: jet_int_owned_to_i64(flags)
-    if (jet_scheduler_native_propagate() != I64{0}) {
+    native: int.jet_int_owned_to_i64(flags)
+    if (scheduler_mod.jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    host_sample_out(host_sys_mlockall(native), available, value, errno)
+    shared3.host_sample_out(host_syscalls.host_sys_mlockall(native), available, value, errno)
 }
 
 // sched_getscheduler(pid), then sched_getparam(pid, &param): (true, policy,
 // priority, errno). The policy drops SCHED_RESET_ON_FORK (0x40000000); errno
 // is 0 when both calls succeed, else the first failure's.
 #Export(c) jet_sys_sched_get_raw: fn(pid: I64, available: I64, policy: I64, priority: I64, errno: I64) {
-    native: jet_int_owned_to_i64(pid)
-    if (jet_scheduler_native_propagate() != I64{0}) {
+    native: int.jet_int_owned_to_i64(pid)
+    if (scheduler_mod.jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    param: jet_rt_alloc(I64{8}, I64{8})
-    thread_zero(param, I64{8})
-    kind: host_sys_sched_getscheduler(native)
+    param: alloc.jet_rt_alloc(I64{8}, I64{8})
+    shared3.zero3(param, I64{8})
+    kind: host_syscalls.host_sys_sched_getscheduler(native)
     ^result: kind
-    if (result >= I64{0}) { result = host_sys_sched_getparam(native, param) }
+    if (result >= I64{0}) { result = host_syscalls.host_sys_sched_getparam(native, param) }
     // `param` owns an initialized struct sched_param; the caller lends the
     // tuple's Bool byte and three Int words.
-    rt_text_put(available, I64{1})
-    rt_text_store(policy, jet_int_owned_from_i64(if (kind < I64{0}) { I64{-1} } else { kind & I64{1073741823} }))
-    rt_text_store(priority, jet_int_owned_from_i64(net_i32(net_load_uint(param, I64{4}))))
-    rt_text_store(errno, jet_int_owned_from_i64(if (result < I64{0}) { wrapping(I64{0} - result) } else { I64{0} }))
-    jet_rt_free(param, I64{8}, I64{8})
+    shared3.rt_text_put(available, I64{1})
+    shared3.rt_text_store(policy, int.jet_int_owned_from_i64(if (kind < I64{0}) { I64{-1} } else { kind & I64{1073741823} }))
+    shared3.rt_text_store(priority, int.jet_int_owned_from_i64(shared3.net_i32(shared3.net_load_uint(param, I64{4}))))
+    shared3.rt_text_store(errno, int.jet_int_owned_from_i64(if (result < I64{0}) { wrapping(I64{0} - result) } else { I64{0} }))
+    alloc.jet_rt_free(param, I64{8}, I64{8})
 }
 
 // sched_setscheduler(pid, policy, &{priority}): Core passes SCHED_OTHER 0,
 // FIFO 1, RR 2, BATCH 3 or IDLE 5, with priority 1..99 for FIFO and RR and 0
 // otherwise.
 #Export(c) jet_sys_sched_set_raw: fn(pid: I64, policy: I64, priority: I64, available: I64, value: I64, errno: I64) {
-    native_pid: jet_int_owned_to_i64(pid)
-    if (jet_scheduler_native_propagate() != I64{0}) {
+    native_pid: int.jet_int_owned_to_i64(pid)
+    if (scheduler_mod.jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    native_policy: jet_int_owned_to_i64(policy)
-    if (jet_scheduler_native_propagate() != I64{0}) {
+    native_policy: int.jet_int_owned_to_i64(policy)
+    if (scheduler_mod.jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    native_priority: jet_int_owned_to_i64(priority)
-    if (jet_scheduler_native_propagate() != I64{0}) {
+    native_priority: int.jet_int_owned_to_i64(priority)
+    if (scheduler_mod.jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    param: jet_rt_alloc(I64{8}, I64{8})
-    thread_zero(param, I64{8})
-    net_store_uint(param, I64{4}, native_priority & I64{4294967295})
-    result: host_sys_sched_setscheduler(native_pid, native_policy, param)
-    jet_rt_free(param, I64{8}, I64{8})
-    host_sample_out(result, available, value, errno)
+    param: alloc.jet_rt_alloc(I64{8}, I64{8})
+    shared3.zero3(param, I64{8})
+    shared3.net_store_uint(param, I64{4}, native_priority & I64{4294967295})
+    result: host_syscalls.host_sys_sched_setscheduler(native_pid, native_policy, param)
+    alloc.jet_rt_free(param, I64{8}, I64{8})
+    shared3.host_sample_out(result, available, value, errno)
 }
 
 // sched_rr_get_interval(pid, &timespec): (true, nanoseconds, errno), the
 // value -1 on failure.
 #Export(c) jet_sys_sched_rr_interval_raw: fn(pid: I64, available: I64, value: I64, errno: I64) {
-    native: jet_int_owned_to_i64(pid)
-    if (jet_scheduler_native_propagate() != I64{0}) {
+    native: int.jet_int_owned_to_i64(pid)
+    if (scheduler_mod.jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    span: jet_rt_alloc(I64{16}, I64{8})
-    thread_zero(span, I64{16})
-    result: host_sys_sched_rr_get_interval(native, span)
-    nanos: trap_word(span) * I64{1000000000} + trap_word(wrapping(span + I64{8}))
-    jet_rt_free(span, I64{16}, I64{8})
-    host_sample_out(if (result < I64{0}) { result } else { nanos }, available, value, errno)
+    span: alloc.jet_rt_alloc(I64{16}, I64{8})
+    shared3.zero3(span, I64{16})
+    result: host_syscalls.host_sys_sched_rr_get_interval(native, span)
+    nanos: shared3.word8(span) * I64{1000000000} + shared3.word8(wrapping(span + I64{8}))
+    alloc.jet_rt_free(span, I64{16}, I64{8})
+    shared3.host_sample_out(if (result < I64{0}) { result } else { nanos }, available, value, errno)
 }
 
 // clock_gettime of the CPU-time clock of process `pid`, this process when 0:
@@ -482,61 +499,61 @@ sys_group_file: fn(user: I64, gid: I64, list: I64, look: I64, reader: I64, nscd:
 // CLOCK_PROCESS_CPUTIME_ID 2 for this process. The kernel's EINVAL for a pid
 // with no process becomes ESRCH, as musl reports it.
 #Export(c) jet_sys_cpu_clock_raw: fn(pid: I64, available: I64, value: I64, errno: I64) {
-    native: jet_int_owned_to_i64(pid)
-    if (jet_scheduler_native_propagate() != I64{0}) {
+    native: int.jet_int_owned_to_i64(pid)
+    if (scheduler_mod.jet_scheduler_native_propagate() != I64{0}) {
         return
     }
     clock: if (native == I64{0}) { I64{2} } else { wrapping(wrapping(I64{0} - native - I64{1}) * I64{8} + I64{2}) }
-    span: jet_rt_alloc(I64{16}, I64{8})
-    thread_zero(span, I64{16})
-    ^result: host_sys_clock_gettime(clock, span)
+    span: alloc.jet_rt_alloc(I64{16}, I64{8})
+    shared3.zero3(span, I64{16})
+    ^result: shared3.host_sys_clock_gettime(clock, span)
     if (result == I64{-22} && native != I64{0}) { result = I64{-3} }
-    nanos: trap_word(span) * I64{1000000000} + trap_word(wrapping(span + I64{8}))
-    jet_rt_free(span, I64{16}, I64{8})
-    host_sample_out(if (result < I64{0}) { result } else { nanos }, available, value, errno)
+    nanos: shared3.word8(span) * I64{1000000000} + shared3.word8(wrapping(span + I64{8}))
+    alloc.jet_rt_free(span, I64{16}, I64{8})
+    shared3.host_sample_out(if (result < I64{0}) { result } else { nanos }, available, value, errno)
 }
 
 // clock_settime(CLOCK_REALTIME, &{seconds, nanoseconds}) for Unix time `ns`
 // (Core checked it is not negative): (true, 0, errno).
 #Export(c) jet_sys_clock_set_raw: fn(ns: I64, available: I64, value: I64, errno: I64) {
-    native: jet_int_owned_to_i64(ns)
-    if (jet_scheduler_native_propagate() != I64{0}) {
+    native: int.jet_int_owned_to_i64(ns)
+    if (scheduler_mod.jet_scheduler_native_propagate() != I64{0}) {
         return
     }
     seconds: native /% I64{1000000000}
-    span: jet_rt_alloc(I64{16}, I64{8})
-    thread_zero(span, I64{16})
-    net_store_uint(span, I64{8}, seconds)
-    net_store_uint(wrapping(span + I64{8}), I64{8}, native - seconds * I64{1000000000})
-    result: host_sys_clock_settime(I64{0}, span)
-    jet_rt_free(span, I64{16}, I64{8})
-    host_sample_out(result, available, value, errno)
+    span: alloc.jet_rt_alloc(I64{16}, I64{8})
+    shared3.zero3(span, I64{16})
+    shared3.net_store_uint(span, I64{8}, seconds)
+    shared3.net_store_uint(wrapping(span + I64{8}), I64{8}, native - seconds * I64{1000000000})
+    result: host_syscalls.host_sys_clock_settime(I64{0}, span)
+    alloc.jet_rt_free(span, I64{16}, I64{8})
+    shared3.host_sample_out(result, available, value, errno)
 }
 
 // getresuid (118), or getresgid (120) when `group` is 1: (true, real,
 // effective, saved, errno), each ID the kernel's u32.
 #Export(c) jet_sys_resid_raw: fn(group: I64, available: I64, real: I64, effective: I64, saved: I64, errno: I64) {
-    native: jet_int_owned_to_i64(group)
-    if (jet_scheduler_native_propagate() != I64{0}) {
+    native: int.jet_int_owned_to_i64(group)
+    if (scheduler_mod.jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    ids: jet_rt_alloc(I64{16}, I64{8})
-    thread_zero(ids, I64{16})
+    ids: alloc.jet_rt_alloc(I64{16}, I64{8})
+    shared3.zero3(ids, I64{16})
     result: if (native == I64{1}) {
-        host_sys_getresgid(ids, wrapping(ids + I64{4}), wrapping(ids + I64{8}))
+        host_syscalls.host_sys_getresgid(ids, wrapping(ids + I64{4}), wrapping(ids + I64{8}))
     } else {
-        host_sys_getresuid(ids, wrapping(ids + I64{4}), wrapping(ids + I64{8}))
+        host_syscalls.host_sys_getresuid(ids, wrapping(ids + I64{4}), wrapping(ids + I64{8}))
     }
-    real_id: net_load_uint(ids, I64{4})
-    effective_id: net_load_uint(wrapping(ids + I64{4}), I64{4})
-    saved_id: net_load_uint(wrapping(ids + I64{8}), I64{4})
-    jet_rt_free(ids, I64{16}, I64{8})
+    real_id: shared3.net_load_uint(ids, I64{4})
+    effective_id: shared3.net_load_uint(wrapping(ids + I64{4}), I64{4})
+    saved_id: shared3.net_load_uint(wrapping(ids + I64{8}), I64{4})
+    alloc.jet_rt_free(ids, I64{16}, I64{8})
     // The caller lends the tuple's Bool byte and four Int words.
-    rt_text_put(available, I64{1})
-    rt_text_store(real, jet_int_owned_from_i64(real_id))
-    rt_text_store(effective, jet_int_owned_from_i64(effective_id))
-    rt_text_store(saved, jet_int_owned_from_i64(saved_id))
-    rt_text_store(errno, jet_int_owned_from_i64(if (result < I64{0}) { wrapping(I64{0} - result) } else { I64{0} }))
+    shared3.rt_text_put(available, I64{1})
+    shared3.rt_text_store(real, int.jet_int_owned_from_i64(real_id))
+    shared3.rt_text_store(effective, int.jet_int_owned_from_i64(effective_id))
+    shared3.rt_text_store(saved, int.jet_int_owned_from_i64(saved_id))
+    shared3.rt_text_store(errno, int.jet_int_owned_from_i64(if (result < I64{0}) { wrapping(I64{0} - result) } else { I64{0} }))
 }
 
 // setresuid (117), or setresgid (119) when `group` is 1, on every thread
@@ -544,25 +561,25 @@ sys_group_file: fn(user: I64, gid: I64, list: I64, look: I64, reader: I64, nscd:
 // An ID of -1 (u32 4294967295) leaves that one unchanged; Core passes -1 or
 // an ID in 0..4294967294.
 #Export(c) jet_sys_set_resid_raw: fn(group: I64, real: I64, effective: I64, saved: I64, available: I64, value: I64, errno: I64) {
-    native_group: jet_int_owned_to_i64(group)
-    if (jet_scheduler_native_propagate() != I64{0}) {
+    native_group: int.jet_int_owned_to_i64(group)
+    if (scheduler_mod.jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    native_real: jet_int_owned_to_i64(real)
-    if (jet_scheduler_native_propagate() != I64{0}) {
+    native_real: int.jet_int_owned_to_i64(real)
+    if (scheduler_mod.jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    native_effective: jet_int_owned_to_i64(effective)
-    if (jet_scheduler_native_propagate() != I64{0}) {
+    native_effective: int.jet_int_owned_to_i64(effective)
+    if (scheduler_mod.jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    native_saved: jet_int_owned_to_i64(saved)
-    if (jet_scheduler_native_propagate() != I64{0}) {
+    native_saved: int.jet_int_owned_to_i64(saved)
+    if (scheduler_mod.jet_scheduler_native_propagate() != I64{0}) {
         return
     }
     number: if (native_group == I64{1}) { I64{119} } else { I64{117} }
     mask: I64{4294967295}
-    host_sample_out(thread_setxid(number, native_real & mask, native_effective & mask, native_saved & mask), available, value, errno)
+    shared3.host_sample_out(shared3.setxid(number, native_real & mask, native_effective & mask, native_saved & mask), available, value, errno)
 }
 
 // getloadavg(avg, 3): (true, count, avg0, avg1, avg2). musl reads sysinfo's
@@ -570,89 +587,89 @@ sys_group_file: fn(user: I64, gid: I64, list: I64, look: I64, reader: I64, nscd:
 // f64 bits in the Float out slots. A host without sysinfo (the web) has no
 // averages: count -1.
 #Export(c) jet_sys_loadavg_raw: fn(available: I64, count: I64, first: I64, second: I64, third: I64) {
-    info: jet_rt_alloc(I64{112}, I64{8})
-    thread_zero(info, I64{112})
-    result: host_sys_sysinfo(info)
+    info: alloc.jet_rt_alloc(I64{112}, I64{8})
+    shared3.zero3(info, I64{112})
+    result: host_syscalls.host_sys_sysinfo(info)
     // `info` owns the initialized struct sysinfo; the caller lends the tuple's
     // Bool byte, Int word and three Float words.
-    rt_text_put(available, I64{1})
-    rt_text_store(count, jet_int_owned_from_i64(if (result < I64{0}) { I64{-1} } else { I64{3} }))
-    rt_text_store(first, sys_load_bits(info, result, I64{8}))
-    rt_text_store(second, sys_load_bits(info, result, I64{16}))
-    rt_text_store(third, sys_load_bits(info, result, I64{24}))
-    jet_rt_free(info, I64{112}, I64{8})
+    shared3.rt_text_put(available, I64{1})
+    shared3.rt_text_store(count, int.jet_int_owned_from_i64(if (result < I64{0}) { I64{-1} } else { I64{3} }))
+    shared3.rt_text_store(first, sys_load_bits(info, result, I64{8}))
+    shared3.rt_text_store(second, sys_load_bits(info, result, I64{16}))
+    shared3.rt_text_store(third, sys_load_bits(info, result, I64{24}))
+    alloc.jet_rt_free(info, I64{112}, I64{8})
 }
 
 // One sysinfo load (an unsigned long at `offset`) over 65536 as f64 bits; 0
 // when sysinfo failed.
 sys_load_bits: fn(info: I64, result: I64, offset: I64) -> I64 {
     if (result < I64{0}) { return I64{0} }
-    load: trap_word(wrapping(info + offset))
-    rt_f64_bits(Float{load} / Float{65536.0})
+    load: shared3.word8(wrapping(info + offset))
+    float_bits.rt_f64_bits(Float{load} / Float{65536.0})
 }
 
 // times(&tms) and sysconf(_SC_CLK_TCK): (true, utime, stime, cutime, cstime,
 // elapsed, ticks). musl's times is the raw system call and its _SC_CLK_TCK
 // the constant 100.
 #Export(c) jet_sys_times_raw: fn(available: I64, user: I64, system: I64, child_user: I64, child_system: I64, elapsed: I64, ticks: I64) {
-    buffer: jet_rt_alloc(I64{32}, I64{8})
-    thread_zero(buffer, I64{32})
-    now: host_sys_times(buffer)
+    buffer: alloc.jet_rt_alloc(I64{32}, I64{8})
+    shared3.zero3(buffer, I64{32})
+    now: host_syscalls.host_sys_times(buffer)
     // `buffer` owns an initialized struct tms; the caller lends the tuple's
     // Bool byte and six Int words.
-    rt_text_put(available, I64{1})
-    rt_text_store(user, jet_int_owned_from_i64(rt_text_word(buffer)))
-    rt_text_store(system, jet_int_owned_from_i64(rt_text_word(wrapping(buffer + I64{8}))))
-    rt_text_store(child_user, jet_int_owned_from_i64(rt_text_word(wrapping(buffer + I64{16}))))
-    rt_text_store(child_system, jet_int_owned_from_i64(rt_text_word(wrapping(buffer + I64{24}))))
-    rt_text_store(elapsed, jet_int_owned_from_i64(now))
-    rt_text_store(ticks, jet_int_owned_from_i64(I64{100}))
-    jet_rt_free(buffer, I64{32}, I64{8})
+    shared3.rt_text_put(available, I64{1})
+    shared3.rt_text_store(user, int.jet_int_owned_from_i64(shared3.rt_text_word(buffer)))
+    shared3.rt_text_store(system, int.jet_int_owned_from_i64(shared3.rt_text_word(wrapping(buffer + I64{8}))))
+    shared3.rt_text_store(child_user, int.jet_int_owned_from_i64(shared3.rt_text_word(wrapping(buffer + I64{16}))))
+    shared3.rt_text_store(child_system, int.jet_int_owned_from_i64(shared3.rt_text_word(wrapping(buffer + I64{24}))))
+    shared3.rt_text_store(elapsed, int.jet_int_owned_from_i64(now))
+    shared3.rt_text_store(ticks, int.jet_int_owned_from_i64(I64{100}))
+    alloc.jet_rt_free(buffer, I64{32}, I64{8})
 }
 
 // Task-scoped working directory update (no OS chdir(2)): validates NUL,
 // existence, directory type, and execute/search permission, then updates only
 // the current task's context directory.
 #Export(c) jet_sys_set_current_dir_raw: fn(path: I64, error: I64) -> I64 {
-    length: rt_text_len(path)
+    length: shared3.rt_text_len(path)
     if (length == I64{0}) {
-        jet_rt_string_builder_finish_into(error, host_errno_cause(I64{2}))
+        text_mod.jet_rt_string_builder_finish_into(error, shared3.host_errno_cause(I64{2}))
         return I64{0}
     }
     ^at: I64{0}
     loop at < length {
-        if (rt_text_byte(wrapping(rt_text_data(path) + at)) == I64{0}) {
-            jet_rt_string_clone_into(error, rt_static_text("file name contained an unexpected NUL byte"))
+        if (shared3.rt_text_byte(wrapping(shared3.rt_text_data(path) + at)) == I64{0}) {
+            text_mod.jet_rt_string_clone_into(error, shared3.rt_static_text("file name contained an unexpected NUL byte"))
             return I64{0}
         }
         at += I64{1}
     }
-    name: fd_c_fs_path(path)
-    scratch: jet_rt_alloc(I64{128}, I64{8})
-    cell: stat_cell()
-    stat_res: stat_facts(cell, host_sys_stat(name, cell), scratch)
-    mode: rt_text_word(wrapping(scratch + I64{16}))
-    jet_rt_free(scratch, I64{128}, I64{8})
+    name: shared3.fd_c_fs_path(path)
+    scratch: alloc.jet_rt_alloc(I64{128}, I64{8})
+    cell: shared3.stat_cell()
+    stat_res: shared3.stat_facts(cell, shared3.host_sys_stat(name, cell), scratch)
+    mode: shared3.rt_text_word(wrapping(scratch + I64{16}))
+    alloc.jet_rt_free(scratch, I64{128}, I64{8})
     if (stat_res < I64{0}) {
-        fd_c_fs_path_drop(name)
-        jet_rt_string_builder_finish_into(error, host_errno_cause(-stat_res))
+        shared3.fd_c_fs_path_drop(name)
+        text_mod.jet_rt_string_builder_finish_into(error, shared3.host_errno_cause(-stat_res))
         return I64{0}
     }
     if ((mode & I64{61440}) != I64{16384}) {
-        fd_c_fs_path_drop(name)
-        jet_rt_string_builder_finish_into(error, host_errno_cause(I64{20}))
+        shared3.fd_c_fs_path_drop(name)
+        text_mod.jet_rt_string_builder_finish_into(error, shared3.host_errno_cause(I64{20}))
         return I64{0}
     }
-    acc: host_sys_access(name, I64{1})
-    fd_c_fs_path_drop(name)
+    acc: shared3.host_sys_access(name, I64{1})
+    shared3.fd_c_fs_path_drop(name)
     if (acc < I64{0}) {
-        jet_rt_string_builder_finish_into(error, host_errno_cause(-acc))
+        text_mod.jet_rt_string_builder_finish_into(error, shared3.host_errno_cause(-acc))
         return I64{0}
     }
-    resolved: jet_rt_alloc(I64{24}, I64{8})
-    context_dir_resolve_into(resolved, path)
-    context_dir_set_imperative(resolved)
-    jet_rt_free(resolved, I64{24}, I64{8})
+    resolved: alloc.jet_rt_alloc(I64{24}, I64{8})
+    shared3.dir_resolve_into(resolved, path)
+    context.dir_set_imperative(resolved)
+    alloc.jet_rt_free(resolved, I64{24}, I64{8})
     I64{1}
 }
 
@@ -662,78 +679,80 @@ sys_load_bits: fn(info: I64, result: I64, offset: I64) -> I64 {
 // file's text, else whether there is no such file and the cause (io.Error's
 // Display; a NUL byte is std's CString refusal).
 #Export(c) jet_sys_dotenv_read: fn(path: I64, text_tag: I64, text: I64, not_found: I64, cause: I64) {
-    rt_text_store(text_tag, I64{0})
-    rt_text_put(not_found, I64{0})
-    if testing_has_nul(path) {
-        jet_rt_string_clone_into(cause, rt_static_text("file name contained an unexpected NUL byte"))
+    shared3.rt_text_store(text_tag, I64{0})
+    shared3.rt_text_put(not_found, I64{0})
+    if route_testing.testing_has_nul(path) {
+        text_mod.jet_rt_string_clone_into(cause, shared3.rt_static_text("file name contained an unexpected NUL byte"))
         return
     }
-    out: jet_rt_alloc(I64{8}, I64{8})
-    len: rt_text_len(path)
-    use_resolved: len > I64{0} && rt_text_byte(rt_text_data(path)) != I64{47} && context_dir_current() != I64{0}
-    target: if use_resolved { jet_rt_alloc(I64{24}, I64{8}) } else { path }
-    if use_resolved { context_dir_resolve_into(target, path) }
-    status: env_read_file(target, out)
+    out: alloc.jet_rt_alloc(I64{8}, I64{8})
+    len: shared3.rt_text_len(path)
+    use_resolved: len > I64{0} && shared3.rt_text_byte(shared3.rt_text_data(path)) != I64{47} && shared3.dir_current() != I64{0}
+    target: if use_resolved { alloc.jet_rt_alloc(I64{24}, I64{8}) } else { path }
+    if use_resolved { shared3.dir_resolve_into(target, path) }
+    status: shared3.env_read_file(target, out)
     if use_resolved {
-        jet_rt_string_drop(target)
-        jet_rt_free(target, I64{24}, I64{8})
+        text_mod.jet_rt_string_drop(target)
+        alloc.jet_rt_free(target, I64{24}, I64{8})
     }
-    value: rt_text_word(out)
-    jet_rt_free(out, I64{8}, I64{8})
+    value: shared3.rt_text_word(out)
+    alloc.jet_rt_free(out, I64{8}, I64{8})
     if (status == I64{1}) {
-        rt_text_store(text_tag, I64{1})
-        rt_text_settle(text, value)
-        rt_text_put_inline(cause, I64{0}, I64{0})
+        shared3.rt_text_store(text_tag, I64{1})
+        shared3.rt_text_settle(text, value)
+        shared3.rt_text_put_inline(cause, I64{0}, I64{0})
         return
     }
     if (status == I64{0}) {
-        rt_text_put(not_found, I64{1})
-        jet_rt_string_builder_finish_into(cause, host_errno_cause(I64{2}))
+        shared3.rt_text_put(not_found, I64{1})
+        text_mod.jet_rt_string_builder_finish_into(cause, shared3.host_errno_cause(I64{2}))
         return
     }
-    rt_text_settle(cause, value)
+    shared3.rt_text_settle(cause, value)
 }
 
 // Task-scoped environment lookup falling back to startup process bytes.
 // Refuses empty names or names holding '=' or NUL as absent.
 #Export(c) jet_sys_host_env_raw: fn(name: I64, data_out: I64, length_out: I64) -> I64 {
-    comptime_serve_refuse(COMPTIME_REFUSED_ENVIRONMENT)
-    host_arguments_require()
-    length: rt_text_len(name)
+    shared3.refuse(shared3.COMPTIME_REFUSED_ENVIRONMENT)
+    shared3.host_arguments_require()
+    length: shared3.rt_text_len(name)
     if (length == I64{0}) { return I64{0} }
     ^at: I64{0}
     loop at < length {
-        byte: rt_text_byte(wrapping(rt_text_data(name) + at))
+        byte: shared3.rt_text_byte(wrapping(shared3.rt_text_data(name) + at))
         if (byte == I64{0} || byte == I64{61}) { return I64{0} }
         at += I64{1}
     }
-    world: world_current()
+    world: shared3.current4()
     if (world != I64{0}) {
-        root: world_environment(world)
-        shared_acquire(root, false)
-        entry: logical_environment_find(root, rt_text_data(name), length)
+        root: shared3.environment3(world)
+        shared3.acquire(root, false)
+        entry: shared3.environment_find(root, shared3.rt_text_data(name), length)
         ^present: I64{0}
         if (entry != I64{0}) {
-            size: rt_text_word(wrapping(entry + I64{32}))
-            rt_text_store(data_out, host_startup_bytes(rt_text_word(wrapping(entry + I64{24})), size))
-            rt_text_store(length_out, size)
+            size: shared3.rt_text_word(wrapping(entry + I64{32}))
+            shared3.rt_text_store(data_out, host_startup.startup_bytes(shared3.rt_text_word(wrapping(entry + I64{24})), size))
+            shared3.rt_text_store(length_out, size)
             present = I64{1}
         }
-        shared_release(root, false)
+        shared3.release5(root, false)
         return present
     }
-    hit: context_env_lookup(rt_text_data(name), length)
-    if (hit == CONTEXT_ENV_UNSET) { return I64{0} }
+    hit: shared3.env_lookup(shared3.rt_text_data(name), length)
+    if (hit == shared3.ENV_UNSET) { return I64{0} }
     if (hit != I64{0}) {
-        size: rt_text_len(hit)
-        rt_text_store(data_out, host_startup_bytes(rt_text_data(hit), size))
-        rt_text_store(length_out, size)
+        size: shared3.rt_text_len(hit)
+        shared3.rt_text_store(data_out, host_startup.startup_bytes(shared3.rt_text_data(hit), size))
+        shared3.rt_text_store(length_out, size)
         return I64{1}
     }
-    value: host_environment_value_bytes(rt_text_data(name), length)
+    value: host_startup.host_environment_value_bytes(shared3.rt_text_data(name), length)
     if (value == I64{0}) { return I64{0} }
-    size: host_startup_byte_length(value)
-    rt_text_store(data_out, host_startup_bytes(value, size))
-    rt_text_store(length_out, size)
+    size: shared3.byte_length(value)
+    shared3.rt_text_store(data_out, host_startup.startup_bytes(value, size))
+    shared3.rt_text_store(length_out, size)
     I64{1}
 }
+
+shared3: module {}

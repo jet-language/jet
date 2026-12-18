@@ -2,9 +2,10 @@
 // preflight outcomes. Runtime policy is C3.
 use {
     capture_consent_crypto: core.crypto
-    jet_foundation.[jettrace_has_control]
-    jet_pkg_model.[PackagePolicy]
+    shared5: jet_foundation.shared5
+    shared4: jet_pkg_model.shared4
 }
+use capture
 
 // CaptureIdentity.exact/is_exact/matches. The sole constructor takes all
 // seven canonical facts; there is no three-field compatibility constructor.
@@ -29,7 +30,7 @@ CaptureIdentity: struct {
 }
 
 capture_identity_field_is_exact: fn(value: String) -> Bool {
-    value != "" && !jettrace_has_control(value)
+    value != "" && !shared5.jettrace_has_control(value)
 }
 
 // CaptureConsentScope.default/new/for_budget/canonicalize/digest and
@@ -41,20 +42,20 @@ CaptureConsentScope: struct {
     disclosures: [String],
     destination: String,
     byte_limit: U64,
-    mode: CaptureMode,
-    source_kinds: [CaptureSource],
+    mode: capture.Mode,
+    source_kinds: [capture.Source2],
 
     default: fn() -> CaptureConsentScope {
-        CaptureConsentScope{authorities: [String]{}, hosts: [String]{}, streams: [String]{}, disclosures: [String]{}, destination: "", byte_limit: DEFAULT_CAPTURE_BUDGET_BYTES, mode: CaptureMode.Development, source_kinds: [CaptureSource]{}}
+        CaptureConsentScope{authorities: [String]{}, hosts: [String]{}, streams: [String]{}, disclosures: [String]{}, destination: "", byte_limit: capture.DEFAULT_CAPTURE_BUDGET_BYTES, mode: capture.Mode.Development, source_kinds: [capture.Source2]{}}
     }
 
     new: fn(authorities: ^^[String], hosts: ^^[String], streams: ^^[String], disclosures: ^^[String], destination: ^^String, byte_limit: U64) -> CaptureConsentScope {
-        ^scope: CaptureConsentScope{authorities: authorities.move(), hosts: hosts.move(), streams: streams.move(), disclosures: disclosures.move(), destination: destination.move(), byte_limit, mode: CaptureMode.Development, source_kinds: [CaptureSource]{}}
+        ^scope: CaptureConsentScope{authorities: authorities.move(), hosts: hosts.move(), streams: streams.move(), disclosures: disclosures.move(), destination: destination.move(), byte_limit, mode: capture.Mode.Development, source_kinds: [capture.Source2]{}}
         scope.canonicalize()
         scope
     }
 
-    for_budget: fn(budget: CaptureBudget) -> CaptureConsentScope {
+    for_budget: fn(budget: capture.Budget) -> CaptureConsentScope {
         ^scope: CaptureConsentScope.default()
         scope.byte_limit = budget.max_bytes
         scope
@@ -116,7 +117,7 @@ capture_consent_sort_unique: fn(values: ^[String]) {
     loop values.len() > count { values.pop().drop("discard canonical duplicate") }
 }
 
-capture_consent_source_rank: fn(source: CaptureSource) -> Int {
+capture_consent_source_rank: fn(source: capture.Source2) -> Int {
     if source == {
         .Clock -> 0
         .Randomness -> 1
@@ -188,27 +189,27 @@ SensitiveCaptureConsent: struct {
 // native derives, so the focused proof excludes this carrier closure.
 CaptureAttempt: struct {
     identity: CaptureIdentity,
-    sources: [CaptureSourceFact],
+    sources: [capture.SourceFact],
     scope: CaptureConsentScope,
     consent: SensitiveCaptureConsent?,
     terminal_available: Bool,
 
     new: fn(identity: ^^CaptureIdentity) -> CaptureAttempt {
-        CaptureAttempt{identity: identity.move(), sources: [CaptureSourceFact]{}, scope: CaptureConsentScope.default(), consent: None, terminal_available: true}
+        CaptureAttempt{identity: identity.move(), sources: [capture.SourceFact]{}, scope: CaptureConsentScope.default(), consent: None, terminal_available: true}
     }
 
     safe_clock: fn(identity: ^^CaptureIdentity) -> CaptureAttempt {
-        CaptureAttempt.new(identity).with_source(CaptureSourceFact{source: CaptureSource.Clock, location: None})
+        CaptureAttempt.new(identity).with_source(capture.SourceFact{source: capture.Source2.Clock, location: None})
     }
 
     // Move every retained field once.
-    with_sources: fn(^^self, sources: ^^[CaptureSourceFact]) -> CaptureAttempt {
+    with_sources: fn(^^self, sources: ^^[capture.SourceFact]) -> CaptureAttempt {
         ^updated: self.move()
         updated.sources = sources.move()
         updated.move()
     }
 
-    with_source: fn(^^self, source: ^^CaptureSourceFact) -> CaptureAttempt {
+    with_source: fn(^^self, source: ^^capture.SourceFact) -> CaptureAttempt {
         ^updated: self.move()
         updated.sources.push(source)
         updated.move()
@@ -216,7 +217,7 @@ CaptureAttempt: struct {
 
     // Copy only the retained scope fields; stale scope kinds are never cloned.
     base_consent_scope: fn(self) -> CaptureConsentScope {
-        ^scope: CaptureConsentScope{authorities: self.scope.authorities.copy(), hosts: self.scope.hosts.copy(), streams: self.scope.streams.copy(), disclosures: self.scope.disclosures.copy(), destination: self.scope.destination.copy(), byte_limit: self.scope.byte_limit, mode: self.scope.mode, source_kinds: [CaptureSource]{}}
+        ^scope: CaptureConsentScope{authorities: self.scope.authorities.copy(), hosts: self.scope.hosts.copy(), streams: self.scope.streams.copy(), disclosures: self.scope.disclosures.copy(), destination: self.scope.destination.copy(), byte_limit: self.scope.byte_limit, mode: self.scope.mode, source_kinds: [capture.Source2]{}}
         loop fact in self.sources { scope.source_kinds.push(fact.source) }
         scope.canonicalize()
         scope
@@ -230,10 +231,10 @@ CaptureSkipReason: enum {
     PackagePolicy,
     NoCaptureOverride,
     Unavailable(reason: String),
-    UnsafeSource(source: CaptureSourceFact),
-    SensitiveConsentScopeChanged(source: CaptureSourceFact),
+    UnsafeSource(source: capture.SourceFact),
+    SensitiveConsentScopeChanged(source: capture.SourceFact),
 
-    source: fn(self) -> CaptureSourceFact? {
+    source: fn(self) -> capture.SourceFact? {
         if self == {
             .UnsafeSource(source) -> Val(source)
             .SensitiveConsentScopeChanged(source) -> Val(source)
@@ -297,8 +298,8 @@ CaptureSkip: struct {
 }
 
 CaptureEligibility: enum {
-    SafeClock(budget: CaptureBudget),
-    Sensitive(budget: CaptureBudget),
+    SafeClock(budget: capture.Budget),
+    Sensitive(budget: capture.Budget),
     Skipped(skip: CaptureSkip),
 
     is_allowed: fn(self) -> Bool {
@@ -315,15 +316,15 @@ CaptureEligibility: enum {
         }
     }
 
-    kind: fn(self) -> CaptureKind? {
+    kind: fn(self) -> capture.Kind? {
         if self == {
-            .SafeClock(_) -> Val(CaptureKind.SafeClock)
-            .Sensitive(_) -> Val(CaptureKind.Sensitive)
+            .SafeClock(_) -> Val(capture.Kind.SafeClock)
+            .Sensitive(_) -> Val(capture.Kind.Sensitive)
             .Skipped(_) -> None
         }
     }
 
-    budget: fn(self) -> CaptureBudget? {
+    budget: fn(self) -> capture.Budget? {
         if self == {
             .SafeClock(budget) -> Val(budget)
             .Sensitive(budget) -> Val(budget)

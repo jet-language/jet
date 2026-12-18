@@ -32,18 +32,18 @@ RC_OWNER_BITS: I64{4611686018427387903}
 // caller holds a reference to (for rc_store, one it just allocated and still
 // owns exclusively). Sync.jet's atomic words perform the access; rc_add is
 // its LOCK XADD.
-rc_load: fn(count: I64) -> I64 { sync_load(count) }
+rc_load: fn(count: I64) -> I64 { shared3.sync_load(count) }
 
-rc_store: fn(count: I64, value: I64) { sync_store(count, value) }
+rc_store: fn(count: I64, value: I64) { shared3.sync_store(count, value) }
 
-rc_add: fn(count: I64, delta: I64) -> I64 { sync_add(count, delta) }
+rc_add: fn(count: I64, delta: I64) -> I64 { shared3.sync_add(count, delta) }
 
 #Export(c) jet_rt_rc_retain: fn(count: I64) {
     if (rc_load(count) < I64{0}) {
         return
     }
     old: rc_add(count, I64{1})
-    if (old == I64{9223372036854775807}) { rt_seq_capacity_overflow_stop() }
+    if (old == I64{9223372036854775807}) { shared3.rt_seq_capacity_overflow_stop() }
 }
 
 // An ending process gives up no owner, so no last owner frees (#5478,
@@ -51,7 +51,7 @@ rc_add: fn(count: I64, delta: I64) -> I64 { sync_add(count, delta) }
 // false and its writer copies, as for any other shared block.
 #Export(c) jet_rt_rc_release: fn(count: I64) -> Bool {
     word: rc_load(count)
-    if (word < I64{0} || main_process_ending != I64{0}) { return false }
+    if (word < I64{0} || shared3.process_ending != I64{0}) { return false }
     if (word & RC_OWNER_BITS == I64{1}) {
         // The sole owner, as in unique: no other thread holds a reference
         // to retain, release or mark with, so the word cannot change and a
@@ -79,7 +79,7 @@ rc_mark_zero: fn(count: I64) {
         if (word < I64{0} || word & RC_ZERO_MARK != I64{0}) {
             return
         }
-        if (sync_cas(count, word, word | RC_ZERO_MARK) == word) {
+        if (shared3.sync_cas(count, word, word | RC_ZERO_MARK) == word) {
             return
         }
     }
@@ -96,7 +96,7 @@ rc_mark_zero: fn(count: I64) {
 #Export(c) jet_rt_block_retain: fn(_block: I64) {}
 
 #Export(c) jet_rt_block_release: fn(block: I64) -> Bool {
-    if (main_process_ending != I64{0}) { return false }
+    if (shared3.process_ending != I64{0}) { return false }
     rc_load(wrapping(block - I64{8})) != I64{0}
 }
 
@@ -107,3 +107,5 @@ rc_mark_zero: fn(count: I64) {
 #Export(c) jet_rt_block_mark_zero: fn(_block: I64) {}
 
 #Export(c) jet_rt_block_inherit_zero: fn(_block: I64, _replica: I64) {}
+
+shared3: module {}

@@ -1,51 +1,51 @@
 use {
-    jet_canvas.[canvas_collapse_hints, canvas_comment_hints]
-    jet_devserver.[call_close_after, constructor_type, event_call_span, event_constructor_kind, event_method_kind, event_module_aliases, task_flow_facts_for_items]
-    jet_foundation.[Span]
-    jet_parser.[parse_source]
+    graph_json: jet_canvas.graph_json
+    graph_projection: jet_devserver.graph_projection
+    foundation: jet_foundation.common
+    parser: jet_parser.shared
 }
 
 #Test("event_aliases_are_deduplicated_and_constructor_receiver_is_required") {
     src: "use events: core.events\nuse events: core.events // duplicate\nuse tasks: core.tasks\nevents.new<Int>()\n"
-    parsed: parse_source(src.bytes())
-    aliases: event_module_aliases(parsed.names, parsed.program.imports)
+    parsed: parser.parse_source(src.bytes())
+    aliases: graph_projection.event_module_aliases(parsed.names, parsed.program.imports)
     assert_eq(aliases, [String]{"events"})
     start: src.find("new<Int>") ?? panic("fixture constructs new<Int>")
-    span: Span{start: start, end: start + 3}
-    assert_eq(event_constructor_kind(src, span, "new", aliases), .Val("event_stream_create"))
-    assert_eq(constructor_type("new", "new<Int>()"), .Val("Event<Int>"))
-    assert_eq(event_constructor_kind("new<Int>()", Span{start: 0, end: 3}, "new", aliases), None)
-    assert_eq(constructor_type("new", "new()"), None)
+    span: foundation.Span{start: start, end: start + 3}
+    assert_eq(graph_projection.event_constructor_kind(src, span, "new", aliases), .Val("event_stream_create"))
+    assert_eq(graph_projection.constructor_type("new", "new<Int>()"), .Val("Event<Int>"))
+    assert_eq(graph_projection.event_constructor_kind("new<Int>()", foundation.Span{start: 0, end: 3}, "new", aliases), None)
+    assert_eq(graph_projection.constructor_type("new", "new()"), None)
 }
 
 #Test("call_spans_balance_nested_calls_and_ignore_quoted_parentheses") {
     src: "emit(other(1), \"a)\\\"b(\") trailing"
     open: src.find("(") ?? panic("fixture opens a call")
     end: src.find(" trailing") ?? panic("fixture ends with trailing")
-    assert_eq(call_close_after(src, open), .Val(end))
-    assert_eq(event_call_span(src, Span{start: 0, end: 4}), .Val(Span{start: 0, end: end}))
-    assert_eq(call_close_after("call(\"unterminated", 4), None)
-    assert_eq(event_call_span("call", Span{start: 0, end: 4}), None)
+    assert_eq(graph_projection.call_close_after(src, open), .Val(end))
+    assert_eq(graph_projection.event_call_span(src, foundation.Span{start: 0, end: 4}), .Val(foundation.Span{start: 0, end: end}))
+    assert_eq(graph_projection.call_close_after("call(\"unterminated", 4), None)
+    assert_eq(graph_projection.event_call_span("call", foundation.Span{start: 0, end: 4}), None)
 }
 
 #Test("event_method_projection_preserves_receiver_type_semantics") {
-    assert_eq(event_method_kind("Event<Int>", "on"), .Val("event_subscribe"))
-    assert_eq(event_method_kind("<corelib>/core.events.Event<Int>", "on"), .Val("event_subscribe"))
-    assert_eq(event_method_kind("<corelib>/core.events.Subscription", "is_active"), .Val("event_subscription_active"))
-    assert_eq(event_method_kind("<corelib>/core.compiler.Event", "on"), None)
-    assert_eq(event_method_kind("module:1:app:main.jet.Event<Int>", "on"), None)
-    assert_eq(event_method_kind("AsyncEvent<Int>", "blocked_count"), .Val("event_pending_count"))
-    assert_eq(event_method_kind("DecisionHook<Int>", "run"), .Val("decision_hook_run"))
-    assert_eq(event_method_kind("EventTrace", "dropped"), .Val("event_trace_count"))
-    assert_eq(event_method_kind("DispatchReport<Int>", "failures"), .Val("event_report_failures"))
-    assert_eq(event_method_kind("Event<Int>", "emit_async"), None)
-    assert_eq(event_method_kind("NotAnEvent", "on"), None)
+    assert_eq(graph_projection.event_method_kind("Event<Int>", "on"), .Val("event_subscribe"))
+    assert_eq(graph_projection.event_method_kind("<corelib>/core.events.Event<Int>", "on"), .Val("event_subscribe"))
+    assert_eq(graph_projection.event_method_kind("<corelib>/core.events.Subscription", "is_active"), .Val("event_subscription_active"))
+    assert_eq(graph_projection.event_method_kind("<corelib>/core.compiler.Event", "on"), None)
+    assert_eq(graph_projection.event_method_kind("module:1:app:main.jet.Event<Int>", "on"), None)
+    assert_eq(graph_projection.event_method_kind("AsyncEvent<Int>", "blocked_count"), .Val("event_pending_count"))
+    assert_eq(graph_projection.event_method_kind("DecisionHook<Int>", "run"), .Val("decision_hook_run"))
+    assert_eq(graph_projection.event_method_kind("EventTrace", "dropped"), .Val("event_trace_count"))
+    assert_eq(graph_projection.event_method_kind("DispatchReport<Int>", "failures"), .Val("event_report_failures"))
+    assert_eq(graph_projection.event_method_kind("Event<Int>", "emit_async"), None)
+    assert_eq(graph_projection.event_method_kind("NotAnEvent", "on"), None)
 }
 
 #Test("task_flow_facts_read_parsed_ast_nodes_and_ignore_comments_and_strings") {
     src: "// #Task(.Group) task channel .join( .send( .receive( #Deadline\nrun: fn() {{\n    note: \"#Task(.Race) #Task(.Any) task channel .join( .send( .receive( #Deadline\"\n    #Task(.Group) {{\n        worker: #Task {{ 1 }}\n        _joined: worker.join()\n    }}\n    _all: #Task(.All) {{ 1, 2 }}\n    _race: #Task(.Race) {{ 1, 2 }}\n    _any: #Task(.Any) {{ 1, 2 }}\n    ch: channel<Int>(capacity: 1)\n    ch.send(1)\n    ch.receive()\n    #Deadline(1s) {{\n        print(note)\n    }}\n}}\n"
-    parsed: parse_source(src.bytes())
-    facts: task_flow_facts_for_items(parsed.names, parsed.program.tables, parsed.program.items)
+    parsed: parser.parse_source(src.bytes())
+    facts: graph_projection.task_flow_facts_for_items(parsed.names, parsed.program.tables, parsed.program.items)
     joined: facts.join("\n")
     assert(joined.contains("\"kind\":\"structured_task_scope\""), "missing structured_task_scope in {joined}")
     assert(joined.contains("\"kind\":\"task_spawn\""), "missing task_spawn in {joined}")
@@ -63,8 +63,8 @@ use {
 
 #Test("canvas_comment_and_collapse_hints_ignore_strings_and_block_comments") {
     src: "run: fn() {{\n    fake: \"\\n// canvas:comment span=0..1 title=\\\"Fake\\\"\\n\"\n    /*\n    // canvas:collapse span=0..1 title=\"FakeBlock\"\n    */\n    // canvas:comment span=10..20 title=\"Real\" color=\"#2563eb\" alpha=0.18 bounds=(0,0,360,180)\n    // canvas:collapse span=20..30 title=\"Group\"\n    print(fake)\n}}\n"
-    comments: canvas_comment_hints(src)
-    collapses: canvas_collapse_hints(src)
+    comments: graph_json.comment_hints(src)
+    collapses: graph_json.collapse_hints(src)
     assert_eq(comments.len(), 1)
     assert_eq(comments[0].title, "Real")
     assert_eq(comments[0].anchor.start, 10)

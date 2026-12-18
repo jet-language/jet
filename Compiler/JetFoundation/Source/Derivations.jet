@@ -1,6 +1,8 @@
 // Canonical derivation relations retained by Source facts and typed payloads.
 // IDs match the native FactsDerivation framing algorithm.
 
+use derivation_types
+
 DerivationIdentity: struct {
     source: String,
     build: String,
@@ -18,32 +20,17 @@ DerivationObservation: struct {
 // the contribution law ranked it (the record's premises are sorted, so they
 // cannot keep that order).
 DerivationPayload: enum {
-    FrameSchedule(schedule: FrameSchedule),
+    FrameSchedule(schedule: common.FrameSchedule),
     BuildFactChain(writers: [String]),
-}
-
-DerivationRecord: struct {
-    id: String,
-    subject: String,
-    claim: String,
-    producer: String,
-    method: DerivationMethod,
-    rule: String,
-    premises: [String],
-    identity: DerivationIdentity,
-    assumptions: [String],
-    disposition: DerivationDisposition,
-    observation: DerivationObservation?,
-    payload: DerivationPayload?,
 }
 
 derivation_identity: fn(source: String, build: String, run_value: String, target: String) -> DerivationIdentity {
     DerivationIdentity{source: source.copy(), build: build.copy(), run: run_value.copy(), target: target.copy()}
 }
 
-derivation_record: fn(subject: String, claim: String, producer: String, method: DerivationMethod, rule: String, premises: [String], identity: DerivationIdentity) -> DerivationRecord {
+derivation_record: fn(subject: String, claim: String, producer: String, method: derivation_types.DerivationMethod, rule: String, premises: [String], identity: DerivationIdentity) -> common.DerivationRecord {
     sorted_premises: derivation_strings_sorted_unique(premises)
-    ^record: DerivationRecord{
+    ^record: common.DerivationRecord{
         id: "",
         subject: subject.copy(),
         claim: claim.copy(),
@@ -53,7 +40,7 @@ derivation_record: fn(subject: String, claim: String, producer: String, method: 
         premises: sorted_premises,
         identity: identity.copy(),
         assumptions: [String]{},
-        disposition: DerivationDisposition.Current,
+        disposition: derivation_types.DerivationDisposition.Current,
         observation: None,
         payload: None,
     }
@@ -61,18 +48,18 @@ derivation_record: fn(subject: String, claim: String, producer: String, method: 
     record
 }
 
-derivation_record_with_payload: fn(record: ^^DerivationRecord, payload: DerivationPayload) -> DerivationRecord {
+derivation_record_with_payload: fn(record: ^^common.DerivationRecord, payload: DerivationPayload) -> common.DerivationRecord {
     ^updated: record
     updated.payload = Val(payload)
     updated.id = derivation_record_id(updated)
     updated
 }
 
-derivation_record_reference: fn(record: DerivationRecord) -> DerivationRef {
-    DerivationRef{id: record.id.copy()}
+derivation_record_reference: fn(record: common.DerivationRecord) -> common.DerivationRef {
+    common.DerivationRef{id: record.id.copy()}
 }
 
-derivation_record_validate: fn(record: DerivationRecord) -> Bool {
+derivation_record_validate: fn(record: common.DerivationRecord) -> Bool {
     record.id == derivation_record_id(record)
 }
 
@@ -91,7 +78,7 @@ derivation_payload_kind: fn(payload: DerivationPayload) -> String {
     }
 }
 
-derivation_record_json: fn(record: DerivationRecord) -> String {
+derivation_record_json: fn(record: common.DerivationRecord) -> String {
     premises: derivation_json_strings(record.premises)
     assumptions: derivation_json_strings(record.assumptions)
     ^observation: "null"
@@ -128,15 +115,15 @@ derivation_strings_sorted_unique: fn(values: [String]) -> [String] {
     result
 }
 
-derivation_method_name: fn(method: DerivationMethod) -> String {
+derivation_method_name: fn(method: derivation_types.DerivationMethod) -> String {
     derivation_json_quote(derivation_method_raw(method))
 }
 
-derivation_disposition_name: fn(disposition: DerivationDisposition) -> String {
+derivation_disposition_name: fn(disposition: derivation_types.DerivationDisposition) -> String {
     derivation_json_quote(derivation_disposition_raw(disposition))
 }
 
-derivation_disposition_raw: fn(disposition: DerivationDisposition) -> String {
+derivation_disposition_raw: fn(disposition: derivation_types.DerivationDisposition) -> String {
     if disposition == {
         .Current -> "current"
         .Stale -> "stale"
@@ -161,7 +148,7 @@ derivation_record_quote: fn(value: String) -> String {
     "\"{escaped}\""
 }
 
-derivation_record_id: fn(record: DerivationRecord) -> String {
+derivation_record_id: fn(record: common.DerivationRecord) -> String {
     payload: derivation_optional_payload_json(record.payload, "")
     separator: String.from_bytes([U8]{0}) !! panic("derivation_record_id: NUL is UTF-8")
     premises: record.premises.join(separator)
@@ -185,7 +172,7 @@ DerivationHashState: struct {
     second: U64,
 }
 
-derivation_method_raw: fn(method: DerivationMethod) -> String {
+derivation_method_raw: fn(method: derivation_types.DerivationMethod) -> String {
     if method == {
         .StaticDerivation -> "static_derivation"
         .FormalProof -> "formal_proof"
@@ -291,7 +278,7 @@ derivation_hex_byte: fn(value: Int) -> String {
     String.from_bytes([U8]{digits[((value >> 4)) & 15], digits[(value) & 15]}) !! "00"
 }
 
-frame_schedule_json: fn(schedule: FrameSchedule) -> String {
+frame_schedule_json: fn(schedule: common.FrameSchedule) -> String {
     ^operations: [String]{}
     ^dependencies: [String]{}
     ^transfers: [String]{}
@@ -313,7 +300,7 @@ frame_schedule_json: fn(schedule: FrameSchedule) -> String {
     "{{\"schema\":\"jet.frame_schedule/v1\",\"operations\":[{operations_json}],\"dependencies\":[{dependencies_json}],\"transfers\":[{transfers_json}],\"reuse\":[{reuse_json}],\"retentions\":[{retentions_json}],\"conservative\":[{conservative_json}]}}"
 }
 
-frame_operation_json: fn(operation: FrameOperation) -> String {
+frame_operation_json: fn(operation: common.FrameOperation) -> String {
     ^accesses: [String]{}
     loop access in operation.accesses { accesses.push(resource_access_json(access)) }
     provider: if operation.completion_provider == None { "" } else { ",\"completion_provider\":{derivation_json_quote(operation.completion_provider ?? "")}" }
@@ -321,18 +308,18 @@ frame_operation_json: fn(operation: FrameOperation) -> String {
     "{{\"name\":{derivation_json_quote(operation.name)},\"source_index\":{derivation_json_quote(operation.source_index.to_string())},\"accesses\":[{accesses_json}],\"completion\":{frame_completion_json(operation.completion)},\"external_effect\":{derivation_json_bool(operation.external_effect)}{provider}}}"
 }
 
-resource_access_json: fn(access: ResourceAccess) -> String {
+resource_access_json: fn(access: common.ResourceAccess) -> String {
     "{{\"resource\":{resource_identity_json(access.resource)},\"mode\":{derivation_json_quote(resource_mode_name(access.mode))},\"region\":{resource_region_json(access.region)},\"layout\":{resource_layout_json(access.layout)},\"temporary\":{derivation_json_bool(access.temporary)}}}"
 }
 
-resource_identity_json: fn(identity: ResourceIdentity) -> String {
+resource_identity_json: fn(identity: common.ResourceIdentity) -> String {
     if identity == {
         .Named(name) -> "{{\"kind\":\"named\",\"value\":{derivation_json_quote(name)}}}"
         .Unknown -> "{{\"kind\":\"unknown\"}}"
     }
 }
 
-resource_mode_name: fn(mode: AccessConvention) -> String {
+resource_mode_name: fn(mode: common.AccessConvention) -> String {
     if mode == {
         .Read -> "read"
         .Write -> "write"
@@ -340,7 +327,7 @@ resource_mode_name: fn(mode: AccessConvention) -> String {
     }
 }
 
-resource_region_json: fn(region: ResourceRegion) -> String {
+resource_region_json: fn(region: common.ResourceRegion) -> String {
     if region == {
         .Whole -> "{{\"kind\":\"whole\"}}"
         .Unknown -> "{{\"kind\":\"unknown\"}}"
@@ -348,12 +335,12 @@ resource_region_json: fn(region: ResourceRegion) -> String {
     }
 }
 
-resource_layout_json: fn(layout: ResourceLayout?) -> String {
+resource_layout_json: fn(layout: common.ResourceLayout?) -> String {
     value: layout.copy() ?? return "null"
     "{{\"size\":{derivation_json_quote(value.size.to_string())},\"align\":{derivation_json_quote(value.align.to_string())},\"layout\":{derivation_json_quote(value.layout)},\"device\":{derivation_json_quote(value.device)}}}"
 }
 
-frame_completion_json: fn(completion: FrameCompletion) -> String {
+frame_completion_json: fn(completion: common.FrameCompletion) -> String {
     if completion == {
         .Synchronous -> "{{\"kind\":\"synchronous\"}}"
         .Pending(token) -> "{{\"kind\":\"pending\",\"token\":{derivation_json_quote(token)}}}"
@@ -361,21 +348,38 @@ frame_completion_json: fn(completion: FrameCompletion) -> String {
     }
 }
 
-frame_dependency_json: fn(row: FrameDependency) -> String {
+frame_dependency_json: fn(row: common.FrameDependency) -> String {
     "{{\"before\":{derivation_json_quote(row.before.to_string())},\"after\":{derivation_json_quote(row.after.to_string())},\"resource\":{derivation_json_quote(row.resource)},\"reason\":{derivation_json_quote(row.reason)}}}"
 }
 
-frame_transfer_json: fn(row: FrameTransfer) -> String {
+frame_transfer_json: fn(row: common.FrameTransfer) -> String {
     "{{\"before\":{derivation_json_quote(row.before.to_string())},\"after\":{derivation_json_quote(row.after.to_string())},\"resource\":{derivation_json_quote(row.resource)},\"from_device\":{derivation_json_quote(row.from_device)},\"to_device\":{derivation_json_quote(row.to_device)}}}"
 }
 
-frame_reuse_json: fn(row: FrameReuse) -> String {
+frame_reuse_json: fn(row: common.FrameReuse) -> String {
     "{{\"previous_resource\":{derivation_json_quote(row.previous_resource)},\"next_resource\":{derivation_json_quote(row.next_resource)},\"previous_last_use\":{derivation_json_quote(row.previous_last_use.to_string())},\"next_first_use\":{derivation_json_quote(row.next_first_use.to_string())},\"legal\":{derivation_json_bool(row.legal)},\"reason\":{derivation_json_quote(row.reason)}}}"
 }
 
-frame_retention_json: fn(row: FrameRetention) -> String {
+frame_retention_json: fn(row: common.FrameRetention) -> String {
     token: if row.completion_token == None { "null" } else { derivation_json_quote(row.completion_token ?? "") }
     "{{\"resource\":{derivation_json_quote(row.resource)},\"operation\":{derivation_json_quote(row.operation.to_string())},\"owner\":{derivation_json_quote(row.owner)},\"completion_token\":{token},\"completed\":{derivation_json_bool(row.completed)}}}"
 }
 
 derivation_json_bool: fn(value: Bool) -> String { if value { "true" } else { "false" } }
+
+common: module {
+DerivationRecord: struct {
+    id: String,
+    subject: String,
+    claim: String,
+    producer: String,
+    method: derivation_types.DerivationMethod,
+    rule: String,
+    premises: [String],
+    identity: DerivationIdentity,
+    assumptions: [String],
+    disposition: derivation_types.DerivationDisposition,
+    observation: DerivationObservation?,
+    payload: DerivationPayload?,
+}
+}

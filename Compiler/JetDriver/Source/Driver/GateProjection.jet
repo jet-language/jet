@@ -2,20 +2,102 @@
 // The host supplies owning package policies and external lock/trust/build facts;
 // no CLI reader re-scans source text to discover an unsafe operation.
 use {
-    jet_foundation.[AppliedRuleApplication, InternerDelta, PolicyDeclaration, interner, GateLedger, Diagnostic, Item, Program, ast_program, compiler_transfer_rows, diagnostic_with_source_path, gate_ledger_sort, name_column, name_column_get, name_column_set, name_column_table, StmtNode, ast_tables_transfer]
-    jet_sema.[SemaGateModule, SemaGraphResult, SemaRegistrationGraph, SemaSourceOrigin, SemaUnitMap, sema_gate_ledger_collect, sema_gate_dsl_string_names, sema_gate_policy_diagnostics, sema_gate_source_policy_diagnostics, sema_unsafe_inspect, sema_unsafe_unit_map]
+    foundation: jet_foundation.common
+    shared3: jet_sema.shared3
+}
+use {
+    diagnostic_mod: jet_foundation.diagnostic
+    gate_ledger: jet_foundation.gate_ledger
+    gate_ledger_mod: jet_sema.gate_ledger
+    items: jet_foundation.items
+    names_mod: jet_foundation.names
+    names_mod_mod: jet_foundation.names_mod
+    nodes: jet_foundation.nodes
+    unsafe_obligations: jet_sema.unsafe_obligations
 }
 
-jet_driver_doc_gate_projection: fn(docs: [JetDriverDocModule], name_ledger: NameLedger?, graph: SemaGraphResult, registration: SemaRegistrationGraph, request: JetDriverCompileRequest, packages: [JetDriverPackageInfo]) -> GateLedger? {
-    ^modules: [SemaGateModule]{}
+GateQueryResult: struct {
+    source: shared4.SourceQueryResult,
+    ledger: gate_ledger.GateLedger,
+    diagnostics: [foundation.Diagnostic],
+    complete: Bool,
+}
+
+// Inspect uses exactly the authorized source-query loader. No registration,
+// body checking, comptime execution, IR lowering, or emission happens here.
+// The ledger is the program's own: compiler-owned Core sources carry no
+// package policy and are not inspected, as in jet_driver_unsafe_check.
+gate_query: fn(request: shared4.CompileRequest) -> GateQueryResult Err! {
+    load: shared4.load_with_names(request)!
+    source: shared4.source_query_loaded(load, request)
+    if !source.complete {
+        return GateQueryResult{source: source.copy(), ledger: gate_ledger.GateLedger{}, diagnostics: source.diagnostics.copy(), complete: false}
+    }
+    ^modules: [shared3.GateModule]{}
+    ^programs: [foundation.Program]{}
+    ^entry_index: -1
+    loop (index, module_row) in source.modules {
+        if shared4.unit_is_core(load.source_units[load.modules[index].source_unit_index]) { skip }
+        if index == source.entry_module_index { entry_index = modules.len() }
+        ^row: shared3.GateModule{source: module_row.path.copy(), program: module_row.program.copy()}
+        gate_module_policy(^row, request, load.packages, module_row.package_identity, module_row.physical_path)
+        modules.push(row)
+        programs.push(module_row.program.copy())
+    }
+    names: source.names ?? panic("completed load lost its canonical name facts")
+    ^td: [foundation.InternerDelta]{}
+    ^ledger: gate_ledger_mod.collect(foundation.interner(), ^td, source.ast_names, modules, names, request.gate_set, request.external_gate_entries, gate_ledger_mod.gate_dsl_string_names(source.ast_names, programs))
+    loop diagnostic in gate_ledger_mod.gate_policy_diagnostics(ledger, modules, entry_index) {
+        ledger.diagnostic_rows.push(diagnostic)
+    }
+    ^diagnostics: source.diagnostics.copy()
+    loop entry in ledger.diagnostic_rows {
+        ^path: entry.source.copy()
+        loop module_row in source.modules {
+            if module_row.path == entry.source {
+                path = module_row.physical_path.copy()
+                break
+            }
+        }
+        diagnostics.push(diagnostic_mod.with_source_path(entry.diagnostic.copy(), path, 0))
+    }
+    gate_ledger.ledger_sort(^ledger)
+    GateQueryResult{source: source, ledger: ledger, diagnostics: diagnostics.copy(), complete: !shared4.has_errors2(diagnostics)}
+}
+
+// A module gate row's package identity, display path and `policy.raw` /
+// `policy.expert` / `policy.memory` surface, then any host-supplied gate
+// policy for the package.
+gate_module_policy: fn(row: ^shared3.GateModule, request: shared4.CompileRequest, packages: [shared4.PackageInfo], package_identity: String, physical_path: String) {
+    row.package_identity = package_identity.copy()
+    loop package in packages {
+        if package.identity != package_identity { skip }
+        row.policy_path = Val(shared4.display_path(package.root_path, physical_path))
+        row.unsafe_paths = package.policy_unsafe_paths.copy()
+        row.memory_kernel = package.policy_memory_kernel.copy()
+        row.expert = package.policy_expert.copy()
+        break
+    }
+    loop policy in request.gate_policies {
+        if policy.package_identity != package_identity { skip }
+        row.declarations = policy.declarations.copy()
+        row.unsafe_paths = policy.unsafe_paths.copy()
+        row.expert = policy.expert.copy()
+        break
+    }
+}
+
+shared4: module {
+doc_gate_projection: fn(docs: [DocModule], name_ledger: names_mod_mod.NameLedger?, graph: shared3.GraphResult, registration: shared3.RegistrationGraph, request: CompileRequest, packages: [PackageInfo]) -> gate_ledger.GateLedger? {
+    ^modules: [shared3.GateModule]{}
     loop doc in docs {
         index: doc.name_module_index
         if index < 0 || index >= graph.programs.len() || index >= registration.modules.len() { skip }
         owner: registration.modules[index].package_identity
-        ^row: SemaGateModule{source: doc.path.copy(), program: graph.programs[index].copy(), package_identity: owner.copy()}
+        ^row: shared3.GateModule{source: doc.path.copy(), program: graph.programs[index].copy(), package_identity: owner.copy()}
         loop package in packages {
             if package.identity == owner {
-                row.policy_path = Val(jet_driver_display_path(package.root_path, doc.physical_path))
+                row.policy_path = Val(display_path(package.root_path, doc.physical_path))
                 row.memory_kernel = package.policy_memory_kernel.copy()
                 break
             }
@@ -34,81 +116,10 @@ jet_driver_doc_gate_projection: fn(docs: [JetDriverDocModule], name_ledger: Name
         return None
     }
     if name_ledger == .Val(ledger) {
-        ^td: [InternerDelta]{}
-        return Val(sema_gate_ledger_collect(interner(), ^td, registration.interner.names, modules, ledger, request.gate_set, request.external_gate_entries, sema_gate_dsl_string_names(registration.interner.names, graph.programs)))
+        ^td: [foundation.InternerDelta]{}
+        return Val(gate_ledger_mod.collect(foundation.interner(), ^td, registration.interner.names, modules, ledger, request.gate_set, request.external_gate_entries, gate_ledger_mod.gate_dsl_string_names(registration.interner.names, graph.programs)))
     }
     None
-}
-
-JetDriverGateQueryResult: struct {
-    source: JetDriverSourceQueryResult,
-    ledger: GateLedger,
-    diagnostics: [Diagnostic],
-    complete: Bool,
-}
-
-// Inspect uses exactly the authorized source-query loader. No registration,
-// body checking, comptime execution, IR lowering, or emission happens here.
-// The ledger is the program's own: compiler-owned Core sources carry no
-// package policy and are not inspected, as in jet_driver_unsafe_check.
-jet_driver_gate_query: fn(request: JetDriverCompileRequest) -> JetDriverGateQueryResult Err! {
-    load: jet_driver_load_with_names(request)!
-    source: jet_driver_source_query_loaded(load, request)
-    if !source.complete {
-        return JetDriverGateQueryResult{source: source.copy(), ledger: GateLedger{}, diagnostics: source.diagnostics.copy(), complete: false}
-    }
-    ^modules: [SemaGateModule]{}
-    ^programs: [Program]{}
-    ^entry_index: -1
-    loop (index, module_row) in source.modules {
-        if jet_driver_unit_is_core(load.source_units[load.modules[index].source_unit_index]) { skip }
-        if index == source.entry_module_index { entry_index = modules.len() }
-        ^row: SemaGateModule{source: module_row.path.copy(), program: module_row.program.copy()}
-        jet_driver_gate_module_policy(^row, request, load.packages, module_row.package_identity, module_row.physical_path)
-        modules.push(row)
-        programs.push(module_row.program.copy())
-    }
-    names: source.names ?? panic("completed load lost its canonical name facts")
-    ^td: [InternerDelta]{}
-    ^ledger: sema_gate_ledger_collect(interner(), ^td, source.ast_names, modules, names, request.gate_set, request.external_gate_entries, sema_gate_dsl_string_names(source.ast_names, programs))
-    loop diagnostic in sema_gate_policy_diagnostics(ledger, modules, entry_index) {
-        ledger.diagnostic_rows.push(diagnostic)
-    }
-    ^diagnostics: source.diagnostics.copy()
-    loop entry in ledger.diagnostic_rows {
-        ^path: entry.source.copy()
-        loop module_row in source.modules {
-            if module_row.path == entry.source {
-                path = module_row.physical_path.copy()
-                break
-            }
-        }
-        diagnostics.push(diagnostic_with_source_path(entry.diagnostic.copy(), path, 0))
-    }
-    gate_ledger_sort(^ledger)
-    JetDriverGateQueryResult{source: source, ledger: ledger, diagnostics: diagnostics.copy(), complete: !jet_driver_has_errors(diagnostics)}
-}
-
-// A module gate row's package identity, display path and `policy.raw` /
-// `policy.expert` / `policy.memory` surface, then any host-supplied gate
-// policy for the package.
-jet_driver_gate_module_policy: fn(row: ^SemaGateModule, request: JetDriverCompileRequest, packages: [JetDriverPackageInfo], package_identity: String, physical_path: String) {
-    row.package_identity = package_identity.copy()
-    loop package in packages {
-        if package.identity != package_identity { skip }
-        row.policy_path = Val(jet_driver_display_path(package.root_path, physical_path))
-        row.unsafe_paths = package.policy_unsafe_paths.copy()
-        row.memory_kernel = package.policy_memory_kernel.copy()
-        row.expert = package.policy_expert.copy()
-        break
-    }
-    loop policy in request.gate_policies {
-        if policy.package_identity != package_identity { skip }
-        row.declarations = policy.declarations.copy()
-        row.unsafe_paths = policy.unsafe_paths.copy()
-        row.expert = policy.expert.copy()
-        break
-    }
 }
 
 // Every check runs the unsafe obligation pass, the
@@ -121,39 +132,39 @@ jet_driver_gate_module_policy: fn(row: ^SemaGateModule, request: JetDriverCompil
 // the memory kernel rule reads each operation's own file. Each program's
 // items and script statements move into its row for the read and back after
 // it.
-jet_driver_unsafe_check: fn(request: JetDriverCompileRequest, load: ^JetDriverLoadResult) {
-    ^modules: [SemaGateModule]{}
+unsafe_check: fn(request: CompileRequest, load: ^LoadResult) {
+    ^modules: [shared3.GateModule]{}
     ^owners: [Int]{}
     // Physical path -> the unit's own path: a path's id in `unit_paths`
     // binds its row in `unit_sources`.
-    ^unit_paths: name_column_table()
-    ^unit_rows: name_column()
+    ^unit_paths: names_mod.name_column_table()
+    ^unit_rows: names_mod.name_column()
     ^unit_sources: [String]{}
     loop index in 0..<load.modules.len() {
         unit_index: load.modules[index].source_unit_index
-        if jet_driver_unit_is_core(load.source_units[unit_index]) { skip }
+        if unit_is_core(load.source_units[unit_index]) { skip }
         source: load.source_units[unit_index].path
         ^physical: source.copy()
         root_index: load.source_units[unit_index].root_index
         file_index: load.source_units[unit_index].file_index
-        ^unit: SemaUnitMap?{None}
-        if load.source_units[unit_index].source_origin == SemaSourceOrigin.Snapshot && root_index >= 0 && file_index >= 0 {
+        ^unit: unsafe_obligations.UnitMap?{None}
+        if load.source_units[unit_index].source_origin == shared3.SourceOrigin.Snapshot && root_index >= 0 && file_index >= 0 {
             file: request.authorized_sources.roots[root_index].files[file_index]
             physical = file.path.copy()
-            unit = sema_unsafe_unit_map(load.modules[index].package_identity, file.source)
+            unit = unsafe_obligations.unsafe_unit_map(load.modules[index].package_identity, file.source)
         }
-        name_column_set(^unit_paths, ^unit_rows, physical, unit_sources.len())
+        names_mod.name_column_set(^unit_paths, ^unit_rows, physical, unit_sources.len())
         // copy: the load keeps the unit's path; the report reads this one after the units move back.
         unit_sources.push(source.copy())
-        ^program: ast_program()
-        compiler_transfer_rows<Item>(^program.items, ^load.modules[index].program.items)
-        compiler_transfer_rows<StmtNode>(^program.script_body, ^load.modules[index].program.script_body)
-        ast_tables_transfer(^program.tables, ^load.modules[index].program.tables)
-        compiler_transfer_rows<PolicyDeclaration>(^program.policy_declarations, ^load.modules[index].program.policy_declarations)
-        compiler_transfer_rows<AppliedRuleApplication>(^program.rule_facts, ^load.modules[index].program.rule_facts)
+        ^program: items.ast_program()
+        foundation.compiler_transfer_rows<foundation.Item>(^program.items, ^load.modules[index].program.items)
+        foundation.compiler_transfer_rows<foundation.StmtNode>(^program.script_body, ^load.modules[index].program.script_body)
+        nodes.ast_tables_transfer(^program.tables, ^load.modules[index].program.tables)
+        foundation.compiler_transfer_rows<foundation.PolicyDeclaration>(^program.policy_declarations, ^load.modules[index].program.policy_declarations)
+        foundation.compiler_transfer_rows<foundation.AppliedRuleApplication>(^program.rule_facts, ^load.modules[index].program.rule_facts)
         program.no_prelude = load.modules[index].program.no_prelude
-        ^row: SemaGateModule{source: physical.copy(), program: program.move()}
-        jet_driver_gate_module_policy(^row, request, load.packages, load.modules[index].package_identity, physical)
+        ^row: shared3.GateModule{source: physical.copy(), program: program.move()}
+        gate_module_policy(^row, request, load.packages, load.modules[index].package_identity, physical)
         row.unit = unit.move()
         modules.push(row)
         owners.push(index)
@@ -161,22 +172,23 @@ jet_driver_unsafe_check: fn(request: JetDriverCompileRequest, load: ^JetDriverLo
     if modules.len() == 0 {
         return
     }
-    ^td: [InternerDelta]{}
-    inspection: sema_unsafe_inspect(interner(), ^td, load.compilation_names, modules, request.gate_set)
-    refusals: sema_gate_source_policy_diagnostics(interner(), ^td, load.compilation_names, modules)
+    ^td: [foundation.InternerDelta]{}
+    inspection: shared3.unsafe_inspect(foundation.interner(), ^td, load.compilation_names, modules, request.gate_set)
+    refusals: gate_ledger_mod.gate_source_policy_diagnostics(foundation.interner(), ^td, load.compilation_names, modules)
     loop position in 0..<owners.len() {
-        compiler_transfer_rows<Item>(^load.modules[owners[position]].program.items, ^modules[position].program.items)
-        compiler_transfer_rows<StmtNode>(^load.modules[owners[position]].program.script_body, ^modules[position].program.script_body)
-        ast_tables_transfer(^load.modules[owners[position]].program.tables, ^modules[position].program.tables)
-        compiler_transfer_rows<PolicyDeclaration>(^load.modules[owners[position]].program.policy_declarations, ^modules[position].program.policy_declarations)
-        compiler_transfer_rows<AppliedRuleApplication>(^load.modules[owners[position]].program.rule_facts, ^modules[position].program.rule_facts)
+        foundation.compiler_transfer_rows<foundation.Item>(^load.modules[owners[position]].program.items, ^modules[position].program.items)
+        foundation.compiler_transfer_rows<foundation.StmtNode>(^load.modules[owners[position]].program.script_body, ^modules[position].program.script_body)
+        nodes.ast_tables_transfer(^load.modules[owners[position]].program.tables, ^modules[position].program.tables)
+        foundation.compiler_transfer_rows<foundation.PolicyDeclaration>(^load.modules[owners[position]].program.policy_declarations, ^modules[position].program.policy_declarations)
+        foundation.compiler_transfer_rows<foundation.AppliedRuleApplication>(^load.modules[owners[position]].program.rule_facts, ^modules[position].program.rule_facts)
     }
     loop entry in inspection.diagnostics {
-        source_path: if name_column_get(unit_paths, unit_rows, entry.source) == .Val(row) { unit_sources[row].copy() } else { entry.source.copy() }
-        load.diagnostics.push(diagnostic_with_source_path(entry.diagnostic.copy(), source_path, 0))
+        source_path: if names_mod.name_column_get(unit_paths, unit_rows, entry.source) == .Val(row) { unit_sources[row].copy() } else { entry.source.copy() }
+        load.diagnostics.push(diagnostic_mod.with_source_path(entry.diagnostic.copy(), source_path, 0))
     }
     loop entry in refusals {
-        source_path: if name_column_get(unit_paths, unit_rows, entry.source) == .Val(row) { unit_sources[row].copy() } else { entry.source.copy() }
-        load.diagnostics.push(diagnostic_with_source_path(entry.diagnostic.copy(), source_path, 0))
+        source_path: if names_mod.name_column_get(unit_paths, unit_rows, entry.source) == .Val(row) { unit_sources[row].copy() } else { entry.source.copy() }
+        load.diagnostics.push(diagnostic_mod.with_source_path(entry.diagnostic.copy(), source_path, 0))
     }
+}
 }

@@ -45,87 +45,33 @@
 // (jet_driver_reach_hold), so load time and memory follow reach, not the
 // size of the library.
 use {
-    jet_foundation.[ast_copy_applied_rule, ast_copy_item, ast_merge_late_names, ast_name_text, name_empty, name_table_merge_resolved, name_table_resolve, BOUNDARY_TYPED_HEADS, BUILTIN_METHOD_ROWS, BUILTIN_STATIC_ROWS, CORE_ROOT_TYPES, CompilerThreads, DIAGNOSTIC_LINT, Diagnostic, Func, ImportDecl, Item, Name, NameTable, PRECISE_TYPES, ParseResult, Span, TraitImplBlock, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_threads_single, core_module_export, core_module_has_member, core_module_has_type, diagnostic_with_source_path, name_find, name_index, name_intern, name_intern_bytes, name_table, name_table_sized, name_text, owned_trait, owned_trait_codec, sema_casing_marker_qualifier, ASTTables, ast_expr_enum_lit, ast_expr_kind]
-    jet_lexer.[
-        lexed_sweep_names,
-        token_name_text,
-
-        Lexed,
-        STRING_PART_INTERPOLATION,
-        TOKEN_AT,
-        TOKEN_BANG,
-        TOKEN_BLOCK_COMMENT,
-        TOKEN_CHAR,
-        TOKEN_COLON,
-        TOKEN_COMMA,
-        TOKEN_EOF,
-        TOKEN_FENCE_CLOSE,
-        TOKEN_FENCE_OPEN,
-        TOKEN_FLOAT,
-        TOKEN_HASH,
-        TOKEN_IDENT,
-        TOKEN_INT,
-        TOKEN_KW_FN,
-        TOKEN_KW_PRIV,
-        TOKEN_LBRACE,
-        TOKEN_LBRACKET,
-        TOKEN_LINE_COMMENT,
-        TOKEN_LPAREN,
-        TOKEN_MINUS,
-        TOKEN_RAW_STRING,
-        TOKEN_RBRACE,
-        TOKEN_RBRACKET,
-        TOKEN_RPAREN,
-        TOKEN_SEMI,
-        TOKEN_STRING,
-        TOKEN_UNIT_NUMBER,
-        Token,
-        TokenTables,
-        lex_generated_threads,
-        token_suffix,
-        token_synthetic,
-    ]
-    jet_ir.[ir_precise_source_role]
-    jet_parser.[parse_lexed_with_source_threads, parser_chunk_file_rules]
-    jet_sema.[SEMA_CORE_ROLE_MARKER, sema_call_core_f32_role_member, sema_precise_role_operation, sema_source_word_byte]
+    views: jet_foundation.views
+    lexer: jet_lexer.shared
+    shared3: jet_ir.shared3
+    entry: jet_parser.entry
+    shared3_mod: jet_sema.shared3
 }
-
-// What one parsed unit's source spells (jet_driver_unit_words). `words`
-// holds each distinct word once. Each lazy declaration (jet_driver_reach_rows)
-// is one row: `items` holds its program.items position, `members` the name
-// of the method it is (or "" for a whole item), `owners` the row of the type
-// that owns the method (or -1), `names` the name that reaches it, and
-// `cascades` whether that name is the one it declares, so that leaving takes
-// the name with it. A trait implementation's row (an item's block, or a
-// top-level `impl`) has its trait as written in `traits` (the other rows
-// have "") and its type's name in `names`. `spells` holds one row of
-// spellings per lazy declaration, then a last row for the rest of the
-// source. A spelling is `word * 4 + kind`: bit 0 of the kind is set when a
-// `.` comes right before the word, bit 1 when one comes right after it.
-// `held` lists the declarations the unit's parse held
-// (jet_driver_reach_hold), by position.
-JetDriverUnitWords: struct {
-    words: [String],
-    items: [Int],
-    members: [String],
-    owners: [Int],
-    names: [String],
-    cascades: [Bool],
-    traits: [String],
-    spells: [[Int]],
-    held: [JetDriverReachDeclaration],
-}
-
-// The words of a unit that spells nothing.
-jet_driver_unit_no_words: fn() -> JetDriverUnitWords {
-    JetDriverUnitWords{words: [String]{}, items: [Int]{}, members: [String]{}, owners: [Int]{}, names: [String]{}, cascades: [Bool]{}, traits: [String]{}, spells: [[Int]]{}, held: [JetDriverReachDeclaration]{}}
+use {
+    casing: jet_foundation.casing
+    checked_mod: jet_foundation.checked_mod
+    chunks: jet_lexer.chunks
+    core_modules: jet_foundation.core_modules
+    diagnostic_mod: jet_foundation.diagnostic
+    foundation: jet_foundation.common
+    jet_foundation.builtin_methods.[BUILTIN_METHOD_ROWS]
+    names_mod: jet_foundation.names
+    owned_traits: jet_foundation.owned_traits
+    precise_bind: jet_sema.precise_bind
+    remap: jet_foundation.remap
+    threads_mod: jet_foundation.threads
+    tokens_mod: jet_lexer.tokens
 }
 
 // One implementation of a trait for a Core type: the modules and names of
 // its type and its trait. A compiler-owned trait (Compiler/Prelude/Traits.jet)
 // has the module that declares it (OwnedTrait.declared_in: `core.encoding`
 // for `Decode`), or "" when only the compiler does; a builtin type has "".
-JetDriverCoreImplRow: struct {
+CoreImplRow: struct {
     type_module: String,
     type_name: String,
     trait_module: String,
@@ -138,26 +84,26 @@ JetDriverCoreImplRow: struct {
 // and each owned trait reached code names or calls a method of (`Decode`).
 // An owned trait the compiler calls without a name (any but a codec trait)
 // is always reached.
-jet_driver_core_impl_reached: fn(row: JetDriverCoreImplRow, reached: NameTable) -> Bool {
-    if row.type_module != "" && !jet_driver_reach_holds(reached, row.type_module) && !jet_driver_reach_holds(reached, "{row.type_module}.{row.type_name}") {
+core_impl_reached: fn(row: CoreImplRow, reached: names_mod.NameTable) -> Bool {
+    if row.type_module != "" && !reach_holds(reached, row.type_module) && !reach_holds(reached, "{row.type_module}.{row.type_name}") {
         return false
     }
-    if owned_trait(row.trait_name) == .Val(owned) && owned.declared_in == row.trait_module {
-        return !jet_driver_reach_lazy_owned_trait(row.trait_name) || jet_driver_reach_holds(reached, row.trait_name)
+    if foundation.owned_trait(row.trait_name) == .Val(owned) && owned.declared_in == row.trait_module {
+        return !reach_lazy_owned_trait(row.trait_name) || reach_holds(reached, row.trait_name)
     }
-    jet_driver_reach_holds(reached, row.trait_module) || jet_driver_reach_holds(reached, "{row.trait_module}.{row.trait_name}")
+    reach_holds(reached, row.trait_module) || reach_holds(reached, "{row.trait_module}.{row.trait_name}")
 }
 
 // Whether `reached` holds `text`; the table's id 0 is the empty text, which
 // it never holds.
-jet_driver_reach_holds: fn(reached: NameTable, text: String) -> Bool {
-    text != "" && name_find(reached, text) != None
+reach_holds: fn(reached: names_mod.NameTable, text: String) -> Bool {
+    text != "" && names_mod.name_find(reached, text) != None
 }
 
 // Whether the owned trait `trait_name` stays lazy until reached code names it
 // or calls one of its hooks: codec traits and DSL.
-jet_driver_reach_lazy_owned_trait: fn(trait_name: String) -> Bool {
-    owned_trait_codec(trait_name) || trait_name == "DSL"
+reach_lazy_owned_trait: fn(trait_name: String) -> Bool {
+    owned_traits.owned_trait_codec(trait_name) || trait_name == "DSL"
 }
 
 // Whether a Core implementation of `trait_name` (as written) is a lazy row:
@@ -166,69 +112,29 @@ jet_driver_reach_lazy_owned_trait: fn(trait_name: String) -> Bool {
 // without a name (non-boundary DSL impls such as `core.grammar.Grammar`
 // stay eager so `Grammar{…}` always finds them), and a trait the type's
 // own module declares is reached with it.
-jet_driver_reach_lazy_trait: fn(trait_name: String) -> Bool {
-    if owned_trait(trait_name) != None { return owned_trait_codec(trait_name) }
+reach_lazy_trait: fn(trait_name: String) -> Bool {
+    if foundation.owned_trait(trait_name) != None { return owned_traits.owned_trait_codec(trait_name) }
     trait_name.contains(".")
 }
 
-// A top-level function or constant of a lazy Core unit that reach names by
-// name (jet_driver_reach_name_rows): its program.items `position`, its
-// `name`, the byte where the name starts, its `span` (with the comments
-// before it) and whether it is a `constant`.
-JetDriverReachDeclaration: struct {
-    position: Int,
-    name: String,
-    name_start: Int,
-    span: Span,
-    constant: Bool,
-}
-
-// A lazy Core unit holds back the parse of each top-level declaration that
-// the load drops while the program never reaches it: a constant, and a
-// function other than a compiler route (jet_driver_core_route).
-// jet_driver_reach_hold finds them in the unit's tokens and leaves the stub
-// `name: fn() {}` in each one's place; the reach rows give the stub's
-// position the declaration's name, span and spellings, so reach sees what
-// the parsed declaration would show it. When the load is done, each held
-// declaration reached code names (every one, without reach) comes back,
-// from its ready parse in the Core interface or its text parsed alone, and
-// takes its stub's place (jet_driver_reach_parse_held), and the other stubs
-// leave with their rows (jet_driver_reach_strip). A function the Core
-// cutover drops leaves the tokens outright. A declaration is held only when
-// its own tokens decide its parse: it carries no marker, on its own line or
-// on a line of its own above it, no visibility word but a plain `priv` (which
-// its stub keeps), a function no type
-// parameters and no variant head and a `{ … }` body, and a constant a list,
-// number, string, character or negated value (never a module instance's
-// path); and a unit with a fence, an authored `;` or a top-level file rule
-// marker (`#NoPrelude`, `#HTML`, `#Target`, `#Policy`) holds nothing.
-
-// What jet_driver_reach_hold left out of a unit's tokens: the held
-// declarations (their positions still -1) and the spans of the dropped
-// functions.
-JetDriverReachHeld: struct {
-    declarations: [JetDriverReachDeclaration],
-    dropped: [Span],
-}
-
-jet_driver_reach_trivia: fn(kind: Int) -> Bool {
-    kind == TOKEN_LINE_COMMENT || kind == TOKEN_BLOCK_COMMENT
+reach_trivia: fn(kind: Int) -> Bool {
+    kind == lexer.TOKEN_LINE_COMMENT || kind == lexer.TOKEN_BLOCK_COMMENT
 }
 
 // The first token of a constant's value that names no module instance.
-jet_driver_reach_constant_value: fn(kind: Int) -> Bool {
-    kind == TOKEN_LBRACKET || kind == TOKEN_INT || kind == TOKEN_FLOAT || kind == TOKEN_UNIT_NUMBER || kind == TOKEN_STRING || kind == TOKEN_RAW_STRING || kind == TOKEN_CHAR || kind == TOKEN_MINUS
+reach_constant_value: fn(kind: Int) -> Bool {
+    kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_INT || kind == lexer.TOKEN_FLOAT || kind == lexer.TOKEN_UNIT_NUMBER || kind == lexer.TOKEN_STRING || kind == lexer.TOKEN_RAW_STRING || kind == lexer.TOKEN_CHAR || kind == lexer.TOKEN_MINUS
 }
 
 // Whether `name` starts with an uppercase letter.
-jet_driver_reach_upper: fn(name: String) -> Bool {
+reach_upper: fn(name: String) -> Bool {
     bytes: name.bytes()
     bytes.len() > 0 && bytes[0] >= (U8{65}) && bytes[0] <= (U8{90})
 }
 
 // A Pascal-case name (`Point`, `T`): a type's, never a held constant's.
-jet_driver_reach_pascal: fn(name: String) -> Bool {
-    if !jet_driver_reach_upper(name) { return false }
+reach_pascal: fn(name: String) -> Bool {
+    if !reach_upper(name) { return false }
     bytes: name.bytes()
     if bytes.len() == 1 { return true }
     loop byte in bytes {
@@ -239,34 +145,34 @@ jet_driver_reach_pascal: fn(name: String) -> Bool {
 
 // Whether the token at `at`, right after a function's `(`, starts a
 // variant head (`Circle(r: Float)`, `Empty()`), as the parser reads one.
-jet_driver_reach_variant_head: fn(lexed: Lexed, at: Int) -> Bool {
-    if at + 1 >= lexed.tokens.len() || lexed.tokens[at].kind != TOKEN_IDENT { return false }
+reach_variant_head: fn(lexed: lexer.Lexed, at: Int) -> Bool {
+    if at + 1 >= lexed.tokens.len() || lexed.tokens[at].kind != lexer.TOKEN_IDENT { return false }
     after: lexed.tokens[at + 1].kind
-    after == TOKEN_LPAREN || (after == TOKEN_RPAREN && jet_driver_reach_upper(token_name_text(lexed.tables, lexed.tokens[at].decoded)))
+    after == lexer.TOKEN_LPAREN || (after == lexer.TOKEN_RPAREN && reach_upper(lexer.token_name_text(lexed.tables, lexed.tokens[at].decoded)))
 }
 
 // Whether the statement's tokens `code..<to` are markers alone (`#Name` or
 // `@Name`, each with an optional `( … )`), the line that marks the
 // declaration below it.
-jet_driver_reach_marker_line: fn(lexed: Lexed, code: Int, to: Int) -> Bool {
+reach_marker_line: fn(lexed: lexer.Lexed, code: Int, to: Int) -> Bool {
     ^at: code
     ^markers: 0
     loop at < to {
         kind: lexed.tokens[at].kind
-        if kind == TOKEN_SEMI || jet_driver_reach_trivia(kind) {
+        if kind == lexer.TOKEN_SEMI || reach_trivia(kind) {
             at += 1
             skip
         }
-        if (kind != TOKEN_HASH && kind != TOKEN_AT) || at + 1 >= to || lexed.tokens[at + 1].kind != TOKEN_IDENT {
+        if (kind != lexer.TOKEN_HASH && kind != lexer.TOKEN_AT) || at + 1 >= to || lexed.tokens[at + 1].kind != lexer.TOKEN_IDENT {
             return false
         }
         at += 2
-        if at < to && lexed.tokens[at].kind == TOKEN_LPAREN {
+        if at < to && lexed.tokens[at].kind == lexer.TOKEN_LPAREN {
             ^depth: 0
             loop at < to {
                 inner: lexed.tokens[at].kind
-                if inner == TOKEN_LPAREN { depth += 1 }
-                if inner == TOKEN_RPAREN { depth -= 1 }
+                if inner == lexer.TOKEN_LPAREN { depth += 1 }
+                if inner == lexer.TOKEN_RPAREN { depth -= 1 }
                 at += 1
                 if depth == 0 { break }
             }
@@ -277,163 +183,25 @@ jet_driver_reach_marker_line: fn(lexed: Lexed, code: Int, to: Int) -> Bool {
     markers > 0
 }
 
-// Holds the declarations of a lazy Core unit's `lexed` tokens (see above)
-// and drops each function `cutover_module` hands to the compiler's route
-// (a member of its export outside `owned_members`). `part_members` are a
-// private part's owned members, which are always reached, and `routes` the
-// unit's compiler routes.
-jet_driver_reach_hold: fn(lexed: ^Lexed, cutover_module: String, owned_members: [String], part_members: [String], routes: JetDriverCoreRoutes) -> JetDriverReachHeld {
-    ^held: JetDriverReachHeld{declarations: [JetDriverReachDeclaration]{}, dropped: [Span]{}}
-    // A unit holds nothing under a file rule, which the parser reads only as
-    // a top-level marker (`#Target`, `#[HTML]`; Entry.jet
-    // parser_chunk_scan); the same name in a body (a `.Policy` variant)
-    // rules nothing, so a parse with the bodies blanked holds as one of the
-    // whole text does.
-    file_rules: parser_chunk_file_rules(lexed.tables)
-    // Each top-level statement's tokens: from the one after the terminator
-    // before it through its own terminator.
-    ^starts: [Int]{}
-    ^ends: [Int]{}
-    ^depth: 0
-    ^start: 0
-    // The previous code token's kind, a top-level `#` whose marker name is
-    // still ahead, and a top-level `#[ … ]` marker list open.
-    ^previous: -1
-    ^hash_ahead: false
-    ^marker_list: false
-    loop index in 0..<lexed.tokens.len() {
-        kind: lexed.tokens[index].kind
-        if kind == TOKEN_FENCE_OPEN || kind == TOKEN_FENCE_CLOSE { return held }
-        if jet_driver_reach_trivia(kind) { skip }
-        if kind == TOKEN_IDENT && (hash_ahead || (marker_list && depth == 1 && (previous == TOKEN_LBRACKET || previous == TOKEN_COMMA || previous == TOKEN_BANG))) && file_rules.contains(name_index(lexed.tokens[index].decoded)) {
-            return held
-        }
-        if {
-            hash_ahead -> {
-                if kind == TOKEN_LBRACKET { marker_list = true }
-                if kind != TOKEN_BANG && kind != TOKEN_SEMI { hash_ahead = false }
-            }
-            kind == TOKEN_HASH && depth == 0 -> hash_ahead = true
-        }
-        if kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET || kind == TOKEN_LBRACE { depth += 1 }
-        if kind == TOKEN_RPAREN || kind == TOKEN_RBRACKET || kind == TOKEN_RBRACE {
-            depth -= 1
-            if depth == 0 { marker_list = false }
-        }
-        if depth < 0 { return held }
-        if kind == TOKEN_SEMI {
-            if lexed.tokens[index].span.start < lexed.tokens[index].span.end { return held }
-            if depth == 0 {
-                starts.push(start)
-                ends.push(index + 1)
-                start = index + 1
-            }
-        }
-        previous = kind
-        if kind == TOKEN_EOF {
-            if index > start {
-                starts.push(start)
-                ends.push(index)
-            }
-            break
-        }
-    }
-    if depth != 0 { return held }
-    ^out: [Token]{}
-    ^cursor: 0
-    // Whether the last statement with code was a marker line (`#Runtime(…)`
-    // ahead of the declaration it marks, a line of its own,
-    // jet_driver_reach_marker_line). A declaration whose marker shares its
-    // line (`#ContextKey logger: …`) marks nothing below it, so the item
-    // after it is held or not as its own tokens decide, and parses alone
-    // as the whole unit's parse holds it.
-    ^marked: false
-    loop at in 0..<starts.len() {
-        from: starts[at]
-        to: ends[at]
-        ^code: from
-        loop code < to && jet_driver_reach_trivia(lexed.tokens[code].kind) { code += 1 }
-        follows_marker: marked
-        if code < to && lexed.tokens[code].kind != TOKEN_SEMI {
-            marked = jet_driver_reach_marker_line(lexed, code, to)
-        }
-        // A plain `priv` stays on the stub, so the stub is as private as the
-        // declaration that takes its place.
-        private: code + 1 < to && lexed.tokens[code].kind == TOKEN_KW_PRIV && lexed.tokens[code + 1].kind == TOKEN_IDENT
-        if private { code += 1 }
-        if follows_marker || code + 3 >= to || lexed.tokens[code].kind != TOKEN_IDENT || lexed.tokens[code + 1].kind != TOKEN_COLON {
-            skip
-        }
-        ^last: to - 1
-        loop last > code && (lexed.tokens[last].kind == TOKEN_SEMI || jet_driver_reach_trivia(lexed.tokens[last].kind)) {
-            last -= 1
-        }
-        name: token_name_text(lexed.tables, lexed.tokens[code].decoded)
-        value: lexed.tokens[code + 2].kind
-        function: value == TOKEN_KW_FN && lexed.tokens[code + 3].kind == TOKEN_LPAREN && lexed.tokens[last].kind == TOKEN_RBRACE && !jet_driver_reach_variant_head(lexed, code + 4)
-        constant: !function && jet_driver_reach_constant_value(value) && !jet_driver_reach_pascal(name)
-        dropped: function && core_module_has_member(cutover_module, name) && !owned_members.contains(name)
-        holds: if {
-            dropped || part_members.contains(name) -> false
-            function -> !jet_driver_core_route(routes, name)
-            constant -> !jet_driver_core_route(routes, name)
-            else -> false
-        }
-        if !dropped && !holds { skip }
-        span: Span{start: lexed.tokens[from].span.start, end: lexed.tokens[last].span.end}
-        loop index in cursor..<from { out.push(lexed.tokens[index]) }
-        cursor = to
-        if dropped {
-            held.dropped.push(span)
-            skip
-        }
-        colon: lexed.tokens[code + 1].span.end
-        head: Span{start: colon, end: colon}
-        if private { out.push(lexed.tokens[code - 1]) }
-        out.push(lexed.tokens[code])
-        out.push(lexed.tokens[code + 1])
-        out.push(token_synthetic(TOKEN_KW_FN, head))
-        out.push(token_synthetic(TOKEN_LPAREN, head))
-        out.push(token_synthetic(TOKEN_RPAREN, head))
-        out.push(token_synthetic(TOKEN_LBRACE, head))
-        out.push(token_synthetic(TOKEN_RBRACE, Span{start: span.end, end: span.end}))
-        loop index in (last + 1)..<to { out.push(lexed.tokens[index]) }
-        held.declarations.push(JetDriverReachDeclaration{position: -1, name: name, name_start: lexed.tokens[code].span.start, span: span, constant: constant})
-    }
-    if cursor == 0 { return held }
-    loop index in cursor..<lexed.tokens.len() { out.push(lexed.tokens[index]) }
-    lexed.tokens = out.move()
-    held
-}
-
 // A top-level function a program may leave unreached, or a method of a lazy
 // type: no marker, metadata or compiler role.
-jet_driver_reach_lazy_func: fn(value: Func) -> Bool {
-    value.markers.len() == 0 && jet_driver_reach_lazy_shape(value)
+reach_lazy_func: fn(value: foundation.Func) -> Bool {
+    value.markers.len() == 0 && reach_lazy_shape(value)
 }
 
 // Whether a function has no metadata or compiler role apart from its markers.
-jet_driver_reach_lazy_shape: fn(value: Func) -> Bool {
+reach_lazy_shape: fn(value: foundation.Func) -> Bool {
     value.meta == None && value.head_pattern == None && value.web_marker == None && value.inline_foreign == None && !value.compiler_generated
 }
 
-// Reach runs before the load interns parser-minted spellings. The lead
-// reads lexed names from the compilation table; a stream worker has only
-// the fixed prefix in parsed.names and its unit's swept suffix here.
-JetDriverReachNameView: struct {
-    local_by_global: [U32:String]{[U32:String]{}},
-    late_base: Int{0},
-    late_names: [String]{[String]{}},
-}
-
-jet_driver_reach_name_text: fn(ast_names: NameTable, view: JetDriverReachNameView, name: Name) -> String {
-    id: name_index(name)
+reach_name_text: fn(ast_names: names_mod.NameTable, view: shared4.ReachNameView, name: names_mod.Name) -> String {
+    id: names_mod.name_index(name)
     if view.late_base > 0 && id >= view.late_base {
         offset: id - view.late_base
         if offset >= view.late_names.len() { return "" }
         return view.late_names[offset].copy()
     }
-    if id < ast_names.texts.len() { return ast_name_text(ast_names, name) }
+    if id < ast_names.texts.len() { return names_mod.ast_name_text(ast_names, name) }
     view.local_by_global.get(name.id) ?? ""
 }
 
@@ -443,25 +211,25 @@ jet_driver_reach_name_text: fn(ast_names: NameTable, view: JetDriverReachNameVie
 // jet_driver_core_family_owner). A compiler route (jet_driver_core_route)
 // and a private part's owned member, reached through its owner's name, are
 // always reached.
-jet_driver_reach_lazy_span: fn(ast_names: NameTable, tables: ASTTables, item: Item, part_members: [String], routes: JetDriverCoreRoutes, view: JetDriverReachNameView) -> Span? {
+reach_lazy_span: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, item: foundation.Item, part_members: [String], routes: shared4.CoreRoutes, view: shared4.ReachNameView) -> foundation.Span? {
     if item == {
         .Func(value) -> {
-            fn_name: jet_driver_reach_name_text(ast_names, view, value.name)
-            if !jet_driver_reach_lazy_shape(value) || part_members.contains(fn_name) {
+            fn_name: reach_name_text(ast_names, view, value.name)
+            if !reach_lazy_shape(value) || part_members.contains(fn_name) {
                 return None
             }
-            if jet_driver_core_f32_member(ast_names, tables, routes, value, view) != None || jet_driver_core_family_owner(ast_names, tables, routes, value, view) != None {
+            if core_f32_member(ast_names, tables, routes, value, view) != None || core_family_owner(ast_names, tables, routes, value, view) != None {
                 return Val(value.span)
             }
-            if value.markers.len() > 0 || jet_driver_core_route(routes, fn_name) { return None }
+            if value.markers.len() > 0 || core_route(routes, fn_name) { return None }
             Val(value.span)
         }
         .Const(value) -> {
-            const_name: jet_driver_reach_name_text(ast_names, view, value.name)
+            const_name: reach_name_text(ast_names, view, value.name)
             if value.markers.len() > 0 || value.meta != None || value.is_persist || value.mutable || value.resolved_output != None {
                 return None
             }
-            if jet_driver_core_route(routes, const_name) || part_members.contains(const_name) {
+            if core_route(routes, const_name) || part_members.contains(const_name) {
                 return None
             }
             Val(value.span)
@@ -477,7 +245,7 @@ jet_driver_reach_lazy_span: fn(ast_names: NameTable, tables: ASTTables, item: It
 // finds it. The CoreReach tests hold each such name of a routed module's
 // types to this list. Any other inherent method is reached by its name, and
 // trait impl methods are reached with their type.
-JET_DRIVER_MEMBER_ROUTES: [String]{
+MEMBER_ROUTES: [String]{
     "abs",
     "acos",
     "acosh",
@@ -537,7 +305,7 @@ JET_DRIVER_MEMBER_ROUTES: [String]{
 // Such a call needs no spelling in the program, so each is a route
 // (jet_driver_core_routes). The CoreReach tests hold this list to exactly
 // those names.
-JET_DRIVER_SOURCE_ROUTES: [String]{
+SOURCE_ROUTES: [String]{
     "core.compute.matmul",
     "core.mem.alloc_raw",
     "core.mem.copy",
@@ -574,7 +342,7 @@ JET_DRIVER_SOURCE_ROUTES: [String]{
 // The span of a type a routed module's program may leave
 // unreached: a struct, enum, distinct type or alias with no marker, schema,
 // layout, state or effect role. None for any other item.
-jet_driver_reach_lazy_type: fn(item: Item) -> Span? {
+reach_lazy_type: fn(item: foundation.Item) -> foundation.Span? {
     if item == .Struct(value) {
         if value.type_markers.len() > 0 || value.serde_markers.len() > 0 || value.marker != None || value.effect_impl != None || value.cap != None || value.state != None || value.cli_bindings.len() > 0 || value.is_published_schema || value.layout != None || value.compiler_builtin_error {
             return None
@@ -606,22 +374,22 @@ jet_driver_reach_lazy_type: fn(item: Item) -> Span? {
 // In any lazy unit, an implementation of a lazy trait
 // (jet_driver_reach_lazy_trait) is a row reached once its type and its
 // trait are (jet_driver_core_impl_reached), and within a lazy type's row.
-JetDriverReachRows: struct {
+ReachRows: struct {
     items: [Int],
     members: [String],
     owners: [Int],
     names: [String],
     cascades: [Bool],
     traits: [String],
-    spans: [Span],
+    spans: [foundation.Span],
 }
 
-jet_driver_reach_no_rows: fn() -> JetDriverReachRows {
-    JetDriverReachRows{items: [Int]{}, members: [String]{}, owners: [Int]{}, names: [String]{}, cascades: [Bool]{}, traits: [String]{}, spans: [Span]{}}
+reach_no_rows: fn() -> ReachRows {
+    ReachRows{items: [Int]{}, members: [String]{}, owners: [Int]{}, names: [String]{}, cascades: [Bool]{}, traits: [String]{}, spans: [foundation.Span]{}}
 }
 
 // copy: the names and span stay in the unit's items, which the load keeps.
-jet_driver_reach_row: fn(rows: ^JetDriverReachRows, position: Int, member: String, owner: Int, name: String, cascade: Bool, span: Span) {
+reach_row: fn(rows: ^ReachRows, position: Int, member: String, owner: Int, name: String, cascade: Bool, span: foundation.Span) {
     rows.items.push(position)
     rows.members.push(member.copy())
     rows.owners.push(owner)
@@ -633,7 +401,7 @@ jet_driver_reach_row: fn(rows: ^JetDriverReachRows, position: Int, member: Strin
 
 // The row of an implementation of `trait_name` for the type `type_name`.
 // copy: the names and span stay in the unit's items, which the load keeps.
-jet_driver_reach_impl_row: fn(rows: ^JetDriverReachRows, position: Int, owner: Int, type_name: String, trait_name: String, span: Span) {
+reach_impl_row: fn(rows: ^ReachRows, position: Int, owner: Int, type_name: String, trait_name: String, span: foundation.Span) {
     rows.items.push(position)
     rows.members.push("")
     rows.owners.push(owner)
@@ -646,106 +414,106 @@ jet_driver_reach_impl_row: fn(rows: ^JetDriverReachRows, position: Int, owner: I
 // A trait block that is a lazy row: one of a lazy trait
 // (jet_driver_reach_lazy_trait) with source and no markers, OS gate or
 // delegated body. Any other block is reached with its type.
-jet_driver_reach_lazy_block: fn(ast_names: NameTable, block: TraitImplBlock, view: JetDriverReachNameView{JetDriverReachNameView{}}) -> Bool {
-    block.span != None && block.markers.len() == 0 && block.os_target == name_empty() && block.delegation_field == name_empty() && !block.compiler_generated && jet_driver_reach_lazy_trait(jet_driver_reach_name_text(ast_names, view, block.trait_name))
+reach_lazy_block: fn(ast_names: names_mod.NameTable, block: foundation.TraitImplBlock, view: shared4.ReachNameView{shared4.ReachNameView{}}) -> Bool {
+    block.span != None && block.markers.len() == 0 && block.os_target == names_mod.name_empty() && block.delegation_field == names_mod.name_empty() && !block.compiler_generated && reach_lazy_trait(reach_name_text(ast_names, view, block.trait_name))
 }
 
 // The rows of the lazy trait blocks of the type `type_name`, at `position`.
-jet_driver_reach_block_rows: fn(ast_names: NameTable, rows: ^JetDriverReachRows, position: Int, owner: Int, type_name: String, blocks: [TraitImplBlock], view: JetDriverReachNameView) {
+reach_block_rows: fn(ast_names: names_mod.NameTable, rows: ^ReachRows, position: Int, owner: Int, type_name: String, blocks: [foundation.TraitImplBlock], view: shared4.ReachNameView) {
     loop block in blocks {
-        if !jet_driver_reach_lazy_block(ast_names, block, view) { skip }
+        if !reach_lazy_block(ast_names, block, view) { skip }
         span: block.span ?? skip
-        jet_driver_reach_impl_row(^rows, position, owner, type_name, jet_driver_reach_name_text(ast_names, view, block.trait_name), span)
+        reach_impl_row(^rows, position, owner, type_name, reach_name_text(ast_names, view, block.trait_name), span)
     }
 }
 
-jet_driver_reach_method_rows: fn(ast_names: NameTable, rows: ^JetDriverReachRows, position: Int, owner: Int, methods: [Func], view: JetDriverReachNameView) {
+reach_method_rows: fn(ast_names: names_mod.NameTable, rows: ^ReachRows, position: Int, owner: Int, methods: [foundation.Func], view: shared4.ReachNameView) {
     loop method in methods {
-        method_name: jet_driver_reach_name_text(ast_names, view, method.name)
-        if !jet_driver_reach_lazy_func(method) || method_name.starts_with("__") || JET_DRIVER_MEMBER_ROUTES.contains(method_name) {
+        method_name: reach_name_text(ast_names, view, method.name)
+        if !reach_lazy_func(method) || method_name.starts_with("__") || MEMBER_ROUTES.contains(method_name) {
             skip
         }
-        jet_driver_reach_row(^rows, position, method_name, owner, method_name, false, method.span)
+        reach_row(^rows, position, method_name, owner, method_name, false, method.span)
     }
 }
 
 // A lazy type's row, reached by its name, and a row for each of its methods
 // and each of its lazy trait blocks.
-jet_driver_reach_type_rows: fn(ast_names: NameTable, rows: ^JetDriverReachRows, types: ^NameTable, position: Int, name: String, methods: [Func], blocks: [TraitImplBlock], span: Span, view: JetDriverReachNameView) {
-    ^_: name_intern(^types, name)
+reach_type_rows: fn(ast_names: names_mod.NameTable, rows: ^ReachRows, types: ^names_mod.NameTable, position: Int, name: String, methods: [foundation.Func], blocks: [foundation.TraitImplBlock], span: foundation.Span, view: shared4.ReachNameView) {
+    ^_: names_mod.name_intern(^types, name)
     owner: rows.items.len()
-    jet_driver_reach_row(^rows, position, "", -1, name, true, span)
-    jet_driver_reach_method_rows(ast_names, ^rows, position, owner, methods, view)
-    jet_driver_reach_block_rows(ast_names, ^rows, position, owner, name, blocks, view)
+    reach_row(^rows, position, "", -1, name, true, span)
+    reach_method_rows(ast_names, ^rows, position, owner, methods, view)
+    reach_block_rows(ast_names, ^rows, position, owner, name, blocks, view)
 }
 
 // The rows of a top-level declaration reached by its name.
-jet_driver_reach_name_rows: fn(rows: ^JetDriverReachRows, declaration: JetDriverReachDeclaration) {
+reach_name_rows: fn(rows: ^ReachRows, declaration: shared4.ReachDeclaration) {
     name: declaration.name
     position: declaration.position
     span: declaration.span
-    jet_driver_reach_row(^rows, position, "", -1, name, true, span)
+    reach_row(^rows, position, "", -1, name, true, span)
     // A Core constant is also reached by its lowercase spelling: `math.pi`
     // is E1004 with the suggestion `PI`, which sema reads from the module's
     // constants (sema_expression_core_member_unknown).
     if declaration.constant && name.to_lower() != name {
-        jet_driver_reach_row(^rows, position, "", -1, name.to_lower(), true, span)
+        reach_row(^rows, position, "", -1, name.to_lower(), true, span)
     }
 }
 
 // The lazy declarations of `items`; a stub of a `held` declaration
 // (jet_driver_reach_hold) gets the declaration's rows.
-jet_driver_reach_rows: fn(ast_names: NameTable, tables: ASTTables, items: [Item], held: [JetDriverReachDeclaration], part_members: [String], routes: JetDriverCoreRoutes, view: JetDriverReachNameView) -> JetDriverReachRows {
-    ^rows: jet_driver_reach_no_rows()
+reach_rows: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, items: [foundation.Item], held: [shared4.ReachDeclaration], part_members: [String], routes: shared4.CoreRoutes, view: shared4.ReachNameView) -> ReachRows {
+    ^rows: reach_no_rows()
     ^next_held: 0
     loop (position, item) in items {
         if next_held < held.len() && held[next_held].position == position {
-            jet_driver_reach_name_rows(^rows, held[next_held])
+            reach_name_rows(^rows, held[next_held])
             next_held += 1
             skip
         }
-        span: jet_driver_reach_lazy_span(ast_names, tables, item, part_members, routes, view) ?? skip
+        span: reach_lazy_span(ast_names, tables, item, part_members, routes, view) ?? skip
         if item == .Func(value) {
             // An F32-width source is reached by its member's name.
-            if jet_driver_core_f32_member(ast_names, tables, routes, value, view) == .Val(member) {
-                jet_driver_reach_row(^rows, position, "", -1, member, false, span)
+            if core_f32_member(ast_names, tables, routes, value, view) == .Val(member) {
+                reach_row(^rows, position, "", -1, member, false, span)
                 skip
             }
             // A precise family member is reached by its type's name and its own.
-            if jet_driver_core_family_owner(ast_names, tables, routes, value, view) == .Val(owner) {
-                jet_driver_reach_row(^rows, position, "", -1, owner, false, span)
-                jet_driver_reach_row(^rows, position, "", -1, jet_driver_reach_name_text(ast_names, view, value.name), false, span)
+            if core_family_owner(ast_names, tables, routes, value, view) == .Val(owner) {
+                reach_row(^rows, position, "", -1, owner, false, span)
+                reach_row(^rows, position, "", -1, reach_name_text(ast_names, view, value.name), false, span)
                 skip
             }
         }
-        jet_driver_reach_name_rows(^rows, JetDriverReachDeclaration{position: position, name: jet_driver_reach_item_name(ast_names, item, view), name_start: span.start, span: span, constant: item == .Const(_)})
+        reach_name_rows(^rows, shared4.ReachDeclaration{position: position, name: shared4.reach_item_name(ast_names, item, view), name_start: span.start, span: span, constant: item == .Const(_)})
     }
     // The names of the lazy types given rows.
-    ^types: name_table()
+    ^types: names_mod.name_table()
     loop (position, item) in items {
-        span: jet_driver_reach_lazy_type(item) ?? skip
+        span: reach_lazy_type(item) ?? skip
         if item == {
             .Struct(value) -> {
-                s_name: jet_driver_reach_name_text(ast_names, view, value.name)
+                s_name: reach_name_text(ast_names, view, value.name)
                 if routes.routed {
-                    jet_driver_reach_type_rows(ast_names, ^rows, ^types, position, s_name, value.methods, value.trait_impls, span, view)
-                } else if BOUNDARY_TYPED_HEADS.contains(s_name) {
-                    jet_driver_reach_type_rows(ast_names, ^rows, ^types, position, s_name, [Func]{}, value.trait_impls, span, view)
+                    reach_type_rows(ast_names, ^rows, ^types, position, s_name, value.methods, value.trait_impls, span, view)
+                } else if checked_mod.BOUNDARY_TYPED_HEADS.contains(s_name) {
+                    reach_type_rows(ast_names, ^rows, ^types, position, s_name, [foundation.Func]{}, value.trait_impls, span, view)
                 }
             }
             .Enum(value) -> {
                 if routes.routed {
-                    jet_driver_reach_type_rows(ast_names, ^rows, ^types, position, jet_driver_reach_name_text(ast_names, view, value.name), value.methods, value.trait_impls, span, view)
+                    reach_type_rows(ast_names, ^rows, ^types, position, reach_name_text(ast_names, view, value.name), value.methods, value.trait_impls, span, view)
                 }
             }
             .Distinct(value) -> {
                 if routes.routed {
-                    jet_driver_reach_type_rows(ast_names, ^rows, ^types, position, jet_driver_reach_name_text(ast_names, view, value.name), [Func]{}, [TraitImplBlock]{}, span, view)
+                    reach_type_rows(ast_names, ^rows, ^types, position, reach_name_text(ast_names, view, value.name), [foundation.Func]{}, [foundation.TraitImplBlock]{}, span, view)
                 }
             }
             .TypeAlias(value) -> {
                 if routes.routed {
-                    jet_driver_reach_type_rows(ast_names, ^rows, ^types, position, jet_driver_reach_name_text(ast_names, view, value.name), [Func]{}, [TraitImplBlock]{}, span, view)
+                    reach_type_rows(ast_names, ^rows, ^types, position, reach_name_text(ast_names, view, value.name), [foundation.Func]{}, [foundation.TraitImplBlock]{}, span, view)
                 }
             }
             .Func(_) | .Const(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
@@ -753,28 +521,28 @@ jet_driver_reach_rows: fn(ast_names: NameTable, tables: ASTTables, items: [Item]
     }
     loop (position, item) in items {
         if item == .Struct(value) {
-            s_name: jet_driver_reach_name_text(ast_names, view, value.name)
-            if name_find(types, s_name) == None {
-                jet_driver_reach_block_rows(ast_names, ^rows, position, -1, s_name, value.trait_impls, view)
+            s_name: reach_name_text(ast_names, view, value.name)
+            if names_mod.name_find(types, s_name) == None {
+                reach_block_rows(ast_names, ^rows, position, -1, s_name, value.trait_impls, view)
             }
         } else if item == .Enum(value) {
-            e_name: jet_driver_reach_name_text(ast_names, view, value.name)
-            if name_find(types, e_name) == None {
-                jet_driver_reach_block_rows(ast_names, ^rows, position, -1, e_name, value.trait_impls, view)
+            e_name: reach_name_text(ast_names, view, value.name)
+            if names_mod.name_find(types, e_name) == None {
+                reach_block_rows(ast_names, ^rows, position, -1, e_name, value.trait_impls, view)
             }
         } else if item == .Impl(value) {
-            if value.markers.len() > 0 || value.is_lazy_derive || value.os_target != name_empty() {
+            if value.markers.len() > 0 || value.is_lazy_derive || value.os_target != names_mod.name_empty() {
                 skip
             }
-            imp_type: jet_driver_reach_name_text(ast_names, view, value.type_name)
-            if name_find(types, imp_type) != None {
-                jet_driver_reach_row(^rows, position, "", -1, imp_type, false, value.span)
-            } else if value.operator_rhs == .Val(rhs) && rhs == .Named(rhs_name) && name_find(types, rhs_name) != None {
-                jet_driver_reach_row(^rows, position, "", -1, rhs_name, false, value.span)
-            } else if value.trait_name != name_empty() && value.delegation_field == name_empty() {
-                trait_name: jet_driver_reach_name_text(ast_names, view, value.trait_name)
-                if jet_driver_reach_lazy_trait(trait_name) || (trait_name == "DSL" && BOUNDARY_TYPED_HEADS.contains(imp_type)) {
-                    jet_driver_reach_impl_row(^rows, position, -1, imp_type, trait_name, value.span)
+            imp_type: reach_name_text(ast_names, view, value.type_name)
+            if names_mod.name_find(types, imp_type) != None {
+                reach_row(^rows, position, "", -1, imp_type, false, value.span)
+            } else if value.operator_rhs == .Val(rhs) && rhs == .Named(rhs_name) && names_mod.name_find(types, rhs_name) != None {
+                reach_row(^rows, position, "", -1, rhs_name, false, value.span)
+            } else if value.trait_name != names_mod.name_empty() && value.delegation_field == names_mod.name_empty() {
+                trait_name: reach_name_text(ast_names, view, value.trait_name)
+                if reach_lazy_trait(trait_name) || (trait_name == "DSL" && checked_mod.BOUNDARY_TYPED_HEADS.contains(imp_type)) {
+                    reach_impl_row(^rows, position, -1, imp_type, trait_name, value.span)
                 }
             }
         }
@@ -789,63 +557,32 @@ jet_driver_reach_rows: fn(ast_names: NameTable, tables: ASTTables, items: [Item]
 // compiler spells right after one of these module names to a route. Only a
 // routed module's types and methods are lazy, and only its F32-width
 // sources and precise family members are reached by another name.
-JET_DRIVER_ROUTED_MODULES: [String]{"core.math"}
-
-// What the compiler calls in one Core module without the program spelling it.
-// `names` holds its CORE_CALLS members (only the `__` ones in a routed
-// module, whose public members are called by their spelling): the compiler
-// may call a registry member by a name the program never spells
-// (`web.form(Model, …)` runs `core.web.forms.typed`). It holds too the source
-// targets a row names in place of its member and its
-// JET_DRIVER_SOURCE_ROUTES; jet_driver_core_route adds, in a module that isn't
-// routed, every `__` name. A builder intrinsic or a BUILTIN_METHOD_ROWS
-// CoreSource helper needs no route: the role marker it carries keeps it
-// (jet_driver_reach_lazy_func). The role marker of an F32-width source or a
-// precise family member leaves it lazy (jet_driver_core_f32_member,
-// jet_driver_core_family_owner).
-JetDriverCoreRoutes: struct {
-    module_name: String,
-    routed: Bool,
-    names: NameTable,
-}
-
-jet_driver_core_routes: fn(module_name: String) -> JetDriverCoreRoutes {
-    ^routes: JetDriverCoreRoutes{module_name: module_name.copy(), routed: JET_DRIVER_ROUTED_MODULES.contains(module_name), names: name_table_sized(8)}
-    // A user unit has no routes.
-    if module_name == "" { return routes }
-    prefix: "{module_name}."
-    loop route in JET_DRIVER_SOURCE_ROUTES {
-        if !route.starts_with(prefix) { skip }
-        member: route.slice(prefix.len(), route.len())
-        if member != "" && !member.contains(".") { ^_: name_intern(^routes.names, member) }
-    }
-    routes
-}
+ROUTED_MODULES: [String]{"core.math"}
 
 // Whether the compiler calls `name` of the routes' module by a name no
 // program need spell: a route row, and in a module that isn't routed every
 // `__` name. A Core function lowering finds by the jet_builtins role it fills
 // carries its role marker, so it is never lazy (jet_driver_reach_lazy_func).
-jet_driver_core_route: fn(routes: JetDriverCoreRoutes, name: String) -> Bool {
+core_route: fn(routes: shared4.CoreRoutes, name: String) -> Bool {
     if !routes.routed && name.starts_with("__") { return true }
-    name != "" && name_find(routes.names, name) != None
+    name != "" && names_mod.name_find(routes.names, name) != None
 }
 
 // The jet_builtins role the one marker of function `value` of a routed
 // module names (`#Builtin.Role(.SinF32)`), or None.
-jet_driver_core_role: fn(ast_names: NameTable, tables: ASTTables, routes: JetDriverCoreRoutes, value: Func, view: JetDriverReachNameView) -> String? {
+core_role: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, routes: shared4.CoreRoutes, value: foundation.Func, view: shared4.ReachNameView) -> String? {
     if !routes.routed || value.markers.len() == 0 { return None }
     loop marker in value.markers {
         if marker.negated || marker.args.len() != 1 { skip }
-        marker_name: jet_driver_reach_name_text(ast_names, view, marker.name)
-        if marker_name != SEMA_CORE_ROLE_MARKER && !marker_name.ends_with(".{SEMA_CORE_ROLE_MARKER}") {
+        marker_name: reach_name_text(ast_names, view, marker.name)
+        if marker_name != shared3_mod.CORE_ROLE_MARKER && !marker_name.ends_with(".{shared3_mod.CORE_ROLE_MARKER}") {
             skip
         }
         if marker.args[0] == .Expr(expression) {
-            if ast_expr_kind(tables, expression) == .EnumLit {
-                enum_lit_view: ast_expr_enum_lit(tables, expression)
+            if foundation.ast_expr_kind(tables, expression) == .EnumLit {
+                enum_lit_view: foundation.ast_expr_enum_lit(tables, expression)
                 variant: enum_lit_view.variant
-                return Val(jet_driver_reach_name_text(ast_names, view, variant))
+                return Val(reach_name_text(ast_names, view, variant))
             }
         }
     }
@@ -856,8 +593,8 @@ jet_driver_core_role: fn(ast_names: NameTable, tables: ASTTables, routes: JetDri
 // its role is that source's (sema_call_core_f32_role_member), which a call
 // of the member on an F32 runs, so it is reached by the member's name (`sin`
 // for the filler of SinF32).
-jet_driver_core_f32_member: fn(ast_names: NameTable, tables: ASTTables, routes: JetDriverCoreRoutes, value: Func, view: JetDriverReachNameView) -> String? {
-    sema_call_core_f32_role_member(jet_driver_core_role(ast_names, tables, routes, value, view) ?? return None)
+core_f32_member: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, routes: shared4.CoreRoutes, value: foundation.Func, view: shared4.ReachNameView) -> String? {
+    shared3_mod.call_core_f32_role_member(core_role(ast_names, tables, routes, value, view) ?? return None)
 }
 
 // The precise type whose operation function `value` of a routed module runs:
@@ -867,55 +604,22 @@ jet_driver_core_f32_member: fn(ast_names: NameTable, tables: ASTTables, routes: 
 // FractionTryInt). None for any other function, and for the role of an
 // operation JetIR runs itself (ir_precise_source_role), which an Int `/`
 // reaches with no Fraction spelled.
-jet_driver_core_family_owner: fn(ast_names: NameTable, tables: ASTTables, routes: JetDriverCoreRoutes, value: Func, view: JetDriverReachNameView) -> String? {
-    role: sema_precise_role_operation(jet_driver_core_role(ast_names, tables, routes, value, view) ?? return None) ?? return None
-    if ir_precise_source_role(role.owner, role.operation) != None { return None }
+core_family_owner: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, routes: shared4.CoreRoutes, value: foundation.Func, view: shared4.ReachNameView) -> String? {
+    role: precise_bind.precise_role_operation(core_role(ast_names, tables, routes, value, view) ?? return None) ?? return None
+    if shared3.precise_source_role(role.owner, role.operation) != None { return None }
     Val(role.owner.copy())
 }
 
-jet_driver_reach_item_name: fn(ast_names: NameTable, item: Item, view: JetDriverReachNameView{JetDriverReachNameView{}}) -> String {
-    if item == {
-        .Func(value) -> jet_driver_reach_name_text(ast_names, view, value.name)
-        .Const(value) -> jet_driver_reach_name_text(ast_names, view, value.name)
-        .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> ""
-    }
-}
-
-// The spellings of one lexed unit in source order (jet_driver_unit_spellings):
-// `table` holds each distinct word once, and spelling `n` is `keys[n]`
-// (`word * 4 + kind`, as in JetDriverUnitWords) at byte `starts[n]`.
-JetDriverSpellings: struct {
-    table: NameTable,
-    starts: [Int],
-    keys: [Int],
-}
-
-// What `tokens`, the lex of `source` into `tables`, spell outside comments.
-// A token whose bytes are all word bytes (sema_source_word_byte: an
-// identifier or a keyword) is one word, interned once per lexer name. A whole
-// number spells nothing, and a punctuation token (at most three bytes, none a
-// word byte) is skipped. A string spells what its interpolations hold: its
-// text, escapes and `\$` template payloads are data, not code. Any other
-// token's bytes (a character, a unit number) are read as maximal runs of
-// word bytes. A word that starts with a digit spells nothing.
-jet_driver_unit_spellings: fn(source: [U8], tokens: [Token], tables: TokenTables) -> JetDriverSpellings {
-    ^spellings: JetDriverSpellings{table: name_table(), starts: [Int]{}, keys: [Int]{}}
-    // Per lexer name id, its word in `spellings.table`, or -1 before.
-    ^local: [Int]{}
-    jet_driver_unit_spellings_tokens(source, tokens, tables, ^spellings, ^local)
-    spellings
-}
-
-jet_driver_unit_spellings_tokens: fn(source: [U8], tokens: [Token], tables: TokenTables, spellings: ^JetDriverSpellings, local: ^[Int]) {
+unit_spellings_tokens: fn(source: [U8], tokens: [lexer.Token], tables: lexer.TokenTables, spellings: ^shared4.Spellings, local: ^[Int]) {
     loop token in tokens {
         kind: token.kind
-        if kind == TOKEN_LINE_COMMENT || kind == TOKEN_BLOCK_COMMENT || kind == TOKEN_INT || kind == TOKEN_FLOAT {
+        if kind == lexer.TOKEN_LINE_COMMENT || kind == lexer.TOKEN_BLOCK_COMMENT || kind == lexer.TOKEN_INT || kind == lexer.TOKEN_FLOAT {
             skip
         }
-        if (kind == TOKEN_STRING || kind == TOKEN_RAW_STRING) && token.literal >= 0 {
+        if (kind == lexer.TOKEN_STRING || kind == lexer.TOKEN_RAW_STRING) && token.literal >= 0 {
             loop part in tables.literals[token.literal].string_parts {
-                if part.kind == STRING_PART_INTERPOLATION {
-                    jet_driver_unit_spellings_tokens(source, part.tokens, tables, ^spellings, ^local)
+                if part.kind == lexer.STRING_PART_INTERPOLATION {
+                    unit_spellings_tokens(source, part.tokens, tables, ^spellings, ^local)
                 }
             }
             skip
@@ -924,9 +628,9 @@ jet_driver_unit_spellings_tokens: fn(source: [U8], tokens: [Token], tables: Toke
         end: if token.span.end < source.len() { token.span.end } else { source.len() }
         if start >= end { skip }
         first: source[start]
-        if !sema_source_word_byte(first) {
-            if kind == TOKEN_STRING || kind == TOKEN_RAW_STRING || kind == TOKEN_CHAR || end - start > 3 {
-                jet_driver_spell_span(source, start, end, ^spellings)
+        if !shared3_mod.source_word_byte(first) {
+            if kind == lexer.TOKEN_STRING || kind == lexer.TOKEN_RAW_STRING || kind == lexer.TOKEN_CHAR || end - start > 3 {
+                spell_span(source, start, end, ^spellings)
             }
             skip
         }
@@ -934,35 +638,35 @@ jet_driver_unit_spellings_tokens: fn(source: [U8], tokens: [Token], tables: Toke
         ^whole: text > 0 && !(first >= (U8{48}) && first <= (U8{57}))
         ^cursor: start + 1
         loop whole && cursor < end {
-            if !sema_source_word_byte(source[cursor]) { whole = false }
+            if !shared3_mod.source_word_byte(source[cursor]) { whole = false }
             cursor += 1
         }
         if !whole {
-            jet_driver_spell_span(source, start, end, ^spellings)
+            spell_span(source, start, end, ^spellings)
             skip
         }
         loop local.len() <= text { local.push(-1) }
         if local[text] < 0 {
-            local[text] = (Int{name_intern_bytes(^spellings.table, source, start, end).id})
+            local[text] = (Int{names_mod.name_intern_bytes(^spellings.table, source, start, end).id})
         }
-        jet_driver_spell_push(source, start, end, local[text], ^spellings)
+        spell_push(source, start, end, local[text], ^spellings)
     }
 }
 
 // Each maximal run of word bytes in `source[start..<end]` that doesn't start
 // with a digit.
-jet_driver_spell_span: fn(source: [U8], start: Int, end: Int, spellings: ^JetDriverSpellings) {
+spell_span: fn(source: [U8], start: Int, end: Int, spellings: ^shared4.Spellings) {
     ^cursor: start
     loop cursor < end {
-        if !sema_source_word_byte(source[cursor]) {
+        if !shared3_mod.source_word_byte(source[cursor]) {
             cursor += 1
             skip
         }
         word_start: cursor
-        loop cursor < end && sema_source_word_byte(source[cursor]) { cursor += 1 }
+        loop cursor < end && shared3_mod.source_word_byte(source[cursor]) { cursor += 1 }
         if source[word_start] >= (U8{48}) && source[word_start] <= (U8{57}) { skip }
-        word: Int{name_intern_bytes(^spellings.table, source, word_start, cursor).id}
-        jet_driver_spell_push(source, word_start, cursor, word, ^spellings)
+        word: Int{names_mod.name_intern_bytes(^spellings.table, source, word_start, cursor).id}
+        spell_push(source, word_start, cursor, word, ^spellings)
     }
 }
 
@@ -971,7 +675,7 @@ jet_driver_spell_span: fn(source: [U8], start: Int, end: Int, spellings: ^JetDri
 // qualified marker's library part (`Builtin` in `#Builtin.Role`) is also a
 // path head spelled with its `#`, the word a deferred import's marker
 // spelling waits for (JetDriverReachEdge.marker).
-jet_driver_spell_push: fn(source: [U8], start: Int, end: Int, word: Int, spellings: ^JetDriverSpellings) {
+spell_push: fn(source: [U8], start: Int, end: Int, word: Int, spellings: ^shared4.Spellings) {
     ^kind: 0
     if start > 0 && source[start - 1] == (U8{46}) { kind = 1 }
     if end < source.len() && source[end] == (U8{46}) { kind += 2 }
@@ -980,7 +684,7 @@ jet_driver_spell_push: fn(source: [U8], start: Int, end: Int, word: Int, spellin
     if kind == 2 && start > 0 {
         prev: source[start - 1]
         if prev == (U8{35}) {
-            marker: Int{name_intern_bytes(^spellings.table, source, start - 1, end).id}
+            marker: Int{names_mod.name_intern_bytes(^spellings.table, source, start - 1, end).id}
             spellings.starts.push(start)
             spellings.keys.push(marker * 4 + kind)
         } else if prev == (U8{91}) || prev == (U8{44}) || prev == (U8{32}) || prev == (U8{33}) {
@@ -989,7 +693,7 @@ jet_driver_spell_push: fn(source: [U8], start: Int, end: Int, word: Int, spellin
                 before -= 1
             }
             if source[before] == (U8{35}) || source[before] == (U8{91}) || source[before] == (U8{44}) {
-                marker: Int{name_intern(^spellings.table, "#{name_text(spellings.table, Name{id: U32{word}})}").id}
+                marker: Int{names_mod.name_intern(^spellings.table, "#{names_mod.name_text(spellings.table, names_mod.Name{id: U32{word}})}").id}
                 spellings.starts.push(start)
                 spellings.keys.push(marker * 4 + kind)
             }
@@ -999,7 +703,7 @@ jet_driver_spell_push: fn(source: [U8], start: Int, end: Int, word: Int, spellin
 
 // The positions of `spans` by start, by insertion: spans come nearly in
 // source order.
-jet_driver_span_order: fn(spans: [Span]) -> [Int] {
+span_order: fn(spans: [foundation.Span]) -> [Int] {
     ^order: [Int]{}
     loop at in 0..<spans.len() {
         ^slot: order.len()
@@ -1013,6 +717,734 @@ jet_driver_span_order: fn(spans: [Span]) -> [Int] {
     order
 }
 
+// One lazy declaration of a reached module: its module (`unit`), position in
+// that module's program.items, the method it is (`member`, "" for a whole
+// item), name, whether its name leaves with it (`cascade`), and spellings
+// (as reach name ids). A method's `owner` is the reach item of its type (or
+// -1): it is reached only once its type is, and `wanted` marks one whose
+// name was reached first, which its type's `children` then reach. A `held`
+// one is the stub of a declaration its unit's parse held
+// (jet_driver_reach_hold). An implementation's row has its `lazy_impl` in
+// the reach's impls (-1 for any other).
+ReachItem: struct {
+    unit: Int,
+    item: Int,
+    member: String,
+    owner: Int,
+    children: [Int],
+    wanted: Bool,
+    name: Int,
+    cascade: Bool,
+    spells: [Int],
+    live: Bool,
+    held: Bool,
+    lazy_impl: Int,
+}
+
+// A lazy implementation of the load: its reach `item`, its row
+// (jet_driver_core_impl_reached), its trait as written
+// (`cipher.ForwardBlock`), and for an owned trait the names whose spelling
+// reaches the trait: its own, its codec method's, and its derive family's
+// (`Codable`).
+ReachImpl: struct {
+    item: Int,
+    row: CoreImplRow,
+    written: String,
+    triggers: [Int],
+    dotted_triggers: [Int],
+}
+
+// One loaded module whose source counts toward reach, at `loaded` in the
+// load's modules. An `open` module (user and generated source, the runtime
+// entry, a module the compiler demands) reaches every word it spells and
+// every declaration it has. `local` holds the names its reached code spells
+// bare, `dotted` those it spells after a `.`, `heads` those it spells as a
+// path head, each by name id: a module spells a few of the load's names, so
+// a set per module, not a flag for every name, which grew each module's
+// rows to the whole name table.
+ReachUnit: struct {
+    loaded: Int,
+    module_name: String,
+    open: Bool,
+    user_open: Bool,
+    local: [Int:Bool],
+    dotted: [Int:Bool],
+    heads: [Int:Bool],
+}
+
+// A private import a Core module defers until its alias is a reached head:
+// `alias`, or `marker`, the alias as a qualified marker's library part
+// spells it after its `#` (`#Builtin` for `builtin`; jet_driver_spell_push),
+// or `types`, the bare-exported types of a deferred Core module import whose
+// bare or enum-head spelling requires that module's type declarations.
+ReachEdge: struct {
+    unit: Int,
+    scoped: shared4.ScopedImport,
+    alias: Int,
+    marker: Int,
+    types: [Int],
+    followed: Bool,
+}
+
+// What a Core module's source demands of another Core module
+// (JetDriverCoreIdentifierDemand: a `.abs` receiver loads core.math, a
+// `core.time.X` path core.time) waits, as a private import does, until
+// reached code of the demanding module spells the `word` that made it,
+// after a `.` when `dotted`. Then `module_name` loads, joining the load's
+// bare modules when `bare` and reached whole when `open`.
+ReachDemand: struct {
+    unit: Int,
+    word: Int,
+    dotted: Bool,
+    module_name: String,
+    bare: Bool,
+    open: Bool,
+    followed: Bool,
+}
+
+reach_has: fn(flags: [Bool], id: Int) -> Bool { id < flags.len() && flags[id] }
+
+// Adds the implementation of `written` (a trait as written) for the type
+// `type_name` of `module_name`, whose imports are `imports`, as the reach's
+// next item, and returns its index in the reach's impls. A trait written
+// `alias.Trait` is declared by the module the alias imports; the module of
+// any other lazy trait is "", an owned one's.
+reach_impl: fn(ast_names: names_mod.NameTable, reach: ^shared4.Reach, module_name: String, type_name: String, written: String, imports: [foundation.ImportDecl]) -> Int {
+    ^trait_module: ""
+    ^trait_name: written
+    ^triggers: [Int]{}
+    ^dotted_triggers: [Int]{}
+    if foundation.owned_trait(written) == .Val(owned) {
+        triggers.push(shared4.reach_word(^reach, owned.name))
+        if owned.contract == .Codec(verb) { triggers.push(shared4.reach_word(^reach, verb)) }
+        if owned.name == "DSL" {
+            triggers.push(shared4.reach_word(^reach, "encode_hole"))
+            dotted_triggers.push(shared4.reach_word(^reach, "parse"))
+            dotted_triggers.push(shared4.reach_word(^reach, "grammar"))
+            dotted_triggers.push(shared4.reach_word(^reach, "scan_end"))
+            dotted_triggers.push(shared4.reach_word(^reach, "highlight"))
+            dotted_triggers.push(shared4.reach_word(^reach, "format"))
+            dotted_triggers.push(shared4.reach_word(^reach, "accepts"))
+            dotted_triggers.push(shared4.reach_word(^reach, "build"))
+        }
+        if owned.auto_derive_family == .Val(family) {
+            triggers.push(shared4.reach_word(^reach, family))
+        }
+        trait_module = owned.declared_in.move()
+    } else {
+        parts: written.partition(".")
+        trait_module = module_name.copy()
+        loop declaration in imports {
+            if names_mod.ast_name_text(ast_names, declaration.alias) == parts.head {
+                if shared4.core_import_module(ast_names, declaration) == .Val(imported) {
+                    trait_module = imported
+                }
+                break
+            }
+        }
+        trait_name = parts.tail.move()
+    }
+    reach.impls.push(ReachImpl{item: reach.items.len(), row: CoreImplRow{type_module: module_name.copy(), type_name: type_name.copy(), trait_module: trait_module.move(), trait_name: trait_name.move()}, written: written.copy(), triggers: triggers.move(), dotted_triggers: dotted_triggers.move()})
+    reach.impls.len() - 1
+}
+
+reach_bodies: fn(functions: [foundation.Func]) -> Int {
+    ^count: 0
+    loop function in functions {
+        if function.body.len() > 0 { count += 1 }
+    }
+    count
+}
+
+reach_mark: fn(reach: ^shared4.Reach, unit: Int, spell: Int) {
+    id: spell >> 2
+    kind: spell & 3
+    newly_dotted: kind & 1 == 1 && reach.units[unit].dotted.get(id) == None
+    if kind & 1 == 1 { reach.units[unit].dotted[id] = true }
+    if kind == 2 { reach.units[unit].heads[id] = true }
+    if reach.units[unit].open || kind & 1 == 1 {
+        already_global: reach_has(reach.global, id)
+        shared4.reach_global(^reach, id)
+        if already_global && newly_dotted && reach.units[unit].open && id < reach.by_name.len() {
+            loop at in 0..<reach.by_name[id].len() {
+                index: reach.by_name[id][at]
+                if reach.items[index].lazy_impl >= 0 { reach.stack.push(index) }
+            }
+        }
+    } else { reach_local(^reach, unit, id) }
+}
+
+// A bare spelling reaches the module's own declarations, and an
+// implementation of any module whose trait it names.
+reach_local: fn(reach: ^shared4.Reach, unit: Int, id: Int) {
+    if reach.units[unit].local.get(id) != None {
+        return
+    }
+    reach.units[unit].local[id] = true
+    reach_spelled(^reach, id)
+    if id >= reach.by_name.len() {
+        return
+    }
+    loop at in 0..<reach.by_name[id].len() {
+        index: reach.by_name[id][at]
+        if reach.items[index].unit == unit || reach.items[index].lazy_impl >= 0 {
+            reach.stack.push(index)
+        }
+    }
+}
+
+reach_spelled: fn(reach: ^shared4.Reach, id: Int) {
+    loop reach.spelled.len() <= id { reach.spelled.push(false) }
+    reach.spelled[id] = true
+}
+
+// Whether the lazy implementation `at` is reached: reached code spells one
+// of its triggers (or an open unit spells one of its dotted triggers), which
+// reaches its owned trait, and jet_driver_core_impl_reached holds.
+reach_impl_live: fn(reach: ^shared4.Reach, at: Int) -> Bool {
+    ^triggered: false
+    loop trigger in reach.impls[at].triggers {
+        if reach_has(reach.spelled, trigger) {
+            _: names_mod.name_intern(^reach.reached, reach.impls[at].row.trait_name)
+            triggered = true
+            break
+        }
+    }
+    if !triggered && reach.impls[at].dotted_triggers.len() > 0 {
+        loop trigger in reach.impls[at].dotted_triggers {
+            ^hit: false
+            loop u in 0..<reach.units.len() {
+                if reach.units[u].user_open && reach.units[u].dotted.get(trigger) != None {
+                    hit = true
+                    break
+                }
+            }
+            if hit {
+                _: names_mod.name_intern(^reach.reached, reach.impls[at].row.trait_name)
+                break
+            }
+        }
+    }
+    core_impl_reached(reach.impls[at].row, reach.reached)
+}
+
+// Marks reached every declaration on the stack and what it spells. A method
+// or an implementation whose type is not reached waits for it, and an
+// implementation of a module that isn't open waits for its trait.
+reach_drain: fn(reach: ^shared4.Reach) {
+    loop reach.stack.len() > 0 {
+        index: reach.stack.pop() ?? break
+        if reach.items[index].live { skip }
+        owner: reach.items[index].owner
+        if owner >= 0 && !reach.items[owner].live {
+            reach.items[index].wanted = true
+            skip
+        }
+        unit: reach.items[index].unit
+        impl_at: reach.items[index].lazy_impl
+        if impl_at >= 0 {
+            dsl_lazy: reach.impls[impl_at].row.trait_name == "DSL"
+            opened: if dsl_lazy { names_mod.name_find(reach.typed_head_opened, reach.units[unit].module_name) != None } else { reach.units[unit].open }
+            if !opened && !reach_impl_live(^reach, impl_at) { skip }
+        }
+        reach.items[index].live = true
+        loop at in 0..<reach.items[index].spells.len() {
+            reach_mark(^reach, unit, reach.items[index].spells[at])
+        }
+        loop at in 0..<reach.items[index].children.len() {
+            child: reach.items[index].children[at]
+            if reach.items[child].wanted { reach.stack.push(child) }
+        }
+    }
+}
+
+// What jet_driver_reach_parse_held did: how many held declarations took
+// their stubs' places (-1 when a parse failed: its diagnostics are in the
+// load's), how many ready parses it read, their bytes and the reads of the
+// interface it took, and the internal problem of a ready parse missing or
+// unreadable, or of a module's held declarations parsing as other than one
+// item each.
+ReachHeldParse: struct {
+    count: Int,
+    fragments: Int,
+    fragment_bytes: Int,
+    fragment_reads: Int,
+    problem: String?,
+}
+
+// `done`, stopped on the internal problem of the Core module `module_name`
+// whose held declaration `name` has a ready parse missing or unreadable.
+reach_held_missing: fn(done: ReachHeldParse, module_name: String, name: String) -> ReachHeldParse {
+    ^stopped: done
+    stopped.problem = Val("the Core interface holds no readable parse of the held declaration `{name}` of Core module `{module_name}`")
+    stopped
+}
+
+// A module source the load parses again: its blanked bytes, the Core row
+// whose hold the parse takes again (jet_driver_reach_hold), when its held
+// declarations should parse to their stubs as in the module's own parse,
+// and the module's place in the load's modules (`loaded`) with the
+// program.items positions its parse fills.
+ReachSource: struct {
+    bytes: [U8],
+    hold: shared4.ReachHoldRow?,
+    loaded: Int,
+    positions: [Int],
+}
+
+// A module source's parse, and how many tokens its lexer read; for a held
+// module's source, the module's place and positions it carried
+// (jet_driver_reach_parse_row).
+ReachParse: struct {
+    parsed: foundation.ParseResult,
+    tokens: Int,
+    loaded: Int{-1},
+    positions: [Int]{[Int]{}},
+}
+
+// The parses of the module sources `sources` (on several threads, moved
+// out of it), last first, so each pops in `sources` order: on the admitted
+// threads, each part of the sources (consecutive, even by bytes) on its own
+// thread. A parse reads nothing but its own source, so the parses are those
+// of parsing each in turn. Each source's bytes go once it has parsed.
+reach_parse_sources: fn(threads: threads_mod.CompilerThreads, sources: ^[ReachSource]) -> [ReachParse] Err! {
+    ^weights: [Int]{}
+    ^total: 0
+    ^largest: 0
+    loop source in sources {
+        weights.push(source.bytes.len())
+        total += source.bytes.len()
+        if source.bytes.len() > largest { largest = source.bytes.len() }
+    }
+    ^parses: [ReachParse]{}
+    workers: threads_mod.compiler_threads_admit(threads, sources.len(), total, shared4.PARSE_MIN_BYTES_PER_THREAD, largest * shared4.PARSE_SCRATCH_PER_BYTE, 0)
+    if workers <= 1 {
+        // One thread: each module's parse may split across the compiler
+        // threads. The sources parse last first, so the parses come out
+        // last first.
+        loop sources.len() > 0 {
+            source: sources.pop() ?? break
+            parses.push(reach_parse_row(source, threads)!)
+        }
+        return parses
+    }
+    // Consecutive parts of the sources, each moved out of `sources` and
+    // held last-first.
+    bounds: threads_mod.compiler_threads_partition(weights, workers)
+    ^parts: [[ReachSource]]{}
+    loop part in 0..<workers {
+        from: bounds[workers - 1 - part]
+        ^rows: [ReachSource]{}
+        loop sources.len() > from {
+            source: sources.pop() ?? break
+            rows.push(source)
+        }
+        rows.reverse()
+        parts.push(^^rows)
+    }
+    parsed: reach_parse_parts(^parts)!
+    loop part in parsed.move() {
+        loop done in part.move() { parses.push(done) }
+    }
+    parses.reverse()
+    parses
+}
+
+// The parse of the held module source `source`, carrying the module's place
+// and the positions it fills.
+reach_parse_row: fn(source: ^^ReachSource, threads: threads_mod.CompilerThreads) -> ReachParse Err! {
+    owned: source.move()
+    ^parse: shared4.reach_parse_source(owned.bytes, owned.hold, threads)!
+    parse.loaded = owned.loaded
+    parse.positions = owned.positions.move()
+    parse
+}
+
+// The parses of the sources `parts` (consecutive parts, held last-first),
+// in part order: each part's on its own compiler thread, the last part's
+// on this one. Each parse runs on its thread alone, so no spawned thread
+// spawns.
+reach_parse_parts: fn(parts: ^[[ReachSource]]) -> [[ReachParse]] Err! {
+    ^parsed: [[ReachParse]]{}
+    part: parts.pop() ?? return parsed
+    if parts.len() == 0 {
+        parsed.push(reach_parse_part(^^part)!)
+        return parsed
+    }
+    held_parse_threads: #Task(.Group) {
+        head: #Task reach_parse_part(^^part)!
+        rest: reach_parse_parts(^parts)!
+        parsed.push(threads_mod.compiler_threads_joined(head))
+        loop done in rest.move() { parsed.push(done) }
+    }
+    parsed
+}
+
+// One thread: the parses of the sources `sources`, in order, each
+// source's bytes gone once it has parsed.
+reach_parse_part: fn(sources: ^^[ReachSource]) -> [ReachParse] Err! {
+    parsed: [loop source in sources.move() { reach_parse_row(source, threads_mod.compiler_threads_single())! }]
+    parsed
+}
+
+// Takes the methods named in `names` out of `items[position]`, a struct or
+// enum.
+reach_cut: fn(ast_names: names_mod.NameTable, items: ^[foundation.Item], position: Int, names: [String]) {
+    if items[position] == .Struct(value) {
+        ^updated: value.copy()
+        methods: updated.methods.move()
+        updated.methods = [foundation.Func]{}
+        updated.methods = reach_kept_methods(ast_names, methods, names)
+        items[position] = foundation.Item.Struct{value: updated}
+    } else if items[position] == .Enum(value) {
+        ^updated: value.copy()
+        methods: updated.methods.move()
+        updated.methods = [foundation.Func]{}
+        updated.methods = reach_kept_methods(ast_names, methods, names)
+        items[position] = foundation.Item.Enum{value: updated}
+    }
+}
+
+reach_kept_methods: fn(ast_names: names_mod.NameTable, methods: ^^[foundation.Func], names: [String]) -> [foundation.Func] {
+    ^source: methods.move()
+    ^reversed: [foundation.Func]{}
+    loop source.len() > 0 {
+        method: source.pop() ?? break
+        if !names.contains(names_mod.ast_name_text(ast_names, method.name)) { reversed.push(method) }
+    }
+    ^kept: [foundation.Func]{}
+    loop reversed.len() > 0 {
+        method: reversed.pop() ?? break
+        kept.push(method)
+    }
+    kept
+}
+
+// Takes the lazy trait blocks (jet_driver_reach_lazy_block) whose traits
+// are written as in `traits` out of `items[position]`, a struct or enum.
+reach_cut_blocks: fn(ast_names: names_mod.NameTable, items: ^[foundation.Item], position: Int, traits: [String]) {
+    if items[position] == .Struct(value) {
+        ^updated: value.copy()
+        trait_impls: updated.trait_impls.move()
+        updated.trait_impls = [foundation.TraitImplBlock]{}
+        updated.trait_impls = reach_kept_blocks(ast_names, trait_impls, traits)
+        items[position] = foundation.Item.Struct{value: updated}
+    } else if items[position] == .Enum(value) {
+        ^updated: value.copy()
+        trait_impls: updated.trait_impls.move()
+        updated.trait_impls = [foundation.TraitImplBlock]{}
+        updated.trait_impls = reach_kept_blocks(ast_names, trait_impls, traits)
+        items[position] = foundation.Item.Enum{value: updated}
+    }
+}
+
+reach_kept_blocks: fn(ast_names: names_mod.NameTable, blocks: ^^[foundation.TraitImplBlock], traits: [String]) -> [foundation.TraitImplBlock] {
+    ^source: blocks.move()
+    ^reversed: [foundation.TraitImplBlock]{}
+    loop source.len() > 0 {
+        block: source.pop() ?? break
+        if !reach_lazy_block(ast_names, block) || !traits.contains(names_mod.ast_name_text(ast_names, block.trait_name)) {
+            reversed.push(block)
+        }
+    }
+    ^kept: [foundation.TraitImplBlock]{}
+    loop reversed.len() > 0 {
+        block: reversed.pop() ?? break
+        kept.push(block)
+    }
+    kept
+}
+
+// Marks reach item `index` dropped, and if its name is the one it declares,
+// that name dropped in its module (bare spellings) and everywhere
+// (spellings after a `.`).
+reach_gone: fn(reach: shared4.Reach, index: Int, gone: ^[Bool], global_gone: ^[Bool], local_gone: ^[[Bool]]) {
+    gone[index] = true
+    if !reach.items[index].cascade {
+        return
+    }
+    unit: reach.items[index].unit
+    name: reach.items[index].name
+    loop global_gone.len() <= name { global_gone.push(false) }
+    global_gone[name] = true
+    loop local_gone[unit].len() <= name { local_gone[unit].push(false) }
+    local_gone[unit][name] = true
+}
+
+shared4: module {
+// What one parsed unit's source spells (jet_driver_unit_words). `words`
+// holds each distinct word once. Each lazy declaration (jet_driver_reach_rows)
+// is one row: `items` holds its program.items position, `members` the name
+// of the method it is (or "" for a whole item), `owners` the row of the type
+// that owns the method (or -1), `names` the name that reaches it, and
+// `cascades` whether that name is the one it declares, so that leaving takes
+// the name with it. A trait implementation's row (an item's block, or a
+// top-level `impl`) has its trait as written in `traits` (the other rows
+// have "") and its type's name in `names`. `spells` holds one row of
+// spellings per lazy declaration, then a last row for the rest of the
+// source. A spelling is `word * 4 + kind`: bit 0 of the kind is set when a
+// `.` comes right before the word, bit 1 when one comes right after it.
+// `held` lists the declarations the unit's parse held
+// (jet_driver_reach_hold), by position.
+UnitWords: struct {
+    words: [String],
+    items: [Int],
+    members: [String],
+    owners: [Int],
+    names: [String],
+    cascades: [Bool],
+    traits: [String],
+    spells: [[Int]],
+    held: [ReachDeclaration],
+}
+
+// The words of a unit that spells nothing.
+unit_no_words: fn() -> UnitWords {
+    UnitWords{words: [String]{}, items: [Int]{}, members: [String]{}, owners: [Int]{}, names: [String]{}, cascades: [Bool]{}, traits: [String]{}, spells: [[Int]]{}, held: [ReachDeclaration]{}}
+}
+
+// A top-level function or constant of a lazy Core unit that reach names by
+// name (jet_driver_reach_name_rows): its program.items `position`, its
+// `name`, the byte where the name starts, its `span` (with the comments
+// before it) and whether it is a `constant`.
+ReachDeclaration: struct {
+    position: Int,
+    name: String,
+    name_start: Int,
+    span: foundation.Span,
+    constant: Bool,
+}
+
+// A lazy Core unit holds back the parse of each top-level declaration that
+// the load drops while the program never reaches it: a constant, and a
+// function other than a compiler route (jet_driver_core_route).
+// jet_driver_reach_hold finds them in the unit's tokens and leaves the stub
+// `name: fn() {}` in each one's place; the reach rows give the stub's
+// position the declaration's name, span and spellings, so reach sees what
+// the parsed declaration would show it. When the load is done, each held
+// declaration reached code names (every one, without reach) comes back,
+// from its ready parse in the Core interface or its text parsed alone, and
+// takes its stub's place (jet_driver_reach_parse_held), and the other stubs
+// leave with their rows (jet_driver_reach_strip). A function the Core
+// cutover drops leaves the tokens outright. A declaration is held only when
+// its own tokens decide its parse: it carries no marker, on its own line or
+// on a line of its own above it, no visibility word but a plain `priv` (which
+// its stub keeps), a function no type
+// parameters and no variant head and a `{ … }` body, and a constant a list,
+// number, string, character or negated value (never a module instance's
+// path); and a unit with a fence, an authored `;` or a top-level file rule
+// marker (`#NoPrelude`, `#HTML`, `#Target`, `#Policy`) holds nothing.
+
+// What jet_driver_reach_hold left out of a unit's tokens: the held
+// declarations (their positions still -1) and the spans of the dropped
+// functions.
+ReachHeld: struct {
+    declarations: [ReachDeclaration],
+    dropped: [foundation.Span],
+}
+
+// Holds the declarations of a lazy Core unit's `lexed` tokens (see above)
+// and drops each function `cutover_module` hands to the compiler's route
+// (a member of its export outside `owned_members`). `part_members` are a
+// private part's owned members, which are always reached, and `routes` the
+// unit's compiler routes.
+reach_hold: fn(lexed: ^lexer.Lexed, cutover_module: String, owned_members: [String], part_members: [String], routes: CoreRoutes) -> ReachHeld {
+    ^held: ReachHeld{declarations: [ReachDeclaration]{}, dropped: [foundation.Span]{}}
+    // A unit holds nothing under a file rule, which the parser reads only as
+    // a top-level marker (`#Target`, `#[HTML]`; Entry.jet
+    // parser_chunk_scan); the same name in a body (a `.Policy` variant)
+    // rules nothing, so a parse with the bodies blanked holds as one of the
+    // whole text does.
+    file_rules: entry.chunk_file_rules(lexed.tables)
+    // Each top-level statement's tokens: from the one after the terminator
+    // before it through its own terminator.
+    ^starts: [Int]{}
+    ^ends: [Int]{}
+    ^depth: 0
+    ^start: 0
+    // The previous code token's kind, a top-level `#` whose marker name is
+    // still ahead, and a top-level `#[ … ]` marker list open.
+    ^previous: -1
+    ^hash_ahead: false
+    ^marker_list: false
+    loop index in 0..<lexed.tokens.len() {
+        kind: lexed.tokens[index].kind
+        if kind == lexer.TOKEN_FENCE_OPEN || kind == lexer.TOKEN_FENCE_CLOSE { return held }
+        if reach_trivia(kind) { skip }
+        if kind == lexer.TOKEN_IDENT && (hash_ahead || (marker_list && depth == 1 && (previous == lexer.TOKEN_LBRACKET || previous == lexer.TOKEN_COMMA || previous == lexer.TOKEN_BANG))) && file_rules.contains(names_mod.name_index(lexed.tokens[index].decoded)) {
+            return held
+        }
+        if {
+            hash_ahead -> {
+                if kind == lexer.TOKEN_LBRACKET { marker_list = true }
+                if kind != lexer.TOKEN_BANG && kind != lexer.TOKEN_SEMI { hash_ahead = false }
+            }
+            kind == lexer.TOKEN_HASH && depth == 0 -> hash_ahead = true
+        }
+        if kind == lexer.TOKEN_LPAREN || kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_LBRACE { depth += 1 }
+        if kind == lexer.TOKEN_RPAREN || kind == lexer.TOKEN_RBRACKET || kind == lexer.TOKEN_RBRACE {
+            depth -= 1
+            if depth == 0 { marker_list = false }
+        }
+        if depth < 0 { return held }
+        if kind == lexer.TOKEN_SEMI {
+            if lexed.tokens[index].span.start < lexed.tokens[index].span.end { return held }
+            if depth == 0 {
+                starts.push(start)
+                ends.push(index + 1)
+                start = index + 1
+            }
+        }
+        previous = kind
+        if kind == lexer.TOKEN_EOF {
+            if index > start {
+                starts.push(start)
+                ends.push(index)
+            }
+            break
+        }
+    }
+    if depth != 0 { return held }
+    ^out: [lexer.Token]{}
+    ^cursor: 0
+    // Whether the last statement with code was a marker line (`#Runtime(…)`
+    // ahead of the declaration it marks, a line of its own,
+    // jet_driver_reach_marker_line). A declaration whose marker shares its
+    // line (`#ContextKey logger: …`) marks nothing below it, so the item
+    // after it is held or not as its own tokens decide, and parses alone
+    // as the whole unit's parse holds it.
+    ^marked: false
+    loop at in 0..<starts.len() {
+        from: starts[at]
+        to: ends[at]
+        ^code: from
+        loop code < to && reach_trivia(lexed.tokens[code].kind) { code += 1 }
+        follows_marker: marked
+        if code < to && lexed.tokens[code].kind != lexer.TOKEN_SEMI {
+            marked = reach_marker_line(lexed, code, to)
+        }
+        // A plain `priv` stays on the stub, so the stub is as private as the
+        // declaration that takes its place.
+        private: code + 1 < to && lexed.tokens[code].kind == lexer.TOKEN_KW_PRIV && lexed.tokens[code + 1].kind == lexer.TOKEN_IDENT
+        if private { code += 1 }
+        if follows_marker || code + 3 >= to || lexed.tokens[code].kind != lexer.TOKEN_IDENT || lexed.tokens[code + 1].kind != lexer.TOKEN_COLON {
+            skip
+        }
+        ^last: to - 1
+        loop last > code && (lexed.tokens[last].kind == lexer.TOKEN_SEMI || reach_trivia(lexed.tokens[last].kind)) {
+            last -= 1
+        }
+        name: lexer.token_name_text(lexed.tables, lexed.tokens[code].decoded)
+        value: lexed.tokens[code + 2].kind
+        function: value == lexer.TOKEN_KW_FN && lexed.tokens[code + 3].kind == lexer.TOKEN_LPAREN && lexed.tokens[last].kind == lexer.TOKEN_RBRACE && !reach_variant_head(lexed, code + 4)
+        constant: !function && reach_constant_value(value) && !reach_pascal(name)
+        dropped: function && core_modules.core_module_has_member(cutover_module, name) && !owned_members.contains(name)
+        holds: if {
+            dropped || part_members.contains(name) -> false
+            function -> !core_route(routes, name)
+            constant -> !core_route(routes, name)
+            else -> false
+        }
+        if !dropped && !holds { skip }
+        span: foundation.Span{start: lexed.tokens[from].span.start, end: lexed.tokens[last].span.end}
+        loop index in cursor..<from { out.push(lexed.tokens[index]) }
+        cursor = to
+        if dropped {
+            held.dropped.push(span)
+            skip
+        }
+        colon: lexed.tokens[code + 1].span.end
+        head: foundation.Span{start: colon, end: colon}
+        if private { out.push(lexed.tokens[code - 1]) }
+        out.push(lexed.tokens[code])
+        out.push(lexed.tokens[code + 1])
+        out.push(lexer.token_synthetic(lexer.TOKEN_KW_FN, head))
+        out.push(lexer.token_synthetic(lexer.TOKEN_LPAREN, head))
+        out.push(lexer.token_synthetic(lexer.TOKEN_RPAREN, head))
+        out.push(lexer.token_synthetic(lexer.TOKEN_LBRACE, head))
+        out.push(lexer.token_synthetic(lexer.TOKEN_RBRACE, foundation.Span{start: span.end, end: span.end}))
+        loop index in (last + 1)..<to { out.push(lexed.tokens[index]) }
+        held.declarations.push(ReachDeclaration{position: -1, name: name, name_start: lexed.tokens[code].span.start, span: span, constant: constant})
+    }
+    if cursor == 0 { return held }
+    loop index in cursor..<lexed.tokens.len() { out.push(lexed.tokens[index]) }
+    lexed.tokens = out.move()
+    held
+}
+
+// Reach runs before the load interns parser-minted spellings. The lead
+// reads lexed names from the compilation table; a stream worker has only
+// the fixed prefix in parsed.names and its unit's swept suffix here.
+ReachNameView: struct {
+    local_by_global: [U32:String]{[U32:String]{}},
+    late_base: Int{0},
+    late_names: [String]{[String]{}},
+}
+
+// What the compiler calls in one Core module without the program spelling it.
+// `names` holds its CORE_CALLS members (only the `__` ones in a routed
+// module, whose public members are called by their spelling): the compiler
+// may call a registry member by a name the program never spells
+// (`web.form(Model, …)` runs `core.web.forms.typed`). It holds too the source
+// targets a row names in place of its member and its
+// JET_DRIVER_SOURCE_ROUTES; jet_driver_core_route adds, in a module that isn't
+// routed, every `__` name. A builder intrinsic or a BUILTIN_METHOD_ROWS
+// CoreSource helper needs no route: the role marker it carries keeps it
+// (jet_driver_reach_lazy_func). The role marker of an F32-width source or a
+// precise family member leaves it lazy (jet_driver_core_f32_member,
+// jet_driver_core_family_owner).
+CoreRoutes: struct {
+    module_name: String,
+    routed: Bool,
+    names: names_mod.NameTable,
+}
+
+core_routes: fn(module_name: String) -> CoreRoutes {
+    ^routes: CoreRoutes{module_name: module_name.copy(), routed: ROUTED_MODULES.contains(module_name), names: names_mod.name_table_sized(8)}
+    // A user unit has no routes.
+    if module_name == "" { return routes }
+    prefix: "{module_name}."
+    loop route in SOURCE_ROUTES {
+        if !route.starts_with(prefix) { skip }
+        member: route.slice(prefix.len(), route.len())
+        if member != "" && !member.contains(".") { ^_: names_mod.name_intern(^routes.names, member) }
+    }
+    routes
+}
+
+reach_item_name: fn(ast_names: names_mod.NameTable, item: foundation.Item, view: ReachNameView{ReachNameView{}}) -> String {
+    if item == {
+        .Func(value) -> reach_name_text(ast_names, view, value.name)
+        .Const(value) -> reach_name_text(ast_names, view, value.name)
+        .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> ""
+    }
+}
+
+// The spellings of one lexed unit in source order (jet_driver_unit_spellings):
+// `table` holds each distinct word once, and spelling `n` is `keys[n]`
+// (`word * 4 + kind`, as in JetDriverUnitWords) at byte `starts[n]`.
+Spellings: struct {
+    table: names_mod.NameTable,
+    starts: [Int],
+    keys: [Int],
+}
+
+// What `tokens`, the lex of `source` into `tables`, spell outside comments.
+// A token whose bytes are all word bytes (sema_source_word_byte: an
+// identifier or a keyword) is one word, interned once per lexer name. A whole
+// number spells nothing, and a punctuation token (at most three bytes, none a
+// word byte) is skipped. A string spells what its interpolations hold: its
+// text, escapes and `\$` template payloads are data, not code. Any other
+// token's bytes (a character, a unit number) are read as maximal runs of
+// word bytes. A word that starts with a digit spells nothing.
+unit_spellings: fn(source: [U8], tokens: [lexer.Token], tables: lexer.TokenTables) -> Spellings {
+    ^spellings: Spellings{table: names_mod.name_table(), starts: [Int]{}, keys: [Int]{}}
+    // Per lexer name id, its word in `spellings.table`, or -1 before.
+    ^local: [Int]{}
+    unit_spellings_tokens(source, tokens, tables, ^spellings, ^local)
+    spellings
+}
+
 // A unit's `spellings` (jet_driver_unit_spellings) by declaration. With
 // `lazy`, each lazy declaration of `items` (jet_driver_reach_rows, the
 // `held` ones included) gets its own row, and a spelling belongs to the
@@ -1021,11 +1453,11 @@ jet_driver_span_order: fn(spans: [Span]) -> [Int] {
 // every spelling in the rest row, so all of it is reached. A spelling inside
 // one of the `quiet` spans (the unit's imports, and the declarations its
 // program leaves out) counts for nothing.
-jet_driver_unit_words: fn(ast_names: NameTable, tables: ASTTables, input: ^^JetDriverSpellings, items: [Item], held: [JetDriverReachDeclaration], quiet: [Span], lazy: Bool, part_members: [String], routes: JetDriverCoreRoutes, view: JetDriverReachNameView{JetDriverReachNameView{}}) -> JetDriverUnitWords {
+unit_words2: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, input: ^^Spellings, items: [foundation.Item], held: [ReachDeclaration], quiet: [foundation.Span], lazy: Bool, part_members: [String], routes: CoreRoutes, view: ReachNameView{ReachNameView{}}) -> UnitWords {
     spellings: input.move()
-    ^rows: if lazy { jet_driver_reach_rows(ast_names, tables, items, held, part_members, routes, view) } else { jet_driver_reach_no_rows() }
-    ^order: jet_driver_span_order(rows.spans)
-    hush: jet_driver_span_order(quiet)
+    ^rows: if lazy { reach_rows(ast_names, tables, items, held, part_members, routes, view) } else { reach_no_rows() }
+    ^order: span_order(rows.spans)
+    hush: span_order(quiet)
     // `open[0..<depth]` holds the rows around the current byte, outermost
     // first.
     ^open: [Int]{}
@@ -1041,7 +1473,7 @@ jet_driver_unit_words: fn(ast_names: NameTable, tables: ASTTables, input: ^^JetD
         depth += 1
     }
     if crossed {
-        rows = jet_driver_reach_no_rows()
+        rows = reach_no_rows()
         order = [Int]{}
     }
     // A row's spelling is kept once in a run of it: `seen` stamps a key with
@@ -1089,92 +1521,7 @@ jet_driver_unit_words: fn(ast_names: NameTable, tables: ASTTables, input: ^^JetD
         }
     }
     spells.push(^^rest)
-    JetDriverUnitWords{words: spellings.table.texts.move(), items: rows.items.move(), members: rows.members.move(), owners: rows.owners.move(), names: rows.names.move(), cascades: rows.cascades.move(), traits: rows.traits.move(), spells: spells.move(), held: held.copy()}
-}
-
-// One lazy declaration of a reached module: its module (`unit`), position in
-// that module's program.items, the method it is (`member`, "" for a whole
-// item), name, whether its name leaves with it (`cascade`), and spellings
-// (as reach name ids). A method's `owner` is the reach item of its type (or
-// -1): it is reached only once its type is, and `wanted` marks one whose
-// name was reached first, which its type's `children` then reach. A `held`
-// one is the stub of a declaration its unit's parse held
-// (jet_driver_reach_hold). An implementation's row has its `lazy_impl` in
-// the reach's impls (-1 for any other).
-JetDriverReachItem: struct {
-    unit: Int,
-    item: Int,
-    member: String,
-    owner: Int,
-    children: [Int],
-    wanted: Bool,
-    name: Int,
-    cascade: Bool,
-    spells: [Int],
-    live: Bool,
-    held: Bool,
-    lazy_impl: Int,
-}
-
-// A lazy implementation of the load: its reach `item`, its row
-// (jet_driver_core_impl_reached), its trait as written
-// (`cipher.ForwardBlock`), and for an owned trait the names whose spelling
-// reaches the trait: its own, its codec method's, and its derive family's
-// (`Codable`).
-JetDriverReachImpl: struct {
-    item: Int,
-    row: JetDriverCoreImplRow,
-    written: String,
-    triggers: [Int],
-    dotted_triggers: [Int],
-}
-
-// One loaded module whose source counts toward reach, at `loaded` in the
-// load's modules. An `open` module (user and generated source, the runtime
-// entry, a module the compiler demands) reaches every word it spells and
-// every declaration it has. `local` holds the names its reached code spells
-// bare, `dotted` those it spells after a `.`, `heads` those it spells as a
-// path head, each by name id: a module spells a few of the load's names, so
-// a set per module, not a flag for every name, which grew each module's
-// rows to the whole name table.
-JetDriverReachUnit: struct {
-    loaded: Int,
-    module_name: String,
-    open: Bool,
-    user_open: Bool,
-    local: [Int:Bool],
-    dotted: [Int:Bool],
-    heads: [Int:Bool],
-}
-
-// A private import a Core module defers until its alias is a reached head:
-// `alias`, or `marker`, the alias as a qualified marker's library part
-// spells it after its `#` (`#Builtin` for `builtin`; jet_driver_spell_push),
-// or `types`, the bare-exported types of a deferred Core module import whose
-// bare or enum-head spelling requires that module's type declarations.
-JetDriverReachEdge: struct {
-    unit: Int,
-    scoped: JetDriverScopedImport,
-    alias: Int,
-    marker: Int,
-    types: [Int],
-    followed: Bool,
-}
-
-// What a Core module's source demands of another Core module
-// (JetDriverCoreIdentifierDemand: a `.abs` receiver loads core.math, a
-// `core.time.X` path core.time) waits, as a private import does, until
-// reached code of the demanding module spells the `word` that made it,
-// after a `.` when `dotted`. Then `module_name` loads, joining the load's
-// bare modules when `bare` and reached whole when `open`.
-JetDriverReachDemand: struct {
-    unit: Int,
-    word: Int,
-    dotted: Bool,
-    module_name: String,
-    bare: Bool,
-    open: Bool,
-    followed: Bool,
+    UnitWords{words: spellings.table.texts.move(), items: rows.items.move(), members: rows.members.move(), owners: rows.owners.move(), names: rows.names.move(), cascades: rows.cascades.move(), traits: rows.traits.move(), spells: spells.move(), held: held.copy()}
 }
 
 // The load's reach: one name table for every spelling, the names reached
@@ -1182,34 +1529,32 @@ JetDriverReachDemand: struct {
 // name. `spelled` holds every name reached code spells, `impls` the lazy
 // implementations, and `reached` the reach in the keys of
 // jet_driver_core_impl_reached.
-JetDriverReach: struct {
+Reach: struct {
     enabled: Bool,
-    names: NameTable,
+    names: names_mod.NameTable,
     global: [Bool],
     spelled: [Bool],
-    units: [JetDriverReachUnit],
-    items: [JetDriverReachItem],
+    units: [ReachUnit],
+    items: [ReachItem],
     by_name: [[Int]],
-    impls: [JetDriverReachImpl],
-    reached: NameTable,
-    edges: [JetDriverReachEdge],
-    demands: [JetDriverReachDemand],
+    impls: [ReachImpl],
+    reached: names_mod.NameTable,
+    edges: [ReachEdge],
+    demands: [ReachDemand],
     open_names: [String],
-    typed_head_opened: NameTable,
+    typed_head_opened: names_mod.NameTable,
     stack: [Int],
 }
 
-jet_driver_reach: fn(enabled: Bool) -> JetDriverReach {
-    JetDriverReach{enabled: enabled, names: name_table(), global: [Bool]{}, spelled: [Bool]{}, units: [JetDriverReachUnit]{}, items: [JetDriverReachItem]{}, by_name: [[Int]]{}, impls: [JetDriverReachImpl]{}, reached: name_table_sized(64), edges: [JetDriverReachEdge]{}, demands: [JetDriverReachDemand]{}, open_names: [String]{}, typed_head_opened: name_table_sized(16), stack: [Int]{}}
+reach2: fn(enabled: Bool) -> Reach {
+    Reach{enabled: enabled, names: names_mod.name_table(), global: [Bool]{}, spelled: [Bool]{}, units: [ReachUnit]{}, items: [ReachItem]{}, by_name: [[Int]]{}, impls: [ReachImpl]{}, reached: names_mod.name_table_sized(64), edges: [ReachEdge]{}, demands: [ReachDemand]{}, open_names: [String]{}, typed_head_opened: names_mod.name_table_sized(16), stack: [Int]{}}
 }
-
-jet_driver_reach_has: fn(flags: [Bool], id: Int) -> Bool { id < flags.len() && flags[id] }
 
 // Whether a Core module defers `scoped`: a private, unscoped, aliased import
 // of a Core module or a private part that the catalog holds, whose alias no
 // member list of the module selects from.
-jet_driver_reach_deferrable: fn(ast_names: NameTable, scoped: JetDriverScopedImport, scoped_imports: [JetDriverScopedImport], core_sources: [JetDriverCoreSource]) -> Bool {
-    if scoped.scope != "" || scoped.declaration.is_pub || scoped.declaration.is_package_pub || scoped.declaration.alias == name_empty() {
+reach_deferrable: fn(ast_names: names_mod.NameTable, scoped: ScopedImport, scoped_imports: [ScopedImport], core_sources: [CoreSource]) -> Bool {
+    if scoped.scope != "" || scoped.declaration.is_pub || scoped.declaration.is_package_pub || scoped.declaration.alias == names_mod.name_empty() {
         return false
     }
     if scoped.declaration.kind == .Module(name, _) {
@@ -1218,8 +1563,8 @@ jet_driver_reach_deferrable: fn(ast_names: NameTable, scoped: JetDriverScopedImp
                 return false
             }
         }
-        core_name: jet_driver_core_import_module(ast_names, scoped.declaration)
-        import_name: ast_name_text(ast_names, name)
+        core_name: core_import_module(ast_names, scoped.declaration)
+        import_name: names_mod.ast_name_text(ast_names, name)
         loop row in core_sources {
             if core_name == .Val(module_name) {
                 if row.owner == "" && row.module_name == module_name { return true }
@@ -1234,10 +1579,10 @@ jet_driver_reach_deferrable: fn(ast_names: NameTable, scoped: JetDriverScopedImp
 // The module's declarations count as reached for implementations
 // (jet_driver_core_impl_reached), and each waiting implementation of a trait
 // it declares tries again.
-jet_driver_reach_admit: fn(ast_names: NameTable, reach: ^JetDriverReach, loaded: Int, module_name: String, words: JetDriverUnitWords, imports: [ImportDecl], open: Bool) -> Int {
+reach_admit: fn(ast_names: names_mod.NameTable, reach: ^Reach, loaded: Int, module_name: String, words: UnitWords, imports: [foundation.ImportDecl], open: Bool) -> Int {
     unit: reach.units.len()
-    reach.units.push(JetDriverReachUnit{loaded: loaded, module_name: module_name.copy(), open: open || reach.open_names.contains(module_name), user_open: open, local: [Int:Bool]{}, dotted: [Int:Bool]{}, heads: [Int:Bool]{}})
-    _: name_intern(^reach.reached, module_name)
+    reach.units.push(ReachUnit{loaded: loaded, module_name: module_name.copy(), open: open || reach.open_names.contains(module_name), user_open: open, local: [Int:Bool]{}, dotted: [Int:Bool]{}, heads: [Int:Bool]{}})
+    _: names_mod.name_intern(^reach.reached, module_name)
     loop at in 0..<reach.impls.len() {
         index: reach.impls[at].item
         if !reach.items[index].live && reach.impls[at].row.trait_module == module_name {
@@ -1245,12 +1590,12 @@ jet_driver_reach_admit: fn(ast_names: NameTable, reach: ^JetDriverReach, loaded:
         }
     }
     ^ids: [Int]{}
-    loop word in words.words { ids.push(Int{name_intern(^reach.names, word).id}) }
+    loop word in words.words { ids.push(Int{names_mod.name_intern(^reach.names, word).id}) }
     loop declaration in imports {
         if declaration.kind == .Unqualified(_, _, selected, _, _) {
             loop selected_item in selected {
-                selected_name: Int{name_intern(^reach.names, ast_name_text(ast_names, selected_item.original)).id}
-                jet_driver_reach_global(^reach, selected_name)
+                selected_name: Int{names_mod.name_intern(^reach.names, names_mod.ast_name_text(ast_names, selected_item.original)).id}
+                reach_global(^reach, selected_name)
             }
         }
     }
@@ -1261,14 +1606,14 @@ jet_driver_reach_admit: fn(ast_names: NameTable, reach: ^JetDriverReach, loaded:
     }
     base: reach.items.len()
     loop (row, position) in words.items {
-        name: Int{name_intern(^reach.names, words.names[row]).id}
+        name: Int{names_mod.name_intern(^reach.names, words.names[row]).id}
         ^spells: [Int]{}
         loop spell in words.spells[row] { spells.push(ids[spell >> 2] * 4 + (spell & 3)) }
         index: reach.items.len()
         owner: if words.owners[row] >= 0 { base + words.owners[row] } else { -1 }
-        lazy_impl: if words.traits[row] == "" { -1 } else { jet_driver_reach_impl(ast_names, ^reach, module_name, words.names[row], words.traits[row], imports) }
+        lazy_impl: if words.traits[row] == "" { -1 } else { reach_impl(ast_names, ^reach, module_name, words.names[row], words.traits[row], imports) }
         // copy: the unit's words stay whole for its other rows.
-        reach.items.push(JetDriverReachItem{unit: unit, item: position, member: words.members[row].copy(), owner: owner, children: [Int]{}, wanted: false, name: name, cascade: words.cascades[row], spells: spells.move(), live: false, held: jet_driver_reach_has(held, position), lazy_impl: lazy_impl})
+        reach.items.push(ReachItem{unit: unit, item: position, member: words.members[row].copy(), owner: owner, children: [Int]{}, wanted: false, name: name, cascade: words.cascades[row], spells: spells.move(), live: false, held: reach_has(held, position), lazy_impl: lazy_impl})
         if owner >= 0 { reach.items[owner].children.push(index) }
         if lazy_impl >= 0 {
             // Reached code may already spell its trait; the drain decides.
@@ -1287,70 +1632,26 @@ jet_driver_reach_admit: fn(ast_names: NameTable, reach: ^JetDriverReach, loaded:
         }
         loop reach.by_name.len() <= name { reach.by_name.push([Int]{}) }
         reach.by_name[name].push(index)
-        if reach.units[unit].open || jet_driver_reach_has(reach.global, name) {
+        if reach.units[unit].open || reach_has(reach.global, name) {
             reach.stack.push(index)
         }
     }
     if words.spells.len() > 0 {
         last: words.spells.len() - 1
         loop spell in words.spells[last] {
-            jet_driver_reach_mark(^reach, unit, ids[spell >> 2] * 4 + (spell & 3))
+            reach_mark(^reach, unit, ids[spell >> 2] * 4 + (spell & 3))
         }
     }
-    jet_driver_reach_drain(^reach)
+    reach_drain(^reach)
     unit
-}
-
-// Adds the implementation of `written` (a trait as written) for the type
-// `type_name` of `module_name`, whose imports are `imports`, as the reach's
-// next item, and returns its index in the reach's impls. A trait written
-// `alias.Trait` is declared by the module the alias imports; the module of
-// any other lazy trait is "", an owned one's.
-jet_driver_reach_impl: fn(ast_names: NameTable, reach: ^JetDriverReach, module_name: String, type_name: String, written: String, imports: [ImportDecl]) -> Int {
-    ^trait_module: ""
-    ^trait_name: written
-    ^triggers: [Int]{}
-    ^dotted_triggers: [Int]{}
-    if owned_trait(written) == .Val(owned) {
-        triggers.push(jet_driver_reach_word(^reach, owned.name))
-        if owned.contract == .Codec(verb) { triggers.push(jet_driver_reach_word(^reach, verb)) }
-        if owned.name == "DSL" {
-            triggers.push(jet_driver_reach_word(^reach, "encode_hole"))
-            dotted_triggers.push(jet_driver_reach_word(^reach, "parse"))
-            dotted_triggers.push(jet_driver_reach_word(^reach, "grammar"))
-            dotted_triggers.push(jet_driver_reach_word(^reach, "scan_end"))
-            dotted_triggers.push(jet_driver_reach_word(^reach, "highlight"))
-            dotted_triggers.push(jet_driver_reach_word(^reach, "format"))
-            dotted_triggers.push(jet_driver_reach_word(^reach, "accepts"))
-            dotted_triggers.push(jet_driver_reach_word(^reach, "build"))
-        }
-        if owned.auto_derive_family == .Val(family) {
-            triggers.push(jet_driver_reach_word(^reach, family))
-        }
-        trait_module = owned.declared_in.move()
-    } else {
-        parts: written.partition(".")
-        trait_module = module_name.copy()
-        loop declaration in imports {
-            if ast_name_text(ast_names, declaration.alias) == parts.head {
-                if jet_driver_core_import_module(ast_names, declaration) == .Val(imported) {
-                    trait_module = imported
-                }
-                break
-            }
-        }
-        trait_name = parts.tail.move()
-    }
-    reach.impls.push(JetDriverReachImpl{item: reach.items.len(), row: JetDriverCoreImplRow{type_module: module_name.copy(), type_name: type_name.copy(), trait_module: trait_module.move(), trait_name: trait_name.move()}, written: written.copy(), triggers: triggers.move(), dotted_triggers: dotted_triggers.move()})
-    reach.impls.len() - 1
 }
 
 // The compiler demands `module_name` (an interpolation selector's formatter,
 // a checked `Regex{…}` literal's engine): all of it is reached, now and when
 // it loads. A routed module's routes already hold what the compiler calls in
 // it (a CoreSource method's helper), so it stays reached by use.
-jet_driver_reach_open: fn(reach: ^JetDriverReach, module_name: String) {
-    if !reach.enabled || reach.open_names.contains(module_name) || JET_DRIVER_ROUTED_MODULES.contains(module_name) {
+reach_open: fn(reach: ^Reach, module_name: String) {
+    if !reach.enabled || reach.open_names.contains(module_name) || ROUTED_MODULES.contains(module_name) {
         return
     }
     reach.open_names.push(module_name.copy())
@@ -1361,18 +1662,18 @@ jet_driver_reach_open: fn(reach: ^JetDriverReach, module_name: String) {
             if reach.items[index].unit == unit { reach.stack.push(index) }
         }
     }
-    jet_driver_reach_drain(^reach)
+    reach_drain(^reach)
 }
 
 // Opens `module_name` for a boundary typed-head literal (`Path{…}`), which
 // activates its lazy `DSL` impl even when an earlier source-module open
 // left that impl deferred.
-jet_driver_reach_open_typed_head: fn(reach: ^JetDriverReach, module_name: String) {
+reach_open_typed_head: fn(reach: ^Reach, module_name: String) {
     if !reach.enabled {
         return
     }
-    _: name_intern(^reach.typed_head_opened, module_name)
-    jet_driver_reach_open(^reach, module_name)
+    _: names_mod.name_intern(^reach.typed_head_opened, module_name)
+    reach_open(^reach, module_name)
     loop unit in 0..<reach.units.len() {
         if reach.units[unit].module_name != module_name { skip }
         loop index in 0..<reach.items.len() {
@@ -1381,36 +1682,36 @@ jet_driver_reach_open_typed_head: fn(reach: ^JetDriverReach, module_name: String
             }
         }
     }
-    jet_driver_reach_drain(^reach)
+    reach_drain(^reach)
 }
 
 // Defers `scoped`, an import of the module at `unit`.
-jet_driver_reach_defer: fn(ast_names: NameTable, reach: ^JetDriverReach, unit: Int, scoped: JetDriverScopedImport) {
-    alias_text: ast_name_text(ast_names, scoped.declaration.alias)
-    alias: Int{name_intern(^reach.names, alias_text).id}
-    marker: Int{name_intern(^reach.names, "#{sema_casing_marker_qualifier(alias_text)}").id}
+reach_defer: fn(ast_names: names_mod.NameTable, reach: ^Reach, unit: Int, scoped: ScopedImport) {
+    alias_text: names_mod.ast_name_text(ast_names, scoped.declaration.alias)
+    alias: Int{names_mod.name_intern(^reach.names, alias_text).id}
+    marker: Int{names_mod.name_intern(^reach.names, "#{casing.sema_casing_marker_qualifier(alias_text)}").id}
     ^types: [Int]{}
-    if jet_driver_core_import_module(ast_names, scoped.declaration) == .Val(module_name) {
-        if core_module_export(module_name) == .Val(exported) {
+    if core_import_module(ast_names, scoped.declaration) == .Val(module_name) {
+        if core_modules.core_module_export(module_name) == .Val(exported) {
             loop type_name in exported.type_exports {
-                types.push(Int{name_intern(^reach.names, type_name).id})
+                types.push(Int{names_mod.name_intern(^reach.names, type_name).id})
             }
         }
     }
-    reach.edges.push(JetDriverReachEdge{unit: unit, scoped: scoped.copy(), alias: alias, marker: marker, types: types, followed: false})
+    reach.edges.push(ReachEdge{unit: unit, scoped: scoped.copy(), alias: alias, marker: marker, types: types, followed: false})
 }
 
 // Whether reached code of the deferring module now spells the edge's alias as
 // a path head, as a marker's library part, or spells one of the deferred Core
 // module's bare-exported types.
-jet_driver_reach_wants: fn(reach: JetDriverReach, edge: Int) -> Bool {
+reach_wants: fn(reach: Reach, edge: Int) -> Bool {
     if reach.edges[edge].followed { return false }
     unit: reach.edges[edge].unit
     if reach.units[unit].heads.get(reach.edges[edge].alias) != None || reach.units[unit].heads.get(reach.edges[edge].marker) != None {
         return true
     }
     loop type_id in reach.edges[edge].types {
-        if reach.units[unit].local.get(type_id) != None || reach.units[unit].heads.get(type_id) != None || (reach.units[unit].open && jet_driver_reach_has(reach.global, type_id)) {
+        if reach.units[unit].local.get(type_id) != None || reach.units[unit].heads.get(type_id) != None || (reach.units[unit].open && reach_has(reach.global, type_id)) {
             return true
         }
     }
@@ -1422,85 +1723,85 @@ jet_driver_reach_wants: fn(reach: JetDriverReach, edge: Int) -> Bool {
 // each qualified path `path_words[n]` names, whose module is
 // `path_modules[n]`. An interpolation selector and a unit conversion load
 // their module with the demanding one (Loader.jet).
-jet_driver_reach_core_demands: fn(reach: ^JetDriverReach, unit: Int, demand: JetDriverCoreIdentifierDemand, path_words: [String], path_modules: [String]) {
+reach_core_demands: fn(reach: ^Reach, unit: Int, demand: CoreIdentifierDemand, path_words: [String], path_modules: [String]) {
     if demand.math_receiver {
-        reach.demands.push(JetDriverReachDemand{unit: unit, word: jet_driver_reach_word(^reach, "abs"), dotted: true, module_name: "core.math", bare: true, open: false, followed: false})
-        reach.demands.push(JetDriverReachDemand{unit: unit, word: jet_driver_reach_word(^reach, "pow"), dotted: true, module_name: "core.math", bare: true, open: false, followed: false})
+        reach.demands.push(ReachDemand{unit: unit, word: reach_word(^reach, "abs"), dotted: true, module_name: "core.math", bare: true, open: false, followed: false})
+        reach.demands.push(ReachDemand{unit: unit, word: reach_word(^reach, "pow"), dotted: true, module_name: "core.math", bare: true, open: false, followed: false})
         // A precise type core.math declares that is no root type (Complex,
         // Quaternion; Decimal and Fraction are root types every program
         // has) needs that module once the demanding code spells it.
-        loop precise in PRECISE_TYPES {
-            if CORE_ROOT_TYPES.contains(precise) || !core_module_has_type("core.math", precise) { skip }
-            reach.demands.push(JetDriverReachDemand{unit: unit, word: jet_driver_reach_word(^reach, precise), dotted: false, module_name: "core.math", bare: true, open: false, followed: false})
+        loop precise in core_modules.PRECISE_TYPES {
+            if foundation.CORE_ROOT_TYPES.contains(precise) || !core_modules.core_module_has_type("core.math", precise) { skip }
+            reach.demands.push(ReachDemand{unit: unit, word: reach_word(^reach, precise), dotted: false, module_name: "core.math", bare: true, open: false, followed: false})
         }
     }
     loop module_name in demand.source_modules {
         if module_name == {
             "core.collections.iter" -> {
-                loop word in JET_DRIVER_ITER_METHODS {
-                    reach.demands.push(JetDriverReachDemand{unit: unit, word: jet_driver_reach_word(^reach, word), dotted: true, module_name: module_name.copy(), bare: true, open: true, followed: false})
+                loop word in ITER_METHODS {
+                    reach.demands.push(ReachDemand{unit: unit, word: reach_word(^reach, word), dotted: true, module_name: module_name.copy(), bare: true, open: true, followed: false})
                 }
-                loop word in JET_DRIVER_ITER_CALLS {
-                    reach.demands.push(JetDriverReachDemand{unit: unit, word: jet_driver_reach_word(^reach, word), dotted: false, module_name: module_name.copy(), bare: true, open: true, followed: false})
+                loop word in ITER_CALLS {
+                    reach.demands.push(ReachDemand{unit: unit, word: reach_word(^reach, word), dotted: false, module_name: module_name.copy(), bare: true, open: true, followed: false})
                 }
             }
             "core.regex" -> {
-                reach.demands.push(JetDriverReachDemand{unit: unit, word: jet_driver_reach_word(^reach, "Regex"), dotted: false, module_name: "core.regex", bare: true, open: true, followed: false})
+                reach.demands.push(ReachDemand{unit: unit, word: reach_word(^reach, "Regex"), dotted: false, module_name: "core.regex", bare: true, open: true, followed: false})
             }
             "core.time" -> {
-                reach.demands.push(JetDriverReachDemand{unit: unit, word: jet_driver_reach_word(^reach, "timeout"), dotted: true, module_name: "core.time", bare: true, open: true, followed: false})
+                reach.demands.push(ReachDemand{unit: unit, word: reach_word(^reach, "timeout"), dotted: true, module_name: "core.time", bare: true, open: true, followed: false})
             }
             "core.tasks" -> {
-                reach.demands.push(JetDriverReachDemand{unit: unit, word: jet_driver_reach_word(^reach, "channel"), dotted: false, module_name: "core.tasks", bare: true, open: true, followed: false})
+                reach.demands.push(ReachDemand{unit: unit, word: reach_word(^reach, "channel"), dotted: false, module_name: "core.tasks", bare: true, open: true, followed: false})
             }
             else -> {}
         }
         loop row in BUILTIN_METHOD_ROWS {
             if row.lowering == .CoreSource(owner, _) {
                 if owner == module_name {
-                    reach.demands.push(JetDriverReachDemand{unit: unit, word: jet_driver_reach_word(^reach, row.name), dotted: true, module_name: module_name.copy(), bare: true, open: true, followed: false})
+                    reach.demands.push(ReachDemand{unit: unit, word: reach_word(^reach, row.name), dotted: true, module_name: module_name.copy(), bare: true, open: true, followed: false})
                 }
             }
         }
     }
     if demand.test_suite {
-        reach.demands.push(JetDriverReachDemand{unit: unit, word: jet_driver_reach_word(^reach, "suite"), dotted: true, module_name: "core.testing", bare: true, open: true, followed: false})
-        reach.demands.push(JetDriverReachDemand{unit: unit, word: jet_driver_reach_word(^reach, "expect"), dotted: false, module_name: "core.testing", bare: true, open: true, followed: false})
+        reach.demands.push(ReachDemand{unit: unit, word: reach_word(^reach, "suite"), dotted: true, module_name: "core.testing", bare: true, open: true, followed: false})
+        reach.demands.push(ReachDemand{unit: unit, word: reach_word(^reach, "expect"), dotted: false, module_name: "core.testing", bare: true, open: true, followed: false})
     }
     if demand.stream_event_time {
-        reach.demands.push(JetDriverReachDemand{unit: unit, word: jet_driver_reach_word(^reach, "with_event_time"), dotted: true, module_name: "core.data", bare: true, open: true, followed: false})
+        reach.demands.push(ReachDemand{unit: unit, word: reach_word(^reach, "with_event_time"), dotted: true, module_name: "core.data", bare: true, open: true, followed: false})
     }
     if demand.codec_core {
-        reach.demands.push(JetDriverReachDemand{unit: unit, word: jet_driver_reach_word(^reach, "decode"), dotted: true, module_name: "core.encoding", bare: false, open: true, followed: false})
-        reach.demands.push(JetDriverReachDemand{unit: unit, word: jet_driver_reach_word(^reach, "encode"), dotted: true, module_name: "core.encoding", bare: false, open: true, followed: false})
-        reach.demands.push(JetDriverReachDemand{unit: unit, word: jet_driver_reach_word(^reach, "under"), dotted: true, module_name: "core.encoding", bare: false, open: true, followed: false})
-        reach.demands.push(JetDriverReachDemand{unit: unit, word: jet_driver_reach_word(^reach, "migration"), dotted: false, module_name: "core.encoding", bare: false, open: true, followed: false})
+        reach.demands.push(ReachDemand{unit: unit, word: reach_word(^reach, "decode"), dotted: true, module_name: "core.encoding", bare: false, open: true, followed: false})
+        reach.demands.push(ReachDemand{unit: unit, word: reach_word(^reach, "encode"), dotted: true, module_name: "core.encoding", bare: false, open: true, followed: false})
+        reach.demands.push(ReachDemand{unit: unit, word: reach_word(^reach, "under"), dotted: true, module_name: "core.encoding", bare: false, open: true, followed: false})
+        reach.demands.push(ReachDemand{unit: unit, word: reach_word(^reach, "migration"), dotted: false, module_name: "core.encoding", bare: false, open: true, followed: false})
     }
     if demand.option_or_err {
-        reach.demands.push(JetDriverReachDemand{unit: unit, word: jet_driver_reach_word(^reach, "or_err"), dotted: false, module_name: "core.prelude", bare: false, open: true, followed: false})
+        reach.demands.push(ReachDemand{unit: unit, word: reach_word(^reach, "or_err"), dotted: false, module_name: "core.prelude", bare: false, open: true, followed: false})
     }
     if demand.prelude_failure {
-        reach.demands.push(JetDriverReachDemand{unit: unit, word: jet_driver_reach_word(^reach, "send"), dotted: true, module_name: "core.prelude", bare: false, open: false, followed: false})
-        loop at in JET_DRIVER_PRELUDE_FAILURE_METHODS {
-            reach.demands.push(JetDriverReachDemand{unit: unit, word: jet_driver_reach_word(^reach, BUILTIN_METHOD_ROWS[at].name), dotted: true, module_name: "core.prelude", bare: false, open: false, followed: false})
+        reach.demands.push(ReachDemand{unit: unit, word: reach_word(^reach, "send"), dotted: true, module_name: "core.prelude", bare: false, open: false, followed: false})
+        loop at in PRELUDE_FAILURE_METHODS {
+            reach.demands.push(ReachDemand{unit: unit, word: reach_word(^reach, BUILTIN_METHOD_ROWS[at].name), dotted: true, module_name: "core.prelude", bare: false, open: false, followed: false})
         }
-        loop at in JET_DRIVER_PRELUDE_FAILURE_STATICS {
-            reach.demands.push(JetDriverReachDemand{unit: unit, word: jet_driver_reach_word(^reach, BUILTIN_STATIC_ROWS[at].method), dotted: true, module_name: "core.prelude", bare: false, open: false, followed: false})
+        loop at in PRELUDE_FAILURE_STATICS {
+            reach.demands.push(ReachDemand{unit: unit, word: reach_word(^reach, foundation.BUILTIN_STATIC_ROWS[at].method), dotted: true, module_name: "core.prelude", bare: false, open: false, followed: false})
         }
     }
     loop at in 0..<path_words.len() {
-        reach.demands.push(JetDriverReachDemand{unit: unit, word: jet_driver_reach_word(^reach, path_words[at]), dotted: true, module_name: path_modules[at].copy(), bare: false, open: false, followed: false})
+        reach.demands.push(ReachDemand{unit: unit, word: reach_word(^reach, path_words[at]), dotted: true, module_name: path_modules[at].copy(), bare: false, open: false, followed: false})
     }
 }
 
 // The id of `word` in the reach's name table.
-jet_driver_reach_word: fn(reach: ^JetDriverReach, word: String) -> Int {
-    Int{name_intern(^reach.names, word).id}
+reach_word: fn(reach: ^Reach, word: String) -> Int {
+    Int{names_mod.name_intern(^reach.names, word).id}
 }
 
 // Whether reached code of the demanding module now spells the demand's word
 // (all of an open module is reached).
-jet_driver_reach_demand_wants: fn(reach: JetDriverReach, at: Int) -> Bool {
+reach_demand_wants: fn(reach: Reach, at: Int) -> Bool {
     if reach.demands[at].followed { return false }
     unit: reach.demands[at].unit
     word: reach.demands[at].word
@@ -1509,7 +1810,7 @@ jet_driver_reach_demand_wants: fn(reach: JetDriverReach, at: Int) -> Bool {
 
 // Marks followed demand `at` and every other demand of its module for the
 // same module, which now loads.
-jet_driver_reach_demand_follow: fn(reach: ^JetDriverReach, at: Int) {
+reach_demand_follow: fn(reach: ^Reach, at: Int) {
     loop other in 0..<reach.demands.len() {
         if reach.demands[other].unit == reach.demands[at].unit && reach.demands[other].module_name == reach.demands[at].module_name && reach.demands[other].open == reach.demands[at].open {
             reach.demands[other].followed = true
@@ -1518,7 +1819,7 @@ jet_driver_reach_demand_follow: fn(reach: ^JetDriverReach, at: Int) {
 }
 
 // How many of the load's lazy Core declarations are reached.
-jet_driver_reach_items_reached: fn(reach: JetDriverReach) -> Int {
+reach_items_reached: fn(reach: Reach) -> Int {
     ^count: 0
     loop item in reach.items {
         if item.live { count += 1 }
@@ -1529,20 +1830,20 @@ jet_driver_reach_items_reached: fn(reach: JetDriverReach) -> Int {
 // How many function bodies the load's Core modules hold: top-level
 // functions, methods, trait-block and implementation methods, and trait
 // default bodies. A held stub's body is empty, so it counts once parsed.
-jet_driver_reach_core_bodies: fn(modules: [JetDriverLoadedModule], source_units: [JetDriverSourceUnit]) -> Int {
+reach_core_bodies: fn(modules: [LoadedModule], source_units: [SourceUnit]) -> Int {
     ^count: 0
     loop module_row in modules {
-        if !jet_driver_unit_is_core(source_units[module_row.source_unit_index]) { skip }
+        if !unit_is_core(source_units[module_row.source_unit_index]) { skip }
         loop item in module_row.program.items {
             if item == .Func(value) {
                 if value.body.len() > 0 { count += 1 }
             } else if item == .Struct(value) {
-                count += jet_driver_reach_bodies(value.methods)
-                loop block in value.trait_impls { count += jet_driver_reach_bodies(block.methods) }
+                count += reach_bodies(value.methods)
+                loop block in value.trait_impls { count += reach_bodies(block.methods) }
             } else if item == .Enum(value) {
-                count += jet_driver_reach_bodies(value.methods)
-                loop block in value.trait_impls { count += jet_driver_reach_bodies(block.methods) }
-            } else if item == .Impl(value) { count += jet_driver_reach_bodies(value.methods) } else if item == .Trait(value) {
+                count += reach_bodies(value.methods)
+                loop block in value.trait_impls { count += reach_bodies(block.methods) }
+            } else if item == .Impl(value) { count += reach_bodies(value.methods) } else if item == .Trait(value) {
                 loop method in value.methods {
                     if method.default_body == .Val(body) && body.len() > 0 { count += 1 }
                 }
@@ -1552,156 +1853,32 @@ jet_driver_reach_core_bodies: fn(modules: [JetDriverLoadedModule], source_units:
     count
 }
 
-jet_driver_reach_bodies: fn(functions: [Func]) -> Int {
-    ^count: 0
-    loop function in functions {
-        if function.body.len() > 0 { count += 1 }
-    }
-    count
-}
-
-jet_driver_reach_mark: fn(reach: ^JetDriverReach, unit: Int, spell: Int) {
-    id: spell >> 2
-    kind: spell & 3
-    newly_dotted: kind & 1 == 1 && reach.units[unit].dotted.get(id) == None
-    if kind & 1 == 1 { reach.units[unit].dotted[id] = true }
-    if kind == 2 { reach.units[unit].heads[id] = true }
-    if reach.units[unit].open || kind & 1 == 1 {
-        already_global: jet_driver_reach_has(reach.global, id)
-        jet_driver_reach_global(^reach, id)
-        if already_global && newly_dotted && reach.units[unit].open && id < reach.by_name.len() {
-            loop at in 0..<reach.by_name[id].len() {
-                index: reach.by_name[id][at]
-                if reach.items[index].lazy_impl >= 0 { reach.stack.push(index) }
-            }
-        }
-    } else { jet_driver_reach_local(^reach, unit, id) }
-}
-
-jet_driver_reach_global: fn(reach: ^JetDriverReach, id: Int) {
+reach_global: fn(reach: ^Reach, id: Int) {
     loop reach.global.len() <= id { reach.global.push(false) }
     if reach.global[id] {
         return
     }
     reach.global[id] = true
-    jet_driver_reach_spelled(^reach, id)
+    reach_spelled(^reach, id)
     if id >= reach.by_name.len() {
         return
     }
     loop at in 0..<reach.by_name[id].len() { reach.stack.push(reach.by_name[id][at]) }
 }
 
-// A bare spelling reaches the module's own declarations, and an
-// implementation of any module whose trait it names.
-jet_driver_reach_local: fn(reach: ^JetDriverReach, unit: Int, id: Int) {
-    if reach.units[unit].local.get(id) != None {
-        return
-    }
-    reach.units[unit].local[id] = true
-    jet_driver_reach_spelled(^reach, id)
-    if id >= reach.by_name.len() {
-        return
-    }
-    loop at in 0..<reach.by_name[id].len() {
-        index: reach.by_name[id][at]
-        if reach.items[index].unit == unit || reach.items[index].lazy_impl >= 0 {
-            reach.stack.push(index)
-        }
-    }
-}
-
-jet_driver_reach_spelled: fn(reach: ^JetDriverReach, id: Int) {
-    loop reach.spelled.len() <= id { reach.spelled.push(false) }
-    reach.spelled[id] = true
-}
-
-// Whether the lazy implementation `at` is reached: reached code spells one
-// of its triggers (or an open unit spells one of its dotted triggers), which
-// reaches its owned trait, and jet_driver_core_impl_reached holds.
-jet_driver_reach_impl_live: fn(reach: ^JetDriverReach, at: Int) -> Bool {
-    ^triggered: false
-    loop trigger in reach.impls[at].triggers {
-        if jet_driver_reach_has(reach.spelled, trigger) {
-            _: name_intern(^reach.reached, reach.impls[at].row.trait_name)
-            triggered = true
-            break
-        }
-    }
-    if !triggered && reach.impls[at].dotted_triggers.len() > 0 {
-        loop trigger in reach.impls[at].dotted_triggers {
-            ^hit: false
-            loop u in 0..<reach.units.len() {
-                if reach.units[u].user_open && reach.units[u].dotted.get(trigger) != None {
-                    hit = true
-                    break
-                }
-            }
-            if hit {
-                _: name_intern(^reach.reached, reach.impls[at].row.trait_name)
-                break
-            }
-        }
-    }
-    jet_driver_core_impl_reached(reach.impls[at].row, reach.reached)
-}
-
-// Marks reached every declaration on the stack and what it spells. A method
-// or an implementation whose type is not reached waits for it, and an
-// implementation of a module that isn't open waits for its trait.
-jet_driver_reach_drain: fn(reach: ^JetDriverReach) {
-    loop reach.stack.len() > 0 {
-        index: reach.stack.pop() ?? break
-        if reach.items[index].live { skip }
-        owner: reach.items[index].owner
-        if owner >= 0 && !reach.items[owner].live {
-            reach.items[index].wanted = true
-            skip
-        }
-        unit: reach.items[index].unit
-        impl_at: reach.items[index].lazy_impl
-        if impl_at >= 0 {
-            dsl_lazy: reach.impls[impl_at].row.trait_name == "DSL"
-            opened: if dsl_lazy { name_find(reach.typed_head_opened, reach.units[unit].module_name) != None } else { reach.units[unit].open }
-            if !opened && !jet_driver_reach_impl_live(^reach, impl_at) { skip }
-        }
-        reach.items[index].live = true
-        loop at in 0..<reach.items[index].spells.len() {
-            jet_driver_reach_mark(^reach, unit, reach.items[index].spells[at])
-        }
-        loop at in 0..<reach.items[index].children.len() {
-            child: reach.items[index].children[at]
-            if reach.items[child].wanted { reach.stack.push(child) }
-        }
-    }
-}
-
 // A lazy Core module's held declarations (jet_driver_reach_hold), at
 // `loaded` in the load's modules, and where their ready parses sit in the
 // Core interface (jet_driver_core_ready_write) when the module read its
 // rows from it.
-JetDriverReachHeldModule: struct {
+ReachHeldModule: struct {
     loaded: Int,
-    declarations: [JetDriverReachDeclaration],
-    ready: JetDriverCoreReady?,
-}
-
-// What jet_driver_reach_parse_held did: how many held declarations took
-// their stubs' places (-1 when a parse failed: its diagnostics are in the
-// load's), how many ready parses it read, their bytes and the reads of the
-// interface it took, and the internal problem of a ready parse missing or
-// unreadable, or of a module's held declarations parsing as other than one
-// item each.
-JetDriverReachHeldParse: struct {
-    count: Int,
-    fragments: Int,
-    fragment_bytes: Int,
-    fragment_reads: Int,
-    problem: String?,
+    declarations: [ReachDeclaration],
+    ready: CoreReady?,
 }
 
 // Per module of the load's `count` modules, the program.items positions of
 // the rows the load reached.
-jet_driver_reach_reached_items: fn(reach: JetDriverReach, count: Int) -> [[Bool]] {
+reach_reached_items: fn(reach: Reach, count: Int) -> [[Bool]] {
     ^reached: [[Bool]]{}
     loop _ in 0..<count { reached.push([Bool]{}) }
     loop item in reach.items {
@@ -1726,56 +1903,56 @@ jet_driver_reach_reached_items: fn(reach: JetDriverReach, count: Int) -> [[Bool]
 // admitted threads and join in `held` order: a parse reads nothing but its
 // own blanked source, so the programs and diagnostics are those of parsing
 // each in turn.
-jet_driver_reach_parse_held: fn(request: JetDriverCompileRequest, reach: JetDriverReach, reached: [[Bool]], held: [JetDriverReachHeldModule], modules: ^[JetDriverLoadedModule], source_units: [JetDriverSourceUnit], compilation_names: ^NameTable, diagnostics: ^[Diagnostic], window: ^JetDriverCoreInterfaceWindow) -> JetDriverReachHeldParse Err! {
-    ^done: JetDriverReachHeldParse{count: 0, fragments: 0, fragment_bytes: 0, fragment_reads: 0, problem: None}
+reach_parse_held: fn(request: CompileRequest, reach: Reach, reached: [[Bool]], held: [ReachHeldModule], modules: ^[LoadedModule], source_units: [SourceUnit], compilation_names: ^names_mod.NameTable, diagnostics: ^[foundation.Diagnostic], window: ^Window) -> ReachHeldParse Err! {
+    ^done: ReachHeldParse{count: 0, fragments: 0, fragment_bytes: 0, fragment_reads: 0, problem: None}
     reads_before: window.reads
     // The held modules with a declaration to parse, in `held` order: each
     // one's blanked source, with its place in the load's modules and the
     // program.items positions its parse fills.
-    ^sources: [JetDriverReachSource]{}
+    ^sources: [ReachSource]{}
     // Where the ready parses the load reads sit, in `held` order: each
     // place's owner is its row in `held`, its slot the declaration's.
-    ^ready_places: [JetDriverCoreReadyPlace]{}
+    ^ready_places: [CoreReadyPlace]{}
     loop (owner, row) in held {
         if row.ready != None {
             loop (index, declaration) in row.declarations {
-                if reach.enabled && !jet_driver_reach_has(reached[row.loaded], declaration.position) {
+                if reach.enabled && !reach_has(reached[row.loaded], declaration.position) {
                     skip
                 }
-                ready_places.push(jet_driver_core_ready_place(row.ready, index, owner))
+                ready_places.push(core_ready_place(row.ready, index, owner))
             }
             skip
         }
         unit: source_units[modules[row.loaded].source_unit_index]
-        text: jet_driver_source_unit_text(request, unit) ?? skip
+        text: source_unit_text(request, unit) ?? skip
         ^source: text.bytes()
         ^positions: [Int]{}
         ^cursor: 0
         loop declaration in row.declarations {
-            if reach.enabled && !jet_driver_reach_has(reached[row.loaded], declaration.position) {
+            if reach.enabled && !reach_has(reached[row.loaded], declaration.position) {
                 skip
             }
-            jet_driver_blank_bytes(^source, cursor, declaration.span.start)
+            blank_bytes(^source, cursor, declaration.span.start)
             cursor = declaration.span.end
             positions.push(declaration.position)
         }
         if positions.len() == 0 { skip }
-        jet_driver_blank_bytes(^source, cursor, source.len())
-        sources.push(JetDriverReachSource{bytes: source.move(), hold: None, loaded: row.loaded, positions: positions.move()})
+        blank_bytes(^source, cursor, source.len())
+        sources.push(ReachSource{bytes: source.move(), hold: None, loaded: row.loaded, positions: positions.move()})
     }
-    ^parts: jet_driver_core_ready_programs(request.core_interface, ^window, ^^ready_places, request.compiler_threads)!
+    ^parts: core_ready_programs(request.core_interface, ^window, ^^ready_places, request.compiler_threads)!
     done.fragment_reads = window.reads - reads_before
     parts.reverse()
     loop {
         read: parts.pop() ?? break
         loaded: held[read.owner].loaded
         declaration: held[read.owner].declarations[read.slot]
-        ^part: read.part.move() ?? return jet_driver_reach_held_missing(done, modules[loaded].module_name, declaration.name)
-        item: part.program.items.pop() ?? return jet_driver_reach_held_missing(done, modules[loaded].module_name, declaration.name)
+        ^part: read.part.move() ?? return reach_held_missing(done, modules[loaded].module_name, declaration.name)
+        item: part.program.items.pop() ?? return reach_held_missing(done, modules[loaded].module_name, declaration.name)
         if part.program.items.len() > 0 {
-            return jet_driver_reach_held_missing(done, modules[loaded].module_name, declaration.name)
+            return reach_held_missing(done, modules[loaded].module_name, declaration.name)
         }
-        modules[loaded].program.items[declaration.position] = ast_copy_item(part.program.tables, part.program.tables, item.move(), ^modules[loaded].program.tables)
+        modules[loaded].program.items[declaration.position] = views.ast_copy_item(part.program.tables, part.program.tables, item.move(), ^modules[loaded].program.tables)
         loop span in part.program.block_spans { modules[loaded].program.block_spans.push(span) }
         loop arm in part.program.else_arms { modules[loaded].program.else_arms.push(arm) }
         loop site in part.program.debug_sites { modules[loaded].program.debug_sites.push(site) }
@@ -1783,33 +1960,33 @@ jet_driver_reach_parse_held: fn(request: JetDriverCompileRequest, reach: JetDriv
         loop fenced in part.program.fenced_statements { modules[loaded].program.fenced_statements.push(fenced) }
         loop policy in part.program.policy_declarations { modules[loaded].program.policy_declarations.push(policy) }
         loop rule in part.program.applied_rules {
-            modules[loaded].program.applied_rules.push(ast_copy_applied_rule(part.program.tables, part.program.tables, rule, ^modules[loaded].program.tables))
+            modules[loaded].program.applied_rules.push(views.ast_copy_applied_rule(part.program.tables, part.program.tables, rule, ^modules[loaded].program.tables))
         }
         loop fact in part.program.rule_facts {
-            modules[loaded].program.rule_facts.push(ast_copy_applied_rule(part.program.tables, part.program.tables, fact, ^modules[loaded].program.tables))
+            modules[loaded].program.rule_facts.push(views.ast_copy_applied_rule(part.program.tables, part.program.tables, fact, ^modules[loaded].program.tables))
         }
         done.count += 1
         done.fragments += 1
         done.fragment_bytes += part.size
     }
-    ^parses: [JetDriverReachParse]{}
+    ^parses: [ReachParse]{}
     loop sources.len() > 0 {
         source: sources.pop() ?? break
-        ^lexed: lex_generated_threads(source.bytes, request.compiler_threads)!
+        ^lexed: chunks.lex_generated_threads(source.bytes, request.compiler_threads)!
         tokens: lexed.lexed.tokens.len()
         ^runs: lexed.runs.copy()
         if source.hold == .Val(row) {
             part_members: if row.module_name.starts_with("__") { row.owned_members.copy() } else { [String]{} }
-            held_hold: jet_driver_reach_hold(^lexed.lexed, if row.runtime { "" } else { row.module_name }, row.owned_members, part_members, jet_driver_core_routes(row.module_name))
+            held_hold: reach_hold(^lexed.lexed, if row.runtime { "" } else { row.module_name }, row.owned_members, part_members, core_routes(row.module_name))
             if held_hold.declarations.len() > 0 || held_hold.dropped.len() > 0 {
                 runs = [Int]{0, lexed.lexed.tokens.len()}
             }
         }
-        ^resolved: name_table_resolve(compilation_names, lexed.lexed.tables.names)
-        name_table_merge_resolved(^compilation_names, lexed.lexed.tables.names, ^resolved)
-        lexed_sweep_names(^lexed.lexed, resolved.remap)
-        merged: ast_merge_late_names(^compilation_names, parse_lexed_with_source_threads(lexed.lexed.move(), source.bytes, lexed.line_starts, runs, request.compiler_threads)!)
-        parses.push(JetDriverReachParse{parsed: merged.move(), tokens: tokens, loaded: source.loaded, positions: source.positions.move()})
+        ^resolved: names_mod.name_table_resolve(compilation_names, lexed.lexed.tables.names)
+        names_mod.name_table_merge_resolved(^compilation_names, lexed.lexed.tables.names, ^resolved)
+        lexer.lexed_sweep_names(^lexed.lexed, resolved.remap)
+        merged: remap.ast_merge_late_names(^compilation_names, entry.parse_lexed_with_source_threads(lexed.lexed.move(), source.bytes, lexed.line_starts, runs, request.compiler_threads)!)
+        parses.push(ReachParse{parsed: merged.move(), tokens: tokens, loaded: source.loaded, positions: source.positions.move()})
     }
     ^failed: false
     loop {
@@ -1817,11 +1994,11 @@ jet_driver_reach_parse_held: fn(request: JetDriverCompileRequest, reach: JetDriv
         loaded: parse.loaded
         parsed: parse.parsed.move()
         loop diagnostic in parsed.diagnostics {
-            if diagnostic.severity != DIAGNOSTIC_LINT {
-                diagnostics.push(diagnostic_with_source_path(diagnostic, source_units[modules[loaded].source_unit_index].path, 0))
+            if diagnostic.severity != foundation.LINT {
+                diagnostics.push(diagnostic_mod.with_source_path(diagnostic, source_units[modules[loaded].source_unit_index].path, 0))
             }
         }
-        if jet_driver_has_errors(parsed.diagnostics) {
+        if has_errors2(parsed.diagnostics) {
             failed = true
             skip
         }
@@ -1831,7 +2008,7 @@ jet_driver_reach_parse_held: fn(request: JetDriverCompileRequest, reach: JetDriv
             return done
         }
         loop (index, item) in parsed.program.items {
-            modules[loaded].program.items[positions[index]] = ast_copy_item(parsed.program.tables, parsed.program.tables, item, ^modules[loaded].program.tables)
+            modules[loaded].program.items[positions[index]] = views.ast_copy_item(parsed.program.tables, parsed.program.tables, item, ^modules[loaded].program.tables)
         }
         loop span in parsed.program.block_spans { modules[loaded].program.block_spans.push(span) }
         loop arm in parsed.program.else_arms { modules[loaded].program.else_arms.push(arm) }
@@ -1840,10 +2017,10 @@ jet_driver_reach_parse_held: fn(request: JetDriverCompileRequest, reach: JetDriv
         loop fenced in parsed.program.fenced_statements { modules[loaded].program.fenced_statements.push(fenced) }
         loop policy in parsed.program.policy_declarations { modules[loaded].program.policy_declarations.push(policy) }
         loop rule in parsed.program.applied_rules {
-            modules[loaded].program.applied_rules.push(ast_copy_applied_rule(parsed.program.tables, parsed.program.tables, rule, ^modules[loaded].program.tables))
+            modules[loaded].program.applied_rules.push(views.ast_copy_applied_rule(parsed.program.tables, parsed.program.tables, rule, ^modules[loaded].program.tables))
         }
         loop fact in parsed.program.rule_facts {
-            modules[loaded].program.rule_facts.push(ast_copy_applied_rule(parsed.program.tables, parsed.program.tables, fact, ^modules[loaded].program.tables))
+            modules[loaded].program.rule_facts.push(views.ast_copy_applied_rule(parsed.program.tables, parsed.program.tables, fact, ^modules[loaded].program.tables))
         }
         done.count += positions.len()
     }
@@ -1851,143 +2028,28 @@ jet_driver_reach_parse_held: fn(request: JetDriverCompileRequest, reach: JetDriv
     done
 }
 
-// `done`, stopped on the internal problem of the Core module `module_name`
-// whose held declaration `name` has a ready parse missing or unreadable.
-jet_driver_reach_held_missing: fn(done: JetDriverReachHeldParse, module_name: String, name: String) -> JetDriverReachHeldParse {
-    ^stopped: done
-    stopped.problem = Val("the Core interface holds no readable parse of the held declaration `{name}` of Core module `{module_name}`")
-    stopped
-}
-
-// A module source the load parses again: its blanked bytes, the Core row
-// whose hold the parse takes again (jet_driver_reach_hold), when its held
-// declarations should parse to their stubs as in the module's own parse,
-// and the module's place in the load's modules (`loaded`) with the
-// program.items positions its parse fills.
-JetDriverReachSource: struct {
-    bytes: [U8],
-    hold: JetDriverReachHoldRow?,
-    loaded: Int,
-    positions: [Int],
-}
-
 // What a Core unit's hold reads of its row (jet_driver_parse_core_source).
-JetDriverReachHoldRow: struct {
+ReachHoldRow: struct {
     module_name: String,
     owned_members: [String],
     runtime: Bool,
 }
 
-// A module source's parse, and how many tokens its lexer read; for a held
-// module's source, the module's place and positions it carried
-// (jet_driver_reach_parse_row).
-JetDriverReachParse: struct {
-    parsed: ParseResult,
-    tokens: Int,
-    loaded: Int{-1},
-    positions: [Int]{[Int]{}},
-}
-
-// The parses of the module sources `sources` (on several threads, moved
-// out of it), last first, so each pops in `sources` order: on the admitted
-// threads, each part of the sources (consecutive, even by bytes) on its own
-// thread. A parse reads nothing but its own source, so the parses are those
-// of parsing each in turn. Each source's bytes go once it has parsed.
-jet_driver_reach_parse_sources: fn(threads: CompilerThreads, sources: ^[JetDriverReachSource]) -> [JetDriverReachParse] Err! {
-    ^weights: [Int]{}
-    ^total: 0
-    ^largest: 0
-    loop source in sources {
-        weights.push(source.bytes.len())
-        total += source.bytes.len()
-        if source.bytes.len() > largest { largest = source.bytes.len() }
-    }
-    ^parses: [JetDriverReachParse]{}
-    workers: compiler_threads_admit(threads, sources.len(), total, JET_DRIVER_PARSE_MIN_BYTES_PER_THREAD, largest * JET_DRIVER_PARSE_SCRATCH_PER_BYTE, 0)
-    if workers <= 1 {
-        // One thread: each module's parse may split across the compiler
-        // threads. The sources parse last first, so the parses come out
-        // last first.
-        loop sources.len() > 0 {
-            source: sources.pop() ?? break
-            parses.push(jet_driver_reach_parse_row(source, threads)!)
-        }
-        return parses
-    }
-    // Consecutive parts of the sources, each moved out of `sources` and
-    // held last-first.
-    bounds: compiler_threads_partition(weights, workers)
-    ^parts: [[JetDriverReachSource]]{}
-    loop part in 0..<workers {
-        from: bounds[workers - 1 - part]
-        ^rows: [JetDriverReachSource]{}
-        loop sources.len() > from {
-            source: sources.pop() ?? break
-            rows.push(source)
-        }
-        rows.reverse()
-        parts.push(^^rows)
-    }
-    parsed: jet_driver_reach_parse_parts(^parts)!
-    loop part in parsed.move() {
-        loop done in part.move() { parses.push(done) }
-    }
-    parses.reverse()
-    parses
-}
-
 // One module's parse: its blanked source lexed, held as its `hold` row's
 // own parse holds it (when it has one), and parsed on `threads`.
-jet_driver_reach_parse_source: fn(source: [U8], hold: JetDriverReachHoldRow?, threads: CompilerThreads) -> JetDriverReachParse Err! {
-    ^lexed: lex_generated_threads(source, threads)!
+reach_parse_source: fn(source: [U8], hold: ReachHoldRow?, threads: threads_mod.CompilerThreads) -> ReachParse Err! {
+    ^lexed: chunks.lex_generated_threads(source, threads)!
     tokens: lexed.lexed.tokens.len()
     ^runs: lexed.runs.copy()
     if hold == .Val(row) {
         part_members: if row.module_name.starts_with("__") { row.owned_members.copy() } else { [String]{} }
-        held: jet_driver_reach_hold(^lexed.lexed, if row.runtime { "" } else { row.module_name }, row.owned_members, part_members, jet_driver_core_routes(row.module_name))
+        held: reach_hold(^lexed.lexed, if row.runtime { "" } else { row.module_name }, row.owned_members, part_members, core_routes(row.module_name))
         // The lexer's runs index the tokens before the hold took any out.
         if held.declarations.len() > 0 || held.dropped.len() > 0 {
             runs = [Int]{0, lexed.lexed.tokens.len()}
         }
     }
-    JetDriverReachParse{parsed: parse_lexed_with_source_threads(lexed.lexed.move(), source, lexed.line_starts, runs, threads)!, tokens: tokens}
-}
-
-// The parse of the held module source `source`, carrying the module's place
-// and the positions it fills.
-jet_driver_reach_parse_row: fn(source: ^^JetDriverReachSource, threads: CompilerThreads) -> JetDriverReachParse Err! {
-    owned: source.move()
-    ^parse: jet_driver_reach_parse_source(owned.bytes, owned.hold, threads)!
-    parse.loaded = owned.loaded
-    parse.positions = owned.positions.move()
-    parse
-}
-
-// The parses of the sources `parts` (consecutive parts, held last-first),
-// in part order: each part's on its own compiler thread, the last part's
-// on this one. Each parse runs on its thread alone, so no spawned thread
-// spawns.
-jet_driver_reach_parse_parts: fn(parts: ^[[JetDriverReachSource]]) -> [[JetDriverReachParse]] Err! {
-    ^parsed: [[JetDriverReachParse]]{}
-    part: parts.pop() ?? return parsed
-    if parts.len() == 0 {
-        parsed.push(jet_driver_reach_parse_part(^^part)!)
-        return parsed
-    }
-    held_parse_threads: #Task(.Group) {
-        head: #Task jet_driver_reach_parse_part(^^part)!
-        rest: jet_driver_reach_parse_parts(^parts)!
-        parsed.push(compiler_threads_joined(head))
-        loop done in rest.move() { parsed.push(done) }
-    }
-    parsed
-}
-
-// One thread: the parses of the sources `sources`, in order, each
-// source's bytes gone once it has parsed.
-jet_driver_reach_parse_part: fn(sources: ^^[JetDriverReachSource]) -> [JetDriverReachParse] Err! {
-    parsed: [loop source in sources.move() { jet_driver_reach_parse_row(source, compiler_threads_single())! }]
-    parsed
+    ReachParse{parsed: entry.parse_lexed_with_source_threads(lexed.lexed.move(), source, lexed.line_starts, runs, threads)!, tokens: tokens}
 }
 
 // The load is done: drop each never-followed import from its module and
@@ -2000,16 +2062,16 @@ jet_driver_reach_parse_part: fn(sources: ^^[JetDriverReachSource]) -> [JetDriver
 // anywhere), until no remaining declaration names a dropped one. A dropped
 // method or trait block leaves its type; a method's name stays, since other
 // types may share it.
-jet_driver_reach_strip: fn(ast_names: NameTable, reach: JetDriverReach, modules: ^[JetDriverLoadedModule]) {
+reach_strip: fn(ast_names: names_mod.NameTable, reach: Reach, modules: ^[LoadedModule]) {
     ^dead: [[Bool]]{}
-    ^dead_imports: [[Span]]{}
+    ^dead_imports: [[foundation.Span]]{}
     // Per unit, the words of its demands never followed: after a `.`, and
     // anywhere.
     ^waiting_dotted: [[Bool]]{}
     ^waiting_spelled: [[Bool]]{}
     loop _ in reach.units {
         dead.push([Bool]{})
-        dead_imports.push([Span]{})
+        dead_imports.push([foundation.Span]{})
         waiting_dotted.push([Bool]{})
         waiting_spelled.push([Bool]{})
     }
@@ -2047,7 +2109,7 @@ jet_driver_reach_strip: fn(ast_names: NameTable, reach: JetDriverReach, modules:
     loop index in 0..<reach.items.len() {
         if reach.items[index].live { skip }
         any = true
-        jet_driver_reach_gone(reach, index, ^gone, ^global_gone, ^local_gone)
+        reach_gone(reach, index, ^gone, ^global_gone, ^local_gone)
     }
     if !any {
         return
@@ -2062,17 +2124,17 @@ jet_driver_reach_strip: fn(ast_names: NameTable, reach: JetDriverReach, modules:
             loop spell in reach.items[index].spells {
                 id: spell >> 2
                 kind: spell & 3
-                if kind == 2 && jet_driver_reach_has(dead[unit], id) { hit = true }
-                if kind & 1 == 0 && jet_driver_reach_has(local_gone[unit], id) { hit = true }
-                if kind & 1 == 1 && (jet_driver_reach_has(global_gone, id) || jet_driver_reach_has(waiting_dotted[unit], id)) {
+                if kind == 2 && reach_has(dead[unit], id) { hit = true }
+                if kind & 1 == 0 && reach_has(local_gone[unit], id) { hit = true }
+                if kind & 1 == 1 && (reach_has(global_gone, id) || reach_has(waiting_dotted[unit], id)) {
                     hit = true
                 }
-                if jet_driver_reach_has(waiting_spelled[unit], id) { hit = true }
+                if reach_has(waiting_spelled[unit], id) { hit = true }
                 if hit { break }
             }
             if !hit { skip }
             grew = true
-            jet_driver_reach_gone(reach, index, ^gone, ^global_gone, ^local_gone)
+            reach_gone(reach, index, ^gone, ^global_gone, ^local_gone)
         }
     }
     // Per unit and program.items position: whether the item leaves, and the
@@ -2107,14 +2169,14 @@ jet_driver_reach_strip: fn(ast_names: NameTable, reach: JetDriverReach, modules:
     // A declaration with a reached row stays (a precise family member that
     // reached code calls by name, its type unreached).
     loop item in reach.items {
-        if item.live && item.member == "" && item.lazy_impl < 0 && jet_driver_reach_has(drop[item.unit], item.item) {
+        if item.live && item.member == "" && item.lazy_impl < 0 && reach_has(drop[item.unit], item.item) {
             drop[item.unit][item.item] = false
         }
     }
     loop unit in 0..<reach.units.len() {
         loaded: reach.units[unit].loaded
         if dead_imports[unit].len() > 0 {
-            ^reversed: [ImportDecl]{}
+            ^reversed: [foundation.ImportDecl]{}
             loop modules[loaded].program.imports.len() > 0 {
                 declaration: modules[loaded].program.imports.pop() ?? break
                 if !dead_imports[unit].contains(declaration.span) { reversed.push(declaration) }
@@ -2127,104 +2189,21 @@ jet_driver_reach_strip: fn(ast_names: NameTable, reach: JetDriverReach, modules:
         if drop[unit].len() == 0 && cut[unit].len() == 0 && blocks[unit].len() == 0 { skip }
         loop position in 0..<cut[unit].len() {
             if cut[unit][position].len() > 0 {
-                jet_driver_reach_cut(ast_names, ^modules[loaded].program.items, position, cut[unit][position])
+                reach_cut(ast_names, ^modules[loaded].program.items, position, cut[unit][position])
             }
         }
         loop position in 0..<blocks[unit].len() {
             if blocks[unit][position].len() > 0 {
-                jet_driver_reach_cut_blocks(ast_names, ^modules[loaded].program.items, position, blocks[unit][position])
+                reach_cut_blocks(ast_names, ^modules[loaded].program.items, position, blocks[unit][position])
             }
         }
-        ^items: [Item]{}
+        ^items: [foundation.Item]{}
         loop position in 0..<modules[loaded].program.items.len() {
-            if !jet_driver_reach_has(drop[unit], position) {
+            if !reach_has(drop[unit], position) {
                 items.push(modules[loaded].program.items[position].copy())
             }
         }
         modules[loaded].program.items = items.move()
     }
 }
-
-// Takes the methods named in `names` out of `items[position]`, a struct or
-// enum.
-jet_driver_reach_cut: fn(ast_names: NameTable, items: ^[Item], position: Int, names: [String]) {
-    if items[position] == .Struct(value) {
-        ^updated: value.copy()
-        methods: updated.methods.move()
-        updated.methods = [Func]{}
-        updated.methods = jet_driver_reach_kept_methods(ast_names, methods, names)
-        items[position] = Item.Struct{value: updated}
-    } else if items[position] == .Enum(value) {
-        ^updated: value.copy()
-        methods: updated.methods.move()
-        updated.methods = [Func]{}
-        updated.methods = jet_driver_reach_kept_methods(ast_names, methods, names)
-        items[position] = Item.Enum{value: updated}
-    }
-}
-
-jet_driver_reach_kept_methods: fn(ast_names: NameTable, methods: ^^[Func], names: [String]) -> [Func] {
-    ^source: methods.move()
-    ^reversed: [Func]{}
-    loop source.len() > 0 {
-        method: source.pop() ?? break
-        if !names.contains(ast_name_text(ast_names, method.name)) { reversed.push(method) }
-    }
-    ^kept: [Func]{}
-    loop reversed.len() > 0 {
-        method: reversed.pop() ?? break
-        kept.push(method)
-    }
-    kept
-}
-
-// Takes the lazy trait blocks (jet_driver_reach_lazy_block) whose traits
-// are written as in `traits` out of `items[position]`, a struct or enum.
-jet_driver_reach_cut_blocks: fn(ast_names: NameTable, items: ^[Item], position: Int, traits: [String]) {
-    if items[position] == .Struct(value) {
-        ^updated: value.copy()
-        trait_impls: updated.trait_impls.move()
-        updated.trait_impls = [TraitImplBlock]{}
-        updated.trait_impls = jet_driver_reach_kept_blocks(ast_names, trait_impls, traits)
-        items[position] = Item.Struct{value: updated}
-    } else if items[position] == .Enum(value) {
-        ^updated: value.copy()
-        trait_impls: updated.trait_impls.move()
-        updated.trait_impls = [TraitImplBlock]{}
-        updated.trait_impls = jet_driver_reach_kept_blocks(ast_names, trait_impls, traits)
-        items[position] = Item.Enum{value: updated}
-    }
-}
-
-jet_driver_reach_kept_blocks: fn(ast_names: NameTable, blocks: ^^[TraitImplBlock], traits: [String]) -> [TraitImplBlock] {
-    ^source: blocks.move()
-    ^reversed: [TraitImplBlock]{}
-    loop source.len() > 0 {
-        block: source.pop() ?? break
-        if !jet_driver_reach_lazy_block(ast_names, block) || !traits.contains(ast_name_text(ast_names, block.trait_name)) {
-            reversed.push(block)
-        }
-    }
-    ^kept: [TraitImplBlock]{}
-    loop reversed.len() > 0 {
-        block: reversed.pop() ?? break
-        kept.push(block)
-    }
-    kept
-}
-
-// Marks reach item `index` dropped, and if its name is the one it declares,
-// that name dropped in its module (bare spellings) and everywhere
-// (spellings after a `.`).
-jet_driver_reach_gone: fn(reach: JetDriverReach, index: Int, gone: ^[Bool], global_gone: ^[Bool], local_gone: ^[[Bool]]) {
-    gone[index] = true
-    if !reach.items[index].cascade {
-        return
-    }
-    unit: reach.items[index].unit
-    name: reach.items[index].name
-    loop global_gone.len() <= name { global_gone.push(false) }
-    global_gone[name] = true
-    loop local_gone[unit].len() <= name { local_gone[unit].push(false) }
-    local_gone[unit][name] = true
 }

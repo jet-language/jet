@@ -5,7 +5,7 @@
 // process-isolation API for the Windows AppContainer backend, so Windows
 // reports the sandbox unavailable and every sandboxed action fails closed.
 use {
-    jet_environment_names.[ENV_JETPACK_FAKE_SANDBOX, ENV_JET_BUILD_OUTPUT]
+    environment_names: jet_environment_names
     sys: core.sys
     process: core.process
     time: core.time
@@ -13,36 +13,36 @@ use {
     foundation_paths: core.files.path
 }
 
-NATIVE_SANDBOX_FAKE_ENV: ENV_JETPACK_FAKE_SANDBOX
+FAKE_ENV: environment_names.ENV_JETPACK_FAKE_SANDBOX
 
-NATIVE_SANDBOX_MAX_OUTPUT_BYTES: 67108864
+MAX_OUTPUT_BYTES: 67108864
 
-NATIVE_SANDBOX_MACOS_EXEC: "/usr/bin/sandbox-exec"
+MACOS_EXEC: "/usr/bin/sandbox-exec"
 
-NATIVE_SANDBOX_NOT_ENFORCED: "not-enforced"
+NOT_ENFORCED: "not-enforced"
 
 // Every build action has a finite wall-clock budget in every native backend.
-NATIVE_SANDBOX_DEFAULT_ACTION_TIMEOUT_MS: 30000
+DEFAULT_ACTION_TIMEOUT_MS: 30000
 
 // The backend status probe runs one trivial child; it gets a short fixed
 // budget so a wedged backend reports unavailable instead of hanging.
-NATIVE_SANDBOX_STATUS_PROBE_TIMEOUT_MS: 5000
+STATUS_PROBE_TIMEOUT_MS: 5000
 
-NATIVE_SANDBOX_FIX: "enable unprivileged user namespaces, Landlock and seccomp on Linux, or use a host that supports native isolation"
+FIX: "enable unprivileged user namespaces, Landlock and seccomp on Linux, or use a host that supports native isolation"
 
-NativeSandboxStatus: struct {
+Status: struct {
     available: Bool,
     mechanism: String,
     policy: String,
     reason: String,
 
-    unavailable: fn(mechanism: String, reason: String) -> NativeSandboxStatus {
-        NativeSandboxStatus{available: false, mechanism: mechanism.copy(), policy: NATIVE_SANDBOX_NOT_ENFORCED, reason: reason.copy()}
+    unavailable: fn(mechanism: String, reason: String) -> Status {
+        Status{available: false, mechanism: mechanism.copy(), policy: NOT_ENFORCED, reason: reason.copy()}
     }
 }
 
 #Error
-NativeSandboxError: enum {
+Error: enum {
     Unsupported(String),
     IO(String),
     TimedOut(limit_ms: Int),
@@ -60,14 +60,14 @@ NativeSandboxError: enum {
 
 // One immutable host directory exposed read-only to a sandboxed child at
 // `destination`; no adapter adds an implicit host search path.
-NativeSandboxMount: struct {
+Mount: struct {
     source: String,
     destination: String,
     is_file: Bool{false},
 }
 
 // One sandboxed action's captured result and the boundary it ran under.
-NativeSandboxOutput: struct {
+Output: struct {
     receipt: ProcessReceipt,
     mechanism: String,
     policy: String,
@@ -81,15 +81,15 @@ foundation_native_sandbox_policy: fn(output_is_separate: Bool, share_network: Bo
 }
 
 // Probe the exact native backend before a build claims strong isolation.
-foundation_native_sandbox_status: fn() -[FS, Env, Exec, Time.Wait]> NativeSandboxStatus {
-    if sys.get(NATIVE_SANDBOX_FAKE_ENV) != None {
-        return NativeSandboxStatus.unavailable("test-sandbox-unavailable", "test sandbox override prevents the native backend probe")
+foundation_native_sandbox_status: fn() -[FS, Env, Exec, Time.Wait]> Status {
+    if sys.get(FAKE_ENV) != None {
+        return Status.unavailable("test-sandbox-unavailable", "test sandbox override prevents the native backend probe")
     }
     if {
         sys.is_linux() -> foundation_linux_sandbox_status()
         sys.is_macos() -> foundation_macos_sandbox_status()
-        sys.is_windows() -> NativeSandboxStatus.unavailable("windows-appcontainer-unavailable", "the native Windows AppContainer backend has no Core process-isolation API")
-        else -> NativeSandboxStatus.unavailable("unsupported", "Jetpack's native child sandbox is implemented only on Linux, macOS, and Windows")
+        sys.is_windows() -> Status.unavailable("windows-appcontainer-unavailable", "the native Windows AppContainer backend has no Core process-isolation API")
+        else -> Status.unavailable("unsupported", "Jetpack's native child sandbox is implemented only on Linux, macOS, and Windows")
     }
 }
 
@@ -106,33 +106,33 @@ priv foundation_linux_userns_denial: fn() -[FS]> String? {
     None
 }
 
-foundation_linux_sandbox_status: fn() -[FS, Env, Exec, Time.Wait]> NativeSandboxStatus {
+foundation_linux_sandbox_status: fn() -[FS, Env, Exec, Time.Wait]> Status {
     if foundation_linux_userns_denial() == .Val(reason) {
-        return NativeSandboxStatus.unavailable("linux-namespaces-unavailable", reason)
+        return Status.unavailable("linux-namespaces-unavailable", reason)
     }
-    NativeSandboxStatus{available: true, mechanism: "linux-namespaces", policy: foundation_native_sandbox_policy(true, false), reason: ""}
+    Status{available: true, mechanism: "linux-namespaces", policy: foundation_native_sandbox_policy(true, false), reason: ""}
 }
 
-foundation_native_sandbox_prepare: fn() -[FS, Env, Exec, IO, Net, Time, Rand, State]> NativeSandboxError! {
-    if !sys.is_linux() || sys.get(NATIVE_SANDBOX_FAKE_ENV) != None { return Ok() }
+foundation_native_sandbox_prepare: fn() -[FS, Env, Exec, IO, Net, Time, Rand, State]> Error! {
+    if !sys.is_linux() || sys.get(FAKE_ENV) != None { return Ok() }
     status: foundation_linux_sandbox_status()
-    if !status.available { return Err(NativeSandboxError.Unsupported(status.reason.copy())) }
+    if !status.available { return Err(Error.Unsupported(status.reason.copy())) }
     Ok()
 }
 
-foundation_macos_sandbox_status: fn() -[FS, Env, Exec, Time.Wait]> NativeSandboxStatus {
-    if !files.is_file(NATIVE_SANDBOX_MACOS_EXEC) {
-        return NativeSandboxStatus.unavailable("macos-seatbelt-unavailable", "native macOS backend `{NATIVE_SANDBOX_MACOS_EXEC}` is unavailable")
+foundation_macos_sandbox_status: fn() -[FS, Env, Exec, Time.Wait]> Status {
+    if !files.is_file(MACOS_EXEC) {
+        return Status.unavailable("macos-seatbelt-unavailable", "native macOS backend `{MACOS_EXEC}` is unavailable")
     }
     probe_profile: "(version 1)\n(deny default)\n(import \"system.sb\")\n(allow process-exec (literal \"/usr/bin/true\"))\n(allow file-read* (subpath \"/System\") (subpath \"/usr\") (subpath \"/bin\") (subpath \"/nix/store\"))\n"
-    receipt: process.cmd([String]{NATIVE_SANDBOX_MACOS_EXEC, "-p", probe_profile, "/usr/bin/true"}).env_clear().stdout(.Capture).stderr(.Capture).timeout(time.duration_ms(NATIVE_SANDBOX_STATUS_PROBE_TIMEOUT_MS)).run() !! return NativeSandboxStatus.unavailable("macos-seatbelt-unavailable", "native macOS Seatbelt backend probe failed: {err:Debug}")
+    receipt: process.cmd([String]{MACOS_EXEC, "-p", probe_profile, "/usr/bin/true"}).env_clear().stdout(.Capture).stderr(.Capture).timeout(time.duration_ms(STATUS_PROBE_TIMEOUT_MS)).run() !! return Status.unavailable("macos-seatbelt-unavailable", "native macOS Seatbelt backend probe failed: {err:Debug}")
     if receipt.timed_out {
-        return NativeSandboxStatus.unavailable("macos-seatbelt-unavailable", "native macOS Seatbelt backend probe timed out after {NATIVE_SANDBOX_STATUS_PROBE_TIMEOUT_MS}ms")
+        return Status.unavailable("macos-seatbelt-unavailable", "native macOS Seatbelt backend probe timed out after {STATUS_PROBE_TIMEOUT_MS}ms")
     }
     if !receipt.success {
-        return NativeSandboxStatus.unavailable("macos-seatbelt-unavailable", "native macOS Seatbelt backend probe exited with exit status: {receipt.code}")
+        return Status.unavailable("macos-seatbelt-unavailable", "native macOS Seatbelt backend probe exited with exit status: {receipt.code}")
     }
-    NativeSandboxStatus{available: true, mechanism: "macos-seatbelt", policy: foundation_native_sandbox_policy(true, false), reason: "native macOS Seatbelt completed the isolated backend probe"}
+    Status{available: true, mechanism: "macos-seatbelt", policy: foundation_native_sandbox_policy(true, false), reason: "native macOS Seatbelt completed the isolated backend probe"}
 }
 
 // Run one executable action through the shared native sandbox. `source_dir`
@@ -145,9 +145,9 @@ foundation_macos_sandbox_status: fn() -[FS, Env, Exec, Time.Wait]> NativeSandbox
 //
 // Linux tears down the private PID namespace when its init exits, even
 // for descendants which have left the original process group.
-foundation_run_native_sandboxed: fn(executable: String, args: [String], source_dir: String, output_dir: String?, env: [String:String], share_network: Bool, *, mounts: [NativeSandboxMount]{[]}, timeout: Duration?{None}) -[FS, Env, Exec, Time.Wait]> NativeSandboxOutput NativeSandboxError! {
+foundation_run_native_sandboxed: fn(executable: String, args: [String], source_dir: String, output_dir: String?, env: [String:String], share_network: Bool, *, mounts: [Mount]{[]}, timeout: Duration?{None}) -[FS, Env, Exec, Time.Wait]> Output Error! {
     command: foundation_native_sandbox_command(executable, args, source_dir, output_dir, env, share_network, mounts, [String]{}, timeout)!
-    receipt: command.spec.run() !! return Err(NativeSandboxError.IO("{err:Debug}"))
+    receipt: command.spec.run() !! return Err(Error.IO("{err:Debug}"))
     foundation_native_sandbox_finish(command, receipt)!
 }
 
@@ -155,7 +155,7 @@ foundation_run_native_sandboxed: fn(executable: String, args: [String], source_d
 // captured and bounded, the time limit set) and what its receipt is read
 // against. A caller runs many at once with `process.run_all` and reads each
 // receipt with foundation_native_sandbox_finish.
-NativeSandboxCommand: struct {
+Command: struct {
     spec: ProcessSpec,
     timeout: Duration?,
     mechanism: String,
@@ -166,19 +166,19 @@ NativeSandboxCommand: struct {
 // without running it. `programs` are the host paths of the programs the
 // child is passed as arguments (foundation_sandbox_program_argument); each
 // may run there as `executable` may.
-foundation_native_sandbox_command: fn(executable: String, args: [String], source_dir: String, output_dir: String?, env: [String:String], share_network: Bool, mounts: [NativeSandboxMount], programs: [String], timeout: Duration?) -[FS, Env, Exec, Time.Wait]> NativeSandboxCommand NativeSandboxError! {
+foundation_native_sandbox_command: fn(executable: String, args: [String], source_dir: String, output_dir: String?, env: [String:String], share_network: Bool, mounts: [Mount], programs: [String], timeout: Duration?) -[FS, Env, Exec, Time.Wait]> Command Error! {
     if sys.is_windows() {
-        return Err(NativeSandboxError.Unsupported("the native Windows AppContainer backend has no Core process-isolation API"))
+        return Err(Error.Unsupported("the native Windows AppContainer backend has no Core process-isolation API"))
     }
     if !sys.is_linux() && !sys.is_macos() {
-        return Err(NativeSandboxError.Unsupported("Jetpack's native child sandbox is implemented only on Linux, macOS, and Windows"))
+        return Err(Error.Unsupported("Jetpack's native child sandbox is implemented only on Linux, macOS, and Windows"))
     }
-    if sys.get(NATIVE_SANDBOX_FAKE_ENV) != None {
-        return Err(NativeSandboxError.Unsupported("test sandbox override prevents child execution"))
+    if sys.get(FAKE_ENV) != None {
+        return Err(Error.Unsupported("test sandbox override prevents child execution"))
     }
     if sys.is_macos() {
         status: foundation_macos_sandbox_status()
-        if !status.available { return Err(NativeSandboxError.Unsupported(status.reason.copy())) }
+        if !status.available { return Err(Error.Unsupported(status.reason.copy())) }
     }
     program: foundation_sandbox_executable(executable) !! return Err(err)
     ^passed: [String]{}
@@ -189,7 +189,7 @@ foundation_native_sandbox_command: fn(executable: String, args: [String], source
         .Val(path) -> {
             destination: foundation_sandbox_real_directory(path)!
             if foundation_paths.is_relative_to(foundation_paths.of(source), foundation_paths.of(destination)) {
-                return Err(NativeSandboxError.Unsupported("writable sandbox output would also expose the read-only source"))
+                return Err(Error.Unsupported("writable sandbox output would also expose the read-only source"))
             }
             output = Val(destination)
         }
@@ -201,17 +201,17 @@ foundation_native_sandbox_command: fn(executable: String, args: [String], source
     source_writable: !output_is_separate
 
     ^spec: if sys.is_linux() { foundation_linux_sandbox_spec(source, output, env, share_network, checked_mounts, program, passed, args)! } else { foundation_macos_sandbox_spec(source, output, env, share_network, source_writable, checked_mounts, program, passed, args)! }
-    limit: timeout.copy() ?? time.duration_ms(NATIVE_SANDBOX_DEFAULT_ACTION_TIMEOUT_MS)
+    limit: timeout.copy() ?? time.duration_ms(DEFAULT_ACTION_TIMEOUT_MS)
     spec = spec.timeout(limit)
     mechanism: if sys.is_linux() { "linux-namespaces" } else { "macos-seatbelt" }
-    Ok(NativeSandboxCommand{spec: spec.stdout(.Capture).stderr(.Capture).output_limit(NATIVE_SANDBOX_MAX_OUTPUT_BYTES), timeout: Val(limit), mechanism: mechanism, policy: foundation_native_sandbox_policy(output_is_separate, share_network)})
+    Ok(Command{spec: spec.stdout(.Capture).stderr(.Capture).output_limit(MAX_OUTPUT_BYTES), timeout: Val(limit), mechanism: mechanism, policy: foundation_native_sandbox_policy(output_is_separate, share_network)})
 }
 
 // The canonical path of an executable a sandboxed child runs.
-foundation_sandbox_executable: fn(executable: String) -[FS, Env]> String NativeSandboxError! {
-    program: files.canonicalize(executable) !! return Err(NativeSandboxError.Unsupported("sandbox executable is unavailable: {err:Debug}"))
+foundation_sandbox_executable: fn(executable: String) -[FS, Env]> String Error! {
+    program: files.canonicalize(executable) !! return Err(Error.Unsupported("sandbox executable is unavailable: {err:Debug}"))
     if !files.is_file(program) {
-        return Err(NativeSandboxError.Unsupported("sandbox executable `{program}` is not a file"))
+        return Err(Error.Unsupported("sandbox executable `{program}` is not a file"))
     }
     Ok(program)
 }
@@ -219,7 +219,7 @@ foundation_sandbox_executable: fn(executable: String) -[FS, Env]> String NativeS
 // The argument that names the program at host path `program` (canonical) to a
 // sandboxed child with `mounts`: the path it runs at there, the one the
 // child's own executable gets.
-foundation_sandbox_program_argument: fn(program: String, mounts: [NativeSandboxMount]) -[Env]> String {
+foundation_sandbox_program_argument: fn(program: String, mounts: [Mount]) -[Env]> String {
     if !sys.is_linux() { return program.copy() }
     ^rights: [String]{"FS.Read(\"{program}\")"}
     loop mount in mounts { rights.push("FS.Read(\"{mount.source}\")") }
@@ -227,23 +227,23 @@ foundation_sandbox_program_argument: fn(program: String, mounts: [NativeSandboxM
 }
 
 // The result of one sandboxed child `command` that ran to `receipt`.
-foundation_native_sandbox_finish: fn(command: NativeSandboxCommand, receipt: ProcessReceipt) -> NativeSandboxOutput NativeSandboxError! {
+foundation_native_sandbox_finish: fn(command: Command, receipt: ProcessReceipt) -> Output Error! {
     if receipt.timed_out {
         limit: command.timeout ?? panic("a timed-out sandbox run had a timeout")
-        return Err(NativeSandboxError.TimedOut{limit_ms: limit.ns.div_nonneg(1000000)})
+        return Err(Error.TimedOut{limit_ms: limit.ns.div_nonneg(1000000)})
     }
     if receipt.limit_hit == .Val(hit) {
         if hit == .Output {
-            return Err(NativeSandboxError.IO("sandbox process output exceeded {NATIVE_SANDBOX_MAX_OUTPUT_BYTES} bytes"))
+            return Err(Error.IO("sandbox process output exceeded {MAX_OUTPUT_BYTES} bytes"))
         }
-        return Err(NativeSandboxError.IO("sandbox process exhausted its {hit:Debug} limit"))
+        return Err(Error.IO("sandbox process exhausted its {hit:Debug} limit"))
     }
-    Ok(NativeSandboxOutput{receipt: receipt.copy(), mechanism: command.mechanism.copy(), policy: command.policy.copy()})
+    Ok(Output{receipt: receipt.copy(), mechanism: command.mechanism.copy(), policy: command.policy.copy()})
 }
 
 // The only access modes are in the grants. In particular passing a tool as
 // an argument doesn't grant access to its containing host directory.
-foundation_linux_sandbox_spec: fn(source: String, output: String?, env: [String:String], share_network: Bool, mounts: [NativeSandboxMount], program: String, programs: [String], args: [String]) -[FS, Env, Exec]> ProcessSpec NativeSandboxError! {
+foundation_linux_sandbox_spec: fn(source: String, output: String?, env: [String:String], share_network: Bool, mounts: [Mount], program: String, programs: [String], args: [String]) -[FS, Env, Exec]> ProcessSpec Error! {
     ^rights: [String]{"Exec(\"{program}\")"}
     if share_network { rights.push("Net") }
     if output == .Val(path) {
@@ -254,29 +254,29 @@ foundation_linux_sandbox_spec: fn(source: String, output: String?, env: [String:
     loop tool in programs { rights.push("FS.Read(\"{tool}\")") }
     loop right in rights {
         if foundation_sandbox_has_control(right) || right.split("\"").to_list().len() > 3 {
-            return Err(NativeSandboxError.Unsupported("sandbox path cannot be represented in a grant"))
+            return Err(Error.Unsupported("sandbox path cannot be represented in a grant"))
         }
     }
     work: if output == None { "/work" } else { "/work/source" }
     ^argv: [String]{program}
     loop arg in args { argv.push(arg.copy()) }
     ^spec: process.cmd(argv).env_clear().cwd(work).under(Authority.from_rights(rights))
-    if output != None { spec = spec.env(ENV_JET_BUILD_OUTPUT, "/work/output") }
+    if output != None { spec = spec.env(environment_names.ENV_JET_BUILD_OUTPUT, "/work/output") }
     loop name in foundation_sandbox_sorted_names(env) { spec = spec.env(name, env[name]) }
     Ok(spec)
 }
 
-foundation_macos_sandbox_spec: fn(source: String, output: String?, env: [String:String], share_network: Bool, source_writable: Bool, mounts: [NativeSandboxMount], program: String, programs: [String], args: [String]) -[Exec]> ProcessSpec NativeSandboxError! {
+foundation_macos_sandbox_spec: fn(source: String, output: String?, env: [String:String], share_network: Bool, source_writable: Bool, mounts: [Mount], program: String, programs: [String], args: [String]) -[Exec]> ProcessSpec Error! {
     // Seatbelt restricts real host paths; it has no mount namespace, so the
     // executable keeps its host path.
     profile: foundation_seatbelt_profile(program, programs, source, output, share_network, true, source_writable, mounts)!
     // The profile is passed inline: a temporary `-f` profile could be
     // replaced between spawn and Seatbelt reading it.
-    ^argv: [String]{NATIVE_SANDBOX_MACOS_EXEC, "-p", profile, program}
+    ^argv: [String]{MACOS_EXEC, "-p", profile, program}
     loop arg in args { argv.push(arg.copy()) }
     ^spec: process.cmd(argv).env_clear().cwd(source)
     if output == {
-        .Val(path) -> { spec = spec.env(ENV_JET_BUILD_OUTPUT, path) }
+        .Val(path) -> { spec = spec.env(environment_names.ENV_JET_BUILD_OUTPUT, path) }
         .None -> {}
     }
     loop name in foundation_sandbox_sorted_names(env) { spec = spec.env(name, env[name]) }
@@ -285,7 +285,7 @@ foundation_macos_sandbox_spec: fn(source: String, output: String?, env: [String:
 
 // The Seatbelt profile for one action: it runs `executable`, and `programs`
 // it is passed, each of which it may run and read as it does `executable`.
-foundation_seatbelt_profile: fn(executable: String, programs: [String], source: String, output: String?, share_network: Bool, source_readable: Bool, source_writable: Bool, mounts: [NativeSandboxMount]) -> String NativeSandboxError! {
+foundation_seatbelt_profile: fn(executable: String, programs: [String], source: String, output: String?, share_network: Bool, source_readable: Bool, source_writable: Bool, mounts: [Mount]) -> String Error! {
     program: foundation_sbpl_path(executable)!
     ^passed: [String]{}
     loop path in programs { passed.push("  (literal \"{foundation_sbpl_path(path)!}\")") }
@@ -329,17 +329,17 @@ foundation_seatbelt_profile: fn(executable: String, programs: [String], source: 
 }
 
 // A path quoted for Seatbelt's profile language.
-foundation_sbpl_path: fn(path: String) -> String NativeSandboxError! {
+foundation_sbpl_path: fn(path: String) -> String Error! {
     if foundation_sandbox_has_control(path) {
-        return Err(NativeSandboxError.Unsupported("sandbox path contains a control character"))
+        return Err(Error.Unsupported("sandbox path contains a control character"))
     }
     Ok(path.replace("\\", "\\\\").replace("\"", "\\\""))
 }
 
-foundation_sandbox_real_directory: fn(path: String) -[FS, Env]> String NativeSandboxError! {
-    canonical: files.canonicalize(path) !! return Err(NativeSandboxError.IO("sandbox directory `{path}`: {err:Debug}"))
+foundation_sandbox_real_directory: fn(path: String) -[FS, Env]> String Error! {
+    canonical: files.canonicalize(path) !! return Err(Error.IO("sandbox directory `{path}`: {err:Debug}"))
     if !files.is_dir(canonical) {
-        return Err(NativeSandboxError.IO("sandbox path `{path}` is not a directory"))
+        return Err(Error.IO("sandbox path `{path}` is not a directory"))
     }
     Ok(canonical)
 }
@@ -374,18 +374,18 @@ foundation_sandbox_has_control: fn(text: String) -> Bool {
 
 // Each mount source must be a real directory or regular file (canonicalized,
 // never a symlink); each destination an absolute, normalized path other than `/`.
-foundation_validate_read_only_mounts: fn(mounts: [NativeSandboxMount]) -[FS, Env]> [NativeSandboxMount] NativeSandboxError! {
-    ^checked: [NativeSandboxMount]{}
+foundation_validate_read_only_mounts: fn(mounts: [Mount]) -[FS, Env]> [Mount] Error! {
+    ^checked: [Mount]{}
     loop mount in mounts {
-        info: files.stat(mount.source) !! return Err(NativeSandboxError.Unsupported("sandbox mount source `{mount.source}` is unavailable: {err:Debug}"))
+        info: files.stat(mount.source) !! return Err(Error.Unsupported("sandbox mount source `{mount.source}` is unavailable: {err:Debug}"))
         if info.is_symlink || (!info.is_dir && !info.is_file) {
-            return Err(NativeSandboxError.Unsupported("sandbox mount source `{mount.source}` is not a real directory or regular file"))
+            return Err(Error.Unsupported("sandbox mount source `{mount.source}` is not a real directory or regular file"))
         }
-        source: if info.is_dir { foundation_sandbox_real_directory(mount.source)! } else { files.canonicalize(mount.source) !! return Err(NativeSandboxError.Unsupported("sandbox mount source `{mount.source}` is unavailable: {err:Debug}")) }
+        source: if info.is_dir { foundation_sandbox_real_directory(mount.source)! } else { files.canonicalize(mount.source) !! return Err(Error.Unsupported("sandbox mount source `{mount.source}` is unavailable: {err:Debug}")) }
         if !foundation_is_normalized_mount_destination(mount.destination) {
-            return Err(NativeSandboxError.Unsupported("sandbox mount destination `{mount.destination}` is not an absolute, normalized path"))
+            return Err(Error.Unsupported("sandbox mount destination `{mount.destination}` is not an absolute, normalized path"))
         }
-        checked.push(NativeSandboxMount{source: source, destination: mount.destination.copy(), is_file: info.is_file})
+        checked.push(Mount{source: source, destination: mount.destination.copy(), is_file: info.is_file})
     }
     Ok(checked)
 }

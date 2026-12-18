@@ -7,25 +7,21 @@ use {
     dirty_recheck_files: core.files
     dirty_recheck_sys: core.sys
     dirty_recheck_process: core.process
-    jet_driver.[
-        JetDriverAuthorizedSourceFile,
-        JetDriverAuthorizedSourceRoot,
-        JetDriverAuthorizedSourceSnapshot,
-        JetDriverCompileMode,
-        JetDriverCompileRequest,
-        jet_driver_has_errors,
-        jet_driver_lowering_inputs,
-        jet_driver_runtime_interface_sources,
-    ]
-    jet_cli.[jet_cli_builtin_core_rows, jet_cli_driver_request, jet_cli_native_session_at]
-    jet_foundation.[CompilerTraceSink]
-    jet_sema.[SchemaSnapshots]
+    shared4: jet_driver.shared4
+    shared5: jet_cli.shared5
+    trace_mod: jet_foundation.trace
+    shared3: jet_sema.shared3
+}
+use {
+    pipeline: jet_driver.pipeline
+    request_mod: jet_cli.request
+    runtime_interface: jet_driver.runtime_interface
 }
 
 DirtyRecheckTrace: struct {
     path: String,
 
-    impl CompilerTraceSink {
+    impl trace_mod.CompilerTraceSink {
         begin: fn(self, name: String, detail: String, index: Int, total: Int) -[FS, Time]> {
             dirty_recheck_files.append_all(self.path, "> {name} {detail} ({index}/{total})\n") !! panic("cannot write the trace: {err:Debug}")
         }
@@ -49,7 +45,7 @@ DirtyRecheckTrace: struct {
     }
 }
 
-dirty_recheck_sink: fn(trace: ^^DirtyRecheckTrace) -> CompilerTraceSink { trace.move() }
+dirty_recheck_sink: fn(trace: ^^DirtyRecheckTrace) -> trace_mod.CompilerTraceSink { trace.move() }
 
 dirty_recheck_runtime_dir: fn() -> String {
     jet: dirty_recheck_sys.get("JET") ?? (dirty_recheck_process.which("jet") ?? panic("set JET to the compiler under test"))
@@ -58,10 +54,10 @@ dirty_recheck_runtime_dir: fn() -> String {
     "{parts.join("/")}/jet-runtime"
 }
 
-dirty_recheck_multi_request: fn(path: String, files: [JetDriverAuthorizedSourceFile], mode: JetDriverCompileMode, threads: Int{1}) -> JetDriverCompileRequest {
-    snapshot: JetDriverAuthorizedSourceSnapshot{
-        roots: [JetDriverAuthorizedSourceRoot]{
-            JetDriverAuthorizedSourceRoot{
+dirty_recheck_multi_request: fn(path: String, files: [shared4.AuthorizedSourceFile], mode: shared4.CompileMode, threads: Int{1}) -> shared4.CompileRequest {
+    snapshot: shared4.AuthorizedSourceSnapshot{
+        roots: [shared4.AuthorizedSourceRoot]{
+            shared4.AuthorizedSourceRoot{
                 canonical_path: "/dirty-recheck",
                 identity: "dirty-recheck-root",
                 allow_hardlinks: false,
@@ -71,18 +67,18 @@ dirty_recheck_multi_request: fn(path: String, files: [JetDriverAuthorizedSourceF
         entry_root_identity: "dirty-recheck-root",
         entry_path: "/dirty-recheck/main.jet",
     }
-    ^core_rows: jet_cli_builtin_core_rows()
-    core_rows.extend(jet_driver_runtime_interface_sources())
-    ^request: jet_cli_driver_request(snapshot, core_rows, Val(threads), mode)
-    request.schema_snapshots = Val(SchemaSnapshots{})
-    request.eval_config.native = Val(jet_cli_native_session_at(dirty_recheck_runtime_dir()) ?? panic("the compiler under test has no runtime pack"))
+    ^core_rows: shared5.builtin_core_rows()
+    core_rows.extend(runtime_interface.sources2())
+    ^request: shared5.driver_request(snapshot, core_rows, Val(threads), mode)
+    request.schema_snapshots = Val(shared3.Snapshots{})
+    request.eval_config.native = Val(request_mod.native_session_at(dirty_recheck_runtime_dir()) ?? panic("the compiler under test has no runtime pack"))
     request.trace_sink = Val(dirty_recheck_sink(DirtyRecheckTrace{path: path.copy()}))
     request
 }
 
 #Test("dirty_recheck_lands_run_default_and_rule_without_full_recheck") {
-    files: [JetDriverAuthorizedSourceFile]{
-        JetDriverAuthorizedSourceFile{
+    files: [shared4.AuthorizedSourceFile]{
+        shared4.AuthorizedSourceFile{
             path: "/dirty-recheck/alpha.jet",
             relative_path: "alpha.jet",
             identity: "dirty-recheck-alpha",
@@ -91,35 +87,35 @@ dirty_recheck_multi_request: fn(path: String, files: [JetDriverAuthorizedSourceF
 }
 `,
         },
-        JetDriverAuthorizedSourceFile{
+        shared4.AuthorizedSourceFile{
             path: "/dirty-recheck/beta.jet",
             relative_path: "beta.jet",
             identity: "dirty-recheck-beta",
             source: `keep_b: fn(x: Int) -> Int { x + 2 }
 `,
         },
-        JetDriverAuthorizedSourceFile{
+        shared4.AuthorizedSourceFile{
             path: "/dirty-recheck/gamma.jet",
             relative_path: "gamma.jet",
             identity: "dirty-recheck-gamma",
             source: `keep_c: fn(x: Int) -> Int { x + 3 }
 `,
         },
-        JetDriverAuthorizedSourceFile{
+        shared4.AuthorizedSourceFile{
             path: "/dirty-recheck/delta.jet",
             relative_path: "delta.jet",
             identity: "dirty-recheck-delta",
             source: `keep_d: fn(x: Int) -> Int { x + 4 }
 `,
         },
-        JetDriverAuthorizedSourceFile{
+        shared4.AuthorizedSourceFile{
             path: "/dirty-recheck/epsilon.jet",
             relative_path: "epsilon.jet",
             identity: "dirty-recheck-epsilon",
             source: `keep_e: fn(x: Int) -> Int { x + 5 }
 `,
         },
-        JetDriverAuthorizedSourceFile{
+        shared4.AuthorizedSourceFile{
             path: "/dirty-recheck/main.jet",
             relative_path: "main.jet",
             identity: "dirty-recheck-main",
@@ -149,12 +145,12 @@ run: fn() -[FS.Read, IO]> {
     path: dirty_recheck_files.join(dirty_recheck_sys.temp_dir(), "jet-dirty-recheck-default-{dirty_recheck_process.current_pid()}.trace")
     loop verify in ([Bool]{false, true}) {
         dirty_recheck_files.write(path, "") !! panic("cannot start the trace: {err:Debug}")
-        ^request: dirty_recheck_multi_request(path, files, JetDriverCompileMode.Program)
+        ^request: dirty_recheck_multi_request(path, files, shared4.CompileMode.Program)
         request.recheck_verify = verify
-        front: jet_driver_lowering_inputs(request, None)!
+        front: pipeline.lowering_inputs(request, None)!
         trace: dirty_recheck_files.read(path) !! panic("cannot read the trace: {err:Debug}")
         problems: [loop diagnostic in front.compile.diagnostics { "{diagnostic.code} {diagnostic.what}" }]
-        assert(front.compile.complete && front.compile.internal_problem == None && !jet_driver_has_errors(front.compile.diagnostics) && front.inputs != None, "recheck_verify {verify}: program failed: {front.compile.internal_problem:Debug} {problems:Debug}")
+        assert(front.compile.complete && front.compile.internal_problem == None && !shared4.has_errors2(front.compile.diagnostics) && front.inputs != None, "recheck_verify {verify}: program failed: {front.compile.internal_problem:Debug} {problems:Debug}")
         dirty_small: trace.contains("counters.comptime.dirty_recheck_modules = 1\n") || trace.contains("counters.comptime.dirty_recheck_modules = 2\n") || trace.contains("counters.comptime.dirty_recheck_modules = 3\n")
         assert(dirty_small, "recheck_verify {verify}: expected 1..3 dirty modules rechecked:\n{trace}")
         assert(!trace.contains("> comptime.body.recheck"), "recheck_verify {verify}: unexpected full comptime.body.recheck:\n{trace}")
@@ -164,15 +160,15 @@ run: fn() -[FS.Read, IO]> {
 }
 
 #Test("dirty_recheck_reports_rejected_rule_without_full_recheck") {
-    files: [JetDriverAuthorizedSourceFile]{
-        JetDriverAuthorizedSourceFile{
+    files: [shared4.AuthorizedSourceFile]{
+        shared4.AuthorizedSourceFile{
             path: "/dirty-recheck/alpha.jet",
             relative_path: "alpha.jet",
             identity: "dirty-recheck-reject-alpha",
             source: `keep_a: fn(x: Int) -> Int { x + 1 }
 `,
         },
-        JetDriverAuthorizedSourceFile{
+        shared4.AuthorizedSourceFile{
             path: "/dirty-recheck/main.jet",
             relative_path: "main.jet",
             identity: "dirty-recheck-reject-main",
@@ -190,7 +186,7 @@ run: fn() -[FS, IO]> {
     }
     path: dirty_recheck_files.join(dirty_recheck_sys.temp_dir(), "jet-dirty-recheck-reject-{dirty_recheck_process.current_pid()}.trace")
     dirty_recheck_files.write(path, "") !! panic("cannot start the trace: {err:Debug}")
-    front: jet_driver_lowering_inputs(dirty_recheck_multi_request(path, files, JetDriverCompileMode.Program), None)!
+    front: pipeline.lowering_inputs(dirty_recheck_multi_request(path, files, shared4.CompileMode.Program), None)!
     trace: dirty_recheck_files.read(path) !! panic("cannot read the trace: {err:Debug}")
     codes: [loop diagnostic in front.compile.diagnostics { diagnostic.code.copy() }]
     assert(codes.contains("E2501"), "expected E2501 rejection from ReadOnlyHandle.check: {codes:Debug}")
@@ -199,8 +195,8 @@ run: fn() -[FS, IO]> {
 }
 
 #Test("settled_hooks_share_single_round_and_report_all_findings") {
-    files: [JetDriverAuthorizedSourceFile]{
-        JetDriverAuthorizedSourceFile{
+    files: [shared4.AuthorizedSourceFile]{
+        shared4.AuthorizedSourceFile{
             path: "/dirty-recheck/main.jet",
             relative_path: "main.jet",
             identity: "dirty-recheck-settled-main",
@@ -278,7 +274,7 @@ run: fn() {
     ^reports_by_threads: [String]{}
     loop threads in ([Int]{1, 4}) {
         dirty_recheck_files.write(path, "") !! panic("cannot start the trace: {err:Debug}")
-        front: jet_driver_lowering_inputs(dirty_recheck_multi_request(path, files, JetDriverCompileMode.Check, threads: threads), None)!
+        front: pipeline.lowering_inputs(dirty_recheck_multi_request(path, files, shared4.CompileMode.Check, threads: threads), None)!
         trace: dirty_recheck_files.read(path) !! panic("cannot read the trace: {err:Debug}")
         assert(front.compile.internal_problem == None, "{threads}T unexpected internal problem: {front.compile.internal_problem:Debug}")
         assert(trace.contains("> comptime.settled.round "), "{threads}T missing comptime.settled.round trace span:\n{trace}")

@@ -5,18 +5,131 @@
 // Ed25519/Sigstore/KMS so live verifiers attach without a second trust model.
 // Mutable helper binaries are never consulted.
 
+// Separate trust-domain identities.
+IdentityKind: enum {
+    Publisher,
+    Registry,
+    CacheBuilder,
+    RemoteExecutor,
+
+    label: fn(self) -> String {
+        if self == {
+            .Publisher -> "publisher"
+            .Registry -> "registry"
+            .CacheBuilder -> "cache-builder"
+            .RemoteExecutor -> "remote-executor"
+        }
+    }
+}
+
+// Hybrid public/private publisher proof a Sigstore
+// identity bundle against a pinned transparency checkpoint, or an offline
+// Ed25519/KMS/HSM publisher signature. Author signatures are a
+// different, opt-in surface.
+PublisherIdentity: enum {
+    Sigstore(identity: String, issuer: String, checkpoint_digest: String, bundle_digest: String),
+    OfflineEd25519(public_key_hex: String, key_id: String),
+    KMSHSM(key_uri: String, public_key_hex: String, key_id: String),
+
+    kind_label: fn(self) -> String {
+        if self == {
+            .Sigstore(_, _, _, _) -> "sigstore"
+            .OfflineEd25519(_, _) -> "ed25519"
+            .KMSHSM(_, _, _) -> "kms-hsm"
+        }
+    }
+
+    validate: fn(self) shared.TrustRootError! {
+        if self == {
+            .Sigstore(identity, issuer, checkpoint_digest, bundle_digest) -> {
+                trust_root_require_nonempty("sigstore.identity", identity)!
+                trust_root_require_nonempty("sigstore.issuer", issuer)!
+                trust_root_require_sha256_hex("sigstore.checkpoint_digest", checkpoint_digest)!
+                trust_root_require_sha256_hex("sigstore.bundle_digest", bundle_digest)!
+            }
+            .OfflineEd25519(public_key_hex, key_id) -> {
+                trust_root_require_ed25519_pub_hex("ed25519.public_key_hex", public_key_hex)!
+                trust_root_require_nonempty("ed25519.key_id", key_id)!
+            }
+            .KMSHSM(key_uri, public_key_hex, key_id) -> {
+                trust_root_require_nonempty("kms.key_uri", key_uri)!
+                if !(key_uri.starts_with("kms:") || key_uri.starts_with("hsm:") || key_uri.starts_with("pkcs11:")) {
+                    return Err(shared.TrustRootError.InvalidPublisher{detail: "kms key URI must start with kms:, hsm:, or pkcs11: (got `{key_uri}`)"})
+                }
+                trust_root_require_ed25519_pub_hex("kms.public_key_hex", public_key_hex)!
+                trust_root_require_nonempty("kms.key_id", key_id)!
+            }
+        }
+    }
+}
+
+BoundIdentity: struct {
+    kind: IdentityKind,
+    name: String,
+    // The hybrid publisher proof; non-publisher identities must leave it absent.
+    proof: PublisherIdentity?,
+
+    registry: fn(name: String) -> BoundIdentity {
+        BoundIdentity{kind: IdentityKind.Registry, name: name.copy(), proof: None}
+    }
+
+    publisher: fn(name: String, proof: PublisherIdentity) -> BoundIdentity {
+        BoundIdentity{kind: IdentityKind.Publisher, name: name.copy(), proof: Val(proof.copy())}
+    }
+
+    cache_builder: fn(name: String) -> BoundIdentity {
+        BoundIdentity{kind: IdentityKind.CacheBuilder, name: name.copy(), proof: None}
+    }
+
+    remote_executor: fn(name: String) -> BoundIdentity {
+        BoundIdentity{kind: IdentityKind.RemoteExecutor, name: name.copy(), proof: None}
+    }
+
+    // Only publisher identities carry, and must carry, a hybrid proof.
+    validate: fn(self) shared.TrustRootError! {
+        trust_root_require_nonempty("identity.name", self.name)!
+        if self.kind == IdentityKind.Publisher {
+            proof: self.proof ?? return Err(shared.TrustRootError.InvalidPublisher{detail: "publisher identity requires a hybrid proof"})
+            proof.validate()!
+            return
+        }
+        if self.proof != None {
+            return Err(shared.TrustRootError.IdentityKindMismatch{kind: self.kind, detail: "only publisher identities carry hybrid publisher proofs"})
+        }
+    }
+}
+
+trust_root_require_nonempty: fn(field: String, value: String) shared.TrustRootError! {
+    if value.trim() == "" {
+        return Err(shared.TrustRootError.InvalidPublisher{detail: "{field} must be non-empty"})
+    }
+}
+
+trust_root_require_sha256_hex: fn(field: String, value: String) shared.TrustRootError! {
+    if !shared.trust_root_is_hex64(value) {
+        return Err(shared.TrustRootError.InvalidPublisher{detail: "{field} must be 64-char sha256 hex"})
+    }
+}
+
+trust_root_require_ed25519_pub_hex: fn(field: String, value: String) shared.TrustRootError! {
+    if !shared.trust_root_is_hex64(value) {
+        return Err(shared.TrustRootError.InvalidPublisher{detail: "{field} must be 32-byte ed25519 public key hex"})
+    }
+}
+
+shared: module {
 // TrustRoot's one error carrier; `message()` is the `Display` text.
 #Error
 TrustRootError: enum {
     BootstrapPinMismatch(expected: String, actual: String),
     BootstrapMissing,
-    SignatureStripped(role: MetadataRole),
-    SignatureInvalid(role: MetadataRole, detail: String),
-    ThresholdUnmet(role: MetadataRole, have: Int, need: Int),
-    Rollback(role: MetadataRole, current: Int, incoming: Int),
-    Expired(role: MetadataRole, expires_unix: Int, now_unix: Int),
+    SignatureStripped(role: Role2),
+    SignatureInvalid(role: Role2, detail: String),
+    ThresholdUnmet(role: Role2, have: Int, need: Int),
+    Rollback(role: Role2, current: Int, incoming: Int),
+    Expired(role: Role2, expires_unix: Int, now_unix: Int),
     BadClock(skew_secs: Int, max_secs: Int),
-    MetadataTooLarge(role: MetadataRole, size: Int, max: Int),
+    MetadataTooLarge(role: Role2, size: Int, max: Int),
     ConsistentSnapshotMismatch(role: String, detail: String),
     DelegationDenied(path: String, detail: String),
     UnknownKey(key_id: String),
@@ -65,118 +178,6 @@ TrustRootError: enum {
     }
 }
 
-// Separate trust-domain identities.
-IdentityKind: enum {
-    Publisher,
-    Registry,
-    CacheBuilder,
-    RemoteExecutor,
-
-    label: fn(self) -> String {
-        if self == {
-            .Publisher -> "publisher"
-            .Registry -> "registry"
-            .CacheBuilder -> "cache-builder"
-            .RemoteExecutor -> "remote-executor"
-        }
-    }
-}
-
-// Hybrid public/private publisher proof a Sigstore
-// identity bundle against a pinned transparency checkpoint, or an offline
-// Ed25519/KMS/HSM publisher signature. Author signatures are a
-// different, opt-in surface.
-PublisherIdentity: enum {
-    Sigstore(identity: String, issuer: String, checkpoint_digest: String, bundle_digest: String),
-    OfflineEd25519(public_key_hex: String, key_id: String),
-    KMSHSM(key_uri: String, public_key_hex: String, key_id: String),
-
-    kind_label: fn(self) -> String {
-        if self == {
-            .Sigstore(_, _, _, _) -> "sigstore"
-            .OfflineEd25519(_, _) -> "ed25519"
-            .KMSHSM(_, _, _) -> "kms-hsm"
-        }
-    }
-
-    validate: fn(self) TrustRootError! {
-        if self == {
-            .Sigstore(identity, issuer, checkpoint_digest, bundle_digest) -> {
-                trust_root_require_nonempty("sigstore.identity", identity)!
-                trust_root_require_nonempty("sigstore.issuer", issuer)!
-                trust_root_require_sha256_hex("sigstore.checkpoint_digest", checkpoint_digest)!
-                trust_root_require_sha256_hex("sigstore.bundle_digest", bundle_digest)!
-            }
-            .OfflineEd25519(public_key_hex, key_id) -> {
-                trust_root_require_ed25519_pub_hex("ed25519.public_key_hex", public_key_hex)!
-                trust_root_require_nonempty("ed25519.key_id", key_id)!
-            }
-            .KMSHSM(key_uri, public_key_hex, key_id) -> {
-                trust_root_require_nonempty("kms.key_uri", key_uri)!
-                if !(key_uri.starts_with("kms:") || key_uri.starts_with("hsm:") || key_uri.starts_with("pkcs11:")) {
-                    return Err(TrustRootError.InvalidPublisher{detail: "kms key URI must start with kms:, hsm:, or pkcs11: (got `{key_uri}`)"})
-                }
-                trust_root_require_ed25519_pub_hex("kms.public_key_hex", public_key_hex)!
-                trust_root_require_nonempty("kms.key_id", key_id)!
-            }
-        }
-    }
-}
-
-BoundIdentity: struct {
-    kind: IdentityKind,
-    name: String,
-    // The hybrid publisher proof; non-publisher identities must leave it absent.
-    proof: PublisherIdentity?,
-
-    registry: fn(name: String) -> BoundIdentity {
-        BoundIdentity{kind: IdentityKind.Registry, name: name.copy(), proof: None}
-    }
-
-    publisher: fn(name: String, proof: PublisherIdentity) -> BoundIdentity {
-        BoundIdentity{kind: IdentityKind.Publisher, name: name.copy(), proof: Val(proof.copy())}
-    }
-
-    cache_builder: fn(name: String) -> BoundIdentity {
-        BoundIdentity{kind: IdentityKind.CacheBuilder, name: name.copy(), proof: None}
-    }
-
-    remote_executor: fn(name: String) -> BoundIdentity {
-        BoundIdentity{kind: IdentityKind.RemoteExecutor, name: name.copy(), proof: None}
-    }
-
-    // Only publisher identities carry, and must carry, a hybrid proof.
-    validate: fn(self) TrustRootError! {
-        trust_root_require_nonempty("identity.name", self.name)!
-        if self.kind == IdentityKind.Publisher {
-            proof: self.proof ?? return Err(TrustRootError.InvalidPublisher{detail: "publisher identity requires a hybrid proof"})
-            proof.validate()!
-            return
-        }
-        if self.proof != None {
-            return Err(TrustRootError.IdentityKindMismatch{kind: self.kind, detail: "only publisher identities carry hybrid publisher proofs"})
-        }
-    }
-}
-
-trust_root_require_nonempty: fn(field: String, value: String) TrustRootError! {
-    if value.trim() == "" {
-        return Err(TrustRootError.InvalidPublisher{detail: "{field} must be non-empty"})
-    }
-}
-
-trust_root_require_sha256_hex: fn(field: String, value: String) TrustRootError! {
-    if !trust_root_is_hex64(value) {
-        return Err(TrustRootError.InvalidPublisher{detail: "{field} must be 64-char sha256 hex"})
-    }
-}
-
-trust_root_require_ed25519_pub_hex: fn(field: String, value: String) TrustRootError! {
-    if !trust_root_is_hex64(value) {
-        return Err(TrustRootError.InvalidPublisher{detail: "{field} must be 32-byte ed25519 public key hex"})
-    }
-}
-
 // Exactly 64 ASCII hex digits (either case).
 trust_root_is_hex64: fn(value: String) -> Bool {
     raw: value.bytes()
@@ -187,4 +188,5 @@ trust_root_is_hex64: fn(value: String) -> Bool {
         if !hex_here { return false }
     }
     true
+}
 }

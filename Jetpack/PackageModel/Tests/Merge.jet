@@ -1,45 +1,33 @@
 use {
-    jet_pkg_model.[
-        ContributionLayer,
-        EntryContribution,
-        FactContribution,
-        FactKey,
-        FactValue,
-        MergeError,
-        Pkg,
-        SourceScope,
-        pkg_fact_resolve,
-        pkg_merge_entry,
-        pkg_merge_packages,
-        pkg_merge_sources,
-    ]
-    jet_foundation.[PolicyValue]
+    fact_law: jet_pkg_model.fact_law
+    statements: jet_foundation.statements
 }
+use merge: jet_pkg_model.merge
 
 #Test("sugar member spread") {
-    assert_eq(Pkg.parse_list("default.[cargo, ripgrep, fd]"), [Pkg]{Pkg.new("default", "cargo"), Pkg.new("default", "ripgrep"), Pkg.new("default", "fd")})
+    assert_eq(merge.Pkg.parse_list("default.[cargo, ripgrep, fd]"), [merge.Pkg]{merge.Pkg.new("default", "cargo"), merge.Pkg.new("default", "ripgrep"), merge.Pkg.new("default", "fd")})
 }
 
 #Test("sugar dotted single") {
-    assert_eq(Pkg.parse_list("default.ripgrep"), [Pkg]{Pkg.new("default", "ripgrep")})
+    assert_eq(merge.Pkg.parse_list("default.ripgrep"), [merge.Pkg]{merge.Pkg.new("default", "ripgrep")})
 }
 
 #Test("sugar mixed sources in one list") {
     // The example from unified-ecosystem §5.
-    assert_eq(Pkg.parse_list("default.ripgrep, default.fd, unstable.neovim"), [Pkg]{Pkg.new("default", "ripgrep"), Pkg.new("default", "fd"), Pkg.new("unstable", "neovim")})
+    assert_eq(merge.Pkg.parse_list("default.ripgrep, default.fd, unstable.neovim"), [merge.Pkg]{merge.Pkg.new("default", "ripgrep"), merge.Pkg.new("default", "fd"), merge.Pkg.new("unstable", "neovim")})
 }
 
 #Test("sugar escape hatch string") {
-    assert_eq(Pkg.parse_list("\"mine@hello\""), [Pkg]{Pkg.new("", "mine@hello")})
+    assert_eq(merge.Pkg.parse_list("\"mine@hello\""), [merge.Pkg]{merge.Pkg.new("", "mine@hello")})
 }
 
 #Test("sugar bare name has empty source") {
-    assert_eq(Pkg.parse_list("ripgrep"), [Pkg]{Pkg.new("", "ripgrep")})
+    assert_eq(merge.Pkg.parse_list("ripgrep"), [merge.Pkg]{merge.Pkg.new("", "ripgrep")})
 }
 
 #Test("sugar empty and whitespace skipped") {
-    assert_eq(Pkg.parse_list("   ").len(), 0)
-    assert_eq(Pkg.parse_list("default.fd, , default.rg"), [Pkg]{Pkg.new("default", "fd"), Pkg.new("default", "rg")})
+    assert_eq(merge.Pkg.parse_list("   ").len(), 0)
+    assert_eq(merge.Pkg.parse_list("default.fd, , default.rg"), [merge.Pkg]{merge.Pkg.new("default", "fd"), merge.Pkg.new("default", "rg")})
 }
 
 #Test("sources merge by key and dedup") {
@@ -48,7 +36,7 @@ use {
         "default": "NixOS/nixpkgs/nixos-24.05@github",
         "unstable": "NixOS/nixpkgs/nixpkgs-unstable@github",
     }
-    merged: pkg_merge_sources([[String:String]]{first, second}) !! panic("identical sources merge")
+    merged: merge.pkg_merge_sources([[String:String]]{first, second}) !! panic("identical sources merge")
     assert_eq(merged.len(), 2)
     assert_eq(merged["unstable"], "NixOS/nixpkgs/nixpkgs-unstable@github")
 }
@@ -56,42 +44,42 @@ use {
 #Test("sources conflict on different refs") {
     first: [String:String]{"default": "NixOS/nixpkgs/nixos-24.05@github"}
     second: [String:String]{"default": "NixOS/nixpkgs/nixos-23.11@github"}
-    if pkg_merge_sources([[String:String]]{first, second}) == {
+    if merge.pkg_merge_sources([[String:String]]{first, second}) == {
         .Ok(_) -> { panic("expected SourceConflict") }
         .Err(error) -> {
-            assert_eq(error, MergeError.SourceConflict{name: "default", a: "NixOS/nixpkgs/nixos-24.05@github", b: "NixOS/nixpkgs/nixos-23.11@github"})
+            assert_eq(error, merge.Error3.SourceConflict{name: "default", a: "NixOS/nixpkgs/nixos-24.05@github", b: "NixOS/nixpkgs/nixos-23.11@github"})
         }
     }
 }
 
 #Test("packages concat dedup preserve source and order") {
-    first: [Pkg]{Pkg.new("default", "ripgrep"), Pkg.new("default", "fd")}
-    second: [Pkg]{
-        Pkg.new("default", "ripgrep"),
-        Pkg.new("unstable", "ripgrep"),
-        Pkg.new("default", "jq"),
+    first: [merge.Pkg]{merge.Pkg.new("default", "ripgrep"), merge.Pkg.new("default", "fd")}
+    second: [merge.Pkg]{
+        merge.Pkg.new("default", "ripgrep"),
+        merge.Pkg.new("unstable", "ripgrep"),
+        merge.Pkg.new("default", "jq"),
     }
-    assert_eq(pkg_merge_packages([[Pkg]]{first, second}), [Pkg]{Pkg.new("default", "ripgrep"), Pkg.new("default", "fd"), Pkg.new("unstable", "ripgrep"), Pkg.new("default", "jq")})
+    assert_eq(merge.pkg_merge_packages([[merge.Pkg]]{first, second}), [merge.Pkg]{merge.Pkg.new("default", "ripgrep"), merge.Pkg.new("default", "fd"), merge.Pkg.new("unstable", "ripgrep"), merge.Pkg.new("default", "jq")})
 }
 
-pkg_merge_test_writer: fn(key: String, value: String, layer: ContributionLayer, source: String) -> FactContribution {
-    FactContribution.new(key, FactValue.Text{value: value.copy()}, SourceScope.Package, layer, source)
+pkg_merge_test_writer: fn(key: String, value: String, layer: fact_law.ContributionLayer, source: String) -> fact_law.FactContribution {
+    fact_law.FactContribution.new(key, fact_law.FactValue.Text{value: value.copy()}, fact_law.SourceScope.Package, layer, source)
 }
 
 #Test("fact law resolves layers without a second priority table") {
-    resolved: (pkg_fact_resolve(
-        FactKey.new("k"),
-        [FactContribution]{
-            pkg_merge_test_writer("k", "default", ContributionLayer.Declaration, "package.jet"),
-            pkg_merge_test_writer("k", "bundle", ContributionLayer.OptimizationBundle, "release"),
-            pkg_merge_test_writer("k", "cli", ContributionLayer.CommandLine, "command line"),
+    resolved: (fact_law.pkg_fact_resolve(
+        fact_law.FactKey.new("k"),
+        [fact_law.FactContribution]{
+            pkg_merge_test_writer("k", "default", fact_law.ContributionLayer.Declaration, "package.jet"),
+            pkg_merge_test_writer("k", "bundle", fact_law.ContributionLayer.OptimizationBundle, "release"),
+            pkg_merge_test_writer("k", "cli", fact_law.ContributionLayer.CommandLine, "command line"),
         },
     ) !! None) ?? panic("layers resolve to a deciding writer")
-    assert_eq(resolved.value, FactValue.Text{value: "cli"})
+    assert_eq(resolved.value, fact_law.FactValue.Text{value: "cli"})
 }
 
 #Test("fact law conflict keeps both writers") {
-    if pkg_fact_resolve(FactKey.new("k"), [FactContribution]{pkg_merge_test_writer("k", "a", ContributionLayer.Environment, "env-a"), pkg_merge_test_writer("k", "b", ContributionLayer.Environment, "env-b")}) == {
+    if fact_law.pkg_fact_resolve(fact_law.FactKey.new("k"), [fact_law.FactContribution]{pkg_merge_test_writer("k", "a", fact_law.ContributionLayer.Environment, "env-a"), pkg_merge_test_writer("k", "b", fact_law.ContributionLayer.Environment, "env-b")}) == {
         .Ok(_) -> { panic("expected a conflict") }
         .Err(error) -> {
             if error == {
@@ -109,35 +97,35 @@ pkg_merge_test_writer: fn(key: String, value: String, layer: ContributionLayer, 
 
 // Two libraries, `lib` and `report`, set `tool.loud` on their entries for
 // `tool`, with different values.
-pkg_merge_test_entries: fn() -> [FactContribution] {
-    [FactContribution]{
-        pkg_merge_test_writer("tool.loud", "false", ContributionLayer.Declaration, "tool/package.jet"),
-        pkg_merge_test_writer("tool.loud", "true", ContributionLayer.DependencyEntry, "lib/package.jet"),
-        pkg_merge_test_writer("tool.loud", "false", ContributionLayer.DependencyEntry, "report/package.jet"),
+pkg_merge_test_entries: fn() -> [fact_law.FactContribution] {
+    [fact_law.FactContribution]{
+        pkg_merge_test_writer("tool.loud", "false", fact_law.ContributionLayer.Declaration, "tool/package.jet"),
+        pkg_merge_test_writer("tool.loud", "true", fact_law.ContributionLayer.DependencyEntry, "lib/package.jet"),
+        pkg_merge_test_writer("tool.loud", "false", fact_law.ContributionLayer.DependencyEntry, "report/package.jet"),
     }
 }
 
 #Test("fact law lets a more explicit writer decide between disagreeing dependency entries") {
     ^writers: pkg_merge_test_entries()
-    writers.push(pkg_merge_test_writer("tool.loud", "true", ContributionLayer.RootEntry, "app/package.jet"))
-    resolved: (pkg_fact_resolve(FactKey.new("tool.loud"), writers) !! None) ?? panic("the root's entry decides")
-    assert_eq(resolved.value, FactValue.Text{value: "true"})
+    writers.push(pkg_merge_test_writer("tool.loud", "true", fact_law.ContributionLayer.RootEntry, "app/package.jet"))
+    resolved: (fact_law.pkg_fact_resolve(fact_law.FactKey.new("tool.loud"), writers) !! None) ?? panic("the root's entry decides")
+    assert_eq(resolved.value, fact_law.FactValue.Text{value: "true"})
     assert_eq(resolved.provenance[resolved.effective].source, "app/package.jet")
     assert_eq(resolved.provenance.len(), 4)
     ^cli: pkg_merge_test_entries()
-    cli.push(pkg_merge_test_writer("tool.loud", "false", ContributionLayer.CommandLine, "command line"))
-    decided: (pkg_fact_resolve(FactKey.new("tool.loud"), cli) !! None) ?? panic("the command line decides")
-    assert_eq(decided.value, FactValue.Text{value: "false"})
+    cli.push(pkg_merge_test_writer("tool.loud", "false", fact_law.ContributionLayer.CommandLine, "command line"))
+    decided: (fact_law.pkg_fact_resolve(fact_law.FactKey.new("tool.loud"), cli) !! None) ?? panic("the command line decides")
+    assert_eq(decided.value, fact_law.FactValue.Text{value: "false"})
     assert_eq(decided.provenance[decided.effective].source, "command line")
 }
 
 #Test("fact law refuses disagreeing dependency entries when their layer decides") {
-    if pkg_fact_resolve(FactKey.new("tool.loud"), pkg_merge_test_entries()) == {
+    if fact_law.pkg_fact_resolve(fact_law.FactKey.new("tool.loud"), pkg_merge_test_entries()) == {
         .Ok(_) -> { panic("expected a conflict") }
         .Err(error) -> {
             if error == {
                 .Conflict(_, layer, first, second) -> {
-                    assert_eq(layer, ContributionLayer.DependencyEntry)
+                    assert_eq(layer, fact_law.ContributionLayer.DependencyEntry)
                     assert_eq(first.source, "lib/package.jet")
                     assert_eq(second.source, "report/package.jet")
                 }
@@ -151,11 +139,11 @@ pkg_merge_test_entries: fn() -> [FactContribution] {
 
 #Test("fact law still refuses a same-layer disagreement above the dependency entries") {
     ^writers: pkg_merge_test_entries()
-    writers.push(pkg_merge_test_writer("tool.loud", "true", ContributionLayer.RootEntry, "app/package.jet"))
-    writers.push(pkg_merge_test_writer("tool.loud", "true", ContributionLayer.OptimizationBundle, "release"))
-    writers.push(pkg_merge_test_writer("tool.loud", "false", ContributionLayer.OptimizationBundle, "release"))
-    writers.push(pkg_merge_test_writer("tool.loud", "true", ContributionLayer.CommandLine, "command line"))
-    if pkg_fact_resolve(FactKey.new("tool.loud"), writers) == {
+    writers.push(pkg_merge_test_writer("tool.loud", "true", fact_law.ContributionLayer.RootEntry, "app/package.jet"))
+    writers.push(pkg_merge_test_writer("tool.loud", "true", fact_law.ContributionLayer.OptimizationBundle, "release"))
+    writers.push(pkg_merge_test_writer("tool.loud", "false", fact_law.ContributionLayer.OptimizationBundle, "release"))
+    writers.push(pkg_merge_test_writer("tool.loud", "true", fact_law.ContributionLayer.CommandLine, "command line"))
+    if fact_law.pkg_fact_resolve(fact_law.FactKey.new("tool.loud"), writers) == {
         .Ok(_) -> {
             panic("a profile writing one setting twice must conflict, even under the command line")
         }
@@ -164,49 +152,49 @@ pkg_merge_test_entries: fn() -> [FactContribution] {
 }
 
 #Test("fact law orders the entry layers between the declaration and the profile") {
-    assert(ContributionLayer.Declaration.rank() < ContributionLayer.DependencyEntry.rank())
-    assert(ContributionLayer.DependencyEntry.rank() < ContributionLayer.RootEntry.rank())
-    assert(ContributionLayer.RootEntry.rank() < ContributionLayer.OptimizationBundle.rank())
-    assert_eq(ContributionLayer.DependencyEntry.name(), "dependency entry")
-    assert_eq(ContributionLayer.RootEntry.name(), "root entry")
+    assert(fact_law.ContributionLayer.Declaration.rank() < fact_law.ContributionLayer.DependencyEntry.rank())
+    assert(fact_law.ContributionLayer.DependencyEntry.rank() < fact_law.ContributionLayer.RootEntry.rank())
+    assert(fact_law.ContributionLayer.RootEntry.rank() < fact_law.ContributionLayer.OptimizationBundle.rank())
+    assert_eq(fact_law.ContributionLayer.DependencyEntry.name(), "dependency entry")
+    assert_eq(fact_law.ContributionLayer.RootEntry.name(), "root entry")
 }
 
 #Test("an output's own setting decides over the profile and under build contributions and flags") {
-    assert(ContributionLayer.OptimizationBundle.rank() < ContributionLayer.Output.rank())
-    assert(ContributionLayer.Output.rank() < ContributionLayer.Environment.rank())
-    assert_eq(ContributionLayer.Output.name(), "build output")
-    output: (pkg_fact_resolve(
-        FactKey.new("k"),
-        [FactContribution]{
-            pkg_merge_test_writer("k", "default", ContributionLayer.Declaration, "package.jet"),
-            pkg_merge_test_writer("k", "bundle", ContributionLayer.OptimizationBundle, "release"),
-            pkg_merge_test_writer("k", "lite", ContributionLayer.Output, "build: fn:lite.options.settings.k"),
+    assert(fact_law.ContributionLayer.OptimizationBundle.rank() < fact_law.ContributionLayer.Output.rank())
+    assert(fact_law.ContributionLayer.Output.rank() < fact_law.ContributionLayer.Environment.rank())
+    assert_eq(fact_law.ContributionLayer.Output.name(), "build output")
+    output: (fact_law.pkg_fact_resolve(
+        fact_law.FactKey.new("k"),
+        [fact_law.FactContribution]{
+            pkg_merge_test_writer("k", "default", fact_law.ContributionLayer.Declaration, "package.jet"),
+            pkg_merge_test_writer("k", "bundle", fact_law.ContributionLayer.OptimizationBundle, "release"),
+            pkg_merge_test_writer("k", "lite", fact_law.ContributionLayer.Output, "build: fn:lite.options.settings.k"),
         },
     ) !! None) ?? panic("an output's value resolves")
-    assert_eq(output.value, FactValue.Text{value: "lite"})
-    contributed: (pkg_fact_resolve(
-        FactKey.new("k"),
-        [FactContribution]{
-            pkg_merge_test_writer("k", "lite", ContributionLayer.Output, "build: fn:lite.options.settings.k"),
-            pkg_merge_test_writer("k", "built", ContributionLayer.Environment, "b.contribute"),
+    assert_eq(output.value, fact_law.FactValue.Text{value: "lite"})
+    contributed: (fact_law.pkg_fact_resolve(
+        fact_law.FactKey.new("k"),
+        [fact_law.FactContribution]{
+            pkg_merge_test_writer("k", "lite", fact_law.ContributionLayer.Output, "build: fn:lite.options.settings.k"),
+            pkg_merge_test_writer("k", "built", fact_law.ContributionLayer.Environment, "b.contribute"),
         },
     ) !! None) ?? panic("a contribution resolves over an output's value")
-    assert_eq(contributed.value, FactValue.Text{value: "built"})
+    assert_eq(contributed.value, fact_law.FactValue.Text{value: "built"})
 }
 
 #Test("entry combines packages and resolves settings") {
-    first: EntryContribution{packages: [Pkg]{Pkg.new("default", "ripgrep")}, settings: [String:[FactContribution]]{"prompt": [FactContribution]{pkg_merge_test_writer("prompt", "jetpack", ContributionLayer.Declaration, "package.jet")}}}
-    second: EntryContribution{packages: [Pkg]{Pkg.new("default", "fd")}, settings: [String:[FactContribution]]{"prompt": [FactContribution]{pkg_merge_test_writer("prompt", "wordstats", ContributionLayer.OptimizationBundle, "profile")}}}
-    merged: pkg_merge_entry([EntryContribution]{first, second}) !! panic("entries merge")
-    assert_eq(merged.packages, [Pkg]{Pkg.new("default", "ripgrep"), Pkg.new("default", "fd")})
+    first: merge.EntryContribution{packages: [merge.Pkg]{merge.Pkg.new("default", "ripgrep")}, settings: [String:[fact_law.FactContribution]]{"prompt": [fact_law.FactContribution]{pkg_merge_test_writer("prompt", "jetpack", fact_law.ContributionLayer.Declaration, "package.jet")}}}
+    second: merge.EntryContribution{packages: [merge.Pkg]{merge.Pkg.new("default", "fd")}, settings: [String:[fact_law.FactContribution]]{"prompt": [fact_law.FactContribution]{pkg_merge_test_writer("prompt", "wordstats", fact_law.ContributionLayer.OptimizationBundle, "profile")}}}
+    merged: merge.pkg_merge_entry([merge.EntryContribution]{first, second}) !! panic("entries merge")
+    assert_eq(merged.packages, [merge.Pkg]{merge.Pkg.new("default", "ripgrep"), merge.Pkg.new("default", "fd")})
     // The optimization bundle overrides the declaration fallback.
     assert_eq(merged.settings["prompt"], "wordstats")
 }
 
 #Test("entry propagates fact conflict") {
-    first: EntryContribution{settings: [String:[FactContribution]]{"host": [FactContribution]{pkg_merge_test_writer("host", "a", ContributionLayer.Environment, "env-a")}}}
-    second: EntryContribution{settings: [String:[FactContribution]]{"host": [FactContribution]{pkg_merge_test_writer("host", "b", ContributionLayer.Environment, "env-b")}}}
-    if pkg_merge_entry([EntryContribution]{first, second}) == {
+    first: merge.EntryContribution{settings: [String:[fact_law.FactContribution]]{"host": [fact_law.FactContribution]{pkg_merge_test_writer("host", "a", fact_law.ContributionLayer.Environment, "env-a")}}}
+    second: merge.EntryContribution{settings: [String:[fact_law.FactContribution]]{"host": [fact_law.FactContribution]{pkg_merge_test_writer("host", "b", fact_law.ContributionLayer.Environment, "env-b")}}}
+    if merge.pkg_merge_entry([merge.EntryContribution]{first, second}) == {
         .Ok(_) -> { panic("expected a fact conflict") }
         .Err(error) -> {
             if error == {
@@ -225,19 +213,19 @@ pkg_merge_test_entries: fn() -> [FactContribution] {
 }
 
 #Test("locked fact values keep Rust tuple debug spelling") {
-    assert_eq(FactValue.Bool{value: true}.debug_text(), "Bool(true)")
-    assert_eq(FactValue.Int{value: 42}.debug_text(), "Int(42)")
-    assert_eq(FactValue.Char{value: '\n'}.debug_text(), "Char('\\n')")
-    assert_eq(FactValue.Text{value: "quoted \"text\"\n"}.debug_text(), "Text(\"quoted \\\"text\\\"\\n\")")
-    assert_eq(FactValue.Enum{variant: "Fast"}.debug_text(), "Enum(\"Fast\")")
-    assert_eq(FactValue.OptionalText{value: Val("x")}.debug_text(), "OptionalText(Some(\"x\"))")
-    assert_eq(FactValue.OptionalText{value: None}.debug_text(), "OptionalText(None)")
-    assert_eq(FactValue.Policy{value: PolicyValue.Limit{value: 7}}.debug_text(), "Policy(Limit(7))")
-    assert_eq(FactValue.Policy{value: PolicyValue.Forbid}.debug_text(), "Policy(Forbid)")
+    assert_eq(fact_law.FactValue.Bool{value: true}.debug_text(), "Bool(true)")
+    assert_eq(fact_law.FactValue.Int{value: 42}.debug_text(), "Int(42)")
+    assert_eq(fact_law.FactValue.Char{value: '\n'}.debug_text(), "Char('\\n')")
+    assert_eq(fact_law.FactValue.Text{value: "quoted \"text\"\n"}.debug_text(), "Text(\"quoted \\\"text\\\"\\n\")")
+    assert_eq(fact_law.FactValue.Enum{variant: "Fast"}.debug_text(), "Enum(\"Fast\")")
+    assert_eq(fact_law.FactValue.OptionalText{value: Val("x")}.debug_text(), "OptionalText(Some(\"x\"))")
+    assert_eq(fact_law.FactValue.OptionalText{value: None}.debug_text(), "OptionalText(None)")
+    assert_eq(fact_law.FactValue.Policy{value: statements.PolicyValue.Limit{value: 7}}.debug_text(), "Policy(Limit(7))")
+    assert_eq(fact_law.FactValue.Policy{value: statements.PolicyValue.Forbid}.debug_text(), "Policy(Forbid)")
 }
 
 #Test("entry ignores an unwritten fact with no default") {
-    contribution: EntryContribution{settings: [String:[FactContribution]]{"absent": [FactContribution]{}}}
-    merged: pkg_merge_entry([EntryContribution]{contribution}) !! panic("empty fact contributions merge")
+    contribution: merge.EntryContribution{settings: [String:[fact_law.FactContribution]]{"absent": [fact_law.FactContribution]{}}}
+    merged: merge.pkg_merge_entry([merge.EntryContribution]{contribution}) !! panic("empty fact contributions merge")
     assert(!merged.settings.has_key("absent"))
 }

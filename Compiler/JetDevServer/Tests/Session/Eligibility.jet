@@ -1,40 +1,44 @@
-use jet_devserver.[CapturePolicy]
-use jet_pkg_model.[DevCaptureSetting]
+use eligibility: jet_devserver.eligibility
+use build_profiles: jet_pkg_model.build_profiles
+use {
+    capture: jet_devserver.capture
+    consent: jet_devserver.consent
+}
 
 // C3A focused pure-policy boundary claims. Live routine/browser/attach tests
 // need C3B's real Session/index owner, and JetTrace capture policy is a
 // different type, not a substitute oracle. Full suite retains the real
 // protected consent carrier (compiler #4449).
-capture_eligibility_test_identity: fn() -> CaptureIdentity {
-    CaptureIdentity.exact("inputs", "a0.0.1", "native", "session", "source", "build", "rev")
+capture_eligibility_test_identity: fn() -> consent.CaptureIdentity {
+    consent.CaptureIdentity.exact("inputs", "a0.0.1", "native", "session", "source", "build", "rev")
 }
 
-capture_eligibility_test_attempt: fn() -> CaptureAttempt {
-    ^attempt: CaptureAttempt.new(capture_eligibility_test_identity()).with_sources([CaptureSourceFact]{CaptureSourceFact.at(CaptureSource.Clock, "clock.jet", U32{2}), CaptureSourceFact.at(CaptureSource.RawInput, "input.jet", U32{7}), CaptureSourceFact.at(CaptureSource.Network, "net.jet", U32{9})})
-    attempt.scope = CaptureConsentScope.new([String]{"Rand", "Input"}, [String]{"example.test"}, [String]{"stdin"}, [String]{"typed text"}, "record", U64{17})
+capture_eligibility_test_attempt: fn() -> consent.CaptureAttempt {
+    ^attempt: consent.CaptureAttempt.new(capture_eligibility_test_identity()).with_sources([capture.SourceFact]{capture.SourceFact.at(capture.Source2.Clock, "clock.jet", U32{2}), capture.SourceFact.at(capture.Source2.RawInput, "input.jet", U32{7}), capture.SourceFact.at(capture.Source2.Network, "net.jet", U32{9})})
+    attempt.scope = consent.CaptureConsentScope.new([String]{"Rand", "Input"}, [String]{"example.test"}, [String]{"stdin"}, [String]{"typed text"}, "record", U64{17})
     attempt
 }
 
-capture_eligibility_raw_input_source: fn() -> CaptureSourceFact {
-    CaptureSourceFact.at(CaptureSource.RawInput, "input.jet", U32{7})
+capture_eligibility_raw_input_source: fn() -> capture.SourceFact {
+    capture.SourceFact.at(capture.Source2.RawInput, "input.jet", U32{7})
 }
 
-capture_eligibility_first_source: fn(kind: CaptureSource) -> CaptureSourceFact {
-    CaptureSourceFact.new(kind, Val(CaptureLocation.new("first.jet", U32{13}).with_column(U32{4})))
+capture_eligibility_first_source: fn(kind: capture.Source2) -> capture.SourceFact {
+    capture.SourceFact.new(kind, Val(capture.Location.new("first.jet", U32{13}).with_column(U32{4})))
 }
 
-capture_eligibility_fault_location: fn() -> CaptureLocation {
-    CaptureLocation.new("fault.jet", U32{21}).with_column(U32{8})
+capture_eligibility_fault_location: fn() -> capture.Location {
+    capture.Location.new("fault.jet", U32{21}).with_column(U32{8})
 }
 
-capture_eligibility_test_granted: fn(policy: CapturePolicy) -> CaptureAttempt {
+capture_eligibility_test_granted: fn(policy: eligibility.CapturePolicy) -> consent.CaptureAttempt {
     ^attempt: capture_eligibility_test_attempt()
-    attempt.consent = Val(SensitiveCaptureConsent.new(capture_eligibility_test_identity(), policy.consent_scope(attempt)))
+    attempt.consent = Val(consent.SensitiveCaptureConsent.new(capture_eligibility_test_identity(), policy.consent_scope(attempt)))
     attempt
 }
 
-capture_eligibility_assert_skip: fn(outcome: CaptureEligibility, reason: ^^CaptureSkipReason, terminal_available: Bool) {
-    assert(outcome == CaptureEligibility.Skipped{skip: CaptureSkip{reason: reason.move(), terminal_available}})
+capture_eligibility_assert_skip: fn(outcome: consent.CaptureEligibility, reason: ^^consent.CaptureSkipReason, terminal_available: Bool) {
+    assert(outcome == consent.CaptureEligibility.Skipped{skip: consent.CaptureSkip{reason: reason.move(), terminal_available}})
     assert(!outcome.is_allowed())
     assert(outcome.kind() == None)
     assert(outcome.budget() == None)
@@ -43,25 +47,25 @@ capture_eligibility_assert_skip: fn(outcome: CaptureEligibility, reason: ^^Captu
 #Test("capture_policy_precedence_override_package_release_before_consent") {
     loop release in ([Bool]{false, true}) {
         loop setting in
-            ([DevCaptureSetting]{DevCaptureSetting.Default, DevCaptureSetting.On, DevCaptureSetting.Off}) {
+            ([build_profiles.DevCaptureSetting]{build_profiles.DevCaptureSetting.Default, build_profiles.DevCaptureSetting.On, build_profiles.DevCaptureSetting.Off}) {
             loop override_active in ([Bool]{false, true}) {
                 loop explicit_capture in ([Bool]{false, true}) {
                     loop terminal_available in ([Bool]{false, true}) {
-                        ^policy: CapturePolicy.new(if release { CaptureMode.Release } else { CaptureMode.Development }, PackageCapturePolicy.new(setting, CaptureBudget.new_unchecked(U64{41})), (NoCaptureOverrideFact{active: override_active}))
+                        ^policy: eligibility.CapturePolicy.new(if release { capture.Mode.Release } else { capture.Mode.Development }, capture.PackageCapturePolicy.new(setting, capture.Budget.new_unchecked(U64{41})), (capture.NoCaptureOverrideFact{active: override_active}))
                         policy.explicit_capture = explicit_capture
                         ^attempt: capture_eligibility_test_granted(policy)
                         attempt.terminal_available = terminal_available
                         outcome: policy.eligibility(attempt)
                         if override_active {
-                            capture_eligibility_assert_skip(outcome, CaptureSkipReason.NoCaptureOverride, terminal_available)
-                        } else if setting == DevCaptureSetting.Off {
-                            capture_eligibility_assert_skip(outcome, CaptureSkipReason.PackagePolicy, terminal_available)
+                            capture_eligibility_assert_skip(outcome, consent.CaptureSkipReason.NoCaptureOverride, terminal_available)
+                        } else if setting == build_profiles.DevCaptureSetting.Off {
+                            capture_eligibility_assert_skip(outcome, consent.CaptureSkipReason.PackagePolicy, terminal_available)
                         } else if release && !explicit_capture {
-                            capture_eligibility_assert_skip(outcome, CaptureSkipReason.ReleaseMode, terminal_available)
+                            capture_eligibility_assert_skip(outcome, consent.CaptureSkipReason.ReleaseMode, terminal_available)
                         } else if !terminal_available {
-                            capture_eligibility_assert_skip(outcome, CaptureSkipReason.UnsafeSource{source: capture_eligibility_raw_input_source()}, false)
+                            capture_eligibility_assert_skip(outcome, consent.CaptureSkipReason.UnsafeSource{source: capture_eligibility_raw_input_source()}, false)
                         } else {
-                            assert(outcome == CaptureEligibility.Sensitive{budget: CaptureBudget.new_unchecked(U64{41})})
+                            assert(outcome == consent.CaptureEligibility.Sensitive{budget: capture.Budget.new_unchecked(U64{41})})
                         }
                     }
                 }
@@ -71,78 +75,78 @@ capture_eligibility_assert_skip: fn(outcome: CaptureEligibility, reason: ^^Captu
 }
 
 #Test("capture_package_on_does_not_enable_release_without_explicit_capture") {
-    ^policy: CapturePolicy.release()
-    policy.package.capture = DevCaptureSetting.On
-    attempt: CaptureAttempt.safe_clock(capture_eligibility_test_identity())
-    capture_eligibility_assert_skip(policy.eligibility(attempt), CaptureSkipReason.ReleaseMode, true)
+    ^policy: eligibility.CapturePolicy.release()
+    policy.package.capture = build_profiles.DevCaptureSetting.On
+    attempt: consent.CaptureAttempt.safe_clock(capture_eligibility_test_identity())
+    capture_eligibility_assert_skip(policy.eligibility(attempt), consent.CaptureSkipReason.ReleaseMode, true)
     policy.explicit_capture = true
-    assert(policy.eligibility(attempt) == CaptureEligibility.SafeClock{budget: policy.budget()})
-    assert(CapturePolicy.default().eligibility(attempt) == CaptureEligibility.SafeClock{budget: CaptureBudget.default()})
+    assert(policy.eligibility(attempt) == consent.CaptureEligibility.SafeClock{budget: policy.budget()})
+    assert(eligibility.CapturePolicy.default().eligibility(attempt) == consent.CaptureEligibility.SafeClock{budget: capture.Budget.default()})
 }
 
 #Test("capture_empty_and_clock_sources_are_safe_without_terminal_or_consent") {
-    ^policy: CapturePolicy.development()
-    policy.package.budget = CaptureBudget.new_unchecked(U64{29})
+    ^policy: eligibility.CapturePolicy.development()
+    policy.package.budget = capture.Budget.new_unchecked(U64{29})
     loop case_index in 0..<2 {
-        sources: if case_index == 0 { [CaptureSourceFact]{} } else { [CaptureSourceFact]{CaptureSourceFact.new(CaptureSource.Clock, None), CaptureSourceFact.at(CaptureSource.Clock, "clock.jet", U32{3})} }
-        ^attempt: CaptureAttempt.new(capture_eligibility_test_identity()).with_sources(sources)
+        sources: if case_index == 0 { [capture.SourceFact]{} } else { [capture.SourceFact]{capture.SourceFact.new(capture.Source2.Clock, None), capture.SourceFact.at(capture.Source2.Clock, "clock.jet", U32{3})} }
+        ^attempt: consent.CaptureAttempt.new(capture_eligibility_test_identity()).with_sources(sources)
         attempt.terminal_available = false
-        assert(policy.eligibility(attempt) == CaptureEligibility.SafeClock{budget: CaptureBudget.new_unchecked(U64{29})})
+        assert(policy.eligibility(attempt) == consent.CaptureEligibility.SafeClock{budget: capture.Budget.new_unchecked(U64{29})})
         // A stale grant is irrelevant to a safe run, too.
         ^other: capture_eligibility_test_identity()
         other.build_id = "old"
-        attempt.consent = Val(SensitiveCaptureConsent.new(other, CaptureConsentScope.default()))
-        assert(policy.eligibility(attempt) == CaptureEligibility.SafeClock{budget: CaptureBudget.new_unchecked(U64{29})})
+        attempt.consent = Val(consent.SensitiveCaptureConsent.new(other, consent.CaptureConsentScope.default()))
+        assert(policy.eligibility(attempt) == consent.CaptureEligibility.SafeClock{budget: capture.Budget.new_unchecked(U64{29})})
     }
 }
 
 #Test("capture_first_unsafe_source_and_full_location_survive_both_denials") {
-    policy: CapturePolicy.development()
+    policy: eligibility.CapturePolicy.development()
     loop first_kind in
-        ([CaptureSource]{CaptureSource.Randomness, CaptureSource.RawInput, CaptureSource.Network}) {
-        ^attempt: CaptureAttempt.new(capture_eligibility_test_identity()).with_sources([CaptureSourceFact]{CaptureSourceFact.new(CaptureSource.Clock, None), capture_eligibility_first_source(first_kind), CaptureSourceFact.at(CaptureSource.Network, "later.jet", U32{99})})
-        capture_eligibility_assert_skip(policy.eligibility(attempt), CaptureSkipReason.UnsafeSource{source: capture_eligibility_first_source(first_kind)}, true)
+        ([capture.Source2]{capture.Source2.Randomness, capture.Source2.RawInput, capture.Source2.Network}) {
+        ^attempt: consent.CaptureAttempt.new(capture_eligibility_test_identity()).with_sources([capture.SourceFact]{capture.SourceFact.new(capture.Source2.Clock, None), capture_eligibility_first_source(first_kind), capture.SourceFact.at(capture.Source2.Network, "later.jet", U32{99})})
+        capture_eligibility_assert_skip(policy.eligibility(attempt), consent.CaptureSkipReason.UnsafeSource{source: capture_eligibility_first_source(first_kind)}, true)
         ^wrong: capture_eligibility_test_identity()
         wrong.revision = "old"
-        attempt.consent = Val(SensitiveCaptureConsent.new(wrong, policy.consent_scope(attempt)))
-        capture_eligibility_assert_skip(policy.eligibility(attempt), CaptureSkipReason.SensitiveConsentScopeChanged{source: capture_eligibility_first_source(first_kind)}, true)
+        attempt.consent = Val(consent.SensitiveCaptureConsent.new(wrong, policy.consent_scope(attempt)))
+        capture_eligibility_assert_skip(policy.eligibility(attempt), consent.CaptureSkipReason.SensitiveConsentScopeChanged{source: capture_eligibility_first_source(first_kind)}, true)
     }
 }
 
 #Test("capture_no_terminal_denies_before_matching_or_stale_grant") {
-    policy: CapturePolicy.development()
+    policy: eligibility.CapturePolicy.development()
     ^attempt: capture_eligibility_test_granted(policy)
     attempt.terminal_available = false
-    capture_eligibility_assert_skip(policy.eligibility(attempt), CaptureSkipReason.UnsafeSource{source: capture_eligibility_raw_input_source()}, false)
+    capture_eligibility_assert_skip(policy.eligibility(attempt), consent.CaptureSkipReason.UnsafeSource{source: capture_eligibility_raw_input_source()}, false)
     ^wrong: capture_eligibility_test_identity()
     wrong.source_id = "other"
-    attempt.consent = Val(SensitiveCaptureConsent.new(wrong, policy.consent_scope(attempt)))
-    capture_eligibility_assert_skip(policy.eligibility(attempt), CaptureSkipReason.UnsafeSource{source: capture_eligibility_raw_input_source()}, false)
+    attempt.consent = Val(consent.SensitiveCaptureConsent.new(wrong, policy.consent_scope(attempt)))
+    capture_eligibility_assert_skip(policy.eligibility(attempt), consent.CaptureSkipReason.UnsafeSource{source: capture_eligibility_raw_input_source()}, false)
     attempt.consent = None
-    capture_eligibility_assert_skip(policy.eligibility(attempt), CaptureSkipReason.UnsafeSource{source: capture_eligibility_raw_input_source()}, false)
+    capture_eligibility_assert_skip(policy.eligibility(attempt), consent.CaptureSkipReason.UnsafeSource{source: capture_eligibility_raw_input_source()}, false)
 }
 
 #Test("capture_policy_scope_uses_actual_sources_policy_mode_budget_and_all_scope_fields") {
-    ^policy: CapturePolicy.release()
-    policy.package.budget = CaptureBudget.new_unchecked(U64{73})
+    ^policy: eligibility.CapturePolicy.release()
+    policy.package.budget = capture.Budget.new_unchecked(U64{73})
     ^attempt: capture_eligibility_test_attempt()
-    attempt.scope = CaptureConsentScope.new([String]{"z", "a", "a"}, [String]{"h2", "h1", "h1"}, [String]{"s2", "s1", "s1"}, [String]{"d2", "d1", "d1"}, "destination", U64{5})
-    attempt.scope.source_kinds = [CaptureSource]{CaptureSource.Randomness}
-    attempt.sources = [CaptureSourceFact]{CaptureSourceFact.new(CaptureSource.Network, None), CaptureSourceFact.new(CaptureSource.Clock, None), CaptureSourceFact.new(CaptureSource.RawInput, None), CaptureSourceFact.new(CaptureSource.Clock, None)}
-    ^expected: CaptureConsentScope.new([String]{"a", "z"}, [String]{"h1", "h2"}, [String]{"s1", "s2"}, [String]{"d1", "d2"}, "destination", U64{73})
-    expected.mode = CaptureMode.Release
-    expected.source_kinds = [CaptureSource]{CaptureSource.Clock, CaptureSource.RawInput, CaptureSource.Network}
+    attempt.scope = consent.CaptureConsentScope.new([String]{"z", "a", "a"}, [String]{"h2", "h1", "h1"}, [String]{"s2", "s1", "s1"}, [String]{"d2", "d1", "d1"}, "destination", U64{5})
+    attempt.scope.source_kinds = [capture.Source2]{capture.Source2.Randomness}
+    attempt.sources = [capture.SourceFact]{capture.SourceFact.new(capture.Source2.Network, None), capture.SourceFact.new(capture.Source2.Clock, None), capture.SourceFact.new(capture.Source2.RawInput, None), capture.SourceFact.new(capture.Source2.Clock, None)}
+    ^expected: consent.CaptureConsentScope.new([String]{"a", "z"}, [String]{"h1", "h2"}, [String]{"s1", "s2"}, [String]{"d1", "d2"}, "destination", U64{73})
+    expected.mode = capture.Mode.Release
+    expected.source_kinds = [capture.Source2]{capture.Source2.Clock, capture.Source2.RawInput, capture.Source2.Network}
     assert(policy.consent_scope(attempt) == expected)
     assert(attempt.scope.byte_limit == (U64{5}))
-    assert(attempt.scope.mode == CaptureMode.Development)
-    assert(attempt.scope.source_kinds == [CaptureSource]{CaptureSource.Randomness})
-    assert(attempt.sources[0].source == CaptureSource.Network)
+    assert(attempt.scope.mode == capture.Mode.Development)
+    assert(attempt.scope.source_kinds == [capture.Source2]{capture.Source2.Randomness})
+    assert(attempt.sources[0].source == capture.Source2.Network)
 }
 
 #Test("capture_sensitive_grant_binds_each_of_seven_identity_fields") {
-    policy: CapturePolicy.development()
+    policy: eligibility.CapturePolicy.development()
     original: capture_eligibility_test_granted(policy)
-    assert(policy.eligibility(original) == CaptureEligibility.Sensitive{budget: policy.budget()})
+    assert(policy.eligibility(original) == consent.CaptureEligibility.Sensitive{budget: policy.budget()})
     loop field in 0..<7 {
         ^changed: capture_eligibility_test_granted(policy)
         if field == {
@@ -155,77 +159,77 @@ capture_eligibility_assert_skip: fn(outcome: CaptureEligibility, reason: ^^Captu
             6 -> changed.identity.revision = "other revision"
             else -> {}
         }
-        capture_eligibility_assert_skip(policy.eligibility(changed), CaptureSkipReason.SensitiveConsentScopeChanged{source: capture_eligibility_raw_input_source()}, true)
+        capture_eligibility_assert_skip(policy.eligibility(changed), consent.CaptureSkipReason.SensitiveConsentScopeChanged{source: capture_eligibility_raw_input_source()}, true)
     }
 }
 
 #Test("capture_sensitive_grant_binds_full_scope_budget_mode_and_source_kinds") {
-    policy: CapturePolicy.development()
+    policy: eligibility.CapturePolicy.development()
     loop field in 0..<8 {
         ^changed: capture_eligibility_test_granted(policy)
-        ^changed_policy: CapturePolicy.development()
+        ^changed_policy: eligibility.CapturePolicy.development()
         if field == {
             0 -> changed.scope.authorities.push("extra authority")
             1 -> changed.scope.hosts.push("other.test")
             2 -> changed.scope.streams.push("stderr")
             3 -> changed.scope.disclosures.push("other disclosure")
             4 -> changed.scope.destination = "other destination"
-            5 -> changed_policy.package.budget = CaptureBudget.new_unchecked(U64{101})
+            5 -> changed_policy.package.budget = capture.Budget.new_unchecked(U64{101})
             6 -> {
-                changed_policy.mode = CaptureMode.Release
+                changed_policy.mode = capture.Mode.Release
                 changed_policy.explicit_capture = true
             }
-            7 -> changed.sources.push(CaptureSourceFact.new(CaptureSource.Randomness, None))
+            7 -> changed.sources.push(capture.SourceFact.new(capture.Source2.Randomness, None))
             else -> {}
         }
-        capture_eligibility_assert_skip(changed_policy.eligibility(changed), CaptureSkipReason.SensitiveConsentScopeChanged{source: capture_eligibility_raw_input_source()}, true)
+        capture_eligibility_assert_skip(changed_policy.eligibility(changed), consent.CaptureSkipReason.SensitiveConsentScopeChanged{source: capture_eligibility_raw_input_source()}, true)
     }
     // Duplicate/order changes and obsolete base mode/limit are canonicalized;
     // locations anchor denials but are not an additional consent scope field.
     ^equivalent: capture_eligibility_test_granted(policy)
     equivalent.scope.authorities = [String]{"Input", "Rand", "Input"}
     equivalent.scope.byte_limit = U64{1}
-    equivalent.scope.mode = CaptureMode.Release
-    equivalent.scope.source_kinds = [CaptureSource]{CaptureSource.Randomness}
-    equivalent.sources = [CaptureSourceFact]{CaptureSourceFact.at(CaptureSource.Network, "moved.jet", U32{19}), CaptureSourceFact.new(CaptureSource.RawInput, None), CaptureSourceFact.new(CaptureSource.Clock, None), CaptureSourceFact.new(CaptureSource.Network, None)}
-    assert(policy.eligibility(equivalent) == CaptureEligibility.Sensitive{budget: policy.budget()})
+    equivalent.scope.mode = capture.Mode.Release
+    equivalent.scope.source_kinds = [capture.Source2]{capture.Source2.Randomness}
+    equivalent.sources = [capture.SourceFact]{capture.SourceFact.at(capture.Source2.Network, "moved.jet", U32{19}), capture.SourceFact.new(capture.Source2.RawInput, None), capture.SourceFact.new(capture.Source2.Clock, None), capture.SourceFact.new(capture.Source2.Network, None)}
+    assert(policy.eligibility(equivalent) == consent.CaptureEligibility.Sensitive{budget: policy.budget()})
 }
 
 #Test("capture_live_eligibility_does_not_add_receipt_exact_validation") {
-    policy: CapturePolicy.development()
+    policy: eligibility.CapturePolicy.development()
     ^attempt: capture_eligibility_test_attempt()
     attempt.identity.revision = ""
     attempt.identity.source_id = "\n"
     ^granted_identity: capture_eligibility_test_identity()
     granted_identity.revision = ""
     granted_identity.source_id = "\n"
-    attempt.consent = Val(SensitiveCaptureConsent.new(granted_identity, policy.consent_scope(attempt)))
-    assert(policy.eligibility(attempt) == CaptureEligibility.Sensitive{budget: policy.budget()})
+    attempt.consent = Val(consent.SensitiveCaptureConsent.new(granted_identity, policy.consent_scope(attempt)))
+    assert(policy.eligibility(attempt) == consent.CaptureEligibility.Sensitive{budget: policy.budget()})
     assert(policy.start_fact(attempt).identity == attempt.identity)
 }
 
 #Test("capture_start_and_fault_preserve_full_identity_policy_outcome_and_fault_anchor") {
-    ^policy: CapturePolicy.development()
-    policy.package.budget = CaptureBudget.new_unchecked(U64{53})
+    ^policy: eligibility.CapturePolicy.development()
+    policy.package.budget = capture.Budget.new_unchecked(U64{53})
     policy.explicit_capture = true
     loop state in 0..<3 {
         ^attempt: capture_eligibility_test_attempt()
         if state == {
-            0 -> attempt.sources = [CaptureSourceFact]{}
-            1 -> attempt.consent = Val(SensitiveCaptureConsent.new(capture_eligibility_test_identity(), policy.consent_scope(attempt)))
+            0 -> attempt.sources = [capture.SourceFact]{}
+            1 -> attempt.consent = Val(consent.SensitiveCaptureConsent.new(capture_eligibility_test_identity(), policy.consent_scope(attempt)))
             else -> {}
         }
         start: policy.start_fact(attempt)
-        assert(start == CaptureStartFact.new(policy, attempt))
+        assert(start == eligibility.CaptureStartFact.new(policy, attempt))
         assert(start.identity == attempt.identity)
         assert(start.mode == policy.mode)
         assert(start.package == policy.package)
         assert(start.no_capture == policy.no_capture)
         assert(start.explicit_capture)
-        assert(start.budget == CaptureBudget.new_unchecked(U64{53}))
+        assert(start.budget == capture.Budget.new_unchecked(U64{53}))
         assert(start.eligibility == policy.eligibility(attempt))
         fault: start.fault("E3006", Val(capture_eligibility_fault_location()))
-        assert(fault == CaptureFaultFact.new(start, "E3006", Val(capture_eligibility_fault_location())))
+        assert(fault == eligibility.CaptureFaultFact.new(start, "E3006", Val(capture_eligibility_fault_location())))
         assert(fault.identity == attempt.identity)
         assert(fault.mode == start.mode)
         assert(fault.fault_code == "E3006")
@@ -234,8 +238,8 @@ capture_eligibility_assert_skip: fn(outcome: CaptureEligibility, reason: ^^Captu
         assert(fault.capture_kind() == start.capture_kind())
         assert(fault.captured() == (state != 2))
         if state == {
-            0 -> assert(fault.capture_kind() == (Val(CaptureKind.SafeClock)))
-            1 -> assert(fault.capture_kind() == (Val(CaptureKind.Sensitive)))
+            0 -> assert(fault.capture_kind() == (Val(capture.Kind.SafeClock)))
+            1 -> assert(fault.capture_kind() == (Val(capture.Kind.Sensitive)))
             2 -> assert(fault.capture_kind() == None)
             else -> {}
         }
@@ -247,20 +251,20 @@ capture_eligibility_assert_skip: fn(outcome: CaptureEligibility, reason: ^^Captu
     ^attempt: capture_eligibility_test_attempt()
     attempt.terminal_available = false
     loop deny in 0..<3 {
-        ^policy: CapturePolicy.release()
-        if deny == 0 { policy.no_capture = NoCaptureOverrideFact.explicit() }
-        if deny <= 1 { policy.package.capture = DevCaptureSetting.Off }
+        ^policy: eligibility.CapturePolicy.release()
+        if deny == 0 { policy.no_capture = capture.NoCaptureOverrideFact.explicit() }
+        if deny <= 1 { policy.package.capture = build_profiles.DevCaptureSetting.Off }
         start: policy.start_fact(attempt)
-        reason: if deny == 0 { CaptureSkipReason.NoCaptureOverride } else if deny == 1 { CaptureSkipReason.PackagePolicy } else { CaptureSkipReason.ReleaseMode }
+        reason: if deny == 0 { consent.CaptureSkipReason.NoCaptureOverride } else if deny == 1 { consent.CaptureSkipReason.PackagePolicy } else { consent.CaptureSkipReason.ReleaseMode }
         capture_eligibility_assert_skip(start.eligibility, reason, false)
-        assert(start.mode == CaptureMode.Release)
+        assert(start.mode == capture.Mode.Release)
         assert(start.package == policy.package)
         assert(start.no_capture == policy.no_capture)
         assert(!start.explicit_capture)
         assert(start.budget == policy.budget())
         fault: start.fault("E3006", None)
         assert(fault.identity == attempt.identity)
-        assert(fault.mode == CaptureMode.Release)
+        assert(fault.mode == capture.Mode.Release)
         assert(fault.eligibility == start.eligibility)
         assert(!fault.captured())
         assert(fault.capture_kind() == None)

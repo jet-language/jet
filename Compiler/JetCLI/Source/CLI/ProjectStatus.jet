@@ -1,50 +1,26 @@
 // Read-only project truth. Missing evidence creates no claim; stale evidence
 // remains visible, and status never runs a producer.
 use {
-    jet_foundation.[canonical_json_bytes]
-    jet_driver.[JET_DRIVER_EXIT_OK, JetDriverRunReceipt, jet_driver_run_receipt_query_sections]
+    canonical_json: jet_foundation.canonical_json
+    verbs_mod: jet_driver.verbs
     cli_files: core.files
 }
+use {
+    run_receipt: jet_driver.run_receipt
+    status
+    status_read
+}
 
-JetCLIProjectClaim: struct {
+ProjectClaim: struct {
     name: String,
     action: String,
     state: String,
     receipt: String?,
-    sections: JetCLIStatusValue,
+    sections: status.Value2,
     reason: String,
 }
 
-// `target_arg` up to its default: the one explicit target, or None when the
-// caller must select the stock project entry.
-jet_cli_project_status_target: fn(args: [String]) -> String? JetCLIUsageError! {
-    ^target: String?{None}
-    ^skip: false
-    loop arg in args {
-        if skip {
-            skip = false
-            skip
-        }
-        if arg == {
-            "--json" | "--quiet" -> skip
-            "--color" -> {
-                skip = true
-                skip
-            }
-            else -> {}
-        }
-        if arg.starts_with("-") {
-            return Err(jet_cli_usage_error("E2102", "unknown `jet status` flag `{arg}`"))
-        }
-        if target != None {
-            return Err(jet_cli_usage_error("E2104", "`jet status` accepts at most one target"))
-        }
-        target = Val(arg.copy())
-    }
-    Ok(target)
-}
-
-jet_cli_project_status_matches: fn(receipt: JetDriverRunReceipt, target: String, directory: Bool) -[FS]> Bool {
+matches3: fn(receipt: run_receipt.RunReceipt, target: String, directory: Bool) -[FS]> Bool {
     loop input in receipt.claim.inputs {
         path: cli_files.realpath(input.path) !! input.path.copy()
         if path == target || (directory && (target == "/" || path.starts_with("{target}/"))) {
@@ -54,18 +30,18 @@ jet_cli_project_status_matches: fn(receipt: JetDriverRunReceipt, target: String,
     false
 }
 
-jet_cli_project_status_sections: fn(receipt: JetDriverRunReceipt) -> JetCLIStatusValue {
-    value: jet_driver_run_receipt_query_sections(receipt.outcome.sections, None) !! return jet_cli_status_object([JetCLIStatusField]{})
-    text: String.from_bytes(canonical_json_bytes(value)) !! return jet_cli_status_object([JetCLIStatusField]{})
-    jet_cli_status_value_parse(text) !! jet_cli_status_object([JetCLIStatusField]{})
+sections3: fn(receipt: run_receipt.RunReceipt) -> status.Value2 {
+    value: run_receipt.query_sections(receipt.outcome.sections, None) !! return status.object3([status.Field2]{})
+    text: String.from_bytes(canonical_json.json_bytes(value)) !! return status.object3([status.Field2]{})
+    status_read.status_value_parse(text) !! status.object3([status.Field2]{})
 }
 
-jet_cli_project_status_summarize: fn(root: String, receipts: [JetDriverRunReceipt], name: String, target: String) -[FS, Time.Wait]> JetCLIProjectClaim {
-    ^success: JetDriverRunReceipt?{None}
-    ^failure: JetDriverRunReceipt?{None}
-    ^stale: JetDriverRunReceipt?{None}
+summarize2: fn(root: String, receipts: [run_receipt.RunReceipt], name: String, target: String) -[FS, Time.Wait]> ProjectClaim {
+    ^success: run_receipt.RunReceipt?{None}
+    ^failure: run_receipt.RunReceipt?{None}
+    ^stale: run_receipt.RunReceipt?{None}
     loop receipt in receipts {
-        if jet_cli_receipt_lookup(root, receipt.claim) == {
+        if shared5.receipt_lookup(root, receipt.claim) == {
             .Val(_) -> {
                 if receipt.outcome.status == 0 { success = Val(receipt.copy()) } else { failure = Val(receipt.copy()) }
             }
@@ -73,7 +49,7 @@ jet_cli_project_status_summarize: fn(root: String, receipts: [JetDriverRunReceip
             .Err(_) -> failure = Val(receipt.copy())
         }
     }
-    ^selected: JetDriverRunReceipt?{None}
+    ^selected: run_receipt.RunReceipt?{None}
     ^state: "unproven"
     ^reason: "no receipt proves this claim"
     if {
@@ -93,95 +69,131 @@ jet_cli_project_status_summarize: fn(root: String, receipts: [JetDriverRunReceip
         }
     }
     ^receipt_id: String?{None}
-    ^sections: jet_cli_status_object([JetCLIStatusField]{})
+    ^sections: status.object3([status.Field2]{})
     if selected == .Val(receipt) {
         receipt_id = Val(receipt.claim.closure.slice(0, if receipt.claim.closure.len() < 12 { receipt.claim.closure.len() } else { 12 }))
-        sections = jet_cli_project_status_sections(receipt)
+        sections = sections3(receipt)
     }
-    JetCLIProjectClaim{name: name.copy(), action: "jet {name} {target}", state: state, receipt: receipt_id, sections: sections, reason: reason}
+    ProjectClaim{name: name.copy(), action: "jet {name} {target}", state: state, receipt: receipt_id, sections: sections, reason: reason}
 }
 
-jet_cli_project_status_pad: fn(text: String, width: Int) -> String {
+pad4: fn(text: String, width: Int) -> String {
     ^padded: text
     loop _ in text.len()..<width { padded = "{padded} " }
     padded
 }
 
-jet_cli_project_status_render: fn(target: String, rows: [JetCLIProjectClaim], error: String, json: Bool) -> JetCLIPlan {
+render8: fn(target: String, rows: [ProjectClaim], error: String, json: Bool) -> shared5.Plan4 {
     if json {
-        ^claims: [JetCLIStatusValue]{}
+        ^claims: [status.Value2]{}
         loop row in rows {
             claims.push(
-                jet_cli_status_object(
-                    [JetCLIStatusField]{
-                        jet_cli_status_field("action", jet_cli_status_text(row.action)),
-                        jet_cli_status_field("claim", jet_cli_status_text(row.name)),
-                        jet_cli_status_field("reason", jet_cli_status_text(row.reason)),
-                        jet_cli_status_field("receipt", jet_cli_status_optional_text(row.receipt)),
-                        jet_cli_status_field("sections", row.sections),
-                        jet_cli_status_field("state", jet_cli_status_text(row.state)),
+                status.object3(
+                    [status.Field2]{
+                        status.field4("action", status.text10(row.action)),
+                        status.field4("claim", status.text10(row.name)),
+                        status.field4("reason", status.text10(row.reason)),
+                        status.field4("receipt", status.optional_text(row.receipt)),
+                        status.field4("sections", row.sections),
+                        status.field4("state", status.text10(row.state)),
                     },
                 ),
             )
         }
-        fields: [JetCLIStatusField]{jet_cli_status_field("claims", jet_cli_status_array(claims)), jet_cli_status_field("error", if error == "" { JetCLIStatusValue.Null } else { jet_cli_status_text(error) }), jet_cli_status_field("target", jet_cli_status_text(target))}
-        return jet_cli_done("{jet_cli_status_render("status", true, fields)}\n", "", JET_DRIVER_EXIT_OK)
+        fields: [status.Field2]{status.field4("claims", status.array3(claims)), status.field4("error", if error == "" { status.Value2.Null } else { status.text10(error) }), status.field4("target", status.text10(target))}
+        return shared5.done2("{status.render10("status", true, fields)}\n", "", verbs_mod.EXIT_OK2)
     }
     ^out: "Target  {target}\n"
     loop row in rows {
-        out = "{out}{jet_cli_project_status_pad(row.name, 8)} {jet_cli_project_status_pad(row.state, 9)} receipt {row.receipt ?? "none"}"
+        out = "{out}{pad4(row.name, 8)} {pad4(row.state, 9)} receipt {row.receipt ?? "none"}"
         if row.state != "proven" { out = "{out} · act: {row.action} · {row.reason}" }
         out = "{out}\n"
     }
-    jet_cli_done(out, "", JET_DRIVER_EXIT_OK)
+    shared5.done2(out, "", verbs_mod.EXIT_OK2)
+}
+
+// `path` relative to the directory `root` when it lies under it.
+relative2: fn(root: String, path: String) -> String {
+    prefix: if root.ends_with("/") { root.copy() } else { "{root}/" }
+    if path.starts_with(prefix) { path.slice(prefix.len()..<path.len()) } else { path.copy() }
+}
+
+shared5: module {
+// `target_arg` up to its default: the one explicit target, or None when the
+// caller must select the stock project entry.
+target4: fn(args: [String]) -> String? status_read.UsageError! {
+    ^target: String?{None}
+    ^skip: false
+    loop arg in args {
+        if skip {
+            skip = false
+            skip
+        }
+        if arg == {
+            "--json" | "--quiet" -> skip
+            "--color" -> {
+                skip = true
+                skip
+            }
+            else -> {}
+        }
+        if arg.starts_with("-") {
+            return Err(status_read.usage_error2("E2102", "unknown `jet status` flag `{arg}`"))
+        }
+        if target != None {
+            return Err(status_read.usage_error2("E2104", "`jet status` accepts at most one target"))
+        }
+        target = Val(arg.copy())
+    }
+    Ok(target)
 }
 
 // The host supplies the normal default project entry and ReceiptStore's
 // selected root for the parsed target.
-jet_cli_project_status_at: fn(root: String, cwd: String, target: String, json: Bool) -[FS, Time.Wait]> JetCLIPlan {
-    receipts: jet_cli_receipt_list(root) !! return jet_cli_project_status_render(target, [JetCLIProjectClaim]{}, "receipt store is unreadable: {err.message}", json)
-    absolute: if target.starts_with("/") { target.copy() } else { jet_cli_entry_join(cwd, target) }
+at5: fn(root: String, cwd: String, target: String, json: Bool) -[FS, Time.Wait]> Plan4 {
+    receipts: receipt_list(root) !! return render8(target, [ProjectClaim]{}, "receipt store is unreadable: {err.message}", json)
+    absolute: if target.starts_with("/") { target.copy() } else { join(cwd, target) }
     canonical: cli_files.realpath(absolute) !! absolute
     directory: if cli_files.stat(canonical) == {
         .Ok(info) -> info.is_dir
         .Err(_) -> false
     }
-    ^by_verb: [String:[JetDriverRunReceipt]]{}
+    ^by_verb: [String:[run_receipt.RunReceipt]]{}
     ^verbs: [String]{}
     loop receipt in receipts {
-        if !jet_cli_project_status_matches(receipt, canonical, directory) { skip }
+        if !matches3(receipt, canonical, directory) { skip }
         name: receipt.claim.act
         if by_verb.get(name) == None {
             verbs.push(name.copy())
-            by_verb[name] = [JetDriverRunReceipt]{}
+            by_verb[name] = [run_receipt.RunReceipt]{}
         }
         by_verb[name].push(receipt)
     }
     verbs.sort()
-    ^rows: [JetCLIProjectClaim]{}
+    ^rows: [ProjectClaim]{}
     loop name in verbs {
-        rows.push(jet_cli_project_status_summarize(root, by_verb.get(name) ?? [JetDriverRunReceipt]{}, name, target))
+        rows.push(summarize2(root, by_verb.get(name) ?? [run_receipt.RunReceipt]{}, name, target))
     }
-    jet_cli_project_status_render(target, rows, "", json)
+    render8(target, rows, "", json)
 }
 
 // `jet status` at a workspace root (the index `index_path` of `root`): no
 // one target is the root's, so it lists the members in index order, each
 // with its directory and the entry a command there starts, or none.
-jet_cli_project_status_workspace: fn(root: String, index_path: String, color: Bool, json: Bool, notices: ^[String]) -[FS, Env]> JetCLIPlan {
-    ^members: [JetCLIWorkspaceMember]{}
-    if jet_cli_workspace_members(root, index_path, "status", color) == {
+workspace2: fn(root: String, index_path: String, color: Bool, json: Bool, notices: ^[String]) -[FS, Env]> Plan4 {
+    ^members: [WorkspaceMember]{}
+    if workspace_members(root, index_path, "status", color) == {
         .Refused(plan) -> return plan
         .Members(found) -> members = found
     }
     ^entries: [String]{}
     loop member in members {
-        member_root: jet_cli_entry_join(root, member.path)
+        member_root: join(root, member.path)
         ^entry: ""
-        if jet_cli_find_project_entry_at(member_root, "status", color, ^notices, true) == {
+        if find_project_entry_at(member_root, "status", color, ^notices, true) == {
             .Entry(found) -> {
                 if cli_files.is_file(found.path) {
-                    entry = jet_cli_project_status_relative(root, cli_files.realpath(found.path) !! found.path)
+                    entry = relative2(root, cli_files.realpath(found.path) !! found.path)
                 }
             }
             .Refused(plan) -> return plan
@@ -190,20 +202,20 @@ jet_cli_project_status_workspace: fn(root: String, index_path: String, color: Bo
         entries.push(entry)
     }
     if json {
-        ^rows: [JetCLIStatusValue]{}
+        ^rows: [status.Value2]{}
         loop (index, member) in members {
             rows.push(
-                jet_cli_status_object(
-                    [JetCLIStatusField]{
-                        jet_cli_status_field("entry", if entries[index] == "" { JetCLIStatusValue.Null } else { jet_cli_status_text(entries[index]) }),
-                        jet_cli_status_field("name", jet_cli_status_text(member.name)),
-                        jet_cli_status_field("path", jet_cli_status_text(member.path)),
+                status.object3(
+                    [status.Field2]{
+                        status.field4("entry", if entries[index] == "" { status.Value2.Null } else { status.text10(entries[index]) }),
+                        status.field4("name", status.text10(member.name)),
+                        status.field4("path", status.text10(member.path)),
                     },
                 ),
             )
         }
-        fields: [JetCLIStatusField]{jet_cli_status_field("members", jet_cli_status_array(rows)), jet_cli_status_field("workspace", jet_cli_status_text(jet_cli_project_status_relative(root, index_path)))}
-        return jet_cli_done("{jet_cli_status_render("status", true, fields)}\n", "", JET_DRIVER_EXIT_OK)
+        fields: [status.Field2]{status.field4("members", status.array3(rows)), status.field4("workspace", status.text10(relative2(root, index_path)))}
+        return done2("{status.render10("status", true, fields)}\n", "", verbs_mod.EXIT_OK2)
     }
     ^name_width: 0
     ^path_width: 0
@@ -211,15 +223,10 @@ jet_cli_project_status_workspace: fn(root: String, index_path: String, color: Bo
         if member.name.len() > name_width { name_width = member.name.len() }
         if member.path.len() > path_width { path_width = member.path.len() }
     }
-    ^out: "Workspace  {jet_cli_project_status_relative(root, index_path)} · {members.len()} members\n"
+    ^out: "Workspace  {relative2(root, index_path)} · {members.len()} members\n"
     loop (index, member) in members {
-        out = "{out}{jet_cli_project_status_pad(member.name, name_width)}  {jet_cli_project_status_pad(member.path, path_width)}  entry {if entries[index] == "" { "none" } else { entries[index] }}\n"
+        out = "{out}{pad4(member.name, name_width)}  {pad4(member.path, path_width)}  entry {if entries[index] == "" { "none" } else { entries[index] }}\n"
     }
-    jet_cli_done(out, "", JET_DRIVER_EXIT_OK)
+    done2(out, "", verbs_mod.EXIT_OK2)
 }
-
-// `path` relative to the directory `root` when it lies under it.
-jet_cli_project_status_relative: fn(root: String, path: String) -> String {
-    prefix: if root.ends_with("/") { root.copy() } else { "{root}/" }
-    if path.starts_with(prefix) { path.slice(prefix.len()..<path.len()) } else { path.copy() }
 }

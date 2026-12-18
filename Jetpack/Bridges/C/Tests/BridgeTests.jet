@@ -1,16 +1,17 @@
 // Unit tests for the external `c` bridge package (`CHeader` `DSL` + `ExpandItems`).
 use {
-    c_bridge.[CHeader, C_BRIDGE_PACKAGE, C_BRIDGE_VERSION, c_bridge_sha256_hex]
+    bridge: c_bridge.bridge
 }
+use digest: c_bridge.digest
 
 #Test("c_bridge_sha256_matches_fips_vector") {
-    assert_eq(c_bridge_sha256_hex("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
-    assert_eq(c_bridge_sha256_hex(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    assert_eq(digest.bridge_sha256_hex("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    assert_eq(digest.bridge_sha256_hex(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
 }
 
 #Test("c_header_parse_and_expand_data_unit") {
     sys_body: "library: zlib\ndep: c@system\nheader: \"zlib.h\"\ntarget: \"x86_64-unknown-linux-gnu\"\ntransitive: m\nint deflate_bound(int source_len);\n"
-    sys_parsed: CHeader.parse(sys_body)
+    sys_parsed: bridge.Header.parse(sys_body)
     assert_eq(sys_parsed.errors.len(), 0)
     sys_plan: sys_parsed.shape ?? panic("expected parsed CHeaderPlan")
     assert_eq(sys_plan.library, "zlib")
@@ -18,28 +19,28 @@ use {
     assert_eq(sys_plan.headers, [String]{"zlib.h"})
     assert_eq(sys_plan.transitive_links, [String]{"m"})
     assert_eq(sys_plan.target, "x86_64-unknown-linux-gnu")
-    assert_eq(C_BRIDGE_PACKAGE, "c")
-    assert_eq(C_BRIDGE_VERSION, "0.1.0")
-    sys_bridge: CHeader{plan: sys_plan.copy()}
+    assert_eq(bridge.PACKAGE, "c")
+    assert_eq(bridge.VERSION, "0.1.0")
+    sys_bridge: bridge.Header{plan: sys_plan.copy()}
     assert_eq(sys_bridge.bridge_scope("Bindings"), "zlib")
     _: sys_bridge.expand_data()
 
     static_body: "library: nativeffi\ndep: c@\"/opt/nativeffi\"\nint add_i32(int a, int b);\n"
-    static_parsed: CHeader.parse(static_body)
+    static_parsed: bridge.Header.parse(static_body)
     static_plan: static_parsed.shape ?? panic("expected parsed static plan")
     assert_eq(static_plan.library, "nativeffi")
     assert_eq(static_plan.dep_spec, "c@\"/opt/nativeffi\"")
-    _: CHeader{plan: static_plan.copy()}.expand_data()
+    _: bridge.Header{plan: static_plan.copy()}.expand_data()
 }
 
 #Test("c_header_expand_items_emits_import_layout_and_scoped_c_ffi") {
     body: "library: mathlib\ndep: c@system\ntypedef struct Vec2 {{ double x; double y; }} Vec2;\ndouble vec_dot(const Vec2 *a, const Vec2 *b);\nint log_variadic(const char *fmt, ...);\nvoid *raw_alloc(size_t n);\n"
-    parsed: CHeader.parse(body)
+    parsed: bridge.Header.parse(body)
     assert_eq(parsed.errors.len(), 0)
     plan: parsed.shape ?? panic("expected parsed plan")
     assert_eq(plan.bound.len(), 1)
     assert_eq(plan.skipped.len(), 2)
-    expanded: CHeader{plan: plan.copy()}.expand_items("MathLib")
+    expanded: bridge.Header{plan: plan.copy()}.expand_items("MathLib")
     assert_eq(expanded.errors.len(), 0)
     assert(expanded.source.contains("#Layout(c)"))
     assert(expanded.source.contains("Vec2: struct {{"))
@@ -56,7 +57,7 @@ use {
 
 #Test("c_header_pointer_params_cross_by_address") {
     body: "library: geo\ntypedef struct Point {{ long x; long y; }} Point;\nlong point_dot(const Point *a, const Point *b);\nvoid point_scale(Point *p, long k);\nvoid point_shift(Point* const p, long d);\nvoid bump(int *x);\ndouble read_one(const double *x);\nint flag(const bool *b);\nvoid upcase(char *s);\nsize_t name_len(const char *s);\n"
-    parsed: CHeader.parse(body)
+    parsed: bridge.Header.parse(body)
     assert_eq(parsed.errors.len(), 0)
     plan: parsed.shape ?? panic("expected parsed plan")
     assert_eq(plan.bound.len(), 5)
@@ -68,7 +69,7 @@ use {
     // C may write past a string's bytes through an uncounted `char *`.
     assert_eq(plan.skipped[2].name, "upcase")
     assert(plan.skipped[2].reason.contains("C may write through it"))
-    expanded: CHeader{plan: plan.copy()}.expand_items("Geo")
+    expanded: bridge.Header{plan: plan.copy()}.expand_items("Geo")
     assert_eq(expanded.errors.len(), 0)
     // A read record never crosses by value where C expects its address. The
     // wrapper keeps the value signature and lends copies.
@@ -92,12 +93,12 @@ use {
 
 #Test("c_header_counted_pointers_pass_their_own_length") {
     body: "library: geo\ntypedef struct Point {{ long x; long y; }} Point;\nlong sum(const int *data, size_t n);\nlong area(const Point *pts, size_t n);\ndouble dot(const double *x, const double *y, size_t n);\nvoid fill(int *out, int count);\n"
-    parsed: CHeader.parse(body)
+    parsed: bridge.Header.parse(body)
     assert_eq(parsed.errors.len(), 0)
     plan: parsed.shape ?? panic("expected parsed plan")
     assert_eq(plan.bound.len(), 4)
     assert_eq(plan.skipped.len(), 0)
-    expanded: CHeader{plan: plan.copy()}.expand_items("Geo")
+    expanded: bridge.Header{plan: plan.copy()}.expand_items("Geo")
     assert_eq(expanded.errors.len(), 0)
     // The import keeps C's count; the wrapper drops it and passes the list's
     // own length, so a caller can't name a count past the list.
@@ -120,12 +121,12 @@ use {
 
 #Test("c_header_counts_pair_by_name_or_skip") {
     body: "library: geo\nint cmp(const int *a, const int *b, size_t len);\nlong merge(const int *a, size_t a_len, const int *b, size_t b_len);\nint zip(const int *a, const int *b, size_t a_len, size_t b_len);\nlong total(size_t n, const int *xs);\nint mix(const int *a, const int *b, size_t n, size_t count);\nlong tally(const int *a, size_t a_len, size_t size);\nlong pick(const int *a, size_t a_len, size_t a_count);\nvoid interleave(const int *a, const int *b, size_t na, size_t nb, int *out);\n"
-    parsed: CHeader.parse(body)
+    parsed: bridge.Header.parse(body)
     assert_eq(parsed.errors.len(), 0)
     plan: parsed.shape ?? panic("expected parsed plan")
     assert_eq(plan.bound.len(), 4)
     assert_eq(plan.skipped.len(), 4)
-    expanded: CHeader{plan: plan.copy()}.expand_items("Geo")
+    expanded: bridge.Header{plan: plan.copy()}.expand_items("Geo")
     assert_eq(expanded.errors.len(), 0)
     // Lists share the one length when no length is named for either.
     assert(expanded.source.contains("    cmp: fn(a: [I32], b: [I32], len: U64) -> I32 = \"cmp\""))
@@ -162,7 +163,7 @@ use {
 
 #Test("c_header_pointer_beside_lengths_for_others_skips") {
     body: "library: geo\ntypedef struct Point {{ long x; long y; }} Point;\nvoid copy(int *dst, const int *src, size_t src_len);\nlong weigh(const Point *pts, const double *w, size_t w_len);\nvoid scatter(int *dst, Point *out, const int *src, size_t src_len);\nint put(const char *tag, const int *v, size_t v_len);\n"
-    parsed: CHeader.parse(body)
+    parsed: bridge.Header.parse(body)
     assert_eq(parsed.errors.len(), 0)
     plan: parsed.shape ?? panic("expected parsed plan")
     assert_eq(plan.bound.len(), 1)
@@ -176,7 +177,7 @@ use {
     assert_eq(plan.skipped[1].reason, "can't tell what counts `pts`: every length is named for another pointer")
     assert_eq(plan.skipped[2].name, "scatter")
     assert_eq(plan.skipped[2].reason, "can't tell what counts `dst`, `out`: every length is named for another pointer")
-    expanded: CHeader{plan: plan.copy()}.expand_items("Geo")
+    expanded: bridge.Header{plan: plan.copy()}.expand_items("Geo")
     assert_eq(expanded.errors.len(), 0)
     // A `const char *` needs no count: C reads it up to its NUL.
     assert(expanded.source.contains("    put: fn(tag: String, v: [I32], v_len: U64) -> I32 = \"put\""))
@@ -189,11 +190,11 @@ use {
 
 #Test("c_header_unmappable_only_header_reports_e3208") {
     body: "library: badlib\nint printf_like(const char *fmt, ...);\nvoid *raw_ptr(void);\n"
-    parsed: CHeader.parse(body)
+    parsed: bridge.Header.parse(body)
     plan: parsed.shape ?? panic("expected parsed plan")
     assert_eq(plan.bound.len(), 0)
     assert_eq(plan.skipped.len(), 2)
-    expanded: CHeader{plan: plan.copy()}.expand_items("BadLib")
+    expanded: bridge.Header{plan: plan.copy()}.expand_items("BadLib")
     assert_eq(expanded.source, "")
     assert_eq(expanded.errors.len(), 1)
     assert_eq(expanded.errors[0].code, "E3208")

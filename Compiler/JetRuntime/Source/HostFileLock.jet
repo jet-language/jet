@@ -1,3 +1,11 @@
+use {
+    alloc
+    files_streams
+    host_files
+    int
+    scheduler
+}
+
 // Core/Files/Files.jet owns validation, errors, identity retry and descriptor
 // ownership; these leaves report raw values, errno and the platform tag (1 =
 // Linux). Call24: value0, errno8, platform16. Identity56: device0, inode low8,
@@ -6,20 +14,20 @@
 // return exact Int. JetFileLockOwner is the shared FD72 (Rc<File>): clone
 // retains it, the final drop closes the descriptor without unlinking.
 fs_lock_call: fn(value: I64, errno: I64) -> I64 {
-    call: jet_rt_alloc(I64{24}, I64{8})
-    rt_text_store(call, value)
-    rt_text_store(wrapping(call + I64{8}), errno)
-    rt_text_store(wrapping(call + I64{16}), I64{1})
+    call: alloc.jet_rt_alloc(I64{24}, I64{8})
+    shared3.rt_text_store(call, value)
+    shared3.rt_text_store(wrapping(call + I64{8}), errno)
+    shared3.rt_text_store(wrapping(call + I64{16}), I64{1})
     call
 }
 
 fs_lock_wait: fn(acquired: Bool, timed_out: Bool, errno: I64, deadline: I64) -> I64 {
-    wait: jet_rt_alloc(I64{40}, I64{8})
-    rt_text_store(wait, if acquired { I64{1} } else { I64{0} })
-    rt_text_store(wrapping(wait + I64{8}), if timed_out { I64{1} } else { I64{0} })
-    rt_text_store(wrapping(wait + I64{16}), errno)
-    rt_text_store(wrapping(wait + I64{24}), I64{1})
-    rt_text_store(wrapping(wait + I64{32}), deadline)
+    wait: alloc.jet_rt_alloc(I64{40}, I64{8})
+    shared3.rt_text_store(wait, if acquired { I64{1} } else { I64{0} })
+    shared3.rt_text_store(wrapping(wait + I64{8}), if timed_out { I64{1} } else { I64{0} })
+    shared3.rt_text_store(wrapping(wait + I64{16}), errno)
+    shared3.rt_text_store(wrapping(wait + I64{24}), I64{1})
+    shared3.rt_text_store(wrapping(wait + I64{32}), deadline)
     wait
 }
 
@@ -27,85 +35,74 @@ fs_lock_wait: fn(acquired: Bool, timed_out: Bool, errno: I64, deadline: I64) -> 
 // result < 0 is the failed stat's negated errno; no facts (0) is a failure
 // without an OS code, as std reports a path NUL.
 fs_lock_identity: fn(result: I64, facts: I64) -> I64 {
-    identity: jet_rt_alloc(I64{56}, I64{8})
-    thread_zero(identity, I64{56})
-    rt_text_store(wrapping(identity + I64{48}), I64{1})
+    identity: alloc.jet_rt_alloc(I64{56}, I64{8})
+    shared3.zero3(identity, I64{56})
+    shared3.rt_text_store(wrapping(identity + I64{48}), I64{1})
     if (result < I64{0} || facts == I64{0}) {
-        rt_text_store(wrapping(identity + I64{40}), -result)
+        shared3.rt_text_store(wrapping(identity + I64{40}), -result)
         return identity
     }
-    inode: rt_text_word(wrapping(facts + I64{8}))
-    kind: rt_text_word(wrapping(facts + I64{16})) & I64{61440}
-    rt_text_store(identity, rt_text_word(facts))
-    rt_text_store(wrapping(identity + I64{8}), inode & I64{4294967295})
-    rt_text_store(wrapping(identity + I64{16}), (inode >> I64{32}) & I64{4294967295})
-    rt_text_store(wrapping(identity + I64{24}), if (kind == I64{32768}) { I64{1} } else { I64{0} })
-    rt_text_store(wrapping(identity + I64{32}), if (kind == I64{40960}) { I64{1} } else { I64{0} })
+    inode: shared3.rt_text_word(wrapping(facts + I64{8}))
+    kind: shared3.rt_text_word(wrapping(facts + I64{16})) & I64{61440}
+    shared3.rt_text_store(identity, shared3.rt_text_word(facts))
+    shared3.rt_text_store(wrapping(identity + I64{8}), inode & I64{4294967295})
+    shared3.rt_text_store(wrapping(identity + I64{16}), (inode >> I64{32}) & I64{4294967295})
+    shared3.rt_text_store(wrapping(identity + I64{24}), if (kind == I64{32768}) { I64{1} } else { I64{0} })
+    shared3.rt_text_store(wrapping(identity + I64{32}), if (kind == I64{40960}) { I64{1} } else { I64{0} })
     identity
 }
 
 // OpenOptions read+write+create, mode 0o600, O_NOFOLLOW|O_CLOEXEC. std's
 // open retries EINTR; a path NUL is an error without an OS code (errno 0).
 #Export(c) jet_fs_lock_open_raw: fn(path: I64) -> I64 {
-    if fs_text_has_nul(path) { return fs_lock_call(I64{-1}, I64{0}) }
-    name: fd_c_fs_path(path)
+    if shared3.fs_text_has_nul(path) { return fs_lock_call(I64{-1}, I64{0}) }
+    name: shared3.fd_c_fs_path(path)
     ^opened: I64{0}
     loop {
-        opened = host_sys_open(name, I64{655426}, I64{384})
+        opened = shared3.host_sys_open(name, I64{655426}, I64{384})
         if (opened != I64{-4}) { break }
     }
-    fd_c_fs_path_drop(name)
+    shared3.fd_c_fs_path_drop(name)
     if (opened < I64{0}) { fs_lock_call(I64{-1}, -opened) } else { fs_lock_call(opened, I64{0}) }
 }
 
 // flock(LOCK_EX|LOCK_NB) once.
 #Export(c) jet_fs_lock_try_raw: fn(fd: I64) -> I64 {
-    native: host_native_int(fd)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    locked: host_sys_flock(native, I64{6})
+    native: shared3.host_native_int(fd)
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    locked: shared3.host_sys_flock(native, I64{6})
     if (locked == I64{0}) { fs_lock_call(I64{0}, I64{0}) } else { fs_lock_call(I64{-1}, -locked) }
 }
 
 // A negative descriptor is the disarmed source guard: nothing to close.
 #Export(c) jet_fs_lock_close_raw: fn(fd: I64) -> I64 {
-    native: host_native_int(fd)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    native: shared3.host_native_int(fd)
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     if (native < I64{0}) { return I64{0} }
-    closed: host_sys_close(native)
-    jet_int_owned_from_i64(if (closed == I64{0}) { I64{0} } else { -closed })
+    closed: shared3.host_sys_close(native)
+    int.jet_int_owned_from_i64(if (closed == I64{0}) { I64{0} } else { -closed })
 }
 
 #Export(c) jet_fs_lock_fd_identity_raw: fn(fd: I64) -> I64 {
-    native: host_native_int(fd)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    facts: jet_rt_alloc(I64{128}, I64{8})
-    cell: stat_cell()
-    result: stat_facts(cell, host_sys_fstat(native, cell), facts)
+    native: shared3.host_native_int(fd)
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    facts: alloc.jet_rt_alloc(I64{128}, I64{8})
+    cell: shared3.stat_cell()
+    result: shared3.stat_facts(cell, shared3.host_sys_fstat(native, cell), facts)
     identity: fs_lock_identity(result, facts)
-    jet_rt_free(facts, I64{128}, I64{8})
+    alloc.jet_rt_free(facts, I64{128}, I64{8})
     identity
 }
 
 // symlink_metadata: lstat, never following the final link.
 #Export(c) jet_fs_lock_path_identity_raw: fn(path: I64) -> I64 {
-    if fs_text_has_nul(path) { return fs_lock_identity(I64{0}, I64{0}) }
-    scratch: jet_rt_alloc(I64{160}, I64{8})
-    jet_fs_stat_raw(path, false, scratch, wrapping(scratch + I64{128}))
-    result: if (rt_text_word(wrapping(scratch + I64{128})) != I64{0}) { -rt_text_word(wrapping(scratch + I64{136})) } else { I64{0} }
+    if shared3.fs_text_has_nul(path) { return fs_lock_identity(I64{0}, I64{0}) }
+    scratch: alloc.jet_rt_alloc(I64{160}, I64{8})
+    host_files.jet_fs_stat_raw(path, false, scratch, wrapping(scratch + I64{128}))
+    result: if (shared3.rt_text_word(wrapping(scratch + I64{128})) != I64{0}) { -shared3.rt_text_word(wrapping(scratch + I64{136})) } else { I64{0} }
     identity: fs_lock_identity(result, scratch)
-    jet_rt_free(scratch, I64{160}, I64{8})
+    alloc.jet_rt_free(scratch, I64{160}, I64{8})
     identity
-}
-
-fs_lock_sleep: fn(nanos: I64) {
-    request: jet_rt_alloc(I64{16}, I64{8})
-    rt_text_store(request, I64{0})
-    rt_text_store(wrapping(request + I64{8}), nanos)
-    loop {
-        // std.thread.sleep resumes with the remaining time after EINTR.
-        if (host_sys_nanosleep(request, request) != I64{-4}) { break }
-    }
-    jet_rt_free(request, I64{16}, I64{8})
 }
 
 // Timed acquisition on the existing host monotonic sampler (1ms polling capped
@@ -113,16 +110,16 @@ fs_lock_sleep: fn(nanos: I64) {
 // reopens after identity changes and carries it back. Unbounded waits block in
 // flock(LOCK_EX); EINTR always retries.
 #Export(c) jet_fs_lock_wait_raw: fn(fd: I64, timeout_ns: I64, bounded: Bool, deadline_ns: I64) -> I64 {
-    native: host_native_int(fd)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    timeout: host_native_int(timeout_ns)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    carried: host_native_int(deadline_ns)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    native: shared3.host_native_int(fd)
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    timeout: shared3.host_native_int(timeout_ns)
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    carried: shared3.host_native_int(deadline_ns)
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     ^deadline: I64{0}
     if bounded {
         if (carried != I64{0}) { deadline = carried } else {
-            sample: time_host_monotonic_i64()
+            sample: shared3.time_host_monotonic_i64()
             span: if (timeout > I64{0}) { timeout } else { I64{0} }
             deadline = if (sample > I64{9223372036854775807} - span) { I64{9223372036854775807} } else { sample + span }
             if (deadline < I64{1}) { deadline = I64{1} }
@@ -130,18 +127,18 @@ fs_lock_sleep: fn(nanos: I64) {
     }
     ^first: carried == I64{0}
     loop {
-        if (bounded && !first && time_host_monotonic_i64() >= deadline) {
+        if (bounded && !first && shared3.time_host_monotonic_i64() >= deadline) {
             return fs_lock_wait(false, true, I64{0}, deadline)
         }
         first = false
-        locked: host_sys_flock(native, if bounded { I64{6} } else { I64{2} })
+        locked: shared3.host_sys_flock(native, if bounded { I64{6} } else { I64{2} })
         if (locked == I64{0}) { return fs_lock_wait(true, false, I64{0}, deadline) }
         errno: -locked
         if (errno == I64{4}) { skip }
         if (!bounded || errno != I64{11}) { return fs_lock_wait(false, false, errno, deadline) }
-        remaining: deadline - time_host_monotonic_i64()
+        remaining: deadline - shared3.time_host_monotonic_i64()
         if (remaining <= I64{0}) { return fs_lock_wait(false, true, I64{0}, deadline) }
-        fs_lock_sleep(if (remaining < I64{1000000}) { remaining } else { I64{1000000} })
+        shared3.fs_lock_sleep(if (remaining < I64{1000000}) { remaining } else { I64{1000000} })
     }
 }
 
@@ -151,11 +148,11 @@ fs_lock_sleep: fn(nanos: I64) {
 // frees the record. A record is 0 only when an argument stopped the call,
 // which writes nothing.
 fs_lock_out_int: fn(record: I64, at: I64, out: I64) {
-    rt_text_store(out, jet_int_owned_from_i64(rt_text_word(wrapping(record + at))))
+    shared3.rt_text_store(out, int.jet_int_owned_from_i64(shared3.rt_text_word(wrapping(record + at))))
 }
 
 fs_lock_out_flag: fn(record: I64, at: I64, out: I64) {
-    rt_text_put(out, rt_text_word(wrapping(record + at)))
+    shared3.rt_text_put(out, shared3.rt_text_word(wrapping(record + at)))
 }
 
 fs_lock_call_out: fn(call: I64, value: I64, errno: I64, platform: I64) {
@@ -165,7 +162,7 @@ fs_lock_call_out: fn(call: I64, value: I64, errno: I64, platform: I64) {
     fs_lock_out_int(call, I64{0}, value)
     fs_lock_out_int(call, I64{8}, errno)
     fs_lock_out_int(call, I64{16}, platform)
-    jet_rt_free(call, I64{24}, I64{8})
+    alloc.jet_rt_free(call, I64{24}, I64{8})
 }
 
 fs_lock_identity_out: fn(identity: I64, device: I64, low: I64, high: I64, regular: I64, reparse: I64, errno: I64, platform: I64) {
@@ -179,7 +176,7 @@ fs_lock_identity_out: fn(identity: I64, device: I64, low: I64, high: I64, regula
     fs_lock_out_flag(identity, I64{32}, reparse)
     fs_lock_out_int(identity, I64{40}, errno)
     fs_lock_out_int(identity, I64{48}, platform)
-    jet_rt_free(identity, I64{56}, I64{8})
+    alloc.jet_rt_free(identity, I64{56}, I64{8})
 }
 
 #Export(c) jet_fs_lock_open: fn(path: I64, value: I64, errno: I64, platform: I64) {
@@ -200,7 +197,7 @@ fs_lock_identity_out: fn(identity: I64, device: I64, low: I64, high: I64, regula
     fs_lock_out_int(wait, I64{16}, errno)
     fs_lock_out_int(wait, I64{24}, platform)
     fs_lock_out_int(wait, I64{32}, deadline_ns)
-    jet_rt_free(wait, I64{40}, I64{8})
+    alloc.jet_rt_free(wait, I64{40}, I64{8})
 }
 
 #Export(c) jet_fs_lock_fd_identity: fn(fd: I64, device: I64, low: I64, high: I64, regular: I64, reparse: I64, errno: I64, platform: I64) {
@@ -213,63 +210,63 @@ fs_lock_identity_out: fn(identity: I64, device: I64, low: I64, high: I64, regula
 
 // Infallible transfer after the source guard is disarmed.
 #Export(c) jet_fs_lock_owner_raw: fn(path: I64, fd: I64) -> I64 {
-    native: host_native_int(fd)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    fd_new(native, path, false)
+    native: shared3.host_native_int(fd)
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    shared3.fd_new(native, path, false)
 }
 
 // The held lock's descriptor number, a borrowed fact for ProcessSpec.keep_open;
 // a closed lock is EBADF. The Core caller keeps the lock alive until the
 // process leaf duplicates the descriptor.
 #Export(c) jet_fs_lock_fd_raw: fn(lock: I64, ok: I64, error: I64) -> I64 {
-    jet_std_file_reader_fd_raw(lock, ok, error)
+    files_streams.jet_std_file_reader_fd_raw(lock, ok, error)
 }
 
-#Export(c) jet_rt_handle_drop_jet_file_lock_owner: fn(value: I64) { jet_fd_drop_raw(value) }
+#Export(c) jet_rt_handle_drop_jet_file_lock_owner: fn(value: I64) { host_files.jet_fd_drop_raw(value) }
 
 #Export(c) jet_rt_handle_clone_jet_file_lock_owner: fn(value: I64) -> I64 {
-    jet_fd_retain_raw(value)
+    host_files.jet_fd_retain_raw(value)
 }
 
 // Out receives the owner's lent immutable path (host_text_lend).
-#Export(c) jet_rt_handle_field_jet_file_lock_owner_stored_path: fn(value: I64, out: I64) { host_text_lend(fd_word(value, I64{24}), out) }
+#Export(c) jet_rt_handle_field_jet_file_lock_owner_stored_path: fn(value: I64, out: I64) { shared3.host_text_lend(shared3.fd_word(value, I64{24}), out) }
 
 fs_lock_flag: fn(word: I64) -> Bool { word != I64{0} }
 
 fs_lock_byte: fn(flag: U8) -> I64 { if (flag != U8{0}) { I64{1} } else { I64{0} } }
 
 #Export(c) jet_rt_record_new_jet_fs_lock_call: fn(m0: I64, m1: I64, m2: I64) -> I64 {
-    value: host_native_int(m0)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    errno: host_native_int(m1)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    platform: host_native_int(m2)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    value: shared3.host_native_int(m0)
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    errno: shared3.host_native_int(m1)
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    platform: shared3.host_native_int(m2)
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     call: fs_lock_call(value, errno)
-    rt_text_store(wrapping(call + I64{16}), platform)
+    shared3.rt_text_store(wrapping(call + I64{16}), platform)
     call
 }
 
 #Export(c) jet_rt_record_get_jet_fs_lock_call_value: fn(value: I64) -> I64 {
-    jet_int_owned_from_i64(rt_text_word(value))
+    int.jet_int_owned_from_i64(shared3.rt_text_word(value))
 }
 
 #Export(c) jet_rt_record_get_jet_fs_lock_call_errno: fn(value: I64) -> I64 {
-    jet_int_owned_from_i64(rt_text_word(wrapping(value + I64{8})))
+    int.jet_int_owned_from_i64(shared3.rt_text_word(wrapping(value + I64{8})))
 }
 
 #Export(c) jet_rt_record_get_jet_fs_lock_call_platform: fn(value: I64) -> I64 {
-    jet_int_owned_from_i64(rt_text_word(wrapping(value + I64{16})))
+    int.jet_int_owned_from_i64(shared3.rt_text_word(wrapping(value + I64{16})))
 }
 
 #Export(c) jet_rt_handle_clone_jet_fs_lock_call: fn(value: I64) -> I64 {
-    result: jet_rt_alloc(I64{24}, I64{8})
-    coll_copy(value, result, I64{24})
+    result: alloc.jet_rt_alloc(I64{24}, I64{8})
+    shared3.coll_copy(value, result, I64{24})
     result
 }
 
 #Export(c) jet_rt_handle_drop_jet_fs_lock_call: fn(value: I64) {
-    if (value != I64{0}) { jet_rt_free(value, I64{24}, I64{8}) }
+    if (value != I64{0}) { alloc.jet_rt_free(value, I64{24}, I64{8}) }
 }
 
 #Export(c) jet_rt_handle_eq_jet_fs_lock_call: fn(left: I64, right: I64) -> Bool {
@@ -279,7 +276,7 @@ fs_lock_byte: fn(flag: U8) -> I64 { if (flag != U8{0}) { I64{1} } else { I64{0} 
 fs_lock_words_eq: fn(left: I64, right: I64, size: I64) -> Bool {
     ^at: I64{0}
     loop at < size {
-        if (rt_text_word(wrapping(left + at)) != rt_text_word(wrapping(right + at))) {
+        if (shared3.rt_text_word(wrapping(left + at)) != shared3.rt_text_word(wrapping(right + at))) {
             return false
         }
         at += I64{8}
@@ -288,63 +285,63 @@ fs_lock_words_eq: fn(left: I64, right: I64, size: I64) -> Bool {
 }
 
 #Export(c) jet_rt_record_new_jet_fs_lock_identity: fn(m0: I64, m1: I64, m2: I64, m3: U8, m4: U8, m5: I64, m6: I64) -> I64 {
-    device: host_native_int(m0)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    low: host_native_int(m1)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    high: host_native_int(m2)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    errno: host_native_int(m5)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    platform: host_native_int(m6)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    identity: jet_rt_alloc(I64{56}, I64{8})
-    rt_text_store(identity, device)
-    rt_text_store(wrapping(identity + I64{8}), low)
-    rt_text_store(wrapping(identity + I64{16}), high)
-    rt_text_store(wrapping(identity + I64{24}), fs_lock_byte(m3))
-    rt_text_store(wrapping(identity + I64{32}), fs_lock_byte(m4))
-    rt_text_store(wrapping(identity + I64{40}), errno)
-    rt_text_store(wrapping(identity + I64{48}), platform)
+    device: shared3.host_native_int(m0)
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    low: shared3.host_native_int(m1)
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    high: shared3.host_native_int(m2)
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    errno: shared3.host_native_int(m5)
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    platform: shared3.host_native_int(m6)
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    identity: alloc.jet_rt_alloc(I64{56}, I64{8})
+    shared3.rt_text_store(identity, device)
+    shared3.rt_text_store(wrapping(identity + I64{8}), low)
+    shared3.rt_text_store(wrapping(identity + I64{16}), high)
+    shared3.rt_text_store(wrapping(identity + I64{24}), fs_lock_byte(m3))
+    shared3.rt_text_store(wrapping(identity + I64{32}), fs_lock_byte(m4))
+    shared3.rt_text_store(wrapping(identity + I64{40}), errno)
+    shared3.rt_text_store(wrapping(identity + I64{48}), platform)
     identity
 }
 
 #Export(c) jet_rt_record_get_jet_fs_lock_identity_device: fn(value: I64) -> I64 {
-    jet_int_owned_from_i64(rt_text_word(value))
+    int.jet_int_owned_from_i64(shared3.rt_text_word(value))
 }
 
 #Export(c) jet_rt_record_get_jet_fs_lock_identity_low: fn(value: I64) -> I64 {
-    jet_int_owned_from_i64(rt_text_word(wrapping(value + I64{8})))
+    int.jet_int_owned_from_i64(shared3.rt_text_word(wrapping(value + I64{8})))
 }
 
 #Export(c) jet_rt_record_get_jet_fs_lock_identity_high: fn(value: I64) -> I64 {
-    jet_int_owned_from_i64(rt_text_word(wrapping(value + I64{16})))
+    int.jet_int_owned_from_i64(shared3.rt_text_word(wrapping(value + I64{16})))
 }
 
 #Export(c) jet_rt_record_get_jet_fs_lock_identity_regular: fn(value: I64) -> Bool {
-    fs_lock_flag(rt_text_word(wrapping(value + I64{24})))
+    fs_lock_flag(shared3.rt_text_word(wrapping(value + I64{24})))
 }
 
 #Export(c) jet_rt_record_get_jet_fs_lock_identity_reparse: fn(value: I64) -> Bool {
-    fs_lock_flag(rt_text_word(wrapping(value + I64{32})))
+    fs_lock_flag(shared3.rt_text_word(wrapping(value + I64{32})))
 }
 
 #Export(c) jet_rt_record_get_jet_fs_lock_identity_errno: fn(value: I64) -> I64 {
-    jet_int_owned_from_i64(rt_text_word(wrapping(value + I64{40})))
+    int.jet_int_owned_from_i64(shared3.rt_text_word(wrapping(value + I64{40})))
 }
 
 #Export(c) jet_rt_record_get_jet_fs_lock_identity_platform: fn(value: I64) -> I64 {
-    jet_int_owned_from_i64(rt_text_word(wrapping(value + I64{48})))
+    int.jet_int_owned_from_i64(shared3.rt_text_word(wrapping(value + I64{48})))
 }
 
 #Export(c) jet_rt_handle_clone_jet_fs_lock_identity: fn(value: I64) -> I64 {
-    result: jet_rt_alloc(I64{56}, I64{8})
-    coll_copy(value, result, I64{56})
+    result: alloc.jet_rt_alloc(I64{56}, I64{8})
+    shared3.coll_copy(value, result, I64{56})
     result
 }
 
 #Export(c) jet_rt_handle_drop_jet_fs_lock_identity: fn(value: I64) {
-    if (value != I64{0}) { jet_rt_free(value, I64{56}, I64{8}) }
+    if (value != I64{0}) { alloc.jet_rt_free(value, I64{56}, I64{8}) }
 }
 
 #Export(c) jet_rt_handle_eq_jet_fs_lock_identity: fn(left: I64, right: I64) -> Bool {
@@ -352,47 +349,60 @@ fs_lock_words_eq: fn(left: I64, right: I64, size: I64) -> Bool {
 }
 
 #Export(c) jet_rt_record_new_jet_fs_lock_wait: fn(m0: U8, m1: U8, m2: I64, m3: I64, m4: I64) -> I64 {
-    errno: host_native_int(m2)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    platform: host_native_int(m3)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    deadline: host_native_int(m4)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    errno: shared3.host_native_int(m2)
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    platform: shared3.host_native_int(m3)
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    deadline: shared3.host_native_int(m4)
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     wait: fs_lock_wait(m0 != U8{0}, m1 != U8{0}, errno, deadline)
-    rt_text_store(wrapping(wait + I64{24}), platform)
+    shared3.rt_text_store(wrapping(wait + I64{24}), platform)
     wait
 }
 
 #Export(c) jet_rt_record_get_jet_fs_lock_wait_acquired: fn(value: I64) -> Bool {
-    fs_lock_flag(rt_text_word(value))
+    fs_lock_flag(shared3.rt_text_word(value))
 }
 
 #Export(c) jet_rt_record_get_jet_fs_lock_wait_timed_out: fn(value: I64) -> Bool {
-    fs_lock_flag(rt_text_word(wrapping(value + I64{8})))
+    fs_lock_flag(shared3.rt_text_word(wrapping(value + I64{8})))
 }
 
 #Export(c) jet_rt_record_get_jet_fs_lock_wait_errno: fn(value: I64) -> I64 {
-    jet_int_owned_from_i64(rt_text_word(wrapping(value + I64{16})))
+    int.jet_int_owned_from_i64(shared3.rt_text_word(wrapping(value + I64{16})))
 }
 
 #Export(c) jet_rt_record_get_jet_fs_lock_wait_platform: fn(value: I64) -> I64 {
-    jet_int_owned_from_i64(rt_text_word(wrapping(value + I64{24})))
+    int.jet_int_owned_from_i64(shared3.rt_text_word(wrapping(value + I64{24})))
 }
 
 #Export(c) jet_rt_record_get_jet_fs_lock_wait_deadline_ns: fn(value: I64) -> I64 {
-    jet_int_owned_from_i64(rt_text_word(wrapping(value + I64{32})))
+    int.jet_int_owned_from_i64(shared3.rt_text_word(wrapping(value + I64{32})))
 }
 
 #Export(c) jet_rt_handle_clone_jet_fs_lock_wait: fn(value: I64) -> I64 {
-    result: jet_rt_alloc(I64{40}, I64{8})
-    coll_copy(value, result, I64{40})
+    result: alloc.jet_rt_alloc(I64{40}, I64{8})
+    shared3.coll_copy(value, result, I64{40})
     result
 }
 
 #Export(c) jet_rt_handle_drop_jet_fs_lock_wait: fn(value: I64) {
-    if (value != I64{0}) { jet_rt_free(value, I64{40}, I64{8}) }
+    if (value != I64{0}) { alloc.jet_rt_free(value, I64{40}, I64{8}) }
 }
 
 #Export(c) jet_rt_handle_eq_jet_fs_lock_wait: fn(left: I64, right: I64) -> Bool {
     fs_lock_words_eq(left, right, I64{40})
+}
+
+shared3: module {
+fs_lock_sleep: fn(nanos: I64) {
+    request: alloc.jet_rt_alloc(I64{16}, I64{8})
+    rt_text_store(request, I64{0})
+    rt_text_store(wrapping(request + I64{8}), nanos)
+    loop {
+        // std.thread.sleep resumes with the remaining time after EINTR.
+        if (host_sys_nanosleep(request, request) != I64{-4}) { break }
+    }
+    alloc.jet_rt_free(request, I64{16}, I64{8})
+}
 }

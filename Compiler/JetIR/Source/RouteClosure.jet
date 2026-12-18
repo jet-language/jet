@@ -1,39 +1,36 @@
 // Lower checked TClosureOp expressions through their canonical Prelude routes.
-use jet_foundation.[
-    Effect,
-    InternerDelta,
-    TClosureOp,
-    Type,
-    TypeID,
-    sema_collection_is_iter,
-]
+use effect_roots: jet_foundation.effect_roots
+use {
+    collections: jet_foundation.collections
+    foundation: jet_foundation.common
+}
 
-IRClosureRoute: struct {
+ClosureRoute: struct {
     module_name: String,
     member: String,
     symbol: String,
     arity: Int,
     borrow_mask: [Bool],
-    effect_kind: Effect?,
+    effect_kind: effect_roots.Effect?,
 }
 
 // A route, as the route tables below return it (a receiver with no route
 // returns None).
-ir_closure_route_row: fn(module_name: String, member: String, symbol: String, arity: Int, borrow_mask: [Bool], route_effect: Effect?) -> IRClosureRoute? {
-    Val(IRClosureRoute{module_name: module_name.copy(), member: member.copy(), symbol: symbol.copy(), arity: arity, borrow_mask: borrow_mask.copy(), effect_kind: route_effect.copy()})
+closure_route_row: fn(module_name: String, member: String, symbol: String, arity: Int, borrow_mask: [Bool], route_effect: effect_roots.Effect?) -> ClosureRoute? {
+    Val(ClosureRoute{module_name: module_name.copy(), member: member.copy(), symbol: symbol.copy(), arity: arity, borrow_mask: borrow_mask.copy(), effect_kind: route_effect.copy()})
 }
 
-ir_closure_receiver_kind: fn(m: IRModule, p: IRProgram, receiver: TypeID) -> String? {
-    if ir_type_view(m, p, receiver) == {
-        .Tagged(_, inner) -> return ir_closure_receiver_kind(m, p, inner)
+closure_receiver_kind: fn(m: shared3.Module, p: shared3.Program, receiver: foundation.TypeID) -> String? {
+    if shared3.type_view2(m, p, receiver) == {
+        .Tagged(_, inner) -> return closure_receiver_kind(m, p, inner)
         .List(_) | .FixedList(_, _) -> return Val("list")
         .Option(_) -> return Val("option")
         .Map(_, _, _) -> return Val("map")
         .Apply(name, args) -> {
-            is_iter: if ir_interner_live(p.interner) {
-                sema_collection_is_iter(p.interner, m.type_delta, receiver)
+            is_iter: if shared3.interner_live(p.interner) {
+                collections.sema_collection_is_iter(p.interner, m.type_delta, receiver)
             } else if m.interner.len() > 0 {
-                sema_collection_is_iter(m.interner[0], [InternerDelta]{}, receiver)
+                collections.sema_collection_is_iter(m.interner[0], [foundation.InternerDelta]{}, receiver)
             } else {
                 false
             }
@@ -50,153 +47,153 @@ ir_closure_receiver_kind: fn(m: IRModule, p: IRProgram, receiver: TypeID) -> Str
 
 // The canonical Prelude route of a collection closure operation on
 // `receiver`; None when its receiver has none.
-ir_collection_closure_route: fn(m: IRModule, p: IRProgram, operation: TClosureOp, receiver: TypeID) -> IRClosureRoute? {
-    kind: ir_closure_receiver_kind(m, p, receiver) ?? return None
+collection_closure_route: fn(m: shared3.Module, p: shared3.Program, operation: foundation.TClosureOp, receiver: foundation.TypeID) -> ClosureRoute? {
+    kind: closure_receiver_kind(m, p, receiver) ?? return None
     if operation == {
         .Map -> {
             // #4566 slice 5: the eager list map kernels borrow their source.
             if kind == {
-                "list" -> return ir_closure_route_row("core.list", "map", "jet_list_map", 2, [Bool]{true, false}, None)
-                "iter" -> return ir_closure_route_row("core.iter", "map", "jet_iter_map", 2, [Bool]{false, false}, None)
+                "list" -> return closure_route_row("core.list", "map", "jet_list_map", 2, [Bool]{true, false}, None)
+                "iter" -> return closure_route_row("core.iter", "map", "jet_iter_map", 2, [Bool]{false, false}, None)
                 else -> {}
             }
         }
         .MapMut -> {
             if kind == {
-                "list" -> return ir_closure_route_row("core.list", "map_mut", "jet_list_map_mut", 2, [Bool]{true, false}, None)
-                "iter" -> return ir_closure_route_row("core.iter", "map_mut", "jet_iter_map_mut", 2, [Bool]{false, false}, None)
+                "list" -> return closure_route_row("core.list", "map_mut", "jet_list_map_mut", 2, [Bool]{true, false}, None)
+                "iter" -> return closure_route_row("core.iter", "map_mut", "jet_iter_map_mut", 2, [Bool]{false, false}, None)
                 else -> {}
             }
         }
         .TryMap -> {
             if kind == {
-                "list" -> return ir_closure_route_row("core.list", "try_map", "jet_list_try_map", 2, [Bool]{false, false}, None)
-                "iter" -> return ir_closure_route_row("core.iter", "try_map", "jet_iter_try_map", 2, [Bool]{false, false}, None)
-                "view" -> return ir_closure_route_row("core.view", "try_map", "jet_view_try_map", 2, [Bool]{true, false}, None)
+                "list" -> return closure_route_row("core.list", "try_map", "jet_list_try_map", 2, [Bool]{false, false}, None)
+                "iter" -> return closure_route_row("core.iter", "try_map", "jet_iter_try_map", 2, [Bool]{false, false}, None)
+                "view" -> return closure_route_row("core.view", "try_map", "jet_view_try_map", 2, [Bool]{true, false}, None)
                 else -> {}
             }
         }
         .Filter -> {
             if kind == {
-                "list" -> return ir_closure_route_row("core.list", "filter", "jet_list_filter", 2, [Bool]{false, false}, None)
-                "iter" -> return ir_closure_route_row("core.iter", "filter", "jet_iter_filter", 2, [Bool]{false, false}, None)
+                "list" -> return closure_route_row("core.list", "filter", "jet_list_filter", 2, [Bool]{false, false}, None)
+                "iter" -> return closure_route_row("core.iter", "filter", "jet_iter_filter", 2, [Bool]{false, false}, None)
                 else -> {}
             }
         }
         .FilterMap -> {
             if kind == {
-                "list" -> return ir_closure_route_row("core.list", "filter_map", "jet_list_filter_map_iter", 2, [Bool]{false, false}, None)
-                "iter" -> return ir_closure_route_row("core.iter", "filter_map", "jet_iter_filter_map", 2, [Bool]{false, false}, None)
+                "list" -> return closure_route_row("core.list", "filter_map", "jet_list_filter_map_iter", 2, [Bool]{false, false}, None)
+                "iter" -> return closure_route_row("core.iter", "filter_map", "jet_iter_filter_map", 2, [Bool]{false, false}, None)
                 else -> {}
             }
         }
         .TryFilter -> {
             if kind == {
-                "list" -> return ir_closure_route_row("core.list", "try_filter", "jet_list_try_filter", 2, [Bool]{false, false}, None)
-                "iter" -> return ir_closure_route_row("core.iter", "try_filter", "jet_iter_try_filter", 2, [Bool]{false, false}, None)
-                "view" -> return ir_closure_route_row("core.view", "try_filter", "jet_view_try_filter", 2, [Bool]{true, false}, None)
+                "list" -> return closure_route_row("core.list", "try_filter", "jet_list_try_filter", 2, [Bool]{false, false}, None)
+                "iter" -> return closure_route_row("core.iter", "try_filter", "jet_iter_try_filter", 2, [Bool]{false, false}, None)
+                "view" -> return closure_route_row("core.view", "try_filter", "jet_view_try_filter", 2, [Bool]{true, false}, None)
                 else -> {}
             }
         }
         .Each | .EachMut -> {
             if kind == "list" || kind == "iter" {
-                if operation == TClosureOp.Each {
-                    return ir_closure_route_row("core.list", "each", "jet_list_each", 2, [Bool]{false, false}, None)
+                if operation == foundation.TClosureOp.Each {
+                    return closure_route_row("core.list", "each", "jet_list_each", 2, [Bool]{false, false}, None)
                 }
-                return ir_closure_route_row("core.list", "each_mut", "jet_list_each_mut", 2, [Bool]{false, false}, None)
+                return closure_route_row("core.list", "each_mut", "jet_list_each_mut", 2, [Bool]{false, false}, None)
             }
         }
         .TryEach -> {
             if kind == "list" || kind == "iter" {
-                return ir_closure_route_row("core.list", "try_each", "jet_list_try_each", 2, [Bool]{false, false}, None)
+                return closure_route_row("core.list", "try_each", "jet_list_try_each", 2, [Bool]{false, false}, None)
             }
         }
         .Find -> {
             if kind == "list" || kind == "iter" {
-                return ir_closure_route_row("core.list", "find", "jet_list_find", 2, [Bool]{false, false}, None)
+                return closure_route_row("core.list", "find", "jet_list_find", 2, [Bool]{false, false}, None)
             }
         }
         .Any -> {
             if kind == "list" || kind == "iter" {
-                return ir_closure_route_row("core.list", "any", "jet_list_any", 2, [Bool]{false, false}, None)
+                return closure_route_row("core.list", "any", "jet_list_any", 2, [Bool]{false, false}, None)
             }
         }
         .All -> {
             if kind == "list" || kind == "iter" {
-                return ir_closure_route_row("core.list", "all", "jet_list_all", 2, [Bool]{false, false}, None)
+                return closure_route_row("core.list", "all", "jet_list_all", 2, [Bool]{false, false}, None)
             }
         }
         .Reduce -> {
             if kind == "list" || kind == "iter" {
-                return ir_closure_route_row("core.list", "reduce", "jet_list_reduce", 3, [Bool]{false, false, false}, None)
+                return closure_route_row("core.list", "reduce", "jet_list_reduce", 3, [Bool]{false, false, false}, None)
             }
         }
         .TakeWhile -> {
             if kind == {
-                "list" -> return ir_closure_route_row("core.list", "take_while", "jet_list_take_while_iter", 2, [Bool]{false, false}, None)
-                "iter" -> return ir_closure_route_row("core.iter", "take_while", "jet_iter_take_while", 2, [Bool]{false, false}, None)
+                "list" -> return closure_route_row("core.list", "take_while", "jet_list_take_while_iter", 2, [Bool]{false, false}, None)
+                "iter" -> return closure_route_row("core.iter", "take_while", "jet_iter_take_while", 2, [Bool]{false, false}, None)
                 else -> {}
             }
         }
         .SkipWhile -> {
             if kind == {
-                "list" -> return ir_closure_route_row("core.list", "skip_while", "jet_list_skip_while_iter", 2, [Bool]{false, false}, None)
-                "iter" -> return ir_closure_route_row("core.iter", "skip_while", "jet_iter_skip_while", 2, [Bool]{false, false}, None)
+                "list" -> return closure_route_row("core.list", "skip_while", "jet_list_skip_while_iter", 2, [Bool]{false, false}, None)
+                "iter" -> return closure_route_row("core.iter", "skip_while", "jet_iter_skip_while", 2, [Bool]{false, false}, None)
                 else -> {}
             }
         }
         .FlatMap -> {
             if kind == {
-                "list" -> return ir_closure_route_row("core.list", "flat_map", "jet_list_flat_map", 2, [Bool]{false, false}, None)
-                "iter" -> return ir_closure_route_row("core.iter", "flat_map", "jet_iter_flat_map", 2, [Bool]{false, false}, None)
+                "list" -> return closure_route_row("core.list", "flat_map", "jet_list_flat_map", 2, [Bool]{false, false}, None)
+                "iter" -> return closure_route_row("core.iter", "flat_map", "jet_iter_flat_map", 2, [Bool]{false, false}, None)
                 else -> {}
             }
         }
         .Position -> {
             if kind == "list" || kind == "iter" {
-                return ir_closure_route_row("core.list", "position", "jet_list_position", 2, [Bool]{false, false}, None)
+                return closure_route_row("core.list", "position", "jet_list_position", 2, [Bool]{false, false}, None)
             }
         }
         .MinBy -> {
             if kind == "list" || kind == "iter" {
-                return ir_closure_route_row("core.list", "min_by", "jet_list_min_by", 2, [Bool]{false, false}, None)
+                return closure_route_row("core.list", "min_by", "jet_list_min_by", 2, [Bool]{false, false}, None)
             }
         }
         .MaxBy -> {
             if kind == "list" || kind == "iter" {
-                return ir_closure_route_row("core.list", "max_by", "jet_list_max_by", 2, [Bool]{false, false}, None)
+                return closure_route_row("core.list", "max_by", "jet_list_max_by", 2, [Bool]{false, false}, None)
             }
         }
         .MinByCompare -> {
             if kind == "list" || kind == "iter" {
-                return ir_closure_route_row("core.list", "min_by_compare", "jet_list_min_by_compare", 2, [Bool]{false, false}, None)
+                return closure_route_row("core.list", "min_by_compare", "jet_list_min_by_compare", 2, [Bool]{false, false}, None)
             }
         }
         .MaxByCompare -> {
             if kind == "list" || kind == "iter" {
-                return ir_closure_route_row("core.list", "max_by_compare", "jet_list_max_by_compare", 2, [Bool]{false, false}, None)
+                return closure_route_row("core.list", "max_by_compare", "jet_list_max_by_compare", 2, [Bool]{false, false}, None)
             }
         }
         .GroupBy -> {
             if kind == "list" || kind == "iter" {
-                return ir_closure_route_row("core.list", "group_by", "jet_list_group_by", 2, [Bool]{false, false}, None)
+                return closure_route_row("core.list", "group_by", "jet_list_group_by", 2, [Bool]{false, false}, None)
             }
         }
         .CountBy -> {
             if kind == "list" || kind == "iter" {
-                return ir_closure_route_row("core.list", "count_by", "jet_list_count_by", 2, [Bool]{false, false}, None)
+                return closure_route_row("core.list", "count_by", "jet_list_count_by", 2, [Bool]{false, false}, None)
             }
         }
         .Scan -> {
             if kind == {
-                "list" -> return ir_closure_route_row("core.list", "scan", "jet_list_scan_iter", 3, [Bool]{false, false, false}, None)
-                "iter" -> return ir_closure_route_row("core.iter", "scan", "jet_iter_scan", 3, [Bool]{false, false, false}, None)
+                "list" -> return closure_route_row("core.list", "scan", "jet_list_scan_iter", 3, [Bool]{false, false, false}, None)
+                "iter" -> return closure_route_row("core.iter", "scan", "jet_iter_scan", 3, [Bool]{false, false, false}, None)
                 else -> {}
             }
         }
         .OptionMap -> {
             if kind == "option" {
-                return ir_closure_route_row("core.option", "map", "jet_option_map_ref", 2, [Bool]{true, false}, None)
+                return closure_route_row("core.option", "map", "jet_option_map_ref", 2, [Bool]{true, false}, None)
             }
         }
         .BagAny | .EditDisjoint | .ListBinarySearchBy | .ListMinMaxBy | .CountWhere | .SortBy | .SortByDesc | .TrySortBy | .TrySortByDesc | .SortByCompare | .Fold | .UpdateFirst | .Retain | .TryRetain | .Drain | .TryDrain | .ExtractIf | .TryExtractIf | .Splice | .TrySplice | .Partition | .DedupBy | .IsSortedBy | .ChunkWhile | .IntersperseWith | .ParaMap | .ParaFilter | .ParaPartition | .ParaFold | .ViewFold | .ViewMap -> {}
@@ -204,38 +201,40 @@ ir_collection_closure_route: fn(m: IRModule, p: IRProgram, operation: TClosureOp
     None
 }
 
-ir_closure_route: fn(m: IRModule, p: IRProgram, operation: TClosureOp, receiver: TypeID) -> IRClosureRoute? {
+shared3: module {
+closure_route: fn(m: Module, p: Program, operation: foundation.TClosureOp, receiver: foundation.TypeID) -> ClosureRoute? {
     if operation == {
-        .EditDisjoint -> return ir_closure_route_row("core.collections", "edit_disjoint", "jet_edit_disjoint", 3, [Bool]{true, true, false}, None)
-        .ListBinarySearchBy -> return ir_closure_route_row("core.list", "binary_search_by", "jet_list_binary_search_by", 2, [Bool]{true, false}, None)
-        .ListMinMaxBy -> return ir_closure_route_row("core.list", "min_max_by", "jet_list_min_max_by", 2, [Bool]{true, false}, None)
-        .CountWhere -> return ir_closure_route_row("core.list", "count_where", "jet_list_count_where", 2, [Bool]{true, false}, None)
-        .SortBy -> return ir_closure_route_row("core.list", "sort_by", "jet_list_sort_by", 2, [Bool]{true, false}, None)
-        .SortByDesc -> return ir_closure_route_row("core.list", "sort_by_desc", "jet_list_sort_by_desc", 2, [Bool]{true, false}, None)
-        .TrySortBy -> return ir_closure_route_row("core.list", "try_sort_by", "jet_list_try_sort_by", 2, [Bool]{true, false}, None)
-        .TrySortByDesc -> return ir_closure_route_row("core.list", "try_sort_by_desc", "jet_list_try_sort_by_desc", 2, [Bool]{true, false}, None)
-        .SortByCompare -> return ir_closure_route_row("core.list", "sort_by_compare", "jet_list_sort_by_compare", 2, [Bool]{true, false}, None)
-        .ParaMap -> return ir_closure_route_row("core.list", "para", "jet_list_para_map", 3, [Bool]{false, false, false}, None)
-        .ParaFilter -> return ir_closure_route_row("core.list", "para", "jet_list_para_filter", 2, [Bool]{false, false}, None)
-        .ParaPartition -> return ir_closure_route_row("core.list", "para", "jet_list_para_partition", 2, [Bool]{false, false}, None)
-        .ParaFold -> return ir_closure_route_row("core.list", "para", "jet_list_para_fold", 4, [Bool]{false, false, false, false}, None)
-        .DedupBy -> return ir_closure_route_row("core.iter", "dedup_by", "jet_iter_dedup_by", 2, [Bool]{false, false}, None)
-        .IsSortedBy -> return ir_closure_route_row("core.iter", "is_sorted_by", "jet_iter_is_sorted_by", 2, [Bool]{false, false}, None)
-        .ChunkWhile -> return ir_closure_route_row("core.iter", "chunk_while", "jet_iter_chunk_while", 2, [Bool]{false, false}, None)
-        .IntersperseWith -> return ir_closure_route_row("core.iter", "intersperse_with", "jet_iter_intersperse_with", 2, [Bool]{false, false}, None)
-        .Fold -> return ir_closure_route_row("core.list", "fold", "jet_list_fold", 3, [Bool]{false, false, false}, None)
-        .ViewFold -> return ir_closure_route_row("core.view", "fold", "jet_view_fold", 3, [Bool]{true, false, false}, None)
-        .ViewMap -> return ir_closure_route_row("core.view", "map", "jet_view_map", 2, [Bool]{true, false}, None)
-        .UpdateFirst -> return ir_closure_route_row("core.list", "update_first", "jet_list_update_first", 3, [Bool]{true, false, false}, Val(Effect.Mem))
-        .Retain -> return ir_closure_route_row("core.list", "retain", "jet_list_retain", 2, [Bool]{true, false}, None)
-        .TryRetain -> return ir_closure_route_row("core.list", "try_retain", "jet_list_try_retain", 2, [Bool]{true, false}, Val(Effect.Mem))
-        .Drain -> return ir_closure_route_row("core.list", "drain", "jet_list_drain", 3, [Bool]{true, false, false}, Val(Effect.Mem))
-        .TryDrain -> return ir_closure_route_row("core.list", "try_drain", "jet_list_try_drain", 3, [Bool]{true, false, false}, Val(Effect.Mem))
-        .ExtractIf -> return ir_closure_route_row("core.list", "extract_if", "jet_list_extract_if", 3, [Bool]{true, false, false}, Val(Effect.Mem))
-        .TryExtractIf -> return ir_closure_route_row("core.list", "try_extract_if", "jet_list_try_extract_if", 3, [Bool]{true, false, false}, Val(Effect.Mem))
-        .Splice -> return ir_closure_route_row("core.list", "splice", "jet_list_splice", 4, [Bool]{true, false, false, false}, Val(Effect.Mem))
-        .TrySplice -> return ir_closure_route_row("core.list", "try_splice", "jet_list_try_splice", 4, [Bool]{true, false, false, false}, Val(Effect.Mem))
-        .Partition -> return ir_closure_route_row("core.list", "partition", "jet_list_partition", 2, [Bool]{false, false}, None)
-        .Map | .MapMut | .TryMap | .Filter | .TryFilter | .Each | .EachMut | .TryEach | .Find | .Any | .BagAny | .All | .Reduce | .TakeWhile | .SkipWhile | .FlatMap | .Position | .MinBy | .MaxBy | .MinByCompare | .MaxByCompare | .GroupBy | .CountBy | .FilterMap | .Scan | .OptionMap -> return ir_collection_closure_route(m, p, operation, receiver)
+        .EditDisjoint -> return closure_route_row("core.collections", "edit_disjoint", "jet_edit_disjoint", 3, [Bool]{true, true, false}, None)
+        .ListBinarySearchBy -> return closure_route_row("core.list", "binary_search_by", "jet_list_binary_search_by", 2, [Bool]{true, false}, None)
+        .ListMinMaxBy -> return closure_route_row("core.list", "min_max_by", "jet_list_min_max_by", 2, [Bool]{true, false}, None)
+        .CountWhere -> return closure_route_row("core.list", "count_where", "jet_list_count_where", 2, [Bool]{true, false}, None)
+        .SortBy -> return closure_route_row("core.list", "sort_by", "jet_list_sort_by", 2, [Bool]{true, false}, None)
+        .SortByDesc -> return closure_route_row("core.list", "sort_by_desc", "jet_list_sort_by_desc", 2, [Bool]{true, false}, None)
+        .TrySortBy -> return closure_route_row("core.list", "try_sort_by", "jet_list_try_sort_by", 2, [Bool]{true, false}, None)
+        .TrySortByDesc -> return closure_route_row("core.list", "try_sort_by_desc", "jet_list_try_sort_by_desc", 2, [Bool]{true, false}, None)
+        .SortByCompare -> return closure_route_row("core.list", "sort_by_compare", "jet_list_sort_by_compare", 2, [Bool]{true, false}, None)
+        .ParaMap -> return closure_route_row("core.list", "para", "jet_list_para_map", 3, [Bool]{false, false, false}, None)
+        .ParaFilter -> return closure_route_row("core.list", "para", "jet_list_para_filter", 2, [Bool]{false, false}, None)
+        .ParaPartition -> return closure_route_row("core.list", "para", "jet_list_para_partition", 2, [Bool]{false, false}, None)
+        .ParaFold -> return closure_route_row("core.list", "para", "jet_list_para_fold", 4, [Bool]{false, false, false, false}, None)
+        .DedupBy -> return closure_route_row("core.iter", "dedup_by", "jet_iter_dedup_by", 2, [Bool]{false, false}, None)
+        .IsSortedBy -> return closure_route_row("core.iter", "is_sorted_by", "jet_iter_is_sorted_by", 2, [Bool]{false, false}, None)
+        .ChunkWhile -> return closure_route_row("core.iter", "chunk_while", "jet_iter_chunk_while", 2, [Bool]{false, false}, None)
+        .IntersperseWith -> return closure_route_row("core.iter", "intersperse_with", "jet_iter_intersperse_with", 2, [Bool]{false, false}, None)
+        .Fold -> return closure_route_row("core.list", "fold", "jet_list_fold", 3, [Bool]{false, false, false}, None)
+        .ViewFold -> return closure_route_row("core.view", "fold", "jet_view_fold", 3, [Bool]{true, false, false}, None)
+        .ViewMap -> return closure_route_row("core.view", "map", "jet_view_map", 2, [Bool]{true, false}, None)
+        .UpdateFirst -> return closure_route_row("core.list", "update_first", "jet_list_update_first", 3, [Bool]{true, false, false}, Val(effect_roots.Effect.Mem))
+        .Retain -> return closure_route_row("core.list", "retain", "jet_list_retain", 2, [Bool]{true, false}, None)
+        .TryRetain -> return closure_route_row("core.list", "try_retain", "jet_list_try_retain", 2, [Bool]{true, false}, Val(effect_roots.Effect.Mem))
+        .Drain -> return closure_route_row("core.list", "drain", "jet_list_drain", 3, [Bool]{true, false, false}, Val(effect_roots.Effect.Mem))
+        .TryDrain -> return closure_route_row("core.list", "try_drain", "jet_list_try_drain", 3, [Bool]{true, false, false}, Val(effect_roots.Effect.Mem))
+        .ExtractIf -> return closure_route_row("core.list", "extract_if", "jet_list_extract_if", 3, [Bool]{true, false, false}, Val(effect_roots.Effect.Mem))
+        .TryExtractIf -> return closure_route_row("core.list", "try_extract_if", "jet_list_try_extract_if", 3, [Bool]{true, false, false}, Val(effect_roots.Effect.Mem))
+        .Splice -> return closure_route_row("core.list", "splice", "jet_list_splice", 4, [Bool]{true, false, false, false}, Val(effect_roots.Effect.Mem))
+        .TrySplice -> return closure_route_row("core.list", "try_splice", "jet_list_try_splice", 4, [Bool]{true, false, false, false}, Val(effect_roots.Effect.Mem))
+        .Partition -> return closure_route_row("core.list", "partition", "jet_list_partition", 2, [Bool]{false, false}, None)
+        .Map | .MapMut | .TryMap | .Filter | .TryFilter | .Each | .EachMut | .TryEach | .Find | .Any | .BagAny | .All | .Reduce | .TakeWhile | .SkipWhile | .FlatMap | .Position | .MinBy | .MaxBy | .MinByCompare | .MaxByCompare | .GroupBy | .CountBy | .FilterMap | .Scan | .OptionMap -> return collection_closure_route(m, p, operation, receiver)
     }
+}
 }

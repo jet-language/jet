@@ -43,26 +43,28 @@
 //   store of a type parameter, with the bytes an ID and an entry take
 //   (JetIR BuildLineage.jet ir_lineage_layout_rows).
 use {
-    jet_driver.[BuildSessionOption, JetDriverBuildQueryScope, JetDriverCompileMode, JetDriverSourceDocument, JetDriverVerbOutput, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USAGE, build_plan_selection, jet_driver_entry_build_probe, jet_driver_present_diagnostics, jet_driver_query_build_plan]
-    jet_foundation.[CompilerThreads, DeclTable, FnBody, SymbolTable, body_node, build_options_stock, build_options_with_code, decl_table_key, module_is_core, symbol_key_leaf]
-    jet_ir.[IROptInlined]
-    jet_sema.[sema_call_builtin_static_is_prelude_ctor]
+    shared3: jet_driver.shared3
+    threads_mod: jet_foundation.threads
+    shared3_mod: jet_ir.shared3
+    shared3_2: jet_sema.shared3
+}
+use {
+    build_options: jet_foundation.build_options
+    build_queries: jet_driver.build_queries
+    foundation: jet_foundation.common
+    graph: jet_driver.graph
+    names: jet_foundation.names
+    shared4: jet_driver.shared4
+    source_documents: jet_driver.source_documents
+    status
+    types: jet_foundation.types
+    verbs: jet_driver.verbs
 }
 
 // The choice kinds the report lists, in order; a kind with no row says none.
-JET_CLI_CHOICE_KINDS: [String]{"storage form", "inlining", "placement", "collection", "copies", "exposure", "rights", "context", "live reads", "linkage", "layout"}
+CHOICE_KINDS: [String]{"storage form", "inlining", "placement", "collection", "copies", "exposure", "rights", "context", "live reads", "linkage", "layout"}
 
-// One automatic choice: its kind, the function it was made in, and what was
-// chosen with its reason.
-JetCLIChoice: struct {
-    kind: String,
-    file: String,
-    line: Int,
-    function: String,
-    choice: String,
-}
-
-jet_cli_choice_order: fn(left: JetCLIChoice, right: JetCLIChoice) -> Ordering {
+choice_order: fn(left: shared5.Choice, right: shared5.Choice) -> Ordering {
     left_link: left.kind == "linkage"
     right_link: right.kind == "linkage"
     if !left_link && right_link { return Ordering.Less }
@@ -71,7 +73,7 @@ jet_cli_choice_order: fn(left: JetCLIChoice, right: JetCLIChoice) -> Ordering {
     if file != Ordering.Equal { return file }
     line: left.line <=> right.line
     if line != Ordering.Equal { return line }
-    kind: jet_cli_choice_kind_rank(left.kind) <=> jet_cli_choice_kind_rank(right.kind)
+    kind: choice_kind_rank(left.kind) <=> choice_kind_rank(right.kind)
     if kind != Ordering.Equal { return kind }
     function: left.function <=> right.function
     if function != Ordering.Equal { return function }
@@ -80,16 +82,16 @@ jet_cli_choice_order: fn(left: JetCLIChoice, right: JetCLIChoice) -> Ordering {
 
 // Where `kind` is in JET_CLI_CHOICE_KINDS, so rows on one line keep the
 // report's kind order.
-jet_cli_choice_kind_rank: fn(kind: String) -> Int {
-    loop at in 0..<JET_CLI_CHOICE_KINDS.len() {
-        if JET_CLI_CHOICE_KINDS[at] == kind { return at }
+choice_kind_rank: fn(kind: String) -> Int {
+    loop at in 0..<CHOICE_KINDS.len() {
+        if CHOICE_KINDS[at] == kind { return at }
     }
-    JET_CLI_CHOICE_KINDS.len()
+    CHOICE_KINDS.len()
 }
 
 // Whether `out` has a row identical to `choice`: each instance of a generic
 // body repeats its choices.
-jet_cli_choice_seen: fn(out: [JetCLIChoice], choice: JetCLIChoice) -> Bool {
+choice_seen: fn(out: [shared5.Choice], choice: shared5.Choice) -> Bool {
     loop row in out {
         if row.kind == choice.kind && row.file == choice.file && row.line == choice.line && row.function == choice.function && row.choice == choice.choice {
             return true
@@ -98,159 +100,17 @@ jet_cli_choice_seen: fn(out: [JetCLIChoice], choice: JetCLIChoice) -> Bool {
     false
 }
 
-// A choice of `kind` made in `function`, at the function's line.
-jet_cli_function_choice: fn(kind: String, function: FnBody, choice: String) -> JetCLIChoice {
-    JetCLIChoice{kind: kind.copy(), file: function.source_file.copy(), line: function.line, function: function.name.copy(), choice: choice.copy()}
-}
-
-// Storage decisions shared by inspect and hover. Retain the operand offset
-// so two copies in one function do not collapse into a single choice.
-jet_cli_storage_choices: fn(functions: [FnBody]) -> [JetCLIChoice] {
-    ^out: [JetCLIChoice]{}
-    loop function in functions {
-        if function.synthetic { skip }
-        loop upgrade in function.reactive_upgrades {
-            choice: jet_cli_function_choice("storage form", function, upgrade.copy())
-            if !jet_cli_choice_seen(out, choice) { out.push(choice) }
-        }
-        if module_is_core(function.module_identity) { skip }
-        loop node in function.tree.nodes {
-            if node.kind == .StaticCall(owner, _, method, _, _) {
-                if owner == .Prelude(rooted, path, _) && rooted && path == "jet_std.JetShared" && sema_call_builtin_static_is_prelude_ctor(path, 1, method.name) {
-                    choice: jet_cli_function_choice("collection", function, "reference counting: Shared owns a cell until its last strong handle drops (byte {node.span.start}); forbid with `!Mem.Rc`")
-                    if !jet_cli_choice_seen(out, choice) { out.push(choice) }
-                }
-            }
-            if node.kind == .MaterializeView(value) {
-                view: body_node(function.tree, value).span
-                if view.start == node.span.start && view.end == node.span.end {
-                    choice: jet_cli_function_choice("copies", function, "view copy: the result needs owned storage (byte {node.span.start})")
-                    if !jet_cli_choice_seen(out, choice) { out.push(choice) }
-                }
-            }
-            if node.kind == .Clone(_, fact) {
-                reason: if fact == {
-                    .Explicit -> skip
-                    .Materialize -> "deep copy: an owned argument needs independent storage"
-                    .ViewMaterialize -> "view copy: the result needs owned storage"
-                    .Scalar -> "scalar copy: the value needs no deep allocation"
-                }
-                choice: jet_cli_function_choice("copies", function, "{reason} (byte {node.span.start})")
-                if !jet_cli_choice_seen(out, choice) { out.push(choice) }
-            }
-        }
-    }
-    out
-}
-
-// The inlining choices: one per inlined call site, at the call's line. A
-// caller with no source file is Core's or generated, and the report lists
-// the program's own code, as the placement choices do.
-jet_cli_inline_choices: fn(rows: [IROptInlined], out: ^[JetCLIChoice]) {
-    loop row in rows {
-        if row.file == "" { skip }
-        choice: JetCLIChoice{kind: "inlining", file: row.file.copy(), line: row.line, function: row.caller.copy(), choice: "{row.callee} inlined: {row.reason}"}
-        if !jet_cli_choice_seen(out, choice) { out.push(choice) }
-    }
-}
-
-// The placement choices of the program's own `functions`, at the function's
-// line: the web bucket each is in and why, when the program opts in to the
-// web partition (sema stamps `web_reason` only then).
-jet_cli_placement_choices: fn(functions: [FnBody], out: ^[JetCLIChoice]) {
-    loop function in functions {
-        if function.synthetic || function.web_reason == "" || module_is_core(function.module_identity) {
-            skip
-        }
-        bucket: function.web_bucket ?? skip
-        name: if bucket == {
-            .JS -> "JS"
-            .Wasm -> "Wasm"
-        }
-        hint: if function.web_marker == None { "; pin it with `#Target({name})`" } else { "" }
-        choice: jet_cli_function_choice("placement", function, "{name}: {function.web_reason}{hint}")
-        if !jet_cli_choice_seen(out, choice) { out.push(choice) }
-    }
-}
-
-// The exposure choices of the program's own `functions`, at the function's
-// line: each method a route marker makes an endpoint, with the marker.
-jet_cli_exposure_choices: fn(functions: [FnBody], out: ^[JetCLIChoice]) {
-    loop function in functions {
-        if function.synthetic || function.endpoint == "" || module_is_core(function.module_identity) {
-            skip
-        }
-        choice: jet_cli_function_choice("exposure", function, "endpoint under `{function.endpoint}`: the marker serves it; without it the method is no endpoint")
-        if !jet_cli_choice_seen(out, choice) { out.push(choice) }
-    }
-}
-
-// The rights choices of the program's own `functions`, at the function's
-// line: each method a server-only app marker runs as the system, with the
-// marker.
-jet_cli_rights_choices: fn(functions: [FnBody], out: ^[JetCLIChoice]) {
-    loop function in functions {
-        if function.synthetic || function.system_run == "" || module_is_core(function.module_identity) {
-            skip
-        }
-        choice: jet_cli_function_choice("rights", function, "runs as the system under `{function.system_run}`: no row policy limits its queries")
-        if !jet_cli_choice_seen(out, choice) { out.push(choice) }
-    }
-}
-
-// The context choices of the program's own `functions`, at the function's
-// line: the context fields and keys the body reads, in the order it first
-// reads them. `context.scratch` names where values are made, as an
-// allocator guard does, so it is no read (as in JetSema
-// sema_effect_record_context).
-jet_cli_context_choices: fn(functions: [FnBody], out: ^[JetCLIChoice]) {
-    loop function in functions {
-        if function.synthetic || module_is_core(function.module_identity) { skip }
-        ^read: [String]{}
-        loop node in function.tree.nodes {
-            if node.kind == .HostCall(call) {
-                named: if call == {
-                    .ContextRead(field) -> if field == "scratch" { "" } else { "`{field}`" }
-                    .ContextGet(key, _, _) -> jet_cli_context_key_name(key)
-                    .EffectCall(_, _, trait_name, _, _, _, _) -> "`{symbol_key_leaf(trait_name)}`"
-                    .Method(_, _, _) | .OptionProbe(_, _) | .TupleIndex(_, _) | .SwitchSubjectValue | .YieldSend(_) | .NumericBounds(_, _) | .ComptimeInput(_, _, _) | .MemoStats(_, _) | .DebugTrace(_) -> ""
-                }
-                if named != "" && !read.contains(named) { read.push(named) }
-            }
-        }
-        if read.len() == 0 { skip }
-        choice: jet_cli_function_choice("context", function, "reads {read.join(", ")}")
-        if !jet_cli_choice_seen(out, choice) { out.push(choice) }
-    }
-}
-
 // The name a context key is declared under, quoted: the last part of its
 // symbol key (`{kind}:{module}.{owner}.{name}`, or `context:on_stop`).
-jet_cli_context_key_name: fn(key: String) -> String { "`{symbol_key_leaf(key)}`" }
+context_key_name: fn(key: String) -> String { "`{foundation.symbol_key_leaf(key)}`" }
 
 // The live read choice text for a lowered SQL condition literal (`""` when the
 // predicate could not lower to SQL and reads the whole table).
-jet_cli_live_read_choice_text: fn(condition: String) -> String {
+live_read_choice_text: fn(condition: String) -> String {
     if condition == "" {
         return "filter reads the whole table: its predicate is not comparisons of a `#Codable` row's `Int`, `String` or `Bool` fields with values joined by `&&` and `||`, so a live query over it re-runs for every write to the table"
     }
     "filter reads by SQL `{condition}`: a table reads only the rows it holds for, and a live query over it re-runs only for a write that changes one"
-}
-
-// The live read choices of `functions` visible without a full declaration
-// table: each lowered `Query.__filter_sql_<n>` method call, shared with LSP
-// hovers (LSP.jet jet_cli_lsp_choices).
-jet_cli_module_live_read_choices: fn(functions: [FnBody], out: ^[JetCLIChoice]) {
-    loop function in functions {
-        if function.synthetic || module_is_core(function.module_identity) { skip }
-        loop node in function.tree.nodes {
-            if node.kind == .MethodCall(_, method, _, args) && method.name.starts_with("__filter_sql_") && args.len() >= 2 {
-                condition: jet_cli_str_literal(function, args[0].value)
-                choice: jet_cli_function_choice("live reads", function, jet_cli_live_read_choice_text(condition))
-                if !jet_cli_choice_seen(out, choice) { out.push(choice) }
-            }
-        }
-    }
 }
 
 // The live read choices of the program's own `functions`, at the function's
@@ -258,33 +118,33 @@ jet_cli_module_live_read_choices: fn(functions: [FnBody], out: ^[JetCLIChoice]) 
 // reads the whole table. A filter is a call of the Core function that fills
 // the `QueryFilter` role or a `Query.__filter_sql_<n>` lowering target,
 // whose SQL condition literal is its condition argument.
-jet_cli_live_read_choices: fn(functions: [FnBody], decls: DeclTable, symbols: SymbolTable, out: ^[JetCLIChoice]) {
+live_read_choices: fn(functions: [foundation.FnBody], decls: types.DeclTable, symbols: types.SymbolTable, out: ^[shared5.Choice]) {
     ^filters: [String]{}
     loop function in functions {
-        if module_is_core(function.module_identity) && function.role == "QueryFilter" {
+        if names.module_is_core(function.module_identity) && function.role == "QueryFilter" {
             filters.push("{function.key}")
         }
     }
     loop function in functions {
-        if function.synthetic || module_is_core(function.module_identity) { skip }
+        if function.synthetic || names.module_is_core(function.module_identity) { skip }
         loop node in function.tree.nodes {
             ^condition_node: -1
-            if node.kind == .Call(callee, _, args) && args.len() >= 3 && filters.contains(decl_table_key(decls, symbols, callee)) {
+            if node.kind == .Call(callee, _, args) && args.len() >= 3 && filters.contains(types.decl_table_key(decls, symbols, callee)) {
                 condition_node = args[1].value
             } else if node.kind == .MethodCall(_, method, _, args) && method.name.starts_with("__filter_sql_") && args.len() >= 2 {
                 condition_node = args[0].value
             }
             if condition_node < 0 { skip }
-            condition: jet_cli_str_literal(function, condition_node)
-            choice: jet_cli_function_choice("live reads", function, jet_cli_live_read_choice_text(condition))
-            if !jet_cli_choice_seen(out, choice) { out.push(choice) }
+            condition: str_literal(function, condition_node)
+            choice: shared5.function_choice("live reads", function, live_read_choice_text(condition))
+            if !choice_seen(out, choice) { out.push(choice) }
         }
     }
 }
 
-jet_cli_str_literal: fn(function: FnBody, node_id: Int) -> String {
+str_literal: fn(function: foundation.FnBody, node_id: Int) -> String {
     ^text: ""
-    if body_node(function.tree, node_id).kind == .StrLit(parts) {
+    if foundation.node2(function.tree, node_id).kind == .StrLit(parts) {
         loop part in parts {
             if part == .Literal(piece) { text = "{text}{piece}" }
         }
@@ -292,7 +152,7 @@ jet_cli_str_literal: fn(function: FnBody, node_id: Int) -> String {
     text
 }
 
-jet_cli_policy_choice_text: fn(policy_name: String, join_spec: String) -> String {
+policy_choice_text: fn(policy_name: String, join_spec: String) -> String {
     lines: join_spec.split("\n").to_list()
     if lines.len() > 0 {
         head: lines[0].split("\t").to_list()
@@ -316,34 +176,16 @@ jet_cli_policy_choice_text: fn(policy_name: String, join_spec: String) -> String
     "row policy `{policy_name}` runs per row, memoized per key in the transaction"
 }
 
-// The row-policy choices of `functions`, at the function's line: each
-// `Table.guard(policy)` call lowered to `Table.__guard_plan`, naming whether
-// its read path compiles into queries as a SQL join or runs per row, memoized
-// per key in the transaction. Shared with LSP hovers (LSP.jet).
-jet_cli_module_policy_choices: fn(functions: [FnBody], out: ^[JetCLIChoice]) {
-    loop function in functions {
-        if function.synthetic || module_is_core(function.module_identity) { skip }
-        loop node in function.tree.nodes {
-            if node.kind == .MethodCall(_, method, _, args) && method.name == "__guard_plan" && args.len() == 3 {
-                policy_name: jet_cli_str_literal(function, args[0].value)
-                join_spec: jet_cli_str_literal(function, args[1].value)
-                choice: jet_cli_function_choice("rights", function, jet_cli_policy_choice_text(policy_name, join_spec))
-                if !jet_cli_choice_seen(out, choice) { out.push(choice) }
-            }
-        }
-    }
-}
-
 // The row-policy choices of the program's own `functions`, at the function's
 // line: each `Table.guard(policy)` call lowered to `Table.__guard_plan`.
-jet_cli_policy_choices: fn(functions: [FnBody], _decls: DeclTable, _symbols: SymbolTable, out: ^[JetCLIChoice]) {
-    jet_cli_module_policy_choices(functions, ^out)
+policy_choices: fn(functions: [foundation.FnBody], _decls: types.DeclTable, _symbols: types.SymbolTable, out: ^[shared5.Choice]) {
+    shared5.module_policy_choices(functions, ^out)
 }
 
-jet_cli_choices_report: fn(choices: [JetCLIChoice], scope: String, file: String, profile: String, json: Bool, linkage: [JetCLILinkPart]{[JetCLILinkPart]{}}) -> String {
+choices_report: fn(choices: [shared5.Choice], scope: String, file: String, profile: String, json: Bool, linkage: [shared5.LinkPart]{[shared5.LinkPart]{}}) -> String {
     if !json {
         ^text: "Choices: scope={scope} source={file} profile={profile}\n"
-        loop kind in JET_CLI_CHOICE_KINDS {
+        loop kind in CHOICE_KINDS {
             label: kind.capitalize()
             ^count: 0
             loop choice in choices {
@@ -357,122 +199,294 @@ jet_cli_choices_report: fn(choices: [JetCLIChoice], scope: String, file: String,
         }
         return text
     }
-    ^rows: [JetCLIStatusValue]{}
+    ^rows: [status.Value2]{}
     loop choice in choices {
         rows.push(
-            jet_cli_status_object(
+            status.object3(
                 [
-                    jet_cli_status_field("kind", jet_cli_status_text(choice.kind)),
-                    jet_cli_status_field("file", jet_cli_status_text(choice.file)),
-                    jet_cli_status_field("line", jet_cli_status_int(choice.line)),
-                    jet_cli_status_field("function", jet_cli_status_text(choice.function)),
-                    jet_cli_status_field("choice", jet_cli_status_text(choice.choice)),
+                    status.field4("kind", status.text10(choice.kind)),
+                    status.field4("file", status.text10(choice.file)),
+                    status.field4("line", status.int2(choice.line)),
+                    status.field4("function", status.text10(choice.function)),
+                    status.field4("choice", status.text10(choice.choice)),
                 ],
             ),
         )
     }
-    ^linkage_rows: [JetCLIStatusValue]{}
+    ^linkage_rows: [status.Value2]{}
     loop part in linkage {
         linkage_rows.push(
-            jet_cli_status_object(
+            status.object3(
                 [
-                    jet_cli_status_field("part", jet_cli_status_text(part.part)),
-                    jet_cli_status_field("kind", jet_cli_status_text(part.kind)),
-                    jet_cli_status_field("linkage", jet_cli_status_text(part.linkage)),
-                    jet_cli_status_field("source", jet_cli_status_text(part.source)),
+                    status.field4("part", status.text10(part.part)),
+                    status.field4("kind", status.text10(part.kind)),
+                    status.field4("linkage", status.text10(part.linkage)),
+                    status.field4("source", status.text10(part.source)),
                 ],
             ),
         )
     }
-    fields: [JetCLIStatusField]{
-        jet_cli_status_field("scope", jet_cli_status_text(scope)),
-        jet_cli_status_field("source", jet_cli_status_text(file)),
-        jet_cli_status_field("profile", jet_cli_status_text(profile)),
-        jet_cli_status_field("kinds", jet_cli_status_texts(JET_CLI_CHOICE_KINDS)),
-        jet_cli_status_field("choices", jet_cli_status_array(rows)),
-        jet_cli_status_field("linkage", jet_cli_status_array(linkage_rows)),
+    fields: [status.Field2]{
+        status.field4("scope", status.text10(scope)),
+        status.field4("source", status.text10(file)),
+        status.field4("profile", status.text10(profile)),
+        status.field4("kinds", status.texts2(CHOICE_KINDS)),
+        status.field4("choices", status.array3(rows)),
+        status.field4("linkage", status.array3(linkage_rows)),
     }
-    "{jet_cli_status_render("inspect.choices", true, fields)}\n"
+    "{status.render10("inspect.choices", true, fields)}\n"
+}
+
+shared5: module {
+// One automatic choice: its kind, the function it was made in, and what was
+// chosen with its reason.
+Choice: struct {
+    kind: String,
+    file: String,
+    line: Int,
+    function: String,
+    choice: String,
+}
+
+// A choice of `kind` made in `function`, at the function's line.
+function_choice: fn(kind: String, function: foundation.FnBody, choice: String) -> Choice {
+    Choice{kind: kind.copy(), file: function.source_file.copy(), line: function.line, function: function.name.copy(), choice: choice.copy()}
+}
+
+// Storage decisions shared by inspect and hover. Retain the operand offset
+// so two copies in one function do not collapse into a single choice.
+storage_choices: fn(functions: [foundation.FnBody]) -> [Choice] {
+    ^out: [Choice]{}
+    loop function in functions {
+        if function.synthetic { skip }
+        loop upgrade in function.reactive_upgrades {
+            choice: function_choice("storage form", function, upgrade.copy())
+            if !choice_seen(out, choice) { out.push(choice) }
+        }
+        if names.module_is_core(function.module_identity) { skip }
+        loop node in function.tree.nodes {
+            if node.kind == .StaticCall(owner, _, method, _, _) {
+                if owner == .Prelude(rooted, path, _) && rooted && path == "jet_std.JetShared" && shared3_2.call_builtin_static_is_prelude_ctor(path, 1, method.name) {
+                    choice: function_choice("collection", function, "reference counting: Shared owns a cell until its last strong handle drops (byte {node.span.start}); forbid with `!Mem.Rc`")
+                    if !choice_seen(out, choice) { out.push(choice) }
+                }
+            }
+            if node.kind == .MaterializeView(value) {
+                view: foundation.node2(function.tree, value).span
+                if view.start == node.span.start && view.end == node.span.end {
+                    choice: function_choice("copies", function, "view copy: the result needs owned storage (byte {node.span.start})")
+                    if !choice_seen(out, choice) { out.push(choice) }
+                }
+            }
+            if node.kind == .Clone(_, fact) {
+                reason: if fact == {
+                    .Explicit -> skip
+                    .Materialize -> "deep copy: an owned argument needs independent storage"
+                    .ViewMaterialize -> "view copy: the result needs owned storage"
+                    .Scalar -> "scalar copy: the value needs no deep allocation"
+                }
+                choice: function_choice("copies", function, "{reason} (byte {node.span.start})")
+                if !choice_seen(out, choice) { out.push(choice) }
+            }
+        }
+    }
+    out
+}
+
+// The inlining choices: one per inlined call site, at the call's line. A
+// caller with no source file is Core's or generated, and the report lists
+// the program's own code, as the placement choices do.
+inline_choices: fn(rows: [shared3_mod.OptInlined], out: ^[Choice]) {
+    loop row in rows {
+        if row.file == "" { skip }
+        choice: Choice{kind: "inlining", file: row.file.copy(), line: row.line, function: row.caller.copy(), choice: "{row.callee} inlined: {row.reason}"}
+        if !choice_seen(out, choice) { out.push(choice) }
+    }
+}
+
+// The placement choices of the program's own `functions`, at the function's
+// line: the web bucket each is in and why, when the program opts in to the
+// web partition (sema stamps `web_reason` only then).
+placement_choices: fn(functions: [foundation.FnBody], out: ^[Choice]) {
+    loop function in functions {
+        if function.synthetic || function.web_reason == "" || names.module_is_core(function.module_identity) {
+            skip
+        }
+        bucket: function.web_bucket ?? skip
+        name: if bucket == {
+            .JS -> "JS"
+            .Wasm -> "Wasm"
+        }
+        hint: if function.web_marker == None { "; pin it with `#Target({name})`" } else { "" }
+        choice: function_choice("placement", function, "{name}: {function.web_reason}{hint}")
+        if !choice_seen(out, choice) { out.push(choice) }
+    }
+}
+
+// The exposure choices of the program's own `functions`, at the function's
+// line: each method a route marker makes an endpoint, with the marker.
+exposure_choices: fn(functions: [foundation.FnBody], out: ^[Choice]) {
+    loop function in functions {
+        if function.synthetic || function.endpoint == "" || names.module_is_core(function.module_identity) {
+            skip
+        }
+        choice: function_choice("exposure", function, "endpoint under `{function.endpoint}`: the marker serves it; without it the method is no endpoint")
+        if !choice_seen(out, choice) { out.push(choice) }
+    }
+}
+
+// The rights choices of the program's own `functions`, at the function's
+// line: each method a server-only app marker runs as the system, with the
+// marker.
+rights_choices: fn(functions: [foundation.FnBody], out: ^[Choice]) {
+    loop function in functions {
+        if function.synthetic || function.system_run == "" || names.module_is_core(function.module_identity) {
+            skip
+        }
+        choice: function_choice("rights", function, "runs as the system under `{function.system_run}`: no row policy limits its queries")
+        if !choice_seen(out, choice) { out.push(choice) }
+    }
+}
+
+// The context choices of the program's own `functions`, at the function's
+// line: the context fields and keys the body reads, in the order it first
+// reads them. `context.scratch` names where values are made, as an
+// allocator guard does, so it is no read (as in JetSema
+// sema_effect_record_context).
+context_choices: fn(functions: [foundation.FnBody], out: ^[Choice]) {
+    loop function in functions {
+        if function.synthetic || names.module_is_core(function.module_identity) { skip }
+        ^read: [String]{}
+        loop node in function.tree.nodes {
+            if node.kind == .HostCall(call) {
+                named: if call == {
+                    .ContextRead(field) -> if field == "scratch" { "" } else { "`{field}`" }
+                    .ContextGet(key, _, _) -> context_key_name(key)
+                    .EffectCall(_, _, trait_name, _, _, _, _) -> "`{foundation.symbol_key_leaf(trait_name)}`"
+                    .Method(_, _, _) | .OptionProbe(_, _) | .TupleIndex(_, _) | .SwitchSubjectValue | .YieldSend(_) | .NumericBounds(_, _) | .ComptimeInput(_, _, _) | .MemoStats(_, _) | .DebugTrace(_) -> ""
+                }
+                if named != "" && !read.contains(named) { read.push(named) }
+            }
+        }
+        if read.len() == 0 { skip }
+        choice: function_choice("context", function, "reads {read.join(", ")}")
+        if !choice_seen(out, choice) { out.push(choice) }
+    }
+}
+
+// The live read choices of `functions` visible without a full declaration
+// table: each lowered `Query.__filter_sql_<n>` method call, shared with LSP
+// hovers (LSP.jet jet_cli_lsp_choices).
+module_live_read_choices: fn(functions: [foundation.FnBody], out: ^[Choice]) {
+    loop function in functions {
+        if function.synthetic || names.module_is_core(function.module_identity) { skip }
+        loop node in function.tree.nodes {
+            if node.kind == .MethodCall(_, method, _, args) && method.name.starts_with("__filter_sql_") && args.len() >= 2 {
+                condition: str_literal(function, args[0].value)
+                choice: function_choice("live reads", function, live_read_choice_text(condition))
+                if !choice_seen(out, choice) { out.push(choice) }
+            }
+        }
+    }
+}
+
+// The row-policy choices of `functions`, at the function's line: each
+// `Table.guard(policy)` call lowered to `Table.__guard_plan`, naming whether
+// its read path compiles into queries as a SQL join or runs per row, memoized
+// per key in the transaction. Shared with LSP hovers (LSP.jet).
+module_policy_choices: fn(functions: [foundation.FnBody], out: ^[Choice]) {
+    loop function in functions {
+        if function.synthetic || names.module_is_core(function.module_identity) { skip }
+        loop node in function.tree.nodes {
+            if node.kind == .MethodCall(_, method, _, args) && method.name == "__guard_plan" && args.len() == 3 {
+                policy_name: str_literal(function, args[0].value)
+                join_spec: str_literal(function, args[1].value)
+                choice: function_choice("rights", function, policy_choice_text(policy_name, join_spec))
+                if !choice_seen(out, choice) { out.push(choice) }
+            }
+        }
+    }
 }
 
 // The checked Program compile of the authorized sources under the job's
 // profile, the check failure every inspect plane reports, then the choices
 // its checked functions record and, for a program with a `run: fn`, those
 // its optimization makes. The rows go in file and line order.
-jet_cli_inspect_choices_host: fn(job: JetCLIInspectJob, source: String) -> JetDriverVerbOutput Err! {
-    ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-    prepared: jet_cli_prepare_overlays(job.file, job.file, [JetDriverSourceDocument]{}, job.color, job.threads, JetDriverCompileMode.Program)
+host7: fn(job: Job, source: String) -> verbs.VerbOutput Err! {
+    ^output: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
+    prepared: prepare_overlays(job.file, job.file, [source_documents.SourceDocument]{}, job.color, job.threads, shared4.CompileMode.Program)
     if prepared == {
         .Refused(refusal) -> { output = refusal.move() }
         .Prepared(value, _) -> {
             ^request: value.move()
             request.profile = job.profile.copy()
-            ^build: build_options_stock("build")
+            ^build: build_options.options_stock("build")
             if job.build == .Val(given) { build = given.copy() }
-            ^code_options: [BuildSessionOption]{}
-            if jet_driver_entry_build_probe(^request)!.has_build {
-                request.mode = JetDriverCompileMode.Doc
-                ^scope: JetDriverBuildQueryScope{next_session_id: 1}
-                queried: jet_driver_query_build_plan(request, ^scope)!
+            ^code_options: [shared3.BuildSessionOption]{}
+            if build_queries.entry_build_probe(^request)!.has_build {
+                request.mode = shared4.CompileMode.Doc
+                ^scope: build_queries.BuildQueryScope{next_session_id: 1}
+                queried: build_queries.query_build_plan(request, ^scope)!
                 request = queried.request.move()
-                request.mode = JetDriverCompileMode.Program
+                request.mode = shared4.CompileMode.Program
                 if queried.query.plan == .Val(plan) {
-                    code_options = build_plan_selection(plan).options
+                    code_options = graph.build_plan_selection(plan).options
                 }
             }
             if code_options.len() > 0 {
-                if build_options_with_code(build, jet_cli_build_code_options(job.file, code_options)) == {
+                if build_options.with_code(build, build_code_options(job.file, code_options)) == {
                     .Refused(code, what, fix) -> {
-                        jet_cli_inspect_finish(job, jet_cli_report_output("", code, what, jet_cli_why(code), fix, job.color, JET_DRIVER_EXIT_USAGE))
+                        finish4(job, report_output("", code, what, why3(code), fix, job.color, verbs.EXIT_USAGE2))
                     }
                     .Resolved(merged, _) -> build = merged.move()
                 }
             }
             sources: request.authorized_sources
             compiler_threads: request.compiler_threads.copy()
-            front: jet_cli_lowering_inputs(request, None)!
-            errors: jet_cli_errors(jet_driver_present_diagnostics(front.compile.diagnostics, sources, front.compile.generated_source_files))
+            front: lowering_inputs2(request, None)!
+            errors: errors2(verbs.present_diagnostics(front.compile.diagnostics, sources, front.compile.generated_source_files))
             if errors.len() > 0 {
-                jet_cli_inspect_finish(job, jet_cli_inspect_check_failed(job, source, errors))
+                finish4(job, check_failed(job, source, errors))
             }
             if front.compile.internal_problem == .Val(problem) {
-                jet_cli_inspect_finish(job, jet_cli_ice(problem))
+                finish4(job, ice2(problem))
             }
-            inputs: front.inputs.move() ?? jet_cli_inspect_finish(job, jet_cli_ice("the checked compile of `{job.file}` has no lowering inputs"))
-            ^choices: jet_cli_storage_choices(inputs.functions)
-            jet_cli_placement_choices(inputs.functions, ^choices)
-            jet_cli_exposure_choices(inputs.functions, ^choices)
-            jet_cli_rights_choices(inputs.functions, ^choices)
-            jet_cli_context_choices(inputs.functions, ^choices)
-            jet_cli_live_read_choices(inputs.functions, inputs.decls, inputs.symbols, ^choices)
-            jet_cli_policy_choices(inputs.functions, inputs.decls, inputs.symbols, ^choices)
+            inputs: front.inputs.move() ?? finish4(job, ice2("the checked compile of `{job.file}` has no lowering inputs"))
+            ^choices: storage_choices(inputs.functions)
+            placement_choices(inputs.functions, ^choices)
+            exposure_choices(inputs.functions, ^choices)
+            rights_choices(inputs.functions, ^choices)
+            context_choices(inputs.functions, ^choices)
+            live_read_choices(inputs.functions, inputs.decls, inputs.symbols, ^choices)
+            policy_choices(inputs.functions, inputs.decls, inputs.symbols, ^choices)
             if inputs.entry_key != None {
-                threads: CompilerThreads{cap: compiler_threads.cap.copy(), cores: compiler_threads.cores, memory_available: jet_cli_memory_available()}
-                decisions: jet_cli_decisions(inputs, build, threads, job.profile, front.compile.harden, false)
-                jet_cli_inline_choices(decisions.report.inlines, ^choices)
+                threads: threads_mod.CompilerThreads{cap: compiler_threads.cap.copy(), cores: compiler_threads.cores, memory_available: memory_available2()}
+                decisions: decisions2(inputs, build, threads, job.profile, front.compile.harden, false)
+                inline_choices(decisions.report.inlines, ^choices)
                 loop row in decisions.layouts.move() {
-                    choices.push(JetCLIChoice{kind: "layout", file: "", line: 0, function: "", choice: row})
+                    choices.push(Choice{kind: "layout", file: "", line: 0, function: "", choice: row})
                 }
             }
-            ^linkage_parts: [JetCLILinkPart]{}
-            if jet_cli_native_c_sources(sources, build) == .Ok(foreign_sources) {
-                if jet_cli_link_plan(front.compile.foreign_link, foreign_sources, build) == {
+            ^linkage_parts: [LinkPart]{}
+            if native_c_sources(sources, build) == .Ok(foreign_sources) {
+                if link_plan(front.compile.foreign_link, foreign_sources, build) == {
                     .Refused(code, what, fix) -> {
-                        jet_cli_inspect_finish(job, jet_cli_report_output("", code, what, jet_cli_why(code), fix, job.color, JET_DRIVER_EXIT_USAGE))
+                        finish4(job, report_output("", code, what, why3(code), fix, job.color, verbs.EXIT_USAGE2))
                     }
                     .Planned(parts, _) -> {
                         loop part in parts {
-                            choices.push(JetCLIChoice{kind: "linkage", file: "", line: 0, function: "{part.part}", choice: "{part.part} = {part.linkage} ({part.source})"})
+                            choices.push(Choice{kind: "linkage", file: "", line: 0, function: "{part.part}", choice: "{part.part} = {part.linkage} ({part.source})"})
                         }
                         linkage_parts = parts
                     }
                 }
             }
             // A closure comparator: a compiler older than JetIR's named-comparator fix frees a named one's result twice.
-            choices.sort_by(fn(left: JetCLIChoice, right: JetCLIChoice) { jet_cli_choice_order(left, right) })
-            report: jet_cli_choices_report(choices, job.scope, job.file, job.profile, job.json, linkage_parts)
-            jet_cli_inspect_finish(job, JetDriverVerbOutput{stdout: report, stderr: "", exit_code: JET_DRIVER_EXIT_OK})
+            choices.sort_by(fn(left: Choice, right: Choice) { choice_order(left, right) })
+            report: choices_report(choices, job.scope, job.file, job.profile, job.json, linkage_parts)
+            finish4(job, verbs.VerbOutput{stdout: report, stderr: "", exit_code: verbs.EXIT_OK2})
         }
     }
     output
+}
 }

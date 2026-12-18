@@ -1,43 +1,28 @@
 use {
     units_unicode: core.text
-    jet_foundation.[NameTable, Span, name_column, name_column_get, name_column_set, name_column_table, name_find, name_find_bytes, name_index, name_intern_bytes, name_table_sized]
+    names_mod: jet_foundation.names
 }
+use foundation: jet_foundation.common
 
 // Offsets are UTF-8 bytes, never String scalar indices. The source is indexed
 // once, not once per catalog member.
-SemaUnitSuffixMention: struct {
+UnitSuffixMention: struct {
     text: String,
-    from_span: Span?,
-    digit_span: Span?,
-}
-
-// The wanted identifiers a source names (sema_units_source_mentions), by
-// their id in `names`: `spans` holds each one's first span, and
-// `unqualified` whether any mention of it is not after a `.`. Id 0, the
-// empty name, is no identifier.
-SemaUnitSourceMentions: struct {
-    names: NameTable,
-    spans: [Span],
-    unqualified: [Bool],
-    suffixes: [SemaUnitSuffixMention],
-}
-
-// The mentions of a source that names no catalog unit.
-sema_units_mentions_empty: fn() -> SemaUnitSourceMentions {
-    SemaUnitSourceMentions{names: name_table_sized(2), spans: [Span]{Span{start: 0, end: 0}}, unqualified: [Bool]{false}, suffixes: [SemaUnitSuffixMention]{}}
+    from_span: foundation.Span?,
+    digit_span: foundation.Span?,
 }
 
 // The id of identifier `name` among `mentions`, or None when the source
 // doesn't name it.
-sema_units_mention: fn(mentions: SemaUnitSourceMentions, name: String) -> Int? {
-    found: name_find(mentions.names, name) ?? return None
-    id: name_index(found)
+units_mention: fn(mentions: shared3.UnitSourceMentions, name: String) -> Int? {
+    found: names_mod.name_find(mentions.names, name) ?? return None
+    id: names_mod.name_index(found)
     if id == 0 { None } else { Val(id) }
 }
 
 // Whether the scalar at bytes[at..<end] is alphanumeric or `_`; an ASCII
 // scalar is decided from the byte without building a String.
-sema_units_ident: fn(bytes: [U8], at: Int, end: Int) -> Bool {
+units_ident: fn(bytes: [U8], at: Int, end: Int) -> Bool {
     byte: bytes[at]
     if byte < (U8{128}) {
         return byte == (U8{95}) || (byte >= (U8{48}) && byte <= (U8{57})) || (byte >= (U8{65}) && byte <= (U8{90})) || (byte >= (U8{97}) && byte <= (U8{122}))
@@ -46,7 +31,7 @@ sema_units_ident: fn(bytes: [U8], at: Int, end: Int) -> Bool {
     units_unicode.is_alphabetic(scalar) || units_unicode.is_numeric(scalar)
 }
 
-sema_units_scalar_end: fn(bytes: [U8], at: Int) -> Int {
+units_scalar_end: fn(bytes: [U8], at: Int) -> Int {
     ^end: at + 1
     loop end < bytes.len() && bytes[end] >= (U8{128}) && bytes[end] <= (U8{191}) { end += 1 }
     end
@@ -57,29 +42,57 @@ sema_units_scalar_end: fn(bytes: [U8], at: Int) -> Int {
 // and leaving the others out changes neither answer (the suffixes a member
 // prefixes sit together in the sorted list). Each suffix text has one row in
 // `rows`, found by the text's row in `suffix_names`.
-sema_units_mention_suffix: fn(suffix_names: ^NameTable, suffix_rows: ^[Int], rows: ^[SemaUnitSuffixMention], names: SemaUnitsCatalogNames, bytes: [U8], start: Int, end: Int, from: Bool) {
-    if start == end || !sema_units_member_prefixed(names, bytes, start, end) {
+units_mention_suffix: fn(suffix_names: ^names_mod.NameTable, suffix_rows: ^[Int], rows: ^[UnitSuffixMention], names: shared3.UnitsCatalogNames, bytes: [U8], start: Int, end: Int, from: Bool) {
+    if start == end || !units_member_prefixed(names, bytes, start, end) {
         return
     }
     text: String.from_bytes(bytes[start..<end]) !! return
-    existing: name_column_get(suffix_names, suffix_rows, text)
+    existing: names_mod.name_column_get(suffix_names, suffix_rows, text)
     if existing == None {
-        name_column_set(^suffix_names, ^suffix_rows, text, rows.len())
-        rows.push(SemaUnitSuffixMention{text: text, from_span: None, digit_span: None})
+        names_mod.name_column_set(^suffix_names, ^suffix_rows, text, rows.len())
+        rows.push(UnitSuffixMention{text: text, from_span: None, digit_span: None})
     }
     row: existing ?? rows.len() - 1
-    if from && rows[row].from_span == None { rows[row].from_span = Val(Span{start: start, end: end}) }
-    if !from && rows[row].digit_span == None { rows[row].digit_span = Val(Span{start: start, end: end}) }
+    if from && rows[row].from_span == None { rows[row].from_span = Val(foundation.Span{start: start, end: end}) }
+    if !from && rows[row].digit_span == None { rows[row].digit_span = Val(foundation.Span{start: start, end: end}) }
 }
 
 // Whether a catalog member name is a prefix of bytes[start..<end], looked up
 // by its bytes for each member length.
-sema_units_member_prefixed: fn(names: SemaUnitsCatalogNames, bytes: [U8], start: Int, end: Int) -> Bool {
+units_member_prefixed: fn(names: shared3.UnitsCatalogNames, bytes: [U8], start: Int, end: Int) -> Bool {
     loop length in names.member_lengths {
         if start + length > end { return false }
-        if name_find_bytes(names.members, bytes, start, start + length) != None { return true }
+        if names_mod.name_find_bytes(names.members, bytes, start, start + length) != None { return true }
     }
     false
+}
+
+// The first suffix not less than the member.
+units_suffix_start: fn(mentions: shared3.UnitSourceMentions, member: String) -> Int {
+    ^low: 0
+    ^high: mentions.suffixes.len()
+    loop low < high {
+        middle: low + (high - low) /% 2
+        if mentions.suffixes[middle].text < member { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+shared3: module {
+// The wanted identifiers a source names (sema_units_source_mentions), by
+// their id in `names`: `spans` holds each one's first span, and
+// `unqualified` whether any mention of it is not after a `.`. Id 0, the
+// empty name, is no identifier.
+UnitSourceMentions: struct {
+    names: names_mod.NameTable,
+    spans: [foundation.Span],
+    unqualified: [Bool],
+    suffixes: [UnitSuffixMention],
+}
+
+// The mentions of a source that names no catalog unit.
+units_mentions_empty: fn() -> UnitSourceMentions {
+    UnitSourceMentions{names: names_mod.name_table_sized(2), spans: [foundation.Span]{foundation.Span{start: 0, end: 0}}, unqualified: [Bool]{false}, suffixes: [UnitSuffixMention]{}}
 }
 
 // Only identifiers named in `names.wanted` (the catalog's family names and
@@ -90,15 +103,15 @@ sema_units_member_prefixed: fn(names: SemaUnitsCatalogNames, bytes: [U8], start:
 // Each scan decides an ASCII byte in place (a scalar of one byte in
 // valid UTF-8) and calls sema_units_scalar_end and sema_units_ident only for
 // a scalar past ASCII.
-sema_units_source_mentions: fn(source: String, names: SemaUnitsCatalogNames) -> SemaUnitSourceMentions {
+units_source_mentions: fn(source: String, names: UnitsCatalogNames) -> UnitSourceMentions {
     bytes: source.bytes()
     count: bytes.len()
-    ^identifiers: name_table_sized(16)
-    ^spans: [Span]{Span{start: 0, end: 0}}
+    ^identifiers: names_mod.name_table_sized(16)
+    ^spans: [foundation.Span]{foundation.Span{start: 0, end: 0}}
     ^unqualified: [Bool]{false}
-    ^suffix_names: name_column_table()
-    ^suffix_rows: name_column()
-    ^suffixes: [SemaUnitSuffixMention]{}
+    ^suffix_names: names_mod.name_column_table()
+    ^suffix_rows: names_mod.name_column()
+    ^suffixes: [UnitSuffixMention]{}
     ^at: 0
     loop at < count {
         byte: bytes[at]
@@ -108,8 +121,8 @@ sema_units_source_mentions: fn(source: String, names: SemaUnitsCatalogNames) -> 
                 skip
             }
         } else {
-            end: sema_units_scalar_end(bytes, at)
-            if !sema_units_ident(bytes, at, end) {
+            end: units_scalar_end(bytes, at)
+            if !units_ident(bytes, at, end) {
                 at = end
                 skip
             }
@@ -132,8 +145,8 @@ sema_units_source_mentions: fn(source: String, names: SemaUnitsCatalogNames) -> 
                 prev_digit = is_digit
                 at += 1
             } else {
-                end: sema_units_scalar_end(bytes, at)
-                if !sema_units_ident(bytes, at, end) { break }
+                end: units_scalar_end(bytes, at)
+                if !units_ident(bytes, at, end) { break }
                 if prev_digit { needs_suffix_scan = true }
                 prev_digit = false
                 at = end
@@ -149,10 +162,10 @@ sema_units_source_mentions: fn(source: String, names: SemaUnitsCatalogNames) -> 
                 else -> names.wanted_non_ascii
             }
         }
-        if may_match && name_find_bytes(names.wanted, bytes, start, at) != None {
-            id: name_index(name_intern_bytes(^identifiers, bytes, start, at))
+        if may_match && names_mod.name_find_bytes(names.wanted, bytes, start, at) != None {
+            id: names_mod.name_index(names_mod.name_intern_bytes(^identifiers, bytes, start, at))
             if id == spans.len() {
-                spans.push(Span{start: start, end: at})
+                spans.push(foundation.Span{start: start, end: at})
                 unqualified.push(false)
             }
             if start == 0 || bytes[start - 1] != (U8{46}) { unqualified[id] = true }
@@ -163,70 +176,60 @@ sema_units_source_mentions: fn(source: String, names: SemaUnitsCatalogNames) -> 
             loop offset < at {
                 here: bytes[offset]
                 if offset > start && bytes[offset - 1] >= (U8{48}) && bytes[offset - 1] <= (U8{57}) && (here < (U8{48}) || here > (U8{57})) {
-                    sema_units_mention_suffix(^suffix_names, ^suffix_rows, ^suffixes, names, bytes, offset, at, false)
+                    units_mention_suffix(^suffix_names, ^suffix_rows, ^suffixes, names, bytes, offset, at, false)
                 }
                 if here == (U8{102}) && offset + 5 <= at && bytes[offset + 1] == (U8{114}) && bytes[offset + 2] == (U8{111}) && bytes[offset + 3] == (U8{109}) && bytes[offset + 4] == (U8{95}) {
-                    sema_units_mention_suffix(^suffix_names, ^suffix_rows, ^suffixes, names, bytes, offset + 5, at, true)
+                    units_mention_suffix(^suffix_names, ^suffix_rows, ^suffixes, names, bytes, offset + 5, at, true)
                 }
-                offset = if here < (U8{128}) { offset + 1 } else { sema_units_scalar_end(bytes, offset) }
+                offset = if here < (U8{128}) { offset + 1 } else { units_scalar_end(bytes, offset) }
             }
         }
     }
-    suffixes.sort_by(fn(left: SemaUnitSuffixMention, right: SemaUnitSuffixMention) { left.text <=> right.text })
-    SemaUnitSourceMentions{names: identifiers.move(), spans: spans.move(), unqualified: unqualified.move(), suffixes: suffixes.move()}
+    suffixes.sort_by(fn(left: UnitSuffixMention, right: UnitSuffixMention) { left.text <=> right.text })
+    UnitSourceMentions{names: identifiers.move(), spans: spans.move(), unqualified: unqualified.move(), suffixes: suffixes.move()}
 }
 
-sema_units_identifier: fn(mentions: SemaUnitSourceMentions, name: String) -> Bool {
-    sema_units_mention(mentions, name) != None
-}
-
-// The first suffix not less than the member.
-sema_units_suffix_start: fn(mentions: SemaUnitSourceMentions, member: String) -> Int {
-    ^low: 0
-    ^high: mentions.suffixes.len()
-    loop low < high {
-        middle: low + (high - low) /% 2
-        if mentions.suffixes[middle].text < member { low = middle + 1 } else { high = middle }
-    }
-    low
+units_identifier: fn(mentions: UnitSourceMentions, name: String) -> Bool {
+    units_mention(mentions, name) != None
 }
 
 // Whether the source mentions catalog member `member`, whose type name
 // (sema_registration_unit_type_name) is `type_name`.
-sema_units_member: fn(mentions: SemaUnitSourceMentions, member: String, type_name: String) -> Bool {
-    if sema_units_mention(mentions, type_name) == .Val(id) && mentions.unqualified[id] {
+units_member: fn(mentions: UnitSourceMentions, member: String, type_name: String) -> Bool {
+    if units_mention(mentions, type_name) == .Val(id) && mentions.unqualified[id] {
         return true
     }
-    at: sema_units_suffix_start(mentions, member)
+    at: units_suffix_start(mentions, member)
     at < mentions.suffixes.len() && mentions.suffixes[at].text.starts_with(member)
 }
 
-sema_units_identifier_span: fn(mentions: SemaUnitSourceMentions, name: String) -> Span? {
-    id: sema_units_mention(mentions, name) ?? return None
+units_identifier_span: fn(mentions: UnitSourceMentions, name: String) -> foundation.Span? {
+    id: units_mention(mentions, name) ?? return None
     Val(mentions.spans[id])
 }
 
 // Whole type name, then earliest from_, then earliest digit suffix. Prefix
 // suffix matches deliberately need no end boundary. `type_name` is the member's
 // type name (sema_registration_unit_type_name).
-sema_units_member_span: fn(mentions: SemaUnitSourceMentions, member: String, type_name: String) -> Span? {
-    if sema_units_mention(mentions, type_name) == .Val(id) { return Val(mentions.spans[id]) }
-    ^from: Span?{None}
-    ^digit: Span?{None}
-    ^at: sema_units_suffix_start(mentions, member)
+units_member_span: fn(mentions: UnitSourceMentions, member: String, type_name: String) -> foundation.Span? {
+    if units_mention(mentions, type_name) == .Val(id) { return Val(mentions.spans[id]) }
+    ^from: foundation.Span?{None}
+    ^digit: foundation.Span?{None}
+    ^at: units_suffix_start(mentions, member)
     loop at < mentions.suffixes.len() && mentions.suffixes[at].text.starts_with(member) {
         row: mentions.suffixes[at]
         if row.from_span == .Val(span) {
             if from == None || span.start < (from ?? span).start {
-                from = Val(Span{start: span.start, end: span.start + member.bytes().len()})
+                from = Val(foundation.Span{start: span.start, end: span.start + member.bytes().len()})
             }
         }
         if row.digit_span == .Val(span) {
             if digit == None || span.start < (digit ?? span).start {
-                digit = Val(Span{start: span.start, end: span.start + member.bytes().len()})
+                digit = Val(foundation.Span{start: span.start, end: span.start + member.bytes().len()})
             }
         }
         at += 1
     }
     if from != None { from } else { digit }
+}
 }

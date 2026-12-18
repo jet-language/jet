@@ -1,9 +1,14 @@
 use {
     s6_retirement_reviewed_files: core.files
-    guards.[policy_split_whitespace, guards_enter_root]
-    jet_parser.[parse_generated_source]
-    jet_foundation.[DIAGNOSTIC_ERROR]
-    jet_lexer.[lex, lex_generated, Token, TokenTables, STRING_PART_INTERPOLATION, TOKEN_IDENT, TOKEN_STRING, TOKEN_RAW_STRING, TOKEN_INT, TOKEN_FLOAT, TOKEN_UNIT_NUMBER, TOKEN_CHAR, TOKEN_TRUE, TOKEN_FALSE, TOKEN_NULL, TOKEN_SELF, TOKEN_RPAREN, TOKEN_RBRACKET, TOKEN_RBRACE, TOKEN_PLUS_PLUS, TOKEN_MINUS_MINUS, TOKEN_GT, TOKEN_SHR, TOKEN_COLON, TOKEN_COLON_COLON, TOKEN_LPAREN, TOKEN_LBRACKET, TOKEN_STAR, TOKEN_KW_FN, TOKEN_BANG, TOKEN_QUESTION, TOKEN_HASH, TOKEN_UNIFIED_ARROW, TOKEN_LINE_COMMENT, TOKEN_BLOCK_COMMENT, TOKEN_EOF]
+    corpus_policy: guards.corpus_policy
+    entry_mod: jet_parser.entry
+    diagnostic_mod: jet_foundation.diagnostic
+    terminators: jet_lexer.terminators
+}
+use {
+    corpus_ast
+    lexer: jet_lexer.shared
+    repo_root: guards.repo_root
 }
 
 // Failure-surface source law: walk boundaries, fenced and embedded fragments.
@@ -86,15 +91,15 @@ s6_retirement_reviewed_contains_word: fn(text: String, word: String) -> Bool {
 
 // String literal facts live in the lexer's token tables: an interpolation's
 // tokens are part of its literal row, with spans in source coordinates.
-s6_retirement_reviewed_collect: fn(tables: TokenTables, tokens: [Token], out: ^[Token]) {
+s6_retirement_reviewed_collect: fn(tables: lexer.TokenTables, tokens: [lexer.Token], out: ^[lexer.Token]) {
     loop token in tokens {
-        if token.kind == TOKEN_LINE_COMMENT || token.kind == TOKEN_BLOCK_COMMENT || token.kind == TOKEN_EOF {
+        if token.kind == lexer.TOKEN_LINE_COMMENT || token.kind == lexer.TOKEN_BLOCK_COMMENT || token.kind == lexer.TOKEN_EOF {
             skip
         }
         out.push(token.copy())
-        if (token.kind == TOKEN_STRING || token.kind == TOKEN_RAW_STRING) && token.literal >= 0 {
+        if (token.kind == lexer.TOKEN_STRING || token.kind == lexer.TOKEN_RAW_STRING) && token.literal >= 0 {
             loop part in tables.literals[token.literal].string_parts {
-                if part.kind == STRING_PART_INTERPOLATION {
+                if part.kind == lexer.STRING_PART_INTERPOLATION {
                     s6_retirement_reviewed_collect(tables, part.tokens, ^out)
                 }
             }
@@ -102,53 +107,53 @@ s6_retirement_reviewed_collect: fn(tables: TokenTables, tokens: [Token], out: ^[
     }
 }
 
-s6_retirement_reviewed_type_atom: fn(token: Token) -> Bool {
-    token.kind == TOKEN_IDENT || token.kind == TOKEN_RPAREN || token.kind == TOKEN_RBRACKET || token.kind == TOKEN_GT || token.kind == TOKEN_SHR
+s6_retirement_reviewed_type_atom: fn(token: lexer.Token) -> Bool {
+    token.kind == lexer.TOKEN_IDENT || token.kind == lexer.TOKEN_RPAREN || token.kind == lexer.TOKEN_RBRACKET || token.kind == lexer.TOKEN_GT || token.kind == lexer.TOKEN_SHR
 }
 
-s6_retirement_reviewed_contract_position: fn(token: Token) -> Bool {
-    s6_retirement_reviewed_type_atom(token) || token.kind == TOKEN_COLON || token.kind == TOKEN_COLON_COLON || token.kind == TOKEN_RPAREN
+s6_retirement_reviewed_contract_position: fn(token: lexer.Token) -> Bool {
+    s6_retirement_reviewed_type_atom(token) || token.kind == lexer.TOKEN_COLON || token.kind == lexer.TOKEN_COLON_COLON || token.kind == lexer.TOKEN_RPAREN
 }
 
-s6_retirement_reviewed_expression_end: fn(token: Token) -> Bool {
-    kinds: [Int]{TOKEN_IDENT, TOKEN_STRING, TOKEN_RAW_STRING, TOKEN_INT, TOKEN_FLOAT, TOKEN_UNIT_NUMBER, TOKEN_CHAR, TOKEN_TRUE, TOKEN_FALSE, TOKEN_NULL, TOKEN_SELF, TOKEN_RPAREN, TOKEN_RBRACKET, TOKEN_RBRACE, TOKEN_PLUS_PLUS, TOKEN_MINUS_MINUS}
+s6_retirement_reviewed_expression_end: fn(token: lexer.Token) -> Bool {
+    kinds: [Int]{lexer.TOKEN_IDENT, lexer.TOKEN_STRING, lexer.TOKEN_RAW_STRING, lexer.TOKEN_INT, lexer.TOKEN_FLOAT, lexer.TOKEN_UNIT_NUMBER, lexer.TOKEN_CHAR, lexer.TOKEN_TRUE, lexer.TOKEN_FALSE, lexer.TOKEN_NULL, lexer.TOKEN_SELF, lexer.TOKEN_RPAREN, lexer.TOKEN_RBRACKET, lexer.TOKEN_RBRACE, lexer.TOKEN_PLUS_PLUS, lexer.TOKEN_MINUS_MINUS}
     kinds.contains(token.kind)
 }
 
 // An identifier's first source byte classifies it; the token span is in source coordinates.
-s6_retirement_reviewed_first_byte: fn(source: String, token: Token) -> Int? {
-    if token.kind != TOKEN_IDENT || token.span.end <= token.span.start { return None }
+s6_retirement_reviewed_first_byte: fn(source: String, token: lexer.Token) -> Int? {
+    if token.kind != lexer.TOKEN_IDENT || token.span.end <= token.span.start { return None }
     Val(Int{source.bytes()[token.span.start]})
 }
 
-s6_retirement_reviewed_type_name: fn(source: String, token: Token) -> Bool {
+s6_retirement_reviewed_type_name: fn(source: String, token: lexer.Token) -> Bool {
     first: s6_retirement_reviewed_first_byte(source, token) ?? return false
     first >= 65 && first <= 90
 }
 
-s6_retirement_reviewed_lower_name: fn(source: String, token: Token) -> Bool {
+s6_retirement_reviewed_lower_name: fn(source: String, token: lexer.Token) -> Bool {
     first: s6_retirement_reviewed_first_byte(source, token) ?? return false
     (first >= 97 && first <= 122) || first == 95
 }
 
-s6_retirement_reviewed_result_arm: fn(source: String, tokens: [Token], index: Int) -> Bool {
+s6_retirement_reviewed_result_arm: fn(source: String, tokens: [lexer.Token], index: Int) -> Bool {
     if index < 1 || index + 2 >= tokens.len() { return false }
-    s6_retirement_reviewed_lower_name(source, tokens[index - 1]) && s6_retirement_reviewed_lower_name(source, tokens[index + 1]) && tokens[index + 2].kind == TOKEN_UNIFIED_ARROW
+    s6_retirement_reviewed_lower_name(source, tokens[index - 1]) && s6_retirement_reviewed_lower_name(source, tokens[index + 1]) && tokens[index + 2].kind == lexer.TOKEN_UNIFIED_ARROW
 }
 
-s6_retirement_reviewed_infix: fn(source: String, tokens: [Token], index: Int) -> Bool {
+s6_retirement_reviewed_infix: fn(source: String, tokens: [lexer.Token], index: Int) -> Bool {
     if index < 1 || index + 1 >= tokens.len() { return false }
     previous: tokens[index - 1]
     following: tokens[index + 1]
-    if !s6_retirement_reviewed_type_atom(previous) || !(s6_retirement_reviewed_type_atom(following) || following.kind == TOKEN_LPAREN) {
+    if !s6_retirement_reviewed_type_atom(previous) || !(s6_retirement_reviewed_type_atom(following) || following.kind == lexer.TOKEN_LPAREN) {
         return false
     }
     if s6_retirement_reviewed_result_arm(source, tokens, index) { return false }
     s6_retirement_reviewed_type_name(source, previous) || s6_retirement_reviewed_type_name(source, following)
 }
 
-s6_retirement_reviewed_type_prefix: fn(source: String, token: Token) -> Bool {
-    s6_retirement_reviewed_type_name(source, token) || token.kind == TOKEN_LPAREN || token.kind == TOKEN_LBRACKET || token.kind == TOKEN_STAR || token.kind == TOKEN_KW_FN
+s6_retirement_reviewed_type_prefix: fn(source: String, token: lexer.Token) -> Bool {
+    s6_retirement_reviewed_type_name(source, token) || token.kind == lexer.TOKEN_LPAREN || token.kind == lexer.TOKEN_LBRACKET || token.kind == lexer.TOKEN_STAR || token.kind == lexer.TOKEN_KW_FN
 }
 
 s6_retirement_reviewed_line: fn(source: String, offset: Int) -> Int {
@@ -160,27 +165,27 @@ s6_retirement_reviewed_line: fn(source: String, offset: Int) -> Int {
     line
 }
 
-s6_retirement_reviewed_value_end: fn(token: Token) -> Bool {
-    token.kind == TOKEN_RPAREN || token.kind == TOKEN_RBRACKET || token.kind == TOKEN_STRING || token.kind == TOKEN_RAW_STRING || token.kind == TOKEN_INT || token.kind == TOKEN_FLOAT || token.kind == TOKEN_UNIT_NUMBER || token.kind == TOKEN_CHAR || token.kind == TOKEN_TRUE || token.kind == TOKEN_FALSE || token.kind == TOKEN_NULL
+s6_retirement_reviewed_value_end: fn(token: lexer.Token) -> Bool {
+    token.kind == lexer.TOKEN_RPAREN || token.kind == lexer.TOKEN_RBRACKET || token.kind == lexer.TOKEN_STRING || token.kind == lexer.TOKEN_RAW_STRING || token.kind == lexer.TOKEN_INT || token.kind == lexer.TOKEN_FLOAT || token.kind == lexer.TOKEN_UNIT_NUMBER || token.kind == lexer.TOKEN_CHAR || token.kind == lexer.TOKEN_TRUE || token.kind == lexer.TOKEN_FALSE || token.kind == lexer.TOKEN_NULL
 }
 
 // The token pass proposes candidates by position: a `?` or `!` after an
 // expression end or in a contract position.
 s6_retirement_reviewed_candidates: fn(source: String) -> [S6RetirementReviewedCandidate] {
-    lexed: lex(source.bytes())
-    ^tokens: [Token]{}
+    lexed: terminators.lex(source.bytes())
+    ^tokens: [lexer.Token]{}
     s6_retirement_reviewed_collect(lexed.tables, lexed.tokens, ^tokens)
     tokens.sort_by(fn(token) { token.span.start })
     ^candidates: [S6RetirementReviewedCandidate]{}
     loop index in 0..<tokens.len() {
         token: tokens[index]
         ^proposed: ""
-        if token.kind == TOKEN_BANG {
-            marker_negation: index >= 2 && tokens[index - 2].kind == TOKEN_HASH
+        if token.kind == lexer.TOKEN_BANG {
+            marker_negation: index >= 2 && tokens[index - 2].kind == lexer.TOKEN_HASH
             ^canonical_prefix: false
             if index + 1 < tokens.len() {
                 following: tokens[index + 1]
-                canonical_prefix = token.span.end == following.span.start && (following.kind == TOKEN_IDENT || following.kind == TOKEN_LPAREN || following.kind == TOKEN_LBRACKET || following.kind == TOKEN_STAR || following.kind == TOKEN_KW_FN)
+                canonical_prefix = token.span.end == following.span.start && (following.kind == lexer.TOKEN_IDENT || following.kind == lexer.TOKEN_LPAREN || following.kind == lexer.TOKEN_LBRACKET || following.kind == lexer.TOKEN_STAR || following.kind == lexer.TOKEN_KW_FN)
             }
             if marker_negation || canonical_prefix || s6_retirement_reviewed_result_arm(source, tokens, index) {
                 skip
@@ -188,9 +193,9 @@ s6_retirement_reviewed_candidates: fn(source: String) -> [S6RetirementReviewedCa
             if index > 0 && s6_retirement_reviewed_contract_position(tokens[index - 1]) {
                 proposed = "retired failure contract"
             }
-        } else if token.kind == TOKEN_QUESTION {
-            contextual: index + 1 < tokens.len() && tokens[index + 1].kind == TOKEN_LPAREN
-            handler: index + 2 < tokens.len() && s6_retirement_reviewed_lower_name(source, tokens[index + 1]) && tokens[index + 2].kind == TOKEN_UNIFIED_ARROW
+        } else if token.kind == lexer.TOKEN_QUESTION {
+            contextual: index + 1 < tokens.len() && tokens[index + 1].kind == lexer.TOKEN_LPAREN
+            handler: index + 2 < tokens.len() && s6_retirement_reviewed_lower_name(source, tokens[index + 1]) && tokens[index + 2].kind == lexer.TOKEN_UNIFIED_ARROW
             optional_prefix: index + 1 < tokens.len() && s6_retirement_reviewed_type_prefix(source, tokens[index + 1]) && token.span.end == tokens[index + 1].span.start
             expression_end: index > 0 && s6_retirement_reviewed_expression_end(tokens[index - 1])
             if contextual || handler || optional_prefix { skip }
@@ -200,17 +205,17 @@ s6_retirement_reviewed_candidates: fn(source: String) -> [S6RetirementReviewedCa
         }
         if proposed == "" { skip }
         before: if index > 0 { tokens[index - 1].span.end } else { -1 }
-        after: if index + 1 < tokens.len() && tokens[index + 1].kind == TOKEN_IDENT { tokens[index + 1].span.end } else { -1 }
-        candidates.push(S6RetirementReviewedCandidate{line: s6_retirement_reviewed_line(source, token.span.start), spelling: proposed, question: token.kind == TOKEN_QUESTION, after_value: index > 0 && s6_retirement_reviewed_value_end(tokens[index - 1]), start: token.span.start, end: token.span.end, before: before, after: after})
+        after: if index + 1 < tokens.len() && tokens[index + 1].kind == lexer.TOKEN_IDENT { tokens[index + 1].span.end } else { -1 }
+        candidates.push(S6RetirementReviewedCandidate{line: s6_retirement_reviewed_line(source, token.span.start), spelling: proposed, question: token.kind == lexer.TOKEN_QUESTION, after_value: index > 0 && s6_retirement_reviewed_value_end(tokens[index - 1]), start: token.span.start, end: token.span.end, before: before, after: after})
     }
     candidates
 }
 
 s6_retirement_reviewed_parses: fn(source: String) -> Bool {
-    if lex_generated(source.bytes()).diagnostics.len() > 0 { return false }
-    parsed: parse_generated_source(source.bytes())
+    if terminators.lex_generated(source.bytes()).diagnostics.len() > 0 { return false }
+    parsed: entry_mod.parse_generated_source(source.bytes())
     loop diagnostic in parsed.diagnostics {
-        if diagnostic.severity == DIAGNOSTIC_ERROR { return false }
+        if diagnostic.severity == diagnostic_mod.ERROR { return false }
     }
     true
 }
@@ -262,8 +267,8 @@ s6_retirement_reviewed_unescape: fn(source: String) -> String {
 // A fragment is current Jet when the parser accepts the whole of it, as a file
 // (inline package header stripped), in a snippet shape, or unescaped.
 s6_retirement_reviewed_current: fn(source: String) -> Bool {
-    lexed: lex_generated(source.bytes())
-    if s6_retirement_reviewed_parses(policy_strip_inline_package(source, lexed.tokens)) {
+    lexed: terminators.lex_generated(source.bytes())
+    if s6_retirement_reviewed_parses(corpus_ast.policy_strip_inline_package(source, lexed.tokens)) {
         return true
     }
     if s6_retirement_reviewed_snippet_current(source) { return true }
@@ -544,7 +549,7 @@ s6_retirement_reviewed_fragments: fn(path: String, text: String) -> [S6Retiremen
                 opened = false
             } else if active { source = "{source}{line}\n" }
         } else if fence == .Val(found) {
-            words: policy_split_whitespace(found.rest)
+            words: corpus_policy.policy_split_whitespace(found.rest)
             language: words.first() ?? ""
             marker = found.marker
             length = found.length
@@ -631,16 +636,16 @@ s6_retirement_reviewed_surface_law: fn() {
 }
 
 #Test("retirement walk skips outputs and nested worktrees but keeps live source visible") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     s6_retirement_reviewed_walk_law()
 }
 
 #Test("failure syntax detector accepts current forms only") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     s6_retirement_reviewed_detector_law()
 }
 
 #Test("failure surface has no active retired spelling") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     s6_retirement_reviewed_surface_law()
 }

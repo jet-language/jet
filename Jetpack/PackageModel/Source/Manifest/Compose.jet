@@ -2,12 +2,20 @@
 // coalesce, unequal single facts conflict naming both origins, named
 // collections combine by key, and every successful contributor is recorded in
 // order. Also the Output intent selection law (`defaults:` outputs).
-use jet_foundation.[OutputKind]
+use items: jet_foundation.items
+use {
+    dependencies
+    facts_debug
+    manifest_text
+    package_errors
+    package_facts
+    shared4.[PackageFacts]
+}
 
 impl PackageFacts {
     // Compose the root with Config contributions; on any conflict the facts
     // are left unchanged.
-    compose: fn(^self, configs: [ConfigFacts]) ComposeError! {
+    compose: fn(^self, configs: [package_facts.ConfigFacts]) package_errors.ComposeError! {
         ^candidate: self
         loop config in configs { pkg_merge_config(^candidate, config)! }
         candidate.validate_defaults()!
@@ -16,60 +24,60 @@ impl PackageFacts {
 
     // `defaults: { test: … }` may name a test profile instead of a Check
     // output, but not a name that is both.
-    validate_defaults: fn(self) ComposeError! {
-        loop intent in pkg_manifest_sorted(self.defaults.keys().to_list()) {
+    validate_defaults: fn(self) package_errors.ComposeError! {
+        loop intent in shared4.pkg_manifest_sorted(self.defaults.keys().to_list()) {
             output_name: self.defaults[intent]
             pkg_validate_intent(intent)!
             if intent == "test" && self.test_profile(output_name) != None {
                 if self.outputs.has_key(output_name) {
-                    return Err(ComposeError.Conflict{field: "defaults.test", left_origin: self.origin.copy(), right_origin: self.origin.copy(), left: output_name.copy(), right: "names both a test profile and an output; rename one"})
+                    return Err(package_errors.ComposeError.Conflict{field: "defaults.test", left_origin: self.origin.copy(), right_origin: self.origin.copy(), left: output_name.copy(), right: "names both a test profile and an output; rename one"})
                 }
                 skip
             }
             fact: self.outputs.get(output_name) ?? {
                 if intent == "test" {
-                    return Err(ComposeError.UnknownTestDefault{name: output_name.copy(), profiles: ([loop profile in self.test_profiles { profile.name.copy() }])})
+                    return Err(package_errors.ComposeError.UnknownTestDefault{name: output_name.copy(), profiles: ([loop profile in self.test_profiles { profile.name.copy() }])})
                 }
-                return Err(ComposeError.UnknownDefault{intent: intent, output: output_name.copy()})
+                return Err(package_errors.ComposeError.UnknownDefault{intent: intent, output: output_name.copy()})
             }
             if !pkg_intent_accepts_kind(intent, fact.kind) {
-                return Err(ComposeError.Conflict{field: "defaults.{intent}", left_origin: self.origin.copy(), right_origin: self.origin.copy(), left: output_name.copy(), right: "default must select a {pkg_intent_kind_description(intent)} output"})
+                return Err(package_errors.ComposeError.Conflict{field: "defaults.{intent}", left_origin: self.origin.copy(), right_origin: self.origin.copy(), left: output_name.copy(), right: "default must select a {pkg_intent_kind_description(intent)} output"})
             }
         }
     }
 
     // Select one compatible output: explicit, then legacy, then the sole
     // compatible output, then the checked `defaults:` entry.
-    select_output: fn(self, intent: String, explicit: String?, legacy: String?) -> OutputFact ComposeError! {
+    select_output: fn(self, intent: String, explicit: String?, legacy: String?) -> shared4.OutputFact package_errors.ComposeError! {
         self.validate_defaults()!
         pkg_validate_intent(intent)!
         ^selected: explicit.copy() ?? (legacy.copy() ?? "")
         if explicit == None && legacy == None {
             ^compatible: [String]{}
-            loop name in pkg_manifest_sorted(self.outputs.keys().to_list()) {
+            loop name in shared4.pkg_manifest_sorted(self.outputs.keys().to_list()) {
                 if pkg_intent_accepts_kind(intent, self.outputs[name].kind) { compatible.push(name) }
             }
             if compatible.len() == 1 { selected = compatible[0].copy() } else if self.defaults.get(intent) == .Val(default) {
                 selected = default
             } else {
                 candidates: if compatible.len() == 0 { "none" } else { compatible.join(", ") }
-                return Err(ComposeError.Conflict{field: "outputs.{intent}", left_origin: self.origin.copy(), right_origin: self.origin.copy(), left: candidates, right: "no unambiguous compatible output was selected"})
+                return Err(package_errors.ComposeError.Conflict{field: "outputs.{intent}", left_origin: self.origin.copy(), right_origin: self.origin.copy(), left: candidates, right: "no unambiguous compatible output was selected"})
             }
         }
-        output: self.outputs.get(selected) ?? return Err(ComposeError.UnknownDefault{intent: intent.copy(), output: selected})
+        output: self.outputs.get(selected) ?? return Err(package_errors.ComposeError.UnknownDefault{intent: intent.copy(), output: selected})
         if !pkg_intent_accepts_kind(intent, output.kind) {
-            return Err(ComposeError.Conflict{field: "outputs.{intent}", left_origin: self.origin.copy(), right_origin: self.origin.copy(), left: output.name.copy(), right: "selected output is incompatible with the {pkg_intent_kind_description(intent)} intent"})
+            return Err(package_errors.ComposeError.Conflict{field: "outputs.{intent}", left_origin: self.origin.copy(), right_origin: self.origin.copy(), left: output.name.copy(), right: "selected output is incompatible with the {pkg_intent_kind_description(intent)} intent"})
         }
         Ok(output)
     }
 
     // Member paths must stay inside the Package root lexically.
-    validate_members: fn(self) ComposeError! {
+    validate_members: fn(self) package_errors.ComposeError! {
         loop member in self.members {
             path: member.path()
             escapes: path == "" || path.starts_with("/") || pkg_path_has_parent_component(path)
             if escapes {
-                return Err(ComposeError.Conflict{field: "members", left_origin: self.origin.copy(), right_origin: self.origin.copy(), left: path, right: "member path escapes its Package root"})
+                return Err(package_errors.ComposeError.Conflict{field: "members", left_origin: self.origin.copy(), right_origin: self.origin.copy(), left: path, right: "member path escapes its Package root"})
             }
         }
     }
@@ -83,12 +91,12 @@ pkg_path_has_parent_component: fn(path: String) -> Bool {
     false
 }
 
-pkg_intent_accepts_kind: fn(intent: String, kind: OutputKind) -> Bool {
+pkg_intent_accepts_kind: fn(intent: String, kind: items.OutputKind) -> Bool {
     if intent == {
-        "run" -> kind == OutputKind.Executable || kind == OutputKind.Service
-        "test" | "check" -> kind == OutputKind.Check
-        "dev" | "enter" -> kind == OutputKind.Environment
-        "publish" -> kind == OutputKind.Library || kind == OutputKind.Executable || kind == OutputKind.Service
+        "run" -> kind == items.OutputKind.Executable || kind == items.OutputKind.Service
+        "test" | "check" -> kind == items.OutputKind.Check
+        "dev" | "enter" -> kind == items.OutputKind.Environment
+        "publish" -> kind == items.OutputKind.Library || kind == items.OutputKind.Executable || kind == items.OutputKind.Service
         else -> false
     }
 }
@@ -103,15 +111,15 @@ pkg_intent_kind_description: fn(intent: String) -> String {
     }
 }
 
-pkg_validate_intent: fn(intent: String) ComposeError! {
+pkg_validate_intent: fn(intent: String) package_errors.ComposeError! {
     if intent == {
         "run" | "test" | "check" | "dev" | "enter" | "publish" -> {}
-        else -> return Err(ComposeError.UnknownIntent{intent: intent.copy()})
+        else -> return Err(package_errors.ComposeError.UnknownIntent{intent: intent.copy()})
     }
 }
 
 // Merge one Config contribution into the root facts.
-pkg_merge_config: fn(root: ^PackageFacts, config: ConfigFacts) ComposeError! {
+pkg_merge_config: fn(root: ^PackageFacts, config: package_facts.ConfigFacts) package_errors.ComposeError! {
     fallback: root.origin
     root.version = pkg_merge_optional_field(root.version, config.version, "version", fallback, config.origin, ^root.provenance)!
     root.source = pkg_merge_optional_field(root.source, config.source, "source", fallback, config.origin, ^root.provenance)!
@@ -128,17 +136,17 @@ pkg_record_declared_provenance: fn(facts: ^PackageFacts, field: String, origin: 
     pkg_record_provenance(^facts.provenance, field, origin)
     if field == {
         "services" -> {
-            loop key in pkg_manifest_sorted(facts.services.keys().to_list()) {
+            loop key in shared4.pkg_manifest_sorted(facts.services.keys().to_list()) {
                 pkg_record_service_provenance(^facts.provenance, "services.{key}", origin, facts.services[key])
             }
         }
         "outputs" -> {
-            loop key in pkg_manifest_sorted(facts.outputs.keys().to_list()) {
+            loop key in shared4.pkg_manifest_sorted(facts.outputs.keys().to_list()) {
                 pkg_record_output_provenance(^facts.provenance, "outputs.{key}", origin, facts.outputs[key])
             }
         }
         "environments" -> {
-            loop key in pkg_manifest_sorted(facts.environments.keys().to_list()) {
+            loop key in shared4.pkg_manifest_sorted(facts.environments.keys().to_list()) {
                 pkg_record_environment_provenance(^facts.provenance, "environments.{key}", origin, facts.environments[key])
             }
         }
@@ -148,12 +156,12 @@ pkg_record_declared_provenance: fn(facts: ^PackageFacts, field: String, origin: 
             }
         }
         "deps" -> {
-            loop key in pkg_manifest_sorted(facts.deps.keys().to_list()) {
+            loop key in shared4.pkg_manifest_sorted(facts.deps.keys().to_list()) {
                 pkg_record_provenance(^facts.provenance, "deps.{key}", origin)
             }
         }
         "defaults" -> {
-            loop key in pkg_manifest_sorted(facts.defaults.keys().to_list()) {
+            loop key in shared4.pkg_manifest_sorted(facts.defaults.keys().to_list()) {
                 pkg_record_provenance(^facts.provenance, "defaults.{key}", origin)
             }
         }
@@ -161,26 +169,26 @@ pkg_record_declared_provenance: fn(facts: ^PackageFacts, field: String, origin: 
     }
 }
 
-pkg_merge_optional_field: fn(current: String?, incoming: String?, field: String, fallback: String, origin: String, provenance: ^[String:[String]]) -> String? ComposeError! {
+pkg_merge_optional_field: fn(current: String?, incoming: String?, field: String, fallback: String, origin: String, provenance: ^[String:[String]]) -> String? package_errors.ComposeError! {
     value: incoming.copy() ?? return Ok(current)
     left_origin: pkg_provenance_origin(provenance, field, fallback)
     if current == .Val(existing) {
         if existing != value {
-            return Err(ComposeError.Conflict{field: field.copy(), left_origin: left_origin, right_origin: origin.copy(), left: existing.copy(), right: value})
+            return Err(package_errors.ComposeError.Conflict{field: field.copy(), left_origin: left_origin, right_origin: origin.copy(), left: existing.copy(), right: value})
         }
     }
     pkg_record_provenance(^provenance, field, origin)
     Ok(Val(value))
 }
 
-pkg_merge_dep_map: fn(current: ^[String:DepSource], incoming: [String:DepSource], field: String, fallback: String, origin: String, provenance: ^[String:[String]]) ComposeError! {
-    loop key in pkg_manifest_sorted(incoming.keys().to_list()) {
+pkg_merge_dep_map: fn(current: ^[String:shared4.DepSource], incoming: [String:shared4.DepSource], field: String, fallback: String, origin: String, provenance: ^[String:[String]]) package_errors.ComposeError! {
+    loop key in shared4.pkg_manifest_sorted(incoming.keys().to_list()) {
         path: "{field}.{key}"
         left_origin: pkg_provenance_origin(provenance, path, fallback)
         if current.get(key) == {
             .Val(existing) -> {
                 if existing != incoming[key] {
-                    return Err(ComposeError.Conflict{field: path, left_origin: left_origin, right_origin: origin.copy(), left: pkg_dep_display(existing), right: pkg_dep_display(incoming[key])})
+                    return Err(package_errors.ComposeError.Conflict{field: path, left_origin: left_origin, right_origin: origin.copy(), left: dependencies.pkg_dep_display(existing), right: dependencies.pkg_dep_display(incoming[key])})
                 }
             }
             .None -> current[key] = incoming[key].copy()
@@ -191,8 +199,8 @@ pkg_merge_dep_map: fn(current: ^[String:DepSource], incoming: [String:DepSource]
 
 // The settings a Config's record entries give dependencies: one entry's
 // settings come from one contributor, so two that differ conflict.
-pkg_merge_dep_settings: fn(current: ^[String:[ManifestEntry]], incoming: [String:[ManifestEntry]], fallback: String, origin: String, provenance: ^[String:[String]]) ComposeError! {
-    loop key in pkg_manifest_sorted(incoming.keys().to_list()) {
+pkg_merge_dep_settings: fn(current: ^[String:[shared4.ManifestEntry]], incoming: [String:[shared4.ManifestEntry]], fallback: String, origin: String, provenance: ^[String:[String]]) package_errors.ComposeError! {
+    loop key in shared4.pkg_manifest_sorted(incoming.keys().to_list()) {
         path: "deps.{key}.settings"
         left_origin: pkg_provenance_origin(provenance, path, fallback)
         right: pkg_dep_settings_display(incoming[key])
@@ -200,7 +208,7 @@ pkg_merge_dep_settings: fn(current: ^[String:[ManifestEntry]], incoming: [String
             .Val(existing) -> {
                 left: pkg_dep_settings_display(existing)
                 if left != right {
-                    return Err(ComposeError.Conflict{field: path, left_origin: left_origin, right_origin: origin.copy(), left: left, right: right})
+                    return Err(package_errors.ComposeError.Conflict{field: path, left_origin: left_origin, right_origin: origin.copy(), left: left, right: right})
                 }
             }
             .None -> current[key] = incoming[key].copy()
@@ -210,21 +218,21 @@ pkg_merge_dep_settings: fn(current: ^[String:[ManifestEntry]], incoming: [String
 }
 
 // `{ loud: true, level: 2 }`, in written order.
-pkg_dep_settings_display: fn(settings: [ManifestEntry]) -> String {
+pkg_dep_settings_display: fn(settings: [shared4.ManifestEntry]) -> String {
     ^parts: [String]{}
     loop entry in settings { parts.push("{entry.key}: {entry.value}") }
     "{{ {parts.join(", ")} }}"
 }
 
-pkg_merge_string_map: fn(current: ^[String:String], incoming: [String:String], field: String, fallback: String, origin: String, provenance: ^[String:[String]]) ComposeError! {
-    loop key in pkg_manifest_sorted(incoming.keys().to_list()) {
+pkg_merge_string_map: fn(current: ^[String:String], incoming: [String:String], field: String, fallback: String, origin: String, provenance: ^[String:[String]]) package_errors.ComposeError! {
+    loop key in shared4.pkg_manifest_sorted(incoming.keys().to_list()) {
         value: incoming[key]
         path: "{field}.{key}"
         left_origin: pkg_provenance_origin(provenance, path, fallback)
         if current.get(key) == {
             .Val(existing) -> {
                 if existing != value {
-                    return Err(ComposeError.Conflict{field: path.copy(), left_origin: left_origin, right_origin: origin.copy(), left: existing, right: value.copy()})
+                    return Err(package_errors.ComposeError.Conflict{field: path.copy(), left_origin: left_origin, right_origin: origin.copy(), left: existing, right: value.copy()})
                 }
             }
             .None -> current[key] = value.copy()
@@ -233,8 +241,8 @@ pkg_merge_string_map: fn(current: ^[String:String], incoming: [String:String], f
     }
 }
 
-pkg_merge_services: fn(current: ^[String:ServiceFact], incoming: [String:ServiceFact], field: String, fallback: String, origin: String, provenance: ^[String:[String]]) ComposeError! {
-    loop key in pkg_manifest_sorted(incoming.keys().to_list()) {
+pkg_merge_services: fn(current: ^[String:shared4.ServiceFact], incoming: [String:shared4.ServiceFact], field: String, fallback: String, origin: String, provenance: ^[String:[String]]) package_errors.ComposeError! {
+    loop key in shared4.pkg_manifest_sorted(incoming.keys().to_list()) {
         path: "{field}.{key}"
         if current.get(key) == {
             .Val(existing) -> {
@@ -250,7 +258,7 @@ pkg_merge_services: fn(current: ^[String:ServiceFact], incoming: [String:Service
     }
 }
 
-pkg_merge_service_fact: fn(current: ^ServiceFact, incoming: ServiceFact, path: String, fallback: String, origin: String, provenance: ^[String:[String]]) ComposeError! {
+pkg_merge_service_fact: fn(current: ^shared4.ServiceFact, incoming: shared4.ServiceFact, path: String, fallback: String, origin: String, provenance: ^[String:[String]]) package_errors.ComposeError! {
     pkg_merge_string_fields(^current.fields, incoming.fields, path, fallback, origin, ^provenance)!
     if incoming.fields.has_key("enable") { current.enable = incoming.enable }
     if incoming.fields.has_key("ports") { current.ports = incoming.ports.copy() }
@@ -258,8 +266,8 @@ pkg_merge_service_fact: fn(current: ^ServiceFact, incoming: ServiceFact, path: S
     pkg_record_provenance(^provenance, path, origin)
 }
 
-pkg_merge_outputs: fn(current: ^[String:OutputFact], incoming: [String:OutputFact], field: String, fallback: String, origin: String, provenance: ^[String:[String]]) ComposeError! {
-    loop key in pkg_manifest_sorted(incoming.keys().to_list()) {
+pkg_merge_outputs: fn(current: ^[String:shared4.OutputFact], incoming: [String:shared4.OutputFact], field: String, fallback: String, origin: String, provenance: ^[String:[String]]) package_errors.ComposeError! {
+    loop key in shared4.pkg_manifest_sorted(incoming.keys().to_list()) {
         path: "{field}.{key}"
         existing: current.get(key) ?? {
             current[key] = incoming[key].copy()
@@ -267,17 +275,17 @@ pkg_merge_outputs: fn(current: ^[String:OutputFact], incoming: [String:OutputFac
             skip
         }
         if existing.kind != incoming[key].kind {
-            return Err(ComposeError.Conflict{field: "{path}.kind", left_origin: pkg_provenance_origin(provenance, "{path}.kind", fallback), right_origin: origin.copy(), left: existing.kind.debug_name(), right: incoming[key].kind.debug_name()})
+            return Err(package_errors.ComposeError.Conflict{field: "{path}.kind", left_origin: pkg_provenance_origin(provenance, "{path}.kind", fallback), right_origin: origin.copy(), left: existing.kind.debug_name(), right: incoming[key].kind.debug_name()})
         }
         ^merged: existing
         pkg_merge_output_fields(^merged.fields, incoming[key].fields, path, fallback, origin, ^provenance)!
         merged.payload = pkg_merge_output_payload(merged.payload, incoming[key].payload, path, fallback, origin, ^provenance)!
         merged.name = if merged.fields.get("name") == {
-            .Val(raw) -> pkg_scalar(raw)
+            .Val(raw) -> manifest_text.pkg_scalar(raw)
             .None -> key
         }
         merged.entry = if merged.fields.get("entry") == {
-            .Val(raw) -> Val(pkg_scalar(raw))
+            .Val(raw) -> Val(manifest_text.pkg_scalar(raw))
             .None -> None
         }
         current[key] = merged
@@ -285,15 +293,15 @@ pkg_merge_outputs: fn(current: ^[String:OutputFact], incoming: [String:OutputFac
     }
 }
 
-pkg_merge_output_fields: fn(current: ^[String:String], incoming: [String:String], path: String, fallback: String, origin: String, provenance: ^[String:[String]]) ComposeError! {
-    loop key in pkg_manifest_sorted(incoming.keys().to_list()) {
+pkg_merge_output_fields: fn(current: ^[String:String], incoming: [String:String], path: String, fallback: String, origin: String, provenance: ^[String:[String]]) package_errors.ComposeError! {
+    loop key in shared4.pkg_manifest_sorted(incoming.keys().to_list()) {
         value: incoming[key]
         field: "{path}.{key}"
         left_origin: pkg_provenance_origin(provenance, field, fallback)
         if current.get(key) == {
             .Val(existing) -> {
                 if existing != value && !pkg_output_structured_field(key) {
-                    return Err(ComposeError.Conflict{field: field.copy(), left_origin: left_origin, right_origin: origin.copy(), left: existing, right: value.copy()})
+                    return Err(package_errors.ComposeError.Conflict{field: field.copy(), left_origin: left_origin, right_origin: origin.copy(), left: existing, right: value.copy()})
                 }
             }
             .None -> current[key] = value.copy()
@@ -311,10 +319,10 @@ pkg_output_structured_field: fn(field: String) -> Bool {
 
 // Objects merge by key, arrays union in order, equal scalars coalesce, and
 // anything else conflicts with both derived-`Debug` spellings.
-pkg_merge_output_payload: fn(current: OutputPayload, incoming: OutputPayload, path: String, fallback: String, origin: String, provenance: ^[String:[String]]) -> OutputPayload ComposeError! {
+pkg_merge_output_payload: fn(current: shared4.OutputPayload, incoming: shared4.OutputPayload, path: String, fallback: String, origin: String, provenance: ^[String:[String]]) -> shared4.OutputPayload package_errors.ComposeError! {
     if current == .Object(current_fields) && incoming == .Object(incoming_fields) {
         ^merged: current_fields.copy()
-        loop key in pkg_manifest_sorted(incoming_fields.keys().to_list()) {
+        loop key in shared4.pkg_manifest_sorted(incoming_fields.keys().to_list()) {
             field: "{path}.{key}"
             merged[key] = if merged.get(key) == {
                 .Val(existing) -> pkg_merge_output_payload(existing, incoming_fields[key], field, fallback, origin, ^provenance)!
@@ -322,7 +330,7 @@ pkg_merge_output_payload: fn(current: OutputPayload, incoming: OutputPayload, pa
             }
             pkg_record_provenance(^provenance, field, origin)
         }
-        return Ok(OutputPayload.Object(merged))
+        return Ok(shared4.OutputPayload.Object(merged))
     }
     if current == .Array(current_values) && incoming == .Array(incoming_values) {
         ^merged: current_values.copy()
@@ -330,17 +338,17 @@ pkg_merge_output_payload: fn(current: OutputPayload, incoming: OutputPayload, pa
             if !merged.contains(value) { merged.push(value.copy()) }
         }
         pkg_record_provenance(^provenance, path, origin)
-        return Ok(OutputPayload.Array(merged))
+        return Ok(shared4.OutputPayload.Array(merged))
     }
     if current == incoming {
         pkg_record_provenance(^provenance, path, origin)
         return Ok(current)
     }
-    Err(ComposeError.Conflict{field: path.copy(), left_origin: pkg_provenance_origin(provenance, path, fallback), right_origin: origin.copy(), left: pkg_debug_payload(current), right: pkg_debug_payload(incoming)})
+    Err(package_errors.ComposeError.Conflict{field: path.copy(), left_origin: pkg_provenance_origin(provenance, path, fallback), right_origin: origin.copy(), left: facts_debug.pkg_debug_payload(current), right: facts_debug.pkg_debug_payload(incoming)})
 }
 
-pkg_merge_environments: fn(current: ^[String:EnvironmentFact], incoming: [String:EnvironmentFact], field: String, fallback: String, origin: String, provenance: ^[String:[String]]) ComposeError! {
-    loop key in pkg_manifest_sorted(incoming.keys().to_list()) {
+pkg_merge_environments: fn(current: ^[String:shared4.EnvironmentFact], incoming: [String:shared4.EnvironmentFact], field: String, fallback: String, origin: String, provenance: ^[String:[String]]) package_errors.ComposeError! {
+    loop key in shared4.pkg_manifest_sorted(incoming.keys().to_list()) {
         path: "{field}.{key}"
         existing: current.get(key) ?? {
             current[key] = incoming[key].copy()
@@ -362,12 +370,12 @@ pkg_merge_environments: fn(current: ^[String:EnvironmentFact], incoming: [String
         loop tool in incoming[key].tools {
             if !merged.tools.contains(tool) { merged.tools.push(tool.copy()) }
         }
-        merged.tools = pkg_manifest_sorted(merged.tools)
+        merged.tools = shared4.pkg_manifest_sorted(merged.tools)
         pkg_record_provenance(^provenance, "{path}.tools", origin)
         pkg_merge_string_map(^merged.secrets, incoming[key].secrets, "{path}.secrets", fallback, origin, ^provenance)!
         pkg_merge_services(^merged.services, incoming[key].services, "{path}.services", fallback, origin, ^provenance)!
         merged.name = if merged.fields.get("name") == {
-            .Val(raw) -> pkg_scalar(raw)
+            .Val(raw) -> manifest_text.pkg_scalar(raw)
             .None -> key
         }
         current[key] = merged
@@ -375,15 +383,15 @@ pkg_merge_environments: fn(current: ^[String:EnvironmentFact], incoming: [String
     }
 }
 
-pkg_merge_string_fields: fn(current: ^[String:String], incoming: [String:String], path: String, fallback: String, origin: String, provenance: ^[String:[String]]) ComposeError! {
-    loop key in pkg_manifest_sorted(incoming.keys().to_list()) {
+pkg_merge_string_fields: fn(current: ^[String:String], incoming: [String:String], path: String, fallback: String, origin: String, provenance: ^[String:[String]]) package_errors.ComposeError! {
+    loop key in shared4.pkg_manifest_sorted(incoming.keys().to_list()) {
         value: incoming[key]
         field: "{path}.{key}"
         left_origin: pkg_provenance_origin(provenance, field, fallback)
         if current.get(key) == {
             .Val(existing) -> {
                 if existing != value {
-                    return Err(ComposeError.Conflict{field: field.copy(), left_origin: left_origin, right_origin: origin.copy(), left: existing, right: value.copy()})
+                    return Err(package_errors.ComposeError.Conflict{field: field.copy(), left_origin: left_origin, right_origin: origin.copy(), left: existing, right: value.copy()})
                 }
             }
             .None -> current[key] = value.copy()
@@ -392,26 +400,26 @@ pkg_merge_string_fields: fn(current: ^[String:String], incoming: [String:String]
     }
 }
 
-pkg_record_service_provenance: fn(provenance: ^[String:[String]], path: String, origin: String, service: ServiceFact) {
+pkg_record_service_provenance: fn(provenance: ^[String:[String]], path: String, origin: String, service: shared4.ServiceFact) {
     pkg_record_provenance(^provenance, path, origin)
-    loop field in pkg_manifest_sorted(service.fields.keys().to_list()) {
+    loop field in shared4.pkg_manifest_sorted(service.fields.keys().to_list()) {
         pkg_record_provenance(^provenance, "{path}.{field}", origin)
     }
 }
 
-pkg_record_output_provenance: fn(provenance: ^[String:[String]], path: String, origin: String, output: OutputFact) {
+pkg_record_output_provenance: fn(provenance: ^[String:[String]], path: String, origin: String, output: shared4.OutputFact) {
     pkg_record_provenance(^provenance, path, origin)
     pkg_record_provenance(^provenance, "{path}.kind", origin)
     pkg_record_provenance(^provenance, "{path}.name", origin)
-    loop field in pkg_manifest_sorted(output.fields.keys().to_list()) {
+    loop field in shared4.pkg_manifest_sorted(output.fields.keys().to_list()) {
         pkg_record_provenance(^provenance, "{path}.{field}", origin)
     }
     pkg_record_payload_provenance(^provenance, path, origin, output.payload)
 }
 
-pkg_record_payload_provenance: fn(provenance: ^[String:[String]], path: String, origin: String, payload: OutputPayload) {
+pkg_record_payload_provenance: fn(provenance: ^[String:[String]], path: String, origin: String, payload: shared4.OutputPayload) {
     if payload == .Object(fields) {
-        loop field in pkg_manifest_sorted(fields.keys().to_list()) {
+        loop field in shared4.pkg_manifest_sorted(fields.keys().to_list()) {
             nested: "{path}.{field}"
             pkg_record_provenance(^provenance, nested, origin)
             pkg_record_payload_provenance(^provenance, nested, origin, fields[field])
@@ -419,15 +427,15 @@ pkg_record_payload_provenance: fn(provenance: ^[String:[String]], path: String, 
     }
 }
 
-pkg_record_environment_provenance: fn(provenance: ^[String:[String]], path: String, origin: String, environment: EnvironmentFact) {
+pkg_record_environment_provenance: fn(provenance: ^[String:[String]], path: String, origin: String, environment: shared4.EnvironmentFact) {
     pkg_record_provenance(^provenance, path, origin)
-    loop field in pkg_manifest_sorted(environment.fields.keys().to_list()) {
+    loop field in shared4.pkg_manifest_sorted(environment.fields.keys().to_list()) {
         pkg_record_provenance(^provenance, "{path}.{field}", origin)
     }
-    loop name in pkg_manifest_sorted(environment.services.keys().to_list()) {
+    loop name in shared4.pkg_manifest_sorted(environment.services.keys().to_list()) {
         pkg_record_service_provenance(^provenance, "{path}.services.{name}", origin, environment.services[name])
     }
-    loop name in pkg_manifest_sorted(environment.secrets.keys().to_list()) {
+    loop name in shared4.pkg_manifest_sorted(environment.secrets.keys().to_list()) {
         pkg_record_provenance(^provenance, "{path}.secrets.{name}", origin)
     }
 }
@@ -447,3 +455,5 @@ pkg_provenance_origin: fn(provenance: [String:[String]], field: String, fallback
     if origins.len() == 0 { return fallback.copy() }
     origins[origins.len() - 1].copy()
 }
+
+shared4: module {}

@@ -1,6 +1,10 @@
 // Comptime's JSON projection uses the same Unsupported carrier as Core codecs.
 // This is not the lossless value transport used by child/parent evaluators.
 use comptime_encoding: core.encoding
+use {
+    comptime: "Comptime.jet"
+    json
+}
 
 ast_comptime_json_unsupported: fn(reason: String) -> comptime_encoding.EncodingError {
     comptime_encoding.EncodingError{
@@ -15,24 +19,24 @@ ast_comptime_json_unsupported: fn(reason: String) -> comptime_encoding.EncodingE
     }
 }
 
-ast_comptime_float_json: fn(number: CtFloat) -> String comptime_encoding.EncodingError! {
+ast_comptime_float_json: fn(number: comptime.CtFloat) -> String comptime_encoding.EncodingError! {
     finite: if number == {
         .F32(value) -> value.is_finite()
         .F64(value) -> value.is_finite()
     }
     if !finite { return Err(ast_comptime_json_unsupported("JSON cannot encode a non-finite Float")) }
-    rendered: ast_comptime_float_text(number)
+    rendered: comptime.ast_comptime_float_text(number)
     Ok(if rendered.contains(".") || rendered.contains("e") || rendered.contains("E") { rendered } else { "{rendered}.0" })
 }
 
-ast_comptime_value_json: fn(value: CtValue) -> String comptime_encoding.EncodingError! {
+ast_comptime_value_json: fn(value: common.CtValue) -> String comptime_encoding.EncodingError! {
     rendered: if value == {
         .Int(number) -> "{number}"
         .Float(number) -> ast_comptime_float_json(number) !! return Err(err)
         .Bool(flag) -> if flag { "true" } else { "false" }
-        .Char(character) -> foundation_json_quote("{character}")
-        .Str(text) -> foundation_json_quote(text)
-        .BigInt(decimal) -> foundation_json_quote(decimal)
+        .Char(character) -> json.quote2("{character}")
+        .Str(text) -> json.quote2(text)
+        .BigInt(decimal) -> json.quote2(decimal)
         .Bytes(bytes) -> {
             parts: [loop byte in bytes { "{byte}" }]
             "[{parts.join(",")}]"
@@ -55,21 +59,21 @@ ast_comptime_value_json: fn(value: CtValue) -> String comptime_encoding.Encoding
                     }
                 }
                 encoded: ast_comptime_value_json(entry.value) !! return Err(err)
-                parts.push("{foundation_json_quote(key)}:{encoded}")
+                parts.push("{json.quote2(key)}:{encoded}")
             }
             "{{{parts.join(",")}}}"
         }
         .Struct(_, fields) -> {
             ^parts: [String]{}
             loop field in fields {
-                if ast_comptime_memo_storage_name(field.name) { skip }
+                if comptime.ast_comptime_memo_storage_name(field.name) { skip }
                 encoded: ast_comptime_value_json(field.value) !! return Err(err)
-                parts.push("{foundation_json_quote(field.name)}:{encoded}")
+                parts.push("{json.quote2(field.name)}:{encoded}")
             }
             "{{{parts.join(",")}}}"
         }
         .Enum(_, variant, args) -> {
-            if args.len() == 0 { return Ok(foundation_json_quote(variant)) }
+            if args.len() == 0 { return Ok(json.quote2(variant)) }
             ^labeled: true
             loop argument in args {
                 if argument.label == None { labeled = false }
@@ -79,12 +83,12 @@ ast_comptime_value_json: fn(value: CtValue) -> String comptime_encoding.Encoding
                 encoded: ast_comptime_value_json(argument.value) !! return Err(err)
                 if {
                     labeled && argument.label == .Val(label) -> {
-                        parts.push("{foundation_json_quote(label)}:{encoded}")
+                        parts.push("{json.quote2(label)}:{encoded}")
                     }
                     else -> parts.push(encoded)
                 }
             }
-            key: foundation_json_quote(variant)
+            key: json.quote2(variant)
             if labeled { "{{{key}:{{{parts.join(",")}}}}}" } else { "{{{key}:[{parts.join(",")}]}}" }
         }
         .Present(inner) -> ast_comptime_value_json(inner) !! return Err(err)
@@ -99,3 +103,5 @@ ast_comptime_value_json: fn(value: CtValue) -> String comptime_encoding.Encoding
     }
     Ok(rendered)
 }
+
+common: module {}

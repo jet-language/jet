@@ -18,6 +18,18 @@ kit_steps_env_token_end: fn(argument: String, start: Int) -> Int? {
     None
 }
 
+kit_steps_env_fallback: fn(body: String, env: common.Env2, scratch: String, overlay: [common.EnvVar]) -> String {
+    choices: body.split("|").to_list()
+    loop (index, choice) in choices {
+        if index > 0 && !choice.starts_with("env:") { return choice.copy() }
+        name: if index == 0 { choice } else { common.kit_steps_byte_slice(choice, 4, choice.count_bytes()) }
+        value: common.kit_steps_env_value(name, env, scratch, overlay) ?? ""
+        if value != "" { return value }
+    }
+    ""
+}
+
+common: module {
 kit_steps_env_name: fn(name: String) -> Bool {
     if name == "" { return false }
     loop (index, byte) in name.bytes() {
@@ -47,7 +59,7 @@ kit_steps_argv_env_valid: fn(argument: String) -> Bool {
     }
 }
 
-kit_steps_env_value: fn(name: String, env: KitEnv, scratch: String, overlay: [KitEnvVar]) -> String? {
+kit_steps_env_value: fn(name: String, env: Env2, scratch: String, overlay: [EnvVar]) -> String? {
     ^value: kit_exec_base_value(name, env, scratch)
     loop variable in overlay {
         if variable.name == name { value = variable.value.copy() }
@@ -55,18 +67,7 @@ kit_steps_env_value: fn(name: String, env: KitEnv, scratch: String, overlay: [Ki
     value
 }
 
-kit_steps_env_fallback: fn(body: String, env: KitEnv, scratch: String, overlay: [KitEnvVar]) -> String {
-    choices: body.split("|").to_list()
-    loop (index, choice) in choices {
-        if index > 0 && !choice.starts_with("env:") { return choice.copy() }
-        name: if index == 0 { choice } else { kit_steps_byte_slice(choice, 4, choice.count_bytes()) }
-        value: kit_steps_env_value(name, env, scratch, overlay) ?? ""
-        if value != "" { return value }
-    }
-    ""
-}
-
-kit_steps_argv_env: fn(argument: String, env: KitEnv, scratch: String, overlay: [KitEnvVar]) -> String {
+kit_steps_argv_env: fn(argument: String, env: Env2, scratch: String, overlay: [EnvVar]) -> String {
     ^rest: argument
     ^result: ""
     loop {
@@ -101,8 +102,9 @@ kit_steps_whitespace_words: fn(text: String) -> [String] {
     words
 }
 
-kit_steps_env_words: fn(argument: String, env: KitEnv, scratch: String, overlay: [KitEnvVar]) -> [String]? {
+kit_steps_env_words: fn(argument: String, env: Env2, scratch: String, overlay: [EnvVar]) -> [String]? {
     if !argument.starts_with("{{env-words:") || !argument.ends_with("}}") { return None }
     value: kit_steps_env_fallback(kit_steps_byte_slice(argument, 11, argument.count_bytes() - 1), env, scratch, overlay)
     Val(kit_steps_whitespace_words(value))
+}
 }

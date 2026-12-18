@@ -4,56 +4,45 @@
 // Every refusal reachable from a flag list has a row with a card, and help,
 // man and completions name no unported command, action or flag scope.
 use {
-    jet_cli.[
-        JET_CLI_LOCK_UNPORTED_SECTIONS,
-        JET_CLI_RUN_PORTED_FLAGS,
-        jet_cli_build_machine_refusal,
-        jet_cli_completions_fish,
-        jet_cli_flag_takes,
-        jet_cli_form_row,
-        jet_cli_man_page,
-        jet_cli_not_built_page,
-        jet_cli_plan,
-        jet_cli_run_control,
-        jet_cli_usage_page,
-    ]
-    jet_foundation.[
-        JET_CLI_COMMANDS,
-        JET_CLI_FLAGS,
-        JET_CLI_FORMS,
-        JET_TEST_SETTINGS,
-        build_option_flag_row,
-        test_setting_flag,
-    ]
+    inspect_provenance: jet_cli.inspect_provenance
+    cli_commands: jet_foundation.cli_commands
     model_sys: core.sys
     model_files: core.files
     model_process: core.process
 }
+use {
+    build_options: jet_foundation.build_options
+    front: jet_cli.front
+    registry: jet_cli.registry
+    self_docs: jet_cli.self_docs
+    shared4: jet_foundation.shared4
+    shared5: jet_cli.shared5
+}
 
 // The problem with refused `form` as the model decides it, if there is one:
 // an unported form needs a row with a card.
-command_model_unported_problem: fn(form: String) -> String? {
-    row: jet_cli_form_row(form) ?? return Val("`{form}` is refused but no command-model row decides it")
+unported_problem: fn(form: String) -> String? {
+    row: registry.form_row(form) ?? return Val("`{form}` is refused but no command-model row decides it")
     if row.ported { return Val("`{form}` is refused but its row `{row.form}` says ported") }
     if row.card <= 0 { return Val("`{form}` has no owning card in row `{row.form}`") }
     None
 }
 
 // The problem with `form` appearing in help, man or completions, if there is one.
-command_model_shown_problem: fn(form: String, place: String) -> String? {
-    row: jet_cli_form_row(form) ?? return None
+shown_problem: fn(form: String, place: String) -> String? {
+    row: registry.form_row(form) ?? return None
     if row.ported { return None }
     Val("{place} shows unported `{form}` (row `{row.form}`, card #{row.card})")
 }
 
 // n11: run each row's invocation; `<file>` is a scratch program.
-command_model_run_rows: fn() -> [String] {
+run_rows: fn() -> [String] {
     ^problems: [String]{}
     root: "{model_sys.temp_dir()}/jet-command-model-{model_process.current_pid()}"
     model_files.create_dir_all(root) !! panic("command-model scratch root")
     program: "{root}/main.jet"
     model_files.write(program, "run: fn() {{\n}}\n") !! panic("command-model scratch program")
-    loop row in JET_CLI_FORMS {
+    loop row in cli_commands.JET_CLI_FORMS {
         if row.argv.len() == 0 { skip }
         ^argv: [String]{}
         loop word in row.argv {
@@ -63,7 +52,7 @@ command_model_run_rows: fn() -> [String] {
         shown: argv.join(" ")
         ^refused: false
         ^stderr: ""
-        if jet_cli_plan(argv) == {
+        if front.plan7(argv) == {
             .Done(output) -> {
                 refused = output.stderr.contains("is not built yet")
                 stderr = output.stderr.copy()
@@ -71,7 +60,7 @@ command_model_run_rows: fn() -> [String] {
             // A build for a declared machine is checked for it first;
             // its image is refused once that check is clean.
             .Build(_, _, _, options, _, _, _, _, _, _, _) -> {
-                if jet_cli_build_machine_refusal(options, false) == .Val(output) {
+                if shared5.build_machine_refusal(options, false) == .Val(output) {
                     refused = output.stderr.contains("is not built yet")
                     stderr = output.stderr.copy()
                 }
@@ -96,40 +85,40 @@ command_model_run_rows: fn() -> [String] {
 }
 
 // n12: every row and every refusal a flag or setting list reaches has a card.
-command_model_listed_refusals: fn() -> [String] {
+listed_refusals: fn() -> [String] {
     ^problems: [String]{}
-    loop row in JET_CLI_FORMS {
+    loop row in cli_commands.JET_CLI_FORMS {
         if !row.ported && row.card <= 0 { problems.push("unported `{row.form}` names no card") }
     }
-    loop setting in JET_TEST_SETTINGS {
+    loop setting in shared4.JET_TEST_SETTINGS {
         if setting.ported { skip }
-        if command_model_unported_problem("test {test_setting_flag(setting.name)}") == .Val(problem) {
+        if unported_problem("test {shared4.test_setting_flag(setting.name)}") == .Val(problem) {
             problems.push(problem)
         }
     }
-    loop spec in JET_CLI_FLAGS {
-        if JET_CLI_RUN_PORTED_FLAGS.contains(spec.long) { skip }
+    loop spec in shared4.JET_CLI_FLAGS {
+        if front.RUN_PORTED_FLAGS.contains(spec.long) { skip }
         // A build option is ported on every command that takes it, and so is
         // each of its level flags (`-O2`).
-        if build_option_flag_row(spec.long) != None { skip }
+        if build_options.build_option_flag_row(spec.long) != None { skip }
         ^commands: [String]{}
-        if jet_cli_flag_takes(spec, "run") { commands.push("run") }
+        if shared5.flag_takes(spec, "run") { commands.push("run") }
         // `jet dev` watches by itself: `--watch` (`=on`/`=off`) is its own switch.
-        if jet_cli_flag_takes(spec, "dev") && spec.long != "--watch" { commands.push("dev") }
+        if shared5.flag_takes(spec, "dev") && spec.long != "--watch" { commands.push("dev") }
         loop command in commands {
             // A compiler control the front door admits on this command is
             // ported there (jet_cli_run_control).
-            if jet_cli_run_control(spec.long, command) { skip }
+            if shared5.run_control(spec.long, command) { skip }
             // A form its row ports is checked by running it (n11), as the
             // Canvas listener flags on `jet dev` are.
-            if jet_cli_form_row("{command} {spec.long}") == .Val(row) && row.ported { skip }
-            if command_model_unported_problem("{command} {spec.long}") == .Val(problem) {
+            if registry.form_row("{command} {spec.long}") == .Val(row) && row.ported { skip }
+            if unported_problem("{command} {spec.long}") == .Val(problem) {
                 problems.push(problem)
             }
         }
     }
-    loop section in JET_CLI_LOCK_UNPORTED_SECTIONS {
-        if command_model_unported_problem("inspect provenance <lock with a `{section}` record>") == .Val(problem) {
+    loop section in inspect_provenance.LOCK_UNPORTED_SECTIONS {
+        if unported_problem("inspect provenance <lock with a `{section}` record>") == .Val(problem) {
             problems.push(problem)
         }
     }
@@ -138,8 +127,8 @@ command_model_listed_refusals: fn() -> [String] {
 
 // The command form a help or completion name spells: `registry publish` when
 // `publish` is an action of the `registry` group, else the command alone.
-command_model_named_form: fn(first: String, second: String) -> String {
-    loop command in JET_CLI_COMMANDS {
+named_form: fn(first: String, second: String) -> String {
+    loop command in cli_commands.JET_CLI_COMMANDS {
         if command.name != first { skip }
         loop action in command.actions {
             if action.name == second { return "{first} {second}" }
@@ -149,7 +138,7 @@ command_model_named_form: fn(first: String, second: String) -> String {
 }
 
 // The `--flag` names a usage line spells.
-command_model_flags_in: fn(text: String) -> [String] {
+flags_in: fn(text: String) -> [String] {
     ^flags: [String]{}
     spaced: text.replace("[", " ").replace("]", " ").replace("|", " ").replace("=", " ").replace("(", " ").replace(")", " ").replace(",", " ")
     loop word in spaced.split(" ").to_list() {
@@ -159,7 +148,7 @@ command_model_flags_in: fn(text: String) -> [String] {
 }
 
 // The scope forms of each `With <forms>: ` clause of a flag's help.
-command_model_scope_forms: fn(help: String) -> [String] {
+scope_forms: fn(help: String) -> [String] {
     ^forms: [String]{}
     loop clause in help.split("; ").to_list() {
         if !clause.starts_with("With ") && !clause.starts_with("with ") { skip }
@@ -172,19 +161,19 @@ command_model_scope_forms: fn(help: String) -> [String] {
 }
 
 // The command form one line of the usage page or the man page names.
-command_model_line_form: fn(text: String) -> String {
+line_form: fn(text: String) -> String {
     words: text.split(" ").to_list()
     second: if words.len() > 1 { words[1].copy() } else { "" }
-    command_model_named_form(words[0], second)
+    named_form(words[0], second)
 }
 
 // n10: the usage page, man and fish completions show only ported forms.
-command_model_shown_forms: fn() -> [String] {
+shown_forms: fn() -> [String] {
     ^problems: [String]{}
     // A row too wide for the help width goes on in lines indented past its
     // first; fold them back so each row reads whole.
     ^rows: [String]{}
-    loop line in jet_cli_usage_page("frequency", "a0.0.43-dev+29517f5447").split("\n").to_list() {
+    loop line in shared5.usage_page("frequency", "a0.0.43-dev+29517f5447").split("\n").to_list() {
         if line.starts_with("   ") && rows.len() > 0 {
             last: rows.len() - 1
             rows[last] = "{rows[last]} {line.trim()}"
@@ -194,15 +183,15 @@ command_model_shown_forms: fn() -> [String] {
     }
     loop line in rows {
         if !line.starts_with("  jet ") { skip }
-        form: command_model_line_form(line.slice(6..<line.len()))
-        if command_model_shown_problem(form, "help") == .Val(problem) { problems.push(problem) }
-        loop flag in command_model_flags_in(line) {
-            if command_model_shown_problem("{form} {flag}", "help usage `{line}`") == .Val(problem) {
+        form: line_form(line.slice(6..<line.len()))
+        if shown_problem(form, "help") == .Val(problem) { problems.push(problem) }
+        loop flag in flags_in(line) {
+            if shown_problem("{form} {flag}", "help usage `{line}`") == .Val(problem) {
                 problems.push(problem)
             }
         }
     }
-    man_lines: jet_cli_man_page().split("\n").to_list()
+    man_lines: shared5.man_page().split("\n").to_list()
     ^in_flags: false
     loop index in 0..<man_lines.len() {
         line: man_lines[index]
@@ -210,26 +199,26 @@ command_model_shown_forms: fn() -> [String] {
         if !line.starts_with(".B ") { skip }
         name: line.slice(3..<line.len())
         if !in_flags {
-            if command_model_shown_problem(command_model_line_form(name), "man") == .Val(problem) {
+            if shown_problem(line_form(name), "man") == .Val(problem) {
                 problems.push(problem)
             }
             skip
         }
         help: if index + 1 < man_lines.len() { man_lines[index + 1].copy() } else { "" }
-        loop scope in command_model_scope_forms(help) {
-            if command_model_shown_problem("{scope} {name}", "man flag help") == .Val(problem) {
+        loop scope in scope_forms(help) {
+            if shown_problem("{scope} {name}", "man flag help") == .Val(problem) {
                 problems.push(problem)
             }
         }
     }
     marker: "__fish_seen_subcommand_from "
-    loop line in jet_cli_completions_fish().split("\n").to_list() {
+    loop line in self_docs.completions_fish().split("\n").to_list() {
         at: line.find(" -a ") ?? skip
         if line.contains(" -l ") || line.contains("--json jobs") { skip }
         name: line.slice(at + 4..<line.len()).split(" ").to_list()[0].copy()
         group: if line.find(marker) == .Val(group_at) { line.slice(group_at + marker.len()..<line.len()).split("'").to_list()[0].copy() } else { "" }
         form: if group == "" { name } else { "{group} {name}" }
-        if command_model_shown_problem(form, "fish completion") == .Val(problem) {
+        if shown_problem(form, "fish completion") == .Val(problem) {
             problems.push(problem)
         }
     }
@@ -239,7 +228,7 @@ command_model_shown_forms: fn() -> [String] {
 // The forms the not-built page `page` lists, each as its row spells it: a
 // line is `  jet <form>`, padded, then ` #<card>`; a shape row's form
 // follows `jet <command> `.
-command_model_not_built_forms: fn(page: String) -> [String] {
+not_built_forms: fn(page: String) -> [String] {
     ^forms: [String]{}
     loop line in page.split("\n").to_list() {
         parts: line.split(" #").to_list()
@@ -254,10 +243,10 @@ command_model_not_built_forms: fn(page: String) -> [String] {
 }
 
 // n13: `jet help --all` lists every unported row and no ported one.
-command_model_not_built_page: fn() -> [String] {
+not_built_page: fn() -> [String] {
     ^problems: [String]{}
-    listed: command_model_not_built_forms(jet_cli_not_built_page())
-    loop row in JET_CLI_FORMS {
+    listed: not_built_forms(shared5.not_built_page())
+    loop row in cli_commands.JET_CLI_FORMS {
         if row.ported {
             if listed.contains(row.form) {
                 problems.push("`jet help --all` lists ported `{row.form}` as not built")
@@ -274,10 +263,10 @@ command_model_not_built_page: fn() -> [String] {
 #Test("command model: rows refuse with their card, help shows only ported forms") {
     ^problems: [String]{}
     // copy: each list keeps its rows.
-    loop problem in command_model_run_rows() { problems.push(problem.copy()) }
-    loop problem in command_model_listed_refusals() { problems.push(problem.copy()) }
-    loop problem in command_model_shown_forms() { problems.push(problem.copy()) }
-    loop problem in command_model_not_built_page() { problems.push(problem.copy()) }
+    loop problem in run_rows() { problems.push(problem.copy()) }
+    loop problem in listed_refusals() { problems.push(problem.copy()) }
+    loop problem in shown_forms() { problems.push(problem.copy()) }
+    loop problem in not_built_page() { problems.push(problem.copy()) }
     report: problems.join("\n")
     if problems.len() > 0 { panic("{problems.len()} command-model problems:\n{report}") }
 }

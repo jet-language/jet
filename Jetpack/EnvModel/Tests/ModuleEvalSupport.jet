@@ -1,18 +1,18 @@
 // Shared helpers for the ModuleEval claims (no #Test claims here).
 use {
-    jetpack_foundation.[PACKAGE_FILE]
-    jet_pkg_model.[EntryContribution, FactValue]
-    jet_env_model.[
-        EnvModelEvalError,
-        EnvPlan,
-        EnvironmentIntegration,
-        EvaluatedModule,
-        IntegrationKind,
-        PackageProfilePlan,
-    ]
-    jet_foundation.[Diagnostic, diagnostic_display_name, diagnostic_render_all]
+    syntax_registry: jetpack_foundation.syntax_registry
+    merge: jet_pkg_model.merge
+    diagnostics: jet_env_model.diagnostics
+    foundation: jet_foundation.common
     files: core.files
     sys: core.sys
+}
+use {
+    env_model: jet_env_model.shared
+    fact_law: jet_pkg_model.fact_law
+    package_profiles: jet_env_model.package_profiles
+    plans: jet_env_model.plans
+    render: jet_foundation.render
 }
 
 // The evaluation base for sources that read no files.
@@ -35,48 +35,48 @@ envmodel_test_fresh_dir: fn(slug: String) -[FS]> String {
 // package an `.Oci` image's `from: packages.app` cross-checks against (E1267).
 envmodel_test_oci_base_dir: fn(slug: String) -[FS]> String {
     dir: files.tmpdir("jet-oci-modeval-{slug}-") !! panic("create a fresh temp dir")
-    files.write(files.join(dir, PACKAGE_FILE), "name: \"t\"\nversion: \"0.1.0\"\npackages: {{ app: executable }}\n") !! panic("write the package manifest")
+    files.write(files.join(dir, syntax_registry.PACKAGE_FILE), "name: \"t\"\nversion: \"0.1.0\"\npackages: {{ app: executable }}\n") !! panic("write the package manifest")
     dir
 }
 
 // The first writer's value of one setting in a module's entry contribution.
-envmodel_test_setting_value: fn(entry: EntryContribution, key: String) -> FactValue? {
+envmodel_test_setting_value: fn(entry: merge.EntryContribution, key: String) -> fact_law.FactValue? {
     writers: entry.settings.get(key) ?? return None
     if writers.len() == 0 { return None }
     Val(writers[0].value.copy())
 }
 
 // The one lowered integration of `kind` in a plan.
-envmodel_test_integration: fn(plan: EnvPlan, kind: IntegrationKind) -> EnvironmentIntegration {
+envmodel_test_integration: fn(plan: plans.EnvPlan, kind: env_model.IntegrationKind) -> env_model.EnvironmentIntegration {
     loop integration in plan.integrations {
         if integration.kind == kind { return integration.copy() }
     }
     panic("the plan has no {kind.as_str()} integration")
 }
 
-envmodel_test_env_error: fn(result: EnvPlan EnvModelEvalError!) -> Diagnostic {
+envmodel_test_env_error: fn(result: plans.EnvPlan diagnostics.EvalError!) -> foundation.Diagnostic {
     if result == {
         .Ok(_) -> panic("expected the environment to be rejected")
         .Err(error) -> error.diagnostic
     }
 }
 
-envmodel_test_source_error: fn(result: [EvaluatedModule] EnvModelEvalError!) -> Diagnostic {
+envmodel_test_source_error: fn(result: [env_model.EvaluatedModule] diagnostics.EvalError!) -> foundation.Diagnostic {
     if result == {
         .Ok(_) -> panic("expected the source to be rejected")
         .Err(error) -> error.diagnostic
     }
 }
 
-envmodel_test_profile_error: fn(result: PackageProfilePlan EnvModelEvalError!) -> Diagnostic {
+envmodel_test_profile_error: fn(result: package_profiles.PackageProfilePlan diagnostics.EvalError!) -> foundation.Diagnostic {
     if result == {
         .Ok(_) -> panic("expected the package generation to be rejected")
         .Err(error) -> error.diagnostic
     }
 }
 
-envmodel_test_render: fn(file: String, src: String, diagnostic: Diagnostic) -> String {
-    diagnostic_render_all(file, src, [Diagnostic]{diagnostic}, false)
+envmodel_test_render: fn(file: String, src: String, diagnostic: foundation.Diagnostic) -> String {
+    render.diagnostic_render_all(file, src, [foundation.Diagnostic]{diagnostic}, false)
 }
 
 // `rendered` with the fresh directory `dir` (envmodel_test_fresh_dir(slug))
@@ -89,7 +89,7 @@ envmodel_test_redact_dir: fn(rendered: String, dir: String, slug: String) -> Str
 // Compare a rendered diagnostic with its pinned snapshot; `UPDATE_EXPECT`
 // rewrites the snapshot first.
 envmodel_test_check_snapshot: fn(code: String, rendered: String) -[FS, Env]> {
-    assert(rendered.starts_with("Error: {diagnostic_display_name(code)}:"))
+    assert(rendered.starts_with("Error: {foundation.diagnostic_display_name(code)}:"))
     assert(rendered.contains("\n Why: "))
     assert(rendered.contains("\n Fix: "))
     path: files.join(envmodel_test_repo_root(), "Tests/Fixtures/ModuleEvalDiagnostics/{code}.stderr")

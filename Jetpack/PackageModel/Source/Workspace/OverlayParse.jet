@@ -4,37 +4,37 @@
 // `policy: { deny, grants }` record) is read here into `OverlayPolicy` and
 // stripped before the ordinary module evaluator runs, so policy facts never
 // enter module evaluation.
-use jetpack_foundation.[
-    BuildEffect,
-    EFFECTS_FIELD_ALLOW,
-    EFFECTS_FIELD_DENY,
-    MANIFEST_BLOCK_GRANTS,
-    MANIFEST_BLOCK_POLICY,
-    WORKSPACE_OVERLAY,
-]
+use build_effect: jetpack_foundation.build_effect
+use {
+    byte_text
+    overlay_policy
+    overlay_policy.[PackageOverride]
+    overlay_scan
+    syntax_registry: jetpack_foundation.syntax_registry
+}
 
-pkg_parse_workspace_policy: fn(src: String) -> OverlayPolicy OverlayError! {
-    body: pkg_overlay_workspace_body(src) ?? return Ok(OverlayPolicy.empty())
-    ^policy: OverlayPolicy.empty()
+pkg_parse_workspace_policy: fn(src: String) -> overlay_policy.OverlayPolicy overlay_policy.OverlayError! {
+    body: overlay_scan.pkg_overlay_workspace_body(src) ?? return Ok(overlay_policy.OverlayPolicy.empty())
+    ^policy: overlay_policy.OverlayPolicy.empty()
     policy.allow_unfree = pkg_overlay_parse_allow_unfree(body)!
     pkg_overlay_reject_unsupported_policy_fields(body)!
     policy.build_deny = pkg_overlay_parse_build_deny(body)!
     policy.build_grants = pkg_overlay_parse_build_grants(body)!
     raw: body.bytes()
-    keyword_len: WORKSPACE_OVERLAY.bytes().len()
+    keyword_len: syntax_registry.WORKSPACE_OVERLAY.bytes().len()
     ^position: 0
     loop position < raw.len() {
-        at: pkg_overlay_find_word(raw, WORKSPACE_OVERLAY, position) ?? break
-        name_at: pkg_bytes_skip_space(raw, at + keyword_len)
-        ident: pkg_overlay_read_ident(raw, name_at) ?? return Err(OverlayError.Malformed("`overlay` needs a name in `workspace.jet`"))
-        open: pkg_bytes_skip_space(raw, ident.end)
-        if pkg_bytes_code(raw, open) != OVERLAY_OPEN_BRACE {
-            return Err(OverlayError.Malformed("`overlay {ident.ident}` needs a `{{ … }}` body"))
+        at: overlay_scan.pkg_overlay_find_word(raw, syntax_registry.WORKSPACE_OVERLAY, position) ?? break
+        name_at: byte_text.pkg_bytes_skip_space(raw, at + keyword_len)
+        ident: overlay_scan.pkg_overlay_read_ident(raw, name_at) ?? return Err(overlay_policy.OverlayError.Malformed("`overlay` needs a name in `workspace.jet`"))
+        open: byte_text.pkg_bytes_skip_space(raw, ident.end)
+        if byte_text.pkg_bytes_code(raw, open) != overlay_scan.OVERLAY_OPEN_BRACE {
+            return Err(overlay_policy.OverlayError.Malformed("`overlay {ident.ident}` needs a `{{ … }}` body"))
         }
-        block: pkg_overlay_balanced(raw, open + 1)
+        block: overlay_scan.pkg_overlay_balanced(raw, open + 1)
         parsed: pkg_overlay_parse_set(ident.ident, block.body)!
         if policy.overlay(parsed.name) != None {
-            return Err(OverlayError.Malformed("overlay `{parsed.name}` is declared more than once"))
+            return Err(overlay_policy.OverlayError.Malformed("overlay `{parsed.name}` is declared more than once"))
         }
         policy.overlays.push(parsed)
         position = open + 1 + block.consumed
@@ -43,7 +43,7 @@ pkg_parse_workspace_policy: fn(src: String) -> OverlayPolicy OverlayError! {
     loop overlay in policy.overlays {
         loop candidate in overlay.packages { packages.push(candidate.package.copy()) }
     }
-    loop package in pkg_overlay_sorted_unique(packages) {
+    loop package in overlay_policy.pkg_overlay_sorted_unique(packages) {
         if policy.resolve_package_override_checked(package) == {
             .Err(error) -> return Err(error)
             .Ok(_) -> {}
@@ -52,16 +52,16 @@ pkg_parse_workspace_policy: fn(src: String) -> OverlayPolicy OverlayError! {
     Ok(policy)
 }
 
-pkg_overlay_parse_set: fn(name: String, body: String) -> OverlaySet OverlayError! {
-    ^overlay: OverlaySet{name: name.copy(), provider: None, packages: [PackageOverride]{}}
+pkg_overlay_parse_set: fn(name: String, body: String) -> overlay_policy.OverlaySet overlay_policy.OverlayError! {
+    ^overlay: overlay_policy.OverlaySet{name: name.copy(), provider: None, packages: [PackageOverride]{}}
     ^saw_overrides: false
     ^keyed: [PackageOverride]{}
-    loop statement in pkg_overlay_top_level_statements(body) {
-        line: pkg_overlay_trim_end_all(statement.trim(), ";").trim()
+    loop statement in overlay_scan.pkg_overlay_top_level_statements(body) {
+        line: overlay_scan.pkg_overlay_trim_end_all(statement.trim(), ";").trim()
         if line == "" { skip }
         if line.starts_with("provider:") {
             if overlay.provider != None {
-                return Err(OverlayError.Malformed("overlay declares `provider` more than once"))
+                return Err(overlay_policy.OverlayError.Malformed("overlay declares `provider` more than once"))
             }
             overlay.provider = Val(pkg_overlay_parse_provider(line.removeprefix("provider:").trim())!)
             skip
@@ -73,21 +73,21 @@ pkg_overlay_parse_set: fn(name: String, body: String) -> OverlaySet OverlayError
             }
             .None -> {}
         }
-        field: pkg_overlay_split_colon(line) ?? return Err(OverlayError.Malformed("unknown overlay declaration `{line}`"))
+        field: overlay_scan.pkg_overlay_split_colon(line) ?? return Err(overlay_policy.OverlayError.Malformed("unknown overlay declaration `{line}`"))
         if field.before.trim() != "overrides" {
-            return Err(OverlayError.Malformed("unknown overlay field `{field.before.trim()}`"))
+            return Err(overlay_policy.OverlayError.Malformed("unknown overlay field `{field.before.trim()}`"))
         }
         if saw_overrides {
-            return Err(OverlayError.Malformed("overlay declares `overrides` more than once"))
+            return Err(overlay_policy.OverlayError.Malformed("overlay declares `overrides` more than once"))
         }
         saw_overrides = true
         record: field.after.trim()
         if !record.starts_with("{{") {
-            return Err(OverlayError.Malformed("`overrides` must be a record"))
+            return Err(overlay_policy.OverlayError.Malformed("`overrides` must be a record"))
         }
         opened: record.removeprefix("{{")
         if !opened.ends_with("}}") {
-            return Err(OverlayError.Malformed("`overrides` record is not closed"))
+            return Err(overlay_policy.OverlayError.Malformed("`overrides` record is not closed"))
         }
         loop package in pkg_overlay_parse_keyed_overrides(opened.removesuffix("}}"))! {
             keyed.push(package)
@@ -105,43 +105,43 @@ pkg_overlay_parse_set: fn(name: String, body: String) -> OverlaySet OverlayError
 // Jet's normal evaluator runs, so accepting the record here keeps policy
 // facts out of module evaluation while giving every consumer one typed
 // `PackageOverride` value.
-pkg_overlay_parse_keyed_overrides: fn(body: String) -> [PackageOverride] OverlayError! {
+pkg_overlay_parse_keyed_overrides: fn(body: String) -> [PackageOverride] overlay_policy.OverlayError! {
     ^packages: [PackageOverride]{}
     ^names: [String]{}
-    loop piece in pkg_overlay_top_level_commas(body) {
-        entry: pkg_overlay_split_colon(piece.trim()) ?? return Err(OverlayError.Malformed("each `overrides` entry needs `<package>: {{ … }}`"))
-        package: pkg_overlay_unquote(entry.before.trim())
+    loop piece in overlay_scan.pkg_overlay_top_level_commas(body) {
+        entry: overlay_scan.pkg_overlay_split_colon(piece.trim()) ?? return Err(overlay_policy.OverlayError.Malformed("each `overrides` entry needs `<package>: {{ … }}`"))
+        package: overlay_scan.pkg_overlay_unquote(entry.before.trim())
         if package == "" {
-            return Err(OverlayError.Malformed("`overrides` package names cannot be empty"))
+            return Err(overlay_policy.OverlayError.Malformed("`overrides` package names cannot be empty"))
         }
         if names.contains(package) {
-            return Err(OverlayError.Malformed("override `{package}` is declared more than once"))
+            return Err(overlay_policy.OverlayError.Malformed("override `{package}` is declared more than once"))
         }
         names.push(package.copy())
         record: entry.after.trim()
         if !record.starts_with("{{") {
-            return Err(OverlayError.Malformed("override `{package}` must use the standard `{{ … }}` record"))
+            return Err(overlay_policy.OverlayError.Malformed("override `{package}` must use the standard `{{ … }}` record"))
         }
         opened: record.removeprefix("{{")
         if !opened.ends_with("}}") {
-            return Err(OverlayError.Malformed("override `{package}` record is not closed"))
+            return Err(overlay_policy.OverlayError.Malformed("override `{package}` record is not closed"))
         }
         packages.push(pkg_overlay_parse_keyed_record(package, opened.removesuffix("}}"))!)
     }
     Ok(packages)
 }
 
-pkg_overlay_parse_keyed_record: fn(package: String, body: String) -> PackageOverride OverlayError! {
+pkg_overlay_parse_keyed_record: fn(package: String, body: String) -> PackageOverride overlay_policy.OverlayError! {
     ^result: PackageOverride.new(package)
     ^seen: [String:String]{}
-    loop piece in pkg_overlay_top_level_commas(body) {
-        entry: pkg_overlay_split_colon(piece.trim()) ?? return Err(OverlayError.Malformed("each package override field needs `name: value`"))
+    loop piece in overlay_scan.pkg_overlay_top_level_commas(body) {
+        entry: overlay_scan.pkg_overlay_split_colon(piece.trim()) ?? return Err(overlay_policy.OverlayError.Malformed("each package override field needs `name: value`"))
         field: entry.before.trim()
         value: entry.after.trim()
         if seen.get(field) == {
             .Val(previous) -> {
                 if previous != value {
-                    return Err(OverlayError.Malformed("override `{result.package}` has conflicting `{field}` fields"))
+                    return Err(overlay_policy.OverlayError.Malformed("override `{result.package}` has conflicting `{field}` fields"))
                 }
                 skip
             }
@@ -157,16 +157,16 @@ impl PackageOverride {
     // Apply one keyed-record `field: value` package fact with its priority
     // wrapper. The `package(...)` line spelling shares this table except
     // for `flags`, which it writes as a list.
-    apply_field: fn(^self, field: String, value: String) OverlayError! {
+    apply_field: fn(^self, field: String, value: String) overlay_policy.OverlayError! {
         if field == {
             "source" -> {
                 payload: pkg_overlay_priority_payload(value)!
-                self.source = Val(pkg_overlay_unquote(payload.value))
+                self.source = Val(overlay_scan.pkg_overlay_unquote(payload.value))
                 self.record_priority("source", payload.priority)
             }
             "version" -> {
                 payload: pkg_overlay_priority_payload(value)!
-                self.version = Val(pkg_overlay_unquote(payload.value))
+                self.version = Val(overlay_scan.pkg_overlay_unquote(payload.value))
                 self.record_priority("version", payload.priority)
             }
             "flags" -> {
@@ -190,41 +190,41 @@ impl PackageOverride {
                 if payload.priority > self.priority { self.priority = payload.priority }
                 loop fact in self.env { self.field_priorities["env.{fact.key}"] = payload.priority }
             }
-            else -> return Err(OverlayError.Malformed("unknown package override field `{field}`"))
+            else -> return Err(overlay_policy.OverlayError.Malformed("unknown package override field `{field}`"))
         }
     }
 }
 
 // A value with its optional priority wrapper: `Force(v)` is 100,
 // `Default(v)` is -100, `Priority(n: v)` is n, and a bare value is 0.
-pkg_overlay_priority_payload: fn(input: String) -> {value: String, priority: Int} OverlayError! {
-    raw: pkg_overlay_trim_end_all(input.trim(), ",")
-    if pkg_overlay_strip_wrapped(raw, "Force(", ")") == {
+pkg_overlay_priority_payload: fn(input: String) -> {value: String, priority: Int} overlay_policy.OverlayError! {
+    raw: overlay_scan.pkg_overlay_trim_end_all(input.trim(), ",")
+    if overlay_scan.pkg_overlay_strip_wrapped(raw, "Force(", ")") == {
         .Val(inner) -> return Ok({priority: 100, value: inner.trim()})
         .None -> {}
     }
-    if pkg_overlay_strip_wrapped(raw, "Default(", ")") == {
+    if overlay_scan.pkg_overlay_strip_wrapped(raw, "Default(", ")") == {
         .Val(inner) -> return Ok({priority: -100, value: inner.trim()})
         .None -> {}
     }
-    inner: pkg_overlay_strip_wrapped(raw, "Priority(", ")") ?? return Ok({priority: 0, value: raw})
+    inner: overlay_scan.pkg_overlay_strip_wrapped(raw, "Priority(", ")") ?? return Ok({priority: 0, value: raw})
     ^weight: ""
     ^value: ""
-    if pkg_overlay_split_colon(inner) == {
+    if overlay_scan.pkg_overlay_split_colon(inner) == {
         .Val(parts) -> {
             weight = parts.before.trim()
             value = parts.after.trim()
         }
         .None -> {
-            parts: pkg_overlay_top_level_commas(inner)
+            parts: overlay_scan.pkg_overlay_top_level_commas(inner)
             if parts.len() < 2 {
-                return Err(OverlayError.Malformed("Priority(n) override needs n: value"))
+                return Err(overlay_policy.OverlayError.Malformed("Priority(n) override needs n: value"))
             }
             weight = parts[0].trim()
             value = parts[1..<parts.len()].join(",").trim()
         }
     }
-    priority: pkg_overlay_parse_i32(weight) ?? return Err(OverlayError.Malformed("Priority(n) needs an integer weight"))
+    priority: pkg_overlay_parse_i32(weight) ?? return Err(overlay_policy.OverlayError.Malformed("Priority(n) needs an integer weight"))
     Ok({priority: priority, value: value})
 }
 
@@ -248,38 +248,38 @@ pkg_overlay_parse_i32: fn(text: String) -> Int? {
     Val(value)
 }
 
-pkg_overlay_parse_flag_record: fn(input: String) -> [String] OverlayError! {
-    inner: pkg_overlay_strip_wrapped(input.trim(), "{{", "}}") ?? return Err(OverlayError.Malformed("`flags` must be a record like `{{ feature: true }}`"))
+pkg_overlay_parse_flag_record: fn(input: String) -> [String] overlay_policy.OverlayError! {
+    inner: overlay_scan.pkg_overlay_strip_wrapped(input.trim(), "{{", "}}") ?? return Err(overlay_policy.OverlayError.Malformed("`flags` must be a record like `{{ feature: true }}`"))
     ^flags: [String]{}
-    loop piece in pkg_overlay_top_level_commas(inner) {
-        entry: pkg_overlay_split_colon(piece.trim()) ?? return Err(OverlayError.Malformed("each `flags` entry needs `name: true|false`"))
+    loop piece in overlay_scan.pkg_overlay_top_level_commas(inner) {
+        entry: overlay_scan.pkg_overlay_split_colon(piece.trim()) ?? return Err(overlay_policy.OverlayError.Malformed("each `flags` entry needs `name: true|false`"))
         if pkg_overlay_parse_bool(entry.after)! {
-            flags.push(pkg_overlay_unquote(entry.before.trim()))
+            flags.push(overlay_scan.pkg_overlay_unquote(entry.before.trim()))
         }
     }
     Ok(flags)
 }
 
-pkg_overlay_parse_env_record: fn(input: String) -> [OverrideEnv] OverlayError! {
-    inner: pkg_overlay_strip_wrapped(input.trim(), "{{", "}}") ?? return Err(OverlayError.Malformed("`env` must be a record like `{{ CC: \"clang\" }}`"))
-    ^values: [OverrideEnv]{}
-    loop piece in pkg_overlay_top_level_commas(inner) {
-        entry: pkg_overlay_split_colon(piece.trim()) ?? return Err(OverlayError.Malformed("each `env` entry needs `NAME: \"value\"`"))
-        key: pkg_overlay_unquote(entry.before.trim())
+pkg_overlay_parse_env_record: fn(input: String) -> [overlay_policy.OverrideEnv] overlay_policy.OverlayError! {
+    inner: overlay_scan.pkg_overlay_strip_wrapped(input.trim(), "{{", "}}") ?? return Err(overlay_policy.OverlayError.Malformed("`env` must be a record like `{{ CC: \"clang\" }}`"))
+    ^values: [overlay_policy.OverrideEnv]{}
+    loop piece in overlay_scan.pkg_overlay_top_level_commas(inner) {
+        entry: overlay_scan.pkg_overlay_split_colon(piece.trim()) ?? return Err(overlay_policy.OverlayError.Malformed("each `env` entry needs `NAME: \"value\"`"))
+        key: overlay_scan.pkg_overlay_unquote(entry.before.trim())
         if !pkg_overlay_valid_env_name(key) {
-            return Err(OverlayError.Malformed("`env` variable name `{key}` is invalid"))
+            return Err(overlay_policy.OverlayError.Malformed("`env` variable name `{key}` is invalid"))
         }
-        value: pkg_overlay_unquote(entry.after)
-        if pkg_overlay_env_lookup(values, key) == {
+        value: overlay_scan.pkg_overlay_unquote(entry.after)
+        if overlay_policy.pkg_overlay_env_lookup(values, key) == {
             .Val(previous) -> {
                 if previous != value {
-                    return Err(OverlayError.Malformed("`env.{key}` is declared with conflicting values"))
+                    return Err(overlay_policy.OverlayError.Malformed("`env.{key}` is declared with conflicting values"))
                 }
                 skip
             }
             .None -> {}
         }
-        values.push(OverrideEnv{key: key, value: value})
+        values.push(overlay_policy.OverrideEnv{key: key, value: value})
     }
     Ok(values)
 }
@@ -293,46 +293,46 @@ pkg_overlay_valid_env_name: fn(name: String) -> Bool {
         return false
     }
     loop index in 1..<raw.len() {
-        if !pkg_bytes_is_word(Int{raw[index]}) { return false }
+        if !byte_text.pkg_bytes_is_word(Int{raw[index]}) { return false }
     }
     true
 }
 
-pkg_overlay_parse_provider: fn(input: String) -> ProviderOverride OverlayError! {
-    raw: pkg_overlay_trim_end_all(input.trim(), ",")
+pkg_overlay_parse_provider: fn(input: String) -> overlay_policy.ProviderOverride overlay_policy.OverlayError! {
+    raw: overlay_scan.pkg_overlay_trim_end_all(input.trim(), ",")
     if !raw.starts_with("Provider.") {
-        return Err(OverlayError.Malformed("`provider:` must use `Provider.<name>(channel: \"...\")`"))
+        return Err(overlay_policy.OverlayError.Malformed("`provider:` must use `Provider.<name>(channel: \"...\")`"))
     }
     rest: raw.removeprefix("Provider.")
     provider: (rest.split_once("(")?.before ?? rest).trim()
     channel_value: pkg_overlay_provider_channel(rest)
-    if provider == "" { return Err(OverlayError.Malformed("`provider:` needs a provider name")) }
-    Ok(ProviderOverride{provider: provider, channel: channel_value})
+    if provider == "" { return Err(overlay_policy.OverlayError.Malformed("`provider:` needs a provider name")) }
+    Ok(overlay_policy.ProviderOverride{provider: provider, channel: channel_value})
 }
 
 // The `channel:` argument of a `<name>(…)` provider call.
 pkg_overlay_provider_channel: fn(call: String) -> String? {
     open: call.split_once("(") ?? return None
-    args: pkg_overlay_trim_end_all(open.after, ")").trim()
+    args: overlay_scan.pkg_overlay_trim_end_all(open.after, ")").trim()
     named: args.split_once("channel:") ?? return None
-    Val(pkg_overlay_unquote(pkg_overlay_trim_end_all(named.after.trim(), ",")))
+    Val(overlay_scan.pkg_overlay_unquote(overlay_scan.pkg_overlay_trim_end_all(named.after.trim(), ",")))
 }
 
 // The `package("name").field <op> value` spelling, or None for another
 // statement. The operator is `+=`, `:`, or `=`, tried in that order.
-pkg_overlay_parse_package_line: fn(line: String) -> PackageOverride? OverlayError! {
+pkg_overlay_parse_package_line: fn(line: String) -> PackageOverride? overlay_policy.OverlayError! {
     if !line.starts_with("package(") { return Ok(None) }
-    closed: line.removeprefix("package(").split_once(")") ?? return Err(OverlayError.Malformed("`package(...)` override needs a closing `)`"))
-    ^result: PackageOverride.new(pkg_overlay_unquote(closed.before))
-    rest: pkg_overlay_trim_end_all(closed.after.trim(), ",")
+    closed: line.removeprefix("package(").split_once(")") ?? return Err(overlay_policy.OverlayError.Malformed("`package(...)` override needs a closing `)`"))
+    ^result: PackageOverride.new(overlay_scan.pkg_overlay_unquote(closed.before))
+    rest: overlay_scan.pkg_overlay_trim_end_all(closed.after.trim(), ",")
     if !rest.starts_with(".") {
-        return Err(OverlayError.Malformed("`package(...)` override needs a field like `.patches`"))
+        return Err(overlay_policy.OverlayError.Malformed("`package(...)` override needs a field like `.patches`"))
     }
     field_rest: rest.removeprefix(".")
     ^operation: field_rest.split_once("+=")
     if operation == None { operation = field_rest.split_once(":") }
     if operation == None { operation = field_rest.split_once("=") }
-    parts: operation ?? return Err(OverlayError.Malformed("`package(...)` override needs `:`, `=`, or `+=`"))
+    parts: operation ?? return Err(overlay_policy.OverlayError.Malformed("`package(...)` override needs `:`, `=`, or `+=`"))
     field: parts.before.trim()
     value: parts.after.trim()
     if field == "flags" {
@@ -345,35 +345,35 @@ pkg_overlay_parse_package_line: fn(line: String) -> PackageOverride? OverlayErro
     Ok(Val(result))
 }
 
-pkg_overlay_parse_patch_list: fn(input: String) -> [String] OverlayError! {
+pkg_overlay_parse_patch_list: fn(input: String) -> [String] overlay_policy.OverlayError! {
     ^patches: [String]{}
     loop entry in pkg_overlay_parse_list(input)! {
         item: entry.trim()
-        patches.push(pkg_overlay_unquote(pkg_overlay_strip_wrapped(item.copy(), "patch(", ")") ?? item.copy()))
+        patches.push(overlay_scan.pkg_overlay_unquote(overlay_scan.pkg_overlay_strip_wrapped(item.copy(), "patch(", ")") ?? item.copy()))
     }
     Ok(patches)
 }
 
-pkg_overlay_parse_string_list: fn(input: String) -> [String] OverlayError! {
+pkg_overlay_parse_string_list: fn(input: String) -> [String] overlay_policy.OverlayError! {
     ^values: [String]{}
-    loop entry in pkg_overlay_parse_list(input)! { values.push(pkg_overlay_unquote(entry.trim())) }
+    loop entry in pkg_overlay_parse_list(input)! { values.push(overlay_scan.pkg_overlay_unquote(entry.trim())) }
     Ok(values)
 }
 
-pkg_overlay_parse_list: fn(input: String) -> [String] OverlayError! {
-    raw: pkg_overlay_trim_end_all(input.trim(), ",")
-    inner: pkg_overlay_strip_wrapped(raw, "[", "]") ?? return Err(OverlayError.Malformed("expected a list literal"))
-    Ok(pkg_overlay_top_level_commas(inner))
+pkg_overlay_parse_list: fn(input: String) -> [String] overlay_policy.OverlayError! {
+    raw: overlay_scan.pkg_overlay_trim_end_all(input.trim(), ",")
+    inner: overlay_scan.pkg_overlay_strip_wrapped(raw, "[", "]") ?? return Err(overlay_policy.OverlayError.Malformed("expected a list literal"))
+    Ok(overlay_scan.pkg_overlay_top_level_commas(inner))
 }
 
-pkg_overlay_parse_bool: fn(input: String) -> Bool OverlayError! {
-    value: pkg_overlay_trim_end_all(input.trim(), ",")
+pkg_overlay_parse_bool: fn(input: String) -> Bool overlay_policy.OverlayError! {
+    value: overlay_scan.pkg_overlay_trim_end_all(input.trim(), ",")
     if value == "true" { return Ok(true) }
-    if value != "false" { return Err(OverlayError.Malformed("`{value}` is not a boolean")) }
+    if value != "false" { return Err(overlay_policy.OverlayError.Malformed("`{value}` is not a boolean")) }
     Ok(false)
 }
 
-pkg_overlay_parse_allow_unfree: fn(body: String) -> [String] OverlayError! {
+pkg_overlay_parse_allow_unfree: fn(body: String) -> [String] overlay_policy.OverlayError! {
     loop field in pkg_overlay_top_level_policy_fields(body)! {
         if field.name == "allowUnfree" { return Ok(pkg_overlay_parse_string_list(field.value)!) }
     }
@@ -382,24 +382,24 @@ pkg_overlay_parse_allow_unfree: fn(body: String) -> [String] OverlayError! {
 
 // Bind each `T? OverlayError!` before `??`: `??` would fold a malformed
 // (for example duplicated) policy block into an absent one.
-pkg_overlay_parse_build_deny: fn(body: String) -> [String] OverlayError! {
-    named: pkg_overlay_named_block(body, MANIFEST_BLOCK_POLICY)!
+pkg_overlay_parse_build_deny: fn(body: String) -> [String] overlay_policy.OverlayError! {
+    named: pkg_overlay_named_block(body, syntax_registry.MANIFEST_BLOCK_POLICY)!
     policy_body: named ?? return Ok([String]{})
-    field: pkg_overlay_exact_field_value(policy_body, EFFECTS_FIELD_DENY)!
+    field: pkg_overlay_exact_field_value(policy_body, syntax_registry.EFFECTS_FIELD_DENY)!
     raw: field ?? return Ok([String]{})
     Ok(pkg_overlay_parse_effect_tuple(raw.trim(), "policy.deny")!)
 }
 
-pkg_overlay_reject_unsupported_policy_fields: fn(body: String) OverlayError! {
+pkg_overlay_reject_unsupported_policy_fields: fn(body: String) overlay_policy.OverlayError! {
     loop field in pkg_overlay_top_level_policy_fields(body)! {
         if field.name != "allowUnfree" {
-            return Err(OverlayError.UnsupportedPolicy("workspace `policy.{field.name}` is unsupported; use `policy.allowUnfree`, `policy.deny`, or subject-scoped `policy.grants`"))
+            return Err(overlay_policy.OverlayError.UnsupportedPolicy("workspace `policy.{field.name}` is unsupported; use `policy.allowUnfree`, `policy.deny`, or subject-scoped `policy.grants`"))
         }
     }
-    named: pkg_overlay_named_block(body, MANIFEST_BLOCK_POLICY)!
+    named: pkg_overlay_named_block(body, syntax_registry.MANIFEST_BLOCK_POLICY)!
     policy_body: named ?? return
-    if pkg_overlay_exact_field_value(policy_body, EFFECTS_FIELD_ALLOW)! != None {
-        return Err(OverlayError.UnsupportedPolicy("workspace `policy.allow` is unsupported; use `policy.deny` or subject-scoped `policy.grants`"))
+    if pkg_overlay_exact_field_value(policy_body, syntax_registry.EFFECTS_FIELD_ALLOW)! != None {
+        return Err(overlay_policy.OverlayError.UnsupportedPolicy("workspace `policy.allow` is unsupported; use `policy.deny` or subject-scoped `policy.grants`"))
     }
 }
 
@@ -410,108 +410,108 @@ OverlayPolicyField: struct {
     value: String,
 }
 
-pkg_overlay_top_level_policy_fields: fn(body: String) -> [OverlayPolicyField] OverlayError! {
+pkg_overlay_top_level_policy_fields: fn(body: String) -> [OverlayPolicyField] overlay_policy.OverlayError! {
     raw: body.bytes()
-    word: MANIFEST_BLOCK_POLICY
+    word: syntax_registry.MANIFEST_BLOCK_POLICY
     word_len: word.bytes().len()
     ^fields: [OverlayPolicyField]{}
     ^position: 0
     loop position < raw.len() {
-        at: pkg_overlay_find_word(raw, word, position) ?? break
+        at: overlay_scan.pkg_overlay_find_word(raw, word, position) ?? break
         after: at + word_len
-        if pkg_overlay_code_depth_at(raw, at) != Val(0) {
+        if overlay_scan.pkg_overlay_code_depth_at(raw, at) != Val(0) {
             position = after
             skip
         }
-        dot: pkg_bytes_skip_space(raw, after)
-        if pkg_bytes_code(raw, dot) != 46 {
+        dot: byte_text.pkg_bytes_skip_space(raw, after)
+        if byte_text.pkg_bytes_code(raw, dot) != 46 {
             position = after
             skip
         }
-        ident: pkg_overlay_read_ident(raw, dot + 1) ?? return Err(OverlayError.Malformed("workspace policy metadata needs a field name after `policy.`"))
+        ident: overlay_scan.pkg_overlay_read_ident(raw, dot + 1) ?? return Err(overlay_policy.OverlayError.Malformed("workspace policy metadata needs a field name after `policy.`"))
         loop field in fields {
             if field.name == ident.ident {
-                return Err(OverlayError.Malformed("workspace `policy.{ident.ident}` appears more than once"))
+                return Err(overlay_policy.OverlayError.Malformed("workspace `policy.{ident.ident}` appears more than once"))
             }
         }
-        colon: pkg_bytes_skip_space(raw, ident.end)
-        if pkg_bytes_code(raw, colon) != OVERLAY_COLON {
-            return Err(OverlayError.Malformed("`policy.{ident.ident}` needs `:`"))
+        colon: byte_text.pkg_bytes_skip_space(raw, ident.end)
+        if byte_text.pkg_bytes_code(raw, colon) != overlay_scan.OVERLAY_COLON {
+            return Err(overlay_policy.OverlayError.Malformed("`policy.{ident.ident}` needs `:`"))
         }
         ^line_end: colon + 1
-        loop line_end < raw.len() && (Int{raw[line_end]}) != OVERLAY_NEWLINE { line_end += 1 }
-        fields.push(OverlayPolicyField{name: ident.ident.copy(), value: pkg_bytes_text(raw, colon + 1, line_end).trim()})
+        loop line_end < raw.len() && (Int{raw[line_end]}) != overlay_scan.OVERLAY_NEWLINE { line_end += 1 }
+        fields.push(OverlayPolicyField{name: ident.ident.copy(), value: byte_text.pkg_bytes_text(raw, colon + 1, line_end).trim()})
         position = ident.end
     }
     Ok(fields)
 }
 
-pkg_overlay_parse_build_grants: fn(body: String) -> [BuildGrant] OverlayError! {
-    named: pkg_overlay_named_block(body, MANIFEST_BLOCK_POLICY)!
-    policy_body: named ?? return Ok([BuildGrant]{})
-    field: pkg_overlay_exact_field_value(policy_body, MANIFEST_BLOCK_GRANTS)!
-    raw: field ?? return Ok([BuildGrant]{})
-    inner: pkg_overlay_strip_wrapped(raw.trim(), "{{", "}}") ?? return Err(OverlayError.Malformed("`policy.grants:` must be a package map like `{{ \"pkg\": #(Net) }}`"))
-    ^grants: [BuildGrant]{}
-    loop piece in pkg_overlay_top_level_commas(inner) {
-        entry: pkg_overlay_split_colon(piece.trim()) ?? return Err(OverlayError.Malformed("each `policy.grants` entry needs `\"package\": #(…)`"))
-        subject: pkg_overlay_unquote(entry.before.trim())
+pkg_overlay_parse_build_grants: fn(body: String) -> [overlay_policy.BuildGrant] overlay_policy.OverlayError! {
+    named: pkg_overlay_named_block(body, syntax_registry.MANIFEST_BLOCK_POLICY)!
+    policy_body: named ?? return Ok([overlay_policy.BuildGrant]{})
+    field: pkg_overlay_exact_field_value(policy_body, syntax_registry.MANIFEST_BLOCK_GRANTS)!
+    raw: field ?? return Ok([overlay_policy.BuildGrant]{})
+    inner: overlay_scan.pkg_overlay_strip_wrapped(raw.trim(), "{{", "}}") ?? return Err(overlay_policy.OverlayError.Malformed("`policy.grants:` must be a package map like `{{ \"pkg\": #(Net) }}`"))
+    ^grants: [overlay_policy.BuildGrant]{}
+    loop piece in overlay_scan.pkg_overlay_top_level_commas(inner) {
+        entry: overlay_scan.pkg_overlay_split_colon(piece.trim()) ?? return Err(overlay_policy.OverlayError.Malformed("each `policy.grants` entry needs `\"package\": #(…)`"))
+        subject: overlay_scan.pkg_overlay_unquote(entry.before.trim())
         if subject.trim() == "" {
-            return Err(OverlayError.Malformed("`policy.grants` package names cannot be empty"))
+            return Err(overlay_policy.OverlayError.Malformed("`policy.grants` package names cannot be empty"))
         }
         loop grant in grants {
             if grant.subject == subject {
-                return Err(OverlayError.Malformed("`policy.grants` package `{subject}` appears more than once"))
+                return Err(overlay_policy.OverlayError.Malformed("`policy.grants` package `{subject}` appears more than once"))
             }
         }
-        grants.push(BuildGrant{subject: subject, effects: pkg_overlay_parse_effect_tuple(entry.after.trim(), "policy.grants")!})
+        grants.push(overlay_policy.BuildGrant{subject: subject, effects: pkg_overlay_parse_effect_tuple(entry.after.trim(), "policy.grants")!})
     }
     Ok(grants)
 }
 
-pkg_overlay_parse_effect_tuple: fn(raw: String, field: String) -> [String] OverlayError! {
-    inner: pkg_overlay_strip_wrapped(raw, "#(", ")") ?? return Err(OverlayError.Malformed("`{field}:` must contain an effect tuple like `#(Net, Exec)`"))
+pkg_overlay_parse_effect_tuple: fn(raw: String, field: String) -> [String] overlay_policy.OverlayError! {
+    inner: overlay_scan.pkg_overlay_strip_wrapped(raw, "#(", ")") ?? return Err(overlay_policy.OverlayError.Malformed("`{field}:` must contain an effect tuple like `#(Net, Exec)`"))
     ^effects: [String]{}
-    loop piece in pkg_overlay_top_level_commas(inner) {
-        written: pkg_overlay_unquote(piece.trim())
+    loop piece in overlay_scan.pkg_overlay_top_level_commas(inner) {
+        written: overlay_scan.pkg_overlay_unquote(piece.trim())
         if written != "" { effects.push(written) }
     }
     if effects.len() == 0 {
-        return Err(OverlayError.Malformed("`{field}:` must grant at least one effect"))
+        return Err(overlay_policy.OverlayError.Malformed("`{field}:` must grant at least one effect"))
     }
     loop written in effects {
-        if BuildEffect.parse(written) == None {
-            return Err(OverlayError.Malformed("`{field}:` names unknown build effect `{written}`"))
+        if build_effect.BuildEffect.parse(written) == None {
+            return Err(overlay_policy.OverlayError.Malformed("`{field}:` names unknown build effect `{written}`"))
         }
     }
     Ok(effects)
 }
 
 // The body of the single top-level `name: { … }` record, if any.
-pkg_overlay_named_block: fn(body: String, name: String) -> String? OverlayError! {
+pkg_overlay_named_block: fn(body: String, name: String) -> String? overlay_policy.OverlayError! {
     raw: body.bytes()
     needle: name.bytes()
     ^blocks: [String]{}
     ^position: 0
     loop position + needle.len() <= raw.len() {
         ^at: position
-        loop at + needle.len() <= raw.len() && !pkg_bytes_starts_with(raw, at, needle) { at += 1 }
+        loop at + needle.len() <= raw.len() && !byte_text.pkg_bytes_starts_with(raw, at, needle) { at += 1 }
         if at + needle.len() > raw.len() { break }
         after: at + needle.len()
         position = after
-        if !pkg_overlay_word_boundary_before(raw, at) || pkg_bytes_is_word(pkg_bytes_code(raw, after)) {
+        if !overlay_scan.pkg_overlay_word_boundary_before(raw, at) || byte_text.pkg_bytes_is_word(byte_text.pkg_bytes_code(raw, after)) {
             skip
         }
-        if pkg_overlay_code_depth_at(raw, at) != Val(0) { skip }
-        colon: pkg_bytes_skip_space(raw, after)
-        if pkg_bytes_code(raw, colon) != OVERLAY_COLON { skip }
-        open: pkg_bytes_skip_space(raw, colon + 1)
-        if pkg_bytes_code(raw, open) != OVERLAY_OPEN_BRACE {
-            return Err(OverlayError.Malformed("workspace `{name}` must be a record"))
+        if overlay_scan.pkg_overlay_code_depth_at(raw, at) != Val(0) { skip }
+        colon: byte_text.pkg_bytes_skip_space(raw, after)
+        if byte_text.pkg_bytes_code(raw, colon) != overlay_scan.OVERLAY_COLON { skip }
+        open: byte_text.pkg_bytes_skip_space(raw, colon + 1)
+        if byte_text.pkg_bytes_code(raw, open) != overlay_scan.OVERLAY_OPEN_BRACE {
+            return Err(overlay_policy.OverlayError.Malformed("workspace `{name}` must be a record"))
         }
         block: pkg_overlay_balanced_policy_body(raw, open + 1)!
         if blocks.len() > 0 {
-            return Err(OverlayError.Malformed("workspace `{name}` block appears more than once"))
+            return Err(overlay_policy.OverlayError.Malformed("workspace `{name}` block appears more than once"))
         }
         blocks.push(block)
     }
@@ -519,7 +519,7 @@ pkg_overlay_named_block: fn(body: String, name: String) -> String? OverlayError!
 }
 
 // The text up to the `}` closing a policy record opened before `start`.
-pkg_overlay_balanced_policy_body: fn(raw: [U8], start: Int) -> String OverlayError! {
+pkg_overlay_balanced_policy_body: fn(raw: [U8], start: Int) -> String overlay_policy.OverlayError! {
     ^depth: 1
     ^quoted: false
     ^escaped: false
@@ -528,58 +528,58 @@ pkg_overlay_balanced_policy_body: fn(raw: [U8], start: Int) -> String OverlayErr
     loop cursor < raw.len() {
         index: cursor.copy()
         code: Int{raw[index]}
-        peek: pkg_bytes_code(raw, index + 1)
+        peek: byte_text.pkg_bytes_code(raw, index + 1)
         cursor += 1
         if comment {
-            if code == OVERLAY_NEWLINE { comment = false }
+            if code == overlay_scan.OVERLAY_NEWLINE { comment = false }
             skip
         }
         if quoted {
             if {
                 escaped -> escaped = false
-                code == OVERLAY_BACKSLASH -> escaped = true
-                code == OVERLAY_QUOTE -> quoted = false
+                code == overlay_scan.OVERLAY_BACKSLASH -> escaped = true
+                code == overlay_scan.OVERLAY_QUOTE -> quoted = false
                 else -> {}
             }
             skip
         }
         if {
-            code == OVERLAY_SLASH && peek == OVERLAY_SLASH -> comment = true
-            code == OVERLAY_QUOTE -> quoted = true
-            code == OVERLAY_OPEN_BRACE -> depth += 1
-            code == OVERLAY_CLOSE_BRACE -> {
+            code == overlay_scan.OVERLAY_SLASH && peek == overlay_scan.OVERLAY_SLASH -> comment = true
+            code == overlay_scan.OVERLAY_QUOTE -> quoted = true
+            code == overlay_scan.OVERLAY_OPEN_BRACE -> depth += 1
+            code == overlay_scan.OVERLAY_CLOSE_BRACE -> {
                 depth -= 1
-                if depth == 0 { return Ok(pkg_bytes_text(raw, start, index)) }
+                if depth == 0 { return Ok(byte_text.pkg_bytes_text(raw, start, index)) }
             }
             else -> {}
         }
     }
-    Err(OverlayError.Malformed("unclosed `policy: {{ … }}` block"))
+    Err(overlay_policy.OverlayError.Malformed("unclosed `policy: {{ … }}` block"))
 }
 
 // The value of `field` in a policy record, validating every entry: only
 // `deny`, `grants`, and `allow` are known, each at most once.
-pkg_overlay_exact_field_value: fn(body: String, field: String) -> String? OverlayError! {
+pkg_overlay_exact_field_value: fn(body: String, field: String) -> String? overlay_policy.OverlayError! {
     ^seen: [String]{}
     ^values: [String]{}
-    loop piece in pkg_overlay_top_level_commas(body) {
+    loop piece in overlay_scan.pkg_overlay_top_level_commas(body) {
         entry: piece.trim()
-        if pkg_overlay_split_colon(entry.copy()) == {
+        if overlay_scan.pkg_overlay_split_colon(entry.copy()) == {
             .Val(parts) -> {
                 name: parts.before.trim()
                 if name == {
-                    EFFECTS_FIELD_DENY | MANIFEST_BLOCK_GRANTS | EFFECTS_FIELD_ALLOW -> {}
-                    else -> return Err(OverlayError.UnsupportedPolicy("workspace `policy.{name}` is unsupported; use `policy.deny` or subject-scoped `policy.grants`"))
+                    syntax_registry.EFFECTS_FIELD_DENY | syntax_registry.MANIFEST_BLOCK_GRANTS | syntax_registry.EFFECTS_FIELD_ALLOW -> {}
+                    else -> return Err(overlay_policy.OverlayError.UnsupportedPolicy("workspace `policy.{name}` is unsupported; use `policy.deny` or subject-scoped `policy.grants`"))
                 }
                 if seen.contains(name) {
-                    return Err(OverlayError.Malformed("workspace `policy.{name}` appears more than once"))
+                    return Err(overlay_policy.OverlayError.Malformed("workspace `policy.{name}` appears more than once"))
                 }
                 seen.push(name.copy())
                 if name == field { values.push(parts.after.trim()) }
             }
             .None -> {
                 name: pkg_overlay_first_word(entry.copy())
-                if name != "" { return Err(OverlayError.Malformed("`policy.{name}` needs `:`")) }
+                if name != "" { return Err(overlay_policy.OverlayError.Malformed("`policy.{name}` needs `:`")) }
             }
         }
     }
@@ -590,8 +590,8 @@ pkg_overlay_exact_field_value: fn(body: String, field: String) -> String? Overla
 pkg_overlay_first_word: fn(text: String) -> String {
     raw: text.bytes()
     ^end: 0
-    loop end < raw.len() && pkg_bytes_space_width(raw, end) == 0 { end += 1 }
-    pkg_bytes_text(raw, 0, end)
+    loop end < raw.len() && byte_text.pkg_bytes_space_width(raw, end) == 0 { end += 1 }
+    byte_text.pkg_bytes_text(raw, 0, end)
 }
 
 // The source with workspace policy removed: `policy.allowUnfree` lines, the
@@ -599,31 +599,31 @@ pkg_overlay_first_word: fn(text: String) -> String {
 // empty so role-aware evaluation can tell a policy-only authority from the
 // strict index role.
 pkg_strip_overlay_policy: fn(src: String) -> String {
-    body_start: pkg_overlay_find_workspace_body_start(src) ?? return src
+    body_start: overlay_scan.pkg_overlay_find_workspace_body_start(src) ?? return src
     raw: src.bytes()
-    block: pkg_overlay_balanced(raw, body_start + 1)
+    block: overlay_scan.pkg_overlay_balanced(raw, body_start + 1)
     stripped: pkg_overlay_strip_overlay_blocks(pkg_overlay_strip_build_policy_blocks(pkg_overlay_strip_allow_unfree_lines(block.body)))
-    tail: pkg_bytes_text(raw, body_start + 1 + block.consumed, raw.len())
-    "{pkg_bytes_text(raw, 0, body_start + 1)}{stripped}}}{tail}"
+    tail: byte_text.pkg_bytes_text(raw, body_start + 1 + block.consumed, raw.len())
+    "{byte_text.pkg_bytes_text(raw, 0, body_start + 1)}{stripped}}}{tail}"
 }
 
 pkg_overlay_strip_overlay_blocks: fn(body: String) -> String {
     raw: body.bytes()
-    keyword_len: WORKSPACE_OVERLAY.bytes().len()
+    keyword_len: syntax_registry.WORKSPACE_OVERLAY.bytes().len()
     ^out: [String]{}
     ^position: 0
     loop position < raw.len() {
-        at: pkg_overlay_find_word(raw, WORKSPACE_OVERLAY, position) ?? break
-        out.push(pkg_bytes_text(raw, position, at))
-        open: pkg_overlay_find_char(raw, at + keyword_len, OVERLAY_OPEN_BRACE) ?? -1
+        at: overlay_scan.pkg_overlay_find_word(raw, syntax_registry.WORKSPACE_OVERLAY, position) ?? break
+        out.push(byte_text.pkg_bytes_text(raw, position, at))
+        open: overlay_scan.pkg_overlay_find_char(raw, at + keyword_len, overlay_scan.OVERLAY_OPEN_BRACE) ?? -1
         if open < 0 {
-            out.push(WORKSPACE_OVERLAY)
+            out.push(syntax_registry.WORKSPACE_OVERLAY)
             position = at + keyword_len
             skip
         }
-        position = open + 1 + pkg_overlay_balanced(raw, open + 1).consumed
+        position = open + 1 + overlay_scan.pkg_overlay_balanced(raw, open + 1).consumed
     }
-    out.push(pkg_bytes_text(raw, position, raw.len()))
+    out.push(byte_text.pkg_bytes_text(raw, position, raw.len()))
     out.join("")
 }
 
@@ -635,12 +635,12 @@ pkg_overlay_strip_allow_unfree_lines: fn(body: String) -> String {
     ^start: 0
     loop start < raw.len() {
         ^end: start
-        loop end < raw.len() && (Int{raw[end]}) != OVERLAY_NEWLINE { end += 1 }
+        loop end < raw.len() && (Int{raw[end]}) != overlay_scan.OVERLAY_NEWLINE { end += 1 }
         ^content_end: end
         if end < raw.len() && content_end > start && (Int{raw[content_end - 1]}) == 13 {
             content_end -= 1
         }
-        line: pkg_bytes_text(raw, start, content_end)
+        line: byte_text.pkg_bytes_text(raw, start, content_end)
         if !line.trim_start().starts_with("policy.allowUnfree") { out.push("{line}\n") }
         start = end + 1
     }
@@ -653,29 +653,29 @@ pkg_overlay_strip_allow_unfree_lines: fn(body: String) -> String {
 // followed by `: {` is skipped together with the text before it.
 pkg_overlay_strip_build_policy_blocks: fn(body: String) -> String {
     raw: body.bytes()
-    word_len: MANIFEST_BLOCK_POLICY.bytes().len()
+    word_len: syntax_registry.MANIFEST_BLOCK_POLICY.bytes().len()
     ^out: [String]{}
     ^position: 0
     loop position < raw.len() {
-        at: pkg_overlay_find_word(raw, MANIFEST_BLOCK_POLICY, position) ?? break
+        at: overlay_scan.pkg_overlay_find_word(raw, syntax_registry.MANIFEST_BLOCK_POLICY, position) ?? break
         after: at + word_len
-        if pkg_overlay_code_depth_at(raw, at) != Val(0) {
+        if overlay_scan.pkg_overlay_code_depth_at(raw, at) != Val(0) {
             position = after
             skip
         }
-        colon: pkg_bytes_skip_space(raw, after)
-        if pkg_bytes_code(raw, colon) != OVERLAY_COLON {
+        colon: byte_text.pkg_bytes_skip_space(raw, after)
+        if byte_text.pkg_bytes_code(raw, colon) != overlay_scan.OVERLAY_COLON {
             position = after
             skip
         }
-        open: pkg_bytes_skip_space(raw, colon + 1)
-        if pkg_bytes_code(raw, open) != OVERLAY_OPEN_BRACE {
+        open: byte_text.pkg_bytes_skip_space(raw, colon + 1)
+        if byte_text.pkg_bytes_code(raw, open) != overlay_scan.OVERLAY_OPEN_BRACE {
             position = after
             skip
         }
-        out.push(pkg_bytes_text(raw, position, at))
-        position = open + 1 + pkg_overlay_balanced(raw, open + 1).consumed
+        out.push(byte_text.pkg_bytes_text(raw, position, at))
+        position = open + 1 + overlay_scan.pkg_overlay_balanced(raw, open + 1).consumed
     }
-    out.push(pkg_bytes_text(raw, position, raw.len()))
+    out.push(byte_text.pkg_bytes_text(raw, position, raw.len()))
     out.join("")
 }

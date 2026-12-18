@@ -2,86 +2,17 @@
 // predicate)` and `condition.notify_one()` / `notify_all()` over the
 // runtime Condition handle; and projecting a guard onto stored fields:
 // `guard.map(...)` / `guard.split(...)`.
-use jet_foundation.[Type, TypeID, type_none, type_is_none]
-
-// `guard.wait(condition, value -> ready)`: jet_rt_native_shared_guard_wait
-// runs the predicate (through lazy.callback, over the cell's slot) under the
-// held permit and parks on `condition` until it holds. The runtime rewrites
-// the guard's token in place (unheld while parked), so the guard crosses by
-// address. Status 0 is Ok(); status 1 leaves the owned failure text in the
-// 24-byte out cell; a stop propagates before either is read.
-ir_shared_guard_wait: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, guard: Int, condition: Int, predicate: BodyLambda, span: Span) -> Int {
-    editable: ir_shared_guard_editable(m, p, ir_ty(^m, p, b, guard)) ?? return ir_fail_slot(^b, span, "SharedGuard.wait without its checked read/edit provenance")
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    predicate_ty: ir_lambda_function_type(^m, p, predicate)
-    ^backs: [IRWriteBack]{}
-    token: ir_place_address(^m, p, ^b, guard, ^backs, span)
-    if ir_failed(b) || token < 0 { return -1 }
-    wake: ir_expr(^m, p, ^b, condition)
-    if ir_failed(b) || wake < 0 { return -1 }
-    closure: ir_lambda(^m, p, ^b, predicate_ty, predicate, span)
-    if ir_failed(b) || closure < 0 { return -1 }
-    id: ir_lazy_helper(^m, p, ^b, "callback", predicate_ty, span)
-    if id < 0 { return -1 }
-    invoke: ir_lazy_address(^m, ^b, id)
-    out: ir_out_slot(p, ^m, ^b, 3)
-    mode: ir_word_const(^m, ^b, if editable { 1 } else { 0 })
-    word_row: ir_word_row(^m)
-    // The call's stop check follows the write-back: a canceled wait leaves
-    // the token unheld, and the stop edge drops the guard from its slot, so
-    // that slot must hold the rewritten token, not the held one.
-    status: ir_fresh_temp(m, ^b, word_row)
-    args: [Int]{token, mode, wake, closure, invoke, out}
-    start: ir_args(^b.f, args)
-    ir_emit(^b.f, IROp.CallRuntime, status, ir_intern_name(^m, "jet_rt_native_shared_guard_wait"), start, args.len(), b.line)
-    ir_write_backs(^m, p, ^b, backs, span)
-    ir_stop_check(^m, ^b)
-    ir_release(m, ^b, wake)
-    ir_release(m, ^b, closure)
-    result: ir_temp(m, ^b, row)
-    zero: ir_word_const(^m, ^b, 0)
-    held: ir_bool_op(p, ^m, ^b, IROp.Eq, status, zero)
-    ir_open_if(^b.f, held, b.line)
-    done: ir_result_box(^m, p, ^b, ty, true, -1)
-    ir_emit(^b.f, IROp.Copy, result, done, -1, -1, b.line)
-    b.fresh[done] = false
-    ir_else(^b.f, b.line)
-    reason: ir_text_at(p, ^m, ^b, out, 0)
-    failed: ir_result_box(^m, p, ^b, ty, false, reason)
-    ir_emit(^b.f, IROp.Copy, result, failed, -1, -1, b.line)
-    b.fresh[failed] = false
-    ir_end(^b.f, b.line)
-    b.fresh[result] = true
-    result
-}
-
-// `condition.notify_one()` / `notify_all()`: the borrowed handle wakes one
-// or every registered waiter.
-ir_condition_notify: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, condition: Int, all: Bool) -> Int {
-    wake: ir_expr(^m, p, ^b, condition)
-    if ir_failed(b) || wake < 0 { return -1 }
-    _: ir_runtime(^m, ^b, if all { "jet_condition_notify_all" } else { "jet_condition_notify_one" }, [Int]{wake}, -1)
-    ir_release(m, ^b, wake)
-    return -1
-}
-
-// The `T` a `SharedGuard<T>` lends.
-ir_shared_guard_inner: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
-    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
-        if name == "SharedGuard" && args.len() == 1 { return args[0].copy() }
-    }
-    type_none()
-}
+use foundation: jet_foundation.common
 
 // The byte offset of the stored field `path` inside what `guard` lends, or
 // -1 when a step is no inline field.
-ir_shared_guard_path_offset: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, guard: Int, path: [TFieldRef]) -> Int {
-    inner: ir_shared_guard_inner(m, p, ir_ty(^m, p, b, guard))
-    if type_is_none(inner) { return -1 }
-    ^row: ir_value_type(^m, p, inner) ?? return -1
+shared_guard_path_offset: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder, guard: Int, path: [foundation.TFieldRef]) -> Int {
+    inner: shared3.shared_guard_inner(m, p, shared3.ty2(^m, p, b, guard))
+    if foundation.type_is_none(inner) { return -1 }
+    ^row: shared3.value_type2(^m, p, inner) ?? return -1
     ^offset: 0
     loop field in path {
-        member: ir_member_of_row(^m, p, row, field.name) ?? return -1
+        member: shared3.member_of_row(^m, p, row, field.name) ?? return -1
         if member.boxed { return -1 }
         offset += member.offset
         row = member.ty
@@ -89,20 +20,90 @@ ir_shared_guard_path_offset: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, guard:
     offset
 }
 
+shared3: module {
+// `guard.wait(condition, value -> ready)`: jet_rt_native_shared_guard_wait
+// runs the predicate (through lazy.callback, over the cell's slot) under the
+// held permit and parks on `condition` until it holds. The runtime rewrites
+// the guard's token in place (unheld while parked), so the guard crosses by
+// address. Status 0 is Ok(); status 1 leaves the owned failure text in the
+// 24-byte out cell; a stop propagates before either is read.
+shared_guard_wait: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, guard: Int, condition: Int, predicate: foundation.Lambda2, span: foundation.Span) -> Int {
+    editable: shared_guard_editable(m, p, ty2(^m, p, b, guard)) ?? return fail_slot(^b, span, "SharedGuard.wait without its checked read/edit provenance")
+    row: value_type2(^m, p, ty) ?? return type_fail(m, p, ^b, span, ty)
+    predicate_ty: lambda_function_type(^m, p, predicate)
+    ^backs: [WriteBack]{}
+    token: place_address(^m, p, ^b, guard, ^backs, span)
+    if failed2(b) || token < 0 { return -1 }
+    wake: expr2(^m, p, ^b, condition)
+    if failed2(b) || wake < 0 { return -1 }
+    closure: lambda2(^m, p, ^b, predicate_ty, predicate, span)
+    if failed2(b) || closure < 0 { return -1 }
+    id: lazy_helper(^m, p, ^b, "callback", predicate_ty, span)
+    if id < 0 { return -1 }
+    invoke: lazy_address(^m, ^b, id)
+    out: out_slot(p, ^m, ^b, 3)
+    mode: word_const(^m, ^b, if editable { 1 } else { 0 })
+    word_row: word_row2(^m)
+    // The call's stop check follows the write-back: a canceled wait leaves
+    // the token unheld, and the stop edge drops the guard from its slot, so
+    // that slot must hold the rewritten token, not the held one.
+    status: fresh_temp(m, ^b, word_row)
+    args: [Int]{token, mode, wake, closure, invoke, out}
+    start: args2(^b.f, args)
+    emit2(^b.f, Op2.CallRuntime, status, intern_name(^m, "jet_rt_native_shared_guard_wait"), start, args.len(), b.line)
+    write_backs2(^m, p, ^b, backs, span)
+    stop_check(^m, ^b)
+    release3(m, ^b, wake)
+    release3(m, ^b, closure)
+    result: temp2(m, ^b, row)
+    zero: word_const(^m, ^b, 0)
+    held: bool_op(p, ^m, ^b, Op2.Eq, status, zero)
+    open_if(^b.f, held, b.line)
+    done: result_box2(^m, p, ^b, ty, true, -1)
+    emit2(^b.f, Op2.Copy, result, done, -1, -1, b.line)
+    b.fresh[done] = false
+    else2(^b.f, b.line)
+    reason: text_at2(p, ^m, ^b, out, 0)
+    failed: result_box2(^m, p, ^b, ty, false, reason)
+    emit2(^b.f, Op2.Copy, result, failed, -1, -1, b.line)
+    b.fresh[failed] = false
+    end2(^b.f, b.line)
+    b.fresh[result] = true
+    result
+}
+
+// `condition.notify_one()` / `notify_all()`: the borrowed handle wakes one
+// or every registered waiter.
+condition_notify: fn(m: ^Module, p: Program, b: ^Builder, condition: Int, all: Bool) -> Int {
+    wake: expr2(^m, p, ^b, condition)
+    if failed2(b) || wake < 0 { return -1 }
+    _: runtime3(^m, ^b, if all { "jet_condition_notify_all" } else { "jet_condition_notify_one" }, [Int]{wake}, -1)
+    release3(m, ^b, wake)
+    return -1
+}
+
+// The `T` a `SharedGuard<T>` lends.
+shared_guard_inner: fn(m: Module, p: Program, ty: foundation.TypeID) -> foundation.TypeID {
+    if type_view2(m, p, untag2(m, p, ty)) == .Apply(name, args) {
+        if name == "SharedGuard" && args.len() == 1 { return args[0].copy() }
+    }
+    foundation.type_none()
+}
+
 // `guard.map(value -> value.field)`: the guard is taken over by a projected
 // guard lending the field (jet_rt_native_shared_guard_project); the permit
 // is released when the projected guard drops.
-ir_shared_guard_map: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, guard: Int, path: [TFieldRef], span: Span) -> Int {
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    offset: ir_shared_guard_path_offset(^m, p, b, guard, path)
+shared_guard_map: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, guard: Int, path: [foundation.TFieldRef], span: foundation.Span) -> Int {
+    row: value_type2(^m, p, ty) ?? return type_fail(m, p, ^b, span, ty)
+    offset: shared_guard_path_offset(^m, p, b, guard, path)
     if offset < 0 {
-        return ir_fail_slot(^b, span, "SharedGuard.map onto a field that is not stored inline")
+        return fail_slot(^b, span, "SharedGuard.map onto a field that is not stored inline")
     }
-    taken: ir_expr(^m, p, ^b, guard)
-    if ir_failed(b) || taken < 0 { return -1 }
-    source: ir_own(^m, p, ^b, taken)
-    at: ir_word_const(^m, ^b, offset)
-    projected: ir_runtime(^m, ^b, "jet_rt_native_shared_guard_project", [Int]{source, at}, row)
+    taken: expr2(^m, p, ^b, guard)
+    if failed2(b) || taken < 0 { return -1 }
+    source: own3(^m, p, ^b, taken)
+    at: word_const(^m, ^b, offset)
+    projected: runtime3(^m, ^b, "jet_rt_native_shared_guard_project", [Int]{source, at}, row)
     b.fresh[source] = false
     projected
 }
@@ -110,28 +111,29 @@ ir_shared_guard_map: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, g
 // `guard.split(value -> value.a, value -> value.b)`: both halves project
 // one shared hold of the guard (jet_rt_native_shared_guard_share), which
 // releases the permit once both have dropped.
-ir_shared_guard_split: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, guard: Int, first: [TFieldRef], second: [TFieldRef], span: Span) -> Int {
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    first_member: ir_member_of_row(^m, p, row, "first") ?? return ir_type_fail(m, p, ^b, span, ty)
-    second_member: ir_member_of_row(^m, p, row, "second") ?? return ir_type_fail(m, p, ^b, span, ty)
-    first_offset: ir_shared_guard_path_offset(^m, p, b, guard, first)
-    second_offset: ir_shared_guard_path_offset(^m, p, b, guard, second)
+shared_guard_split: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, guard: Int, first: [foundation.TFieldRef], second: [foundation.TFieldRef], span: foundation.Span) -> Int {
+    row: value_type2(^m, p, ty) ?? return type_fail(m, p, ^b, span, ty)
+    first_member: member_of_row(^m, p, row, "first") ?? return type_fail(m, p, ^b, span, ty)
+    second_member: member_of_row(^m, p, row, "second") ?? return type_fail(m, p, ^b, span, ty)
+    first_offset: shared_guard_path_offset(^m, p, b, guard, first)
+    second_offset: shared_guard_path_offset(^m, p, b, guard, second)
     if first_offset < 0 || second_offset < 0 {
-        return ir_fail_slot(^b, span, "SharedGuard.split onto a field that is not stored inline")
+        return fail_slot(^b, span, "SharedGuard.split onto a field that is not stored inline")
     }
-    taken: ir_expr(^m, p, ^b, guard)
-    if ir_failed(b) || taken < 0 { return -1 }
-    source: ir_own(^m, p, ^b, taken)
-    shared: ir_runtime(^m, ^b, "jet_rt_native_shared_guard_share", [Int]{source}, first_member.ty)
+    taken: expr2(^m, p, ^b, guard)
+    if failed2(b) || taken < 0 { return -1 }
+    source: own3(^m, p, ^b, taken)
+    shared: runtime3(^m, ^b, "jet_rt_native_shared_guard_share", [Int]{source}, first_member.ty)
     b.fresh[source] = false
     b.fresh[shared] = false
-    first_at: ir_word_const(^m, ^b, first_offset)
-    left: ir_runtime(^m, ^b, "jet_rt_native_shared_guard_project", [Int]{shared, first_at}, first_member.ty)
-    second_at: ir_word_const(^m, ^b, second_offset)
-    right: ir_runtime(^m, ^b, "jet_rt_native_shared_guard_project", [Int]{shared, second_at}, second_member.ty)
-    pair: ir_fresh_temp(m, ^b, row)
-    ir_emit(^b.f, IROp.StackAddress, pair, m.types[row].size, 8, -1, b.line)
-    ir_store_at(^m, p, ^b, pair, first_member.offset, left)
-    ir_store_at(^m, p, ^b, pair, second_member.offset, right)
+    first_at: word_const(^m, ^b, first_offset)
+    left: runtime3(^m, ^b, "jet_rt_native_shared_guard_project", [Int]{shared, first_at}, first_member.ty)
+    second_at: word_const(^m, ^b, second_offset)
+    right: runtime3(^m, ^b, "jet_rt_native_shared_guard_project", [Int]{shared, second_at}, second_member.ty)
+    pair: fresh_temp(m, ^b, row)
+    emit2(^b.f, Op2.StackAddress, pair, m.types[row].size, 8, -1, b.line)
+    store_at(^m, p, ^b, pair, first_member.offset, left)
+    store_at(^m, p, ^b, pair, second_member.offset, right)
     pair
+}
 }

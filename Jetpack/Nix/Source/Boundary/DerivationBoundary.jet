@@ -2,28 +2,24 @@
 // bounded devShell projection and the private derivation materializer, both
 // behind the pinned, product-ready oracle manifest. Evaluator failures are
 // reported as `NixEvalError.Evaluation` with the evaluator's own text.
-use jetpack_nix_eval.[
-    NixEvalAuthority,
-    NixEvalDerivation,
-    NixEvalDevShell,
-    NixEvalError,
-    NixEvalInventoryEntry,
-    NixEvalOracleManifest,
-    nixeval_evaluate_derivation_output_authorized,
-    nixeval_evaluate_derivation_authorized,
-    nixeval_evaluate_devshell_output_authorized,
-    nixeval_key_ordered,
-    nixeval_pinned_inventory,
-    nixeval_sorted,
-    nixeval_sorted_unique,
-]
+use jetpack_nix_eval_mod: jetpack_nix_eval.shared
+use {
+    a_term
+    evaluator_api: jetpack_nix_eval.evaluator_api
+    hash_modulo
+    nix_error
+    oracle_manifest: jetpack_nix_eval.oracle_manifest
+    pinned_inventory_mod: jetpack_nix_eval.pinned_inventory
+    store_paths
+    text: jetpack_nix_eval.text
+}
 
 // A derivation materialized to Nix-compatible store paths. `outputs` holds
 // each output's store path with its fixed-output method and hash.
 NixNativeDerivation: struct {
     name: String,
     drv_path: String,
-    outputs: [String:NixDerivationOutput],
+    outputs: [String:a_term.NixDerivationOutput],
     builder: String,
     args: [String],
     env: [String:String],
@@ -38,7 +34,7 @@ NixNativeDerivation: struct {
     // Output name -> store path, key-ordered.
     output_paths: fn(self) -> [String:String] {
         ^paths: [String:String]{}
-        loop name in nixeval_sorted(self.outputs.keys().to_list()) {
+        loop name in text.nixeval_sorted(self.outputs.keys().to_list()) {
             paths[name] = self.outputs[name].path.copy()
         }
         paths
@@ -46,72 +42,72 @@ NixNativeDerivation: struct {
 }
 
 NixNativeBoundary: struct {
-    priv manifest: NixEvalOracleManifest,
+    priv manifest: oracle_manifest.NixEvalOracleManifest,
 
     // The committed oracle manifest; evaluation is refused unless it is
     // product-ready.
-    embedded: fn() -> NixNativeBoundary NixEvalError! {
-        manifest: NixEvalOracleManifest.embedded()!
+    embedded: fn() -> NixNativeBoundary jetpack_nix_eval_mod.NixEvalError! {
+        manifest: oracle_manifest.NixEvalOracleManifest.embedded()!
         if !manifest.product_ready() {
-            return Err(NixEvalError.Manifest("pinned Nix oracle is not product-ready"))
+            return Err(jetpack_nix_eval_mod.NixEvalError.Manifest("pinned Nix oracle is not product-ready"))
         }
         Ok(NixNativeBoundary{manifest: manifest})
     }
 
     product_ready: fn(self) -> Bool { self.manifest.product_ready() }
 
-    pinned_inventory: fn(self) -> [NixEvalInventoryEntry] { nixeval_pinned_inventory() }
+    pinned_inventory: fn(self) -> [pinned_inventory_mod.NixEvalInventoryEntry] { pinned_inventory_mod.nixeval_pinned_inventory() }
 
-    evaluator_identity: fn(self, system: String) -> String NixEvalError! {
+    evaluator_identity: fn(self, system: String) -> String jetpack_nix_eval_mod.NixEvalError! {
         self.manifest.evaluator_identity(system)!
     }
 
-    evaluate_devshell: fn(self, source: String, system: String) -> NixEvalDevShell NixEvalError! {
+    evaluate_devshell: fn(self, source: String, system: String) -> jetpack_nix_eval_mod.NixEvalDevShell jetpack_nix_eval_mod.NixEvalError! {
         self.evaluate_devshell_output(source, system, "default")!
     }
 
-    evaluate_devshell_output: fn(self, source: String, system: String, output: String) -> NixEvalDevShell NixEvalError! {
+    evaluate_devshell_output: fn(self, source: String, system: String, output: String) -> jetpack_nix_eval_mod.NixEvalDevShell jetpack_nix_eval_mod.NixEvalError! {
         self.evaluate_devshell_output_with_import_authority(source, system, output, None)!
     }
 
-    evaluate_devshell_with_import_authority: fn(self, source: String, system: String, authority: ^^NixEvalAuthority?) -> NixEvalDevShell NixEvalError! {
+    evaluate_devshell_with_import_authority: fn(self, source: String, system: String, authority: ^^jetpack_nix_eval_mod.NixEvalAuthority?) -> jetpack_nix_eval_mod.NixEvalDevShell jetpack_nix_eval_mod.NixEvalError! {
         self.evaluate_devshell_output_with_import_authority(source, system, "default", authority)!
     }
 
-    evaluate_devshell_output_with_import_authority: fn(self, source: String, system: String, output: String, authority: ^^NixEvalAuthority?) -> NixEvalDevShell NixEvalError! {
-        if nixeval_evaluate_devshell_output_authorized(source, system, output, authority) == {
+    evaluate_devshell_output_with_import_authority: fn(self, source: String, system: String, output: String, authority: ^^jetpack_nix_eval_mod.NixEvalAuthority?) -> jetpack_nix_eval_mod.NixEvalDevShell jetpack_nix_eval_mod.NixEvalError! {
+        if evaluator_api.nixeval_evaluate_devshell_output_authorized(source, system, output, authority) == {
             .Ok(shell) -> Ok(shell)
-            .Err(error) -> Err(NixEvalError.Evaluation(error.message()))
+            .Err(error) -> Err(jetpack_nix_eval_mod.NixEvalError.Evaluation(error.message()))
         }
     }
 
-    evaluate_derivation: fn(self, source: String, system: String) -> NixNativeDerivation NixEvalError! {
+    evaluate_derivation: fn(self, source: String, system: String) -> NixNativeDerivation jetpack_nix_eval_mod.NixEvalError! {
         self.evaluate_derivation_with_import_authority(source, system, None)!
     }
 
-    evaluate_derivation_with_import_authority: fn(self, source: String, system: String, authority: ^^NixEvalAuthority?) -> NixNativeDerivation NixEvalError! {
-        if nixeval_evaluate_derivation_authorized(source, system, authority) == {
+    evaluate_derivation_with_import_authority: fn(self, source: String, system: String, authority: ^^jetpack_nix_eval_mod.NixEvalAuthority?) -> NixNativeDerivation jetpack_nix_eval_mod.NixEvalError! {
+        if evaluator_api.nixeval_evaluate_derivation_authorized(source, system, authority) == {
             .Ok(evaluation) -> nix_materialize_evaluated(evaluation)!
-            .Err(error) -> Err(NixEvalError.Evaluation(error.message()))
+            .Err(error) -> Err(jetpack_nix_eval_mod.NixEvalError.Evaluation(error.message()))
         }
     }
 
-    evaluate_derivation_output: fn(self, source: String, system: String, attribute: String) -> NixNativeDerivation NixEvalError! {
+    evaluate_derivation_output: fn(self, source: String, system: String, attribute: String) -> NixNativeDerivation jetpack_nix_eval_mod.NixEvalError! {
         self.evaluate_derivation_output_with_import_authority(source, system, attribute, None)!
     }
 
-    evaluate_derivation_output_with_import_authority: fn(self, source: String, system: String, attribute: String, authority: ^^NixEvalAuthority?) -> NixNativeDerivation NixEvalError! {
-        if nixeval_evaluate_derivation_output_authorized(source, system, attribute, authority) == {
+    evaluate_derivation_output_with_import_authority: fn(self, source: String, system: String, attribute: String, authority: ^^jetpack_nix_eval_mod.NixEvalAuthority?) -> NixNativeDerivation jetpack_nix_eval_mod.NixEvalError! {
+        if evaluator_api.nixeval_evaluate_derivation_output_authorized(source, system, attribute, authority) == {
             .Ok(evaluation) -> nix_materialize_evaluated(evaluation)!
-            .Err(error) -> Err(NixEvalError.Evaluation(error.message()))
+            .Err(error) -> Err(jetpack_nix_eval_mod.NixEvalError.Evaluation(error.message()))
         }
     }
 }
 
-nix_materialize_evaluated: fn(evaluation: NixEvalDerivation) -> NixNativeDerivation NixEvalError! {
+nix_materialize_evaluated: fn(evaluation: jetpack_nix_eval_mod.NixEvalDerivation) -> NixNativeDerivation jetpack_nix_eval_mod.NixEvalError! {
     if nix_materialize_derivation(evaluation) == {
         .Ok(derivation) -> Ok(derivation)
-        .Err(error) -> Err(NixEvalError.Evaluation(error.message()))
+        .Err(error) -> Err(jetpack_nix_eval_mod.NixEvalError.Evaluation(error.message()))
     }
 }
 
@@ -119,30 +115,30 @@ nix_materialize_evaluated: fn(evaluation: NixEvalDerivation) -> NixNativeDerivat
 // output-masked derivation, derive every output path, write them into the
 // environment, then name the `.drv` by its text-method path. Both paths are
 // re-verified before the result is returned.
-nix_materialize_derivation: fn(evaluation: NixEvalDerivation) -> NixNativeDerivation NixError! {
-    store_dir: NIX_DEFAULT_STORE_DIR
-    ^declared: [String:NixDerivationOutput]{}
+nix_materialize_derivation: fn(evaluation: jetpack_nix_eval_mod.NixEvalDerivation) -> NixNativeDerivation nix_error.NixError! {
+    store_dir: store_paths.NIX_DEFAULT_STORE_DIR
+    ^declared: [String:a_term.NixDerivationOutput]{}
     loop output in evaluation.outputs {
-        declared[output.name] = NixDerivationOutput{name: output.name.copy(), path: "", method_algo: output.method_algo.copy(), hash_hex: output.hash_hex.copy()}
+        declared[output.name] = a_term.NixDerivationOutput{name: output.name.copy(), path: "", method_algo: output.method_algo.copy(), hash_hex: output.hash_hex.copy()}
     }
-    input_srcs: nixeval_sorted_unique(evaluation.input_sources)
-    unresolved: NixDerivation{outputs: declared, input_drvs: [NixInputDrv]{}, input_srcs: input_srcs.copy(), platform: evaluation.system.copy(), builder: evaluation.builder.copy(), args: evaluation.args.copy(), env: evaluation.env.copy()}
+    input_srcs: text.nixeval_sorted_unique(evaluation.input_sources)
+    unresolved: a_term.NixDerivation{outputs: declared, input_drvs: [a_term.NixInputDrv]{}, input_srcs: input_srcs.copy(), platform: evaluation.system.copy(), builder: evaluation.builder.copy(), args: evaluation.args.copy(), env: evaluation.env.copy()}
 
-    ^store: nix_derivation_store([String:NixDerivation]{})
+    ^store: hash_modulo.nix_derivation_store([String:a_term.NixDerivation]{})
     modulo: store.hash_modulo("{store_dir}/jet-native-evaluator.drv", unresolved, true)!
-    ^outputs: [String:NixDerivationOutput]{}
+    ^outputs: [String:a_term.NixDerivationOutput]{}
     ^env: evaluation.env.copy()
     loop name in unresolved.output_names() {
         output: unresolved.outputs[name]
-        path: if output.is_fixed() { nix_make_fixed_output_path(store_dir, nix_output_path_name(evaluation.name, name), output.method_algo, output.hash_hex) } else { nix_make_output_path(store_dir, name, modulo.get(name) ?? return Err(NixError.DrvPath("missing derivation modulo hash for output {name}")), evaluation.name) }
-        outputs[name] = NixDerivationOutput{name: name.copy(), path: path.copy(), method_algo: output.method_algo.copy(), hash_hex: output.hash_hex.copy()}
+        path: if output.is_fixed() { store_paths.nix_make_fixed_output_path(store_dir, store_paths.nix_output_path_name(evaluation.name, name), output.method_algo, output.hash_hex) } else { store_paths.nix_make_output_path(store_dir, name, modulo.get(name) ?? return Err(nix_error.NixError.DrvPath("missing derivation modulo hash for output {name}")), evaluation.name) }
+        outputs[name] = a_term.NixDerivationOutput{name: name.copy(), path: path.copy(), method_algo: output.method_algo.copy(), hash_hex: output.hash_hex.copy()}
         env[name] = path
     }
-    drv: NixDerivation{outputs: outputs, input_drvs: [NixInputDrv]{}, input_srcs: input_srcs.copy(), platform: evaluation.system.copy(), builder: evaluation.builder.copy(), args: evaluation.args.copy(), env: nixeval_key_ordered(env)}
+    drv: a_term.NixDerivation{outputs: outputs, input_drvs: [a_term.NixInputDrv]{}, input_srcs: input_srcs.copy(), platform: evaluation.system.copy(), builder: evaluation.builder.copy(), args: evaluation.args.copy(), env: text.nixeval_key_ordered(env)}
 
     aterm: drv.unparse(false, None)
-    drv_path: nix_make_text_path(store_dir, "{evaluation.name}.drv", aterm.bytes(), drv.references_for_drv_path())
-    nix_verify_drv_path(store_dir, drv_path, aterm.bytes(), drv)!
+    drv_path: store_paths.nix_make_text_path(store_dir, "{evaluation.name}.drv", aterm.bytes(), drv.references_for_drv_path())
+    hash_modulo.nix_verify_drv_path(store_dir, drv_path, aterm.bytes(), drv)!
     store.verify_output_paths(store_dir, drv_path, drv)!
     Ok(NixNativeDerivation{name: evaluation.name.copy(), drv_path: drv_path, outputs: drv.outputs.copy(), builder: evaluation.builder.copy(), args: evaluation.args.copy(), env: drv.env.copy(), input_sources: input_srcs})
 }

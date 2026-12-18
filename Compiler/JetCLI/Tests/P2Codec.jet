@@ -1,25 +1,14 @@
 // Contract fixture for the canonical L2 source assembler, following the
 // JetParser ContractFixtures convention: replace the host entry with this run.
 use {
-    jet_driver.[JetDriverRecordLink, JetDriverRunReceipt, JetDriverRunReceiptClaim, JetDriverRunReceiptInput, JetDriverRunReceiptOutcome, JetDriverRunReceiptSection, JetDriverRunReceiptWitness, jet_driver_run_receipt_decode, jet_driver_run_receipt_digest, jet_driver_run_receipt_encode, jet_driver_run_receipt_query_sections, jet_driver_run_receipt_section_new]
-    jet_foundation.[canonical_json_bytes, canonical_json_parse]
-    jet_cli.[
-        JetCLIReceiptSectionRecord,
-        JetCLIRecordIdentity,
-        JetCLIRecordIndexEntry,
-        jet_cli_receipt_diff_sections,
-        jet_cli_receipt_field_diff_render,
-        jet_cli_receipt_section_record_decode,
-        jet_cli_receipt_section_record_encode,
-        jet_cli_receipt_section_record_identity,
-        jet_cli_record_entry_is_disposable,
-        jet_cli_record_entry_normalize,
-        jet_cli_record_index_new,
-        jet_cli_record_index_parse_line,
-        jet_cli_record_index_save_replay,
-        jet_cli_record_index_to_jsonl,
-        jet_cli_record_index_update,
-    ]
+    run_receipt: jet_driver.run_receipt
+    canonical_json: jet_foundation.canonical_json
+    receipt_sections: jet_cli.receipt_sections
+}
+use {
+    canonical_json_read: jet_foundation.canonical_json_read
+    record_index: jet_cli.record_index
+    shared5: jet_cli.shared5
 }
 
 p2_require: fn(ok: Bool, name: String) {
@@ -27,92 +16,92 @@ p2_require: fn(ok: Bool, name: String) {
 }
 
 p2_canonical: fn() {
-    parsed: canonical_json_parse("{{}}\n".bytes()) !! panic("canonical empty object")
-    p2_require(canonical_json_bytes(parsed) == "{{}}\n".bytes(), "canonical bytes roundtrip")
+    parsed: canonical_json_read.canonical_json_parse("{{}}\n".bytes()) !! panic("canonical empty object")
+    p2_require(canonical_json.json_bytes(parsed) == "{{}}\n".bytes(), "canonical bytes roundtrip")
     loop invalid in
         ([String]{"{{}}", "{{}}\n\n", " {{}}\n", "{{\"a\":1,\"a\":2}}\n", "{{\"a\":01}}\n", "{{\"a\":1.0}}\n", "{{\"a\":\"\\ud800\"}}\n"}) {
-        rejected: if canonical_json_parse(invalid.bytes()) == {
+        rejected: if canonical_json_read.canonical_json_parse(invalid.bytes()) == {
             .Ok(_) -> false
             .Err(_) -> true
         }
         p2_require(rejected, "reject noncanonical or malformed input")
     }
-    large: canonical_json_parse("{{\"a\":18446744073709551616}}\n".bytes()) !! panic("exact canonical integer")
-    p2_require(canonical_json_bytes(large) == "{{\"a\":18446744073709551616}}\n".bytes(), "integer precision retained")
+    large: canonical_json_read.canonical_json_parse("{{\"a\":18446744073709551616}}\n".bytes()) !! panic("exact canonical integer")
+    p2_require(canonical_json.json_bytes(large) == "{{\"a\":18446744073709551616}}\n".bytes(), "integer precision retained")
 }
 
 p2_receipt: fn() {
-    section: jet_driver_run_receipt_section_new("regression", "Result", "{{\"a\":{{\"b\":1}}}}\n".bytes()) !! panic("valid section")
-    ^receipt: JetDriverRunReceipt{
-        claim: JetDriverRunReceiptClaim{act: "prove", closure: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", inputs: [JetDriverRunReceiptInput]{}},
-        witness: JetDriverRunReceiptWitness{name: "ci", tool: "jet@test"},
-        outcome: JetDriverRunReceiptOutcome{status: -17, stdout: [U8]{255, 0, 1}, stderr: [U8]{}, sections: [JetDriverRunReceiptSection]{section.copy()}},
-        consumed: [JetDriverRecordLink]{JetDriverRecordLink{kind: "replay", artifact_id: "replay-a"}},
-        produced: [JetDriverRecordLink]{JetDriverRecordLink{kind: "proof", artifact_id: "proof-a"}},
+    section: run_receipt.section_new("regression", "Result", "{{\"a\":{{\"b\":1}}}}\n".bytes()) !! panic("valid section")
+    ^receipt: run_receipt.RunReceipt{
+        claim: run_receipt.Claim{act: "prove", closure: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", inputs: [run_receipt.Input]{}},
+        witness: run_receipt.Witness{name: "ci", tool: "jet@test"},
+        outcome: run_receipt.Outcome{status: -17, stdout: [U8]{255, 0, 1}, stderr: [U8]{}, sections: [run_receipt.Section]{section.copy()}},
+        consumed: [run_receipt.RecordLink]{run_receipt.RecordLink{kind: "replay", artifact_id: "replay-a"}},
+        produced: [run_receipt.RecordLink]{run_receipt.RecordLink{kind: "proof", artifact_id: "proof-a"}},
         digest: "",
     }
-    receipt.digest = jet_driver_run_receipt_digest(receipt)
-    encoded: jet_driver_run_receipt_encode(receipt) !! panic("receipt encode")
-    decoded: jet_driver_run_receipt_decode(encoded) !! panic("receipt decode")
+    receipt.digest = run_receipt.digest2(receipt)
+    encoded: run_receipt.encode(receipt) !! panic("receipt encode")
+    decoded: run_receipt.decode(encoded) !! panic("receipt decode")
     p2_require(decoded.outcome.status == -17 && decoded.outcome.stdout == receipt.outcome.stdout, "i32 status and raw output bytes")
     p2_require(decoded.outcome.sections.len() == 1 && decoded.produced[0].kind == "proof", "typed extensions preserved")
     p2_require(decoded.claim.act == "prove" && decoded.witness.name == "ci" && decoded.witness.tool == "jet@test", "act and witness preserved")
     ^unwitnessed: receipt.copy()
-    unwitnessed.witness = JetDriverRunReceiptWitness{name: "", tool: "jet@test"}
-    refused: if jet_driver_run_receipt_encode(unwitnessed) == {
+    unwitnessed.witness = run_receipt.Witness{name: "", tool: "jet@test"}
+    refused: if run_receipt.encode(unwitnessed) == {
         .Ok(_) -> false
         .Err(error) -> error.message.starts_with("receipt witness name is empty")
     }
     p2_require(refused, "a receipt names its witness")
-    p2_require((jet_driver_run_receipt_encode(decoded) !! [U8]{}) == encoded, "wire bytes roundtrip")
+    p2_require((run_receipt.encode(decoded) !! [U8]{}) == encoded, "wire bytes roundtrip")
     ^tampered: encoded
     tampered[tampered.len() - 1] = if tampered[tampered.len() - 1] == (U8{48}) { U8{49} } else { U8{48} }
-    rejected: if jet_driver_run_receipt_decode(tampered) == {
+    rejected: if run_receipt.decode(tampered) == {
         .Ok(_) -> false
         .Err(error) -> error.message == "receipt digest does not authenticate its body"
     }
     p2_require(rejected, "digest rejects changed bytes")
-    record: JetCLIReceiptSectionRecord{claim_key: receipt.claim.closure.copy(), parent_digest: receipt.digest.copy(), section: section.copy()}
-    record_bytes: jet_cli_receipt_section_record_encode(record) !! panic("section record encode")
-    restored: jet_cli_receipt_section_record_decode(record_bytes) !! panic("section record decode")
-    p2_require(jet_cli_receipt_section_record_identity(record) == jet_cli_receipt_section_record_identity(restored), "append-only section identity")
-    after: jet_driver_run_receipt_section_new("regression", "Result", "{{\"a\":{{\"b\":2}}}}\n".bytes()) !! panic("after section")
-    diffs: jet_cli_receipt_diff_sections([JetDriverRunReceiptSection]{section.copy()}, [JetDriverRunReceiptSection]{after}) !! panic("section diff")
-    p2_require(diffs.len() == 1 && jet_cli_receipt_field_diff_render(diffs[0]) == "regression.a.b: 1 -> 2", "nested deterministic field diff")
-    projection: jet_driver_run_receipt_query_sections([JetDriverRunReceiptSection]{section}, None) !! panic("section query")
-    p2_require(canonical_json_bytes(projection) == "{{\"regression\":{{\"a\":{{\"b\":1}}}}}}\n".bytes(), "section query projection")
+    record: receipt_sections.ReceiptSectionRecord{claim_key: receipt.claim.closure.copy(), parent_digest: receipt.digest.copy(), section: section.copy()}
+    record_bytes: receipt_sections.receipt_section_record_encode(record) !! panic("section record encode")
+    restored: receipt_sections.receipt_section_record_decode(record_bytes) !! panic("section record decode")
+    p2_require(receipt_sections.receipt_section_record_identity(record) == receipt_sections.receipt_section_record_identity(restored), "append-only section identity")
+    after: run_receipt.section_new("regression", "Result", "{{\"a\":{{\"b\":2}}}}\n".bytes()) !! panic("after section")
+    diffs: receipt_sections.receipt_diff_sections([run_receipt.Section]{section.copy()}, [run_receipt.Section]{after}) !! panic("section diff")
+    p2_require(diffs.len() == 1 && receipt_sections.receipt_field_diff_render(diffs[0]) == "regression.a.b: 1 -> 2", "nested deterministic field diff")
+    projection: run_receipt.query_sections([run_receipt.Section]{section}, None) !! panic("section query")
+    p2_require(canonical_json.json_bytes(projection) == "{{\"regression\":{{\"a\":{{\"b\":1}}}}}}\n".bytes(), "section query projection")
 }
 
 p2_record: fn() {
-    entry: JetCLIRecordIndexEntry{
-        identity: JetCLIRecordIdentity{target_inputs_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", tool_version: "a0.0.1", engine: "mir-v1"},
+    entry: shared5.RecordIndexEntry{
+        identity: shared5.RecordIdentity{target_inputs_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", tool_version: "a0.0.1", engine: "mir-v1"},
         kind: "replay",
         artifact_id: "replay-a",
         path: ".jet/replays/replay-a.jetreplay",
-        consumed: [JetDriverRecordLink]{},
-        produced: [JetDriverRecordLink]{},
+        consumed: [run_receipt.RecordLink]{},
+        produced: [run_receipt.RecordLink]{},
         capture: "safe",
         size: 32,
         recorded_sequence: 1,
         saved: false,
     }
-    line: jet_cli_record_index_to_jsonl(entry) !! panic("record encode")
-    decoded: jet_cli_record_index_parse_line(line) !! panic("record decode")
-    p2_require((jet_cli_record_index_to_jsonl(decoded) !! "") == line, "record canonical JSONL roundtrip")
-    p2_require(jet_cli_record_entry_is_disposable(decoded), "ordinary replay disposable")
+    line: shared5.record_index_to_jsonl(entry) !! panic("record encode")
+    decoded: shared5.record_index_parse_line(line) !! panic("record decode")
+    p2_require((shared5.record_index_to_jsonl(decoded) !! "") == line, "record canonical JSONL roundtrip")
+    p2_require(shared5.record_entry_is_disposable(decoded), "ordinary replay disposable")
     ^saved: decoded.copy()
     saved.saved = true
-    p2_require(!jet_cli_record_entry_is_disposable(saved), "saved replay retained")
+    p2_require(!shared5.record_entry_is_disposable(saved), "saved replay retained")
     ^bad: decoded.copy()
     bad.path = ".jet/../outside/replay-a"
-    rejected: if jet_cli_record_entry_normalize(bad) == {
+    rejected: if shared5.record_entry_normalize(bad) == {
         .Ok(_) -> false
         .Err(error) -> error.message == "record index path contains an unsafe component"
     }
     p2_require(rejected, "index path traversal refused")
-    ^index: jet_cli_record_index_new(U64{1024}) !! panic("record index")
-    jet_cli_record_index_update(^index, decoded) !! panic("record update")
-    retained: jet_cli_record_index_save_replay(^index, decoded.artifact_id, decoded.identity, ".jet/replays/saved.jetreplay", U64{64}) !! panic("save replay")
+    ^index: record_index.new3(U64{1024}) !! panic("record index")
+    record_index.update3(^index, decoded) !! panic("record update")
+    retained: record_index.save_replay(^index, decoded.artifact_id, decoded.identity, ".jet/replays/saved.jetreplay", U64{64}) !! panic("save replay")
     p2_require(retained.saved && retained.path == ".jet/replays/saved.jetreplay" && retained.size == U64{64} && retained.recorded_sequence == decoded.recorded_sequence, "save replay preserves row identity and sequence")
 }
 

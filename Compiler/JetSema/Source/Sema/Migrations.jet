@@ -4,125 +4,79 @@
 // schema check (SchemaMigration.jet) and the migrating decode
 // (LazyDerives.jet / Core/Encoding/Codable.jet) read the steps from that constant.
 use {
-    jet_foundation.[
-        ASTTables,
-        CtValue,
-        Item,
-        NameTable,
-        NamedCtValue,
-        Span,
-        StructDef,
-        Type,
-        ast_name_text,
-        type_name,
-    ]
-    jet_parser.[parse_type_text]
+    foundation: jet_foundation.common
+    entry_mod: jet_parser.entry
 }
-
-// One step of a migration plan: `verb` is `rename`, `add`, `remove` or
-// `change`; `to` a rename's new name; `from_type`/`to_type` the written
-// types in their canonical spelling; `helper` the generated function giving
-// an add's default or a change's conversion ("" for a change through `From`).
-SemaMigrationStep: struct {
-    verb: String,
-    field: String,
-    to: String,
-    from_type: String,
-    to_type: String,
-    helper: String,
-}
+use names_mod: jet_foundation.names
 
 // One `Migration` binding's plan, with the spans of its binding.
-SemaMigrationPlan: struct {
+MigrationPlan: struct {
     record: String,
-    steps: [SemaMigrationStep],
-    span: Span,
-    name_span: Span,
+    steps: [shared3.MigrationStep],
+    span: foundation.Span,
+    name_span: foundation.Span,
 }
 
-SemaMigrationFieldName: struct {
+MigrationFieldName: struct {
     field: String,
     json_key: String,
 }
 
-SemaMigrationCanonicalShape: struct {
-    names: [SemaMigrationFieldName],
+MigrationCanonicalShape: struct {
+    names: [MigrationFieldName],
     current: [String],
     historical: [[String]],
     skipped: [String],
 }
 
-SEMA_MIGRATION_PLAN_TYPE: "SchemaMigrationPlan"
-SEMA_MIGRATION_DATA_PREFIX: "__jet_expand_data_"
+MIGRATION_PLAN_TYPE: "SchemaMigrationPlan"
+MIGRATION_DATA_PREFIX: "__jet_expand_data_"
 
 // A written type in the syntax a record's own field types take.
-sema_migration_type_syntax: fn(text: String) -> Type {
-    parse_type_text(text) ?? Type.Named{name: "{text}"}
+migration_type_syntax: fn(text: String) -> foundation.Type {
+    entry_mod.parse_type_text(text) ?? foundation.Type.Named{name: "{text}"}
 }
 
 // A written type in the spelling the record's own field types take.
-sema_migration_type_text: fn(text: String) -> String {
+migration_type_text: fn(text: String) -> String {
     if text == "" { return "" }
-    type_name(sema_migration_type_syntax(text))
+    foundation.type_name(migration_type_syntax(text))
 }
 
-priv sema_migration_ct_text: fn(fields: [NamedCtValue], name: String) -> String {
+priv sema_migration_ct_text: fn(fields: [foundation.NamedCtValue], name: String) -> String {
     loop entry in fields {
         if entry.name == name && entry.value == .Str(text) { return "{text}" }
     }
     ""
 }
 
-priv sema_migration_plan_of: fn(value: CtValue, span: Span, name_span: Span) -> SemaMigrationPlan? {
+priv sema_migration_plan_of: fn(value: foundation.CtValue, span: foundation.Span, name_span: foundation.Span) -> MigrationPlan? {
     if value == .Struct(type_name_text, fields) {
-        if type_name_text != SEMA_MIGRATION_PLAN_TYPE && !type_name_text.ends_with(".{SEMA_MIGRATION_PLAN_TYPE}") { return None }
-        ^steps: [SemaMigrationStep]{}
+        if type_name_text != MIGRATION_PLAN_TYPE && !type_name_text.ends_with(".{MIGRATION_PLAN_TYPE}") { return None }
+        ^steps: [shared3.MigrationStep]{}
         loop entry in fields {
             if entry.name != "steps" { skip }
             if entry.value == .List(rows) {
                 loop row in rows {
                     if row == .Struct(_, step) {
-                        steps.push(SemaMigrationStep{
+                        steps.push(shared3.MigrationStep{
                             verb: sema_migration_ct_text(step, "verb"),
                             field: sema_migration_ct_text(step, "field"),
                             to: sema_migration_ct_text(step, "to"),
-                            from_type: sema_migration_type_text(sema_migration_ct_text(step, "from_type")),
-                            to_type: sema_migration_type_text(sema_migration_ct_text(step, "to_type")),
+                            from_type: migration_type_text(sema_migration_ct_text(step, "from_type")),
+                            to_type: migration_type_text(sema_migration_ct_text(step, "to_type")),
                             helper: sema_migration_ct_text(step, "helper"),
                         })
                     }
                 }
             }
         }
-        return Val(SemaMigrationPlan{record: sema_migration_ct_text(fields, "record"), steps: steps, span: span, name_span: name_span})
+        return Val(MigrationPlan{record: sema_migration_ct_text(fields, "record"), steps: steps, span: span, name_span: name_span})
     }
     None
 }
 
-// Every migration plan `items` bind, in item order.
-sema_migration_plans: fn(ast_names: NameTable, items: [Item]) -> [SemaMigrationPlan] {
-    ^plans: [SemaMigrationPlan]{}
-    loop item in items {
-        if item == .Const(definition) {
-            if !ast_name_text(ast_names, definition.name).starts_with(SEMA_MIGRATION_DATA_PREFIX) { skip }
-            if definition.ct == .Val(value) {
-                if sema_migration_plan_of(value, definition.span, definition.name_span) == .Val(plan) { plans.push(plan) }
-            }
-        }
-    }
-    plans
-}
-
-// The plans among `items` that migrate record `record`, in item order.
-sema_migration_plans_for: fn(ast_names: NameTable, items: [Item], record: String) -> [SemaMigrationPlan] {
-    ^found: [SemaMigrationPlan]{}
-    loop plan in sema_migration_plans(ast_names, items) {
-        if plan.record == record { found.push(plan) }
-    }
-    found
-}
-
-sema_migration_insert_sorted: fn(values: ^[String], value: ^^String) {
+migration_insert_sorted: fn(values: ^[String], value: ^^String) {
     ^insert_at: values.len()
     loop (index, current) in values {
         if current == value { return }
@@ -140,7 +94,7 @@ sema_migration_insert_sorted: fn(values: ^[String], value: ^^String) {
     values[insert_at] = value
 }
 
-sema_migration_remove: fn(values: ^[String], value: String) {
+migration_remove: fn(values: ^[String], value: String) {
     ^write: 0
     loop read in 0..<values.len() {
         if values[read] != value {
@@ -151,35 +105,35 @@ sema_migration_remove: fn(values: ^[String], value: String) {
     loop values.len() > write { ^_: values.pop() }
 }
 
-sema_migration_wire_name: fn(style: String?, name: String) -> String {
-    sema_checked_wire_case(style, name)
+migration_wire_name: fn(style: String?, name: String) -> String {
+    shared3.wire_case(style, name)
 }
 
-sema_migration_json_key: fn(ast_names: NameTable, tables: ASTTables, definition: StructDef, style: String?, name: String) -> String {
+migration_json_key: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, definition: foundation.StructDef, style: String?, name: String) -> String {
     loop field_index in 0..<definition.fields.len() {
-        if ast_name_text(ast_names, definition.fields[field_index].name) == name {
-            names: sema_checked_field_shape_names(ast_names, tables, tables, definition, definition.fields[field_index])
+        if names_mod.ast_name_text(ast_names, definition.fields[field_index].name) == name {
+            names: shared3.field_shape_names(ast_names, tables, tables, definition, definition.fields[field_index])
             return names.format_key("json") ?? names.text.copy()
         }
     }
-    sema_migration_wire_name(style, name)
+    migration_wire_name(style, name)
 }
 
 // The JSON key sets of a struct's shapes. `stored` reads the storage
 // codec's shapes, which keep `#Secret` fields; the wire codec's leave them off.
-sema_migration_canonical_shape: fn(ast_names: NameTable, tables: ASTTables, definition: StructDef, migrations: [SemaMigrationPlan], stored: Bool) -> SemaMigrationCanonicalShape {
-    style: sema_checked_rename_case(ast_names, tables, tables, definition.serde_markers)
-    ^names: [SemaMigrationFieldName]{}
+migration_canonical_shape: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, definition: foundation.StructDef, migrations: [MigrationPlan], stored: Bool) -> MigrationCanonicalShape {
+    style: shared3.rename_case(ast_names, tables, tables, definition.serde_markers)
+    ^names: [MigrationFieldName]{}
     ^current: [String]{}
     ^skipped: [String]{}
     loop field_index in 0..<definition.fields.len() {
-        key: sema_migration_json_key(ast_names, tables, definition, style, ast_name_text(ast_names, definition.fields[field_index].name))
-        names.push(SemaMigrationFieldName{field: ast_name_text(ast_names, definition.fields[field_index].name), json_key: key.copy()})
+        key: migration_json_key(ast_names, tables, definition, style, names_mod.ast_name_text(ast_names, definition.fields[field_index].name))
+        names.push(MigrationFieldName{field: names_mod.ast_name_text(ast_names, definition.fields[field_index].name), json_key: key.copy()})
         if {
-            sema_checked_field_skips(ast_names, tables, tables, definition.fields[field_index], stored) -> {
-                sema_migration_insert_sorted(^skipped, key)
+            shared3.field_skips(ast_names, tables, tables, definition.fields[field_index], stored) -> {
+                migration_insert_sorted(^skipped, key)
             }
-            else -> sema_migration_insert_sorted(^current, key)
+            else -> migration_insert_sorted(^current, key)
         }
     }
     ^historical: [[String]]{}
@@ -190,11 +144,11 @@ sema_migration_canonical_shape: fn(ast_names: NameTable, tables: ASTTables, defi
         migration: migrations[block_index]
         loop step in migration.steps {
             if step.verb == {
-                "add" -> sema_migration_remove(^shape, sema_migration_json_key(ast_names, tables, definition, style, step.field))
-                "remove" -> sema_migration_insert_sorted(^shape, sema_migration_json_key(ast_names, tables, definition, style, step.field))
+                "add" -> migration_remove(^shape, migration_json_key(ast_names, tables, definition, style, step.field))
+                "remove" -> migration_insert_sorted(^shape, migration_json_key(ast_names, tables, definition, style, step.field))
                 "rename" -> {
-                    sema_migration_remove(^shape, sema_migration_json_key(ast_names, tables, definition, style, step.to))
-                    sema_migration_insert_sorted(^shape, sema_migration_json_key(ast_names, tables, definition, style, step.field))
+                    migration_remove(^shape, migration_json_key(ast_names, tables, definition, style, step.to))
+                    migration_insert_sorted(^shape, migration_json_key(ast_names, tables, definition, style, step.field))
                 }
                 else -> {}
             }
@@ -202,5 +156,43 @@ sema_migration_canonical_shape: fn(ast_names: NameTable, tables: ASTTables, defi
         historical.push(shape.copy())
     }
     historical.reverse()
-    SemaMigrationCanonicalShape{names: names, current: current, historical: historical, skipped: skipped}
+    MigrationCanonicalShape{names: names, current: current, historical: historical, skipped: skipped}
+}
+
+shared3: module {
+// One step of a migration plan: `verb` is `rename`, `add`, `remove` or
+// `change`; `to` a rename's new name; `from_type`/`to_type` the written
+// types in their canonical spelling; `helper` the generated function giving
+// an add's default or a change's conversion ("" for a change through `From`).
+MigrationStep: struct {
+    verb: String,
+    field: String,
+    to: String,
+    from_type: String,
+    to_type: String,
+    helper: String,
+}
+
+// Every migration plan `items` bind, in item order.
+migration_plans: fn(ast_names: names_mod.NameTable, items: [foundation.Item]) -> [MigrationPlan] {
+    ^plans: [MigrationPlan]{}
+    loop item in items {
+        if item == .Const(definition) {
+            if !names_mod.ast_name_text(ast_names, definition.name).starts_with(MIGRATION_DATA_PREFIX) { skip }
+            if definition.ct == .Val(value) {
+                if sema_migration_plan_of(value, definition.span, definition.name_span) == .Val(plan) { plans.push(plan) }
+            }
+        }
+    }
+    plans
+}
+
+// The plans among `items` that migrate record `record`, in item order.
+migration_plans_for: fn(ast_names: names_mod.NameTable, items: [foundation.Item], record: String) -> [MigrationPlan] {
+    ^found: [MigrationPlan]{}
+    loop plan in migration_plans(ast_names, items) {
+        if plan.record == record { found.push(plan) }
+    }
+    found
+}
 }

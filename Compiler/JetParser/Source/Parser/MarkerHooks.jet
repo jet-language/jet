@@ -8,50 +8,31 @@
 // struct holding an `impl Marker` block, with the source range its bare name
 // resolves in, which is the code module holding it or the whole file.
 use {
-    jet_foundation.[
-        CORE_BARE_MARKERS,
-        Marker,
-        MarkerHook,
-        ParseResult,
-        core_module_source_path,
-        marker_hook_of_declaration,
-        marker_hook_signed,
-        marker_source_block,
-        marker_source_list,
-        marker_source_members,
-        marker_source_site,
-        marker_source_strip_comments,
-        marker_source_struct_name,
-        name_find,
-        registration_marker_rules,
-    ]
-    jet_lexer.[Token, TokenTables, lex_generated, token_decoded, TOKEN_IDENT, TOKEN_KW_IMPL, TOKEN_KW_MODULE, TOKEN_KW_STRUCT, TOKEN_LBRACE, TOKEN_RBRACE]
+    foundation: jet_foundation.common
+    lexer: jet_lexer.shared
 }
-
-// Only declarations whose application can affect parsing/loading before
-// the modules bind need an early lookup. Other declarations resolve at
-// marker binding, including qualified applications and replayed groups.
-ParserFileHead: struct {
-    name: String,
-    sites: [String],
-    lexical: Bool{false},
-    hook: MarkerHook?{None},
+use {
+    core_modules: jet_foundation.core_modules
+    jet_foundation.core_modules.[CORE_BARE_MARKERS]
+    marker_hooks: jet_foundation.marker_hooks
+    marker_source: jet_foundation.marker_source
+    names: jet_foundation.names
+    registration_facts: jet_foundation.registration_facts
+    terminators: jet_lexer.terminators
 }
 
 priv parser_file_head_paths: fn() -> [String] {
-    [loop bare in CORE_BARE_MARKERS { core_module_source_path(bare.module_name) ?? panic("missing marker module {bare.module_name}") }]
+    [loop bare in CORE_BARE_MARKERS { core_modules.core_module_source_path(bare.module_name) ?? panic("missing marker module {bare.module_name}") }]
 }
 
-PARSER_FILE_HEADS: #run parser_file_heads([loop path in parser_file_head_paths() { embed_file("toolchain:{path}") }])
-
-priv parser_file_heads: fn(sources: [String]) -> [ParserFileHead] {
-    ^heads: [ParserFileHead]{}
-    loop rule in registration_marker_rules() {
+priv parser_file_heads: fn(sources: [String]) -> [shared.FileHead] {
+    ^heads: [shared.FileHead]{}
+    loop rule in registration_facts.registration_marker_rules() {
         module_site: rule.sites.contains("Module")
         lexical: module_site && rule.inherits && rule.policy_scopes.contains("Module")
-        hook: marker_hook_of_declaration(rule.name)
-        if rule.sites.contains("File") || lexical || (module_site && hook == Val(MarkerHook.FX)) {
-            heads.push(ParserFileHead{name: rule.name.move(), sites: rule.sites.move(), lexical: lexical, hook: hook})
+        hook: marker_hooks.marker_hook_of_declaration(rule.name)
+        if rule.sites.contains("File") || lexical || (module_site && hook == Val(marker_hooks.MarkerHook.FX)) {
+            heads.push(shared.FileHead{name: rule.name.move(), sites: rule.sites.move(), lexical: lexical, hook: hook})
         }
     }
     // Bare Core markers are source declarations, not Prelude signature
@@ -60,15 +41,15 @@ priv parser_file_heads: fn(sources: [String]) -> [ParserFileHead] {
         bare: CORE_BARE_MARKERS[index]
         source: sources[index]
         if !source.contains(".File") { skip }
-        loop member in marker_source_members(marker_source_strip_comments(source)) {
-            if marker_source_struct_name(member) != Val(bare.name) { skip }
-            loop field in marker_source_members(marker_source_block(member, bare.name)) {
+        loop member in foundation.source_members(foundation.strip_comments(source)) {
+            if foundation.source_struct_name(member) != Val(bare.name) { skip }
+            loop field in foundation.source_members(foundation.source_block(member, bare.name)) {
                 if !field.starts_with("impl Marker") { skip }
-                loop setting in marker_source_members(marker_source_block(field, bare.name)) {
+                loop setting in foundation.source_members(foundation.source_block(field, bare.name)) {
                     parts: setting.partition(":")
                     if parts.head.trim() != "sites" { skip }
-                    sites: [loop item in marker_source_list(parts.tail.trim()) { marker_source_site(item, bare.name) }]
-                    if sites.contains("File") { heads.push(ParserFileHead{name: bare.name.copy(), sites: sites}) }
+                    sites: [loop item in foundation.source_list(parts.tail.trim()) { marker_source.source_site(item, bare.name) }]
+                    if sites.contains("File") { heads.push(shared.FileHead{name: bare.name.copy(), sites: sites}) }
                 }
             }
         }
@@ -76,27 +57,56 @@ priv parser_file_heads: fn(sources: [String]) -> [ParserFileHead] {
     heads
 }
 
-// A marker the file declares, and the byte range `start..<end` where its
-// bare name resolves to it.
-ParserMarkerScope: struct {
-    name: String,
-    start: Int,
-    end: Int,
-}
-
 // One open brace of the scan: `owner` names the struct whose body it opens
 // ("" for any other brace), and `module` marks a code module body.
-ParserMarkerBrace: struct {
+MarkerBrace: struct {
     owner: String,
     module: Bool,
     start: Int,
 }
 
+marker_scopes_shadow: fn(scopes: [shared.MarkerScope2], name: String, at: Int) -> Bool {
+    loop scope in scopes {
+        if scope.start <= at && at < scope.end && scope.name == name { return true }
+    }
+    false
+}
+
+// Tools reading markers in a generated unit need the same lexical shadow
+// ranges as the parser, even for declarations later in the file.
+generated_marker_source: fn(source: [U8], scopes: ^[shared.MarkerScope2]) -> foundation.ParseResult {
+    ^lexed: terminators.lex_generated(source)
+    prepared: shared.prepare_tokens(lexed.tokens.move(), ^lexed.tables)
+    loop scope in shared.marker_scopes2(prepared.tokens, lexed.tables) { scopes.push(scope) }
+    shared.parse_prepared(prepared, lexed.diagnostics, source.len(), shared.line_starts2(source), source, false, lexed.tables.move(), true)
+}
+
+shared: module {
+// Only declarations whose application can affect parsing/loading before
+// the modules bind need an early lookup. Other declarations resolve at
+// marker binding, including qualified applications and replayed groups.
+FileHead: struct {
+    name: String,
+    sites: [String],
+    lexical: Bool{false},
+    hook: marker_hooks.MarkerHook?{None},
+}
+
+FILE_HEADS: #run parser_file_heads([loop path in parser_file_head_paths() { embed_file("toolchain:{path}") }])
+
+// A marker the file declares, and the byte range `start..<end` where its
+// bare name resolves to it.
+MarkerScope2: struct {
+    name: String,
+    start: Int,
+    end: Int,
+}
+
 // The prepared stream writes heads keyword first (ColonDeclarations.jet), so
 // a struct body opens after `struct Name` and a code module body after
 // `module name`, with the moved `:` as trivia between.
-parser_marker_scopes: fn(tokens: [Token], tables: TokenTables) -> [ParserMarkerScope] {
-    ^scopes: parser_marker_scopes_chunk(tokens, tables)
+marker_scopes2: fn(tokens: [lexer.Token], tables: lexer.TokenTables) -> [MarkerScope2] {
+    ^scopes: marker_scopes_chunk(tokens, tables)
     if scopes.len() == 0 { return scopes }
     // A file-scope declaration (and one whose module never closed) resolves
     // to the end of the file.
@@ -110,24 +120,24 @@ parser_marker_scopes: fn(tokens: [Token], tables: TokenTables) -> [ParserMarkerS
 // Like `parser_marker_scopes` over one depth-0 chunk: module-scoped markers
 // carry their exact `start..<end` byte range, while file-scope markers leave
 // `end = -1` so the join fills in the whole file's end.
-parser_marker_scopes_chunk: fn(tokens: [Token], tables: TokenTables) -> [ParserMarkerScope] {
-    if name_find(tables.names, "Marker") == None { return [ParserMarkerScope]{} }
-    ^scopes: [ParserMarkerScope]{}
-    ^braces: [ParserMarkerBrace]{}
+marker_scopes_chunk: fn(tokens: [lexer.Token], tables: lexer.TokenTables) -> [MarkerScope2] {
+    if names.name_find(tables.names, "Marker") == None { return [MarkerScope2]{} }
+    ^scopes: [MarkerScope2]{}
+    ^braces: [MarkerBrace]{}
     // The two code tokens before the current one (-1 = none yet).
     ^before: -1
     ^last: -1
     loop index in 0..<tokens.len() {
         kind: tokens[index].kind
-        if parser_is_trivia(kind) { skip }
-        opens_marker: kind == TOKEN_IDENT && last >= 0 && tokens[last].kind == TOKEN_KW_IMPL && braces.len() > 0 && braces[braces.len() - 1].owner != "" && token_decoded(tables, tokens[index]) == "Marker"
+        if is_trivia(kind) { skip }
+        opens_marker: kind == lexer.TOKEN_IDENT && last >= 0 && tokens[last].kind == lexer.TOKEN_KW_IMPL && braces.len() > 0 && braces[braces.len() - 1].owner != "" && lexer.token_decoded(tables, tokens[index]) == "Marker"
         if {
-            kind == TOKEN_LBRACE -> {
-                head: if before >= 0 && tokens[last].kind == TOKEN_IDENT { tokens[before].kind } else { -1 }
-                owner: if head == TOKEN_KW_STRUCT { token_decoded(tables, tokens[last]) } else { "" }
-                braces.push(ParserMarkerBrace{owner: owner, module: head == TOKEN_KW_MODULE, start: tokens[index].span.start})
+            kind == lexer.TOKEN_LBRACE -> {
+                head: if before >= 0 && tokens[last].kind == lexer.TOKEN_IDENT { tokens[before].kind } else { -1 }
+                owner: if head == lexer.TOKEN_KW_STRUCT { lexer.token_decoded(tables, tokens[last]) } else { "" }
+                braces.push(MarkerBrace{owner: owner, module: head == lexer.TOKEN_KW_MODULE, start: tokens[index].span.start})
             }
-            kind == TOKEN_RBRACE -> {
+            kind == lexer.TOKEN_RBRACE -> {
                 if braces.pop() == .Val(closed) && closed.module {
                     loop at in 0..<scopes.len() {
                         if scopes[at].end < 0 && scopes[at].start == closed.start {
@@ -141,7 +151,7 @@ parser_marker_scopes_chunk: fn(tokens: [Token], tables: TokenTables) -> [ParserM
                 loop at in 0..<(braces.len() - 1) {
                     if braces[at].module { start = braces[at].start }
                 }
-                scopes.push(ParserMarkerScope{name: braces[braces.len() - 1].owner.copy(), start: start, end: -1})
+                scopes.push(MarkerScope2{name: braces[braces.len() - 1].owner.copy(), start: start, end: -1})
             }
             else -> {}
         }
@@ -154,46 +164,31 @@ parser_marker_scopes_chunk: fn(tokens: [Token], tables: TokenTables) -> [ParserM
 // The compiler hook `marker` reaches: none for a name with no hook row (a
 // qualified name never has one), or for a bare name that resolves to a
 // marker this file declares around the application.
-parser_marker_hook: fn(state: JetParserState, marker: Marker) -> MarkerHook? {
-    hook: parser_marker_hook_at(state, parser_name_text(state, marker.name), marker.span.start) ?? return None
-    marker_hook_signed(hook, marker.negated)
+marker_hook: fn(state: State, marker: foundation.Marker) -> marker_hooks.MarkerHook? {
+    hook: marker_hook_at(state, name_text2(state, marker.name), marker.span.start) ?? return None
+    marker_hooks.marker_hook_signed(hook, marker.negated)
 }
 
 // The compiler hook the marker written `name` at offset `at` reaches, for a
 // reader that has not built the `Marker` yet.
-parser_marker_hook_at: fn(state: JetParserState, name: String, at: Int) -> MarkerHook? {
-    hook: marker_hook_of_declaration(name) ?? return None
-    if parser_marker_shadowed(state, name, at) { return None }
+marker_hook_at: fn(state: State, name: String, at: Int) -> marker_hooks.MarkerHook? {
+    hook: marker_hooks.marker_hook_of_declaration(name) ?? return None
+    if marker_shadowed(state, name, at) { return None }
     Val(hook)
 }
 
-parser_marker_shadowed: fn(state: JetParserState, name: String, at: Int) -> Bool {
-    parser_marker_scopes_shadow(state.marker_scopes, name, at)
-}
-
-parser_marker_scopes_shadow: fn(scopes: [ParserMarkerScope], name: String, at: Int) -> Bool {
-    loop scope in scopes {
-        if scope.start <= at && at < scope.end && scope.name == name { return true }
-    }
-    false
-}
-
-// Tools reading markers in a generated unit need the same lexical shadow
-// ranges as the parser, even for declarations later in the file.
-parser_generated_marker_source: fn(source: [U8], scopes: ^[ParserMarkerScope]) -> ParseResult {
-    ^lexed: lex_generated(source)
-    prepared: parser_prepare_tokens(lexed.tokens.move(), ^lexed.tables)
-    loop scope in parser_marker_scopes(prepared.tokens, lexed.tables) { scopes.push(scope) }
-    parser_parse_prepared(prepared, lexed.diagnostics, source.len(), parser_line_starts(source), source, false, lexed.tables.move(), true)
+marker_shadowed: fn(state: State, name: String, at: Int) -> Bool {
+    marker_scopes_shadow(state.marker_scopes, name, at)
 }
 
 // Whether `marker` reaches the compiler hook `hook`.
-parser_marker_is_hook: fn(state: JetParserState, marker: Marker, hook: MarkerHook) -> Bool {
-    parser_marker_name_is_hook(state, parser_name_text(state, marker.name), marker.span.start, hook)
+marker_is_hook: fn(state: State, marker: foundation.Marker, hook: marker_hooks.MarkerHook) -> Bool {
+    marker_name_is_hook(state, name_text2(state, marker.name), marker.span.start, hook)
 }
 
 // Whether the marker written `name` at offset `at` reaches the hook `hook`.
-parser_marker_name_is_hook: fn(state: JetParserState, name: String, at: Int, hook: MarkerHook) -> Bool {
-    reached: parser_marker_hook_at(state, name, at) ?? return false
+marker_name_is_hook: fn(state: State, name: String, at: Int, hook: marker_hooks.MarkerHook) -> Bool {
+    reached: marker_hook_at(state, name, at) ?? return false
     reached == hook
+}
 }

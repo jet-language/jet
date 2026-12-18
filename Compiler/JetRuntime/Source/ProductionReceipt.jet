@@ -15,76 +15,29 @@
 // allocator, thread block or environment index is reached from here.
 
 // O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC.
-PRODUCTION_RECEIPT_OPEN: I64{524481}
+RECEIPT_OPEN: I64{524481}
 
-PRODUCTION_RECEIPT_CWD_BYTES: I64{4096}
+CWD_BYTES: I64{4096}
 
-PRODUCTION_RECEIPT_FACTS_BYTES: I64{128}
+FACTS_BYTES: I64{128}
 
 // trap_header numbering: 0 E3001, 1 E3010, else E3011.
-production_receipt_code: fn(code: I64) -> I64 {
-    if (code == I64{0}) { return rt_static_text("E3001") }
-    if (code == I64{1}) { return rt_static_text("E3010") }
-    rt_static_text("E3011")
+receipt_code: fn(code: I64) -> I64 {
+    if (code == I64{0}) { return shared3.rt_static_text("E3001") }
+    if (code == I64{1}) { return shared3.rt_static_text("E3010") }
+    shared3.rt_static_text("E3011")
 }
 
-production_receipt_env: fn(key: I64) -> I64 { host_startup_handoff_value(key) }
-
-production_receipt_write: fn(code: I64, file: I64, file_len: I64, line: I64, function: I64, function_len: I64) {
-    directory: production_receipt_env(rt_static_text("receipt.dir"))
-    if (directory == I64{0}) {
-        return
-    }
-    ^present: production_receipt_env(rt_static_text("receipt.entry")) != I64{0}
-    present = present && production_receipt_env(rt_static_text("receipt.source_digest")) != I64{0}
-    present = present && production_receipt_env(rt_static_text("receipt.closure_digest")) != I64{0}
-    present = present && production_receipt_env(rt_static_text("receipt.input_digest")) != I64{0}
-    present = present && production_receipt_env(rt_static_text("receipt.input_count_digest")) != I64{0}
-    present = present && production_receipt_env(rt_static_text("receipt.target")) != I64{0}
-    present = present && production_receipt_env(rt_static_text("receipt.target_digest")) != I64{0}
-    if !(present && production_receipt_count_ok(production_receipt_env(rt_static_text("receipt.input_count")))) {
-        return
-    }
-    // One scratch mapping: the working directory, the stat fact row, then
-    // `directory/receipt` NUL-terminated (the mapping is zero-filled). A stop
-    // writes the receipt, possibly with the allocator failing, so it and the
-    // receipt are mapped untracked (the sentry's account allocates); only
-    // this file's runtime code reads them.
-    directory_len: host_handoff_value_len(directory)
-    scratch_bytes: PRODUCTION_RECEIPT_CWD_BYTES + PRODUCTION_RECEIPT_FACTS_BYTES + directory_len + I64{16}
-    scratch: alloc_map_try(scratch_bytes)
-    if (scratch == I64{0}) {
-        return
-    }
-    cwd: scratch
-    facts: wrapping(scratch + PRODUCTION_RECEIPT_CWD_BYTES)
-    name: wrapping(facts + PRODUCTION_RECEIPT_FACTS_BYTES)
-    // getcwd counts the NUL it wrote.
-    written: host_sys_getcwd(cwd, PRODUCTION_RECEIPT_CWD_BYTES)
-    cwd_len: if (written > I64{1}) { written - I64{1} } else { I64{0} }
-    length: production_receipt_render(I64{0}, code, file, file_len, line, function, function_len, cwd, cwd_len)
-    receipt: alloc_map_try(length)
-    if (receipt != I64{0}) {
-        ^_: production_receipt_render(receipt, code, file, file_len, line, function, function_len, cwd, cwd_len)
-        rt_text_bytes_copy(name, directory, directory_len)
-        if receipt_section_directory_at(name, directory_len, facts) {
-            suffix: rt_static_text("/receipt")
-            rt_text_bytes_copy(wrapping(name + directory_len), rt_text_data(suffix), rt_text_len(suffix))
-            production_receipt_publish(name, facts, receipt, length)
-        }
-        alloc_unmap(receipt, length)
-    }
-    alloc_unmap(scratch, scratch_bytes)
-}
+receipt_env: fn(key: I64) -> I64 { shared3.handoff_value(key) }
 
 // The argument count is a decimal number, as the CLI wrote it.
-production_receipt_count_ok: fn(count: I64) -> Bool {
+count_ok: fn(count: I64) -> Bool {
     if (count == I64{0}) { return false }
-    length: host_handoff_value_len(count)
+    length: shared3.host_handoff_value_len(count)
     if (length == I64{0} || length > I64{19}) { return false }
     ^at: I64{0}
     loop at < length {
-        byte: rt_text_byte(wrapping(count + at))
+        byte: shared3.rt_text_byte(wrapping(count + at))
         if (byte < I64{48} || byte > I64{57}) { return false }
         at += I64{1}
     }
@@ -93,107 +46,107 @@ production_receipt_count_ok: fn(count: I64) -> Bool {
 
 // The receipt's bytes at `buffer`, or only their count when `buffer` is 0;
 // the length either way.
-production_receipt_render: fn(buffer: I64, code: I64, file: I64, file_len: I64, line: I64, function: I64, function_len: I64, cwd: I64, cwd_len: I64) -> I64 {
-    empty: rt_static_text("")
-    ^at: production_receipt_put_text(buffer, I64{0}, rt_static_text("jet-development-receipt-v1\n"))
-    at = production_receipt_line(buffer, at, rt_static_text("act"), empty, rt_static_text("production-failure"))
-    at = production_receipt_env_line(buffer, at, rt_static_text("closure"), empty, rt_static_text("receipt.closure_digest"))
+receipt_render: fn(buffer: I64, code: I64, file: I64, file_len: I64, line: I64, function: I64, function_len: I64, cwd: I64, cwd_len: I64) -> I64 {
+    empty: shared3.rt_static_text("")
+    ^at: put_text(buffer, I64{0}, shared3.rt_static_text("jet-development-receipt-v1\n"))
+    at = receipt_line(buffer, at, shared3.rt_static_text("act"), empty, shared3.rt_static_text("production-failure"))
+    at = env_line(buffer, at, shared3.rt_static_text("closure"), empty, shared3.rt_static_text("receipt.closure_digest"))
     // Ordered by (name, digest) as the renderer sorts them.
-    at = production_receipt_env_line(buffer, at, rt_static_text("input"), rt_static_text("argv"), rt_static_text("receipt.input_digest"))
-    at = production_receipt_env_line(buffer, at, rt_static_text("input"), rt_static_text("argv-count"), rt_static_text("receipt.input_count_digest"))
-    at = production_receipt_env_line(buffer, at, rt_static_text("input"), rt_static_text("entry"), rt_static_text("receipt.source_digest"))
-    at = production_receipt_env_line(buffer, at, rt_static_text("input"), rt_static_text("target"), rt_static_text("receipt.target_digest"))
-    at = production_receipt_line(buffer, at, rt_static_text("action"), rt_static_text("planned"), rt_static_text("sha256-2baa4c66edeaf54e166ff66bdd4c914c3076a7621a98c90f9a577c9b825be3b3"))
-    at = production_receipt_line(buffer, at, rt_static_text("activation-proof"), empty, rt_static_text("sha256-b8846cc6a6dfb698b445cafa1f316a814f70d56520598e8efcdbd42970999378"))
-    at = production_receipt_line(buffer, at, rt_static_text("parent-generation"), empty, empty)
-    at = production_receipt_open(buffer, at, rt_static_text("witness"), empty)
-    at = production_receipt_hex_text(buffer, at, rt_static_text("jet-runtime;target="))
-    at = production_receipt_hex_env(buffer, at, rt_static_text("receipt.target"))
-    at = production_receipt_hex_text(buffer, at, rt_static_text(";argv-count="))
-    at = production_receipt_hex_env(buffer, at, rt_static_text("receipt.input_count"))
-    at = production_receipt_hex_text(buffer, at, rt_static_text(";redaction=by-construction"))
-    at = production_receipt_put_byte(buffer, at, I64{10})
-    at = production_receipt_line(buffer, at, rt_static_text("failure-path"), rt_static_text("code"), production_receipt_code(code))
-    at = production_receipt_open(buffer, at, rt_static_text("failure-path"), rt_static_text("file"))
-    at = production_receipt_hex_path(buffer, at, file, file_len, cwd, cwd_len)
-    at = production_receipt_put_byte(buffer, at, I64{10})
-    at = production_receipt_open(buffer, at, rt_static_text("failure-path"), rt_static_text("line"))
-    at = production_receipt_hex_number(buffer, at, line)
-    at = production_receipt_put_byte(buffer, at, I64{10})
-    at = production_receipt_open(buffer, at, rt_static_text("failure-path"), rt_static_text("function"))
+    at = env_line(buffer, at, shared3.rt_static_text("input"), shared3.rt_static_text("argv"), shared3.rt_static_text("receipt.input_digest"))
+    at = env_line(buffer, at, shared3.rt_static_text("input"), shared3.rt_static_text("argv-count"), shared3.rt_static_text("receipt.input_count_digest"))
+    at = env_line(buffer, at, shared3.rt_static_text("input"), shared3.rt_static_text("entry"), shared3.rt_static_text("receipt.source_digest"))
+    at = env_line(buffer, at, shared3.rt_static_text("input"), shared3.rt_static_text("target"), shared3.rt_static_text("receipt.target_digest"))
+    at = receipt_line(buffer, at, shared3.rt_static_text("action"), shared3.rt_static_text("planned"), shared3.rt_static_text("sha256-2baa4c66edeaf54e166ff66bdd4c914c3076a7621a98c90f9a577c9b825be3b3"))
+    at = receipt_line(buffer, at, shared3.rt_static_text("activation-proof"), empty, shared3.rt_static_text("sha256-b8846cc6a6dfb698b445cafa1f316a814f70d56520598e8efcdbd42970999378"))
+    at = receipt_line(buffer, at, shared3.rt_static_text("parent-generation"), empty, empty)
+    at = receipt_open(buffer, at, shared3.rt_static_text("witness"), empty)
+    at = hex_text(buffer, at, shared3.rt_static_text("jet-runtime;target="))
+    at = hex_env(buffer, at, shared3.rt_static_text("receipt.target"))
+    at = hex_text(buffer, at, shared3.rt_static_text(";argv-count="))
+    at = hex_env(buffer, at, shared3.rt_static_text("receipt.input_count"))
+    at = hex_text(buffer, at, shared3.rt_static_text(";redaction=by-construction"))
+    at = put_byte(buffer, at, I64{10})
+    at = receipt_line(buffer, at, shared3.rt_static_text("failure-path"), shared3.rt_static_text("code"), receipt_code(code))
+    at = receipt_open(buffer, at, shared3.rt_static_text("failure-path"), shared3.rt_static_text("file"))
+    at = hex_path(buffer, at, file, file_len, cwd, cwd_len)
+    at = put_byte(buffer, at, I64{10})
+    at = receipt_open(buffer, at, shared3.rt_static_text("failure-path"), shared3.rt_static_text("line"))
+    at = hex_number(buffer, at, line)
+    at = put_byte(buffer, at, I64{10})
+    at = receipt_open(buffer, at, shared3.rt_static_text("failure-path"), shared3.rt_static_text("function"))
     if (function_len == I64{0}) {
-        at = production_receipt_hex_text(buffer, at, rt_static_text("<unknown>"))
-    } else { at = production_receipt_hex(buffer, at, function, function_len) }
-    at = production_receipt_put_byte(buffer, at, I64{10})
-    at = production_receipt_line(buffer, at, rt_static_text("outcome"), empty, rt_static_text("failed"))
+        at = hex_text(buffer, at, shared3.rt_static_text("<unknown>"))
+    } else { at = receipt_hex(buffer, at, function, function_len) }
+    at = put_byte(buffer, at, I64{10})
+    at = receipt_line(buffer, at, shared3.rt_static_text("outcome"), empty, shared3.rt_static_text("failed"))
     at
 }
 
 // One `kind\thex(name)\thex(value)\n` record line.
-production_receipt_line: fn(buffer: I64, at: I64, kind: I64, name: I64, value: I64) -> I64 {
-    cursor: production_receipt_open(buffer, at, kind, name)
-    production_receipt_put_byte(buffer, production_receipt_hex_text(buffer, cursor, value), I64{10})
+receipt_line: fn(buffer: I64, at: I64, kind: I64, name: I64, value: I64) -> I64 {
+    cursor: receipt_open(buffer, at, kind, name)
+    put_byte(buffer, hex_text(buffer, cursor, value), I64{10})
 }
 
 // A record line whose value is the handoff field `key`.
-production_receipt_env_line: fn(buffer: I64, at: I64, kind: I64, name: I64, key: I64) -> I64 {
-    cursor: production_receipt_open(buffer, at, kind, name)
-    production_receipt_put_byte(buffer, production_receipt_hex_env(buffer, cursor, key), I64{10})
+env_line: fn(buffer: I64, at: I64, kind: I64, name: I64, key: I64) -> I64 {
+    cursor: receipt_open(buffer, at, kind, name)
+    put_byte(buffer, hex_env(buffer, cursor, key), I64{10})
 }
 
 // `kind\thex(name)\t`: a record line up to its value.
-production_receipt_open: fn(buffer: I64, at: I64, kind: I64, name: I64) -> I64 {
-    ^cursor: production_receipt_put_text(buffer, at, kind)
-    cursor = production_receipt_put_byte(buffer, cursor, I64{9})
-    cursor = production_receipt_hex_text(buffer, cursor, name)
-    production_receipt_put_byte(buffer, cursor, I64{9})
+receipt_open: fn(buffer: I64, at: I64, kind: I64, name: I64) -> I64 {
+    ^cursor: put_text(buffer, at, kind)
+    cursor = put_byte(buffer, cursor, I64{9})
+    cursor = hex_text(buffer, cursor, name)
+    put_byte(buffer, cursor, I64{9})
 }
 
-production_receipt_put_text: fn(buffer: I64, at: I64, text: I64) -> I64 {
-    length: rt_text_len(text)
-    if (buffer != I64{0}) { rt_text_bytes_copy(wrapping(buffer + at), rt_text_data(text), length) }
+put_text: fn(buffer: I64, at: I64, text: I64) -> I64 {
+    length: shared3.rt_text_len(text)
+    if (buffer != I64{0}) { shared3.rt_text_bytes_copy(wrapping(buffer + at), shared3.rt_text_data(text), length) }
     at + length
 }
 
-production_receipt_put_byte: fn(buffer: I64, at: I64, byte: I64) -> I64 {
-    if (buffer != I64{0}) { rt_text_put(wrapping(buffer + at), byte) }
+put_byte: fn(buffer: I64, at: I64, byte: I64) -> I64 {
+    if (buffer != I64{0}) { shared3.rt_text_put(wrapping(buffer + at), byte) }
     at + I64{1}
 }
 
-production_receipt_hex_text: fn(buffer: I64, at: I64, text: I64) -> I64 {
-    production_receipt_hex(buffer, at, rt_text_data(text), rt_text_len(text))
+hex_text: fn(buffer: I64, at: I64, text: I64) -> I64 {
+    receipt_hex(buffer, at, shared3.rt_text_data(text), shared3.rt_text_len(text))
 }
 
-production_receipt_hex_env: fn(buffer: I64, at: I64, key: I64) -> I64 {
-    value: production_receipt_env(key)
-    production_receipt_hex(buffer, at, value, host_handoff_value_len(value))
+hex_env: fn(buffer: I64, at: I64, key: I64) -> I64 {
+    value: receipt_env(key)
+    receipt_hex(buffer, at, value, shared3.host_handoff_value_len(value))
 }
 
-production_receipt_hex: fn(buffer: I64, at: I64, data_value: I64, length: I64) -> I64 {
+receipt_hex: fn(buffer: I64, at: I64, data_value: I64, length: I64) -> I64 {
     ^cursor: at
     ^index: I64{0}
     loop index < length {
-        cursor = production_receipt_hex_byte(buffer, cursor, rt_text_byte(wrapping(data_value + index)))
+        cursor = hex_byte(buffer, cursor, shared3.rt_text_byte(wrapping(data_value + index)))
         index += I64{1}
     }
     cursor
 }
 
-production_receipt_hex_byte: fn(buffer: I64, at: I64, byte: I64) -> I64 {
+hex_byte: fn(buffer: I64, at: I64, byte: I64) -> I64 {
     high: byte >> I64{4}
     low: byte & I64{15}
-    cursor: production_receipt_put_byte(buffer, at, if (high < I64{10}) { high + I64{48} } else { high + I64{87} })
-    production_receipt_put_byte(buffer, cursor, if (low < I64{10}) { low + I64{48} } else { low + I64{87} })
+    cursor: put_byte(buffer, at, if (high < I64{10}) { high + I64{48} } else { high + I64{87} })
+    put_byte(buffer, cursor, if (low < I64{10}) { low + I64{48} } else { low + I64{87} })
 }
 
 // The decimal digits of the nonnegative `value`, hex-encoded.
-production_receipt_hex_number: fn(buffer: I64, at: I64, value: I64) -> I64 {
+hex_number: fn(buffer: I64, at: I64, value: I64) -> I64 {
     ten: I64{10}
     ^divisor: I64{1}
     loop value >= divisor * ten { divisor *= ten }
     ^cursor: at
     loop {
-        cursor = production_receipt_hex_byte(buffer, cursor, I64{48} + (value /% divisor) % ten)
+        cursor = hex_byte(buffer, cursor, I64{48} + (value /% divisor) % ten)
         divisor = divisor /% ten
         if (divisor == I64{0}) { break }
     }
@@ -204,61 +157,61 @@ production_receipt_hex_number: fn(buffer: I64, at: I64, value: I64) -> I64 {
 // stop has none; a `<…>` pseudo-file as it is; an absolute path relative to
 // the working directory, with `\` written as `/`; `<external>` for a path
 // outside it.
-production_receipt_hex_path: fn(buffer: I64, at: I64, file: I64, file_len: I64, cwd: I64, cwd_len: I64) -> I64 {
+hex_path: fn(buffer: I64, at: I64, file: I64, file_len: I64, cwd: I64, cwd_len: I64) -> I64 {
     ^data_value: file
     ^length: file_len
     if (length == I64{0}) {
-        data_value = production_receipt_env(rt_static_text("receipt.entry"))
-        length = host_handoff_value_len(data_value)
+        data_value = receipt_env(shared3.rt_static_text("receipt.entry"))
+        length = shared3.host_handoff_value_len(data_value)
     }
     if (length == I64{0}) {
-        return production_receipt_hex_text(buffer, at, rt_static_text("<unknown>"))
+        return hex_text(buffer, at, shared3.rt_static_text("<unknown>"))
     }
-    if (rt_text_byte(data_value) == I64{60}) { return production_receipt_hex(buffer, at, data_value, length) }
+    if (shared3.rt_text_byte(data_value) == I64{60}) { return receipt_hex(buffer, at, data_value, length) }
     ^start: I64{0}
-    if (rt_text_byte(data_value) == I64{47}) {
-        start = production_receipt_cwd_prefix(data_value, length, cwd, cwd_len)
+    if (shared3.rt_text_byte(data_value) == I64{47}) {
+        start = cwd_prefix(data_value, length, cwd, cwd_len)
         if (start < I64{0}) {
-            return production_receipt_hex_text(buffer, at, rt_static_text("<external>"))
+            return hex_text(buffer, at, shared3.rt_static_text("<external>"))
         }
     }
-    if production_receipt_external(data_value, start, length) {
-        return production_receipt_hex_text(buffer, at, rt_static_text("<external>"))
+    if external(data_value, start, length) {
+        return hex_text(buffer, at, shared3.rt_static_text("<external>"))
     }
     ^cursor: at
     ^index: start
     loop index < length {
-        cursor = production_receipt_hex_byte(buffer, cursor, production_receipt_path_byte(data_value, index))
+        cursor = hex_byte(buffer, cursor, path_byte(data_value, index))
         index += I64{1}
     }
     cursor
 }
 
 // A path byte as the receipt writes it: `\` is `/`.
-production_receipt_path_byte: fn(data_value: I64, index: I64) -> I64 {
-    byte: rt_text_byte(wrapping(data_value + index))
+path_byte: fn(data_value: I64, index: I64) -> I64 {
+    byte: shared3.rt_text_byte(wrapping(data_value + index))
     if (byte == I64{92}) { I64{47} } else { byte }
 }
 
 // The written path from `start`: empty, `.`, `..`, `../…` or `/…` is not a
 // path inside the project.
-production_receipt_external: fn(data_value: I64, start: I64, length: I64) -> Bool {
+external: fn(data_value: I64, start: I64, length: I64) -> Bool {
     count: length - start
     if (count == I64{0}) { return true }
-    first: production_receipt_path_byte(data_value, start)
+    first: path_byte(data_value, start)
     if (first == I64{47}) { return true }
     if (first != I64{46}) { return false }
     if (count == I64{1}) { return true }
-    if (production_receipt_path_byte(data_value, start + I64{1}) != I64{46}) { return false }
-    count == I64{2} || production_receipt_path_byte(data_value, start + I64{2}) == I64{47}
+    if (path_byte(data_value, start + I64{1}) != I64{46}) { return false }
+    count == I64{2} || path_byte(data_value, start + I64{2}) == I64{47}
 }
 
 // How many leading bytes of the absolute path `data` name the working
 // directory `cwd` and its separator, or -1 when the path is not inside it.
-production_receipt_cwd_prefix: fn(data_value: I64, length: I64, cwd: I64, cwd_len: I64) -> I64 {
+cwd_prefix: fn(data_value: I64, length: I64, cwd: I64, cwd_len: I64) -> I64 {
     if (cwd_len == I64{0}) { return I64{-1} }
     if (cwd_len == I64{1}) { return I64{1} }
-    if (length > cwd_len && rt_text_equal_bytes(data_value, cwd, cwd_len) && rt_text_byte(wrapping(data_value + cwd_len)) == I64{47}) {
+    if (length > cwd_len && shared3.rt_text_equal_bytes(data_value, cwd, cwd_len) && shared3.rt_text_byte(wrapping(data_value + cwd_len)) == I64{47}) {
         return cwd_len + I64{1}
     }
     I64{-1}
@@ -266,14 +219,63 @@ production_receipt_cwd_prefix: fn(data_value: I64, length: I64, cwd: I64, cwd_le
 
 // The terminated `name` (`directory/receipt`), created 0600 only when absent;
 // an existing receipt (the first failure's) stays.
-production_receipt_publish: fn(name: I64, facts: I64, receipt: I64, length: I64) {
-    if (receipt_section_lstat(name, facts) != I64{-2}) {
+publish: fn(name: I64, facts: I64, receipt: I64, length: I64) {
+    if (shared3.receipt_section_lstat(name, facts) != I64{-2}) {
         return
     }
-    fd: host_sys_open(name, PRODUCTION_RECEIPT_OPEN, I64{384})
+    fd: shared3.host_sys_open(name, RECEIPT_OPEN, I64{384})
     if (fd < I64{0}) {
         return
     }
-    ^_: receipt_section_write_all(fd, receipt, length)
-    ^_: host_sys_close(fd)
+    ^_: shared3.receipt_section_write_all(fd, receipt, length)
+    ^_: shared3.host_sys_close(fd)
+}
+
+shared3: module {
+receipt_write: fn(code: I64, file: I64, file_len: I64, line: I64, function: I64, function_len: I64) {
+    directory: receipt_env(rt_static_text("receipt.dir"))
+    if (directory == I64{0}) {
+        return
+    }
+    ^present: receipt_env(rt_static_text("receipt.entry")) != I64{0}
+    present = present && receipt_env(rt_static_text("receipt.source_digest")) != I64{0}
+    present = present && receipt_env(rt_static_text("receipt.closure_digest")) != I64{0}
+    present = present && receipt_env(rt_static_text("receipt.input_digest")) != I64{0}
+    present = present && receipt_env(rt_static_text("receipt.input_count_digest")) != I64{0}
+    present = present && receipt_env(rt_static_text("receipt.target")) != I64{0}
+    present = present && receipt_env(rt_static_text("receipt.target_digest")) != I64{0}
+    if !(present && count_ok(receipt_env(rt_static_text("receipt.input_count")))) {
+        return
+    }
+    // One scratch mapping: the working directory, the stat fact row, then
+    // `directory/receipt` NUL-terminated (the mapping is zero-filled). A stop
+    // writes the receipt, possibly with the allocator failing, so it and the
+    // receipt are mapped untracked (the sentry's account allocates); only
+    // this file's runtime code reads them.
+    directory_len: host_handoff_value_len(directory)
+    scratch_bytes: CWD_BYTES + FACTS_BYTES + directory_len + I64{16}
+    scratch: map_try(scratch_bytes)
+    if (scratch == I64{0}) {
+        return
+    }
+    cwd: scratch
+    facts: wrapping(scratch + CWD_BYTES)
+    name: wrapping(facts + FACTS_BYTES)
+    // getcwd counts the NUL it wrote.
+    written: host_sys_getcwd(cwd, CWD_BYTES)
+    cwd_len: if (written > I64{1}) { written - I64{1} } else { I64{0} }
+    length: receipt_render(I64{0}, code, file, file_len, line, function, function_len, cwd, cwd_len)
+    receipt: map_try(length)
+    if (receipt != I64{0}) {
+        ^_: receipt_render(receipt, code, file, file_len, line, function, function_len, cwd, cwd_len)
+        rt_text_bytes_copy(name, directory, directory_len)
+        if receipt_section_directory_at(name, directory_len, facts) {
+            suffix: rt_static_text("/receipt")
+            rt_text_bytes_copy(wrapping(name + directory_len), rt_text_data(suffix), rt_text_len(suffix))
+            publish(name, facts, receipt, length)
+        }
+        unmap(receipt, length)
+    }
+    unmap(scratch, scratch_bytes)
+}
 }

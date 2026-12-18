@@ -2,92 +2,93 @@
 use {
     schema_files: core.files
     schema_sys: core.sys
-    jet_sema.[SchemaSnapshot, SchemaSnapshotError, SchemaSnapshots, SemaGraphResult, SemaRegistrationGraph, check_schema_migrations, sema_check_schema_migration_graph, sema_expand_items_head_path, sema_expand_items_written_head, sema_program_tables_snapshot, sema_schema_published, sema_schema_snapshots_put]
+    schema: jet_sema.schema
     jet_environment_names.[ENV_JET_SCHEMA_CACHE_DIR]
-    jet_foundation.[InternerDelta, NameTable, ast_name_text, Diagnostic, Item, Program, name_column, name_column_get, name_column_set, name_column_sorted, name_column_table, type_name]
+    foundation: jet_foundation.common
+}
+use {
+    expand_items: jet_sema.expand_items
+    names_mod: jet_foundation.names
+    schema_migration: jet_sema.schema_migration
+    shared3: jet_sema.shared3
 }
 
 // Only the schema inputs the populated checker actually reads. An absent,
 // unreadable or malformed snapshot is still an input; it is not an empty cache.
-JetDriverSchemaReadOutcome: enum {
+ReadOutcome: enum {
     Missing(error: IOError),
     IO(error: IOError, bytes: [U8]?),
-    Invalid(raw: String, error: SchemaSnapshotError),
-    Parsed(raw: String, snapshot: SchemaSnapshot),
+    Invalid(raw: String, error: schema.SnapshotError),
+    Parsed(raw: String, snapshot: schema.Snapshot),
 }
 
-JetDriverSchemaRead: struct {
+Read: struct {
     name: String,
     cache_dir: String,
     path: String,
-    outcome: JetDriverSchemaReadOutcome,
+    outcome: ReadOutcome,
 }
 
-JetDriverSchemaIngress: enum {
-    Supplied(snapshots: SchemaSnapshots),
-    Cache(root: String, reads: [JetDriverSchemaRead]),
+CheckResult: struct {
+    registration: shared3.RegistrationGraph,
+    diagnostics: [foundation.Diagnostic],
+    ingress: shared4.Ingress?,
 }
 
-JetDriverSchemaCheckResult: struct {
-    registration: SemaRegistrationGraph,
-    diagnostics: [Diagnostic],
-    ingress: JetDriverSchemaIngress?,
-}
-
-schema_cache_dir: fn(root: String) -[Env]> String {
+cache_dir2: fn(root: String) -[Env]> String {
     schema_sys.get(ENV_JET_SCHEMA_CACHE_DIR) ?? schema_files.join(root, ".jet/cache/schema")
 }
 
-jet_driver_read_schema_dependency: fn(root: String, type_name_value: String) -[Env, FS]> JetDriverSchemaRead {
-    cache: schema_cache_dir(root)
+read_schema_dependency: fn(root: String, type_name_value: String) -[Env, FS]> Read {
+    cache: cache_dir2(root)
     path: schema_files.join(cache, "{type_name_value}.snapshot")
     bytes: if schema_files.read_bytes(path) == {
         .Ok(bytes) -> bytes
         .Err(error) -> {
-            outcome: if error == .NotFound(_) { JetDriverSchemaReadOutcome.Missing{error: error} } else { JetDriverSchemaReadOutcome.IO{error: error, bytes: None} }
-            return JetDriverSchemaRead{name: type_name_value.copy(), cache_dir: cache, path: path, outcome: outcome}
+            outcome: if error == .NotFound(_) { ReadOutcome.Missing{error: error} } else { ReadOutcome.IO{error: error, bytes: None} }
+            return Read{name: type_name_value.copy(), cache_dir: cache, path: path, outcome: outcome}
         }
     }
     // Match core.files.read's UTF-8 refusal, while retaining the bytes of that
     // same read. Neither decoding nor a parse failure reopens the path.
     raw: String.from_bytes(bytes) !! {
         error: IOError.InvalidInput(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("stream did not contain valid UTF-8")})
-        return JetDriverSchemaRead{name: type_name_value.copy(), cache_dir: cache, path: path, outcome: .IO{error: error, bytes: Val(bytes)}}
+        return Read{name: type_name_value.copy(), cache_dir: cache, path: path, outcome: .IO{error: error, bytes: Val(bytes)}}
     }
-    outcome: if SchemaSnapshot.parse(raw) == {
-        .Ok(snapshot) -> JetDriverSchemaReadOutcome.Parsed{raw: raw, snapshot: snapshot}
-        .Err(error) -> JetDriverSchemaReadOutcome.Invalid{raw: raw, error: error}
+    outcome: if schema.Snapshot.parse(raw) == {
+        .Ok(snapshot) -> ReadOutcome.Parsed{raw: raw, snapshot: snapshot}
+        .Err(error) -> ReadOutcome.Invalid{raw: raw, error: error}
     }
-    JetDriverSchemaRead{name: type_name_value.copy(), cache_dir: cache, path: path, outcome: outcome}
+    Read{name: type_name_value.copy(), cache_dir: cache, path: path, outcome: outcome}
 }
 
-load_snapshot: fn(root: String, type_name_value: String) -[Env, FS]> SchemaSnapshot? {
-    read: jet_driver_read_schema_dependency(root, type_name_value)
+load_snapshot: fn(root: String, type_name_value: String) -[Env, FS]> schema.Snapshot? {
+    read: read_schema_dependency(root, type_name_value)
     if read.outcome == .Parsed(_, snapshot) { return Val(snapshot) }
     None
 }
 
 // Key by the filename, not the embedded type label: that is what load_snapshot
 // does, including when a hand-edited snapshot's label does not match its name.
-jet_driver_load_schema_snapshots: fn(root: String) -[Env, FS]> SchemaSnapshots {
-    cache: schema_cache_dir(root)
-    ^snapshots: SchemaSnapshots{}
+load_schema_snapshots: fn(root: String) -[Env, FS]> shared3.Snapshots {
+    cache: cache_dir2(root)
+    ^snapshots: shared3.Snapshots{}
     names: schema_files.listdir(cache) !! return snapshots
     loop name in names {
         if !name.ends_with(".snapshot") { skip }
         raw: schema_files.read(schema_files.join(cache, name)) !! skip
-        parsed: SchemaSnapshot.parse(raw) !! skip
-        sema_schema_snapshots_put(^snapshots, name.slice(0, name.len() - 9), parsed)
+        parsed: schema.Snapshot.parse(raw) !! skip
+        schema.snapshots_put(^snapshots, name.slice(0, name.len() - 9), parsed)
     }
     snapshots
 }
 
-load_all_snapshots: fn(root: String) -[Env, FS]> [SchemaSnapshot] {
-    snapshots: jet_driver_load_schema_snapshots(root)
-    ^result: [SchemaSnapshot]{}
+load_all_snapshots: fn(root: String) -[Env, FS]> [schema.Snapshot] {
+    snapshots: load_schema_snapshots(root)
+    ^result: [schema.Snapshot]{}
     // Stable insertion order sorted by type name. Directory order is
     // irrelevant unless two snapshots advertise the same type name.
-    loop cached in name_column_sorted(snapshots.names, snapshots.rows) {
+    loop cached in names_mod.name_column_sorted(snapshots.names, snapshots.rows) {
         row: cached.local
         result.push(snapshots.snapshots[row].copy())
         ^index: result.len() - 1
@@ -101,21 +102,21 @@ load_all_snapshots: fn(root: String) -[Env, FS]> [SchemaSnapshot] {
 }
 
 // Save intentionally ignores the test read override.
-save_snapshot: fn(root: String, snapshot: SchemaSnapshot) -[FS]> SchemaSnapshotError! {
+save_snapshot: fn(root: String, snapshot: schema.Snapshot) -[FS]> schema.SnapshotError! {
     directory: schema_files.join(root, ".jet/cache/schema")
-    schema_files.create_dir_all(directory) !! return Err(SchemaSnapshotError{message: "could not create schema cache dir: {err:Debug}"})
-    schema_files.write(schema_files.join(directory, "{snapshot.type_name}.snapshot"), snapshot.write()) !! return Err(SchemaSnapshotError{message: "could not write schema snapshot: {err:Debug}"})
+    schema_files.create_dir_all(directory) !! return Err(schema.SnapshotError{message: "could not create schema cache dir: {err:Debug}"})
+    schema_files.write(schema_files.join(directory, "{snapshot.type_name}.snapshot"), snapshot.write()) !! return Err(schema.SnapshotError{message: "could not write schema snapshot: {err:Debug}"})
     Ok()
 }
 
 // Whether `program` writes a `Name: Migration{…}` binding
 // (core.encoding.migration). Its steps exist only once a build expands it, so
 // the advisory status leaves that module's records to the build.
-jet_driver_schema_writes_migration: fn(ast_names: NameTable, program: Program) -> Bool {
+writes_migration: fn(ast_names: names_mod.NameTable, program: foundation.Program) -> Bool {
     loop item in program.items {
         if item == .Const(definition) {
-            head: sema_expand_items_written_head(program.tables, definition.value) ?? skip
-            if sema_expand_items_head_path(ast_names, program.imports, head) == Val("core.encoding.migration.Migration") { return true }
+            head: expand_items.written_head2(program.tables, definition.value) ?? skip
+            if expand_items.head_path(ast_names, program.imports, head) == Val("core.encoding.migration.Migration") { return true }
         }
     }
     false
@@ -123,15 +124,15 @@ jet_driver_schema_writes_migration: fn(ast_names: NameTable, program: Program) -
 
 // Advisory load-only bundle items, deliberately NOT a full build's populated
 // registry. The loader's failure is handled by caller.
-jet_driver_schema_pending_breaks: fn(ast_names: NameTable, modules: [[Item]], snapshots: SchemaSnapshots) -> [String] {
+pending_breaks: fn(ast_names: names_mod.NameTable, modules: [[foundation.Item]], snapshots: shared3.Snapshots) -> [String] {
     ^names: [String]{}
-    ^td: [InternerDelta]{}
+    ^td: [foundation.InternerDelta]{}
     // The check reads each item's names through the program's interner, so
     // it reads the loader's names, as a snapshot check's own program does.
-    ^program: sema_program_tables_snapshot(^td)
+    ^program: shared3.program_tables_snapshot(^td)
     program.registration_graph.interner.names = ast_names.copy()
     loop items in modules {
-        diagnostics: check_schema_migrations(^td, items, snapshots, None, program)
+        diagnostics: schema_migration.check_schema_migrations(^td, items, snapshots, None, program)
         if diagnostics.len() == 0 { skip }
         loop item in items {
             if item == .Struct(definition) {
@@ -139,10 +140,10 @@ jet_driver_schema_pending_breaks: fn(ast_names: NameTable, modules: [[Item]], sn
                 if !definition.is_published_schema { skip }
                 ^matched: false
                 loop diagnostic in diagnostics {
-                    def_name: ast_name_text(ast_names, definition.name)
+                    def_name: names_mod.ast_name_text(ast_names, definition.name)
                     if diagnostic.what.contains("`{def_name}`") { matched = true }
                 }
-                def_name: ast_name_text(ast_names, definition.name)
+                def_name: names_mod.ast_name_text(ast_names, definition.name)
                 if matched && !names.contains(def_name) { names.push(def_name) }
             }
         }
@@ -151,42 +152,49 @@ jet_driver_schema_pending_breaks: fn(ast_names: NameTable, modules: [[Item]], sn
     names
 }
 
-jet_driver_check_schema_migrations: fn(request: JetDriverCompileRequest, registration: ^^SemaRegistrationGraph, checked: SemaGraphResult, retain_inputs: Bool) -[Env, FS, Context.Read]> JetDriverSchemaCheckResult {
+shared4: module {
+Ingress: enum {
+    Supplied(snapshots: shared3.Snapshots),
+    Cache(root: String, reads: [Read]),
+}
+
+check_schema_migrations2: fn(request: CompileRequest, registration: ^^shared3.RegistrationGraph, checked: shared3.GraphResult, retain_inputs: Bool) -[Env, FS, Context.Read]> CheckResult {
     if request.schema_snapshots == .Val(snapshots) {
-        ingress: if retain_inputs { Val(JetDriverSchemaIngress.Supplied{snapshots: snapshots.copy()}) } else { None }
-        ^td: [InternerDelta]{}
-        checked_schema: sema_check_schema_migration_graph(^td, registration, checked, snapshots)
-        return JetDriverSchemaCheckResult{registration: checked_schema.registration.move(), diagnostics: checked_schema.diagnostics.move(), ingress: ingress}
+        ingress: if retain_inputs { Val(Ingress.Supplied{snapshots: snapshots.copy()}) } else { None }
+        ^td: [foundation.InternerDelta]{}
+        checked_schema: schema_migration.check_schema_migration_graph(^td, registration, checked, snapshots)
+        return CheckResult{registration: checked_schema.registration.move(), diagnostics: checked_schema.diagnostics.move(), ingress: ingress}
     }
-    root: jet_driver_entry_root_path(request.authorized_sources)
-    ^snapshots: SchemaSnapshots{}
-    ^seen_names: name_column_table()
-    ^seen_rows: name_column()
-    ^reads: [JetDriverSchemaRead]{}
+    root: entry_root_path(request.authorized_sources)
+    ^snapshots: shared3.Snapshots{}
+    ^seen_names: names_mod.name_column_table()
+    ^seen_rows: names_mod.name_column()
+    ^reads: [Read]{}
     loop module_row in registration.modules {
         loop item in module_row.program.items {
             if item == .Struct(definition) {
-                def_name: ast_name_text(registration.interner.names, definition.name)
-                if !sema_schema_published(definition) || name_column_get(seen_names, seen_rows, def_name) != None { skip }
-                name_column_set(^seen_names, ^seen_rows, def_name, 0)
+                def_name: names_mod.ast_name_text(registration.interner.names, definition.name)
+                if !schema_migration.schema_published(definition) || names_mod.name_column_get(seen_names, seen_rows, def_name) != None { skip }
+                names_mod.name_column_set(^seen_names, ^seen_rows, def_name, 0)
                 if retain_inputs {
-                    read: jet_driver_read_schema_dependency(root, def_name)
+                    read: read_schema_dependency(root, def_name)
                     if read.outcome == .Parsed(raw, _) {
-                        if SchemaSnapshot.parse(raw) == .Ok(snapshot) {
-                            sema_schema_snapshots_put(^snapshots, def_name, ^^snapshot)
+                        if schema.Snapshot.parse(raw) == .Ok(snapshot) {
+                            schema.snapshots_put(^snapshots, def_name, ^^snapshot)
                         }
                     }
                     reads.push(read)
                 } else {
                     if load_snapshot(root, def_name) == .Val(snapshot) {
-                        sema_schema_snapshots_put(^snapshots, def_name, ^^snapshot)
+                        schema.snapshots_put(^snapshots, def_name, ^^snapshot)
                     }
                 }
             }
         }
     }
-    ingress: if retain_inputs { Val(JetDriverSchemaIngress.Cache{root: root, reads: reads}) } else { None }
-    ^td: [InternerDelta]{}
-    checked_schema: sema_check_schema_migration_graph(^td, registration, checked, snapshots)
-    JetDriverSchemaCheckResult{registration: checked_schema.registration.move(), diagnostics: checked_schema.diagnostics.move(), ingress: ingress}
+    ingress: if retain_inputs { Val(Ingress.Cache{root: root, reads: reads}) } else { None }
+    ^td: [foundation.InternerDelta]{}
+    checked_schema: schema_migration.check_schema_migration_graph(^td, registration, checked, snapshots)
+    CheckResult{registration: checked_schema.registration.move(), diagnostics: checked_schema.diagnostics.move(), ingress: ingress}
+}
 }

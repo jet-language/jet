@@ -1,44 +1,50 @@
+use {
+    alloc
+    text
+    unicode_normalize_tables
+}
+
 // NFC2: carried from 84ddc989c Core/Text/Runtime/kernel_text_normal.jet.
 // Recursive canonical/Hangul decomposition, stable CCC counting sort and
 // in-place composition reuse that algorithm over owned I64 buffers, not Core
 // lists/assets. Composition tracks the actual seed's absent starter and -1
 // blocking sentinel; both C routes share this one E4 kernel.
 normal_buffer_new: fn() -> I64 {
-    header: jet_rt_alloc(I64{24}, I64{8})
-    rt_text_store(header, I64{8})
-    rt_text_store(wrapping(header + I64{8}), I64{0})
-    rt_text_store(wrapping(header + I64{16}), I64{0})
+    header: alloc.jet_rt_alloc(I64{24}, I64{8})
+    shared3.rt_text_store(header, I64{8})
+    shared3.rt_text_store(wrapping(header + I64{8}), I64{0})
+    shared3.rt_text_store(wrapping(header + I64{16}), I64{0})
     header
 }
 
 normal_buffer_get: fn(buffer: I64, index: I64) -> I64 {
-    rt_text_word(wrapping(rt_text_data(buffer) + index * I64{8}))
+    shared3.rt_text_word(wrapping(shared3.rt_text_data(buffer) + index * I64{8}))
 }
 
 normal_buffer_set: fn(buffer: I64, index: I64, value: I64) {
-    rt_text_store(wrapping(rt_text_data(buffer) + index * I64{8}), value)
+    shared3.rt_text_store(wrapping(shared3.rt_text_data(buffer) + index * I64{8}), value)
 }
 
 normal_buffer_push: fn(buffer: I64, value: I64) {
-    length: rt_text_len(buffer)
-    capacity: rt_text_word(wrapping(buffer + I64{16}))
+    length: shared3.rt_text_len(buffer)
+    capacity: shared3.rt_text_word(wrapping(buffer + I64{16}))
     if length == capacity {
-        if (capacity > I64{576460752303423487}) { rt_seq_capacity_overflow_stop() }
+        if (capacity > I64{576460752303423487}) { shared3.rt_seq_capacity_overflow_stop() }
         grown: if (capacity == I64{0}) { I64{16} } else { capacity * I64{2} }
-        buf_data: jet_rt_alloc(grown * I64{8}, I64{8})
-        rt_text_bytes_copy(buf_data, rt_text_data(buffer), length * I64{8})
-        if (capacity != I64{0}) { jet_rt_free(rt_text_data(buffer), capacity * I64{8}, I64{8}) }
-        rt_text_store(buffer, buf_data)
-        rt_text_store(wrapping(buffer + I64{16}), grown)
+        buf_data: alloc.jet_rt_alloc(grown * I64{8}, I64{8})
+        shared3.rt_text_bytes_copy(buf_data, shared3.rt_text_data(buffer), length * I64{8})
+        if (capacity != I64{0}) { alloc.jet_rt_free(shared3.rt_text_data(buffer), capacity * I64{8}, I64{8}) }
+        shared3.rt_text_store(buffer, buf_data)
+        shared3.rt_text_store(wrapping(buffer + I64{16}), grown)
     }
     normal_buffer_set(buffer, length, value)
-    rt_text_store(wrapping(buffer + I64{8}), length + I64{1})
+    shared3.rt_text_store(wrapping(buffer + I64{8}), length + I64{1})
 }
 
 normal_buffer_drop: fn(buffer: I64) {
-    capacity: rt_text_word(wrapping(buffer + I64{16}))
-    if (capacity != I64{0}) { jet_rt_free(rt_text_data(buffer), capacity * I64{8}, I64{8}) }
-    jet_rt_free(buffer, I64{24}, I64{8})
+    capacity: shared3.rt_text_word(wrapping(buffer + I64{16}))
+    if (capacity != I64{0}) { alloc.jet_rt_free(shared3.rt_text_data(buffer), capacity * I64{8}, I64{8}) }
+    alloc.jet_rt_free(buffer, I64{24}, I64{8})
 }
 
 normal_decompose_cp: fn(buffer: I64, cp: I64) {
@@ -49,7 +55,7 @@ normal_decompose_cp: fn(buffer: I64, cp: I64) {
         if (sindex % I64{28} != I64{0}) { normal_buffer_push(buffer, I64{4519} + sindex % I64{28}) }
         return
     }
-    mapped: unicode_canonical_mapping(cp)
+    mapped: unicode_normalize_tables.unicode_canonical_mapping(cp)
     if mapped == cp {
         normal_buffer_push(buffer, cp)
         return
@@ -64,9 +70,9 @@ normal_canon_order: fn(buffer: I64) {
     ^positions: I64{0}
     ^scratch: I64{0}
     ^at: I64{0}
-    length: rt_text_len(buffer)
+    length: shared3.rt_text_len(buffer)
     loop at < length {
-        if (unicode_normal_ccc(normal_buffer_get(buffer, at)) == I64{0}) {
+        if (unicode_normalize_tables.unicode_normal_ccc(normal_buffer_get(buffer, at)) == I64{0}) {
             at += I64{1}
             skip
         }
@@ -74,7 +80,7 @@ normal_canon_order: fn(buffer: I64) {
         ^previous: I64{0}
         ^unordered: false
         loop at < length {
-            class: unicode_normal_ccc(normal_buffer_get(buffer, at))
+            class: unicode_normalize_tables.unicode_normal_ccc(normal_buffer_get(buffer, at))
             if (class == I64{0}) { break }
             if previous > class { unordered = true }
             previous = class
@@ -82,36 +88,36 @@ normal_canon_order: fn(buffer: I64) {
         }
         if !unordered { skip }
         if (positions == I64{0}) {
-            positions = jet_rt_alloc(I64{2048}, I64{8})
+            positions = alloc.jet_rt_alloc(I64{2048}, I64{8})
             scratch = normal_buffer_new()
         }
         ^class: I64{1}
         loop class < (I64{256}) {
-            rt_text_store(wrapping(positions + class * I64{8}), I64{0})
+            shared3.rt_text_store(wrapping(positions + class * I64{8}), I64{0})
             class += I64{1}
         }
         ^i: start
         loop i < at {
-            cell: positions + unicode_normal_ccc(normal_buffer_get(buffer, i)) * I64{8}
-            rt_text_store(cell, rt_text_word(cell) + I64{1})
+            cell: positions + unicode_normalize_tables.unicode_normal_ccc(normal_buffer_get(buffer, i)) * I64{8}
+            shared3.rt_text_store(cell, shared3.rt_text_word(cell) + I64{1})
             i += I64{1}
         }
         ^offset: I64{0}
         class = I64{1}
         loop class < (I64{256}) {
             cell: positions + class * I64{8}
-            count: rt_text_word(cell)
-            rt_text_store(cell, offset)
+            count: shared3.rt_text_word(cell)
+            shared3.rt_text_store(cell, offset)
             offset += count
             class += I64{1}
         }
-        loop rt_text_len(scratch) < at - start { normal_buffer_push(scratch, I64{0}) }
+        loop shared3.rt_text_len(scratch) < at - start { normal_buffer_push(scratch, I64{0}) }
         i = start
         loop i < at {
             cp: normal_buffer_get(buffer, i)
-            cell: positions + unicode_normal_ccc(cp) * I64{8}
-            normal_buffer_set(scratch, rt_text_word(cell), cp)
-            rt_text_store(cell, rt_text_word(cell) + I64{1})
+            cell: positions + unicode_normalize_tables.unicode_normal_ccc(cp) * I64{8}
+            normal_buffer_set(scratch, shared3.rt_text_word(cell), cp)
+            shared3.rt_text_store(cell, shared3.rt_text_word(cell) + I64{1})
             i += I64{1}
         }
         i = I64{0}
@@ -121,7 +127,7 @@ normal_canon_order: fn(buffer: I64) {
         }
     }
     if (positions != I64{0}) {
-        jet_rt_free(positions, I64{2048}, I64{8})
+        alloc.jet_rt_free(positions, I64{2048}, I64{8})
         normal_buffer_drop(scratch)
     }
 }
@@ -137,7 +143,7 @@ normal_compose_pair: fn(a: I64, b: I64) -> I64 {
     if (sindex >= I64{0} && sindex < I64{11172} && sindex % I64{28} == I64{0} && tindex > I64{0} && tindex < I64{28}) {
         return a + tindex
     }
-    unicode_normal_compose(a, b)
+    unicode_normalize_tables.unicode_normal_compose(a, b)
 }
 
 normal_compose: fn(buffer: I64) -> I64 {
@@ -145,9 +151,9 @@ normal_compose: fn(buffer: I64) -> I64 {
     ^starter: I64{-1}
     ^last_class: I64{-1}
     ^i: I64{0}
-    loop i < rt_text_len(buffer) {
+    loop i < shared3.rt_text_len(buffer) {
         cp: normal_buffer_get(buffer, i)
-        class: unicode_normal_ccc(cp)
+        class: unicode_normalize_tables.unicode_normal_ccc(cp)
         i += I64{1}
         if (starter >= I64{0} && last_class < class) {
             combined: normal_compose_pair(normal_buffer_get(buffer, starter), cp)
@@ -168,20 +174,20 @@ normal_compose: fn(buffer: I64) -> I64 {
 
 // The NFC form of `value` as a String value at `out`: ASCII text is already
 // NFC, so it is copied (jet_rt_string_clone_into).
-native_text_normalize_nfc_into: fn(out: I64, value: I64) {
-    data_value: rt_text_data(value)
-    bytes: rt_text_len(value)
+nfc_into: fn(out: I64, value: I64) {
+    data_value: shared3.rt_text_data(value)
+    bytes: shared3.rt_text_len(value)
     ^at: I64{0}
-    loop at < bytes && rt_text_byte(wrapping(data_value + at)) < (I64{128}) { at += I64{1} }
+    loop at < bytes && shared3.rt_text_byte(wrapping(data_value + at)) < (I64{128}) { at += I64{1} }
     if at == bytes {
-        jet_rt_string_clone_into(out, value)
+        text.jet_rt_string_clone_into(out, value)
         return
     }
     buffer: normal_buffer_new()
     at = I64{0}
     loop at < bytes {
-        normal_decompose_cp(buffer, rt_text_decode(wrapping(data_value + at)))
-        at += rt_text_width(wrapping(data_value + at))
+        normal_decompose_cp(buffer, shared3.rt_text_decode(wrapping(data_value + at)))
+        at += shared3.rt_text_width(wrapping(data_value + at))
     }
     normal_canon_order(buffer)
     length: normal_compose(buffer)
@@ -195,21 +201,23 @@ native_text_normalize_nfc_into: fn(out: I64, value: I64) {
             (cp < I64{65536}) -> I64{3}
             else -> I64{4}
         }
-        if (output_bytes > I64{9223372036854775807} - width) { rt_seq_capacity_overflow_stop() }
+        if (output_bytes > I64{9223372036854775807} - width) { shared3.rt_seq_capacity_overflow_stop() }
         output_bytes += width
         at += I64{1}
     }
-    output: rt_text_builder_with_capacity(output_bytes)
+    output: shared3.rt_text_builder_with_capacity(output_bytes)
     at = I64{0}
     loop at < length {
-        rt_text_push_scalar(output, normal_buffer_get(buffer, at))
+        shared3.rt_text_push_scalar(output, normal_buffer_get(buffer, at))
         at += I64{1}
     }
     normal_buffer_drop(buffer)
-    jet_rt_string_builder_finish_into(out, output)
+    text.jet_rt_string_builder_finish_into(out, output)
 }
 
 // Layout A twins (Text.jet "Layout A entries"): the text is the value at `out`.
-#Export(c) jet_text_nfc_into: fn(out: I64, value: I64) { native_text_normalize_nfc_into(out, value) }
+#Export(c) jet_text_nfc_into: fn(out: I64, value: I64) { nfc_into(out, value) }
 
-#Export(c) jet_text_normalize_nfc_into: fn(out: I64, value: I64) { native_text_normalize_nfc_into(out, value) }
+#Export(c) jet_text_normalize_nfc_into: fn(out: I64, value: I64) { nfc_into(out, value) }
+
+shared3: module {}

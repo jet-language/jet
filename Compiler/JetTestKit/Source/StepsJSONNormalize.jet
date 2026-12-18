@@ -1,18 +1,5 @@
 use json: core.encoding.json
 
-kit_steps_json_normalizer: fn(value: String) -> KitJSONNormalization? {
-    reason: kit_steps_byte_index(value, " #") ?? return None
-    if kit_steps_byte_slice(value, reason + 2, value.count_bytes()).trim() == "" { return None }
-    header: kit_steps_words(kit_steps_byte_slice(value, 0, reason)) ?? return None
-    if header.len() != 5 || header[0] != "json" || header[3] != ":" { return None }
-    if header[1] != "stdout" && header[1] != "stderr" { return None }
-    if kit_steps_json_path(header[2]) == None { return None }
-    if !kit_expect_named(["string", "number", "int", "bool", "null", "array", "object"], header[4]) {
-        return None
-    }
-    Val(KitJSONNormalization{stream: header[1].copy(), path: header[2].copy(), kind: header[4].copy()})
-}
-
 kit_steps_json_space: fn(bytes: [U8], start: Int) -> Int {
     ^i: start
     loop i < bytes.len() {
@@ -64,13 +51,13 @@ kit_steps_json_span_end: fn(bytes: [U8], start: Int) -> Int {
     i
 }
 
-kit_steps_json_collect_spans: fn(bytes: [U8], tree: Dyn, parts: [String], depth: Int, start: Int, kind: String, normalizer: Int, spans: ^[KitJSONSpan]) -> String? {
+kit_steps_json_collect_spans: fn(bytes: [U8], tree: Dyn, parts: [String], depth: Int, start: Int, kind: String, normalizer: Int, spans: ^[common.JSONSpan]) -> String? {
     if depth == parts.len() {
-        actual: kit_steps_json_type(tree)
+        actual: common.kit_steps_json_type(tree)
         if actual != kind && !(kind == "number" && actual == "int") {
             return Val("JSON normalization type differs: expected {kind}, got {actual}")
         }
-        spans.push(KitJSONSpan{start: start, end: kit_steps_json_span_end(bytes, start), normalizer: normalizer})
+        spans.push(common.JSONSpan{start: start, end: kit_steps_json_span_end(bytes, start), normalizer: normalizer})
         return None
     }
     part: parts[depth]
@@ -121,21 +108,11 @@ kit_steps_json_collect_spans: fn(bytes: [U8], tree: Dyn, parts: [String], depth:
     }
 }
 
-kit_steps_json_normalize: fn(text: String, stream: String, rules: [KitJSONNormalization]) -> KitJSONResult {
-    ^applies: false
-    loop rule in rules {
-        if rule.stream == stream { applies = true }
-    }
-    if !applies { return KitJSONResult{text: text.copy(), error: ""} }
-    tree: json.parse(text) !! return kit_steps_json_normalize_lines(text, stream, rules, "{err:Debug}")
-    kit_steps_json_normalize_document(text, tree, stream, rules)
-}
-
 // JSON Lines output (one document per line, as `jet test --measure --json`
 // prints) normalizes line by line, and every rule must hold on every line.
-kit_steps_json_normalize_lines: fn(text: String, stream: String, rules: [KitJSONNormalization], error: String) -> KitJSONResult {
+kit_steps_json_normalize_lines: fn(text: String, stream: String, rules: [common.JSONNormalization], error: String) -> common.JSONResult {
     if !text.contains("\n") {
-        return KitJSONResult{text: "", error: "JSON normalization parse: {error}"}
+        return common.JSONResult{text: "", error: "JSON normalization parse: {error}"}
     }
     ^pieces: [String]{}
     loop line in text.split("\n") {
@@ -143,24 +120,24 @@ kit_steps_json_normalize_lines: fn(text: String, stream: String, rules: [KitJSON
             pieces.push(line.copy())
             skip
         }
-        tree: json.parse(line) !! return KitJSONResult{text: "", error: "JSON normalization parse: {error}"}
+        tree: json.parse(line) !! return common.JSONResult{text: "", error: "JSON normalization parse: {error}"}
         normalized: kit_steps_json_normalize_document(line, tree, stream, rules)
         if normalized.error != "" { return normalized }
         pieces.push(normalized.text.copy())
     }
-    KitJSONResult{text: pieces.join("\n"), error: ""}
+    common.JSONResult{text: pieces.join("\n"), error: ""}
 }
 
-kit_steps_json_normalize_document: fn(text: String, tree: Dyn, stream: String, rules: [KitJSONNormalization]) -> KitJSONResult {
+kit_steps_json_normalize_document: fn(text: String, tree: Dyn, stream: String, rules: [common.JSONNormalization]) -> common.JSONResult {
     bytes: text.bytes()
-    ^spans: [KitJSONSpan]{}
+    ^spans: [common.JSONSpan]{}
     start: kit_steps_json_space(bytes, 0)
     loop (index, rule) in rules {
         if rule.stream != stream { skip }
-        parts: kit_steps_json_path(rule.path) ?? return KitJSONResult{text: "", error: "invalid JSON normalization path"}
+        parts: common.kit_steps_json_path(rule.path) ?? return common.JSONResult{text: "", error: "invalid JSON normalization path"}
         error: kit_steps_json_collect_spans(bytes, tree, parts, 0, start, rule.kind, index, ^spans)
         if error == {
-            .Val(message) -> return KitJSONResult{text: "", error: message}
+            .Val(message) -> return common.JSONResult{text: "", error: message}
             .None -> {}
         }
     }
@@ -176,5 +153,30 @@ kit_steps_json_normalize_document: fn(text: String, tree: Dyn, stream: String, r
         position = span.end
     }
     pieces.push(String.from_bytes(bytes.slice(position, bytes.len())) !! panic("JSON span is not UTF-8"))
-    KitJSONResult{text: pieces.join(""), error: ""}
+    common.JSONResult{text: pieces.join(""), error: ""}
+}
+
+common: module {
+kit_steps_json_normalizer: fn(value: String) -> JSONNormalization? {
+    reason: kit_steps_byte_index(value, " #") ?? return None
+    if kit_steps_byte_slice(value, reason + 2, value.count_bytes()).trim() == "" { return None }
+    header: kit_steps_words(kit_steps_byte_slice(value, 0, reason)) ?? return None
+    if header.len() != 5 || header[0] != "json" || header[3] != ":" { return None }
+    if header[1] != "stdout" && header[1] != "stderr" { return None }
+    if kit_steps_json_path(header[2]) == None { return None }
+    if !kit_expect_named(["string", "number", "int", "bool", "null", "array", "object"], header[4]) {
+        return None
+    }
+    Val(JSONNormalization{stream: header[1].copy(), path: header[2].copy(), kind: header[4].copy()})
+}
+
+kit_steps_json_normalize: fn(text: String, stream: String, rules: [JSONNormalization]) -> JSONResult {
+    ^applies: false
+    loop rule in rules {
+        if rule.stream == stream { applies = true }
+    }
+    if !applies { return JSONResult{text: text.copy(), error: ""} }
+    tree: json.parse(text) !! return kit_steps_json_normalize_lines(text, stream, rules, "{err:Debug}")
+    kit_steps_json_normalize_document(text, tree, stream, rules)
+}
 }

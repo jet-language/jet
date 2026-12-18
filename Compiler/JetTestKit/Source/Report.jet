@@ -3,11 +3,7 @@ use {
     files: core.files
 }
 
-kit_report_row: fn(result: KitCaseResult) {
-    print("{result.status}\t{result.case}\t{result.tier}\t{result.detail}")
-}
-
-kit_report_count: fn(results: [KitCaseResult], status: String) -> Int {
+kit_report_count: fn(results: [common.CaseResult], status: String) -> Int {
     ^total: 0
     loop result in results {
         if result.status == status { total += 1 }
@@ -15,7 +11,7 @@ kit_report_count: fn(results: [KitCaseResult], status: String) -> Int {
     total
 }
 
-kit_report_counts: fn(results: [KitCaseResult], suites: [String]) -> String {
+kit_report_counts: fn(results: [common.CaseResult], suites: [String]) -> String {
     pass: kit_report_count(results, "PASS")
     fail: kit_report_count(results, "FAIL")
     unsupported: kit_report_count(results, "UNSUPPORTED")
@@ -31,7 +27,7 @@ kit_report_counts: fn(results: [KitCaseResult], suites: [String]) -> String {
 }
 
 // One case verdict as its report record.
-kit_report_record: fn(result: KitCaseResult) -> Dyn {
+kit_report_record: fn(result: common.CaseResult) -> Dyn {
     ^fields: [String:Dyn]{}
     _: fields.add("suite", Dyn.Text(result.suite.copy()))
     _: fields.add("case", Dyn.Text(result.case.copy()))
@@ -45,7 +41,7 @@ kit_report_record: fn(result: KitCaseResult) -> Dyn {
     Dyn.Object(fields)
 }
 
-kit_report_exit_code: fn(results: [KitCaseResult]) -> Int {
+kit_report_exit_code: fn(results: [common.CaseResult]) -> Int {
     if kit_report_count(results, "REFUSED") + kit_report_count(results, "ERROR") + kit_report_count(results, "TIMEOUT") > 0 {
         return 2
     }
@@ -57,13 +53,18 @@ kit_report_exit_code: fn(results: [KitCaseResult]) -> Int {
 
 // One verdict document: the compiler, the counts and every row's record, as
 // `--results` and `jet test`'s `results` setting write it.
-kit_report_document: fn(jet: String, results: [KitCaseResult], suites: [String]) -> String {
+kit_report_document: fn(jet: String, results: [common.CaseResult], suites: [String]) -> String {
     records: results.map(fn(result) { json.to_string(kit_report_record(result)) !! panic("testkit case report encode: {err:Debug}") }).join(",")
     compiler: json.to_string(Dyn.Text(jet.copy())) !! panic("testkit compiler report encode: {err:Debug}")
     "{{\"jet\":{compiler},\"counts\":{kit_report_counts(results, suites)},\"results\":[{records}]}}\n"
 }
 
-kit_report_finish: fn(jet: String, results: [KitCaseResult], path: String, suites: [String]) -> Int {
+common: module {
+kit_report_row: fn(result: CaseResult) {
+    print("{result.status}\t{result.case}\t{result.tier}\t{result.detail}")
+}
+
+kit_report_finish: fn(jet: String, results: [CaseResult], path: String, suites: [String]) -> Int {
     if path != "" {
         files.write(path, kit_report_document(jet, results, suites)) !! {
             print("ERROR\tresults\t\t{err:Debug}")
@@ -72,4 +73,5 @@ kit_report_finish: fn(jet: String, results: [KitCaseResult], path: String, suite
     }
     print(kit_report_counts(results, suites))
     kit_report_exit_code(results)
+}
 }

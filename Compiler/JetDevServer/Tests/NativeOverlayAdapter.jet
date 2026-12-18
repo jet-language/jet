@@ -1,8 +1,16 @@
-use jet_devserver.[JET_DEVTOOLS_PROTOCOL, NATIVE_OVERLAY_EVENT_LOG_PANEL_ID]
+use devserver: jet_devserver.shared
+use {
+    native_overlay_adapter: jet_devserver.native_overlay_adapter
+    native_overlay_host: jet_devserver.native_overlay_host
+    protocol: jet_devserver.protocol
+    session: jet_devserver.session
+    shared5: jet_devserver.shared5
+    vocabulary: jet_devserver.vocabulary
+}
 
-overlay_adapter_test_projection: fn(revision: String, sequence: Int, events: [JetDevtoolsEvent]) -> DevtoolsProjection {
-    DevtoolsProjection{
-        protocol: JET_DEVTOOLS_PROTOCOL,
+overlay_adapter_test_projection: fn(revision: String, sequence: Int, events: [devserver.JetDevtoolsEvent]) -> devserver.DevtoolsProjection {
+    devserver.DevtoolsProjection{
+        protocol: devserver.JET_DEVTOOLS_PROTOCOL,
         session_id: "session",
         source_id: None,
         build_id: None,
@@ -12,8 +20,8 @@ overlay_adapter_test_projection: fn(revision: String, sequence: Int, events: [Je
         observed_at: 99,
         panels: events.copy(),
         selection: None,
-        status: DevtoolsStatusFact{
-            state: JetDevtoolsLifecycleState.Unavailable,
+        status: devserver.DevtoolsStatusFact{
+            state: devserver.JetDevtoolsLifecycleState.Unavailable,
             diagnostic_code: None,
             diagnostic: None,
             accepted_revision: None,
@@ -22,33 +30,33 @@ overlay_adapter_test_projection: fn(revision: String, sequence: Int, events: [Je
             run_output: None,
             test_state: None,
         },
-        command_capabilities: DevtoolsCommandCapabilities{project_rebuild: false, project_rebuild_reason: Val("native overlay test projection has no rebuild executor")},
-        command_receipts: [JetDevtoolsCommandReceipt]{},
+        command_capabilities: session.DevtoolsCommandCapabilities{project_rebuild: false, project_rebuild_reason: Val("native overlay test projection has no rebuild executor")},
+        command_receipts: [devserver.JetDevtoolsCommandReceipt]{},
         reset: false,
         truncation: false,
     }
 }
 
-overlay_adapter_test_event: fn(sequence: Int) -> JetDevtoolsEvent {
-    raw: JetDevtoolsEvent.from_parts(sequence, "session", "build", "program", `{"ok":true}`) !! panic("devtools event")
-    event: raw.publish(JetDevtoolsPayload.one("message", JetDevtoolsValue.text("opaque payload"))) !! panic("published payload")
-    ^envelope: JetDevtoolsEnvelope.new("session", 0)
+overlay_adapter_test_event: fn(sequence: Int) -> devserver.JetDevtoolsEvent {
+    raw: devserver.JetDevtoolsEvent.from_parts(sequence, "session", "build", "program", `{"ok":true}`) !! panic("devtools event")
+    event: raw.publish(protocol.JetDevtoolsPayload.one("message", protocol.JetDevtoolsValue.text("opaque payload"))) !! panic("published payload")
+    ^envelope: devserver.JetDevtoolsEnvelope.new("session", 0)
     _: envelope.push(event)
     envelope.events()[0].copy()
 }
 
-overlay_adapter_test_action_panel: fn() -> NativeOverlayPanelFact {
-    action: NativeOverlayAction{action_id: "build.run", required_grant: NativeOverlayGrant.Control}
-    NativeOverlayPanelFact.new("Build", "Build", 1, "ready", [NativeOverlayNode]{NativeOverlayNode.new("run", DevtoolsNodeKind.Action, "run").with_action(action)})
+overlay_adapter_test_action_panel: fn() -> shared5.NativeOverlayPanelFact {
+    action: native_overlay_host.NativeOverlayAction{action_id: "build.run", required_grant: vocabulary.NativeOverlayGrant.Control}
+    shared5.NativeOverlayPanelFact.new("Build", "Build", 1, "ready", [shared5.NativeOverlayNode]{shared5.NativeOverlayNode.new("run", vocabulary.DevtoolsNodeKind.Action, "run").with_action(action)})
 }
 
 #Test("projects_canonical_event_without_json_parsing") {
-    input: overlay_adapter_test_projection("rev-1", 1, [JetDevtoolsEvent]{overlay_adapter_test_event(1)})
-    update: NativeOverlayAdapter.from_projection(input, [NativeOverlayPanelFact]{}) !! panic("projection applies")
+    input: overlay_adapter_test_projection("rev-1", 1, [devserver.JetDevtoolsEvent]{overlay_adapter_test_event(1)})
+    update: shared5.NativeOverlayAdapter.from_projection(input, [shared5.NativeOverlayPanelFact]{}) !! panic("projection applies")
     event: update.event ?? panic("projected event")
-    ^log: NativeOverlayPanelFact?{None}
+    ^log: shared5.NativeOverlayPanelFact?{None}
     loop panel in event.panels {
-        if panel.panel_id == NATIVE_OVERLAY_EVENT_LOG_PANEL_ID { log = Val(panel.copy()) }
+        if panel.panel_id == native_overlay_adapter.NATIVE_OVERLAY_EVENT_LOG_PANEL_ID { log = Val(panel.copy()) }
     }
     panel: log ?? panic("event log panel")
     root: panel.nodes[0]
@@ -58,10 +66,10 @@ overlay_adapter_test_action_panel: fn() -> NativeOverlayPanelFact {
 }
 
 #Test("action_request_rejects_stale_revision") {
-    ^adapter: NativeOverlayAdapter.new("session")
-    update: adapter.apply_projection_with_panels(overlay_adapter_test_projection("rev-1", 1, [JetDevtoolsEvent]{overlay_adapter_test_event(1)}), [NativeOverlayPanelFact]{overlay_adapter_test_action_panel()}) !! panic("first projection")
+    ^adapter: shared5.NativeOverlayAdapter.new("session")
+    update: adapter.apply_projection_with_panels(overlay_adapter_test_projection("rev-1", 1, [devserver.JetDevtoolsEvent]{overlay_adapter_test_event(1)}), [shared5.NativeOverlayPanelFact]{overlay_adapter_test_action_panel()}) !! panic("first projection")
     request: adapter.action_request("Build", "run") !! panic("action request")
-    second: adapter.apply_projection_with_panels(overlay_adapter_test_projection("rev-2", 2, [JetDevtoolsEvent]{overlay_adapter_test_event(2)}), [NativeOverlayPanelFact]{overlay_adapter_test_action_panel()}) !! panic("second projection")
+    second: adapter.apply_projection_with_panels(overlay_adapter_test_projection("rev-2", 2, [devserver.JetDevtoolsEvent]{overlay_adapter_test_event(2)}), [shared5.NativeOverlayPanelFact]{overlay_adapter_test_action_panel()}) !! panic("second projection")
     assert_eq(update.identity.revision, "rev-1")
     assert(second.reset)
     stale: if adapter.validate_action_request(request) == {
@@ -72,15 +80,15 @@ overlay_adapter_test_action_panel: fn() -> NativeOverlayPanelFact {
 }
 
 #Test("reset_and_truncation_are_preserved") {
-    ^input: overlay_adapter_test_projection("rev-1", 1, [JetDevtoolsEvent]{overlay_adapter_test_event(1)})
+    ^input: overlay_adapter_test_projection("rev-1", 1, [devserver.JetDevtoolsEvent]{overlay_adapter_test_event(1)})
     input.reset = true
     input.truncation = true
-    update: NativeOverlayAdapter.from_projection(input, [NativeOverlayPanelFact]{}) !! panic("projection applies")
+    update: shared5.NativeOverlayAdapter.from_projection(input, [shared5.NativeOverlayPanelFact]{}) !! panic("projection applies")
     assert(update.reset)
     assert(update.truncation)
     ^reset_reported: false
     loop fact in update.unavailable {
-        if fact.reason == NativeOverlayUnavailableReason.Reset { reset_reported = true }
+        if fact.reason == vocabulary.NativeOverlayUnavailableReason.Reset { reset_reported = true }
     }
     assert(reset_reported)
 }

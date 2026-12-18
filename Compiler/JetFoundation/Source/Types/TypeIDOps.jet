@@ -5,113 +5,1379 @@
 
 // --- Interner constructors ---
 
-type_id_named_id: fn(table: ^Interner, name: Name) -> TypeID {
-    if name.id == NAME_UNIT.id { return TYPE_ID_UNIT }
-    if name.id == NAME_NEVER.id { return TYPE_ID_NEVER }
-    type_intern_scalar(^table, TypeKind.Named, name.id, U32{0}, U32{0})
+use names_mod: "../AST/Names.jet"
+
+type_id_named_id: fn(table: ^common.Interner, name: names_mod.Name) -> common.TypeID {
+    if name.id == names_mod.NAME_UNIT.id { return common.TYPE_ID_UNIT }
+    if name.id == names_mod.NAME_NEVER.id { return common.TYPE_ID_NEVER }
+    common.type_intern_scalar(^table, common.TypeKind.Named, name.id, U32{0}, U32{0})
 }
 
-type_id_foundation_named: fn(table: ^Interner, name: String) -> TypeID {
+type_id_foundation_named: fn(table: ^common.Interner, name: String) -> common.TypeID {
     if name == {
-        "Int" -> TYPE_ID_INT
-        "Float" | "F64" -> TYPE_ID_FLOAT
-        "F32" -> TYPE_ID_FLOAT32
-        "Bool" -> TYPE_ID_BOOL
-        "String" -> TYPE_ID_STRING
-        "Char" -> TYPE_ID_CHAR
-        "I8" -> TYPE_ID_I8
-        "I16" -> TYPE_ID_I16
-        "I32" -> TYPE_ID_I32
-        "I64" -> TYPE_ID_I64
-        "U8" -> TYPE_ID_U8
-        "U16" -> TYPE_ID_U16
-        "U32" -> TYPE_ID_U32
-        "U64" -> TYPE_ID_U64
-        "Unit" -> TYPE_ID_UNIT
-        "Never" -> TYPE_ID_NEVER
-        else -> type_id_named(^table, name)
+        "Int" -> common.TYPE_ID_INT
+        "Float" | "F64" -> common.TYPE_ID_FLOAT
+        "F32" -> common.TYPE_ID_FLOAT32
+        "Bool" -> common.TYPE_ID_BOOL
+        "String" -> common.TYPE_ID_STRING
+        "Char" -> common.TYPE_ID_CHAR
+        "I8" -> common.TYPE_ID_I8
+        "I16" -> common.TYPE_ID_I16
+        "I32" -> common.TYPE_ID_I32
+        "I64" -> common.TYPE_ID_I64
+        "U8" -> common.TYPE_ID_U8
+        "U16" -> common.TYPE_ID_U16
+        "U32" -> common.TYPE_ID_U32
+        "U64" -> common.TYPE_ID_U64
+        "Unit" -> common.TYPE_ID_UNIT
+        "Never" -> common.TYPE_ID_NEVER
+        else -> common.type_id_named(^table, name)
     }
 }
 
 // The written Type of a well-known TypeID (TYPE_ID_INT through TYPE_ID_POINTER), which
 // every interner() holds at the same row, so it reads without an interner;
 // None for any other id.
-type_id_well_known_syntax: fn(id: TypeID) -> Type? {
-    value: type_row(id)
-    if value >= type_row(TYPE_ID_I8) && value <= type_row(TYPE_ID_U64) {
-        step: value - type_row(TYPE_ID_I8)
-        return Val(Type.IntN{signed: step < 4, bits: 8 << (step % 4)})
+type_id_well_known_syntax: fn(id: common.TypeID) -> common.Type? {
+    value: common.type_row(id)
+    if value >= common.type_row(common.TYPE_ID_I8) && value <= common.type_row(common.TYPE_ID_U64) {
+        step: value - common.type_row(common.TYPE_ID_I8)
+        return Val(common.Type.IntN{signed: step < 4, bits: 8 << (step % 4)})
     }
     if value == {
-        1 -> Val(Type.Int)
-        2 -> Val(Type.Float)
-        3 -> Val(Type.Bool)
-        4 -> Val(Type.String)
-        5 -> Val(Type.Char)
-        6 -> Val(Type.Float32)
-        7 -> Val(Type.Named{name: "Unit"})
-        8 -> Val(Type.Never)
-        17 -> Val(Type.Named{name: "Pointer"})
+        1 -> Val(common.Type.Int)
+        2 -> Val(common.Type.Float)
+        3 -> Val(common.Type.Bool)
+        4 -> Val(common.Type.String)
+        5 -> Val(common.Type.Char)
+        6 -> Val(common.Type.Float32)
+        7 -> Val(common.Type.Named{name: "Unit"})
+        8 -> Val(common.Type.Never)
+        17 -> Val(common.Type.Named{name: "Pointer"})
         else -> None
     }
 }
 
 // The kind of a well-known TypeID (type_id_well_known_syntax), read without
 // an interner; None for any other id.
-type_id_well_known_kind: fn(id: TypeID) -> TypeKind? {
-    value: type_row(id)
-    if value >= type_row(TYPE_ID_I8) && value <= type_row(TYPE_ID_U64) { return Val(TypeKind.IntN) }
+type_id_well_known_kind: fn(id: common.TypeID) -> common.TypeKind? {
+    value: common.type_row(id)
+    if value >= common.type_row(common.TYPE_ID_I8) && value <= common.type_row(common.TYPE_ID_U64) { return Val(common.TypeKind.IntN) }
     if value == {
-        1 -> Val(TypeKind.Int)
-        2 -> Val(TypeKind.Float)
-        3 -> Val(TypeKind.Bool)
-        4 -> Val(TypeKind.String)
-        5 -> Val(TypeKind.Char)
-        6 -> Val(TypeKind.Float32)
-        7 -> Val(TypeKind.Named)
-        8 -> Val(TypeKind.Never)
-        17 -> Val(TypeKind.Named)
+        1 -> Val(common.TypeKind.Int)
+        2 -> Val(common.TypeKind.Float)
+        3 -> Val(common.TypeKind.Bool)
+        4 -> Val(common.TypeKind.String)
+        5 -> Val(common.TypeKind.Char)
+        6 -> Val(common.TypeKind.Float32)
+        7 -> Val(common.TypeKind.Named)
+        8 -> Val(common.TypeKind.Never)
+        17 -> Val(common.TypeKind.Named)
         else -> None
     }
 }
 
-type_id_map_spanned: fn(table: ^Interner, key: TypeID, key_span: Span?, value: TypeID) -> TypeID {
-    side: if key_span == .Val(span) { type_sides_intern(^table.key_spans, Span{start: span.start, end: span.end}, span.start * 31 + span.end) } else { U32{0} }
-    type_intern_scalar(^table, TypeKind.Map, key.id, value.id, side)
+type_id_map_spanned: fn(table: ^common.Interner, key: common.TypeID, key_span: common.Span?, value: common.TypeID) -> common.TypeID {
+    side: if key_span == .Val(span) { common.type_sides_intern(^table.key_spans, common.Span{start: span.start, end: span.end}, span.start * 31 + span.end) } else { U32{0} }
+    common.type_intern_scalar(^table, common.TypeKind.Map, key.id, value.id, side)
 }
 
-type_id_apply_id: fn(table: ^Interner, name: Name, args: [TypeID]) -> TypeID {
+type_id_apply_id: fn(table: ^common.Interner, name: names_mod.Name, args: [common.TypeID]) -> common.TypeID {
     ^children: [U32]{}
     loop arg in args { children.push(arg.id) }
-    type_intern(^table, TypeKind.Apply, name.id, U32{0}, U32{0}, children)
+    common.type_intern(^table, common.TypeKind.Apply, name.id, U32{0}, U32{0}, children)
 }
 
-type_id_apply: fn(table: ^Interner, name: String, args: [TypeID]) -> TypeID {
-    name_id: name_intern(^table.names, name)
+type_id_apply: fn(table: ^common.Interner, name: String, args: [common.TypeID]) -> common.TypeID {
+    name_id: names_mod.name_intern(^table.names, name)
     type_id_apply_id(^table, name_id, args)
 }
 
-type_id_trait_object: fn(table: ^Interner, bounds: [String]) -> TypeID {
+type_id_trait_object: fn(table: ^common.Interner, bounds: [String]) -> common.TypeID {
     ^children: [U32]{}
-    loop bound in bounds { children.push(name_intern(^table.names, bound).id) }
-    type_intern(^table, TypeKind.TraitObject, U32{0}, U32{0}, U32{0}, children)
+    loop bound in bounds { children.push(names_mod.name_intern(^table.names, bound).id) }
+    common.type_intern(^table, common.TypeKind.TraitObject, U32{0}, U32{0}, U32{0}, children)
 }
 
-type_id_tuple: fn(table: ^Interner, field_names: [String], field_types: [TypeID]) -> TypeID {
+type_id_tuple: fn(table: ^common.Interner, field_names: [String], field_types: [common.TypeID]) -> common.TypeID {
     ^children: [U32]{}
     loop i in 0..<field_types.len() {
         fname: if i < field_names.len() { field_names[i].copy() } else { "" }
-        children.push(name_intern(^table.names, fname).id)
+        children.push(names_mod.name_intern(^table.names, fname).id)
         children.push(field_types[i].id)
     }
-    type_intern(^table, TypeKind.Tuple, U32{0}, U32{0}, U32{0}, children)
+    common.type_intern(^table, common.TypeKind.Tuple, U32{0}, U32{0}, U32{0}, children)
 }
 
-type_id_fixed_list: fn(table: ^Interner, elem: TypeID, len: Measure) -> TypeID {
-    side: type_node_measure(^table, len)
-    type_intern_scalar(^table, TypeKind.FixedList, elem.id, U32{0}, side)
+type_id_fixed_list: fn(table: ^common.Interner, elem: common.TypeID, len: common.Measure) -> common.TypeID {
+    side: common.type_node_measure(^table, len)
+    common.type_intern_scalar(^table, common.TypeKind.FixedList, elem.id, U32{0}, side)
 }
 
+type_id_inline_range: fn(table: ^common.Interner, base: common.TypeID, lo: Int, hi: Int) -> common.TypeID {
+    side: common.type_sides_intern(^table.ranges, common.TypeRange{lo: lo, hi: hi}, lo * 31 + hi)
+    common.type_intern_scalar(^table, common.TypeKind.InlineRange, base.id, U32{0}, side)
+}
+
+type_id_tagged: fn(table: ^common.Interner, marker: common.TagMarker, inner: common.TypeID) -> common.TypeID {
+    side: common.type_node_tag(^table, marker)
+    common.type_intern_scalar(^table, common.TypeKind.Tagged, inner.id, U32{0}, side)
+}
+
+type_id_union: fn(table: ^common.Interner, members: [common.TypeID]) -> common.TypeID {
+    ^children: [U32]{}
+    loop member in members { children.push(member.id) }
+    common.type_intern(^table, common.TypeKind.Union, U32{0}, U32{0}, U32{0}, children)
+}
+
+type_id_case: fn(table: ^common.Interner, name: String, payload: common.TypeID) -> common.TypeID {
+    name_id: names_mod.name_intern(^table.names, name)
+    common.type_intern_scalar(^table, common.TypeKind.Case, name_id.id, payload.id, U32{0})
+}
+
+type_id_quantity: fn(table: ^common.Interner, base: common.TypeID, dimension: common.Dimension) -> common.TypeID {
+    side: common.type_node_dimension(^table, dimension)
+    common.type_intern_scalar(^table, common.TypeKind.Quantity, base.id, U32{0}, side)
+}
+
+type_id_measure: fn(table: ^common.Interner, measure: common.Measure) -> common.TypeID {
+    side: common.type_node_measure(^table, measure)
+    common.type_intern_scalar(^table, common.TypeKind.Measure, U32{0}, U32{0}, side)
+}
+
+type_id_compute_dimension: fn(table: ^common.Interner, value: Int) -> common.TypeID {
+    type_id_measure(^table, common.Measure.Literal{kind: "shape", value: value})
+}
+
+type_id_compute_shape: fn(table: ^common.Interner, name: String, dimensions: [Int]) -> common.TypeID {
+    args: [loop dim in dimensions { type_id_compute_dimension(^table, dim) }]
+    type_id_apply(^table, name, args)
+}
+
+// Plain Fn type with no effect_bound / param_contract / call_metadata / return_view_provenance.
+// Pass `ret = type_none()` when the function type has no return slot.
+type_id_fn_plain: fn(table: ^common.Interner, params: [common.TypeID], ret: common.TypeID) -> common.TypeID { type_id_fn_with_side(^table, params, ret, U32{0}) }
+
+// Fn type `params` -> `ret` carrying the metadata of FN node `side` (0 for
+// none), as another of the interner's Fn types names it.
+type_id_fn_with_side: fn(table: ^common.Interner, params: [common.TypeID], ret: common.TypeID, side: U32) -> common.TypeID {
+    ^children: [U32]{}
+    loop param in params { children.push(param.id) }
+    common.type_intern(^table, common.TypeKind.Fn, ret.id, U32{0}, side, children)
+}
+
+type_id_fn_meta: fn(
+    table: ^common.Interner,
+    params: [common.TypeID],
+    ret: common.TypeID,
+    effect_bound: [common.EffectRowEntry]?,
+    param_contract: [common.CallContractRow]?,
+    call_metadata: common.FunctionCallMetadata?,
+    return_view_provenance: common.ViewProvenanceMap?,
+) -> common.TypeID {
+    side: common.type_node_fn(^table, effect_bound, param_contract, call_metadata, return_view_provenance)
+    type_id_fn_with_side(^table, params, ret, side)
+}
+
+// --- Direct Interner accessors & predicates ---
+
+type_id_key_span: fn(table: common.Interner, id: common.TypeID) -> common.Span? {
+    side: Int{common.type_side(table, id)}
+    if side == 0 { return None }
+    Val(table.key_spans.rows[side - 1])
+}
+
+type_id_range: fn(table: common.Interner, id: common.TypeID) -> common.TypeRange {
+    table.ranges.rows[Int{common.type_side(table, id)} - 1]
+}
+
+type_id_measure_value: fn(table: common.Interner, id: common.TypeID) -> common.Measure { common.type_measure_of(table, common.type_side(table, id)) }
+
+type_id_dimension: fn(table: common.Interner, id: common.TypeID) -> common.Dimension { common.type_dimension_of(table, common.type_side(table, id)) }
+
+type_id_tag: fn(table: common.Interner, id: common.TypeID) -> common.TagMarker { common.type_tag_of(table, common.type_side(table, id)) }
+
+// The written form of Fn type `id` when it carries metadata.
+type_id_fn_row: fn(table: common.Interner, id: common.TypeID) -> common.Type? {
+    if common.type_side(table, id) == 0 { return None }
+    Val(common.type_syntax(table, id))
+}
+
+type_id_named_text: fn(table: common.Interner, id: common.TypeID) -> String {
+    names_mod.name_text(table.names, common.type_a_name(table, id))
+}
+
+type_id_int_signed: fn(table: common.Interner, id: common.TypeID) -> Bool { common.type_a(table, id) != U32{0} }
+
+type_id_int_bits: fn(table: common.Interner, id: common.TypeID) -> Int { Int{common.type_b(table, id)} }
+
+type_id_tuple_count: fn(table: common.Interner, id: common.TypeID) -> Int {
+    common.type_child_count(table, id) >> 1
+}
+
+type_id_tuple_field_name: fn(table: common.Interner, id: common.TypeID, index: Int) -> String {
+    names_mod.name_text(table.names, names_mod.Name{id: common.type_child(table, id, index * 2)})
+}
+
+type_id_tuple_field_type: fn(table: common.Interner, id: common.TypeID, index: Int) -> common.TypeID {
+    common.type_child_type(table, id, index * 2 + 1)
+}
+
+type_id_trait_bound: fn(table: common.Interner, id: common.TypeID, index: Int) -> String {
+    names_mod.name_text(table.names, names_mod.Name{id: common.type_child(table, id, index)})
+}
+
+type_id_is_named_text: fn(table: common.Interner, id: common.TypeID, expected: String) -> Bool {
+    if common.type_kind(table, id) != common.TypeKind.Named { return false }
+    type_id_named_text(table, id) == expected
+}
+
+type_id_number_argument_value: fn(table: common.Interner, id: common.TypeID) -> Int? {
+    if common.type_kind(table, id) == common.TypeKind.Measure {
+        return common.measure_literal_value(type_id_measure_value(table, id))
+    }
+    None
+}
+
+type_id_is_measure: fn(table: common.Interner, id: common.TypeID) -> Bool {
+    common.type_kind(table, id) == common.TypeKind.Measure
+}
+
+type_id_compute_shape_measures: fn(table: common.Interner, id: common.TypeID) -> [common.Measure]? {
+    if common.type_kind(table, id) != common.TypeKind.Apply { return None }
+    name: type_id_named_text(table, id)
+    expected: if name == {
+        "Vec" -> 1
+        "Matrix" -> 2
+        else -> 0
+    }
+    count: common.type_child_count(table, id)
+    if expected == 0 || count != expected { return None }
+    ^measures: [common.Measure]{}
+    loop i in 0..<count {
+        arg: common.type_child_type(table, id, i)
+        if common.type_kind(table, arg) != common.TypeKind.Measure { return None }
+        m: type_id_measure_value(table, arg)
+        if common.measure_kind(m) != "shape" { return None }
+        measures.push(m)
+    }
+    Val(measures)
+}
+
+type_id_compute_shape_dimensions: fn(table: common.Interner, id: common.TypeID) -> [Int]? {
+    measures: type_id_compute_shape_measures(table, id) ?? return None
+    ^dimensions: [Int]{}
+    loop m in measures {
+        value: common.measure_literal_value(m) ?? return None
+        dimensions.push(value)
+    }
+    Val(dimensions)
+}
+
+type_id_is_unit_callable_return: fn(table: common.Interner, id: common.TypeID) -> Bool {
+    if id.id == common.TYPE_ID_UNIT.id { return true }
+    if common.type_kind(table, id) == common.TypeKind.Result {
+        return common.type_a_type(table, id).id == common.TYPE_ID_UNIT.id && common.type_b_type(table, id).id == common.TYPE_ID_NEVER.id
+    }
+    false
+}
+
+// --- Direct Interner formatting (1:1 parity with type_carrier_identity & type_name) ---
+
+type_id_carrier_identity: fn(table: common.Interner, id: common.TypeID) -> String {
+    if common.type_kind(table, id) == {
+        .Int -> "Int"
+        .Float -> "Float"
+        .Bool -> "Bool"
+        .String -> "String"
+        .Char -> "Char"
+        .Float32 -> "F32"
+        .List -> "[{type_id_carrier_identity(table, common.type_a_type(table, id))}]"
+        .Map -> "[{type_id_carrier_identity(table, common.type_a_type(table, id))}:{type_id_carrier_identity(table, common.type_b_type(table, id))}]"
+        .Shared -> common.type_shared_text(type_id_carrier_identity(table, common.type_a_type(table, id)))
+        .Option -> "?{type_id_carrier_identity_grouped(table, common.type_a_type(table, id))}"
+        .Result -> "{type_id_carrier_identity_grouped(table, common.type_a_type(table, id))} ! {type_id_carrier_identity_grouped(table, common.type_b_type(table, id))}"
+        .Fn -> {
+            names: [loop i in 0..<common.type_child_count(table, id) { type_id_carrier_identity(table, common.type_child_type(table, id, i)) }]
+            ^signature: "fn({names.join(", ")})"
+            ret: common.type_a_type(table, id)
+            if !common.type_is_none(ret) {
+                signature = "{signature} => {type_id_carrier_identity(table, ret)}"
+            }
+            signature
+        }
+        .Named | .Never -> type_id_named_text(table, id)
+        .Apply -> {
+            names: [loop i in 0..<common.type_child_count(table, id) { type_id_carrier_identity(table, common.type_child_type(table, id, i)) }]
+            "{type_id_named_text(table, id)}<{names.join(", ")}>"
+        }
+        .TraitObject -> {
+            ^bounds: [String]{}
+            loop i in 0..<common.type_child_count(table, id) {
+                bounds.push(type_id_trait_bound(table, id, i))
+            }
+            bounds.join(" + ")
+        }
+        .Tuple -> {
+            names: [loop i in 0..<type_id_tuple_count(table, id) { "{type_id_tuple_field_name(table, id, i)}: {type_id_carrier_identity(table, type_id_tuple_field_type(table, id, i))}" }]
+            "({names.join(", ")})"
+        }
+        .FixedList -> "[{type_id_carrier_identity(table, common.type_a_type(table, id))}#{common.type_fixed_length_identity(type_id_measure_value(table, id))}]"
+        .IntN -> {
+            prefix: if type_id_int_signed(table, id) { "I" } else { "U" }
+            "{prefix}{type_id_int_bits(table, id)}"
+        }
+        .InlineRange | .Tagged | .Quantity -> type_id_carrier_identity(table, common.type_a_type(table, id))
+        .Union -> {
+            names: [loop i in 0..<common.type_child_count(table, id) { type_id_carrier_identity_grouped(table, common.type_child_type(table, id, i)) }]
+            names.join(" | ")
+        }
+        .Case -> "{type_id_named_text(table, id)}({type_id_carrier_identity(table, common.type_b_type(table, id))})"
+        .Measure -> {
+            measure: type_id_measure_value(table, id)
+            if measure == .Literal(kind, value) && kind == "length" { return "{value}" }
+            "Int"
+        }
+    }
+}
+
+type_id_carrier_identity_grouped: fn(table: common.Interner, id: common.TypeID) -> String {
+    if common.type_kind(table, id) == {
+        .Fn | .Result | .Union -> "({type_id_carrier_identity(table, id)})"
+        .Tagged -> type_id_carrier_identity_grouped(table, common.type_a_type(table, id))
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Named | .Never | .Apply | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Quantity | .Measure | .Case -> type_id_carrier_identity(table, id)
+    }
+}
+
+type_id_name: fn(table: common.Interner, id: common.TypeID) -> String {
+    if common.type_kind(table, id) == {
+        .Int -> "Int"
+        .Float -> "Float"
+        .Bool -> "Bool"
+        .String -> "String"
+        .Char -> "Char"
+        .Float32 -> "F32"
+        .FixedList -> "[{type_id_name(table, common.type_a_type(table, id))}#{common.measure_expression(type_id_measure_value(table, id))}]"
+        .IntN -> {
+            prefix: if type_id_int_signed(table, id) { "I" } else { "U" }
+            "{prefix}{type_id_int_bits(table, id)}"
+        }
+        .InlineRange -> {
+            bounds: type_id_range(table, id)
+            "{type_id_name(table, common.type_a_type(table, id))}({bounds.lo}..{bounds.hi})"
+        }
+        .Tagged -> {
+            inner: common.type_a_type(table, id)
+            if type_id_tag(table, id) == {
+                .User(name) -> "#{name} {type_id_name(table, inner)}"
+                .Internal(_) -> type_id_name(table, inner)
+            }
+        }
+        .Quantity -> {
+            dim: type_id_dimension(table, id)
+            "Quantity<{common.dimension_display_name(dim)}, {type_id_name(table, common.type_a_type(table, id))}; {common.dimension_identity(dim)}>"
+        }
+        .Measure -> common.measure_expression(type_id_measure_value(table, id))
+        .TraitObject -> {
+            ^bounds: [String]{}
+            loop i in 0..<common.type_child_count(table, id) {
+                bounds.push(type_id_trait_bound(table, id, i))
+            }
+            bounds.join(" + ")
+        }
+        .Union -> {
+            ^names: [String]{}
+            loop i in 0..<common.type_child_count(table, id) {
+                names.push(type_id_name(table, common.type_child_type(table, id, i)))
+            }
+            names.join(" | ")
+        }
+        .Case -> "{type_id_named_text(table, id)}({type_id_name(table, common.type_b_type(table, id))})"
+        .Named | .Never -> type_id_named_text(table, id)
+        .Apply -> {
+            name: type_id_named_text(table, id)
+            count: common.type_child_count(table, id)
+            if {
+                name == "Ptr" && count == 1 -> "*{type_id_name(table, common.type_child_type(table, id, 0))}"
+                else -> {
+                    if type_id_compute_shape_dimensions(table, id) == .Val(values) {
+                        dims: [loop d in values { "{d}" }]
+                        return "{name}<{dims.join(", ")}>"
+                    }
+                    ^names: [String]{}
+                    loop i in 0..<count {
+                        names.push(type_id_name(table, common.type_child_type(table, id, i)))
+                    }
+                    "{name}<{names.join(", ")}>"
+                }
+            }
+        }
+        .Tuple -> {
+            n: type_id_tuple_count(table, id)
+            if n > 0 && type_id_tuple_field_name(table, id, 0) == "" {
+                types: [loop i in 0..<n { type_id_name(table, type_id_tuple_field_type(table, id, i)) }]
+                return "({types.join(", ")})"
+            }
+            names: [loop i in 0..<n { "{type_id_tuple_field_name(table, id, i)}: {type_id_name(table, type_id_tuple_field_type(table, id, i))}" }]
+            "{{{names.join(", ")}}}"
+        }
+        .List -> "[{type_id_name(table, common.type_a_type(table, id))}]"
+        .Map -> "[{type_id_name(table, common.type_a_type(table, id))}:{type_id_name(table, common.type_b_type(table, id))}]"
+        .Shared -> common.type_shared_text(type_id_name(table, common.type_a_type(table, id)))
+        .Option -> "{type_id_marked_name(table, common.type_a_type(table, id))}?"
+        .Result -> type_id_result_surface_name(table, common.type_a_type(table, id), common.type_b_type(table, id))
+        .Fn -> {
+            if type_id_fn_row(table, id) == .Val(fn_ty) { return common.type_name(fn_ty) }
+            ^names: [String]{}
+            loop i in 0..<common.type_child_count(table, id) {
+                names.push(type_id_name(table, common.type_child_type(table, id, i)))
+            }
+            ^out: "fn({names.join(", ")})"
+            ret: common.type_a_type(table, id)
+            shown_ret: if !common.type_is_none(ret) && !type_id_is_unit_callable_return(table, ret) { ret } else { common.type_none() }
+            unit_fallible: !common.type_is_none(shown_ret) && common.type_kind(table, shown_ret) == common.TypeKind.Result && common.type_a_type(table, shown_ret).id == common.TYPE_ID_UNIT.id
+            if !common.type_is_none(shown_ret) && !unit_fallible { out = "{out} ->" }
+            if !common.type_is_none(shown_ret) { out = "{out} {type_id_name(table, shown_ret)}" }
+            out
+        }
+    }
+}
+
+type_id_result_surface_name: fn(table: common.Interner, ok: common.TypeID, failure: common.TypeID) -> String {
+    unit_success: ok.id == common.TYPE_ID_UNIT.id
+    if failure.id == common.TYPE_ID_NEVER.id { return type_id_name(table, ok) }
+    if type_id_is_named_text(table, failure, "!") { return if unit_success { "Err!" } else { "{type_id_marked_name(table, ok)} Err!" } }
+    if unit_success { return "{type_id_marked_name(table, failure)}!" }
+    "{type_id_marked_name(table, ok)} {type_id_marked_name(table, failure)}!"
+}
+
+type_id_failure_name: fn(table: common.Interner, id: common.TypeID) -> String {
+    if common.type_kind(table, id) == common.TypeKind.Result && common.type_b_type(table, id).id == common.TYPE_ID_NEVER.id {
+        ok: common.type_a_type(table, id)
+        return if ok.id == common.TYPE_ID_UNIT.id { "Never!" } else { "{type_id_marked_name(table, ok)} Never!" }
+    }
+    type_id_name(table, id)
+}
+
+type_id_marked_name: fn(table: common.Interner, id: common.TypeID) -> String {
+    if common.type_kind(table, id) == {
+        .Union | .Fn | .Result | .Tagged -> "({type_id_name(table, id)})"
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Named | .Never | .Apply | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Quantity | .Measure | .Case -> type_id_name(table, id)
+    }
+}
+
+// --- Union tags, payloads, and canonical sort over TypeID ---
+
+type_id_unqualified_name_text: fn(table: common.Interner, id: common.TypeID) -> String {
+    if common.type_kind(table, id) == {
+        .Named | .Never -> common.type_unqualified_text(type_id_named_text(table, id), false)
+        .Apply -> {
+            name: common.type_unqualified_text(type_id_named_text(table, id), false)
+            count: common.type_child_count(table, id)
+            if name == "Ptr" && count == 1 {
+                return "*{type_id_unqualified_name_text(table, common.type_child_type(table, id, 0))}"
+            }
+            if type_id_compute_shape_dimensions(table, id) == .Val(values) {
+                dims: [loop d in values { "{d}" }]
+                return "{name}<{dims.join(", ")}>"
+            }
+            ^names: [String]{}
+            loop i in 0..<count {
+                names.push(type_id_unqualified_name_text(table, common.type_child_type(table, id, i)))
+            }
+            "{name}<{names.join(", ")}>"
+        }
+        .List -> "[{type_id_unqualified_name_text(table, common.type_a_type(table, id))}]"
+        .Map -> "[{type_id_unqualified_name_text(table, common.type_a_type(table, id))}:{type_id_unqualified_name_text(table, common.type_b_type(table, id))}]"
+        .Shared -> common.type_shared_text(type_id_unqualified_name_text(table, common.type_a_type(table, id)))
+        .Option -> "{type_id_unqualified_marked_name(table, common.type_a_type(table, id))}?"
+        // type_id_result_surface_name's spelling, every nominal unqualified.
+        .Result -> {
+            ok: common.type_a_type(table, id)
+            err: common.type_b_type(table, id)
+            if err.id == common.TYPE_ID_NEVER.id { return type_id_unqualified_name_text(table, ok) }
+            if type_id_is_named_text(table, err, "!") {
+                return if ok.id == common.TYPE_ID_UNIT.id { "Err!" } else { "{type_id_unqualified_marked_name(table, ok)} Err!" }
+            }
+            if ok.id == common.TYPE_ID_UNIT.id { return "{type_id_unqualified_marked_name(table, err)}!" }
+            "{type_id_unqualified_marked_name(table, ok)} {type_id_unqualified_marked_name(table, err)}!"
+        }
+        .FixedList -> "[{type_id_unqualified_name_text(table, common.type_a_type(table, id))}#{common.measure_expression(type_id_measure_value(table, id))}]"
+        .Tagged -> {
+            inner: common.type_a_type(table, id)
+            if type_id_tag(table, id) == {
+                .User(name) -> "#{name} {type_id_unqualified_name_text(table, inner)}"
+                .Internal(_) -> type_id_unqualified_name_text(table, inner)
+            }
+        }
+        .Union -> {
+            ^names: [String]{}
+            loop i in 0..<common.type_child_count(table, id) {
+                names.push(type_id_unqualified_name_text(table, common.type_child_type(table, id, i)))
+            }
+            names.join(" | ")
+        }
+        .Case -> "{type_id_named_text(table, id)}({type_id_unqualified_name_text(table, common.type_b_type(table, id))})"
+        .Tuple -> {
+            n: type_id_tuple_count(table, id)
+            if n > 0 && type_id_tuple_field_name(table, id, 0) == "" {
+                types: [loop i in 0..<n { type_id_unqualified_name_text(table, type_id_tuple_field_type(table, id, i)) }]
+                return "({types.join(", ")})"
+            }
+            names: [loop i in 0..<n { "{type_id_tuple_field_name(table, id, i)}: {type_id_unqualified_name_text(table, type_id_tuple_field_type(table, id, i))}" }]
+            "{{{names.join(", ")}}}"
+        }
+        .Int | .Float | .Bool | .String | .Char | .Fn | .TraitObject | .IntN | .InlineRange | .Float32 | .Quantity | .Measure -> type_id_name(table, id)
+    }
+}
+
+type_id_unqualified_marked_name: fn(table: common.Interner, id: common.TypeID) -> String {
+    if common.type_kind(table, id) == {
+        .Union | .Fn | .Result | .Tagged -> "({type_id_unqualified_name_text(table, id)})"
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Named | .Never | .Apply | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Quantity | .Measure | .Case -> type_id_unqualified_name_text(table, id)
+    }
+}
+
+type_id_union_member_tag: fn(table: common.Interner, id: common.TypeID) -> String {
+    if common.type_kind(table, id) == common.TypeKind.Case { return type_id_named_text(table, id) }
+    common.type_union_member_tag_name(type_id_unqualified_name_text(table, id))
+}
+
+type_id_union_member_identity_tag: fn(table: common.Interner, id: common.TypeID) -> String {
+    hex_here: "0123456789abcdef".bytes()
+    ^bytes: [U8]{73, 95}
+    loop byte in type_id_name(table, id).bytes() {
+        value: Int{byte}
+        if {
+            (value >= 48 && value <= 57) || (value >= 65 && value <= 90) || (value >= 97 && value <= 122) -> {
+                bytes.push(byte)
+            }
+            else -> {
+                bytes.push(U8{95})
+                bytes.push(hex_here[value /% 16])
+                bytes.push(hex_here[value % 16])
+            }
+        }
+    }
+    String.from_bytes(bytes) !! "I_"
+}
+
+type_id_union_member_tag_in: fn(table: common.Interner, members: [common.TypeID], id: common.TypeID) -> String {
+    own: type_id_union_member_tag(table, id)
+    ^first: -1
+    loop (index, member) in members {
+        if type_id_union_member_tag(table, member) != own { skip }
+        if first < 0 { first = index }
+        if !common.type_id_identity_equal(table, members[first], member) {
+            return type_id_union_member_identity_tag(table, id)
+        }
+    }
+    own
+}
+
+type_id_union_member_payload: fn(table: common.Interner, id: common.TypeID) -> common.TypeID {
+    if common.type_kind(table, id) == common.TypeKind.Case { return common.type_b_type(table, id) }
+    common.TypeID{id: id.id}
+}
+
+type_id_union_order_key: fn(table: common.Interner, id: common.TypeID) -> String {
+    if common.type_kind(table, id) == {
+        .Named | .Never -> common.type_union_unqualified(type_id_named_text(table, id))
+        .Apply -> {
+            name: type_id_named_text(table, id)
+            full: type_id_name(table, id)
+            if full.starts_with(name) {
+                return "{common.type_union_unqualified(name)}{full.slice(name.len(), full.len())}"
+            }
+            full
+        }
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> type_id_name(table, id)
+    }
+}
+
+type_id_union_sort: fn(table: common.Interner, members: ^[common.TypeID]) {
+    if members.len() < 2 {
+        return
+    }
+    ^keys: [loop m in members { type_id_union_order_key(table, m) }]
+    ^index: 1
+    loop index < members.len() {
+        current: members[index]
+        current_key: keys[index]
+        ^insertion: index - 1
+        loop insertion >= 0 && (keys[insertion] > current_key || (keys[insertion] == current_key && type_id_name(table, members[insertion]) > type_id_name(table, current))) {
+            members[insertion + 1] = members[insertion]
+            keys[insertion + 1] = keys[insertion].copy()
+            insertion -= 1
+        }
+        members[insertion + 1] = current
+        keys[insertion + 1] = current_key.copy()
+        index += 1
+    }
+}
+
+// --- Nominal unqualification & effective callable return transforms on &Interner ---
+
+type_id_unqualified_nominals: fn(table: ^common.Interner, id: common.TypeID) -> common.TypeID {
+    type_id_nominals_unqualified(^table, id, false)
+}
+
+type_id_identity_unqualified_nominals: fn(table: ^common.Interner, id: common.TypeID) -> common.TypeID {
+    type_id_nominals_unqualified(^table, id, true)
+}
+
+type_id_nominals_unqualified: fn(table: ^common.Interner, id: common.TypeID, identities_only: Bool) -> common.TypeID {
+    if common.type_kind(table, id) == {
+        .Named | .Never -> {
+            old: type_id_named_text(table, id)
+            next_name: common.type_unqualified_text(old, identities_only)
+            if next_name == old { return common.TypeID{id: id.id} }
+            common.type_id_named(^table, next_name)
+        }
+        .Apply -> {
+            old: type_id_named_text(table, id)
+            next_name: common.type_unqualified_text(old, identities_only)
+            ^changed: next_name != old
+            count: common.type_child_count(table, id)
+            ^args: [common.TypeID]{}
+            loop i in 0..<count {
+                orig: common.type_child_type(table, id, i)
+                mapped: type_id_nominals_unqualified(^table, orig, identities_only)
+                if mapped.id != orig.id { changed = true }
+                args.push(mapped)
+            }
+            if !changed { return common.TypeID{id: id.id} }
+            type_id_apply(^table, next_name, args)
+        }
+        .List -> {
+            orig: common.type_a_type(table, id)
+            mapped: type_id_nominals_unqualified(^table, orig, identities_only)
+            if mapped.id == orig.id { return common.TypeID{id: id.id} }
+            common.type_id_list(^table, mapped)
+        }
+        .Shared -> {
+            orig: common.type_a_type(table, id)
+            mapped: type_id_nominals_unqualified(^table, orig, identities_only)
+            if mapped.id == orig.id { return common.TypeID{id: id.id} }
+            common.type_id_shared(^table, mapped)
+        }
+        .Option -> {
+            orig: common.type_a_type(table, id)
+            mapped: type_id_nominals_unqualified(^table, orig, identities_only)
+            if mapped.id == orig.id { return common.TypeID{id: id.id} }
+            common.type_id_option(^table, mapped)
+        }
+        .Map -> {
+            k: common.type_a_type(table, id)
+            v: common.type_b_type(table, id)
+            mk: type_id_nominals_unqualified(^table, k, identities_only)
+            mv: type_id_nominals_unqualified(^table, v, identities_only)
+            if mk.id == k.id && mv.id == v.id { return common.TypeID{id: id.id} }
+            side: common.type_side(table, id)
+            common.type_intern_scalar(^table, common.TypeKind.Map, mk.id, mv.id, side)
+        }
+        .Result -> {
+            ok: common.type_a_type(table, id)
+            err: common.type_b_type(table, id)
+            mok: type_id_nominals_unqualified(^table, ok, identities_only)
+            merr: type_id_nominals_unqualified(^table, err, identities_only)
+            if mok.id == ok.id && merr.id == err.id { return common.TypeID{id: id.id} }
+            common.type_id_result(^table, mok, merr)
+        }
+        .FixedList -> {
+            orig: common.type_a_type(table, id)
+            mapped: type_id_nominals_unqualified(^table, orig, identities_only)
+            if mapped.id == orig.id { return common.TypeID{id: id.id} }
+            side: common.type_side(table, id)
+            common.type_intern_scalar(^table, common.TypeKind.FixedList, mapped.id, U32{0}, side)
+        }
+        .Tagged -> {
+            orig: common.type_a_type(table, id)
+            mapped: type_id_nominals_unqualified(^table, orig, identities_only)
+            if mapped.id == orig.id { return common.TypeID{id: id.id} }
+            side: common.type_side(table, id)
+            common.type_intern_scalar(^table, common.TypeKind.Tagged, mapped.id, U32{0}, side)
+        }
+        .Union -> {
+            ^changed: false
+            ^members: [common.TypeID]{}
+            loop i in 0..<common.type_child_count(table, id) {
+                orig: common.type_child_type(table, id, i)
+                mapped: type_id_nominals_unqualified(^table, orig, identities_only)
+                if mapped.id != orig.id { changed = true }
+                members.push(mapped)
+            }
+            if !changed { return common.TypeID{id: id.id} }
+            type_id_union(^table, members)
+        }
+        .Case -> {
+            orig: common.type_b_type(table, id)
+            mapped: type_id_nominals_unqualified(^table, orig, identities_only)
+            if mapped.id == orig.id { return common.TypeID{id: id.id} }
+            name_word: common.type_a(table, id)
+            common.type_intern_scalar(^table, common.TypeKind.Case, name_word, mapped.id, U32{0})
+        }
+        .Tuple -> {
+            ^changed: false
+            count: common.type_child_count(table, id)
+            ^children: [U32]{}
+            loop i in 0..<count {
+                word: common.type_child(table, id, i)
+                if {
+                    i % 2 == 1 -> {
+                        mapped: type_id_nominals_unqualified(^table, common.TypeID{id: word}, identities_only)
+                        if mapped.id != word { changed = true }
+                        children.push(mapped.id)
+                    }
+                    else -> { children.push(word) }
+                }
+            }
+            if !changed { return common.TypeID{id: id.id} }
+            common.type_intern(^table, common.TypeKind.Tuple, U32{0}, U32{0}, U32{0}, children)
+        }
+        .Int | .Float | .Bool | .String | .Char | .Fn | .TraitObject | .IntN | .InlineRange | .Float32 | .Quantity | .Measure -> common.TypeID{id: id.id}
+    }
+}
+
+type_id_effective_callable_return: fn(table: ^common.Interner, id: common.TypeID) -> common.TypeID {
+    if id.id == common.TYPE_ID_NEVER.id { return common.TypeID{id: id.id} }
+    kind: common.type_kind(table, id)
+    if kind == common.TypeKind.Option || kind == common.TypeKind.Result { return common.TypeID{id: id.id} }
+    common.type_id_result(^table, id, common.TYPE_ID_NEVER)
+}
+
+type_id_with_effective_parameter_fn_return: fn(table: ^common.Interner, id: common.TypeID) -> common.TypeID {
+    if common.type_kind(table, id) == {
+        .Fn -> {
+            ^params: [common.TypeID]{}
+            loop i in 0..<common.type_child_count(table, id) {
+                child: common.type_child_type(table, id, i)
+                params.push(type_id_with_effective_parameter_fn_return(^table, child))
+            }
+            ret: common.type_a_type(table, id)
+            norm_ret: if common.type_is_none(ret) { common.type_none() } else { type_id_effective_callable_return(^table, ret) }
+            side: common.type_side(table, id)
+            type_id_fn_with_side(^table, params, norm_ret, side)
+        }
+        .Tagged -> {
+            if type_id_tag(table, id) == (common.TagMarker.Internal{internal_tag: common.InternalTag.CppCallbackABI}) {
+                return common.TypeID{id: id.id}
+            }
+            inner: common.type_a_type(table, id)
+            mapped: type_id_with_effective_parameter_fn_return(^table, inner)
+            if mapped.id == inner.id { return common.TypeID{id: id.id} }
+            side: common.type_side(table, id)
+            common.type_intern_scalar(^table, common.TypeKind.Tagged, mapped.id, U32{0}, side)
+        }
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Named | .Never | .Apply | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Union | .Case | .Quantity | .Measure -> common.TypeID{id: id.id}
+    }
+}
+
+type_id_with_effective_fn_returns: fn(table: ^common.Interner, id: common.TypeID) -> common.TypeID {
+    if common.type_kind(table, id) == {
+        .List -> {
+            orig: common.type_a_type(table, id)
+            mapped: type_id_with_effective_fn_returns(^table, orig)
+            if mapped.id == orig.id { return common.TypeID{id: id.id} }
+            common.type_id_list(^table, mapped)
+        }
+        .Map -> {
+            k: common.type_a_type(table, id)
+            v: common.type_b_type(table, id)
+            mk: type_id_with_effective_fn_returns(^table, k)
+            mv: type_id_with_effective_fn_returns(^table, v)
+            if mk.id == k.id && mv.id == v.id { return common.TypeID{id: id.id} }
+            side: common.type_side(table, id)
+            common.type_intern_scalar(^table, common.TypeKind.Map, mk.id, mv.id, side)
+        }
+        .Shared -> {
+            orig: common.type_a_type(table, id)
+            mapped: type_id_with_effective_fn_returns(^table, orig)
+            if mapped.id == orig.id { return common.TypeID{id: id.id} }
+            common.type_id_shared(^table, mapped)
+        }
+        .Option -> {
+            orig: common.type_a_type(table, id)
+            mapped: type_id_with_effective_fn_returns(^table, orig)
+            if mapped.id == orig.id { return common.TypeID{id: id.id} }
+            common.type_id_option(^table, mapped)
+        }
+        .Result -> {
+            ok: common.type_a_type(table, id)
+            err: common.type_b_type(table, id)
+            mok: type_id_with_effective_fn_returns(^table, ok)
+            merr: type_id_with_effective_fn_returns(^table, err)
+            if mok.id == ok.id && merr.id == err.id { return common.TypeID{id: id.id} }
+            common.type_id_result(^table, mok, merr)
+        }
+        .Fn -> {
+            ^params: [common.TypeID]{}
+            loop i in 0..<common.type_child_count(table, id) {
+                child: common.type_child_type(table, id, i)
+                params.push(type_id_with_effective_fn_returns(^table, child))
+            }
+            ret: common.type_a_type(table, id)
+            ^norm_ret: common.type_none()
+            if !common.type_is_none(ret) {
+                mapped_ret: type_id_with_effective_fn_returns(^table, ret)
+                norm_ret = type_id_effective_callable_return(^table, mapped_ret)
+            }
+            side: common.type_side(table, id)
+            type_id_fn_with_side(^table, params, norm_ret, side)
+        }
+        .Apply -> {
+            ^changed: false
+            ^children: [U32]{}
+            loop i in 0..<common.type_child_count(table, id) {
+                orig: common.type_child_type(table, id, i)
+                mapped: type_id_with_effective_fn_returns(^table, orig)
+                if mapped.id != orig.id { changed = true }
+                children.push(mapped.id)
+            }
+            if !changed { return common.TypeID{id: id.id} }
+            name_word: common.type_a(table, id)
+            common.type_intern(^table, common.TypeKind.Apply, name_word, U32{0}, U32{0}, children)
+        }
+        .Tuple -> {
+            ^changed: false
+            ^children: [U32]{}
+            loop i in 0..<common.type_child_count(table, id) {
+                word: common.type_child(table, id, i)
+                if {
+                    i % 2 == 1 -> {
+                        mapped: type_id_with_effective_fn_returns(^table, common.TypeID{id: word})
+                        if mapped.id != word { changed = true }
+                        children.push(mapped.id)
+                    }
+                    else -> { children.push(word) }
+                }
+            }
+            if !changed { return common.TypeID{id: id.id} }
+            common.type_intern(^table, common.TypeKind.Tuple, U32{0}, U32{0}, U32{0}, children)
+        }
+        .FixedList | .InlineRange | .Quantity -> {
+            orig: common.type_a_type(table, id)
+            mapped: type_id_with_effective_fn_returns(^table, orig)
+            if mapped.id == orig.id { return common.TypeID{id: id.id} }
+            k: common.type_kind(table, id)
+            side: common.type_side(table, id)
+            common.type_intern_scalar(^table, k, mapped.id, U32{0}, side)
+        }
+        .Tagged -> {
+            if type_id_tag(table, id) == (common.TagMarker.Internal{internal_tag: common.InternalTag.CppCallbackABI}) {
+                return common.TypeID{id: id.id}
+            }
+            orig: common.type_a_type(table, id)
+            mapped: type_id_with_effective_fn_returns(^table, orig)
+            if mapped.id == orig.id { return common.TypeID{id: id.id} }
+            side: common.type_side(table, id)
+            common.type_intern_scalar(^table, common.TypeKind.Tagged, mapped.id, U32{0}, side)
+        }
+        .Union -> {
+            ^changed: false
+            ^children: [U32]{}
+            loop i in 0..<common.type_child_count(table, id) {
+                orig: common.type_child_type(table, id, i)
+                mapped: type_id_with_effective_fn_returns(^table, orig)
+                if mapped.id != orig.id { changed = true }
+                children.push(mapped.id)
+            }
+            if !changed { return common.TypeID{id: id.id} }
+            common.type_intern(^table, common.TypeKind.Union, U32{0}, U32{0}, U32{0}, children)
+        }
+        .Case -> {
+            orig: common.type_b_type(table, id)
+            mapped: type_id_with_effective_fn_returns(^table, orig)
+            if mapped.id == orig.id { return common.TypeID{id: id.id} }
+            name_word: common.type_a(table, id)
+            common.type_intern_scalar(^table, common.TypeKind.Case, name_word, mapped.id, U32{0})
+        }
+        .Int | .Float | .Bool | .String | .Char | .Named | .Never | .TraitObject | .IntN | .Float32 | .Measure -> common.TypeID{id: id.id}
+    }
+}
+
+// --- Pure TypeID generic substitution (zero `Type` allocation) ---
+
+type_id_flatten_union: fn(table: common.Interner, id: common.TypeID, out: ^[common.TypeID]) {
+    if common.type_kind(table, id) == common.TypeKind.Union {
+        loop i in 0..<common.type_child_count(table, id) {
+            type_id_flatten_union(table, common.type_child_type(table, id, i), ^out)
+        }
+        return
+    }
+    loop existing in out {
+        if common.type_id_identity_equal(table, existing, id) {
+            return
+        }
+    }
+    out.push(common.TypeID{id: id.id})
+}
+
+type_id_failure_union_canonical: fn(table: ^common.Interner, members: [common.TypeID]) -> common.TypeID {
+    ^flat: [common.TypeID]{}
+    loop m in members { type_id_flatten_union(table, m, ^flat) }
+    ^idx: flat.len()
+    loop idx > 0 {
+        idx -= 1
+        if flat[idx].id == common.TYPE_ID_NEVER.id { ^_: flat.remove(idx, .Slot) }
+    }
+    if flat.len() == 0 { return common.TYPE_ID_NEVER }
+    if flat.len() == 1 { return flat[0] }
+    type_id_union_sort(table, ^flat)
+    type_id_union(^table, flat)
+}
+
+type_id_substitute: fn(table: ^common.Interner, id: common.TypeID, names: [String], actuals: [common.TypeID]) -> common.TypeID {
+    if names.len() == 0 || actuals.len() == 0 || common.type_is_none(id) { return common.TypeID{id: id.id} }
+    limit: if names.len() < actuals.len() { names.len() } else { actuals.len() }
+    if common.type_kind(table, id) == {
+        .Named | .Never -> {
+            n: type_id_named_text(table, id)
+            loop i in 0..<limit {
+                if names[i] == n { return actuals[i] }
+            }
+            common.TypeID{id: id.id}
+        }
+        .List -> {
+            orig: common.type_a_type(table, id)
+            mapped: type_id_substitute(^table, orig, names, actuals)
+            if mapped.id == orig.id { return common.TypeID{id: id.id} }
+            common.type_id_list(^table, mapped)
+        }
+        .Shared -> {
+            orig: common.type_a_type(table, id)
+            mapped: type_id_substitute(^table, orig, names, actuals)
+            if mapped.id == orig.id { return common.TypeID{id: id.id} }
+            common.type_id_shared(^table, mapped)
+        }
+        .Option -> {
+            orig: common.type_a_type(table, id)
+            mapped: type_id_substitute(^table, orig, names, actuals)
+            if mapped.id == orig.id { return common.TypeID{id: id.id} }
+            common.type_id_option(^table, mapped)
+        }
+        .Map -> {
+            k: common.type_a_type(table, id)
+            v: common.type_b_type(table, id)
+            mk: type_id_substitute(^table, k, names, actuals)
+            mv: type_id_substitute(^table, v, names, actuals)
+            if mk.id == k.id && mv.id == v.id { return common.TypeID{id: id.id} }
+            side: common.type_side(table, id)
+            common.type_intern_scalar(^table, common.TypeKind.Map, mk.id, mv.id, side)
+        }
+        .Result -> {
+            ok: common.type_a_type(table, id)
+            err: common.type_b_type(table, id)
+            mok: type_id_substitute(^table, ok, names, actuals)
+            merr: type_id_substitute(^table, err, names, actuals)
+            if mok.id == ok.id && merr.id == err.id { return common.TypeID{id: id.id} }
+            common.type_id_result(^table, mok, merr)
+        }
+        .Case -> {
+            orig: common.type_b_type(table, id)
+            mapped: type_id_substitute(^table, orig, names, actuals)
+            if mapped.id == orig.id { return common.TypeID{id: id.id} }
+            name_word: common.type_a(table, id)
+            common.type_intern_scalar(^table, common.TypeKind.Case, name_word, mapped.id, U32{0})
+        }
+        .Apply -> {
+            ^changed: false
+            ^children: [U32]{}
+            loop i in 0..<common.type_child_count(table, id) {
+                orig: common.type_child_type(table, id, i)
+                mapped: type_id_substitute(^table, orig, names, actuals)
+                if mapped.id != orig.id { changed = true }
+                children.push(mapped.id)
+            }
+            if !changed { return common.TypeID{id: id.id} }
+            name_word: common.type_a(table, id)
+            common.type_intern(^table, common.TypeKind.Apply, name_word, U32{0}, U32{0}, children)
+        }
+        .Tuple -> {
+            ^changed: false
+            ^children: [U32]{}
+            loop i in 0..<common.type_child_count(table, id) {
+                word: common.type_child(table, id, i)
+                if {
+                    i % 2 == 1 -> {
+                        mapped: type_id_substitute(^table, common.TypeID{id: word}, names, actuals)
+                        if mapped.id != word { changed = true }
+                        children.push(mapped.id)
+                    }
+                    else -> { children.push(word) }
+                }
+            }
+            if !changed { return common.TypeID{id: id.id} }
+            common.type_intern(^table, common.TypeKind.Tuple, U32{0}, U32{0}, U32{0}, children)
+        }
+        .FixedList -> {
+            orig_elem: common.type_a_type(table, id)
+            mapped_elem: type_id_substitute(^table, orig_elem, names, actuals)
+            orig_side: common.type_side(table, id)
+            ^new_side: orig_side
+            length: type_id_measure_value(table, id)
+            if length == .Symbol(kind, sym_name) {
+                loop i in 0..<limit {
+                    if names[i] == sym_name {
+                        bound: actuals[i]
+                        if common.type_kind(table, bound) == common.TypeKind.Measure {
+                            m: type_id_measure_value(table, bound)
+                            if m == .Literal(_, value) {
+                                repl: common.Measure.Literal{kind: kind, value: value}
+                                new_side = common.type_node_measure(^table, repl)
+                            }
+                        }
+                        break
+                    }
+                }
+            }
+            if mapped_elem.id == orig_elem.id && new_side == orig_side { return common.TypeID{id: id.id} }
+            common.type_intern_scalar(^table, common.TypeKind.FixedList, mapped_elem.id, U32{0}, new_side)
+        }
+        .InlineRange | .Tagged | .Quantity -> {
+            orig: common.type_a_type(table, id)
+            mapped: type_id_substitute(^table, orig, names, actuals)
+            if mapped.id == orig.id { return common.TypeID{id: id.id} }
+            k: common.type_kind(table, id)
+            side: common.type_side(table, id)
+            common.type_intern_scalar(^table, k, mapped.id, U32{0}, side)
+        }
+        .Union -> {
+            ^changed: false
+            ^bound_param: false
+            ^mapped_members: [common.TypeID]{}
+            loop i in 0..<common.type_child_count(table, id) {
+                orig: common.type_child_type(table, id, i)
+                mapped: type_id_substitute(^table, orig, names, actuals)
+                if mapped.id != orig.id {
+                    changed = true
+                    if common.type_kind(table, orig) == common.TypeKind.Named && !common.type_id_identity_equal(table, orig, mapped) {
+                        bound_param = true
+                    }
+                }
+                mapped_members.push(mapped)
+            }
+            if !changed { return common.TypeID{id: id.id} }
+            if bound_param { return type_id_failure_union_canonical(^table, mapped_members) }
+            type_id_union(^table, mapped_members)
+        }
+        .Fn -> {
+            ^changed: false
+            ^params: [common.TypeID]{}
+            loop i in 0..<common.type_child_count(table, id) {
+                orig: common.type_child_type(table, id, i)
+                mapped: type_id_substitute(^table, orig, names, actuals)
+                if mapped.id != orig.id { changed = true }
+                params.push(mapped)
+            }
+            orig_ret: common.type_a_type(table, id)
+            mapped_ret: if common.type_is_none(orig_ret) { common.type_none() } else { type_id_substitute(^table, orig_ret, names, actuals) }
+            if mapped_ret.id != orig_ret.id { changed = true }
+            if !changed { return common.TypeID{id: id.id} }
+            side: common.type_side(table, id)
+            type_id_fn_with_side(^table, params, mapped_ret, side)
+        }
+        .Int | .Float | .Bool | .String | .Char | .TraitObject | .IntN | .Float32 | .Measure -> common.TypeID{id: id.id}
+    }
+}
+
+// --- Zero-copy InternerDelta constructors, accessors, and delta-to-delta merge ---
+
+delta_has_rows: fn(delta: common.InternerDelta) -> Bool {
+    delta.types.kind.len() > 0 || delta.names.texts.len() > 1
+}
+
+delta_type_id_named_text: fn(shared: common.Interner, delta: common.InternerDelta, id: common.TypeID) -> String {
+    common.delta_name_text(shared, delta, common.delta_type_a_name(shared, delta, id))
+}
+
+delta_type_id_unwrap_tagged: fn(shared: common.Interner, delta: common.InternerDelta, id: common.TypeID) -> common.TypeID {
+    ^cur: id
+    loop {
+        code: Int{common.delta_type_kind_code(shared, delta, cur)}
+        if code != 20 { break }
+        cur = common.TypeID{id: common.delta_type_a(shared, delta, cur)}
+    }
+    cur
+}
+
+delta_type_id_base_name: fn(shared: common.Interner, delta: common.InternerDelta, id: common.TypeID) -> String? {
+    plain: delta_type_id_unwrap_tagged(shared, delta, id)
+    code: Int{common.delta_type_kind_code(shared, delta, plain)}
+    if code == 12 || code == 13 { return Val(delta_type_id_named_text(shared, delta, plain)) }
+    None
+}
+
+delta_type_id_list: fn(shared: common.Interner, delta: ^common.InternerDelta, element: common.TypeID) -> common.TypeID {
+    common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.List, element.id, U32{0}, U32{0})
+}
+
+delta_type_id_option: fn(shared: common.Interner, delta: ^common.InternerDelta, inner: common.TypeID) -> common.TypeID {
+    common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.Option, inner.id, U32{0}, U32{0})
+}
+
+delta_type_id_shared: fn(shared: common.Interner, delta: ^common.InternerDelta, inner: common.TypeID) -> common.TypeID {
+    common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.Shared, inner.id, U32{0}, U32{0})
+}
+
+delta_type_id_result: fn(shared: common.Interner, delta: ^common.InternerDelta, ok: common.TypeID, failure: common.TypeID) -> common.TypeID {
+    common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.Result, ok.id, failure.id, U32{0})
+}
+
+delta_type_id_map: fn(shared: common.Interner, delta: ^common.InternerDelta, key: common.TypeID, value: common.TypeID) -> common.TypeID {
+    common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.Map, key.id, value.id, U32{0})
+}
+
+delta_type_id_named: fn(shared: common.Interner, delta: ^common.InternerDelta, name: String) -> common.TypeID {
+    if name == {
+        "Unit" -> return common.TYPE_ID_UNIT
+        "Never" -> return common.TYPE_ID_NEVER
+        else -> {}
+    }
+    name_id: common.delta_name_intern(shared, ^delta, name)
+    common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.Named, name_id.id, U32{0}, U32{0})
+}
+
+delta_type_id_apply: fn(shared: common.Interner, delta: ^common.InternerDelta, name: String, args: [common.TypeID]) -> common.TypeID {
+    name_id: common.delta_name_intern(shared, ^delta, name)
+    ^children: [U32]{}
+    loop arg in args { children.push(arg.id) }
+    common.delta_type_intern(shared, ^delta, common.TypeKind.Apply, name_id.id, U32{0}, U32{0}, children)
+}
+
+delta_type_id_union: fn(shared: common.Interner, delta: ^common.InternerDelta, members: [common.TypeID]) -> common.TypeID {
+    ^children: [U32]{}
+    loop member in members { children.push(member.id) }
+    common.delta_type_intern(shared, ^delta, common.TypeKind.Union, U32{0}, U32{0}, U32{0}, children)
+}
+
+delta_type_id_case: fn(shared: common.Interner, delta: ^common.InternerDelta, name: String, payload: common.TypeID) -> common.TypeID {
+    name_id: common.delta_name_intern(shared, ^delta, name)
+    common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.Case, name_id.id, payload.id, U32{0})
+}
+
+delta_type_id_tagged: fn(shared: common.Interner, delta: ^common.InternerDelta, marker: common.TagMarker, inner: common.TypeID) -> common.TypeID {
+    side: common.delta_node_tag(shared, ^delta, marker)
+    common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.Tagged, inner.id, U32{0}, side)
+}
+
+delta_type_id_fn_plain: fn(shared: common.Interner, delta: ^common.InternerDelta, params: [common.TypeID], ret: common.TypeID) -> common.TypeID {
+    ^children: [U32]{}
+    loop param in params { children.push(param.id) }
+    common.delta_type_intern(shared, ^delta, common.TypeKind.Fn, ret.id, U32{0}, U32{0}, children)
+}
+
+// Moves `from`'s own side rows into `into` (both forked from `shared`),
+// returning each own row's 1-based side index in `(shared, into)`.
+delta_sides_merge: fn<T: Equatable>(shared: common.TypeSides<T>, into: ^common.TypeSides<T>, from: ^common.TypeSides<T>, base_mark: Int) -> [U32] {
+    ^own: [T]{}
+    loop {
+        value: from.rows.pop() ?? break
+        own.push(value)
+    }
+    ^rows: [U32]{}
+    loop {
+        value: own.pop() ?? break
+        hash: from.hashes[rows.len()]
+        shared_slot: common.type_sides_slot(shared, value, hash)
+        shared_entry: shared.slots[shared_slot]
+        if shared_entry != 0 {
+            rows.push(U32{shared_entry & 0xffffffff})
+            skip
+        }
+        slot: common.type_sides_slot(into, value, hash)
+        entry: into.slots[slot]
+        own_row: if entry != 0 { U32{entry & 0xffffffff} } else { common.type_sides_add(^into, slot, ^^value, hash) }
+        rows.push(U32{base_mark + Int{own_row}})
+    }
+    rows
+}
+
+// Deterministically merges worker delta `from` into module/aggregator delta `into`,
+// where both deltas share the same immutable base `shared`.
+delta_merge_delta: fn(shared: common.Interner, into: ^common.InternerDelta, from: ^common.InternerDelta) -> common.InternerRemap {
+    marks: from.base
+    remapped_names: [loop idx in 1..<from.names.texts.len() { common.delta_name_intern(shared, ^into, from.names.texts[idx]) }]
+    ^remap: common.InternerRemap{marks: marks, names: remapped_names, types: [common.TypeID]{}}
+    key_spans: delta_sides_merge(shared.key_spans, ^into.key_spans, ^from.key_spans, marks.key_spans)
+    ranges: delta_sides_merge(shared.ranges, ^into.ranges, ^from.ranges, marks.ranges)
+    nodes: common.delta_nodes_merge(shared, ^into, from.nodes, marks.nodes, remap)
+    loop row in 0..<from.types.kind.len() {
+        kind: common.type_kind_of_code(from.types.kind[row])
+        a: common.type_merged_a(remap, kind, from.types.a[row])
+        b_word: from.types.b[row]
+        b: if common.type_b_is_type(kind) { common.type_merged_type(remap, b_word) } else { b_word }
+        side: from.types.side[row]
+        merged_side: if kind == {
+            .Map -> common.type_remap_side(side, marks.key_spans, key_spans)
+            .InlineRange -> common.type_remap_side(side, marks.ranges, ranges)
+            .FixedList | .Measure | .Quantity | .Tagged | .Fn -> common.type_remap_side(side, marks.nodes, nodes)
+            .Int | .Float | .Bool | .String | .Char | .List | .Shared | .Option | .Result | .Named | .Never | .Apply | .TraitObject | .Tuple | .IntN | .Float32 | .Union | .Case -> side
+        }
+        count: from.types.count[row]
+        if {
+            count == 0 -> {
+                remap.types.push(common.delta_type_intern_scalar(shared, ^into, kind, a, b, merged_side))
+            }
+            else -> {
+                ^children: [U32]{}
+                first: from.types.first[row]
+                loop index in 0..<count {
+                    child: from.types.children[first + index]
+                    children.push(if common.type_child_is_type(kind, index) { common.type_merged_type(remap, child) } else { common.type_merged_name(remap, child) })
+                }
+                remap.types.push(common.delta_type_intern(shared, ^into, kind, a, b, merged_side, children))
+            }
+        }
+    }
+    remap
+}
+
+// Whether `remap.types` maps every delta row back to its own id.
+interner_remap_types_is_identity: fn(remap: common.InternerRemap) -> Bool {
+    loop i in 0..<remap.types.len() {
+        if Int{remap.types[i].id} != remap.marks.types + i { return false }
+    }
+    true
+}
+
+// Whether `remap.names` maps every delta row back to its own id.
+interner_remap_names_is_identity: fn(remap: common.InternerRemap) -> Bool {
+    loop i in 0..<remap.names.len() {
+        if Int{remap.names[i].id} != remap.marks.names + i { return false }
+    }
+    true
+}
+
+#Test("type_id_name and type_id_carrier_identity match Type formatting across all variants") {
+    ^table: common.interner()
+    shapes: [common.Type]{
+        common.Type.Int,
+        common.Type.Float,
+        common.Type.Bool,
+        common.Type.String,
+        common.Type.Char,
+        common.Type.Float32,
+        common.Type.IntN{signed: true, bits: 32},
+        common.Type.IntN{signed: false, bits: 8},
+        common.Type.List{element: common.Type.String},
+        common.Type.Map{key: common.Type.String, key_span: None, value: common.Type.Int},
+        common.Type.Shared{inner: common.Type.Named{name: "State"}},
+        common.Type.Option{inner: common.Type.Int},
+        common.Type.Option{inner: common.Type.Union{members: [common.Type]{common.Type.Int, common.Type.String}}},
+        common.Type.Result{ok: common.Type.Int, err: common.Type.Named{name: "Err"}},
+        common.Type.Result{ok: common.Type.Named{name: "Unit"}, err: common.Type.Named{name: "IOError"}},
+        common.Type.Result{ok: common.Type.Int, err: common.Type.Named{name: "ParseError"}},
+        common.Type.Result{ok: common.Type.Int, err: common.Type.Never},
+        common.Type.Result{ok: common.Type.Int, err: common.Type.Named{name: "!"}},
+        common.Type.Result{ok: common.Type.Named{name: "Unit"}, err: common.Type.Named{name: "!"}},
+        common.Type.Option{inner: common.Type.Result{ok: common.Type.Named{name: "Point"}, err: common.Type.Named{name: "geo.ParseError"}}},
+        common.Type.Fn{params: [common.Type]{common.Type.Int, common.Type.String}, ret: Val(common.Type.Bool), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None},
+        common.Type.Fn{params: [common.Type]{common.Type.Int}, ret: Val(common.Type.Named{name: "Unit"}), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None},
+        common.Type.Apply{name: "Ptr", args: [common.Type]{common.Type.Int}},
+        common.Type.Apply{name: "Vec", args: [common.Type]{common.compute_dimension_type(3)}},
+        common.Type.Apply{name: "Box", args: [common.Type]{common.Type.Int, common.Type.Bool}},
+        common.Type.TraitObject{bounds: [String]{"Show", "Eq"}},
+        common.Type.Tuple{fields: [common.TypeTupleField]{common.TypeTupleField{name: "", ty: common.Type.Int}, common.TypeTupleField{name: "", ty: common.Type.String}}},
+        common.Type.Tuple{fields: [common.TypeTupleField]{common.TypeTupleField{name: "x", ty: common.Type.Int}, common.TypeTupleField{name: "y", ty: common.Type.Float}}},
+        common.Type.FixedList{elem: common.Type.Float32, len: common.Measure.Literal{kind: "length", value: 4}},
+        common.Type.InlineRange{base: common.Type.Int, lo: 0, hi: 10},
+        common.Type.Tagged{marker: common.TagMarker.User{name: "Meters"}, inner: common.Type.Float},
+        common.Type.Tagged{marker: common.TagMarker.Internal{internal_tag: common.InternalTag.CoreCryptoNominal}, inner: common.Type.String},
+        common.Type.Union{members: [common.Type]{common.Type.Case{name: "Ok", payload: common.Type.Int}, common.Type.Named{name: "String"}}},
+        common.Type.Quantity{base: common.Type.Float, dimension: common.dimension_base("core.units.Length")},
+        common.Type.Measure{measure: common.Measure.Literal{kind: "length", value: 8}},
+    }
+    loop shape in shapes {
+        id: common.type_intern_syntax(^table, shape)
+        assert_eq(type_id_name(table, id), common.type_name(shape))
+        assert_eq(type_id_carrier_identity(table, id), common.type_carrier_identity(shape))
+        assert_eq(type_id_failure_name(table, id), common.type_failure_name(shape))
+        assert_eq(type_id_union_member_tag(table, id), common.type_union_member_tag(shape))
+    }
+}
+
+#Test("type_id_substitute replaces type params, length measures, and canonicalizes failure unions") {
+    ^table: common.interner()
+    t_param: common.type_id_named(^table, "T")
+    n_param: common.type_id_named(^table, "N")
+    e_param: common.type_id_named(^table, "E")
+    list_t: common.type_id_list(^table, t_param)
+    box_t: type_id_apply(^table, "Box", [common.TypeID]{list_t})
+    inst: type_id_substitute(^table, box_t, [String]{"T"}, [common.TypeID]{common.TYPE_ID_STRING})
+    assert_eq(type_id_name(table, inst), "Box<[String]>")
+    // Unchanged subtree returns exact same TypeID without adding rows.
+    before: common.type_count(table)
+    same: type_id_substitute(^table, inst, [String]{"T"}, [common.TypeID]{common.TYPE_ID_INT})
+    assert_eq(same, inst)
+    assert_eq(common.type_count(table), before)
+    // Length measure substitution on FixedList.
+    fixed: type_id_fixed_list(^table, t_param, common.Measure.Symbol{kind: "length", name: "N"})
+    len4: type_id_measure(^table, common.Measure.Literal{kind: "length", value: 4})
+    fixed_inst: type_id_substitute(^table, fixed, [String]{"T", "N"}, [common.TypeID]{common.TYPE_ID_FLOAT32, len4})
+    assert_eq(type_id_name(table, fixed_inst), "[F32#4]")
+    assert_eq(type_id_substitute(^table, n_param, [String]{"N"}, [common.TypeID]{len4}), len4)
+    // Failure union with E = Never collapses to single remaining error.
+    shop_err: common.type_id_named(^table, "ShopError")
+    union_ty: type_id_union(^table, [common.TypeID]{shop_err, e_param})
+    collapsed: type_id_substitute(^table, union_ty, [String]{"E"}, [common.TypeID]{common.TYPE_ID_NEVER})
+    assert_eq(collapsed, shop_err)
+}
+
+#Test("hierarchical delta_merge_delta then interner_merge_delta matches serial interning") {
+    ^shared: common.interner()
+    base_pt: common.type_id_named(^shared, "Point")
+    ^worker_a: common.interner_fork_delta(shared)
+    ^worker_b: common.interner_fork_delta(shared)
+    a_list: delta_type_id_list(shared, ^worker_a, base_pt)
+    a_alpha: delta_type_id_named(shared, ^worker_a, "Alpha")
+    a_opt: delta_type_id_option(shared, ^worker_a, a_alpha)
+    b_list: delta_type_id_list(shared, ^worker_b, base_pt)
+    b_beta: delta_type_id_named(shared, ^worker_b, "Beta")
+    b_opt: delta_type_id_option(shared, ^worker_b, b_beta)
+    // Merge worker A then worker B into a module delta, then into shared.
+    ^module_delta: common.interner_fork_delta(shared)
+    remap_a: delta_merge_delta(shared, ^module_delta, ^worker_a)
+    remap_b: delta_merge_delta(shared, ^module_delta, ^worker_b)
+    mid_a_list: common.interner_remap_type(remap_a, a_list)
+    mid_a_opt: common.interner_remap_type(remap_a, a_opt)
+    mid_b_list: common.interner_remap_type(remap_b, b_list)
+    mid_b_opt: common.interner_remap_type(remap_b, b_opt)
+    // Shared `[Point]` deduplicated across worker A and worker B!
+    assert_eq(mid_a_list, mid_b_list)
+    final_remap: common.interner_merge_delta(^shared, ^module_delta)
+    fin_a_list: common.interner_remap_type(final_remap, mid_a_list)
+    fin_a_opt: common.interner_remap_type(final_remap, mid_a_opt)
+    fin_b_opt: common.interner_remap_type(final_remap, mid_b_opt)
+    assert_eq(type_id_name(shared, fin_a_list), "[Point]")
+    assert_eq(type_id_name(shared, fin_a_opt), "Alpha?")
+    assert_eq(type_id_name(shared, fin_b_opt), "Beta?")
+    // Exact equality with serial interning in the same order!
+    ^serial: common.interner()
+    s_pt: common.type_id_named(^serial, "Point")
+    s_list: common.type_id_list(^serial, s_pt)
+    s_alpha: common.type_id_named(^serial, "Alpha")
+    s_a_opt: common.type_id_option(^serial, s_alpha)
+    s_beta: common.type_id_named(^serial, "Beta")
+    s_b_opt: common.type_id_option(^serial, s_beta)
+    assert_eq(fin_a_list, s_list)
+    assert_eq(fin_a_opt, s_a_opt)
+    assert_eq(fin_b_opt, s_b_opt)
+}
+
+#Test("a well-known TypeID reads its written type and kind without an interner, as interner() holds them") {
+    ^table: common.interner()
+    loop row in common.type_row(common.TYPE_ID_INT)..<common.type_row(common.TYPE_ID_POINTER) + 1 {
+        id: common.TypeID{id: U32{row}}
+        written: type_id_well_known_syntax(id) ?? panic("no written type for {row}")
+        assert_eq(common.type_intern_syntax(^table, written), id)
+        assert_eq(type_id_well_known_kind(id) ?? panic("no kind for {row}"), common.type_kind(table, id))
+    }
+    assert_eq(type_id_well_known_syntax(common.type_id_named(^table, "Point")), None)
+    assert_eq(type_id_well_known_kind(common.type_none()), None)
+}
+
+common: module {
 type_id_int_n: fn(table: ^Interner, signed: Bool, bits: Int) -> TypeID {
     if {
         signed -> {
@@ -134,166 +1400,6 @@ type_id_int_n: fn(table: ^Interner, signed: Bool, bits: Int) -> TypeID {
         }
     }
     type_intern_scalar(^table, TypeKind.IntN, if signed { U32{1} } else { U32{0} }, U32{bits}, U32{0})
-}
-
-type_id_inline_range: fn(table: ^Interner, base: TypeID, lo: Int, hi: Int) -> TypeID {
-    side: type_sides_intern(^table.ranges, TypeRange{lo: lo, hi: hi}, lo * 31 + hi)
-    type_intern_scalar(^table, TypeKind.InlineRange, base.id, U32{0}, side)
-}
-
-type_id_tagged: fn(table: ^Interner, marker: TagMarker, inner: TypeID) -> TypeID {
-    side: type_node_tag(^table, marker)
-    type_intern_scalar(^table, TypeKind.Tagged, inner.id, U32{0}, side)
-}
-
-type_id_union: fn(table: ^Interner, members: [TypeID]) -> TypeID {
-    ^children: [U32]{}
-    loop member in members { children.push(member.id) }
-    type_intern(^table, TypeKind.Union, U32{0}, U32{0}, U32{0}, children)
-}
-
-type_id_case: fn(table: ^Interner, name: String, payload: TypeID) -> TypeID {
-    name_id: name_intern(^table.names, name)
-    type_intern_scalar(^table, TypeKind.Case, name_id.id, payload.id, U32{0})
-}
-
-type_id_quantity: fn(table: ^Interner, base: TypeID, dimension: Dimension) -> TypeID {
-    side: type_node_dimension(^table, dimension)
-    type_intern_scalar(^table, TypeKind.Quantity, base.id, U32{0}, side)
-}
-
-type_id_measure: fn(table: ^Interner, measure: Measure) -> TypeID {
-    side: type_node_measure(^table, measure)
-    type_intern_scalar(^table, TypeKind.Measure, U32{0}, U32{0}, side)
-}
-
-type_id_compute_dimension: fn(table: ^Interner, value: Int) -> TypeID {
-    type_id_measure(^table, Measure.Literal{kind: "shape", value: value})
-}
-
-type_id_compute_shape: fn(table: ^Interner, name: String, dimensions: [Int]) -> TypeID {
-    args: [loop dim in dimensions { type_id_compute_dimension(^table, dim) }]
-    type_id_apply(^table, name, args)
-}
-
-// Plain Fn type with no effect_bound / param_contract / call_metadata / return_view_provenance.
-// Pass `ret = type_none()` when the function type has no return slot.
-type_id_fn_plain: fn(table: ^Interner, params: [TypeID], ret: TypeID) -> TypeID { type_id_fn_with_side(^table, params, ret, U32{0}) }
-
-// Fn type `params` -> `ret` carrying the metadata of FN node `side` (0 for
-// none), as another of the interner's Fn types names it.
-type_id_fn_with_side: fn(table: ^Interner, params: [TypeID], ret: TypeID, side: U32) -> TypeID {
-    ^children: [U32]{}
-    loop param in params { children.push(param.id) }
-    type_intern(^table, TypeKind.Fn, ret.id, U32{0}, side, children)
-}
-
-type_id_fn_meta: fn(
-    table: ^Interner,
-    params: [TypeID],
-    ret: TypeID,
-    effect_bound: [EffectRowEntry]?,
-    param_contract: [CallContractRow]?,
-    call_metadata: FunctionCallMetadata?,
-    return_view_provenance: ViewProvenanceMap?,
-) -> TypeID {
-    side: type_node_fn(^table, effect_bound, param_contract, call_metadata, return_view_provenance)
-    type_id_fn_with_side(^table, params, ret, side)
-}
-
-// --- Direct Interner accessors & predicates ---
-
-type_id_key_span: fn(table: Interner, id: TypeID) -> Span? {
-    side: Int{type_side(table, id)}
-    if side == 0 { return None }
-    Val(table.key_spans.rows[side - 1])
-}
-
-type_id_range: fn(table: Interner, id: TypeID) -> TypeRange {
-    table.ranges.rows[Int{type_side(table, id)} - 1]
-}
-
-type_id_measure_value: fn(table: Interner, id: TypeID) -> Measure { type_measure_of(table, type_side(table, id)) }
-
-type_id_dimension: fn(table: Interner, id: TypeID) -> Dimension { type_dimension_of(table, type_side(table, id)) }
-
-type_id_tag: fn(table: Interner, id: TypeID) -> TagMarker { type_tag_of(table, type_side(table, id)) }
-
-// The written form of Fn type `id` when it carries metadata.
-type_id_fn_row: fn(table: Interner, id: TypeID) -> Type? {
-    if type_side(table, id) == 0 { return None }
-    Val(type_syntax(table, id))
-}
-
-type_id_named_text: fn(table: Interner, id: TypeID) -> String {
-    name_text(table.names, type_a_name(table, id))
-}
-
-type_id_int_signed: fn(table: Interner, id: TypeID) -> Bool { type_a(table, id) != U32{0} }
-
-type_id_int_bits: fn(table: Interner, id: TypeID) -> Int { Int{type_b(table, id)} }
-
-type_id_tuple_count: fn(table: Interner, id: TypeID) -> Int {
-    type_child_count(table, id) >> 1
-}
-
-type_id_tuple_field_name: fn(table: Interner, id: TypeID, index: Int) -> String {
-    name_text(table.names, Name{id: type_child(table, id, index * 2)})
-}
-
-type_id_tuple_field_type: fn(table: Interner, id: TypeID, index: Int) -> TypeID {
-    type_child_type(table, id, index * 2 + 1)
-}
-
-type_id_trait_bound: fn(table: Interner, id: TypeID, index: Int) -> String {
-    name_text(table.names, Name{id: type_child(table, id, index)})
-}
-
-type_id_is_named_text: fn(table: Interner, id: TypeID, expected: String) -> Bool {
-    if type_kind(table, id) != TypeKind.Named { return false }
-    type_id_named_text(table, id) == expected
-}
-
-type_id_number_argument_value: fn(table: Interner, id: TypeID) -> Int? {
-    if type_kind(table, id) == TypeKind.Measure {
-        return measure_literal_value(type_id_measure_value(table, id))
-    }
-    None
-}
-
-type_id_is_measure: fn(table: Interner, id: TypeID) -> Bool {
-    type_kind(table, id) == TypeKind.Measure
-}
-
-type_id_compute_shape_measures: fn(table: Interner, id: TypeID) -> [Measure]? {
-    if type_kind(table, id) != TypeKind.Apply { return None }
-    name: type_id_named_text(table, id)
-    expected: if name == {
-        "Vec" -> 1
-        "Matrix" -> 2
-        else -> 0
-    }
-    count: type_child_count(table, id)
-    if expected == 0 || count != expected { return None }
-    ^measures: [Measure]{}
-    loop i in 0..<count {
-        arg: type_child_type(table, id, i)
-        if type_kind(table, arg) != TypeKind.Measure { return None }
-        m: type_id_measure_value(table, arg)
-        if measure_kind(m) != "shape" { return None }
-        measures.push(m)
-    }
-    Val(measures)
-}
-
-type_id_compute_shape_dimensions: fn(table: Interner, id: TypeID) -> [Int]? {
-    measures: type_id_compute_shape_measures(table, id) ?? return None
-    ^dimensions: [Int]{}
-    loop m in measures {
-        value: measure_literal_value(m) ?? return None
-        dimensions.push(value)
-    }
-    Val(dimensions)
 }
 
 type_id_is_compute_tensor_family: fn(table: Interner, id: TypeID) -> Bool {
@@ -320,819 +1426,6 @@ type_id_is_compute_tensor_family: fn(table: Interner, id: TypeID) -> Bool {
     }
 }
 
-type_id_is_unit_callable_return: fn(table: Interner, id: TypeID) -> Bool {
-    if id.id == TYPE_ID_UNIT.id { return true }
-    if type_kind(table, id) == TypeKind.Result {
-        return type_a_type(table, id).id == TYPE_ID_UNIT.id && type_b_type(table, id).id == TYPE_ID_NEVER.id
-    }
-    false
-}
-
-// --- Direct Interner formatting (1:1 parity with type_carrier_identity & type_name) ---
-
-type_id_carrier_identity: fn(table: Interner, id: TypeID) -> String {
-    if type_kind(table, id) == {
-        .Int -> "Int"
-        .Float -> "Float"
-        .Bool -> "Bool"
-        .String -> "String"
-        .Char -> "Char"
-        .Float32 -> "F32"
-        .List -> "[{type_id_carrier_identity(table, type_a_type(table, id))}]"
-        .Map -> "[{type_id_carrier_identity(table, type_a_type(table, id))}:{type_id_carrier_identity(table, type_b_type(table, id))}]"
-        .Shared -> type_shared_text(type_id_carrier_identity(table, type_a_type(table, id)))
-        .Option -> "?{type_id_carrier_identity_grouped(table, type_a_type(table, id))}"
-        .Result -> "{type_id_carrier_identity_grouped(table, type_a_type(table, id))} ! {type_id_carrier_identity_grouped(table, type_b_type(table, id))}"
-        .Fn -> {
-            names: [loop i in 0..<type_child_count(table, id) { type_id_carrier_identity(table, type_child_type(table, id, i)) }]
-            ^signature: "fn({names.join(", ")})"
-            ret: type_a_type(table, id)
-            if !type_is_none(ret) {
-                signature = "{signature} => {type_id_carrier_identity(table, ret)}"
-            }
-            signature
-        }
-        .Named | .Never -> type_id_named_text(table, id)
-        .Apply -> {
-            names: [loop i in 0..<type_child_count(table, id) { type_id_carrier_identity(table, type_child_type(table, id, i)) }]
-            "{type_id_named_text(table, id)}<{names.join(", ")}>"
-        }
-        .TraitObject -> {
-            ^bounds: [String]{}
-            loop i in 0..<type_child_count(table, id) {
-                bounds.push(type_id_trait_bound(table, id, i))
-            }
-            bounds.join(" + ")
-        }
-        .Tuple -> {
-            names: [loop i in 0..<type_id_tuple_count(table, id) { "{type_id_tuple_field_name(table, id, i)}: {type_id_carrier_identity(table, type_id_tuple_field_type(table, id, i))}" }]
-            "({names.join(", ")})"
-        }
-        .FixedList -> "[{type_id_carrier_identity(table, type_a_type(table, id))}#{type_fixed_length_identity(type_id_measure_value(table, id))}]"
-        .IntN -> {
-            prefix: if type_id_int_signed(table, id) { "I" } else { "U" }
-            "{prefix}{type_id_int_bits(table, id)}"
-        }
-        .InlineRange | .Tagged | .Quantity -> type_id_carrier_identity(table, type_a_type(table, id))
-        .Union -> {
-            names: [loop i in 0..<type_child_count(table, id) { type_id_carrier_identity_grouped(table, type_child_type(table, id, i)) }]
-            names.join(" | ")
-        }
-        .Case -> "{type_id_named_text(table, id)}({type_id_carrier_identity(table, type_b_type(table, id))})"
-        .Measure -> {
-            measure: type_id_measure_value(table, id)
-            if measure == .Literal(kind, value) && kind == "length" { return "{value}" }
-            "Int"
-        }
-    }
-}
-
-type_id_carrier_identity_grouped: fn(table: Interner, id: TypeID) -> String {
-    if type_kind(table, id) == {
-        .Fn | .Result | .Union -> "({type_id_carrier_identity(table, id)})"
-        .Tagged -> type_id_carrier_identity_grouped(table, type_a_type(table, id))
-        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Named | .Never | .Apply | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Quantity | .Measure | .Case -> type_id_carrier_identity(table, id)
-    }
-}
-
-type_id_name: fn(table: Interner, id: TypeID) -> String {
-    if type_kind(table, id) == {
-        .Int -> "Int"
-        .Float -> "Float"
-        .Bool -> "Bool"
-        .String -> "String"
-        .Char -> "Char"
-        .Float32 -> "F32"
-        .FixedList -> "[{type_id_name(table, type_a_type(table, id))}#{measure_expression(type_id_measure_value(table, id))}]"
-        .IntN -> {
-            prefix: if type_id_int_signed(table, id) { "I" } else { "U" }
-            "{prefix}{type_id_int_bits(table, id)}"
-        }
-        .InlineRange -> {
-            bounds: type_id_range(table, id)
-            "{type_id_name(table, type_a_type(table, id))}({bounds.lo}..{bounds.hi})"
-        }
-        .Tagged -> {
-            inner: type_a_type(table, id)
-            if type_id_tag(table, id) == {
-                .User(name) -> "#{name} {type_id_name(table, inner)}"
-                .Internal(_) -> type_id_name(table, inner)
-            }
-        }
-        .Quantity -> {
-            dim: type_id_dimension(table, id)
-            "Quantity<{dimension_display_name(dim)}, {type_id_name(table, type_a_type(table, id))}; {dimension_identity(dim)}>"
-        }
-        .Measure -> measure_expression(type_id_measure_value(table, id))
-        .TraitObject -> {
-            ^bounds: [String]{}
-            loop i in 0..<type_child_count(table, id) {
-                bounds.push(type_id_trait_bound(table, id, i))
-            }
-            bounds.join(" + ")
-        }
-        .Union -> {
-            ^names: [String]{}
-            loop i in 0..<type_child_count(table, id) {
-                names.push(type_id_name(table, type_child_type(table, id, i)))
-            }
-            names.join(" | ")
-        }
-        .Case -> "{type_id_named_text(table, id)}({type_id_name(table, type_b_type(table, id))})"
-        .Named | .Never -> type_id_named_text(table, id)
-        .Apply -> {
-            name: type_id_named_text(table, id)
-            count: type_child_count(table, id)
-            if {
-                name == "Ptr" && count == 1 -> "*{type_id_name(table, type_child_type(table, id, 0))}"
-                else -> {
-                    if type_id_compute_shape_dimensions(table, id) == .Val(values) {
-                        dims: [loop d in values { "{d}" }]
-                        return "{name}<{dims.join(", ")}>"
-                    }
-                    ^names: [String]{}
-                    loop i in 0..<count {
-                        names.push(type_id_name(table, type_child_type(table, id, i)))
-                    }
-                    "{name}<{names.join(", ")}>"
-                }
-            }
-        }
-        .Tuple -> {
-            n: type_id_tuple_count(table, id)
-            if n > 0 && type_id_tuple_field_name(table, id, 0) == "" {
-                types: [loop i in 0..<n { type_id_name(table, type_id_tuple_field_type(table, id, i)) }]
-                return "({types.join(", ")})"
-            }
-            names: [loop i in 0..<n { "{type_id_tuple_field_name(table, id, i)}: {type_id_name(table, type_id_tuple_field_type(table, id, i))}" }]
-            "{{{names.join(", ")}}}"
-        }
-        .List -> "[{type_id_name(table, type_a_type(table, id))}]"
-        .Map -> "[{type_id_name(table, type_a_type(table, id))}:{type_id_name(table, type_b_type(table, id))}]"
-        .Shared -> type_shared_text(type_id_name(table, type_a_type(table, id)))
-        .Option -> "{type_id_marked_name(table, type_a_type(table, id))}?"
-        .Result -> type_id_result_surface_name(table, type_a_type(table, id), type_b_type(table, id))
-        .Fn -> {
-            if type_id_fn_row(table, id) == .Val(fn_ty) { return type_name(fn_ty) }
-            ^names: [String]{}
-            loop i in 0..<type_child_count(table, id) {
-                names.push(type_id_name(table, type_child_type(table, id, i)))
-            }
-            ^out: "fn({names.join(", ")})"
-            ret: type_a_type(table, id)
-            shown_ret: if !type_is_none(ret) && !type_id_is_unit_callable_return(table, ret) { ret } else { type_none() }
-            unit_fallible: !type_is_none(shown_ret) && type_kind(table, shown_ret) == TypeKind.Result && type_a_type(table, shown_ret).id == TYPE_ID_UNIT.id
-            if !type_is_none(shown_ret) && !unit_fallible { out = "{out} ->" }
-            if !type_is_none(shown_ret) { out = "{out} {type_id_name(table, shown_ret)}" }
-            out
-        }
-    }
-}
-
-type_id_result_surface_name: fn(table: Interner, ok: TypeID, failure: TypeID) -> String {
-    unit_success: ok.id == TYPE_ID_UNIT.id
-    if failure.id == TYPE_ID_NEVER.id { return type_id_name(table, ok) }
-    if type_id_is_named_text(table, failure, "!") { return if unit_success { "Err!" } else { "{type_id_marked_name(table, ok)} Err!" } }
-    if unit_success { return "{type_id_marked_name(table, failure)}!" }
-    "{type_id_marked_name(table, ok)} {type_id_marked_name(table, failure)}!"
-}
-
-type_id_failure_name: fn(table: Interner, id: TypeID) -> String {
-    if type_kind(table, id) == TypeKind.Result && type_b_type(table, id).id == TYPE_ID_NEVER.id {
-        ok: type_a_type(table, id)
-        return if ok.id == TYPE_ID_UNIT.id { "Never!" } else { "{type_id_marked_name(table, ok)} Never!" }
-    }
-    type_id_name(table, id)
-}
-
-type_id_marked_name: fn(table: Interner, id: TypeID) -> String {
-    if type_kind(table, id) == {
-        .Union | .Fn | .Result | .Tagged -> "({type_id_name(table, id)})"
-        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Named | .Never | .Apply | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Quantity | .Measure | .Case -> type_id_name(table, id)
-    }
-}
-
-// --- Union tags, payloads, and canonical sort over TypeID ---
-
-type_id_unqualified_name_text: fn(table: Interner, id: TypeID) -> String {
-    if type_kind(table, id) == {
-        .Named | .Never -> type_unqualified_text(type_id_named_text(table, id), false)
-        .Apply -> {
-            name: type_unqualified_text(type_id_named_text(table, id), false)
-            count: type_child_count(table, id)
-            if name == "Ptr" && count == 1 {
-                return "*{type_id_unqualified_name_text(table, type_child_type(table, id, 0))}"
-            }
-            if type_id_compute_shape_dimensions(table, id) == .Val(values) {
-                dims: [loop d in values { "{d}" }]
-                return "{name}<{dims.join(", ")}>"
-            }
-            ^names: [String]{}
-            loop i in 0..<count {
-                names.push(type_id_unqualified_name_text(table, type_child_type(table, id, i)))
-            }
-            "{name}<{names.join(", ")}>"
-        }
-        .List -> "[{type_id_unqualified_name_text(table, type_a_type(table, id))}]"
-        .Map -> "[{type_id_unqualified_name_text(table, type_a_type(table, id))}:{type_id_unqualified_name_text(table, type_b_type(table, id))}]"
-        .Shared -> type_shared_text(type_id_unqualified_name_text(table, type_a_type(table, id)))
-        .Option -> "{type_id_unqualified_marked_name(table, type_a_type(table, id))}?"
-        // type_id_result_surface_name's spelling, every nominal unqualified.
-        .Result -> {
-            ok: type_a_type(table, id)
-            err: type_b_type(table, id)
-            if err.id == TYPE_ID_NEVER.id { return type_id_unqualified_name_text(table, ok) }
-            if type_id_is_named_text(table, err, "!") {
-                return if ok.id == TYPE_ID_UNIT.id { "Err!" } else { "{type_id_unqualified_marked_name(table, ok)} Err!" }
-            }
-            if ok.id == TYPE_ID_UNIT.id { return "{type_id_unqualified_marked_name(table, err)}!" }
-            "{type_id_unqualified_marked_name(table, ok)} {type_id_unqualified_marked_name(table, err)}!"
-        }
-        .FixedList -> "[{type_id_unqualified_name_text(table, type_a_type(table, id))}#{measure_expression(type_id_measure_value(table, id))}]"
-        .Tagged -> {
-            inner: type_a_type(table, id)
-            if type_id_tag(table, id) == {
-                .User(name) -> "#{name} {type_id_unqualified_name_text(table, inner)}"
-                .Internal(_) -> type_id_unqualified_name_text(table, inner)
-            }
-        }
-        .Union -> {
-            ^names: [String]{}
-            loop i in 0..<type_child_count(table, id) {
-                names.push(type_id_unqualified_name_text(table, type_child_type(table, id, i)))
-            }
-            names.join(" | ")
-        }
-        .Case -> "{type_id_named_text(table, id)}({type_id_unqualified_name_text(table, type_b_type(table, id))})"
-        .Tuple -> {
-            n: type_id_tuple_count(table, id)
-            if n > 0 && type_id_tuple_field_name(table, id, 0) == "" {
-                types: [loop i in 0..<n { type_id_unqualified_name_text(table, type_id_tuple_field_type(table, id, i)) }]
-                return "({types.join(", ")})"
-            }
-            names: [loop i in 0..<n { "{type_id_tuple_field_name(table, id, i)}: {type_id_unqualified_name_text(table, type_id_tuple_field_type(table, id, i))}" }]
-            "{{{names.join(", ")}}}"
-        }
-        .Int | .Float | .Bool | .String | .Char | .Fn | .TraitObject | .IntN | .InlineRange | .Float32 | .Quantity | .Measure -> type_id_name(table, id)
-    }
-}
-
-type_id_unqualified_marked_name: fn(table: Interner, id: TypeID) -> String {
-    if type_kind(table, id) == {
-        .Union | .Fn | .Result | .Tagged -> "({type_id_unqualified_name_text(table, id)})"
-        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Named | .Never | .Apply | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Quantity | .Measure | .Case -> type_id_unqualified_name_text(table, id)
-    }
-}
-
-type_id_union_member_tag: fn(table: Interner, id: TypeID) -> String {
-    if type_kind(table, id) == TypeKind.Case { return type_id_named_text(table, id) }
-    type_union_member_tag_name(type_id_unqualified_name_text(table, id))
-}
-
-type_id_union_member_identity_tag: fn(table: Interner, id: TypeID) -> String {
-    hex_here: "0123456789abcdef".bytes()
-    ^bytes: [U8]{73, 95}
-    loop byte in type_id_name(table, id).bytes() {
-        value: Int{byte}
-        if {
-            (value >= 48 && value <= 57) || (value >= 65 && value <= 90) || (value >= 97 && value <= 122) -> {
-                bytes.push(byte)
-            }
-            else -> {
-                bytes.push(U8{95})
-                bytes.push(hex_here[value /% 16])
-                bytes.push(hex_here[value % 16])
-            }
-        }
-    }
-    String.from_bytes(bytes) !! "I_"
-}
-
-type_id_union_member_tag_in: fn(table: Interner, members: [TypeID], id: TypeID) -> String {
-    own: type_id_union_member_tag(table, id)
-    ^first: -1
-    loop (index, member) in members {
-        if type_id_union_member_tag(table, member) != own { skip }
-        if first < 0 { first = index }
-        if !type_id_identity_equal(table, members[first], member) {
-            return type_id_union_member_identity_tag(table, id)
-        }
-    }
-    own
-}
-
-type_id_union_member_payload: fn(table: Interner, id: TypeID) -> TypeID {
-    if type_kind(table, id) == TypeKind.Case { return type_b_type(table, id) }
-    TypeID{id: id.id}
-}
-
-type_id_union_order_key: fn(table: Interner, id: TypeID) -> String {
-    if type_kind(table, id) == {
-        .Named | .Never -> type_union_unqualified(type_id_named_text(table, id))
-        .Apply -> {
-            name: type_id_named_text(table, id)
-            full: type_id_name(table, id)
-            if full.starts_with(name) {
-                return "{type_union_unqualified(name)}{full.slice(name.len(), full.len())}"
-            }
-            full
-        }
-        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> type_id_name(table, id)
-    }
-}
-
-type_id_union_sort: fn(table: Interner, members: ^[TypeID]) {
-    if members.len() < 2 {
-        return
-    }
-    ^keys: [loop m in members { type_id_union_order_key(table, m) }]
-    ^index: 1
-    loop index < members.len() {
-        current: members[index]
-        current_key: keys[index]
-        ^insertion: index - 1
-        loop insertion >= 0 && (keys[insertion] > current_key || (keys[insertion] == current_key && type_id_name(table, members[insertion]) > type_id_name(table, current))) {
-            members[insertion + 1] = members[insertion]
-            keys[insertion + 1] = keys[insertion].copy()
-            insertion -= 1
-        }
-        members[insertion + 1] = current
-        keys[insertion + 1] = current_key.copy()
-        index += 1
-    }
-}
-
-// --- Nominal unqualification & effective callable return transforms on &Interner ---
-
-type_id_unqualified_nominals: fn(table: ^Interner, id: TypeID) -> TypeID {
-    type_id_nominals_unqualified(^table, id, false)
-}
-
-type_id_identity_unqualified_nominals: fn(table: ^Interner, id: TypeID) -> TypeID {
-    type_id_nominals_unqualified(^table, id, true)
-}
-
-type_id_nominals_unqualified: fn(table: ^Interner, id: TypeID, identities_only: Bool) -> TypeID {
-    if type_kind(table, id) == {
-        .Named | .Never -> {
-            old: type_id_named_text(table, id)
-            next_name: type_unqualified_text(old, identities_only)
-            if next_name == old { return TypeID{id: id.id} }
-            type_id_named(^table, next_name)
-        }
-        .Apply -> {
-            old: type_id_named_text(table, id)
-            next_name: type_unqualified_text(old, identities_only)
-            ^changed: next_name != old
-            count: type_child_count(table, id)
-            ^args: [TypeID]{}
-            loop i in 0..<count {
-                orig: type_child_type(table, id, i)
-                mapped: type_id_nominals_unqualified(^table, orig, identities_only)
-                if mapped.id != orig.id { changed = true }
-                args.push(mapped)
-            }
-            if !changed { return TypeID{id: id.id} }
-            type_id_apply(^table, next_name, args)
-        }
-        .List -> {
-            orig: type_a_type(table, id)
-            mapped: type_id_nominals_unqualified(^table, orig, identities_only)
-            if mapped.id == orig.id { return TypeID{id: id.id} }
-            type_id_list(^table, mapped)
-        }
-        .Shared -> {
-            orig: type_a_type(table, id)
-            mapped: type_id_nominals_unqualified(^table, orig, identities_only)
-            if mapped.id == orig.id { return TypeID{id: id.id} }
-            type_id_shared(^table, mapped)
-        }
-        .Option -> {
-            orig: type_a_type(table, id)
-            mapped: type_id_nominals_unqualified(^table, orig, identities_only)
-            if mapped.id == orig.id { return TypeID{id: id.id} }
-            type_id_option(^table, mapped)
-        }
-        .Map -> {
-            k: type_a_type(table, id)
-            v: type_b_type(table, id)
-            mk: type_id_nominals_unqualified(^table, k, identities_only)
-            mv: type_id_nominals_unqualified(^table, v, identities_only)
-            if mk.id == k.id && mv.id == v.id { return TypeID{id: id.id} }
-            side: type_side(table, id)
-            type_intern_scalar(^table, TypeKind.Map, mk.id, mv.id, side)
-        }
-        .Result -> {
-            ok: type_a_type(table, id)
-            err: type_b_type(table, id)
-            mok: type_id_nominals_unqualified(^table, ok, identities_only)
-            merr: type_id_nominals_unqualified(^table, err, identities_only)
-            if mok.id == ok.id && merr.id == err.id { return TypeID{id: id.id} }
-            type_id_result(^table, mok, merr)
-        }
-        .FixedList -> {
-            orig: type_a_type(table, id)
-            mapped: type_id_nominals_unqualified(^table, orig, identities_only)
-            if mapped.id == orig.id { return TypeID{id: id.id} }
-            side: type_side(table, id)
-            type_intern_scalar(^table, TypeKind.FixedList, mapped.id, U32{0}, side)
-        }
-        .Tagged -> {
-            orig: type_a_type(table, id)
-            mapped: type_id_nominals_unqualified(^table, orig, identities_only)
-            if mapped.id == orig.id { return TypeID{id: id.id} }
-            side: type_side(table, id)
-            type_intern_scalar(^table, TypeKind.Tagged, mapped.id, U32{0}, side)
-        }
-        .Union -> {
-            ^changed: false
-            ^members: [TypeID]{}
-            loop i in 0..<type_child_count(table, id) {
-                orig: type_child_type(table, id, i)
-                mapped: type_id_nominals_unqualified(^table, orig, identities_only)
-                if mapped.id != orig.id { changed = true }
-                members.push(mapped)
-            }
-            if !changed { return TypeID{id: id.id} }
-            type_id_union(^table, members)
-        }
-        .Case -> {
-            orig: type_b_type(table, id)
-            mapped: type_id_nominals_unqualified(^table, orig, identities_only)
-            if mapped.id == orig.id { return TypeID{id: id.id} }
-            name_word: type_a(table, id)
-            type_intern_scalar(^table, TypeKind.Case, name_word, mapped.id, U32{0})
-        }
-        .Tuple -> {
-            ^changed: false
-            count: type_child_count(table, id)
-            ^children: [U32]{}
-            loop i in 0..<count {
-                word: type_child(table, id, i)
-                if {
-                    i % 2 == 1 -> {
-                        mapped: type_id_nominals_unqualified(^table, TypeID{id: word}, identities_only)
-                        if mapped.id != word { changed = true }
-                        children.push(mapped.id)
-                    }
-                    else -> { children.push(word) }
-                }
-            }
-            if !changed { return TypeID{id: id.id} }
-            type_intern(^table, TypeKind.Tuple, U32{0}, U32{0}, U32{0}, children)
-        }
-        .Int | .Float | .Bool | .String | .Char | .Fn | .TraitObject | .IntN | .InlineRange | .Float32 | .Quantity | .Measure -> TypeID{id: id.id}
-    }
-}
-
-type_id_effective_callable_return: fn(table: ^Interner, id: TypeID) -> TypeID {
-    if id.id == TYPE_ID_NEVER.id { return TypeID{id: id.id} }
-    kind: type_kind(table, id)
-    if kind == TypeKind.Option || kind == TypeKind.Result { return TypeID{id: id.id} }
-    type_id_result(^table, id, TYPE_ID_NEVER)
-}
-
-type_id_with_effective_parameter_fn_return: fn(table: ^Interner, id: TypeID) -> TypeID {
-    if type_kind(table, id) == {
-        .Fn -> {
-            ^params: [TypeID]{}
-            loop i in 0..<type_child_count(table, id) {
-                child: type_child_type(table, id, i)
-                params.push(type_id_with_effective_parameter_fn_return(^table, child))
-            }
-            ret: type_a_type(table, id)
-            norm_ret: if type_is_none(ret) { type_none() } else { type_id_effective_callable_return(^table, ret) }
-            side: type_side(table, id)
-            type_id_fn_with_side(^table, params, norm_ret, side)
-        }
-        .Tagged -> {
-            if type_id_tag(table, id) == (TagMarker.Internal{internal_tag: InternalTag.CppCallbackABI}) {
-                return TypeID{id: id.id}
-            }
-            inner: type_a_type(table, id)
-            mapped: type_id_with_effective_parameter_fn_return(^table, inner)
-            if mapped.id == inner.id { return TypeID{id: id.id} }
-            side: type_side(table, id)
-            type_intern_scalar(^table, TypeKind.Tagged, mapped.id, U32{0}, side)
-        }
-        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Named | .Never | .Apply | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Union | .Case | .Quantity | .Measure -> TypeID{id: id.id}
-    }
-}
-
-type_id_with_effective_fn_returns: fn(table: ^Interner, id: TypeID) -> TypeID {
-    if type_kind(table, id) == {
-        .List -> {
-            orig: type_a_type(table, id)
-            mapped: type_id_with_effective_fn_returns(^table, orig)
-            if mapped.id == orig.id { return TypeID{id: id.id} }
-            type_id_list(^table, mapped)
-        }
-        .Map -> {
-            k: type_a_type(table, id)
-            v: type_b_type(table, id)
-            mk: type_id_with_effective_fn_returns(^table, k)
-            mv: type_id_with_effective_fn_returns(^table, v)
-            if mk.id == k.id && mv.id == v.id { return TypeID{id: id.id} }
-            side: type_side(table, id)
-            type_intern_scalar(^table, TypeKind.Map, mk.id, mv.id, side)
-        }
-        .Shared -> {
-            orig: type_a_type(table, id)
-            mapped: type_id_with_effective_fn_returns(^table, orig)
-            if mapped.id == orig.id { return TypeID{id: id.id} }
-            type_id_shared(^table, mapped)
-        }
-        .Option -> {
-            orig: type_a_type(table, id)
-            mapped: type_id_with_effective_fn_returns(^table, orig)
-            if mapped.id == orig.id { return TypeID{id: id.id} }
-            type_id_option(^table, mapped)
-        }
-        .Result -> {
-            ok: type_a_type(table, id)
-            err: type_b_type(table, id)
-            mok: type_id_with_effective_fn_returns(^table, ok)
-            merr: type_id_with_effective_fn_returns(^table, err)
-            if mok.id == ok.id && merr.id == err.id { return TypeID{id: id.id} }
-            type_id_result(^table, mok, merr)
-        }
-        .Fn -> {
-            ^params: [TypeID]{}
-            loop i in 0..<type_child_count(table, id) {
-                child: type_child_type(table, id, i)
-                params.push(type_id_with_effective_fn_returns(^table, child))
-            }
-            ret: type_a_type(table, id)
-            ^norm_ret: type_none()
-            if !type_is_none(ret) {
-                mapped_ret: type_id_with_effective_fn_returns(^table, ret)
-                norm_ret = type_id_effective_callable_return(^table, mapped_ret)
-            }
-            side: type_side(table, id)
-            type_id_fn_with_side(^table, params, norm_ret, side)
-        }
-        .Apply -> {
-            ^changed: false
-            ^children: [U32]{}
-            loop i in 0..<type_child_count(table, id) {
-                orig: type_child_type(table, id, i)
-                mapped: type_id_with_effective_fn_returns(^table, orig)
-                if mapped.id != orig.id { changed = true }
-                children.push(mapped.id)
-            }
-            if !changed { return TypeID{id: id.id} }
-            name_word: type_a(table, id)
-            type_intern(^table, TypeKind.Apply, name_word, U32{0}, U32{0}, children)
-        }
-        .Tuple -> {
-            ^changed: false
-            ^children: [U32]{}
-            loop i in 0..<type_child_count(table, id) {
-                word: type_child(table, id, i)
-                if {
-                    i % 2 == 1 -> {
-                        mapped: type_id_with_effective_fn_returns(^table, TypeID{id: word})
-                        if mapped.id != word { changed = true }
-                        children.push(mapped.id)
-                    }
-                    else -> { children.push(word) }
-                }
-            }
-            if !changed { return TypeID{id: id.id} }
-            type_intern(^table, TypeKind.Tuple, U32{0}, U32{0}, U32{0}, children)
-        }
-        .FixedList | .InlineRange | .Quantity -> {
-            orig: type_a_type(table, id)
-            mapped: type_id_with_effective_fn_returns(^table, orig)
-            if mapped.id == orig.id { return TypeID{id: id.id} }
-            k: type_kind(table, id)
-            side: type_side(table, id)
-            type_intern_scalar(^table, k, mapped.id, U32{0}, side)
-        }
-        .Tagged -> {
-            if type_id_tag(table, id) == (TagMarker.Internal{internal_tag: InternalTag.CppCallbackABI}) {
-                return TypeID{id: id.id}
-            }
-            orig: type_a_type(table, id)
-            mapped: type_id_with_effective_fn_returns(^table, orig)
-            if mapped.id == orig.id { return TypeID{id: id.id} }
-            side: type_side(table, id)
-            type_intern_scalar(^table, TypeKind.Tagged, mapped.id, U32{0}, side)
-        }
-        .Union -> {
-            ^changed: false
-            ^children: [U32]{}
-            loop i in 0..<type_child_count(table, id) {
-                orig: type_child_type(table, id, i)
-                mapped: type_id_with_effective_fn_returns(^table, orig)
-                if mapped.id != orig.id { changed = true }
-                children.push(mapped.id)
-            }
-            if !changed { return TypeID{id: id.id} }
-            type_intern(^table, TypeKind.Union, U32{0}, U32{0}, U32{0}, children)
-        }
-        .Case -> {
-            orig: type_b_type(table, id)
-            mapped: type_id_with_effective_fn_returns(^table, orig)
-            if mapped.id == orig.id { return TypeID{id: id.id} }
-            name_word: type_a(table, id)
-            type_intern_scalar(^table, TypeKind.Case, name_word, mapped.id, U32{0})
-        }
-        .Int | .Float | .Bool | .String | .Char | .Named | .Never | .TraitObject | .IntN | .Float32 | .Measure -> TypeID{id: id.id}
-    }
-}
-
-// --- Pure TypeID generic substitution (zero `Type` allocation) ---
-
-type_id_flatten_union: fn(table: Interner, id: TypeID, out: ^[TypeID]) {
-    if type_kind(table, id) == TypeKind.Union {
-        loop i in 0..<type_child_count(table, id) {
-            type_id_flatten_union(table, type_child_type(table, id, i), ^out)
-        }
-        return
-    }
-    loop existing in out {
-        if type_id_identity_equal(table, existing, id) {
-            return
-        }
-    }
-    out.push(TypeID{id: id.id})
-}
-
-type_id_failure_union_canonical: fn(table: ^Interner, members: [TypeID]) -> TypeID {
-    ^flat: [TypeID]{}
-    loop m in members { type_id_flatten_union(table, m, ^flat) }
-    ^idx: flat.len()
-    loop idx > 0 {
-        idx -= 1
-        if flat[idx].id == TYPE_ID_NEVER.id { ^_: flat.remove(idx, .Slot) }
-    }
-    if flat.len() == 0 { return TYPE_ID_NEVER }
-    if flat.len() == 1 { return flat[0] }
-    type_id_union_sort(table, ^flat)
-    type_id_union(^table, flat)
-}
-
-type_id_substitute: fn(table: ^Interner, id: TypeID, names: [String], actuals: [TypeID]) -> TypeID {
-    if names.len() == 0 || actuals.len() == 0 || type_is_none(id) { return TypeID{id: id.id} }
-    limit: if names.len() < actuals.len() { names.len() } else { actuals.len() }
-    if type_kind(table, id) == {
-        .Named | .Never -> {
-            n: type_id_named_text(table, id)
-            loop i in 0..<limit {
-                if names[i] == n { return actuals[i] }
-            }
-            TypeID{id: id.id}
-        }
-        .List -> {
-            orig: type_a_type(table, id)
-            mapped: type_id_substitute(^table, orig, names, actuals)
-            if mapped.id == orig.id { return TypeID{id: id.id} }
-            type_id_list(^table, mapped)
-        }
-        .Shared -> {
-            orig: type_a_type(table, id)
-            mapped: type_id_substitute(^table, orig, names, actuals)
-            if mapped.id == orig.id { return TypeID{id: id.id} }
-            type_id_shared(^table, mapped)
-        }
-        .Option -> {
-            orig: type_a_type(table, id)
-            mapped: type_id_substitute(^table, orig, names, actuals)
-            if mapped.id == orig.id { return TypeID{id: id.id} }
-            type_id_option(^table, mapped)
-        }
-        .Map -> {
-            k: type_a_type(table, id)
-            v: type_b_type(table, id)
-            mk: type_id_substitute(^table, k, names, actuals)
-            mv: type_id_substitute(^table, v, names, actuals)
-            if mk.id == k.id && mv.id == v.id { return TypeID{id: id.id} }
-            side: type_side(table, id)
-            type_intern_scalar(^table, TypeKind.Map, mk.id, mv.id, side)
-        }
-        .Result -> {
-            ok: type_a_type(table, id)
-            err: type_b_type(table, id)
-            mok: type_id_substitute(^table, ok, names, actuals)
-            merr: type_id_substitute(^table, err, names, actuals)
-            if mok.id == ok.id && merr.id == err.id { return TypeID{id: id.id} }
-            type_id_result(^table, mok, merr)
-        }
-        .Case -> {
-            orig: type_b_type(table, id)
-            mapped: type_id_substitute(^table, orig, names, actuals)
-            if mapped.id == orig.id { return TypeID{id: id.id} }
-            name_word: type_a(table, id)
-            type_intern_scalar(^table, TypeKind.Case, name_word, mapped.id, U32{0})
-        }
-        .Apply -> {
-            ^changed: false
-            ^children: [U32]{}
-            loop i in 0..<type_child_count(table, id) {
-                orig: type_child_type(table, id, i)
-                mapped: type_id_substitute(^table, orig, names, actuals)
-                if mapped.id != orig.id { changed = true }
-                children.push(mapped.id)
-            }
-            if !changed { return TypeID{id: id.id} }
-            name_word: type_a(table, id)
-            type_intern(^table, TypeKind.Apply, name_word, U32{0}, U32{0}, children)
-        }
-        .Tuple -> {
-            ^changed: false
-            ^children: [U32]{}
-            loop i in 0..<type_child_count(table, id) {
-                word: type_child(table, id, i)
-                if {
-                    i % 2 == 1 -> {
-                        mapped: type_id_substitute(^table, TypeID{id: word}, names, actuals)
-                        if mapped.id != word { changed = true }
-                        children.push(mapped.id)
-                    }
-                    else -> { children.push(word) }
-                }
-            }
-            if !changed { return TypeID{id: id.id} }
-            type_intern(^table, TypeKind.Tuple, U32{0}, U32{0}, U32{0}, children)
-        }
-        .FixedList -> {
-            orig_elem: type_a_type(table, id)
-            mapped_elem: type_id_substitute(^table, orig_elem, names, actuals)
-            orig_side: type_side(table, id)
-            ^new_side: orig_side
-            length: type_id_measure_value(table, id)
-            if length == .Symbol(kind, sym_name) {
-                loop i in 0..<limit {
-                    if names[i] == sym_name {
-                        bound: actuals[i]
-                        if type_kind(table, bound) == TypeKind.Measure {
-                            m: type_id_measure_value(table, bound)
-                            if m == .Literal(_, value) {
-                                repl: Measure.Literal{kind: kind, value: value}
-                                new_side = type_node_measure(^table, repl)
-                            }
-                        }
-                        break
-                    }
-                }
-            }
-            if mapped_elem.id == orig_elem.id && new_side == orig_side { return TypeID{id: id.id} }
-            type_intern_scalar(^table, TypeKind.FixedList, mapped_elem.id, U32{0}, new_side)
-        }
-        .InlineRange | .Tagged | .Quantity -> {
-            orig: type_a_type(table, id)
-            mapped: type_id_substitute(^table, orig, names, actuals)
-            if mapped.id == orig.id { return TypeID{id: id.id} }
-            k: type_kind(table, id)
-            side: type_side(table, id)
-            type_intern_scalar(^table, k, mapped.id, U32{0}, side)
-        }
-        .Union -> {
-            ^changed: false
-            ^bound_param: false
-            ^mapped_members: [TypeID]{}
-            loop i in 0..<type_child_count(table, id) {
-                orig: type_child_type(table, id, i)
-                mapped: type_id_substitute(^table, orig, names, actuals)
-                if mapped.id != orig.id {
-                    changed = true
-                    if type_kind(table, orig) == TypeKind.Named && !type_id_identity_equal(table, orig, mapped) {
-                        bound_param = true
-                    }
-                }
-                mapped_members.push(mapped)
-            }
-            if !changed { return TypeID{id: id.id} }
-            if bound_param { return type_id_failure_union_canonical(^table, mapped_members) }
-            type_id_union(^table, mapped_members)
-        }
-        .Fn -> {
-            ^changed: false
-            ^params: [TypeID]{}
-            loop i in 0..<type_child_count(table, id) {
-                orig: type_child_type(table, id, i)
-                mapped: type_id_substitute(^table, orig, names, actuals)
-                if mapped.id != orig.id { changed = true }
-                params.push(mapped)
-            }
-            orig_ret: type_a_type(table, id)
-            mapped_ret: if type_is_none(orig_ret) { type_none() } else { type_id_substitute(^table, orig_ret, names, actuals) }
-            if mapped_ret.id != orig_ret.id { changed = true }
-            if !changed { return TypeID{id: id.id} }
-            side: type_side(table, id)
-            type_id_fn_with_side(^table, params, mapped_ret, side)
-        }
-        .Int | .Float | .Bool | .String | .Char | .TraitObject | .IntN | .Float32 | .Measure -> TypeID{id: id.id}
-    }
-}
-
-// --- Zero-copy InternerDelta constructors, accessors, and delta-to-delta merge ---
-
-delta_has_rows: fn(delta: InternerDelta) -> Bool {
-    delta.types.kind.len() > 0 || delta.names.texts.len() > 1
-}
-
 delta_type_a_type: fn(shared: Interner, delta: InternerDelta, id: TypeID) -> TypeID {
     TypeID{id: delta_type_a(shared, delta, id)}
 }
@@ -1141,174 +1434,12 @@ delta_type_b_type: fn(shared: Interner, delta: InternerDelta, id: TypeID) -> Typ
     TypeID{id: delta_type_b(shared, delta, id)}
 }
 
-delta_type_a_name: fn(shared: Interner, delta: InternerDelta, id: TypeID) -> Name {
-    Name{id: delta_type_a(shared, delta, id)}
+delta_type_a_name: fn(shared: Interner, delta: InternerDelta, id: TypeID) -> names_mod.Name {
+    names_mod.Name{id: delta_type_a(shared, delta, id)}
 }
 
 delta_type_child_type: fn(shared: Interner, delta: InternerDelta, id: TypeID, index: Int) -> TypeID {
     TypeID{id: delta_type_child(shared, delta, id, index)}
-}
-
-delta_type_id_named_text: fn(shared: Interner, delta: InternerDelta, id: TypeID) -> String {
-    delta_name_text(shared, delta, delta_type_a_name(shared, delta, id))
-}
-
-delta_type_id_unwrap_tagged: fn(shared: Interner, delta: InternerDelta, id: TypeID) -> TypeID {
-    ^cur: id
-    loop {
-        code: Int{delta_type_kind_code(shared, delta, cur)}
-        if code != 20 { break }
-        cur = TypeID{id: delta_type_a(shared, delta, cur)}
-    }
-    cur
-}
-
-delta_type_id_base_name: fn(shared: Interner, delta: InternerDelta, id: TypeID) -> String? {
-    plain: delta_type_id_unwrap_tagged(shared, delta, id)
-    code: Int{delta_type_kind_code(shared, delta, plain)}
-    if code == 12 || code == 13 { return Val(delta_type_id_named_text(shared, delta, plain)) }
-    None
-}
-
-delta_type_id_list: fn(shared: Interner, delta: ^InternerDelta, element: TypeID) -> TypeID {
-    delta_type_intern_scalar(shared, ^delta, TypeKind.List, element.id, U32{0}, U32{0})
-}
-
-delta_type_id_option: fn(shared: Interner, delta: ^InternerDelta, inner: TypeID) -> TypeID {
-    delta_type_intern_scalar(shared, ^delta, TypeKind.Option, inner.id, U32{0}, U32{0})
-}
-
-delta_type_id_shared: fn(shared: Interner, delta: ^InternerDelta, inner: TypeID) -> TypeID {
-    delta_type_intern_scalar(shared, ^delta, TypeKind.Shared, inner.id, U32{0}, U32{0})
-}
-
-delta_type_id_result: fn(shared: Interner, delta: ^InternerDelta, ok: TypeID, failure: TypeID) -> TypeID {
-    delta_type_intern_scalar(shared, ^delta, TypeKind.Result, ok.id, failure.id, U32{0})
-}
-
-delta_type_id_map: fn(shared: Interner, delta: ^InternerDelta, key: TypeID, value: TypeID) -> TypeID {
-    delta_type_intern_scalar(shared, ^delta, TypeKind.Map, key.id, value.id, U32{0})
-}
-
-delta_type_id_named: fn(shared: Interner, delta: ^InternerDelta, name: String) -> TypeID {
-    if name == {
-        "Unit" -> return TYPE_ID_UNIT
-        "Never" -> return TYPE_ID_NEVER
-        else -> {}
-    }
-    name_id: delta_name_intern(shared, ^delta, name)
-    delta_type_intern_scalar(shared, ^delta, TypeKind.Named, name_id.id, U32{0}, U32{0})
-}
-
-delta_type_id_apply: fn(shared: Interner, delta: ^InternerDelta, name: String, args: [TypeID]) -> TypeID {
-    name_id: delta_name_intern(shared, ^delta, name)
-    ^children: [U32]{}
-    loop arg in args { children.push(arg.id) }
-    delta_type_intern(shared, ^delta, TypeKind.Apply, name_id.id, U32{0}, U32{0}, children)
-}
-
-delta_type_id_union: fn(shared: Interner, delta: ^InternerDelta, members: [TypeID]) -> TypeID {
-    ^children: [U32]{}
-    loop member in members { children.push(member.id) }
-    delta_type_intern(shared, ^delta, TypeKind.Union, U32{0}, U32{0}, U32{0}, children)
-}
-
-delta_type_id_case: fn(shared: Interner, delta: ^InternerDelta, name: String, payload: TypeID) -> TypeID {
-    name_id: delta_name_intern(shared, ^delta, name)
-    delta_type_intern_scalar(shared, ^delta, TypeKind.Case, name_id.id, payload.id, U32{0})
-}
-
-delta_type_id_tagged: fn(shared: Interner, delta: ^InternerDelta, marker: TagMarker, inner: TypeID) -> TypeID {
-    side: delta_node_tag(shared, ^delta, marker)
-    delta_type_intern_scalar(shared, ^delta, TypeKind.Tagged, inner.id, U32{0}, side)
-}
-
-delta_type_id_fn_plain: fn(shared: Interner, delta: ^InternerDelta, params: [TypeID], ret: TypeID) -> TypeID {
-    ^children: [U32]{}
-    loop param in params { children.push(param.id) }
-    delta_type_intern(shared, ^delta, TypeKind.Fn, ret.id, U32{0}, U32{0}, children)
-}
-
-// Moves `from`'s own side rows into `into` (both forked from `shared`),
-// returning each own row's 1-based side index in `(shared, into)`.
-delta_sides_merge: fn<T: Equatable>(shared: TypeSides<T>, into: ^TypeSides<T>, from: ^TypeSides<T>, base_mark: Int) -> [U32] {
-    ^own: [T]{}
-    loop {
-        value: from.rows.pop() ?? break
-        own.push(value)
-    }
-    ^rows: [U32]{}
-    loop {
-        value: own.pop() ?? break
-        hash: from.hashes[rows.len()]
-        shared_slot: type_sides_slot(shared, value, hash)
-        shared_entry: shared.slots[shared_slot]
-        if shared_entry != 0 {
-            rows.push(U32{shared_entry & 0xffffffff})
-            skip
-        }
-        slot: type_sides_slot(into, value, hash)
-        entry: into.slots[slot]
-        own_row: if entry != 0 { U32{entry & 0xffffffff} } else { type_sides_add(^into, slot, ^^value, hash) }
-        rows.push(U32{base_mark + Int{own_row}})
-    }
-    rows
-}
-
-// Deterministically merges worker delta `from` into module/aggregator delta `into`,
-// where both deltas share the same immutable base `shared`.
-delta_merge_delta: fn(shared: Interner, into: ^InternerDelta, from: ^InternerDelta) -> InternerRemap {
-    marks: from.base
-    remapped_names: [loop idx in 1..<from.names.texts.len() { delta_name_intern(shared, ^into, from.names.texts[idx]) }]
-    ^remap: InternerRemap{marks: marks, names: remapped_names, types: [TypeID]{}}
-    key_spans: delta_sides_merge(shared.key_spans, ^into.key_spans, ^from.key_spans, marks.key_spans)
-    ranges: delta_sides_merge(shared.ranges, ^into.ranges, ^from.ranges, marks.ranges)
-    nodes: delta_nodes_merge(shared, ^into, from.nodes, marks.nodes, remap)
-    loop row in 0..<from.types.kind.len() {
-        kind: type_kind_of_code(from.types.kind[row])
-        a: type_merged_a(remap, kind, from.types.a[row])
-        b_word: from.types.b[row]
-        b: if type_b_is_type(kind) { type_merged_type(remap, b_word) } else { b_word }
-        side: from.types.side[row]
-        merged_side: if kind == {
-            .Map -> type_remap_side(side, marks.key_spans, key_spans)
-            .InlineRange -> type_remap_side(side, marks.ranges, ranges)
-            .FixedList | .Measure | .Quantity | .Tagged | .Fn -> type_remap_side(side, marks.nodes, nodes)
-            .Int | .Float | .Bool | .String | .Char | .List | .Shared | .Option | .Result | .Named | .Never | .Apply | .TraitObject | .Tuple | .IntN | .Float32 | .Union | .Case -> side
-        }
-        count: from.types.count[row]
-        if {
-            count == 0 -> {
-                remap.types.push(delta_type_intern_scalar(shared, ^into, kind, a, b, merged_side))
-            }
-            else -> {
-                ^children: [U32]{}
-                first: from.types.first[row]
-                loop index in 0..<count {
-                    child: from.types.children[first + index]
-                    children.push(if type_child_is_type(kind, index) { type_merged_type(remap, child) } else { type_merged_name(remap, child) })
-                }
-                remap.types.push(delta_type_intern(shared, ^into, kind, a, b, merged_side, children))
-            }
-        }
-    }
-    remap
-}
-
-// Whether `remap.types` maps every delta row back to its own id.
-interner_remap_types_is_identity: fn(remap: InternerRemap) -> Bool {
-    loop i in 0..<remap.types.len() {
-        if Int{remap.types[i].id} != remap.marks.types + i { return false }
-    }
-    true
-}
-
-// Whether `remap.names` maps every delta row back to its own id.
-interner_remap_names_is_identity: fn(remap: InternerRemap) -> Bool {
-    loop i in 0..<remap.names.len() {
-        if Int{remap.names[i].id} != remap.marks.names + i { return false }
-    }
-    true
 }
 
 // Remaps one worker-local TypeID through `remap`, leaving base/well-known IDs untouched.
@@ -1318,131 +1449,4 @@ type_id_remap: fn(id: TypeID, remap: InternerRemap) -> TypeID {
     if row >= remap.marks.types { return remap.types[row - remap.marks.types] }
     TypeID{id: id.id}
 }
-
-#Test("type_id_name and type_id_carrier_identity match Type formatting across all variants") {
-    ^table: interner()
-    shapes: [Type]{
-        Type.Int,
-        Type.Float,
-        Type.Bool,
-        Type.String,
-        Type.Char,
-        Type.Float32,
-        Type.IntN{signed: true, bits: 32},
-        Type.IntN{signed: false, bits: 8},
-        Type.List{element: Type.String},
-        Type.Map{key: Type.String, key_span: None, value: Type.Int},
-        Type.Shared{inner: Type.Named{name: "State"}},
-        Type.Option{inner: Type.Int},
-        Type.Option{inner: Type.Union{members: [Type]{Type.Int, Type.String}}},
-        Type.Result{ok: Type.Int, err: Type.Named{name: "Err"}},
-        Type.Result{ok: Type.Named{name: "Unit"}, err: Type.Named{name: "IOError"}},
-        Type.Result{ok: Type.Int, err: Type.Named{name: "ParseError"}},
-        Type.Result{ok: Type.Int, err: Type.Never},
-        Type.Result{ok: Type.Int, err: Type.Named{name: "!"}},
-        Type.Result{ok: Type.Named{name: "Unit"}, err: Type.Named{name: "!"}},
-        Type.Option{inner: Type.Result{ok: Type.Named{name: "Point"}, err: Type.Named{name: "geo.ParseError"}}},
-        Type.Fn{params: [Type]{Type.Int, Type.String}, ret: Val(Type.Bool), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None},
-        Type.Fn{params: [Type]{Type.Int}, ret: Val(Type.Named{name: "Unit"}), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None},
-        Type.Apply{name: "Ptr", args: [Type]{Type.Int}},
-        Type.Apply{name: "Vec", args: [Type]{compute_dimension_type(3)}},
-        Type.Apply{name: "Box", args: [Type]{Type.Int, Type.Bool}},
-        Type.TraitObject{bounds: [String]{"Show", "Eq"}},
-        Type.Tuple{fields: [TypeTupleField]{TypeTupleField{name: "", ty: Type.Int}, TypeTupleField{name: "", ty: Type.String}}},
-        Type.Tuple{fields: [TypeTupleField]{TypeTupleField{name: "x", ty: Type.Int}, TypeTupleField{name: "y", ty: Type.Float}}},
-        Type.FixedList{elem: Type.Float32, len: Measure.Literal{kind: "length", value: 4}},
-        Type.InlineRange{base: Type.Int, lo: 0, hi: 10},
-        Type.Tagged{marker: TagMarker.User{name: "Meters"}, inner: Type.Float},
-        Type.Tagged{marker: TagMarker.Internal{internal_tag: InternalTag.CoreCryptoNominal}, inner: Type.String},
-        Type.Union{members: [Type]{Type.Case{name: "Ok", payload: Type.Int}, Type.Named{name: "String"}}},
-        Type.Quantity{base: Type.Float, dimension: dimension_base("core.units.Length")},
-        Type.Measure{measure: Measure.Literal{kind: "length", value: 8}},
-    }
-    loop shape in shapes {
-        id: type_intern_syntax(^table, shape)
-        assert_eq(type_id_name(table, id), type_name(shape))
-        assert_eq(type_id_carrier_identity(table, id), type_carrier_identity(shape))
-        assert_eq(type_id_failure_name(table, id), type_failure_name(shape))
-        assert_eq(type_id_union_member_tag(table, id), type_union_member_tag(shape))
-    }
-}
-
-#Test("type_id_substitute replaces type params, length measures, and canonicalizes failure unions") {
-    ^table: interner()
-    t_param: type_id_named(^table, "T")
-    n_param: type_id_named(^table, "N")
-    e_param: type_id_named(^table, "E")
-    list_t: type_id_list(^table, t_param)
-    box_t: type_id_apply(^table, "Box", [TypeID]{list_t})
-    inst: type_id_substitute(^table, box_t, [String]{"T"}, [TypeID]{TYPE_ID_STRING})
-    assert_eq(type_id_name(table, inst), "Box<[String]>")
-    // Unchanged subtree returns exact same TypeID without adding rows.
-    before: type_count(table)
-    same: type_id_substitute(^table, inst, [String]{"T"}, [TypeID]{TYPE_ID_INT})
-    assert_eq(same, inst)
-    assert_eq(type_count(table), before)
-    // Length measure substitution on FixedList.
-    fixed: type_id_fixed_list(^table, t_param, Measure.Symbol{kind: "length", name: "N"})
-    len4: type_id_measure(^table, Measure.Literal{kind: "length", value: 4})
-    fixed_inst: type_id_substitute(^table, fixed, [String]{"T", "N"}, [TypeID]{TYPE_ID_FLOAT32, len4})
-    assert_eq(type_id_name(table, fixed_inst), "[F32#4]")
-    assert_eq(type_id_substitute(^table, n_param, [String]{"N"}, [TypeID]{len4}), len4)
-    // Failure union with E = Never collapses to single remaining error.
-    shop_err: type_id_named(^table, "ShopError")
-    union_ty: type_id_union(^table, [TypeID]{shop_err, e_param})
-    collapsed: type_id_substitute(^table, union_ty, [String]{"E"}, [TypeID]{TYPE_ID_NEVER})
-    assert_eq(collapsed, shop_err)
-}
-
-#Test("hierarchical delta_merge_delta then interner_merge_delta matches serial interning") {
-    ^shared: interner()
-    base_pt: type_id_named(^shared, "Point")
-    ^worker_a: interner_fork_delta(shared)
-    ^worker_b: interner_fork_delta(shared)
-    a_list: delta_type_id_list(shared, ^worker_a, base_pt)
-    a_alpha: delta_type_id_named(shared, ^worker_a, "Alpha")
-    a_opt: delta_type_id_option(shared, ^worker_a, a_alpha)
-    b_list: delta_type_id_list(shared, ^worker_b, base_pt)
-    b_beta: delta_type_id_named(shared, ^worker_b, "Beta")
-    b_opt: delta_type_id_option(shared, ^worker_b, b_beta)
-    // Merge worker A then worker B into a module delta, then into shared.
-    ^module_delta: interner_fork_delta(shared)
-    remap_a: delta_merge_delta(shared, ^module_delta, ^worker_a)
-    remap_b: delta_merge_delta(shared, ^module_delta, ^worker_b)
-    mid_a_list: interner_remap_type(remap_a, a_list)
-    mid_a_opt: interner_remap_type(remap_a, a_opt)
-    mid_b_list: interner_remap_type(remap_b, b_list)
-    mid_b_opt: interner_remap_type(remap_b, b_opt)
-    // Shared `[Point]` deduplicated across worker A and worker B!
-    assert_eq(mid_a_list, mid_b_list)
-    final_remap: interner_merge_delta(^shared, ^module_delta)
-    fin_a_list: interner_remap_type(final_remap, mid_a_list)
-    fin_a_opt: interner_remap_type(final_remap, mid_a_opt)
-    fin_b_opt: interner_remap_type(final_remap, mid_b_opt)
-    assert_eq(type_id_name(shared, fin_a_list), "[Point]")
-    assert_eq(type_id_name(shared, fin_a_opt), "Alpha?")
-    assert_eq(type_id_name(shared, fin_b_opt), "Beta?")
-    // Exact equality with serial interning in the same order!
-    ^serial: interner()
-    s_pt: type_id_named(^serial, "Point")
-    s_list: type_id_list(^serial, s_pt)
-    s_alpha: type_id_named(^serial, "Alpha")
-    s_a_opt: type_id_option(^serial, s_alpha)
-    s_beta: type_id_named(^serial, "Beta")
-    s_b_opt: type_id_option(^serial, s_beta)
-    assert_eq(fin_a_list, s_list)
-    assert_eq(fin_a_opt, s_a_opt)
-    assert_eq(fin_b_opt, s_b_opt)
-}
-
-#Test("a well-known TypeID reads its written type and kind without an interner, as interner() holds them") {
-    ^table: interner()
-    loop row in type_row(TYPE_ID_INT)..<type_row(TYPE_ID_POINTER) + 1 {
-        id: TypeID{id: U32{row}}
-        written: type_id_well_known_syntax(id) ?? panic("no written type for {row}")
-        assert_eq(type_intern_syntax(^table, written), id)
-        assert_eq(type_id_well_known_kind(id) ?? panic("no kind for {row}"), type_kind(table, id))
-    }
-    assert_eq(type_id_well_known_syntax(type_id_named(^table, "Point")), None)
-    assert_eq(type_id_well_known_kind(type_none()), None)
 }

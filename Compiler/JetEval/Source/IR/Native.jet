@@ -25,105 +25,48 @@
 use {
     textparse: core.text.parse
     math: core.math
-    jet_foundation.[BuildDebugEvent, CompilerThreads, Interner, NameTable, Span, TComptimeValue, build_debug_ask, build_debug_on, build_debug_tell, build_debug_tracer, compiler_take_rows, compiler_threads_single, compiler_transfer_rows, diagnostic_from_registry, diagnostic_registry_row_of, diagnostic_stop_parse, diagnostic_with_rights, name_count, name_index, name_intern, name_table_sized]
-    jet_ir.[IRDataReloc, IRFunction, IRMember, IRModule, IROp, IRProgram, IRSlotKind, IRType, IRX64IncrementalConfig, IRX64Program, IR_X64_COMPTIME_STEPS_SYMBOL, ir_align8, ir_args, ir_emit, ir_function_bind_name, ir_function_new, ir_intern_name, ir_intern_text, ir_keyed_function, ir_module_new, ir_name, ir_name_at, ir_opt_inline_marked_module, ir_opt_report, ir_pointer_row, ir_row_ty, ir_slot, ir_word_row, ir_x64_compile_module, ir_x64_compile_module_incremental, ir_x64_debug_program, ir_x64_object, ir_x64_program]
-    jet_backend.[
-        X64BindResult,
-        X64ComptimeChild,
-        X64ComptimeCode,
-        X64ComptimeFunction,
-        X64Executable,
-        X64ImageFile,
-        X64LineRow,
-        X64Segment,
-        X64_COMPTIME_ALLOC,
-        X64_COMPTIME_CALL,
-        X64_COMPTIME_DONE,
-        X64_COMPTIME_HOST,
-        X64_COMPTIME_HOST_CONSTANT,
-        X64_COMPTIME_HOST_FIELD,
-        X64_COMPTIME_HOST_INPUT,
-        X64_COMPTIME_HOST_LITERAL,
-        X64_COMPTIME_HOST_METHOD,
-        X64_COMPTIME_HOST_MISSING,
-        X64_COMPTIME_HOST_TRACE,
-        X64_COMPTIME_INT,
-        X64_COMPTIME_REFUSED,
-        X64_COMPTIME_REFUSED_ENVIRONMENT,
-        X64_COMPTIME_REFUSED_PROCESS,
-        X64_COMPTIME_RETURN,
-        X64_COMPTIME_SHM_SIZE,
-        X64_COMPTIME_STOP,
-        X64_COMPTIME_STOP_MESSAGE,
-        X64_COMPTIME_STOP_REQUIRE,
-        X64_COMPTIME_STOP_STEPS,
-        X64_COMPTIME_STOP_TODO,
-        X64_COMPTIME_TEXT,
-        X64_COMPTIME_WRITE,
-        os_page_round,
-        x64_bind_functions_at,
-        x64_bind_functions_debug_at,
-        x64_bind_runtime_image,
-        x64_comptime_admit,
-        x64_comptime_close,
-        x64_comptime_code,
-        x64_comptime_facts,
-        x64_comptime_frame,
-        x64_comptime_function_at,
-        x64_comptime_functions,
-        x64_comptime_load,
-        x64_comptime_put_word,
-        x64_comptime_read_memory,
-        x64_comptime_reap,
-        x64_comptime_receive,
-        x64_comptime_send,
-        x64_comptime_settle,
-        x64_comptime_shm_text,
-        x64_comptime_shm_write,
-        x64_comptime_spawn,
-        x64_comptime_symbol_address,
-        x64_comptime_symbols,
-        x64_comptime_word,
-        x64_executable_header,
-        x64_executable_image_head,
-        x64_executable_segments,
-        x64_executable_whole,
-        x64_runtime_image_defines,
-        x64_runtime_image_export,
-    ]
+    build_debug: jet_foundation.build_debug
+    shared3: jet_ir.shared3
+    memory_link: jet_backend.memory_link
+}
+use {
+    backend: jet_backend.common
+    comptime_wire: jet_backend.comptime_wire
+    diagnostic_mod: jet_foundation.diagnostic
+    diagnostics: jet_foundation.diagnostics
+    direct_bind: jet_backend.direct_bind
+    emission: jet_backend.emission
+    foundation: jet_foundation.common
+    incremental_x64: jet_ir.incremental_x64
+    linux: jet_backend.linux
+    loader: jet_backend.loader
+    names_mod: jet_foundation.names
+    render: jet_foundation.render
+    session_host: jet_backend.session_host
+    threads_mod: jet_foundation.threads
+    x64_module: jet_ir.x64_module
 }
 
-JET_EVAL_IR_INLINE_MIN: -4611686018427387904
+IR_INLINE_MIN: -4611686018427387904
 
-JET_EVAL_IR_INLINE_MAX: 4611686018427387903
+IR_INLINE_MAX: 4611686018427387903
 
 // The page the compiler reads child memory by.
-JET_EVAL_NATIVE_PAGE: 4096
+PAGE: 4096
 
 // The end of the user address space: no word at or above it is an address.
-JET_EVAL_NATIVE_USER_END: 140737488355328
+USER_END: 140737488355328
 
 // The most bytes one value read may span.
-JET_EVAL_NATIVE_READ_MAX: 4294967296
+READ_MAX: 4294967296
 
 // A native call passes its cell and at most four parameter words.
-JET_EVAL_NATIVE_MAX_PARAMS: 4
+MAX_PARAMS: 4
 
-JET_EVAL_NATIVE_PREFIX: "__jet_comptime_"
-
-// A compile's native children over its runtime image, which one task owns
-// (jet_eval_native_session_serve): a config carries the session's `asks`,
-// and each ask carries its own answer. `sealed` runs compile-time code
-// (every effect refused), `runtime` fn build, fn dev and `jet eval`
-// (standard output admitted); a load or run is lent the child it needs
-// (jet_eval_native_lend), and another that asks for it waits until it is
-// given back.
-JetEvalNativeSession: struct {
-    asks: Sender<JetEvalNativeAsk>,
-}
+PREFIX: "__jet_comptime_"
 
 // What an ask (JetEvalNativeAsk) asks of a session's task.
-JetEvalNativeAskKind: enum {
+AskKind: enum {
     // Whether the image can be read: `word` 1, else 0.
     Present,
     // The entry program's `object` bound to the image: `bound`.
@@ -146,34 +89,34 @@ JetEvalNativeAskKind: enum {
 
 // One ask of a session's task: its `kind` names the fields it reads and
 // the answer it sends on `answer`.
-JetEvalNativeAsk: struct {
-    kind: JetEvalNativeAskKind,
+Ask: struct {
+    kind: AskKind,
     runtime: Bool{false},
     object: [U8]{[U8]{}},
-    batch: IRX64Program?{None},
+    batch: x64_module.IRX64Program?{None},
     base: Int{0},
     debug: Bool{false},
     names: [String]{[String]{}},
     pid: Int{0},
     listing: String{""},
-    child: JetEvalNativeChild?{None},
-    answer: Sender<JetEvalNativeAnswer>?{None},
+    child: Child?{None},
+    answer: Sender<Answer>?{None},
 }
 
 // A session task's answer to an ask, in the fields its kind names.
-JetEvalNativeAnswer: struct {
+Answer: struct {
     word: Int{0},
-    bound: X64BindResult?{None},
+    bound: memory_link.X64BindResult?{None},
     defined: [Bool]{[Bool]{}},
-    child: JetEvalNativeChild?{None},
+    child: Child?{None},
 }
 
 // A child at the session's task: home (`child`, its one row), or lent (no
 // row) to the load or run that asked for it, with the asks waiting for it
 // (`waiting`), answered in turn as it comes back.
-JetEvalNativeChildHome: struct {
-    child: [JetEvalNativeChild],
-    waiting: [Sender<JetEvalNativeAnswer>]{[Sender<JetEvalNativeAnswer>]{}},
+ChildHome: struct {
+    child: [Child],
+    waiting: [Sender<Answer>]{[Sender<Answer>]{}},
 }
 
 // The runtime image file, read when a batch first needs it, so a compile
@@ -185,16 +128,16 @@ JetEvalNativeChildHome: struct {
 // from the file `file`, where it lies from offset `at`, while that file
 // has the identity `stamp`. A bind takes it out and puts it back
 // (jet_eval_native_bind).
-JetEvalNativeImage: struct {
+Image: struct {
     file: String,
-    reader: JetEvalNativeImageReader,
+    reader: ImageReader,
     read: Bool,
     bytes: [[U8]],
     at: Int,
     stamp: [Int],
     gap_at: Int,
     gap: Int,
-    defined_names: NameTable{name_table_sized(128)},
+    defined_names: names_mod.NameTable{names_mod.name_table_sized(128)},
     defined_hits: [Int]{[Int]{}},
 }
 
@@ -205,8 +148,8 @@ JetEvalNativeImage: struct {
 // names, one a line: its start and end address, its declaration's line
 // and file, and its name, tab-separated, for a sampler outside the
 // compiler to name that code by.
-JetEvalNativeImageReader: trait {
-    read: fn(self, file: String) -[FS.Read, Env, FFI, Time.Wait, State]> X64ImageFile?,
+ImageReader: trait {
+    read: fn(self, file: String) -[FS.Read, Env, FFI, Time.Wait, State]> loader.X64ImageFile?,
     loaded: fn(self, pid: Int, listing: String) -[FS, Env]>,
 }
 
@@ -214,9 +157,9 @@ JetEvalNativeImageReader: trait {
 // its image part mapped from the image's file when it spawns); `base` the
 // page the next batch loads at, `generation` counting the child's spawns,
 // so a batch knows when it must load again.
-JetEvalNativeChild: struct {
-    child: X64ComptimeChild,
-    stub: X64Executable,
+Child: struct {
+    child: session_host.X64ComptimeChild,
+    stub: backend.X64Executable,
     base: Int,
     generation: Int,
     failure: String,
@@ -226,14 +169,14 @@ JetEvalNativeChild: struct {
 // and parameter rows; `types` the batch module's rows (functions dropped),
 // in which host values intern their rows, and `layouts` the program the
 // batch was built from.
-JetEvalNativeProgram: struct {
-    types: IRModule,
-    layouts: IRProgram,
+Program: struct {
+    types: shared3.Module,
+    layouts: shared3.Program,
     entries: [Int],
     results: [Int],
     sizes: [Int],
     params: [[Int]],
-    code: X64ComptimeCode,
+    code: session_host.X64ComptimeCode,
     generation: Int,
     runtime_execution: Bool,
     // Why the batch can't run ("" when it can); `missing` when the
@@ -244,10 +187,10 @@ JetEvalNativeProgram: struct {
     // id (x64_comptime_functions), and each id's function name: a stack
     // overflow the child reports by address only, as its location table has
     // no batch code, is named from them (jet_eval_native_overflow_name).
-    functions: [X64ComptimeFunction]{[X64ComptimeFunction]{}},
+    functions: [session_host.X64ComptimeFunction]{[session_host.X64ComptimeFunction]{}},
     function_names: [String]{[String]{}},
     function_files: [String]{[String]{}},
-    function_lines: [[X64LineRow]]{[[X64LineRow]]{}},
+    function_lines: [[emission.X64LineRow]]{[[emission.X64LineRow]]{}},
     // The listing of those functions the host is told of once the batch
     // loads (JetEvalNativeImageReader.loaded).
     listing: String{""},
@@ -258,16 +201,1592 @@ JetEvalNativeProgram: struct {
     steps: Int{0},
 }
 
+// Opens a native session over the runtime image `file`, which `reader`
+// reads when a batch first needs it: the session's task
+// (jet_eval_native_session_serve) owns the image and both children, and
+// serves until the last config that holds the session is gone.
+session2: fn<R: ImageReader>(file: String, reader: ^^R) -> shared.Session {
+    { sender: asks, receiver: served }: channel<Ask>()
+    server: #Task session_task(file, ^^reader, ^^served)
+    server.detach()
+    shared.Session{asks: asks}
+}
+
+// The session's task: the host's own `reader` moves in, and becomes the
+// image's on this task.
+session_task: fn<R: ImageReader>(file: String, reader: ^^R, asks: ^^Receiver<Ask>) {
+    session_serve(file, ^^reader, ^^asks)
+}
+
+// Answers the session's `asks` in turn. Once every holder of the session is
+// gone, the children at home end.
+session_serve: fn(file: String, reader: ^^ImageReader, asks: ^^Receiver<Ask>) {
+    ^image: Image{file: file.copy(), reader: reader.move(), read: false, bytes: [[U8]]{}, at: 0, stamp: [Int]{}, gap_at: 0, gap: 0}
+    ^sealed: ChildHome{child: [Child]{child_new()}}
+    ^runtime: ChildHome{child: [Child]{child_new()}}
+    loop {
+        ask: asks.receive() !! break
+        session_answer(^image, ^sealed, ^runtime, ask)
+    }
+    home_close(^sealed)
+    home_close(^runtime)
+}
+
+// Answers `ask` (moved in) of the session's task, which holds `image` and
+// the children `sealed` and `runtime`.
+session_answer: fn(image: ^Image, sealed: ^ChildHome, runtime: ^ChildHome, ask: ^^Ask) {
+    owned: ask.move()
+    if owned.kind == {
+        .Present -> {
+            image_read(^image)
+            answer2(owned.answer, Answer{word: if image.bytes.len() > 0 { 1 } else { 0 }})
+        }
+        .Bind -> answer2(owned.answer, Answer{bound: bind_image(^image, owned.object.move())})
+        .BindBatch -> {
+            batch: owned.batch.move() ?? {
+                answer2(owned.answer, Answer{})
+                return
+            }
+            answer2(owned.answer, Answer{bound: bind_batch_image(^image, batch, owned.base, owned.debug)})
+        }
+        .Steps -> {
+            image_read(^image)
+            answer2(owned.answer, Answer{word: memory_link.x64_runtime_image_export(^image.bytes, image.gap_at, image.gap, shared3.X64_COMPTIME_STEPS_SYMBOL) ?? 0})
+        }
+        .Defines -> answer2(owned.answer, Answer{defined: image_defines(^image, owned.names)})
+        .Loaded -> {
+            if owned.listing != "" { image.reader.loaded(owned.pid, owned.listing) }
+        }
+        .Lend -> {
+            if owned.runtime { home_lend(^runtime, owned.answer) } else { home_lend(^sealed, owned.answer) }
+        }
+        .Return -> {
+            back: owned.child.move() ?? return
+            if owned.runtime { home_return(^runtime, back) } else { home_return(^sealed, back) }
+        }
+        .Close -> {
+            home_close(^sealed)
+            home_close(^runtime)
+            answer2(owned.answer, Answer{})
+        }
+    }
+}
+
+// Sends `answer` to the asker `to`; an asker that stopped waiting gets none.
+answer2: fn(to: Sender<Answer>?, answer: ^^Answer) {
+    sender: to.copy() ?? return
+    sender.send(answer) !! ()
+}
+
+// Lends the child of `home` to the asker `to`, or has it wait while the
+// child is lent.
+home_lend: fn(home: ^ChildHome, to: Sender<Answer>?) {
+    asker: to.copy() ?? return
+    held: home.child.pop() ?? {
+        home.waiting.push(asker)
+        return
+    }
+    answer2(Val(asker), Answer{child: Val(held)})
+}
+
+// The lent child `back` of `home` comes home when no ask waits for it, or
+// goes on to the first ask waiting.
+home_return: fn(home: ^ChildHome, back: ^^Child) {
+    if home.waiting.len() == 0 {
+        home.child.push(back)
+        return
+    }
+    answer2(home.waiting.remove(0, .Slot), Answer{child: Val(back.move())})
+}
+
+// Ends the child of `home` (EXIT, then wait4) when it is home; a later
+// batch spawns a fresh one.
+home_close: fn(home: ^ChildHome) {
+    ^held: home.child.pop() ?? return
+    session_host.x64_comptime_close(^held.child)
+    home.child.push(held)
+}
+
+// Asks the session's task `ask` (moved in) and waits for its answer; None
+// when the task is gone.
+session_ask: fn(session: shared.Session, ask: ^^Ask) -> Answer? {
+    { sender: answers, receiver: answered }: channel<Answer>(capacity: 1)
+    ^owned: ask.move()
+    owned.answer = Val(answers)
+    session.asks.send(owned) !! return None
+    answer: answered.receive() !! return None
+    Val(answer)
+}
+
+// Lends the session's `runtime` child, else its sealed one, once no other
+// load or run has it; the borrower gives it back (jet_eval_native_give_back)
+// whatever its load or run came to. None when the session's task is gone.
+lend: fn(session: shared.Session, runtime: Bool) -> Child? {
+    answer: session_ask(session, Ask{kind: .Lend, runtime: runtime}) ?? return None
+    answer.child.move()
+}
+
+// Gives the lent child `c` back to the session, as its `runtime` child, else
+// its sealed one. The session's task outlives every holder of the session,
+// so the child always arrives.
+give_back: fn(session: shared.Session, runtime: Bool, c: ^^Child) {
+    session.asks.send(Ask{kind: .Return, runtime: runtime, child: Val(c.move())}) !! ()
+}
+
+// Reads the runtime image file on the first call.
+image_read: fn(image: ^Image) {
+    if image.read {
+        return
+    }
+    image.read = true
+    found: image.reader.read(image.file) ?? return
+    image.at = found.at
+    image.stamp = found.stamp.move()
+    image.gap_at = found.gap_at
+    image.gap = found.gap
+    image.bytes.push(found.bytes.move())
+}
+
+// Whether the session's runtime image can be read (reading it on first use).
+image_present: fn(session: shared.Session) -> Bool {
+    answer: session_ask(session, Ask{kind: .Present}) ?? return false
+    answer.word == 1
+}
+
+// Binds the entry program's object `object` to the session's runtime image
+// (MemoryLink.jet x64_bind_runtime_image), which the bind takes out of the
+// image instead of a copy and which goes back unchanged whether the program
+// bound or not. The entry program keeps the image's first page, and its
+// image part is mapped from the image's file when it spawns
+// (Image/Loader.jet x64_executable_image_head); an image with no file
+// identity it keeps whole. None when the image can't be read. The session's
+// task binds one at a time, so a bind of the other child waits for it.
+bind: fn(session: shared.Session, object: ^^[U8]) -> memory_link.X64BindResult? {
+    answer: session_ask(session, Ask{kind: .Bind, object: object.move()}) ?? return None
+    answer.bound.move()
+}
+
+bind_image: fn(image: ^Image, object: ^^[U8]) -> memory_link.X64BindResult? {
+    image_read(^image)
+    // The image holds its bytes alone, or nothing when they can't be read.
+    runtime: image.bytes.pop() ?? return None
+    ^bound: memory_link.x64_bind_runtime_image("jet-comptime", ^^object, runtime, image.file, image.stamp.copy(), image.at, image.gap_at, image.gap, true)
+    if bound.errors.len() > 0 {
+        image.bytes.push(bound.executable.image.move())
+        bound.executable.image = [U8]{}
+        return Val(bound.move())
+    }
+    if image.stamp.len() == 0 {
+        // copy: an image with no file identity can't be mapped, so the entry program keeps it whole.
+        image.bytes.push(bound.executable.image.copy())
+        return Val(bound.move())
+    }
+    taken: bound.executable.image.move()
+    bound.executable.image = [U8]{}
+    loader.x64_executable_image_head(^bound.executable, taken)
+    image.bytes.push(taken)
+    Val(bound.move())
+}
+
+// Binds a batch's program `built` to the session's runtime image, its part at
+// `base`, straight from its functions (JetBackend Image/DirectBind.jet
+// x64_bind_functions_at), the image taken out and put back as
+// jet_eval_native_bind does. The batch gets no image part: the child runs
+// the image already. With `debug` it binds with its debug facts
+// (x64_bind_functions_debug_at), whose loaded bytes are the same. None when
+// the image can't be read.
+bind_batch: fn(session: shared.Session, built: ^^x64_module.IRX64Program, base: Int, debug_value: Bool{false}) -> memory_link.X64BindResult? {
+    answer: session_ask(session, Ask{kind: .BindBatch, batch: Val(built.move()), base: base, debug: debug_value}) ?? return None
+    answer.bound.move()
+}
+
+bind_batch_image: fn(image: ^Image, built: ^^x64_module.IRX64Program, base: Int, debug_value: Bool) -> memory_link.X64BindResult? {
+    image_read(^image)
+    runtime: image.bytes.pop() ?? return None
+    ^bound: if debug_value { direct_bind.x64_bind_functions_debug_at("jet-comptime", built.program.move(), built.functions.move(), built.debug.move(), built.threads, runtime, base, image.gap_at, image.gap) } else { direct_bind.x64_bind_functions_at("jet-comptime", built.program.move(), built.functions.move(), built.debug.move(), built.threads, runtime, base, image.gap_at, image.gap) }
+    image.bytes.push(bound.executable.image.move())
+    bound.executable.image = [U8]{}
+    Val(bound.move())
+}
+
+// The address of the child's step word (JetRuntime ComptimeServe.jet
+// comptime_serve_steps) in the session's runtime image; 0 when it has none.
+steps_word: fn(session: shared.Session) -> Int {
+    answer: session_ask(session, Ask{kind: .Steps}) ?? return 0
+    answer.word
+}
+
+// Whether the image defines each of `names` (x64_runtime_image_defines),
+// each name looked up in it once a session.
+image_defines: fn(image: ^Image, names: [String]) -> [Bool] {
+    image_read(^image)
+    ^defined: [Bool]{}
+    defined.try_reserve(names.len()) !! ()
+    ^uncached: [Int]{}
+    ^uncached_ids: [Int]{}
+    loop (place, name) in names {
+        id: names_mod.name_index(names_mod.name_intern(^image.defined_names, name))
+        loop image.defined_hits.len() <= id { image.defined_hits.push(0) }
+        cached: image.defined_hits[id]
+        if cached != 0 { defined.push(cached == 2) } else {
+            defined.push(false)
+            uncached.push(place)
+            uncached_ids.push(id)
+        }
+    }
+    if uncached.len() > 0 {
+        found: memory_link.x64_runtime_image_defines(^image.bytes, image.gap_at, image.gap, names, uncached)
+        loop (index, place) in uncached {
+            hit: index < found.len() && found[index]
+            defined[place] = hit
+            image.defined_hits[uncached_ids[index]] = if hit { 2 } else { 1 }
+        }
+    }
+    defined
+}
+
+// Tells the console of `jet debug --build` that child `pid` loaded
+// `program`, and waits while it places the breakpoints the batch's code
+// holds; nothing for a batch bound without debug facts.
+watch: fn(program: Program, pid: Int) {
+    if program.facts.len() == 0 {
+        return
+    }
+    build_debug.ask(build_debug.Event{kind: .Loaded, pid: pid, facts: program.facts.copy(), steps: program.steps, what: what2(program)})
+}
+
+// What a batch is to the console: a package's `build: fn` (its runtime
+// child) or compile-time code a build runs in the compiler's child.
+what2: fn(program: Program) -> String {
+    if program.runtime_execution { "build" } else { "prep" }
+}
+
+child_new: fn() -> Child {
+    Child{child: session_host.X64ComptimeChild{}, stub: memory_link.x64_executable_whole([U8]{}), base: 0, generation: 0, failure: ""}
+}
+
+// ---------------------------------------------------------------------------
+// Children.
+
+// Starts the child of `c` unless one runs: the entry program is bound to
+// the session's image once, then each spawn runs it with effects refused
+// (unless `stdout`, the runtime child's standard output). False with
+// `c.failure`.
+start2: fn(c: ^Child, session: shared.Session, stdout: Bool) -> Bool {
+    if c.child.pid > 0 { return true }
+    if c.stub.tail.len() == 0 {
+        ^entry: entry_module()
+        entry.fast_o0 = true
+        compiled: x64_module.x64_object(shared3.x64_compile_module(entry, threads_mod.compiler_threads_single()), true)
+        if compiled.errors.len() > 0 {
+            c.failure = "the comptime entry program doesn't compile: {compiled.errors.join("; ")}"
+            return false
+        }
+        bound: bind(session, compiled.bytes.move()) ?? {
+            c.failure = "the runtime image (jet_runtime.image) can't be read"
+            return false
+        }
+        if bound.errors.len() > 0 {
+            c.failure = "the comptime entry program doesn't bind to the runtime image: {bound.errors.join("; ")}"
+            return false
+        }
+        plan: loader.x64_executable_segments(bound.executable)
+        if plan.failure != "" {
+            c.failure = "the bound comptime entry program is not an image: {plan.failure}"
+            return false
+        }
+        high: linux.os_page_round(plan.high)
+        if high > c.base { c.base = high }
+        c.stub = bound.executable.move()
+    }
+    session_host.x64_comptime_close(^c.child)
+    ^spawned: session_host.x64_comptime_spawn(c.stub, stdout, build_debug.debug_tracer())
+    if spawned.failure != "" {
+        c.failure = spawned.failure.copy()
+        session_host.x64_comptime_close(^spawned)
+        return false
+    }
+    // What the runtime's start wrote is no item's output.
+    spawned.stdout = [U8]{}
+    spawned.stderr = [U8]{}
+    c.child = spawned
+    // The entry program's functions, `main` among them, which the child's
+    // first stack starts in.
+    loaded2(session, c.child.pid, stub_listing(c.stub))
+    c.generation += 1
+    c.failure = ""
+    true
+}
+
+// The listing (JetEvalNativeImageReader.loaded) of the functions of the
+// bound entry program `stub`, which declare no source.
+stub_listing: fn(stub: backend.X64Executable) -> String {
+    ^names: names_mod.name_table_sized(8)
+    listed: [loop function in session_host.x64_comptime_functions(backend.x64_executable_header(stub), stub.tail, stub.tail_at, ^names, every: true) { "{function.start}\t{function.end}\t0\t\t{names.texts[function.name]}\n" }]
+    listed.join("")
+}
+
+// Ends both children of `session` (EXIT, then wait4) once its compile is
+// done, when no load or run has them; a later batch spawns a fresh one. An
+// unreaped child would outlive the compile, and a program `jet run` starts
+// in this process would reap it through its own `wait()`.
+session_close: fn(session: shared.Session) {
+    ^_: session_ask(session, Ask{kind: .Close})
+}
+
+// The entry program: `__jet_comptime_main` hands the runtime's server its
+// table, whose one entry is the SIGSYS handler `__jet_comptime_refusal`.
+entry_module: fn() -> shared3.Module {
+    ^m: shared3.module_new()
+    pointer: shared3.pointer_row2(^m)
+    word: shared3.word_row2(^m)
+    ^refusal: shared3.function_new(^m, "__jet_comptime_refusal", "__jet_comptime_refusal", "__jet_comptime_refusal", "", 0)
+    ^_: shared3.slot2(^refusal, word, shared3.SlotKind.Param, shared3.intern_name(^m, "signal"), 0)
+    info: shared3.slot2(^refusal, pointer, shared3.SlotKind.Param, shared3.intern_name(^m, "info"), 0)
+    context: shared3.slot2(^refusal, pointer, shared3.SlotKind.Param, shared3.intern_name(^m, "context"), 0)
+    refusal_args: shared3.args2(^refusal, [Int]{info, context})
+    ^_: shared3.emit2(^refusal, shared3.Op2.CallRuntime, -1, shared3.intern_name(^m, "jet_rt_comptime_refused"), refusal_args, 2, 0)
+    ^_: shared3.emit2(^refusal, shared3.Op2.Return, -1, -1, -1, -1, 0)
+    ^main: shared3.function_new(^m, "__jet_comptime_main", "__jet_comptime_main", "__jet_comptime_main", "", 0)
+    area: shared3.slot2(^main, pointer, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^main, shared3.Op2.StackAddress, area, 8, 8, -1, 0)
+    handler: shared3.slot2(^main, pointer, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^main, shared3.Op2.FunctionAddress, handler, 0, -1, -1, 0)
+    ^_: shared3.emit2(^main, shared3.Op2.Store, -1, area, 0, handler, 0)
+    count: shared3.slot2(^main, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^main, shared3.Op2.Const, count, 1, -1, -1, 0)
+    serve_args: shared3.args2(^main, [Int]{area, count})
+    ^_: shared3.emit2(^main, shared3.Op2.CallRuntime, -1, shared3.intern_name(^m, "jet_rt_comptime_serve"), serve_args, 2, 0)
+    ^_: shared3.emit2(^main, shared3.Op2.Return, -1, -1, -1, -1, 0)
+    ^_: add(^m, refusal)
+    m.entry = add(^m, main)
+    m
+}
+
+// Adds `f` to `m`; its function id.
+add: fn(m: ^shared3.Module, f: ^^shared3.Function) -> Int {
+    owned: f.move()
+    id: m.functions.len()
+    shared3.function_bind_name(^m, owned.key, id)
+    m.functions.push(owned)
+    id
+}
+
+// ---------------------------------------------------------------------------
+// Loading.
+
+// Compiles `built` (moved in) for the child of `config` and loads it there.
+// A batch that can't load carries why; each run of it reports that.
+// `threads` lint and select the batch as they do a program's
+// (ir_x64_compile_module admits them by its instruction count): the code is
+// the same for any thread count.
+load2: fn(built: ^^shared.IRComptime, config: shared.Config, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}, x64_inc: incremental_x64.IRX64IncrementalConfig{incremental_x64.IRX64IncrementalConfig{}}) -> Program {
+    owned: built.move()
+    ^code: owned.code.move()
+    layouts: owned.layouts.move()
+    pointer: shared3.pointer_row2(^code)
+    ^entries: [Int]{}
+    ^results: [Int]{}
+    ^sizes: [Int]{}
+    ^params: [[Int]]{}
+    ^names: [String]{}
+    loop (index, id) in owned.items {
+        entries.push(0)
+        if id < 0 || id >= code.functions.len() {
+            results.push(-1)
+            sizes.push(8)
+            params.push([Int]{})
+            names.push("")
+            skip
+        }
+        rows: [loop slot in 0..<code.functions[id].param_count { code.functions[id].slot_type[slot] }]
+        result: code.functions[id].result
+        size: if result >= 0 && code.types[result].size > 8 { code.types[result].size } else { 8 }
+        name: "{PREFIX}item_{index}"
+        wrapper: wrapper2(^code, name, id, rows, result, pointer)
+        ^_: add(^code, wrapper)
+        results.push(result)
+        sizes.push(size)
+        params.push(rows)
+        names.push(name)
+    }
+    ^program: Program{types: shared3.module_new(), layouts: layouts.move(), entries: [Int]{}, results: results.move(), sizes: sizes.move(), params: params.move(), code: session_host.X64ComptimeCode{segments: [loader.X64Segment]{}, bytes: [U8]{}, high: 0, failure: ""}, generation: 0, runtime_execution: config.runtime_execution, failure: "", missing: false}
+    // The batch's module holds the run's Interner, which its caller takes
+    // back from `types` (jet_eval_ir_interner_back): it stays there however
+    // the load ends, lent to the module only while the load compiles it.
+    foundation.compiler_transfer_rows<foundation.Interner>(^program.types.interner, ^code.interner)
+    session: config.native.copy() ?? {
+        program.failure = "no runtime image"
+        program.missing = true
+        program.entries = entries.move()
+        return program
+    }
+    if !image_present(session) {
+        program.failure = "no runtime image"
+        program.missing = true
+        program.entries = entries.move()
+        return program
+    }
+    ^lent: lend(session, config.runtime_execution) ?? {
+        program.failure = "no runtime image"
+        program.missing = true
+        program.entries = entries.move()
+        return program
+    }
+    load_on(^program, ^lent, session, code, names, entries, pointer, threads, x64_inc)
+    give_back(session, config.runtime_execution, lent)
+    program
+}
+
+// The load of jet_eval_native_load into the child `c` lent to it: `batch_code`
+// holds the batch's wrappers, named by `names`, and `items` their entries,
+// which `program` takes once they are bound.
+load_on: fn(program: ^Program, c: ^Child, session: shared.Session, batch_code: ^^shared3.Module, names: [String], items: ^^[Int], pointer: Int, threads: threads_mod.CompilerThreads, x64_inc: incremental_x64.IRX64IncrementalConfig{incremental_x64.IRX64IncrementalConfig{}}) {
+    ^code: batch_code.move()
+    ^entries: items.move()
+    if !start2(^c, session, program.runtime_execution) {
+        program.failure = c.failure.copy()
+        program.entries = entries.move()
+        return
+    }
+    foundation.compiler_transfer_rows<foundation.Interner>(^code.interner, ^program.types.interner)
+    missing(^code, session)
+    // The executable's entry, which the binder requires; it names every
+    // wrapper so none is dropped as unreachable.
+    ^none: shared3.function_new(^code, "{PREFIX}none", "{PREFIX}none", "{PREFIX}none", "", 0)
+    loop name in names {
+        if name == "" { skip }
+        target: shared3.keyed_function(code, name) ?? skip
+        address: shared3.slot2(^none, pointer, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^none, shared3.Op2.FunctionAddress, address, target, -1, -1, 0)
+    }
+    ^_: shared3.emit2(^none, shared3.Op2.Return, -1, -1, -1, -1, 0)
+    code.entry = add(^code, none)
+    // Compile-time code keeps the `#Inline(Always)` guarantee as every
+    // tier does: each direct call of a marked callee is its body.
+    ^marked_report: shared3.report2(0)
+    shared3.marked_module(^code, ^marked_report, threads)
+    // The rows outlive the code: values are read and written by them.
+    functions: foundation.compiler_take_rows<shared3.Function>(^code.functions)
+    data_bytes: foundation.compiler_take_rows<U8>(^code.data_bytes)
+    data_start: foundation.compiler_take_rows<Int>(^code.data_start)
+    data_len: foundation.compiler_take_rows<Int>(^code.data_len)
+    reloc_start: foundation.compiler_take_rows<Int>(^code.reloc_start)
+    reloc_count: foundation.compiler_take_rows<Int>(^code.reloc_count)
+    relocs: foundation.compiler_take_rows<shared3.DataReloc>(^code.relocs)
+    // copy: the compile below takes the module, whose Interner it reads, and
+    // the batch keeps its rows without the functions, the Interner with them,
+    // which goes back to the run (jet_eval_ir_interner_back).
+    program.types = code.copy()
+    code.functions = functions.move()
+    code.data_bytes = data_bytes.move()
+    code.data_start = data_start.move()
+    code.data_len = data_len.move()
+    code.reloc_start = reloc_start.move()
+    code.reloc_count = reloc_count.move()
+    code.relocs = relocs.move()
+    code.fast_o0 = true
+    // Each turn poll spends a step of the CALL's limit.
+    code.step_count = true
+    // Under `jet debug --build` the batch is bound with its debug facts; its
+    // code is the code it has without them (jet_eval_native_bind_batch).
+    watched: build_debug.debug_on()
+    compiled: if x64_inc.cache_dir != "" && x64_inc.compiler_identity != "" {
+        incremental_x64.x64_compile_module_incremental(code, threads, [String]{}, None, x64_inc)
+    } else {
+        shared3.x64_compile_module(code, threads)
+    }
+    // The function names by the id of the object symbol each one's code
+    // goes by (JetIR X64Select.jet), for a fault's report and a stop's
+    // frames, and each one's declaration, for the listing of the batch
+    // (JetEvalNativeProgram). They are read from the compiled module: its
+    // tail calls jump to owning variants (JetIR TailCalls.jet) the batch as
+    // built doesn't have, and a stop's frame runs in one.
+    ^symbols: names_mod.name_table_sized(compiled.program.functions.len() * 2)
+    ^labels: [String]{}
+    ^files: [String]{}
+    ^places: [String]{}
+    ^symbol_ids: [Int]{}
+    loop function in compiled.program.functions {
+        named: if {
+            function.symbol.id != U32{0} -> function.symbol.copy()
+            function.key.id != U32{0} -> function.key.copy()
+            else -> function.name.copy()
+        }
+        id: names_mod.name_index(names_mod.name_intern(^symbols, compiled.program.names.texts[Int{named.id}]))
+        symbol_ids.push(id)
+        loop labels.len() <= id {
+            labels.push("")
+            files.push("")
+            places.push("")
+        }
+        if labels[id] == "" {
+            file: shared3.name2(compiled.program, function.source_file)
+            labels[id] = shared3.name2(compiled.program, function.name)
+            places[id] = "{function.line}\t{file}"
+            files[id] = file.move()
+        }
+    }
+    ^line_rows: [[emission.X64LineRow]]{}
+    loop _ in 0..<labels.len() { line_rows.push([emission.X64LineRow]{}) }
+    loop (index, sid) in symbol_ids {
+        if index < compiled.debug.len() && sid >= 0 && sid < line_rows.len() && line_rows[sid].len() == 0 {
+            ^copied: [emission.X64LineRow]{}
+            loop row in compiled.debug[index].lines { copied.push(row) }
+            line_rows[sid] = copied.move()
+        }
+    }
+    prepared: if watched { x64_module.x64_debug_program(^^compiled) } else { x64_module.x64_program(^^compiled) }
+    if prepared.errors.len() > 0 {
+        program.failure = "the batch doesn't compile to x86-64: {prepared.errors.join("; ")}"
+        program.entries = entries.move()
+        return
+    }
+    // The batch binds to the session's image itself, not a copy, and only
+    // its program part is put together: the child runs the image already.
+    bound: bind_batch(session, ^^prepared, c.base, watched) ?? {
+        program.failure = "no runtime image"
+        program.missing = true
+        program.entries = entries.move()
+        return
+    }
+    if bound.errors.len() > 0 {
+        doing: if bound.unwritten { "compile to x86-64" } else { "bind to the runtime image" }
+        program.failure = "the batch doesn't {doing}: {bound.errors.join("; ")}"
+        program.entries = entries.move()
+        return
+    }
+    addresses: session_host.x64_comptime_symbols(backend.x64_executable_header(bound.executable), bound.executable.tail, bound.executable.tail_at, PREFIX, false)
+    loop (index, name) in names {
+        if name == "" { skip }
+        entries[index] = session_host.x64_comptime_symbol_address(addresses, name) ?? 0
+        if entries[index] == 0 {
+            program.failure = "the bound batch has no `{name}`"
+            program.entries = entries.move()
+            return
+        }
+    }
+    program.entries = entries.move()
+    program.code = session_host.x64_comptime_code(bound.executable, c.base)
+    if program.code.failure != "" {
+        program.failure = "the bound batch is not an image: {program.code.failure}"
+        return
+    }
+    program.functions = session_host.x64_comptime_functions(backend.x64_executable_header(bound.executable), bound.executable.tail, bound.executable.tail_at, ^symbols)
+    if watched {
+        program.facts = session_host.x64_comptime_facts(bound.executable)
+        program.steps = steps_word(session)
+    }
+    ^listed: [String]{}
+    loop function in program.functions {
+        if labels[function.name] != "" {
+            listed.push("{function.start}\t{function.end}\t{places[function.name]}\t{labels[function.name]}\n")
+        }
+    }
+    program.listing = listed.join("")
+    program.function_names = labels.move()
+    program.function_files = files.move()
+    program.function_lines = line_rows.move()
+    c.base = program.code.high
+    loaded: session_host.x64_comptime_load(^c.child, program.code)
+    if loaded != "" {
+        session_host.x64_comptime_reap(^c.child, true)
+        program.failure = loaded
+        return
+    }
+    loaded2(session, c.child.pid, program.listing)
+    watch(program, c.child.pid)
+    program.generation = c.generation
+}
+
+// Tells the session's host that child `pid` loaded a batch whose functions
+// `listing` names (JetEvalNativeImageReader.loaded).
+loaded2: fn(session: shared.Session, pid: Int, listing: String) {
+    if listing == "" {
+        return
+    }
+    session.asks.send(Ask{kind: .Loaded, pid: pid, listing: listing.copy()}) !! ()
+}
+
+// `__jet_comptime_item_{index}(cell, params...)`: calls item function `id`
+// and stores its result in `cell` (an aggregate's bytes, else its word).
+// With `loads`, every param is passed as the address of its bytes, which
+// the wrapper loads (a debugger's evaluated expression, whose captures it
+// reads from a stopped frame); an aggregate's address is the param itself.
+// With `table` as well, the wrapper is `(cell, table)`: the params'
+// addresses are the words of `table`, in order, for more captures than a
+// call's registers hold.
+wrapper2: fn(code: ^shared3.Module, name: String, id: Int, params: [Int], result: Int, pointer: Int, loads: Bool{false}, table: Bool{false}) -> shared3.Function {
+    ^w: shared3.function_new(^code, name, name, name, "", 0)
+    cell: shared3.slot2(^w, pointer, shared3.SlotKind.Param, shared3.intern_name(^code, "cell"), 0)
+    listed: if loads && table { shared3.slot2(^w, pointer, shared3.SlotKind.Param, shared3.intern_name(^code, "table"), 0) } else { -1 }
+    ^held: [Int]{}
+    loop (index, row) in params {
+        aggregate: code.types[row].kind == .Aggregate
+        if listed >= 0 {
+            address: shared3.slot2(^w, if aggregate { row } else { pointer }, shared3.SlotKind.Temp, -1, 0)
+            if {
+                aggregate -> {
+                    word: shared3.slot2(^w, pointer, shared3.SlotKind.Temp, -1, 0)
+                    ^_: shared3.emit2(^w, shared3.Op2.Load, word, listed, 8 * index, -1, 0)
+                    ^_: shared3.emit2(^w, shared3.Op2.Offset, address, word, 0, -1, 0)
+                }
+                else -> { ^_: shared3.emit2(^w, shared3.Op2.Load, address, listed, 8 * index, -1, 0) }
+            }
+            held.push(address)
+            skip
+        }
+        loaded: loads && !aggregate
+        held.push(shared3.slot2(^w, if loaded { pointer } else { row }, shared3.SlotKind.Param, shared3.intern_name(^code, "a{index}"), 0))
+    }
+    ^args: [Int]{}
+    loop (index, row) in params {
+        if !loads || code.types[row].kind == .Aggregate {
+            args.push(held[index])
+            skip
+        }
+        value: shared3.slot2(^w, row, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^w, shared3.Op2.Load, value, held[index], 0, -1, 0)
+        args.push(value)
+    }
+    start: shared3.args2(^w, args)
+    if {
+        result < 0 || code.types[result].kind == .Unit -> {
+            ^_: shared3.emit2(^w, shared3.Op2.Call, -1, id, start, args.len(), 0)
+        }
+        else -> {
+            value: shared3.slot2(^w, result, shared3.SlotKind.Temp, -1, 0)
+            ^_: shared3.emit2(^w, shared3.Op2.Call, value, id, start, args.len(), 0)
+            if {
+                code.types[result].kind == .Aggregate -> {
+                    ^_: shared3.emit2(^w, shared3.Op2.CopyBytes, -1, cell, value, code.types[result].size, 0)
+                }
+                else -> { ^_: shared3.emit2(^w, shared3.Op2.Store, -1, cell, 0, value, 0) }
+            }
+        }
+    }
+    ^_: shared3.emit2(^w, shared3.Op2.Return, -1, -1, -1, -1, 0)
+    w
+}
+
+// Each runtime call of `code` to a symbol neither the runtime image
+// defines nor the batch does calls a stub of its own instead, which asks
+// the compiler (HOST_MISSING): such a call is unsupported where it runs, as
+// it was before the batch ran, and the rest of the batch binds. The image is
+// asked once for each name the batch calls (x64_runtime_image_defines), as
+// its bind looks the name up.
+missing: fn(code: ^shared3.Module, session: shared.Session) {
+    // Whether each name of `code` is a function's symbol or name.
+    ^own: [Bool]{}
+    loop _ in 0..<names_mod.name_count(code.names) { own.push(false) }
+    loop id in 0..<code.functions.len() {
+        own[Int{code.functions[id].symbol.id}] = true
+        own[Int{code.functions[id].name.id}] = true
+    }
+    ^calls: [Int]{}
+    // The names asked of the image, and each one's place among them.
+    ^asked: [Int]{}
+    ^asked_at: [Int:Int]{}
+    loop id in 0..<code.functions.len() {
+        loop at in 0..<code.functions[id].op.len() {
+            if code.functions[id].op[at] != .CallRuntime { skip }
+            name: code.functions[id].a[at]
+            if name >= 0 && name < own.len() && own[name] { skip }
+            if asked_at.get(name) == None {
+                asked_at[name] = asked.len()
+                asked.push(name)
+            }
+            calls.push(id)
+            calls.push(at)
+        }
+    }
+    if calls.len() == 0 {
+        return
+    }
+    asked_names: [loop name_row in asked { code.names.texts[name_row].copy() }]
+    answer: session_ask(session, Ask{kind: .Defines, names: asked_names}) ?? return
+    defined: answer.defined
+    ^sites: [Int]{}
+    loop index in 0..<(calls.len() /% 2) {
+        place: asked_at.get(code.functions[calls[2 * index]].a[calls[2 * index + 1]]) ?? -1
+        if place >= 0 && place < defined.len() && defined[place] { skip }
+        sites.push(calls[2 * index])
+        sites.push(calls[2 * index + 1])
+    }
+    ^index: 0
+    loop index < sites.len() {
+        id: sites[index]
+        at: sites[index + 1]
+        index += 2
+        symbol: shared3.name_at(code, code.functions[id].a[at])
+        start: code.functions[id].b[at]
+        rows: [loop arg in start..<(start + code.functions[id].c[at]) { code.functions[id].slot_type[code.functions[id].args[arg]] }]
+        dst: code.functions[id].dst[at]
+        result: if dst >= 0 { code.functions[id].slot_type[dst] } else { -1 }
+        stub: missing_stub(^code, "{PREFIX}missing_{index /% 2}", symbol, rows, result)
+        target: add(^code, stub)
+        code.functions[id].op[at] = shared3.Op2.Call
+        code.functions[id].a[at] = target
+    }
+}
+
+missing_stub: fn(code: ^shared3.Module, name: String, symbol: String, params: [Int], result: Int) -> shared3.Function {
+    ^f: shared3.function_new(^code, name, name, name, "", 0)
+    loop (index, row) in params {
+        ^_: shared3.slot2(^f, row, shared3.SlotKind.Param, shared3.intern_name(^code, "a{index}"), 0)
+    }
+    f.result = result
+    pointer: shared3.pointer_row2(^code)
+    word: shared3.word_row2(^code)
+    area: shared3.slot2(^f, pointer, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^f, shared3.Op2.StackAddress, area, 8, 8, -1, 0)
+    text: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^f, shared3.Op2.ConstText, text, shared3.intern_text(^code, symbol), -1, -1, 0)
+    ^_: shared3.emit2(^f, shared3.Op2.Store, -1, area, 0, text, 0)
+    kind: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, kind, comptime_wire.X64_COMPTIME_HOST_MISSING, -1, -1, 0)
+    count: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, count, 1, -1, -1, 0)
+    answer: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
+    host_args: shared3.args2(^f, [Int]{kind, area, count})
+    ^_: shared3.emit2(^f, shared3.Op2.CallRuntime, answer, shared3.intern_name(^code, "jet_comptime_host"), host_args, 3, 0)
+    ^_: shared3.emit2(^f, shared3.Op2.Unreachable, -1, -1, -1, -1, 0)
+    f
+}
+
+// ---------------------------------------------------------------------------
+// Running.
+
+// Runs item `item` of `program` on `args` (a fn-build or fn-dev entry's
+// context; none for a constant).
+run2: fn(program: ^Program, item: Int, args: [foundation.TComptimeValue], config: ^shared.Config, span: foundation.Span) -> shared.IRResult {
+    ^s: shared.IRState{
+        child: session_host.X64ComptimeChild{},
+        pages: [[U8]]{},
+        page_rows: [Int:Int]{},
+        step_limit: config.fuel,
+        stdout: "",
+        stderr: "",
+        max_depth: config.max_call_depth,
+        max_collection_len: config.max_collection_len,
+        runtime_execution: program.runtime_execution,
+        eval_entry: config.eval_entry,
+        impure: config.impure,
+        host_held: config.host_held,
+        effect_call: config.effect_call.copy(),
+        span: span,
+        failure: None,
+        internal_problem: None,
+        exit_code: None,
+    }
+    if program.failure != "" {
+        if {
+            program.missing -> {
+                shared.ir_unsupported(^s, "compile-time code without the runtime image (jet_runtime.image)")
+            }
+            else -> {
+                shared.ir_problem(^s, "compile-time code doesn't run natively: {program.failure}")
+            }
+        }
+        return ir_result(s, None)
+    }
+    if item < 0 || item >= program.entries.len() || program.entries[item] == 0 {
+        shared.ir_problem(^s, "item {item} has no native entry")
+        return ir_result(s, None)
+    }
+    session: config.native.copy() ?? {
+        shared.ir_unsupported(^s, "compile-time code without the runtime image (jet_runtime.image)")
+        return ir_result(s, None)
+    }
+    ^lent: lend(session, program.runtime_execution) ?? {
+        shared.ir_unsupported(^s, "compile-time code without the runtime image (jet_runtime.image)")
+        return ir_result(s, None)
+    }
+    if !ready(^s, ^lent, session, ^program) {
+        give_back(session, program.runtime_execution, lent)
+        return ir_result(s, None)
+    }
+    // The child's process runs the call from the state, and goes back to
+    // `lent` after it.
+    s.child = lent.child.move()
+    lent.child = session_host.X64ComptimeChild{}
+    value: run_call(^s, ^program, item, args, ^config)
+    lent.child = s.child.move()
+    s.child = session_host.X64ComptimeChild{}
+    give_back(session, program.runtime_execution, lent)
+    stop_frames: if s.stop_addresses.len() > 0 && s.failure != None { resolve_stop_frames(s.stop_addresses, program.functions, program.function_names, program.function_files, program.function_lines) } else { [shared.StopFrame]{} }
+    // Standard error no runtime stop read back is the evaluated code's own
+    // output, an effect a comptime evaluation refuses.
+    if !s.runtime_execution && s.stderr != "" && !ir_failed(s) {
+        shared.ir_effect_refused(^s, "standard error", false)
+    }
+    ^out: ir_result(s, value)
+    if stop_frames.len() > 0 {
+        prev: out.error.move()
+        out.error = if prev == .Val(error) { Val(shared.Error{kind: error.kind.copy(), diagnostic: error.diagnostic.move(), stop_frames: stop_frames.move()}) } else { None }
+    }
+    out
+}
+
+// Readies the child `c` lent to jet_eval_native_run: (re)loads it with the
+// batch when it is not the child the batch was loaded into. False, with the
+// problem in `s`, when it can't be.
+ready: fn(s: ^shared.IRState, c: ^Child, session: shared.Session, program: ^Program) -> Bool {
+    if c.child.pid > 0 && c.generation == program.generation {
+        return true
+    }
+    if !start2(^c, session, program.runtime_execution) {
+        shared.ir_problem(^s, c.failure)
+        return false
+    }
+    loaded: session_host.x64_comptime_load(^c.child, program.code)
+    if loaded != "" {
+        session_host.x64_comptime_reap(^c.child, true)
+        shared.ir_problem(^s, loaded)
+        return false
+    }
+    loaded2(session, c.child.pid, program.listing)
+    watch(program, c.child.pid)
+    program.generation = c.generation
+    true
+}
+
+// The call of jet_eval_native_run, on the child process the state `s` holds;
+// `config`'s hosts answer its host routes.
+run_call: fn(s: ^shared.IRState, program: ^Program, item: Int, args: [foundation.TComptimeValue], config: ^shared.Config) -> foundation.TComptimeValue? {
+    // The console of `jet debug --build` names the call's limit and what
+    // runs at a stop inside it; the call itself is the same.
+    if program.facts.len() > 0 {
+        build_debug.tell(build_debug.Event{kind: .Calling, pid: s.child.pid, steps: program.steps, limit: if s.step_limit < 0 { 9223372036854775807 } else { s.step_limit }, what: what2(program)})
+    }
+    value: call2(^s, ^program.types, program.layouts, program.params[item], program.sizes[item], program.entries[item], program.results[item], args, ^config)
+    if s.overflow_at >= 0 { overflow_name(^s, program) }
+    session_host.x64_comptime_settle(^s.child)
+    s.stdout = "{s.stdout}{String.from_bytes_lossy(s.child.stdout)}"
+    s.stderr = "{s.stderr}{String.from_bytes_lossy(s.child.stderr)}"
+    s.child.stdout = [U8]{}
+    s.child.stderr = [U8]{}
+    value
+}
+
+// Calls the item whose wrapper is at `entry`, of parameter rows `rows`,
+// result row `row` and result size `size`, on `args`; `types` and `layouts`
+// are its batch's (JetEvalNativeProgram), and `config`'s hosts answer its
+// host routes.
+call2: fn(s: ^shared.IRState, types: ^shared3.Module, layouts: shared3.Program, rows: [Int], size: Int, entry: Int, row: Int, args: [foundation.TComptimeValue], config: ^shared.Config) -> foundation.TComptimeValue? {
+    if args.len() > 0 && args.len() != rows.len() {
+        shared.ir_problem(^s, "the entry takes {rows.len()} parameters, given {args.len()}")
+        return None
+    }
+    if rows.len() > MAX_PARAMS {
+        shared.ir_problem(^s, "the entry takes {rows.len()} parameters; a native call passes at most {MAX_PARAMS}")
+        return None
+    }
+    words: shared.ir_host_arguments(^s, ^types, layouts, rows, args) ?? return None
+    cell: shared.alloc(^s, size, 8) ?? return None
+    ^operands: [Int]{entry, cell}
+    operands.extend(words)
+    // The entry's System V words are padded to five arguments, so the step
+    // limit is the frame's last operand (JetRuntime ComptimeServe.jet
+    // comptime_serve_steps).
+    loop operands.len() < 6 { operands.push(0) }
+    operands.push(if s.step_limit < 0 { 9223372036854775807 } else { s.step_limit })
+    // A stop above an admitted block left the child admitting: each call
+    // starts as its item admits.
+    if !shared.admit(^s) || !command(^s, comptime_wire.X64_COMPTIME_CALL, operands, [U8]{}) {
+        shared.ended(^s)
+        return None
+    }
+    if !serve(^s, ^types, layouts, ^config) { return None }
+    if row < 0 { return Val(foundation.TComptimeValue.Unit) }
+    ty: types.types[row]
+    if ty.kind == .Unit { return Val(foundation.TComptimeValue.Unit) }
+    ^word: cell
+    if ty.kind != .Aggregate {
+        width: shared.ir_width(ty)
+        word = ir_load(^s, ty, cell, width) ?? return None
+    }
+    value: shared.ir_data(^types, layouts, ^s, word, row) ?? return None
+    if ir_failed(s) { return None }
+    Val(value)
+}
+
+// Answers the child until the call's DONE: true then, false once the call
+// failed (its failure recorded). Host routes read and write host values by
+// the batch's `types` and `layouts`, and `config`'s hosts answer them.
+serve: fn(s: ^shared.IRState, types: ^shared3.Module, layouts: shared3.Program, config: ^shared.Config) -> Bool {
+    loop {
+        reply: session_host.x64_comptime_receive(^s.child) ?? {
+            shared.ended(^s)
+            return false
+        }
+        forget(^s)
+        kind: comptime_wire.x64_comptime_word(reply, 0)
+        if kind == comptime_wire.X64_COMPTIME_DONE { return true }
+        if kind == comptime_wire.X64_COMPTIME_HOST {
+            answer: host2(^s, ^types, layouts, comptime_wire.x64_comptime_word(reply, 8), comptime_wire.x64_comptime_word(reply, 16), comptime_wire.x64_comptime_word(reply, 24), comptime_wire.x64_comptime_word(reply, 32), ^config)
+            if answer == .Val(word) && !ir_failed(s) {
+                if command(^s, comptime_wire.X64_COMPTIME_RETURN, [Int]{word}, [U8]{}) { skip }
+                shared.ended(^s)
+                return false
+            }
+            // The code can't go on without its answer: the child ends with it.
+            session_host.x64_comptime_reap(^s.child, true)
+            if !ir_failed(s) {
+                shared.ir_problem(^s, "a host route of compile-time code has no answer")
+            }
+            return false
+        }
+        if kind == comptime_wire.X64_COMPTIME_STOP {
+            addrs_ptr: comptime_wire.x64_comptime_word(reply, 48)
+            addrs_count: comptime_wire.x64_comptime_word(reply, 56)
+            if addrs_ptr != 0 && addrs_count > 0 && addrs_count <= 64 {
+                if shared.ir_bytes(^s, addrs_ptr, addrs_count * 8) == .Val(raw) {
+                    loop i in 0..<addrs_count {
+                        s.stop_addresses.push(comptime_wire.x64_comptime_word(raw, i * 8))
+                    }
+                }
+            }
+            stop2(^s, comptime_wire.x64_comptime_word(reply, 8), comptime_wire.x64_comptime_word(reply, 16), comptime_wire.x64_comptime_word(reply, 24), comptime_wire.x64_comptime_word(reply, 32), comptime_wire.x64_comptime_word(reply, 40))
+            if !ir_failed(s) {
+                shared.ir_problem(^s, "a runtime stop of compile-time code has no report")
+            }
+            return false
+        }
+        if kind == comptime_wire.X64_COMPTIME_REFUSED {
+            session_host.x64_comptime_reap(^s.child, false)
+            refused(^s, comptime_wire.x64_comptime_word(reply, 8), comptime_wire.x64_comptime_word(reply, 16))
+            return false
+        }
+        session_host.x64_comptime_reap(^s.child, true)
+        shared.ir_problem(^s, "the comptime child sent frame {kind}")
+        return false
+    }
+}
+
+// The name of `signal` when it is one that something outside a process
+// sends to end it: the terminal closing (SIGHUP), an interrupt (SIGINT), a
+// kill (SIGKILL, also the kernel's when memory runs out) or a request to
+// stop (SIGTERM). A signal a process raises on itself, as a fault's SIGSEGV
+// or an abort's SIGABRT, is none of these and stays a defect. The compiler
+// ends its child only with SIGKILL, and then records why first (a failed
+// wait, a host route without an answer), so an unexplained one came
+// from outside.
+outside_signal: fn(signal: Int) -> String? {
+    if signal == {
+        1 -> Val("SIGHUP")
+        2 -> Val("SIGINT")
+        9 -> Val("SIGKILL")
+        15 -> Val("SIGTERM")
+        else -> None
+    }
+}
+
+// The child's E3012 stop (JetRuntime FaultReport report.S) names the
+// overflowing function by its address alone when the child's location table
+// doesn't hold it, as for all batch code.
+UNNAMED_AT: "`??` at 0x"
+
+// A stack overflow in compile-time code: one E3012 at the comptime site,
+// without the address the child names its function by; the call's end
+// names it from the batch (jet_eval_native_overflow_name). False when
+// `report` is no E3012 stop.
+overflow: fn(s: ^shared.IRState, report: String) -> Bool {
+    lines: report.split("\n").to_list()
+    if lines.len() == 0 { return false }
+    stop: render.diagnostic_stop_parse(lines[0]) ?? return false
+    if stop.code != "E3012" { return false }
+    unnamed: textparse.find(stop.what, UNNAMED_AT)
+    if unnamed == .Val(at) {
+        digits: stop.what.bytes()
+        ^address: 0
+        loop index in at + UNNAMED_AT.bytes().len()..<digits.len() {
+            digit: Int{digits[index]}
+            if {
+                digit >= 48 && digit <= 57 -> address = address * 16 + digit - 48
+                digit >= 97 && digit <= 102 -> { address = address * 16 + digit - 87 }
+                else -> { break }
+            }
+        }
+        s.overflow_at = address
+    }
+    if s.failure == None {
+        s.failure = Val(overflow_error(s.span, if unnamed != None { "Stack overflow" } else { stop.what }))
+    }
+    true
+}
+
+// The E3012 of compile-time code at `span`, its first line `what`.
+overflow_error: fn(span: foundation.Span, what: String) -> shared.Error {
+    why: "compile-time code kept calling deeper without returning until it ran out of stack, so the `#run` value has no result"
+    fix: "end the recursion or make each call progress toward a base case, or compute the value at run time"
+    shared.Error{kind: shared.ErrorKind.Source, diagnostic: diagnostics.diagnostic_from_registry("E3012", Val(span), what, why, fix)}
+}
+
+// A call's unnamed stack overflow (JetEvalIRState.overflow_at) names the
+// batch function whose code holds its address.
+overflow_name: fn(s: ^shared.IRState, program: Program) {
+    id: session_host.x64_comptime_function_at(program.functions, s.overflow_at) ?? return
+    if id >= program.function_names.len() || program.function_names[id] == "" {
+        return
+    }
+    s.failure = Val(overflow_error(s.span, "Stack overflow in `{program.function_names[id]}`"))
+}
+
+// Map each raw return address in `addresses` (innermost first) against the
+// bound batch's function ranges and X64LineRow tables, skipping runtime and
+// synthetic `__jet_` / `__comptime_item` frames (ir_comptime_item_shell).
+resolve_stop_frames: fn(addresses: [Int], functions: [session_host.X64ComptimeFunction], names: [String], files: [String], line_rows: [[emission.X64LineRow]]) -> [shared.StopFrame] {
+    ^frames: [shared.StopFrame]{}
+    loop address in addresses {
+        if address <= 0 { skip }
+        pc: address - 1
+        ^matched: -1
+        loop (index, entry) in functions {
+            if pc >= entry.start && pc < entry.end {
+                matched = index
+                break
+            }
+        }
+        if matched < 0 { skip }
+        entry: functions[matched]
+        id: entry.name
+        if id < 0 || id >= names.len() || id >= files.len() { skip }
+        name: names[id]
+        file: files[id]
+        if name == "" || name.starts_with("__jet_") || name == "__comptime_item" || name.contains(".__comptime_item.") || file == "" || file.starts_with("<corelib>/") { skip }
+        offset: pc - entry.start
+        pos: if id < line_rows.len() { line_lookup(line_rows[id], offset) } else { {line: 0, column: 0} }
+        if pos.line <= 0 { skip }
+        frames.push(shared.StopFrame{function: name.copy(), file: file.copy(), line: pos.line, column: pos.column})
+    }
+    frames
+}
+
+// Look up the source line and 1-based column for code offset `offset` within a
+// function's sorted X64LineRow table (matching Fault.jet trace_line).
+line_lookup: fn(rows: [emission.X64LineRow], offset: Int) -> {line: Int, column: Int} {
+    ^best_line: 0
+    ^best_col: 0
+    loop row in rows {
+        if row.at > offset { break }
+        best_line = row.line
+        best_col = row.column
+    }
+    {line: best_line, column: best_col}
+}
+
+#Test("Comptime stop frame resolution maps innermost-first addresses to functions, lines and columns") {
+    functions: [session_host.X64ComptimeFunction]{
+        session_host.X64ComptimeFunction{start: 0x1000, end: 0x1040, name: 0},
+        session_host.X64ComptimeFunction{start: 0x1040, end: 0x1080, name: 1},
+        session_host.X64ComptimeFunction{start: 0x1080, end: 0x10c0, name: 2},
+        session_host.X64ComptimeFunction{start: 0x10c0, end: 0x1100, name: 3},
+    }
+    names: [String]{"leaf", "mid", "top", "__jet_comptime_item_0"}
+    files: [String]{"trail.jet", "trail.jet", "trail.jet", ""}
+    rows: [[emission.X64LineRow]]{
+        [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 1, column: 1}, emission.X64LineRow{at: 16, line: 2, column: 5, call: true}},
+        [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 4, column: 1}, emission.X64LineRow{at: 12, line: 5, column: 27, call: true}},
+        [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 6, column: 1}, emission.X64LineRow{at: 8, line: 6, column: 27, call: true}},
+        [emission.X64LineRow]{},
+    }
+    resolved: resolve_stop_frames([Int]{0x1018, 0x1050, 0x1090, 0x10d0}, functions, names, files, rows)
+    assert_eq(resolved.len(), 3)
+    assert_eq(resolved[0].function, "leaf")
+    assert_eq(resolved[0].line, 2)
+    assert_eq(resolved[0].column, 5)
+    assert_eq(resolved[1].function, "mid")
+    assert_eq(resolved[1].line, 5)
+    assert_eq(resolved[2].function, "top")
+    assert_eq(resolved[2].line, 6)
+}
+
+// A runtime stop (JetRuntime Trap.jet) of kind `kind` and its words; the
+// child keeps serving above the stopped frames.
+stop2: fn(s: ^shared.IRState, kind: Int, a: Int, b: Int, c: Int, d: Int) {
+    if kind == comptime_wire.X64_COMPTIME_STOP_STEPS {
+        ^_: ir_out_of_fuel(^s)
+        return
+    }
+    if kind == comptime_wire.X64_COMPTIME_STOP_MESSAGE {
+        message: shared.ir_bytes(^s, a, b) ?? return
+        ir_source_fail(^s, String.from_bytes_lossy(message))
+        return
+    }
+    // A `panic`/`assert`/`require` stop (Trap.jet jet_rt_require_stop), which
+    // a comptime item's unhandled failure raises too (JetIR
+    // ir_failure_stop): an equality stop (kind 1) carries its two
+    // sides, every other its message. In code the build runs it is a
+    // user-authored compile error (S26): a comptime evaluation, and a
+    // `build: fn` or `dev: fn` invocation with the `meta.events` handlers
+    // it registers, which run as a program does. Only `jet eval`'s run
+    // (`eval_entry`) is the program's own stop.
+    if kind == comptime_wire.X64_COMPTIME_STOP_REQUIRE {
+        ^message: ""
+        if {
+            a == 1 -> {
+                right: shared.ir_text(^s, d) ?? return
+                left: shared.ir_text(^s, c) ?? return
+                message = "expected: {right}, got: {left}"
+                if b != 0 {
+                    diff: shared.ir_text(^s, b) ?? return
+                    if diff != "" { message = "{message}\n{diff.trim_end()}" }
+                }
+            }
+            else -> {
+                if b != 0 { message = shared.ir_text(^s, b) ?? return }
+                if a == 0 && c != 0 {
+                    diagram: shared.ir_text(^s, c) ?? return
+                    if diagram != "" { message = "{message}\n{diagram.trim_end()}" }
+                }
+            }
+        }
+        if s.runtime_execution && s.eval_entry {
+            ir_source_fail(^s, message)
+            return
+        }
+        if s.failure == None {
+            s.failure = Val(shared.Error{kind: shared.ErrorKind.Source, diagnostic: diagnostics.diagnostic_from_registry("E3010", Val(s.span), "`{message}`", "compile-time code stopped the build: a `panic`, a failed check or an unhandled failure in code the build runs (a `#run` value, a `build: fn` or a handler it registers) is a compile error", "handle the failure where the compile-time code meets it (`!!` or an `.Ok`/`.Err` match), or fix the value the check rejects")})
+        }
+        return
+    }
+    // A reached `#Todo` (Trap.jet jet_todo_stop): the E3011 stop at its file
+    // and line, naming the type it stands for. A comptime value it reaches
+    // has no value to fold, so it stops the build.
+    if kind == comptime_wire.X64_COMPTIME_STOP_TODO {
+        file: shared.ir_text(^s, a) ?? return
+        expected: shared.ir_text(^s, c) ?? return
+        what: "`#Todo at {file}:{b} — expected {expected}`"
+        why: if s.runtime_execution { "this code is deliberately incomplete and reached a running program." } else { "compile-time code reached a `#Todo`, so the `#run` value has no result: the code it stands for is deliberately incomplete." }
+        fix: if s.runtime_execution { "implement the missing code before running the program." } else { "implement the missing code, or keep the `#Todo` out of the code a `#run` value runs." }
+        if s.failure == None {
+            s.failure = Val(shared.Error{kind: shared.ErrorKind.Source, diagnostic: diagnostics.diagnostic_from_registry("E3011", Val(s.span), what, why, fix)})
+        }
+        return
+    }
+    shared.ir_problem(^s, "the comptime child stopped with kind {kind} ({a}, {b}, {c}, {d})")
+}
+
+// System call `number` (first argument `first`) the filter refused, or an
+// effect the child's runtime refused itself (a negative `number`,
+// JetRuntime ComptimeServe.jet comptime_serve_refuse). Runtime execution has
+// no host for it (unsupported), except under `jet eval`, whose evaluator
+// mode refuses it as an ambient effect (E3401), and inside a build
+// invocation's `#Impure` Core call, which is a Tier-2 effect (E3411). A
+// comptime evaluation refuses it as the effect it is: ambient time and
+// randomness are E3403, any other effect is observable outside the program,
+// so folding it would bake one build-time result into every run (E3410).
+// The refusal names the item's effectful call (s.effect_call) when sema found
+// one, else the effect's class.
+refused: fn(s: ^shared.IRState, number: Int, first: Int) {
+    class: refused_class(number, first)
+    if s.runtime_execution && !s.eval_entry && s.impure_sites == 0 {
+        shared.ir_unsupported(^s, class)
+        return
+    }
+    // The runtime's process abort (JetRuntime Alloc.jet alloc_abort: SIGABRT=6)
+    // and fault handler (JetRuntime Fault.jet fault_raise: SIGILL=4, SIGBUS=7,
+    // SIGFPE=8, SIGSEGV=11) reset the signal handler: the served code hit a
+    // defect, not a host effect.
+    if number == 13 && (first == 4 || first == 6 || first == 7 || first == 8 || first == 11) {
+        report: String.from_bytes_lossy(s.child.stderr).trim()
+        s.child.stderr = [U8]{}
+        shared.ir_problem(^s, if report == "" { "the comptime child aborted (signal {first})" } else { "the comptime child aborted (signal {first}): {report}" })
+        return
+    }
+    what: s.effect_call.copy() ?? class
+    shared.ir_effect_refused(^s, what, number == 228 || number == 318)
+}
+
+refused_class: fn(number: Int, first: Int) -> String {
+    if number == comptime_wire.X64_COMPTIME_REFUSED_ENVIRONMENT { return "reading or changing the environment" }
+    if number == comptime_wire.X64_COMPTIME_REFUSED_PROCESS { return "launching a process" }
+    if number == {
+        1 | 20 -> if first == 1 { "standard output" } else { "system call {number}" }
+        257 | 2 -> "opening a file"
+        0 -> "reading a file"
+        3 -> "closing a file"
+        13 -> "a signal handler"
+        291 -> "an event poller"
+        228 -> "the clock"
+        318 -> "OS randomness"
+        else -> "system call {number}"
+    }
+}
+
+ir_result: fn(s: shared.IRState, value: foundation.TComptimeValue?) -> shared.IRResult {
+    complete: value != None && !ir_failed(s)
+    shared.IRResult{value: if complete { value.copy() } else { None }, complete: complete, error: s.failure.copy(), internal_problem: s.internal_problem.copy(), stdout: s.stdout.copy(), stderr: s.stderr.copy(), debug_trace: s.debug_trace.copy(), exit_code: s.exit_code.copy(), steps: 0}
+}
+
+// ---------------------------------------------------------------------------
+// Host routes.
+
+// HOST(kind, operands, count, result): the route's `count` words at
+// `operands` are its answer row's key, then its operands (JetIR
+// ir_host_route), read and answered by the batch's `types` and `layouts`;
+// the answer is the RETURN word, an aggregate or Float one written to
+// `result`. `config`'s hosts answer the method and input routes.
+host2: fn(s: ^shared.IRState, types: ^shared3.Module, layouts: shared3.Program, kind: Int, operands: Int, count: Int, result: Int, config: ^shared.Config) -> Int? {
+    if count < 1 || count > 4096 { return shared.ir_primitive_shape(^s, "jet_comptime_host") }
+    bytes: shared.ir_bytes(^s, operands, 8 * count) ?? return None
+    ^words: [Int]{}
+    loop index in 0..<count { words.push(comptime_wire.x64_comptime_word(bytes, 8 * index)) }
+    if kind == comptime_wire.X64_COMPTIME_HOST_MISSING {
+        symbol: shared.ir_text(^s, words[0]) ?? return None
+        shared.ir_unsupported(^s, "IR runtime route `{symbol}`")
+        return None
+    }
+    row: shared.ir_host_row(types, ^s, words[0]) ?? return None
+    ^args: [Int]{}
+    loop index in 1..<count { args.push(words[index]) }
+    answer: if kind == {
+        comptime_wire.X64_COMPTIME_HOST_METHOD -> shared.ir_host_method_route(^s, ^types, layouts, args, row, result, ^config)
+        comptime_wire.X64_COMPTIME_HOST_FIELD -> shared.ir_host_field_route(^s, ^types, layouts, args, row, result)
+        comptime_wire.X64_COMPTIME_HOST_INPUT -> ir_comptime_input_route(^s, types, layouts, args, row, ^config, result)
+        comptime_wire.X64_COMPTIME_HOST_CONSTANT -> shared.ir_host_constant_route(^s, ^types, layouts, args, row, result)
+        comptime_wire.X64_COMPTIME_HOST_LITERAL -> shared.ir_host_literal_route(^s, ^types, layouts, args, row, result)
+        comptime_wire.X64_COMPTIME_HOST_TRACE -> ir_debug_trace_route(^s, args)
+        else -> shared.ir_primitive_shape(^s, "jet_comptime_host")
+    } ?? return None
+    ty: types.types[row]
+    if ty.kind == .Float || ty.kind == .Float32 {
+        if result == 0 {
+            shared.ir_problem(^s, "a Float host answer has no result cell")
+            return None
+        }
+        if !shared.ir_write(^s, result, shared.ir_width(ty), answer) { return None }
+        return Val(result)
+    }
+    if ty.kind == .Aggregate && result != 0 && answer != result {
+        moved: shared.ir_bytes(^s, answer, ty.size) ?? return None
+        if !shared.put(^s, result, moved) { return None }
+        return Val(result)
+    }
+    Val(answer)
+}
+
+// `debug(value)` in compile-time code (JetIR THostCall.DebugTrace): its one
+// operand is the trace line's String, which the compiler prints while
+// compiling (JetEvalIRResult.debug_trace), so it is no output of the
+// evaluated code's own.
+ir_debug_trace_route: fn(s: ^shared.IRState, args: [Int]) -> Int? {
+    if args.len() != 1 { return shared.ir_primitive_shape(^s, "jet_comptime_debug_trace") }
+    line: shared.ir_text(^s, args[0]) ?? return None
+    s.debug_trace = "{s.debug_trace}{line}\n"
+    Val(0)
+}
+
+// jet_comptime_input(builtin, path): the value the compiler's comptime input
+// host reads and records for the path's String, a checked literal or the
+// value the comptime code computed, as the IR value of type row `dst_row`.
+// `net.fetch(url, sha256:)` takes the route as ("fetch", url, sha256): the
+// host fetches the URL and checks its content against the pin. A `build: fn`
+// runs as runtime code with the build file's input host installed, so it
+// reads through the same host. A running program has no input host: there
+// the route is E0956, as check-time refuses a runtime path to the input.
+ir_comptime_input_route: fn(s: ^shared.IRState, types: shared3.Module, layouts: shared3.Program, args: [Int], dst_row: Int, config: ^shared.Config, result: Int{0}) -> Int? {
+    if args.len() != 2 && args.len() != 3 {
+        return shared.ir_primitive_shape(^s, "jet_comptime_input")
+    }
+    builtin: shared.ir_text(^s, args[0]) ?? return None
+    path: shared.ir_text(^s, args[1]) ?? return None
+    ^pin: String?{None}
+    if args.len() == 3 { pin = Val(shared.ir_text(^s, args[2]) ?? return None) }
+    value: if config.comptime_input_adapter.in_place() == {
+        .Val(adapter) -> if ir_comptime_input_read(^adapter, builtin, path, pin, s.span) == {
+            .Ok(read) -> read
+            .Err(error) -> {
+                if s.failure == None {
+                    s.failure = Val(shared.Error{kind: shared.ErrorKind.Source, diagnostic: error.diagnostic.copy()})
+                }
+                return None
+            }
+        }
+        .None -> {
+            if s.failure == None {
+                s.failure = Val(ir_comptime_input_without_host(s.runtime_execution, s.span, builtin, path))
+            }
+            return None
+        }
+    }
+    ir_store_data(^s, types, layouts, value, dst_row, result)
+}
+
+// The report for a comptime input read where no input host is installed:
+// E0956 in a running program (check-time refuses that path, so this is the
+// net under a program that skipped it), E3401 in a compile that has no host.
+ir_comptime_input_without_host: fn(runtime_execution: Bool, span: foundation.Span, builtin: String, path: String) -> shared.Error {
+    shown: if builtin == "fetch" { "net.fetch" } else { builtin.copy() }
+    if runtime_execution {
+        return shared.diagnostic2(shared.ErrorKind.Source, span, "a running program can't call `{shown}`", "`{shown}` reads a compile-time input, which only comptime code and `build: fn` read", "call `{shown}` in a `#run` item and use its value in the program")
+    }
+    shared.diagnostic2(shared.ErrorKind.Effect, span, "`{shown}` can't read files here", "this compile has no comptime input host, so it can't read `{path}`", "build the program with `jet build` or `jet run`, which read comptime inputs")
+}
+
+// The comptime input host's answer for one route: the pinned fetch of the
+// URL `path` when `pin` is present, otherwise the read `builtin` names.
+ir_comptime_input_read: fn(adapter: ^shared.ComptimeInputAdapter, builtin: String, path: String, pin: String?, span: foundation.Span) -[FS.Read, Net, Time, Rand, Env.Read, State.Replace]> foundation.TComptimeValue shared.ComptimeInputError! {
+    if pin == .Val(sha256) { return adapter.comptime_fetch(path, sha256, span)! }
+    adapter.comptime_input(builtin, path, span)!
+}
+
+// The IR word of compile-time data of type row `row` of `types` (laid out
+// by `layouts`), for the shapes a comptime input produces: a String, the
+// bytes of a [U8], a [String]. Texts and buffers are the runtime's own, so
+// the program owns and drops them as any other.
+ir_store_data: fn(s: ^shared.IRState, types: shared3.Module, layouts: shared3.Program, value: foundation.TComptimeValue, row: Int, target: Int{0}) -> Int? {
+    if value == {
+        .String(text) -> return shared.ir_store_text_value(^s, text, target)
+        .Bytes(bytes) -> {
+            ^data: 0
+            if bytes.len() > 0 {
+                data = shared.alloc(^s, bytes.len(), 8) ?? return None
+                if !shared.put(^s, data, bytes) { return None }
+            }
+            return ir_list_header(^s, data, bytes.len(), target)
+        }
+        .List(values) -> {
+            ^words: [U8]{}
+            loop item in values {
+                if {
+                    item == .String(text) -> {
+                        encoded: ir_text_value_bytes(^s, text) ?? return None
+                        loop byte in encoded { words.push(byte) }
+                    }
+                    else -> {
+                        shared.ir_unsupported(^s, "a comptime input list of {item}")
+                        return None
+                    }
+                }
+            }
+            ^data: 0
+            if values.len() > 0 {
+                data = shared.alloc(^s, words.len(), 8) ?? return None
+                if !shared.put(^s, data, words) { return None }
+            }
+            return ir_list_header(^s, data, values.len(), target)
+        }
+        .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .BigInt(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Function(_) -> {}
+    }
+    shared.ir_unsupported(^s, "writing comptime data {value} as an IR value of {shared3.row_ty2(types, layouts, row)}")
+    None
+}
+
+// A List header {len, cap, data} in `target` (or fresh storage when 0).
+ir_list_header: fn(s: ^shared.IRState, data: Int, length: Int, target: Int{0}) -> Int? {
+    header: if target != 0 { target } else { shared.alloc(^s, 24, 8) ?? return None }
+    ^words: [U8]{}
+    comptime_wire.x64_comptime_put_word(^words, length)
+    comptime_wire.x64_comptime_put_word(^words, length)
+    comptime_wire.x64_comptime_put_word(^words, data)
+    if !shared.put(^s, header, words) { return None }
+    Val(header)
+}
+
+// The 24 bytes of the String value (JetRuntime Text.jet, layout A) of
+// `text`, in the form the runtime's own copy takes (rt_text_copy_into): its
+// bytes inline when at most 23; up to 40 a compact text, a 40-byte block of
+// the child's heap holding the bytes (data, length, then the owned tag 0x80
+// with the compact bit 48 over the block's payload); longer, owning a
+// runtime String of them (data, length, then the owned tag 0x80 over the
+// String's header).
+ir_text_value_bytes: fn(s: ^shared.IRState, text: String) -> [U8]? {
+    bytes: text.bytes()
+    ^value: [U8]{}
+    if bytes.len() <= 23 {
+        loop byte in bytes { value.push(byte) }
+        loop value.len() < 23 { value.push(U8{0}) }
+        value.push(U8{192 + bytes.len()})
+        return Val(value)
+    }
+    if bytes.len() <= 40 {
+        // jet_rt_alloc(40, 8) is jet_rt_alloc_8(40) (Text.jet
+        // rt_text_compact): one block, which the value owns.
+        payload: shared.alloc(^s, 40, 8) ?? return None
+        if !shared.put(^s, payload, bytes) { return None }
+        comptime_wire.x64_comptime_put_word(^value, payload)
+        comptime_wire.x64_comptime_put_word(^value, bytes.len())
+        comptime_wire.x64_comptime_put_word(^value, payload)
+        value[22] = U8{1}
+        value[23] = U8{128}
+        return Val(value)
+    }
+    header: ir_store_text(^s, text) ?? return None
+    data: shared.ir_read_word(^s, header) ?? return None
+    comptime_wire.x64_comptime_put_word(^value, data)
+    comptime_wire.x64_comptime_put_word(^value, bytes.len())
+    comptime_wire.x64_comptime_put_word(^value, header)
+    value[23] = U8{128}
+    Val(value)
+}
+
+// A runtime String of `text`'s bytes.
+ir_store_text: fn(s: ^shared.IRState, text: String) -> Int? {
+    bytes: text.bytes()
+    if s.child.shm_ready && bytes.len() <= comptime_wire.X64_COMPTIME_SHM_SIZE - 8 {
+        forget(^s)
+        if session_host.x64_comptime_shm_text(^s.child, bytes) == .Val(word) { return Val(word) }
+        lost(^s, "SHM_TEXT")
+        return None
+    }
+    ask2(^s, comptime_wire.X64_COMPTIME_TEXT, [Int]{bytes.len()}, bytes)
+}
+
+// Sends a command; the pages read before it may change, so they go.
+command: fn(s: ^shared.IRState, kind: Int, operands: [Int], payload: [U8]) -> Bool {
+    forget(^s)
+    session_host.x64_comptime_send(^s.child, comptime_wire.x64_comptime_frame(kind, operands), payload)
+}
+
+forget: fn(s: ^shared.IRState) {
+    if s.pages.len() == 0 {
+        return
+    }
+    s.pages = [[U8]]{}
+    s.page_rows = [Int:Int]{}
+    s.last_page = -1
+    s.last_page_row = -1
+}
+
+// Command `kind`'s DONE word.
+ask2: fn(s: ^shared.IRState, kind: Int, operands: [Int], payload: [U8]) -> Int? {
+    if !command(^s, kind, operands, payload) {
+        lost(^s, "command {kind}")
+        return None
+    }
+    reply: session_host.x64_comptime_receive(^s.child) ?? {
+        lost(^s, "command {kind}")
+        return None
+    }
+    if comptime_wire.x64_comptime_word(reply, 0) != comptime_wire.X64_COMPTIME_DONE {
+        session_host.x64_comptime_reap(^s.child, true)
+        shared.ir_problem(^s, "the comptime child answered command {kind} with frame {comptime_wire.x64_comptime_word(reply, 0)}")
+        return None
+    }
+    Val(comptime_wire.x64_comptime_word(reply, 8))
+}
+
+// The child ended while the compiler worked on its memory.
+lost: fn(s: ^shared.IRState, during: String) {
+    report: String.from_bytes_lossy(s.child.stderr).trim()
+    detail: if report == "" { "" } else { ": {report}" }
+    status: s.child.status
+    shared.ir_problem(^s, "the comptime child ended during {during} (status {status}){detail}")
+}
+
+// Whether `count` bytes from `pointer` may be child memory.
+address2: fn(s: ^shared.IRState, pointer: Int, count: Int) -> Bool {
+    if pointer > 0 && count <= READ_MAX && pointer + count <= USER_END {
+        return true
+    }
+    shared.ir_problem(^s, if pointer == 0 { "the compiler read the child's memory through a null pointer" } else { "the compiler read the child's memory through a word that is not an address" })
+    false
+}
+
+// The row of the page at `page` in the read pages, read now if it isn't.
+page2: fn(s: ^shared.IRState, page: Int) -> Int? {
+    if s.last_page == page { return Val(s.last_page_row) }
+    found: s.page_rows.get(page) ?? -1
+    if found >= 0 {
+        s.last_page = page
+        s.last_page_row = found
+        return Val(found)
+    }
+    bytes: session_host.x64_comptime_read_memory(^s.child, page, PAGE) ?? {
+        unreadable(^s, page)
+        return None
+    }
+    row: s.pages.len()
+    s.pages.push(bytes)
+    s.page_rows[page] = row
+    s.last_page = page
+    s.last_page_row = row
+    Val(row)
+}
+
+// A READ the child died on: the page is not its memory.
+unreadable: fn(s: ^shared.IRState, page: Int) {
+    shared.ir_problem(^s, "the compiler read the child's memory through a word that is not an address (page {page})")
+}
+
+// The little-endian value of `bytes[at..<at + width]`, accumulated from the
+// top byte down; a signed top byte starts it negative, so a signed word stays
+// in the 64-bit range throughout.
+ir_bytes_value: fn(bytes: [U8], at: Int, width: Int, signed: Bool) -> Int {
+    if width == 8 {
+        ^top: Int{bytes[at + 7]}
+        if signed && top >= 128 { top -= 256 }
+        hi: (top << 24) + (Int{bytes[at + 6]} << 16) + (Int{bytes[at + 5]} << 8) + Int{bytes[at + 4]}
+        lo: (Int{bytes[at + 3]} << 24) + (Int{bytes[at + 2]} << 16) + (Int{bytes[at + 1]} << 8) + Int{bytes[at]}
+        return (hi << 32) + lo
+    }
+    ^value: Int{bytes[at + width - 1]}
+    if signed && value >= 128 { value -= 256 }
+    ^index: width - 2
+    loop index >= 0 {
+        value = value * 256 + Int{bytes[at + index]}
+        index -= 1
+    }
+    value
+}
+
+ir_failed: fn(s: shared.IRState) -> Bool {
+    s.failure != None || s.internal_problem != None || s.exit_code != None
+}
+
+ir_source_fail: fn(s: ^shared.IRState, what: String) {
+    if s.failure == None {
+        s.failure = Val(shared.source_error(s.runtime_execution, s.span, what))
+    }
+}
+
+ir_out_of_fuel: fn(s: ^shared.IRState) -> Int? {
+    if s.failure == None {
+        s.failure = Val(shared.diagnostic2(shared.ErrorKind.Fuel, s.span, "compile-time code ran past its step limit of {s.step_limit} steps", "compile-time code runs under a step limit, 10000000 steps unless its binding sets another, so a runaway loop can't stall the build", "split the work so it fits; a binding computed while building raises its own limit above {s.step_limit} with `#StepLimit(n)`"))
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Words.
+
+ir_pow2: fn(bits: Int) -> Int { 1 << bits }
+
+ir_inline: fn(word: Int) -> Bool {
+    word >= IR_INLINE_MIN && word <= IR_INLINE_MAX
+}
+
+// The canonical word of the `width` bytes of `ty` at `pointer`: a signed
+// kind's sign-extended, any other's unsigned.
+ir_load: fn(s: ^shared.IRState, ty: shared3.Type2, pointer: Int, width: Int) -> Int? {
+    signed: ty.kind == .Int || ty.kind == .Float || (ty.kind == .Word && ty.signed)
+    shared.ir_read_as(^s, pointer, width, signed)
+}
+
+shared: module {
+// A compile's native children over its runtime image, which one task owns
+// (jet_eval_native_session_serve): a config carries the session's `asks`,
+// and each ask carries its own answer. `sealed` runs compile-time code
+// (every effect refused), `runtime` fn build, fn dev and `jet eval`
+// (standard output admitted); a load or run is lent the child it needs
+// (jet_eval_native_lend), and another that asks for it waits until it is
+// given back.
+Session: struct {
+    asks: Sender<Ask>,
+}
+
 // One call's state: the child (taken from the session for the call) and
 // the pages of its memory read since its last command.
-JetEvalIRState: struct {
-    child: X64ComptimeChild,
+IRState: struct {
+    child: session_host.X64ComptimeChild,
     pages: [[U8]],
     page_rows: [Int:Int],
     last_page: Int{-1},
     last_page_row: Int{-1},
     struct_row_index: [Int:Int]{[Int:Int]{}},
-    struct_members_cache: [[IRMember]]{[[IRMember]]{}},
+    struct_members_cache: [[shared3.Member]]{[[shared3.Member]]{}},
     struct_name_cache: [String]{[String]{}},
     // config.fuel: the call's step limit, the CALL's last operand, named when
     // the call runs out of it (jet_eval_ir_out_of_fuel); negative for none.
@@ -295,20 +1814,20 @@ JetEvalIRState: struct {
     impure_sites: Int{0},
     // config.effect_call: the call a refused system call is named by.
     effect_call: String?{None},
-    span: Span,
-    failure: JetEvalError?,
-    internal_problem: JetEvalInternalProblem?,
+    span: foundation.Span,
+    failure: Error?,
+    internal_problem: InternalProblem?,
     exit_code: Int?,
     // The compiler values the code of a fn-build or fn-dev invocation holds
     // (a host word is index + 1). The batch's type rows and layouts host
     // values are read and written by, and the configuration's hosts that
     // answer the routes, come with each host route (jet_eval_native_serve).
-    host_values: [TComptimeValue]{[TComptimeValue]{}},
+    host_values: [foundation.TComptimeValue]{[foundation.TComptimeValue]{}},
     // The call's type table (JetIR ir_type_handle): the address of the row
     // the compiler wrote into the child for each distinct Type, a column
     // over the names of the values' keys (JetIR ir_static_literal_key), so
     // one Type is one handle.
-    type_row_keys: NameTable{name_table_sized(16)},
+    type_row_keys: names_mod.NameTable{names_mod.name_table_sized(16)},
     type_rows: [Int]{[Int]{}},
     // The address an E3012 stop of the call names no function at (-1:
     // none), named once the call ends (jet_eval_native_overflow_name).
@@ -318,997 +1837,34 @@ JetEvalIRState: struct {
     stop_addresses: [Int]{[Int]{}},
 }
 
-// Opens a native session over the runtime image `file`, which `reader`
-// reads when a batch first needs it: the session's task
-// (jet_eval_native_session_serve) owns the image and both children, and
-// serves until the last config that holds the session is gone.
-jet_eval_native_session: fn<R: JetEvalNativeImageReader>(file: String, reader: ^^R) -> JetEvalNativeSession {
-    { sender: asks, receiver: served }: channel<JetEvalNativeAsk>()
-    server: #Task jet_eval_native_session_task(file, ^^reader, ^^served)
-    server.detach()
-    JetEvalNativeSession{asks: asks}
-}
-
-// The session's task: the host's own `reader` moves in, and becomes the
-// image's on this task.
-jet_eval_native_session_task: fn<R: JetEvalNativeImageReader>(file: String, reader: ^^R, asks: ^^Receiver<JetEvalNativeAsk>) {
-    jet_eval_native_session_serve(file, ^^reader, ^^asks)
-}
-
-// Answers the session's `asks` in turn. Once every holder of the session is
-// gone, the children at home end.
-jet_eval_native_session_serve: fn(file: String, reader: ^^JetEvalNativeImageReader, asks: ^^Receiver<JetEvalNativeAsk>) {
-    ^image: JetEvalNativeImage{file: file.copy(), reader: reader.move(), read: false, bytes: [[U8]]{}, at: 0, stamp: [Int]{}, gap_at: 0, gap: 0}
-    ^sealed: JetEvalNativeChildHome{child: [JetEvalNativeChild]{jet_eval_native_child_new()}}
-    ^runtime: JetEvalNativeChildHome{child: [JetEvalNativeChild]{jet_eval_native_child_new()}}
-    loop {
-        ask: asks.receive() !! break
-        jet_eval_native_session_answer(^image, ^sealed, ^runtime, ask)
-    }
-    jet_eval_native_home_close(^sealed)
-    jet_eval_native_home_close(^runtime)
-}
-
-// Answers `ask` (moved in) of the session's task, which holds `image` and
-// the children `sealed` and `runtime`.
-jet_eval_native_session_answer: fn(image: ^JetEvalNativeImage, sealed: ^JetEvalNativeChildHome, runtime: ^JetEvalNativeChildHome, ask: ^^JetEvalNativeAsk) {
-    owned: ask.move()
-    if owned.kind == {
-        .Present -> {
-            jet_eval_native_image_read(^image)
-            jet_eval_native_answer(owned.answer, JetEvalNativeAnswer{word: if image.bytes.len() > 0 { 1 } else { 0 }})
-        }
-        .Bind -> jet_eval_native_answer(owned.answer, JetEvalNativeAnswer{bound: jet_eval_native_bind_image(^image, owned.object.move())})
-        .BindBatch -> {
-            batch: owned.batch.move() ?? {
-                jet_eval_native_answer(owned.answer, JetEvalNativeAnswer{})
-                return
-            }
-            jet_eval_native_answer(owned.answer, JetEvalNativeAnswer{bound: jet_eval_native_bind_batch_image(^image, batch, owned.base, owned.debug)})
-        }
-        .Steps -> {
-            jet_eval_native_image_read(^image)
-            jet_eval_native_answer(owned.answer, JetEvalNativeAnswer{word: x64_runtime_image_export(^image.bytes, image.gap_at, image.gap, IR_X64_COMPTIME_STEPS_SYMBOL) ?? 0})
-        }
-        .Defines -> jet_eval_native_answer(owned.answer, JetEvalNativeAnswer{defined: jet_eval_native_image_defines(^image, owned.names)})
-        .Loaded -> {
-            if owned.listing != "" { image.reader.loaded(owned.pid, owned.listing) }
-        }
-        .Lend -> {
-            if owned.runtime { jet_eval_native_home_lend(^runtime, owned.answer) } else { jet_eval_native_home_lend(^sealed, owned.answer) }
-        }
-        .Return -> {
-            back: owned.child.move() ?? return
-            if owned.runtime { jet_eval_native_home_return(^runtime, back) } else { jet_eval_native_home_return(^sealed, back) }
-        }
-        .Close -> {
-            jet_eval_native_home_close(^sealed)
-            jet_eval_native_home_close(^runtime)
-            jet_eval_native_answer(owned.answer, JetEvalNativeAnswer{})
-        }
-    }
-}
-
-// Sends `answer` to the asker `to`; an asker that stopped waiting gets none.
-jet_eval_native_answer: fn(to: Sender<JetEvalNativeAnswer>?, answer: ^^JetEvalNativeAnswer) {
-    sender: to.copy() ?? return
-    sender.send(answer) !! ()
-}
-
-// Lends the child of `home` to the asker `to`, or has it wait while the
-// child is lent.
-jet_eval_native_home_lend: fn(home: ^JetEvalNativeChildHome, to: Sender<JetEvalNativeAnswer>?) {
-    asker: to.copy() ?? return
-    held: home.child.pop() ?? {
-        home.waiting.push(asker)
-        return
-    }
-    jet_eval_native_answer(Val(asker), JetEvalNativeAnswer{child: Val(held)})
-}
-
-// The lent child `back` of `home` comes home when no ask waits for it, or
-// goes on to the first ask waiting.
-jet_eval_native_home_return: fn(home: ^JetEvalNativeChildHome, back: ^^JetEvalNativeChild) {
-    if home.waiting.len() == 0 {
-        home.child.push(back)
-        return
-    }
-    jet_eval_native_answer(home.waiting.remove(0, .Slot), JetEvalNativeAnswer{child: Val(back.move())})
-}
-
-// Ends the child of `home` (EXIT, then wait4) when it is home; a later
-// batch spawns a fresh one.
-jet_eval_native_home_close: fn(home: ^JetEvalNativeChildHome) {
-    ^held: home.child.pop() ?? return
-    x64_comptime_close(^held.child)
-    home.child.push(held)
-}
-
-// Asks the session's task `ask` (moved in) and waits for its answer; None
-// when the task is gone.
-jet_eval_native_session_ask: fn(session: JetEvalNativeSession, ask: ^^JetEvalNativeAsk) -> JetEvalNativeAnswer? {
-    { sender: answers, receiver: answered }: channel<JetEvalNativeAnswer>(capacity: 1)
-    ^owned: ask.move()
-    owned.answer = Val(answers)
-    session.asks.send(owned) !! return None
-    answer: answered.receive() !! return None
-    Val(answer)
-}
-
-// Lends the session's `runtime` child, else its sealed one, once no other
-// load or run has it; the borrower gives it back (jet_eval_native_give_back)
-// whatever its load or run came to. None when the session's task is gone.
-jet_eval_native_lend: fn(session: JetEvalNativeSession, runtime: Bool) -> JetEvalNativeChild? {
-    answer: jet_eval_native_session_ask(session, JetEvalNativeAsk{kind: .Lend, runtime: runtime}) ?? return None
-    answer.child.move()
-}
-
-// Gives the lent child `c` back to the session, as its `runtime` child, else
-// its sealed one. The session's task outlives every holder of the session,
-// so the child always arrives.
-jet_eval_native_give_back: fn(session: JetEvalNativeSession, runtime: Bool, c: ^^JetEvalNativeChild) {
-    session.asks.send(JetEvalNativeAsk{kind: .Return, runtime: runtime, child: Val(c.move())}) !! ()
-}
-
-// Reads the runtime image file on the first call.
-jet_eval_native_image_read: fn(image: ^JetEvalNativeImage) {
-    if image.read {
-        return
-    }
-    image.read = true
-    found: image.reader.read(image.file) ?? return
-    image.at = found.at
-    image.stamp = found.stamp.move()
-    image.gap_at = found.gap_at
-    image.gap = found.gap
-    image.bytes.push(found.bytes.move())
-}
-
-// Whether the session's runtime image can be read (reading it on first use).
-jet_eval_native_image_present: fn(session: JetEvalNativeSession) -> Bool {
-    answer: jet_eval_native_session_ask(session, JetEvalNativeAsk{kind: .Present}) ?? return false
-    answer.word == 1
-}
-
-// Binds the entry program's object `object` to the session's runtime image
-// (MemoryLink.jet x64_bind_runtime_image), which the bind takes out of the
-// image instead of a copy and which goes back unchanged whether the program
-// bound or not. The entry program keeps the image's first page, and its
-// image part is mapped from the image's file when it spawns
-// (Image/Loader.jet x64_executable_image_head); an image with no file
-// identity it keeps whole. None when the image can't be read. The session's
-// task binds one at a time, so a bind of the other child waits for it.
-jet_eval_native_bind: fn(session: JetEvalNativeSession, object: ^^[U8]) -> X64BindResult? {
-    answer: jet_eval_native_session_ask(session, JetEvalNativeAsk{kind: .Bind, object: object.move()}) ?? return None
-    answer.bound.move()
-}
-
-jet_eval_native_bind_image: fn(image: ^JetEvalNativeImage, object: ^^[U8]) -> X64BindResult? {
-    jet_eval_native_image_read(^image)
-    // The image holds its bytes alone, or nothing when they can't be read.
-    runtime: image.bytes.pop() ?? return None
-    ^bound: x64_bind_runtime_image("jet-comptime", ^^object, runtime, image.file, image.stamp.copy(), image.at, image.gap_at, image.gap, true)
-    if bound.errors.len() > 0 {
-        image.bytes.push(bound.executable.image.move())
-        bound.executable.image = [U8]{}
-        return Val(bound.move())
-    }
-    if image.stamp.len() == 0 {
-        // copy: an image with no file identity can't be mapped, so the entry program keeps it whole.
-        image.bytes.push(bound.executable.image.copy())
-        return Val(bound.move())
-    }
-    taken: bound.executable.image.move()
-    bound.executable.image = [U8]{}
-    x64_executable_image_head(^bound.executable, taken)
-    image.bytes.push(taken)
-    Val(bound.move())
-}
-
-// Binds a batch's program `built` to the session's runtime image, its part at
-// `base`, straight from its functions (JetBackend Image/DirectBind.jet
-// x64_bind_functions_at), the image taken out and put back as
-// jet_eval_native_bind does. The batch gets no image part: the child runs
-// the image already. With `debug` it binds with its debug facts
-// (x64_bind_functions_debug_at), whose loaded bytes are the same. None when
-// the image can't be read.
-jet_eval_native_bind_batch: fn(session: JetEvalNativeSession, built: ^^IRX64Program, base: Int, debug_value: Bool{false}) -> X64BindResult? {
-    answer: jet_eval_native_session_ask(session, JetEvalNativeAsk{kind: .BindBatch, batch: Val(built.move()), base: base, debug: debug_value}) ?? return None
-    answer.bound.move()
-}
-
-jet_eval_native_bind_batch_image: fn(image: ^JetEvalNativeImage, built: ^^IRX64Program, base: Int, debug_value: Bool) -> X64BindResult? {
-    jet_eval_native_image_read(^image)
-    runtime: image.bytes.pop() ?? return None
-    ^bound: if debug_value { x64_bind_functions_debug_at("jet-comptime", built.program.move(), built.functions.move(), built.debug.move(), built.threads, runtime, base, image.gap_at, image.gap) } else { x64_bind_functions_at("jet-comptime", built.program.move(), built.functions.move(), built.debug.move(), built.threads, runtime, base, image.gap_at, image.gap) }
-    image.bytes.push(bound.executable.image.move())
-    bound.executable.image = [U8]{}
-    Val(bound.move())
-}
-
-// The address of the child's step word (JetRuntime ComptimeServe.jet
-// comptime_serve_steps) in the session's runtime image; 0 when it has none.
-jet_eval_native_steps_word: fn(session: JetEvalNativeSession) -> Int {
-    answer: jet_eval_native_session_ask(session, JetEvalNativeAsk{kind: .Steps}) ?? return 0
-    answer.word
-}
-
-// Whether the image defines each of `names` (x64_runtime_image_defines),
-// each name looked up in it once a session.
-jet_eval_native_image_defines: fn(image: ^JetEvalNativeImage, names: [String]) -> [Bool] {
-    jet_eval_native_image_read(^image)
-    ^defined: [Bool]{}
-    defined.try_reserve(names.len()) !! ()
-    ^uncached: [Int]{}
-    ^uncached_ids: [Int]{}
-    loop (place, name) in names {
-        id: name_index(name_intern(^image.defined_names, name))
-        loop image.defined_hits.len() <= id { image.defined_hits.push(0) }
-        cached: image.defined_hits[id]
-        if cached != 0 { defined.push(cached == 2) } else {
-            defined.push(false)
-            uncached.push(place)
-            uncached_ids.push(id)
-        }
-    }
-    if uncached.len() > 0 {
-        found: x64_runtime_image_defines(^image.bytes, image.gap_at, image.gap, names, uncached)
-        loop (index, place) in uncached {
-            hit: index < found.len() && found[index]
-            defined[place] = hit
-            image.defined_hits[uncached_ids[index]] = if hit { 2 } else { 1 }
-        }
-    }
-    defined
-}
-
-// Tells the console of `jet debug --build` that child `pid` loaded
-// `program`, and waits while it places the breakpoints the batch's code
-// holds; nothing for a batch bound without debug facts.
-jet_eval_native_watch: fn(program: JetEvalNativeProgram, pid: Int) {
-    if program.facts.len() == 0 {
-        return
-    }
-    build_debug_ask(BuildDebugEvent{kind: .Loaded, pid: pid, facts: program.facts.copy(), steps: program.steps, what: jet_eval_native_what(program)})
-}
-
-// What a batch is to the console: a package's `build: fn` (its runtime
-// child) or compile-time code a build runs in the compiler's child.
-jet_eval_native_what: fn(program: JetEvalNativeProgram) -> String {
-    if program.runtime_execution { "build" } else { "prep" }
-}
-
-jet_eval_native_child_new: fn() -> JetEvalNativeChild {
-    JetEvalNativeChild{child: X64ComptimeChild{}, stub: x64_executable_whole([U8]{}), base: 0, generation: 0, failure: ""}
-}
-
-// ---------------------------------------------------------------------------
-// Children.
-
-// Starts the child of `c` unless one runs: the entry program is bound to
-// the session's image once, then each spawn runs it with effects refused
-// (unless `stdout`, the runtime child's standard output). False with
-// `c.failure`.
-jet_eval_native_start: fn(c: ^JetEvalNativeChild, session: JetEvalNativeSession, stdout: Bool) -> Bool {
-    if c.child.pid > 0 { return true }
-    if c.stub.tail.len() == 0 {
-        ^entry: jet_eval_native_entry_module()
-        entry.fast_o0 = true
-        compiled: ir_x64_object(ir_x64_compile_module(entry, compiler_threads_single()), true)
-        if compiled.errors.len() > 0 {
-            c.failure = "the comptime entry program doesn't compile: {compiled.errors.join("; ")}"
-            return false
-        }
-        bound: jet_eval_native_bind(session, compiled.bytes.move()) ?? {
-            c.failure = "the runtime image (jet_runtime.image) can't be read"
-            return false
-        }
-        if bound.errors.len() > 0 {
-            c.failure = "the comptime entry program doesn't bind to the runtime image: {bound.errors.join("; ")}"
-            return false
-        }
-        plan: x64_executable_segments(bound.executable)
-        if plan.failure != "" {
-            c.failure = "the bound comptime entry program is not an image: {plan.failure}"
-            return false
-        }
-        high: os_page_round(plan.high)
-        if high > c.base { c.base = high }
-        c.stub = bound.executable.move()
-    }
-    x64_comptime_close(^c.child)
-    ^spawned: x64_comptime_spawn(c.stub, stdout, build_debug_tracer())
-    if spawned.failure != "" {
-        c.failure = spawned.failure.copy()
-        x64_comptime_close(^spawned)
-        return false
-    }
-    // What the runtime's start wrote is no item's output.
-    spawned.stdout = [U8]{}
-    spawned.stderr = [U8]{}
-    c.child = spawned
-    // The entry program's functions, `main` among them, which the child's
-    // first stack starts in.
-    jet_eval_native_loaded(session, c.child.pid, jet_eval_native_stub_listing(c.stub))
-    c.generation += 1
-    c.failure = ""
-    true
-}
-
-// The listing (JetEvalNativeImageReader.loaded) of the functions of the
-// bound entry program `stub`, which declare no source.
-jet_eval_native_stub_listing: fn(stub: X64Executable) -> String {
-    ^names: name_table_sized(8)
-    listed: [loop function in x64_comptime_functions(x64_executable_header(stub), stub.tail, stub.tail_at, ^names, every: true) { "{function.start}\t{function.end}\t0\t\t{names.texts[function.name]}\n" }]
-    listed.join("")
-}
-
-// Ends both children of `session` (EXIT, then wait4) once its compile is
-// done, when no load or run has them; a later batch spawns a fresh one. An
-// unreaped child would outlive the compile, and a program `jet run` starts
-// in this process would reap it through its own `wait()`.
-jet_eval_native_session_close: fn(session: JetEvalNativeSession) {
-    ^_: jet_eval_native_session_ask(session, JetEvalNativeAsk{kind: .Close})
-}
-
-// The entry program: `__jet_comptime_main` hands the runtime's server its
-// table, whose one entry is the SIGSYS handler `__jet_comptime_refusal`.
-jet_eval_native_entry_module: fn() -> IRModule {
-    ^m: ir_module_new()
-    pointer: ir_pointer_row(^m)
-    word: ir_word_row(^m)
-    ^refusal: ir_function_new(^m, "__jet_comptime_refusal", "__jet_comptime_refusal", "__jet_comptime_refusal", "", 0)
-    ^_: ir_slot(^refusal, word, IRSlotKind.Param, ir_intern_name(^m, "signal"), 0)
-    info: ir_slot(^refusal, pointer, IRSlotKind.Param, ir_intern_name(^m, "info"), 0)
-    context: ir_slot(^refusal, pointer, IRSlotKind.Param, ir_intern_name(^m, "context"), 0)
-    refusal_args: ir_args(^refusal, [Int]{info, context})
-    ^_: ir_emit(^refusal, IROp.CallRuntime, -1, ir_intern_name(^m, "jet_rt_comptime_refused"), refusal_args, 2, 0)
-    ^_: ir_emit(^refusal, IROp.Return, -1, -1, -1, -1, 0)
-    ^main: ir_function_new(^m, "__jet_comptime_main", "__jet_comptime_main", "__jet_comptime_main", "", 0)
-    area: ir_slot(^main, pointer, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^main, IROp.StackAddress, area, 8, 8, -1, 0)
-    handler: ir_slot(^main, pointer, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^main, IROp.FunctionAddress, handler, 0, -1, -1, 0)
-    ^_: ir_emit(^main, IROp.Store, -1, area, 0, handler, 0)
-    count: ir_slot(^main, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^main, IROp.Const, count, 1, -1, -1, 0)
-    serve_args: ir_args(^main, [Int]{area, count})
-    ^_: ir_emit(^main, IROp.CallRuntime, -1, ir_intern_name(^m, "jet_rt_comptime_serve"), serve_args, 2, 0)
-    ^_: ir_emit(^main, IROp.Return, -1, -1, -1, -1, 0)
-    ^_: jet_eval_native_add(^m, refusal)
-    m.entry = jet_eval_native_add(^m, main)
-    m
-}
-
-// Adds `f` to `m`; its function id.
-jet_eval_native_add: fn(m: ^IRModule, f: ^^IRFunction) -> Int {
-    owned: f.move()
-    id: m.functions.len()
-    ir_function_bind_name(^m, owned.key, id)
-    m.functions.push(owned)
-    id
-}
-
-// ---------------------------------------------------------------------------
-// Loading.
-
-// Compiles `built` (moved in) for the child of `config` and loads it there.
-// A batch that can't load carries why; each run of it reports that.
-// `threads` lint and select the batch as they do a program's
-// (ir_x64_compile_module admits them by its instruction count): the code is
-// the same for any thread count.
-jet_eval_native_load: fn(built: ^^JetEvalIRComptime, config: JetEvalConfig, threads: CompilerThreads{compiler_threads_single()}, x64_inc: IRX64IncrementalConfig{IRX64IncrementalConfig{}}) -> JetEvalNativeProgram {
-    owned: built.move()
-    ^code: owned.code.move()
-    layouts: owned.layouts.move()
-    pointer: ir_pointer_row(^code)
-    ^entries: [Int]{}
-    ^results: [Int]{}
-    ^sizes: [Int]{}
-    ^params: [[Int]]{}
-    ^names: [String]{}
-    loop (index, id) in owned.items {
-        entries.push(0)
-        if id < 0 || id >= code.functions.len() {
-            results.push(-1)
-            sizes.push(8)
-            params.push([Int]{})
-            names.push("")
-            skip
-        }
-        rows: [loop slot in 0..<code.functions[id].param_count { code.functions[id].slot_type[slot] }]
-        result: code.functions[id].result
-        size: if result >= 0 && code.types[result].size > 8 { code.types[result].size } else { 8 }
-        name: "{JET_EVAL_NATIVE_PREFIX}item_{index}"
-        wrapper: jet_eval_native_wrapper(^code, name, id, rows, result, pointer)
-        ^_: jet_eval_native_add(^code, wrapper)
-        results.push(result)
-        sizes.push(size)
-        params.push(rows)
-        names.push(name)
-    }
-    ^program: JetEvalNativeProgram{types: ir_module_new(), layouts: layouts.move(), entries: [Int]{}, results: results.move(), sizes: sizes.move(), params: params.move(), code: X64ComptimeCode{segments: [X64Segment]{}, bytes: [U8]{}, high: 0, failure: ""}, generation: 0, runtime_execution: config.runtime_execution, failure: "", missing: false}
-    // The batch's module holds the run's Interner, which its caller takes
-    // back from `types` (jet_eval_ir_interner_back): it stays there however
-    // the load ends, lent to the module only while the load compiles it.
-    compiler_transfer_rows<Interner>(^program.types.interner, ^code.interner)
-    session: config.native.copy() ?? {
-        program.failure = "no runtime image"
-        program.missing = true
-        program.entries = entries.move()
-        return program
-    }
-    if !jet_eval_native_image_present(session) {
-        program.failure = "no runtime image"
-        program.missing = true
-        program.entries = entries.move()
-        return program
-    }
-    ^lent: jet_eval_native_lend(session, config.runtime_execution) ?? {
-        program.failure = "no runtime image"
-        program.missing = true
-        program.entries = entries.move()
-        return program
-    }
-    jet_eval_native_load_on(^program, ^lent, session, code, names, entries, pointer, threads, x64_inc)
-    jet_eval_native_give_back(session, config.runtime_execution, lent)
-    program
-}
-
-// The load of jet_eval_native_load into the child `c` lent to it: `batch_code`
-// holds the batch's wrappers, named by `names`, and `items` their entries,
-// which `program` takes once they are bound.
-jet_eval_native_load_on: fn(program: ^JetEvalNativeProgram, c: ^JetEvalNativeChild, session: JetEvalNativeSession, batch_code: ^^IRModule, names: [String], items: ^^[Int], pointer: Int, threads: CompilerThreads, x64_inc: IRX64IncrementalConfig{IRX64IncrementalConfig{}}) {
-    ^code: batch_code.move()
-    ^entries: items.move()
-    if !jet_eval_native_start(^c, session, program.runtime_execution) {
-        program.failure = c.failure.copy()
-        program.entries = entries.move()
-        return
-    }
-    compiler_transfer_rows<Interner>(^code.interner, ^program.types.interner)
-    jet_eval_native_missing(^code, session)
-    // The executable's entry, which the binder requires; it names every
-    // wrapper so none is dropped as unreachable.
-    ^none: ir_function_new(^code, "{JET_EVAL_NATIVE_PREFIX}none", "{JET_EVAL_NATIVE_PREFIX}none", "{JET_EVAL_NATIVE_PREFIX}none", "", 0)
-    loop name in names {
-        if name == "" { skip }
-        target: ir_keyed_function(code, name) ?? skip
-        address: ir_slot(^none, pointer, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^none, IROp.FunctionAddress, address, target, -1, -1, 0)
-    }
-    ^_: ir_emit(^none, IROp.Return, -1, -1, -1, -1, 0)
-    code.entry = jet_eval_native_add(^code, none)
-    // Compile-time code keeps the `#Inline(Always)` guarantee as every
-    // tier does: each direct call of a marked callee is its body.
-    ^marked_report: ir_opt_report(0)
-    ir_opt_inline_marked_module(^code, ^marked_report, threads)
-    // The rows outlive the code: values are read and written by them.
-    functions: compiler_take_rows<IRFunction>(^code.functions)
-    data_bytes: compiler_take_rows<U8>(^code.data_bytes)
-    data_start: compiler_take_rows<Int>(^code.data_start)
-    data_len: compiler_take_rows<Int>(^code.data_len)
-    reloc_start: compiler_take_rows<Int>(^code.reloc_start)
-    reloc_count: compiler_take_rows<Int>(^code.reloc_count)
-    relocs: compiler_take_rows<IRDataReloc>(^code.relocs)
-    // copy: the compile below takes the module, whose Interner it reads, and
-    // the batch keeps its rows without the functions, the Interner with them,
-    // which goes back to the run (jet_eval_ir_interner_back).
-    program.types = code.copy()
-    code.functions = functions.move()
-    code.data_bytes = data_bytes.move()
-    code.data_start = data_start.move()
-    code.data_len = data_len.move()
-    code.reloc_start = reloc_start.move()
-    code.reloc_count = reloc_count.move()
-    code.relocs = relocs.move()
-    code.fast_o0 = true
-    // Each turn poll spends a step of the CALL's limit.
-    code.step_count = true
-    // Under `jet debug --build` the batch is bound with its debug facts; its
-    // code is the code it has without them (jet_eval_native_bind_batch).
-    watched: build_debug_on()
-    compiled: if x64_inc.cache_dir != "" && x64_inc.compiler_identity != "" {
-        ir_x64_compile_module_incremental(code, threads, [String]{}, None, x64_inc)
-    } else {
-        ir_x64_compile_module(code, threads)
-    }
-    // The function names by the id of the object symbol each one's code
-    // goes by (JetIR X64Select.jet), for a fault's report and a stop's
-    // frames, and each one's declaration, for the listing of the batch
-    // (JetEvalNativeProgram). They are read from the compiled module: its
-    // tail calls jump to owning variants (JetIR TailCalls.jet) the batch as
-    // built doesn't have, and a stop's frame runs in one.
-    ^symbols: name_table_sized(compiled.program.functions.len() * 2)
-    ^labels: [String]{}
-    ^files: [String]{}
-    ^places: [String]{}
-    ^symbol_ids: [Int]{}
-    loop function in compiled.program.functions {
-        named: if {
-            function.symbol.id != U32{0} -> function.symbol.copy()
-            function.key.id != U32{0} -> function.key.copy()
-            else -> function.name.copy()
-        }
-        id: name_index(name_intern(^symbols, compiled.program.names.texts[Int{named.id}]))
-        symbol_ids.push(id)
-        loop labels.len() <= id {
-            labels.push("")
-            files.push("")
-            places.push("")
-        }
-        if labels[id] == "" {
-            file: ir_name(compiled.program, function.source_file)
-            labels[id] = ir_name(compiled.program, function.name)
-            places[id] = "{function.line}\t{file}"
-            files[id] = file.move()
-        }
-    }
-    ^line_rows: [[X64LineRow]]{}
-    loop _ in 0..<labels.len() { line_rows.push([X64LineRow]{}) }
-    loop (index, sid) in symbol_ids {
-        if index < compiled.debug.len() && sid >= 0 && sid < line_rows.len() && line_rows[sid].len() == 0 {
-            ^copied: [X64LineRow]{}
-            loop row in compiled.debug[index].lines { copied.push(row) }
-            line_rows[sid] = copied.move()
-        }
-    }
-    prepared: if watched { ir_x64_debug_program(^^compiled) } else { ir_x64_program(^^compiled) }
-    if prepared.errors.len() > 0 {
-        program.failure = "the batch doesn't compile to x86-64: {prepared.errors.join("; ")}"
-        program.entries = entries.move()
-        return
-    }
-    // The batch binds to the session's image itself, not a copy, and only
-    // its program part is put together: the child runs the image already.
-    bound: jet_eval_native_bind_batch(session, ^^prepared, c.base, watched) ?? {
-        program.failure = "no runtime image"
-        program.missing = true
-        program.entries = entries.move()
-        return
-    }
-    if bound.errors.len() > 0 {
-        doing: if bound.unwritten { "compile to x86-64" } else { "bind to the runtime image" }
-        program.failure = "the batch doesn't {doing}: {bound.errors.join("; ")}"
-        program.entries = entries.move()
-        return
-    }
-    addresses: x64_comptime_symbols(x64_executable_header(bound.executable), bound.executable.tail, bound.executable.tail_at, JET_EVAL_NATIVE_PREFIX, false)
-    loop (index, name) in names {
-        if name == "" { skip }
-        entries[index] = x64_comptime_symbol_address(addresses, name) ?? 0
-        if entries[index] == 0 {
-            program.failure = "the bound batch has no `{name}`"
-            program.entries = entries.move()
-            return
-        }
-    }
-    program.entries = entries.move()
-    program.code = x64_comptime_code(bound.executable, c.base)
-    if program.code.failure != "" {
-        program.failure = "the bound batch is not an image: {program.code.failure}"
-        return
-    }
-    program.functions = x64_comptime_functions(x64_executable_header(bound.executable), bound.executable.tail, bound.executable.tail_at, ^symbols)
-    if watched {
-        program.facts = x64_comptime_facts(bound.executable)
-        program.steps = jet_eval_native_steps_word(session)
-    }
-    ^listed: [String]{}
-    loop function in program.functions {
-        if labels[function.name] != "" {
-            listed.push("{function.start}\t{function.end}\t{places[function.name]}\t{labels[function.name]}\n")
-        }
-    }
-    program.listing = listed.join("")
-    program.function_names = labels.move()
-    program.function_files = files.move()
-    program.function_lines = line_rows.move()
-    c.base = program.code.high
-    loaded: x64_comptime_load(^c.child, program.code)
-    if loaded != "" {
-        x64_comptime_reap(^c.child, true)
-        program.failure = loaded
-        return
-    }
-    jet_eval_native_loaded(session, c.child.pid, program.listing)
-    jet_eval_native_watch(program, c.child.pid)
-    program.generation = c.generation
-}
-
-// Tells the session's host that child `pid` loaded a batch whose functions
-// `listing` names (JetEvalNativeImageReader.loaded).
-jet_eval_native_loaded: fn(session: JetEvalNativeSession, pid: Int, listing: String) {
-    if listing == "" {
-        return
-    }
-    session.asks.send(JetEvalNativeAsk{kind: .Loaded, pid: pid, listing: listing.copy()}) !! ()
-}
-
-// `__jet_comptime_item_{index}(cell, params...)`: calls item function `id`
-// and stores its result in `cell` (an aggregate's bytes, else its word).
-// With `loads`, every param is passed as the address of its bytes, which
-// the wrapper loads (a debugger's evaluated expression, whose captures it
-// reads from a stopped frame); an aggregate's address is the param itself.
-// With `table` as well, the wrapper is `(cell, table)`: the params'
-// addresses are the words of `table`, in order, for more captures than a
-// call's registers hold.
-jet_eval_native_wrapper: fn(code: ^IRModule, name: String, id: Int, params: [Int], result: Int, pointer: Int, loads: Bool{false}, table: Bool{false}) -> IRFunction {
-    ^w: ir_function_new(^code, name, name, name, "", 0)
-    cell: ir_slot(^w, pointer, IRSlotKind.Param, ir_intern_name(^code, "cell"), 0)
-    listed: if loads && table { ir_slot(^w, pointer, IRSlotKind.Param, ir_intern_name(^code, "table"), 0) } else { -1 }
-    ^held: [Int]{}
-    loop (index, row) in params {
-        aggregate: code.types[row].kind == .Aggregate
-        if listed >= 0 {
-            address: ir_slot(^w, if aggregate { row } else { pointer }, IRSlotKind.Temp, -1, 0)
-            if {
-                aggregate -> {
-                    word: ir_slot(^w, pointer, IRSlotKind.Temp, -1, 0)
-                    ^_: ir_emit(^w, IROp.Load, word, listed, 8 * index, -1, 0)
-                    ^_: ir_emit(^w, IROp.Offset, address, word, 0, -1, 0)
-                }
-                else -> { ^_: ir_emit(^w, IROp.Load, address, listed, 8 * index, -1, 0) }
-            }
-            held.push(address)
-            skip
-        }
-        loaded: loads && !aggregate
-        held.push(ir_slot(^w, if loaded { pointer } else { row }, IRSlotKind.Param, ir_intern_name(^code, "a{index}"), 0))
-    }
-    ^args: [Int]{}
-    loop (index, row) in params {
-        if !loads || code.types[row].kind == .Aggregate {
-            args.push(held[index])
-            skip
-        }
-        value: ir_slot(^w, row, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^w, IROp.Load, value, held[index], 0, -1, 0)
-        args.push(value)
-    }
-    start: ir_args(^w, args)
-    if {
-        result < 0 || code.types[result].kind == .Unit -> {
-            ^_: ir_emit(^w, IROp.Call, -1, id, start, args.len(), 0)
-        }
-        else -> {
-            value: ir_slot(^w, result, IRSlotKind.Temp, -1, 0)
-            ^_: ir_emit(^w, IROp.Call, value, id, start, args.len(), 0)
-            if {
-                code.types[result].kind == .Aggregate -> {
-                    ^_: ir_emit(^w, IROp.CopyBytes, -1, cell, value, code.types[result].size, 0)
-                }
-                else -> { ^_: ir_emit(^w, IROp.Store, -1, cell, 0, value, 0) }
-            }
-        }
-    }
-    ^_: ir_emit(^w, IROp.Return, -1, -1, -1, -1, 0)
-    w
-}
-
-// Each runtime call of `code` to a symbol neither the runtime image
-// defines nor the batch does calls a stub of its own instead, which asks
-// the compiler (HOST_MISSING): such a call is unsupported where it runs, as
-// it was before the batch ran, and the rest of the batch binds. The image is
-// asked once for each name the batch calls (x64_runtime_image_defines), as
-// its bind looks the name up.
-jet_eval_native_missing: fn(code: ^IRModule, session: JetEvalNativeSession) {
-    // Whether each name of `code` is a function's symbol or name.
-    ^own: [Bool]{}
-    loop _ in 0..<name_count(code.names) { own.push(false) }
-    loop id in 0..<code.functions.len() {
-        own[Int{code.functions[id].symbol.id}] = true
-        own[Int{code.functions[id].name.id}] = true
-    }
-    ^calls: [Int]{}
-    // The names asked of the image, and each one's place among them.
-    ^asked: [Int]{}
-    ^asked_at: [Int:Int]{}
-    loop id in 0..<code.functions.len() {
-        loop at in 0..<code.functions[id].op.len() {
-            if code.functions[id].op[at] != .CallRuntime { skip }
-            name: code.functions[id].a[at]
-            if name >= 0 && name < own.len() && own[name] { skip }
-            if asked_at.get(name) == None {
-                asked_at[name] = asked.len()
-                asked.push(name)
-            }
-            calls.push(id)
-            calls.push(at)
-        }
-    }
-    if calls.len() == 0 {
-        return
-    }
-    asked_names: [loop name_row in asked { code.names.texts[name_row].copy() }]
-    answer: jet_eval_native_session_ask(session, JetEvalNativeAsk{kind: .Defines, names: asked_names}) ?? return
-    defined: answer.defined
-    ^sites: [Int]{}
-    loop index in 0..<(calls.len() /% 2) {
-        place: asked_at.get(code.functions[calls[2 * index]].a[calls[2 * index + 1]]) ?? -1
-        if place >= 0 && place < defined.len() && defined[place] { skip }
-        sites.push(calls[2 * index])
-        sites.push(calls[2 * index + 1])
-    }
-    ^index: 0
-    loop index < sites.len() {
-        id: sites[index]
-        at: sites[index + 1]
-        index += 2
-        symbol: ir_name_at(code, code.functions[id].a[at])
-        start: code.functions[id].b[at]
-        rows: [loop arg in start..<(start + code.functions[id].c[at]) { code.functions[id].slot_type[code.functions[id].args[arg]] }]
-        dst: code.functions[id].dst[at]
-        result: if dst >= 0 { code.functions[id].slot_type[dst] } else { -1 }
-        stub: jet_eval_native_missing_stub(^code, "{JET_EVAL_NATIVE_PREFIX}missing_{index /% 2}", symbol, rows, result)
-        target: jet_eval_native_add(^code, stub)
-        code.functions[id].op[at] = IROp.Call
-        code.functions[id].a[at] = target
-    }
-}
-
-jet_eval_native_missing_stub: fn(code: ^IRModule, name: String, symbol: String, params: [Int], result: Int) -> IRFunction {
-    ^f: ir_function_new(^code, name, name, name, "", 0)
-    loop (index, row) in params {
-        ^_: ir_slot(^f, row, IRSlotKind.Param, ir_intern_name(^code, "a{index}"), 0)
-    }
-    f.result = result
-    pointer: ir_pointer_row(^code)
-    word: ir_word_row(^code)
-    area: ir_slot(^f, pointer, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^f, IROp.StackAddress, area, 8, 8, -1, 0)
-    text: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^f, IROp.ConstText, text, ir_intern_text(^code, symbol), -1, -1, 0)
-    ^_: ir_emit(^f, IROp.Store, -1, area, 0, text, 0)
-    kind: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^f, IROp.Const, kind, X64_COMPTIME_HOST_MISSING, -1, -1, 0)
-    count: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^f, IROp.Const, count, 1, -1, -1, 0)
-    answer: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
-    host_args: ir_args(^f, [Int]{kind, area, count})
-    ^_: ir_emit(^f, IROp.CallRuntime, answer, ir_intern_name(^code, "jet_comptime_host"), host_args, 3, 0)
-    ^_: ir_emit(^f, IROp.Unreachable, -1, -1, -1, -1, 0)
-    f
-}
-
-// ---------------------------------------------------------------------------
-// Running.
-
-// Runs item `item` of `program` on `args` (a fn-build or fn-dev entry's
-// context; none for a constant).
-jet_eval_native_run: fn(program: ^JetEvalNativeProgram, item: Int, args: [TComptimeValue], config: ^JetEvalConfig, span: Span) -> JetEvalIRResult {
-    ^s: JetEvalIRState{
-        child: X64ComptimeChild{},
-        pages: [[U8]]{},
-        page_rows: [Int:Int]{},
-        step_limit: config.fuel,
-        stdout: "",
-        stderr: "",
-        max_depth: config.max_call_depth,
-        max_collection_len: config.max_collection_len,
-        runtime_execution: program.runtime_execution,
-        eval_entry: config.eval_entry,
-        impure: config.impure,
-        host_held: config.host_held,
-        effect_call: config.effect_call.copy(),
-        span: span,
-        failure: None,
-        internal_problem: None,
-        exit_code: None,
-    }
-    if program.failure != "" {
-        if {
-            program.missing -> {
-                jet_eval_ir_unsupported(^s, "compile-time code without the runtime image (jet_runtime.image)")
-            }
-            else -> {
-                jet_eval_ir_problem(^s, "compile-time code doesn't run natively: {program.failure}")
-            }
-        }
-        return jet_eval_ir_result(s, None)
-    }
-    if item < 0 || item >= program.entries.len() || program.entries[item] == 0 {
-        jet_eval_ir_problem(^s, "item {item} has no native entry")
-        return jet_eval_ir_result(s, None)
-    }
-    session: config.native.copy() ?? {
-        jet_eval_ir_unsupported(^s, "compile-time code without the runtime image (jet_runtime.image)")
-        return jet_eval_ir_result(s, None)
-    }
-    ^lent: jet_eval_native_lend(session, program.runtime_execution) ?? {
-        jet_eval_ir_unsupported(^s, "compile-time code without the runtime image (jet_runtime.image)")
-        return jet_eval_ir_result(s, None)
-    }
-    if !jet_eval_native_ready(^s, ^lent, session, ^program) {
-        jet_eval_native_give_back(session, program.runtime_execution, lent)
-        return jet_eval_ir_result(s, None)
-    }
-    // The child's process runs the call from the state, and goes back to
-    // `lent` after it.
-    s.child = lent.child.move()
-    lent.child = X64ComptimeChild{}
-    value: jet_eval_native_run_call(^s, ^program, item, args, ^config)
-    lent.child = s.child.move()
-    s.child = X64ComptimeChild{}
-    jet_eval_native_give_back(session, program.runtime_execution, lent)
-    stop_frames: if s.stop_addresses.len() > 0 && s.failure != None { jet_eval_native_resolve_stop_frames(s.stop_addresses, program.functions, program.function_names, program.function_files, program.function_lines) } else { [JetEvalStopFrame]{} }
-    // Standard error no runtime stop read back is the evaluated code's own
-    // output, an effect a comptime evaluation refuses.
-    if !s.runtime_execution && s.stderr != "" && !jet_eval_ir_failed(s) {
-        jet_eval_ir_effect_refused(^s, "standard error", false)
-    }
-    ^out: jet_eval_ir_result(s, value)
-    if stop_frames.len() > 0 {
-        prev: out.error.move()
-        out.error = if prev == .Val(error) { Val(JetEvalError{kind: error.kind.copy(), diagnostic: error.diagnostic.move(), stop_frames: stop_frames.move()}) } else { None }
-    }
-    out
-}
-
-// Readies the child `c` lent to jet_eval_native_run: (re)loads it with the
-// batch when it is not the child the batch was loaded into. False, with the
-// problem in `s`, when it can't be.
-jet_eval_native_ready: fn(s: ^JetEvalIRState, c: ^JetEvalNativeChild, session: JetEvalNativeSession, program: ^JetEvalNativeProgram) -> Bool {
-    if c.child.pid > 0 && c.generation == program.generation {
-        return true
-    }
-    if !jet_eval_native_start(^c, session, program.runtime_execution) {
-        jet_eval_ir_problem(^s, c.failure)
-        return false
-    }
-    loaded: x64_comptime_load(^c.child, program.code)
-    if loaded != "" {
-        x64_comptime_reap(^c.child, true)
-        jet_eval_ir_problem(^s, loaded)
-        return false
-    }
-    jet_eval_native_loaded(session, c.child.pid, program.listing)
-    jet_eval_native_watch(program, c.child.pid)
-    program.generation = c.generation
-    true
-}
-
-// The call of jet_eval_native_run, on the child process the state `s` holds;
-// `config`'s hosts answer its host routes.
-jet_eval_native_run_call: fn(s: ^JetEvalIRState, program: ^JetEvalNativeProgram, item: Int, args: [TComptimeValue], config: ^JetEvalConfig) -> TComptimeValue? {
-    // The console of `jet debug --build` names the call's limit and what
-    // runs at a stop inside it; the call itself is the same.
-    if program.facts.len() > 0 {
-        build_debug_tell(BuildDebugEvent{kind: .Calling, pid: s.child.pid, steps: program.steps, limit: if s.step_limit < 0 { 9223372036854775807 } else { s.step_limit }, what: jet_eval_native_what(program)})
-    }
-    value: jet_eval_native_call(^s, ^program.types, program.layouts, program.params[item], program.sizes[item], program.entries[item], program.results[item], args, ^config)
-    if s.overflow_at >= 0 { jet_eval_native_overflow_name(^s, program) }
-    x64_comptime_settle(^s.child)
-    s.stdout = "{s.stdout}{String.from_bytes_lossy(s.child.stdout)}"
-    s.stderr = "{s.stderr}{String.from_bytes_lossy(s.child.stderr)}"
-    s.child.stdout = [U8]{}
-    s.child.stderr = [U8]{}
-    value
-}
-
-// Calls the item whose wrapper is at `entry`, of parameter rows `rows`,
-// result row `row` and result size `size`, on `args`; `types` and `layouts`
-// are its batch's (JetEvalNativeProgram), and `config`'s hosts answer its
-// host routes.
-jet_eval_native_call: fn(s: ^JetEvalIRState, types: ^IRModule, layouts: IRProgram, rows: [Int], size: Int, entry: Int, row: Int, args: [TComptimeValue], config: ^JetEvalConfig) -> TComptimeValue? {
-    if args.len() > 0 && args.len() != rows.len() {
-        jet_eval_ir_problem(^s, "the entry takes {rows.len()} parameters, given {args.len()}")
-        return None
-    }
-    if rows.len() > JET_EVAL_NATIVE_MAX_PARAMS {
-        jet_eval_ir_problem(^s, "the entry takes {rows.len()} parameters; a native call passes at most {JET_EVAL_NATIVE_MAX_PARAMS}")
-        return None
-    }
-    words: jet_eval_ir_host_arguments(^s, ^types, layouts, rows, args) ?? return None
-    cell: jet_eval_native_alloc(^s, size, 8) ?? return None
-    ^operands: [Int]{entry, cell}
-    operands.extend(words)
-    // The entry's System V words are padded to five arguments, so the step
-    // limit is the frame's last operand (JetRuntime ComptimeServe.jet
-    // comptime_serve_steps).
-    loop operands.len() < 6 { operands.push(0) }
-    operands.push(if s.step_limit < 0 { 9223372036854775807 } else { s.step_limit })
-    // A stop above an admitted block left the child admitting: each call
-    // starts as its item admits.
-    if !jet_eval_native_admit(^s) || !jet_eval_native_command(^s, X64_COMPTIME_CALL, operands, [U8]{}) {
-        jet_eval_native_ended(^s)
-        return None
-    }
-    if !jet_eval_native_serve(^s, ^types, layouts, ^config) { return None }
-    if row < 0 { return Val(TComptimeValue.Unit) }
-    ty: types.types[row]
-    if ty.kind == .Unit { return Val(TComptimeValue.Unit) }
-    ^word: cell
-    if ty.kind != .Aggregate {
-        width: jet_eval_ir_width(ty)
-        word = jet_eval_ir_load(^s, ty, cell, width) ?? return None
-    }
-    value: jet_eval_ir_data(^types, layouts, ^s, word, row) ?? return None
-    if jet_eval_ir_failed(s) { return None }
-    Val(value)
-}
-
-// Answers the child until the call's DONE: true then, false once the call
-// failed (its failure recorded). Host routes read and write host values by
-// the batch's `types` and `layouts`, and `config`'s hosts answer them.
-jet_eval_native_serve: fn(s: ^JetEvalIRState, types: ^IRModule, layouts: IRProgram, config: ^JetEvalConfig) -> Bool {
-    loop {
-        reply: x64_comptime_receive(^s.child) ?? {
-            jet_eval_native_ended(^s)
-            return false
-        }
-        jet_eval_native_forget(^s)
-        kind: x64_comptime_word(reply, 0)
-        if kind == X64_COMPTIME_DONE { return true }
-        if kind == X64_COMPTIME_HOST {
-            answer: jet_eval_native_host(^s, ^types, layouts, x64_comptime_word(reply, 8), x64_comptime_word(reply, 16), x64_comptime_word(reply, 24), x64_comptime_word(reply, 32), ^config)
-            if answer == .Val(word) && !jet_eval_ir_failed(s) {
-                if jet_eval_native_command(^s, X64_COMPTIME_RETURN, [Int]{word}, [U8]{}) { skip }
-                jet_eval_native_ended(^s)
-                return false
-            }
-            // The code can't go on without its answer: the child ends with it.
-            x64_comptime_reap(^s.child, true)
-            if !jet_eval_ir_failed(s) {
-                jet_eval_ir_problem(^s, "a host route of compile-time code has no answer")
-            }
-            return false
-        }
-        if kind == X64_COMPTIME_STOP {
-            addrs_ptr: x64_comptime_word(reply, 48)
-            addrs_count: x64_comptime_word(reply, 56)
-            if addrs_ptr != 0 && addrs_count > 0 && addrs_count <= 64 {
-                if jet_eval_ir_bytes(^s, addrs_ptr, addrs_count * 8) == .Val(raw) {
-                    loop i in 0..<addrs_count {
-                        s.stop_addresses.push(x64_comptime_word(raw, i * 8))
-                    }
-                }
-            }
-            jet_eval_native_stop(^s, x64_comptime_word(reply, 8), x64_comptime_word(reply, 16), x64_comptime_word(reply, 24), x64_comptime_word(reply, 32), x64_comptime_word(reply, 40))
-            if !jet_eval_ir_failed(s) {
-                jet_eval_ir_problem(^s, "a runtime stop of compile-time code has no report")
-            }
-            return false
-        }
-        if kind == X64_COMPTIME_REFUSED {
-            x64_comptime_reap(^s.child, false)
-            jet_eval_native_refused(^s, x64_comptime_word(reply, 8), x64_comptime_word(reply, 16))
-            return false
-        }
-        x64_comptime_reap(^s.child, true)
-        jet_eval_ir_problem(^s, "the comptime child sent frame {kind}")
-        return false
-    }
-}
-
 // The call's child ended before its DONE: out of stack, a runtime exit (a
 // stop's report on standard error, or a program's exit), or a signal from
 // outside jet (jet_eval_native_outside_signal), which is no defect of jet's
 // and no failure of the code: the build stops with E3007, whose command
 // ends with 128 plus the signal.
-jet_eval_native_ended: fn(s: ^JetEvalIRState) {
-    if jet_eval_ir_failed(s) {
+ended: fn(s: ^IRState) {
+    if ir_failed(s) {
         return
     }
     failure: s.child.failure.copy()
     if failure != "" {
-        jet_eval_ir_problem(^s, failure)
+        ir_problem(^s, failure)
         return
     }
     signal: s.child.status & 127
     if signal == 11 {
         depth: s.max_depth
-        jet_eval_ir_source_fail(^s, "compile-time call depth exceeds {depth}")
+        ir_source_fail(^s, "compile-time call depth exceeds {depth}")
         return
     }
-    if jet_eval_native_outside_signal(signal) == .Val(name) {
-        ^diagnostic: diagnostic_from_registry("E3007", Val(s.span), "compile-time code was ended by {name} from outside jet", "jet runs compile-time code in a process of its own, and another process or the system (as when memory runs out) sent that process {name}, so the code never finished; jet and the program did not raise it", "build again without stopping it; if the system ended it because memory ran out, free memory or make the compile-time work smaller")
+    if outside_signal(signal) == .Val(name) {
+        ^diagnostic: diagnostics.diagnostic_from_registry("E3007", Val(s.span), "compile-time code was ended by {name} from outside jet", "jet runs compile-time code in a process of its own, and another process or the system (as when memory runs out) sent that process {name}, so the code never finished; jet and the program did not raise it", "build again without stopping it; if the system ended it because memory ran out, free memory or make the compile-time work smaller")
         diagnostic.outside_signal = Val(signal)
-        s.failure = Val(JetEvalError{kind: JetEvalErrorKind.Source, diagnostic: diagnostic})
+        s.failure = Val(Error{kind: ErrorKind.Source, diagnostic: diagnostic})
         return
     }
     if signal != 0 {
-        jet_eval_ir_problem(^s, "the comptime child ended on signal {signal}")
+        ir_problem(^s, "the comptime child ended on signal {signal}")
         return
     }
     code: (s.child.status >> 8) & 255
@@ -1318,640 +1874,93 @@ jet_eval_native_ended: fn(s: ^JetEvalIRState) {
     }
     report: String.from_bytes_lossy(s.child.stderr).trim()
     s.child.stderr = [U8]{}
-    if jet_eval_native_overflow(^s, report) {
+    if overflow(^s, report) {
         return
     }
-    jet_eval_ir_source_fail(^s, if report == "" { "the runtime exited with status {code}" } else { report })
-}
-
-// The name of `signal` when it is one that something outside a process
-// sends to end it: the terminal closing (SIGHUP), an interrupt (SIGINT), a
-// kill (SIGKILL, also the kernel's when memory runs out) or a request to
-// stop (SIGTERM). A signal a process raises on itself, as a fault's SIGSEGV
-// or an abort's SIGABRT, is none of these and stays a defect. The compiler
-// ends its child only with SIGKILL, and then records why first (a failed
-// wait, a host route without an answer), so an unexplained one came
-// from outside.
-jet_eval_native_outside_signal: fn(signal: Int) -> String? {
-    if signal == {
-        1 -> Val("SIGHUP")
-        2 -> Val("SIGINT")
-        9 -> Val("SIGKILL")
-        15 -> Val("SIGTERM")
-        else -> None
-    }
-}
-
-// The child's E3012 stop (JetRuntime FaultReport report.S) names the
-// overflowing function by its address alone when the child's location table
-// doesn't hold it, as for all batch code.
-JET_EVAL_NATIVE_UNNAMED_AT: "`??` at 0x"
-
-// A stack overflow in compile-time code: one E3012 at the comptime site,
-// without the address the child names its function by; the call's end
-// names it from the batch (jet_eval_native_overflow_name). False when
-// `report` is no E3012 stop.
-jet_eval_native_overflow: fn(s: ^JetEvalIRState, report: String) -> Bool {
-    lines: report.split("\n").to_list()
-    if lines.len() == 0 { return false }
-    stop: diagnostic_stop_parse(lines[0]) ?? return false
-    if stop.code != "E3012" { return false }
-    unnamed: textparse.find(stop.what, JET_EVAL_NATIVE_UNNAMED_AT)
-    if unnamed == .Val(at) {
-        digits: stop.what.bytes()
-        ^address: 0
-        loop index in at + JET_EVAL_NATIVE_UNNAMED_AT.bytes().len()..<digits.len() {
-            digit: Int{digits[index]}
-            if {
-                digit >= 48 && digit <= 57 -> address = address * 16 + digit - 48
-                digit >= 97 && digit <= 102 -> { address = address * 16 + digit - 87 }
-                else -> { break }
-            }
-        }
-        s.overflow_at = address
-    }
-    if s.failure == None {
-        s.failure = Val(jet_eval_native_overflow_error(s.span, if unnamed != None { "Stack overflow" } else { stop.what }))
-    }
-    true
-}
-
-// The E3012 of compile-time code at `span`, its first line `what`.
-jet_eval_native_overflow_error: fn(span: Span, what: String) -> JetEvalError {
-    why: "compile-time code kept calling deeper without returning until it ran out of stack, so the `#run` value has no result"
-    fix: "end the recursion or make each call progress toward a base case, or compute the value at run time"
-    JetEvalError{kind: JetEvalErrorKind.Source, diagnostic: diagnostic_from_registry("E3012", Val(span), what, why, fix)}
-}
-
-// A call's unnamed stack overflow (JetEvalIRState.overflow_at) names the
-// batch function whose code holds its address.
-jet_eval_native_overflow_name: fn(s: ^JetEvalIRState, program: JetEvalNativeProgram) {
-    id: x64_comptime_function_at(program.functions, s.overflow_at) ?? return
-    if id >= program.function_names.len() || program.function_names[id] == "" {
-        return
-    }
-    s.failure = Val(jet_eval_native_overflow_error(s.span, "Stack overflow in `{program.function_names[id]}`"))
-}
-
-// Map each raw return address in `addresses` (innermost first) against the
-// bound batch's function ranges and X64LineRow tables, skipping runtime and
-// synthetic `__jet_` / `__comptime_item` frames (ir_comptime_item_shell).
-jet_eval_native_resolve_stop_frames: fn(addresses: [Int], functions: [X64ComptimeFunction], names: [String], files: [String], line_rows: [[X64LineRow]]) -> [JetEvalStopFrame] {
-    ^frames: [JetEvalStopFrame]{}
-    loop address in addresses {
-        if address <= 0 { skip }
-        pc: address - 1
-        ^matched: -1
-        loop (index, entry) in functions {
-            if pc >= entry.start && pc < entry.end {
-                matched = index
-                break
-            }
-        }
-        if matched < 0 { skip }
-        entry: functions[matched]
-        id: entry.name
-        if id < 0 || id >= names.len() || id >= files.len() { skip }
-        name: names[id]
-        file: files[id]
-        if name == "" || name.starts_with("__jet_") || name == "__comptime_item" || name.contains(".__comptime_item.") || file == "" || file.starts_with("<corelib>/") { skip }
-        offset: pc - entry.start
-        pos: if id < line_rows.len() { jet_eval_native_line_lookup(line_rows[id], offset) } else { {line: 0, column: 0} }
-        if pos.line <= 0 { skip }
-        frames.push(JetEvalStopFrame{function: name.copy(), file: file.copy(), line: pos.line, column: pos.column})
-    }
-    frames
-}
-
-// Look up the source line and 1-based column for code offset `offset` within a
-// function's sorted X64LineRow table (matching Fault.jet trace_line).
-jet_eval_native_line_lookup: fn(rows: [X64LineRow], offset: Int) -> {line: Int, column: Int} {
-    ^best_line: 0
-    ^best_col: 0
-    loop row in rows {
-        if row.at > offset { break }
-        best_line = row.line
-        best_col = row.column
-    }
-    {line: best_line, column: best_col}
-}
-
-#Test("Comptime stop frame resolution maps innermost-first addresses to functions, lines and columns") {
-    functions: [X64ComptimeFunction]{
-        X64ComptimeFunction{start: 0x1000, end: 0x1040, name: 0},
-        X64ComptimeFunction{start: 0x1040, end: 0x1080, name: 1},
-        X64ComptimeFunction{start: 0x1080, end: 0x10c0, name: 2},
-        X64ComptimeFunction{start: 0x10c0, end: 0x1100, name: 3},
-    }
-    names: [String]{"leaf", "mid", "top", "__jet_comptime_item_0"}
-    files: [String]{"trail.jet", "trail.jet", "trail.jet", ""}
-    rows: [[X64LineRow]]{
-        [X64LineRow]{X64LineRow{at: 0, line: 1, column: 1}, X64LineRow{at: 16, line: 2, column: 5, call: true}},
-        [X64LineRow]{X64LineRow{at: 0, line: 4, column: 1}, X64LineRow{at: 12, line: 5, column: 27, call: true}},
-        [X64LineRow]{X64LineRow{at: 0, line: 6, column: 1}, X64LineRow{at: 8, line: 6, column: 27, call: true}},
-        [X64LineRow]{},
-    }
-    resolved: jet_eval_native_resolve_stop_frames([Int]{0x1018, 0x1050, 0x1090, 0x10d0}, functions, names, files, rows)
-    assert_eq(resolved.len(), 3)
-    assert_eq(resolved[0].function, "leaf")
-    assert_eq(resolved[0].line, 2)
-    assert_eq(resolved[0].column, 5)
-    assert_eq(resolved[1].function, "mid")
-    assert_eq(resolved[1].line, 5)
-    assert_eq(resolved[2].function, "top")
-    assert_eq(resolved[2].line, 6)
-}
-
-// A runtime stop (JetRuntime Trap.jet) of kind `kind` and its words; the
-// child keeps serving above the stopped frames.
-jet_eval_native_stop: fn(s: ^JetEvalIRState, kind: Int, a: Int, b: Int, c: Int, d: Int) {
-    if kind == X64_COMPTIME_STOP_STEPS {
-        ^_: jet_eval_ir_out_of_fuel(^s)
-        return
-    }
-    if kind == X64_COMPTIME_STOP_MESSAGE {
-        message: jet_eval_ir_bytes(^s, a, b) ?? return
-        jet_eval_ir_source_fail(^s, String.from_bytes_lossy(message))
-        return
-    }
-    // A `panic`/`assert`/`require` stop (Trap.jet jet_rt_require_stop), which
-    // a comptime item's unhandled failure raises too (JetIR
-    // ir_failure_stop): an equality stop (kind 1) carries its two
-    // sides, every other its message. In code the build runs it is a
-    // user-authored compile error (S26): a comptime evaluation, and a
-    // `build: fn` or `dev: fn` invocation with the `meta.events` handlers
-    // it registers, which run as a program does. Only `jet eval`'s run
-    // (`eval_entry`) is the program's own stop.
-    if kind == X64_COMPTIME_STOP_REQUIRE {
-        ^message: ""
-        if {
-            a == 1 -> {
-                right: jet_eval_ir_text(^s, d) ?? return
-                left: jet_eval_ir_text(^s, c) ?? return
-                message = "expected: {right}, got: {left}"
-                if b != 0 {
-                    diff: jet_eval_ir_text(^s, b) ?? return
-                    if diff != "" { message = "{message}\n{diff.trim_end()}" }
-                }
-            }
-            else -> {
-                if b != 0 { message = jet_eval_ir_text(^s, b) ?? return }
-                if a == 0 && c != 0 {
-                    diagram: jet_eval_ir_text(^s, c) ?? return
-                    if diagram != "" { message = "{message}\n{diagram.trim_end()}" }
-                }
-            }
-        }
-        if s.runtime_execution && s.eval_entry {
-            jet_eval_ir_source_fail(^s, message)
-            return
-        }
-        if s.failure == None {
-            s.failure = Val(JetEvalError{kind: JetEvalErrorKind.Source, diagnostic: diagnostic_from_registry("E3010", Val(s.span), "`{message}`", "compile-time code stopped the build: a `panic`, a failed check or an unhandled failure in code the build runs (a `#run` value, a `build: fn` or a handler it registers) is a compile error", "handle the failure where the compile-time code meets it (`!!` or an `.Ok`/`.Err` match), or fix the value the check rejects")})
-        }
-        return
-    }
-    // A reached `#Todo` (Trap.jet jet_todo_stop): the E3011 stop at its file
-    // and line, naming the type it stands for. A comptime value it reaches
-    // has no value to fold, so it stops the build.
-    if kind == X64_COMPTIME_STOP_TODO {
-        file: jet_eval_ir_text(^s, a) ?? return
-        expected: jet_eval_ir_text(^s, c) ?? return
-        what: "`#Todo at {file}:{b} — expected {expected}`"
-        why: if s.runtime_execution { "this code is deliberately incomplete and reached a running program." } else { "compile-time code reached a `#Todo`, so the `#run` value has no result: the code it stands for is deliberately incomplete." }
-        fix: if s.runtime_execution { "implement the missing code before running the program." } else { "implement the missing code, or keep the `#Todo` out of the code a `#run` value runs." }
-        if s.failure == None {
-            s.failure = Val(JetEvalError{kind: JetEvalErrorKind.Source, diagnostic: diagnostic_from_registry("E3011", Val(s.span), what, why, fix)})
-        }
-        return
-    }
-    jet_eval_ir_problem(^s, "the comptime child stopped with kind {kind} ({a}, {b}, {c}, {d})")
-}
-
-// System call `number` (first argument `first`) the filter refused, or an
-// effect the child's runtime refused itself (a negative `number`,
-// JetRuntime ComptimeServe.jet comptime_serve_refuse). Runtime execution has
-// no host for it (unsupported), except under `jet eval`, whose evaluator
-// mode refuses it as an ambient effect (E3401), and inside a build
-// invocation's `#Impure` Core call, which is a Tier-2 effect (E3411). A
-// comptime evaluation refuses it as the effect it is: ambient time and
-// randomness are E3403, any other effect is observable outside the program,
-// so folding it would bake one build-time result into every run (E3410).
-// The refusal names the item's effectful call (s.effect_call) when sema found
-// one, else the effect's class.
-jet_eval_native_refused: fn(s: ^JetEvalIRState, number: Int, first: Int) {
-    class: jet_eval_native_refused_class(number, first)
-    if s.runtime_execution && !s.eval_entry && s.impure_sites == 0 {
-        jet_eval_ir_unsupported(^s, class)
-        return
-    }
-    // The runtime's process abort (JetRuntime Alloc.jet alloc_abort: SIGABRT=6)
-    // and fault handler (JetRuntime Fault.jet fault_raise: SIGILL=4, SIGBUS=7,
-    // SIGFPE=8, SIGSEGV=11) reset the signal handler: the served code hit a
-    // defect, not a host effect.
-    if number == 13 && (first == 4 || first == 6 || first == 7 || first == 8 || first == 11) {
-        report: String.from_bytes_lossy(s.child.stderr).trim()
-        s.child.stderr = [U8]{}
-        jet_eval_ir_problem(^s, if report == "" { "the comptime child aborted (signal {first})" } else { "the comptime child aborted (signal {first}): {report}" })
-        return
-    }
-    what: s.effect_call.copy() ?? class
-    jet_eval_ir_effect_refused(^s, what, number == 228 || number == 318)
-}
-
-jet_eval_native_refused_class: fn(number: Int, first: Int) -> String {
-    if number == X64_COMPTIME_REFUSED_ENVIRONMENT { return "reading or changing the environment" }
-    if number == X64_COMPTIME_REFUSED_PROCESS { return "launching a process" }
-    if number == {
-        1 | 20 -> if first == 1 { "standard output" } else { "system call {number}" }
-        257 | 2 -> "opening a file"
-        0 -> "reading a file"
-        3 -> "closing a file"
-        13 -> "a signal handler"
-        291 -> "an event poller"
-        228 -> "the clock"
-        318 -> "OS randomness"
-        else -> "system call {number}"
-    }
+    ir_source_fail(^s, if report == "" { "the runtime exited with status {code}" } else { report })
 }
 
 // A comptime evaluation's refusal of host effect `what` (`nondeterministic`:
 // ambient time or randomness); `jet eval` refuses every one as its evaluator
 // mode does.
-jet_eval_ir_effect_refused: fn(s: ^JetEvalIRState, what: String, nondeterministic: Bool) {
+ir_effect_refused: fn(s: ^IRState, what: String, nondeterministic: Bool) {
     if s.failure != None {
         return
     }
     if s.eval_entry {
-        s.failure = Val(jet_eval_diagnostic(JetEvalErrorKind.Effect, s.span, what, "this effect is not permitted in the current evaluator mode", "run the effect in an authorized runtime ambient context"))
+        s.failure = Val(diagnostic2(ErrorKind.Effect, s.span, what, "this effect is not permitted in the current evaluator mode", "run the effect in an authorized runtime ambient context"))
         return
     }
     if nondeterministic {
-        entry: diagnostic_registry_row_of("E3403")
-        refusal: diagnostic_from_registry("E3403", Val(s.span), entry.what.replace("{{what_text}}", what), entry.why, entry.fix)
-        s.failure = Val(JetEvalError{kind: JetEvalErrorKind.Effect, diagnostic: diagnostic_with_rights(refusal, "pure", [String]{what}, [String]{}, None)})
+        entry: foundation.diagnostic_registry_row_of("E3403")
+        refusal: diagnostics.diagnostic_from_registry("E3403", Val(s.span), entry.what.replace("{{what_text}}", what), entry.why, entry.fix)
+        s.failure = Val(Error{kind: ErrorKind.Effect, diagnostic: diagnostic_mod.with_rights(refusal, "pure", [String]{what}, [String]{}, None)})
         return
     }
     impure: s.impure || s.impure_sites > 0
     if impure && s.host_held {
-        s.failure = Val(jet_eval_diagnostic(JetEvalErrorKind.Effect, s.span, "`{what}` inside `#Impure` is a Tier-2 comptime effect the compile-time child doesn't admit", "`Meta.Host` admits the file system calls of an `#Impure` block, which run natively as they do at run time; other host effects stay refused", "keep the call at runtime"))
+        s.failure = Val(diagnostic2(ErrorKind.Effect, s.span, "`{what}` inside `#Impure` is a Tier-2 comptime effect the compile-time child doesn't admit", "`Meta.Host` admits the file system calls of an `#Impure` block, which run natively as they do at run time; other host effects stay refused", "keep the call at runtime"))
         return
     }
     if impure {
-        entry: diagnostic_registry_row_of("E3411")
-        s.failure = Val(JetEvalError{kind: JetEvalErrorKind.Effect, diagnostic: diagnostic_from_registry("E3411", Val(s.span), "`{what}` inside `#Impure` is a Tier-2 comptime effect, but its package doesn't hold `Meta.Host`", entry.why, entry.fix)})
+        entry: foundation.diagnostic_registry_row_of("E3411")
+        s.failure = Val(Error{kind: ErrorKind.Effect, diagnostic: diagnostics.diagnostic_from_registry("E3411", Val(s.span), "`{what}` inside `#Impure` is a Tier-2 comptime effect, but its package doesn't hold `Meta.Host`", entry.why, entry.fix)})
         return
     }
-    s.failure = Val(JetEvalError{kind: JetEvalErrorKind.Effect, diagnostic: diagnostic_from_registry("E3410", Val(s.span), "`{what}` is a Tier-2 comptime effect — it requires a `#Impure` gate", "effectful Core APIs are not allowed in pure comptime evaluation", "wrap the comptime binding in `#Impure(\"reason\") {{ … }}` and name `Meta.Host` in the main package's `authority: {{ allow: [...] }}` row, or keep the call at runtime")})
-}
-
-jet_eval_ir_result: fn(s: JetEvalIRState, value: TComptimeValue?) -> JetEvalIRResult {
-    complete: value != None && !jet_eval_ir_failed(s)
-    JetEvalIRResult{value: if complete { value.copy() } else { None }, complete: complete, error: s.failure.copy(), internal_problem: s.internal_problem.copy(), stdout: s.stdout.copy(), stderr: s.stderr.copy(), debug_trace: s.debug_trace.copy(), exit_code: s.exit_code.copy(), steps: 0}
-}
-
-// ---------------------------------------------------------------------------
-// Host routes.
-
-// HOST(kind, operands, count, result): the route's `count` words at
-// `operands` are its answer row's key, then its operands (JetIR
-// ir_host_route), read and answered by the batch's `types` and `layouts`;
-// the answer is the RETURN word, an aggregate or Float one written to
-// `result`. `config`'s hosts answer the method and input routes.
-jet_eval_native_host: fn(s: ^JetEvalIRState, types: ^IRModule, layouts: IRProgram, kind: Int, operands: Int, count: Int, result: Int, config: ^JetEvalConfig) -> Int? {
-    if count < 1 || count > 4096 { return jet_eval_ir_primitive_shape(^s, "jet_comptime_host") }
-    bytes: jet_eval_ir_bytes(^s, operands, 8 * count) ?? return None
-    ^words: [Int]{}
-    loop index in 0..<count { words.push(x64_comptime_word(bytes, 8 * index)) }
-    if kind == X64_COMPTIME_HOST_MISSING {
-        symbol: jet_eval_ir_text(^s, words[0]) ?? return None
-        jet_eval_ir_unsupported(^s, "IR runtime route `{symbol}`")
-        return None
-    }
-    row: jet_eval_ir_host_row(types, ^s, words[0]) ?? return None
-    ^args: [Int]{}
-    loop index in 1..<count { args.push(words[index]) }
-    answer: if kind == {
-        X64_COMPTIME_HOST_METHOD -> jet_eval_ir_host_method_route(^s, ^types, layouts, args, row, result, ^config)
-        X64_COMPTIME_HOST_FIELD -> jet_eval_ir_host_field_route(^s, ^types, layouts, args, row, result)
-        X64_COMPTIME_HOST_INPUT -> jet_eval_ir_comptime_input_route(^s, types, layouts, args, row, ^config, result)
-        X64_COMPTIME_HOST_CONSTANT -> jet_eval_ir_host_constant_route(^s, ^types, layouts, args, row, result)
-        X64_COMPTIME_HOST_LITERAL -> jet_eval_ir_host_literal_route(^s, ^types, layouts, args, row, result)
-        X64_COMPTIME_HOST_TRACE -> jet_eval_ir_debug_trace_route(^s, args)
-        else -> jet_eval_ir_primitive_shape(^s, "jet_comptime_host")
-    } ?? return None
-    ty: types.types[row]
-    if ty.kind == .Float || ty.kind == .Float32 {
-        if result == 0 {
-            jet_eval_ir_problem(^s, "a Float host answer has no result cell")
-            return None
-        }
-        if !jet_eval_ir_write(^s, result, jet_eval_ir_width(ty), answer) { return None }
-        return Val(result)
-    }
-    if ty.kind == .Aggregate && result != 0 && answer != result {
-        moved: jet_eval_ir_bytes(^s, answer, ty.size) ?? return None
-        if !jet_eval_native_put(^s, result, moved) { return None }
-        return Val(result)
-    }
-    Val(answer)
+    s.failure = Val(Error{kind: ErrorKind.Effect, diagnostic: diagnostics.diagnostic_from_registry("E3410", Val(s.span), "`{what}` is a Tier-2 comptime effect — it requires a `#Impure` gate", "effectful Core APIs are not allowed in pure comptime evaluation", "wrap the comptime binding in `#Impure(\"reason\") {{ … }}` and name `Meta.Host` in the main package's `authority: {{ allow: [...] }}` row, or keep the call at runtime")})
 }
 
 // A host route called with operands it doesn't take: a compiler defect.
-jet_eval_ir_primitive_shape: fn(s: ^JetEvalIRState, name: String) -> Int? {
-    jet_eval_ir_problem(^s, "host primitive {name} called with the wrong operands")
+ir_primitive_shape: fn(s: ^IRState, name: String) -> Int? {
+    ir_problem(^s, "host primitive {name} called with the wrong operands")
     None
-}
-
-// `debug(value)` in compile-time code (JetIR THostCall.DebugTrace): its one
-// operand is the trace line's String, which the compiler prints while
-// compiling (JetEvalIRResult.debug_trace), so it is no output of the
-// evaluated code's own.
-jet_eval_ir_debug_trace_route: fn(s: ^JetEvalIRState, args: [Int]) -> Int? {
-    if args.len() != 1 { return jet_eval_ir_primitive_shape(^s, "jet_comptime_debug_trace") }
-    line: jet_eval_ir_text(^s, args[0]) ?? return None
-    s.debug_trace = "{s.debug_trace}{line}\n"
-    Val(0)
-}
-
-// jet_comptime_input(builtin, path): the value the compiler's comptime input
-// host reads and records for the path's String, a checked literal or the
-// value the comptime code computed, as the IR value of type row `dst_row`.
-// `net.fetch(url, sha256:)` takes the route as ("fetch", url, sha256): the
-// host fetches the URL and checks its content against the pin. A `build: fn`
-// runs as runtime code with the build file's input host installed, so it
-// reads through the same host. A running program has no input host: there
-// the route is E0956, as check-time refuses a runtime path to the input.
-jet_eval_ir_comptime_input_route: fn(s: ^JetEvalIRState, types: IRModule, layouts: IRProgram, args: [Int], dst_row: Int, config: ^JetEvalConfig, result: Int{0}) -> Int? {
-    if args.len() != 2 && args.len() != 3 {
-        return jet_eval_ir_primitive_shape(^s, "jet_comptime_input")
-    }
-    builtin: jet_eval_ir_text(^s, args[0]) ?? return None
-    path: jet_eval_ir_text(^s, args[1]) ?? return None
-    ^pin: String?{None}
-    if args.len() == 3 { pin = Val(jet_eval_ir_text(^s, args[2]) ?? return None) }
-    value: if config.comptime_input_adapter.in_place() == {
-        .Val(adapter) -> if jet_eval_ir_comptime_input_read(^adapter, builtin, path, pin, s.span) == {
-            .Ok(read) -> read
-            .Err(error) -> {
-                if s.failure == None {
-                    s.failure = Val(JetEvalError{kind: JetEvalErrorKind.Source, diagnostic: error.diagnostic.copy()})
-                }
-                return None
-            }
-        }
-        .None -> {
-            if s.failure == None {
-                s.failure = Val(jet_eval_ir_comptime_input_without_host(s.runtime_execution, s.span, builtin, path))
-            }
-            return None
-        }
-    }
-    jet_eval_ir_store_data(^s, types, layouts, value, dst_row, result)
-}
-
-// The report for a comptime input read where no input host is installed:
-// E0956 in a running program (check-time refuses that path, so this is the
-// net under a program that skipped it), E3401 in a compile that has no host.
-jet_eval_ir_comptime_input_without_host: fn(runtime_execution: Bool, span: Span, builtin: String, path: String) -> JetEvalError {
-    shown: if builtin == "fetch" { "net.fetch" } else { builtin.copy() }
-    if runtime_execution {
-        return jet_eval_diagnostic(JetEvalErrorKind.Source, span, "a running program can't call `{shown}`", "`{shown}` reads a compile-time input, which only comptime code and `build: fn` read", "call `{shown}` in a `#run` item and use its value in the program")
-    }
-    jet_eval_diagnostic(JetEvalErrorKind.Effect, span, "`{shown}` can't read files here", "this compile has no comptime input host, so it can't read `{path}`", "build the program with `jet build` or `jet run`, which read comptime inputs")
-}
-
-// The comptime input host's answer for one route: the pinned fetch of the
-// URL `path` when `pin` is present, otherwise the read `builtin` names.
-jet_eval_ir_comptime_input_read: fn(adapter: ^JetEvalComptimeInputAdapter, builtin: String, path: String, pin: String?, span: Span) -[FS.Read, Net, Time, Rand, Env.Read, State.Replace]> TComptimeValue JetEvalComptimeInputError! {
-    if pin == .Val(sha256) { return adapter.comptime_fetch(path, sha256, span)! }
-    adapter.comptime_input(builtin, path, span)!
-}
-
-// The IR word of compile-time data of type row `row` of `types` (laid out
-// by `layouts`), for the shapes a comptime input produces: a String, the
-// bytes of a [U8], a [String]. Texts and buffers are the runtime's own, so
-// the program owns and drops them as any other.
-jet_eval_ir_store_data: fn(s: ^JetEvalIRState, types: IRModule, layouts: IRProgram, value: TComptimeValue, row: Int, target: Int{0}) -> Int? {
-    if value == {
-        .String(text) -> return jet_eval_ir_store_text_value(^s, text, target)
-        .Bytes(bytes) -> {
-            ^data: 0
-            if bytes.len() > 0 {
-                data = jet_eval_native_alloc(^s, bytes.len(), 8) ?? return None
-                if !jet_eval_native_put(^s, data, bytes) { return None }
-            }
-            return jet_eval_ir_list_header(^s, data, bytes.len(), target)
-        }
-        .List(values) -> {
-            ^words: [U8]{}
-            loop item in values {
-                if {
-                    item == .String(text) -> {
-                        encoded: jet_eval_ir_text_value_bytes(^s, text) ?? return None
-                        loop byte in encoded { words.push(byte) }
-                    }
-                    else -> {
-                        jet_eval_ir_unsupported(^s, "a comptime input list of {item}")
-                        return None
-                    }
-                }
-            }
-            ^data: 0
-            if values.len() > 0 {
-                data = jet_eval_native_alloc(^s, words.len(), 8) ?? return None
-                if !jet_eval_native_put(^s, data, words) { return None }
-            }
-            return jet_eval_ir_list_header(^s, data, values.len(), target)
-        }
-        .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .BigInt(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Function(_) -> {}
-    }
-    jet_eval_ir_unsupported(^s, "writing comptime data {value} as an IR value of {ir_row_ty(types, layouts, row)}")
-    None
-}
-
-// A List header {len, cap, data} in `target` (or fresh storage when 0).
-jet_eval_ir_list_header: fn(s: ^JetEvalIRState, data: Int, length: Int, target: Int{0}) -> Int? {
-    header: if target != 0 { target } else { jet_eval_native_alloc(^s, 24, 8) ?? return None }
-    ^words: [U8]{}
-    x64_comptime_put_word(^words, length)
-    x64_comptime_put_word(^words, length)
-    x64_comptime_put_word(^words, data)
-    if !jet_eval_native_put(^s, header, words) { return None }
-    Val(header)
-}
-
-// The 24 bytes of the String value (JetRuntime Text.jet, layout A) of
-// `text`, in the form the runtime's own copy takes (rt_text_copy_into): its
-// bytes inline when at most 23; up to 40 a compact text, a 40-byte block of
-// the child's heap holding the bytes (data, length, then the owned tag 0x80
-// with the compact bit 48 over the block's payload); longer, owning a
-// runtime String of them (data, length, then the owned tag 0x80 over the
-// String's header).
-jet_eval_ir_text_value_bytes: fn(s: ^JetEvalIRState, text: String) -> [U8]? {
-    bytes: text.bytes()
-    ^value: [U8]{}
-    if bytes.len() <= 23 {
-        loop byte in bytes { value.push(byte) }
-        loop value.len() < 23 { value.push(U8{0}) }
-        value.push(U8{192 + bytes.len()})
-        return Val(value)
-    }
-    if bytes.len() <= 40 {
-        // jet_rt_alloc(40, 8) is jet_rt_alloc_8(40) (Text.jet
-        // rt_text_compact): one block, which the value owns.
-        payload: jet_eval_native_alloc(^s, 40, 8) ?? return None
-        if !jet_eval_native_put(^s, payload, bytes) { return None }
-        x64_comptime_put_word(^value, payload)
-        x64_comptime_put_word(^value, bytes.len())
-        x64_comptime_put_word(^value, payload)
-        value[22] = U8{1}
-        value[23] = U8{128}
-        return Val(value)
-    }
-    header: jet_eval_ir_store_text(^s, text) ?? return None
-    data: jet_eval_ir_read_word(^s, header) ?? return None
-    x64_comptime_put_word(^value, data)
-    x64_comptime_put_word(^value, bytes.len())
-    x64_comptime_put_word(^value, header)
-    value[23] = U8{128}
-    Val(value)
 }
 
 // The String value of `text` written to `target` (fresh storage when 0).
-jet_eval_ir_store_text_value: fn(s: ^JetEvalIRState, text: String, target: Int{0}) -> Int? {
-    value: jet_eval_ir_text_value_bytes(^s, text) ?? return None
-    cell: if target != 0 { target } else { jet_eval_native_alloc(^s, 24, 8) ?? return None }
-    if !jet_eval_native_put(^s, cell, value) { return None }
+ir_store_text_value: fn(s: ^IRState, text: String, target: Int{0}) -> Int? {
+    value: ir_text_value_bytes(^s, text) ?? return None
+    cell: if target != 0 { target } else { alloc(^s, 24, 8) ?? return None }
+    if !put(^s, cell, value) { return None }
     Val(cell)
 }
 
-// A runtime String of `text`'s bytes.
-jet_eval_ir_store_text: fn(s: ^JetEvalIRState, text: String) -> Int? {
-    bytes: text.bytes()
-    if s.child.shm_ready && bytes.len() <= X64_COMPTIME_SHM_SIZE - 8 {
-        jet_eval_native_forget(^s)
-        if x64_comptime_shm_text(^s.child, bytes) == .Val(word) { return Val(word) }
-        jet_eval_native_lost(^s, "SHM_TEXT")
-        return None
-    }
-    jet_eval_native_ask(^s, X64_COMPTIME_TEXT, [Int]{bytes.len()}, bytes)
-}
-
 // An Int word: inline, or a runtime node built from its decimal text.
-jet_eval_ir_host_int: fn(s: ^JetEvalIRState, number: Int) -> Int? {
-    if jet_eval_ir_inline(number) { return Val(number) }
+ir_host_int: fn(s: ^IRState, number: Int) -> Int? {
+    if ir_inline(number) { return Val(number) }
     decimal: "{number}".bytes()
-    jet_eval_native_ask(^s, X64_COMPTIME_INT, [Int]{decimal.len()}, decimal)
+    ask2(^s, comptime_wire.X64_COMPTIME_INT, [Int]{decimal.len()}, decimal)
 }
 
 // A runtime box of `bytes` bytes (the builder's ir_box_alloc).
-jet_eval_ir_host_alloc: fn(s: ^JetEvalIRState, bytes: Int) -> Int? {
-    jet_eval_native_alloc(^s, ir_align8(bytes), 8)
+ir_host_alloc: fn(s: ^IRState, bytes: Int) -> Int? {
+    alloc(^s, shared3.align8(bytes), 8)
 }
 
 // ---------------------------------------------------------------------------
 // The child's memory.
-
-// Sends a command; the pages read before it may change, so they go.
-jet_eval_native_command: fn(s: ^JetEvalIRState, kind: Int, operands: [Int], payload: [U8]) -> Bool {
-    jet_eval_native_forget(^s)
-    x64_comptime_send(^s.child, x64_comptime_frame(kind, operands), payload)
-}
 
 // Opens the child's admission of file calls while the code it runs is an
 // `#Impure` item or block whose package holds `Meta.Host`, and closes it
 // otherwise: an admitted file call runs natively, as the same call does at
 // run time. Sema checked the block's authority, so a denied effect never
 // reaches the child. False once the child is gone.
-jet_eval_native_admit: fn(s: ^JetEvalIRState) -> Bool {
-    x64_comptime_admit(^s.child, open: s.host_held && !s.eval_entry && (s.impure || s.impure_sites > 0))
-}
-
-jet_eval_native_forget: fn(s: ^JetEvalIRState) {
-    if s.pages.len() == 0 {
-        return
-    }
-    s.pages = [[U8]]{}
-    s.page_rows = [Int:Int]{}
-    s.last_page = -1
-    s.last_page_row = -1
-}
-
-// Command `kind`'s DONE word.
-jet_eval_native_ask: fn(s: ^JetEvalIRState, kind: Int, operands: [Int], payload: [U8]) -> Int? {
-    if !jet_eval_native_command(^s, kind, operands, payload) {
-        jet_eval_native_lost(^s, "command {kind}")
-        return None
-    }
-    reply: x64_comptime_receive(^s.child) ?? {
-        jet_eval_native_lost(^s, "command {kind}")
-        return None
-    }
-    if x64_comptime_word(reply, 0) != X64_COMPTIME_DONE {
-        x64_comptime_reap(^s.child, true)
-        jet_eval_ir_problem(^s, "the comptime child answered command {kind} with frame {x64_comptime_word(reply, 0)}")
-        return None
-    }
-    Val(x64_comptime_word(reply, 8))
-}
-
-// The child ended while the compiler worked on its memory.
-jet_eval_native_lost: fn(s: ^JetEvalIRState, during: String) {
-    report: String.from_bytes_lossy(s.child.stderr).trim()
-    detail: if report == "" { "" } else { ": {report}" }
-    status: s.child.status
-    jet_eval_ir_problem(^s, "the comptime child ended during {during} (status {status}){detail}")
+admit: fn(s: ^IRState) -> Bool {
+    session_host.x64_comptime_admit(^s.child, open: s.host_held && !s.eval_entry && (s.impure || s.impure_sites > 0))
 }
 
 // `size` bytes of the child's runtime heap, aligned to `align`.
-jet_eval_native_alloc: fn(s: ^JetEvalIRState, size: Int, align: Int) -> Int? {
-    jet_eval_native_ask(^s, X64_COMPTIME_ALLOC, [Int]{if size < 8 { 8 } else { size }, align}, [U8]{})
-}
-
-// Whether `count` bytes from `pointer` may be child memory.
-jet_eval_native_address: fn(s: ^JetEvalIRState, pointer: Int, count: Int) -> Bool {
-    if pointer > 0 && count <= JET_EVAL_NATIVE_READ_MAX && pointer + count <= JET_EVAL_NATIVE_USER_END {
-        return true
-    }
-    jet_eval_ir_problem(^s, if pointer == 0 { "the compiler read the child's memory through a null pointer" } else { "the compiler read the child's memory through a word that is not an address" })
-    false
-}
-
-// The row of the page at `page` in the read pages, read now if it isn't.
-jet_eval_native_page: fn(s: ^JetEvalIRState, page: Int) -> Int? {
-    if s.last_page == page { return Val(s.last_page_row) }
-    found: s.page_rows.get(page) ?? -1
-    if found >= 0 {
-        s.last_page = page
-        s.last_page_row = found
-        return Val(found)
-    }
-    bytes: x64_comptime_read_memory(^s.child, page, JET_EVAL_NATIVE_PAGE) ?? {
-        jet_eval_native_unreadable(^s, page)
-        return None
-    }
-    row: s.pages.len()
-    s.pages.push(bytes)
-    s.page_rows[page] = row
-    s.last_page = page
-    s.last_page_row = row
-    Val(row)
-}
-
-// A READ the child died on: the page is not its memory.
-jet_eval_native_unreadable: fn(s: ^JetEvalIRState, page: Int) {
-    jet_eval_ir_problem(^s, "the compiler read the child's memory through a word that is not an address (page {page})")
+alloc: fn(s: ^IRState, size: Int, align: Int) -> Int? {
+    ask2(^s, comptime_wire.X64_COMPTIME_ALLOC, [Int]{if size < 8 { 8 } else { size }, align}, [U8]{})
 }
 
 // The bytes at `pointer`.
-jet_eval_ir_bytes: fn(s: ^JetEvalIRState, pointer: Int, count: Int) -> [U8]? {
+ir_bytes: fn(s: ^IRState, pointer: Int, count: Int) -> [U8]? {
     ^bytes: [U8]{}
     if count <= 0 { return Val(bytes) }
-    if !jet_eval_native_address(^s, pointer, count) { return None }
+    if !address2(^s, pointer, count) { return None }
     if count > 64 && s.child.vm_read_ok {
-        got: x64_comptime_read_memory(^s.child, pointer, count) ?? {
-            jet_eval_native_unreadable(^s, pointer - pointer % JET_EVAL_NATIVE_PAGE)
+        got: session_host.x64_comptime_read_memory(^s.child, pointer, count) ?? {
+            unreadable(^s, pointer - pointer % PAGE)
             return None
         }
         return Val(got)
@@ -1959,9 +1968,9 @@ jet_eval_ir_bytes: fn(s: ^JetEvalIRState, pointer: Int, count: Int) -> [U8]? {
     ^at: pointer
     end: pointer + count
     loop at < end {
-        page: at - at % JET_EVAL_NATIVE_PAGE
-        row: jet_eval_native_page(^s, page) ?? return None
-        stop: if end < page + JET_EVAL_NATIVE_PAGE { end } else { page + JET_EVAL_NATIVE_PAGE }
+        page: at - at % PAGE
+        row: page2(^s, page) ?? return None
+        stop: if end < page + PAGE { end } else { page + PAGE }
         bytes.extend(s.pages[row][(at - page)..<(stop - page)])
         at = stop
     }
@@ -1969,164 +1978,117 @@ jet_eval_ir_bytes: fn(s: ^JetEvalIRState, pointer: Int, count: Int) -> [U8]? {
 }
 
 // The unsigned little-endian value of `width` bytes at `pointer`.
-jet_eval_ir_read: fn(s: ^JetEvalIRState, pointer: Int, width: Int) -> Int? {
-    jet_eval_ir_read_as(^s, pointer, width, false)
+ir_read: fn(s: ^IRState, pointer: Int, width: Int) -> Int? {
+    ir_read_as(^s, pointer, width, false)
 }
 
 // The signed 64-bit word at `pointer`.
-jet_eval_ir_read_word: fn(s: ^JetEvalIRState, pointer: Int) -> Int? {
-    jet_eval_ir_read_as(^s, pointer, 8, true)
+ir_read_word: fn(s: ^IRState, pointer: Int) -> Int? {
+    ir_read_as(^s, pointer, 8, true)
 }
 
 // The little-endian value of `width` bytes at `pointer`: two's complement
 // when `signed`, else unsigned. Every word of a value read back passes here,
 // so a read within one page takes its bytes from the page in place.
-jet_eval_ir_read_as: fn(s: ^JetEvalIRState, pointer: Int, width: Int, signed: Bool) -> Int? {
+ir_read_as: fn(s: ^IRState, pointer: Int, width: Int, signed: Bool) -> Int? {
     if width <= 0 { return Val(0) }
-    if !jet_eval_native_address(^s, pointer, width) { return None }
-    page: pointer - pointer % JET_EVAL_NATIVE_PAGE
-    if pointer + width > page + JET_EVAL_NATIVE_PAGE {
-        bytes: jet_eval_ir_bytes(^s, pointer, width) ?? return None
-        return Val(jet_eval_ir_bytes_value(bytes, 0, width, signed))
+    if !address2(^s, pointer, width) { return None }
+    page: pointer - pointer % PAGE
+    if pointer + width > page + PAGE {
+        bytes: ir_bytes(^s, pointer, width) ?? return None
+        return Val(ir_bytes_value(bytes, 0, width, signed))
     }
-    row: jet_eval_native_page(^s, page) ?? return None
-    Val(jet_eval_ir_bytes_value(s.pages[row], pointer - page, width, signed))
-}
-
-// The little-endian value of `bytes[at..<at + width]`, accumulated from the
-// top byte down; a signed top byte starts it negative, so a signed word stays
-// in the 64-bit range throughout.
-jet_eval_ir_bytes_value: fn(bytes: [U8], at: Int, width: Int, signed: Bool) -> Int {
-    if width == 8 {
-        ^top: Int{bytes[at + 7]}
-        if signed && top >= 128 { top -= 256 }
-        hi: (top << 24) + (Int{bytes[at + 6]} << 16) + (Int{bytes[at + 5]} << 8) + Int{bytes[at + 4]}
-        lo: (Int{bytes[at + 3]} << 24) + (Int{bytes[at + 2]} << 16) + (Int{bytes[at + 1]} << 8) + Int{bytes[at]}
-        return (hi << 32) + lo
-    }
-    ^value: Int{bytes[at + width - 1]}
-    if signed && value >= 128 { value -= 256 }
-    ^index: width - 2
-    loop index >= 0 {
-        value = value * 256 + Int{bytes[at + index]}
-        index -= 1
-    }
-    value
+    row: page2(^s, page) ?? return None
+    Val(ir_bytes_value(s.pages[row], pointer - page, width, signed))
 }
 
 // Writes `bytes` at `pointer` in the child.
-jet_eval_native_put: fn(s: ^JetEvalIRState, pointer: Int, bytes: [U8]) -> Bool {
+put: fn(s: ^IRState, pointer: Int, bytes: [U8]) -> Bool {
     if bytes.len() == 0 { return true }
-    if !jet_eval_native_address(^s, pointer, bytes.len()) { return false }
-    if bytes.len() >= 4096 && s.child.shm_ready && bytes.len() <= X64_COMPTIME_SHM_SIZE - 8 {
-        jet_eval_native_forget(^s)
-        if x64_comptime_shm_write(^s.child, pointer, bytes) { return true }
-        jet_eval_native_lost(^s, "a write of its memory")
+    if !address2(^s, pointer, bytes.len()) { return false }
+    if bytes.len() >= 4096 && s.child.shm_ready && bytes.len() <= comptime_wire.X64_COMPTIME_SHM_SIZE - 8 {
+        forget(^s)
+        if session_host.x64_comptime_shm_write(^s.child, pointer, bytes) { return true }
+        lost(^s, "a write of its memory")
         return false
     }
-    if jet_eval_native_command(^s, X64_COMPTIME_WRITE, [Int]{pointer, bytes.len()}, bytes) {
+    if command(^s, comptime_wire.X64_COMPTIME_WRITE, [Int]{pointer, bytes.len()}, bytes) {
         return true
     }
-    jet_eval_native_lost(^s, "a write of its memory")
+    lost(^s, "a write of its memory")
     false
 }
 
-jet_eval_ir_write: fn(s: ^JetEvalIRState, pointer: Int, width: Int, value: Int) -> Bool {
+ir_write: fn(s: ^IRState, pointer: Int, width: Int, value: Int) -> Bool {
     ^bytes: [U8]{}
     ^bits: if value < 0 { value + 18446744073709551616 } else { value }
     loop _ in 0..<width {
         bytes.push(U8{bits & 255})
         bits = bits >> 8
     }
-    jet_eval_native_put(^s, pointer, bytes)
+    put(^s, pointer, bytes)
 }
 
 // The text of the String at `header`: a String value (JetRuntime Text.jet,
 // layout A), whose tag byte 0xC0..0xD7 marks its own bytes inline, or data
 // and length words as a runtime header [data, length, cap] has them.
-jet_eval_ir_text: fn(s: ^JetEvalIRState, header: Int) -> String? {
-    tag: ((jet_eval_ir_read_word(^s, header + 16) ?? return None) >> 56) & 255
+ir_text: fn(s: ^IRState, header: Int) -> String? {
+    tag: ((ir_read_word(^s, header + 16) ?? return None) >> 56) & 255
     if tag >= 192 && tag < 216 {
-        inline: jet_eval_ir_bytes(^s, header, tag & 31) ?? return None
+        inline: ir_bytes(^s, header, tag & 31) ?? return None
         return Val(String.from_bytes_lossy(inline))
     }
-    data: jet_eval_ir_read_word(^s, header) ?? return None
-    length: jet_eval_ir_read_word(^s, header + 8) ?? return None
-    bytes: jet_eval_ir_bytes(^s, data, length) ?? return None
+    data: ir_read_word(^s, header) ?? return None
+    length: ir_read_word(^s, header + 8) ?? return None
+    bytes: ir_bytes(^s, data, length) ?? return None
     Val(String.from_bytes_lossy(bytes))
 }
 
 // ---------------------------------------------------------------------------
 // Failures.
 
-jet_eval_ir_failed: fn(s: JetEvalIRState) -> Bool {
-    s.failure != None || s.internal_problem != None || s.exit_code != None
-}
-
 // A compiler defect met while running compile-time code natively: there is
 // no interpreter, and the IR in these names is the JetIR program the child
 // runs. Each caller names the native run around the message (#6725), so it
 // carries no prefix of its own.
-jet_eval_ir_problem: fn(s: ^JetEvalIRState, message: String) {
+ir_problem: fn(s: ^IRState, message: String) {
     if s.internal_problem == None {
-        s.internal_problem = Val(JetEvalInternalProblem{span: Val(s.span), message: message.copy()})
+        s.internal_problem = Val(InternalProblem{span: Val(s.span), message: message.copy()})
     }
 }
 
-jet_eval_ir_source_fail: fn(s: ^JetEvalIRState, what: String) {
+ir_unsupported: fn(s: ^IRState, operation: String) {
     if s.failure == None {
-        s.failure = Val(jet_eval_source_error(s.runtime_execution, s.span, what))
-    }
-}
-
-jet_eval_ir_unsupported: fn(s: ^JetEvalIRState, operation: String) {
-    if s.failure == None {
-        s.failure = Val(jet_eval_diagnostic(JetEvalErrorKind.Unsupported, s.span, "compile-time evaluation does not implement `{operation}`", "this operation has no compiler-time evaluator yet", "do not treat the incomplete evaluation as successful"))
+        s.failure = Val(diagnostic2(ErrorKind.Unsupported, s.span, "compile-time evaluation does not implement `{operation}`", "this operation has no compiler-time evaluator yet", "do not treat the incomplete evaluation as successful"))
     }
 }
 
 // E1020: the value read back is a function that running code made (a
 // closure, or a function a call returned), shown as `shown`.
-jet_eval_ir_function_value_refused: fn(s: ^JetEvalIRState, shown: String) {
+ir_function_value_refused: fn(s: ^IRState, shown: String) {
     if s.failure == None {
-        row: diagnostic_registry_row_of("E1020")
-        s.failure = Val(JetEvalError{kind: JetEvalErrorKind.Unsupported, diagnostic: diagnostic_from_registry("E1020", Val(s.span), row.what.replace("{{type}}", shown), row.why, row.fix)})
+        row: foundation.diagnostic_registry_row_of("E1020")
+        s.failure = Val(Error{kind: ErrorKind.Unsupported, diagnostic: diagnostics.diagnostic_from_registry("E1020", Val(s.span), row.what.replace("{{type}}", shown), row.why, row.fix)})
     }
 }
 
-jet_eval_ir_out_of_fuel: fn(s: ^JetEvalIRState) -> Int? {
-    if s.failure == None {
-        s.failure = Val(jet_eval_diagnostic(JetEvalErrorKind.Fuel, s.span, "compile-time code ran past its step limit of {s.step_limit} steps", "compile-time code runs under a step limit, 10000000 steps unless its binding sets another, so a runaway loop can't stall the build", "split the work so it fits; a binding computed while building raises its own limit above {s.step_limit} with `#StepLimit(n)`"))
-    }
-    None
-}
-
-// ---------------------------------------------------------------------------
-// Words.
-
-jet_eval_ir_pow2: fn(bits: Int) -> Int { 1 << bits }
-
-jet_eval_ir_in_range: fn(value: Int, bits: Int, signed: Bool) -> Bool {
+ir_in_range: fn(value: Int, bits: Int, signed: Bool) -> Bool {
     if signed {
-        half: jet_eval_ir_pow2(bits - 1)
+        half: ir_pow2(bits - 1)
         return value >= 0 - half && value < half
     }
-    value >= 0 && value < jet_eval_ir_pow2(bits)
-}
-
-jet_eval_ir_inline: fn(word: Int) -> Bool {
-    word >= JET_EVAL_IR_INLINE_MIN && word <= JET_EVAL_IR_INLINE_MAX
+    value >= 0 && value < ir_pow2(bits)
 }
 
 // The exact integer an Int word holds: inline, or its runtime node's u32
 // base-1e9 limbs (Int.jet: negative@16, limbs@24, len@32).
-jet_eval_ir_int_value: fn(s: ^JetEvalIRState, word: Int) -> Int? {
-    if jet_eval_ir_inline(word) { return Val(word) }
-    node: word & JET_EVAL_IR_INLINE_MAX
-    negative: jet_eval_ir_read(^s, node + 16, 8) ?? return None
-    limbs: jet_eval_ir_read(^s, node + 24, 8) ?? return None
-    length: jet_eval_ir_read(^s, node + 32, 8) ?? return None
-    digits: jet_eval_ir_bytes(^s, limbs, 4 * length) ?? return None
+ir_int_value: fn(s: ^IRState, word: Int) -> Int? {
+    if ir_inline(word) { return Val(word) }
+    node: word & IR_INLINE_MAX
+    negative: ir_read(^s, node + 16, 8) ?? return None
+    limbs: ir_read(^s, node + 24, 8) ?? return None
+    length: ir_read(^s, node + 32, 8) ?? return None
+    digits: ir_bytes(^s, limbs, 4 * length) ?? return None
     ^value: 0
     ^at: length - 1
     loop at >= 0 {
@@ -2137,13 +2099,13 @@ jet_eval_ir_int_value: fn(s: ^JetEvalIRState, word: Int) -> Int? {
     Val(if negative != 0 { 0 - value } else { value })
 }
 
-jet_eval_ir_float: fn(word: Int) -> Float { math.from_bits(word) }
+ir_float: fn(word: Int) -> Float { math.from_bits(word) }
 
 // The Float of binary32 `bits` (exact: every binary32 is a binary64). A NaN
 // keeps its sign, quiet bit and payload, the fraction 29 bits up, so a
 // signaling NaN folded at compile time reads back with the same bits
 // (ir_float_constant_bits).
-jet_eval_ir_float32: fn(bits: Int) -> Float {
+ir_float32: fn(bits: Int) -> Float {
     sign: bits & 2147483648 != 0
     exponent: (bits >> 23) & 255
     fraction: bits & 8388607
@@ -2170,7 +2132,7 @@ jet_eval_ir_float32: fn(bits: Int) -> Float {
 }
 
 // Bytes a value of `ty` occupies in memory (IR Load/Store).
-jet_eval_ir_width: fn(ty: IRType) -> Int {
+ir_width: fn(ty: shared3.Type2) -> Int {
     if ty.kind == {
         .Unit -> 0
         .Bool -> 1
@@ -2179,10 +2141,4 @@ jet_eval_ir_width: fn(ty: IRType) -> Int {
         .Int | .Float | .Char | .Pointer | .Aggregate -> 8
     }
 }
-
-// The canonical word of the `width` bytes of `ty` at `pointer`: a signed
-// kind's sign-extended, any other's unsigned.
-jet_eval_ir_load: fn(s: ^JetEvalIRState, ty: IRType, pointer: Int, width: Int) -> Int? {
-    signed: ty.kind == .Int || ty.kind == .Float || (ty.kind == .Word && ty.signed)
-    jet_eval_ir_read_as(^s, pointer, width, signed)
 }

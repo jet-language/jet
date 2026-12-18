@@ -5,11 +5,11 @@
 // Products by <=1e9 fit signed I64, so digit generation needs no U128,
 // unsigned casts, allocator recursion or additional temporary allocations.
 float_big_limb: fn(value: I64, index: I64) -> I64 {
-    display_word(wrapping(wrapping(value + I64{8}) + index * I64{8}))
+    shared3.word3(wrapping(wrapping(value + I64{8}) + index * I64{8}))
 }
 
 float_big_put: fn(value: I64, index: I64, limb: I64) {
-    display_store(wrapping(wrapping(value + I64{8}) + index * I64{8}), limb)
+    shared3.store2(wrapping(wrapping(value + I64{8}) + index * I64{8}), limb)
 }
 
 float_big_init: fn(value: I64, word: I64) {
@@ -20,22 +20,22 @@ float_big_init: fn(value: I64, word: I64) {
     }
     float_big_put(value, I64{0}, word & I64{4294967295})
     float_big_put(value, I64{1}, word >> I64{32})
-    display_store(value, if (word >> I64{32} != I64{0}) { I64{2} } else if (word != I64{0}) { I64{1} } else { I64{0} })
+    shared3.store2(value, if (word >> I64{32} != I64{0}) { I64{2} } else if (word != I64{0}) { I64{1} } else { I64{0} })
 }
 
 float_big_copy: fn(target: I64, source: I64) {
-    size: display_word(source)
+    size: shared3.word3(source)
     ^i: I64{0}
     loop i < (I64{40}) {
         float_big_put(target, i, if i < size { float_big_limb(source, i) } else { I64{0} })
         i += I64{1}
     }
-    display_store(target, size)
+    shared3.store2(target, size)
 }
 
 float_big_compare: fn(a: I64, b: I64) -> I64 {
-    asize: display_word(a)
-    bsize: display_word(b)
+    asize: shared3.word3(a)
+    bsize: shared3.word3(b)
     ^i: if asize > bsize { asize } else { bsize }
     loop i > (I64{0}) {
         i -= I64{1}
@@ -53,8 +53,8 @@ float_big_less: fn(a: I64, b: I64, inclusive: Bool) -> Bool {
 }
 
 float_big_add: fn(a: I64, b: I64) {
-    asize: display_word(a)
-    bsize: display_word(b)
+    asize: shared3.word3(a)
+    bsize: shared3.word3(b)
     size: if asize > bsize { asize } else { bsize }
     ^carry: I64{0}
     ^i: I64{0}
@@ -67,15 +67,15 @@ float_big_add: fn(a: I64, b: I64) {
     if {
         (carry != I64{0}) -> {
             float_big_put(a, size, carry)
-            display_store(a, size + I64{1})
+            shared3.store2(a, size + I64{1})
         }
-        else -> display_store(a, size)
+        else -> shared3.store2(a, size)
     }
 }
 
 float_big_sub: fn(a: I64, b: I64) {
-    asize: display_word(a)
-    bsize: display_word(b)
+    asize: shared3.word3(a)
+    bsize: shared3.word3(b)
     size: if asize > bsize { asize } else { bsize }
     ^borrow: I64{0}
     ^i: I64{0}
@@ -86,11 +86,11 @@ float_big_sub: fn(a: I64, b: I64) {
         float_big_put(a, i, lhs + (borrow << I64{32}) - rhs)
         i += I64{1}
     }
-    display_store(a, size)
+    shared3.store2(a, size)
 }
 
 float_big_mul: fn(value: I64, factor: I64) {
-    size: display_word(value)
+    size: shared3.word3(value)
     ^carry: I64{0}
     ^i: I64{0}
     loop i < size {
@@ -101,14 +101,14 @@ float_big_mul: fn(value: I64, factor: I64) {
     }
     if (carry != I64{0}) {
         float_big_put(value, size, carry)
-        display_store(value, size + I64{1})
+        shared3.store2(value, size + I64{1})
     }
 }
 
 float_big_shift: fn(value: I64, bits: I64) {
     words: bits /% I64{32}
     rest: bits % I64{32}
-    original: display_word(value)
+    original: shared3.word3(value)
     ^i: original
     loop i > (I64{0}) {
         i -= I64{1}
@@ -134,7 +134,7 @@ float_big_shift: fn(value: I64, bits: I64) {
         }
         float_big_put(value, words, (float_big_limb(value, words) << rest) & I64{4294967295})
     }
-    display_store(value, size)
+    shared3.store2(value, size)
 }
 
 float_big_pow10: fn(value: I64, power: I64) {
@@ -207,82 +207,28 @@ float_round_up: fn(digits: I64, length: I64) -> Bool {
     ^i: length
     loop i > (I64{0}) {
         i -= I64{1}
-        digit: display_byte(wrapping(digits + i))
+        digit: shared3.byte2(wrapping(digits + i))
         if (digit != I64{57}) {
-            display_put(wrapping(digits + i), digit + I64{1})
+            shared3.put2(wrapping(digits + i), digit + I64{1})
             i += I64{1}
             loop i < length {
-                display_put(wrapping(digits + i), I64{48})
+                shared3.put2(wrapping(digits + i), I64{48})
                 i += I64{1}
             }
             return false
         }
     }
-    display_put(digits, I64{49})
+    shared3.put2(digits, I64{49})
     i = I64{1}
     loop i <= length {
-        display_put(wrapping(digits + i), I64{48})
+        shared3.put2(wrapping(digits + i), I64{48})
         i += I64{1}
     }
     true
 }
 
-// Nonzero finite positive binary64 input. Output count@2656, exponent@2664
-// means the digit sequence represents digits * 10&&(exponent-count).
-float_shortest: fn(scratch: I64, bits: I64) {
-    fraction: bits & I64{4503599627370495}
-    exponent: (bits >> I64{52}) & I64{2047}
-    ^mantissa: fraction << I64{1}
-    ^exp: I64{-1075}
-    ^upper: I64{1}
-    ^inclusive: true
-    if (exponent != I64{0}) {
-        full: fraction | I64{4503599627370496}
-        inclusive = (full & I64{1}) == I64{0}
-        if {
-            (fraction == I64{0}) -> {
-                mantissa = full << I64{2}
-                upper = I64{2}
-                exp = exponent - I64{1077}
-            }
-            else -> {
-                mantissa = full << I64{1}
-                exp = exponent - I64{1076}
-            }
-        }
-    }
-    float_shortest_decoded(scratch, mantissa, exp, upper, inclusive)
-}
-
-// Binary32 decoder: 24-bit significand, bias 127, subnormal unit 2^-149.
-// Raw positive low32 input, never widened to binary64 before rounding.
-float32_shortest: fn(scratch: I64, bits: I64) {
-    fraction: bits & I64{8388607}
-    exponent: (bits >> I64{23}) & I64{255}
-    ^mantissa: fraction << I64{1}
-    ^exp: I64{-150}
-    ^upper: I64{1}
-    ^inclusive: true
-    if (exponent != I64{0}) {
-        full: fraction | I64{8388608}
-        inclusive = (full & I64{1}) == I64{0}
-        if {
-            (fraction == I64{0}) -> {
-                mantissa = full << I64{2}
-                upper = I64{2}
-                exp = exponent - I64{152}
-            }
-            else -> {
-                mantissa = full << I64{1}
-                exp = exponent - I64{151}
-            }
-        }
-    }
-    float_shortest_decoded(scratch, mantissa, exp, upper, inclusive)
-}
-
 // The bounded Dragon arithmetic and tie rounding are shared by both widths.
-float_shortest_decoded: fn(scratch: I64, mantissa: I64, exp: I64, upper: I64, inclusive: Bool) {
+shortest_decoded: fn(scratch: I64, mantissa: I64, exp: I64, upper: I64, inclusive: Bool) {
     nbits: I64{64} - float_leading_zeros(mantissa + upper - I64{1})
     ^k: ((nbits + exp) * I64{1292913986}) >> I64{32}
     mant: scratch
@@ -323,7 +269,7 @@ float_shortest_decoded: fn(scratch: I64, mantissa: I64, exp: I64, upper: I64, in
     float_big_shift(s8, I64{3})
     ^length: I64{0}
     loop {
-        display_put(wrapping(digits + length), float_digit(mant, scale, s2, s4, s8))
+        shared3.put2(wrapping(digits + length), float_digit(mant, scale, s2, s4, s8))
         length += I64{1}
         down: float_big_less(mant, minus, inclusive)
         float_big_copy(sum, mant)
@@ -339,12 +285,68 @@ float_shortest_decoded: fn(scratch: I64, mantissa: I64, exp: I64, upper: I64, in
                     }
                 }
             }
-            display_store(wrapping(scratch + I64{2656}), length)
-            display_store(wrapping(scratch + I64{2664}), k)
+            shared3.store2(wrapping(scratch + I64{2656}), length)
+            shared3.store2(wrapping(scratch + I64{2664}), k)
             return
         }
         float_big_mul(mant, I64{10})
         float_big_mul(minus, I64{10})
         float_big_mul(plus, I64{10})
     }
+}
+
+shared3: module {
+// Nonzero finite positive binary64 input. Output count@2656, exponent@2664
+// means the digit sequence represents digits * 10&&(exponent-count).
+float_shortest: fn(scratch: I64, bits: I64) {
+    fraction: bits & I64{4503599627370495}
+    exponent: (bits >> I64{52}) & I64{2047}
+    ^mantissa: fraction << I64{1}
+    ^exp: I64{-1075}
+    ^upper: I64{1}
+    ^inclusive: true
+    if (exponent != I64{0}) {
+        full: fraction | I64{4503599627370496}
+        inclusive = (full & I64{1}) == I64{0}
+        if {
+            (fraction == I64{0}) -> {
+                mantissa = full << I64{2}
+                upper = I64{2}
+                exp = exponent - I64{1077}
+            }
+            else -> {
+                mantissa = full << I64{1}
+                exp = exponent - I64{1076}
+            }
+        }
+    }
+    shortest_decoded(scratch, mantissa, exp, upper, inclusive)
+}
+
+// Binary32 decoder: 24-bit significand, bias 127, subnormal unit 2^-149.
+// Raw positive low32 input, never widened to binary64 before rounding.
+float32_shortest: fn(scratch: I64, bits: I64) {
+    fraction: bits & I64{8388607}
+    exponent: (bits >> I64{23}) & I64{255}
+    ^mantissa: fraction << I64{1}
+    ^exp: I64{-150}
+    ^upper: I64{1}
+    ^inclusive: true
+    if (exponent != I64{0}) {
+        full: fraction | I64{8388608}
+        inclusive = (full & I64{1}) == I64{0}
+        if {
+            (fraction == I64{0}) -> {
+                mantissa = full << I64{2}
+                upper = I64{2}
+                exp = exponent - I64{152}
+            }
+            else -> {
+                mantissa = full << I64{1}
+                exp = exponent - I64{151}
+            }
+        }
+    }
+    shortest_decoded(scratch, mantissa, exp, upper, inclusive)
+}
 }

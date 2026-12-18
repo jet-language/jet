@@ -7,29 +7,16 @@
 // names: EvidenceIdentity, EvidenceRecord, EvidenceOutcome, ComparisonRecord,
 // TEST_COMPARISON_SCHEMA_VERSION.
 use {
-    jet_foundation.[
-        C_MODULE_ROOT,
-        ComparisonRecord,
-        DerivationRecord,
-        EvidenceIdentity,
-        EvidenceOutcome,
-        EvidenceRecord,
-        DerivationRef,
-        TEST_COMPARISON_SCHEMA_VERSION,
-        comparison_assertion_error_text,
-        comparison_parse_status,
-        comparison_record_artifact_id,
-        comparison_record_assert_equal,
-        comparison_status_as_str,
-        derivation_record_reference,
-        derivation_record_validate,
-        evidence_expectation_error_text,
-        evidence_outcome_is_failure,
-        evidence_outcome_is_incomplete,
-        evidence_outcome_name,
-        evidence_record_validate,
-        observation_relation_as_str,
-    ]
+    syntax_registry: jet_foundation.syntax_registry
+}
+use {
+    binder_descriptor
+    bridge_identity
+    comparison_decode: jet_foundation.comparison_decode
+    derivations: jet_foundation.derivations
+    evidence_mod: jet_foundation.evidence
+    foundation: jet_foundation.common
+    testing_comparison: jet_foundation.testing_comparison
 }
 
 FOREIGN_SOURCE_RECEIPT_SCHEMA: "jet-ffi-source-receipt-v1"
@@ -65,7 +52,7 @@ ForeignSourceAuthority: enum {
 
 // The comparison API's outcome vocabulary: a comparison status, or `unknown`.
 foreign_boundary_comparison_outcome: fn(outcome: String) -[]> Bool {
-    _: comparison_parse_status(outcome) !! return outcome == "unknown"
+    _: comparison_decode.comparison_parse_status(outcome) !! return outcome == "unknown"
     true
 }
 
@@ -78,7 +65,7 @@ ForeignBoundaryObservation: struct {
     replacement: String,
     outcome: String,
     assumptions: [String],
-    evidence: EvidenceIdentity?,
+    evidence: evidence_mod.Identity?,
 
     new: fn(case_id: String, input: String, foreign: String, replacement: String, outcome: String) -> ForeignBoundaryObservation {
         ForeignBoundaryObservation{case_id: case_id.copy(), input: input.copy(), foreign: foreign.copy(), replacement: replacement.copy(), outcome: outcome.copy(), assumptions: [String]{}, evidence: None}
@@ -96,21 +83,21 @@ ForeignBoundaryObservation: struct {
         out
     }
 
-    with_evidence: fn(^^self, evidence: EvidenceIdentity) -> ForeignBoundaryObservation {
+    with_evidence: fn(^^self, evidence: evidence_mod.Identity) -> ForeignBoundaryObservation {
         ^out: self
         out.evidence = Val(evidence)
         out
     }
 
-    validate: fn(self) ForeignBridgeError! {
+    validate: fn(self) shared.ForeignBridgeError! {
         if self.case_id.trim() == "" || self.input.trim() == "" {
-            return Err(pkg_bridge_error("foreign boundary comparison cases need an id and input"))
+            return Err(bridge_identity.pkg_bridge_error("foreign boundary comparison cases need an id and input"))
         }
         if self.foreign.trim() == "" || self.replacement.trim() == "" {
-            return Err(pkg_bridge_error("foreign boundary comparison cases retain both raw foreign and replacement observations"))
+            return Err(bridge_identity.pkg_bridge_error("foreign boundary comparison cases retain both raw foreign and replacement observations"))
         }
         if !foreign_boundary_comparison_outcome(self.outcome) {
-            return Err(pkg_bridge_error("unknown foreign boundary comparison outcome `{self.outcome}`"))
+            return Err(bridge_identity.pkg_bridge_error("unknown foreign boundary comparison outcome `{self.outcome}`"))
         }
     }
 }
@@ -127,50 +114,24 @@ ForeignBoundaryCapability: struct {
     reason: String,
 }
 
-// Project the consumed family matrix without looking at command presence.
-// Active descriptors provide an executable binder. Only the named narrow
-// conversion families claim source import; C/C++ source import and
-// COM/Ada/Pascal semantic translation remain explicitly unavailable.
-pkg_foreign_boundary_capability: fn(root: String) -> ForeignBoundaryCapability {
-    active: if pkg_binder_descriptor(root) == {
-        .Val(descriptor) -> descriptor.status == BinderStatus.Active
-        .None -> false
-    }
-    source_import: [String]{"py", "java", "cs", "js", "go"}.contains(root)
-    binder_only: [String]{"com", "ada", "pascal"}.contains(root)
-    disposition: if {
-        !active -> ForeignBoundaryDisposition.Unsupported
-        binder_only -> ForeignBoundaryDisposition.BinderOnly
-        else -> ForeignBoundaryDisposition.Supported
-    }
-    reason: if disposition == {
-        .Supported -> if source_import { "active adapter with a narrow checked conversion subset" } else { "active checked binder; semantic source import is unavailable" }
-        .BinderOnly -> "binder/adapter path is executable; semantic source translation is unavailable"
-        .Unsupported -> "no active binder descriptor is registered for this family"
-    }
-    mixed_debug: [String]{C_MODULE_ROOT, "cpp", "py", "java", "cs", "js", "go"}.contains(root)
-    native: root == C_MODULE_ROOT || root == "cpp"
-    ForeignBoundaryCapability{language: root.copy(), disposition: disposition, source_import: source_import, mixed_debug: mixed_debug, native_export: native, build_host: native, reason: reason}
-}
-
 // The complete family matrix used by foreign inspection and comparison views.
 pkg_foreign_boundary_capabilities: fn() -> [ForeignBoundaryCapability] {
     ^rows: [ForeignBoundaryCapability]{}
-    loop root in pkg_foreign_language_roots() { rows.push(pkg_foreign_boundary_capability(root)) }
+    loop root in binder_descriptor.pkg_foreign_language_roots() { rows.push(shared7.pkg_foreign_boundary_capability(root)) }
     rows
 }
 
 // Build the canonical boundary row for an import operation. The capability
 // matrix stays the authority for semantic conversion; binder-only families
 // are never upgraded here.
-pkg_source_import_boundary: fn(root: String, library: String, identity: ForeignBoundaryIdentity, coverage: ForeignArtifactCoverage) -> ForeignBoundaryContract ForeignBridgeError! {
-    descriptor: pkg_binder_descriptor(root) ?? return Err(pkg_bridge_error("missing binder descriptor for {pkg_foreign_language_name(root)}"))
-    boundary: ForeignBoundaryContract.new(descriptor, library, identity).with_artifact_coverage(coverage)
+pkg_source_import_boundary: fn(root: String, library: String, identity: bridge_identity.ForeignBoundaryIdentity, coverage: bridge_identity.ForeignArtifactCoverage) -> shared7.ForeignBoundaryContract shared.ForeignBridgeError! {
+    descriptor: binder_descriptor.pkg_binder_descriptor(root) ?? return Err(bridge_identity.pkg_bridge_error("missing binder descriptor for {binder_descriptor.pkg_foreign_language_name(root)}"))
+    boundary: shared7.ForeignBoundaryContract.new(descriptor, library, identity).with_artifact_coverage(coverage)
     boundary.validate()!
     Ok(boundary)
 }
 
-pkg_bridge_evidence_key: fn(evidence: EvidenceIdentity) -> String {
+pkg_bridge_evidence_key: fn(evidence: evidence_mod.Identity) -> String {
     "{evidence.report_id}/{evidence.claim_id}/{evidence.evidence_id}"
 }
 
@@ -180,13 +141,13 @@ pkg_bridge_evidence_key: fn(evidence: EvidenceIdentity) -> String {
 ForeignSourceReceipt: struct {
     schema: String,
     boundary_digest: String,
-    boundary_identity: ForeignBoundaryIdentity,
+    boundary_identity: bridge_identity.ForeignBoundaryIdentity,
     artifact_coverage_digest: String,
     source_identity: String,
     replacement_identity: String,
     source_authority: ForeignSourceAuthority,
-    derivation: DerivationRef,
-    evidence: [EvidenceIdentity],
+    derivation: foundation.DerivationRef,
+    evidence: [evidence_mod.Identity],
     comparison_artifact_id: String,
     comparison_schema_version: U16,
     comparison_status: String,
@@ -196,9 +157,9 @@ ForeignSourceReceipt: struct {
     first_difference: Int?,
     comparison_reason: String?,
 
-    from_contract: fn(contract: ForeignBoundaryContract, comparison: ComparisonRecord, replacement_identity: String) -> ForeignSourceReceipt ForeignBridgeError! {
-        derivation: contract.derivation ?? return Err(pkg_bridge_error("accepted foreign replacement is missing its derivation reference"))
-        comparison_artifact_id: comparison_record_artifact_id(comparison) !! return Err(pkg_bridge_error(err.message))
+    from_contract: fn(contract: shared7.ForeignBoundaryContract, comparison: testing_comparison.ComparisonRecord, replacement_identity: String) -> ForeignSourceReceipt shared.ForeignBridgeError! {
+        derivation: contract.derivation ?? return Err(bridge_identity.pkg_bridge_error("accepted foreign replacement is missing its derivation reference"))
+        comparison_artifact_id: testing_comparison.comparison_record_artifact_id(comparison) !! return Err(bridge_identity.pkg_bridge_error(err.message))
         receipt: ForeignSourceReceipt{
             schema: FOREIGN_SOURCE_RECEIPT_SCHEMA,
             boundary_digest: contract.digest(),
@@ -211,8 +172,8 @@ ForeignSourceReceipt: struct {
             evidence: contract.evidence.copy(),
             comparison_artifact_id: comparison_artifact_id,
             comparison_schema_version: comparison.schema_version,
-            comparison_status: comparison_status_as_str(comparison.status),
-            comparison_relation: observation_relation_as_str(comparison.relation),
+            comparison_status: testing_comparison.comparison_status_as_str(comparison.status),
+            comparison_relation: testing_comparison.observation_relation_as_str(comparison.relation),
             compared_samples: comparison.samples.len(),
             discarded_cases: comparison.discarded_cases,
             first_difference: comparison.first_difference.copy(),
@@ -222,21 +183,21 @@ ForeignSourceReceipt: struct {
         Ok(receipt)
     }
 
-    validate: fn(self) ForeignBridgeError! {
+    validate: fn(self) shared.ForeignBridgeError! {
         if self.schema != FOREIGN_SOURCE_RECEIPT_SCHEMA {
-            return Err(pkg_bridge_error("unsupported foreign source receipt schema `{self.schema}`"))
+            return Err(bridge_identity.pkg_bridge_error("unsupported foreign source receipt schema `{self.schema}`"))
         }
-        if self.boundary_digest.trim() == "" || !self.boundary_identity.is_complete() || self.artifact_coverage_digest.trim() == "" || self.source_identity.trim() == "" || self.replacement_identity.trim() == "" || self.comparison_artifact_id.trim() == "" || !pkg_bridge_is_lower_hex64(self.comparison_artifact_id) {
-            return Err(pkg_bridge_error("foreign source receipt has incomplete identity or coverage"))
+        if self.boundary_digest.trim() == "" || !self.boundary_identity.is_complete() || self.artifact_coverage_digest.trim() == "" || self.source_identity.trim() == "" || self.replacement_identity.trim() == "" || self.comparison_artifact_id.trim() == "" || !bridge_identity.pkg_bridge_is_lower_hex64(self.comparison_artifact_id) {
+            return Err(bridge_identity.pkg_bridge_error("foreign source receipt has incomplete identity or coverage"))
         }
         if self.source_authority != ForeignSourceAuthority.ReplacementAccepted {
-            return Err(pkg_bridge_error("foreign source receipt requires replacement-accepted source authority"))
+            return Err(bridge_identity.pkg_bridge_error("foreign source receipt requires replacement-accepted source authority"))
         }
         if self.derivation.id.trim() == "" || self.evidence.len() == 0 {
-            return Err(pkg_bridge_error("foreign source receipt requires checked derivation and evidence references"))
+            return Err(bridge_identity.pkg_bridge_error("foreign source receipt requires checked derivation and evidence references"))
         }
-        if self.comparison_schema_version != TEST_COMPARISON_SCHEMA_VERSION || self.comparison_status != "matched" || self.comparison_relation.trim() == "" || self.compared_samples == 0 || self.discarded_cases != 0 || self.first_difference != None {
-            return Err(pkg_bridge_error("foreign source receipt requires a non-empty matched comparison without discarded cases"))
+        if self.comparison_schema_version != testing_comparison.TEST_COMPARISON_SCHEMA_VERSION || self.comparison_status != "matched" || self.comparison_relation.trim() == "" || self.compared_samples == 0 || self.discarded_cases != 0 || self.first_difference != None {
+            return Err(bridge_identity.pkg_bridge_error("foreign source receipt requires a non-empty matched comparison without discarded cases"))
         }
     }
 
@@ -267,11 +228,11 @@ ForeignSourceReceipt: struct {
     }
 
     // Deterministic text form suitable for the existing receipt store.
-    render: fn(self) -> String ForeignBridgeError! {
+    render: fn(self) -> String shared.ForeignBridgeError! {
         self.validate()!
         ^output: ""
         loop field in self.provenance_fields() {
-            pkg_bridge_append_line(^output, field.name, field.value)!
+            shared7.pkg_bridge_append_line(^output, field.name, field.value)!
         }
         identity: self.boundary_identity
         output = "{output}source-receipt-boundary-source={identity.source}\nsource-receipt-boundary-overlay={identity.overlay}\nsource-receipt-boundary-generator={identity.generator}\nsource-receipt-boundary-implementation={identity.implementation}\nsource-receipt-boundary-toolchain={identity.toolchain}\nsource-receipt-boundary-target={identity.target}\n"
@@ -279,7 +240,7 @@ ForeignSourceReceipt: struct {
     }
 }
 
-pkg_bridge_scalar_width: fn(scalar: ForeignScalar) -> String {
+pkg_bridge_scalar_width: fn(scalar: binder_descriptor.ForeignScalar) -> String {
     if scalar == {
         .Int -> "target-declared-integer-width"
         .Float -> "target-declared-floating-width"
@@ -290,6 +251,35 @@ pkg_bridge_scalar_width: fn(scalar: ForeignScalar) -> String {
     }
 }
 
+shared: module {}
+
+shared7: module {
+// Project the consumed family matrix without looking at command presence.
+// Active descriptors provide an executable binder. Only the named narrow
+// conversion families claim source import; C/C++ source import and
+// COM/Ada/Pascal semantic translation remain explicitly unavailable.
+pkg_foreign_boundary_capability: fn(root: String) -> ForeignBoundaryCapability {
+    active: if binder_descriptor.pkg_binder_descriptor(root) == {
+        .Val(descriptor) -> descriptor.status == binder_descriptor.BinderStatus.Active
+        .None -> false
+    }
+    source_import: [String]{"py", "java", "cs", "js", "go"}.contains(root)
+    binder_only: [String]{"com", "ada", "pascal"}.contains(root)
+    disposition: if {
+        !active -> ForeignBoundaryDisposition.Unsupported
+        binder_only -> ForeignBoundaryDisposition.BinderOnly
+        else -> ForeignBoundaryDisposition.Supported
+    }
+    reason: if disposition == {
+        .Supported -> if source_import { "active adapter with a narrow checked conversion subset" } else { "active checked binder; semantic source import is unavailable" }
+        .BinderOnly -> "binder/adapter path is executable; semantic source translation is unavailable"
+        .Unsupported -> "no active binder descriptor is registered for this family"
+    }
+    mixed_debug: [String]{syntax_registry.C_MODULE_ROOT, "cpp", "py", "java", "cs", "js", "go"}.contains(root)
+    native: root == syntax_registry.C_MODULE_ROOT || root == "cpp"
+    ForeignBoundaryCapability{language: root.copy(), disposition: disposition, source_import: source_import, mixed_debug: mixed_debug, native_export: native, build_host: native, reason: reason}
+}
+
 // The one consumed boundary row for a binder invocation.
 ForeignBoundaryContract: struct {
     schema: String,
@@ -297,7 +287,7 @@ ForeignBoundaryContract: struct {
     language: String,
     library: String,
     descriptor: String,
-    abi: ForeignABIContract,
+    abi: binder_descriptor.ForeignABIContract,
     scalar_widths: [String:String],
     alignment: String,
     ownership: String,
@@ -314,22 +304,22 @@ ForeignBoundaryContract: struct {
     effects: String,
     effect_root: String,
     // Exact loaded artifact and reachable native coverage shared by all rows.
-    artifact_coverage: ForeignArtifactCoverage,
-    identity: ForeignBoundaryIdentity,
+    artifact_coverage: bridge_identity.ForeignArtifactCoverage,
+    identity: bridge_identity.ForeignBoundaryIdentity,
     disposition: ForeignBoundaryDisposition,
     source_import: Bool,
     source_authority: ForeignSourceAuthority,
     // Receipt of the checked comparison that made a replacement selectable.
     source_receipt: ForeignSourceReceipt?,
-    derivation: DerivationRef?,
-    evidence: [EvidenceIdentity],
+    derivation: foundation.DerivationRef?,
+    evidence: [evidence_mod.Identity],
     assumptions: [String],
     observations: [ForeignBoundaryObservation],
     // One evidence row for every canonical ABI/safety/effect obligation.
-    obligations: [ForeignObligationEvidence],
+    obligations: [bridge_identity.ForeignObligationEvidence],
 
-    new: fn(descriptor: BinderDescriptor, library: String, identity: ForeignBoundaryIdentity) -> ForeignBoundaryContract {
-        capability: pkg_foreign_boundary_capability(descriptor.root)
+    new: fn(descriptor: binder_descriptor.BinderDescriptor, library: String, identity: bridge_identity.ForeignBoundaryIdentity) -> ForeignBoundaryContract {
+        capability: shared7.pkg_foreign_boundary_capability(descriptor.root)
         contract: descriptor.contract
         ^scalar_widths: [String:String]{}
         scalar_widths["integer"] = pkg_bridge_scalar_width(contract.integer)
@@ -338,12 +328,12 @@ ForeignBoundaryContract: struct {
         scalar_widths["character"] = pkg_bridge_scalar_width(contract.character)
         scalar_widths["string"] = pkg_bridge_scalar_width(contract.string)
         is_cpp: descriptor.root == "cpp"
-        is_c: descriptor.root == C_MODULE_ROOT
-        artifact_coverage: ForeignArtifactCoverage.new("not-recorded", identity.target, identity.generator)
+        is_c: descriptor.root == syntax_registry.C_MODULE_ROOT
+        artifact_coverage: bridge_identity.ForeignArtifactCoverage.new("not-recorded", identity.target, identity.generator)
         coverage_digest: artifact_coverage.digest()
-        ^obligations: [ForeignObligationEvidence]{}
-        loop obligation in FOREIGN_BOUNDARY_OBLIGATIONS {
-            obligations.push(ForeignObligationEvidence{obligation: obligation, basis: FFIEvidenceBasis.Unknown, checker: "not-established", assumptions: [String]{"descriptor declarations do not prove the foreign implementation"}, coverage_digest: coverage_digest.copy()})
+        ^obligations: [bridge_identity.ForeignObligationEvidence]{}
+        loop obligation in shared.FOREIGN_BOUNDARY_OBLIGATIONS {
+            obligations.push(bridge_identity.ForeignObligationEvidence{obligation: obligation, basis: shared.FFIEvidenceBasis.Unknown, checker: "not-established", assumptions: [String]{"descriptor declarations do not prove the foreign implementation"}, coverage_digest: coverage_digest.copy()})
         }
         alignment: if {
             is_cpp -> "opaque-handle; native class layout intentionally unclaimed"
@@ -351,7 +341,7 @@ ForeignBoundaryContract: struct {
             else -> "adapter-declared; no native aggregate layout is claimed"
         }
         ForeignBoundaryContract{
-            schema: FOREIGN_BOUNDARY_SCHEMA,
+            schema: bridge_identity.FOREIGN_BOUNDARY_SCHEMA,
             language: descriptor.root.copy(),
             library: library.copy(),
             descriptor: descriptor.stamp(),
@@ -377,73 +367,73 @@ ForeignBoundaryContract: struct {
             source_authority: ForeignSourceAuthority.ForeignUntilAccepted,
             source_receipt: None,
             derivation: None,
-            evidence: [EvidenceIdentity]{},
+            evidence: [evidence_mod.Identity]{},
             assumptions: [String]{},
             observations: [ForeignBoundaryObservation]{},
             obligations: obligations,
         }
     }
 
-    validate: fn(self) ForeignBridgeError! {
-        if self.schema != FOREIGN_BOUNDARY_SCHEMA {
-            return Err(pkg_bridge_error("unsupported foreign boundary schema `{self.schema}`"))
+    validate: fn(self) shared.ForeignBridgeError! {
+        if self.schema != bridge_identity.FOREIGN_BOUNDARY_SCHEMA {
+            return Err(bridge_identity.pkg_bridge_error("unsupported foreign boundary schema `{self.schema}`"))
         }
         if self.library.trim() == "" || self.descriptor.trim() == "" {
-            return Err(pkg_bridge_error("foreign boundary requires a library and descriptor"))
+            return Err(bridge_identity.pkg_bridge_error("foreign boundary requires a library and descriptor"))
         }
         if !self.identity.is_complete() {
-            return Err(pkg_bridge_error("foreign boundary identity is incomplete"))
+            return Err(bridge_identity.pkg_bridge_error("foreign boundary identity is incomplete"))
         }
         if self.effect_root.trim() == "" || !self.effects.split(";").to_list().contains(self.effect_root) {
-            return Err(pkg_bridge_error("foreign effects cannot be narrowed below the descriptor effect root"))
+            return Err(bridge_identity.pkg_bridge_error("foreign effects cannot be narrowed below the descriptor effect root"))
         }
-        if self.obligations.len() < FOREIGN_BOUNDARY_OBLIGATIONS.len() {
-            return Err(pkg_bridge_error("foreign boundary is missing canonical obligation rows"))
+        if self.obligations.len() < shared.FOREIGN_BOUNDARY_OBLIGATIONS.len() {
+            return Err(bridge_identity.pkg_bridge_error("foreign boundary is missing canonical obligation rows"))
         }
         ^names: [String]{}
         loop obligation in self.obligations {
             obligation.validate(self.artifact_coverage)!
             if names.contains(obligation.obligation) {
-                return Err(pkg_bridge_error("foreign boundary repeats obligation `{obligation.obligation}`"))
+                return Err(bridge_identity.pkg_bridge_error("foreign boundary repeats obligation `{obligation.obligation}`"))
             }
             names.push(obligation.obligation.copy())
         }
-        loop name in FOREIGN_BOUNDARY_OBLIGATIONS {
+        loop name in shared.FOREIGN_BOUNDARY_OBLIGATIONS {
             if !names.contains(name) {
-                return Err(pkg_bridge_error("foreign boundary omitted a canonical obligation row"))
+                return Err(bridge_identity.pkg_bridge_error("foreign boundary omitted a canonical obligation row"))
             }
         }
         if self.evidence.len() > 0 && self.derivation == None {
-            return Err(pkg_bridge_error("foreign boundary evidence requires a checked derivation reference"))
+            return Err(bridge_identity.pkg_bridge_error("foreign boundary evidence requires a checked derivation reference"))
         }
         if !self.source_import && self.source_authority == ForeignSourceAuthority.ReplacementAccepted {
-            return Err(pkg_bridge_error("foreign source replacement is unavailable for {self.language}"))
+            return Err(bridge_identity.pkg_bridge_error("foreign source replacement is unavailable for {self.language}"))
         }
         accepted: self.source_authority == ForeignSourceAuthority.ReplacementAccepted
         if self.source_receipt == {
             .Val(receipt) -> {
                 if !accepted {
-                    return Err(pkg_bridge_error("foreign source receipt requires replacement acceptance"))
+                    return Err(bridge_identity.pkg_bridge_error("foreign source receipt requires replacement acceptance"))
                 }
                 receipt.validate()!
                 if receipt.boundary_digest != self.digest() || receipt.boundary_identity != self.identity || receipt.artifact_coverage_digest != self.artifact_coverage.digest() || receipt.source_authority != self.source_authority {
-                    return Err(pkg_bridge_error("foreign source receipt does not match its accepted boundary"))
+                    return Err(bridge_identity.pkg_bridge_error("foreign source receipt does not match its accepted boundary"))
                 }
             }
             .None -> {
                 if accepted {
-                    return Err(pkg_bridge_error("accepted foreign replacement is missing its source receipt"))
+                    return Err(bridge_identity.pkg_bridge_error("accepted foreign replacement is missing its source receipt"))
                 }
             }
         }
         loop observation in self.observations { observation.validate()! }
         if accepted {
             if self.observations.len() == 0 {
-                return Err(pkg_bridge_error("a foreign replacement requires non-empty matched comparison observations"))
+                return Err(bridge_identity.pkg_bridge_error("a foreign replacement requires non-empty matched comparison observations"))
             }
             loop observation in self.observations {
                 if observation.outcome != "matched" {
-                    return Err(pkg_bridge_error("a foreign replacement requires non-empty matched comparison observations"))
+                    return Err(bridge_identity.pkg_bridge_error("a foreign replacement requires non-empty matched comparison observations"))
                 }
             }
         }
@@ -462,7 +452,7 @@ ForeignBoundaryContract: struct {
 
     // Attach exact artifact coverage and retarget every existing obligation
     // row to the same coverage digest.
-    with_artifact_coverage: fn(self, coverage: ForeignArtifactCoverage) -> ForeignBoundaryContract {
+    with_artifact_coverage: fn(self, coverage: bridge_identity.ForeignArtifactCoverage) -> ForeignBoundaryContract {
         ^out: self
         digest: coverage.digest()
         out.artifact_coverage = coverage.copy()
@@ -473,7 +463,7 @@ ForeignBoundaryContract: struct {
     }
 
     // Replace one obligation row without creating a parallel evidence store.
-    record_obligation: fn(^self, obligation: ForeignObligationEvidence) ForeignBridgeError! {
+    record_obligation: fn(^self, obligation: bridge_identity.ForeignObligationEvidence) shared.ForeignBridgeError! {
         obligation.validate(self.artifact_coverage)!
         ^replaced: false
         loop index in 0..<self.obligations.len() {
@@ -490,11 +480,11 @@ ForeignBoundaryContract: struct {
 
     // Record one basis/checker/assumption row against this contract's exact
     // loaded artifact coverage.
-    set_obligation: fn(^self, name: String, basis: FFIEvidenceBasis, checker: String, assumptions: [String]) ForeignBridgeError! {
-        self.record_obligation(ForeignObligationEvidence.new(name, basis, checker, assumptions, self.artifact_coverage))!
+    set_obligation: fn(^self, name: String, basis: shared.FFIEvidenceBasis, checker: String, assumptions: [String]) shared.ForeignBridgeError! {
+        self.record_obligation(bridge_identity.ForeignObligationEvidence.new(name, basis, checker, assumptions, self.artifact_coverage))!
     }
 
-    obligation: fn(self, name: String) -> ForeignObligationEvidence? {
+    obligation: fn(self, name: String) -> bridge_identity.ForeignObligationEvidence? {
         loop obligation in self.obligations {
             if obligation.obligation == name { return Val(obligation.copy()) }
         }
@@ -511,7 +501,7 @@ ForeignBoundaryContract: struct {
 
     has_unknown_obligations: fn(self) -> Bool {
         loop obligation in self.obligations {
-            if obligation.basis == FFIEvidenceBasis.Unknown { return true }
+            if obligation.basis == shared.FFIEvidenceBasis.Unknown { return true }
         }
         false
     }
@@ -520,12 +510,12 @@ ForeignBoundaryContract: struct {
 
     // Project the canonical row into the lower-layer carrier used by sema,
     // the checked tree, and execution tiers.
-    carrier_facts: fn(self) -> FFIBoundaryFacts {
-        ^obligations: [FFIBoundaryObligation]{}
+    carrier_facts: fn(self) -> binder_descriptor.FFIBoundaryFacts {
+        ^obligations: [binder_descriptor.FFIBoundaryObligation]{}
         loop obligation in self.obligations {
-            obligations.push(FFIBoundaryObligation{name: obligation.obligation.copy(), basis: obligation.basis, checker: obligation.checker.copy(), assumptions: obligation.assumptions.copy(), coverage_digest: obligation.coverage_digest.copy()})
+            obligations.push(binder_descriptor.FFIBoundaryObligation{name: obligation.obligation.copy(), basis: obligation.basis, checker: obligation.checker.copy(), assumptions: obligation.assumptions.copy(), coverage_digest: obligation.coverage_digest.copy()})
         }
-        FFIBoundaryFacts{
+        binder_descriptor.FFIBoundaryFacts{
             schema: self.schema.copy(),
             digest: self.digest(),
             language: self.language.copy(),
@@ -545,23 +535,23 @@ ForeignBoundaryContract: struct {
     }
 
     // Rust takes `mut self` by value: consume, never copy, the contract.
-    attach_derivation: fn(^^self, record: DerivationRecord) -> ForeignBoundaryContract ForeignBridgeError! {
-        if !derivation_record_validate(record) {
-            return Err(pkg_bridge_error("derivation {record.id} has a non-canonical identity"))
+    attach_derivation: fn(^^self, record: foundation.DerivationRecord) -> ForeignBoundaryContract shared.ForeignBridgeError! {
+        if !derivations.derivation_record_validate(record) {
+            return Err(bridge_identity.pkg_bridge_error("derivation {record.id} has a non-canonical identity"))
         }
         if record.identity != self.identity.derivation_identity() {
-            return Err(pkg_bridge_error("foreign boundary derivation identity does not match its source/build/run/target inputs"))
+            return Err(bridge_identity.pkg_bridge_error("foreign boundary derivation identity does not match its source/build/run/target inputs"))
         }
         ^out: self
-        out.derivation = Val(derivation_record_reference(record))
+        out.derivation = Val(derivations.derivation_record_reference(record))
         Ok(out)
     }
 
-    attach_evidence: fn(^^self, record: EvidenceRecord) -> ForeignBoundaryContract ForeignBridgeError! {
-        evidence_record_validate(record) !! return Err(pkg_bridge_error("foreign boundary evidence is invalid: {evidence_expectation_error_text(err)}"))
-        derivation: record.derivation ?? return Err(pkg_bridge_error("foreign boundary evidence must reference a checked derivation"))
+    attach_evidence: fn(^^self, record: evidence_mod.Record2) -> ForeignBoundaryContract shared.ForeignBridgeError! {
+        evidence_mod.record_validate(record) !! return Err(bridge_identity.pkg_bridge_error("foreign boundary evidence is invalid: {evidence_mod.expectation_error_text(err)}"))
+        derivation: record.derivation ?? return Err(bridge_identity.pkg_bridge_error("foreign boundary evidence must reference a checked derivation"))
         if self.derivation != Val(derivation) {
-            return Err(pkg_bridge_error("foreign boundary evidence and derivation references disagree"))
+            return Err(bridge_identity.pkg_bridge_error("foreign boundary evidence and derivation references disagree"))
         }
         ^out: self
         if !out.evidence.contains(record.identity) {
@@ -569,7 +559,7 @@ ForeignBoundaryContract: struct {
             // Rust derived EvidenceIdentity Ord: field tuple, not the joined
             // "a/b/c" key (which misorders e.g. `a` vs `a-b` at the `/`).
             out.evidence = [loop fresh_item in out.evidence { fresh_item }]
-            out.evidence.sort_by(fn(left: EvidenceIdentity, right: EvidenceIdentity) { (left.report_id <=> right.report_id).then(left.claim_id <=> right.claim_id).then(left.evidence_id <=> right.evidence_id) })
+            out.evidence.sort_by(fn(left: evidence_mod.Identity, right: evidence_mod.Identity) { (left.report_id <=> right.report_id).then(left.claim_id <=> right.claim_id).then(left.evidence_id <=> right.evidence_id) })
         }
         Ok(out)
     }
@@ -577,24 +567,24 @@ ForeignBoundaryContract: struct {
     // Consume the checked derivation, evidence, and comparison records before
     // a replacement projection may become selectable. The receipt is the only
     // new record; it references the canonical records.
-    accept_reasoned_replacement: fn(^self, current_identity: ForeignBoundaryIdentity, current_coverage: ForeignArtifactCoverage, derivation: DerivationRecord, evidence: EvidenceRecord, comparison: ComparisonRecord, replacement_identity: String) -> ForeignSourceReceipt ForeignBridgeError! {
+    accept_reasoned_replacement: fn(^self, current_identity: bridge_identity.ForeignBoundaryIdentity, current_coverage: bridge_identity.ForeignArtifactCoverage, derivation: foundation.DerivationRecord, evidence: evidence_mod.Record2, comparison: testing_comparison.ComparisonRecord, replacement_identity: String) -> ForeignSourceReceipt shared.ForeignBridgeError! {
         self.validate()!
         if self.replacement_accepted() {
-            return Err(pkg_bridge_error("foreign replacement is already accepted for this boundary"))
+            return Err(bridge_identity.pkg_bridge_error("foreign replacement is already accepted for this boundary"))
         }
         if self.stale_against(current_identity) {
-            return Err(pkg_bridge_error("foreign replacement reasoning is stale against the current boundary identity"))
+            return Err(bridge_identity.pkg_bridge_error("foreign replacement reasoning is stale against the current boundary identity"))
         }
         if self.coverage_stale_against(current_coverage) {
-            return Err(pkg_bridge_error("foreign replacement reasoning is stale against current artifact coverage"))
+            return Err(bridge_identity.pkg_bridge_error("foreign replacement reasoning is stale against current artifact coverage"))
         }
         if replacement_identity.trim() == "" {
-            return Err(pkg_bridge_error("foreign replacement reasoning requires a replacement identity"))
+            return Err(bridge_identity.pkg_bridge_error("foreign replacement reasoning requires a replacement identity"))
         }
-        if evidence_outcome_is_failure(evidence.outcome) || evidence_outcome_is_incomplete(evidence.outcome) || evidence.outcome == EvidenceOutcome.Unchecked {
-            return Err(pkg_bridge_error("foreign replacement evidence is not a complete successful observation: {evidence_outcome_name(evidence.outcome)}"))
+        if evidence_mod.outcome_is_failure(evidence.outcome) || evidence_mod.outcome_is_incomplete(evidence.outcome) || evidence.outcome == evidence_mod.Outcome.Unchecked {
+            return Err(bridge_identity.pkg_bridge_error("foreign replacement evidence is not a complete successful observation: {evidence_mod.outcome_name(evidence.outcome)}"))
         }
-        comparison_record_assert_equal(comparison) !! return Err(pkg_bridge_error("foreign replacement comparison was not accepted: {comparison_assertion_error_text(err)}"))
+        testing_comparison.comparison_record_assert_equal(comparison) !! return Err(bridge_identity.pkg_bridge_error("foreign replacement comparison was not accepted: {testing_comparison.comparison_assertion_error_text(err)}"))
         // Exactly one copy, Rust's `self.clone()`; the attach steps consume it.
         ^candidate: self.copy()
         candidate = candidate.attach_derivation(derivation)!
@@ -608,22 +598,22 @@ ForeignBoundaryContract: struct {
         Ok(receipt)
     }
 
-    record_observation: fn(^self, observation: ^^ForeignBoundaryObservation) ForeignBridgeError! {
+    record_observation: fn(^self, observation: ^^ForeignBoundaryObservation) shared.ForeignBridgeError! {
         observation.validate()!
         self.observations.push(observation)
     }
 
     // Consume one canonical comparison record. Every sampled case keeps both
     // raw sides; terminal outcomes retain their status/reason as assumptions.
-    record_comparison: fn(^self, record: ComparisonRecord, evidence: EvidenceIdentity?) ForeignBridgeError! {
-        if record.schema_version != TEST_COMPARISON_SCHEMA_VERSION {
-            return Err(pkg_bridge_error("unsupported comparison schema version {record.schema_version}"))
+    record_comparison: fn(^self, record: testing_comparison.ComparisonRecord, evidence: evidence_mod.Identity?) shared.ForeignBridgeError! {
+        if record.schema_version != testing_comparison.TEST_COMPARISON_SCHEMA_VERSION {
+            return Err(bridge_identity.pkg_bridge_error("unsupported comparison schema version {record.schema_version}"))
         }
         if record.universal_proof {
-            return Err(pkg_bridge_error("foreign boundary comparison cannot claim universal proof"))
+            return Err(bridge_identity.pkg_bridge_error("foreign boundary comparison cannot claim universal proof"))
         }
-        outcome: comparison_status_as_str(record.status)
-        relation: observation_relation_as_str(record.relation)
+        outcome: testing_comparison.comparison_status_as_str(record.status)
+        relation: testing_comparison.observation_relation_as_str(record.relation)
         if record.samples.len() == 0 {
             reason: record.reason.copy() ?? "comparison produced no samples"
             ^assumptions: self.assumptions.copy()
@@ -653,43 +643,43 @@ ForeignBoundaryContract: struct {
 
     // Accept a replacement only after the checked workflow persisted its
     // explicit source receipt.
-    accept_replacement: fn(^self) ForeignBridgeError! {
+    accept_replacement: fn(^self) shared.ForeignBridgeError! {
         if self.source_receipt == None {
-            return Err(pkg_bridge_error("use accept_reasoned_replacement to attach the checked source receipt"))
+            return Err(bridge_identity.pkg_bridge_error("use accept_reasoned_replacement to attach the checked source receipt"))
         }
         self.mark_replacement_accepted()!
     }
 
-    mark_replacement_accepted: fn(^self) ForeignBridgeError! {
+    mark_replacement_accepted: fn(^self) shared.ForeignBridgeError! {
         if !self.source_import {
-            return Err(pkg_bridge_error("foreign source replacement is unavailable for {self.language}"))
+            return Err(bridge_identity.pkg_bridge_error("foreign source replacement is unavailable for {self.language}"))
         }
         if self.derivation == None || self.evidence.len() == 0 {
-            return Err(pkg_bridge_error("cannot accept a foreign replacement without checked derivation and evidence references"))
+            return Err(bridge_identity.pkg_bridge_error("cannot accept a foreign replacement without checked derivation and evidence references"))
         }
         if self.observations.len() == 0 {
-            return Err(pkg_bridge_error("cannot accept a foreign replacement without all matched cases carrying evidence"))
+            return Err(bridge_identity.pkg_bridge_error("cannot accept a foreign replacement without all matched cases carrying evidence"))
         }
         loop observation in self.observations {
             if observation.outcome != "matched" || observation.evidence == None {
-                return Err(pkg_bridge_error("cannot accept a foreign replacement without all matched cases carrying evidence"))
+                return Err(bridge_identity.pkg_bridge_error("cannot accept a foreign replacement without all matched cases carrying evidence"))
             }
         }
         self.source_authority = ForeignSourceAuthority.ReplacementAccepted
     }
 
-    stale_against: fn(self, current: ForeignBoundaryIdentity) -> Bool {
+    stale_against: fn(self, current: bridge_identity.ForeignBoundaryIdentity) -> Bool {
         self.identity.differs_from(current)
     }
 
     // Stable digest for a complete boundary row; it only keys the row.
     digest: fn(self) -> String {
-        ^identity: ForeignIdentityBuilder.new(FOREIGN_BOUNDARY_SCHEMA)
+        ^identity: bridge_identity.ForeignIdentityBuilder.new(bridge_identity.FOREIGN_BOUNDARY_SCHEMA)
         loop field in self.stable_fields() { identity.field(field.name, field.value.bytes()) }
         identity.finish()
     }
 
-    coverage_stale_against: fn(self, current: ForeignArtifactCoverage) -> Bool {
+    coverage_stale_against: fn(self, current: bridge_identity.ForeignArtifactCoverage) -> Bool {
         self.artifact_coverage.digest() != current.digest()
     }
 
@@ -736,9 +726,9 @@ ForeignBoundaryContract: struct {
             {name: "boundary-effect-root", value: self.effect_root.copy()},
             {name: "boundary-artifact-coverage", value: coverage.digest()},
             {name: "boundary-loaded-artifact", value: coverage.loaded_artifact.copy()},
-            {name: "boundary-transitive-dependencies", value: pkg_bridge_provenance_optional_strings(coverage.transitive_dependencies)},
-            {name: "boundary-reachable-callbacks", value: pkg_bridge_provenance_optional_strings(coverage.reachable_callbacks)},
-            {name: "boundary-compiler-flags", value: pkg_bridge_provenance_optional_strings(coverage.compiler_flags)},
+            {name: "boundary-transitive-dependencies", value: bridge_identity.pkg_bridge_provenance_optional_strings(coverage.transitive_dependencies)},
+            {name: "boundary-reachable-callbacks", value: bridge_identity.pkg_bridge_provenance_optional_strings(coverage.reachable_callbacks)},
+            {name: "boundary-compiler-flags", value: bridge_identity.pkg_bridge_provenance_optional_strings(coverage.compiler_flags)},
             {name: "boundary-coverage-target", value: coverage.target.copy()},
             {name: "boundary-coverage-generator", value: coverage.generator.copy()},
             {name: "boundary-overlay-identity", value: self.identity.overlay.copy()},
@@ -798,9 +788,9 @@ ForeignBoundaryContract: struct {
             {name: "effect_root", value: self.effect_root.copy()},
             {name: "artifact_coverage", value: coverage.digest()},
             {name: "loaded_artifact", value: coverage.loaded_artifact.copy()},
-            {name: "transitive_dependencies", value: pkg_bridge_stable_optional_strings(coverage.transitive_dependencies)},
-            {name: "reachable_callbacks", value: pkg_bridge_stable_optional_strings(coverage.reachable_callbacks)},
-            {name: "compiler_flags", value: pkg_bridge_stable_optional_strings(coverage.compiler_flags)},
+            {name: "transitive_dependencies", value: bridge_identity.pkg_bridge_stable_optional_strings(coverage.transitive_dependencies)},
+            {name: "reachable_callbacks", value: bridge_identity.pkg_bridge_stable_optional_strings(coverage.reachable_callbacks)},
+            {name: "compiler_flags", value: bridge_identity.pkg_bridge_stable_optional_strings(coverage.compiler_flags)},
             {name: "coverage_target", value: coverage.target.copy()},
             {name: "coverage_generator", value: coverage.generator.copy()},
             {name: "obligations", value: obligation_rows.join("\n")},
@@ -818,4 +808,5 @@ ForeignBoundaryContract: struct {
         }
         fields
     }
+}
 }

@@ -23,9 +23,14 @@
 use {
     files: core.files
     process: core.process
-    jet_foundation.[DIAGNOSTIC_ERROR, EnumDef, Item, NameTable, StructDef, Type, TypeAliasDef, ast_name_text, sema_casing_snake_words]
-    jet_lexer.[TOKEN_LBRACE, TOKEN_RBRACE, lex]
-    jet_parser.[jet_format_source, parse_source]
+    diagnostic_mod: jet_foundation.diagnostic
+    lexer: jet_lexer.shared
+    parser: jet_parser.shared
+}
+use {
+    foundation_mod: jet_foundation.common
+    names_mod: jet_foundation.names
+    terminators: jet_lexer.terminators
 }
 
 WRITE_COMMAND: "jet Compiler/Toolchain/BodyCodec/Main.jet --write"
@@ -168,7 +173,7 @@ codec_fail: fn(message: String) -> BodyCodecError {
 
 CodecField: struct {
     name: String,
-    ty: Type,
+    ty: foundation_mod.Type,
 }
 
 // An enum variant: no payload (`unit`), one positional payload (`single`,
@@ -184,7 +189,7 @@ CodecVariant: struct {
 // `twice`, and a value of it is refused; a generic declaration is refused.
 CodecShape: struct {
     is_enum: Bool,
-    alias: Type?,
+    alias: foundation_mod.Type?,
     fields: [CodecField],
     variants: [CodecVariant],
     twice: Bool,
@@ -269,9 +274,9 @@ read_shapes: fn(out: ^CodecOut, from: CodecFrom) -[FS]> BodyCodecError! {
     loop relative in paths {
         path: files.join(dir, relative)
         text: files.read(path) !! return Err(codec_fail("cannot read {path}: {err:Debug}"))
-        parsed: parse_source(codec_declarations(text))
+        parsed: parser.parse_source(codec_declarations(text))
         loop diagnostic in parsed.diagnostics {
-            if diagnostic.severity == DIAGNOSTIC_ERROR {
+            if diagnostic.severity == diagnostic_mod.ERROR {
                 return Err(codec_fail("{path} does not parse: {diagnostic.what}"))
             }
         }
@@ -289,16 +294,16 @@ codec_declarations: fn(text: String) -> [U8] {
     bytes: text.bytes()
     if !text.starts_with("package: {{") { return bytes }
     ^depth: 0
-    loop token in lex(bytes).tokens {
-        if token.kind == TOKEN_LBRACE { depth += 1 }
-        if token.kind != TOKEN_RBRACE { skip }
+    loop token in terminators.lex(bytes).tokens {
+        if token.kind == lexer.TOKEN_LBRACE { depth += 1 }
+        if token.kind != lexer.TOKEN_RBRACE { skip }
         depth -= 1
         if depth == 0 { return bytes.slice(token.span.end, bytes.len()) }
     }
     bytes
 }
 
-add_item: fn(out: ^CodecOut, names: NameTable, item: ^^Item) {
+add_item: fn(out: ^CodecOut, names: names_mod.NameTable, item: ^^foundation_mod.Item) {
     if item == .Struct(_) {
         if item.move() == .Struct(def) { add_struct(^out, names, ^^def) }
         return
@@ -314,22 +319,22 @@ empty_shape: fn() -> CodecShape {
     CodecShape{is_enum: false, alias: None, fields: [CodecField]{}, variants: [CodecVariant]{}, twice: false, generic: false, ends: false, fallback: 0, empty: false, package: "", takes_tables: false}
 }
 
-add_struct: fn(out: ^CodecOut, names: NameTable, def: ^^StructDef) {
+add_struct: fn(out: ^CodecOut, names: names_mod.NameTable, def: ^^foundation_mod.StructDef) {
     ^shape: empty_shape()
     shape.generic = def.type_params.len() > 0
     loop field in def.fields.move() {
         if field.computed != None { skip }
-        shape.fields.push(CodecField{name: ast_name_text(names, field.name), ty: field.ty.move()})
+        shape.fields.push(CodecField{name: names_mod.ast_name_text(names, field.name), ty: field.ty.move()})
     }
-    add_shape(^out, ast_name_text(names, def.name), ^^shape)
+    add_shape(^out, names_mod.ast_name_text(names, def.name), ^^shape)
 }
 
-add_enum: fn(out: ^CodecOut, names: NameTable, def: ^^EnumDef) {
+add_enum: fn(out: ^CodecOut, names: names_mod.NameTable, def: ^^foundation_mod.EnumDef) {
     ^shape: empty_shape()
     shape.is_enum = true
     shape.generic = def.type_params.len() > 0
     loop variant in def.variants.move() {
-        ^row: CodecVariant{name: ast_name_text(names, variant.name), unit: false, single: false, fields: [CodecField]{}}
+        ^row: CodecVariant{name: names_mod.ast_name_text(names, variant.name), unit: false, single: false, fields: [CodecField]{}}
         if variant.payload.move() == {
             .Unit -> { row.unit = true }
             .Single(ty, _) -> {
@@ -338,20 +343,20 @@ add_enum: fn(out: ^CodecOut, names: NameTable, def: ^^EnumDef) {
             }
             .Named(fields) -> {
                 loop field in fields.move() {
-                    row.fields.push(CodecField{name: ast_name_text(names, field.name), ty: field.ty.move()})
+                    row.fields.push(CodecField{name: names_mod.ast_name_text(names, field.name), ty: field.ty.move()})
                 }
             }
         }
         shape.variants.push(^^row)
     }
-    add_shape(^out, ast_name_text(names, def.name), ^^shape)
+    add_shape(^out, names_mod.ast_name_text(names, def.name), ^^shape)
 }
 
-add_alias: fn(out: ^CodecOut, names: NameTable, def: ^^TypeAliasDef) {
+add_alias: fn(out: ^CodecOut, names: names_mod.NameTable, def: ^^foundation_mod.TypeAliasDef) {
     ^shape: empty_shape()
     shape.generic = def.type_params.len() > 0 || def.choices.len() > 0
     shape.alias = Val(def.target.move())
-    add_shape(^out, ast_name_text(names, def.name), ^^shape)
+    add_shape(^out, names_mod.ast_name_text(names, def.name), ^^shape)
 }
 
 // The first declaration of a name keeps its place; another one marks it
@@ -371,7 +376,7 @@ is_hand_written: fn(out: CodecOut, name: String) -> Bool {
 }
 
 // `ty` with each alias it names replaced by the alias's target.
-resolved: fn(out: CodecOut, ty: Type, at: String) -> Type BodyCodecError! {
+resolved: fn(out: CodecOut, ty: foundation_mod.Type, at: String) -> foundation_mod.Type BodyCodecError! {
     if ty == .Named(name) {
         if is_hand_written(out, name) { return Ok(ty) }
         position: out.index.get(name) ?? return Err(codec_fail("{at}: no struct, enum or alias {name}"))
@@ -384,13 +389,13 @@ resolved: fn(out: CodecOut, ty: Type, at: String) -> Type BodyCodecError! {
         return Ok(ty)
     }
     if ty == .List(element) {
-        return Ok(Type.List{element: resolved(out, element, at) !! return Err(err)})
+        return Ok(foundation_mod.Type.List{element: resolved(out, element, at) !! return Err(err)})
     }
     if ty == .Option(inner) {
-        return Ok(Type.Option{inner: resolved(out, inner, at) !! return Err(err)})
+        return Ok(foundation_mod.Type.Option{inner: resolved(out, inner, at) !! return Err(err)})
     }
     if ty == .Map(key, _, value) {
-        return Ok(Type.Map{key: resolved(out, key, at) !! return Err(err), key_span: None, value: resolved(out, value, at) !! return Err(err)})
+        return Ok(foundation_mod.Type.Map{key: resolved(out, key, at) !! return Err(err), key_span: None, value: resolved(out, value, at) !! return Err(err)})
     }
     if ty == .Int || ty == .Float || ty == .Bool || ty == .Char || ty == .String || ty == .IntN(_, _) {
         return Ok(ty)
@@ -399,7 +404,7 @@ resolved: fn(out: CodecOut, ty: Type, at: String) -> Type BodyCodecError! {
 }
 
 // The Jet spelling of a resolved type.
-spelled: fn(ty: Type) -> String {
+spelled: fn(ty: foundation_mod.Type) -> String {
     if ty == .Int { return "Int" }
     if ty == .Float { return "Float" }
     if ty == .Bool { return "Bool" }
@@ -414,7 +419,7 @@ spelled: fn(ty: Type) -> String {
 }
 
 // The name part of a resolved type's put and get functions.
-mangled: fn(ty: Type) -> String {
+mangled: fn(ty: foundation_mod.Type) -> String {
     if ty == .Int { return "int" }
     if ty == .Float { return "float" }
     if ty == .Bool { return "bool" }
@@ -429,7 +434,7 @@ mangled: fn(ty: Type) -> String {
 }
 
 // Every named type `ty` reaches, added to `out.reached` once each.
-reach: fn(out: ^CodecOut, ty: Type, at: String) BodyCodecError! {
+reach: fn(out: ^CodecOut, ty: foundation_mod.Type, at: String) BodyCodecError! {
     if ty == .List(element) { return reach(^out, element, at)! }
     if ty == .Option(inner) { return reach(^out, inner, at)! }
     if ty == .Map(key, _, value) {
@@ -448,7 +453,7 @@ reach_named: fn(out: ^CodecOut, name: String, at: String) BodyCodecError! {
     out.reached.push("{name}")
     position: out.index.get(name) ?? return Err(codec_fail("{at}: no struct or enum {name}"))
     // Each field's type, resolved in place, and kept to reach next.
-    ^types: [Type]{}
+    ^types: [foundation_mod.Type]{}
     loop index in 0..<out.shapes[position].fields.len() {
         where: "{name}.{out.shapes[position].fields[index].name}"
         types.push(resolved(out, out.shapes[position].fields[index].ty, where) !! return Err(err))
@@ -468,7 +473,7 @@ reach_named: fn(out: ^CodecOut, name: String, at: String) BodyCodecError! {
 // Whether a failed read of a resolved type ends: a list, an option and a map
 // read nothing more once a read failed, and a named type ends when its shape
 // does (`ends`).
-type_ends: fn(out: CodecOut, ty: Type) -> Bool {
+type_ends: fn(out: CodecOut, ty: foundation_mod.Type) -> Bool {
     if ty == .Named(name) {
         if is_hand_written(out, name) { return true }
         position: out.index.get(name) ?? return false
@@ -478,7 +483,7 @@ type_ends: fn(out: CodecOut, ty: Type) -> Bool {
 }
 
 // Whether a value of a resolved type can take no bytes.
-type_empty: fn(out: CodecOut, ty: Type) -> Bool {
+type_empty: fn(out: CodecOut, ty: foundation_mod.Type) -> Bool {
     if ty == .Named(name) {
         if is_hand_written(out, name) { return false }
         position: out.index.get(name) ?? return false
@@ -581,7 +586,7 @@ shape_takes_tables: fn(out: CodecOut, shape: CodecShape) -> Bool {
 // Whether the get of the resolved type `ty` takes the tables: a list, option
 // or map's when a part's does, a named type's when its shape's does or a
 // hand file's get of it takes them.
-type_takes_tables: fn(out: CodecOut, ty: Type) -> Bool {
+type_takes_tables: fn(out: CodecOut, ty: foundation_mod.Type) -> Bool {
     if ty == .List(element) { return type_takes_tables(out, element) }
     if ty == .Option(inner) { return type_takes_tables(out, inner) }
     if ty == .Map(key, _, value) { return type_takes_tables(out, key) || type_takes_tables(out, value) }
@@ -618,18 +623,18 @@ fields_end: fn(out: CodecOut, fields: [CodecField]) -> Bool {
     true
 }
 
-put_call: fn(ty: Type, value: String) -> String {
+put_call: fn(ty: foundation_mod.Type, value: String) -> String {
     "body_codec_put_{mangled(ty)}(^out, {value})"
 }
 
-get_call: fn(out: CodecOut, ty: Type) -> String {
+get_call: fn(out: CodecOut, ty: foundation_mod.Type) -> String {
     tables: if type_takes_tables(out, ty) { ", ^tables" } else { "" }
     "body_codec_get_{mangled(ty)}(bytes, ^input{tables})"
 }
 
 // The put and get functions of the list, option or map type `ty`, and of
 // those its parts are, once each.
-write_container: fn(out: ^CodecOut, ty: Type) {
+write_container: fn(out: ^CodecOut, ty: foundation_mod.Type) {
     name: mangled(ty)
     if ty == .Named(_) || ty == .Int || ty == .Float || ty == .Bool || ty == .Char || ty == .String || ty == .IntN(_, _) {
         return
@@ -645,7 +650,7 @@ write_container: fn(out: ^CodecOut, ty: Type) {
 }
 
 // The put and get functions of the list type `text` of `element`.
-write_list: fn(out: ^CodecOut, name: String, text: String, element: Type) {
+write_list: fn(out: ^CodecOut, name: String, text: String, element: foundation_mod.Type) {
     write_container(^out, element)
     least: if type_empty(out, element) { 0 } else { 1 }
     ^lines: [String]{}
@@ -664,7 +669,7 @@ write_list: fn(out: ^CodecOut, name: String, text: String, element: Type) {
 }
 
 // The put and get functions of the option type `text` of `inner`.
-write_option: fn(out: ^CodecOut, name: String, text: String, inner: Type) {
+write_option: fn(out: ^CodecOut, name: String, text: String, inner: foundation_mod.Type) {
     write_container(^out, inner)
     ^lines: [String]{}
     lines.push("body_codec_put_{name}: fn(out: ^BodyCodecOut, value: {text}) {{")
@@ -684,7 +689,7 @@ write_option: fn(out: ^CodecOut, name: String, text: String, inner: Type) {
 }
 
 // The put and get functions of the map type `text` from `key` to `value`.
-write_map: fn(out: ^CodecOut, name: String, text: String, key: Type, value: Type) {
+write_map: fn(out: ^CodecOut, name: String, text: String, key: foundation_mod.Type, value: foundation_mod.Type) {
     write_container(^out, key)
     write_container(^out, value)
     ^lines: [String]{}
@@ -746,7 +751,7 @@ write_struct: fn(out: ^CodecOut, name: String, shape: CodecShape) {
 // declares the node's type (AST/Views.jet).
 variant_read: fn(out: ^CodecOut, name: String, variant: CodecVariant, indent: String) -> [String] {
     kind: NODE_KINDS.get(name) ?? ""
-    builder: "ast_add_{kind}_{sema_casing_snake_words(variant.name)}"
+    builder: "ast_add_{kind}_{foundation_mod.sema_casing_snake_words(variant.name)}"
     if kind != "" { out.imported[builder] = imported_from(out, name) }
     if variant.unit { return [String]{if kind == "" { "{name}.{variant.name}" } else { "{builder}(^tables)" }} }
     ^lines: [String]{"{{"}
@@ -853,7 +858,7 @@ render: fn(target: CodecTarget) -[FS]> String BodyCodecError! {
     body: out.blocks.join("\n\n")
     uses: imports_of(out, body, target.named)
     // Written as `jet fmt` writes it, so the formatter leaves the file as is.
-    formatted: jet_format_source("{target.header}\n{uses}{body}\n", false)
+    formatted: parser.jet_format_source("{target.header}\n{uses}{body}\n", false)
     if !formatted.ok {
         return Err(codec_fail("the formatter refused the generated codec {target.output}: {formatted.diagnostics:Debug}"))
     }

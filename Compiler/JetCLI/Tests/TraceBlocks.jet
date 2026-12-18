@@ -7,14 +7,15 @@ use {
     blocks_files: core.files
     blocks_process: core.process
     blocks_sys: core.sys
-    jet_cli.[JetCLITraceSink, JetCLITraceSpan, JetCLITraceState, JetCLITraceUsage, jet_cli_trace_cores, jet_cli_trace_finish, jet_cli_trace_opening_lanes]
+    shared5: jet_cli.shared5
 }
+use request: jet_cli.request
 
 // A sink holding only its `[` header (a file trace) or nothing (`human`, the
 // readable stream).
-blocks_test_sink: fn(path: String, human: Bool{false}) -> JetCLITraceSink {
+blocks_test_sink: fn(path: String, human: Bool{false}) -> shared5.TraceSink {
     blocks_files.write(path, if human { "" } else { "[\n" }) !! panic("write the trace header: {err:Debug}")
-    JetCLITraceSink{
+    shared5.TraceSink{
         target: path.copy(),
         human: human,
         start_us: 0,
@@ -22,14 +23,14 @@ blocks_test_sink: fn(path: String, human: Bool{false}) -> JetCLITraceSink {
         pid: 7,
         functions: false,
         phase_counters: false,
-        state: Shared{JetCLITraceState{
+        state: Shared{request.TraceState{
             writing: true,
             writer: blocks_files.append(path) !! panic("open the trace: {err:Debug}"),
-            stacks: [Int:[JetCLITraceSpan]]{},
-            lanes: jet_cli_trace_opening_lanes(),
+            stacks: [Int:[request.TraceSpan2]]{},
+            lanes: request.trace_opening_lanes(),
             progress_at: [String:Int]{},
             progress_calls: [String:Int]{},
-            process: JetCLITraceUsage{cpu_ns: -1, proc_cpu_ns: -1, majflt: -1},
+            process: request.TraceUsage{cpu_ns: -1, proc_cpu_ns: -1, majflt: -1},
             memory: None,
             process_ms: -1,
             spliced: 0,
@@ -64,7 +65,7 @@ blocks_counter: fn(trace: String, name: String) -> Int {
     ended: blocks_files.read(path) !! panic("read the trace: {err:Debug}")
     assert(ended.contains("\"name\":\"step\""))
     assert(ended.contains("\"name\":\"phase\",\"cat\":\"phase\",\"ph\":\"E\""))
-    jet_cli_trace_finish(sink)
+    shared5.trace_finish(sink)
     finished: blocks_files.read(path) !! panic("read the trace: {err:Debug}")
     blocks_files.remove(path).drop("the test's trace file")
     assert(finished.starts_with(ended))
@@ -75,13 +76,13 @@ blocks_counter: fn(trace: String, name: String) -> Int {
 }
 
 #Test("the cores a phase kept busy are its process CPU time over its wall time, to a tenth") {
-    assert_eq(jet_cli_trace_cores(2000000000, 1000000), " cores=2.0")
-    assert_eq(jet_cli_trace_cores(1500000, 1000), " cores=1.5")
-    assert_eq(jet_cli_trace_cores(1049999, 1000), " cores=1.0")
+    assert_eq(request.trace_cores(2000000000, 1000000), " cores=2.0")
+    assert_eq(request.trace_cores(1500000, 1000), " cores=1.5")
+    assert_eq(request.trace_cores(1049999, 1000), " cores=1.0")
     // No CPU time read, or no wall time: no figure rather than a wrong one.
-    assert_eq(jet_cli_trace_cores(0, 1000), "")
-    assert_eq(jet_cli_trace_cores(-1, 1000), "")
-    assert_eq(jet_cli_trace_cores(1000, 0), "")
+    assert_eq(request.trace_cores(0, 1000), "")
+    assert_eq(request.trace_cores(-1, 1000), "")
+    assert_eq(request.trace_cores(1000, 0), "")
 }
 
 #Test("a readable trace prints each phase as it closes and ends with a summary of every phase") {
@@ -93,7 +94,7 @@ blocks_counter: fn(trace: String, name: String) -> Int {
     sink.begin("item", "main", 0, 1)
     sink.end("item", -1)
     sink.end("check", 1)
-    jet_cli_trace_finish(sink)
+    shared5.trace_finish(sink)
     text: blocks_files.read(path) !! panic("read the trace: {err:Debug}")
     blocks_files.remove(path).drop("the test's trace file")
     assert(text.contains("< parse "))

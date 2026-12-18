@@ -7,6 +7,11 @@
 // Jet code. A new moment is a new row, a new variant and, when its payload is
 // new, a new payload row: a versioned public change.
 
+use {
+    comptime: "../Facts/Comptime.jet"
+    json
+}
+
 // One moment: its dotted name (`compiler.settled`), its `Event` variant, the
 // payload struct the variant carries, and what its hook returns: "" for
 // nothing, else the Core type whose value Jet acts on (`build.link`'s
@@ -187,7 +192,7 @@ COMPILER_EVENT_TYPE: "<corelib>/core.compiler.Event"
 // (compiler_event_json).
 CompilerEventRecord: struct {
     name: String,
-    data: TComptimeValue,
+    data: common.TComptimeValue,
 }
 
 // The payload struct the moment `name` carries; "" for a name no row has.
@@ -200,53 +205,53 @@ compiler_event_payload_name: fn(name: String) -> String {
 
 // The value of payload struct `payload`: its row's fields, in row order,
 // holding the values of `values` in turn.
-compiler_event_payload: fn(payload: String, values: ^^[TComptimeValue]) -> TComptimeValue {
+compiler_event_payload: fn(payload: String, values: ^^[common.TComptimeValue]) -> common.TComptimeValue {
     ^at: -1
     loop (index, row) in COMPILER_EVENT_PAYLOADS {
         if row.name == payload { at = index }
     }
-    ^fields: [TComptimeField]{}
+    ^fields: [comptime.TComptimeField]{}
     ^home: "core.compiler"
     if at >= 0 {
         home = COMPILER_EVENT_PAYLOADS[at].home.copy()
         loop value in values.move() {
             if fields.len() >= COMPILER_EVENT_PAYLOADS[at].fields.len() { break }
-            fields.push(TComptimeField{name: COMPILER_EVENT_PAYLOADS[at].fields[fields.len()].name.copy(), value: value})
+            fields.push(comptime.TComptimeField{name: COMPILER_EVENT_PAYLOADS[at].fields[fields.len()].name.copy(), value: value})
         }
     }
-    TComptimeValue.Struct{type_name: "<corelib>/{home}.{payload}", fields: fields}
+    common.TComptimeValue.Struct{type_name: "<corelib>/{home}.{payload}", fields: fields}
 }
 
 // The record of the moment `name`, its payload's field values given in the
 // payload row's field order.
-compiler_event_record: fn(name: String, values: ^^[TComptimeValue]) -> CompilerEventRecord {
+compiler_event_record: fn(name: String, values: ^^[common.TComptimeValue]) -> CompilerEventRecord {
     CompilerEventRecord{name: name.copy(), data: compiler_event_payload(compiler_event_payload_name(name), ^^values)}
 }
 
 // The `core.compiler.Event` of the moment `name` with payload `data`: the
 // variant its row names, carrying `data` as its one field.
-compiler_event_stage: fn(name: String, data: ^^TComptimeValue) -> TComptimeValue {
+compiler_event_stage: fn(name: String, data: ^^common.TComptimeValue) -> common.TComptimeValue {
     ^variant: ""
     loop row in COMPILER_EVENTS {
         if row.name == name { variant = row.variant.copy() }
     }
-    TComptimeValue.Enum{type_name: COMPILER_EVENT_TYPE, variant: variant, args: [TComptimeEnumArg]{TComptimeEnumArg{name: None, value: data.move()}}}
+    common.TComptimeValue.Enum{type_name: COMPILER_EVENT_TYPE, variant: variant, args: [comptime.TComptimeEnumArg]{comptime.TComptimeEnumArg{name: None, value: data.move()}}}
 }
 
 // The JSON object of `record` that `jet build --json` lists and the session
 // wire sends: `{"event":<name>,"data":<payload object>}`, the payload's
 // fields in row order.
 compiler_event_json: fn(record: CompilerEventRecord) -> String {
-    "{{\"event\":{foundation_json_quote(record.name)},\"data\":{compiler_event_value_json(record.data)}}}"
+    "{{\"event\":{json.quote2(record.name)},\"data\":{compiler_event_value_json(record.data)}}}"
 }
 
 // The JSON of one payload value: a String, Int or Bool field as a JSON
 // string, integer or boolean, an `Effect` as its name, a list as an array
 // and a payload struct as an object of its fields. A payload holds nothing
 // else; anything else is null.
-compiler_event_value_json: fn(value: TComptimeValue) -> String {
+compiler_event_value_json: fn(value: common.TComptimeValue) -> String {
     if value == {
-        .String(text) -> foundation_json_quote(text)
+        .String(text) -> json.quote2(text)
         .Int(number) -> "{number}"
         .Bool(flag) -> if flag { "true" } else { "false" }
         .List(values) -> {
@@ -255,10 +260,10 @@ compiler_event_value_json: fn(value: TComptimeValue) -> String {
             "[{items.join(",")}]"
         }
         .Struct(_, fields) -> {
-            members: [loop field in fields { "{foundation_json_quote(field.name)}:{compiler_event_value_json(field.value)}" }]
+            members: [loop field in fields { "{json.quote2(field.name)}:{compiler_event_value_json(field.value)}" }]
             "{{{members.join(",")}}}"
         }
-        .Enum(enum_name, variant, args) -> if enum_name.ends_with(".Effect") && args.len() == 0 { foundation_json_quote(variant) } else { "null" }
+        .Enum(enum_name, variant, args) -> if enum_name.ends_with(".Effect") && args.len() == 0 { json.quote2(variant) } else { "null" }
         .Float(_, _) | .Char(_) | .BigInt(_) | .Bytes(_) | .Map(_) | .Present(_) | .Failed(_) | .Unit | .Function(_) -> "null"
     }
 }
@@ -275,16 +280,16 @@ compiler_event_schema: fn() -> String {
     ^refs: [String]{}
     ^defs: [String]{}
     loop row in COMPILER_EVENTS {
-        refs.push("    {{\"$ref\": {foundation_json_quote("#/$defs/{row.name}")}}}")
-        properties: "        \"event\": {{\"const\": {foundation_json_quote(row.name)}}},\n        \"data\": {{\"$ref\": {foundation_json_quote("#/$defs/{row.payload}")}}}"
+        refs.push("    {{\"$ref\": {json.quote2("#/$defs/{row.name}")}}}")
+        properties: "        \"event\": {{\"const\": {json.quote2(row.name)}}},\n        \"data\": {{\"$ref\": {json.quote2("#/$defs/{row.payload}")}}}"
         defs.push(compiler_event_schema_object(row.name, properties, [String]{"\"event\"", "\"data\""}))
     }
     loop payload in COMPILER_EVENT_PAYLOADS {
         ^properties: [String]{}
         ^required: [String]{}
         loop field in payload.fields {
-            properties.push("        {foundation_json_quote(field.name)}: {compiler_event_schema_type(field.ty)}")
-            required.push(foundation_json_quote(field.name))
+            properties.push("        {json.quote2(field.name)}: {compiler_event_schema_type(field.ty)}")
+            required.push(json.quote2(field.name))
         }
         defs.push(compiler_event_schema_object(payload.name, properties.join(",\n"), required))
     }
@@ -295,7 +300,7 @@ compiler_event_schema: fn() -> String {
 // The `$defs` member `name`: a closed object with the rendered `properties`
 // members, each of the `required` names (already JSON strings) present.
 compiler_event_schema_object: fn(name: String, properties: String, required: [String]) -> String {
-    "    {foundation_json_quote(name)}: {{\n      \"type\": \"object\",\n      \"properties\": {{\n{properties}\n      }},\n      \"required\": [{required.join(", ")}],\n      \"additionalProperties\": false\n    }}"
+    "    {json.quote2(name)}: {{\n      \"type\": \"object\",\n      \"properties\": {{\n{properties}\n      }},\n      \"required\": [{required.join(", ")}],\n      \"additionalProperties\": false\n    }}"
 }
 
 // The JSON Schema of a payload field of row type `ty`: a payload row's by
@@ -312,7 +317,9 @@ compiler_event_schema_type: fn(ty: String) -> String {
         return "{{\"type\": \"array\", \"items\": {compiler_event_schema_type(ty.removeprefix("[").removesuffix("]"))}}}"
     }
     loop row in COMPILER_EVENT_PAYLOADS {
-        if row.name == ty { return "{{\"$ref\": {foundation_json_quote("#/$defs/{ty}")}}}" }
+        if row.name == ty { return "{{\"$ref\": {json.quote2("#/$defs/{ty}")}}}" }
     }
     "{{\"type\": \"object\"}}"
 }
+
+common: module {}

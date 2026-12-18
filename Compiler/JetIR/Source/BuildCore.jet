@@ -37,19 +37,15 @@
 // cells are Core's (ir_core_cells_bind). The symbols are the runtime
 // image's, or jet_core.o's in a full link (JetCLI Host.jet).
 use {
-    jet_backend.[X64DataExport]
-    jet_foundation.[Interner, CompilerThreads, DeclTable, FnBody, ModuleID, Span, SymbolTable, TConstantDef, TImplDef, TTypeDef, Type, compiler_transfer_rows, foundation_byte_text, name_column_set, name_column_sorted, name_count, name_index, name_intern, name_table_sized, sha256_bytes, sha256_hex_bytes, TYPE_ID_UNIT, TypeID, type_is_none, type_or, type_none]
-    jet_sema.[SemaCheckedForeignFunction]
+    runtime_object: jet_backend.runtime_object
+    foundation: jet_foundation.common
+    shared3_mod: jet_sema.shared3
 }
-
-// One global symbol of the Core object: the checked function's key, or the
-// key of a data symbol's cell in IRModule.constant_rows; the symbol; and the
-// IR signature of a function symbol (ir_core_signature), IR_CORE_DATA for a
-// data symbol.
-IRCoreExport: struct {
-    symbol: String,
-    key: String,
-    signature: String,
+use {
+    names: jet_foundation.names
+    sha256: jet_foundation.sha256
+    threads_mod: jet_foundation.threads
+    types: jet_foundation.types
 }
 
 // Each row of the Core library's facts (ir_core_facts_text) is a Core
@@ -61,44 +57,44 @@ IRCoreExport: struct {
 // The reason of a facts row whose function a bound program may take as
 // sealed: an export whose code, and the code of every function it reaches,
 // is the same whatever program calls it.
-IR_CORE_SEALED: "sealed"
+CORE_SEALED: "sealed"
 
 // A reason a Core function is not sealed, as its facts rows name it, and
 // whether the Core exports still keep the function (a program calls the
 // library's code for it, though it builds no Core body as sealed).
-IRCoreExclusion: struct {
+CoreExclusion: struct {
     reason: String,
     exported: Bool,
 }
 
 // The reasons a Core function is not sealed, each counted apart
 // (JetSema CoreDemand.jet sema_core_bound_counters).
-IR_CORE_EXCLUSIONS: [IRCoreExclusion]{
+CORE_EXCLUSIONS: [CoreExclusion]{
     // Its package is one the library leaves out (JetCLI CoreLibrary.jet
     // JET_CLI_CORE_LOWERED).
-    IRCoreExclusion{reason: "lowered", exported: false},
+    CoreExclusion{reason: "lowered", exported: false},
     // It has type parameters or owner binders, so its code depends on the
     // types it is called at.
-    IRCoreExclusion{reason: "generic", exported: false},
+    CoreExclusion{reason: "generic", exported: false},
     // The compiler builds its calls itself.
-    IRCoreExclusion{reason: "intrinsic", exported: false},
+    CoreExclusion{reason: "intrinsic", exported: false},
     // The library could not build it (IRCoreLibrary.skipped).
-    IRCoreExclusion{reason: "skipped", exported: false},
+    CoreExclusion{reason: "skipped", exported: false},
     // It holds or reaches a trait value (ir_core_open).
-    IRCoreExclusion{reason: "open_dispatch", exported: false},
+    CoreExclusion{reason: "open_dispatch", exported: false},
     // It is `#Inline(Always)`: a program inlines its body.
-    IRCoreExclusion{reason: "inline_always", exported: true},
+    CoreExclusion{reason: "inline_always", exported: true},
     // It calls through, or takes, a function value, or reaches a function
     // that does (ir_core_function_values): which function runs depends on
     // the program.
-    IRCoreExclusion{reason: "function_value", exported: true},
+    CoreExclusion{reason: "function_value", exported: true},
 }
 
 // The IR_CORE_EXCLUSIONS row of `reason`, or None.
-ir_core_exclusion: fn(reason: String) -> IRCoreExclusion? {
-    loop row in IR_CORE_EXCLUSIONS {
+core_exclusion: fn(reason: String) -> CoreExclusion? {
+    loop row in CORE_EXCLUSIONS {
         if row.reason == reason {
-            return Val(IRCoreExclusion{reason: row.reason.copy(), exported: row.exported})
+            return Val(CoreExclusion{reason: row.reason.copy(), exported: row.exported})
         }
     }
     None
@@ -111,99 +107,35 @@ ir_core_exclusion: fn(reason: String) -> IRCoreExclusion? {
 // (ir_core_library_from): a program that calls one builds it itself.
 // `facts` holds one line per Core function key (ir_core_fact_line), sorted:
 // each export's and each function left out of the exports.
-IRCoreLibrary: struct {
-    program: IRModule,
-    failures: [IRBuildFailure],
+CoreLibrary: struct {
+    program: shared3.Module,
+    failures: [shared3.Failure],
     errors: [String],
-    exports: [IRLibraryExport],
-    data: [X64DataExport],
-    rows: [IRCoreExport],
-    skipped: [IRBuildFailure],
+    exports: [shared3.LibraryExport],
+    data: [runtime_object.X64DataExport],
+    rows: [shared3.CoreExport],
+    skipped: [shared3.Failure],
     facts: [String],
 }
 
-IR_CORE_FUNCTION_PREFIX: "jet_core_fn_"
+CORE_FUNCTION_PREFIX: "jet_core_fn_"
 
-IR_CORE_CELL_PREFIX: "jet_core_cell_"
-
-// The signature column of a data symbol's row.
-IR_CORE_DATA: "data"
+CORE_CELL_PREFIX: "jet_core_cell_"
 
 // The key prefixes (IRModule.constant_rows) of the writable cells a
 // function builds: module storage (BuildStatic.jet ir_storage_address), a
 // memoized function's store (BuildMemo.jet ir_memo_cell) and a Shared site
 // (BuildSharedSites.jet ir_shared_site_word).
-IR_CORE_CELL_KINDS: [String]{"storage:", "memo:", "shared-site:"}
-
-// Whether the IRModule.constant_rows key `key` names a writable cell.
-ir_core_cell_key: fn(key: String) -> Bool {
-    loop kind in IR_CORE_CELL_KINDS {
-        if key.starts_with(kind) { return true }
-    }
-    false
-}
-
-// The symbol of the Core function keyed `key`.
-ir_core_symbol: fn(key: String) -> String { ir_core_symbol_in(IR_CORE_FUNCTION_PREFIX, key) }
-
-// The symbol of the Core cell keyed `key` in IRModule.constant_rows.
-ir_core_cell_symbol: fn(key: String) -> String {
-    ir_core_symbol_in(IR_CORE_CELL_PREFIX, key)
-}
+CORE_CELL_KINDS: [String]{"storage:", "memo:", "shared-site:"}
 
 // The prefix of the symbols a debuggable image names its own writable
 // cells by (ir_debug_cell_exports).
-IR_DEBUG_CELL_PREFIX: "jet_debug_cell_"
-
-// The data symbols of a debuggable image's own writable cells
-// (ir_core_cell_key; a Core cell of the runtime image the program binds,
-// IRModule.core_cells, is the image's): each under the ir_core_symbol_in
-// of IR_DEBUG_CELL_PREFIX and its key, but for a symbol two keys make. A
-// debugger's evaluation, built apart from the image, addresses the cells
-// the program runs by them (ir_debug_cells_bind).
-ir_debug_cell_exports: fn(m: IRModule) -> [X64DataExport] {
-    ^named: [X64DataExport]{}
-    // The symbols the cells make, each export's symbol id, and how many
-    // cells make each symbol, by id (id 0, the empty name, none).
-    ^symbols: name_table_sized(64)
-    ^ids: [Int]{}
-    ^counts: [Int]{0}
-    loop cell in name_column_sorted(m.constant_rows_keys, m.constant_rows) {
-        if cell.local < 0 || !ir_core_cell_key(cell.key) || m.core_cells.get(cell.local) != None {
-            skip
-        }
-        symbol: ir_core_symbol_in(IR_DEBUG_CELL_PREFIX, cell.key)
-        id: name_index(name_intern(^symbols, symbol))
-        if id == counts.len() { counts.push(0) }
-        counts[id] = counts[id] + 1
-        ids.push(id)
-        named.push(X64DataExport{data: cell.local, symbol: symbol})
-    }
-    ^kept: [X64DataExport]{}
-    ^at: 0
-    loop export in named.move() {
-        if counts[ids[at]] == 1 { kept.push(export) }
-        at += 1
-    }
-    kept
-}
-
-// Names the running image's own writable cells for an evaluation's
-// (IRModule.core_cells) by the symbols the image exports them under
-// (ir_debug_cell_exports), so the evaluation reads and writes the
-// program's cell, not a copy. An image that holds no such symbol refuses
-// the evaluation's placement.
-ir_debug_cells_bind: fn(m: ^IRModule) {
-    loop export in ir_debug_cell_exports(m) {
-        symbol: ir_name_of(^m, export.symbol)
-        m.core_cells[export.data] = symbol
-    }
-}
+DEBUG_CELL_PREFIX: "jet_debug_cell_"
 
 // `prefix`, then `text` made a C identifier (each byte outside [0-9A-Za-z]
 // an underscore), `_` and the first 8 hex digits of `text`'s SHA-256, which
 // tell apart two texts that make the same identifier.
-ir_core_symbol_in: fn(prefix: String, text: String) -> String {
+core_symbol_in: fn(prefix: String, text: String) -> String {
     raw: text.bytes()
     ^bytes: [U8]{}
     loop byte in prefix.bytes() { bytes.push(byte) }
@@ -212,24 +144,10 @@ ir_core_symbol_in: fn(prefix: String, text: String) -> String {
         bytes.push(if alphanumeric { byte } else { U8{95} })
     }
     bytes.push(U8{95})
-    digest: sha256_hex_bytes(sha256_bytes(raw))
+    digest: sha256.hex_bytes(sha256.bytes2(raw))
     loop byte in digest.slice(0..<8).bytes() { bytes.push(byte) }
     // Valid UTF-8: `prefix`'s own bytes, then ASCII alphanumerics and `_`, then ASCII hex digits, so the lossy decode keeps every byte.
     String.from_bytes_lossy(bytes)
-}
-
-// The IR signature of function `id`: each parameter slot's layout, then the
-// result's (ir_export_abi), as `size/align/class` words; a caller that
-// passes the same layouts calls it by its convention.
-ir_core_signature: fn(m: IRModule, id: Int) -> String {
-    abi: ir_export_abi(m, id, "")
-    words: [loop layout in abi.parameters { ir_core_layout(layout) }]
-    result: if abi.result == .Val(layout) { ir_core_layout(layout) } else { "void" }
-    "({words.join(",")})->{result}"
-}
-
-ir_core_layout: fn(layout: IRExportLayout) -> String {
-    "{layout.size}/{layout.align}/{layout.class}"
 }
 
 // Builds every non-generic function outside the module `entry_module` (the
@@ -237,29 +155,15 @@ ir_core_layout: fn(layout: IRExportLayout) -> String {
 // is Core's or the Prelude's) and outside the Core packages `lowered` names
 // (ir_core_package), and every function they reach, on up to `threads`
 // threads; the other inputs as ir_build_program's.
-ir_build_core_library: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolTable, interner: ^^Interner, type_defs: ^^[TTypeDef], impls: ^^[TImplDef], sources: ^^IRSourceTexts, constants: ^^[TConstantDef], foreign: ^^[SemaCheckedForeignFunction], entry_module: ModuleID, lowered: [String], threads: CompilerThreads) -> IRCoreLibrary {
-    ^p: ir_program_new(functions, decls, symbols, interner, type_defs, impls, sources, constants, threads)
-    p.quiet_points = ir_core_quiet_points(p)
+library: fn(functions: ^^[foundation.FnBody], decls: types.DeclTable, symbols: ^^types.SymbolTable, interner: ^^foundation.Interner, type_defs: ^^[foundation.TTypeDef], impls: ^^[foundation.TImplDef], sources: ^^shared3.SourceTexts, constants: ^^[foundation.TConstantDef], foreign: ^^[shared3_mod.ForeignFunction], entry_module: names.ModuleID, lowered: [String], threads: threads_mod.CompilerThreads) -> CoreLibrary {
+    ^p: shared3.program_new(functions, decls, symbols, interner, type_defs, impls, sources, constants, threads)
+    p.quiet_points = shared3.core_quiet_points(p)
     p.sentries = true
     p.user_values = true
     p.zone_table = true
-    ir_foreign_index(^p, foreign, decls)
-    skipped: [IRBuildFailure]{}
-    ir_core_library_from(p, entry_module, lowered, skipped, threads)
-}
-
-// The library's quiet points (IRProgram.quiet_points): those no program
-// can name. A program bound to the library attaches handlers to a public
-// Core point its own code names (`web.requests.on(scope, handler)`), which
-// the library, built before any program, never sees. So the library's run of
-// a public point dispatches through the point's cell, which it exports and
-// the program binds (ir_core_cells_bind), and the two share its handlers.
-ir_core_quiet_points: fn(p: IRProgram) -[]> [Int:Bool] {
-    ^kept: [Int:Bool]{}
-    loop (row, _) in p.quiet_points {
-        if p.constant_defs[row].visibility != .Public { kept[row] = true }
-    }
-    kept
+    shared3.foreign_index(^p, foreign, decls)
+    skipped: [shared3.Failure]{}
+    core_library_from(p, entry_module, lowered, skipped, threads)
 }
 
 // The Core package of module `module_name`: a public module
@@ -267,14 +171,14 @@ ir_core_quiet_points: fn(p: IRProgram) -[]> [Int:Bool] {
 // `__core_<package>_<part>` name it after their prefix, up to the first `.`
 // or `_`. Any other module (Core/App's `app`, the root `core`, a Prelude
 // module) is named up to its first `.` or `_` as well.
-ir_core_package: fn(module_name: String) -> String {
+core_package: fn(module_name: String) -> String {
     ^start: 0
     if module_name.starts_with("core.") { start = 5 }
     if module_name.starts_with("__core_") { start = 7 }
     bytes: module_name.bytes()
     ^end: start
     loop end < bytes.len() && bytes[end] != (U8{46}) && bytes[end] != (U8{95}) { end += 1 }
-    foundation_byte_text(bytes, start, end)
+    foundation.byte_text(bytes, start, end)
 }
 
 // Builds the library's roots in `program` but the `skipped` ones and those
@@ -286,15 +190,15 @@ ir_core_package: fn(module_name: String) -> String {
 // call stands in for. Each round skips at least one more root, so the
 // rounds end. A failure in a function no root is (one a root reaches)
 // fails the library.
-ir_core_library_from: fn(program: ^^IRProgram, entry_module: ModuleID, lowered: [String], skipped: ^^[IRBuildFailure], threads: CompilerThreads) -> IRCoreLibrary {
+core_library_from: fn(program: ^^shared3.Program, entry_module: names.ModuleID, lowered: [String], skipped: ^^[shared3.Failure], threads: threads_mod.CompilerThreads) -> CoreLibrary {
     p: program.move()
     // By the first row of each key (ir_function_row): the skipped roots,
     // then the ones this round builds.
     ^left_out: ([loop _ in 0..<p.functions.len() { false }])
     loop failure in skipped {
-        if ir_function_row(p, failure.key) == .Val(row) { left_out[row] = true }
+        if shared3.function_row2(p, failure.key) == .Val(row) { left_out[row] = true }
     }
-    ^roots: [IRWaveJob]{}
+    ^roots: [shared3.WaveJob]{}
     ^keys: [String]{}
     // The facts lines of the keys that are not roots, each on its first row.
     ^facts: [String]{}
@@ -302,54 +206,54 @@ ir_core_library_from: fn(program: ^^IRProgram, entry_module: ModuleID, lowered: 
     loop row in 0..<p.functions.len() {
         function: p.functions[row]
         if function.module_identity == entry_module { skip }
-        first: ir_function_row(p, function.key) ?? row
+        first: shared3.function_row2(p, function.key) ?? row
         reason: if {
-            lowered.contains(ir_core_package(function.module_name)) -> "lowered"
-            function.generic_params.len() > 0 || ir_owner_binders(p, function).len() > 0 -> "generic"
-            ir_intrinsic_of(p, function.key) != None -> "intrinsic"
+            lowered.contains(core_package(function.module_name)) -> "lowered"
+            function.generic_params.len() > 0 || shared3.owner_binders(p, function).len() > 0 -> "generic"
+            shared3.intrinsic_of(p, function.key) != None -> "intrinsic"
             left_out[first] -> "skipped"
             else -> ""
         }
         if reason != "" {
-            if first == row { facts.push(ir_core_fact_line(function.key, reason)) }
+            if first == row { facts.push(core_fact_line(function.key, reason)) }
             skip
         }
-        roots.push(IRWaveJob{key: function.key.copy(), row: row, args: [Type]{}, lambda: -1, part: -1, local: -1})
+        roots.push(shared3.WaveJob{key: function.key.copy(), row: row, args: [foundation.Type]{}, lambda: -1, part: -1, local: -1})
         keys.push(function.key.copy())
         rooted[first] = true
     }
-    ^kept: ir_build_waves_kept(p, roots, false, threads, None)
+    ^kept: shared3.kept2(p, roots, false, threads, None)
     ^built: kept.result.move()
     if built.failures.len() > 0 {
         ^reached: false
         loop failure in built.failures {
-            row: ir_function_row(kept.program, failure.key) ?? -1
+            row: shared3.function_row2(kept.program, failure.key) ?? -1
             if row < 0 || !rooted[row] {
                 reached = true
                 break
             }
         }
         if reached {
-            return IRCoreLibrary{program: built.program.move(), failures: built.failures.move(), errors: [String]{}, exports: [IRLibraryExport]{}, data: [X64DataExport]{}, rows: [IRCoreExport]{}, skipped: skipped.move(), facts: [String]{}}
+            return CoreLibrary{program: built.program.move(), failures: built.failures.move(), errors: [String]{}, exports: [shared3.LibraryExport]{}, data: [runtime_object.X64DataExport]{}, rows: [shared3.CoreExport]{}, skipped: skipped.move(), facts: [String]{}}
         }
         ^more: skipped.move()
-        compiler_transfer_rows<IRBuildFailure>(^more, ^built.failures)
+        foundation.compiler_transfer_rows<shared3.Failure>(^more, ^built.failures)
         // The build left interner_empty() in the program's interner's place
         // (ir_build_waves_parted) and gave the merged module the interner
         // only when it holds rows (ir_merge_with); without them the program
         // keeps the empty one.
         if built.program.interner.pop() == .Val(table) { kept.program.interner = table }
-        return ir_core_library_from(kept.program.move(), entry_module, lowered, more, threads)
+        return core_library_from(kept.program.move(), entry_module, lowered, more, threads)
     }
     m: built.program.move()
-    callers: ir_core_callers(m)
-    open: ir_core_open(kept.program, m, callers)
-    values: ir_core_function_values(m, callers)
-    ^exports: [IRLibraryExport]{}
-    ^rows: [IRCoreExport]{}
+    callers: shared3.core_callers(m)
+    open: shared3.core_open(kept.program, m, callers)
+    values: core_function_values(m, callers)
+    ^exports: [shared3.LibraryExport]{}
+    ^rows: [shared3.CoreExport]{}
     ^errors: [String]{}
     loop key in keys {
-        id: ir_keyed_function(m, key) ?? {
+        id: shared3.keyed_function(m, key) ?? {
             errors.push("Core function {key} was rooted but not built")
             skip
         }
@@ -357,22 +261,22 @@ ir_core_library_from: fn(program: ^^IRProgram, entry_module: ModuleID, lowered: 
             open[id] -> "open_dispatch"
             m.functions[id].inline_always -> "inline_always"
             values[id] -> "function_value"
-            else -> IR_CORE_SEALED
+            else -> CORE_SEALED
         }
-        facts.push(ir_core_fact_line(key, reason))
+        facts.push(core_fact_line(key, reason))
         if open[id] { skip }
-        symbol: ir_core_symbol(key)
-        exports.push(IRLibraryExport{function: id, symbol: symbol.copy(), init_priority: -1, fini_priority: -1, guards: [Int]{}})
-        rows.push(IRCoreExport{symbol: symbol, key: key, signature: ir_core_signature(m, id)})
+        symbol: shared3.core_symbol(key)
+        exports.push(shared3.LibraryExport{function: id, symbol: symbol.copy(), init_priority: -1, fini_priority: -1, guards: [Int]{}})
+        rows.push(shared3.CoreExport{symbol: symbol, key: key, signature: shared3.core_signature(m, id)})
     }
-    ^data: [X64DataExport]{}
-    loop cell in name_column_sorted(m.constant_rows_keys, m.constant_rows) {
-        if cell.local < 0 || !ir_core_cell_key(cell.key) { skip }
-        symbol: ir_core_cell_symbol(cell.key)
-        data.push(X64DataExport{data: cell.local, symbol: symbol.copy()})
-        rows.push(IRCoreExport{symbol: symbol, key: cell.key.copy(), signature: IR_CORE_DATA})
+    ^data: [runtime_object.X64DataExport]{}
+    loop cell in names.name_column_sorted(m.constant_rows_keys, m.constant_rows) {
+        if cell.local < 0 || !shared3.core_cell_key(cell.key) { skip }
+        symbol: shared3.core_cell_symbol(cell.key)
+        data.push(runtime_object.X64DataExport{data: cell.local, symbol: symbol.copy()})
+        rows.push(shared3.CoreExport{symbol: symbol, key: cell.key.copy(), signature: shared3.CORE_DATA})
     }
-    rows.sort_by(fn(left: IRCoreExport, right: IRCoreExport) { left.symbol <=> right.symbol })
+    rows.sort_by(fn(left: shared3.CoreExport, right: shared3.CoreExport) { left.symbol <=> right.symbol })
     loop at in 1..<rows.len() {
         if rows[at].symbol == rows[at - 1].symbol {
             errors.push("Core symbol {rows[at].symbol} names both {rows[at - 1].key} and {rows[at].key}")
@@ -387,22 +291,22 @@ ir_core_library_from: fn(program: ^^IRProgram, entry_module: ModuleID, lowered: 
         if unique.len() > 0 && unique[unique.len() - 1] == line { skip }
         unique.push(line)
     }
-    IRCoreLibrary{program: m, failures: [IRBuildFailure]{}, errors: errors, exports: exports, data: data, rows: rows, skipped: skipped.move(), facts: unique}
+    CoreLibrary{program: m, failures: [shared3.Failure]{}, errors: errors, exports: exports, data: data, rows: rows, skipped: skipped.move(), facts: unique}
 }
 
 // The Core export list (`<prefix>.exports`, JetCLI CoreLibrary.jet): one
 // `symbol<TAB>key<TAB>signature` line per row, sorted by symbol.
-ir_core_exports_text: fn(rows: [IRCoreExport]) -> String {
+core_exports_text: fn(rows: [shared3.CoreExport]) -> String {
     lines: [loop row in rows { "{row.symbol}\t{row.key}\t{row.signature}" }]
     lines.join("\n")
 }
 
 // One line of the Core facts list: the function's key and its reason.
-ir_core_fact_line: fn(key: String, reason: String) -> String { "{key}\t{reason}" }
+core_fact_line: fn(key: String, reason: String) -> String { "{key}\t{reason}" }
 
 // The Core facts list (`<prefix>.facts`, JetCLI CoreLibrary.jet): its
 // lines (ir_core_fact_line), sorted.
-ir_core_facts_text: fn(facts: [String]) -> String { facts.join("\n") }
+core_facts_text: fn(facts: [String]) -> String { facts.join("\n") }
 
 // Where the Core facts list `facts` (ir_core_facts_text) and export list
 // `exports` (ir_core_exports_text) disagree, one line each, else none:
@@ -411,12 +315,12 @@ ir_core_facts_text: fn(facts: [String]) -> String { facts.join("\n") }
 // keep names one, and every reason is IR_CORE_SEALED or an
 // IR_CORE_EXCLUSIONS row. A pack whose lists disagree would bind a program
 // to code its facts don't describe.
-ir_core_facts_disagree: fn(facts: String, exports: String) -> [String] {
+core_facts_disagree: fn(facts: String, exports: String) -> [String] {
     ^problems: [String]{}
     ^exported: [String]{}
     loop line in exports.split("\n") {
         columns: line.split("\t").to_list()
-        if columns.len() == 3 && columns[2] != IR_CORE_DATA { exported.push(columns[1].copy()) }
+        if columns.len() == 3 && columns[2] != shared3.CORE_DATA { exported.push(columns[1].copy()) }
     }
     exported.sort()
     ^listed: [String]{}
@@ -428,8 +332,8 @@ ir_core_facts_disagree: fn(facts: String, exports: String) -> [String] {
             skip
         }
         reason: columns[1]
-        if reason != IR_CORE_SEALED {
-            excluded: ir_core_exclusion(reason) ?? {
+        if reason != CORE_SEALED {
+            excluded: core_exclusion(reason) ?? {
                 problems.push("the Core facts row of {columns[0]} names the unknown reason `{reason}`")
                 skip
             }
@@ -457,9 +361,243 @@ ir_core_facts_disagree: fn(facts: String, exports: String) -> [String] {
     problems
 }
 
+// Per function of the built library module `m`: whether it calls through a
+// function value or takes a function's address, or calls, takes the
+// address of or drops through a function that does (`callers`,
+// ir_core_callers). Which code such a function runs, and which functions a
+// program's own calls through function values may reach, depend on the
+// program, so it is not sealed (IR_CORE_SEALED).
+core_function_values: fn(m: shared3.Module, callers: [[Int]]) -> [Bool] {
+    seeds: [loop f in m.functions { f.op.any(fn(op) { op == .CallIndirect || op == .FunctionAddress }) }]
+    shared3.core_spread(callers, seeds)
+}
+
+// The key and signature columns of one export row.
+CoreImageRow: struct {
+    key: String,
+    signature: String,
+}
+
+// The byte order of exports[start..<end] against `wanted`: -1, 0 or 1.
+core_image_order: fn(exports: [U8], start: Int, end: Int, wanted: [U8]) -> Int {
+    ^at: 0
+    loop start + at < end && at < wanted.len() {
+        if exports[start + at] != wanted[at] {
+            return if exports[start + at] < wanted[at] { -1 } else { 1 }
+        }
+        at += 1
+    }
+    if {
+        start + at < end -> 1
+        at < wanted.len() -> -1
+        else -> 0
+    }
+}
+
+// The IR signature (ir_core_signature) of a call of non-generic function
+// row `row` passing `slots`: their layouts, then its result's; "" when the
+// result has no value type.
+core_call_signature: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder, row: Int, slots: [Int], span: foundation.Span) -> String {
+    words: [loop slot in slots { shared3.core_layout(shared3.export_layout(m.types[b.f.slot_type[slot]])) }]
+    returned: shared3.call_return(^m, p, b, row, [foundation.TypeID]{}, span)
+    ^result: "void"
+    if !shared3.unit_type(m, p, returned) {
+        result_row: shared3.value_type2(^m, p, returned) ?? return ""
+        if m.types[result_row].kind != .Unit {
+            result = shared3.core_layout(shared3.export_layout(m.types[result_row]))
+        }
+    }
+    "({words.join(",")})->{result}"
+}
+
+#Test("a Core module's package is its name after the Core prefix, up to the first dot or underscore") {
+    assert_eq(core_package("core.db"), "db")
+    assert_eq(core_package("core.encoding.base64"), "encoding")
+    assert_eq(core_package("__core_net_tls_engine"), "net")
+    assert_eq(core_package("app"), "app")
+    assert_eq(core_package("core"), "core")
+}
+
+#Test("a Core symbol is a C identifier of its key that the key's hash tells apart") {
+    one: shared3.core_symbol("core.text.split")
+    assert(one.starts_with("jet_core_fn_core_text_split_"), "the symbol spells the key: {one}")
+    assert_eq(one.len(), "jet_core_fn_core_text_split_".len() + 8)
+    assert(shared3.core_symbol("core.text_split") != shared3.core_symbol("core.text.split"), "keys that spell the same identifier get different symbols")
+    assert_eq(shared3.core_symbol("core.text.split"), one)
+    assert(shared3.core_cell_symbol("storage:core.log.level").starts_with("jet_core_cell_storage_core_log_level_"), "a cell's symbol spells its key")
+}
+
+#Test("a debuggable image names its own writable cells, and an evaluation binds them by those names") {
+    ^m: shared3.module_new()
+    names.name_column_set(^m.constant_rows_keys, ^m.constant_rows, "storage:app.count", 0)
+    names.name_column_set(^m.constant_rows_keys, ^m.constant_rows, "storage:app.level", 1)
+    names.name_column_set(^m.constant_rows_keys, ^m.constant_rows, "const:app.limit", 2)
+    level: shared3.name_of(^m, shared3.core_cell_symbol("storage:app.level"))
+    m.core_cells[1] = level
+    exports: shared3.debug_cell_exports(m)
+    count: core_symbol_in(DEBUG_CELL_PREFIX, "storage:app.count")
+    assert_eq(exports.len(), 1)
+    assert_eq(exports[0].data, 0)
+    assert_eq(exports[0].symbol, count)
+    assert(count.starts_with("jet_debug_cell_storage_app_count_"), "a cell's symbol spells its key: {count}")
+    shared3.debug_cells_bind(^m)
+    assert_eq(shared3.name2(m, m.core_cells[0]), count)
+    assert_eq(shared3.name2(m, m.core_cells[1]), shared3.core_cell_symbol("storage:app.level"))
+    assert_eq(m.core_cells.get(2), None)
+}
+
+#Test("a bound program finds each Core export row by its symbol in the sorted list") {
+    keys: [String]{"<corelib>/core.text.split", "<corelib>/core.text.join", "<corelib>/core.math.abs", "<corelib>/core.files.read"}
+    ^rows: [loop key in keys { shared3.CoreExport{symbol: shared3.core_symbol(key), key: key.copy(), signature: "(8/8/Integer)->8/8/Integer"} }]
+    cell: "storage:<corelib>/core.log.level"
+    rows.push(shared3.CoreExport{symbol: shared3.core_cell_symbol(cell), key: cell.copy(), signature: shared3.CORE_DATA})
+    rows.sort_by(fn(left: shared3.CoreExport, right: shared3.CoreExport) { left.symbol <=> right.symbol })
+    exports: core_exports_text(rows).bytes()
+    loop key in keys {
+        found: shared3.core_image_row(exports, shared3.core_symbol(key)) ?? panic("no row for {key}")
+        assert_eq(found.key, key)
+        assert_eq(found.signature, "(8/8/Integer)->8/8/Integer")
+    }
+    data: shared3.core_image_row(exports, shared3.core_cell_symbol(cell)) ?? panic("no row for the cell")
+    assert_eq(data.signature, shared3.CORE_DATA)
+    assert(shared3.core_image_row(exports, shared3.core_symbol("<corelib>/core.text.trim")) == None, "a key the image lacks has no row")
+    assert(shared3.core_image_row([U8]{}, shared3.core_symbol("<corelib>/core.text.split")) == None, "an empty list has no row")
+}
+
+#Test("the Core facts list agrees with the export list only row for row") {
+    ^keys: [String]{"<corelib>/core.text.split", "<corelib>/core.text.join", "<corelib>/core.math.abs"}
+    ^rows: [shared3.CoreExport]{}
+    loop keys.len() > 0 {
+        key: keys.pop() ?? break
+        rows.push(shared3.CoreExport{symbol: shared3.core_symbol(key), key: key, signature: "(8/8/Integer)->8/8/Integer"})
+    }
+    cell: "storage:<corelib>/core.log.level"
+    rows.push(shared3.CoreExport{symbol: shared3.core_cell_symbol(cell), key: cell, signature: shared3.CORE_DATA})
+    rows.sort_by(fn(left: shared3.CoreExport, right: shared3.CoreExport) { left.symbol <=> right.symbol })
+    exports: core_exports_text(rows)
+    sealed: core_fact_line("<corelib>/core.text.split", CORE_SEALED)
+    valued: core_fact_line("<corelib>/core.text.join", "function_value")
+    inlined: core_fact_line("<corelib>/core.math.abs", "inline_always")
+    open: core_fact_line("<corelib>/core.text.dyn_join", "open_dispatch")
+    generic: core_fact_line("<corelib>/core.text.map", "generic")
+    assert_eq(core_facts_disagree(core_facts_text([String]{inlined.copy(), open.copy(), valued.copy(), generic.copy(), sealed.copy()}), exports).len(), 0)
+    missing: core_facts_disagree(core_facts_text([String]{open.copy(), valued.copy(), generic.copy(), sealed.copy()}), exports)
+    assert_eq(missing.len(), 1)
+    assert(missing[0].contains("has no facts row"), "an export without a facts row disagrees: {missing[0]}")
+    extra: core_fact_line("<corelib>/core.text.trim", CORE_SEALED)
+    named: core_facts_disagree(core_facts_text([String]{inlined, open, valued, generic, sealed, extra}), exports)
+    assert_eq(named.len(), 1)
+    assert(named[0].contains("core.text.trim"), "a sealed row the exports lack disagrees: {named[0]}")
+    unknown: core_facts_disagree(core_fact_line("<corelib>/core.text.split", "maybe"), exports)
+    assert(unknown.any(fn(problem) { problem.contains("unknown reason") }), "an unknown reason disagrees")
+}
+
+shared3: module {
+// One global symbol of the Core object: the checked function's key, or the
+// key of a data symbol's cell in IRModule.constant_rows; the symbol; and the
+// IR signature of a function symbol (ir_core_signature), IR_CORE_DATA for a
+// data symbol.
+CoreExport: struct {
+    symbol: String,
+    key: String,
+    signature: String,
+}
+
+// The signature column of a data symbol's row.
+CORE_DATA: "data"
+
+// Whether the IRModule.constant_rows key `key` names a writable cell.
+core_cell_key: fn(key: String) -> Bool {
+    loop kind in CORE_CELL_KINDS {
+        if key.starts_with(kind) { return true }
+    }
+    false
+}
+
+// The symbol of the Core function keyed `key`.
+core_symbol: fn(key: String) -> String { core_symbol_in(CORE_FUNCTION_PREFIX, key) }
+
+// The symbol of the Core cell keyed `key` in IRModule.constant_rows.
+core_cell_symbol: fn(key: String) -> String {
+    core_symbol_in(CORE_CELL_PREFIX, key)
+}
+
+// The data symbols of a debuggable image's own writable cells
+// (ir_core_cell_key; a Core cell of the runtime image the program binds,
+// IRModule.core_cells, is the image's): each under the ir_core_symbol_in
+// of IR_DEBUG_CELL_PREFIX and its key, but for a symbol two keys make. A
+// debugger's evaluation, built apart from the image, addresses the cells
+// the program runs by them (ir_debug_cells_bind).
+debug_cell_exports: fn(m: Module) -> [runtime_object.X64DataExport] {
+    ^named: [runtime_object.X64DataExport]{}
+    // The symbols the cells make, each export's symbol id, and how many
+    // cells make each symbol, by id (id 0, the empty name, none).
+    ^symbols: names.name_table_sized(64)
+    ^ids: [Int]{}
+    ^counts: [Int]{0}
+    loop cell in names.name_column_sorted(m.constant_rows_keys, m.constant_rows) {
+        if cell.local < 0 || !core_cell_key(cell.key) || m.core_cells.get(cell.local) != None {
+            skip
+        }
+        symbol: core_symbol_in(DEBUG_CELL_PREFIX, cell.key)
+        id: names.name_index(names.name_intern(^symbols, symbol))
+        if id == counts.len() { counts.push(0) }
+        counts[id] = counts[id] + 1
+        ids.push(id)
+        named.push(runtime_object.X64DataExport{data: cell.local, symbol: symbol})
+    }
+    ^kept: [runtime_object.X64DataExport]{}
+    ^at: 0
+    loop export in named.move() {
+        if counts[ids[at]] == 1 { kept.push(export) }
+        at += 1
+    }
+    kept
+}
+
+// Names the running image's own writable cells for an evaluation's
+// (IRModule.core_cells) by the symbols the image exports them under
+// (ir_debug_cell_exports), so the evaluation reads and writes the
+// program's cell, not a copy. An image that holds no such symbol refuses
+// the evaluation's placement.
+debug_cells_bind: fn(m: ^Module) {
+    loop export in debug_cell_exports(m) {
+        symbol: name_of(^m, export.symbol)
+        m.core_cells[export.data] = symbol
+    }
+}
+
+// The IR signature of function `id`: each parameter slot's layout, then the
+// result's (ir_export_abi), as `size/align/class` words; a caller that
+// passes the same layouts calls it by its convention.
+core_signature: fn(m: Module, id: Int) -> String {
+    abi: export_abi(m, id, "")
+    words: [loop layout in abi.parameters { core_layout(layout) }]
+    result: if abi.result == .Val(layout) { core_layout(layout) } else { "void" }
+    "({words.join(",")})->{result}"
+}
+
+core_layout: fn(layout: ExportLayout) -> String {
+    "{layout.size}/{layout.align}/{layout.class}"
+}
+
+// The library's quiet points (IRProgram.quiet_points): those no program
+// can name. A program bound to the library attaches handlers to a public
+// Core point its own code names (`web.requests.on(scope, handler)`), which
+// the library, built before any program, never sees. So the library's run of
+// a public point dispatches through the point's cell, which it exports and
+// the program binds (ir_core_cells_bind), and the two share its handlers.
+core_quiet_points: fn(p: Program) -[]> [Int:Bool] {
+    ^kept: [Int:Bool]{}
+    loop (row, _) in p.quiet_points {
+        if p.constant_defs[row].visibility != .Public { kept[row] = true }
+    }
+    kept
+}
+
 // Per function of the built library module `m`, the functions that call it,
 // take its address, or drop through it (a type's drop glue).
-ir_core_callers: fn(m: IRModule) -> [[Int]] {
+core_callers: fn(m: Module) -> [[Int]] {
     count: m.functions.len()
     ^callers: [[Int]]{}
     loop _ in 0..<count { callers.push([Int]{}) }
@@ -469,7 +607,7 @@ ir_core_callers: fn(m: IRModule) -> [[Int]] {
             if op == .Call || op == .FunctionAddress { callee = f.a[at] }
             if op == .Drop && f.a[at] >= 0 && f.a[at] < f.slot_type.len() {
                 glue: m.types[f.slot_type[f.a[at]]].drop
-                if glue.id != U32{0} { callee = ir_named_function(m, glue) ?? -1 }
+                if glue.id != U32{0} { callee = named_function(m, glue) ?? -1 }
             }
             if callee >= 0 && callee < count { callers[callee].push(id) }
         }
@@ -479,7 +617,7 @@ ir_core_callers: fn(m: IRModule) -> [[Int]] {
 
 // `seeds`, joined by every function that reaches one along `callers`
 // (ir_core_callers).
-ir_core_spread: fn(callers: [[Int]], seeds: ^^[Bool]) -> [Bool] {
+core_spread: fn(callers: [[Int]], seeds: ^^[Bool]) -> [Bool] {
     ^reached: seeds.move()
     ^work: [Int]{}
     loop (id, seed) in reached {
@@ -505,48 +643,31 @@ ir_core_spread: fn(callers: [[Int]], seeds: ^^[Bool]) -> [Bool] {
 // that does (`callers`, ir_core_callers). Such a function is not exported:
 // a program's trait values can reach it, whose implementations the library
 // lacks.
-ir_core_open: fn(p: IRProgram, m: IRModule, callers: [[Int]]) -> [Bool] {
+core_open: fn(p: Program, m: Module, callers: [[Int]]) -> [Bool] {
     ^holds: [Bool]{}
     loop f in m.functions {
         ^held: false
         loop row in f.slot_type {
-            if row >= 0 && row < m.types.len() && (ir_trait_row(m, row) || ir_type_view(m, p, ir_untag(m, p, ir_module_row_ty(m, row))) == .TraitObject(_)) {
+            if row >= 0 && row < m.types.len() && (trait_row(m, row) || type_view2(m, p, untag2(m, p, module_row_ty(m, row))) == .TraitObject(_)) {
                 held = true
                 break
             }
         }
         holds.push(held)
     }
-    ir_core_spread(callers, holds)
-}
-
-// Per function of the built library module `m`: whether it calls through a
-// function value or takes a function's address, or calls, takes the
-// address of or drops through a function that does (`callers`,
-// ir_core_callers). Which code such a function runs, and which functions a
-// program's own calls through function values may reach, depend on the
-// program, so it is not sealed (IR_CORE_SEALED).
-ir_core_function_values: fn(m: IRModule, callers: [[Int]]) -> [Bool] {
-    seeds: [loop f in m.functions { f.op.any(fn(op) { op == .CallIndirect || op == .FunctionAddress }) }]
-    ir_core_spread(callers, seeds)
+    core_spread(callers, holds)
 }
 
 // The Core exports of the runtime image a program binds to (IRChecks.core):
 // the image's export list as the toolchain build wrote it
 // (ir_core_exports_text, JetCLI Host.jet JET_CLI_CORE_EXPORTS_FILE).
-IRCoreImage: struct {
+CoreImage: struct {
     exports: [U8],
-}
-
-// The key and signature columns of one export row.
-IRCoreImageRow: struct {
-    key: String,
-    signature: String,
 }
 
 // The row of `symbol` in `exports` (sorted by symbol), found by a binary
 // search over its lines in place; None when no row names it.
-ir_core_image_row: fn(exports: [U8], symbol: String) -> IRCoreImageRow? {
+core_image_row: fn(exports: [U8], symbol: String) -> CoreImageRow? {
     wanted: symbol.bytes()
     ^low: 0
     ^high: exports.len()
@@ -560,7 +681,7 @@ ir_core_image_row: fn(exports: [U8], symbol: String) -> IRCoreImageRow? {
         loop line_end < high && exports[line_end] != (U8{10}) { line_end += 1 }
         ^first: start
         loop first < line_end && exports[first] != (U8{9}) { first += 1 }
-        order: ir_core_image_order(exports, start, first, wanted)
+        order: core_image_order(exports, start, first, wanted)
         if {
             order == 0 -> {
                 tab = first
@@ -576,23 +697,7 @@ ir_core_image_row: fn(exports: [U8], symbol: String) -> IRCoreImageRow? {
     if second >= end { return None }
     key: String.from_bytes(exports[(tab + 1)..<second]) !! return None
     signature: String.from_bytes(exports[(second + 1)..<end]) !! return None
-    Val(IRCoreImageRow{key: key, signature: signature})
-}
-
-// The byte order of exports[start..<end] against `wanted`: -1, 0 or 1.
-ir_core_image_order: fn(exports: [U8], start: Int, end: Int, wanted: [U8]) -> Int {
-    ^at: 0
-    loop start + at < end && at < wanted.len() {
-        if exports[start + at] != wanted[at] {
-            return if exports[start + at] < wanted[at] { -1 } else { 1 }
-        }
-        at += 1
-    }
-    if {
-        start + at < end -> 1
-        at < wanted.len() -> -1
-        else -> 0
-    }
+    Val(CoreImageRow{key: key, signature: signature})
 }
 
 // Whether program `p`'s functions build as the Core library's do
@@ -601,8 +706,8 @@ ir_core_image_order: fn(exports: [U8], start: Int, end: Int, wanted: [U8]) -> In
 // no release, hardened, deep-check, coverage, branch-probe, contract-record,
 // compile-time or build invocation variant. Otherwise `p` binds nothing to
 // the image.
-ir_core_image_fits: fn(p: IRProgram) -> Bool {
-    p.sentries && p.stop_points && !p.asm_rails && !p.contract_records && !p.comptime_values && !p.invocation && name_count(p.coverage.keys) <= 1 && name_count(p.branches.keys) <= 1 && !p.checks.release && !p.checks.harden && name_count(p.checks.deep_keys) <= 1
+core_image_fits: fn(p: Program) -> Bool {
+    p.sentries && p.stop_points && !p.asm_rails && !p.contract_records && !p.comptime_values && !p.invocation && names.name_count(p.coverage.keys) <= 1 && names.name_count(p.branches.keys) <= 1 && !p.checks.release && !p.checks.harden && names.name_count(p.checks.deep_keys) <= 1
 }
 
 // The image symbol a direct call of function row `row` at `type_args`,
@@ -612,35 +717,19 @@ ir_core_image_fits: fn(p: IRProgram) -> Bool {
 // passes and returns (ir_core_call_signature). A function marked
 // `#Inline(Always)` is never bound: the program builds it, so its optimizer
 // can keep the mark's promise.
-ir_core_bound: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, type_args: [TypeID], slots: [Int], span: Span) -> String {
+core_bound: fn(m: ^Module, p: Program, b: Builder, row: Int, type_args: [foundation.TypeID], slots: [Int], span: foundation.Span) -> String {
     if p.checks.core == None || type_args.len() > 0 || p.functions[row].is_inline_always {
         return ""
     }
     if p.checks.core == .Val(image) {
-        symbol: ir_core_symbol(p.functions[row].key)
-        found: ir_core_image_row(image.exports, symbol) ?? return ""
-        if found.key != p.functions[row].key || found.signature != ir_core_call_signature(^m, p, b, row, slots, span) {
+        symbol: core_symbol(p.functions[row].key)
+        found: core_image_row(image.exports, symbol) ?? return ""
+        if found.key != p.functions[row].key || found.signature != core_call_signature(^m, p, b, row, slots, span) {
             return ""
         }
         return symbol
     }
     ""
-}
-
-// The IR signature (ir_core_signature) of a call of non-generic function
-// row `row` passing `slots`: their layouts, then its result's; "" when the
-// result has no value type.
-ir_core_call_signature: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, slots: [Int], span: Span) -> String {
-    words: [loop slot in slots { ir_core_layout(ir_export_layout(m.types[b.f.slot_type[slot]])) }]
-    returned: ir_call_return(^m, p, b, row, [TypeID]{}, span)
-    ^result: "void"
-    if !ir_unit_type(m, p, returned) {
-        result_row: ir_value_type(^m, p, returned) ?? return ""
-        if m.types[result_row].kind != .Unit {
-            result = ir_core_layout(ir_export_layout(m.types[result_row]))
-        }
-    }
-    "({words.join(",")})->{result}"
 }
 
 // The image symbol a direct call of program function row `row` at
@@ -653,117 +742,36 @@ ir_core_call_signature: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, s
 // that returns a pointer, and they are the only convention an O0 image
 // changes, so the call passes its slots as the IR signature names them, as
 // the image's code takes them.
-ir_held_bound: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, type_args: [TypeID], span: Span) -> String {
+held_bound: fn(m: ^Module, p: Program, b: Builder, row: Int, type_args: [foundation.TypeID], span: foundation.Span) -> String {
     function: p.functions[row]
-    if !ir_held_holds(p.checks, function.key) || type_args.len() > 0 || function.generic_params.len() > 0 || function.is_inline_always || function.stand_in {
+    if !held_holds(p.checks, function.key) || type_args.len() > 0 || function.generic_params.len() > 0 || function.is_inline_always || function.stand_in {
         return ""
     }
-    if ir_intrinsic_of(p, function.key) != None || ir_owner_binders(p, function).len() > 0 {
+    if intrinsic_of(p, function.key) != None || owner_binders(p, function).len() > 0 {
         return ""
     }
-    declared: if !type_is_none(function.ret) { ir_callee_fact(^m, p, b, row, [TypeID]{}, function.ret, span) } else { type_none() }
-    returned: type_or(ir_executable_return_in(m, p, function, declared), TYPE_ID_UNIT)
-    if !ir_unit_type(m, p, returned) {
-        result_row: ir_value_type(^m, p, returned) ?? return ""
+    declared: if !foundation.type_is_none(function.ret) { callee_fact(^m, p, b, row, [foundation.TypeID]{}, function.ret, span) } else { foundation.type_none() }
+    returned: foundation.type_or(executable_return_in(m, p, function, declared), foundation.TYPE_ID_UNIT)
+    if !unit_type(m, p, returned) {
+        result_row: value_type2(^m, p, returned) ?? return ""
         if m.types[result_row].kind == .Pointer { return "" }
     }
-    ir_symbol_name(function)
+    symbol_name(function)
 }
 
 // Names the image's Core cells for the program's own (IRModule.core_cells):
 // each writable Core cell (ir_core_cell_key) the image exports under its
 // key, so the code the program builds and the image's code share one.
-ir_core_cells_bind: fn(m: ^IRModule, image: IRCoreImage) {
+core_cells_bind: fn(m: ^Module, image: CoreImage) {
     loop id in 0..<m.constant_rows.len() {
         local: m.constant_rows[id]
-        if local < 0 || !ir_core_cell_key(m.constant_rows_keys.texts[id]) { skip }
-        symbol: ir_core_cell_symbol(m.constant_rows_keys.texts[id])
-        found: ir_core_image_row(image.exports, symbol) ?? skip
-        if found.key == m.constant_rows_keys.texts[id] && found.signature == IR_CORE_DATA {
-            name: ir_name_of(^m, symbol)
+        if local < 0 || !core_cell_key(m.constant_rows_keys.texts[id]) { skip }
+        symbol: core_cell_symbol(m.constant_rows_keys.texts[id])
+        found: core_image_row(image.exports, symbol) ?? skip
+        if found.key == m.constant_rows_keys.texts[id] && found.signature == CORE_DATA {
+            name: name_of(^m, symbol)
             m.core_cells[local] = name
         }
     }
 }
-
-#Test("a Core module's package is its name after the Core prefix, up to the first dot or underscore") {
-    assert_eq(ir_core_package("core.db"), "db")
-    assert_eq(ir_core_package("core.encoding.base64"), "encoding")
-    assert_eq(ir_core_package("__core_net_tls_engine"), "net")
-    assert_eq(ir_core_package("app"), "app")
-    assert_eq(ir_core_package("core"), "core")
-}
-
-#Test("a Core symbol is a C identifier of its key that the key's hash tells apart") {
-    one: ir_core_symbol("core.text.split")
-    assert(one.starts_with("jet_core_fn_core_text_split_"), "the symbol spells the key: {one}")
-    assert_eq(one.len(), "jet_core_fn_core_text_split_".len() + 8)
-    assert(ir_core_symbol("core.text_split") != ir_core_symbol("core.text.split"), "keys that spell the same identifier get different symbols")
-    assert_eq(ir_core_symbol("core.text.split"), one)
-    assert(ir_core_cell_symbol("storage:core.log.level").starts_with("jet_core_cell_storage_core_log_level_"), "a cell's symbol spells its key")
-}
-
-#Test("a debuggable image names its own writable cells, and an evaluation binds them by those names") {
-    ^m: ir_module_new()
-    name_column_set(^m.constant_rows_keys, ^m.constant_rows, "storage:app.count", 0)
-    name_column_set(^m.constant_rows_keys, ^m.constant_rows, "storage:app.level", 1)
-    name_column_set(^m.constant_rows_keys, ^m.constant_rows, "const:app.limit", 2)
-    level: ir_name_of(^m, ir_core_cell_symbol("storage:app.level"))
-    m.core_cells[1] = level
-    exports: ir_debug_cell_exports(m)
-    count: ir_core_symbol_in(IR_DEBUG_CELL_PREFIX, "storage:app.count")
-    assert_eq(exports.len(), 1)
-    assert_eq(exports[0].data, 0)
-    assert_eq(exports[0].symbol, count)
-    assert(count.starts_with("jet_debug_cell_storage_app_count_"), "a cell's symbol spells its key: {count}")
-    ir_debug_cells_bind(^m)
-    assert_eq(ir_name(m, m.core_cells[0]), count)
-    assert_eq(ir_name(m, m.core_cells[1]), ir_core_cell_symbol("storage:app.level"))
-    assert_eq(m.core_cells.get(2), None)
-}
-
-#Test("a bound program finds each Core export row by its symbol in the sorted list") {
-    keys: [String]{"<corelib>/core.text.split", "<corelib>/core.text.join", "<corelib>/core.math.abs", "<corelib>/core.files.read"}
-    ^rows: [loop key in keys { IRCoreExport{symbol: ir_core_symbol(key), key: key.copy(), signature: "(8/8/Integer)->8/8/Integer"} }]
-    cell: "storage:<corelib>/core.log.level"
-    rows.push(IRCoreExport{symbol: ir_core_cell_symbol(cell), key: cell.copy(), signature: IR_CORE_DATA})
-    rows.sort_by(fn(left: IRCoreExport, right: IRCoreExport) { left.symbol <=> right.symbol })
-    exports: ir_core_exports_text(rows).bytes()
-    loop key in keys {
-        found: ir_core_image_row(exports, ir_core_symbol(key)) ?? panic("no row for {key}")
-        assert_eq(found.key, key)
-        assert_eq(found.signature, "(8/8/Integer)->8/8/Integer")
-    }
-    data: ir_core_image_row(exports, ir_core_cell_symbol(cell)) ?? panic("no row for the cell")
-    assert_eq(data.signature, IR_CORE_DATA)
-    assert(ir_core_image_row(exports, ir_core_symbol("<corelib>/core.text.trim")) == None, "a key the image lacks has no row")
-    assert(ir_core_image_row([U8]{}, ir_core_symbol("<corelib>/core.text.split")) == None, "an empty list has no row")
-}
-
-#Test("the Core facts list agrees with the export list only row for row") {
-    ^keys: [String]{"<corelib>/core.text.split", "<corelib>/core.text.join", "<corelib>/core.math.abs"}
-    ^rows: [IRCoreExport]{}
-    loop keys.len() > 0 {
-        key: keys.pop() ?? break
-        rows.push(IRCoreExport{symbol: ir_core_symbol(key), key: key, signature: "(8/8/Integer)->8/8/Integer"})
-    }
-    cell: "storage:<corelib>/core.log.level"
-    rows.push(IRCoreExport{symbol: ir_core_cell_symbol(cell), key: cell, signature: IR_CORE_DATA})
-    rows.sort_by(fn(left: IRCoreExport, right: IRCoreExport) { left.symbol <=> right.symbol })
-    exports: ir_core_exports_text(rows)
-    sealed: ir_core_fact_line("<corelib>/core.text.split", IR_CORE_SEALED)
-    valued: ir_core_fact_line("<corelib>/core.text.join", "function_value")
-    inlined: ir_core_fact_line("<corelib>/core.math.abs", "inline_always")
-    open: ir_core_fact_line("<corelib>/core.text.dyn_join", "open_dispatch")
-    generic: ir_core_fact_line("<corelib>/core.text.map", "generic")
-    assert_eq(ir_core_facts_disagree(ir_core_facts_text([String]{inlined.copy(), open.copy(), valued.copy(), generic.copy(), sealed.copy()}), exports).len(), 0)
-    missing: ir_core_facts_disagree(ir_core_facts_text([String]{open.copy(), valued.copy(), generic.copy(), sealed.copy()}), exports)
-    assert_eq(missing.len(), 1)
-    assert(missing[0].contains("has no facts row"), "an export without a facts row disagrees: {missing[0]}")
-    extra: ir_core_fact_line("<corelib>/core.text.trim", IR_CORE_SEALED)
-    named: ir_core_facts_disagree(ir_core_facts_text([String]{inlined, open, valued, generic, sealed, extra}), exports)
-    assert_eq(named.len(), 1)
-    assert(named[0].contains("core.text.trim"), "a sealed row the exports lack disagrees: {named[0]}")
-    unknown: ir_core_facts_disagree(ir_core_fact_line("<corelib>/core.text.split", "maybe"), exports)
-    assert(unknown.any(fn(problem) { problem.contains("unknown reason") }), "an unknown reason disagrees")
 }

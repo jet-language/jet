@@ -14,29 +14,37 @@
 // slots from 0, then the program's. Each module places its data and slots
 // where the module before it ended (WebLayout).
 use {
-    jet_foundation.[compiler_threads_single]
-    jet_ir.[IRFunction, IRModule, IRX64Tables, IR_STOP_POLL_KEY, IR_STOP_TRAP_KEY, IR_STOP_TURN_KEY, ir_drop_early, ir_interned_name, ir_name, ir_tail_calls, ir_x64_tables]
-    jet_wasm.[WASM_I32, WASM_I64, WASM_PAGE, wasm_put_fixed, wasm_put_signed, wasm_put_unsigned, wasm_sig_side, wat_put_name, wat_put_section, wat_put_vec_section]
+    threads: jet_foundation.threads
+    shared3: jet_ir.shared3
+    module_mod: jet_wasm.module_mod
+}
+use {
+    bytes_mod: jet_wasm.bytes
+    emit
+    encode
+    opcodes: jet_wasm.opcodes
+    select
+    text: jet_wasm.text
 }
 
 // The first byte either module's data may take.
-WEB_DATA_BASE: 1024
+DATA_BASE: 1024
 
 // Where a module's data and table slots start.
-WebLayout: struct {
+Layout: struct {
     data_base: Int,
     table_base: Int,
 }
 
 // A lifecycle hook of the runtime module: IR function `row`, run by
 // `jet_web_init` (init) or `jet_web_fini` (fini) in priority order.
-WebHook: struct {
+Hook: struct {
     row: Int,
     priority: Int,
     fini: Bool,
 }
 
-WebModule: struct {
+Module: struct {
     bytes: [U8],
     errors: [String],
     // The first byte after the module's data, and its table slots.
@@ -55,13 +63,13 @@ WebModule: struct {
 
 // Lowers `m` as every backend's selection reads it (JetIR X64Module.jet
 // ir_x64_compile_module), on the calling thread.
-web_lower: fn(m: ^IRModule) {
-    ir_drop_early(^m, compiler_threads_single())
-    ir_tail_calls(^m, compiler_threads_single())
+lower: fn(m: ^shared3.Module) {
+    shared3.drop_early(^m, threads.compiler_threads_single())
+    shared3.tail_calls(^m, threads.compiler_threads_single())
 }
 
-web_find_key: fn(m: IRModule, key: String) -> Int {
-    id: ir_interned_name(m, key) ?? return -1
+find_key: fn(m: shared3.Module, key: String) -> Int {
+    id: shared3.interned_name(m, key) ?? return -1
     loop (row, f) in m.functions {
         if Int{f.key.id} == id { return row }
     }
@@ -70,10 +78,10 @@ web_find_key: fn(m: IRModule, key: String) -> Int {
 
 // An emitter for a function the module builds itself: `params` i64
 // parameters, `extra` more i64 locals, result `result`.
-web_plain_emitter: fn(params: Int, extra: Int, result: String) -> WebEmitter {
+plain_emitter: fn(params: Int, extra: Int, result: String) -> emit.Emitter {
     ^types: [Int]{}
-    loop _ in 0..<(params + extra) { types.push(WASM_I64) }
-    WebEmitter{
+    loop _ in 0..<(params + extra) { types.push(module_mod.I642) }
+    emit.Emitter{
         code: [U8]{},
         fixups: [Int]{},
         locals: [Int]{},
@@ -100,76 +108,76 @@ web_plain_emitter: fn(params: Int, extra: Int, result: String) -> WebEmitter {
 
 // The body of C memory routine `name` (web_helper_sig): bulk memory for the
 // copies and fill, a byte loop for memcmp.
-web_helper_body: fn(name: String) -> WebBody {
+helper_body: fn(name: String) -> emit.Body {
     if name == "memcmp" {
-        ^e: web_plain_emitter(3, 2, "l")
-        web_op(^e, 0x02)
-        web_op(^e, WEB_VOID)
-        web_op(^e, 0x03)
-        web_op(^e, WEB_VOID)
-        web_get(^e, 3)
-        web_get(^e, 2)
-        web_op(^e, 0x5a)
-        web_op(^e, 0x0d)
-        web_op(^e, 1)
+        ^e: plain_emitter(3, 2, "l")
+        emit.op2(^e, 0x02)
+        emit.op2(^e, encode.VOID)
+        emit.op2(^e, 0x03)
+        emit.op2(^e, encode.VOID)
+        emit.get(^e, 3)
+        emit.get(^e, 2)
+        emit.op2(^e, 0x5a)
+        emit.op2(^e, 0x0d)
+        emit.op2(^e, 1)
         loop pointer in 0..<2 {
-            web_get(^e, pointer)
-            web_get(^e, 3)
-            web_op(^e, 0x7c)
-            web_wrap(^e)
-            web_mem(^e, 0x31, 0)
+            emit.get(^e, pointer)
+            emit.get(^e, 3)
+            emit.op2(^e, 0x7c)
+            emit.wrap(^e)
+            emit.mem(^e, 0x31, 0)
         }
-        web_op(^e, 0x7d)
-        web_tee(^e, 4)
-        web_i64(^e, 0)
-        web_op(^e, 0x52)
-        web_if(^e)
-        web_get(^e, 4)
-        web_op(^e, 0x0f)
-        web_end(^e)
-        web_get(^e, 3)
-        web_i64(^e, 1)
-        web_op(^e, 0x7c)
-        web_set(^e, 3)
-        web_op(^e, 0x0c)
-        web_op(^e, 0)
-        web_end(^e)
-        web_end(^e)
-        web_i64(^e, 0)
-        return web_finish(e)
+        emit.op2(^e, 0x7d)
+        emit.tee(^e, 4)
+        emit.i64(^e, 0)
+        emit.op2(^e, 0x52)
+        emit.if2(^e)
+        emit.get(^e, 4)
+        emit.op2(^e, 0x0f)
+        emit.end2(^e)
+        emit.get(^e, 3)
+        emit.i64(^e, 1)
+        emit.op2(^e, 0x7c)
+        emit.set(^e, 3)
+        emit.op2(^e, 0x0c)
+        emit.op2(^e, 0)
+        emit.end2(^e)
+        emit.end2(^e)
+        emit.i64(^e, 0)
+        return emit.finish(e)
     }
-    ^e: web_plain_emitter(3, 0, "l")
+    ^e: plain_emitter(3, 0, "l")
     loop local in 0..<3 {
-        web_get(^e, local)
-        web_wrap(^e)
+        emit.get(^e, local)
+        emit.wrap(^e)
     }
-    if name == "memset" { web_memory_fill(^e) } else { web_memory_copy(^e) }
-    web_get(^e, 0)
-    web_finish(e)
+    if name == "memset" { emit.memory_fill(^e) } else { emit.memory_copy(^e) }
+    emit.get(^e, 0)
+    emit.finish(e)
 }
 
 // Calls IR function `row` with no arguments, dropping any result.
-web_call_dropping: fn(e: ^WebEmitter, st: WebState, row: Int) {
-    web_call(^e, row)
-    if web_sig_result(st.sigs[row]) != "" { web_op(^e, 0x1a) }
+call_dropping: fn(e: ^emit.Emitter, st: emit.State, row: Int) {
+    emit.call2(^e, row)
+    if encode.sig_result(st.sigs[row]) != "" { emit.op2(^e, 0x1a) }
 }
 
 // The table entry of IR function `row` (signature `sig`, no result): calls it
 // with its parameters and returns 0, the word web_slot_sig promises.
-web_adapter_body: fn(sig: String, row: Int) -> WebBody {
-    params: wasm_sig_side(sig, false)
-    ^e: web_plain_emitter(params.len(), 0, "l")
+adapter_body: fn(sig: String, row: Int) -> emit.Body {
+    params: opcodes.sig_side(sig, false)
+    ^e: plain_emitter(params.len(), 0, "l")
     e.local_types = params.copy()
-    loop k in 0..<params.len() { web_get(^e, k) }
-    web_call(^e, row)
-    web_i64(^e, 0)
-    web_finish(e)
+    loop k in 0..<params.len() { emit.get(^e, k) }
+    emit.call2(^e, row)
+    emit.i64(^e, 0)
+    emit.finish(e)
 }
 
 // `jet_web_init` or `jet_web_fini`: the runtime's hooks of that kind, lowest
 // priority first, in export order within one priority.
-web_hooks_body: fn(st: ^WebState, hooks: [WebHook], fini: Bool) -> WebBody {
-    ^e: web_plain_emitter(0, 0, "")
+hooks_body: fn(st: ^emit.State, hooks: [Hook], fini: Bool) -> emit.Body {
+    ^e: plain_emitter(0, 0, "")
     ^priorities: [Int]{}
     loop hook in hooks {
         if hook.fini == fini && !priorities.contains(hook.priority) {
@@ -190,41 +198,41 @@ web_hooks_body: fn(st: ^WebState, hooks: [WebHook], fini: Bool) -> WebBody {
                 skip
             }
             if arguments {
-                loop _ in 0..<3 { web_i64(^e, 0) }
+                loop _ in 0..<3 { emit.i64(^e, 0) }
             }
-            web_call_dropping(^e, st, hook.row)
+            call_dropping(^e, st, hook.row)
         }
     }
-    web_finish(e)
+    emit.finish(e)
 }
 
 // `jet_export_run`: the program's entry under the runtime, as the native
 // `main` runs it (JetBackend Image/Object.jet x64_object_main) once the host
 // has passed the arguments (`jet_rt_host_arguments`): program start, the
 // entry by its table index, the stdout flush; the entry's exit code.
-web_run_body: fn(st: ^WebState, entry: Int) -> WebBody {
-    ^e: web_plain_emitter(0, 1, "l")
-    start: web_symbol(^st, "jet_rt_host_program_start", ":")
-    web_call(^e, start.callee)
-    if web_sig_result(start.sig) != "" { web_op(^e, 0x1a) }
-    web_i64(^e, web_table_index(^st, entry))
-    main: web_symbol(^st, "jet_rt_main", "l:l")
-    web_call(^e, main.callee)
-    web_set(^e, 0)
-    flush: web_symbol(^st, "jet_rt_stdout_flush", ":")
-    web_call(^e, flush.callee)
-    if web_sig_result(flush.sig) != "" { web_op(^e, 0x1a) }
-    web_get(^e, 0)
-    web_finish(e)
+run_body: fn(st: ^emit.State, entry: Int) -> emit.Body {
+    ^e: plain_emitter(0, 1, "l")
+    start: emit.symbol2(^st, "jet_rt_host_program_start", ":")
+    emit.call2(^e, start.callee)
+    if encode.sig_result(start.sig) != "" { emit.op2(^e, 0x1a) }
+    emit.i64(^e, emit.table_index(^st, entry))
+    main: emit.symbol2(^st, "jet_rt_main", "l:l")
+    emit.call2(^e, main.callee)
+    emit.set(^e, 0)
+    flush: emit.symbol2(^st, "jet_rt_stdout_flush", ":")
+    emit.call2(^e, flush.callee)
+    if encode.sig_result(flush.sig) != "" { emit.op2(^e, 0x1a) }
+    emit.get(^e, 0)
+    emit.finish(e)
 }
 
 // Places every data row from `base`: per row its address, at its alignment.
-web_place_data: fn(tables: IRX64Tables, base: Int) -> [Int] {
+place_data: fn(tables: shared3.IRX64Tables, base: Int) -> [Int] {
     ^at: base
     ^places: [Int]{}
     loop object in tables.data {
         align: if object.align > 1 { object.align } else { 1 }
-        at = web_align_up(at, align)
+        at = select.align_up(at, align)
         places.push(at)
         at += if object.bytes.len() > 0 { object.bytes.len() } else { 1 }
     }
@@ -238,11 +246,11 @@ web_place_data: fn(tables: IRX64Tables, base: Int) -> [Int] {
 // (symbol -> signature), reads the runtime's armed word at `armed` (-1:
 // none, WebState.armed) and runs `m.entry`. `hosts` are the C functions the
 // host provides.
-web_module: fn(m: IRModule, app: Bool, layout: WebLayout, runtime: [String:String], armed: Int, hosts: [String:Bool], exports: [String:Int], hooks: [WebHook]) -> WebModule {
-    tables: ir_x64_tables(m)
-    ^places: web_place_data(tables, layout.data_base)
+module2: fn(m: shared3.Module, app: Bool, layout: Layout, runtime: [String:String], armed: Int, hosts: [String:Bool], exports: [String:Int], hooks: [Hook]) -> Module {
+    tables: shared3.x64_tables(m)
+    ^places: place_data(tables, layout.data_base)
     data_end: places.pop() ?? layout.data_base
-    ^st: WebState{
+    ^st: emit.State{
         app: app,
         stop_points: m.stop_points,
         data_at: places,
@@ -251,26 +259,26 @@ web_module: fn(m: IRModule, app: Bool, layout: WebLayout, runtime: [String:Strin
         slot_rows: [Int]{},
         types: [String]{},
         type_rows: [String:Int]{},
-        refs: [WebRef]{},
+        refs: [emit.Ref]{},
         ref_rows: [String:Int]{},
         internal: [String:Int]{},
         exports: runtime.copy(),
         hosts: hosts.copy(),
         sigs: [String]{},
-        poll: web_find_key(m, IR_STOP_POLL_KEY),
-        trap: web_find_key(m, IR_STOP_TRAP_KEY),
-        turn: web_find_key(m, IR_STOP_TURN_KEY),
+        poll: find_key(m, shared3.STOP_POLL_KEY),
+        trap: find_key(m, shared3.STOP_TRAP_KEY),
+        turn: find_key(m, shared3.STOP_TURN_KEY),
         armed: armed,
         errors: [String]{},
     }
     loop (row, f) in m.functions {
         st.slots.push(-1)
-        st.sigs.push(web_function_sig(m, f))
-        if f.symbol.id != U32{0} { st.internal[ir_name(m, f.symbol)] = row }
+        st.sigs.push(emit.function_sig(m, f))
+        if f.symbol.id != U32{0} { st.internal[shared3.name2(m, f.symbol)] = row }
     }
     loop (symbol, row) in exports { st.internal[symbol.copy()] = row }
-    ^bodies: [WebBody]{}
-    loop row in 0..<m.functions.len() { bodies.push(web_select_function(^st, m, tables, row)) }
+    ^bodies: [emit.Body]{}
+    loop row in 0..<m.functions.len() { bodies.push(select.function(^st, m, tables, row)) }
     // The module's own functions after the IR functions: the export glue,
     // then the helpers its calls named.
     ^names: [String]{}
@@ -282,17 +290,17 @@ web_module: fn(m: IRModule, app: Bool, layout: WebLayout, runtime: [String:Strin
                     st.errors.push("the program has no entry function")
                 }
                 else -> {
-                    bodies.push(web_run_body(^st, m.entry))
+                    bodies.push(run_body(^st, m.entry))
                     names.push("jet_export_run")
                     sigs.push(":l")
                 }
             }
         }
         else -> {
-            bodies.push(web_hooks_body(^st, hooks, false))
+            bodies.push(hooks_body(^st, hooks, false))
             names.push("jet_web_init")
             sigs.push(":")
-            bodies.push(web_hooks_body(^st, hooks, true))
+            bodies.push(hooks_body(^st, hooks, true))
             names.push("jet_web_fini")
             sigs.push(":")
         }
@@ -312,7 +320,7 @@ web_module: fn(m: IRModule, app: Bool, layout: WebLayout, runtime: [String:Strin
             }
             else -> {
                 ref_index.push(-1 - (m.functions.len() + names.len()))
-                bodies.push(web_helper_body(ref.name))
+                bodies.push(helper_body(ref.name))
                 names.push(ref.name.copy())
                 sigs.push(ref.sig.copy())
             }
@@ -323,54 +331,54 @@ web_module: fn(m: IRModule, app: Bool, layout: WebLayout, runtime: [String:Strin
     ^slot_callees: [Int]{}
     loop row in st.slot_rows {
         sig: st.sigs[row].copy()
-        if web_sig_result(sig) != "" {
+        if encode.sig_result(sig) != "" {
             slot_callees.push(row)
             skip
         }
         slot_callees.push(m.functions.len() + names.len())
-        bodies.push(web_adapter_body(sig, row))
-        names.push("{web_function_name(m, m.functions[row])}__slot")
-        sigs.push(web_slot_sig(sig))
+        bodies.push(adapter_body(sig, row))
+        names.push("{function_name(m, m.functions[row])}__slot")
+        sigs.push(encode.slot_sig(sig))
     }
     defined_base: import_count
     // Every signature is a type before the type section is written.
     ^func_types: [Int]{}
     loop row in 0..<m.functions.len() {
         sig: st.sigs[row].copy()
-        func_types.push(web_type_index(^st, sig))
+        func_types.push(emit.type_index(^st, sig))
     }
-    loop sig in sigs { func_types.push(web_type_index(^st, sig)) }
+    loop sig in sigs { func_types.push(emit.type_index(^st, sig)) }
     ^import_sigs: [String]{}
     loop ref in st.refs {
         if ref.space != "" { import_sigs.push(ref.sig.copy()) }
     }
-    import_types: [loop sig in import_sigs { web_type_index(^st, sig) }]
+    import_types: [loop sig in import_sigs { emit.type_index(^st, sig) }]
     ^out: [U8]{}
-    wasm_put_fixed(^out, 0x6d736100, 4)
-    wasm_put_fixed(^out, 1, 4)
+    bytes_mod.put_fixed(^out, 0x6d736100, 4)
+    bytes_mod.put_fixed(^out, 1, 4)
     // Types.
     ^section: [U8]{}
-    loop key in st.types { web_put_func_type(^section, key) }
-    wat_put_vec_section(^out, WEB_SECTION_TYPE, st.types.len(), section)
+    loop key in st.types { encode.put_func_type(^section, key) }
+    text.wat_put_vec_section(^out, encode.SECTION_TYPE, st.types.len(), section)
     // Imports: memory, table, the three globals, then the functions.
     section = [U8]{}
     ^count: 5
-    wat_put_name(^section, "env")
-    wat_put_name(^section, "memory")
+    text.wat_put_name(^section, "env")
+    text.wat_put_name(^section, "memory")
     section.push(0x02)
     section.push(0x00)
-    wasm_put_unsigned(^section, (data_end + WASM_PAGE - 1) /% WASM_PAGE)
-    wat_put_name(^section, "env")
-    wat_put_name(^section, "table")
+    bytes_mod.put_unsigned(^section, (data_end + module_mod.PAGE - 1) /% module_mod.PAGE)
+    text.wat_put_name(^section, "env")
+    text.wat_put_name(^section, "table")
     section.push(0x01)
     section.push(0x70)
     section.push(0x00)
-    wasm_put_unsigned(^section, layout.table_base + st.slot_rows.len())
+    bytes_mod.put_unsigned(^section, layout.table_base + st.slot_rows.len())
     global_names: [String]{"sp", "tls", "edx"}
-    global_types: [Int]{WASM_I64, WASM_I64, WASM_I32}
+    global_types: [Int]{module_mod.I642, module_mod.I642, module_mod.I322}
     loop (k, global) in global_names {
-        wat_put_name(^section, "env")
-        wat_put_name(^section, global)
+        text.wat_put_name(^section, "env")
+        text.wat_put_name(^section, global)
         section.push(0x03)
         section.push(U8{global_types[k]})
         section.push(0x01)
@@ -379,46 +387,46 @@ web_module: fn(m: IRModule, app: Bool, layout: WebLayout, runtime: [String:Strin
     ^position: 0
     loop ref in st.refs {
         if ref.space == "" { skip }
-        wat_put_name(^section, ref.space)
-        wat_put_name(^section, ref.name)
+        text.wat_put_name(^section, ref.space)
+        text.wat_put_name(^section, ref.name)
         section.push(0x00)
-        wasm_put_unsigned(^section, import_types[position])
+        bytes_mod.put_unsigned(^section, import_types[position])
         imports.push("{ref.space}\t{ref.name}\t{ref.sig}")
         position += 1
         count += 1
     }
-    wat_put_vec_section(^out, WEB_SECTION_IMPORT, count, section)
+    text.wat_put_vec_section(^out, encode.SECTION_IMPORT, count, section)
     // Functions.
     section = [U8]{}
-    loop ty in func_types { wasm_put_unsigned(^section, ty) }
-    wat_put_vec_section(^out, WEB_SECTION_FUNCTION, func_types.len(), section)
+    loop ty in func_types { bytes_mod.put_unsigned(^section, ty) }
+    text.wat_put_vec_section(^out, encode.SECTION_FUNCTION, func_types.len(), section)
     // Exports: the glue, and the runtime's symbols.
     section = [U8]{}
     ^export_rows: [String]{}
     loop k in 0..<glue {
-        wat_put_name(^section, names[k])
+        text.wat_put_name(^section, names[k])
         section.push(0x00)
-        wasm_put_unsigned(^section, defined_base + m.functions.len() + k)
+        bytes_mod.put_unsigned(^section, defined_base + m.functions.len() + k)
         export_rows.push("{names[k]}\t{sigs[k]}")
     }
     ^symbols: [loop (symbol, _) in exports { symbol.copy() }]
     symbols.sort()
     loop symbol in symbols {
         row: exports.get(symbol) ?? skip
-        wat_put_name(^section, symbol)
+        text.wat_put_name(^section, symbol)
         section.push(0x00)
-        wasm_put_unsigned(^section, defined_base + row)
+        bytes_mod.put_unsigned(^section, defined_base + row)
         export_rows.push("{symbol}\t{st.sigs[row]}")
     }
-    wat_put_vec_section(^out, WEB_SECTION_EXPORT, export_rows.len(), section)
+    text.wat_put_vec_section(^out, encode.SECTION_EXPORT, export_rows.len(), section)
     // The table slots: one active segment at the module's first slot.
     if st.slot_rows.len() > 0 {
         section = [U8]{}
         section.push(0x00)
-        web_put_const_i32(^section, layout.table_base)
-        wasm_put_unsigned(^section, st.slot_rows.len())
-        loop callee in slot_callees { wasm_put_unsigned(^section, defined_base + callee) }
-        wat_put_vec_section(^out, WEB_SECTION_ELEMENT, 1, section)
+        put_const_i32(^section, layout.table_base)
+        bytes_mod.put_unsigned(^section, st.slot_rows.len())
+        loop callee in slot_callees { bytes_mod.put_unsigned(^section, defined_base + callee) }
+        text.wat_put_vec_section(^out, encode.SECTION_ELEMENT, 1, section)
     }
     // Code, every call's index patched. Each IR function's line rows move to
     // module offsets: its code's place in the section, then the section's in
@@ -428,9 +436,9 @@ web_module: fn(m: IRModule, app: Bool, layout: WebLayout, runtime: [String:Strin
     loop (row, body) in bodies {
         ^code: body.code.copy()
         loop pair in 0..<(body.fixups.len() /% 2) {
-            web_patch_padded(^code, body.fixups[2 * pair], web_function_index(body.fixups[2 * pair + 1], defined_base, ref_index))
+            encode.patch_padded(^code, body.fixups[2 * pair], function_index(body.fixups[2 * pair + 1], defined_base, ref_index))
         }
-        wasm_put_unsigned(^section, code.len())
+        bytes_mod.put_unsigned(^section, code.len())
         loop pair in 0..<(body.lines.len() /% 2) {
             lines.push(section.len() + body.lines[2 * pair])
             lines.push(row)
@@ -438,7 +446,7 @@ web_module: fn(m: IRModule, app: Bool, layout: WebLayout, runtime: [String:Strin
         }
         section.extend(code)
     }
-    wat_put_vec_section(^out, WEB_SECTION_CODE, bodies.len(), section)
+    text.wat_put_vec_section(^out, encode.SECTION_CODE, bodies.len(), section)
     code_at: out.len() - section.len()
     loop pair in 0..<(lines.len() /% 3) { lines[3 * pair] = lines[3 * pair] + code_at }
     // Data: one active segment per row, its address words resolved.
@@ -449,60 +457,60 @@ web_module: fn(m: IRModule, app: Bool, layout: WebLayout, runtime: [String:Strin
         ^bytes: object.bytes.copy()
         loop reloc in object.relocs {
             ^word: [U8]{}
-            wasm_put_fixed(^word, st.data_at[reloc.target.value] + reloc.addend, 8)
+            bytes_mod.put_fixed(^word, st.data_at[reloc.target.value] + reloc.addend, 8)
             loop k in 0..<8 { bytes[reloc.offset + k] = word[k] }
         }
         section.push(0x00)
-        web_put_const_i32(^section, st.data_at[row])
-        wasm_put_unsigned(^section, bytes.len())
+        put_const_i32(^section, st.data_at[row])
+        bytes_mod.put_unsigned(^section, bytes.len())
         section.extend(bytes)
         segments += 1
     }
-    wat_put_vec_section(^out, WEB_SECTION_DATA, segments, section)
-    if app { wat_put_section(^out, WEB_SECTION_CUSTOM, web_location_table(m, lines, defined_base)) }
+    text.wat_put_vec_section(^out, encode.SECTION_DATA, segments, section)
+    if app { text.wat_put_section(^out, encode.SECTION_CUSTOM, location_table(m, lines, defined_base)) }
     // Function names, for the host's stack traces; the program module is
     // named `app`, so the host tells its frames from the runtime's.
     section = [U8]{}
-    wat_put_name(^section, "name")
+    text.wat_put_name(^section, "name")
     if app {
         ^module_name: [U8]{}
-        wat_put_name(^module_name, WEB_APP_MODULE)
+        text.wat_put_name(^module_name, APP_MODULE)
         section.push(0x00)
-        wasm_put_unsigned(^section, module_name.len())
+        bytes_mod.put_unsigned(^section, module_name.len())
         section.extend(module_name)
     }
     ^entries: [U8]{}
     total: m.functions.len() + names.len()
     loop row in 0..<total {
-        wasm_put_unsigned(^entries, defined_base + row)
-        if row < m.functions.len() { wat_put_name(^entries, web_function_name(m, m.functions[row])) } else {
-            wat_put_name(^entries, names[row - m.functions.len()])
+        bytes_mod.put_unsigned(^entries, defined_base + row)
+        if row < m.functions.len() { text.wat_put_name(^entries, function_name(m, m.functions[row])) } else {
+            text.wat_put_name(^entries, names[row - m.functions.len()])
         }
     }
     ^names_body: [U8]{}
-    wasm_put_unsigned(^names_body, total)
+    bytes_mod.put_unsigned(^names_body, total)
     names_body.extend(entries)
     section.push(0x01)
-    wasm_put_unsigned(^section, names_body.len())
+    bytes_mod.put_unsigned(^section, names_body.len())
     section.extend(names_body)
-    wat_put_section(^out, WEB_SECTION_CUSTOM, section)
-    WebModule{bytes: out.move(), errors: st.errors.move(), data_end: data_end, slots: st.slot_rows.len(), data_at: st.data_at.move(), imports: imports.move(), exports: export_rows.move(), lines: lines.move()}
+    text.wat_put_section(^out, encode.SECTION_CUSTOM, section)
+    Module{bytes: out.move(), errors: st.errors.move(), data_end: data_end, slots: st.slot_rows.len(), data_at: st.data_at.move(), imports: imports.move(), exports: export_rows.move(), lines: lines.move()}
 }
 
 // A function's name as the native object names it.
-web_function_name: fn(m: IRModule, f: IRFunction) -> String {
-    if f.symbol.id != U32{0} { return ir_name(m, f.symbol) }
-    if f.key.id != U32{0} { return ir_name(m, f.key) }
-    ir_name(m, f.name)
+function_name: fn(m: shared3.Module, f: shared3.Function) -> String {
+    if f.symbol.id != U32{0} { return shared3.name2(m, f.symbol) }
+    if f.key.id != U32{0} { return shared3.name2(m, f.key) }
+    shared3.name2(m, f.name)
 }
 
 // The program module's name (its name section's module name), which the
 // host's stack traces show on its frames.
-WEB_APP_MODULE: "app"
+APP_MODULE: "app"
 
 // The custom section of the program module's location table
 // (web_location_table).
-WEB_LOCATION_SECTION: "jet.lines"
+LOCATION_SECTION: "jet.lines"
 
 // The program module's location table, what an image's .debug_jetline is to
 // the native runtime (JetBackend Image/Dwarf.jet dwarf_jet_line): the host
@@ -516,7 +524,7 @@ WEB_LOCATION_SECTION: "jet.lines"
 // row before (the first from 0). `lines` are the module's line rows
 // (WebModule.lines). A function with no source file or declaration line is
 // left out, as the native table leaves it.
-web_location_table: fn(m: IRModule, lines: [Int], defined_base: Int) -> [U8] {
+location_table: fn(m: shared3.Module, lines: [Int], defined_base: Int) -> [U8] {
     ^files: [Int]{}
     ^body: [U8]{}
     ^count: 0
@@ -525,26 +533,26 @@ web_location_table: fn(m: IRModule, lines: [Int], defined_base: Int) -> [U8] {
         first: cursor
         loop cursor < lines.len() && lines[cursor + 1] == row { cursor += 3 }
         if f.source_file.id == U32{0} || f.line <= 0 { skip }
-        wasm_put_unsigned(^body, defined_base + row)
-        wat_put_name(^body, ir_name(m, f.name))
-        wasm_put_unsigned(^body, web_file_index(m, ^files, row))
-        wasm_put_unsigned(^body, f.line)
-        wasm_put_unsigned(^body, (cursor - first) /% 3)
+        bytes_mod.put_unsigned(^body, defined_base + row)
+        text.wat_put_name(^body, shared3.name2(m, f.name))
+        bytes_mod.put_unsigned(^body, file_index(m, ^files, row))
+        bytes_mod.put_unsigned(^body, f.line)
+        bytes_mod.put_unsigned(^body, (cursor - first) /% 3)
         ^offset: 0
         ^line: 0
         loop pair in (first /% 3)..<(cursor /% 3) {
-            wasm_put_unsigned(^body, lines[3 * pair] - offset)
-            wasm_put_signed(^body, lines[3 * pair + 2] - line)
+            bytes_mod.put_unsigned(^body, lines[3 * pair] - offset)
+            bytes_mod.put_signed(^body, lines[3 * pair + 2] - line)
             offset = lines[3 * pair]
             line = lines[3 * pair + 2]
         }
         count += 1
     }
     ^section: [U8]{}
-    wat_put_name(^section, WEB_LOCATION_SECTION)
-    wasm_put_unsigned(^section, files.len())
-    loop named in files { wat_put_name(^section, ir_name(m, m.functions[named].source_file)) }
-    wasm_put_unsigned(^section, count)
+    text.wat_put_name(^section, LOCATION_SECTION)
+    bytes_mod.put_unsigned(^section, files.len())
+    loop named in files { text.wat_put_name(^section, shared3.name2(m, m.functions[named].source_file)) }
+    bytes_mod.put_unsigned(^section, count)
     section.extend(body)
     section
 }
@@ -552,7 +560,7 @@ web_location_table: fn(m: IRModule, lines: [Int], defined_base: Int) -> [U8] {
 // The index of function `row`'s source file among `files`, which hold the
 // row of the first function naming each file; `row` joins them when its file
 // is new. Linear in the files, which are few next to the functions.
-web_file_index: fn(m: IRModule, files: ^[Int], row: Int) -> Int {
+file_index: fn(m: shared3.Module, files: ^[Int], row: Int) -> Int {
     loop (index, named) in files {
         if m.functions[named].source_file == m.functions[row].source_file { return index }
     }
@@ -561,15 +569,15 @@ web_file_index: fn(m: IRModule, files: ^[Int], row: Int) -> Int {
 }
 
 // An `i32.const value; end` constant expression.
-web_put_const_i32: fn(out: ^[U8], value: Int) {
+put_const_i32: fn(out: ^[U8], value: Int) {
     out.push(0x41)
-    wasm_put_signed(^out, value)
+    bytes_mod.put_signed(^out, value)
     out.push(0x0b)
 }
 
 // The function index of callee `callee` (an IR function row, or -1 - k for
 // ref k) in a module whose defined functions start at `defined_base`.
-web_function_index: fn(callee: Int, defined_base: Int, ref_index: [Int]) -> Int {
+function_index: fn(callee: Int, defined_base: Int, ref_index: [Int]) -> Int {
     if callee >= 0 { return defined_base + callee }
     at: ref_index[0 - callee - 1]
     if at >= 0 { return at }

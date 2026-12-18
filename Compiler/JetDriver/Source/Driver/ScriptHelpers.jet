@@ -7,67 +7,29 @@
 // writes is a `^` parameter, from a second probe that checks each function
 // with its changeable variables as `^` (sema_script_helper_writes).
 use {
-    jet_foundation.[InternerDelta, interner, interner_empty, Name, ast_name_text, name_intern, AST_NODE_GENERATED, ASTTables, AccessConvention, Diagnostic, Item, NameTable, Param, ParamZone, Program, Span, TargetMachine, ast_add_expr_ident, name_column, name_column_get, name_column_set_first, name_column_table]
-    jet_sema.[
-        SemaComptimeDeclarationStage,
-        SemaForeignProviderInput,
-        SemaRegistrationPackagePolicy,
-        SemaScriptVariable,
-        sema_collect_comptime_declarations,
-        sema_registration_prepare_graph,
-        sema_script_entry_local_types,
-        sema_script_function,
-        sema_script_function_hides,
-        sema_script_function_uses,
-        sema_script_functions,
-        sema_script_helper_writes,
-    ]
+    foundation: jet_foundation.common
+    shared3: jet_sema.shared3
 }
-
-// Gives each function of the entry script the parameters of the script
-// variables it reaches. Nothing changes for a file that is no script or whose
-// functions reach none of its variables.
-jet_driver_script_helpers: fn(request: JetDriverCompileRequest, load: ^JetDriverLoadResult, providers: [SemaForeignProviderInput], target_machine: TargetMachine) {
-    reach: jet_driver_script_reach(load)
-    ^names: JetDriverScriptNames{}
-    loop named in reach.variables {
-        loop name in named {
-            if name_column_get(names.names, names.rows, name) != None { skip }
-            name_column_set_first(^names.names, ^names.rows, name, names.texts.len())
-            // copy: the reach keeps its names; the probe takes its own list
-            names.texts.push(name.copy())
-        }
-    }
-    if names.texts.len() == 0 {
-        return
-    }
-    policies: jet_driver_registration_package_policies(request, load)
-    typing: jet_driver_script_probe_stage(request, ^load, providers, target_machine, policies) ?? return
-    ^td_t: [InternerDelta]{}
-    variables: sema_script_entry_local_types(^td_t, load.compilation_names, typing, names.texts)
-    candidates: jet_driver_script_add_parameters(^load, reach.variables, names, variables)
-    if !candidates.any {
-        return
-    }
-    writing: jet_driver_script_probe_stage(request, ^load, providers, target_machine, policies) ?? return
-    ^td_w: [InternerDelta]{}
-    ^written: sema_script_helper_writes(^td_w, load.compilation_names, writing, reach.functions, candidates.rows)
-    jet_driver_script_chain_writes(^written, reach)
-    jet_driver_script_settle_writes(^load, written)
+use {
+    comptime_items: jet_sema.comptime_items
+    items_mod: jet_sema.items
+    names_mod: jet_foundation.names
+    script_helpers_mod: jet_sema.script_helpers
+    type_i_ds: jet_foundation.type_i_ds
 }
 
 // The distinct script variables the script functions reach: `rows` binds a
 // variable's name to its row of `texts`, the probe's list.
-JetDriverScriptNames: struct {
-    names: NameTable{name_column_table()},
-    rows: [Int]{name_column()},
+ScriptNames: struct {
+    names: names_mod.NameTable{names_mod.name_column_table()},
+    rows: [Int]{names_mod.name_column()},
     texts: [String]{[String]{}},
 }
 
 // A function also writes each variable a function it calls writes, when it
 // passes its own: until no list grows. `written` has one row per script
 // function, None where the write probe did not check it.
-jet_driver_script_chain_writes: fn(written: ^[[String]?], reach: JetDriverScriptReach) {
+script_chain_writes: fn(written: ^[[String]?], reach: ScriptReach) {
     ^grew: true
     loop grew {
         grew = false
@@ -92,7 +54,7 @@ jet_driver_script_chain_writes: fn(written: ^[[String]?], reach: JetDriverScript
 // Per script function, by its row in `functions` (sema_script_functions):
 // the script variables it reaches, and the rows of the script functions it
 // calls or names.
-JetDriverScriptReach: struct {
+ScriptReach: struct {
     functions: [String]{[String]{}},
     variables: [[String]]{[[String]]{}},
     calls: [[Int]]{[[Int]]{}},
@@ -104,29 +66,29 @@ JetDriverScriptReach: struct {
 // functions that call each other share one list. A function's own parameter
 // or top-level local of a variable's spelling hides the variable. A method
 // gets none. Empty for a file that is no script.
-jet_driver_script_reach: fn(load: JetDriverLoadResult) -> JetDriverScriptReach {
-    ^reach: JetDriverScriptReach{}
+script_reach: fn(load: shared4.LoadResult) -> ScriptReach {
+    ^reach: ScriptReach{}
     loop loaded_index in 0..<load.modules.len() {
         if load.modules[loaded_index].module_identity != load.entry_module_identity { skip }
         locals: load.modules[loaded_index].program.entry_locals
         if locals.len() == 0 { return reach }
-        reach.functions = sema_script_functions(load.compilation_names, load.modules[loaded_index].program.items)
+        reach.functions = script_helpers_mod.script_functions(load.compilation_names, load.modules[loaded_index].program.items)
         ^hidden: [[String]]{}
         loop item in load.modules[loaded_index].program.items {
-            if item == .Func(function) && sema_script_function(function) {
-                ^td: [InternerDelta]{}
-                uses: sema_script_function_uses(interner(), ^td, load.compilation_names, load.modules[loaded_index].program.tables, function, locals, reach.functions)
+            if item == .Func(function) && script_helpers_mod.script_function(function) {
+                ^td: [foundation.InternerDelta]{}
+                uses: script_helpers_mod.script_function_uses(foundation.interner(), ^td, load.compilation_names, load.modules[loaded_index].program.tables, function, locals, reach.functions)
                 ^hides: [String]{}
                 loop local in locals {
                     // copy: the entry keeps its locals; the row owns its own
-                    if sema_script_function_hides(load.compilation_names, load.modules[loaded_index].program.tables, function, local) { hides.push(local.copy()) }
+                    if script_helpers_mod.script_function_hides(load.compilation_names, load.modules[loaded_index].program.tables, function, local) { hides.push(local.copy()) }
                 }
                 reach.variables.push(uses.variables.move())
                 reach.calls.push(uses.functions.move())
                 hidden.push(hides)
             }
         }
-        jet_driver_script_reach_chains(^reach.variables, reach.calls, hidden)
+        script_reach_chains(^reach.variables, reach.calls, hidden)
         return reach
     }
     reach
@@ -134,7 +96,7 @@ jet_driver_script_reach: fn(load: JetDriverLoadResult) -> JetDriverScriptReach {
 
 // Each function also reaches what the functions it calls reach, unless it
 // hides the spelling itself, until no list grows.
-jet_driver_script_reach_chains: fn(named: ^[[String]], calls: [[Int]], hidden: [[String]]) {
+script_reach_chains: fn(named: ^[[String]], calls: [[Int]], hidden: [[String]]) {
     ^grew: true
     loop grew {
         grew = false
@@ -156,7 +118,7 @@ jet_driver_script_reach_chains: fn(named: ^[[String]], calls: [[Int]], hidden: [
 
 // The `^` script parameters of each script function, by its row, that the
 // write probe settles; `any` when some function has one.
-JetDriverScriptCandidates: struct {
+ScriptCandidates: struct {
     rows: [[String]],
     any: Bool,
 }
@@ -165,28 +127,28 @@ JetDriverScriptCandidates: struct {
 // row in `names`) to its function as a label-only parameter, `^` for a
 // changeable variable. Answers, per function, the `^` parameters, which the
 // write probe settles.
-jet_driver_script_add_parameters: fn(load: ^JetDriverLoadResult, reach: [[String]], names: JetDriverScriptNames, variables: [SemaScriptVariable?]) -> JetDriverScriptCandidates {
-    ^candidates: JetDriverScriptCandidates{rows: [loop _ in reach { [String]{} }], any: false}
+script_add_parameters: fn(load: ^shared4.LoadResult, reach: [[String]], names: ScriptNames, variables: [script_helpers_mod.ScriptVariable?]) -> ScriptCandidates {
+    ^candidates: ScriptCandidates{rows: [loop _ in reach { [String]{} }], any: false}
     loop loaded_index in 0..<load.modules.len() {
         if load.modules[loaded_index].module_identity != load.entry_module_identity { skip }
         ^row: -1
         loop item_index in 0..<load.modules[loaded_index].program.items.len() {
-            if load.modules[loaded_index].program.items[item_index] == .Func(function) && sema_script_function(function) {
+            if load.modules[loaded_index].program.items[item_index] == .Func(function) && script_helpers_mod.script_function(function) {
                 row += 1
                 if reach[row].len() == 0 { skip }
                 ^updated: function.copy()
                 loop name in reach[row] {
-                    variable_row: name_column_get(names.names, names.rows, name) ?? skip
+                    variable_row: names_mod.name_column_get(names.names, names.rows, name) ?? skip
                     variable: variables[variable_row] ?? skip
                     // The default lands in the entry module's own tables.
-                    updated.params.push(jet_driver_script_parameter(^load.compilation_names, ^load.modules[loaded_index].program.tables, name, variable, updated.name_span))
+                    updated.params.push(script_parameter(^load.compilation_names, ^load.modules[loaded_index].program.tables, name, variable, updated.name_span))
                     if variable.mutable {
                         // copy: the reach keeps its names; the write probe owns its list
                         candidates.rows[row].push(name.copy())
                         candidates.any = true
                     }
                 }
-                load.modules[loaded_index].program.items[item_index] = Item.Func{value: updated}
+                load.modules[loaded_index].program.items[item_index] = foundation.Item.Func{value: updated}
             }
         }
         return candidates
@@ -197,19 +159,19 @@ jet_driver_script_add_parameters: fn(load: ^JetDriverLoadResult, reach: [[String
 // The parameter of script variable `name`: its default names the variable,
 // which each call checks where it is made. The default is built into
 // `tables`, those of the module the function is in.
-jet_driver_script_parameter: fn(ast_names: ^NameTable, tables: ^ASTTables, name: String, variable: SemaScriptVariable, at: Span) -> Param {
-    convention: if variable.mutable { AccessConvention.Write } else { AccessConvention.Read }
-    name_id: name_intern(^ast_names, name)
-    default: ast_add_expr_ident(^tables, name_id, at, AST_NODE_GENERATED)
+script_parameter: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, name: String, variable: script_helpers_mod.ScriptVariable, at: foundation.Span) -> foundation.Param {
+    convention: if variable.mutable { foundation.AccessConvention.Write } else { foundation.AccessConvention.Read }
+    name_id: names_mod.name_intern(^ast_names, name)
+    default: foundation.ast_add_expr_ident(^tables, name_id, at, foundation.AST_NODE_GENERATED)
     // copy: the probe's answer keeps its type
     ty: variable.ty.copy()
-    Param{
+    foundation.Param{
         convention: convention,
         root: false,
         name: name_id,
         name_span: at,
         public_label: None,
-        zone: ParamZone.LabelOnly,
+        zone: foundation.ParamZone.LabelOnly,
         ty: ty,
         ty_span: at,
         default: Val(default),
@@ -224,51 +186,28 @@ jet_driver_script_parameter: fn(ast_names: ^NameTable, tables: ^ASTTables, name:
 // A `^` parameter whose function's checked body never writes it becomes a
 // read parameter. A function the probe could not check keeps its `^`.
 // `written` has one row per script function.
-jet_driver_script_settle_writes: fn(load: ^JetDriverLoadResult, written: [[String]?]) {
+script_settle_writes: fn(load: ^shared4.LoadResult, written: [[String]?]) {
     loop loaded_index in 0..<load.modules.len() {
         if load.modules[loaded_index].module_identity != load.entry_module_identity { skip }
         ^row: -1
         loop item_index in 0..<load.modules[loaded_index].program.items.len() {
-            if load.modules[loaded_index].program.items[item_index] == .Func(function) && sema_script_function(function) {
+            if load.modules[loaded_index].program.items[item_index] == .Func(function) && script_helpers_mod.script_function(function) {
                 row += 1
                 writes: written[row] ?? skip
                 ^updated: function.copy()
                 loop index in 0..<updated.params.len() {
-                    if updated.params[index].script_variable && !writes.contains(ast_name_text(load.compilation_names, updated.params[index].name)) {
-                        updated.params[index].convention = AccessConvention.Read
+                    if updated.params[index].script_variable && !writes.contains(names_mod.ast_name_text(load.compilation_names, updated.params[index].name)) {
+                        updated.params[index].convention = foundation.AccessConvention.Read
                     }
                 }
-                load.modules[loaded_index].program.items[item_index] = Item.Func{value: updated}
+                load.modules[loaded_index].program.items[item_index] = foundation.Item.Func{value: updated}
             }
         }
         return
     }
 }
 
-// A compiler query checks its own parse of the entry in place of the loaded
-// program; that parse takes the script-variable parameters the loaded entry's
-// functions gained.
-jet_driver_script_carry_parameters: fn(load: JetDriverLoadResult, program: ^Program) {
-    loop entry in load.modules {
-        if entry.module_identity != load.entry_module_identity { skip }
-        loop item_index in 0..<program.items.len() {
-            if program.items[item_index] == .Func(function) && sema_script_function(function) {
-                loaded_index: jet_driver_script_function_index(entry.program.items, function.name) ?? skip
-                ^updated: function.copy()
-                if entry.program.items[loaded_index] == .Func(loaded) {
-                    loop parameter in loaded.params {
-                        // copy: the loaded program keeps its parameter
-                        if parameter.script_variable { updated.params.push(parameter.copy()) }
-                    }
-                }
-                program.items[item_index] = Item.Func{value: updated}
-            }
-        }
-        return
-    }
-}
-
-jet_driver_script_function_index: fn(items: [Item], name: Name) -> Int? {
+script_function_index: fn(items: [foundation.Item], name: names_mod.Name) -> Int? {
     loop (index, item) in items {
         if item == .Func(function) && function.name == name { return Val(index) }
     }
@@ -278,21 +217,78 @@ jet_driver_script_function_index: fn(items: [Item], name: Name) -> Int? {
 // A registration and declaration pass over copies of the loaded programs.
 // `load` keeps its programs and diagnostics: a probe's reports are dropped,
 // and the real registration that follows reports every one.
-jet_driver_script_probe_stage: fn(
-    request: JetDriverCompileRequest,
-    load: ^JetDriverLoadResult,
-    providers: [SemaForeignProviderInput],
-    target_machine: TargetMachine,
-    package_policies: [SemaRegistrationPackagePolicy],
-) -> SemaComptimeDeclarationStage? {
-    ^dropped: [Diagnostic]{}
-    ^inputs: jet_driver_registration_module_inputs(^load.modules, load.source_units, load.source_files, load.packages, providers, ^dropped, request.core_sources, false) ?? return None
-    canonical: jet_driver_canonical_effect_module(request.canonical_effects, ^load.module_table) ?? return None
+script_probe_stage: fn(
+    request: shared4.CompileRequest,
+    load: ^shared4.LoadResult,
+    providers: [shared3.ForeignProviderInput],
+    target_machine: foundation.TargetMachine,
+    package_policies: [shared3.RegistrationPackagePolicy],
+) -> shared3.ComptimeDeclarationStage? {
+    ^dropped: [foundation.Diagnostic]{}
+    ^inputs: shared4.registration_module_inputs(^load.modules, load.source_units, load.source_files, load.packages, providers, ^dropped, request.core_sources, false) ?? return None
+    canonical: shared4.canonical_effect_module2(request.canonical_effects, ^load.module_table) ?? return None
     canonical_identity: canonical.module_identity
     inputs.push(canonical)
-    ^td: [InternerDelta]{}
+    ^td: [foundation.InternerDelta]{}
     // copy: the probe reads a snapshot while `load` keeps its table and names
-    graph: sema_registration_prepare_graph(inputs, load.imports, load.package_identity, load.entry_module_identity, canonical_identity, load.module_table.copy(), providers, target_machine, jet_driver_build_facts(load, request, target_machine), false, request.compiler_threads, compilation_names: load.compilation_names.copy()) !! return None
-    stage: sema_collect_comptime_declarations(^td, graph, package_policies, request.compiler_threads, None) !! return None
+    graph: items_mod.registration_prepare_graph(inputs, load.imports, load.package_identity, load.entry_module_identity, canonical_identity, load.module_table.copy(), providers, target_machine, shared4.build_facts2(load, request, target_machine), false, request.compiler_threads, compilation_names: load.compilation_names.copy()) !! return None
+    stage: comptime_items.collect_comptime_declarations(^td, graph, package_policies, request.compiler_threads, None) !! return None
     Val(stage)
+}
+
+shared4: module {
+// Gives each function of the entry script the parameters of the script
+// variables it reaches. Nothing changes for a file that is no script or whose
+// functions reach none of its variables.
+script_helpers: fn(request: CompileRequest, load: ^LoadResult, providers: [shared3.ForeignProviderInput], target_machine: foundation.TargetMachine) {
+    reach: script_reach(load)
+    ^names: ScriptNames{}
+    loop named in reach.variables {
+        loop name in named {
+            if names_mod.name_column_get(names.names, names.rows, name) != None { skip }
+            names_mod.name_column_set_first(^names.names, ^names.rows, name, names.texts.len())
+            // copy: the reach keeps its names; the probe takes its own list
+            names.texts.push(name.copy())
+        }
+    }
+    if names.texts.len() == 0 {
+        return
+    }
+    policies: registration_package_policies(request, load)
+    typing: script_probe_stage(request, ^load, providers, target_machine, policies) ?? return
+    ^td_t: [foundation.InternerDelta]{}
+    variables: script_helpers_mod.script_entry_local_types(^td_t, load.compilation_names, typing, names.texts)
+    candidates: script_add_parameters(^load, reach.variables, names, variables)
+    if !candidates.any {
+        return
+    }
+    writing: script_probe_stage(request, ^load, providers, target_machine, policies) ?? return
+    ^td_w: [foundation.InternerDelta]{}
+    ^written: script_helpers_mod.script_helper_writes(^td_w, load.compilation_names, writing, reach.functions, candidates.rows)
+    script_chain_writes(^written, reach)
+    script_settle_writes(^load, written)
+}
+
+// A compiler query checks its own parse of the entry in place of the loaded
+// program; that parse takes the script-variable parameters the loaded entry's
+// functions gained.
+script_carry_parameters: fn(load: LoadResult, program: ^foundation.Program) {
+    loop entry in load.modules {
+        if entry.module_identity != load.entry_module_identity { skip }
+        loop item_index in 0..<program.items.len() {
+            if program.items[item_index] == .Func(function) && script_helpers_mod.script_function(function) {
+                loaded_index: script_function_index(entry.program.items, function.name) ?? skip
+                ^updated: function.copy()
+                if entry.program.items[loaded_index] == .Func(loaded) {
+                    loop parameter in loaded.params {
+                        // copy: the loaded program keeps its parameter
+                        if parameter.script_variable { updated.params.push(parameter.copy()) }
+                    }
+                }
+                program.items[item_index] = foundation.Item.Func{value: updated}
+            }
+        }
+        return
+    }
+}
 }

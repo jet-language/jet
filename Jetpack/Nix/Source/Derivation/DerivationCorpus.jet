@@ -2,22 +2,28 @@
 // into a derivation store and check that parse, ATerm encoding, the drv path
 // and every output path agree byte for byte with Nix.
 use files: core.files
+use {
+    a_term
+    hash_modulo
+    hash_modulo.[NixDerivationStore, nix_verify_aterm_roundtrip, nix_verify_drv_path]
+    nix_error
+}
 
 impl NixDerivationStore {
     // Read `drv_path` and, exactly where `hashDerivationModulo` will need
     // them, its input derivations, into this store. Fixed, floating and
     // impure derivations read no inputs, as in the reference.
-    load_from_filesystem: fn(^self, drv_path: String) -[FS]> NixError! {
+    load_from_filesystem: fn(^self, drv_path: String) -[FS]> nix_error.NixError! {
         if self.derivations.get(drv_path) != None {
             return
         }
-        text: files.read(drv_path) !! return Err(NixError.DrvIO("{drv_path}: {err:Debug}"))
-        drv: NixDerivation.parse(text)!
+        text: files.read(drv_path) !! return Err(nix_error.NixError.DrvIO("{drv_path}: {err:Debug}"))
+        drv: a_term.NixDerivation.parse(text)!
         self.derivations[drv_path] = drv.copy()
         self.load_inputs_from_filesystem(drv)!
     }
 
-    load_inputs_from_filesystem: fn(^self, drv: NixDerivation) -[FS]> NixError! {
+    load_inputs_from_filesystem: fn(^self, drv: a_term.NixDerivation) -[FS]> nix_error.NixError! {
         if drv.is_fixed() {
             return
         }
@@ -35,21 +41,21 @@ impl NixDerivationStore {
 NixCorpusReport: struct {
     checked: Int,
     skipped: Int,
-    divergences: [NixError],
+    divergences: [nix_error.NixError],
 }
 
 // Check up to `limit` `.drv` files of `store_dir` in name order. A missing
 // store directory is an empty report.
-nix_differential_corpus: fn(store_dir: String, limit: Int) -[FS]> NixCorpusReport NixError! {
-    ^report: NixCorpusReport{checked: 0, skipped: 0, divergences: [NixError]{}}
+nix_differential_corpus: fn(store_dir: String, limit: Int) -[FS]> NixCorpusReport nix_error.NixError! {
+    ^report: NixCorpusReport{checked: 0, skipped: 0, divergences: [nix_error.NixError]{}}
     if !files.is_dir(store_dir) { return Ok(report) }
-    entries: files.list_dir(store_dir) !! return Err(NixError.DrvIO("{err:Debug}"))
+    entries: files.list_dir(store_dir) !! return Err(nix_error.NixError.DrvIO("{err:Debug}"))
     ^paths: [String]{}
     loop entry in entries {
         if files.suffix(entry.name) == ".drv" { paths.push(entry.path.copy()) }
     }
     paths.sort()
-    ^store: nix_derivation_store([String:NixDerivation]{})
+    ^store: hash_modulo.nix_derivation_store([String:a_term.NixDerivation]{})
     loop index in 0..<paths.len() {
         if index >= limit { break }
         path: paths[index]
@@ -61,8 +67,8 @@ nix_differential_corpus: fn(store_dir: String, limit: Int) -[FS]> NixCorpusRepor
                 skip
             }
         }
-        ^drv: NixDerivation?{None}
-        if NixDerivation.parse(aterm) == {
+        ^drv: a_term.NixDerivation?{None}
+        if a_term.NixDerivation.parse(aterm) == {
             .Ok(parsed) -> { drv = Val(parsed) }
             .Err(error) -> {
                 if nix_is_unsupported(error) { report.skipped += 1 } else {
@@ -100,19 +106,19 @@ nix_differential_corpus: fn(store_dir: String, limit: Int) -[FS]> NixCorpusRepor
     Ok(report)
 }
 
-nix_verify_corpus_outputs: fn(store: ^NixDerivationStore, store_dir: String, path: String, drv: NixDerivation) -[FS]> NixError! {
+nix_verify_corpus_outputs: fn(store: ^NixDerivationStore, store_dir: String, path: String, drv: a_term.NixDerivation) -[FS]> nix_error.NixError! {
     store.load_inputs_from_filesystem(drv)!
     store.verify_output_paths(store_dir, path, drv)!
 }
 
 // The checked count, or the first divergence of the sample.
-nix_assert_corpus_clean: fn(store_dir: String, limit: Int) -[FS]> Int NixError! {
+nix_assert_corpus_clean: fn(store_dir: String, limit: Int) -[FS]> Int nix_error.NixError! {
     report: nix_differential_corpus(store_dir, limit)!
     if report.divergences.len() > 0 { return Err(report.divergences[0].copy()) }
     Ok(report.checked)
 }
 
-nix_is_unsupported: fn(error: NixError) -> Bool {
+nix_is_unsupported: fn(error: nix_error.NixError) -> Bool {
     if error == {
         .DrvUnsupported(_) -> true
         .DrvParse(_) | .DrvPath(_) | .Divergence(_, _, _) | .DrvIO(_) | .ImportPath | .ImportNotRegularFile | .ImportTooLarge | .ImportSymlink | .ImportIO(_) | .FallbackFieldConflict(_) | .FallbackFieldMissing(_) | .FallbackNotObject | .FallbackNonFinite | .Fallback(_) -> false

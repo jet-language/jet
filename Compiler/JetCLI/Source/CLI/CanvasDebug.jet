@@ -3,46 +3,48 @@
 // `print` and `why` evaluate with (DebugCompile.jet), and the replay of a
 // `jet run --record` recording, as `jet debug --replay` runs it (Debug.jet).
 use {
-    jet_canvas.[CanvasDebugError, CanvasDebugHost, canvas_debug_error]
-    jet_debug.[NativeSession]
-    jet_foundation.[DeepChecks]
+    canvas_debug_session: jet_canvas.canvas_debug_session
+    debug_mod: jet_debug.shared
+    build_options: jet_foundation.build_options
 }
 
 // The host of one debug request: `held` is the held check of the program a
 // session the request opens debugs (jet_cli_debug_eval_held_slot).
-JetCLICanvasDebugHost: struct {
-    held: JetCLIDebugEvalHeldShared,
+Host: struct {
+    held: shared5.DebugEvalHeldShared,
 
-    impl CanvasDebugHost {
+    impl canvas_debug_session.DebugHost {
         // The held check opens while the image builds, at its level, O0
         // (jet_cli_debug_eval_held_start), from the sources the build reads and
         // its debug info records.
         building: fn(self, entry: String) -[FS, Env, Exec, IO, Net, Time, FFI, Rand, State, Context.Read]> {
-            jet_cli_debug_eval_held_start(self.held, entry, jet_cli_debug_eval_argv(DeepChecks{}, 0), program: true)
+            shared5.debug_eval_held_start(self.held, entry, shared5.debug_eval_argv(build_options.DeepChecks{}, 0), program: true)
         }
 
-        evaluate: fn(self, live: ^NativeSession, entry: String) -[FS, Env, Exec, IO, Net, Time, FFI, Rand, State, Context.Read]> {
-            argv: jet_cli_debug_eval_argv(DeepChecks{}, live.level())
-            jet_cli_debug_eval_held_start(self.held, entry, argv)
-            live.evaluate_with(JetCLIDebugEvaluator{entry: entry.copy(), argv: argv, color: false, held: self.held.copy()})
+        evaluate: fn(self, live: ^debug_mod.Session, entry: String) -[FS, Env, Exec, IO, Net, Time, FFI, Rand, State, Context.Read]> {
+            argv: shared5.debug_eval_argv(build_options.DeepChecks{}, live.level())
+            shared5.debug_eval_held_start(self.held, entry, argv)
+            live.evaluate_with(shared5.DebugEvaluator{entry: entry.copy(), argv: argv, color: false, held: self.held.copy()})
         }
 
-        replay: fn(self, live: ^NativeSession, image: String, recording: String, entry: String, scratch: String, args: ^[String]) -[FS, Env, Time.Wait]> CanvasDebugError! {
-            ^refusal: JetCLIProveRefusal?{None}
-            if jet_cli_debug_replay_env(recording, entry, scratch, ^args) == {
+        replay: fn(self, live: ^debug_mod.Session, image: String, recording: String, entry: String, scratch: String, args: ^[String]) -[FS, Env, Time.Wait]> canvas_debug_session.DebugError! {
+            ^refusal: shared5.Refusal?{None}
+            if shared5.replay_env(recording, entry, scratch, ^args) == {
                 .Ok(env) -> { live.env = Val(env) }
                 .Err(refused) -> { refusal = Val(refused) }
             }
             if refusal == None && !live.replay_start {
-                refusal = Val(jet_cli_debug_unstarted(image, "replay its recording"))
+                refusal = Val(shared5.unstarted(image, "replay its recording"))
             }
             refused: refusal ?? return Ok()
-            Err(canvas_debug_error("diagnostic", jet_cli_prove_refused(refused, false, false).stderr))
+            Err(canvas_debug_session.debug_error("diagnostic", shared5.refused3(refused, false, false).stderr))
         }
     }
 }
 
+shared5: module {
 // A host for one debug request, with a held check of its own.
-jet_cli_canvas_debug_host: fn() -> JetCLICanvasDebugHost {
-    JetCLICanvasDebugHost{held: jet_cli_debug_eval_held_slot()}
+host3: fn() -> Host {
+    Host{held: debug_eval_held_slot()}
+}
 }

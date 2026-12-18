@@ -4,7 +4,8 @@
 // A bridge key is a digest of a length-delimited input record. The caller
 // builds the record: the binder or bridge builder owns the descriptor inputs,
 // while this module owns the stable encoding.
-use jet_foundation.[DerivationIdentity, derivation_identity]
+use derivations: jet_foundation.derivations
+use digest_mod: digest
 
 FOREIGN_BRIDGE_IDENTITY_SCHEMA: "jet-ffi-bridge-identity-v1"
 
@@ -12,18 +13,8 @@ FOREIGN_BRIDGE_PROVENANCE_SCHEMA: "jet-ffi-bridge-provenance-v1"
 
 FOREIGN_BOUNDARY_SCHEMA: "jet-ffi-boundary-v1"
 
-// The obligation names every foreign descriptor must expose.
-FOREIGN_BOUNDARY_OBLIGATIONS: [String]{"abi", "layout", "width", "alignment", "ownership", "lifetime", "cleanup", "encoding", "nullability", "errors", "exceptions", "callbacks", "task-thread", "target", "copy-cost", "effects"}
-
-// Why a bridge identity, boundary row, provenance record, or sidecar build
-// was refused. The message is the reference diagnostic text.
-#Error
-ForeignBridgeError: struct {
-    message: String,
-}
-
-pkg_bridge_error: fn(message: String) -> ForeignBridgeError {
-    ForeignBridgeError{message: message.copy()}
+pkg_bridge_error: fn(message: String) -> shared.ForeignBridgeError {
+    shared.ForeignBridgeError{message: message.copy()}
 }
 
 // A deterministic content-addressed identity record.
@@ -48,7 +39,7 @@ ForeignIdentityBuilder: struct {
     }
 
     // Finish the record as a lowercase SHA-256 digest.
-    finish: fn(self) -> String { pkg_sha256_hex(self.bytes) }
+    finish: fn(self) -> String { digest_mod.pkg_sha256_hex(self.bytes) }
 }
 
 pkg_bridge_push_u64_le: fn(bytes: ^[U8], value: Int) {
@@ -78,8 +69,8 @@ ForeignBoundaryIdentity: struct {
     // Map the boundary identity onto the one canonical derivation identity.
     // Overlay and generator changes are source/build changes; the foreign
     // implementation remains the recorded run input.
-    derivation_identity: fn(self) -> DerivationIdentity {
-        derivation_identity("source={self.source};overlay={self.overlay}", "generator={self.generator};toolchain={self.toolchain}", self.implementation, self.target)
+    derivation_identity: fn(self) -> derivations.DerivationIdentity {
+        derivations.derivation_identity("source={self.source};overlay={self.overlay}", "generator={self.generator};toolchain={self.toolchain}", self.implementation, self.target)
     }
 
     differs_from: fn(self, other: ForeignBoundaryIdentity) -> Bool { self != other }
@@ -158,16 +149,16 @@ ForeignArtifactCoverage: struct {
 // One obligation row in the canonical foreign boundary contract.
 ForeignObligationEvidence: struct {
     obligation: String,
-    basis: FFIEvidenceBasis,
+    basis: shared.FFIEvidenceBasis,
     checker: String,
     assumptions: [String],
     coverage_digest: String,
 
-    new: fn(obligation: String, basis: FFIEvidenceBasis, checker: String, assumptions: [String], coverage: ForeignArtifactCoverage) -> ForeignObligationEvidence {
+    new: fn(obligation: String, basis: shared.FFIEvidenceBasis, checker: String, assumptions: [String], coverage: ForeignArtifactCoverage) -> ForeignObligationEvidence {
         ForeignObligationEvidence{obligation: obligation.copy(), basis: basis, checker: checker.copy(), assumptions: pkg_bridge_sorted_strings(assumptions), coverage_digest: coverage.digest()}
     }
 
-    validate: fn(self, coverage: ForeignArtifactCoverage) ForeignBridgeError! {
+    validate: fn(self, coverage: ForeignArtifactCoverage) shared.ForeignBridgeError! {
         if self.obligation.trim() == "" {
             return Err(pkg_bridge_error("foreign obligation evidence needs an obligation name"))
         }
@@ -180,7 +171,7 @@ ForeignObligationEvidence: struct {
         if self.coverage_digest != coverage.digest() {
             return Err(pkg_bridge_error("foreign obligation `{self.obligation}` is attached to stale artifact coverage"))
         }
-        if self.basis != FFIEvidenceBasis.Unknown && !coverage.is_complete() {
+        if self.basis != shared.FFIEvidenceBasis.Unknown && !coverage.is_complete() {
             return Err(pkg_bridge_error("foreign obligation `{self.obligation}` cannot claim {self.basis.as_str()} without complete artifact coverage"))
         }
     }
@@ -218,4 +209,16 @@ pkg_bridge_is_lower_hex64: fn(value: String) -> Bool {
         if !((code >= 48 && code <= 57) || (code >= 97 && code <= 102)) { return false }
     }
     true
+}
+
+shared: module {
+// The obligation names every foreign descriptor must expose.
+FOREIGN_BOUNDARY_OBLIGATIONS: [String]{"abi", "layout", "width", "alignment", "ownership", "lifetime", "cleanup", "encoding", "nullability", "errors", "exceptions", "callbacks", "task-thread", "target", "copy-cost", "effects"}
+
+// Why a bridge identity, boundary row, provenance record, or sidecar build
+// was refused. The message is the reference diagnostic text.
+#Error
+ForeignBridgeError: struct {
+    message: String,
+}
 }

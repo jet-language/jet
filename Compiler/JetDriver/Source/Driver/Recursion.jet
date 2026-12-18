@@ -4,33 +4,18 @@
 // calls on the way; the rule fires on each cycle of must-calls, at the call
 // that goes on around it. Only functions on a cycle of the plain call graph
 // are walked, and their walks count only the calls that stay on it.
-use jet_foundation.[
-    BodyIfCond,
-    BodyOrFallback,
-    BodyRequireKind,
-    BodyTree,
-    CompilerThreads,
-    DeclTable,
-    Diagnostic,
-    FnBody,
-    NodeKind,
-    Span,
-    BinOp,
-    body_each_expr_child,
-    body_node,
-    body_stmt,
-    compiler_threads_admit,
-    compiler_threads_joined,
-    compiler_threads_single,
-    compiler_transfer_rows,
-    decl_table_find_symbol,
-]
+use foundation: jet_foundation.common
+use {
+    body_mod: jet_foundation.body
+    threads_mod: jet_foundation.threads
+    types: jet_foundation.types
+}
 
 // A call a path makes: the position of the function it reaches and the
 // call's span.
-JetDriverRecursionCall: struct {
+Call: struct {
     target: Int,
-    span: Span,
+    span: foundation.Span,
 }
 
 // The ways out of a piece of code and the calls each makes on the way: for
@@ -38,53 +23,34 @@ JetDriverRecursionCall: struct {
 // on, a stop or a labeled jump), and a plain `break` or `continue` to the
 // nearest loop, None when no path leaves that way, else the calls every path
 // that leaves that way makes, each target once at its first call.
-JetDriverRecursionFlow: struct {
-    fall: [JetDriverRecursionCall]?{None},
-    exit: [JetDriverRecursionCall]?{None},
-    brk: [JetDriverRecursionCall]?{None},
-    cont: [JetDriverRecursionCall]?{None},
+Flow: struct {
+    fall: [Call]?{None},
+    exit: [Call]?{None},
+    brk: [Call]?{None},
+    cont: [Call]?{None},
 }
 
-// Direct call edges for `functions[start..<end]` among reported functions.
-jet_driver_recursion_calls_range: fn(functions: [FnBody], bodies: [Int?], decls: DeclTable, start: Int, end: Int) -> [[Int]] {
-    ^calls: [[Int]]{}
-    loop index in start..<end {
-        function: functions[index]
-        ^targets: [Int]{}
-        if jet_driver_cost_reports(function) {
-            loop node in function.tree.nodes {
-                target: jet_driver_recursion_target(node.kind, bodies, decls) ?? skip
-                if jet_driver_cost_reports(functions[target]) && !targets.contains(target) {
-                    targets.push(target)
-                }
-            }
-        }
-        calls.push(targets)
-    }
-    calls
-}
-
-JetDriverRecursionMustPart: struct {
+MustPart: struct {
     positions: [Int],
     targets: [[Int]],
-    spans: [[Span]],
+    spans: [[foundation.Span]],
 }
 
-jet_driver_recursion_must_range: fn(functions: [FnBody], bodies: [Int?], decls: DeclTable, groups: [Int], cyclic: [Int], start: Int, end: Int) -> JetDriverRecursionMustPart {
+must_range: fn(functions: [foundation.FnBody], bodies: [Int?], decls: types.DeclTable, groups: [Int], cyclic: [Int], start: Int, end: Int) -> MustPart {
     ^positions: [Int]{}
     ^out_targets: [[Int]]{}
-    ^out_spans: [[Span]]{}
+    ^out_spans: [[foundation.Span]]{}
     loop k in start..<end {
         position: cyclic[k]
         function: functions[position]
         ^hits: [Int:Int]{}
         loop node in function.tree.nodes {
-            target: jet_driver_recursion_target(node.kind, bodies, decls) ?? skip
+            target: target2(node.kind, bodies, decls) ?? skip
             if groups[target] == groups[position] { hits[node.id] = target }
         }
-        leaving: jet_driver_recursion_leaving(jet_driver_recursion_statements(function.tree, hits, function.body))
+        leaving: leaving2(statements2(function.tree, hits, function.body))
         ^targets: [Int]{}
-        ^at: [Span]{}
+        ^at: [foundation.Span]{}
         loop call in leaving {
             targets.push(call.target)
             at.push(call.span.copy())
@@ -93,97 +59,46 @@ jet_driver_recursion_must_range: fn(functions: [FnBody], bodies: [Int?], decls: 
         out_targets.push(^^targets)
         out_spans.push(^^at)
     }
-    JetDriverRecursionMustPart{positions: positions.move(), targets: out_targets.move(), spans: out_spans.move()}
+    MustPart{positions: positions.move(), targets: out_targets.move(), spans: out_spans.move()}
 }
 
-jet_driver_recursion_must_threads: fn(functions: [FnBody], bodies: [Int?], decls: DeclTable, groups: [Int], cyclic: [Int], starts: [Int], ends: [Int], at: Int) -> [JetDriverRecursionMustPart] Err! {
-    if at >= starts.len() { return [JetDriverRecursionMustPart]{} }
+must_threads: fn(functions: [foundation.FnBody], bodies: [Int?], decls: types.DeclTable, groups: [Int], cyclic: [Int], starts: [Int], ends: [Int], at: Int) -> [MustPart] Err! {
+    if at >= starts.len() { return [MustPart]{} }
     if at + 1 == starts.len() {
-        return [JetDriverRecursionMustPart]{jet_driver_recursion_must_range(functions, bodies, decls, groups, cyclic, starts[at], ends[at])}
+        return [MustPart]{must_range(functions, bodies, decls, groups, cyclic, starts[at], ends[at])}
     }
-    ^out: [JetDriverRecursionMustPart]{}
+    ^out: [MustPart]{}
     driver_recursion_must: #Task(.Group) {
-        head: #Task jet_driver_recursion_must_range(functions, bodies, decls, groups, cyclic, starts[at], ends[at])
-        ^rest: jet_driver_recursion_must_threads(functions, bodies, decls, groups, cyclic, starts, ends, at + 1)!
-        out.push(compiler_threads_joined(head))
-        compiler_transfer_rows<JetDriverRecursionMustPart>(^out, ^rest)
+        head: #Task must_range(functions, bodies, decls, groups, cyclic, starts[at], ends[at])
+        ^rest: must_threads(functions, bodies, decls, groups, cyclic, starts, ends, at + 1)!
+        out.push(threads_mod.compiler_threads_joined(head))
+        foundation.compiler_transfer_rows<MustPart>(^out, ^rest)
     }
     out
-}
-
-// Finishes L0305 recursion lints from a precomputed `calls` adjacency list.
-jet_driver_recursion_lints_from_calls: fn(load: JetDriverLoadResult, functions: [FnBody], bodies: [Int?], decls: DeclTable, calls: [[Int]], threads: CompilerThreads{compiler_threads_single()}) -> [Diagnostic] Err! {
-    groups: jet_driver_recursion_components(calls)
-    ^cyclic: [Int]{}
-    ^must: ([loop _ in functions { [Int]{} }])
-    ^spans: ([loop _ in functions { [Span]{} }])
-    loop position in 0..<functions.len() {
-        if jet_driver_recursion_cyclic(calls, groups, position) { cyclic.push(position) }
-    }
-    workers: compiler_threads_admit(threads, cyclic.len(), cyclic.len(), 16, 0, 0)
-    if workers <= 1 {
-        part: jet_driver_recursion_must_range(functions, bodies, decls, groups, cyclic, 0, cyclic.len())
-        loop i in 0..<part.positions.len() {
-            pos: part.positions[i]
-            must[pos] = part.targets[i].copy()
-            spans[pos] = part.spans[i].copy()
-        }
-    } else {
-        ^starts: [Int]{}
-        ^ends: [Int]{}
-        loop w in 0..<workers {
-            s: (w * cyclic.len()) /% workers
-            e: ((w + 1) * cyclic.len()) /% workers
-            if s < e {
-                starts.push(s)
-                ends.push(e)
-            }
-        }
-        parts: jet_driver_recursion_must_threads(functions, bodies, decls, groups, cyclic, starts, ends, 0)!
-        loop part in parts.move() {
-            loop i in 0..<part.positions.len() {
-                pos: part.positions[i]
-                must[pos] = part.targets[i].copy()
-                spans[pos] = part.spans[i].copy()
-            }
-        }
-    }
-    cycles: jet_driver_recursion_components(must)
-    ^lints: [Diagnostic]{}
-    loop (position, function) in functions {
-        if !jet_driver_recursion_cyclic(must, cycles, position) { skip }
-        loop (index, target) in must[position] {
-            if cycles[target] != cycles[position] { skip }
-            cycle: if target == position { "Every path through `{function.name}` calls `{function.name}` again" } else { "Every path through `{function.name}` calls `{functions[target].name}`, and every path through `{functions[target].name}` leads back to `{function.name}`" }
-            lints.push(jet_driver_diagnostic_at_loaded_site(load, function.module_identity, "L0305", spans[position][index], "{cycle}, so no call of `{function.name}` returns", "No path through the body reaches a `return` or its end without calling again, so the calls nest until the stack runs out", "Give `{function.name}` a path that returns without calling again, such as a check on an argument that ends the recursion"))
-            break
-        }
-    }
-    lints
 }
 
 // The L0305 tidy errors of `functions`, whose direct callees are found by
 // DeclID row through `bodies` (each one's position among `functions`) and
 // `decls`. One per function the program wrote on a cycle of must-calls, at
 // its call to the next function around the cycle.
-jet_driver_recursion_lints: fn(load: JetDriverLoadResult, functions: [FnBody], bodies: [Int?], decls: DeclTable) -> [Diagnostic] Err! {
-    calls: jet_driver_recursion_calls_range(functions, bodies, decls, 0, functions.len())
-    jet_driver_recursion_lints_from_calls(load, functions, bodies, decls, calls)!
+lints3: fn(load: shared4.LoadResult, functions: [foundation.FnBody], bodies: [Int?], decls: types.DeclTable) -> [foundation.Diagnostic] Err! {
+    calls: shared4.calls_range(functions, bodies, decls, 0, functions.len())
+    shared4.lints_from_calls(load, functions, bodies, decls, calls)!
 }
 
 // The position among the checked functions of the function a call node
 // reaches directly, through `bodies` by DeclID row: a plain call, or a method
 // or static call no trait dispatches. None for any other node.
-jet_driver_recursion_target: fn(kind: NodeKind, bodies: [Int?], decls: DeclTable) -> Int? {
+target2: fn(kind: foundation.NodeKind, bodies: [Int?], decls: types.DeclTable) -> Int? {
     if kind == .Call(callee, _, _) { return bodies[callee.row.index()].copy() }
     if kind == .MethodCall(_, method, _, _) {
         if method.trait_owner != None { return None }
-        id: decl_table_find_symbol(decls, method.symbol) ?? return None
+        id: types.decl_table_find_symbol(decls, method.symbol) ?? return None
         return bodies[id.row.index()].copy()
     }
     if kind == .StaticCall(_, _, method, _, _) {
         if method.trait_owner != None { return None }
-        id: decl_table_find_symbol(decls, method.symbol) ?? return None
+        id: types.decl_table_find_symbol(decls, method.symbol) ?? return None
         return bodies[id.row.index()].copy()
     }
     None
@@ -191,7 +106,7 @@ jet_driver_recursion_target: fn(kind: NodeKind, bodies: [Int?], decls: DeclTable
 
 // Whether node `position` of `edges` lies on a cycle: its component in
 // `groups` holds another node, or it has an edge to itself.
-jet_driver_recursion_cyclic: fn(edges: [[Int]], groups: [Int], position: Int) -> Bool {
+cyclic2: fn(edges: [[Int]], groups: [Int], position: Int) -> Bool {
     loop target in edges[position] {
         if groups[target] == groups[position] { return true }
     }
@@ -200,7 +115,7 @@ jet_driver_recursion_cyclic: fn(edges: [[Int]], groups: [Int], position: Int) ->
 
 // The strongly connected component of each node of `edges`, numbered from
 // 0 (Tarjan's algorithm, its recursion kept on an explicit stack).
-jet_driver_recursion_components: fn(edges: [[Int]]) -> [Int] {
+components2: fn(edges: [[Int]]) -> [Int] {
     ^order: [Int]{}
     ^low: [Int]{}
     ^groups: [Int]{}
@@ -267,22 +182,22 @@ jet_driver_recursion_components: fn(edges: [[Int]]) -> [Int] {
 }
 
 // The flow of falling through with no call made.
-jet_driver_recursion_fall: fn() -> JetDriverRecursionFlow {
-    JetDriverRecursionFlow{fall: Val([JetDriverRecursionCall]{})}
+fall2: fn() -> Flow {
+    Flow{fall: Val([Call]{})}
 }
 
 // The flow of leaving the function with no call made.
-jet_driver_recursion_exit: fn() -> JetDriverRecursionFlow {
-    JetDriverRecursionFlow{exit: Val([JetDriverRecursionCall]{})}
+exit2: fn() -> Flow {
+    Flow{exit: Val([Call]{})}
 }
 
 // Whether `calls` holds a call to `target`.
-jet_driver_recursion_has: fn(calls: [JetDriverRecursionCall], target: Int) -> Bool {
-    jet_driver_recursion_at(calls, target) != None
+has: fn(calls: [Call], target: Int) -> Bool {
+    at2(calls, target) != None
 }
 
 // Where `calls` calls `target`, if it does.
-jet_driver_recursion_at: fn(calls: [JetDriverRecursionCall], target: Int) -> Span? {
+at2: fn(calls: [Call], target: Int) -> foundation.Span? {
     loop call in calls {
         if call.target == target { return Val(call.span) }
     }
@@ -291,111 +206,111 @@ jet_driver_recursion_at: fn(calls: [JetDriverRecursionCall], target: Int) -> Spa
 
 // The calls both `left` and `right` make, None standing for no path: the
 // calls every path of either kind makes, each at the earlier of its calls.
-jet_driver_recursion_meet: fn(left: ^^[JetDriverRecursionCall]?, right: ^^[JetDriverRecursionCall]?) -> [JetDriverRecursionCall]? {
+meet: fn(left: ^^[Call]?, right: ^^[Call]?) -> [Call]? {
     first: left ?? return right
     second: right ?? return Val(first)
-    ^kept: [JetDriverRecursionCall]{}
+    ^kept: [Call]{}
     loop call in first {
-        other: jet_driver_recursion_at(second, call.target) ?? skip
-        kept.push(JetDriverRecursionCall{target: call.target, span: if other.start < call.span.start { other } else { call.span.copy() }})
+        other: at2(second, call.target) ?? skip
+        kept.push(Call{target: call.target, span: if other.start < call.span.start { other } else { call.span.copy() }})
     }
     Val(kept)
 }
 
 // The calls of `calls` with those of `prefix`, which the path made first.
-jet_driver_recursion_after: fn(calls: ^^[JetDriverRecursionCall]?, prefix: [JetDriverRecursionCall]) -> [JetDriverRecursionCall]? {
+after2: fn(calls: ^^[Call]?, prefix: [Call]) -> [Call]? {
     later: calls ?? return None
     if prefix.len() == 0 { return Val(later) }
-    ^joined: [JetDriverRecursionCall]{}
-    loop call in prefix { joined.push(JetDriverRecursionCall{target: call.target, span: call.span}) }
+    ^joined: [Call]{}
+    loop call in prefix { joined.push(Call{target: call.target, span: call.span}) }
     loop call in later {
-        if !jet_driver_recursion_has(prefix, call.target) { joined.push(call) }
+        if !has(prefix, call.target) { joined.push(call) }
     }
     Val(joined)
 }
 
 // The flow of either `left` or `right`.
-jet_driver_recursion_either: fn(left: ^^JetDriverRecursionFlow, right: ^^JetDriverRecursionFlow) -> JetDriverRecursionFlow {
-    JetDriverRecursionFlow{
-        fall: jet_driver_recursion_meet(left.fall.move(), right.fall.move()),
-        exit: jet_driver_recursion_meet(left.exit.move(), right.exit.move()),
-        brk: jet_driver_recursion_meet(left.brk.move(), right.brk.move()),
-        cont: jet_driver_recursion_meet(left.cont.move(), right.cont.move()),
+either: fn(left: ^^Flow, right: ^^Flow) -> Flow {
+    Flow{
+        fall: meet(left.fall.move(), right.fall.move()),
+        exit: meet(left.exit.move(), right.exit.move()),
+        brk: meet(left.brk.move(), right.brk.move()),
+        cont: meet(left.cont.move(), right.cont.move()),
     }
 }
 
 // The flow of code that may not run at all.
-jet_driver_recursion_maybe: fn(flow: ^^JetDriverRecursionFlow) -> JetDriverRecursionFlow {
-    jet_driver_recursion_either(flow, jet_driver_recursion_fall())
+maybe: fn(flow: ^^Flow) -> Flow {
+    either(flow, fall2())
 }
 
 // The flow of `first` and then, where it falls through, `second`.
-jet_driver_recursion_then: fn(first: ^^JetDriverRecursionFlow, second: ^^JetDriverRecursionFlow) -> JetDriverRecursionFlow {
+then: fn(first: ^^Flow, second: ^^Flow) -> Flow {
     if first.fall == None { return first }
-    prefix: first.fall.move() ?? [JetDriverRecursionCall]{}
-    JetDriverRecursionFlow{
-        fall: jet_driver_recursion_after(second.fall.move(), prefix),
-        exit: jet_driver_recursion_meet(first.exit.move(), jet_driver_recursion_after(second.exit.move(), prefix)),
-        brk: jet_driver_recursion_meet(first.brk.move(), jet_driver_recursion_after(second.brk.move(), prefix)),
-        cont: jet_driver_recursion_meet(first.cont.move(), jet_driver_recursion_after(second.cont.move(), prefix)),
+    prefix: first.fall.move() ?? [Call]{}
+    Flow{
+        fall: after2(second.fall.move(), prefix),
+        exit: meet(first.exit.move(), after2(second.exit.move(), prefix)),
+        brk: meet(first.brk.move(), after2(second.brk.move(), prefix)),
+        cont: meet(first.cont.move(), after2(second.cont.move(), prefix)),
     }
 }
 
 // The flow of a loop whose `header` runs first and whose `body` runs any
 // number of times: it falls through as the header does, and a `break` or
 // `continue` of the body stays in it.
-jet_driver_recursion_repeat: fn(header: ^^JetDriverRecursionFlow, body: ^^JetDriverRecursionFlow) -> JetDriverRecursionFlow {
+repeat: fn(header: ^^Flow, body: ^^Flow) -> Flow {
     if header.fall == None { return header }
-    prefix: header.fall.move() ?? [JetDriverRecursionCall]{}
-    exit: jet_driver_recursion_meet(header.exit.move(), jet_driver_recursion_after(body.exit.move(), prefix))
-    JetDriverRecursionFlow{fall: Val(prefix), exit: exit}
+    prefix: header.fall.move() ?? [Call]{}
+    exit: meet(header.exit.move(), after2(body.exit.move(), prefix))
+    Flow{fall: Val(prefix), exit: exit}
 }
 
 // The flow of a `loop` with no condition whose body flows as `body`: only
 // a `break` falls out of it, and a body that falls through or continues
 // runs again.
-jet_driver_recursion_forever: fn(body: ^^JetDriverRecursionFlow) -> JetDriverRecursionFlow {
-    JetDriverRecursionFlow{fall: body.brk.move(), exit: body.exit.move()}
+forever: fn(body: ^^Flow) -> Flow {
+    Flow{fall: body.brk.move(), exit: body.exit.move()}
 }
 
 // The calls every path out of a function body that flows as `flow` makes,
 // by falling off its end or by leaving it; none when no path leaves it.
-jet_driver_recursion_leaving: fn(flow: ^^JetDriverRecursionFlow) -> [JetDriverRecursionCall] {
-    jet_driver_recursion_meet(flow.fall.move(), flow.exit.move()) ?? [JetDriverRecursionCall]{}
+leaving2: fn(flow: ^^Flow) -> [Call] {
+    meet(flow.fall.move(), flow.exit.move()) ?? [Call]{}
 }
 
 // The flow of the statements `body` of `tree` in order, each call of
 // `hits` (call node id to the target it reaches) counted.
-jet_driver_recursion_statements: fn(tree: BodyTree, hits: [Int:Int], body: [Int]) -> JetDriverRecursionFlow {
-    ^flow: jet_driver_recursion_fall()
+statements2: fn(tree: foundation.Tree, hits: [Int:Int], body: [Int]) -> Flow {
+    ^flow: fall2()
     loop statement in body {
         if flow.fall == None { break }
-        flow = jet_driver_recursion_then(flow, jet_driver_recursion_statement(tree, hits, statement))
+        flow = then(flow, statement2(tree, hits, statement))
     }
     flow
 }
 
 // The flow of the expressions `values` of `tree` evaluated in order.
-jet_driver_recursion_sequence: fn(tree: BodyTree, hits: [Int:Int], values: [Int]) -> JetDriverRecursionFlow {
-    ^flow: jet_driver_recursion_fall()
+sequence: fn(tree: foundation.Tree, hits: [Int:Int], values: [Int]) -> Flow {
+    ^flow: fall2()
     loop value in values {
         if flow.fall == None { break }
-        flow = jet_driver_recursion_then(flow, jet_driver_recursion_expression(tree, hits, value))
+        flow = then(flow, expression2(tree, hits, value))
     }
     flow
 }
 
 // The flow of the optional expression `value`.
-jet_driver_recursion_optional: fn(tree: BodyTree, hits: [Int:Int], value: Int?) -> JetDriverRecursionFlow {
-    if value == .Val(id) { return jet_driver_recursion_expression(tree, hits, id) }
-    jet_driver_recursion_fall()
+optional: fn(tree: foundation.Tree, hits: [Int:Int], value: Int?) -> Flow {
+    if value == .Val(id) { return expression2(tree, hits, id) }
+    fall2()
 }
 
 // The flow of a jump: a plain one reaches the nearest loop as `jump`, a
 // labeled one may leave more than one loop and counts as leaving the
 // function.
-jet_driver_recursion_jump: fn(label: String?, jump: ^^JetDriverRecursionFlow) -> JetDriverRecursionFlow {
-    if label != None { return jet_driver_recursion_exit() }
+jump2: fn(label: String?, jump: ^^Flow) -> Flow {
+    if label != None { return exit2() }
     jump
 }
 
@@ -403,127 +318,127 @@ jet_driver_recursion_jump: fn(label: String?, jump: ^^JetDriverRecursionFlow) ->
 // `?` passes on and a stop leave the function; the body of a debug-only,
 // deep-check, live, scope-member or transaction block may not run, and a
 // deferred or reactive body runs later.
-jet_driver_recursion_statement: fn(tree: BodyTree, hits: [Int:Int], statement: Int) -> JetDriverRecursionFlow {
-    if body_stmt(tree, statement) == {
-        .Contract(_) -> jet_driver_recursion_either(jet_driver_recursion_fall(), jet_driver_recursion_exit())
+statement2: fn(tree: foundation.Tree, hits: [Int:Int], statement: Int) -> Flow {
+    if body_mod.stmt2(tree, statement) == {
+        .Contract(_) -> either(fall2(), exit2())
         .ContractScope(pre, body, _, _, _) -> {
-            checked: if pre.len() > 0 { jet_driver_recursion_either(jet_driver_recursion_fall(), jet_driver_recursion_exit()) } else { jet_driver_recursion_fall() }
-            jet_driver_recursion_then(checked, jet_driver_recursion_statements(tree, hits, body))
+            checked: if pre.len() > 0 { either(fall2(), exit2()) } else { fall2() }
+            then(checked, statements2(tree, hits, body))
         }
-        .Let(_, _, init, _) -> jet_driver_recursion_expression(tree, hits, init)
-        .RefutableBind(_, init, fallback, _) -> jet_driver_recursion_then(jet_driver_recursion_expression(tree, hits, init), jet_driver_recursion_maybe(jet_driver_recursion_statements(tree, hits, fallback)))
-        .TupleDestructure(_, init, _, _, _) | .StructDestructure(_, init, _, _, _) -> jet_driver_recursion_expression(tree, hits, init)
-        .ListDestructure(_, init, _, _, _, _) -> jet_driver_recursion_expression(tree, hits, init)
-        .Assign(_, _, value, _, _) -> jet_driver_recursion_expression(tree, hits, value)
+        .Let(_, _, init, _) -> expression2(tree, hits, init)
+        .RefutableBind(_, init, fallback, _) -> then(expression2(tree, hits, init), maybe(statements2(tree, hits, fallback)))
+        .TupleDestructure(_, init, _, _, _) | .StructDestructure(_, init, _, _, _) -> expression2(tree, hits, init)
+        .ListDestructure(_, init, _, _, _, _) -> expression2(tree, hits, init)
+        .Assign(_, _, value, _, _) -> expression2(tree, hits, value)
         .CountedLoop(_, init, condition, step, _, body, _) -> {
-            header: jet_driver_recursion_then(jet_driver_recursion_statement(tree, hits, init), jet_driver_recursion_expression(tree, hits, condition))
-            ^turn: jet_driver_recursion_statements(tree, hits, body)
+            header: then(statement2(tree, hits, init), expression2(tree, hits, condition))
+            ^turn: statements2(tree, hits, body)
             if step == .Val(row) {
-                turn = jet_driver_recursion_then(turn, jet_driver_recursion_statement(tree, hits, row))
+                turn = then(turn, statement2(tree, hits, row))
             }
-            jet_driver_recursion_repeat(header, turn)
+            repeat(header, turn)
         }
         .ForRange(_, _, start, end, step, _, body, _, _) -> {
-            header: jet_driver_recursion_then(jet_driver_recursion_sequence(tree, hits, [start, end]), jet_driver_recursion_optional(tree, hits, step))
-            jet_driver_recursion_repeat(header, jet_driver_recursion_statements(tree, hits, body))
+            header: then(sequence(tree, hits, [start, end]), optional(tree, hits, step))
+            repeat(header, statements2(tree, hits, body))
         }
         .Range(_, _, source, start, end, step, _, _, body, _) -> {
-            header: jet_driver_recursion_then(jet_driver_recursion_then(jet_driver_recursion_optional(tree, hits, source), jet_driver_recursion_sequence(tree, hits, [start, end])), jet_driver_recursion_optional(tree, hits, step))
-            jet_driver_recursion_repeat(header, jet_driver_recursion_statements(tree, hits, body))
+            header: then(then(optional(tree, hits, source), sequence(tree, hits, [start, end])), optional(tree, hits, step))
+            repeat(header, statements2(tree, hits, body))
         }
         .ForIn(_, _, _, source, collection, step, _, _, _, _, body, _) -> {
-            header: jet_driver_recursion_then(jet_driver_recursion_sequence(tree, hits, [source, collection]), jet_driver_recursion_optional(tree, hits, step))
-            jet_driver_recursion_repeat(header, jet_driver_recursion_statements(tree, hits, body))
+            header: then(sequence(tree, hits, [source, collection]), optional(tree, hits, step))
+            repeat(header, statements2(tree, hits, body))
         }
-        .While(_, condition, body, _) -> jet_driver_recursion_repeat(jet_driver_recursion_expression(tree, hits, condition), jet_driver_recursion_statements(tree, hits, body))
-        .Loop(_, body, _) -> jet_driver_recursion_forever(jet_driver_recursion_statements(tree, hits, body))
-        .ExprStmt(value, _) -> jet_driver_recursion_expression(tree, hits, value)
-        .Return(value, _) -> jet_driver_recursion_then(jet_driver_recursion_optional(tree, hits, value), jet_driver_recursion_exit())
-        .Break(label, _) -> jet_driver_recursion_jump(label, JetDriverRecursionFlow{brk: Val([JetDriverRecursionCall]{})})
-        .BreakValue(label, value, _) -> jet_driver_recursion_then(jet_driver_recursion_expression(tree, hits, value), jet_driver_recursion_jump(label, JetDriverRecursionFlow{brk: Val([JetDriverRecursionCall]{})}))
-        .Continue(label, _) -> jet_driver_recursion_jump(label, JetDriverRecursionFlow{cont: Val([JetDriverRecursionCall]{})})
+        .While(_, condition, body, _) -> repeat(expression2(tree, hits, condition), statements2(tree, hits, body))
+        .Loop(_, body, _) -> forever(statements2(tree, hits, body))
+        .ExprStmt(value, _) -> expression2(tree, hits, value)
+        .Return(value, _) -> then(optional(tree, hits, value), exit2())
+        .Break(label, _) -> jump2(label, Flow{brk: Val([Call]{})})
+        .BreakValue(label, value, _) -> then(expression2(tree, hits, value), jump2(label, Flow{brk: Val([Call]{})}))
+        .Continue(label, _) -> jump2(label, Flow{cont: Val([Call]{})})
         .TaskGroup(_, args, body, _) -> {
-            header: jet_driver_recursion_then(jet_driver_recursion_optional(tree, hits, args.limit), jet_driver_recursion_optional(tree, hits, args.stack))
-            jet_driver_recursion_then(header, jet_driver_recursion_statements(tree, hits, body))
+            header: then(optional(tree, hits, args.limit), optional(tree, hits, args.stack))
+            then(header, statements2(tree, hits, body))
         }
         .If(condition, then_body, else_body, _, _) -> {
-            otherwise: if else_body == .Val(rows) { jet_driver_recursion_statements(tree, hits, rows) } else { jet_driver_recursion_fall() }
-            jet_driver_recursion_then(jet_driver_recursion_condition(tree, hits, condition), jet_driver_recursion_either(jet_driver_recursion_statements(tree, hits, then_body), otherwise))
+            otherwise: if else_body == .Val(rows) { statements2(tree, hits, rows) } else { fall2() }
+            then(condition2(tree, hits, condition), either(statements2(tree, hits, then_body), otherwise))
         }
         .Match(subject, arms, exhaustive, _) -> {
-            ^branches: if exhaustive { JetDriverRecursionFlow{} } else { jet_driver_recursion_fall() }
+            ^branches: if exhaustive { Flow{} } else { fall2() }
             loop arm in arms {
-                branches = jet_driver_recursion_either(branches, jet_driver_recursion_statements(tree, hits, arm.body))
+                branches = either(branches, statements2(tree, hits, arm.body))
             }
-            jet_driver_recursion_then(jet_driver_recursion_expression(tree, hits, subject), branches)
+            then(expression2(tree, hits, subject), branches)
         }
         .EnumMatch(scrutinee, arms, else_body, fallthrough, _) -> {
-            ^branches: if else_body == .Val(rows) { jet_driver_recursion_statements(tree, hits, rows) } else { jet_driver_recursion_fall() }
-            if fallthrough { branches = jet_driver_recursion_maybe(branches) }
+            ^branches: if else_body == .Val(rows) { statements2(tree, hits, rows) } else { fall2() }
+            if fallthrough { branches = maybe(branches) }
             loop arm in arms {
-                branches = jet_driver_recursion_either(branches, jet_driver_recursion_statements(tree, hits, arm.body))
+                branches = either(branches, statements2(tree, hits, arm.body))
             }
-            jet_driver_recursion_then(jet_driver_recursion_expression(tree, hits, scrutinee), branches)
+            then(expression2(tree, hits, scrutinee), branches)
         }
         .RangeSwitch(subject, arms, else_body, _) -> {
-            ^branches: jet_driver_recursion_statements(tree, hits, else_body)
+            ^branches: statements2(tree, hits, else_body)
             loop arm in arms {
-                branches = jet_driver_recursion_either(branches, jet_driver_recursion_statements(tree, hits, arm.body))
+                branches = either(branches, statements2(tree, hits, arm.body))
             }
-            jet_driver_recursion_then(jet_driver_recursion_expression(tree, hits, subject), branches)
+            then(expression2(tree, hits, subject), branches)
         }
         .MixedSwitch(subject, _, arms, else_body, _) -> {
-            ^branches: if else_body == .Val(rows) { jet_driver_recursion_statements(tree, hits, rows) } else { jet_driver_recursion_fall() }
+            ^branches: if else_body == .Val(rows) { statements2(tree, hits, rows) } else { fall2() }
             loop arm in arms {
-                branches = jet_driver_recursion_either(branches, jet_driver_recursion_then(jet_driver_recursion_expression(tree, hits, arm.condition), jet_driver_recursion_statements(tree, hits, arm.body)))
+                branches = either(branches, then(expression2(tree, hits, arm.condition), statements2(tree, hits, arm.body)))
             }
-            jet_driver_recursion_then(jet_driver_recursion_expression(tree, hits, subject), branches)
+            then(expression2(tree, hits, subject), branches)
         }
         .ContextBlock(guards, body, _) -> {
             ^values: [Int]{}
             loop guard in guards { values.push(guard.value) }
-            jet_driver_recursion_then(jet_driver_recursion_sequence(tree, hits, values), jet_driver_recursion_statements(tree, hits, body))
+            then(sequence(tree, hits, values), statements2(tree, hits, body))
         }
-        .Inline(body, _) | .Impure(body, _) | .Region(body, _) | .Shield(body, _) -> jet_driver_recursion_statements(tree, hits, body)
-        .Unsafe(_, body) -> jet_driver_recursion_statements(tree, hits, body)
-        .UnsafeBlock(_, body, _) -> jet_driver_recursion_statements(tree, hits, body)
-        .Layout(_, _, body, _) -> jet_driver_recursion_statements(tree, hits, body)
-        .DebugOnly(body, _) | .DeepCheck(body, _) | .Live(body, _) -> jet_driver_recursion_maybe(jet_driver_recursion_statements(tree, hits, body))
-        .ScopeMember(_, body, _) -> jet_driver_recursion_maybe(jet_driver_recursion_statements(tree, hits, body))
-        .Transact(_, _, body, _) -> jet_driver_recursion_maybe(jet_driver_recursion_statements(tree, hits, body))
-        .DeferClose(_, _, _) | .Defer(_, _, _) | .Reactive(_, _) -> jet_driver_recursion_fall()
+        .Inline(body, _) | .Impure(body, _) | .Region(body, _) | .Shield(body, _) -> statements2(tree, hits, body)
+        .Unsafe(_, body) -> statements2(tree, hits, body)
+        .UnsafeBlock(_, body, _) -> statements2(tree, hits, body)
+        .Layout(_, _, body, _) -> statements2(tree, hits, body)
+        .DebugOnly(body, _) | .DeepCheck(body, _) | .Live(body, _) -> maybe(statements2(tree, hits, body))
+        .ScopeMember(_, body, _) -> maybe(statements2(tree, hits, body))
+        .Transact(_, _, body, _) -> maybe(statements2(tree, hits, body))
+        .DeferClose(_, _, _) | .Defer(_, _, _) | .Reactive(_, _) -> fall2()
     }
 }
 
 // The flow of the condition `condition` of `tree`: the right side of an
 // `&&` runs only when its left side holds.
-jet_driver_recursion_condition: fn(tree: BodyTree, hits: [Int:Int], condition: BodyIfCond) -> JetDriverRecursionFlow {
+condition2: fn(tree: foundation.Tree, hits: [Int:Int], condition: foundation.IfCond) -> Flow {
     if condition == {
-        .Plain(value) -> jet_driver_recursion_expression(tree, hits, value)
-        .And(left, right) -> jet_driver_recursion_then(jet_driver_recursion_condition(tree, hits, left), jet_driver_recursion_maybe(jet_driver_recursion_condition(tree, hits, right)))
-        .IfLet(_, subject) -> jet_driver_recursion_expression(tree, hits, subject)
+        .Plain(value) -> expression2(tree, hits, value)
+        .And(left, right) -> then(condition2(tree, hits, left), maybe(condition2(tree, hits, right)))
+        .IfLet(_, subject) -> expression2(tree, hits, subject)
     }
 }
 
 // The direct children of node `id` of `tree`, in evaluation order.
-jet_driver_recursion_child_ids: fn(tree: BodyTree, id: Int) -> [Int] {
+child_ids: fn(tree: foundation.Tree, id: Int) -> [Int] {
     ^children: [Int]{}
-    body_each_expr_child(tree, body_node(tree, id), fn(^children, child: Int) { children.push(child) })
+    body_mod.each_expr_child(tree, foundation.node2(tree, id), fn(^children, child: Int) { children.push(child) })
     children
 }
 
 // The flow of the direct children of node `id` of `tree`, evaluated in
 // order.
-jet_driver_recursion_children: fn(tree: BodyTree, hits: [Int:Int], id: Int) -> JetDriverRecursionFlow {
-    jet_driver_recursion_sequence(tree, hits, jet_driver_recursion_child_ids(tree, id))
+children2: fn(tree: foundation.Tree, hits: [Int:Int], id: Int) -> Flow {
+    sequence(tree, hits, child_ids(tree, id))
 }
 
 // The flow of the direct children of node `id` of `tree`, each of which
 // may not run.
-jet_driver_recursion_perhaps: fn(tree: BodyTree, hits: [Int:Int], id: Int) -> JetDriverRecursionFlow {
-    ^flow: jet_driver_recursion_fall()
-    loop child in jet_driver_recursion_child_ids(tree, id) {
-        flow = jet_driver_recursion_then(flow, jet_driver_recursion_maybe(jet_driver_recursion_expression(tree, hits, child)))
+perhaps: fn(tree: foundation.Tree, hits: [Int:Int], id: Int) -> Flow {
+    ^flow: fall2()
+    loop child in child_ids(tree, id) {
+        flow = then(flow, maybe(expression2(tree, hits, child)))
     }
     flow
 }
@@ -534,74 +449,146 @@ jet_driver_recursion_perhaps: fn(tree: BodyTree, hits: [Int:Int], id: Int) -> Je
 // a `?.` call may not run; a failure `?` passes on and a stop leave the
 // function. The children of a host call, a function value, a core closure
 // call, a shared-guard wait and a lifted Option call may not run.
-jet_driver_recursion_expression: fn(tree: BodyTree, hits: [Int:Int], id: Int) -> JetDriverRecursionFlow {
-    flow: if body_node(tree, id).kind == {
-        .Lambda(_) -> jet_driver_recursion_fall()
-        .InlineBlock(body) -> jet_driver_recursion_statements(tree, hits, body)
+expression2: fn(tree: foundation.Tree, hits: [Int:Int], id: Int) -> Flow {
+    flow: if foundation.node2(tree, id).kind == {
+        .Lambda(_) -> fall2()
+        .InlineBlock(body) -> statements2(tree, hits, body)
         .Binary(op, _, _, lhs, rhs) -> {
-            ^right: jet_driver_recursion_expression(tree, hits, rhs)
-            if op == BinOp.And || op == BinOp.Or { right = jet_driver_recursion_maybe(right) }
-            jet_driver_recursion_then(jet_driver_recursion_expression(tree, hits, lhs), right)
+            ^right: expression2(tree, hits, rhs)
+            if op == foundation.BinOp.And || op == foundation.BinOp.Or { right = maybe(right) }
+            then(expression2(tree, hits, lhs), right)
         }
         .CompareChain(operands, _, _) -> {
-            ^chain: jet_driver_recursion_fall()
+            ^chain: fall2()
             loop (index, operand) in operands {
-                ^step: jet_driver_recursion_expression(tree, hits, operand)
-                if index > 1 { step = jet_driver_recursion_maybe(step) }
-                chain = jet_driver_recursion_then(chain, step)
+                ^step: expression2(tree, hits, operand)
+                if index > 1 { step = maybe(step) }
+                chain = then(chain, step)
             }
             chain
         }
-        .Try(value, _, _) -> jet_driver_recursion_then(jet_driver_recursion_expression(tree, hits, value), jet_driver_recursion_either(jet_driver_recursion_fall(), jet_driver_recursion_exit()))
-        .TryWithContext(inner, _, _, _, _, _) -> jet_driver_recursion_then(jet_driver_recursion_expression(tree, hits, inner), jet_driver_recursion_either(jet_driver_recursion_fall(), jet_driver_recursion_exit()))
-        .OrFallback(value, fallback, _) -> jet_driver_recursion_then(jet_driver_recursion_expression(tree, hits, value), jet_driver_recursion_maybe(jet_driver_recursion_fallback(tree, hits, fallback)))
-        .OptMethodCall(base, _, call, _) -> jet_driver_recursion_then(jet_driver_recursion_expression(tree, hits, base), jet_driver_recursion_maybe(jet_driver_recursion_expression(tree, hits, call)))
+        .Try(value, _, _) -> then(expression2(tree, hits, value), either(fall2(), exit2()))
+        .TryWithContext(inner, _, _, _, _, _) -> then(expression2(tree, hits, inner), either(fall2(), exit2()))
+        .OrFallback(value, fallback, _) -> then(expression2(tree, hits, value), maybe(fallback2(tree, hits, fallback)))
+        .OptMethodCall(base, _, call, _) -> then(expression2(tree, hits, base), maybe(expression2(tree, hits, call)))
         .IfExpr(condition, then_body, then_value, else_body, else_value) -> {
-            then_flow: jet_driver_recursion_then(jet_driver_recursion_statements(tree, hits, then_body), jet_driver_recursion_expression(tree, hits, then_value))
-            else_flow: jet_driver_recursion_then(jet_driver_recursion_statements(tree, hits, else_body), jet_driver_recursion_expression(tree, hits, else_value))
-            jet_driver_recursion_then(jet_driver_recursion_condition(tree, hits, condition), jet_driver_recursion_either(then_flow, else_flow))
+            then_flow: then(statements2(tree, hits, then_body), expression2(tree, hits, then_value))
+            else_flow: then(statements2(tree, hits, else_body), expression2(tree, hits, else_value))
+            then(condition2(tree, hits, condition), either(then_flow, else_flow))
         }
-        .PatternMatches(subject, _) -> jet_driver_recursion_expression(tree, hits, subject)
+        .PatternMatches(subject, _) -> expression2(tree, hits, subject)
         .RequireStop(kind, _, always_stops) -> {
-            stop: if always_stops { jet_driver_recursion_exit() } else { jet_driver_recursion_either(jet_driver_recursion_fall(), jet_driver_recursion_exit()) }
-            jet_driver_recursion_then(jet_driver_recursion_require(tree, hits, kind), stop)
+            stop: if always_stops { exit2() } else { either(fall2(), exit2()) }
+            then(require(tree, hits, kind), stop)
         }
-        .Never(_, _) | .InvariantViolation(_, _) -> jet_driver_recursion_exit()
-        .SharedGuardWait(_, _, _) | .OptionLift2(_, _, _) -> jet_driver_recursion_perhaps(tree, hits, id)
-        .HostCall(_) | .FnValue(_) | .CoreClosureCall(_) -> jet_driver_recursion_perhaps(tree, hits, id)
-        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .GlobalShared(_, _) -> jet_driver_recursion_children(tree, hits, id)
-        .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .StaticCall(_, _, _, _, _) | .AllocNew(_, _) -> jet_driver_recursion_children(tree, hits, id)
-        .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .DistinctRaw(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) -> jet_driver_recursion_children(tree, hits, id)
-        .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) -> jet_driver_recursion_children(tree, hits, id)
-        .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) -> jet_driver_recursion_children(tree, hits, id)
-        .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .RawOf(_) | .PoolSlot(_, _, _, _, _, _) -> jet_driver_recursion_children(tree, hits, id)
-        .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .ConditionNotify(_, _) -> jet_driver_recursion_children(tree, hits, id)
-        .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) -> jet_driver_recursion_children(tree, hits, id)
-        .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) -> jet_driver_recursion_children(tree, hits, id)
-        .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .TypeTest(_, _) | .TypePath(_) -> jet_driver_recursion_children(tree, hits, id)
+        .Never(_, _) | .InvariantViolation(_, _) -> exit2()
+        .SharedGuardWait(_, _, _) | .OptionLift2(_, _, _) -> perhaps(tree, hits, id)
+        .HostCall(_) | .FnValue(_) | .CoreClosureCall(_) -> perhaps(tree, hits, id)
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .GlobalShared(_, _) -> children2(tree, hits, id)
+        .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .StaticCall(_, _, _, _, _) | .AllocNew(_, _) -> children2(tree, hits, id)
+        .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .DistinctRaw(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) -> children2(tree, hits, id)
+        .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) -> children2(tree, hits, id)
+        .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) -> children2(tree, hits, id)
+        .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .RawOf(_) | .PoolSlot(_, _, _, _, _, _) -> children2(tree, hits, id)
+        .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .ConditionNotify(_, _) -> children2(tree, hits, id)
+        .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) -> children2(tree, hits, id)
+        .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) -> children2(tree, hits, id)
+        .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .TypeTest(_, _) | .TypePath(_) -> children2(tree, hits, id)
     }
     target: hits.get(id) ?? return flow
-    jet_driver_recursion_then(flow, JetDriverRecursionFlow{fall: Val([JetDriverRecursionCall{target: target, span: body_node(tree, id).span}])})
+    then(flow, Flow{fall: Val([Call{target: target, span: foundation.node2(tree, id).span}])})
 }
 
 // The flow of a `??` fallback of `tree`.
-jet_driver_recursion_fallback: fn(tree: BodyTree, hits: [Int:Int], fallback: BodyOrFallback) -> JetDriverRecursionFlow {
+fallback2: fn(tree: foundation.Tree, hits: [Int:Int], fallback: body_mod.OrFallback2) -> Flow {
     if fallback == {
-        .Value(value) -> jet_driver_recursion_expression(tree, hits, value)
-        .Return(value) -> jet_driver_recursion_then(jet_driver_recursion_optional(tree, hits, value), jet_driver_recursion_exit())
-        .Panic(_, _) | .BreakLabel(_) | .ContinueLabel(_) -> jet_driver_recursion_exit()
-        .Break -> JetDriverRecursionFlow{brk: Val([JetDriverRecursionCall]{})}
-        .Continue -> JetDriverRecursionFlow{cont: Val([JetDriverRecursionCall]{})}
+        .Value(value) -> expression2(tree, hits, value)
+        .Return(value) -> then(optional(tree, hits, value), exit2())
+        .Panic(_, _) | .BreakLabel(_) | .ContinueLabel(_) -> exit2()
+        .Break -> Flow{brk: Val([Call]{})}
+        .Continue -> Flow{cont: Val([Call]{})}
     }
 }
 
 // The flow of what a stop of `tree` evaluates before it may stop: a
 // `require`'s condition, both sides of a `require_eq`, a panic's message.
-jet_driver_recursion_require: fn(tree: BodyTree, hits: [Int:Int], kind: BodyRequireKind) -> JetDriverRecursionFlow {
+require: fn(tree: foundation.Tree, hits: [Int:Int], kind: body_mod.RequireKind) -> Flow {
     if kind == {
-        .Require(condition, _) -> jet_driver_recursion_expression(tree, hits, condition)
-        .RequireEq(left, right, _) -> jet_driver_recursion_sequence(tree, hits, [left, right])
-        .Panic(message) -> jet_driver_recursion_expression(tree, hits, message)
-        .ZipLengthMismatch -> jet_driver_recursion_fall()
+        .Require(condition, _) -> expression2(tree, hits, condition)
+        .RequireEq(left, right, _) -> sequence(tree, hits, [left, right])
+        .Panic(message) -> expression2(tree, hits, message)
+        .ZipLengthMismatch -> fall2()
     }
+}
+
+shared4: module {
+// Direct call edges for `functions[start..<end]` among reported functions.
+calls_range: fn(functions: [foundation.FnBody], bodies: [Int?], decls: types.DeclTable, start: Int, end: Int) -> [[Int]] {
+    ^calls: [[Int]]{}
+    loop index in start..<end {
+        function: functions[index]
+        ^targets: [Int]{}
+        if cost_reports(function) {
+            loop node in function.tree.nodes {
+                target: target2(node.kind, bodies, decls) ?? skip
+                if cost_reports(functions[target]) && !targets.contains(target) {
+                    targets.push(target)
+                }
+            }
+        }
+        calls.push(targets)
+    }
+    calls
+}
+
+// Finishes L0305 recursion lints from a precomputed `calls` adjacency list.
+lints_from_calls: fn(load: LoadResult, functions: [foundation.FnBody], bodies: [Int?], decls: types.DeclTable, calls: [[Int]], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> [foundation.Diagnostic] Err! {
+    groups: components2(calls)
+    ^cyclic: [Int]{}
+    ^must: ([loop _ in functions { [Int]{} }])
+    ^spans: ([loop _ in functions { [foundation.Span]{} }])
+    loop position in 0..<functions.len() {
+        if cyclic2(calls, groups, position) { cyclic.push(position) }
+    }
+    workers: threads_mod.compiler_threads_admit(threads, cyclic.len(), cyclic.len(), 16, 0, 0)
+    if workers <= 1 {
+        part: must_range(functions, bodies, decls, groups, cyclic, 0, cyclic.len())
+        loop i in 0..<part.positions.len() {
+            pos: part.positions[i]
+            must[pos] = part.targets[i].copy()
+            spans[pos] = part.spans[i].copy()
+        }
+    } else {
+        ^starts: [Int]{}
+        ^ends: [Int]{}
+        loop w in 0..<workers {
+            s: (w * cyclic.len()) /% workers
+            e: ((w + 1) * cyclic.len()) /% workers
+            if s < e {
+                starts.push(s)
+                ends.push(e)
+            }
+        }
+        parts: must_threads(functions, bodies, decls, groups, cyclic, starts, ends, 0)!
+        loop part in parts.move() {
+            loop i in 0..<part.positions.len() {
+                pos: part.positions[i]
+                must[pos] = part.targets[i].copy()
+                spans[pos] = part.spans[i].copy()
+            }
+        }
+    }
+    cycles: components2(must)
+    ^lints: [foundation.Diagnostic]{}
+    loop (position, function) in functions {
+        if !cyclic2(must, cycles, position) { skip }
+        loop (index, target) in must[position] {
+            if cycles[target] != cycles[position] { skip }
+            cycle: if target == position { "Every path through `{function.name}` calls `{function.name}` again" } else { "Every path through `{function.name}` calls `{functions[target].name}`, and every path through `{functions[target].name}` leads back to `{function.name}`" }
+            lints.push(diagnostic_at_loaded_site(load, function.module_identity, "L0305", spans[position][index], "{cycle}, so no call of `{function.name}` returns", "No path through the body reaches a `return` or its end without calling again, so the calls nest until the stack runs out", "Give `{function.name}` a path that returns without calling again, such as a check on an argument that ends the recursion"))
+            break
+        }
+    }
+    lints
+}
 }

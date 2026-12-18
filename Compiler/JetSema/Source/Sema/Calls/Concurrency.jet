@@ -4,152 +4,106 @@
 // helper is called with its checked value and only claims methods backed by
 // exact core registration facts. A `.para()` chain is read from its written
 // form before the dispatcher checks a receiver (sema_call_concurrency_try_para).
-use jet_foundation.[
-    ast_over_name_text,
-    name_empty,
-    ast_name_text,
-    NameTable,
-    ASTTables,
-    AccessConvention,
-    Call,
-    CallArg,
-    Diagnostic,
-    DiagnosticFixApplicability,
-    ExprNode,
-    ParamZone,
-    PlaceAccess,
-    Span,
-    TextEdit,
-    TClosureOp,
-    Type,
-    TypeTupleField,
-    UnOp,
-    type_identity_equal,
-    ast_visit_expr,
-    diagnostic_with_edit_grade,
-    ast_over_expr_ident,
-    ast_over_expr_int,
-    ast_over_expr_kind,
-    ast_over_expr_lambda,
-    ast_over_expr_method_call,
-    ast_over_expr_paren,
-    ast_over_expr_place,
-    ast_over_expr_span,
-    ast_over_expr_source_span,
-    ast_over_expr_str,
-    ast_over_expr_unary,
-    ast_view_owned,
-    sema_collection_kind,
-    TYPE_ID_BOOL,
-    TYPE_ID_INT,
-    TYPE_ID_NEVER,
-    TYPE_ID_UNIT,
-    TypeID,
-    Interner,
-    InternerDelta,
-    interner,
-    type_is_none,
-    type_is_string_view_element,
-    type_none,
-    type_syntax,
-    type_view,
-    TypeIDTupleField,
-    TypeView,
-    types_make,
-    types_intern_syntax,
-    types_syntax,
-    types_view,
-]
+use foundation: jet_foundation.common
+use {
+    collections: jet_foundation.collections
+    diagnostic: jet_foundation.diagnostic
+    names: jet_foundation.names
+    overlay: jet_foundation.overlay
+    type_views: jet_foundation.type_views
+    types: jet_foundation.types
+    walk: jet_foundation.walk
+}
 
-sema_call_concurrency_label: fn(ast_names: NameTable, argument: CallArg) -> String? {
+call_concurrency_label: fn(ast_names: names.NameTable, argument: foundation.CallArg) -> String? {
     if argument.label == {
-        .Val(label) -> Val(ast_name_text(ast_names, label.name))
+        .Val(label) -> Val(names.ast_name_text(ast_names, label.name))
         .None -> None
     }
 }
 
-sema_call_concurrency_check_labels: fn(ast_names: NameTable, method: String, args: [CallArg], span: Span, diagnostics: ^[Diagnostic]) {
+call_concurrency_check_labels: fn(ast_names: names.NameTable, method: String, args: [foundation.CallArg], span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) {
     loop argument in args {
-        label: sema_call_concurrency_label(ast_names, argument) ?? skip
+        label: call_concurrency_label(ast_names, argument) ?? skip
         label_span: if argument.label == {
             .Val(value) -> value.span
             .None -> argument.span
         }
-        diagnostics.push(sema_error("E0764", label_span, "`{method}` has no parameter labeled `{label}`", "a label binds an argument to the parameter of that name", "`{method}` takes no labeled arguments"))
+        diagnostics.push(shared3.error2("E0764", label_span, "`{method}` has no parameter labeled `{label}`", "a label binds an argument to the parameter of that name", "`{method}` takes no labeled arguments"))
     }
 }
 
 // The item a `.para()` source splits by index: a list's, a fixed-size list's,
 // or a list view's (`View<T>`/`ViewMut<T>` share the List header the parallel
 // walk reads). A text view is not a list of items.
-sema_call_concurrency_list_element: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
-    if types_view(type_table, type_delta, ty) == {
+call_concurrency_list_element: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
+    if foundation.types_view(type_table, type_delta, ty) == {
         .List(element) | .FixedList(element, _) -> element
-        .Tagged(_, inner) -> sema_call_concurrency_list_element(type_table, type_delta, inner)
+        .Tagged(_, inner) -> call_concurrency_list_element(type_table, type_delta, inner)
         .Apply(name, args) -> {
-            if (name != "View" && name != "ViewMut") || args.len() != 1 { return type_none() }
-            if type_is_string_view_element(types_syntax(type_table, type_delta, args[0])) { return type_none() }
+            if (name != "View" && name != "ViewMut") || args.len() != 1 { return foundation.type_none() }
+            if types.type_is_string_view_element(foundation.types_syntax(type_table, type_delta, args[0])) { return foundation.type_none() }
             args[0]
         }
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
+        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> foundation.type_none()
     }
 }
 
-sema_call_concurrency_sender_element: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
-    if types_view(type_table, type_delta, ty) == {
+call_concurrency_sender_element: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
+    if foundation.types_view(type_table, type_delta, ty) == {
         .Apply(name, args) -> {
-            if name != sema_registration_core_builtin_sender_name() { return type_none() }
-            return if args.len() > 0 { args[0] } else { TYPE_ID_INT }
+            if name != shared3.registration_core_builtin_sender_name() { return foundation.type_none() }
+            return if args.len() > 0 { args[0] } else { foundation.TYPE_ID_INT }
         }
-        .Never -> if "Never" == sema_registration_core_builtin_sender_name() { TYPE_ID_INT } else { type_none() }
-        .Named(name) -> if name == sema_registration_core_builtin_sender_name() { TYPE_ID_INT } else { type_none() }
-        .Tagged(_, inner) -> sema_call_concurrency_sender_element(type_table, type_delta, inner)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
+        .Never -> if "Never" == shared3.registration_core_builtin_sender_name() { foundation.TYPE_ID_INT } else { foundation.type_none() }
+        .Named(name) -> if name == shared3.registration_core_builtin_sender_name() { foundation.TYPE_ID_INT } else { foundation.type_none() }
+        .Tagged(_, inner) -> call_concurrency_sender_element(type_table, type_delta, inner)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> foundation.type_none()
     }
 }
 
-sema_call_concurrency_check_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, argument: CallArg, required: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    expected: if ast_over_expr_kind(tables, check.tables_own, argument.expr) == {
+call_concurrency_check_value: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, argument: foundation.CallArg, required: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+    expected: if foundation.ast_over_expr_kind(tables, check.tables_own, argument.expr) == {
         .Lambda -> Val(required)
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
-    checked: sema_check_expression(^type_delta, tables, argument.expr, expected ?? type_none(), program, environment, ^check) ?? return None
-    if type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, checked.ty), types_syntax(program.registration_graph.interner, type_delta, required)) { return Val(checked) }
-    compatible: sema_call_type_assignable(^type_delta, required, checked.ty, program, environment, check) ?? return None
+    checked: shared3.check_expression(^type_delta, tables, argument.expr, expected ?? foundation.type_none(), program, environment, ^check) ?? return None
+    if foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, checked.ty), foundation.types_syntax(program.registration_graph.interner, type_delta, required)) { return Val(checked) }
+    compatible: shared3.call_type_assignable(^type_delta, required, checked.ty, program, environment, check) ?? return None
     if compatible { return Val(checked) }
-    if sema_expr_numeric_value_widening(program.registration_graph.interner, type_delta, checked, required) == (Val(true)) {
-        line: sema_shared_source_line_at(environment.source_segments, checked.span) ?? 0
-        return sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, checked, required, checked.span, line, ^check.diagnostics)
+    if shared3.expr_numeric_value_widening(program.registration_graph.interner, type_delta, checked, required) == (Val(true)) {
+        line: shared3.shared_source_line_at(environment.source_segments, checked.span) ?? 0
+        return shared3.expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, checked, required, checked.span, line, ^check.diagnostics)
     }
-    check.diagnostics.push(sema_type_mismatch(^type_delta, required, checked.ty, argument.span, program))
+    check.diagnostics.push(shared3.type_mismatch(^type_delta, required, checked.ty, argument.span, program))
     None
 }
 
-sema_call_concurrency_success_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
-    if types_view(type_table, type_delta, ty) == {
+call_concurrency_success_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
+    if foundation.types_view(type_table, type_delta, ty) == {
         .Result(ok, _) | .Option(ok) -> ok
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ty
     }
 }
 
-sema_call_concurrency_reject_parallel_type: fn(type_delta: [InternerDelta], role: String, ty: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    problem: sema_ownership_crossing_problem(type_delta, ty, SemaSendCrossing.ParallelWorker, true, environment, program, check.scopes, check.context)
+call_concurrency_reject_parallel_type: fn(type_delta: [foundation.InternerDelta], role: String, ty: foundation.TypeID, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) {
+    problem: shared3.ownership_crossing_problem(type_delta, ty, shared3.SendCrossing.ParallelWorker, true, environment, program, check.scopes, check.context)
     if problem == .Val(found) {
-        check.diagnostics.push(sema_ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, "parallel {role}", ty, found, SemaSendCrossing.ParallelWorker, span))
+        check.diagnostics.push(shared3.ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, "parallel {role}", ty, found, shared3.SendCrossing.ParallelWorker, span))
         return
     }
     // An item or result of the function's own type parameter crosses as each
     // call's type argument, given away (Ownership/GenericCrossings.jet).
-    sema_generic_crossing_note(type_delta, ty, SemaSendCrossing.ParallelWorker, true, false, environment, program, ^check.context)
+    shared3.generic_crossing_note(type_delta, ty, shared3.SendCrossing.ParallelWorker, true, false, environment, program, ^check.context)
 }
 
-sema_call_concurrency_check_parallel_callback: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: TExpr, source: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+call_concurrency_check_parallel_callback: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: shared3.TExpr, source: foundation.ExprNode, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> Bool {
     if value.kind == {
         .Lambda(lambda) -> {
             ^updated_lambda: lambda.copy()
             ^valid: true
             loop name in updated_lambda.capture_facts.mutable {
-                check.diagnostics.push(sema_ownership_crossing_concurrent_write_diagnostic(name, "parallel worker", updated_lambda.source_span))
+                check.diagnostics.push(shared3.ownership_crossing_concurrent_write_diagnostic(name, "parallel worker", updated_lambda.source_span))
                 valid = false
             }
             loop capture in updated_lambda.captures {
@@ -158,32 +112,32 @@ sema_call_concurrency_check_parallel_callback: fn(type_delta: ^[InternerDelta], 
                     if name == capture.source { mutable = true }
                 }
                 if mutable { skip }
-                closure_taken: sema_ownership_crossing_capture_taken(^type_delta, updated_lambda, capture, environment, program, check.context.generic_params)
-                problem: sema_ownership_crossing_problem_for_name(type_delta, tables, ^check.tables_own, capture.source, capture.ty, SemaSendCrossing.ParallelWorker, closure_taken, environment, program, check.scopes, check.state, ^check.context)
+                closure_taken: shared3.ownership_crossing_capture_taken(^type_delta, updated_lambda, capture, environment, program, check.context.generic_params)
+                problem: shared3.ownership_crossing_problem_for_name(type_delta, tables, ^check.tables_own, capture.source, capture.ty, shared3.SendCrossing.ParallelWorker, closure_taken, environment, program, check.scopes, check.state, ^check.context)
                 if problem == .Val(found) {
-                    check.diagnostics.push(sema_ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, capture.source, capture.ty, found, SemaSendCrossing.ParallelWorker, updated_lambda.source_span))
+                    check.diagnostics.push(shared3.ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, capture.source, capture.ty, found, shared3.SendCrossing.ParallelWorker, updated_lambda.source_span))
                     valid = false
                     skip
                 }
-                sema_generic_crossing_note(type_delta, capture.ty, SemaSendCrossing.ParallelWorker, false, true, environment, program, ^check.context)
+                shared3.generic_crossing_note(type_delta, capture.ty, shared3.SendCrossing.ParallelWorker, false, true, environment, program, ^check.context)
             }
-            sema_function_reactive_note_parallel_lambda(type_delta, program.registration_graph.interner, ^check.context, updated_lambda)
+            shared3.note_parallel_lambda(type_delta, program.registration_graph.interner, ^check.context, updated_lambda)
             updated_lambda.is_move = true
             return valid
         }
         .IntLit(_, _) | .StrLit(_) | .Local(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> {}
     }
-    named_function: if ast_over_expr_kind(tables, check.tables_own, source) == {
+    named_function: if foundation.ast_over_expr_kind(tables, check.tables_own, source) == {
         .Ident -> {
-            ident_view: ast_over_expr_ident(tables, check.tables_own, source)
+            ident_view: foundation.ast_over_expr_ident(tables, check.tables_own, source)
             name: ident_view.name
-            sema_call_concurrency_names_module_function(check.scopes, sema_name_text(program, check.context, name))
+            call_concurrency_names_module_function(check.scopes, shared3.name_text2(program, check.context, name))
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
     if !named_function {
-        problem: SemaSendabilityProblem{root: None, path: [String]{}, kind: SemaSendProblemKind.ClosureCaptures}
-        check.diagnostics.push(sema_ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, "parallel callback", types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "callback"}), problem, SemaSendCrossing.ParallelWorker, value.span))
+        problem: shared3.SendabilityProblem{root: None, path: [String]{}, kind: shared3.SendProblemKind.ClosureCaptures}
+        check.diagnostics.push(shared3.ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, "parallel callback", foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "callback"}), problem, shared3.SendCrossing.ParallelWorker, value.span))
         return false
     }
     true
@@ -192,9 +146,9 @@ sema_call_concurrency_check_parallel_callback: fn(type_delta: ^[InternerDelta], 
 // A bare name that resolves to a module function: it has no captures, so it
 // crosses a worker boundary like any capture-free callback. Module symbols
 // live in the root frame beside locals, so the binding's kind decides.
-sema_call_concurrency_names_module_function: fn(scopes: SemaScopeTable, name: String) -> Bool {
-    index: sema_scope_resolve_index(scopes, name) ?? return true
-    scopes.bindings[index].frame == 0 && scopes.bindings[index].symbol.kind == SymbolKind.Function
+call_concurrency_names_module_function: fn(scopes: shared3.ScopeTable, name: String) -> Bool {
+    index: shared3.scope_resolve_index(scopes, name) ?? return true
+    scopes.bindings[index].frame == 0 && scopes.bindings[index].symbol.kind == types.SymbolKind.Function
 }
 
 // A callback slot whose result is open (`ret: None`: a `.para().map` mapper,
@@ -203,27 +157,27 @@ sema_call_concurrency_names_module_function: fn(scopes: SemaScopeTable, name: St
 // parameter types differ from the slot's checks on its own types and is one
 // argument mismatch (E0108), shown with the slot's `result` when the caller
 // knows it.
-sema_call_concurrency_infer_callback: fn(type_delta: ^[InternerDelta], tables: ASTTables, argument: CallArg, params: [TypeID], method: String, index: Int, result: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    required: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: params.copy(), ret: type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
-    if sema_call_concurrency_written_params_differ(^type_delta, tables, argument.expr, required, program, environment, check) {
-        written: sema_check_expression_with_lambda_escapes(^type_delta, tables, argument.expr, type_none(), program, environment, ^check, Val(false)) ?? return None
-        shown: if !type_is_none(result) { types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: params.copy(), ret: result.copy(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}) } else { required }
-        check.diagnostics.push(sema_value_method_argument_mismatch(program.registration_graph.interner, type_delta, method, index, shown, written.ty, argument.span))
+call_concurrency_infer_callback: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, argument: foundation.CallArg, params: [foundation.TypeID], method: String, index: Int, result: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+    required: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Fn{params: params.copy(), ret: foundation.type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    if call_concurrency_written_params_differ(^type_delta, tables, argument.expr, required, program, environment, check) {
+        written: shared3.check_expression_with_lambda_escapes(^type_delta, tables, argument.expr, foundation.type_none(), program, environment, ^check, Val(false)) ?? return None
+        shown: if !foundation.type_is_none(result) { foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Fn{params: params.copy(), ret: result.copy(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}) } else { required }
+        check.diagnostics.push(shared3.value_method_argument_mismatch(program.registration_graph.interner, type_delta, method, index, shown, written.ty, argument.span))
         return None
     }
     global_access_start: check.context.taskgroups.global_accesses.len()
-    checked: sema_expression_lambda_collection_callback(^type_delta, tables, argument.expr, required, program, environment, ^check) ?? {
+    checked: shared3.expression_lambda_collection_callback(^type_delta, tables, argument.expr, required, program, environment, ^check) ?? {
         if !check.context.taskgroups.in_spawn {
             loop check.context.taskgroups.global_accesses.len() > global_access_start { ^_: check.context.taskgroups.global_accesses.pop() }
         }
-        sema_call_concurrency_failed_callback_writes(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, argument.expr, check.scopes, ^check.diagnostics)
+        call_concurrency_failed_callback_writes(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, argument.expr, check.scopes, ^check.diagnostics)
         return None
     }
-    if !sema_taskgroup_check_para_global_accesses(^type_delta, program, environment, ^check, global_access_start) { return None }
-    contract: if types_view(program.registration_graph.interner, type_delta, checked.ty) == .Fn(_, adopted, _, _, _, _) { types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: params.copy(), ret: adopted, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}) } else { types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: params.copy(), ret: type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}) }
-    compatible: sema_call_host_callback_assignable(^type_delta, contract, checked.ty, program, environment, check) ?? return None
+    if !shared3.taskgroup_check_para_global_accesses(^type_delta, program, environment, ^check, global_access_start) { return None }
+    contract: if foundation.types_view(program.registration_graph.interner, type_delta, checked.ty) == .Fn(_, adopted, _, _, _, _) { foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Fn{params: params.copy(), ret: adopted, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}) } else { foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Fn{params: params.copy(), ret: foundation.type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}) }
+    compatible: shared3.call_host_callback_assignable(^type_delta, contract, checked.ty, program, environment, check) ?? return None
     if !compatible {
-        check.diagnostics.push(sema_type_mismatch(^type_delta, contract, checked.ty, argument.span, program))
+        check.diagnostics.push(shared3.type_mismatch(^type_delta, contract, checked.ty, argument.span, program))
         return None
     }
     Val(checked)
@@ -231,10 +185,10 @@ sema_call_concurrency_infer_callback: fn(type_delta: ^[InternerDelta], tables: A
 
 // Whether `source` is a lambda that writes every parameter's type and one
 // of them is not the slot's.
-sema_call_concurrency_written_params_differ: fn(type_delta: ^[InternerDelta], tables: ASTTables, source: ExprNode, required: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    lambda: if ast_over_expr_kind(tables, check.tables_own, source) == {
+call_concurrency_written_params_differ: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, source: foundation.ExprNode, required: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> Bool {
+    lambda: if foundation.ast_over_expr_kind(tables, check.tables_own, source) == {
         .Lambda -> {
-            lambda_view: ast_over_expr_lambda(tables, check.tables_own, source)
+            lambda_view: foundation.ast_over_expr_lambda(tables, check.tables_own, source)
             found: lambda_view.lambda
             found
         }
@@ -242,7 +196,7 @@ sema_call_concurrency_written_params_differ: fn(type_delta: ^[InternerDelta], ta
             return false
         }
     }
-    params: if types_view(program.registration_graph.interner, type_delta, required) == {
+    params: if foundation.types_view(program.registration_graph.interner, type_delta, required) == {
         .Fn(found, _, _, _, _, _) -> found
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
             return false
@@ -252,8 +206,8 @@ sema_call_concurrency_written_params_differ: fn(type_delta: ^[InternerDelta], ta
     ^differs: false
     loop (index, parameter) in lambda.params {
         written: parameter.ty ?? return false
-        written_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, written)
-        if !type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, sema_expr_expected_type(^type_delta, written_id, environment, program)), types_syntax(program.registration_graph.interner, type_delta, sema_expr_expected_type(^type_delta, params[index], environment, program))) {
+        written_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, written)
+        if !foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, shared3.expr_expected_type(^type_delta, written_id, environment, program)), foundation.types_syntax(program.registration_graph.interner, type_delta, shared3.expr_expected_type(^type_delta, params[index], environment, program))) {
             differs = true
         }
     }
@@ -263,28 +217,28 @@ sema_call_concurrency_written_params_differ: fn(type_delta: ^[InternerDelta], ta
 // A callback whose body did not check has no capture facts, yet each outer
 // place its body marks with `^` is still a write a worker would race, so it
 // is refused at the worker boundary as a checked callback's would be.
-sema_call_concurrency_failed_callback_writes: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, source: ExprNode, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) {
-    if ast_over_expr_kind(tables, own, source) == .Lambda {
-        lambda: ast_over_expr_lambda(tables, own, source).lambda
+call_concurrency_failed_callback_writes: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, source: foundation.ExprNode, scopes: shared3.ScopeTable, diagnostics: ^[foundation.Diagnostic]) {
+    if foundation.ast_over_expr_kind(tables, own, source) == .Lambda {
+        lambda: foundation.ast_over_expr_lambda(tables, own, source).lambda
         ^written: [String]{}
-        ^visit_exprs_259: [ExprNode]{}
-        ast_visit_expr(tables, own, source, fn(^visit_exprs_259, expression: ExprNode) { visit_exprs_259.push(expression) })
-        loop expression in visit_exprs_259 { sema_call_concurrency_note_marked_write(ast_names, tables, own, ^written, expression) }
+        ^visit_exprs_259: [foundation.ExprNode]{}
+        walk.ast_visit_expr(tables, own, source, fn(^visit_exprs_259, expression: foundation.ExprNode) { visit_exprs_259.push(expression) })
+        loop expression in visit_exprs_259 { call_concurrency_note_marked_write(ast_names, tables, own, ^written, expression) }
         loop name in written {
             ^parameter: false
             loop param in lambda.params {
-                if ast_over_name_text(ast_names, own, param.name) == name { parameter = true }
+                if foundation.ast_over_name_text(ast_names, own, param.name) == name { parameter = true }
             }
-            if parameter || sema_scope_resolve_index(scopes, name) == None { skip }
-            diagnostics.push(sema_ownership_crossing_concurrent_write_diagnostic(name, "parallel worker", lambda.span))
+            if parameter || shared3.scope_resolve_index(scopes, name) == None { skip }
+            diagnostics.push(shared3.ownership_crossing_concurrent_write_diagnostic(name, "parallel worker", lambda.span))
         }
     }
 }
 
-sema_call_concurrency_note_marked_write: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, written: ^[String], expression: ExprNode) {
-    if ast_over_expr_kind(tables, own, expression) == .Place && ast_over_expr_place(tables, own, expression).access == PlaceAccess.Write {
-        value: ast_over_expr_place(tables, own, expression).value
-        root: sema_receiver_mark_place_root(ast_names, tables, own, value) ?? return
+call_concurrency_note_marked_write: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, written: ^[String], expression: foundation.ExprNode) {
+    if foundation.ast_over_expr_kind(tables, own, expression) == .Place && foundation.ast_over_expr_place(tables, own, expression).access == foundation.PlaceAccess.Write {
+        value: foundation.ast_over_expr_place(tables, own, expression).value
+        root: shared3.receiver_mark_place_root(ast_names, tables, own, value) ?? return
         if !written.contains(root) { written.push(root) }
     }
 }
@@ -293,278 +247,259 @@ sema_call_concurrency_note_marked_write: fn(ast_names: NameTable, tables: ASTTab
 // Sender methods, which type, own, effect and lower it: the payload must be
 // one the receiving task may own (SemaSendCrossing.ChannelSend). A refused
 // payload is this check's diagnostic; any other call is the method's.
-sema_call_concurrency_check_sender: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver_value: TExpr, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    if args.len() != 1 { return SemaMethodSpecialCheck{handled: false, value: None} }
-    payload_ty: sema_call_concurrency_sender_element(program.registration_graph.interner, type_delta, receiver_value.ty)
-    if type_is_none(payload_ty) { return SemaMethodSpecialCheck{handled: false, value: None} }
-    moved: args[0].convention == AccessConvention.Move
-    crossing_problem: sema_ownership_crossing_problem_for_expr(type_delta, tables, args[0].expr, payload_ty, SemaSendCrossing.ChannelSend, moved, program, environment, ^check)
+call_concurrency_check_sender: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver_value: shared3.TExpr, args: [foundation.CallArg], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.MethodSpecialCheck {
+    if args.len() != 1 { return shared3.MethodSpecialCheck{handled: false, value: None} }
+    payload_ty: call_concurrency_sender_element(program.registration_graph.interner, type_delta, receiver_value.ty)
+    if foundation.type_is_none(payload_ty) { return shared3.MethodSpecialCheck{handled: false, value: None} }
+    moved: args[0].convention == foundation.AccessConvention.Move
+    crossing_problem: shared3.ownership_crossing_problem_for_expr(type_delta, tables, args[0].expr, payload_ty, shared3.SendCrossing.ChannelSend, moved, program, environment, ^check)
     if crossing_problem == .Val(problem) {
-        value_name: if ast_over_expr_kind(tables, check.tables_own, args[0].expr) == {
+        value_name: if foundation.ast_over_expr_kind(tables, check.tables_own, args[0].expr) == {
             .Ident -> {
-                ident_view: ast_over_expr_ident(tables, check.tables_own, args[0].expr)
-                sema_name_text(program, check.context, ident_view.name)
+                ident_view: foundation.ast_over_expr_ident(tables, check.tables_own, args[0].expr)
+                shared3.name_text2(program, check.context, ident_view.name)
             }
             .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> "this value"
         }
-        check.diagnostics.push(sema_ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, value_name, payload_ty, problem, SemaSendCrossing.ChannelSend, args[0].span))
-        sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
-        return SemaMethodSpecialCheck{handled: true, value: None}
+        check.diagnostics.push(shared3.ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, value_name, payload_ty, problem, shared3.SendCrossing.ChannelSend, args[0].span))
+        shared3.handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+        return shared3.MethodSpecialCheck{handled: true, value: None}
     }
-    sema_generic_crossing_note(type_delta, payload_ty, SemaSendCrossing.ChannelSend, moved, false, environment, program, ^check.context)
-    sema_function_reactive_note_channel(type_delta, program.registration_graph.interner, program.registration_graph.interner.names, tables, check.tables_own, ^check.context, args[0].expr, payload_ty)
-    SemaMethodSpecialCheck{handled: false, value: None}
+    shared3.generic_crossing_note(type_delta, payload_ty, shared3.SendCrossing.ChannelSend, moved, false, environment, program, ^check.context)
+    shared3.note_channel(type_delta, program.registration_graph.interner, program.registration_graph.interner.names, tables, check.tables_own, ^check.context, args[0].expr, payload_ty)
+    shared3.MethodSpecialCheck{handled: false, value: None}
 }
 
 // The worker limit a `.lazy().para()` without `limit:` hands its chain:
 // BuildParallel's PARA_EVERY_WORKER, more workers than any host has, so the
 // walk gets every available one.
-SEMA_PARA_EVERY_WORKER: 1073741824
+PARA_EVERY_WORKER: 1073741824
 
 // A written `.para(...)` call: the source it splits (the receiver of
 // `.lazy()` for the fused plane, with `lazy` true), its arguments and span.
-SemaParaCall: struct {
-    source: ExprNode,
+ParaCall: struct {
+    source: foundation.ExprNode,
     lazy: Bool,
-    args: [CallArg],
-    span: Span,
+    args: [foundation.CallArg],
+    span: foundation.Span,
 }
 
 // A fused chain: the `.lazy().para(...)` it grows from and the `.map` and
 // `.filter` stages written on it, outermost first.
-SemaParaChain: struct {
-    para: SemaParaCall,
-    stages: [ExprNode],
+ParaChain: struct {
+    para: ParaCall,
+    stages: [foundation.ExprNode],
 }
 
 // A checked `.fold(seed, step, merge)` on the parallel plane: its
 // accumulator and the one Err its callbacks can fail with.
-SemaParaFold: struct {
-    accumulator: TypeID,
-    error: TypeID,
+ParaFold: struct {
+    accumulator: foundation.TypeID,
+    error: foundation.TypeID,
 }
 
-sema_call_concurrency_method_named: fn(program: SemaProgramTables, tables: ASTTables, check: SemaBodyCheck, expr: ExprNode, name: String) -> Bool {
-    if !(ast_over_expr_kind(tables, check.tables_own, expr) == .MethodCall) { return false }
-    sema_name_text(program, check.context, ast_over_expr_method_call(tables, check.tables_own, expr).method) == name
+call_concurrency_method_named: fn(program: shared3.ProgramTables, tables: foundation.ASTTables, check: shared3.BodyCheck, expr: foundation.ExprNode, name: String) -> Bool {
+    if !(foundation.ast_over_expr_kind(tables, check.tables_own, expr) == .MethodCall) { return false }
+    shared3.name_text2(program, check.context, foundation.ast_over_expr_method_call(tables, check.tables_own, expr).method) == name
 }
 
 // `.para(args)` written on `receiver`; `xs.lazy().para(...)` reads as the
 // fused plane over `xs`.
-sema_call_concurrency_para_on: fn(program: SemaProgramTables, tables: ASTTables, check: SemaBodyCheck, receiver: ExprNode, args: ^^[CallArg], span: Span) -> SemaParaCall {
-    if sema_call_concurrency_method_named(program, tables, check, receiver, "lazy") && ast_over_expr_method_call(tables, check.tables_own, receiver).args.len() == 0 {
-        source: ast_over_expr_method_call(tables, check.tables_own, receiver).receiver
-        return SemaParaCall{source: ExprNode{id: source.id}, lazy: true, args: args, span: span}
+call_concurrency_para_on: fn(program: shared3.ProgramTables, tables: foundation.ASTTables, check: shared3.BodyCheck, receiver: foundation.ExprNode, args: ^^[foundation.CallArg], span: foundation.Span) -> ParaCall {
+    if call_concurrency_method_named(program, tables, check, receiver, "lazy") && foundation.ast_over_expr_method_call(tables, check.tables_own, receiver).args.len() == 0 {
+        source: foundation.ast_over_expr_method_call(tables, check.tables_own, receiver).receiver
+        return ParaCall{source: foundation.ExprNode{id: source.id}, lazy: true, args: args, span: span}
     }
-    SemaParaCall{source: ExprNode{id: receiver.id}, lazy: false, args: args, span: span}
+    ParaCall{source: foundation.ExprNode{id: receiver.id}, lazy: false, args: args, span: span}
 }
 
 // The `.para(...)` call `expr` is, or None.
-sema_call_concurrency_para_call: fn(program: SemaProgramTables, tables: ASTTables, check: SemaBodyCheck, expr: ExprNode) -> SemaParaCall? {
-    if !sema_call_concurrency_method_named(program, tables, check, expr, "para") { return None }
-    receiver: ast_over_expr_method_call(tables, check.tables_own, expr).receiver
-    args: ast_view_owned(ast_over_expr_method_call(tables, check.tables_own, expr).args)
-    span: ast_over_expr_method_call(tables, check.tables_own, expr).method_span
-    Val(sema_call_concurrency_para_on(program, tables, check, receiver, args, span))
+call_concurrency_para_call: fn(program: shared3.ProgramTables, tables: foundation.ASTTables, check: shared3.BodyCheck, expr: foundation.ExprNode) -> ParaCall? {
+    if !call_concurrency_method_named(program, tables, check, expr, "para") { return None }
+    receiver: foundation.ast_over_expr_method_call(tables, check.tables_own, expr).receiver
+    args: foundation.ast_view_owned(foundation.ast_over_expr_method_call(tables, check.tables_own, expr).args)
+    span: foundation.ast_over_expr_method_call(tables, check.tables_own, expr).method_span
+    Val(call_concurrency_para_on(program, tables, check, receiver, args, span))
 }
 
 // The fused chain a call on `receiver` reads: `receiver` is `.map`/`.filter`
 // stages over `xs.lazy().para(...)`, or that call itself; None otherwise.
-sema_call_concurrency_para_chain: fn(program: SemaProgramTables, tables: ASTTables, check: SemaBodyCheck, receiver: ExprNode) -> SemaParaChain? {
-    ^stages: [ExprNode]{}
-    ^at: ExprNode{id: receiver.id}
-    loop !sema_call_concurrency_method_named(program, tables, check, at, "para") {
-        if !sema_call_concurrency_method_named(program, tables, check, at, "map") && !sema_call_concurrency_method_named(program, tables, check, at, "filter") { return None }
-        stages.push(ExprNode{id: at.id})
-        inner: ast_over_expr_method_call(tables, check.tables_own, at).receiver
-        at = ExprNode{id: inner.id}
+call_concurrency_para_chain: fn(program: shared3.ProgramTables, tables: foundation.ASTTables, check: shared3.BodyCheck, receiver: foundation.ExprNode) -> ParaChain? {
+    ^stages: [foundation.ExprNode]{}
+    ^at: foundation.ExprNode{id: receiver.id}
+    loop !call_concurrency_method_named(program, tables, check, at, "para") {
+        if !call_concurrency_method_named(program, tables, check, at, "map") && !call_concurrency_method_named(program, tables, check, at, "filter") { return None }
+        stages.push(foundation.ExprNode{id: at.id})
+        inner: foundation.ast_over_expr_method_call(tables, check.tables_own, at).receiver
+        at = foundation.ExprNode{id: inner.id}
     }
-    para: sema_call_concurrency_para_call(program, tables, check, at) ?? return None
+    para: call_concurrency_para_call(program, tables, check, at) ?? return None
     if !para.lazy { return None }
-    Val(SemaParaChain{para: para, stages: stages})
-}
-
-// `.para()` chains, read from their written form before the dispatcher
-// checks a receiver: `.para(...)` is no value of its own, so the call after
-// it decides what runs on the workers. Only built-in sources are claimed; a
-// type with its own `para` method keeps it.
-sema_call_concurrency_try_para: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, args: [CallArg], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    if method == "para" {
-        return sema_call_concurrency_para_alone(^type_delta, tables, receiver, args, method_span, program, environment, ^check)
-    }
-    if !(ast_over_expr_kind(tables, check.tables_own, receiver) == .MethodCall) { return SemaMethodSpecialCheck{handled: false, value: None} }
-    if sema_call_concurrency_method_named(program, tables, check, receiver, "para") {
-        para: sema_call_concurrency_para_call(program, tables, check, receiver) ?? return SemaMethodSpecialCheck{handled: false, value: None}
-        if !para.lazy {
-            return sema_call_concurrency_para_adapter(^type_delta, tables, para, method, args, method_span, expected, program, environment, ^check)
-        }
-    }
-    chain: sema_call_concurrency_para_chain(program, tables, check, receiver) ?? return SemaMethodSpecialCheck{handled: false, value: None}
-    sema_call_concurrency_para_fused(^type_delta, tables, chain, method, args, method_span, expected, program, environment, ^check)
+    Val(ParaChain{para: para, stages: stages})
 }
 
 // Whether a probed `.para()` source is built in yet has no indexed items to
 // split: another collection, a text view, an iterator, a range or a channel
 // handle.
-sema_call_concurrency_para_unsplittable: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if type_is_none(ty) { return false }
-    inner: sema_expr_unwrap_tag(type_table, type_delta, ty)
-    if sema_collection_kind(type_table, type_delta, inner) == .Val(_) { return true }
-    if types_view(type_table, type_delta, inner) == .InlineRange(_, _, _) { return true }
-    if types_view(type_table, type_delta, inner) == TypeView.Named{name: "Range"} { return true }
-    sema_builtin_handle_owner(type_table, type_delta, inner) == .Val(_)
+call_concurrency_para_unsplittable: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    if foundation.type_is_none(ty) { return false }
+    inner: shared3.expr_unwrap_tag(type_table, type_delta, ty)
+    if collections.sema_collection_kind(type_table, type_delta, inner) == .Val(_) { return true }
+    if foundation.types_view(type_table, type_delta, inner) == .InlineRange(_, _, _) { return true }
+    if foundation.types_view(type_table, type_delta, inner) == (foundation.TypeView.Named{name: "Range"}) { return true }
+    shared3.builtin_handle_owner(type_table, type_delta, inner) == .Val(_)
 }
 
 // `.para()` on a source that is no list: refused (E0311) when the source is
 // built in, else left to the source type's own methods.
-sema_call_concurrency_para_refused: fn(type_delta: ^[InternerDelta], tables: ASTTables, para: SemaParaCall, probed: TypeID, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    if !sema_call_concurrency_para_unsplittable(program.registration_graph.interner, type_delta, probed) {
-        return SemaMethodSpecialCheck{handled: false, value: None}
+call_concurrency_para_refused: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, para: ParaCall, probed: foundation.TypeID, args: [foundation.CallArg], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.MethodSpecialCheck {
+    if !call_concurrency_para_unsplittable(program.registration_graph.interner, type_delta, probed) {
+        return shared3.MethodSpecialCheck{handled: false, value: None}
     }
-    sema_handle_infer_args(^type_delta, tables, para.args, program, environment, ^check)
-    sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+    shared3.handle_infer_args(^type_delta, tables, para.args, program, environment, ^check)
+    shared3.handle_infer_args(^type_delta, tables, args, program, environment, ^check)
     called: if para.lazy { "`.lazy().para()`" } else { "`.para()`" }
     type_table: program.registration_graph.interner
-    shown: sema_type_show(type_table, type_delta, probed)
-    range: types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, probed)) == TypeView.Named{name: "Range"}
+    shown: shared3.type_show(type_table, type_delta, probed)
+    range: foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, probed)) == foundation.TypeView.Named{name: "Range"}
     fix: if range { "Build a list from the range first (`ids: [loop i in 0..<n {{ i }}]`), then call `ids.para()`" } else { "Collect the items into a list first, for example `items.to_list().para()`" }
-    check.diagnostics.push(sema_error("E0311", para.span, "{called} can't split `{shown}`", "`.para()` hands each worker a range of indices into its source, so the source must be a list, a fixed-size list or a list view; an iterator, a range, a channel or another collection gives its items one at a time", fix))
-    SemaMethodSpecialCheck{handled: true, value: None}
+    check.diagnostics.push(shared3.error2("E0311", para.span, "{called} can't split `{shown}`", "`.para()` hands each worker a range of indices into its source, so the source must be a list, a fixed-size list or a list view; an iterator, a range, a channel or another collection gives its items one at a time", fix))
+    shared3.MethodSpecialCheck{handled: true, value: None}
 }
 
 // `xs.para(...)` or `xs.lazy().para(...)` read as the whole call: no
 // adapter or chain end follows it.
-sema_call_concurrency_para_alone: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, args: [CallArg], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    para: sema_call_concurrency_para_on(program, tables, check, receiver, [CallArg]{}, span)
-    probed: sema_expr_probe_type(^type_delta, tables, para.source, false, program, environment, ^check)
-    if type_is_none(sema_call_concurrency_list_element(program.registration_graph.interner, type_delta, probed)) {
-        return sema_call_concurrency_para_refused(^type_delta, tables, para, probed, args, program, environment, ^check)
+call_concurrency_para_alone: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, args: [foundation.CallArg], span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.MethodSpecialCheck {
+    para: call_concurrency_para_on(program, tables, check, receiver, [foundation.CallArg]{}, span)
+    probed: shared3.expr_probe_type(^type_delta, tables, para.source, false, program, environment, ^check)
+    if foundation.type_is_none(call_concurrency_list_element(program.registration_graph.interner, type_delta, probed)) {
+        return call_concurrency_para_refused(^type_delta, tables, para, probed, args, program, environment, ^check)
     }
-    sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+    shared3.handle_infer_args(^type_delta, tables, args, program, environment, ^check)
     if para.lazy {
-        check.diagnostics.push(sema_error("E0311", span, "`.lazy().para()` starts a parallel chain and is not a value", "A `.lazy().para()` chain runs its `.map` and `.filter` stages on workers only once `.to_list()` or `.fold(seed, step, merge)` ends it", "End the chain with `.to_list()` or `.fold(seed, step, merge)`"))
+        check.diagnostics.push(shared3.error2("E0311", span, "`.lazy().para()` starts a parallel chain and is not a value", "A `.lazy().para()` chain runs its `.map` and `.filter` stages on workers only once `.to_list()` or `.fold(seed, step, merge)` ends it", "End the chain with `.to_list()` or `.fold(seed, step, merge)`"))
     } else {
-        check.diagnostics.push(sema_error("E0311", span, "`.para()` is an adapter and not a value", "`.para()` only says how the call after it runs: that `.map`, `.filter`, `.partition` or `.fold` spreads over workers", "Follow `.para()` with `.map(f)`, `.filter(p)`, `.partition(p)` or `.fold(seed, step, merge)`"))
+        check.diagnostics.push(shared3.error2("E0311", span, "`.para()` is an adapter and not a value", "`.para()` only says how the call after it runs: that `.map`, `.filter`, `.partition` or `.fold` spreads over workers", "Follow `.para()` with `.map(f)`, `.filter(p)`, `.partition(p)` or `.fold(seed, step, merge)`"))
     }
-    SemaMethodSpecialCheck{handled: true, value: None}
+    shared3.MethodSpecialCheck{handled: true, value: None}
 }
 
 // A `.para()` source, checked as a read receiver.
-sema_call_concurrency_para_source: fn(type_delta: ^[InternerDelta], tables: ASTTables, para: SemaParaCall, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+call_concurrency_para_source: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, para: ParaCall, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
     check.scopes.ownership_call_depth += 1
-    checked: sema_check_expression(^type_delta, tables, para.source, type_none(), program, environment, ^check)
+    checked: shared3.check_expression(^type_delta, tables, para.source, foundation.type_none(), program, environment, ^check)
     check.scopes.ownership_call_depth -= 1
     source: checked ?? return None
-    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, para.source, AccessConvention.Read, para.span) { return None }
+    if !shared3.ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, para.source, foundation.AccessConvention.Read, para.span) { return None }
     Val(source)
 }
 
 // The `limit:` of a `.para(...)` call, checked as an Int and pushed onto
 // `limits`; with `always`, an unwritten limit is pushed as every worker.
 // False when the call's arguments are refused.
-sema_call_concurrency_para_limit: fn(type_delta: ^[InternerDelta], tables: ASTTables, para: SemaParaCall, always: Bool, limits: ^[TExpr], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+call_concurrency_para_limit: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, para: ParaCall, always: Bool, limits: ^[shared3.TExpr], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> Bool {
     if para.args.len() == 0 {
-        if always { limits.push(sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_INT, TExprKind.IntLit{value: SEMA_PARA_EVERY_WORKER, width: None}, para.span)) }
+        if always { limits.push(shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_INT, shared3.TExprKind.IntLit{value: PARA_EVERY_WORKER, width: None}, para.span)) }
         return true
     }
     if para.args.len() > 1 {
-        sema_handle_infer_args(^type_delta, tables, para.args, program, environment, ^check)
-        check.diagnostics.push(sema_error("E0104", para.span, "`.para` received {para.args.len()} arguments; expected at most 1", "`.para(limit: n)` takes only the most workers the call may use", "Pass one `limit: n`, or nothing to use every available worker"))
+        shared3.handle_infer_args(^type_delta, tables, para.args, program, environment, ^check)
+        check.diagnostics.push(shared3.error2("E0104", para.span, "`.para` received {para.args.len()} arguments; expected at most 1", "`.para(limit: n)` takes only the most workers the call may use", "Pass one `limit: n`, or nothing to use every available worker"))
         return false
     }
-    label: sema_call_concurrency_label(program.registration_graph.interner.names, para.args[0]) ?? "limit"
+    label: call_concurrency_label(program.registration_graph.interner.names, para.args[0]) ?? "limit"
     if label != "limit" {
-        sema_handle_infer_args(^type_delta, tables, para.args, program, environment, ^check)
+        shared3.handle_infer_args(^type_delta, tables, para.args, program, environment, ^check)
         label_span: if para.args[0].label == {
             .Val(written) -> written.span
             .None -> para.args[0].span
         }
-        check.diagnostics.push(sema_error("E0764", label_span, "`.para` has no parameter labeled `{label}`", "a label binds an argument to the parameter of that name", "`.para` takes one parameter, `limit`"))
+        check.diagnostics.push(shared3.error2("E0764", label_span, "`.para` has no parameter labeled `{label}`", "a label binds an argument to the parameter of that name", "`.para` takes one parameter, `limit`"))
         return false
     }
-    limit: sema_call_concurrency_check_value(^type_delta, tables, para.args[0], TYPE_ID_INT, program, environment, ^check) ?? return false
+    limit: call_concurrency_check_value(^type_delta, tables, para.args[0], foundation.TYPE_ID_INT, program, environment, ^check) ?? return false
     limits.push(limit)
     true
 }
 
 // The E0104 for a parallel `.fold` given a start and a step but no merge,
 // whose types can't say how two chunks' results combine.
-sema_call_concurrency_missing_merge: fn(type_delta: ^[InternerDelta], tables: ASTTables, called: String, args: [CallArg], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
-    check.diagnostics.push(sema_error("E0104", span, "`.{called}` received a start and a step but no merge", "Each worker folds its own chunk, so a third function, `fn(Acc, Acc) -> Acc`, combines the chunks' results; the step's types don't say how to combine two results", "Pass the function that combines two chunk results as the third argument, for example `xs.{called}(fn() {{ 0 }}, fn(acc, x) {{ acc + x }}, fn(left, right) {{ left + right }})`"))
+call_concurrency_missing_merge: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, called: String, args: [foundation.CallArg], span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) {
+    shared3.handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+    check.diagnostics.push(shared3.error2("E0104", span, "`.{called}` received a start and a step but no merge", "Each worker folds its own chunk, so a third function, `fn(Acc, Acc) -> Acc`, combines the chunks' results; the step's types don't say how to combine two results", "Pass the function that combines two chunk results as the third argument, for example `xs.{called}(fn() {{ 0 }}, fn(acc, x) {{ acc + x }}, fn(left, right) {{ left + right }})`"))
 }
 
 // `xs.para(limit?)` then `.map(f)`, `.filter(p)`, `.partition(p)` or
 // `.fold(seed, step, merge)`: the callbacks run on workers over index ranges
 // of `xs`, and a written limit is the call's last operand.
-sema_call_concurrency_para_adapter: fn(type_delta: ^[InternerDelta], tables: ASTTables, para: SemaParaCall, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    probed: sema_expr_probe_type(^type_delta, tables, para.source, false, program, environment, ^check)
-    if type_is_none(sema_call_concurrency_list_element(program.registration_graph.interner, type_delta, probed)) {
-        return sema_call_concurrency_para_refused(^type_delta, tables, para, probed, args, program, environment, ^check)
+call_concurrency_para_adapter: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, para: ParaCall, method: String, args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.MethodSpecialCheck {
+    probed: shared3.expr_probe_type(^type_delta, tables, para.source, false, program, environment, ^check)
+    if foundation.type_is_none(call_concurrency_list_element(program.registration_graph.interner, type_delta, probed)) {
+        return call_concurrency_para_refused(^type_delta, tables, para, probed, args, program, environment, ^check)
     }
     if method != "map" && method != "filter" && method != "partition" && method != "fold" {
-        sema_handle_infer_args(^type_delta, tables, para.args, program, environment, ^check)
-        sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
-        check.diagnostics.push(sema_error("E0311", span, "`.para()` has no method `{method}`", "`.para()` is no list of its own: it runs the one `.map`, `.filter`, `.partition` or `.fold` written after it on workers", "Call `.{method}` on the list itself, or follow `.para()` with `.map`, `.filter`, `.partition` or `.fold`"))
-        return SemaMethodSpecialCheck{handled: true, value: None}
+        shared3.handle_infer_args(^type_delta, tables, para.args, program, environment, ^check)
+        shared3.handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+        check.diagnostics.push(shared3.error2("E0311", span, "`.para()` has no method `{method}`", "`.para()` is no list of its own: it runs the one `.map`, `.filter`, `.partition` or `.fold` written after it on workers", "Call `.{method}` on the list itself, or follow `.para()` with `.map`, `.filter`, `.partition` or `.fold`"))
+        return shared3.MethodSpecialCheck{handled: true, value: None}
     }
-    receiver_value: sema_call_concurrency_para_source(^type_delta, tables, para, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    ^limits: [TExpr]{}
-    if !sema_call_concurrency_para_limit(^type_delta, tables, para, false, ^limits, program, environment, ^check) {
-        sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
-        return SemaMethodSpecialCheck{handled: true, value: None}
+    receiver_value: call_concurrency_para_source(^type_delta, tables, para, program, environment, ^check) ?? return shared3.MethodSpecialCheck{handled: true, value: None}
+    ^limits: [shared3.TExpr]{}
+    if !call_concurrency_para_limit(^type_delta, tables, para, false, ^limits, program, environment, ^check) {
+        shared3.handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+        return shared3.MethodSpecialCheck{handled: true, value: None}
     }
-    element: sema_call_concurrency_list_element(program.registration_graph.interner, type_delta, receiver_value.ty)
+    element: call_concurrency_list_element(program.registration_graph.interner, type_delta, receiver_value.ty)
     called: "para().{method}"
-    sema_call_concurrency_check_labels(program.registration_graph.interner.names, ".{called}", args, span, ^check.diagnostics)
+    call_concurrency_check_labels(program.registration_graph.interner.names, ".{called}", args, span, ^check.diagnostics)
     if method == "fold" && args.len() == 2 {
-        sema_call_concurrency_missing_merge(^type_delta, tables, called, args, span, program, environment, ^check)
-        return SemaMethodSpecialCheck{handled: true, value: None}
+        call_concurrency_missing_merge(^type_delta, tables, called, args, span, program, environment, ^check)
+        return shared3.MethodSpecialCheck{handled: true, value: None}
     }
     expected_count: if method == "fold" { 3 } else { 1 }
     if args.len() != expected_count {
-        sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
-        check.diagnostics.push(sema_error("E0104", span, "`.{called}` received {args.len()} arguments; expected {expected_count}", "parallel collection adapters have a fixed callback contract", "check the number of callbacks accepted by `.{called}`"))
-        return SemaMethodSpecialCheck{handled: true, value: None}
+        shared3.handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+        check.diagnostics.push(shared3.error2("E0104", span, "`.{called}` received {args.len()} arguments; expected {expected_count}", "parallel collection adapters have a fixed callback contract", "check the number of callbacks accepted by `.{called}`"))
+        return shared3.MethodSpecialCheck{handled: true, value: None}
     }
-    ^typed: [TExpr]{}
+    ^typed: [shared3.TExpr]{}
     if method == "fold" {
-        folded: sema_call_concurrency_para_fold(^type_delta, tables, args, element, called, span, ^typed, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        folded: call_concurrency_para_fold(^type_delta, tables, args, element, called, span, ^typed, program, environment, ^check) ?? return shared3.MethodSpecialCheck{handled: true, value: None}
         typed.extend(limits)
-        sema_call_concurrency_reject_parallel_type(type_delta, "item", element, span, program, environment, ^check)
-        sema_call_concurrency_reject_parallel_type(type_delta, "result", folded.accumulator, span, program, environment, ^check)
-        return sema_call_concurrency_parallel_result(^type_delta, receiver_value, TClosureOp.ParaFold, typed, folded.accumulator, folded.error, span, expected, program, environment, ^check)
+        call_concurrency_reject_parallel_type(type_delta, "item", element, span, program, environment, ^check)
+        call_concurrency_reject_parallel_type(type_delta, "result", folded.accumulator, span, program, environment, ^check)
+        return call_concurrency_parallel_result(^type_delta, receiver_value, foundation.TClosureOp.ParaFold, typed, folded.accumulator, folded.error, span, expected, program, environment, ^check)
     }
     // A mapper's result slot is open; a predicate's stays open too so a
     // fallible predicate checks, and its success must be Bool.
     mapping: method == "map"
-    slot: if mapping { type_none() } else { TYPE_ID_BOOL }
-    callback: sema_call_concurrency_infer_callback(^type_delta, tables, args[0], [TypeID]{element}, called, 0, slot, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    makes_callback: if mapping { true } else { sema_call_concurrency_callback_makes(^type_delta, callback.ty, [TypeID]{element}, TYPE_ID_BOOL, args[0].span, program, environment, ^check) }
-    ^_: sema_call_concurrency_check_parallel_callback(^type_delta, tables, callback, args[0].expr, program, environment, ^check)
-    if !makes_callback { return SemaMethodSpecialCheck{handled: true, value: None} }
+    slot: if mapping { foundation.type_none() } else { foundation.TYPE_ID_BOOL }
+    callback: call_concurrency_infer_callback(^type_delta, tables, args[0], [foundation.TypeID]{element}, called, 0, slot, program, environment, ^check) ?? return shared3.MethodSpecialCheck{handled: true, value: None}
+    makes_callback: if mapping { true } else { call_concurrency_callback_makes(^type_delta, callback.ty, [foundation.TypeID]{element}, foundation.TYPE_ID_BOOL, args[0].span, program, environment, ^check) }
+    ^_: call_concurrency_check_parallel_callback(^type_delta, tables, callback, args[0].expr, program, environment, ^check)
+    if !makes_callback { return shared3.MethodSpecialCheck{handled: true, value: None} }
     // A fallible callback's failure leaves the call, which is the Result of
     // its value (the lowest-index Err when any item fails), as for a
     // fallible `map` (TryMap).
-    failure: sema_call_concurrency_callback_error(program.registration_graph.interner, type_delta, callback.ty)
-    ^result_type: TYPE_ID_UNIT
+    failure: call_concurrency_callback_error(program.registration_graph.interner, type_delta, callback.ty)
+    ^result_type: foundation.TYPE_ID_UNIT
     if mapping {
-        ret: sema_call_signature_return(program.registration_graph.interner, type_delta, callback.ty)
-        mapped: if type_is_none(ret) { TYPE_ID_UNIT } else { sema_call_concurrency_success_type(program.registration_graph.interner, type_delta, ret) }
-        result_type = types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: mapped})
+        ret: shared3.call_signature_return(program.registration_graph.interner, type_delta, callback.ty)
+        mapped: if foundation.type_is_none(ret) { foundation.TYPE_ID_UNIT } else { call_concurrency_success_type(program.registration_graph.interner, type_delta, ret) }
+        result_type = foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: mapped})
     } else if method == "filter" {
-        result_type = types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: element})
+        result_type = foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: element})
     } else {
-        list_elem: types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: element})
-        fields: [TypeIDTupleField]{TypeIDTupleField{name: "false_", ty: list_elem}, TypeIDTupleField{name: "true_", ty: list_elem}}
-        result_type = types_make(program.registration_graph.interner, ^type_delta, TypeView.Tuple{fields: fields})
+        list_elem: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: element})
+        fields: [foundation.TypeIDTupleField]{foundation.TypeIDTupleField{name: "false_", ty: list_elem}, foundation.TypeIDTupleField{name: "true_", ty: list_elem}}
+        result_type = foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Tuple{fields: fields})
     }
     typed.push(callback)
     typed.extend(limits)
-    sema_call_concurrency_reject_parallel_type(type_delta, "item", element, span, program, environment, ^check)
-    sema_call_concurrency_reject_parallel_type(type_delta, "result", result_type, span, program, environment, ^check)
-    operation: if mapping { TClosureOp.ParaMap } else if method == "filter" { TClosureOp.ParaFilter } else { TClosureOp.ParaPartition }
-    sema_call_concurrency_parallel_result(^type_delta, receiver_value, operation, typed, result_type, failure, span, expected, program, environment, ^check)
+    call_concurrency_reject_parallel_type(type_delta, "item", element, span, program, environment, ^check)
+    call_concurrency_reject_parallel_type(type_delta, "result", result_type, span, program, environment, ^check)
+    operation: if mapping { foundation.TClosureOp.ParaMap } else if method == "filter" { foundation.TClosureOp.ParaFilter } else { foundation.TClosureOp.ParaPartition }
+    call_concurrency_parallel_result(^type_delta, receiver_value, operation, typed, result_type, failure, span, expected, program, environment, ^check)
 }
 
 // `.fold(seed, step, merge)` on the parallel plane over `element` items,
@@ -572,37 +507,37 @@ sema_call_concurrency_para_adapter: fn(type_delta: ^[InternerDelta], tables: AST
 // 64-item chunk from a fresh `seed()` and `merge` joins the chunks up a
 // fixed tree, so the seed is a function and the three share one failure
 // domain: every fallible callback's Err is the call's.
-sema_call_concurrency_para_fold: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], element: TypeID, called: String, span: Span, typed: ^[TExpr], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaParaFold? {
-    if sema_call_concurrency_value_seed(tables, check.tables_own, args[0].expr) == .Val(constant) {
-        sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
-        seed_error: sema_call_concurrency_value_seed_diagnostic(tables, args[0].expr, constant, program, environment, check)
+call_concurrency_para_fold: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, args: [foundation.CallArg], element: foundation.TypeID, called: String, span: foundation.Span, typed: ^[shared3.TExpr], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> ParaFold? {
+    if call_concurrency_value_seed(tables, check.tables_own, args[0].expr) == .Val(constant) {
+        shared3.handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+        seed_error: call_concurrency_value_seed_diagnostic(tables, args[0].expr, constant, program, environment, check)
         check.diagnostics.push(seed_error)
         return None
     }
-    seed: sema_call_concurrency_infer_callback(^type_delta, tables, args[0], [TypeID]{}, called, 0, type_none(), program, environment, ^check) ?? return None
-    ^_: sema_call_concurrency_check_parallel_callback(^type_delta, tables, seed, args[0].expr, program, environment, ^check)
-    ^accumulator: TYPE_ID_UNIT
-    seed_ret: sema_call_signature_return(program.registration_graph.interner, type_delta, seed.ty)
-    if !type_is_none(seed_ret) {
-        accumulator = sema_call_concurrency_success_type(program.registration_graph.interner, type_delta, seed_ret)
+    seed: call_concurrency_infer_callback(^type_delta, tables, args[0], [foundation.TypeID]{}, called, 0, foundation.type_none(), program, environment, ^check) ?? return None
+    ^_: call_concurrency_check_parallel_callback(^type_delta, tables, seed, args[0].expr, program, environment, ^check)
+    ^accumulator: foundation.TYPE_ID_UNIT
+    seed_ret: shared3.call_signature_return(program.registration_graph.interner, type_delta, seed.ty)
+    if !foundation.type_is_none(seed_ret) {
+        accumulator = call_concurrency_success_type(program.registration_graph.interner, type_delta, seed_ret)
     }
     // Each slot is checked even after an earlier one fails, and the fold's
     // result still crosses the worker boundary.
-    step_checked: sema_call_concurrency_infer_callback(^type_delta, tables, args[1], [TypeID]{accumulator, element}, called, 1, accumulator, program, environment, ^check)
+    step_checked: call_concurrency_infer_callback(^type_delta, tables, args[1], [foundation.TypeID]{accumulator, element}, called, 1, accumulator, program, environment, ^check)
     ^makes_step: false
     if step_checked == .Val(checked_step) {
-        makes_step = sema_call_concurrency_callback_makes(^type_delta, checked_step.ty, [TypeID]{accumulator, element}, accumulator, args[1].span, program, environment, ^check)
-        ^_: sema_call_concurrency_check_parallel_callback(^type_delta, tables, checked_step, args[1].expr, program, environment, ^check)
+        makes_step = call_concurrency_callback_makes(^type_delta, checked_step.ty, [foundation.TypeID]{accumulator, element}, accumulator, args[1].span, program, environment, ^check)
+        ^_: call_concurrency_check_parallel_callback(^type_delta, tables, checked_step, args[1].expr, program, environment, ^check)
     }
-    merge_checked: sema_call_concurrency_infer_callback(^type_delta, tables, args[2], [TypeID]{accumulator, accumulator}, called, 2, accumulator, program, environment, ^check)
+    merge_checked: call_concurrency_infer_callback(^type_delta, tables, args[2], [foundation.TypeID]{accumulator, accumulator}, called, 2, accumulator, program, environment, ^check)
     ^makes_merge: false
     if merge_checked == .Val(checked_merge) {
-        makes_merge = sema_call_concurrency_callback_makes(^type_delta, checked_merge.ty, [TypeID]{accumulator, accumulator}, accumulator, args[2].span, program, environment, ^check)
-        ^_: sema_call_concurrency_check_parallel_callback(^type_delta, tables, checked_merge, args[2].expr, program, environment, ^check)
+        makes_merge = call_concurrency_callback_makes(^type_delta, checked_merge.ty, [foundation.TypeID]{accumulator, accumulator}, accumulator, args[2].span, program, environment, ^check)
+        ^_: call_concurrency_check_parallel_callback(^type_delta, tables, checked_merge, args[2].expr, program, environment, ^check)
     }
     if !makes_step || !makes_merge {
-        sema_call_concurrency_reject_parallel_type(type_delta, "item", element, span, program, environment, ^check)
-        sema_call_concurrency_reject_parallel_type(type_delta, "result", accumulator, span, program, environment, ^check)
+        call_concurrency_reject_parallel_type(type_delta, "item", element, span, program, environment, ^check)
+        call_concurrency_reject_parallel_type(type_delta, "result", accumulator, span, program, environment, ^check)
         return None
     }
     step: step_checked ?? return None
@@ -611,27 +546,27 @@ sema_call_concurrency_para_fold: fn(type_delta: ^[InternerDelta], tables: ASTTab
     typed.push(seed)
     typed.push(step)
     typed.push(merge)
-    ^fold_error: type_none()
+    ^fold_error: foundation.type_none()
     loop index in 0..<3 {
-        failure: sema_call_concurrency_callback_error(program.registration_graph.interner, type_delta, typed[base + index].ty)
-        if !type_is_none(failure) {
-            if !type_is_none(fold_error) && fold_error != failure {
-                check.diagnostics.push(sema_type_mismatch(^type_delta, fold_error, failure, args[index].span, program))
+        failure: call_concurrency_callback_error(program.registration_graph.interner, type_delta, typed[base + index].ty)
+        if !foundation.type_is_none(failure) {
+            if !foundation.type_is_none(fold_error) && fold_error != failure {
+                check.diagnostics.push(shared3.type_mismatch(^type_delta, fold_error, failure, args[index].span, program))
                 return None
             }
             fold_error = failure
         }
     }
-    Val(SemaParaFold{accumulator: accumulator, error: fold_error})
+    Val(ParaFold{accumulator: accumulator, error: fold_error})
 }
 
 // Check every argument of the chain's stages from source-order index `from`
 // on, so a refused chain still reports its callbacks' own errors.
-sema_call_concurrency_para_discard_stages: fn(type_delta: ^[InternerDelta], tables: ASTTables, chain: SemaParaChain, from: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+call_concurrency_para_discard_stages: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, chain: ParaChain, from: Int, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) {
     count: chain.stages.len()
     loop at in from..<count {
-        stage_args: ast_view_owned(ast_over_expr_method_call(tables, check.tables_own, chain.stages[count - 1 - at]).args)
-        sema_handle_infer_args(^type_delta, tables, stage_args, program, environment, ^check)
+        stage_args: foundation.ast_view_owned(foundation.ast_over_expr_method_call(tables, check.tables_own, chain.stages[count - 1 - at]).args)
+        shared3.handle_infer_args(^type_delta, tables, stage_args, program, environment, ^check)
     }
 }
 
@@ -642,152 +577,152 @@ sema_call_concurrency_para_discard_stages: fn(type_delta: ^[InternerDelta], tabl
 // are the limit (always present), then a kind (0 map, 1 filter) and
 // callback per stage; a fold is a ParaFold whose three callbacks come first.
 // Every fallible stage and fold callback shares one Err.
-sema_call_concurrency_para_fused: fn(type_delta: ^[InternerDelta], tables: ASTTables, chain: SemaParaChain, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    probed: sema_expr_probe_type(^type_delta, tables, chain.para.source, false, program, environment, ^check)
-    if type_is_none(sema_call_concurrency_list_element(program.registration_graph.interner, type_delta, probed)) {
-        if sema_call_concurrency_para_unsplittable(program.registration_graph.interner, type_delta, probed) {
-            sema_call_concurrency_para_discard_stages(^type_delta, tables, chain, 0, program, environment, ^check)
+call_concurrency_para_fused: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, chain: ParaChain, method: String, args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.MethodSpecialCheck {
+    probed: shared3.expr_probe_type(^type_delta, tables, chain.para.source, false, program, environment, ^check)
+    if foundation.type_is_none(call_concurrency_list_element(program.registration_graph.interner, type_delta, probed)) {
+        if call_concurrency_para_unsplittable(program.registration_graph.interner, type_delta, probed) {
+            call_concurrency_para_discard_stages(^type_delta, tables, chain, 0, program, environment, ^check)
         }
-        return sema_call_concurrency_para_refused(^type_delta, tables, chain.para, probed, args, program, environment, ^check)
+        return call_concurrency_para_refused(^type_delta, tables, chain.para, probed, args, program, environment, ^check)
     }
     if method != "to_list" && method != "fold" {
-        sema_handle_infer_args(^type_delta, tables, chain.para.args, program, environment, ^check)
-        sema_call_concurrency_para_discard_stages(^type_delta, tables, chain, 0, program, environment, ^check)
-        sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+        shared3.handle_infer_args(^type_delta, tables, chain.para.args, program, environment, ^check)
+        call_concurrency_para_discard_stages(^type_delta, tables, chain, 0, program, environment, ^check)
+        shared3.handle_infer_args(^type_delta, tables, args, program, environment, ^check)
         ^has_filter: false
         loop stage_node in chain.stages {
-            if sema_call_concurrency_method_named(program, tables, check, stage_node, "filter") {
+            if call_concurrency_method_named(program, tables, check, stage_node, "filter") {
                 has_filter = true
                 break
             }
         }
         indexed_method: method == "positions" || method == "zip" || method == "reverse" || method == "indexed" || method == "enumerate"
         if has_filter && indexed_method {
-            check.diagnostics.push(sema_error("E0311", span, "`.{method}` needs exact item positions, which `.filter` drops from a `.lazy().para()` chain", "Filtering changes how many items survive in each chunk, so exact positions are unknown until the filtered items are collected", "Collect the filtered chain with `.to_list()` before calling `.{method}`, or call `.{method}` before `.filter`"))
-            return SemaMethodSpecialCheck{handled: true, value: None}
+            check.diagnostics.push(shared3.error2("E0311", span, "`.{method}` needs exact item positions, which `.filter` drops from a `.lazy().para()` chain", "Filtering changes how many items survive in each chunk, so exact positions are unknown until the filtered items are collected", "Collect the filtered chain with `.to_list()` before calling `.{method}`, or call `.{method}` before `.filter`"))
+            return shared3.MethodSpecialCheck{handled: true, value: None}
         }
         what: if method == "map" || method == "filter" { "this `.lazy().para()` chain has no end" } else { "a `.lazy().para()` chain has no method `{method}`" }
-        check.diagnostics.push(sema_error("E0311", span, what, "A `.lazy().para()` chain runs its `.map` and `.filter` stages fused on workers, and only `.to_list()` or `.fold(seed, step, merge)` ends it", "End the chain with `.to_list()` or `.fold(seed, step, merge)`, then use the list or value it makes"))
-        return SemaMethodSpecialCheck{handled: true, value: None}
+        check.diagnostics.push(shared3.error2("E0311", span, what, "A `.lazy().para()` chain runs its `.map` and `.filter` stages fused on workers, and only `.to_list()` or `.fold(seed, step, merge)` ends it", "End the chain with `.to_list()` or `.fold(seed, step, merge)`, then use the list or value it makes"))
+        return shared3.MethodSpecialCheck{handled: true, value: None}
     }
-    receiver_value: sema_call_concurrency_para_source(^type_delta, tables, chain.para, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    ^limits: [TExpr]{}
-    if !sema_call_concurrency_para_limit(^type_delta, tables, chain.para, true, ^limits, program, environment, ^check) {
-        sema_call_concurrency_para_discard_stages(^type_delta, tables, chain, 0, program, environment, ^check)
-        sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
-        return SemaMethodSpecialCheck{handled: true, value: None}
+    receiver_value: call_concurrency_para_source(^type_delta, tables, chain.para, program, environment, ^check) ?? return shared3.MethodSpecialCheck{handled: true, value: None}
+    ^limits: [shared3.TExpr]{}
+    if !call_concurrency_para_limit(^type_delta, tables, chain.para, true, ^limits, program, environment, ^check) {
+        call_concurrency_para_discard_stages(^type_delta, tables, chain, 0, program, environment, ^check)
+        shared3.handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+        return shared3.MethodSpecialCheck{handled: true, value: None}
     }
-    element: sema_call_concurrency_list_element(program.registration_graph.interner, type_delta, receiver_value.ty)
-    sema_call_concurrency_reject_parallel_type(type_delta, "item", element, span, program, environment, ^check)
+    element: call_concurrency_list_element(program.registration_graph.interner, type_delta, receiver_value.ty)
+    call_concurrency_reject_parallel_type(type_delta, "item", element, span, program, environment, ^check)
     ^current: element
-    ^stage_error: type_none()
-    ^stages: [TExpr]{}
+    ^stage_error: foundation.type_none()
+    ^stages: [shared3.TExpr]{}
     count: chain.stages.len()
     loop at in 0..<count {
-        node: ExprNode{id: chain.stages[count - 1 - at].id}
-        stage_method: sema_name_text(program, check.context, ast_over_expr_method_call(tables, check.tables_own, node).method)
-        stage_args: ast_view_owned(ast_over_expr_method_call(tables, check.tables_own, node).args)
-        stage_span: ast_over_expr_method_call(tables, check.tables_own, node).method_span
+        node: foundation.ExprNode{id: chain.stages[count - 1 - at].id}
+        stage_method: shared3.name_text2(program, check.context, foundation.ast_over_expr_method_call(tables, check.tables_own, node).method)
+        stage_args: foundation.ast_view_owned(foundation.ast_over_expr_method_call(tables, check.tables_own, node).args)
+        stage_span: foundation.ast_over_expr_method_call(tables, check.tables_own, node).method_span
         filtering: stage_method == "filter"
         called: "lazy().para().{stage_method}"
-        sema_call_concurrency_check_labels(program.registration_graph.interner.names, ".{called}", stage_args, stage_span, ^check.diagnostics)
+        call_concurrency_check_labels(program.registration_graph.interner.names, ".{called}", stage_args, stage_span, ^check.diagnostics)
         if stage_args.len() != 1 {
-            sema_handle_infer_args(^type_delta, tables, stage_args, program, environment, ^check)
-            check.diagnostics.push(sema_error("E0104", stage_span, "`.{called}` received {stage_args.len()} arguments; expected 1", "each stage of a `.lazy().para()` chain takes one callback", "Pass one function to `.{stage_method}`"))
-            sema_call_concurrency_para_discard_stages(^type_delta, tables, chain, at + 1, program, environment, ^check)
-            sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
-            return SemaMethodSpecialCheck{handled: true, value: None}
+            shared3.handle_infer_args(^type_delta, tables, stage_args, program, environment, ^check)
+            check.diagnostics.push(shared3.error2("E0104", stage_span, "`.{called}` received {stage_args.len()} arguments; expected 1", "each stage of a `.lazy().para()` chain takes one callback", "Pass one function to `.{stage_method}`"))
+            call_concurrency_para_discard_stages(^type_delta, tables, chain, at + 1, program, environment, ^check)
+            shared3.handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+            return shared3.MethodSpecialCheck{handled: true, value: None}
         }
-        slot: if filtering { TYPE_ID_BOOL } else { type_none() }
-        callback: sema_call_concurrency_infer_callback(^type_delta, tables, stage_args[0], [TypeID]{current}, called, 0, slot, program, environment, ^check) ?? {
-            sema_call_concurrency_para_discard_stages(^type_delta, tables, chain, at + 1, program, environment, ^check)
-            sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
-            return SemaMethodSpecialCheck{handled: true, value: None}
+        slot: if filtering { foundation.TYPE_ID_BOOL } else { foundation.type_none() }
+        callback: call_concurrency_infer_callback(^type_delta, tables, stage_args[0], [foundation.TypeID]{current}, called, 0, slot, program, environment, ^check) ?? {
+            call_concurrency_para_discard_stages(^type_delta, tables, chain, at + 1, program, environment, ^check)
+            shared3.handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+            return shared3.MethodSpecialCheck{handled: true, value: None}
         }
-        makes_callback: if filtering { sema_call_concurrency_callback_makes(^type_delta, callback.ty, [TypeID]{current}, TYPE_ID_BOOL, stage_args[0].span, program, environment, ^check) } else { true }
-        ^_: sema_call_concurrency_check_parallel_callback(^type_delta, tables, callback, stage_args[0].expr, program, environment, ^check)
+        makes_callback: if filtering { call_concurrency_callback_makes(^type_delta, callback.ty, [foundation.TypeID]{current}, foundation.TYPE_ID_BOOL, stage_args[0].span, program, environment, ^check) } else { true }
+        ^_: call_concurrency_check_parallel_callback(^type_delta, tables, callback, stage_args[0].expr, program, environment, ^check)
         if !makes_callback {
-            sema_call_concurrency_para_discard_stages(^type_delta, tables, chain, at + 1, program, environment, ^check)
-            sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
-            return SemaMethodSpecialCheck{handled: true, value: None}
+            call_concurrency_para_discard_stages(^type_delta, tables, chain, at + 1, program, environment, ^check)
+            shared3.handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+            return shared3.MethodSpecialCheck{handled: true, value: None}
         }
-        failure: sema_call_concurrency_callback_error(program.registration_graph.interner, type_delta, callback.ty)
-        if !type_is_none(failure) {
-            if !type_is_none(stage_error) && stage_error != failure {
-                check.diagnostics.push(sema_type_mismatch(^type_delta, stage_error, failure, stage_args[0].span, program))
-                sema_call_concurrency_para_discard_stages(^type_delta, tables, chain, at + 1, program, environment, ^check)
-                sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
-                return SemaMethodSpecialCheck{handled: true, value: None}
+        failure: call_concurrency_callback_error(program.registration_graph.interner, type_delta, callback.ty)
+        if !foundation.type_is_none(failure) {
+            if !foundation.type_is_none(stage_error) && stage_error != failure {
+                check.diagnostics.push(shared3.type_mismatch(^type_delta, stage_error, failure, stage_args[0].span, program))
+                call_concurrency_para_discard_stages(^type_delta, tables, chain, at + 1, program, environment, ^check)
+                shared3.handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+                return shared3.MethodSpecialCheck{handled: true, value: None}
             }
             stage_error = failure
         }
         if !filtering {
-            ret: sema_call_signature_return(program.registration_graph.interner, type_delta, callback.ty)
-            current = if type_is_none(ret) { TYPE_ID_UNIT } else { sema_call_concurrency_success_type(program.registration_graph.interner, type_delta, ret) }
-            sema_call_concurrency_reject_parallel_type(type_delta, "item", current, stage_span, program, environment, ^check)
+            ret: shared3.call_signature_return(program.registration_graph.interner, type_delta, callback.ty)
+            current = if foundation.type_is_none(ret) { foundation.TYPE_ID_UNIT } else { call_concurrency_success_type(program.registration_graph.interner, type_delta, ret) }
+            call_concurrency_reject_parallel_type(type_delta, "item", current, stage_span, program, environment, ^check)
         }
         kind: if filtering { 1 } else { 0 }
-        stages.push(sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_INT, TExprKind.IntLit{value: kind, width: None}, stage_span))
+        stages.push(shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_INT, shared3.TExprKind.IntLit{value: kind, width: None}, stage_span))
         stages.push(callback)
     }
-    ^typed: [TExpr]{}
+    ^typed: [shared3.TExpr]{}
     if method == "to_list" {
         if args.len() != 0 {
-            sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
-            check.diagnostics.push(sema_call_arity_diagnostic("to_list", 0, args.len(), false, span))
-            return SemaMethodSpecialCheck{handled: true, value: None}
+            shared3.handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+            check.diagnostics.push(shared3.call_arity_diagnostic("to_list", 0, args.len(), false, span))
+            return shared3.MethodSpecialCheck{handled: true, value: None}
         }
-        result_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: current})
-        sema_call_concurrency_reject_parallel_type(type_delta, "result", result_type, span, program, environment, ^check)
+        result_type: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: current})
+        call_concurrency_reject_parallel_type(type_delta, "result", result_type, span, program, environment, ^check)
         typed.extend(limits)
         typed.extend(stages)
-        return sema_call_concurrency_parallel_result(^type_delta, receiver_value, TClosureOp.ParaMap, typed, result_type, stage_error, span, expected, program, environment, ^check)
+        return call_concurrency_parallel_result(^type_delta, receiver_value, foundation.TClosureOp.ParaMap, typed, result_type, stage_error, span, expected, program, environment, ^check)
     }
     called: "lazy().para().fold"
-    sema_call_concurrency_check_labels(program.registration_graph.interner.names, ".{called}", args, span, ^check.diagnostics)
+    call_concurrency_check_labels(program.registration_graph.interner.names, ".{called}", args, span, ^check.diagnostics)
     if args.len() == 2 {
-        sema_call_concurrency_missing_merge(^type_delta, tables, called, args, span, program, environment, ^check)
-        return SemaMethodSpecialCheck{handled: true, value: None}
+        call_concurrency_missing_merge(^type_delta, tables, called, args, span, program, environment, ^check)
+        return shared3.MethodSpecialCheck{handled: true, value: None}
     }
     if args.len() != 3 {
-        sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
-        check.diagnostics.push(sema_error("E0104", span, "`.{called}` received {args.len()} arguments; expected 3", "a parallel fold takes a start function, a step and a merge", "Pass `.fold(seed, step, merge)`"))
-        return SemaMethodSpecialCheck{handled: true, value: None}
+        shared3.handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+        check.diagnostics.push(shared3.error2("E0104", span, "`.{called}` received {args.len()} arguments; expected 3", "a parallel fold takes a start function, a step and a merge", "Pass `.fold(seed, step, merge)`"))
+        return shared3.MethodSpecialCheck{handled: true, value: None}
     }
-    folded: sema_call_concurrency_para_fold(^type_delta, tables, args, current, called, span, ^typed, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    folded: call_concurrency_para_fold(^type_delta, tables, args, current, called, span, ^typed, program, environment, ^check) ?? return shared3.MethodSpecialCheck{handled: true, value: None}
     ^failure: stage_error
-    if !type_is_none(folded.error) {
-        if !type_is_none(failure) && failure != folded.error {
-            check.diagnostics.push(sema_type_mismatch(^type_delta, failure, folded.error, span, program))
-            return SemaMethodSpecialCheck{handled: true, value: None}
+    if !foundation.type_is_none(folded.error) {
+        if !foundation.type_is_none(failure) && failure != folded.error {
+            check.diagnostics.push(shared3.type_mismatch(^type_delta, failure, folded.error, span, program))
+            return shared3.MethodSpecialCheck{handled: true, value: None}
         }
         failure = folded.error
     }
     typed.extend(limits)
     typed.extend(stages)
-    sema_call_concurrency_reject_parallel_type(type_delta, "result", folded.accumulator, span, program, environment, ^check)
-    sema_call_concurrency_parallel_result(^type_delta, receiver_value, TClosureOp.ParaFold, typed, folded.accumulator, failure, span, expected, program, environment, ^check)
+    call_concurrency_reject_parallel_type(type_delta, "result", folded.accumulator, span, program, environment, ^check)
+    call_concurrency_parallel_result(^type_delta, receiver_value, foundation.TClosureOp.ParaFold, typed, folded.accumulator, failure, span, expected, program, environment, ^check)
 }
 
 // A `.para().fold` start written as a plain value: Val(true) for a constant (a
 // literal, a negated number or text without holes), Val(false) for another
 // literal value (a list, map, struct, tuple or text with holes), None for
 // any other expression, which checks as the start function it must be.
-sema_call_concurrency_value_seed: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool? {
-    if ast_over_expr_kind(tables, own, expr) == {
+call_concurrency_value_seed: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> Bool? {
+    if foundation.ast_over_expr_kind(tables, own, expr) == {
         .Int | .Float | .Bool | .Char -> Val(true)
         .Str -> {
             ^constant: true
-            loop part in ast_over_expr_str(tables, own, expr).parts {
+            loop part in foundation.ast_over_expr_str(tables, own, expr).parts {
                 if part == .Interp(_, _) { constant = false }
             }
             Val(constant)
         }
-        .Paren -> sema_call_concurrency_value_seed(tables, own, ast_over_expr_paren(tables, own, expr).value)
+        .Paren -> call_concurrency_value_seed(tables, own, foundation.ast_over_expr_paren(tables, own, expr).value)
         .Unary -> {
-            unary_view: ast_over_expr_unary(tables, own, expr)
-            if unary_view.op != UnOp.Neg { return None }
-            operand: ast_over_expr_kind(tables, own, unary_view.operand)
+            unary_view: foundation.ast_over_expr_unary(tables, own, expr)
+            if unary_view.op != foundation.UnOp.Neg { return None }
+            operand: foundation.ast_over_expr_kind(tables, own, unary_view.operand)
             if operand == .Int || operand == .Float { Val(true) } else { None }
         }
         .ListLit | .MapLit | .StructLit | .TupleLit | .TypedLit | .EnumLit | .UnitLit -> Val(false)
@@ -800,84 +735,73 @@ sema_call_concurrency_value_seed: fn(tables: ASTTables, own: ASTTables, expr: Ex
 // wraps the written value; for a constant the wrap means what was written
 // and applies as is, for another value each chunk now builds its own, so the
 // wrap is offered for review.
-sema_call_concurrency_value_seed_diagnostic: fn(tables: ASTTables, seed: ExprNode, constant: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Diagnostic {
-    seed_span: ast_over_expr_source_span(tables, check.tables_own, seed)
-    written: if sema_scope_caller_index(environment, program.registration_graph) == .Val(caller) { sema_stmt_source_text(program.registration_graph.modules[caller].source.bytes(), seed_span) } else { None }
+call_concurrency_value_seed_diagnostic: fn(tables: foundation.ASTTables, seed: foundation.ExprNode, constant: Bool, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> foundation.Diagnostic {
+    seed_span: overlay.ast_over_expr_source_span(tables, check.tables_own, seed)
+    written: if shared3.scope_caller_index(environment, program.registration_graph) == .Val(caller) { shared3.stmt_source_text(program.registration_graph.modules[caller].source.bytes(), seed_span) } else { None }
     shown: written ?? "the start"
-    error: sema_error("E0452", seed_span, "`.para().fold` needs a function that makes each chunk's start, not the value `{shown}`", "Each worker folds its own chunk from a fresh start, so the start is a function `fn() -> Acc` that runs once per chunk", "Wrap the start in a function: `fn() {{ {shown} }}`")
+    error: shared3.error2("E0452", seed_span, "`.para().fold` needs a function that makes each chunk's start, not the value `{shown}`", "Each worker folds its own chunk from a fresh start, so the start is a function `fn() -> Acc` that runs once per chunk", "Wrap the start in a function: `fn() {{ {shown} }}`")
     text: written ?? return error
-    edit: TextEdit{span: seed_span, new_text: "fn() {{ {text} }}"}
+    edit: foundation.TextEdit{span: seed_span, new_text: "fn() {{ {text} }}"}
     if constant {
-        return diagnostic_with_edit_grade(error, edit, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
+        return diagnostic.with_edit_grade(error, edit, foundation.FixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
     }
-    diagnostic_with_edit_grade(error, edit, DiagnosticFixApplicability.Suggested, DiagnosticFixSafety.NeedsReview)
+    diagnostic.with_edit_grade(error, edit, foundation.FixApplicability.Suggested, DiagnosticFixSafety.NeedsReview)
 }
 
 // Whether a callback of type `ty`, checked against an open result slot,
 // makes `want` (its success, for a fallible callback); a mismatch against
 // `fn(params) -> want` is reported at `span`.
-sema_call_concurrency_callback_makes: fn(type_delta: ^[InternerDelta], ty: TypeID, params: [TypeID], want: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
-    ret: sema_call_signature_return(program.registration_graph.interner, type_delta, ty)
-    if type_is_none(ret) { return true }
-    if sema_call_concurrency_success_type(program.registration_graph.interner, type_delta, ret) == want { return true }
-    required: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: params.copy(), ret: want, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
-    check.diagnostics.push(sema_type_mismatch(^type_delta, required, ty, span, program))
+call_concurrency_callback_makes: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, params: [foundation.TypeID], want: foundation.TypeID, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> Bool {
+    ret: shared3.call_signature_return(program.registration_graph.interner, type_delta, ty)
+    if foundation.type_is_none(ret) { return true }
+    if call_concurrency_success_type(program.registration_graph.interner, type_delta, ret) == want { return true }
+    required: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Fn{params: params.copy(), ret: want, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    check.diagnostics.push(shared3.type_mismatch(^type_delta, required, ty, span, program))
     false
 }
 
 // The Err a callback's call can leave with; None for a total callback (no
 // Result, or a `T Never!` carrier).
-sema_call_concurrency_callback_error: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
-    ret: sema_call_signature_return(type_table, type_delta, ty)
-    if type_is_none(ret) { return type_none() }
-    if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, ret)) == .Result(_, error) {
-        if error != (TYPE_ID_NEVER) { return error.copy() }
+call_concurrency_callback_error: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
+    ret: shared3.call_signature_return(type_table, type_delta, ty)
+    if foundation.type_is_none(ret) { return foundation.type_none() }
+    if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, ret)) == .Result(_, error) {
+        if error != (foundation.TYPE_ID_NEVER) { return error.copy() }
     }
-    type_none()
+    foundation.type_none()
 }
 
 // The parallel call over `typed`: `result_type`, or the Result of it when a
 // callback can fail, whose Try the dispatcher's auto-propagation inserts.
-sema_call_concurrency_parallel_result: fn(type_delta: ^[InternerDelta], receiver_value: TExpr, operation: TClosureOp, typed: [TExpr], result_type: TypeID, error: TypeID, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    failure: TypeID{id: error.id}
-    if type_is_none(failure) {
-        built: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.ClosureMethod{receiver: receiver_value.copy(), operation: operation, args: typed.copy()}, span)
-        return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, built, expected, environment, program, ^check.diagnostics)}
+call_concurrency_parallel_result: fn(type_delta: ^[foundation.InternerDelta], receiver_value: shared3.TExpr, operation: foundation.TClosureOp, typed: [shared3.TExpr], result_type: foundation.TypeID, error: foundation.TypeID, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.MethodSpecialCheck {
+    failure: foundation.TypeID{id: error.id}
+    if foundation.type_is_none(failure) {
+        built: shared3.tree_node(program.registration_graph.interner, type_delta, result_type, shared3.TExprKind.ClosureMethod{receiver: receiver_value.copy(), operation: operation, args: typed.copy()}, span)
+        return shared3.MethodSpecialCheck{handled: true, value: shared3.expr_expected(^type_delta, built, expected, environment, program, ^check.diagnostics)}
     }
-    built: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: result_type, err: failure}), TExprKind.ClosureMethod{receiver: receiver_value.copy(), operation: operation, args: typed.copy()}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expression_call_expected(^type_delta, built, expected, program, environment, ^check)}
+    built: shared3.tree_node(program.registration_graph.interner, type_delta, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Result{ok: result_type, err: failure}), shared3.TExprKind.ClosureMethod{receiver: receiver_value.copy(), operation: operation, args: typed.copy()}, span)
+    shared3.MethodSpecialCheck{handled: true, value: shared3.expression_call_expected(^type_delta, built, expected, program, environment, ^check)}
 }
 
-sema_call_try_builtin_concurrency: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    if (method == "send" || method == "try_send") && sema_type_is_builtin_handle(program.registration_graph.interner, type_delta, receiver_value.ty, sema_registration_core_builtin_sender_name()) {
-        return sema_call_concurrency_check_sender(^type_delta, tables, receiver_value, args, program, environment, ^check)
-    }
-    // `.para()` chains are read before the receiver is checked
-    // (sema_call_concurrency_try_para).
-    SemaMethodSpecialCheck{handled: false, value: None}
-}
-
-// ---- builtin channels (constructor) ------------------------------------
-
-sema_channel_capacity_literal: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> Int? {
-    if ast_over_expr_kind(tables, own, expr) == {
+channel_capacity_literal: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> Int? {
+    if foundation.ast_over_expr_kind(tables, own, expr) == {
         .Int -> {
-            int_view: ast_over_expr_int(tables, own, expr)
+            int_view: foundation.ast_over_expr_int(tables, own, expr)
             value: int_view.value
             raw: int_view.raw
-            Val(sema_expr_exact_integer_literal(value, (if raw != name_empty() { Val(ast_over_name_text(ast_names, own, raw)) } else { None })))
+            Val(shared3.expr_exact_integer_literal(value, (if raw != names.name_empty() { Val(foundation.ast_over_name_text(ast_names, own, raw)) } else { None })))
         }
         .Paren -> {
-            paren_view: ast_over_expr_paren(tables, own, expr)
+            paren_view: foundation.ast_over_expr_paren(tables, own, expr)
             inner: paren_view.value
-            sema_channel_capacity_literal(ast_names, tables, own, inner)
+            channel_capacity_literal(ast_names, tables, own, inner)
         }
         .Unary -> {
-            unary_view: ast_over_expr_unary(tables, own, expr)
+            unary_view: foundation.ast_over_expr_unary(tables, own, expr)
             op: unary_view.op
             inner: unary_view.operand
-            if op == UnOp.Neg {
-                value: sema_channel_capacity_literal(ast_names, tables, own, inner) ?? return None
+            if op == foundation.UnOp.Neg {
+                value: channel_capacity_literal(ast_names, tables, own, inner) ?? return None
                 return Val(-value)
             }
             None
@@ -886,39 +810,70 @@ sema_channel_capacity_literal: fn(ast_names: NameTable, tables: ASTTables, own: 
     }
 }
 
+shared3: module {
+// `.para()` chains, read from their written form before the dispatcher
+// checks a receiver: `.para(...)` is no value of its own, so the call after
+// it decides what runs on the workers. Only built-in sources are claimed; a
+// type with its own `para` method keeps it.
+call_concurrency_try_para: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, method: String, method_span: foundation.Span, args: [foundation.CallArg], expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> MethodSpecialCheck {
+    if method == "para" {
+        return call_concurrency_para_alone(^type_delta, tables, receiver, args, method_span, program, environment, ^check)
+    }
+    if !(foundation.ast_over_expr_kind(tables, check.tables_own, receiver) == .MethodCall) { return MethodSpecialCheck{handled: false, value: None} }
+    if call_concurrency_method_named(program, tables, check, receiver, "para") {
+        para: call_concurrency_para_call(program, tables, check, receiver) ?? return MethodSpecialCheck{handled: false, value: None}
+        if !para.lazy {
+            return call_concurrency_para_adapter(^type_delta, tables, para, method, args, method_span, expected, program, environment, ^check)
+        }
+    }
+    chain: call_concurrency_para_chain(program, tables, check, receiver) ?? return MethodSpecialCheck{handled: false, value: None}
+    call_concurrency_para_fused(^type_delta, tables, chain, method, args, method_span, expected, program, environment, ^check)
+}
+
+call_try_builtin_concurrency: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, receiver_value: TExpr, method: String, args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> MethodSpecialCheck {
+    if (method == "send" || method == "try_send") && type_is_builtin_handle(program.registration_graph.interner, type_delta, receiver_value.ty, registration_core_builtin_sender_name()) {
+        return call_concurrency_check_sender(^type_delta, tables, receiver_value, args, program, environment, ^check)
+    }
+    // `.para()` chains are read before the receiver is checked
+    // (sema_call_concurrency_try_para).
+    MethodSpecialCheck{handled: false, value: None}
+}
+
+// ---- builtin channels (constructor) ------------------------------------
+
 // `channel<T>()` and `channel<T>(capacity)`: a sender and receiver pair over
 // core.tasks' unbounded or bounded channel. A literal capacity below 1 is
 // E0395.
-sema_call_check_channel: fn(type_delta: ^[InternerDelta], tables: ASTTables, call: Call, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+call_check_channel: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, call: foundation.Call, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> SpecialCheck {
     if call.args.len() > 1 {
-        sema_handle_infer_args(^type_delta, tables, call.args, program, environment, ^check)
-        check.diagnostics.push(sema_call_arity_diagnostic("channel", 1, call.args.len(), false, call.name_span))
-        return SemaDirectSpecialCheck{handled: true, value: None}
+        handle_infer_args(^type_delta, tables, call.args, program, environment, ^check)
+        check.diagnostics.push(call_arity_diagnostic("channel", 1, call.args.len(), false, call.name_span))
+        return SpecialCheck{handled: true, value: None}
     }
     if call.type_args.len() != 1 {
-        sema_handle_infer_args(^type_delta, tables, call.args, program, environment, ^check)
-        check.diagnostics.push(sema_error("E0904", call.name_span, "`channel` needs a type argument to infer the element type", "the element type `T` cannot be guessed from an empty channel", "call it with an explicit type argument: `channel<T>()`"))
-        return SemaDirectSpecialCheck{handled: true, value: None}
+        handle_infer_args(^type_delta, tables, call.args, program, environment, ^check)
+        check.diagnostics.push(error2("E0904", call.name_span, "`channel` needs a type argument to infer the element type", "the element type `T` cannot be guessed from an empty channel", "call it with an explicit type argument: `channel<T>()`"))
+        return SpecialCheck{handled: true, value: None}
     }
-    ^params: [SemaCallParam]{}
+    ^params: [CallParam]{}
     if call.args.len() == 1 {
-        params.push(SemaCallParam{label: "capacity", name: "capacity", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Read, ty: TYPE_ID_INT, variadic: false})
+        params.push(CallParam{label: "capacity", name: "capacity", zone: foundation.ParamZone.Either, default: None, default_ref: None, convention: foundation.AccessConvention.Read, ty: foundation.TYPE_ID_INT, variadic: false})
     }
-    values: sema_handle_checked_args(^type_delta, tables, "channel", params, call.args, None, None, AccessConvention.Read, 0, call.name_span, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    values: handle_checked_args(^type_delta, tables, "channel", params, call.args, None, None, foundation.AccessConvention.Read, 0, call.name_span, program, environment, ^check) ?? return SpecialCheck{handled: true, value: None}
     if call.args.len() == 1 {
-        if sema_channel_capacity_literal(program.registration_graph.interner.names, tables, check.tables_own, call.args[0].expr) == .Val(capacity) {
+        if channel_capacity_literal(program.registration_graph.interner.names, tables, check.tables_own, call.args[0].expr) == .Val(capacity) {
             if capacity < 1 {
-                check.diagnostics.push(sema_error("E0395", ast_over_expr_span(tables, check.tables_own, call.args[0].expr), "A channel capacity must be at least 1, not `{capacity}`.", "A bounded channel holds at least one value; Jet has no zero-capacity rendezvous channel, and a capacity below 1 is never clamped. A runtime capacity below 1 stops the program (Jet.Panic).", "Write `channel<T>(capacity: 1)` or larger, or `channel<T>()` for an unbounded channel."))
-                return SemaDirectSpecialCheck{handled: true, value: None}
+                check.diagnostics.push(error2("E0395", overlay.ast_over_expr_span(tables, check.tables_own, call.args[0].expr), "A channel capacity must be at least 1, not `{capacity}`.", "A bounded channel holds at least one value; Jet has no zero-capacity rendezvous channel, and a capacity below 1 is never clamped. A runtime capacity below 1 stops the program (Jet.Panic).", "Write `channel<T>(capacity: 1)` or larger, or `channel<T>()` for an unbounded channel."))
+                return SpecialCheck{handled: true, value: None}
             }
         }
     }
-    type_args_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, call.type_args[0])
-    element: sema_call_resolved_type(^type_delta, type_args_id, environment, program)
-    apply_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: "Sender", args: [TypeID]{element}})
-    apply_id2: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: "Receiver", args: [TypeID]{element}})
-    result_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Tuple{
-        fields: [TypeIDTupleField]{
+    type_args_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, call.type_args[0])
+    element: call_resolved_type(^type_delta, type_args_id, environment, program)
+    apply_id: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Apply{name: "Sender", args: [foundation.TypeID]{element}})
+    apply_id2: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Apply{name: "Receiver", args: [foundation.TypeID]{element}})
+    result_type: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Tuple{
+        fields: [foundation.TypeIDTupleField]{
             {name: "sender", ty: apply_id},
             {name: "receiver", ty: apply_id2},
         },
@@ -926,9 +881,10 @@ sema_call_check_channel: fn(type_delta: ^[InternerDelta], tables: ASTTables, cal
     // The Core function that fills the constructor's role makes the pair
     // (Core/Tasks/Tasks.jet).
     role: if call.args.len() == 0 { "InlineChannelNew" } else { "InlineChannelBounded" }
-    target: sema_call_core_role_target(^type_delta, role, [TypeID]{element}, call.name_span, environment, program, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    declared: sema_call_params_from_type(program.registration_graph.interner, type_delta, target.signature) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    callee: sema_call_callee_decl(program, target.symbol.id, call.name_span, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    made: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.Call{callee: callee, type_args: [TypeID]{element}, args: sema_call_core_source_arguments(^type_delta, values, declared, program, environment, check)}, call.name_span)
-    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(^type_delta, made, expected, environment, program, ^check.diagnostics)}
+    target: call_core_role_target(^type_delta, role, [foundation.TypeID]{element}, call.name_span, environment, program, ^check.diagnostics) ?? return SpecialCheck{handled: true, value: None}
+    declared: call_params_from_type(program.registration_graph.interner, type_delta, target.signature) ?? return SpecialCheck{handled: true, value: None}
+    callee: call_callee_decl(program, target.symbol.id, call.name_span, ^check.diagnostics) ?? return SpecialCheck{handled: true, value: None}
+    made: tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.Call{callee: callee, type_args: [foundation.TypeID]{element}, args: call_core_source_arguments(^type_delta, values, declared, program, environment, check)}, call.name_span)
+    SpecialCheck{handled: true, value: expr_expected_owned(^type_delta, made, expected, environment, program, ^check.diagnostics)}
+}
 }

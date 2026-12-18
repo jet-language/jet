@@ -3,8 +3,10 @@
 // Used by the parser, formatter, CLI, and sema without duplicating argument
 // decoding for any specific marker.
 
+use names_mod: "../AST/Names.jet"
+
 // The index of the first non-negated marker named `name` among `markers`.
-marker_find: fn(markers: [Marker], name: Name) -> Int? {
+marker_find: fn(markers: [common.Marker], name: names_mod.Name) -> Int? {
     loop (index, marker) in markers {
         if marker.name == name && !marker.negated { return Val(index) }
     }
@@ -12,7 +14,7 @@ marker_find: fn(markers: [Marker], name: Name) -> Int? {
 }
 
 // The argument written for the labeled option `label`.
-marker_option_expr: fn(marker: Marker, label: Name) -> ExprNode? {
+marker_option_expr: fn(marker: common.Marker, label: names_mod.Name) -> common.ExprNode? {
     loop index in 0..<marker.arg_labels.len() {
         if index >= marker.args.len() { break }
         if marker.arg_labels[index] == .Val(written) && written.name == label {
@@ -22,32 +24,25 @@ marker_option_expr: fn(marker: Marker, label: Name) -> ExprNode? {
     None
 }
 
-// The menu word of the labeled option `label` (`Encode` for `only: .Encode`).
-marker_option_word: fn(tables: ASTTables, own: ASTTables, marker: Marker, label: Name) -> Name? {
-    value: marker_option_expr(marker, label) ?? return None
-    if ast_over_expr_kind(tables, own, value) == .EnumLit { return Val(ast_over_expr_enum_lit(tables, own, value).variant) }
-    None
-}
-
 // The first unlabeled menu word argument on `marker` (`Skip` for `(.Skip)`).
-marker_unlabeled_word: fn(tables: ASTTables, own: ASTTables, marker: Marker) -> Name? {
+marker_unlabeled_word: fn(tables: common.ASTTables, own: common.ASTTables, marker: common.Marker) -> names_mod.Name? {
     loop index in 0..<marker.args.len() {
         if index < marker.arg_labels.len() && marker.arg_labels[index] != None { skip }
-        if marker.args[index] == .Expr(value) && ast_over_expr_kind(tables, own, value) == .EnumLit {
-            return Val(ast_over_expr_enum_lit(tables, own, value).variant)
+        if marker.args[index] == .Expr(value) && common.ast_over_expr_kind(tables, own, value) == .EnumLit {
+            return Val(common.ast_over_expr_enum_lit(tables, own, value).variant)
         }
     }
     None
 }
 
 // Whether `marker` sets boolean flag `label` (`label: true`, or bare `label`).
-marker_option_flag: fn(tables: ASTTables, marker: Marker, label: Name) -> Bool {
-    if marker_option_expr(marker, label) == .Val(value) && ast_expr_kind(tables, value) == .Bool {
-        return ast_expr_bool(tables, value).value
+marker_option_flag: fn(tables: common.ASTTables, marker: common.Marker, label: names_mod.Name) -> Bool {
+    if marker_option_expr(marker, label) == .Val(value) && common.ast_expr_kind(tables, value) == .Bool {
+        return common.ast_expr_bool(tables, value).value
     }
     loop index in 0..<marker.args.len() {
         if index < marker.arg_labels.len() && marker.arg_labels[index] != None { skip }
-        if marker.args[index] == .Expr(value) && ast_expr_kind(tables, value) == .Ident && ast_expr_ident(tables, value).name == label {
+        if marker.args[index] == .Expr(value) && common.ast_expr_kind(tables, value) == .Ident && common.ast_expr_ident(tables, value).name == label {
             return true
         }
     }
@@ -58,10 +53,10 @@ marker_option_flag: fn(tables: ASTTables, marker: Marker, label: Name) -> Bool {
 // (`label: .Variant("key")`): returns `Val("")` when the variant matches but
 // carries no single string literal, and `None` when the option or variant does
 // not match.
-marker_option_variant_string: fn(names: NameTable, tables: ASTTables, own: ASTTables, marker: Marker, label: Name, variant: Name) -> String? {
+marker_option_variant_string: fn(names: names_mod.NameTable, tables: common.ASTTables, own: common.ASTTables, marker: common.Marker, label: names_mod.Name, variant: names_mod.Name) -> String? {
     value: marker_option_expr(marker, label) ?? return None
-    if ast_over_expr_kind(tables, own, value) == .EnumLit {
-        v: ast_over_expr_enum_lit(tables, own, value)
+    if common.ast_over_expr_kind(tables, own, value) == .EnumLit {
+        v: common.ast_over_expr_enum_lit(tables, own, value)
         if v.variant == variant {
             return Val(marker_enum_single_string(names, tables, own, v.args) ?? "")
         }
@@ -73,46 +68,46 @@ marker_option_variant_string: fn(names: NameTable, tables: ASTTables, own: ASTTa
 // (`label: .Variant("tag", "content")`), in order, `""` for an argument that
 // is not a single string literal; `None` when the option or the variant,
 // named by its text, does not match.
-marker_option_variant_strings: fn(names: NameTable, tables: ASTTables, own: ASTTables, marker: Marker, label: Name, variant: String) -> [String]? {
+marker_option_variant_strings: fn(names: names_mod.NameTable, tables: common.ASTTables, own: common.ASTTables, marker: common.Marker, label: names_mod.Name, variant: String) -> [String]? {
     value: marker_option_expr(marker, label) ?? return None
-    if ast_over_expr_kind(tables, own, value) != .EnumLit { return None }
-    v: ast_over_expr_enum_lit(tables, own, value)
-    if ast_name_text(names, v.variant) != variant { return None }
+    if common.ast_over_expr_kind(tables, own, value) != .EnumLit { return None }
+    v: common.ast_over_expr_enum_lit(tables, own, value)
+    if names_mod.ast_name_text(names, v.variant) != variant { return None }
     Val([loop index in 0..<v.args.len() { marker_enum_arg_string(names, tables, own, v.args[index]) ?? "" }])
 }
 
-priv marker_enum_single_string: fn(names: NameTable, tables: ASTTables, own: ASTTables, args: View<EnumLitArg>) -> String? {
+priv marker_enum_single_string: fn(names: names_mod.NameTable, tables: common.ASTTables, own: common.ASTTables, args: View<common.EnumLitArg>) -> String? {
     if args.len() != 1 { return None }
     marker_enum_arg_string(names, tables, own, args[0])
 }
 
-priv marker_enum_arg_string: fn(names: NameTable, tables: ASTTables, own: ASTTables, arg: EnumLitArg) -> String? {
+priv marker_enum_arg_string: fn(names: names_mod.NameTable, tables: common.ASTTables, own: common.ASTTables, arg: common.EnumLitArg) -> String? {
     value: if arg == {
         .Positional(expression) -> expression
         .Named(_, expression) -> expression
     }
-    if ast_over_expr_kind(tables, own, value) == .Str {
-        sv: ast_over_expr_str(tables, own, value)
+    if common.ast_over_expr_kind(tables, own, value) == .Str {
+        sv: common.ast_over_expr_str(tables, own, value)
         if sv.parts.len() == 1 {
-            if sv.parts[0] == .Lit(text) { return Val(ast_name_text(names, text)) }
+            if sv.parts[0] == .Lit(text) { return Val(names_mod.ast_name_text(names, text)) }
         }
     }
     None
 }
 
 // The index of the first non-negated marker whose text is `name`.
-marker_find_text: fn(names: NameTable, markers: [Marker], name: String) -> Int? {
+marker_find_text: fn(names: names_mod.NameTable, markers: [common.Marker], name: String) -> Int? {
     loop (index, marker) in markers {
-        if !marker.negated && ast_name_text(names, marker.name) == name { return Val(index) }
+        if !marker.negated && names_mod.ast_name_text(names, marker.name) == name { return Val(index) }
     }
     None
 }
 
 // The argument written for the labeled option whose text is `label`.
-marker_option_expr_text: fn(names: NameTable, marker: Marker, label: String) -> ExprNode? {
+marker_option_expr_text: fn(names: names_mod.NameTable, marker: common.Marker, label: String) -> common.ExprNode? {
     loop index in 0..<marker.arg_labels.len() {
         if index >= marker.args.len() { break }
-        if marker.arg_labels[index] == .Val(written) && ast_name_text(names, written.name) == label {
+        if marker.arg_labels[index] == .Val(written) && names_mod.ast_name_text(names, written.name) == label {
             if marker.args[index] == .Expr(value) { return Val(value) }
         }
     }
@@ -120,35 +115,44 @@ marker_option_expr_text: fn(names: NameTable, marker: Marker, label: String) -> 
 }
 
 // The menu word text of the labeled option whose text is `label`.
-marker_option_word_text: fn(names: NameTable, tables: ASTTables, own: ASTTables, marker: Marker, label: String) -> String? {
+marker_option_word_text: fn(names: names_mod.NameTable, tables: common.ASTTables, own: common.ASTTables, marker: common.Marker, label: String) -> String? {
     value: marker_option_expr_text(names, marker, label) ?? return None
-    if ast_over_expr_kind(tables, own, value) == .EnumLit {
-        return Val(ast_name_text(names, ast_over_expr_enum_lit(tables, own, value).variant))
+    if common.ast_over_expr_kind(tables, own, value) == .EnumLit {
+        return Val(names_mod.ast_name_text(names, common.ast_over_expr_enum_lit(tables, own, value).variant))
     }
     None
 }
 
 // The first unlabeled menu word text on `marker`.
-marker_unlabeled_word_text: fn(names: NameTable, tables: ASTTables, own: ASTTables, marker: Marker) -> String? {
+marker_unlabeled_word_text: fn(names: names_mod.NameTable, tables: common.ASTTables, own: common.ASTTables, marker: common.Marker) -> String? {
     loop index in 0..<marker.args.len() {
         if index < marker.arg_labels.len() && marker.arg_labels[index] != None { skip }
-        if marker.args[index] == .Expr(value) && ast_over_expr_kind(tables, own, value) == .EnumLit {
-            return Val(ast_name_text(names, ast_over_expr_enum_lit(tables, own, value).variant))
+        if marker.args[index] == .Expr(value) && common.ast_over_expr_kind(tables, own, value) == .EnumLit {
+            return Val(names_mod.ast_name_text(names, common.ast_over_expr_enum_lit(tables, own, value).variant))
         }
     }
     None
 }
 
 // Whether `marker` sets boolean flag `label` (`label: true`, or bare `label`).
-marker_option_flag_text: fn(names: NameTable, tables: ASTTables, marker: Marker, label: String) -> Bool {
-    if marker_option_expr_text(names, marker, label) == .Val(value) && ast_expr_kind(tables, value) == .Bool {
-        return ast_expr_bool(tables, value).value
+marker_option_flag_text: fn(names: names_mod.NameTable, tables: common.ASTTables, marker: common.Marker, label: String) -> Bool {
+    if marker_option_expr_text(names, marker, label) == .Val(value) && common.ast_expr_kind(tables, value) == .Bool {
+        return common.ast_expr_bool(tables, value).value
     }
     loop index in 0..<marker.args.len() {
         if index < marker.arg_labels.len() && marker.arg_labels[index] != None { skip }
-        if marker.args[index] == .Expr(value) && ast_expr_kind(tables, value) == .Ident && ast_name_text(names, ast_expr_ident(tables, value).name) == label {
+        if marker.args[index] == .Expr(value) && common.ast_expr_kind(tables, value) == .Ident && names_mod.ast_name_text(names, common.ast_expr_ident(tables, value).name) == label {
             return true
         }
     }
     false
+}
+
+common: module {
+// The menu word of the labeled option `label` (`Encode` for `only: .Encode`).
+marker_option_word: fn(tables: ASTTables, own: ASTTables, marker: Marker, label: names_mod.Name) -> names_mod.Name? {
+    value: marker_option_expr(marker, label) ?? return None
+    if ast_over_expr_kind(tables, own, value) == .EnumLit { return Val(ast_over_expr_enum_lit(tables, own, value).variant) }
+    None
+}
 }

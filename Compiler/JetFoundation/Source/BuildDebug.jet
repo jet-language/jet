@@ -24,26 +24,26 @@
 // code in the child either; it reads the child's memory and step word, and
 // a pause spends no step, so the evaluator's behavior, step budget and
 // results are the same with or without it.
-BuildDebugKind: enum {
+Kind: enum {
     Loaded,
     Calling,
     Template,
 }
 
 // One value a marker body's scope names, as its debug text.
-BuildDebugLocal: struct {
+Local: struct {
     name: String,
     text: String,
 }
 
 // A line a breakpoint waits on: `file` as the console's user wrote it.
-BuildDebugLine: struct {
+Line: struct {
     file: String,
     line: Int,
 }
 
-BuildDebugEvent: struct {
-    kind: BuildDebugKind,
+Event: struct {
+    kind: Kind,
     pid: Int{0},
     facts: [U8]{[U8]{}},
     steps: Int{0},
@@ -52,84 +52,84 @@ BuildDebugEvent: struct {
     file: String{""},
     line: Int{0},
     rule: String{""},
-    locals: [BuildDebugLocal]{[BuildDebugLocal]{}},
+    locals: [Local]{[Local]{}},
     reply: Sender<Bool>?{None},
 }
 
 // The open hook: where the build's events go (none while closed), the lines
 // breakpoints wait on and the console's process id, which the compile-time
 // child lets trace it (JetBackend x64_comptime_spawn).
-BuildDebugHook: struct {
-    events: [Sender<BuildDebugEvent>],
-    lines: [BuildDebugLine],
+Hook: struct {
+    events: [Sender<Event>],
+    lines: [Line],
     tracer: Int,
 }
 
-BUILD_DEBUG: Shared{BuildDebugHook{events: [Sender<BuildDebugEvent>]{}, lines: [BuildDebugLine]{}, tracer: 0}}
+BUILD_DEBUG: Shared{Hook{events: [Sender<Event>]{}, lines: [Line]{}, tracer: 0}}
 
 // Opens the hook for the console of process `tracer`: the build's events
 // go to `events` until build_debug_close.
-build_debug_open: fn(events: Sender<BuildDebugEvent>, lines: [BuildDebugLine], tracer: Int) {
+debug_open: fn(events: Sender<Event>, lines: [Line], tracer: Int) {
     ^held: BUILD_DEBUG.guard_edit()
-    held.value = BuildDebugHook{events: [Sender<BuildDebugEvent>]{events}, lines: lines.copy(), tracer: tracer}
+    held.value = Hook{events: [Sender<Event>]{events}, lines: lines.copy(), tracer: tracer}
 }
 
-build_debug_close: fn() {
+debug_close: fn() {
     ^held: BUILD_DEBUG.guard_edit()
-    held.value = BuildDebugHook{events: [Sender<BuildDebugEvent>]{}, lines: [BuildDebugLine]{}, tracer: 0}
+    held.value = Hook{events: [Sender<Event>]{}, lines: [Line]{}, tracer: 0}
 }
 
 // Whether a console debugs this process's build.
-build_debug_on: fn() -> Bool {
+debug_on: fn() -> Bool {
     permit: BUILD_DEBUG.guard_read()
     permit.value.events.len() > 0
 }
 
 // The process a compile-time child lets trace it: the console's, else 0.
-build_debug_tracer: fn() -> Int {
+debug_tracer: fn() -> Int {
     permit: BUILD_DEBUG.guard_read()
     permit.value.tracer
 }
 
 // The console's breakpoints now wait on `lines`.
-build_debug_set_lines: fn(lines: [BuildDebugLine]) {
+set_lines: fn(lines: [Line]) {
     ^held: BUILD_DEBUG.guard_edit()
     held.value.lines = lines.copy()
 }
 
 // Whether a breakpoint of the console waits on line `line` of the source
 // file `path`, read where the hook holds the lines.
-build_debug_waits: fn(path: String, line: Int) -> Bool {
+waits: fn(path: String, line: Int) -> Bool {
     permit: BUILD_DEBUG.guard_read()
     loop wanted in permit.value.lines {
-        if wanted.line == line && build_debug_names(wanted.file, path) { return true }
+        if wanted.line == line && debug_names(wanted.file, path) { return true }
     }
     false
 }
 
 // Whether a breakpoint's file `wanted`, as the console's user wrote it,
 // names the source file `path`: the path, or its last components.
-build_debug_names: fn(wanted: String, path: String) -> Bool {
+debug_names: fn(wanted: String, path: String) -> Bool {
     path == wanted || path.ends_with("/{wanted}")
 }
 
 // Tells the console `event`, without waiting; nothing while the hook is
 // closed.
-build_debug_tell: fn(event: ^^BuildDebugEvent) { ^_: build_debug_send(^^event) }
+tell: fn(event: ^^Event) { ^_: debug_send(^^event) }
 
 // Tells the console `event` and waits for its answer: once it has placed
 // what it places, or once the stop it shows is continued. Returns at once
 // while the hook is closed, or when the console is gone.
-build_debug_ask: fn(event: ^^BuildDebugEvent) -[Time.Wait, State]> {
+ask: fn(event: ^^Event) -[Time.Wait, State]> {
     { sender: reply, receiver: answer }: channel<Bool>(capacity: 1)
     ^asked: event.move()
     asked.reply = Val(reply)
-    if build_debug_send(^^asked) { ^_: answer.receive() !! false }
+    if debug_send(^^asked) { ^_: answer.receive() !! false }
 }
 
 // Whether the console took `event`; a console that is gone closes the hook,
 // and the build runs on unwatched.
-build_debug_send: fn(event: ^^BuildDebugEvent) -> Bool {
+debug_send: fn(event: ^^Event) -> Bool {
     ^held: BUILD_DEBUG.guard_edit()
     if held.value.events.len() == 0 { return false }
     held.value.events[0].send(^^event) !! {

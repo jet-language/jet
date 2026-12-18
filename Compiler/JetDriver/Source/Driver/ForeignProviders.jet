@@ -3,151 +3,106 @@
 // of the authorized sources, merges one surface per requested library, and
 // publishes provider facts.
 use {
-    jet_foundation.[
-        C_MODULE_ROOT,
-        ModuleForeign,
-        ast_module_is_code,
-        ast_module_is_template,
-        NameTable,
-        ast_merge_late_names,
-        ast_name_text,
-        name_empty,
-        name_intern,
-        name_table_merge_resolved,
-        name_table_resolve,
-
-        AppliedRuleApplication,
-        ModuleDef,
-        CModuleKind,
-        DIAGNOSTIC_ERROR,
-        Diagnostic,
-        ExternFn,
-        FencedStatement,
-        Func,
-        ImportDecl,
-        ImportKind,
-        Item,
-        SourceFile,
-        NamedSpan,
-        PolicyDeclaration,
-        ModuleID,
-        Program,
-        Span,
-        TextEdit,
-        diagnostic_with_source_path,
-        module_intern,
-        source_file_id,
-        ASTTables,
-        ast_copy_extern_fn,
-        ast_tables,
-        StmtNode,
-]
-    jet_lexer.[
-        lexed_sweep_names,
-
-        lex_generated,
-        token_shift_spans,
-    ]
-    jet_parser.[
-        parse_lexed,
-    ]
-    jet_sema.[
-        SemaForeignHandleInput,
-        SemaForeignImportBinding,
-        SemaForeignOverlayOverrideInput,
-        SemaForeignProviderInput,
-        SemaRegistrationImportEdge,
-        SemaSourceOrigin,
-        SemaSourceSegment,
-    ]
+    syntax_registry: jet_foundation.syntax_registry
+    lexer: jet_lexer.shared
+    entry: jet_parser.entry
+    checked_mod: jet_sema.checked_mod
+}
+use {
+    diagnostic_mod: jet_foundation.diagnostic
+    foundation: jet_foundation.common
+    items_2: jet_sema.items
+    items_mod: jet_foundation.items
+    names: jet_foundation.names
+    nodes: jet_foundation.nodes
+    remap: jet_foundation.remap
+    shared3: jet_sema.shared3
+    source_file: jet_foundation.source_file
+    terminators: jet_lexer.terminators
+    views: jet_foundation.views
 }
 
-JetDriverForeignRequest: struct {
+ForeignRequest: struct {
     library: String,
     language: String,
     root_index: Int,
     module_index: Int,
     scope: String,
     source_path: String,
-    declaration: ImportDecl,
+    declaration: foundation.ImportDecl,
     alias: String,
-    alias_span: Span,
-    binding_span: Span,
+    alias_span: foundation.Span,
+    binding_span: foundation.Span,
     form: String,
 }
 
-JetDriverForeignSurface: struct {
+ForeignSurface: struct {
     library: String,
     language: String,
     root_index: Int,
-    overlay_functions: [ExternFn],
+    overlay_functions: [foundation.ExternFn],
     overlay_function_paths: [String],
-    overlay_span: Span,
+    overlay_span: foundation.Span,
     overlay_path: String,
 }
 
-JetDriverForeignCanonicalAssembly: struct {
+ForeignCanonicalAssembly: struct {
     source: String,
-    overlay_functions: [ExternFn],
-    tables: ASTTables,
-    source_segments: [SemaSourceSegment],
-    generated_source_files: [SourceFile],
+    overlay_functions: [foundation.ExternFn],
+    tables: foundation.ASTTables,
+    source_segments: [shared3.SourceSegment],
+    generated_source_files: [source_file.SourceFile],
 }
 
-jet_driver_foreign_span_zero: fn() -> Span { Span{start: 0, end: 0} }
+foreign_span_zero: fn() -> foundation.Span { foundation.Span{start: 0, end: 0} }
 
-// Whether `root` is the C ABI root, the one foreign library namespace.
-jet_driver_is_c_root: fn(root: String) -> Bool {
-    root == C_MODULE_ROOT
-}
-
-jet_driver_foreign_is_synthetic_module: fn(module_name: String) -> Bool {
+foreign_is_synthetic_module: fn(module_name: String) -> Bool {
     module_name.starts_with("__c_")
 }
 
-jet_driver_foreign_valid_library: fn(library: String) -> Bool {
+foreign_valid_library: fn(library: String) -> Bool {
     carriage_return: "\r"
     library.len() > 0 && library != "." && library != ".." && !library.contains("/") && !library.contains("\\") && !library.contains("\n") && !library.contains(carriage_return)
 }
 
-jet_driver_foreign_library_from_language_path: fn(language: String, path: String) -> String? {
+foreign_library_from_language_path: fn(language: String, path: String) -> String? {
     prefix: "{language}."
     if !path.starts_with(prefix) { return None }
     remainder: path.slice(prefix.len(), path.len())
     parts: remainder.split(".").to_list()
     if parts.len() == 0 { return None }
     first: parts[0]
-    if !jet_driver_foreign_valid_library(first) { return None }
+    if !foreign_valid_library(first) { return None }
     Val(first.copy())
 }
 
-jet_driver_foreign_library_from_c_path: fn(path: String) -> String? {
-    jet_driver_foreign_library_from_language_path("c", path)
+foreign_library_from_c_path: fn(path: String) -> String? {
+    foreign_library_from_language_path("c", path)
 }
 
-jet_driver_foreign_import_library: fn(ast_names: NameTable, declaration: ImportDecl) -> {library: String?, form: String} {
+foreign_import_library: fn(ast_names: names.NameTable, declaration: foundation.ImportDecl) -> {library: String?, form: String} {
     if declaration.kind == {
-        .Module(name, _) -> {form: "module", library: jet_driver_foreign_library_from_c_path(ast_name_text(ast_names, name))}
+        .Module(name, _) -> {form: "module", library: foreign_library_from_c_path(names.ast_name_text(ast_names, name))}
         .File(_, _) -> {form: "module", library: None}
         .Unqualified(module_alias, _, items, _, _) -> {
-            alias_text: ast_name_text(ast_names, module_alias)
-            direct: jet_driver_foreign_library_from_c_path(alias_text)
+            alias_text: names.ast_name_text(ast_names, module_alias)
+            direct: foreign_library_from_c_path(alias_text)
             if {
                 direct != None -> {form: "module", library: direct}
-                alias_text == "c" && items.len() > 0 -> {form: "module", library: jet_driver_foreign_library_from_c_path("c.{ast_name_text(ast_names, items[0].original)}")}
+                alias_text == "c" && items.len() > 0 -> {form: "module", library: foreign_library_from_c_path("c.{names.ast_name_text(ast_names, items[0].original)}")}
                 else -> {form: "module", library: None}
             }
         }
     }
 }
 
-jet_driver_foreign_import_libraries: fn(ast_names: NameTable, declaration: ImportDecl) -> {libraries: [String], form: String} {
-    imported: jet_driver_foreign_import_library(ast_names, declaration)
+foreign_import_libraries: fn(ast_names: names.NameTable, declaration: foundation.ImportDecl) -> {libraries: [String], form: String} {
+    imported: foreign_import_library(ast_names, declaration)
     ^libraries: [String]{}
     if declaration.kind == .Unqualified(module_alias, _, items, _, _) {
-        if ast_name_text(ast_names, module_alias) == "c" {
+        if names.ast_name_text(ast_names, module_alias) == "c" {
             loop item in items {
-                library: jet_driver_foreign_library_from_c_path("c.{ast_name_text(ast_names, item.original)}") ?? skip
+                library: foreign_library_from_c_path("c.{names.ast_name_text(ast_names, item.original)}") ?? skip
                 libraries.push(library)
             }
             return {form: "module", libraries: libraries}
@@ -157,11 +112,11 @@ jet_driver_foreign_import_libraries: fn(ast_names: NameTable, declaration: Impor
     {form: imported.form.copy(), libraries: libraries}
 }
 
-jet_driver_foreign_assembly_diagnostic: fn(path: String, library: String, reason: String) -> Diagnostic {
-    jet_driver_diagnostic("E3208", jet_driver_foreign_span_zero(), "Could not assemble `c.{library}` from `{path}`.", reason, "Declare the library's functions in one `#Import c.{library}: module` block of an authorized source file.")
+foreign_assembly_diagnostic: fn(path: String, library: String, reason: String) -> foundation.Diagnostic {
+    shared4.diagnostic2("E3208", foreign_span_zero(), "Could not assemble `c.{library}` from `{path}`.", reason, "Declare the library's functions in one `#Import c.{library}: module` block of an authorized source file.")
 }
 
-jet_driver_foreign_add_request: fn(requests: ^[JetDriverForeignRequest], language: String, library: String, root_index: Int, module_index: Int, scope: String, source_path: String, declaration: ImportDecl, alias: String, alias_span: Span, binding_span: Span, form: String) {
+foreign_add_request: fn(requests: ^[ForeignRequest], language: String, library: String, root_index: Int, module_index: Int, scope: String, source_path: String, declaration: foundation.ImportDecl, alias: String, alias_span: foundation.Span, binding_span: foundation.Span, form: String) {
     loop index in 0..<requests.len() {
         ^request: requests[index].copy()
         if request.module_index == module_index && request.scope == scope && request.language == language && request.library == library && request.alias == alias && request.declaration.span.start == declaration.span.start && request.declaration.span.end == declaration.span.end {
@@ -179,41 +134,41 @@ jet_driver_foreign_add_request: fn(requests: ^[JetDriverForeignRequest], languag
             return
         }
     }
-    requests.push(JetDriverForeignRequest{library: library.copy(), language: language.copy(), root_index: root_index, module_index: module_index, scope: scope.copy(), source_path: source_path.copy(), declaration: declaration.copy(), alias: alias.copy(), alias_span: alias_span, binding_span: binding_span, form: form.copy()})
+    requests.push(ForeignRequest{library: library.copy(), language: language.copy(), root_index: root_index, module_index: module_index, scope: scope.copy(), source_path: source_path.copy(), declaration: declaration.copy(), alias: alias.copy(), alias_span: alias_span, binding_span: binding_span, form: form.copy()})
 }
 
-jet_driver_foreign_collect_imports: fn(ast_names: NameTable, imports: [ImportDecl], root_index: Int, module_index: Int, scope: String, source_path: String, requests: ^[JetDriverForeignRequest], diagnostics: ^[Diagnostic]) {
+foreign_collect_imports: fn(ast_names: names.NameTable, imports: [foundation.ImportDecl], root_index: Int, module_index: Int, scope: String, source_path: String, requests: ^[ForeignRequest], diagnostics: ^[foundation.Diagnostic]) {
     loop declaration in imports {
         ^handled_members: false
         ^has_request: false
         ^reported_error: false
         if declaration.kind == {
             .Unqualified(module_alias, _, items, _, _) -> {
-                language: ast_name_text(ast_names, module_alias)
-                if jet_driver_is_c_root(language) {
+                language: names.ast_name_text(ast_names, module_alias)
+                if shared4.is_c_root(language) {
                     handled_members = true
                     // Validate every entry before accepting any: one invalid
                     // dotted or malformed member rejects the whole list
                     // without partial imports.
                     ^invalid_member: false
                     loop (item_index, item) in items {
-                        orig_text: ast_name_text(ast_names, item.original)
-                        if orig_text.contains(".") || !jet_driver_foreign_valid_library(orig_text) {
+                        orig_text: names.ast_name_text(ast_names, item.original)
+                        if orig_text.contains(".") || !foreign_valid_library(orig_text) {
                             item_span: if item_index < declaration.item_spans.len() { declaration.item_spans[item_index] } else { declaration.span }
-                            diagnostic: jet_driver_diagnostic("E0611", item_span, "`{orig_text}` is not a valid library in foreign library namespace `{language}`", "each entry in a foreign member list must name one library in the foreign library namespace without nested paths", "name a single library in `use {language}.[…]`")
-                            diagnostics.push(diagnostic_with_source_path(diagnostic, source_path, 0))
+                            diagnostic: shared4.diagnostic2("E0611", item_span, "`{orig_text}` is not a valid library in foreign library namespace `{language}`", "each entry in a foreign member list must name one library in the foreign library namespace without nested paths", "name a single library in `use {language}.[…]`")
+                            diagnostics.push(diagnostic_mod.with_source_path(diagnostic, source_path, 0))
                             invalid_member = true
                             reported_error = true
                         }
                     }
                     if !invalid_member {
                         loop (item_index, item) in items {
-                            library: ast_name_text(ast_names, item.original)
-                            alias: if item.alias != name_empty() { ast_name_text(ast_names, item.alias) } else { ast_name_text(ast_names, item.original) }
+                            library: names.ast_name_text(ast_names, item.original)
+                            alias: if item.alias != names.name_empty() { names.ast_name_text(ast_names, item.alias) } else { names.ast_name_text(ast_names, item.original) }
                             ^alias_span: declaration.span
                             binding_span: if item_index < declaration.item_spans.len() { declaration.item_spans[item_index] } else { declaration.span }
                             if {
-                                item.alias != name_empty() -> {
+                                item.alias != names.name_empty() -> {
                                     if item_index < declaration.local_spans.len() {
                                         alias_span = declaration.local_spans[item_index]
                                     }
@@ -223,7 +178,7 @@ jet_driver_foreign_collect_imports: fn(ast_names: NameTable, imports: [ImportDec
                                 }
                                 else -> {}
                             }
-                            jet_driver_foreign_add_request(^requests, language, library, root_index, module_index, scope, source_path, declaration, alias, alias_span, binding_span, "module")
+                            foreign_add_request(^requests, language, library, root_index, module_index, scope, source_path, declaration, alias, alias_span, binding_span, "module")
                             has_request = true
                         }
                     }
@@ -234,31 +189,31 @@ jet_driver_foreign_collect_imports: fn(ast_names: NameTable, imports: [ImportDec
         if !handled_members {
             ^maybe_library: String?{None}
             if declaration.kind == .Module(name, _) {
-                maybe_library = jet_driver_foreign_library_from_c_path(ast_name_text(ast_names, name))
+                maybe_library = foreign_library_from_c_path(names.ast_name_text(ast_names, name))
             }
             if maybe_library == .Val(library) {
-                jet_driver_foreign_add_request(^requests, C_MODULE_ROOT, library, root_index, module_index, scope, source_path, declaration, ast_name_text(ast_names, declaration.alias), declaration.alias_span, declaration.span, "module")
+                foreign_add_request(^requests, syntax_registry.C_MODULE_ROOT, library, root_index, module_index, scope, source_path, declaration, names.ast_name_text(ast_names, declaration.alias), declaration.alias_span, declaration.span, "module")
                 has_request = true
             }
         }
-        if !has_request && !reported_error && jet_driver_is_foreign_provider_import(ast_names, declaration) {
-            diagnostic: jet_driver_diagnostic("E3208", declaration.span, "a foreign import has an invalid library identity", "foreign module paths must identify one native library without an empty or malformed name", "use `c.<library>`")
-            diagnostics.push(diagnostic_with_source_path(diagnostic, source_path, 0))
+        if !has_request && !reported_error && shared4.is_foreign_provider_import(ast_names, declaration) {
+            diagnostic: shared4.diagnostic2("E3208", declaration.span, "a foreign import has an invalid library identity", "foreign module paths must identify one native library without an empty or malformed name", "use `c.<library>`")
+            diagnostics.push(diagnostic_mod.with_source_path(diagnostic, source_path, 0))
         }
     }
 }
 
-jet_driver_foreign_collect_items: fn(ast_names: ^NameTable, items: [Item], root_index: Int, module_index: Int, scope: String, source_path: String, requests: ^[JetDriverForeignRequest], overlays: ^[JetDriverForeignSurface], diagnostics: ^[Diagnostic]) {
+foreign_collect_items: fn(ast_names: ^names.NameTable, items: [foundation.Item], root_index: Int, module_index: Int, scope: String, source_path: String, requests: ^[ForeignRequest], overlays: ^[ForeignSurface], diagnostics: ^[foundation.Diagnostic]) {
     loop item in items {
         if item == {
             .Module(c_module) -> {
                 if {
                     c_module.foreign == .Val(foreign) -> {
-                        lang: ast_name_text(ast_names, foreign.language)
-                        lib_text: ast_name_text(ast_names, c_module.name)
-                        if !jet_driver_foreign_valid_library(lib_text) {
-                            diagnostic: jet_driver_diagnostic("E3208", foreign.path_span, "a foreign module has an invalid library identity", "foreign module paths must identify one native library without path traversal", "use `{lang}.<library>` with one safe library name")
-                            diagnostics.push(diagnostic_with_source_path(diagnostic, source_path, 0))
+                        lang: names.ast_name_text(ast_names, foreign.language)
+                        lib_text: names.ast_name_text(ast_names, c_module.name)
+                        if !foreign_valid_library(lib_text) {
+                            diagnostic: shared4.diagnostic2("E3208", foreign.path_span, "a foreign module has an invalid library identity", "foreign module paths must identify one native library without path traversal", "use `{lang}.<library>` with one safe library name")
+                            diagnostics.push(diagnostic_mod.with_source_path(diagnostic, source_path, 0))
                             skip
                         }
                         ^surface_index: -1
@@ -269,7 +224,7 @@ jet_driver_foreign_collect_items: fn(ast_names: ^NameTable, items: [Item], root_
                             }
                         }
                         if surface_index < 0 {
-                            overlays.push(JetDriverForeignSurface{library: lib_text.copy(), language: lang.copy(), root_index: root_index, overlay_functions: [ExternFn]{}, overlay_function_paths: [String]{}, overlay_span: foreign.path_span, overlay_path: source_path.copy()})
+                            overlays.push(ForeignSurface{library: lib_text.copy(), language: lang.copy(), root_index: root_index, overlay_functions: [foundation.ExternFn]{}, overlay_function_paths: [String]{}, overlay_span: foreign.path_span, overlay_path: source_path.copy()})
                             surface_index = overlays.len() - 1
                         }
                         loop function in foreign.functions {
@@ -280,23 +235,23 @@ jet_driver_foreign_collect_items: fn(ast_names: ^NameTable, items: [Item], root_
                         if overlays[surface_index].overlay_path == "" {
                             overlays[surface_index].overlay_path = source_path.copy()
                         }
-                        declaration: ImportDecl{kind: ImportKind.Module{name: name_intern(^ast_names, "{lang}.{lib_text}"), span: foreign.path_span}, alias: c_module.name, alias_span: foreign.path_span, span: c_module.span, item_spans: [Span]{}, local_spans: [Span]{}, is_pub: false, is_package_pub: false, inline_version: None}
-                        jet_driver_foreign_add_request(^requests, lang, lib_text, root_index, module_index, scope, source_path, declaration, lib_text, foreign.path_span, foreign.path_span, "item")
+                        declaration: foundation.ImportDecl{kind: foundation.ImportKind.Module{name: names.name_intern(^ast_names, "{lang}.{lib_text}"), span: foreign.path_span}, alias: c_module.name, alias_span: foreign.path_span, span: c_module.span, item_spans: [foundation.Span]{}, local_spans: [foundation.Span]{}, is_pub: false, is_package_pub: false, inline_version: None}
+                        foreign_add_request(^requests, lang, lib_text, root_index, module_index, scope, source_path, declaration, lib_text, foreign.path_span, foreign.path_span, "item")
                     }
-                    ast_module_is_template(c_module) -> {
+                    items_mod.ast_module_is_template(c_module) -> {
                         if c_module.body == .Val(body) {
-                            def_name: ast_name_text(ast_names, c_module.name)
+                            def_name: names.ast_name_text(ast_names, c_module.name)
                             nested_scope: if scope == "" { def_name } else { "{scope}.{def_name}" }
-                            jet_driver_foreign_collect_imports(ast_names, c_module.imports, root_index, module_index, nested_scope, source_path, ^requests, ^diagnostics)
-                            jet_driver_foreign_collect_items(^ast_names, body, root_index, module_index, nested_scope, source_path, ^requests, ^overlays, ^diagnostics)
+                            foreign_collect_imports(ast_names, c_module.imports, root_index, module_index, nested_scope, source_path, ^requests, ^diagnostics)
+                            foreign_collect_items(^ast_names, body, root_index, module_index, nested_scope, source_path, ^requests, ^overlays, ^diagnostics)
                         }
                     }
-                    ast_module_is_code(c_module) -> {
-                        def_name: ast_name_text(ast_names, c_module.name)
+                    items_mod.ast_module_is_code(c_module) -> {
+                        def_name: names.ast_name_text(ast_names, c_module.name)
                         nested_scope: if scope == "" { def_name } else { "{scope}.{def_name}" }
-                        jet_driver_foreign_collect_imports(ast_names, c_module.imports, root_index, module_index, nested_scope, source_path, ^requests, ^diagnostics)
-                        body: c_module.body.copy() ?? [Item]{}
-                        jet_driver_foreign_collect_items(^ast_names, body, root_index, module_index, nested_scope, source_path, ^requests, ^overlays, ^diagnostics)
+                        foreign_collect_imports(ast_names, c_module.imports, root_index, module_index, nested_scope, source_path, ^requests, ^diagnostics)
+                        body: c_module.body.copy() ?? [foundation.Item]{}
+                        foreign_collect_items(^ast_names, body, root_index, module_index, nested_scope, source_path, ^requests, ^overlays, ^diagnostics)
                     }
                     else -> {}
                 }
@@ -306,7 +261,7 @@ jet_driver_foreign_collect_items: fn(ast_names: ^NameTable, items: [Item], root_
     }
 }
 
-jet_driver_foreign_collect_requests: fn(load: ^JetDriverLoadResult, requests: ^[JetDriverForeignRequest], overlays: ^[JetDriverForeignSurface], diagnostics: ^[Diagnostic]) {
+foreign_collect_requests: fn(load: ^shared4.LoadResult, requests: ^[ForeignRequest], overlays: ^[ForeignSurface], diagnostics: ^[foundation.Diagnostic]) {
     loop module_index in 0..<load.modules.len() {
         // Read through the index: a local binding of the module would copy
         // its whole parsed program.
@@ -315,30 +270,30 @@ jet_driver_foreign_collect_requests: fn(load: ^JetDriverLoadResult, requests: ^[
         root_index: load.source_units[unit_index].root_index
         unit_path: load.source_units[unit_index].path
         scope: ""
-        jet_driver_foreign_collect_imports(load.compilation_names, load.modules[module_index].program.imports, root_index, module_index, scope, unit_path, ^requests, ^diagnostics)
-        jet_driver_foreign_collect_items(^load.compilation_names, load.modules[module_index].program.items, root_index, module_index, scope, unit_path, ^requests, ^overlays, ^diagnostics)
+        foreign_collect_imports(load.compilation_names, load.modules[module_index].program.imports, root_index, module_index, scope, unit_path, ^requests, ^diagnostics)
+        foreign_collect_items(^load.compilation_names, load.modules[module_index].program.items, root_index, module_index, scope, unit_path, ^requests, ^overlays, ^diagnostics)
     }
 }
 
 // The surface of `request`: every `#Import c.<lib>: module` declaration of
 // its library in its root, merged in declaration order.
-jet_driver_foreign_surface: fn(request: JetDriverForeignRequest, overlays: [JetDriverForeignSurface]) -> JetDriverForeignSurface {
+foreign_surface: fn(request: ForeignRequest, overlays: [ForeignSurface]) -> ForeignSurface {
     loop overlay in overlays {
         if overlay.language == request.language && overlay.library == request.library && overlay.root_index == request.root_index {
             return overlay.copy()
         }
     }
-    JetDriverForeignSurface{library: request.library.copy(), language: request.language.copy(), root_index: request.root_index, overlay_functions: [ExternFn]{}, overlay_function_paths: [String]{}, overlay_span: jet_driver_foreign_span_zero(), overlay_path: ""}
+    ForeignSurface{library: request.library.copy(), language: request.language.copy(), root_index: request.root_index, overlay_functions: [foundation.ExternFn]{}, overlay_function_paths: [String]{}, overlay_span: foreign_span_zero(), overlay_path: ""}
 }
 
-jet_driver_foreign_package_for_root: fn(load: JetDriverLoadResult, root_index: Int) -> String {
+foreign_package_for_root: fn(load: shared4.LoadResult, root_index: Int) -> String {
     loop unit in load.source_units {
         if unit.root_index == root_index { return unit.package_identity.copy() }
     }
     load.package_identity.copy()
 }
 
-jet_driver_foreign_find_synthetic_module: fn(load: JetDriverLoadResult, module_library: String, root_index: Int) -> Int? {
+foreign_find_synthetic_module: fn(load: shared4.LoadResult, module_library: String, root_index: Int) -> Int? {
     synthetic_name: "__c_{module_library}"
     loop (index, loaded_module) in load.modules {
         if loaded_module.module_name == synthetic_name && loaded_module.source_unit_index >= 0 && loaded_module.source_unit_index < load.source_units.len() && load.source_units[loaded_module.source_unit_index].root_index == root_index {
@@ -348,15 +303,15 @@ jet_driver_foreign_find_synthetic_module: fn(load: JetDriverLoadResult, module_l
     None
 }
 
-jet_driver_foreign_import_edge_declaration: fn(request: JetDriverForeignRequest) -> ImportDecl {
+foreign_import_edge_declaration: fn(request: ForeignRequest) -> foundation.ImportDecl {
     request.declaration.copy()
 }
 
-jet_driver_foreign_add_import_edge: fn(load: ^JetDriverLoadResult, request: JetDriverForeignRequest, target_identity: ModuleID, target_package: String) {
-    declaration: jet_driver_foreign_import_edge_declaration(request)
+foreign_add_import_edge: fn(load: ^shared4.LoadResult, request: ForeignRequest, target_identity: names.ModuleID, target_package: String) {
+    declaration: foreign_import_edge_declaration(request)
     ^scope: String?{None}
     if request.scope != "" { scope = Val(request.scope.copy()) }
-    binding_value: SemaForeignImportBinding{scope: scope, alias: request.alias.copy()}
+    binding_value: items_2.ForeignImportBinding{scope: scope, alias: request.alias.copy()}
     binding: Val(binding_value)
     loop edge in load.imports {
         same_binding: if edge.foreign_binding == {
@@ -367,14 +322,14 @@ jet_driver_foreign_add_import_edge: fn(load: ^JetDriverLoadResult, request: JetD
             return
         }
     }
-    load.imports.push(SemaRegistrationImportEdge{source_module_identity: load.modules[request.module_index].module_identity, target_module_identity: target_identity, target_package_identity: target_package.copy(), foreign_binding: binding, declaration: declaration})
+    load.imports.push(shared3.RegistrationImportEdge{source_module_identity: load.modules[request.module_index].module_identity, target_module_identity: target_identity, target_package_identity: target_package.copy(), foreign_binding: binding, declaration: declaration})
 }
 
-jet_driver_foreign_empty_program: fn() -> Program {
-    Program{imports: [ImportDecl]{}, items: [Item]{}, script_body: [StmtNode]{}, block_spans: [Span]{}, fenced_statements: [FencedStatement]{}, web_target_ceiling: None, no_prelude: false, default_target: None, html_path: None, policy_declarations: [PolicyDeclaration]{}, applied_rules: [AppliedRuleApplication]{}, rule_facts: [AppliedRuleApplication]{}}
+foreign_empty_program: fn() -> foundation.Program {
+    foundation.Program{imports: [foundation.ImportDecl]{}, items: [foundation.Item]{}, script_body: [foundation.StmtNode]{}, block_spans: [foundation.Span]{}, fenced_statements: [foundation.FencedStatement]{}, web_target_ceiling: None, no_prelude: false, default_target: None, html_path: None, policy_declarations: [foundation.PolicyDeclaration]{}, applied_rules: [foundation.AppliedRuleApplication]{}, rule_facts: [foundation.AppliedRuleApplication]{}}
 }
 
-jet_driver_foreign_root_identity: fn(load: JetDriverLoadResult, root_index: Int) -> String {
+foreign_root_identity: fn(load: shared4.LoadResult, root_index: Int) -> String {
     loop unit in load.source_units {
         if unit.root_index == root_index { return unit.root_identity.copy() }
     }
@@ -382,38 +337,38 @@ jet_driver_foreign_root_identity: fn(load: JetDriverLoadResult, root_index: Int)
 }
 
 // The label assembly diagnostics name for `surface`'s generated module.
-jet_driver_foreign_generated_path: fn(surface: JetDriverForeignSurface) -> String {
+foreign_generated_path: fn(surface: ForeignSurface) -> String {
     "foreign:{surface.language}.{surface.library}"
 }
 
 // A Core module's provider (no authority root) is itself embedded Core text,
 // so its aggregate takes a `<corelib>/` origin and loads as a Core unit.
-jet_driver_foreign_aggregate_path: fn(surface: JetDriverForeignSurface) -> String {
+foreign_aggregate_path: fn(surface: ForeignSurface) -> String {
     if surface.root_index < 0 {
-        return "{JET_DRIVER_CORE_SOURCE_ROOT}/foreign/{surface.language}.{surface.library}"
+        return "{shared4.CORE_SOURCE_ROOT}/foreign/{surface.language}.{surface.library}"
     }
     "foreign:{surface.language}.{surface.library}#root{surface.root_index}#aggregate"
 }
 
-jet_driver_foreign_source_for_path: fn(load: JetDriverLoadResult, path: String) -> String {
+foreign_source_for_path: fn(load: shared4.LoadResult, path: String) -> String {
     loop file in load.source_files {
         if file.path == path { return file.source.copy() }
     }
     ""
 }
 
-jet_driver_foreign_fragment_line_starts: fn(source: String) -> [Int] {
-    segments: jet_driver_source_segments("", source)
+foreign_fragment_line_starts: fn(source: String) -> [Int] {
+    segments: shared4.source_segments2("", source)
     if segments.len() > 0 { segments[0].line_starts.copy() } else { [Int]{0} }
 }
 
-jet_driver_foreign_collect_canonical_overlay_items: fn(ast_names: NameTable, items: [Item], overlay_bases: [Int], overlay_ends: [Int], language: String, library: String, functions: ^[ExternFn]) {
+foreign_collect_canonical_overlay_items: fn(ast_names: names.NameTable, items: [foundation.Item], overlay_bases: [Int], overlay_ends: [Int], language: String, library: String, functions: ^[foundation.ExternFn]) {
     loop item in items {
         if item == {
             .Module(value) -> {
                 if {
                     value.foreign == .Val(foreign) -> {
-                        if foreign.kind != CModuleKind.Extern || ast_name_text(ast_names, foreign.language) != language || ast_name_text(ast_names, value.name) != library { skip }
+                        if foreign.kind != items_mod.CModuleKind.Extern || names.ast_name_text(ast_names, foreign.language) != language || names.ast_name_text(ast_names, value.name) != library { skip }
                         loop range_index in 0..<overlay_bases.len() {
                             if foreign.path_span.start >= overlay_bases[range_index] && foreign.path_span.start < overlay_ends[range_index] {
                                 loop function in foreign.functions { functions.push(function.copy()) }
@@ -421,14 +376,14 @@ jet_driver_foreign_collect_canonical_overlay_items: fn(ast_names: NameTable, ite
                             }
                         }
                     }
-                    ast_module_is_template(value) -> {
+                    items_mod.ast_module_is_template(value) -> {
                         if value.body == .Val(body) {
-                            jet_driver_foreign_collect_canonical_overlay_items(ast_names, body, overlay_bases, overlay_ends, language, library, ^functions)
+                            foreign_collect_canonical_overlay_items(ast_names, body, overlay_bases, overlay_ends, language, library, ^functions)
                         }
                     }
-                    ast_module_is_code(value) -> {
-                        body: value.body.copy() ?? [Item]{}
-                        jet_driver_foreign_collect_canonical_overlay_items(ast_names, body, overlay_bases, overlay_ends, language, library, ^functions)
+                    items_mod.ast_module_is_code(value) -> {
+                        body: value.body.copy() ?? [foundation.Item]{}
+                        foreign_collect_canonical_overlay_items(ast_names, body, overlay_bases, overlay_ends, language, library, ^functions)
                     }
                     else -> {}
                 }
@@ -438,48 +393,48 @@ jet_driver_foreign_collect_canonical_overlay_items: fn(ast_names: NameTable, ite
     }
 }
 
-jet_driver_foreign_shift_diagnostic: fn(diagnostic: Diagnostic, offset: Int) -> Diagnostic {
+foreign_shift_diagnostic: fn(diagnostic: foundation.Diagnostic, offset: Int) -> foundation.Diagnostic {
     ^shifted: diagnostic
     shifted.span = if shifted.span == {
-        .Val(span) -> Val(Span{start: span.start + offset, end: span.end + offset})
+        .Val(span) -> Val(foundation.Span{start: span.start + offset, end: span.end + offset})
         .None -> None
     }
     shifted.edit = if shifted.edit == {
-        .Val(edit) -> Val(TextEdit{span: Span{start: edit.span.start + offset, end: edit.span.end + offset}, new_text: edit.new_text.copy()})
+        .Val(edit) -> Val(foundation.TextEdit{span: foundation.Span{start: edit.span.start + offset, end: edit.span.end + offset}, new_text: edit.new_text.copy()})
         .None -> None
     }
     shifted
 }
 
-jet_driver_foreign_parse_shifted: fn(ast_names: ^NameTable, path: String, source: String, offset: Int, diagnostics: ^[Diagnostic]) -> Program? {
-    ^lexed: lex_generated(source.bytes())
+foreign_parse_shifted: fn(ast_names: ^names.NameTable, path: String, source: String, offset: Int, diagnostics: ^[foundation.Diagnostic]) -> foundation.Program? {
+    ^lexed: terminators.lex_generated(source.bytes())
     loop diagnostic in lexed.diagnostics {
-        shifted: jet_driver_foreign_shift_diagnostic(diagnostic, offset)
-        diagnostics.push(diagnostic_with_source_path(shifted, path, offset))
+        shifted: foreign_shift_diagnostic(diagnostic, offset)
+        diagnostics.push(diagnostic_mod.with_source_path(shifted, path, offset))
     }
-    if jet_driver_has_errors(lexed.diagnostics) { return None }
+    if shared4.has_errors2(lexed.diagnostics) { return None }
     loop token_index in 0..<lexed.tokens.len() {
-        token_shift_spans(^lexed.tokens[token_index], offset, ^lexed.tables.literals)
+        lexer.token_shift_spans(^lexed.tokens[token_index], offset, ^lexed.tables.literals)
     }
-    ^resolved: name_table_resolve(ast_names, lexed.tables.names)
-    name_table_merge_resolved(^ast_names, lexed.tables.names, ^resolved)
-    lexed_sweep_names(^lexed, resolved.remap)
-    parsed: ast_merge_late_names(^ast_names, parse_lexed(lexed))
-    parse_failed: jet_driver_has_errors(parsed.diagnostics)
+    ^resolved: names.name_table_resolve(ast_names, lexed.tables.names)
+    names.name_table_merge_resolved(^ast_names, lexed.tables.names, ^resolved)
+    lexer.lexed_sweep_names(^lexed, resolved.remap)
+    parsed: remap.ast_merge_late_names(^ast_names, entry.parse_lexed(lexed))
+    parse_failed: shared4.has_errors2(parsed.diagnostics)
     loop diagnostic in parsed.diagnostics.move() {
-        diagnostics.push(diagnostic_with_source_path(diagnostic, path, offset))
+        diagnostics.push(diagnostic_mod.with_source_path(diagnostic, path, offset))
     }
     if parse_failed { return None }
     Val(parsed.program.move())
 }
 
-jet_driver_foreign_canonical_assembly: fn(load: ^JetDriverLoadResult, surface: JetDriverForeignSurface, generated_path: String, diagnostics: ^[Diagnostic]) -> JetDriverForeignCanonicalAssembly? {
+foreign_canonical_assembly: fn(load: ^shared4.LoadResult, surface: ForeignSurface, generated_path: String, diagnostics: ^[foundation.Diagnostic]) -> ForeignCanonicalAssembly? {
     ^canonical: ""
     ^overlay_paths: [String]{}
     loop overlay_index in 0..<surface.overlay_functions.len() {
         path: if overlay_index < surface.overlay_function_paths.len() && surface.overlay_function_paths[overlay_index] != "" { surface.overlay_function_paths[overlay_index].copy() } else { surface.overlay_path.copy() }
         if path == "" {
-            diagnostics.push(diagnostic_with_source_path(jet_driver_foreign_assembly_diagnostic(generated_path, surface.library, "a declaration has no authorized source path"), generated_path, 0))
+            diagnostics.push(diagnostic_mod.with_source_path(foreign_assembly_diagnostic(generated_path, surface.library, "a declaration has no authorized source path"), generated_path, 0))
             return None
         }
         present: loop existing in overlay_paths {
@@ -497,14 +452,14 @@ jet_driver_foreign_canonical_assembly: fn(load: ^JetDriverLoadResult, surface: J
     // place, as the module parse sees it) and no segment claims.
     ^overlay_starts: [Int]{}
     loop path in overlay_paths {
-        raw: jet_driver_foreign_source_for_path(load, path)
+        raw: foreign_source_for_path(load, path)
         if raw == "" {
-            diagnostic: jet_driver_foreign_assembly_diagnostic(path, surface.library, "a declaring source is absent from the loaded authorized source files")
-            diagnostics.push(diagnostic_with_source_path(diagnostic, path, 0))
+            diagnostic: foreign_assembly_diagnostic(path, surface.library, "a declaring source is absent from the loaded authorized source files")
+            diagnostics.push(diagnostic_mod.with_source_path(diagnostic, path, 0))
             return None
         }
-        carrier: jet_driver_inline_package(raw)
-        source: jet_driver_mask_inline_package(raw, carrier)
+        carrier: shared4.inline_package(raw)
+        source: shared4.mask_inline_package(raw, carrier)
         if canonical.len() > 0 && !canonical.ends_with("\n") { canonical = "{canonical}\n" }
         base: canonical.count_bytes()
         canonical = "{canonical}{source}"
@@ -514,17 +469,17 @@ jet_driver_foreign_canonical_assembly: fn(load: ^JetDriverLoadResult, surface: J
         overlay_sources.push(source)
     }
     if canonical.len() > 0 && !canonical.ends_with("\n") { canonical = "{canonical}\n" }
-    ^canonical_tables: ast_tables()
-    ^canonical_overlays: [ExternFn]{}
+    ^canonical_tables: nodes.ast_tables()
+    ^canonical_overlays: [foundation.ExternFn]{}
     loop overlay_index in 0..<overlay_paths.len() {
         overlay_path: overlay_paths[overlay_index]
         already_errored: loop existing in load.diagnostics {
-            if existing.severity == DIAGNOSTIC_ERROR && existing.source_path == .Val(existing_path) && existing_path == overlay_path {
+            if existing.severity == diagnostic_mod.ERROR && existing.source_path == .Val(existing_path) && existing_path == overlay_path {
                 break true
             }
         } ?? false
-        ^overlay_diagnostics: [Diagnostic]{}
-        parsed_overlay: jet_driver_foreign_parse_shifted(^load.compilation_names, overlay_path, overlay_sources[overlay_index], overlay_bases[overlay_index], ^overlay_diagnostics) ?? {
+        ^overlay_diagnostics: [foundation.Diagnostic]{}
+        parsed_overlay: foreign_parse_shifted(^load.compilation_names, overlay_path, overlay_sources[overlay_index], overlay_bases[overlay_index], ^overlay_diagnostics) ?? {
             if !already_errored {
                 loop diagnostic in overlay_diagnostics.move() { diagnostics.push(diagnostic) }
             }
@@ -533,63 +488,63 @@ jet_driver_foreign_canonical_assembly: fn(load: ^JetDriverLoadResult, surface: J
         if !already_errored {
             loop diagnostic in overlay_diagnostics.move() { diagnostics.push(diagnostic) }
         }
-        ^overlay_batch: [ExternFn]{}
-        jet_driver_foreign_collect_canonical_overlay_items(load.compilation_names, parsed_overlay.items, overlay_bases, overlay_ends, surface.language, surface.library, ^overlay_batch)
+        ^overlay_batch: [foundation.ExternFn]{}
+        foreign_collect_canonical_overlay_items(load.compilation_names, parsed_overlay.items, overlay_bases, overlay_ends, surface.language, surface.library, ^overlay_batch)
         loop overlay_fn in overlay_batch {
-            canonical_overlays.push(ast_copy_extern_fn(parsed_overlay.tables, parsed_overlay.tables, overlay_fn, ^canonical_tables))
+            canonical_overlays.push(views.ast_copy_extern_fn(parsed_overlay.tables, parsed_overlay.tables, overlay_fn, ^canonical_tables))
         }
     }
     if canonical_overlays.len() != surface.overlay_functions.len() {
-        diagnostics.push(diagnostic_with_source_path(jet_driver_foreign_assembly_diagnostic(generated_path, surface.library, "the canonical foreign aggregate did not retain every declaration"), generated_path, 0))
+        diagnostics.push(diagnostic_mod.with_source_path(foreign_assembly_diagnostic(generated_path, surface.library, "the canonical foreign aggregate did not retain every declaration"), generated_path, 0))
         return None
     }
-    ^source_segments: [SemaSourceSegment]{}
+    ^source_segments: [shared3.SourceSegment]{}
     // A Core overlay (no authority root) is the loader's retained Core text.
-    overlay_origin: if surface.root_index < 0 { SemaSourceOrigin.CompilerGenerated } else { SemaSourceOrigin.Snapshot }
+    overlay_origin: if surface.root_index < 0 { shared3.SourceOrigin.CompilerGenerated } else { shared3.SourceOrigin.Snapshot }
     loop overlay_index in 0..<overlay_paths.len() {
         start: overlay_starts[overlay_index]
         source_bytes: overlay_sources[overlay_index].bytes()
         fragment: String.from_bytes(source_bytes.slice(start, source_bytes.len())) !! panic("jet_driver_foreign_canonical_assembly: a span of UTF-8 source is UTF-8")
-        source_segments.push(SemaSourceSegment{generated: Span{start: overlay_bases[overlay_index] + start, end: overlay_ends[overlay_index]}, source_file: overlay_paths[overlay_index].copy(), source_start: start, origin: overlay_origin, line_starts: jet_driver_foreign_fragment_line_starts(fragment)})
+        source_segments.push(shared3.SourceSegment{generated: foundation.Span{start: overlay_bases[overlay_index] + start, end: overlay_ends[overlay_index]}, source_file: overlay_paths[overlay_index].copy(), source_start: start, origin: overlay_origin, line_starts: foreign_fragment_line_starts(fragment)})
     }
-    aggregate_path: jet_driver_foreign_aggregate_path(surface)
-    generated_source_files: [SourceFile]{
-        {id: source_file_id(aggregate_path), path: aggregate_path, source: canonical.copy()},
+    aggregate_path: foreign_aggregate_path(surface)
+    generated_source_files: [source_file.SourceFile]{
+        {id: source_file.file_id(aggregate_path), path: aggregate_path, source: canonical.copy()},
     }
-    Val(JetDriverForeignCanonicalAssembly{source: canonical, overlay_functions: canonical_overlays, tables: canonical_tables, source_segments: source_segments, generated_source_files: generated_source_files})
+    Val(ForeignCanonicalAssembly{source: canonical, overlay_functions: canonical_overlays, tables: canonical_tables, source_segments: source_segments, generated_source_files: generated_source_files})
 }
 
-JetDriverForeignRewrittenModule: struct {
-    identity: ModuleID,
+ForeignRewrittenModule: struct {
+    identity: names.ModuleID,
     package: String,
 }
 
-JetDriverForeignUserTarget: struct {
+ForeignUserTarget: struct {
     language: String,
     library: String,
     root_index: Int,
-    identity: ModuleID,
+    identity: names.ModuleID,
     package_identity: String,
 }
 
-jet_driver_foreign_rewrite_module: fn(load: ^JetDriverLoadResult, surface: JetDriverForeignSurface, merged_functions: [ExternFn], diagnostics: ^[Diagnostic]) -> JetDriverForeignRewrittenModule? {
-    ^program: jet_driver_foreign_empty_program()
-    aggregate_path: jet_driver_foreign_aggregate_path(surface)
-    canonical: jet_driver_foreign_canonical_assembly(^load, surface, jet_driver_foreign_generated_path(surface), ^diagnostics) ?? return None
-    ^rewritten_functions: [ExternFn]{}
+foreign_rewrite_module: fn(load: ^shared4.LoadResult, surface: ForeignSurface, merged_functions: [foundation.ExternFn], diagnostics: ^[foundation.Diagnostic]) -> ForeignRewrittenModule? {
+    ^program: foreign_empty_program()
+    aggregate_path: foreign_aggregate_path(surface)
+    canonical: foreign_canonical_assembly(^load, surface, foreign_generated_path(surface), ^diagnostics) ?? return None
+    ^rewritten_functions: [foundation.ExternFn]{}
     loop original in merged_functions {
         ^function: original.copy()
         if !function.generated {
             loop overlay in canonical.overlay_functions {
                 if overlay.name == function.name {
-                    ^canonical_function: ast_copy_extern_fn(canonical.tables, canonical.tables, overlay, ^program.tables)
+                    ^canonical_function: views.ast_copy_extern_fn(canonical.tables, canonical.tables, overlay, ^program.tables)
                     canonical_function.generated = function.generated
                     canonical_function.effect_root = function.effect_root.copy()
                     canonical_function.callback_transport = function.callback_transport.copy()
                     canonical_function.callback_plan_digest = function.callback_plan_digest.copy()
                     canonical_function.callback_identity = function.callback_identity.copy()
                     if function.undo == .Val(undo) {
-                        canonical_function.undo = Val(NamedSpan{name: undo.name.copy(), span: canonical_function.name_span.copy()})
+                        canonical_function.undo = Val(foundation.NamedSpan{name: undo.name.copy(), span: canonical_function.name_span.copy()})
                     }
                     function = canonical_function
                     break
@@ -601,27 +556,27 @@ jet_driver_foreign_rewrite_module: fn(load: ^JetDriverLoadResult, surface: JetDr
     // A Core provider is its own package and module identity, as
     // jet_driver_core_source_unit and jet_driver_unit_module_identity set them.
     core_provider: surface.root_index < 0
-    package: if core_provider { aggregate_path.copy() } else { jet_driver_foreign_package_for_root(load, surface.root_index) }
-    root_identity: if core_provider { JET_DRIVER_CORE_SOURCE_ROOT } else { jet_driver_foreign_root_identity(load, surface.root_index) }
+    package: if core_provider { aggregate_path.copy() } else { foreign_package_for_root(load, surface.root_index) }
+    root_identity: if core_provider { shared4.CORE_SOURCE_ROOT } else { foreign_root_identity(load, surface.root_index) }
     loop generated_file in canonical.generated_source_files {
-        jet_driver_add_source_file(^load.generated_source_files, generated_file, ^diagnostics)
+        shared4.add_source_file(^load.generated_source_files, generated_file, ^diagnostics)
     }
     span: surface.overlay_span
-    module_identity: module_intern(^load.module_table, if core_provider { package } else { jet_driver_module_identity(package, aggregate_path) })
-    source_identity: jet_driver_source_identity(package, aggregate_path)
-    lang_name: name_intern(^load.compilation_names, surface.language)
-    program.items = [Item]{Item.Module{value: ModuleDef{name: name_intern(^load.compilation_names, surface.library), name_span: span, foreign: Val(ModuleForeign{kind: CModuleKind.Extern, language: lang_name, path_span: span, functions: rewritten_functions}), span: span}}}
+    module_identity: names.module_intern(^load.module_table, if core_provider { package } else { shared4.module_identity2(package, aggregate_path) })
+    source_identity: shared4.source_identity2(package, aggregate_path)
+    lang_name: names.name_intern(^load.compilation_names, surface.language)
+    program.items = [foundation.Item]{foundation.Item.Module{value: foundation.ModuleDef{name: names.name_intern(^load.compilation_names, surface.library), name_span: span, foreign: Val(foundation.ModuleForeign{kind: items_mod.CModuleKind.Extern, language: lang_name, path_span: span, functions: rewritten_functions}), span: span}}}
     source_unit_index: load.source_units.len()
     synthetic_name: "__c_{surface.library}"
-    load.source_units.push(JetDriverSourceUnit{root_index: surface.root_index, file_index: -1, root_identity: root_identity, package_identity: package.copy(), module_name: synthetic_name.copy(), path: aggregate_path.copy(), relative_path: aggregate_path, source_segments: canonical.source_segments.copy(), source_origin: SemaSourceOrigin.CompilerGenerated, in_namespace: false, embedded: core_provider && surface.root_index < 0, allow_reserved_identifiers: true})
-    synthetic: JetDriverLoadedModule{source_unit_index: source_unit_index, source_identity: source_identity, package_identity: package.copy(), module_identity: module_identity, module_name: synthetic_name, program: program.move()}
+    load.source_units.push(shared4.SourceUnit{root_index: surface.root_index, file_index: -1, root_identity: root_identity, package_identity: package.copy(), module_name: synthetic_name.copy(), path: aggregate_path.copy(), relative_path: aggregate_path, source_segments: canonical.source_segments.copy(), source_origin: shared3.SourceOrigin.CompilerGenerated, in_namespace: false, embedded: core_provider && surface.root_index < 0, allow_reserved_identifiers: true})
+    synthetic: shared4.LoadedModule{source_unit_index: source_unit_index, source_identity: source_identity, package_identity: package.copy(), module_identity: module_identity, module_name: synthetic_name, program: program.move()}
     load.modules.push(synthetic)
-    Val(JetDriverForeignRewrittenModule{identity: module_identity, package: package})
+    Val(ForeignRewrittenModule{identity: module_identity, package: package})
 }
 
-jet_driver_foreign_remove_overlay_items: fn(load: ^JetDriverLoadResult) {
+foreign_remove_overlay_items: fn(load: ^shared4.LoadResult) {
     loop index in 0..<load.modules.len() {
-        if jet_driver_foreign_is_synthetic_module(load.modules[index].module_name) { skip }
+        if foreign_is_synthetic_module(load.modules[index].module_name) { skip }
         // A module without overlay items keeps its list as is (rebuilding it
         // copied every item of every module).
         ^has_overlay: false
@@ -632,7 +587,7 @@ jet_driver_foreign_remove_overlay_items: fn(load: ^JetDriverLoadResult) {
             }
         }
         if !has_overlay { skip }
-        ^reversed: [Item]{}
+        ^reversed: [foundation.Item]{}
         loop load.modules[index].program.items.len() > 0 {
             item: load.modules[index].program.items.pop() ?? break
             if item == .Module(declared) && declared.foreign != None { skip }
@@ -645,45 +600,51 @@ jet_driver_foreign_remove_overlay_items: fn(load: ^JetDriverLoadResult) {
     }
 }
 
-jet_driver_assemble_foreign_providers: fn(snapshot: JetDriverAuthorizedSourceSnapshot, load: ^JetDriverLoadResult) -> [SemaForeignProviderInput] {
-    ^diagnostics: [Diagnostic]{}
-    ^requests: [JetDriverForeignRequest]{}
-    ^overlays: [JetDriverForeignSurface]{}
-    jet_driver_foreign_collect_requests(^load, ^requests, ^overlays, ^diagnostics)
-    ^surfaces: [JetDriverForeignSurface]{}
+shared4: module {
+// Whether `root` is the C ABI root, the one foreign library namespace.
+is_c_root: fn(root: String) -> Bool {
+    root == syntax_registry.C_MODULE_ROOT
+}
+
+assemble_foreign_providers: fn(snapshot: AuthorizedSourceSnapshot, load: ^LoadResult) -> [shared3.ForeignProviderInput] {
+    ^diagnostics: [foundation.Diagnostic]{}
+    ^requests: [ForeignRequest]{}
+    ^overlays: [ForeignSurface]{}
+    foreign_collect_requests(^load, ^requests, ^overlays, ^diagnostics)
+    ^surfaces: [ForeignSurface]{}
     loop request in requests {
         found: loop surface in surfaces {
             if surface.language == request.language && surface.library == request.library && surface.root_index == request.root_index {
                 break true
             }
         } ?? false
-        if !found { surfaces.push(jet_driver_foreign_surface(request, overlays)) }
+        if !found { surfaces.push(foreign_surface(request, overlays)) }
     }
-    ^providers: [SemaForeignProviderInput]{}
-    ^user_targets: [JetDriverForeignUserTarget]{}
+    ^providers: [shared3.ForeignProviderInput]{}
+    ^user_targets: [ForeignUserTarget]{}
     loop surface in surfaces {
-        rewritten: jet_driver_foreign_rewrite_module(^load, surface, surface.overlay_functions, ^diagnostics) ?? skip
-        user_targets.push(JetDriverForeignUserTarget{language: surface.language.copy(), library: surface.library.copy(), root_index: surface.root_index, identity: rewritten.identity.copy(), package_identity: rewritten.package.copy()})
-        providers.push(SemaForeignProviderInput{language: surface.language.copy(), module_identity: rewritten.identity.copy(), library: surface.library.copy(), module_library: surface.library.copy(), source_span: surface.overlay_span.copy(), handles: [SemaForeignHandleInput]{}, overrides: [SemaForeignOverlayOverrideInput]{}, boundary: None, direct_links: [String]{surface.library.copy()}, transitive_links: [String]{}})
+        rewritten: foreign_rewrite_module(^load, surface, surface.overlay_functions, ^diagnostics) ?? skip
+        user_targets.push(ForeignUserTarget{language: surface.language.copy(), library: surface.library.copy(), root_index: surface.root_index, identity: rewritten.identity.copy(), package_identity: rewritten.package.copy()})
+        providers.push(shared3.ForeignProviderInput{language: surface.language.copy(), module_identity: rewritten.identity.copy(), library: surface.library.copy(), module_library: surface.library.copy(), source_span: surface.overlay_span.copy(), handles: [checked_mod.ForeignHandleInput]{}, overrides: [checked_mod.ForeignOverlayOverrideInput]{}, boundary: None, direct_links: [String]{surface.library.copy()}, transitive_links: [String]{}})
     }
     loop request in requests {
         if request.form == "item" { skip }
         loop target in user_targets {
             if target.language == request.language && target.library == request.library && target.root_index == request.root_index {
-                jet_driver_foreign_add_import_edge(^load, request, target.identity, target.package_identity)
+                foreign_add_import_edge(^load, request, target.identity, target.package_identity)
                 break
             }
         }
     }
-    jet_driver_foreign_remove_overlay_items(^load)
-    provenance: jet_driver_collect_source_files(snapshot, load.source_units, load.modules, load.generated_source_files)
+    foreign_remove_overlay_items(^load)
+    provenance: collect_source_files(snapshot, load.source_units, load.modules, load.generated_source_files)
     load.source_files = provenance.files.copy()
     loop diagnostic in provenance.diagnostics { diagnostics.push(diagnostic) }
     loop diagnostic in diagnostics { load.diagnostics.push(diagnostic) }
     if {
-        !provenance.complete || jet_driver_has_errors(load.diagnostics) -> {
+        !provenance.complete || has_errors2(load.diagnostics) -> {
             load.complete = false
-            if load.failed_stage == None { load.failed_stage = Val(JetDriverStage.Load) }
+            if load.failed_stage == None { load.failed_stage = Val(Stage.Load) }
         }
         else -> {
             load.complete = true
@@ -691,4 +652,5 @@ jet_driver_assemble_foreign_providers: fn(snapshot: JetDriverAuthorizedSourceSna
         }
     }
     providers
+}
 }

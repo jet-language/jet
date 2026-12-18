@@ -1,28 +1,22 @@
 // End-to-end settled projection assertions for `jet jobs` / `jet jobs --json`
 // (`core.jobs.jobs_project_round` via `JetDriverCompileRequest.settled_projection`).
 use {
-    jet_sema.[SchemaSnapshots]
-    jet_driver.[
-        JetDriverCompileMode,
-        JetDriverAuthorizedSourceSnapshot,
-        JetDriverAuthorizedSourceRoot,
-        JetDriverAuthorizedSourceFile,
-        JetDriverSettledProjection,
-        jet_driver_compile,
-    ]
-    jet_cli.[jet_cli_prepare_request]
+    shared3: jet_sema.shared3
+    shared4: jet_driver.shared4
+    shared5: jet_cli.shared5
 }
+use pipeline: jet_driver.pipeline
 
-jobs_metadata_project: fn(source: String, mode: String) -> String Err! {
+metadata_project: fn(source: String, mode: String) -> String Err! {
     root: "/jobs-metadata-fixture"
     identity: "jobs-metadata-fixture"
-    snapshot: JetDriverAuthorizedSourceSnapshot{
-        roots: [JetDriverAuthorizedSourceRoot]{
-            JetDriverAuthorizedSourceRoot{
+    snapshot: shared4.AuthorizedSourceSnapshot{
+        roots: [shared4.AuthorizedSourceRoot]{
+            shared4.AuthorizedSourceRoot{
                 canonical_path: "{root}",
                 identity: "{identity}",
                 allow_hardlinks: false,
-                files: [JetDriverAuthorizedSourceFile]{
+                files: [shared4.AuthorizedSourceFile]{
                     {path: "{root}/main.jet", relative_path: "main.jet", identity: "{identity}", source: source},
                 },
             },
@@ -30,18 +24,18 @@ jobs_metadata_project: fn(source: String, mode: String) -> String Err! {
         entry_root_identity: identity,
         entry_path: "{root}/main.jet",
     }
-    prepared: jet_cli_prepare_request(snapshot, false, None, JetDriverCompileMode.Check)
+    prepared: shared5.prepare_request(snapshot, false, None, shared4.CompileMode.Check)
     if prepared.move() == {
         .Refused(output) -> panic("jobs metadata fixture refused: {output.stderr}")
         .Prepared(request, _) -> {
             ^req: request
-            req.schema_snapshots = Val(SchemaSnapshots{})
-            req.settled_projection = Val(JetDriverSettledProjection{
+            req.schema_snapshots = Val(shared3.Snapshots{})
+            req.settled_projection = Val(shared4.SettledProjection{
                 module_name: "core.jobs",
                 function_name: "jobs_project_round",
                 mode: mode,
             })
-            result: jet_driver_compile(^^req)!
+            result: pipeline.compile2(^^req)!
             seen: ([loop diagnostic in result.diagnostics { "{diagnostic.code}: {diagnostic.what}" }]).join("; ")
             assert_eq(seen, "")
             assert(result.complete && result.internal_problem == None)
@@ -60,13 +54,13 @@ helper: module {
 own_job: fn() {}
 run: fn() {}
 `
-    assert_eq(jobs_metadata_project(entry_source, "text")!, "own_job  [dev]\n")
+    assert_eq(metadata_project(entry_source, "text")!, "own_job  [dev]\n")
 
     empty_source: `run: fn() {}
 `
     empty_json: `{"schema":"jet.status/v1","action":"jobs","ok":true,"reports":[],"jobs":[]}`
-    assert_eq(jobs_metadata_project(empty_source, "text")!, "No jobs declared.\n")
-    assert_eq(jobs_metadata_project(empty_source, "json")!, "{empty_json}\n")
+    assert_eq(metadata_project(empty_source, "text")!, "No jobs declared.\n")
+    assert_eq(metadata_project(empty_source, "json")!, "{empty_json}\n")
 
     rich_source: [String]{
         `#Job(.Ship, after: ["pre"], inputs: ["src"], outputs: ["out"], packages: ["dep"], cwd: "sub", skip: "because", cache: .Shared, limits: ["z": "2", "a": "1"], parallel: 2)`,
@@ -86,7 +80,7 @@ run: fn() {}
         "limits_job   [dev] (limits a=1)\n",
         "bare         [dev]\n",
     }.join("")
-    assert_eq(jobs_metadata_project(rich_source, "text")!, expected_text)
+    assert_eq(metadata_project(rich_source, "text")!, expected_text)
     policy: `"after":["pre"],"inputs":["src"],"outputs":["out"],"packages":["dep"],"cwd":"sub","skip":{"kind":"always","reason":"because"},"cache":"shared","limits":{"a":"1","z":"2"},"parallel":2`
     default_tail: `"after":[],"inputs":[],"outputs":[],"packages":[],"cwd":null,"skip":null,"cache":"uncached"`
     expected_json: [String]{
@@ -102,5 +96,5 @@ run: fn() {}
         "{default_tail}",
         `,"limits":{},"parallel":1}]}`,
     }.join("")
-    assert_eq(jobs_metadata_project(rich_source, "json")!, "{expected_json}\n")
+    assert_eq(metadata_project(rich_source, "json")!, "{expected_json}\n")
 }

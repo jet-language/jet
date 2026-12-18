@@ -12,6 +12,11 @@ use {
     dg_files: core.files
     dg_process: core.process
 }
+use {
+    decisions
+    machine_doors_unchanged_by_case_law
+    repo_root
+}
 
 DG_SITE: "Docs/Site"
 
@@ -169,8 +174,8 @@ dg_page_problems: fn(name: String, code: String, html: String, out: ^[String]) {
 }
 
 #Test("diagnostic_guide_pages: every registered row has one guide page whose links resolve") {
-    guards_enter_root()
-    jet: md_jet()
+    repo_root.guards_enter_root()
+    jet: machine_doors_unchanged_by_case_law.md_jet()
     ^spec: dg_process.cmd([String]{jet, "generate.jet"}).cwd(DG_SITE).env("NO_COLOR", "1")
     loop name in (dg_process.env_keys() !! panic("read the environment: {err}")) {
         if name.starts_with("JET_TEST") || name == "JET_UPDATE_SNAPSHOTS" { spec = spec.env_remove(name) }
@@ -180,7 +185,7 @@ dg_page_problems: fn(name: String, code: String, html: String, out: ^[String]) {
 
     ^problems: [String]{}
     ^owned: [String]{}
-    rows: dc_registered_rows()
+    rows: shared3.dc_registered_rows()
     loop row in rows {
         owned.push(row.name.copy())
         owned.push(row.code.copy())
@@ -190,17 +195,17 @@ dg_page_problems: fn(name: String, code: String, html: String, out: ^[String]) {
             problems.push("{row.name}: no guide page")
             skip
         }
-        html: dc_read("{DG_DIST}/{page}")
+        html: shared3.dc_read("{DG_DIST}/{page}")
         dg_page_problems(row.name, row.code, html, ^problems)
         dg_broken_links(page, html, ^problems)
         loop (index, line) in dg_prose(html).lines() {
-            if decision_id_in_line(line) || short_decision_id_in_line(line) { problems.push("{page}:{index + 1}: cites a decision ID: {line}") }
+            if decisions.decision_id_in_line(line) || decisions.short_decision_id_in_line(line) { problems.push("{page}:{index + 1}: cites a decision ID: {line}") }
         }
         if !dg_files.exists("{DG_DIST}/{redirect}") {
             problems.push("{row.code}: no page sends its code to {row.name}")
             skip
         }
-        sent: dc_read("{DG_DIST}/{redirect}")
+        sent: shared3.dc_read("{DG_DIST}/{redirect}")
         if !sent.contains("url=../{row.name}/") { problems.push("{redirect} does not send a reader to {row.name}") }
         if sent.contains("<h2>") { problems.push("{redirect} is a second guide page for {row.name}") }
         dg_broken_links(redirect, sent, ^problems)
@@ -208,6 +213,8 @@ dg_page_problems: fn(name: String, code: String, html: String, out: ^[String]) {
     loop child in (dg_files.list_dir("{DG_DIST}/e") !! panic("list {DG_DIST}/e: {err}")) {
         if child.is_dir && !owned.contains(child.name) { problems.push("e/{child.name}: a page for no registered row") }
     }
-    dg_broken_links("e/index.html", dc_read("{DG_DIST}/e/index.html"), ^problems)
+    dg_broken_links("e/index.html", shared3.dc_read("{DG_DIST}/e/index.html"), ^problems)
     assert_eq(problems.join("\n"), "")
 }
+
+shared3: module {}

@@ -12,108 +12,115 @@
 // line bitmap. The property engine clears it before each generated case and
 // reads the arms the case reached after it.
 
-// O_WRONLY|O_CREAT|O_APPEND|O_CLOEXEC.
-COVERAGE_OPEN: I64{525377}
+use {
+    alloc
+    text
+}
 
 // One bit per source line below this.
-COVERAGE_LINES: I64{1048576}
+LINES: I64{1048576}
 
-COVERAGE_BITMAP_BYTES: I64{131072}
+BITMAP_BYTES: I64{131072}
 
 // One bit per branch arm id modulo this.
-COVERAGE_BRANCHES: I64{262144}
+BRANCHES: I64{262144}
 
-COVERAGE_BRANCH_BYTES: I64{32768}
+^root5: I64{0}
 
-^coverage_root: I64{0}
-
-#[Export(c), Startup(4, if_linked: [coverage_root])]
+#[Export(c), Startup(4, if_linked: [root5])]
 priv jet_rt_coverage_init: fn() {
-    if (coverage_root != I64{0}) {
+    if (root5 != I64{0}) {
         return
     }
-    root: jet_rt_alloc(COVERAGE_BITMAP_BYTES + COVERAGE_BRANCH_BYTES, I64{8})
-    thread_zero(root, COVERAGE_BITMAP_BYTES + COVERAGE_BRANCH_BYTES)
-    coverage_root = root
+    root: alloc.jet_rt_alloc(BITMAP_BYTES + shared3.BRANCH_BYTES, I64{8})
+    shared3.zero3(root, BITMAP_BYTES + shared3.BRANCH_BYTES)
+    root5 = root
 }
 
 #Export(c) jet_rt_coverage_branch: fn(arm: I64) {
-    if (coverage_root == I64{0} || arm < I64{0}) {
+    if (root5 == I64{0} || arm < I64{0}) {
         return
     }
-    slot: arm % COVERAGE_BRANCHES
-    word: wrapping(wrapping(coverage_root + COVERAGE_BITMAP_BYTES) + (slot >> I64{6}) * I64{8})
+    slot: arm % BRANCHES
+    word: wrapping(wrapping(root5 + BITMAP_BYTES) + (slot >> I64{6}) * I64{8})
     bit: I64{1} << (slot & I64{63})
     loop {
-        seen: sync_load(word)
+        seen: shared3.sync_load(word)
         if (seen & bit != I64{0}) {
             return
         }
-        if (sync_cas(word, seen, seen | bit) == seen) { return }
+        if (shared3.sync_cas(word, seen, seen | bit) == seen) { return }
     }
 }
 
+#Export(c) jet_rt_coverage_function: fn(line: I64) {
+    if (root5 != I64{0} && line >= I64{0} && line < LINES) {
+        word: wrapping(root5 + (line >> I64{6}) * I64{8})
+        bit: I64{1} << (line & I64{63})
+        loop {
+            seen: shared3.sync_load(word)
+            if (seen & bit != I64{0}) {
+                return
+            }
+            if (shared3.sync_cas(word, seen, seen | bit) == seen) { break }
+        }
+    }
+    append2(line)
+}
+
+append2: fn(line: I64) {
+    path: shared3.rt_env_get(shared3.env_name_jet_cov_out())
+    if (path == I64{0}) {
+        return
+    }
+    record: text.jet_rt_string_builder_new()
+    text.jet_rt_string_builder_push(record, shared3.rt_static_text("f"))
+    shared3.rt_text_push_word(record, I64{9}, I64{1})
+    shared3.rt_text_push_number(record, line)
+    shared3.rt_text_push_word(record, I64{10}, I64{1})
+    name: shared3.fd_c_path(path)
+    fd: shared3.host_sys_open(name, shared3.OPEN, I64{384})
+    if (fd >= I64{0}) {
+        // One write of a short record: O_APPEND keeps each process's records whole.
+        ^_: shared3.receipt_section_write_all(fd, shared3.rt_text_data(record), shared3.rt_text_len(record))
+        ^_: shared3.host_sys_close(fd)
+    }
+    shared3.fd_c_path_drop(name, path)
+    text.jet_rt_string_drop(record)
+    text.jet_rt_string_drop(path)
+}
+
+shared3: module {
+// O_WRONLY|O_CREAT|O_APPEND|O_CLOEXEC.
+OPEN: I64{525377}
+
+BRANCH_BYTES: I64{32768}
+
 // Clears the branch bitmap before a generated case.
-coverage_branches_clear: fn() {
-    if (coverage_root != I64{0}) {
-        thread_zero(wrapping(coverage_root + COVERAGE_BITMAP_BYTES), COVERAGE_BRANCH_BYTES)
+branches_clear: fn() {
+    if (root5 != I64{0}) {
+        zero3(wrapping(root5 + BITMAP_BYTES), BRANCH_BYTES)
     }
 }
 
 // Adds the arms the case reached to `seen` (COVERAGE_BRANCH_BYTES); true
 // when one of them was not in it yet.
-coverage_branches_merge: fn(seen: I64) -> Bool {
-    if (coverage_root == I64{0}) {
+branches_merge: fn(seen: I64) -> Bool {
+    if (root5 == I64{0}) {
         return false
     }
-    branches: wrapping(coverage_root + COVERAGE_BITMAP_BYTES)
+    branches: wrapping(root5 + BITMAP_BYTES)
     ^fresh: false
     ^at: I64{0}
-    loop at < COVERAGE_BRANCH_BYTES {
+    loop at < BRANCH_BYTES {
         reached: sync_load(wrapping(branches + at))
-        known: trap_word(wrapping(seen + at))
+        known: word8(wrapping(seen + at))
         if (reached & ~known != I64{0}) {
             fresh = true
-            trap_store(wrapping(seen + at), known | reached)
+            store7(wrapping(seen + at), known | reached)
         }
         at += I64{8}
     }
     fresh
 }
-
-#Export(c) jet_rt_coverage_function: fn(line: I64) {
-    if (coverage_root != I64{0} && line >= I64{0} && line < COVERAGE_LINES) {
-        word: wrapping(coverage_root + (line >> I64{6}) * I64{8})
-        bit: I64{1} << (line & I64{63})
-        loop {
-            seen: sync_load(word)
-            if (seen & bit != I64{0}) {
-                return
-            }
-            if (sync_cas(word, seen, seen | bit) == seen) { break }
-        }
-    }
-    coverage_append(line)
-}
-
-coverage_append: fn(line: I64) {
-    path: rt_env_get(env_name_jet_cov_out())
-    if (path == I64{0}) {
-        return
-    }
-    record: jet_rt_string_builder_new()
-    jet_rt_string_builder_push(record, rt_static_text("f"))
-    rt_text_push_word(record, I64{9}, I64{1})
-    rt_text_push_number(record, line)
-    rt_text_push_word(record, I64{10}, I64{1})
-    name: fd_c_path(path)
-    fd: host_sys_open(name, COVERAGE_OPEN, I64{384})
-    if (fd >= I64{0}) {
-        // One write of a short record: O_APPEND keeps each process's records whole.
-        ^_: receipt_section_write_all(fd, rt_text_data(record), rt_text_len(record))
-        ^_: host_sys_close(fd)
-    }
-    fd_c_path_drop(name, path)
-    jet_rt_string_drop(record)
-    jet_rt_string_drop(path)
 }

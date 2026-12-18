@@ -19,157 +19,54 @@
 // copies and moves of scalars and the runtime's Int clone, none of which
 // writes a parameter or can publish a stop. E is the edge as built: drops
 // and Returns, no branch, so its nesting one level deeper changes nothing.
-use jet_foundation.[CompilerThreads, Type, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_threads_single, name_empty, TYPE_ID_BOOL, TYPE_ID_I64]
-
-// The most instructions a head (its test, If, arm and Return) may have.
-IR_OPT_ENTRY_LIMIT: 8
-
-ir_opt_entry: fn(m: IRModule, functions: ^[IRFunction], recursive: [Bool], keys: [String], threads: CompilerThreads{compiler_threads_single()}) {
-    clone: ir_interned_name(m, "jet_rt_int_clone") ?? -2
-    ^guards: [[IRFunction]]{}
-    ^any: false
-    ^weights: [Int]{}
-    ^total: 0
-    loop id in 0..<functions.len() {
-        weight: 1 + functions[id].op.len()
-        weights.push(weight)
-        total += weight
-        ^row: [IRFunction]{}
-        if recursive[id] {
-            if ir_opt_entry_guard(m, functions[id], clone) == .Val(guard) {
-                row.push(guard)
-                any = true
-            }
-        }
-        guards.push(row)
-    }
-    if !any {
-        return
-    }
-    workers: compiler_threads_admit(threads, functions.len(), total, IR_OPT_MIN_INSTRUCTIONS_PER_THREAD, 0, 0)
-    if workers <= 1 {
-        loop id in 0..<functions.len() {
-            out: ir_opt_entry_build(functions[id], guards, keys) ?? {
-                skip
-            }
-            functions[id] = out.move()
-        }
-        return
-    }
-    bounds: compiler_threads_partition(weights, workers)
-    ^parts: [[IRFunction]]{}
-    ^part: workers - 1
-    loop part >= 0 {
-        ^bodies: [IRFunction]{}
-        loop functions.len() > bounds[part] {
-            body: functions.pop() ?? break
-            bodies.push(body)
-        }
-        bodies.reverse()
-        parts.push(^^bodies)
-        part -= 1
-    }
-    parts.reverse()
-    ^done: ir_opt_entry_parts(^parts, guards, keys, 0)
-    loop at in 0..<done.len() {
-        functions.extend(compiler_take_rows<IRFunction>(^done[at]))
-    }
+use threads_mod: jet_foundation.threads
+use {
+    foundation: jet_foundation.common
+    names: jet_foundation.names
 }
 
-priv ir_opt_entry_parts: fn(parts: ^[[IRFunction]], guards: [[IRFunction]], keys: [String], at: Int) -> [[IRFunction]] {
-    ^done: [[IRFunction]]{}
+// The most instructions a head (its test, If, arm and Return) may have.
+LIMIT: 8
+
+priv ir_opt_entry_parts: fn(parts: ^[[shared3.Function]], guards: [[shared3.Function]], keys: [String], at: Int) -> [[shared3.Function]] {
+    ^done: [[shared3.Function]]{}
     if at >= parts.len() { return done }
     if at == parts.len() - 1 {
-        done.push(ir_opt_entry_part(compiler_take_rows<IRFunction>(^parts[at]), guards, keys))
+        done.push(ir_opt_entry_part(foundation.compiler_take_rows<shared3.Function>(^parts[at]), guards, keys))
         return done
     }
     ir_opt_entry_group: #Task(.Group) {
-        head: #Task ir_opt_entry_part(compiler_take_rows<IRFunction>(^parts[at]), guards, keys)
+        head: #Task ir_opt_entry_part(foundation.compiler_take_rows<shared3.Function>(^parts[at]), guards, keys)
         rest: ir_opt_entry_parts(^parts, guards, keys, at + 1)
-        done.push(compiler_threads_joined(head))
+        done.push(threads_mod.compiler_threads_joined(head))
         loop item in rest.move() { done.push(item) }
     }
     done
 }
 
-priv ir_opt_entry_part: fn(functions: ^^[IRFunction], guards: [[IRFunction]], keys: [String]) -> [IRFunction] {
+priv ir_opt_entry_part: fn(functions: ^^[shared3.Function], guards: [[shared3.Function]], keys: [String]) -> [shared3.Function] {
     ^out: functions.move()
     loop id in 0..<out.len() {
-        built: ir_opt_entry_build(out[id], guards, keys) ?? skip
+        built: build2(out[id], guards, keys) ?? skip
         out[id] = built.move()
     }
     out
 }
 
-// The head of `g` as a function of g's parameters: its instructions up to
-// the End of the If that returns, each reading only parameters and what an
-// instruction before it wrote; None when g does not start so.
-ir_opt_entry_guard: fn(m: IRModule, g: IRFunction, clone: Int) -> IRFunction? {
-    if g.asm || g.op.len() == 0 { return None }
-    ^known: [Bool]{}
-    loop slot in 0..<g.slot_type.len() { known.push(slot < g.param_count) }
-    ^at: 0
-    loop at < g.op.len() && at < IR_OPT_ENTRY_LIMIT && ir_opt_entry_test(g.op[at]) {
-        if !ir_opt_entry_reads(m, g, known, at) { return None }
-        known[g.dst[at]] = true
-        at += 1
-    }
-    if at >= g.op.len() || g.op[at] != .If || g.b[at] >= 0 || !ir_opt_entry_known(known, g.a[at]) {
-        return None
-    }
-    branch: at
-    at += 1
-    loop at < g.op.len() && at < IR_OPT_ENTRY_LIMIT && ir_opt_entry_arm(g, clone, at) {
-        if !ir_opt_entry_reads(m, g, known, at) { return None }
-        known[g.dst[at]] = true
-        at += 1
-    }
-    if at >= IR_OPT_ENTRY_LIMIT || at + 1 >= g.op.len() || g.op[at] != .Return || g.op[at + 1] != .End || g.a[at + 1] != branch {
-        return None
-    }
-    value: g.a[at]
-    // A parameter is the caller's argument, which the caller drops: the head
-    // may return one only when it owns nothing (not an Int).
-    if value >= 0 && (!ir_opt_entry_known(known, value) || !ir_opt_entry_scalar(m, g, value) || (value < g.param_count && m.types[g.slot_type[value]].kind == .Int)) {
-        return None
-    }
-    ^guard: ir_function_named(g.name, g.key, name_empty(), g.source_file, g.line)
-    ^map: [Int]{}
-    loop slot in 0..<g.slot_type.len() {
-        map.push(if slot < g.param_count { ir_slot(^guard, g.slot_type[slot], IRSlotKind.Param, -1, 0) } else { -1 })
-        if slot < g.param_count && g.slot_fixed[slot] { guard.slot_fixed[map[slot]] = true }
-    }
-    guard.result = g.result
-    guard.inline_sites = g.inline_sites.copy()
-    guard.frame_bound = g.frame_bound
-    loop k in 0..<at {
-        written: g.dst[k]
-        if written >= 0 && map[written] < 0 {
-            map[written] = ir_slot(^guard, g.slot_type[written], IRSlotKind.Temp, -1, 0)
-            guard.slot_fixed[map[written]] = g.slot_fixed[written]
-        }
-        ir_opt_emit_mapped(^guard, g, k, map, g.code_line[k])
-    }
-    ^_: ir_emit(^guard, IROp.Return, -1, if value >= 0 { map[value] } else { -1 }, -1, -1, g.code_line[at])
-    ^_: ir_emit(^guard, IROp.End, -1, -1, -1, -1, g.code_line[at + 1])
-    ir_opt_compact(^guard)
-    Val(guard)
-}
-
-ir_opt_entry_test: fn(op: IROp) -> Bool {
+test2: fn(op: shared3.Op2) -> Bool {
     op == .Const || op == .Not || op == .Eq || op == .Ne || op == .Lt || op == .Le || op == .Gt || op == .Ge
 }
 
-ir_opt_entry_arm: fn(g: IRFunction, clone: Int, at: Int) -> Bool {
+arm2: fn(g: shared3.Function, clone: Int, at: Int) -> Bool {
     op: g.op[at]
     op == .Const || op == .Copy || op == .Move || (op == .CallRuntime && g.a[at] == clone && g.c[at] == 1)
 }
 
-ir_opt_entry_known: fn(known: [Bool], slot: Int) -> Bool {
+known2: fn(known: [Bool], slot: Int) -> Bool {
     slot >= 0 && slot < known.len() && known[slot]
 }
 
-ir_opt_entry_scalar: fn(m: IRModule, g: IRFunction, slot: Int) -> Bool {
+scalar2: fn(m: shared3.Module, g: shared3.Function, slot: Int) -> Bool {
     kind: m.types[g.slot_type[slot]].kind
     kind == .Bool || kind == .Int || kind == .Word || kind == .Float || kind == .Float32 || kind == .Char
 }
@@ -177,9 +74,9 @@ ir_opt_entry_scalar: fn(m: IRModule, g: IRFunction, slot: Int) -> Bool {
 // Whether instruction `at` of a head writes a scalar slot other than a
 // parameter and reads only known scalar slots, moving none out of a
 // parameter (the caller's argument, which the caller still drops).
-ir_opt_entry_reads: fn(m: IRModule, g: IRFunction, known: [Bool], at: Int) -> Bool {
+reads2: fn(m: shared3.Module, g: shared3.Function, known: [Bool], at: Int) -> Bool {
     written: g.dst[at]
-    if written < g.param_count || written >= g.slot_type.len() || !ir_opt_entry_scalar(m, g, written) {
+    if written < g.param_count || written >= g.slot_type.len() || !scalar2(m, g, written) {
         return false
     }
     op: g.op[at]
@@ -187,19 +84,19 @@ ir_opt_entry_reads: fn(m: IRModule, g: IRFunction, known: [Bool], at: Int) -> Bo
     if op == .CallRuntime {
         loop index in g.b[at]..<(g.b[at] + g.c[at]) {
             slot: g.args[index]
-            if !ir_opt_entry_known(known, slot) || !ir_opt_entry_scalar(m, g, slot) { return false }
+            if !known2(known, slot) || !scalar2(m, g, slot) { return false }
         }
         return true
     }
-    if !ir_opt_entry_known(known, g.a[at]) || !ir_opt_entry_scalar(m, g, g.a[at]) { return false }
+    if !known2(known, g.a[at]) || !scalar2(m, g, g.a[at]) { return false }
     if op == .Move { return g.a[at] >= g.param_count }
     if op == .Not || op == .Copy { return true }
-    ir_opt_entry_known(known, g.b[at]) && ir_opt_entry_scalar(m, g, g.b[at])
+    known2(known, g.b[at]) && scalar2(m, g, g.b[at])
 }
 
 // `caller` with its calls of guarded functions (`guards[g]`: g's head, or
 // no row) guarded; None when it has none.
-ir_opt_entry_build: fn(caller: IRFunction, guards: [[IRFunction]], keys: [String]) -> IRFunction? {
+build2: fn(caller: shared3.Function, guards: [[shared3.Function]], keys: [String]) -> shared3.Function? {
     ^has_guarded_call: false
     loop at in 0..<caller.op.len() {
         if caller.op[at] == .Call {
@@ -214,12 +111,12 @@ ir_opt_entry_build: fn(caller: IRFunction, guards: [[IRFunction]], keys: [String
     ^lasts: [Int]{}
     ^any: false
     loop at in 0..<caller.op.len() {
-        last: ir_opt_entry_site(caller, guards, keys, at)
+        last: site2(caller, guards, keys, at)
         lasts.push(last)
         if last >= 0 { any = true }
     }
     if !any { return None }
-    ^out: ir_function_named(caller.name, caller.key, caller.symbol, caller.source_file, caller.line)
+    ^out: shared3.function_named(caller.name, caller.key, caller.symbol, caller.source_file, caller.line)
     out.inline_always = caller.inline_always
     out.symbol_hash = caller.symbol_hash
     out.cold = caller.cold
@@ -231,7 +128,7 @@ ir_opt_entry_build: fn(caller: IRFunction, guards: [[IRFunction]], keys: [String
     // The rows are shared, not copied: no pass writes them.
     out.call_sites = caller.call_sites.copy()
     loop slot in 0..<caller.slot_type.len() {
-        ^_: ir_slot(^out, caller.slot_type[slot], caller.slot_kind[slot], caller.slot_name[slot], caller.slot_line[slot])
+        ^_: shared3.slot2(^out, caller.slot_type[slot], caller.slot_kind[slot], caller.slot_name[slot], caller.slot_line[slot])
         out.slot_site[slot] = caller.slot_site[slot]
         out.slot_formal[slot] = caller.slot_formal[slot]
     }
@@ -244,14 +141,14 @@ ir_opt_entry_build: fn(caller: IRFunction, guards: [[IRFunction]], keys: [String
     loop at < caller.op.len() {
         last: lasts[at]
         if last < 0 {
-            ^_: ir_emit(^out, caller.op[at], caller.dst[at], caller.a[at], caller.b[at], caller.c[at], caller.code_line[at])
+            ^_: shared3.emit2(^out, caller.op[at], caller.dst[at], caller.a[at], caller.b[at], caller.c[at], caller.code_line[at])
             at += 1
             skip
         }
-        ir_opt_entry_splice(^out, caller, guards[caller.a[at]][0], at, last)
+        splice2(^out, caller, guards[caller.a[at]][0], at, last)
         at = last + 1
     }
-    ir_opt_compact(^out)
+    shared3.compact(^out)
     Val(out)
 }
 
@@ -261,7 +158,7 @@ ir_opt_entry_build: fn(caller: IRFunction, guards: [[IRFunction]], keys: [String
 // call whose result the function returns stays as it is: it is a tail call
 // (TailCalls.jet), a jump that a guard around it would turn back into a
 // call growing the stack.
-ir_opt_entry_site: fn(caller: IRFunction, guards: [[IRFunction]], keys: [String], at: Int) -> Int {
+site2: fn(caller: shared3.Function, guards: [[shared3.Function]], keys: [String], at: Int) -> Int {
     if caller.op[at] != .Call { return -1 }
     callee: caller.a[at]
     if callee < 0 || callee >= guards.len() || guards[callee].len() == 0 { return -1 }
@@ -279,7 +176,7 @@ ir_opt_entry_site: fn(caller: IRFunction, guards: [[IRFunction]], keys: [String]
     count: caller.op.len()
     ^last: at
     loop last + 1 < count && caller.op[last + 1] == .Drop { last += 1 }
-    if ir_opt_stops_poll(caller, keys, last + 1) {
+    if shared3.poll2(caller, keys, last + 1) {
         end: caller.c[last + 2]
         loop k in (last + 3)..<end {
             op: caller.op[k]
@@ -298,25 +195,25 @@ ir_opt_entry_site: fn(caller: IRFunction, guards: [[IRFunction]], keys: [String]
 // The call at `at` of `caller` behind its guard: the head with its
 // parameters reading the call's arguments, the returned value into the
 // call's result and the drops after the call; Else the call through `last`.
-ir_opt_entry_splice: fn(f: ^IRFunction, caller: IRFunction, guard: IRFunction, at: Int, last: Int) {
+splice2: fn(f: ^shared3.Function, caller: shared3.Function, guard: shared3.Function, at: Int, last: Int) {
     line: caller.code_line[at]
-    map: [loop slot in 0..<guard.slot_type.len() { if slot < guard.param_count { caller.args[caller.b[at] + slot] } else { ir_slot(^f, guard.slot_type[slot], IRSlotKind.Temp, -1, 0) } }]
+    map: [loop slot in 0..<guard.slot_type.len() { if slot < guard.param_count { caller.args[caller.b[at] + slot] } else { shared3.slot2(^f, guard.slot_type[slot], shared3.SlotKind.Temp, -1, 0) } }]
     // The head's slots are some of the guarded function's own.
-    f.frame_bound = ir_frame_bound_add(f.frame_bound, guard.frame_bound)
+    f.frame_bound = shared3.frame_bound_add(f.frame_bound, guard.frame_bound)
     returning: guard.op.len() - 2
-    loop k in 0..<returning { ir_opt_emit_mapped(^f, guard, k, map, line) }
+    loop k in 0..<returning { shared3.opt_emit_mapped(^f, guard, k, map, line) }
     value: guard.a[returning]
-    if value >= 0 { ^_: ir_emit(^f, IROp.Move, caller.dst[at], map[value], -1, -1, line) }
+    if value >= 0 { ^_: shared3.emit2(^f, shared3.Op2.Move, caller.dst[at], map[value], -1, -1, line) }
     ^k: at + 1
     loop k <= last && caller.op[k] == .Drop {
-        ^_: ir_emit(^f, IROp.Drop, -1, caller.a[k], -1, -1, caller.code_line[k])
+        ^_: shared3.emit2(^f, shared3.Op2.Drop, -1, caller.a[k], -1, -1, caller.code_line[k])
         k += 1
     }
-    ^_: ir_emit(^f, IROp.Else, -1, -1, -1, -1, line)
+    ^_: shared3.emit2(^f, shared3.Op2.Else, -1, -1, -1, -1, line)
     loop held in at..<(last + 1) {
-        ^_: ir_emit(^f, caller.op[held], caller.dst[held], caller.a[held], caller.b[held], caller.c[held], caller.code_line[held])
+        ^_: shared3.emit2(^f, caller.op[held], caller.dst[held], caller.a[held], caller.b[held], caller.c[held], caller.code_line[held])
     }
-    ^_: ir_emit(^f, IROp.End, -1, -1, -1, -1, line)
+    ^_: shared3.emit2(^f, shared3.Op2.End, -1, -1, -1, -1, line)
 }
 
 // g(n) = if n < 2 { n } else { g(n - 1) + n } over I64 words: at O1 and O2 g's
@@ -325,37 +222,37 @@ ir_opt_entry_splice: fn(f: ^IRFunction, caller: IRFunction, guard: IRFunction, a
 // with no call.)
 #Test("A call of a recursive function that starts by returning sits behind its test") {
     loop level in 1..<3 {
-        ^m: ir_module_new()
-        word: ir_scalar_type_row(^m, TYPE_ID_I64)
-        flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-        ^g: ir_function_new(^m, "g", "test:entry.jet.g", "", "entry.jet", 1)
-        n: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
+        ^m: shared3.module_new()
+        word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+        flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+        ^g: shared3.function_new(^m, "g", "test:entry.jet.g", "", "entry.jet", 1)
+        n: shared3.slot2(^g, word, shared3.SlotKind.Param, shared3.intern_name(^m, "n"), 1)
         g.result = word
-        two: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Const, two, 2, -1, -1, 2)
-        small: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Lt, small, n, two, -1, 2)
-        ^_: ir_emit(^g, IROp.If, -1, small, -1, -1, 2)
-        ^_: ir_emit(^g, IROp.Return, -1, n, -1, -1, 2)
-        ^_: ir_emit(^g, IROp.End, -1, -1, -1, -1, 2)
-        one: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Const, one, 1, -1, -1, 3)
-        less: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Sub, less, n, one, IR_OVERFLOW_WRAP, 3)
-        got: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-        args: ir_args(^g, [Int]{less})
-        ^_: ir_emit(^g, IROp.Call, got, 0, args, 1, 3)
-        sum: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Add, sum, got, n, IR_OVERFLOW_WRAP, 3)
-        ^_: ir_emit(^g, IROp.Return, -1, sum, -1, -1, 3)
-        ir_opt_compact(^g)
+        two: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Const, two, 2, -1, -1, 2)
+        small: shared3.slot2(^g, flag, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Lt, small, n, two, -1, 2)
+        ^_: shared3.emit2(^g, shared3.Op2.If, -1, small, -1, -1, 2)
+        ^_: shared3.emit2(^g, shared3.Op2.Return, -1, n, -1, -1, 2)
+        ^_: shared3.emit2(^g, shared3.Op2.End, -1, -1, -1, -1, 2)
+        one: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Const, one, 1, -1, -1, 3)
+        less: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Sub, less, n, one, shared3.OVERFLOW_WRAP, 3)
+        got: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+        args: shared3.args2(^g, [Int]{less})
+        ^_: shared3.emit2(^g, shared3.Op2.Call, got, 0, args, 1, 3)
+        sum: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Add, sum, got, n, shared3.OVERFLOW_WRAP, 3)
+        ^_: shared3.emit2(^g, shared3.Op2.Return, -1, sum, -1, -1, 3)
+        shared3.compact(^g)
         m.entry = 0
-        ir_function_bind_name(^m, g.key, 0)
+        shared3.function_bind_name(^m, g.key, 0)
         m.functions.push(g)
-        ^options: ir_opt_options(level)
+        ^options: shared3.options2(level)
         options.verify = true
         options.disabled.push("accumulate")
-        report: ir_optimize_module(^m, options, compiler_threads_single())
+        report: shared3.optimize_module(^m, options, threads_mod.compiler_threads_single())
         assert_eq(report.lint.len(), 0)
         f: m.functions[0]
         ^calls: 0
@@ -371,108 +268,217 @@ ir_opt_entry_splice: fn(f: ^IRFunction, caller: IRFunction, guard: IRFunction, a
 }
 
 #Test("Entry guard rewriting produces identical IR across thread counts") {
-    ^one: ir_module_new()
-    ^four: ir_module_new()
-    word1: ir_scalar_type_row(^one, TYPE_ID_I64)
-    flag1: ir_scalar_type_row(^one, TYPE_ID_BOOL)
-    word4: ir_scalar_type_row(^four, TYPE_ID_I64)
-    flag4: ir_scalar_type_row(^four, TYPE_ID_BOOL)
-    ^g1: ir_function_new(^one, "g", "test:entry_par.jet.g", "", "entry_par.jet", 1)
-    ^g4: ir_function_new(^four, "g", "test:entry_par.jet.g", "", "entry_par.jet", 1)
-    n1: ir_slot(^g1, word1, IRSlotKind.Param, ir_intern_name(^one, "n"), 1)
-    n4: ir_slot(^g4, word4, IRSlotKind.Param, ir_intern_name(^four, "n"), 1)
+    ^one: shared3.module_new()
+    ^four: shared3.module_new()
+    word1: shared3.scalar_type_row(^one, foundation.TYPE_ID_I64)
+    flag1: shared3.scalar_type_row(^one, foundation.TYPE_ID_BOOL)
+    word4: shared3.scalar_type_row(^four, foundation.TYPE_ID_I64)
+    flag4: shared3.scalar_type_row(^four, foundation.TYPE_ID_BOOL)
+    ^g1: shared3.function_new(^one, "g", "test:entry_par.jet.g", "", "entry_par.jet", 1)
+    ^g4: shared3.function_new(^four, "g", "test:entry_par.jet.g", "", "entry_par.jet", 1)
+    n1: shared3.slot2(^g1, word1, shared3.SlotKind.Param, shared3.intern_name(^one, "n"), 1)
+    n4: shared3.slot2(^g4, word4, shared3.SlotKind.Param, shared3.intern_name(^four, "n"), 1)
     g1.result = word1
     g4.result = word4
-    two1: ir_slot(^g1, word1, IRSlotKind.Temp, -1, 0)
-    two4: ir_slot(^g4, word4, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^g1, IROp.Const, two1, 2, -1, -1, 2)
-    ^_: ir_emit(^g4, IROp.Const, two4, 2, -1, -1, 2)
-    small1: ir_slot(^g1, flag1, IRSlotKind.Temp, -1, 0)
-    small4: ir_slot(^g4, flag4, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^g1, IROp.Lt, small1, n1, two1, -1, 2)
-    ^_: ir_emit(^g4, IROp.Lt, small4, n4, two4, -1, 2)
-    ^_: ir_emit(^g1, IROp.If, -1, small1, -1, -1, 2)
-    ^_: ir_emit(^g4, IROp.If, -1, small4, -1, -1, 2)
-    ^_: ir_emit(^g1, IROp.Return, -1, n1, -1, -1, 2)
-    ^_: ir_emit(^g4, IROp.Return, -1, n4, -1, -1, 2)
-    ^_: ir_emit(^g1, IROp.End, -1, -1, -1, -1, 2)
-    ^_: ir_emit(^g4, IROp.End, -1, -1, -1, -1, 2)
-    one1: ir_slot(^g1, word1, IRSlotKind.Temp, -1, 0)
-    one4: ir_slot(^g4, word4, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^g1, IROp.Const, one1, 1, -1, -1, 3)
-    ^_: ir_emit(^g4, IROp.Const, one4, 1, -1, -1, 3)
-    less1: ir_slot(^g1, word1, IRSlotKind.Temp, -1, 0)
-    less4: ir_slot(^g4, word4, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^g1, IROp.Sub, less1, n1, one1, IR_OVERFLOW_WRAP, 3)
-    ^_: ir_emit(^g4, IROp.Sub, less4, n4, one4, IR_OVERFLOW_WRAP, 3)
-    got1: ir_slot(^g1, word1, IRSlotKind.Temp, -1, 0)
-    got4: ir_slot(^g4, word4, IRSlotKind.Temp, -1, 0)
-    args1: ir_args(^g1, [Int]{less1})
-    args4: ir_args(^g4, [Int]{less4})
-    ^_: ir_emit(^g1, IROp.Call, got1, 0, args1, 1, 3)
-    ^_: ir_emit(^g4, IROp.Call, got4, 0, args4, 1, 3)
-    sum1: ir_slot(^g1, word1, IRSlotKind.Temp, -1, 0)
-    sum4: ir_slot(^g4, word4, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^g1, IROp.Add, sum1, got1, n1, IR_OVERFLOW_WRAP, 3)
-    ^_: ir_emit(^g4, IROp.Add, sum4, got4, n4, IR_OVERFLOW_WRAP, 3)
-    ^_: ir_emit(^g1, IROp.Return, -1, sum1, -1, -1, 3)
-    ^_: ir_emit(^g4, IROp.Return, -1, sum4, -1, -1, 3)
-    ir_opt_compact(^g1)
-    ir_opt_compact(^g4)
-    ^fns1: [IRFunction]{g1}
-    ^fns4: [IRFunction]{g4}
+    two1: shared3.slot2(^g1, word1, shared3.SlotKind.Temp, -1, 0)
+    two4: shared3.slot2(^g4, word4, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^g1, shared3.Op2.Const, two1, 2, -1, -1, 2)
+    ^_: shared3.emit2(^g4, shared3.Op2.Const, two4, 2, -1, -1, 2)
+    small1: shared3.slot2(^g1, flag1, shared3.SlotKind.Temp, -1, 0)
+    small4: shared3.slot2(^g4, flag4, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^g1, shared3.Op2.Lt, small1, n1, two1, -1, 2)
+    ^_: shared3.emit2(^g4, shared3.Op2.Lt, small4, n4, two4, -1, 2)
+    ^_: shared3.emit2(^g1, shared3.Op2.If, -1, small1, -1, -1, 2)
+    ^_: shared3.emit2(^g4, shared3.Op2.If, -1, small4, -1, -1, 2)
+    ^_: shared3.emit2(^g1, shared3.Op2.Return, -1, n1, -1, -1, 2)
+    ^_: shared3.emit2(^g4, shared3.Op2.Return, -1, n4, -1, -1, 2)
+    ^_: shared3.emit2(^g1, shared3.Op2.End, -1, -1, -1, -1, 2)
+    ^_: shared3.emit2(^g4, shared3.Op2.End, -1, -1, -1, -1, 2)
+    one1: shared3.slot2(^g1, word1, shared3.SlotKind.Temp, -1, 0)
+    one4: shared3.slot2(^g4, word4, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^g1, shared3.Op2.Const, one1, 1, -1, -1, 3)
+    ^_: shared3.emit2(^g4, shared3.Op2.Const, one4, 1, -1, -1, 3)
+    less1: shared3.slot2(^g1, word1, shared3.SlotKind.Temp, -1, 0)
+    less4: shared3.slot2(^g4, word4, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^g1, shared3.Op2.Sub, less1, n1, one1, shared3.OVERFLOW_WRAP, 3)
+    ^_: shared3.emit2(^g4, shared3.Op2.Sub, less4, n4, one4, shared3.OVERFLOW_WRAP, 3)
+    got1: shared3.slot2(^g1, word1, shared3.SlotKind.Temp, -1, 0)
+    got4: shared3.slot2(^g4, word4, shared3.SlotKind.Temp, -1, 0)
+    args1: shared3.args2(^g1, [Int]{less1})
+    args4: shared3.args2(^g4, [Int]{less4})
+    ^_: shared3.emit2(^g1, shared3.Op2.Call, got1, 0, args1, 1, 3)
+    ^_: shared3.emit2(^g4, shared3.Op2.Call, got4, 0, args4, 1, 3)
+    sum1: shared3.slot2(^g1, word1, shared3.SlotKind.Temp, -1, 0)
+    sum4: shared3.slot2(^g4, word4, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^g1, shared3.Op2.Add, sum1, got1, n1, shared3.OVERFLOW_WRAP, 3)
+    ^_: shared3.emit2(^g4, shared3.Op2.Add, sum4, got4, n4, shared3.OVERFLOW_WRAP, 3)
+    ^_: shared3.emit2(^g1, shared3.Op2.Return, -1, sum1, -1, -1, 3)
+    ^_: shared3.emit2(^g4, shared3.Op2.Return, -1, sum4, -1, -1, 3)
+    shared3.compact(^g1)
+    shared3.compact(^g4)
+    ^fns1: [shared3.Function]{g1}
+    ^fns4: [shared3.Function]{g4}
     ^recursive: [Bool]{true}
     ^keys: [String]{"test:entry_par.jet.g"}
     loop idx in 0..<900 {
         key: "test:entry_par.jet.c{idx}"
-        ^c1: ir_function_new(^one, "c{idx}", key, "", "entry_par.jet", 10 + idx)
-        ^c4: ir_function_new(^four, "c{idx}", key, "", "entry_par.jet", 10 + idx)
-        p1: ir_slot(^c1, word1, IRSlotKind.Param, -1, 0)
-        p4: ir_slot(^c4, word4, IRSlotKind.Param, -1, 0)
+        ^c1: shared3.function_new(^one, "c{idx}", key, "", "entry_par.jet", 10 + idx)
+        ^c4: shared3.function_new(^four, "c{idx}", key, "", "entry_par.jet", 10 + idx)
+        p1: shared3.slot2(^c1, word1, shared3.SlotKind.Param, -1, 0)
+        p4: shared3.slot2(^c4, word4, shared3.SlotKind.Param, -1, 0)
         c1.result = word1
         c4.result = word4
-        k1: ir_slot(^c1, word1, IRSlotKind.Temp, -1, 0)
-        k4: ir_slot(^c4, word4, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^c1, IROp.Const, k1, idx + 1, -1, -1, 10 + idx)
-        ^_: ir_emit(^c4, IROp.Const, k4, idx + 1, -1, -1, 10 + idx)
+        k1: shared3.slot2(^c1, word1, shared3.SlotKind.Temp, -1, 0)
+        k4: shared3.slot2(^c4, word4, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^c1, shared3.Op2.Const, k1, idx + 1, -1, -1, 10 + idx)
+        ^_: shared3.emit2(^c4, shared3.Op2.Const, k4, idx + 1, -1, -1, 10 + idx)
         ^acc1: p1
         ^acc4: p4
         loop _ in 0..<8 {
-            t1: ir_slot(^c1, word1, IRSlotKind.Temp, -1, 0)
-            t4: ir_slot(^c4, word4, IRSlotKind.Temp, -1, 0)
-            ^_: ir_emit(^c1, IROp.Add, t1, acc1, k1, IR_OVERFLOW_WRAP, 10 + idx)
-            ^_: ir_emit(^c4, IROp.Add, t4, acc4, k4, IR_OVERFLOW_WRAP, 10 + idx)
+            t1: shared3.slot2(^c1, word1, shared3.SlotKind.Temp, -1, 0)
+            t4: shared3.slot2(^c4, word4, shared3.SlotKind.Temp, -1, 0)
+            ^_: shared3.emit2(^c1, shared3.Op2.Add, t1, acc1, k1, shared3.OVERFLOW_WRAP, 10 + idx)
+            ^_: shared3.emit2(^c4, shared3.Op2.Add, t4, acc4, k4, shared3.OVERFLOW_WRAP, 10 + idx)
             acc1 = t1
             acc4 = t4
         }
         if idx % 2 == 0 {
-            r1: ir_slot(^c1, word1, IRSlotKind.Temp, -1, 0)
-            r4: ir_slot(^c4, word4, IRSlotKind.Temp, -1, 0)
-            ca1: ir_args(^c1, [Int]{acc1})
-            ca4: ir_args(^c4, [Int]{acc4})
-            ^_: ir_emit(^c1, IROp.Call, r1, 0, ca1, 1, 10 + idx)
-            ^_: ir_emit(^c4, IROp.Call, r4, 0, ca4, 1, 10 + idx)
-            out1: ir_slot(^c1, word1, IRSlotKind.Temp, -1, 0)
-            out4: ir_slot(^c4, word4, IRSlotKind.Temp, -1, 0)
-            ^_: ir_emit(^c1, IROp.Add, out1, r1, k1, IR_OVERFLOW_WRAP, 10 + idx)
-            ^_: ir_emit(^c4, IROp.Add, out4, r4, k4, IR_OVERFLOW_WRAP, 10 + idx)
-            ^_: ir_emit(^c1, IROp.Return, -1, out1, -1, -1, 10 + idx)
-            ^_: ir_emit(^c4, IROp.Return, -1, out4, -1, -1, 10 + idx)
+            r1: shared3.slot2(^c1, word1, shared3.SlotKind.Temp, -1, 0)
+            r4: shared3.slot2(^c4, word4, shared3.SlotKind.Temp, -1, 0)
+            ca1: shared3.args2(^c1, [Int]{acc1})
+            ca4: shared3.args2(^c4, [Int]{acc4})
+            ^_: shared3.emit2(^c1, shared3.Op2.Call, r1, 0, ca1, 1, 10 + idx)
+            ^_: shared3.emit2(^c4, shared3.Op2.Call, r4, 0, ca4, 1, 10 + idx)
+            out1: shared3.slot2(^c1, word1, shared3.SlotKind.Temp, -1, 0)
+            out4: shared3.slot2(^c4, word4, shared3.SlotKind.Temp, -1, 0)
+            ^_: shared3.emit2(^c1, shared3.Op2.Add, out1, r1, k1, shared3.OVERFLOW_WRAP, 10 + idx)
+            ^_: shared3.emit2(^c4, shared3.Op2.Add, out4, r4, k4, shared3.OVERFLOW_WRAP, 10 + idx)
+            ^_: shared3.emit2(^c1, shared3.Op2.Return, -1, out1, -1, -1, 10 + idx)
+            ^_: shared3.emit2(^c4, shared3.Op2.Return, -1, out4, -1, -1, 10 + idx)
         } else {
-            ^_: ir_emit(^c1, IROp.Return, -1, acc1, -1, -1, 10 + idx)
-            ^_: ir_emit(^c4, IROp.Return, -1, acc4, -1, -1, 10 + idx)
+            ^_: shared3.emit2(^c1, shared3.Op2.Return, -1, acc1, -1, -1, 10 + idx)
+            ^_: shared3.emit2(^c4, shared3.Op2.Return, -1, acc4, -1, -1, 10 + idx)
         }
-        ir_opt_compact(^c1)
-        ir_opt_compact(^c4)
+        shared3.compact(^c1)
+        shared3.compact(^c4)
         fns1.push(c1)
         fns4.push(c4)
         recursive.push(false)
         keys.push(key)
     }
-    ir_opt_entry(one, ^fns1, recursive, keys, compiler_threads_single())
-    ir_opt_entry(four, ^fns4, recursive, keys, CompilerThreads{cap: Val(4), cores: 4, memory_available: None})
+    shared3.opt_entry(one, ^fns1, recursive, keys, threads_mod.compiler_threads_single())
+    shared3.opt_entry(four, ^fns4, recursive, keys, threads_mod.CompilerThreads{cap: Val(4), cores: 4, memory_available: None})
     assert_eq(fns4.len(), fns1.len())
     loop id in 0..<fns1.len() {
-        assert_eq(ir_function_text(four, fns4[id]), ir_function_text(one, fns1[id]))
+        assert_eq(shared3.function_text2(four, fns4[id]), shared3.function_text2(one, fns1[id]))
     }
+}
+
+shared3: module {
+opt_entry: fn(m: Module, functions: ^[Function], recursive: [Bool], keys: [String], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
+    clone: interned_name(m, "jet_rt_int_clone") ?? -2
+    ^guards: [[Function]]{}
+    ^any: false
+    ^weights: [Int]{}
+    ^total: 0
+    loop id in 0..<functions.len() {
+        weight: 1 + functions[id].op.len()
+        weights.push(weight)
+        total += weight
+        ^row: [Function]{}
+        if recursive[id] {
+            if guard2(m, functions[id], clone) == .Val(guard) {
+                row.push(guard)
+                any = true
+            }
+        }
+        guards.push(row)
+    }
+    if !any {
+        return
+    }
+    workers: threads_mod.compiler_threads_admit(threads, functions.len(), total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    if workers <= 1 {
+        loop id in 0..<functions.len() {
+            out: build2(functions[id], guards, keys) ?? {
+                skip
+            }
+            functions[id] = out.move()
+        }
+        return
+    }
+    bounds: threads_mod.compiler_threads_partition(weights, workers)
+    ^parts: [[Function]]{}
+    ^part: workers - 1
+    loop part >= 0 {
+        ^bodies: [Function]{}
+        loop functions.len() > bounds[part] {
+            body: functions.pop() ?? break
+            bodies.push(body)
+        }
+        bodies.reverse()
+        parts.push(^^bodies)
+        part -= 1
+    }
+    parts.reverse()
+    ^done: ir_opt_entry_parts(^parts, guards, keys, 0)
+    loop at in 0..<done.len() {
+        functions.extend(foundation.compiler_take_rows<Function>(^done[at]))
+    }
+}
+
+// The head of `g` as a function of g's parameters: its instructions up to
+// the End of the If that returns, each reading only parameters and what an
+// instruction before it wrote; None when g does not start so.
+guard2: fn(m: Module, g: Function, clone: Int) -> Function? {
+    if g.asm || g.op.len() == 0 { return None }
+    ^known: [Bool]{}
+    loop slot in 0..<g.slot_type.len() { known.push(slot < g.param_count) }
+    ^at: 0
+    loop at < g.op.len() && at < LIMIT && test2(g.op[at]) {
+        if !reads2(m, g, known, at) { return None }
+        known[g.dst[at]] = true
+        at += 1
+    }
+    if at >= g.op.len() || g.op[at] != .If || g.b[at] >= 0 || !known2(known, g.a[at]) {
+        return None
+    }
+    branch: at
+    at += 1
+    loop at < g.op.len() && at < LIMIT && arm2(g, clone, at) {
+        if !reads2(m, g, known, at) { return None }
+        known[g.dst[at]] = true
+        at += 1
+    }
+    if at >= LIMIT || at + 1 >= g.op.len() || g.op[at] != .Return || g.op[at + 1] != .End || g.a[at + 1] != branch {
+        return None
+    }
+    value: g.a[at]
+    // A parameter is the caller's argument, which the caller drops: the head
+    // may return one only when it owns nothing (not an Int).
+    if value >= 0 && (!known2(known, value) || !scalar2(m, g, value) || (value < g.param_count && m.types[g.slot_type[value]].kind == .Int)) {
+        return None
+    }
+    ^guard: function_named(g.name, g.key, names.name_empty(), g.source_file, g.line)
+    ^map: [Int]{}
+    loop slot in 0..<g.slot_type.len() {
+        map.push(if slot < g.param_count { slot2(^guard, g.slot_type[slot], SlotKind.Param, -1, 0) } else { -1 })
+        if slot < g.param_count && g.slot_fixed[slot] { guard.slot_fixed[map[slot]] = true }
+    }
+    guard.result = g.result
+    guard.inline_sites = g.inline_sites.copy()
+    guard.frame_bound = g.frame_bound
+    loop k in 0..<at {
+        written: g.dst[k]
+        if written >= 0 && map[written] < 0 {
+            map[written] = slot2(^guard, g.slot_type[written], SlotKind.Temp, -1, 0)
+            guard.slot_fixed[map[written]] = g.slot_fixed[written]
+        }
+        opt_emit_mapped(^guard, g, k, map, g.code_line[k])
+    }
+    ^_: emit2(^guard, Op2.Return, -1, if value >= 0 { map[value] } else { -1 }, -1, -1, g.code_line[at])
+    ^_: emit2(^guard, Op2.End, -1, -1, -1, -1, g.code_line[at + 1])
+    compact(^guard)
+    Val(guard)
+}
 }

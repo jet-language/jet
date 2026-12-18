@@ -1,16 +1,22 @@
+use {
+    int
+    scheduler
+    trap
+}
+
 // Fixed-width source bits cross into Float only if their discarded low bits are
 // zero. All U64 values are within F32's finite range, so accepted values need
 // no narrowing round. Native LowerRoute533 carries raw word, flags, borrowed E4
 // text, raw line.
-numeric_widen_stop: fn(target_f32: Bool, file: I64, line: I64) {
+widen_stop: fn(target_f32: Bool, file: I64, line: I64) {
     // Exact text of the lowering's inline widening stop (BuildTypes.jet).
-    reason: if target_f32 { rt_static_text("whole number has no exact F32; approx(x) rounds it to the nearest F32") } else { rt_static_text("whole number has no exact Float; approx(x) rounds it to the nearest Float") }
-    trap_stop(I64{1}, rt_text_data(reason), rt_text_len(reason), I64{0}, I64{0})
-    trap_header(I64{1})
-    trap_write_static(reason)
-    trap_msg_message_end()
-    trap_context(rt_text_data(file), rt_text_len(file), trap_line(line), I64{0}, I64{0}, I64{0}, I64{0}, I64{1}, I64{1})
-    trap_footer(I64{1})
+    reason: if target_f32 { shared3.rt_static_text("whole number has no exact F32; approx(x) rounds it to the nearest F32") } else { shared3.rt_static_text("whole number has no exact Float; approx(x) rounds it to the nearest Float") }
+    shared3.stop4(I64{1}, shared3.rt_text_data(reason), shared3.rt_text_len(reason), I64{0}, I64{0})
+    shared3.header3(I64{1})
+    shared3.write_static(reason)
+    shared3.trap_msg_message_end()
+    shared3.context2(shared3.rt_text_data(file), shared3.rt_text_len(file), shared3.line2(line), I64{0}, I64{0}, I64{0}, I64{0}, I64{1}, I64{1})
+    shared3.footer2(I64{1})
 }
 
 #Export(c) jet_numeric_checked_widen_at: fn(raw: I64, signed: Bool, target_f32: Bool, file: I64, line: I64) -> Float {
@@ -35,7 +41,7 @@ numeric_widen_stop: fn(target_f32: Bool, file: I64, line: I64) {
     }
     if (significant > precision && trailing < significant - precision) {
         // The stop is published: the caller's stop point takes it.
-        numeric_widen_stop(target_f32, file, line)
+        widen_stop(target_f32, file, line)
         return 0.0
     }
     if (signed || raw >= I64{0}) { return Float{raw} }
@@ -49,21 +55,21 @@ numeric_widen_stop: fn(target_f32: Bool, file: I64, line: I64) {
 // constant Int words. Operations: 0 ones, 1 zeros, 2 leading zeros, 3 trailing
 // zeros (within
 // width), 4 ones of |value|, 5 bit length of |value|.
-numeric_bit_set: fn(word: I64, at: I64) -> Bool { ((word >> at) & I64{1}) != I64{0} }
+bit_set: fn(word: I64, at: I64) -> Bool { ((word >> at) & I64{1}) != I64{0} }
 
 #Export(c) jet_numeric_bit_count: fn(value: I64, operation: I64, width: I64) -> I64 {
-    op: jet_int_owned_to_i64(operation)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    bits: jet_int_owned_to_i64(width)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    op: int.jet_int_owned_to_i64(operation)
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    bits: int.jet_int_owned_to_i64(width)
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     if (bits < I64{1} || bits > I64{64}) {
-        message: rt_static_text("checked integer width")
-        jet_rt_panic_message(rt_text_data(message), rt_text_len(message))
+        message: shared3.rt_static_text("checked integer width")
+        trap.jet_rt_panic_message(shared3.rt_text_data(message), shared3.rt_text_len(message))
         return I64{0}
     }
     if (op < I64{0} || op > I64{5}) {
-        message: rt_static_text("checked integer population operation")
-        jet_rt_panic_message(rt_text_data(message), rt_text_len(message))
+        message: shared3.rt_static_text("checked integer population operation")
+        trap.jet_rt_panic_message(shared3.rt_text_data(message), shared3.rt_text_len(message))
         return I64{0}
     }
     if (op >= I64{4}) {
@@ -72,7 +78,7 @@ numeric_bit_set: fn(word: I64, at: I64) -> Bool { ((word >> at) & I64{1}) != I64
         ^length: I64{0}
         ^at: I64{0}
         loop at < (I64{64}) {
-            if numeric_bit_set(magnitude, at) {
+            if bit_set(magnitude, at) {
                 ones += I64{1}
                 length = at + I64{1}
             }
@@ -83,7 +89,7 @@ numeric_bit_set: fn(word: I64, at: I64) -> Bool { ((word >> at) & I64{1}) != I64
     ^ones: I64{0}
     ^at: I64{0}
     loop at < bits {
-        if numeric_bit_set(value, at) { ones += I64{1} }
+        if bit_set(value, at) { ones += I64{1} }
         at += I64{1}
     }
     if (op == I64{0}) { return ones }
@@ -91,14 +97,14 @@ numeric_bit_set: fn(word: I64, at: I64) -> Bool { ((word >> at) & I64{1}) != I64
     if (op == I64{2}) {
         ^leading: I64{0}
         at = bits - I64{1}
-        loop at >= (I64{0}) && !numeric_bit_set(value, at) {
+        loop at >= (I64{0}) && !bit_set(value, at) {
             leading += I64{1}
             at -= I64{1}
         }
         return leading
     }
     ^trailing: I64{0}
-    loop trailing < bits && !numeric_bit_set(value, trailing) { trailing += I64{1} }
+    loop trailing < bits && !bit_set(value, trailing) { trailing += I64{1} }
     trailing
 }
 
@@ -107,18 +113,20 @@ numeric_bit_set: fn(word: I64, at: I64) -> Bool { ((word >> at) & I64{1}) != I64
 // its two's complement within `width` bits; 4 and 5 read its magnitude, past 64
 // bits by halving a copy.
 #Export(c) jet_numeric_int_bit_count: fn(value: I64, operation: I64, width: I64) -> I64 {
-    if int_inline(value) { return jet_numeric_bit_count(value, operation, width) }
-    bound: if int_negative(value) { U64{9223372036854775808} } else { U64{9223372036854775807} }
-    if ((operation != I64{4} && operation != I64{5}) || int_fits(value, bound)) {
-        return jet_numeric_bit_count(int_word(value), operation, width)
+    if shared3.inline(value) { return jet_numeric_bit_count(value, operation, width) }
+    bound: if shared3.negative2(value) { U64{9223372036854775808} } else { U64{9223372036854775807} }
+    if ((operation != I64{4} && operation != I64{5}) || shared3.fits2(value, bound)) {
+        return jet_numeric_bit_count(shared3.word5(value), operation, width)
     }
-    node: int_copy(value, I64{0})
+    node: shared3.copy2(value, I64{0})
     ^ones: I64{0}
     ^length: I64{0}
-    loop !(int_load(wrapping(node + I64{32})) == I64{1} && int_get(node, I64{0}) == I64{0}) {
-        ones += int_div_small(node, I64{2})
+    loop !(shared3.load2(wrapping(node + I64{32})) == I64{1} && shared3.get(node, I64{0}) == I64{0}) {
+        ones += shared3.div_small(node, I64{2})
         length += I64{1}
     }
-    int_free_node(node)
+    shared3.free_node(node)
     if (operation == I64{4}) { ones } else { length }
 }
+
+shared3: module {}

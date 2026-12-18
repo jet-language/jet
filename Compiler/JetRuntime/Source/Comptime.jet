@@ -1,3 +1,8 @@
+use {
+    alloc
+    host_stdio
+}
+
 // Native request budgets. One host request at a time; the host joins its native
 // work before end. Process-lifetime root48: mutex0 active8 fuel16 maxDepth24
 // firstStop32 mode40. The root owns firstStop; each current Scheduler control
@@ -5,137 +10,108 @@
 // over raw I64 bits; subtraction is wrapping only AFTER that unsigned bounds
 // check. No exact Int. TCB frame/scope ownership is documented in Thread.jet
 // (65ba90e97).
-COMPTIME_ROOT_BYTES: I64{48}
+ROOT_BYTES: I64{48}
 
-^comptime_root: I64{0}
-
-#[Export(c), Startup(3, if_linked: [comptime_root])]
+#[Export(c), Startup(3, if_linked: [shared3.root4])]
 priv jet_rt_comptime_init: fn() {
-    if (comptime_root != I64{0}) {
+    if (shared3.root4 != I64{0}) {
         return
     }
-    root: jet_rt_alloc(COMPTIME_ROOT_BYTES, I64{8})
-    comptime_root = root
-    thread_zero(comptime_root, COMPTIME_ROOT_BYTES)
-    sync_store(wrapping(comptime_root + I64{40}), I64{1})
+    root: alloc.jet_rt_alloc(ROOT_BYTES, I64{8})
+    shared3.root4 = root
+    shared3.zero3(shared3.root4, ROOT_BYTES)
+    shared3.sync_store(wrapping(shared3.root4 + I64{40}), I64{1})
 }
 
-comptime_frame_reset: fn() { thread_zero(wrapping(thread_base() + I64{256}), I64{32}) }
+frame_reset: fn() { shared3.zero3(wrapping(shared3.base2() + I64{256}), I64{32}) }
 
-comptime_site: fn(owner: I64, start: I64, end: I64) {
-    base: thread_base()
-    sync_store(wrapping(base + I64{264}), owner)
-    sync_store(wrapping(base + I64{272}), start)
-    sync_store(wrapping(base + I64{280}), end)
-}
-
-// Caller holds request mutex. The first exhausted thread supplies the site;
-// later threads publish precisely that first record on their own control.
-// Lock order: request -> control.mutex72. Scheduler control_publish (134-152)
-// only stores record/status, unlocks, then drops the old owned text; it never
-// invokes callbacks, waits or charges a budget. No control -> request edge.
-comptime_publish_locked: fn(kind: I64, status: I64) {
-    ^record: sync_load(wrapping(comptime_root + I64{32}))
-    if (record == I64{0}) {
-        record = scheduler_stop_new(kind, scheduler_text_new(I64{0}))
-        base: thread_base()
-        sync_store(wrapping(record + I64{8}), status)
-        if (sync_load(wrapping(comptime_root + I64{40})) != I64{0}) {
-            sync_store(wrapping(record + I64{16}), sync_load(wrapping(base + I64{264})))
-            sync_store(wrapping(record + I64{24}), sync_load(wrapping(base + I64{272})))
-            sync_store(wrapping(record + I64{32}), sync_load(wrapping(base + I64{280})))
-        }
-        sync_store(wrapping(comptime_root + I64{32}), record)
-    }
-    sync_store(wrapping(comptime_root + I64{16}), I64{0})
-    published: scheduler_stop_new(sync_load(record), scheduler_text_new(I64{0}))
-    sync_store(wrapping(published + I64{8}), sync_load(wrapping(record + I64{8})))
-    sync_store(wrapping(published + I64{16}), sync_load(wrapping(record + I64{16})))
-    sync_store(wrapping(published + I64{24}), sync_load(wrapping(record + I64{24})))
-    sync_store(wrapping(published + I64{32}), sync_load(wrapping(record + I64{32})))
-    ^_: scheduler_native_publish(published)
+site2: fn(owner: I64, start: I64, end: I64) {
+    base: shared3.base2()
+    shared3.sync_store(wrapping(base + I64{264}), owner)
+    shared3.sync_store(wrapping(base + I64{272}), start)
+    shared3.sync_store(wrapping(base + I64{280}), end)
 }
 
 // Extern "C" jet_rt_comptime_begin(fuel: u64,max_depth: u64)->bool. Raw I64
 // parameters retain all 64 unsigned bits and the same C registers.
 #Export(c) jet_rt_comptime_begin: fn(fuel: I64, max_depth: I64) -> Bool {
-    sync_mutex_lock(comptime_root)
-    if (sync_load(wrapping(comptime_root + I64{8})) != I64{0}) {
-        sync_mutex_unlock(comptime_root)
+    shared3.mutex_lock(shared3.root4)
+    if (shared3.sync_load(wrapping(shared3.root4 + I64{8})) != I64{0}) {
+        shared3.mutex_unlock(shared3.root4)
         return false
     }
-    scheduler_stop_drop(sync_swap(wrapping(comptime_root + I64{32}), I64{0}))
-    sync_store(wrapping(comptime_root + I64{16}), fuel)
-    sync_store(wrapping(comptime_root + I64{24}), max_depth)
-    sync_store(wrapping(comptime_root + I64{40}), I64{1})
-    comptime_frame_reset()
-    control: scheduler_control_new()
-    base: thread_base()
-    scheduler_control_enter(control, wrapping(base + I64{288}))
-    sync_store(wrapping(base + I64{200}), I64{1})
-    sync_store(wrapping(comptime_root + I64{8}), I64{1})
-    sync_mutex_unlock(comptime_root)
+    shared3.stop_drop(shared3.sync_swap(wrapping(shared3.root4 + I64{32}), I64{0}))
+    shared3.sync_store(wrapping(shared3.root4 + I64{16}), fuel)
+    shared3.sync_store(wrapping(shared3.root4 + I64{24}), max_depth)
+    shared3.sync_store(wrapping(shared3.root4 + I64{40}), I64{1})
+    frame_reset()
+    control: shared3.control_new()
+    base: shared3.base2()
+    shared3.control_enter(control, wrapping(base + I64{288}))
+    shared3.sync_store(wrapping(base + I64{200}), I64{1})
+    shared3.sync_store(wrapping(shared3.root4 + I64{8}), I64{1})
+    shared3.mutex_unlock(shared3.root4)
     true
 }
 
 // Extern "C" jet_rt_comptime_work(units: u64). A zero charge does not exhaust
 // zero fuel (checked_sub(0) succeeds), even after another stop.
 #Export(c) jet_rt_comptime_work: fn(units: I64) {
-    sync_mutex_lock(comptime_root)
-    if (sync_load(wrapping(comptime_root + I64{8})) != I64{0}) {
-        remaining: sync_load(wrapping(comptime_root + I64{16}))
-        if world_unsigned_before(remaining, units) { comptime_publish_locked(I64{3}, I64{2}) } else {
-            sync_store(wrapping(comptime_root + I64{16}), wrapping(remaining - units))
+    shared3.mutex_lock(shared3.root4)
+    if (shared3.sync_load(wrapping(shared3.root4 + I64{8})) != I64{0}) {
+        remaining: shared3.sync_load(wrapping(shared3.root4 + I64{16}))
+        if shared3.unsigned_before(remaining, units) { shared3.publish_locked(I64{3}, I64{2}) } else {
+            shared3.sync_store(wrapping(shared3.root4 + I64{16}), wrapping(remaining - units))
         }
     }
-    sync_mutex_unlock(comptime_root)
+    shared3.mutex_unlock(shared3.root4)
 }
 
 // Extern "C" jet_rt_comptime_step(owner: u64,start: u64,end: u64).
 #Export(c) jet_rt_comptime_step: fn(owner: I64, start: I64, end: I64) {
-    comptime_site(owner, start, end)
+    site2(owner, start, end)
     jet_rt_comptime_work(I64{1})
 }
 
 // Extern "C" jet_rt_comptime_enter(owner: u64,start: u64,end: u64).
 #Export(c) jet_rt_comptime_enter: fn(owner: I64, start: I64, end: I64) {
-    sync_mutex_lock(comptime_root)
-    if (sync_load(wrapping(comptime_root + I64{8})) != I64{0}) {
-        base: thread_base()
-        ^depth: sync_load(wrapping(base + I64{256}))
+    shared3.mutex_lock(shared3.root4)
+    if (shared3.sync_load(wrapping(shared3.root4 + I64{8})) != I64{0}) {
+        base: shared3.base2()
+        ^depth: shared3.sync_load(wrapping(base + I64{256}))
         if (depth != I64{-1}) { depth = wrapping(depth + I64{1}) }
-        sync_store(wrapping(base + I64{256}), depth)
-        comptime_site(owner, start, end)
-        if world_unsigned_before(sync_load(wrapping(comptime_root + I64{24})), depth) {
-            comptime_publish_locked(I64{4}, I64{3})
-        } else if (sync_load(wrapping(comptime_root + I64{32})) != I64{0}) {
-            comptime_publish_locked(I64{4}, I64{3})
+        shared3.sync_store(wrapping(base + I64{256}), depth)
+        site2(owner, start, end)
+        if shared3.unsigned_before(shared3.sync_load(wrapping(shared3.root4 + I64{24})), depth) {
+            shared3.publish_locked(I64{4}, I64{3})
+        } else if (shared3.sync_load(wrapping(shared3.root4 + I64{32})) != I64{0}) {
+            shared3.publish_locked(I64{4}, I64{3})
         }
     }
-    sync_mutex_unlock(comptime_root)
+    shared3.mutex_unlock(shared3.root4)
 }
 
 // Extern "C" jet_rt_comptime_leave(). It decrements even when inactive.
 #Export(c) jet_rt_comptime_leave: fn() {
-    address: wrapping(thread_base() + I64{256})
-    depth: sync_load(address)
-    if (depth != I64{0}) { sync_store(address, wrapping(depth - I64{1})) }
+    address: wrapping(shared3.base2() + I64{256})
+    depth: shared3.sync_load(address)
+    if (depth != I64{0}) { shared3.sync_store(address, wrapping(depth - I64{1})) }
 }
 
 // Extern "C" jet_rt_comptime_end(). Reset the calling frame and restore its
 // previous task scope; only the request scope's control is destroyed.
 #Export(c) jet_rt_comptime_end: fn() {
-    sync_mutex_lock(comptime_root)
-    sync_store(wrapping(comptime_root + I64{8}), I64{0})
-    comptime_frame_reset()
-    base: thread_base()
-    if (sync_swap(wrapping(base + I64{200}), I64{0}) != I64{0}) {
-        control: scheduler_control_current()
-        scheduler_control_leave(wrapping(base + I64{288}))
-        scheduler_control_drop(control)
+    shared3.mutex_lock(shared3.root4)
+    shared3.sync_store(wrapping(shared3.root4 + I64{8}), I64{0})
+    frame_reset()
+    base: shared3.base2()
+    if (shared3.sync_swap(wrapping(base + I64{200}), I64{0}) != I64{0}) {
+        control: shared3.control_current()
+        shared3.control_leave(wrapping(base + I64{288}))
+        shared3.control_drop(control)
     }
     // Retain the first record until the next begin so the host may report it.
-    sync_mutex_unlock(comptime_root)
+    shared3.mutex_unlock(shared3.root4)
 }
 
 // One Stop56 encoder for both entry contracts. Ordinary comptime retains
@@ -143,25 +119,25 @@ comptime_publish_locked: fn(kind: I64, status: I64) {
 // including U64.MAX sites. Only execution mode determines budget presence;
 // -1 is the existing Scheduler absence sentinel for non-budget records.
 #Export(c) jet_rt_comptime_stop_write: fn() -> U32 {
-    sync_mutex_lock(comptime_root)
-    record: sync_load(wrapping(comptime_root + I64{32}))
+    shared3.mutex_lock(shared3.root4)
+    record: shared3.sync_load(wrapping(shared3.root4 + I64{32}))
     if (record == I64{0}) {
-        sync_mutex_unlock(comptime_root)
+        shared3.mutex_unlock(shared3.root4)
         return U32{0}
     }
-    status: sync_load(wrapping(record + I64{8}))
-    frame: comptime_stop_frame(record, sync_load(wrapping(comptime_root + I64{40})) != I64{0})
-    sync_mutex_unlock(comptime_root)
-    comptime_frame_write(frame)
+    status: shared3.sync_load(wrapping(record + I64{8}))
+    frame: stop_frame(record, shared3.sync_load(wrapping(shared3.root4 + I64{40})) != I64{0})
+    shared3.mutex_unlock(shared3.root4)
+    frame_write(frame)
     wrapping(U32{status})
 }
 
 #Export(c) jet_rt_execution_begin: fn(fuel: I64, depth: I64, comptime_mode: I64) -> Bool {
     started: jet_rt_comptime_begin(fuel, depth)
     if started {
-        sync_mutex_lock(comptime_root)
-        sync_store(wrapping(comptime_root + I64{40}), if (comptime_mode != I64{0}) { I64{1} } else { I64{0} })
-        sync_mutex_unlock(comptime_root)
+        shared3.mutex_lock(shared3.root4)
+        shared3.sync_store(wrapping(shared3.root4 + I64{40}), if (comptime_mode != I64{0}) { I64{1} } else { I64{0} })
+        shared3.mutex_unlock(shared3.root4)
     }
     started
 }
@@ -170,49 +146,49 @@ comptime_publish_locked: fn(kind: I64, status: I64) {
     // Alloc.jet reserves these two last-page words. Host-tail Trap no longer
     // uses them; serialize the ignored raw outputs in the existing flush slot.
     // The I64 errno and Bool WriteZero deliberately alias: neither is read.
-    lock: wrapping(alloc_root + I64{4080})
-    ignored: wrapping(alloc_root + I64{4088})
-    alloc_lock(lock)
-    jet_stdio_stdout_flush_raw(ignored, ignored)
-    jet_stdio_stderr_flush_raw(ignored, ignored)
-    alloc_unlock(lock)
+    lock: wrapping(shared3.root2 + I64{4080})
+    ignored: wrapping(shared3.root2 + I64{4088})
+    shared3.alloc_lock(lock)
+    host_stdio.jet_stdio_stdout_flush_raw(ignored, ignored)
+    host_stdio.jet_stdio_stderr_flush_raw(ignored, ignored)
+    shared3.unlock(lock)
     jet_rt_comptime_end()
 }
 
 #Export(c) jet_rt_execution_stop_write: fn() -> I64 {
-    sync_mutex_lock(comptime_root)
-    budget_site: sync_load(wrapping(comptime_root + I64{40})) != I64{0}
-    sync_mutex_unlock(comptime_root)
-    control: scheduler_control_current()
+    shared3.mutex_lock(shared3.root4)
+    budget_site: shared3.sync_load(wrapping(shared3.root4 + I64{40})) != I64{0}
+    shared3.mutex_unlock(shared3.root4)
+    control: shared3.control_current()
     if (control == I64{0}) { return I64{0} }
-    sync_mutex_lock(wrapping(control + I64{72}))
-    record: sync_load(wrapping(control + I64{40}))
+    shared3.mutex_lock(wrapping(control + I64{72}))
+    record: shared3.sync_load(wrapping(control + I64{40}))
     if (record == I64{0}) {
-        sync_mutex_unlock(wrapping(control + I64{72}))
+        shared3.mutex_unlock(wrapping(control + I64{72}))
         return I64{0}
     }
     // Encoding while borrowed is the immutable snapshot: no cloned message
     // or consumed record. Release the control before any channel write.
-    frame: comptime_stop_frame(record, budget_site)
-    sync_mutex_unlock(wrapping(control + I64{72}))
-    comptime_frame_write(frame)
+    frame: stop_frame(record, budget_site)
+    shared3.mutex_unlock(wrapping(control + I64{72}))
+    frame_write(frame)
     I64{1}
 }
 
-comptime_json_word: fn(at: I64, word: I64, length: I64) -> I64 {
-    sync_store(at, word)
+json_word: fn(at: I64, word: I64, length: I64) -> I64 {
+    shared3.sync_store(at, word)
     at + length
 }
 
-comptime_json_number: fn(at: I64, value: I64, present: Bool) -> I64 {
-    if present { at + world_decimal(at, value) } else { comptime_json_word(at, I64{1819047278}, I64{4}) }
+json_number: fn(at: I64, value: I64, present: Bool) -> I64 {
+    if present { at + shared3.decimal2(at, value) } else { json_word(at, I64{1819047278}, I64{4}) }
 }
 
-comptime_json_message_size: fn(data_value: I64, length: I64) -> I64 {
+json_message_size: fn(data_value: I64, length: I64) -> I64 {
     ^size: I64{0}
     ^index: I64{0}
     loop index < length {
-        byte: trap_byte(wrapping(data_value + index))
+        byte: shared3.byte4(wrapping(data_value + index))
         if (byte == I64{34} || byte == I64{92} || byte == I64{10} || byte == I64{13} || byte == I64{9}) {
             size += I64{2}
         } else if (byte < I64{32}) { size += I64{6} } else { size += I64{1} }
@@ -221,31 +197,31 @@ comptime_json_message_size: fn(data_value: I64, length: I64) -> I64 {
     size
 }
 
-comptime_json_hex: fn(value: I64) -> I64 {
+json_hex: fn(value: I64) -> I64 {
     if (value < I64{10}) { value + I64{48} } else { value + I64{87} }
 }
 
-comptime_json_message: fn(begin: I64, data_value: I64, length: I64) -> I64 {
+json_message: fn(begin: I64, data_value: I64, length: I64) -> I64 {
     ^at: begin
     ^index: I64{0}
     loop index < length {
-        byte: trap_byte(wrapping(data_value + index))
+        byte: shared3.byte4(wrapping(data_value + index))
         if (byte == I64{34} || byte == I64{92}) {
-            trap_put(at, I64{92})
-            trap_put(wrapping(at + I64{1}), byte)
+            shared3.put3(at, I64{92})
+            shared3.put3(wrapping(at + I64{1}), byte)
             at += I64{2}
         } else if (byte == I64{10} || byte == I64{13} || byte == I64{9}) {
-            trap_put(at, I64{92})
+            shared3.put3(at, I64{92})
             escaped: if (byte == I64{10}) { I64{110} } else if (byte == I64{13}) { I64{114} } else { I64{116} }
-            trap_put(wrapping(at + I64{1}), escaped)
+            shared3.put3(wrapping(at + I64{1}), escaped)
             at += I64{2}
         } else if (byte < I64{32}) {
-            at = comptime_json_word(at, I64{808482140}, I64{4})
-            trap_put(at, comptime_json_hex(byte / I64{16}))
-            trap_put(wrapping(at + I64{1}), comptime_json_hex(byte % I64{16}))
+            at = json_word(at, I64{808482140}, I64{4})
+            shared3.put3(at, json_hex(byte / I64{16}))
+            shared3.put3(wrapping(at + I64{1}), json_hex(byte % I64{16}))
             at += I64{2}
         } else {
-            trap_put(at, byte)
+            shared3.put3(at, byte)
             at += I64{1}
         }
         index += I64{1}
@@ -256,79 +232,121 @@ comptime_json_message: fn(begin: I64, data_value: I64, length: I64) -> I64 {
 // Caller holds the record owner's mutex. Frame: bodyLength0 capacity8,
 // JSON16, trailing32 bytes for decimal-length/newline framing. 160 bytes
 // bound the fixed fields even with three U64.MAX sites and U32.MAX status.
-comptime_stop_frame: fn(record: I64, budget_site: Bool) -> I64 {
-    message: sync_load(wrapping(record + I64{40}))
-    data_value: if (message == I64{0}) { I64{0} } else { rt_text_data(message) }
-    length: if (message == I64{0}) { I64{0} } else { rt_text_len(message) }
-    capacity: I64{208} + comptime_json_message_size(data_value, length)
-    frame: jet_rt_alloc(capacity, I64{8})
-    sync_store(wrapping(frame + I64{8}), capacity)
-    ^at: comptime_json_word(wrapping(frame + I64{16}), I64{4189021028785791611}, I64{8})
-    at = comptime_json_word(at, I64{34}, I64{1})
-    kind: sync_load(record)
+stop_frame: fn(record: I64, budget_site: Bool) -> I64 {
+    message: shared3.sync_load(wrapping(record + I64{40}))
+    data_value: if (message == I64{0}) { I64{0} } else { shared3.rt_text_data(message) }
+    length: if (message == I64{0}) { I64{0} } else { shared3.rt_text_len(message) }
+    capacity: I64{208} + json_message_size(data_value, length)
+    frame: alloc.jet_rt_alloc(capacity, I64{8})
+    shared3.sync_store(wrapping(frame + I64{8}), capacity)
+    ^at: json_word(wrapping(frame + I64{16}), I64{4189021028785791611}, I64{8})
+    at = json_word(at, I64{34}, I64{1})
+    kind: shared3.sync_load(record)
     if {
-        (kind == I64{1}) -> { at = comptime_json_word(at, I64{7234307559156244803}, I64{8}) }
-        (kind == I64{2}) -> { at = comptime_json_word(at, I64{7308895159530382660}, I64{8}) }
+        (kind == I64{1}) -> { at = json_word(at, I64{7234307559156244803}, I64{8}) }
+        (kind == I64{2}) -> { at = json_word(at, I64{7308895159530382660}, I64{8}) }
         (kind == I64{3}) -> {
-            at = comptime_json_word(at, I64{8450569729682470210}, I64{8})
-            at = comptime_json_word(at, I64{27749}, I64{2})
+            at = json_word(at, I64{8450569729682470210}, I64{8})
+            at = json_word(at, I64{27749}, I64{2})
         }
         (kind == I64{4}) -> {
-            at = comptime_json_word(at, I64{7297085275122201922}, I64{8})
-            at = comptime_json_word(at, I64{6845552}, I64{3})
+            at = json_word(at, I64{7297085275122201922}, I64{8})
+            at = json_word(at, I64{6845552}, I64{3})
         }
-        (kind == I64{5}) -> { at = comptime_json_word(at, I64{426970603856}, I64{5}) }
+        (kind == I64{5}) -> { at = json_word(at, I64{426970603856}, I64{5}) }
         (kind == I64{6}) -> {
-            at = comptime_json_word(at, I64{7815259683600691016}, I64{8})
-            at = comptime_json_word(at, I64{116}, I64{1})
+            at = json_word(at, I64{7815259683600691016}, I64{8})
+            at = json_word(at, I64{116}, I64{1})
         }
-        else -> { at = comptime_json_word(at, I64{1885434452}, I64{4}) }
+        else -> { at = json_word(at, I64{1885434452}, I64{4}) }
     }
-    at = comptime_json_word(at, I64{8313491407480433698}, I64{8})
-    at = comptime_json_word(at, I64{16363427936362868}, I64{7})
-    status: sync_load(wrapping(record + I64{8}))
-    at = comptime_json_number(at, status, status != I64{-1})
+    at = json_word(at, I64{8313491407480433698}, I64{8})
+    at = json_word(at, I64{16363427936362868}, I64{7})
+    status: shared3.sync_load(wrapping(record + I64{8}))
+    at = json_number(at, status, status != I64{-1})
     budget: kind == I64{3} || kind == I64{4}
-    owner: sync_load(wrapping(record + I64{16}))
-    start: sync_load(wrapping(record + I64{24}))
-    end: sync_load(wrapping(record + I64{32}))
-    at = comptime_json_word(at, I64{2482157869759144492}, I64{8})
-    at = comptime_json_word(at, I64{58}, I64{1})
-    at = comptime_json_number(at, owner, if budget { budget_site } else { owner != I64{-1} })
-    at = comptime_json_word(at, I64{2482735057479082540}, I64{8})
-    at = comptime_json_word(at, I64{58}, I64{1})
-    at = comptime_json_number(at, start, if budget { budget_site } else { start != I64{-1} })
-    at = comptime_json_word(at, I64{16363363393413676}, I64{7})
-    at = comptime_json_number(at, end, if budget { budget_site } else { end != I64{-1} })
-    at = comptime_json_word(at, I64{7449362198107595308}, I64{8})
-    at = comptime_json_word(at, I64{574235237}, I64{4})
-    at = comptime_json_message(at, data_value, length)
-    at = comptime_json_word(at, I64{32034}, I64{2})
-    sync_store(frame, at - frame - I64{16})
+    owner: shared3.sync_load(wrapping(record + I64{16}))
+    start: shared3.sync_load(wrapping(record + I64{24}))
+    end: shared3.sync_load(wrapping(record + I64{32}))
+    at = json_word(at, I64{2482157869759144492}, I64{8})
+    at = json_word(at, I64{58}, I64{1})
+    at = json_number(at, owner, if budget { budget_site } else { owner != I64{-1} })
+    at = json_word(at, I64{2482735057479082540}, I64{8})
+    at = json_word(at, I64{58}, I64{1})
+    at = json_number(at, start, if budget { budget_site } else { start != I64{-1} })
+    at = json_word(at, I64{16363363393413676}, I64{7})
+    at = json_number(at, end, if budget { budget_site } else { end != I64{-1} })
+    at = json_word(at, I64{7449362198107595308}, I64{8})
+    at = json_word(at, I64{574235237}, I64{4})
+    at = json_message(at, data_value, length)
+    at = json_word(at, I64{32034}, I64{2})
+    shared3.sync_store(frame, at - frame - I64{16})
     frame
 }
 
-comptime_frame_write: fn(frame: I64) {
-    length: sync_load(frame)
-    capacity: sync_load(wrapping(frame + I64{8}))
+frame_write: fn(frame: I64) {
+    length: shared3.sync_load(frame)
+    capacity: shared3.sync_load(wrapping(frame + I64{8}))
     header: wrapping(wrapping(frame + capacity) - I64{32})
-    digits: world_decimal(header, length)
-    trap_put(wrapping(header + digits), I64{10})
+    digits: shared3.decimal2(header, length)
+    shared3.put3(wrapping(header + digits), I64{10})
     // Flush the live Jet stdout stream before the private channel frame.
-    host_stdout_drain()
-    fd: host_sys_fcntl(I64{3}, I64{1030}, I64{0})
+    shared3.stdout_drain()
+    fd: shared3.host_sys_fcntl(I64{3}, I64{1030}, I64{0})
     if (fd >= I64{0}) {
-        comptime_channel_write(fd, header, digits + I64{1})
-        comptime_channel_write(fd, frame + I64{16}, length)
-        ^_: host_sys_close(fd)
+        channel_write(fd, header, digits + I64{1})
+        channel_write(fd, frame + I64{16}, length)
+        ^_: shared3.host_sys_close(fd)
     }
-    jet_rt_free(frame, capacity, I64{8})
+    alloc.jet_rt_free(frame, capacity, I64{8})
+}
+
+channel_write: fn(fd: I64, data_value: I64, length: I64) {
+    ^at: I64{0}
+    loop at < length {
+        written: shared3.host_sys_write(fd, data_value + at, length - at)
+        if (written == I64{-4}) { skip }
+        if (written <= I64{0}) {
+            return
+        }
+        at += written
+    }
+}
+
+shared3: module {
+^root4: I64{0}
+
+// Caller holds request mutex. The first exhausted thread supplies the site;
+// later threads publish precisely that first record on their own control.
+// Lock order: request -> control.mutex72. Scheduler control_publish (134-152)
+// only stores record/status, unlocks, then drops the old owned text; it never
+// invokes callbacks, waits or charges a budget. No control -> request edge.
+publish_locked: fn(kind: I64, status: I64) {
+    ^record: sync_load(wrapping(root4 + I64{32}))
+    if (record == I64{0}) {
+        record = stop_new(kind, text_new(I64{0}))
+        base: base2()
+        sync_store(wrapping(record + I64{8}), status)
+        if (sync_load(wrapping(root4 + I64{40})) != I64{0}) {
+            sync_store(wrapping(record + I64{16}), sync_load(wrapping(base + I64{264})))
+            sync_store(wrapping(record + I64{24}), sync_load(wrapping(base + I64{272})))
+            sync_store(wrapping(record + I64{32}), sync_load(wrapping(base + I64{280})))
+        }
+        sync_store(wrapping(root4 + I64{32}), record)
+    }
+    sync_store(wrapping(root4 + I64{16}), I64{0})
+    published: stop_new(sync_load(record), text_new(I64{0}))
+    sync_store(wrapping(published + I64{8}), sync_load(wrapping(record + I64{8})))
+    sync_store(wrapping(published + I64{16}), sync_load(wrapping(record + I64{16})))
+    sync_store(wrapping(published + I64{24}), sync_load(wrapping(record + I64{24})))
+    sync_store(wrapping(published + I64{32}), sync_load(wrapping(record + I64{32})))
+    ^_: native_publish(published)
 }
 
 // Borrow actual stop metadata; Root consumption uses precisely this channel
 // frame too, without depending on a separate comptime request's first stop.
-comptime_stop_frame_write: fn(status: I64, owner: I64, start: I64, end: I64) -> U32 {
-    scratch: jet_rt_alloc(I64{192}, I64{8})
+stop_frame_write: fn(status: I64, owner: I64, start: I64, end: I64) -> U32 {
+    scratch: alloc.jet_rt_alloc(I64{192}, I64{8})
     sync_store(scratch, I64{4189021028785791611})
     ^at: I64{0}
     if (status == I64{2}) {
@@ -346,43 +364,32 @@ comptime_stop_frame_write: fn(status: I64, owner: I64, start: I64, end: I64) -> 
         sync_store(wrapping(scratch + I64{40}), I64{249686025582})
         at = I64{45}
     }
-    at += world_decimal(wrapping(scratch + at), owner)
+    at += decimal2(wrapping(scratch + at), owner)
     sync_store(wrapping(scratch + at), I64{2482735057479082540})
-    trap_put(wrapping(wrapping(scratch + at) + I64{8}), I64{58})
+    put3(wrapping(wrapping(scratch + at) + I64{8}), I64{58})
     at += I64{9}
-    at += world_decimal(wrapping(scratch + at), start)
+    at += decimal2(wrapping(scratch + at), start)
     sync_store(wrapping(scratch + at), I64{16363363393413676})
     at += I64{7}
-    at += world_decimal(wrapping(scratch + at), end)
+    at += decimal2(wrapping(scratch + at), end)
     sync_store(wrapping(scratch + at), I64{7449362198107595308})
     sync_store(wrapping(wrapping(scratch + at) + I64{8}), I64{137585556595301})
     at += I64{14}
     header: wrapping(scratch + I64{160})
-    digits: world_decimal(header, at)
-    trap_put(wrapping(header + digits), I64{10})
+    digits: decimal2(header, at)
+    put3(wrapping(header + digits), I64{10})
     // Program stdout is flushed before the private channel frame. This is the
     // same active stdout flush used by every native process stop.
-    host_stdout_drain()
+    stdout_drain()
     // fcntl F_DUPFD_CLOEXEC borrows the compiler worker's lifetime descriptor3;
     // a failed duplicate is ignored (the protocol channel is optional).
     fd: host_sys_fcntl(I64{3}, I64{1030}, I64{0})
     if (fd >= I64{0}) {
-        comptime_channel_write(fd, header, digits + I64{1})
-        comptime_channel_write(fd, scratch, at)
+        channel_write(fd, header, digits + I64{1})
+        channel_write(fd, scratch, at)
         ^_: host_sys_close(fd)
     }
-    jet_rt_free(scratch, I64{192}, I64{8})
+    alloc.jet_rt_free(scratch, I64{192}, I64{8})
     wrapping(U32{status})
 }
-
-comptime_channel_write: fn(fd: I64, data_value: I64, length: I64) {
-    ^at: I64{0}
-    loop at < length {
-        written: host_sys_write(fd, data_value + at, length - at)
-        if (written == I64{-4}) { skip }
-        if (written <= I64{0}) {
-            return
-        }
-        at += written
-    }
 }

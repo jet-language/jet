@@ -13,11 +13,15 @@
 // only shows when the next compiler builds. This guard reads the tables from
 // the checkout's files instead, so the miss fails here first.
 use {
-    jet_foundation.[CoreDeclarationSource, CoreDeclarations]
-    jet_lexer.[lex, Token, TokenTables, token_decoded, TOKEN_COLON, TOKEN_COMMA, TOKEN_DOT, TOKEN_HASH, TOKEN_IDENT, TOKEN_KW_FN, TOKEN_KW_IN, TOKEN_KW_USE, TOKEN_LBRACE, TOKEN_LBRACKET, TOKEN_LPAREN, TOKEN_RBRACE, TOKEN_RBRACKET, TOKEN_RPAREN]
-    guards.[guards_enter_root]
+    foundation: jet_foundation.common
+    terminators: jet_lexer.terminators
+    repo_root: guards.repo_root
     crr_files: core.files
     crr_process: core.process
+}
+use {
+    core_declarations
+    lexer: jet_lexer.shared
 }
 
 // The trees whose Jet sources reference Core members.
@@ -146,7 +150,7 @@ crr_add: fn(table: ^CRRTable, module_name: String, member: String) {
 // The modules and members `declared` gives: each module's exports, types
 // and dispatcher rows, and the names each of its Core sources declares (a
 // part also counts for its owner).
-crr_table: fn(declared: CoreDeclarations) -[FS]> CRRTable {
+crr_table: fn(declared: foundation.CoreDeclarations) -[FS]> CRRTable {
     ^table: CRRTable{modules: [String:Bool]{}, members: [String:Bool]{}}
     loop entry in declared.modules {
         crr_module(^table, entry.name)
@@ -154,7 +158,7 @@ crr_table: fn(declared: CoreDeclarations) -[FS]> CRRTable {
         loop leaf in entry.types { crr_add(^table, entry.name, leaf.name) }
     }
     loop name in declared.namespace_only { crr_module(^table, name) }
-    ^sources: [CoreDeclarationSource]{}
+    ^sources: [foundation.CoreDeclarationSource]{}
     loop row in declared.source_rows { sources.push(row.copy()) }
     loop row in declared.parts { sources.push(row.copy()) }
     loop row in declared.runtime { sources.push(row.copy()) }
@@ -239,23 +243,23 @@ crr_resolve: fn(table: CRRTable, path: String, text: String, at: Int, segments: 
 // The `use` aliases of Core modules in `tokens`: `alias: <module path>` rows
 // of a `use` line or block. Each token of a `use` declaration is marked in
 // `declared`.
-crr_aliases: fn(table: CRRTable, tables: TokenTables, tokens: [Token], declared: ^[Bool]) -> [String:String] {
+crr_aliases: fn(table: CRRTable, tables: lexer.TokenTables, tokens: [lexer.Token], declared: ^[Bool]) -> [String:String] {
     ^aliases: [String:String]{}
     ^at: 0
     loop at < tokens.len() {
-        if tokens[at].kind != TOKEN_KW_USE {
+        if tokens[at].kind != lexer.TOKEN_KW_USE {
             at += 1
             skip
         }
         start: at
         at += 1
         ^end: at + 1
-        if at < tokens.len() && tokens[at].kind == TOKEN_LBRACE {
+        if at < tokens.len() && tokens[at].kind == lexer.TOKEN_LBRACE {
             ^depth: 0
             end = at
             loop end < tokens.len() {
-                if tokens[end].kind == TOKEN_LBRACE { depth += 1 }
-                if tokens[end].kind == TOKEN_RBRACE {
+                if tokens[end].kind == lexer.TOKEN_LBRACE { depth += 1 }
+                if tokens[end].kind == lexer.TOKEN_RBRACE {
                     depth -= 1
                     if depth == 0 { break }
                 }
@@ -263,12 +267,12 @@ crr_aliases: fn(table: CRRTable, tables: TokenTables, tokens: [Token], declared:
             }
         }
         loop at < end && at + 2 < tokens.len() {
-            if tokens[at].kind == TOKEN_IDENT && tokens[at + 1].kind == TOKEN_COLON && tokens[at + 2].kind == TOKEN_IDENT {
-                alias: token_decoded(tables, tokens[at])
-                ^segments: [String]{token_decoded(tables, tokens[at + 2])}
+            if tokens[at].kind == lexer.TOKEN_IDENT && tokens[at + 1].kind == lexer.TOKEN_COLON && tokens[at + 2].kind == lexer.TOKEN_IDENT {
+                alias: lexer.token_decoded(tables, tokens[at])
+                ^segments: [String]{lexer.token_decoded(tables, tokens[at + 2])}
                 ^cursor: at + 3
-                loop cursor + 1 < tokens.len() && tokens[cursor].kind == TOKEN_DOT && tokens[cursor + 1].kind == TOKEN_IDENT {
-                    segments.push(token_decoded(tables, tokens[cursor + 1]))
+                loop cursor + 1 < tokens.len() && tokens[cursor].kind == lexer.TOKEN_DOT && tokens[cursor + 1].kind == lexer.TOKEN_IDENT {
+                    segments.push(lexer.token_decoded(tables, tokens[cursor + 1]))
                     cursor += 2
                 }
                 target: segments.join(".")
@@ -292,7 +296,7 @@ crr_aliases: fn(table: CRRTable, tables: TokenTables, tokens: [Token], declared:
 // marker's arguments (`#On(build.link)`) name no member.
 crr_findings: fn(table: CRRTable, path: String, text: String) -> [CRRMiss] {
     ^findings: [CRRMiss]{}
-    lexed: lex(text.bytes())
+    lexed: terminators.lex(text.bytes())
     tokens: lexed.tokens
     tables: lexed.tables
     ^bound: [String:Bool]{}
@@ -305,16 +309,16 @@ crr_findings: fn(table: CRRTable, path: String, text: String) -> [CRRMiss] {
     aliases: crr_aliases(table, tables, tokens, ^declared)
     loop at in 0..<tokens.len() {
         kind: tokens[at].kind
-        if kind == TOKEN_HASH {
+        if kind == lexer.TOKEN_HASH {
             ^cursor: at + 1
-            loop cursor < tokens.len() && (tokens[cursor].kind == TOKEN_IDENT || tokens[cursor].kind == TOKEN_DOT) {
+            loop cursor < tokens.len() && (tokens[cursor].kind == lexer.TOKEN_IDENT || tokens[cursor].kind == lexer.TOKEN_DOT) {
                 cursor += 1
             }
-            if cursor < tokens.len() && tokens[cursor].kind == TOKEN_LPAREN && cursor > at + 1 {
+            if cursor < tokens.len() && tokens[cursor].kind == lexer.TOKEN_LPAREN && cursor > at + 1 {
                 ^depth: 0
                 loop cursor < tokens.len() {
-                    if tokens[cursor].kind == TOKEN_LPAREN { depth += 1 }
-                    if tokens[cursor].kind == TOKEN_RPAREN { depth -= 1 }
+                    if tokens[cursor].kind == lexer.TOKEN_LPAREN { depth += 1 }
+                    if tokens[cursor].kind == lexer.TOKEN_RPAREN { depth -= 1 }
                     marked[cursor] = true
                     if depth == 0 { break }
                     cursor += 1
@@ -322,23 +326,23 @@ crr_findings: fn(table: CRRTable, path: String, text: String) -> [CRRMiss] {
             }
             skip
         }
-        if kind != TOKEN_IDENT || declared[at] || at + 1 >= tokens.len() || (at > 0 && tokens[at - 1].kind == TOKEN_DOT) {
+        if kind != lexer.TOKEN_IDENT || declared[at] || at + 1 >= tokens.len() || (at > 0 && tokens[at - 1].kind == lexer.TOKEN_DOT) {
             skip
         }
         after: tokens[at + 1].kind
-        opened: at > 1 && tokens[at - 1].kind == TOKEN_LPAREN && after == TOKEN_RPAREN
-        parameter: opened && tokens[at - 2].kind == TOKEN_KW_FN
-        payload: opened && at > 2 && tokens[at - 2].kind == TOKEN_IDENT && tokens[at - 3].kind == TOKEN_DOT
-        if after == TOKEN_COLON || after == TOKEN_KW_IN || parameter || payload {
-            name: token_decoded(tables, tokens[at])
+        opened: at > 1 && tokens[at - 1].kind == lexer.TOKEN_LPAREN && after == lexer.TOKEN_RPAREN
+        parameter: opened && tokens[at - 2].kind == lexer.TOKEN_KW_FN
+        payload: opened && at > 2 && tokens[at - 2].kind == lexer.TOKEN_IDENT && tokens[at - 3].kind == lexer.TOKEN_DOT
+        if after == lexer.TOKEN_COLON || after == lexer.TOKEN_KW_IN || parameter || payload {
+            name: lexer.token_decoded(tables, tokens[at])
             bound[name] = true
         }
     }
     loop at in 0..<tokens.len() {
-        if marked[at] || tokens[at].kind != TOKEN_IDENT || (at > 0 && tokens[at - 1].kind == TOKEN_DOT) {
+        if marked[at] || tokens[at].kind != lexer.TOKEN_IDENT || (at > 0 && tokens[at - 1].kind == lexer.TOKEN_DOT) {
             skip
         }
-        head: token_decoded(tables, tokens[at])
+        head: lexer.token_decoded(tables, tokens[at])
         ^base: [String]{}
         if CRR_ROOTS.contains(head) {
             if bound.get(head) != None { skip }
@@ -349,19 +353,19 @@ crr_findings: fn(table: CRRTable, path: String, text: String) -> [CRRMiss] {
         } else { skip }
         ^rest: [String]{}
         ^cursor: at + 1
-        loop cursor + 1 < tokens.len() && tokens[cursor].kind == TOKEN_DOT && tokens[cursor + 1].kind == TOKEN_IDENT {
-            rest.push(token_decoded(tables, tokens[cursor + 1]))
+        loop cursor + 1 < tokens.len() && tokens[cursor].kind == lexer.TOKEN_DOT && tokens[cursor + 1].kind == lexer.TOKEN_IDENT {
+            rest.push(lexer.token_decoded(tables, tokens[cursor + 1]))
             cursor += 2
         }
         spelled: if rest.len() == 0 { head.copy() } else { "{head}.{rest.join(".")}" }
         // A bracket list after the path names members of it.
-        if cursor + 1 < tokens.len() && tokens[cursor].kind == TOKEN_DOT && tokens[cursor + 1].kind == TOKEN_LBRACKET {
+        if cursor + 1 < tokens.len() && tokens[cursor].kind == lexer.TOKEN_DOT && tokens[cursor + 1].kind == lexer.TOKEN_LBRACKET {
             ^item: [String]{}
             ^inner: cursor + 2
-            loop inner < tokens.len() && tokens[inner].kind != TOKEN_RBRACKET {
+            loop inner < tokens.len() && tokens[inner].kind != lexer.TOKEN_RBRACKET {
                 kind: tokens[inner].kind
-                if kind == TOKEN_IDENT { item.push(token_decoded(tables, tokens[inner])) }
-                if kind == TOKEN_COMMA || (inner + 1 < tokens.len() && tokens[inner + 1].kind == TOKEN_RBRACKET) {
+                if kind == lexer.TOKEN_IDENT { item.push(lexer.token_decoded(tables, tokens[inner])) }
+                if kind == lexer.TOKEN_COMMA || (inner + 1 < tokens.len() && tokens[inner + 1].kind == lexer.TOKEN_RBRACKET) {
                     if item.len() > 0 {
                         ^segments: base.copy()
                         loop segment in rest { segments.push(segment.copy()) }
@@ -372,7 +376,7 @@ crr_findings: fn(table: CRRTable, path: String, text: String) -> [CRRMiss] {
                         }
                     }
                     item = [String]{}
-                } else if kind != TOKEN_IDENT && kind != TOKEN_DOT { item = [String]{} }
+                } else if kind != lexer.TOKEN_IDENT && kind != lexer.TOKEN_DOT { item = [String]{} }
                 inner += 1
             }
             skip
@@ -401,8 +405,8 @@ crr_tracked_sources: fn() -> [String] {
 }
 
 #Test("every Core member reference names a Core.rows row or declaration of the checkout") {
-    guards_enter_root()
-    declared: core_guard_declared() !! panic("Core.rows was refused: {err.message}")
+    repo_root.guards_enter_root()
+    declared: core_declarations.core_guard_declared() !! panic("Core.rows was refused: {err.message}")
     ^table: crr_table(declared)
     loop row in CRR_CODED_MEMBERS {
         words: row.split(" ").to_list()

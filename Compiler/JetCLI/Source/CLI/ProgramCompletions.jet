@@ -1,32 +1,37 @@
 // Scripts consume only the canonical verified executable schema. The host never
 // executes the described program.
 use {
-    jet_foundation.[CLICommandSchema, CLIInputSchema, RECORD_VERSION, diagnostic_registry_row, read_executable]
+    schema_mod: jet_foundation.schema
     cli_completion_text: core.text
     cli_completion_fmt: core.text.fmt
-    jet_driver.[JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR]
+    verbs: jet_driver.verbs
+}
+use {
+    foundation: jet_foundation.common
+    record: jet_foundation.record
+    sections: jet_foundation.sections
 }
 
-jet_cli_program_shell_quote: fn(value: String) -> String {
+program_shell_quote: fn(value: String) -> String {
     "'{value.replace("'", "'\\''")}'"
 }
 
-jet_cli_program_ps_quote: fn(value: String) -> String { "'{value.replace("'", "''")}'" }
+program_ps_quote: fn(value: String) -> String { "'{value.replace("'", "''")}'" }
 
-jet_cli_program_zsh_single: fn(value: String) -> String { value.replace("'", "'\\''") }
+program_zsh_single: fn(value: String) -> String { value.replace("'", "'\\''") }
 
-jet_cli_program_zsh_bracket: fn(value: String) -> String {
-    jet_cli_program_zsh_single(value).replace("[", "\\[").replace("]", "\\]")
+program_zsh_bracket: fn(value: String) -> String {
+    program_zsh_single(value).replace("[", "\\[").replace("]", "\\]")
 }
 
-jet_cli_program_zsh_standard: fn(standard: Bool, version: Bool) -> [String] {
+program_zsh_standard: fn(standard: Bool, version: Bool) -> [String] {
     if !standard { return [String]{} }
     ^specs: [String]{"    '(-v --verbose){{-v,--verbose}}[print extra detail]'", "    '(-q --quiet){{-q,--quiet}}[suppress normal output]'", "    '--color[control terminal color]:MODE:(auto always never)'"}
     if version { specs.push("    '--version[show version]'") }
     specs
 }
 
-jet_cli_program_zsh_inputs: fn(inputs: [CLIInputSchema]) -> [String] {
+program_zsh_inputs: fn(inputs: [schema_mod.CLIInputSchema]) -> [String] {
     ^specs: [String]{}
     ^positions: [Int]{}
     loop index in 0..<inputs.len() {
@@ -42,53 +47,53 @@ jet_cli_program_zsh_inputs: fn(inputs: [CLIInputSchema]) -> [String] {
     loop index in positions {
         input: inputs[index]
         meta: (input.metavar ?? input.flag).to_lower()
-        specs.push("    ':{jet_cli_program_zsh_single(meta)}:{jet_cli_program_zsh_bracket(input.help)}'")
+        specs.push("    ':{program_zsh_single(meta)}:{program_zsh_bracket(input.help)}'")
     }
     loop input in inputs {
         value: if input.metavar == .Val(name) { ":{name.to_lower()}:" } else { "" }
         names: if input.short == .Val(short) { "(-{short} --{input.flag}){{-{short},--{input.flag}}}" } else { "--{input.flag}" }
-        specs.push("    '{jet_cli_program_zsh_single(names)}[{jet_cli_program_zsh_bracket(input.help)}]{value}'")
+        specs.push("    '{program_zsh_single(names)}[{program_zsh_bracket(input.help)}]{value}'")
     }
     specs.push("    '--help[show help]'")
     specs
 }
 
-jet_cli_program_completions: fn(shell: String, name: String, schema: CLICommandSchema) -> String? {
+program_completions: fn(shell: String, name: String, schema: schema_mod.CLICommandSchema) -> String? {
     root_words: schema.completion_words()
     root_inputs: schema.root_completion_words()
     if shell == {
         "bash" -> {
-            root: jet_cli_program_shell_quote(root_words.join(" "))
-            command_name: jet_cli_program_shell_quote(name)
+            root: program_shell_quote(root_words.join(" "))
+            command_name: program_shell_quote(name)
             if schema.commands.len() == 0 {
-                return Val("# bash completion from JetCommandSchema v{RECORD_VERSION}\n__jet_program_completion() {{\n    local cur\n    COMPREPLY=()\n    cur=\"${{COMP_WORDS[COMP_CWORD]}}\"\n    COMPREPLY=( $(compgen -W {root} -- \"$cur\") )\n}}\ncomplete -F __jet_program_completion -- {command_name}\n")
+                return Val("# bash completion from JetCommandSchema v{record.VERSION}\n__jet_program_completion() {{\n    local cur\n    COMPREPLY=()\n    cur=\"${{COMP_WORDS[COMP_CWORD]}}\"\n    COMPREPLY=( $(compgen -W {root} -- \"$cur\") )\n}}\ncomplete -F __jet_program_completion -- {command_name}\n")
             }
             ^cases: [String]{}
             loop command in schema.commands {
-                cases.push("        {jet_cli_program_shell_quote(command.name)}) flags={jet_cli_program_shell_quote(schema.command_completion_words(command).join(" "))} ;;")
+                cases.push("        {program_shell_quote(command.name)}) flags={program_shell_quote(schema.command_completion_words(command).join(" "))} ;;")
             }
-            flags: jet_cli_program_shell_quote(root_inputs.join(" "))
-            Val("# bash completion from JetCommandSchema v{RECORD_VERSION}\n__jet_program_completion() {{\n    local cur flags\n    COMPREPLY=()\n    cur=\"${{COMP_WORDS[COMP_CWORD]}}\"\n    if [[ $COMP_CWORD -eq 1 ]]; then\n        COMPREPLY=( $(compgen -W {root} -- \"$cur\") )\n        return 0\n    fi\n    flags={flags}\n    case \"${{COMP_WORDS[1]}}\" in\n{cases.join("\n")}\n    esac\n    if [[ \"$cur\" == -* ]]; then\n        COMPREPLY=( $(compgen -W \"$flags\" -- \"$cur\") )\n    fi\n}}\ncomplete -F __jet_program_completion -- {command_name}\n")
+            flags: program_shell_quote(root_inputs.join(" "))
+            Val("# bash completion from JetCommandSchema v{record.VERSION}\n__jet_program_completion() {{\n    local cur flags\n    COMPREPLY=()\n    cur=\"${{COMP_WORDS[COMP_CWORD]}}\"\n    if [[ $COMP_CWORD -eq 1 ]]; then\n        COMPREPLY=( $(compgen -W {root} -- \"$cur\") )\n        return 0\n    fi\n    flags={flags}\n    case \"${{COMP_WORDS[1]}}\" in\n{cases.join("\n")}\n    esac\n    if [[ \"$cur\" == -* ]]; then\n        COMPREPLY=( $(compgen -W \"$flags\" -- \"$cur\") )\n    fi\n}}\ncomplete -F __jet_program_completion -- {command_name}\n")
         }
         "zsh" -> {
-            ^specs: jet_cli_program_zsh_standard(schema.standard, schema.version != None)
-            loop spec in jet_cli_program_zsh_inputs(schema.inputs) { specs.push(spec) }
-            command_name: jet_cli_program_shell_quote(name)
+            ^specs: program_zsh_standard(schema.standard, schema.version != None)
+            loop spec in program_zsh_inputs(schema.inputs) { specs.push(spec) }
+            command_name: program_shell_quote(name)
             if schema.commands.len() == 0 {
-                return Val("#compdef {command_name}\n# zsh completion from JetCommandSchema v{RECORD_VERSION}\n_arguments \\\n{specs.join(" \\\n")}\n")
+                return Val("#compdef {command_name}\n# zsh completion from JetCommandSchema v{record.VERSION}\n_arguments \\\n{specs.join(" \\\n")}\n")
             }
             commands: ([loop command in schema.commands { command.name.copy() }]).join(" ")
             specs.push("    '1:command:({commands})'")
             ^cases: [String]{}
             loop command in schema.commands {
-                command_specs: jet_cli_program_zsh_inputs(schema.command_inputs(command))
-                cases.push("        {jet_cli_program_shell_quote(command.name)}) _arguments \\\n{command_specs.join(" \\\n")} ;;")
+                command_specs: program_zsh_inputs(schema.command_inputs(command))
+                cases.push("        {program_shell_quote(command.name)}) _arguments \\\n{command_specs.join(" \\\n")} ;;")
             }
-            Val("#compdef {command_name}\n# zsh completion from JetCommandSchema v{RECORD_VERSION}\nif (( CURRENT == 2 )); then\n_arguments \\\n{specs.join(" \\\n")}\nelse\n    case $words[2] in\n{cases.join("\n")}\n    esac\nfi\n")
+            Val("#compdef {command_name}\n# zsh completion from JetCommandSchema v{record.VERSION}\nif (( CURRENT == 2 )); then\n_arguments \\\n{specs.join(" \\\n")}\nelse\n    case $words[2] in\n{cases.join("\n")}\n    esac\nfi\n")
         }
         "fish" -> {
-            ^out: "# fish completion from JetCommandSchema v{RECORD_VERSION}\n"
-            command_name: jet_cli_program_shell_quote(name)
+            ^out: "# fish completion from JetCommandSchema v{record.VERSION}\n"
+            command_name: program_shell_quote(name)
             condition: if schema.commands.len() == 0 { "" } else { " -n '__fish_use_subcommand'" }
             out = "{out}complete -c {command_name}{condition} -l help -d 'show help'\n"
             if schema.standard {
@@ -100,39 +105,40 @@ jet_cli_program_completions: fn(shell: String, name: String, schema: CLICommandS
             loop input in schema.inputs {
                 short: if input.short == .Val(value) { " -s {value}" } else { "" }
                 required: if input.metavar != None { " -r" } else { "" }
-                out = "{out}complete -c {command_name}{condition} -l {input.flag}{short} -d {jet_cli_program_shell_quote(input.help)}{required}\n"
+                out = "{out}complete -c {command_name}{condition} -l {input.flag}{short} -d {program_shell_quote(input.help)}{required}\n"
             }
             loop command in schema.commands {
-                out = "{out}complete -c {command_name} -n '__fish_use_subcommand' -a {jet_cli_program_shell_quote(command.name)}\ncomplete -c {command_name} -n '__fish_seen_subcommand_from {command.name}' -l help -d 'show help'\n"
+                out = "{out}complete -c {command_name} -n '__fish_use_subcommand' -a {program_shell_quote(command.name)}\ncomplete -c {command_name} -n '__fish_seen_subcommand_from {command.name}' -l help -d 'show help'\n"
                 loop input in schema.command_inputs(command) {
                     short: if input.short == .Val(value) { " -s {value}" } else { "" }
                     required: if input.metavar != None { " -r" } else { "" }
-                    out = "{out}complete -c {command_name} -n '__fish_seen_subcommand_from {command.name}' -l {input.flag}{short} -d {jet_cli_program_shell_quote(input.help)}{required}\n"
+                    out = "{out}complete -c {command_name} -n '__fish_seen_subcommand_from {command.name}' -l {input.flag}{short} -d {program_shell_quote(input.help)}{required}\n"
                 }
             }
             Val(out)
         }
         "powershell" -> {
-            root: ([loop word in root_words { jet_cli_program_ps_quote(word) }]).join(",")
-            command_name: jet_cli_program_ps_quote(name)
+            root: ([loop word in root_words { program_ps_quote(word) }]).join(",")
+            command_name: program_ps_quote(name)
             if schema.commands.len() == 0 {
-                return Val("# PowerShell completion from JetCommandSchema v{RECORD_VERSION}\nRegister-ArgumentCompleter -Native -CommandName {command_name} -ScriptBlock {{ param($wordToComplete,$commandAst,$cursorPosition) @({root}) | Where-Object {{ $_ -like \"$wordToComplete*\" }} | ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_,$_,'ParameterName',$_) }} }}\n")
+                return Val("# PowerShell completion from JetCommandSchema v{record.VERSION}\nRegister-ArgumentCompleter -Native -CommandName {command_name} -ScriptBlock {{ param($wordToComplete,$commandAst,$cursorPosition) @({root}) | Where-Object {{ $_ -like \"$wordToComplete*\" }} | ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_,$_,'ParameterName',$_) }} }}\n")
             }
-            flags: ([loop word in root_inputs { jet_cli_program_ps_quote(word) }]).join(",")
+            flags: ([loop word in root_inputs { program_ps_quote(word) }]).join(",")
             ^command_flags: [String]{}
             loop command in schema.commands {
-                words: ([loop word in schema.command_completion_words(command) { jet_cli_program_ps_quote(word) }]).join(",")
-                command_flags.push("{jet_cli_program_ps_quote(command.name)} = @({words})")
+                words: ([loop word in schema.command_completion_words(command) { program_ps_quote(word) }]).join(",")
+                command_flags.push("{program_ps_quote(command.name)} = @({words})")
             }
-            Val("# PowerShell completion from JetCommandSchema v{RECORD_VERSION}\nRegister-ArgumentCompleter -Native -CommandName {command_name} -ScriptBlock {{ param($wordToComplete,$commandAst,$cursorPosition) $root = @({root}); $flags = @({flags}); $commandFlags = @{{ {command_flags.join("; ")} }}; $words = @($commandAst.CommandElements | ForEach-Object {{ $_.Extent.Text }}); $selected = if ($words.Count -ge 2) {{ $words[1] }} else {{ '' }}; $choices = if ($commandFlags.ContainsKey($selected)) {{ $commandFlags[$selected] }} elseif ($wordToComplete.StartsWith('-')) {{ $flags }} else {{ $root }}; $choices | Where-Object {{ $_ -like \"$wordToComplete*\" }} | ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_,$_,'ParameterName',$_) }} }}\n")
+            Val("# PowerShell completion from JetCommandSchema v{record.VERSION}\nRegister-ArgumentCompleter -Native -CommandName {command_name} -ScriptBlock {{ param($wordToComplete,$commandAst,$cursorPosition) $root = @({root}); $flags = @({flags}); $commandFlags = @{{ {command_flags.join("; ")} }}; $words = @($commandAst.CommandElements | ForEach-Object {{ $_.Extent.Text }}); $selected = if ($words.Count -ge 2) {{ $words[1] }} else {{ '' }}; $choices = if ($commandFlags.ContainsKey($selected)) {{ $commandFlags[$selected] }} elseif ($wordToComplete.StartsWith('-')) {{ $flags }} else {{ $root }}; $choices | Where-Object {{ $_ -like \"$wordToComplete*\" }} | ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_,$_,'ParameterName',$_) }} }}\n")
         }
         else -> None
     }
 }
 
+shared5: module {
 // Unix Path.file_name components: trailing slash/dot disappear, while a
 // trailing parent component has no filename. Backslash is a filename byte.
-jet_cli_program_completion_name: fn(program: String) -> String? {
+program_completion_name: fn(program: String) -> String? {
     ^name: ""
     loop component in program.split("/") {
         if component == "" || component == "." { skip }
@@ -142,12 +148,12 @@ jet_cli_program_completion_name: fn(program: String) -> String? {
     Val(name)
 }
 
-jet_cli_program_completion_name_control: fn(name: String) -> Bool {
+program_completion_name_control: fn(name: String) -> Bool {
     cli_completion_text.has_control(name)
 }
 
 // This diagnostic is direct stderr even under --json, like run_completions.
-jet_cli_program_completion_error: fn(program: String, why: String) -> JetCLIPlan {
+program_completion_error: fn(program: String, why: String) -> Plan4 {
     ^escaped: ""
     bytes: program.bytes()
     ^index: 0
@@ -180,15 +186,16 @@ jet_cli_program_completion_error: fn(program: String, why: String) -> JetCLIPlan
         }
         index += width
     }
-    row: diagnostic_registry_row("E2103") ?? panic("E2103 is not registered")
-    report: jet_cli_report("E2103", row.what.replace("{{program}}", escaped), "{why}.", row.fix.replace("{{program}}", escaped), false)
-    jet_cli_done("", report, JET_DRIVER_EXIT_USER_ERROR)
+    row: foundation.diagnostic_registry_row("E2103") ?? panic("E2103 is not registered")
+    report: report10("E2103", row.what.replace("{{program}}", escaped), "{why}.", row.fix.replace("{{program}}", escaped), false)
+    done2("", report, verbs.EXIT_USER_ERROR2)
 }
 
 // Called only after the host's single nonblocking open, opened-file metadata
 // check, and bounded read. No pathname re-stat or application execution here.
-jet_cli_program_completion_metadata: fn(shell: String, command_name: String, program: String, bytes: [U8], usize_max: U64) -> JetCLIPlan {
-    schema: read_executable(bytes[0..<bytes.len()], usize_max) !! return jet_cli_program_completion_error(program, err.display())
-    script: jet_cli_program_completions(shell, command_name, schema) ?? panic("completion shell was validated before reading metadata")
-    jet_cli_done(script, "", JET_DRIVER_EXIT_OK)
+program_completion_metadata: fn(shell: String, command_name: String, program: String, bytes: [U8], usize_max: U64) -> Plan4 {
+    schema: sections.read_executable(bytes[0..<bytes.len()], usize_max) !! return program_completion_error(program, err.display())
+    script: program_completions(shell, command_name, schema) ?? panic("completion shell was validated before reading metadata")
+    done2(script, "", verbs.EXIT_OK2)
+}
 }

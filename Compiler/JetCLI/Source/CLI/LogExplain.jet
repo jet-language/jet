@@ -7,95 +7,46 @@
 use {
     cli_files: core.files
     cli_sys: core.sys
-    jet_driver.[JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR]
+    verbs: jet_driver.verbs
     jet_environment_names.[ENV_JET_LOG]
-    jet_foundation.[COMMENT_PREFIX, LOG_FILTER_FIX, log_filter_bad_pair]
+    syntax_registry: jet_foundation.syntax_registry
+}
+use {
+    build_options: jet_foundation.build_options
+    status
 }
 
 // One source of the filter: its rung, the text it sets, and where.
-JetCLILogSource: struct {
+LogSource: struct {
     rung: String,
     filter: String,
     site: String,
 }
 
 // One `path=level` pair of a merged filter; the root path is "".
-JetCLILogPair: struct {
+LogPair: struct {
     path: String,
     level: String,
 }
 
-jet_cli_explain_log: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPlan {
-    target: if args.len() > 2 { args[2].copy() } else { "." }
-    directory: if cli_files.is_dir(target) { target } else { jet_cli_parent(target) ?? "." }
-    root: jet_cli_manifest_root(directory)
-    ^ladder: [JetCLILogSource]{{rung: "stock", filter: "info", site: "core.log"}}
-    if root == .Val(home) {
-        manifest: "{home}/package.jet"
-        text: cli_files.read(manifest) !! ""
-        if jet_cli_log_package_field(text) == .Val(found) {
-            ladder.push(JetCLILogSource{rung: "package", filter: found.filter.copy(), site: "{manifest}:{found.site}"})
-        }
-        ^entries: cli_files.walk(home, None).list() !! [cli_files.WalkEntry]{}
-        entries.sort_by(fn(left: cli_files.WalkEntry, right: cli_files.WalkEntry) { left.relative <=> right.relative })
-        loop entry in entries {
-            if entry.is_dir || !entry.relative.ends_with(".jet") || entry.relative.starts_with(".jet/") {
-                skip
-            }
-            source: cli_files.read(entry.path) !! skip
-            loop (index, line) in source.split("\n").to_list() {
-                code: line.trim()
-                if code.starts_with(COMMENT_PREFIX) || !code.contains("set_level(") { skip }
-                ladder.push(JetCLILogSource{rung: "code", filter: code.copy(), site: "{entry.path}:{index + 1}"})
-            }
-        }
-    }
-    environment: (cli_sys.get(ENV_JET_LOG) ?? "").trim()
-    if environment != "" {
-        if log_filter_bad_pair(environment) == .Val(pair) {
-            return jet_cli_fail("E2104", "{ENV_JET_LOG}: `{pair}` is not a log filter pair", jet_cli_why("E2104"), LOG_FILTER_FIX, color, JET_DRIVER_EXIT_USER_ERROR)
-        }
-        ladder.push(JetCLILogSource{rung: ENV_JET_LOG, filter: environment.copy(), site: "environment"})
-    }
-    // The start filter: every source a program reads before its first line.
-    ^pairs: [JetCLILogPair]{}
-    loop source in ladder {
-        if source.rung != "code" { jet_cli_log_merge(^pairs, source.filter) }
-    }
-    start: jet_cli_log_render(pairs)
-    if json {
-        ^rows: [String]{}
-        loop source in ladder { rows.push(jet_cli_log_source_json(source)) }
-        return jet_cli_done("{{\"sources\":[{rows.join(",")}],\"start\":{jet_cli_json_string(start)}}}\n", "", JET_DRIVER_EXIT_OK)
-    }
-    ^lines: [String]{"core.log level filter, lowest first; the longest module path wins:"}
-    loop source in ladder { lines.push("  {source.rung}: {source.filter} ({source.site})") }
-    lines.push("  --log: given to `jet run` or `jet dev`, above every other source")
-    lines.push("start filter: {start}")
-    if environment != "" {
-        lines.push("a code call for a path JET_LOG or --log sets keeps their level and logs one note")
-    }
-    jet_cli_done("{lines.join("\n")}\n", "", JET_DRIVER_EXIT_OK)
-}
-
 // The top-level `log: "…"` field of a package.jet and its 1-based line.
-JetCLILogField: struct {
+LogField: struct {
     filter: String,
     site: Int,
 }
 
-jet_cli_log_package_field: fn(text: String) -> JetCLILogField? {
+log_package_field: fn(text: String) -> LogField? {
     loop (index, line) in text.split("\n").to_list() {
         if !line.starts_with("log:") { skip }
         value: line.trim().removeprefix("log:").trim().removesuffix(",").trim()
         if !value.starts_with("\"") || !value.ends_with("\"") || value.len() < 2 { skip }
-        return Val(JetCLILogField{filter: value.removeprefix("\"").removesuffix("\""), site: index + 1})
+        return Val(LogField{filter: value.removeprefix("\"").removesuffix("\""), site: index + 1})
     }
     None
 }
 
 // Layers `filter` over `pairs`: a bare level sets the root path.
-jet_cli_log_merge: fn(pairs: ^[JetCLILogPair], filter: String) {
+log_merge: fn(pairs: ^[LogPair], filter: String) {
     loop raw in filter.split(",").to_list() {
         pair: raw.trim()
         if pair.copy() == "" { skip }
@@ -109,11 +60,11 @@ jet_cli_log_merge: fn(pairs: ^[JetCLILogPair], filter: String) {
                 replaced = true
             }
         }
-        if !replaced { pairs.push(JetCLILogPair{path: path, level: level}) }
+        if !replaced { pairs.push(LogPair{path: path, level: level}) }
     }
 }
 
-jet_cli_log_render: fn(pairs: [JetCLILogPair]) -> String {
+log_render: fn(pairs: [LogPair]) -> String {
     ^words: [String]{}
     loop pair in pairs {
         if pair.path == "" { words.push(pair.level.copy()) }
@@ -124,6 +75,61 @@ jet_cli_log_render: fn(pairs: [JetCLILogPair]) -> String {
     words.join(",")
 }
 
-jet_cli_log_source_json: fn(source: JetCLILogSource) -> String {
-    "{{\"rung\":{jet_cli_json_string(source.rung)},\"filter\":{jet_cli_json_string(source.filter)},\"site\":{jet_cli_json_string(source.site)}}}"
+log_source_json: fn(source: LogSource) -> String {
+    "{{\"rung\":{status.json_string(source.rung)},\"filter\":{status.json_string(source.filter)},\"site\":{status.json_string(source.site)}}}"
+}
+
+shared5: module {
+explain_log: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> Plan4 {
+    target: if args.len() > 2 { args[2].copy() } else { "." }
+    directory: if cli_files.is_dir(target) { target } else { parent2(target) ?? "." }
+    root: manifest_root(directory)
+    ^ladder: [LogSource]{{rung: "stock", filter: "info", site: "core.log"}}
+    if root == .Val(home) {
+        manifest: "{home}/package.jet"
+        text: cli_files.read(manifest) !! ""
+        if log_package_field(text) == .Val(found) {
+            ladder.push(LogSource{rung: "package", filter: found.filter.copy(), site: "{manifest}:{found.site}"})
+        }
+        ^entries: cli_files.walk(home, None).list() !! [cli_files.WalkEntry]{}
+        entries.sort_by(fn(left: cli_files.WalkEntry, right: cli_files.WalkEntry) { left.relative <=> right.relative })
+        loop entry in entries {
+            if entry.is_dir || !entry.relative.ends_with(".jet") || entry.relative.starts_with(".jet/") {
+                skip
+            }
+            source: cli_files.read(entry.path) !! skip
+            loop (index, line) in source.split("\n").to_list() {
+                code: line.trim()
+                if code.starts_with(syntax_registry.COMMENT_PREFIX) || !code.contains("set_level(") { skip }
+                ladder.push(LogSource{rung: "code", filter: code.copy(), site: "{entry.path}:{index + 1}"})
+            }
+        }
+    }
+    environment: (cli_sys.get(ENV_JET_LOG) ?? "").trim()
+    if environment != "" {
+        if build_options.log_filter_bad_pair(environment) == .Val(pair) {
+            return fail2("E2104", "{ENV_JET_LOG}: `{pair}` is not a log filter pair", why3("E2104"), build_options.LOG_FILTER_FIX, color, verbs.EXIT_USER_ERROR2)
+        }
+        ladder.push(LogSource{rung: ENV_JET_LOG, filter: environment.copy(), site: "environment"})
+    }
+    // The start filter: every source a program reads before its first line.
+    ^pairs: [LogPair]{}
+    loop source in ladder {
+        if source.rung != "code" { log_merge(^pairs, source.filter) }
+    }
+    start: log_render(pairs)
+    if json {
+        ^rows: [String]{}
+        loop source in ladder { rows.push(log_source_json(source)) }
+        return done2("{{\"sources\":[{rows.join(",")}],\"start\":{status.json_string(start)}}}\n", "", verbs.EXIT_OK2)
+    }
+    ^lines: [String]{"core.log level filter, lowest first; the longest module path wins:"}
+    loop source in ladder { lines.push("  {source.rung}: {source.filter} ({source.site})") }
+    lines.push("  --log: given to `jet run` or `jet dev`, above every other source")
+    lines.push("start filter: {start}")
+    if environment != "" {
+        lines.push("a code call for a path JET_LOG or --log sets keeps their level and logs one note")
+    }
+    done2("{lines.join("\n")}\n", "", verbs.EXIT_OK2)
+}
 }

@@ -2,7 +2,7 @@
 // filesystem, CLI parser, consent identity or runtime sink. #4403: Display's
 // currently checked ^^self contract mislowers to owned self; retain the real
 // implementations until the canonical read-receiver fix lands.
-use jet_pkg_model.[DevCaptureSetting]
+use build_profiles: jet_pkg_model.build_profiles
 
 DEFAULT_CAPTURE_BUDGET_BYTES: U64{268435456}
 
@@ -11,17 +11,17 @@ SENSITIVE_CAPTURE_CONSENT_PHRASE: "capture sensitive"
 NO_CAPTURE_FLAG: "--no-capture"
 
 // CaptureMode and its constructors/string/display projection.
-CaptureMode: enum {
+Mode: enum {
     Development,
     Release,
 
-    default: fn() -> CaptureMode { CaptureMode.Development }
+    default: fn() -> Mode { Mode.Development }
 
-    development: fn() -> CaptureMode { CaptureMode.Development }
+    development: fn() -> Mode { Mode.Development }
 
-    release: fn() -> CaptureMode { CaptureMode.Release }
+    release: fn() -> Mode { Mode.Release }
 
-    is_release: fn(self) -> Bool { self == CaptureMode.Release }
+    is_release: fn(self) -> Bool { self == Mode.Release }
 
     as_str: fn(self) -> String {
         if self == {
@@ -36,19 +36,19 @@ CaptureMode: enum {
 }
 
 // Only Clock is safe without sensitive consent.
-CaptureSource: enum {
+Source2: enum {
     Clock,
     Randomness,
     RawInput,
     Network,
 
-    clock: fn() -> CaptureSource { CaptureSource.Clock }
+    clock: fn() -> Source2 { Source2.Clock }
 
-    randomness: fn() -> CaptureSource { CaptureSource.Randomness }
+    randomness: fn() -> Source2 { Source2.Randomness }
 
-    raw_input: fn() -> CaptureSource { CaptureSource.RawInput }
+    raw_input: fn() -> Source2 { Source2.RawInput }
 
-    network: fn() -> CaptureSource { CaptureSource.Network }
+    network: fn() -> Source2 { Source2.Network }
 
     reason_code: fn(self) -> String {
         if self == {
@@ -59,7 +59,7 @@ CaptureSource: enum {
         }
     }
 
-    is_safe_clock: fn(self) -> Bool { self == CaptureSource.Clock }
+    is_safe_clock: fn(self) -> Bool { self == Source2.Clock }
 
     requires_sensitive_consent: fn(self) -> Bool { !self.is_safe_clock() }
 
@@ -71,16 +71,16 @@ CaptureSource: enum {
 }
 
 // Source-relative status reasons.
-CaptureLocation: struct {
+Location: struct {
     source_id: String,
     line: U32,
     column: U32?,
 
-    new: fn(source_id: ^^String, line: U32) -> CaptureLocation {
-        CaptureLocation{source_id: source_id.move(), line, column: None}
+    new: fn(source_id: ^^String, line: U32) -> Location {
+        Location{source_id: source_id.move(), line, column: None}
     }
 
-    with_column: fn(^^self, column: U32) -> CaptureLocation {
+    with_column: fn(^^self, column: U32) -> Location {
         ^updated: self.move()
         updated.column = Val(column)
         updated.move()
@@ -98,16 +98,16 @@ CaptureLocation: struct {
     }
 }
 
-CaptureSourceFact: struct {
-    source: CaptureSource,
-    location: CaptureLocation?,
+SourceFact: struct {
+    source: Source2,
+    location: Location?,
 
-    new: fn(source: CaptureSource, location: ^^CaptureLocation?) -> CaptureSourceFact {
-        CaptureSourceFact{source, location: location.move()}
+    new: fn(source: Source2, location: ^^Location?) -> SourceFact {
+        SourceFact{source, location: location.move()}
     }
 
-    at: fn(source: CaptureSource, source_id: ^^String, line: U32) -> CaptureSourceFact {
-        CaptureSourceFact.new(source, Val(CaptureLocation.new(source_id, line)))
+    at: fn(source: Source2, source_id: ^^String, line: U32) -> SourceFact {
+        SourceFact.new(source, Val(Location.new(source_id, line)))
     }
 
     reason_text: fn(self) -> String {
@@ -120,7 +120,7 @@ CaptureSourceFact: struct {
 }
 
 // CaptureKind; distinct from the trace-format capture policy.
-CaptureKind: enum {
+Kind: enum {
     SafeClock,
     Sensitive,
 
@@ -131,7 +131,7 @@ CaptureKind: enum {
         }
     }
 
-    is_sensitive: fn(self) -> Bool { self == CaptureKind.Sensitive }
+    is_sensitive: fn(self) -> Bool { self == Kind.Sensitive }
 
     impl Display {
         display: fn(self) -> String { self.as_str() }
@@ -140,30 +140,30 @@ CaptureKind: enum {
 
 // The package's capture policy. Release eligibility belongs to C3.
 PackageCapturePolicy: struct {
-    capture: DevCaptureSetting,
-    budget: CaptureBudget,
+    capture: build_profiles.DevCaptureSetting,
+    budget: Budget,
 
     default: fn() -> PackageCapturePolicy {
-        PackageCapturePolicy.new(DevCaptureSetting.Default, CaptureBudget.default())
+        PackageCapturePolicy.new(build_profiles.DevCaptureSetting.Default, Budget.default())
     }
 
-    new: fn(capture: DevCaptureSetting, budget: CaptureBudget) -> PackageCapturePolicy {
+    new: fn(capture: build_profiles.DevCaptureSetting, budget: Budget) -> PackageCapturePolicy {
         PackageCapturePolicy{capture, budget}
     }
 
     off: fn() -> PackageCapturePolicy {
-        PackageCapturePolicy.new(DevCaptureSetting.Off, CaptureBudget.default())
+        PackageCapturePolicy.new(build_profiles.DevCaptureSetting.Off, Budget.default())
     }
 
     allows_development_capture: fn(self) -> Bool {
-        self.capture != DevCaptureSetting.Off
+        self.capture != build_profiles.DevCaptureSetting.Off
     }
 
-    with_capture: fn(self, capture: DevCaptureSetting) -> PackageCapturePolicy {
+    with_capture: fn(self, capture: build_profiles.DevCaptureSetting) -> PackageCapturePolicy {
         PackageCapturePolicy.new(capture, self.budget)
     }
 
-    with_budget: fn(self, budget: CaptureBudget) -> PackageCapturePolicy {
+    with_budget: fn(self, budget: Budget) -> PackageCapturePolicy {
         PackageCapturePolicy.new(self.capture, budget)
     }
 }
@@ -184,43 +184,43 @@ NoCaptureOverrideFact: struct {
 }
 
 // Bytes of evictable artifacts, not saved bytes/index size.
-CaptureBudget: struct {
+Budget: struct {
     max_bytes: U64,
 
-    default: fn() -> CaptureBudget { CaptureBudget{max_bytes: DEFAULT_CAPTURE_BUDGET_BYTES} }
+    default: fn() -> Budget { Budget{max_bytes: DEFAULT_CAPTURE_BUDGET_BYTES} }
 
-    new_unchecked: fn(max_bytes: U64) -> CaptureBudget { CaptureBudget{max_bytes} }
+    new_unchecked: fn(max_bytes: U64) -> Budget { Budget{max_bytes} }
 
-    new: fn(max_bytes: U64) -> CaptureBudget CaptureBudgetError! {
-        budget: CaptureBudget{max_bytes}
+    new: fn(max_bytes: U64) -> Budget BudgetError! {
+        budget: Budget{max_bytes}
         budget.validate() !! return Err(err)
         Ok(budget)
     }
 
-    validate: fn(self) CaptureBudgetError! {
-        if self.max_bytes == (U64{0}) { return Err(CaptureBudgetError.ZeroByteLimit) }
+    validate: fn(self) BudgetError! {
+        if self.max_bytes == (U64{0}) { return Err(BudgetError.ZeroByteLimit) }
     }
 
     // #4433: native compiler loses method type parameters; keep the public
     // seams intact. Free planner proof does not certify these methods.
-    plan_eviction: fn<I: RecordIndexRetention>(self, records: [I], incoming: I) -> CaptureEvictionPlan CaptureBudgetError! {
+    plan_eviction: fn<I: RecordIndexRetention>(self, records: [I], incoming: I) -> EvictionPlan BudgetError! {
         plan_eviction<I>(self, records, incoming)!
     }
 
-    plan_current: fn<I: RecordIndexRetention>(self, records: [I]) -> CaptureEvictionPlan CaptureBudgetError! {
+    plan_current: fn<I: RecordIndexRetention>(self, records: [I]) -> EvictionPlan BudgetError! {
         plan_current_eviction<I>(self, records)!
     }
 }
 
 // CaptureBudgetError and exact Display strings; failed plans are atomic.
 #Error
-CaptureBudgetError: enum {
+BudgetError: enum {
     ZeroByteLimit,
     ArithmeticOverflow,
     EmptyArtifactID,
     DuplicateArtifactID(id: String),
     IncomingArtifactTooLarge(bytes: U64, limit: U64),
-    NoEvictableRecords(retained_bytes: U64, budget: CaptureBudget),
+    NoEvictableRecords(retained_bytes: U64, budget: Budget),
 
     as_str: fn(self) -> String {
         if self == {
@@ -255,15 +255,15 @@ RecordIndexRetention: trait {
 }
 
 // Facts only, never index mutation.
-CaptureEviction: struct {
+Eviction: struct {
     artifact_id: String,
     recorded_sequence: U64,
     size_bytes: U64,
 }
 
-CaptureEvictionPlan: struct {
-    budget: CaptureBudget,
-    evicted: [CaptureEviction],
+EvictionPlan: struct {
+    budget: Budget,
+    evicted: [Eviction],
     retained_bytes: U64,
 
     fits: fn(self) -> Bool { self.retained_bytes <= self.budget.max_bytes }
@@ -271,41 +271,41 @@ CaptureEvictionPlan: struct {
 
 // The eviction planners. Candidate order stores indices rather than copying
 // record payloads. Incoming is not a candidate.
-plan_eviction: fn<I: RecordIndexRetention>(budget: CaptureBudget, records: [I], incoming: I) -> CaptureEvictionPlan CaptureBudgetError! {
+plan_eviction: fn<I: RecordIndexRetention>(budget: Budget, records: [I], incoming: I) -> EvictionPlan BudgetError! {
     // Wrapping read incoming in Val currently materializes I. A borrowed scalar
     // option needs the same missing canonical representation (#4446); do not
     // consume the caller's incoming record or introduce a boxed stand-in.
     plan_eviction_inner<I>(budget, records, Val(incoming))!
 }
 
-plan_current_eviction: fn<I: RecordIndexRetention>(budget: CaptureBudget, records: [I]) -> CaptureEvictionPlan CaptureBudgetError! {
+plan_current_eviction: fn<I: RecordIndexRetention>(budget: Budget, records: [I]) -> EvictionPlan BudgetError! {
     plan_eviction_inner<I>(budget, records, None)!
 }
 
-plan_eviction_inner: fn<I: RecordIndexRetention>(budget: CaptureBudget, records: [I], incoming: I?) -> CaptureEvictionPlan CaptureBudgetError! {
+plan_eviction_inner: fn<I: RecordIndexRetention>(budget: Budget, records: [I], incoming: I?) -> EvictionPlan BudgetError! {
     budget.validate() !! return Err(err)
     ^seen: [String:Bool]{}
     ^retained_bytes: U64{0}
     loop record in records {
         id: record.artifact_id()
-        if id.len() == 0 { return Err(CaptureBudgetError.EmptyArtifactID) }
-        if seen.has_key(id) { return Err(CaptureBudgetError.DuplicateArtifactID{id: id.move()}) }
+        if id.len() == 0 { return Err(BudgetError.EmptyArtifactID) }
+        if seen.has_key(id) { return Err(BudgetError.DuplicateArtifactID{id: id.move()}) }
         seen[id] = true
         if record.evictable() {
-            retained_bytes = capture_checked_add(retained_bytes, record.size_bytes()) ?? return Err(CaptureBudgetError.ArithmeticOverflow)
+            retained_bytes = checked_add(retained_bytes, record.size_bytes()) ?? return Err(BudgetError.ArithmeticOverflow)
         }
     }
     if incoming == .Val(record) {
         id: record.artifact_id()
-        if id.len() == 0 { return Err(CaptureBudgetError.EmptyArtifactID) }
-        if seen.has_key(id) { return Err(CaptureBudgetError.DuplicateArtifactID{id: id.move()}) }
+        if id.len() == 0 { return Err(BudgetError.EmptyArtifactID) }
+        if seen.has_key(id) { return Err(BudgetError.DuplicateArtifactID{id: id.move()}) }
         seen[id] = true
         size_bytes: record.size_bytes()
         if record.evictable() {
             if size_bytes > budget.max_bytes {
-                return Err(CaptureBudgetError.IncomingArtifactTooLarge{bytes: size_bytes, limit: budget.max_bytes})
+                return Err(BudgetError.IncomingArtifactTooLarge{bytes: size_bytes, limit: budget.max_bytes})
             }
-            retained_bytes = capture_checked_add(retained_bytes, size_bytes) ?? return Err(CaptureBudgetError.ArithmeticOverflow)
+            retained_bytes = checked_add(retained_bytes, size_bytes) ?? return Err(BudgetError.ArithmeticOverflow)
         }
     }
     ^order: [Int]{}
@@ -319,36 +319,36 @@ plan_eviction_inner: fn<I: RecordIndexRetention>(budget: CaptureBudget, records:
     loop width < order.len() {
         // Swap the two buffers' roles, not their contents. Moving and then
         // reinitializing loop locals currently hits night12 E0121.
-        if in_scratch { capture_merge_indices<I>(records, order: scratch, scratch: ^order, width: width) } else {
-            capture_merge_indices<I>(records, order, ^scratch, width)
+        if in_scratch { merge_indices<I>(records, order: scratch, scratch: ^order, width: width) } else {
+            merge_indices<I>(records, order, ^scratch, width)
         }
         in_scratch = !in_scratch
         width *= 2
     }
     if in_scratch { order = scratch.move() }
-    ^evicted: [CaptureEviction]{}
+    ^evicted: [Eviction]{}
     loop index in order {
         if retained_bytes <= budget.max_bytes { break }
         size: records[index].size_bytes()
-        if size > retained_bytes { return Err(CaptureBudgetError.ArithmeticOverflow) }
+        if size > retained_bytes { return Err(BudgetError.ArithmeticOverflow) }
         retained_bytes -= size
-        evicted.push(CaptureEviction{artifact_id: records[index].artifact_id(), recorded_sequence: records[index].recorded_sequence(), size_bytes: size})
+        evicted.push(Eviction{artifact_id: records[index].artifact_id(), recorded_sequence: records[index].recorded_sequence(), size_bytes: size})
     }
     if retained_bytes > budget.max_bytes {
-        return Err(CaptureBudgetError.NoEvictableRecords{retained_bytes, budget})
+        return Err(BudgetError.NoEvictableRecords{retained_bytes, budget})
     }
-    Ok(CaptureEvictionPlan{budget, evicted: evicted.move(), retained_bytes})
+    Ok(EvictionPlan{budget, evicted: evicted.move(), retained_bytes})
 }
 
 // No wrapping intermediate.
-capture_checked_add: fn(left: U64, right: U64) -> U64? {
+checked_add: fn(left: U64, right: U64) -> U64? {
     if right > (U64{18446744073709551615}) - left { return None }
     Val(left + right)
 }
 
 // One pass of the same stable bottom-up index mergesort. Both caller-owned
 // buffers stay allocated; the caller alternates read/write roles each pass.
-capture_merge_indices: fn<I: RecordIndexRetention>(records: [I], order: [Int], scratch: ^[Int], width: Int) {
+merge_indices: fn<I: RecordIndexRetention>(records: [I], order: [Int], scratch: ^[Int], width: Int) {
     ^start: 0
     loop start < order.len() {
         middle: if start + width < order.len() { start + width } else { order.len() }

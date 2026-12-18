@@ -43,8 +43,6 @@
 // (thread_stack_capped). Past it the recursion runs in place into the guard
 // page, and the fault report names the overflow (E3012).
 
-STACK_TCB_LIMIT: I64{1024}
-
 STACK_TCB_SEGMENT: I64{1032}
 
 STACK_TCB_SPARE: I64{1040}
@@ -53,36 +51,33 @@ STACK_TCB_ROOM: I64{1048}
 
 STACK_TCB_PROBE: I64{1056}
 
-// The TCB's size (Context.jet context_tcb_bytes).
-STACK_TCB_END: I64{1064}
-
 // The limit word of a stack whose bounds the next check finds.
-STACK_SEGMENT_PROBE: I64{-1}
+PROBE: I64{-1}
 
 // The room a body below the limit still has: the frames of the calls it
 // makes that never reach a check, the grow call and the trampoline.
-STACK_SEGMENT_RED: I64{262144}
+RED: I64{262144}
 
 // How far above a probing check's rsp a stack's top may lie: the program's
 // arguments and environment and the frames before the first check.
-STACK_SEGMENT_PROBE_SLACK: I64{1048576}
+PROBE_SLACK: I64{1048576}
 
 // Five words, rounded up so a segment's top stays 16-byte aligned.
-STACK_SEGMENT_RECORD: I64{48}
+RECORD: I64{48}
 
 // How much of a segment one MADV_POPULATE_WRITE backs: one 2 MiB huge page,
 // so a segment that takes huge pages backs whole ones and a stack holds at
 // most about the backed memory one huge-page fault would add. Larger chunks
 // cost the same time per GiB and only hold more memory ahead.
-STACK_SEGMENT_POPULATE: I64{2097152}
+POPULATE: I64{2097152}
 
-STACK_SEGMENT_HUGE_PAGE: I64{2097152}
+HUGE_PAGE: I64{2097152}
 
 // The first segment's stack; each deeper one is twice the one it grows
 // from, up to STACK_SEGMENT_MOST.
-STACK_SEGMENT_FIRST: I64{1048576}
+FIRST: I64{1048576}
 
-STACK_SEGMENT_MOST: I64{268435456}
+MOST: I64{268435456}
 
 // A segment of at least this many bytes is a plain private mapping, with no
 // MAP_STACK and no page-size advice (stack_segment_map), so the system's
@@ -93,7 +88,7 @@ STACK_SEGMENT_MOST: I64{268435456}
 // such a segment. A thread's own stack and the first segments keep 4 KiB
 // pages (Thread.jet thread_stack_map), so a shallow stack costs no 2 MiB
 // page.
-STACK_SEGMENT_HUGE: I64{4194304}
+HUGE: I64{4194304}
 
 // The least total stack budget: 1 GiB.
 STACK_BUDGET_LEAST: I64{1073741824}
@@ -101,48 +96,16 @@ STACK_BUDGET_LEAST: I64{1073741824}
 // The word below a bridge frame ("jet_stk!"): the frame walks
 // (stack_frame_caller, the fault report's walk) follow its saved frame
 // pointer down to the stack the segment grew from.
-STACK_SEGMENT_BRIDGE: I64{7666661893975862049}
+BRIDGE: I64{7666661893975862049}
 
 // Last word of the thread registry, also initialized on lazy attachment.
 STACK_BUDGET: I64{120}
 
-stack_budget_init: fn() {
-    soft: thread_rlimit_soft(I64{3})
-    ^total: if (soft < I64{0} || soft > THREAD_STACK_MAXIMUM) { THREAD_STACK_MAXIMUM } else { soft }
-    if (total < STACK_BUDGET_LEAST) { total = STACK_BUDGET_LEAST }
-    sync_store(wrapping(thread_tls_registry + STACK_BUDGET), thread_stack_capped(total))
-}
-
 // What segments may map beside a stack of `bytes`.
 stack_room: fn(bytes: I64) -> I64 {
-    measured: if (thread_tls_registry == I64{0}) { I64{0} } else { sync_load(wrapping(thread_tls_registry + STACK_BUDGET)) }
+    measured: if (shared3.tls_registry == I64{0}) { I64{0} } else { shared3.sync_load(wrapping(shared3.tls_registry + STACK_BUDGET)) }
     budget: if (measured == I64{0}) { STACK_BUDGET_LEAST } else { measured }
     if (budget > bytes) { budget - bytes } else { I64{0} }
-}
-
-// Arms `tcb` for a stack whose lowest usable byte (above its guard) is
-// `low` and that holds `bytes`: a fiber's or a runtime thread's own mapping.
-stack_arm: fn(tcb: I64, low: I64, bytes: I64) {
-    sync_store(wrapping(tcb + STACK_TCB_ROOM), stack_room(bytes))
-    sync_store(wrapping(tcb + STACK_TCB_LIMIT), wrapping(low + STACK_SEGMENT_RED))
-}
-
-// Arms `tcb` for a stack of `bytes` whose top only its own thread can see:
-// the main thread's and a libc thread's. The first check on it probes.
-stack_arm_probe: fn(tcb: I64, bytes: I64) {
-    if (sync_load(wrapping(tcb + STACK_TCB_LIMIT)) != I64{0}) {
-        return
-    }
-    sync_store(wrapping(tcb + STACK_TCB_ROOM), stack_room(bytes))
-    sync_store(wrapping(tcb + STACK_TCB_PROBE), bytes)
-    sync_store(wrapping(tcb + STACK_TCB_LIMIT), STACK_SEGMENT_PROBE)
-}
-
-// The main thread's stack: the soft RLIMIT_STACK, as the kernel and the
-// loader (JetBackend Image/Loader.jet loader_stack_size) size it.
-stack_main_bytes: fn() -> I64 {
-    soft: thread_rlimit_soft(I64{3})
-    if (soft < I64{0} || soft > THREAD_STACK_MAXIMUM) { THREAD_STACK_MAXIMUM } else { soft }
 }
 
 // A checked body's slow path, at `sp` on the running stack, for a frame and
@@ -150,28 +113,28 @@ stack_main_bytes: fn() -> I64 {
 // moves onto, or 0 to run in place (no TCB, never growing, a probe, or the
 // budget or the address space spent).
 #Export(c) jet_rt_stack_grow: fn(need: I64, sp: I64) -> I64 {
-    tcb: thread_base()
-    if (tcb == I64{0} || tcb == thread_detached_base()) { return I64{0} }
-    limit: sync_load(wrapping(tcb + STACK_TCB_LIMIT))
+    tcb: shared3.base2()
+    if (tcb == I64{0} || tcb == shared3.detached_base()) { return I64{0} }
+    limit: shared3.sync_load(wrapping(tcb + shared3.STACK_TCB_LIMIT))
     if (limit == I64{0}) { return I64{0} }
-    if (limit == STACK_SEGMENT_PROBE) {
-        low: wrapping(wrapping((sp & I64{-4096}) - sync_load(wrapping(tcb + STACK_TCB_PROBE))) + STACK_SEGMENT_PROBE_SLACK)
-        sync_store(wrapping(tcb + STACK_TCB_LIMIT), wrapping(low + STACK_SEGMENT_RED))
+    if (limit == PROBE) {
+        low: wrapping(wrapping((sp & I64{-4096}) - shared3.sync_load(wrapping(tcb + STACK_TCB_PROBE))) + PROBE_SLACK)
+        shared3.sync_store(wrapping(tcb + shared3.STACK_TCB_LIMIT), wrapping(low + RED))
         return I64{0}
     }
     // Nothing this call reaches grows again.
-    sync_store(wrapping(tcb + STACK_TCB_LIMIT), I64{0})
+    shared3.sync_store(wrapping(tcb + shared3.STACK_TCB_LIMIT), I64{0})
     // The lowest byte the body's frame and the calls it makes without a
     // check may reach.
-    reach: wrapping(wrapping(sp - need) - STACK_SEGMENT_RED)
-    running: sync_load(wrapping(tcb + STACK_TCB_SEGMENT))
-    if (running != I64{0} && reach >= wrapping(sync_load(wrapping(running + I64{16})) + THREAD_GUARD_BYTES)) {
+    reach: wrapping(wrapping(sp - need) - RED)
+    running: shared3.sync_load(wrapping(tcb + STACK_TCB_SEGMENT))
+    if (running != I64{0} && reach >= wrapping(shared3.sync_load(wrapping(running + I64{16})) + shared3.GUARD_BYTES)) {
         // The frame fits in the running segment, past its frontier: back
         // the next stretch and run in place.
-        stack_segment_back(tcb, running, reach)
+        segment_back(tcb, running, reach)
         return I64{0}
     }
-    record: stack_segment_take(tcb, need)
+    record: segment_take(tcb, need)
     if (record == I64{0}) {
         // Refused: the limit stays 0, so the recursion runs on in place
         // without calling here again and faults at the guard page in its
@@ -179,11 +142,11 @@ stack_main_bytes: fn() -> I64 {
         // to the stack this one grew from restores that stack's limit.
         return I64{0}
     }
-    sync_store(record, limit)
-    sync_store(wrapping(record + I64{8}), running)
-    sync_store(wrapping(tcb + STACK_TCB_SEGMENT), record)
+    shared3.sync_store(record, limit)
+    shared3.sync_store(wrapping(record + I64{8}), running)
+    shared3.sync_store(wrapping(tcb + STACK_TCB_SEGMENT), record)
     // The trampoline's bridge frame and stack arguments sit below the top.
-    stack_segment_back(tcb, record, wrapping(wrapping(wrapping(record - need) - STACK_SEGMENT_RED) - I64{4096}))
+    segment_back(tcb, record, wrapping(wrapping(wrapping(record - need) - RED) - I64{4096}))
     record
 }
 
@@ -194,92 +157,92 @@ stack_main_bytes: fn() -> I64 {
 // frontier. A kernel that refuses MADV_POPULATE_WRITE (before Linux 5.14,
 // EINVAL) or can't back the pages now leaves them to fault in as the
 // recursion reaches them; the frontier moves on either way.
-stack_segment_back: fn(tcb: I64, record: I64, reach: I64) {
-    low: wrapping(sync_load(wrapping(record + I64{16})) + THREAD_GUARD_BYTES)
-    frontier: sync_load(wrapping(record + I64{32}))
+segment_back: fn(tcb: I64, record: I64, reach: I64) {
+    low: wrapping(shared3.sync_load(wrapping(record + I64{16})) + shared3.GUARD_BYTES)
+    frontier: shared3.sync_load(wrapping(record + I64{32}))
     // At most one STACK_SEGMENT_POPULATE below the frontier, ending on a
     // 2 MiB boundary (rounded up, so never more), unless the frame reaches
     // further: then down to the boundary below its reach.
-    ^target: wrapping(wrapping(frontier - STACK_SEGMENT_POPULATE) + wrapping(STACK_SEGMENT_HUGE_PAGE - I64{1})) & wrapping(I64{0} - STACK_SEGMENT_HUGE_PAGE)
-    if (reach < target) { target = reach & wrapping(I64{0} - STACK_SEGMENT_HUGE_PAGE) }
+    ^target: wrapping(wrapping(frontier - POPULATE) + wrapping(HUGE_PAGE - I64{1})) & wrapping(I64{0} - HUGE_PAGE)
+    if (reach < target) { target = reach & wrapping(I64{0} - HUGE_PAGE) }
     if (target < low) { target = low }
     if (target < frontier) {
         ^_: os_madvise_i64(target, wrapping(frontier - target), I64{23})
-        sync_store(wrapping(record + I64{32}), target)
+        shared3.sync_store(wrapping(record + I64{32}), target)
     }
-    sync_store(wrapping(tcb + STACK_TCB_LIMIT), wrapping(sync_load(wrapping(record + I64{32})) + STACK_SEGMENT_RED))
+    shared3.sync_store(wrapping(tcb + shared3.STACK_TCB_LIMIT), wrapping(shared3.sync_load(wrapping(record + I64{32})) + RED))
 }
 
 // The trampoline is back on the stack the running segment grew from: that
 // stack's limit and segment return, and the segment becomes the spare (the
 // larger of it and the spare is kept, the other unmapped).
 #Export(c) jet_rt_stack_shrink: fn() {
-    tcb: thread_base()
-    record: sync_load(wrapping(tcb + STACK_TCB_SEGMENT))
-    sync_store(wrapping(tcb + STACK_TCB_SEGMENT), sync_load(wrapping(record + I64{8})))
-    sync_store(wrapping(tcb + STACK_TCB_LIMIT), sync_load(record))
-    spare: sync_load(wrapping(tcb + STACK_TCB_SPARE))
+    tcb: shared3.base2()
+    record: shared3.sync_load(wrapping(tcb + STACK_TCB_SEGMENT))
+    shared3.sync_store(wrapping(tcb + STACK_TCB_SEGMENT), shared3.sync_load(wrapping(record + I64{8})))
+    shared3.sync_store(wrapping(tcb + shared3.STACK_TCB_LIMIT), shared3.sync_load(record))
+    spare: shared3.sync_load(wrapping(tcb + STACK_TCB_SPARE))
     if (spare == I64{0}) {
-        sync_store(wrapping(tcb + STACK_TCB_SPARE), record)
+        shared3.sync_store(wrapping(tcb + STACK_TCB_SPARE), record)
         return
     }
-    if (sync_load(wrapping(spare + I64{24})) >= sync_load(wrapping(record + I64{24}))) {
-        stack_segment_unmap(tcb, record)
+    if (shared3.sync_load(wrapping(spare + I64{24})) >= shared3.sync_load(wrapping(record + I64{24}))) {
+        segment_unmap(tcb, record)
         return
     }
-    stack_segment_unmap(tcb, spare)
-    sync_store(wrapping(tcb + STACK_TCB_SPARE), record)
+    segment_unmap(tcb, spare)
+    shared3.sync_store(wrapping(tcb + STACK_TCB_SPARE), record)
 }
 
 // A segment for a frame of `need` bytes: the spare when it holds one, else
 // a new mapping twice the running segment (STACK_SEGMENT_FIRST on the
 // thread's own stack), within the room left; its record, or 0.
-stack_segment_take: fn(tcb: I64, need: I64) -> I64 {
-    least: wrapping(wrapping(need + STACK_SEGMENT_RED) + I64{8191}) & I64{-4096}
-    spare: sync_load(wrapping(tcb + STACK_TCB_SPARE))
+segment_take: fn(tcb: I64, need: I64) -> I64 {
+    least: wrapping(wrapping(need + RED) + I64{8191}) & I64{-4096}
+    spare: shared3.sync_load(wrapping(tcb + STACK_TCB_SPARE))
     if (spare != I64{0}) {
-        sync_store(wrapping(tcb + STACK_TCB_SPARE), I64{0})
-        if (wrapping(sync_load(wrapping(spare + I64{24})) - THREAD_GUARD_BYTES) >= least) {
+        shared3.sync_store(wrapping(tcb + STACK_TCB_SPARE), I64{0})
+        if (wrapping(shared3.sync_load(wrapping(spare + I64{24})) - shared3.GUARD_BYTES) >= least) {
             return spare
         }
-        stack_segment_unmap(tcb, spare)
+        segment_unmap(tcb, spare)
     }
-    running: sync_load(wrapping(tcb + STACK_TCB_SEGMENT))
-    ^bytes: STACK_SEGMENT_FIRST
+    running: shared3.sync_load(wrapping(tcb + STACK_TCB_SEGMENT))
+    ^bytes: FIRST
     if (running != I64{0}) {
-        bytes = wrapping(wrapping(sync_load(wrapping(running + I64{24})) - THREAD_GUARD_BYTES) * I64{2})
+        bytes = wrapping(wrapping(shared3.sync_load(wrapping(running + I64{24})) - shared3.GUARD_BYTES) * I64{2})
     }
-    if (bytes > STACK_SEGMENT_MOST) { bytes = STACK_SEGMENT_MOST }
+    if (bytes > MOST) { bytes = MOST }
     if (bytes < least) { bytes = least }
-    room: sync_load(wrapping(tcb + STACK_TCB_ROOM)) & I64{-4096}
-    if (wrapping(bytes + THREAD_GUARD_BYTES) > room) { bytes = wrapping(room - THREAD_GUARD_BYTES) }
+    room: shared3.sync_load(wrapping(tcb + STACK_TCB_ROOM)) & I64{-4096}
+    if (wrapping(bytes + shared3.GUARD_BYTES) > room) { bytes = wrapping(room - shared3.GUARD_BYTES) }
     if (bytes < least) { return I64{0} }
-    ^mapping: stack_segment_map(bytes)
+    ^mapping: segment_map(bytes)
     if (mapping < I64{0} && bytes > least) {
         bytes = least
-        mapping = stack_segment_map(bytes)
+        mapping = segment_map(bytes)
     }
     if (mapping < I64{0}) { return I64{0} }
-    total: wrapping(bytes + THREAD_GUARD_BYTES)
-    sync_store(wrapping(tcb + STACK_TCB_ROOM), wrapping(sync_load(wrapping(tcb + STACK_TCB_ROOM)) - total))
-    record: wrapping(wrapping(mapping + total) - STACK_SEGMENT_RECORD)
-    sync_store(wrapping(record + I64{16}), mapping)
-    sync_store(wrapping(record + I64{24}), total)
-    sync_store(wrapping(record + I64{32}), record)
+    total: wrapping(bytes + shared3.GUARD_BYTES)
+    shared3.sync_store(wrapping(tcb + STACK_TCB_ROOM), wrapping(shared3.sync_load(wrapping(tcb + STACK_TCB_ROOM)) - total))
+    record: wrapping(wrapping(mapping + total) - RECORD)
+    shared3.sync_store(wrapping(record + I64{16}), mapping)
+    shared3.sync_store(wrapping(record + I64{24}), total)
+    shared3.sync_store(wrapping(record + I64{32}), record)
     record
 }
 
 // Maps a segment of `bytes` (a page multiple) under a guard page: the
 // mapping's address, or -errno. Below STACK_SEGMENT_HUGE it is a thread
 // stack's mapping (4 KiB pages); from there up a plain one.
-stack_segment_map: fn(bytes: I64) -> I64 {
-    if (bytes < STACK_SEGMENT_HUGE) { return thread_stack_map(bytes) }
-    total: wrapping(bytes + THREAD_GUARD_BYTES)
+segment_map: fn(bytes: I64) -> I64 {
+    if (bytes < HUGE) { return shared3.stack_map2(bytes) }
+    total: wrapping(bytes + shared3.GUARD_BYTES)
     // A fresh private anonymous mapping, owned by this thread's segment chain;
     // its first page becomes the guard.
     mapping: os_map_untracked_i64(I64{0}, total, I64{3}, I64{34}, I64{-1}, I64{0})
     if (mapping < I64{0}) { return mapping }
-    protect: os_mprotect_i64(mapping, THREAD_GUARD_BYTES, I64{0})
+    protect: os_mprotect_i64(mapping, shared3.GUARD_BYTES, I64{0})
     if (protect != I64{0}) {
         ^_: os_unmap_untracked_i64(mapping, total)
         return protect
@@ -289,12 +252,50 @@ stack_segment_map: fn(bytes: I64) -> I64 {
 
 // Unmaps the segment of `record`, which no frame runs on, and gives its
 // bytes back to the room.
-stack_segment_unmap: fn(tcb: I64, record: I64) {
-    mapping: sync_load(wrapping(record + I64{16}))
-    total: sync_load(wrapping(record + I64{24}))
-    sync_store(wrapping(tcb + STACK_TCB_ROOM), wrapping(sync_load(wrapping(tcb + STACK_TCB_ROOM)) + total))
+segment_unmap: fn(tcb: I64, record: I64) {
+    mapping: shared3.sync_load(wrapping(record + I64{16}))
+    total: shared3.sync_load(wrapping(record + I64{24}))
+    shared3.sync_store(wrapping(tcb + STACK_TCB_ROOM), wrapping(shared3.sync_load(wrapping(tcb + STACK_TCB_ROOM)) + total))
     // No frame runs on a returned segment and nothing else holds its address.
     ^_: os_unmap_untracked_i64(mapping, total)
+}
+
+shared3: module {
+STACK_TCB_LIMIT: I64{1024}
+
+// The TCB's size (Context.jet context_tcb_bytes).
+STACK_TCB_END: I64{1064}
+
+stack_budget_init: fn() {
+    soft: rlimit_soft(I64{3})
+    ^total: if (soft < I64{0} || soft > STACK_MAXIMUM) { STACK_MAXIMUM } else { soft }
+    if (total < STACK_BUDGET_LEAST) { total = STACK_BUDGET_LEAST }
+    sync_store(wrapping(tls_registry + STACK_BUDGET), stack_capped(total))
+}
+
+// Arms `tcb` for a stack whose lowest usable byte (above its guard) is
+// `low` and that holds `bytes`: a fiber's or a runtime thread's own mapping.
+stack_arm: fn(tcb: I64, low: I64, bytes: I64) {
+    sync_store(wrapping(tcb + STACK_TCB_ROOM), stack_room(bytes))
+    sync_store(wrapping(tcb + STACK_TCB_LIMIT), wrapping(low + RED))
+}
+
+// Arms `tcb` for a stack of `bytes` whose top only its own thread can see:
+// the main thread's and a libc thread's. The first check on it probes.
+stack_arm_probe: fn(tcb: I64, bytes: I64) {
+    if (sync_load(wrapping(tcb + STACK_TCB_LIMIT)) != I64{0}) {
+        return
+    }
+    sync_store(wrapping(tcb + STACK_TCB_ROOM), stack_room(bytes))
+    sync_store(wrapping(tcb + STACK_TCB_PROBE), bytes)
+    sync_store(wrapping(tcb + STACK_TCB_LIMIT), PROBE)
+}
+
+// The main thread's stack: the soft RLIMIT_STACK, as the kernel and the
+// loader (JetBackend Image/Loader.jet loader_stack_size) size it.
+stack_main_bytes: fn() -> I64 {
+    soft: rlimit_soft(I64{3})
+    if (soft < I64{0} || soft > STACK_MAXIMUM) { STACK_MAXIMUM } else { soft }
 }
 
 // Unmaps the spare segment of a TCB that is going away: a thread's detach
@@ -305,7 +306,7 @@ stack_release: fn(tcb: I64) {
         return
     }
     sync_store(wrapping(tcb + STACK_TCB_SPARE), I64{0})
-    stack_segment_unmap(tcb, spare)
+    segment_unmap(tcb, spare)
 }
 
 // Runs a stack of the caller's own from its 16-aligned top `top`: seeds it,
@@ -343,5 +344,6 @@ stack_frame_caller: fn(frame: I64) -> I64 {
     if (above & I64{7} != I64{0}) { return I64{0} }
     if (above > frame && wrapping(above - frame) < I64{16777216}) { return above }
     if (above == I64{0} || frame & I64{4095} == I64{0}) { return I64{0} }
-    if (os_load_i64(wrapping(frame - I64{8})) == STACK_SEGMENT_BRIDGE) { above } else { I64{0} }
+    if (os_load_i64(wrapping(frame - I64{8})) == BRIDGE) { above } else { I64{0} }
+}
 }

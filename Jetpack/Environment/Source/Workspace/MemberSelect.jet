@@ -6,34 +6,32 @@
 // uses) and always close under dependents. There is no
 // pnpm-style `--filter` pattern DSL.
 use {
-    jetpack_foundation.[SOURCE_ROOT_DIR]
-    jet_foundation.[Diagnostic, diagnostic_from_registry]
-    jet_pkg_model.[
-        AuthorityError,
-        AuthorityResolver,
-        CheckedPackage,
-        WorkspacePlan,
-        WorkspacePlanMember,
-        pkg_binder_trim_matches,
-        pkg_ref_nearest,
-    ]
+    syntax_registry: jetpack_foundation.syntax_registry
+    foundation: jet_foundation.common
+    shared5: jet_pkg_model.shared5
     files: core.files
     env_paths: core.files.path
     process: core.process
+}
+use {
+    binder_tools: jet_pkg_model.binder_tools
+    diagnostics: jet_foundation.diagnostics
+    ref_spec: jet_pkg_model.ref_spec
+    workspace_plan: jet_pkg_model.workspace_plan
 }
 
 MEMBER_INPUT_HASHES: "member-input-hashes"
 
 // A selection failure carries the registered diagnostic the CLI renders.
 #Error
-MemberSelectError: struct {
-    diagnostic: Diagnostic,
+SelectError: struct {
+    diagnostic: foundation.Diagnostic,
 
     message: fn(self) -> String { self.diagnostic.what.copy() }
 
-    impl From(AuthorityError) {
-        from: fn(error: AuthorityError) -> MemberSelectError {
-            MemberSelectError{diagnostic: error.diagnostic()}
+    impl From(shared5.AuthorityError) {
+        from: fn(error: shared5.AuthorityError) -> SelectError {
+            SelectError{diagnostic: error.diagnostic()}
         }
     }
 }
@@ -57,7 +55,7 @@ SelectRequest: struct {
 }
 
 // Which workspace members a command should run, in workspace order.
-env_select_members: fn(root: String, plan: WorkspacePlan, request: SelectRequest) -[FS, Env, Exec, Time.Wait]> [WorkspacePlanMember] MemberSelectError! {
+env_select_members: fn(root: String, plan: workspace_plan.WorkspacePlan, request: SelectRequest) -[FS, Env, Exec, Time.Wait]> [workspace_plan.Member] SelectError! {
     if !request.is_restricting() { return Ok(plan.members.copy()) }
     ^selected: [String]{}
     if request.packages.len() > 0 {
@@ -77,7 +75,7 @@ env_select_members: fn(root: String, plan: WorkspacePlan, request: SelectRequest
             if !selected.contains(name) { selected.push(name) }
         }
     }
-    ^chosen: [WorkspacePlanMember]{}
+    ^chosen: [workspace_plan.Member]{}
     loop member in plan.members {
         if selected.contains(member.name) { chosen.push(member.copy()) }
     }
@@ -89,13 +87,13 @@ env_select_members: fn(root: String, plan: WorkspacePlan, request: SelectRequest
 // its `package.jet` depends on, and external dependencies do not affect the
 // order. Package resolution owns dependency-cycle diagnostics, so a cycle
 // keeps stable source order here.
-env_dependency_order: fn(root: String, members: [WorkspacePlanMember]) -[FS, Env]> [WorkspacePlanMember] MemberSelectError! {
-    resolver: AuthorityResolver.open(root)!
+env_dependency_order: fn(root: String, members: [workspace_plan.Member]) -[FS, Env]> [workspace_plan.Member] SelectError! {
+    resolver: shared5.AuthorityResolver.open(root)!
     Ok(env_dependency_order_checked(resolver, members)!)
 }
 
-env_dependency_order_checked: fn(resolver: AuthorityResolver, members: [WorkspacePlanMember]) -[FS, Env]> [WorkspacePlanMember] AuthorityError! {
-    ^ordered: [WorkspacePlanMember]{}
+env_dependency_order_checked: fn(resolver: shared5.AuthorityResolver, members: [workspace_plan.Member]) -[FS, Env]> [workspace_plan.Member] shared5.AuthorityError! {
+    ^ordered: [workspace_plan.Member]{}
     pairs: env_dependency_order_packages_checked(resolver, members)!
     loop pair in pairs { ordered.push(pair.member.copy()) }
     Ok(ordered)
@@ -104,7 +102,7 @@ env_dependency_order_checked: fn(resolver: AuthorityResolver, members: [Workspac
 // Members in dependency order with the package snapshots used to inspect
 // their dependencies. Callers pass these snapshots through to realization;
 // reopening a member by path after ordering would open a validation gap.
-env_dependency_order_packages_checked: fn(resolver: AuthorityResolver, members: [WorkspacePlanMember]) -[FS, Env]> [{member: WorkspacePlanMember, package: CheckedPackage}] AuthorityError! {
+env_dependency_order_packages_checked: fn(resolver: shared5.AuthorityResolver, members: [workspace_plan.Member]) -[FS, Env]> [{member: workspace_plan.Member, package: shared5.CheckedPackage}] shared5.AuthorityError! {
     count: members.len()
     ^dependents: [[Int]]{}
     ^indegree: [Int]{}
@@ -112,7 +110,7 @@ env_dependency_order_packages_checked: fn(resolver: AuthorityResolver, members: 
         dependents.push([Int]{})
         indegree.push(0)
     }
-    ^packages: [Int:CheckedPackage]{}
+    ^packages: [Int:shared5.CheckedPackage]{}
     loop index in 0..<count {
         checked: resolver.checked_package(members[index].path)!
         resolver.revalidate_member(checked.member)!
@@ -155,7 +153,7 @@ env_dependency_order_packages_checked: fn(resolver: AuthorityResolver, members: 
         if !emitted[index] { order.push(index) }
     }
     resolver.revalidate_root()!
-    ^out: [{member: WorkspacePlanMember, package: CheckedPackage}]{}
+    ^out: [{member: workspace_plan.Member, package: shared5.CheckedPackage}]{}
     loop index in order {
         package: packages.remove(index) ?? panic("each member is ordered exactly once")
         out.push({member: members[index].copy(), package: package.move()})
@@ -166,11 +164,11 @@ env_dependency_order_packages_checked: fn(resolver: AuthorityResolver, members: 
 // Persist member input hashes after a successful workspace build so the next
 // `--affected` run diffs against them. Best effort, like the action cache: a
 // member that cannot be hashed keeps its previous record.
-env_record_member_input_hashes: fn(root: String, members: [WorkspacePlanMember]) -[FS, Env]> {
+env_record_member_input_hashes: fn(root: String, members: [workspace_plan.Member]) -[FS, Env]> {
     path: env_member_input_hash_path(root)
     files.create_dir_all(files.dirname(path)).drop("the hash cache directory is best effort")
     ^existing: env_load_member_input_hashes(root)
-    resolver: AuthorityResolver.open(root) !! return
+    resolver: shared5.AuthorityResolver.open(root) !! return
     loop member in members {
         checked: resolver.checked_member(member.path) !! skip
         hash: resolver.source_tree_hash(checked.directory) !! skip
@@ -183,7 +181,7 @@ env_record_member_input_hashes: fn(root: String, members: [WorkspacePlanMember])
 }
 
 env_member_input_hash_path: fn(root: String) -> String {
-    files.join(files.join(files.join(root, SOURCE_ROOT_DIR), "cache"), MEMBER_INPUT_HASHES)
+    files.join(files.join(files.join(root, syntax_registry.SOURCE_ROOT_DIR), "cache"), MEMBER_INPUT_HASHES)
 }
 
 env_load_member_input_hashes: fn(root: String) -[FS]> [String:String] {
@@ -193,13 +191,13 @@ env_load_member_input_hashes: fn(root: String) -[FS]> [String:String] {
         line: raw_line.trim()
         if line.copy() == "" || line.starts_with("#") { skip }
         pair: line.copy().split_once("=") ?? skip
-        hash: pkg_binder_trim_matches(pair.after.trim(), "\"")
+        hash: binder_tools.pkg_binder_trim_matches(pair.after.trim(), "\"")
         if hash != "" { out[pair.before.trim()] = hash }
     }
     out
 }
 
-env_members_affected_vs_cache: fn(root: String, plan: WorkspacePlan) -[FS, Env]> [String] {
+env_members_affected_vs_cache: fn(root: String, plan: workspace_plan.WorkspacePlan) -[FS, Env]> [String] {
     cached: env_load_member_input_hashes(root)
     ^out: [String]{}
     if cached.len() == 0 {
@@ -207,7 +205,7 @@ env_members_affected_vs_cache: fn(root: String, plan: WorkspacePlan) -[FS, Env]>
         loop member in plan.members { out.push(member.name.copy()) }
         return out
     }
-    resolver: if AuthorityResolver.open(root) == {
+    resolver: if shared5.AuthorityResolver.open(root) == {
         .Ok(opened) -> Val(opened)
         .Err(_) -> None
     }
@@ -220,7 +218,7 @@ env_members_affected_vs_cache: fn(root: String, plan: WorkspacePlan) -[FS, Env]>
     out
 }
 
-env_member_current_hash: fn(resolver: AuthorityResolver?, member: WorkspacePlanMember) -[FS, Env]> String? {
+env_member_current_hash: fn(resolver: shared5.AuthorityResolver?, member: workspace_plan.Member) -[FS, Env]> String? {
     // The resolver stays the caller's: read it in place.
     if resolver == .Val(held) {
         checked: held.checked_member(member.path) !! return None
@@ -231,7 +229,7 @@ env_member_current_hash: fn(resolver: AuthorityResolver?, member: WorkspacePlanM
     None
 }
 
-env_members_changed_since: fn(root: String, plan: WorkspacePlan, git_ref: String) -[FS, Exec, Time.Wait]> [String] MemberSelectError! {
+env_members_changed_since: fn(root: String, plan: workspace_plan.WorkspacePlan, git_ref: String) -[FS, Exec, Time.Wait]> [String] SelectError! {
     env_resolve_git_ref(root, git_ref)!
     receipt: process.cmd([String]{"git", "diff", "--name-only", git_ref, "--"}).cwd(root).stdout(.Capture).stderr(.Capture).run() !! return Err(env_e1292_bad_ref(git_ref, [String]{}, "git could not be run"))
     if !receipt.success {
@@ -254,7 +252,7 @@ env_members_changed_since: fn(root: String, plan: WorkspacePlan, git_ref: String
     Ok(out)
 }
 
-env_resolve_git_ref: fn(root: String, git_ref: String) -[FS, Exec, Time.Wait]> String MemberSelectError! {
+env_resolve_git_ref: fn(root: String, git_ref: String) -[FS, Exec, Time.Wait]> String SelectError! {
     receipt: process.cmd([String]{"git", "rev-parse", "--verify", "{git_ref}^{{commit}}"}).cwd(root).stdout(.Capture).stderr(.Capture).run() !! return Err(env_e1292_bad_ref(git_ref, env_suggest_git_refs(root, git_ref), "no commit matches that ref"))
     if !receipt.success {
         return Err(env_e1292_bad_ref(git_ref, env_suggest_git_refs(root, git_ref), "no commit matches that ref"))
@@ -270,10 +268,10 @@ env_suggest_git_refs: fn(root: String, query: String) -[FS, Exec, Time.Wait]> [S
         label: line.trim()
         if label.copy() != "" { labels.push(label.copy()) }
     }
-    pkg_ref_nearest(query, labels)
+    ref_spec.pkg_ref_nearest(query, labels)
 }
 
-env_close_under_dependents: fn(root: String, plan: WorkspacePlan, seeds: [String]) -[FS, Env]> [String] MemberSelectError! {
+env_close_under_dependents: fn(root: String, plan: workspace_plan.WorkspacePlan, seeds: [String]) -[FS, Env]> [String] SelectError! {
     reverse: env_reverse_dependents(root, plan)!
     ^out: seeds
     ^stack: seeds
@@ -291,8 +289,8 @@ env_close_under_dependents: fn(root: String, plan: WorkspacePlan, seeds: [String
 }
 
 // Member name -> the members that depend on it (direct `package.jet` deps).
-env_reverse_dependents: fn(root: String, plan: WorkspacePlan) -[FS, Env]> [String:[String]] MemberSelectError! {
-    resolver: AuthorityResolver.open(root)!
+env_reverse_dependents: fn(root: String, plan: workspace_plan.WorkspacePlan) -[FS, Env]> [String:[String]] SelectError! {
+    resolver: shared5.AuthorityResolver.open(root)!
     names: env_member_names(plan)
     ^reverse: [String:[String]]{}
     loop member in plan.members {
@@ -308,13 +306,13 @@ env_reverse_dependents: fn(root: String, plan: WorkspacePlan) -[FS, Env]> [Strin
     Ok(reverse)
 }
 
-env_member_names: fn(plan: WorkspacePlan) -> [String] {
+env_member_names: fn(plan: workspace_plan.WorkspacePlan) -> [String] {
     ^names: [String]{}
     loop member in plan.members { names.push(member.name.copy()) }
     names
 }
 
-env_member_index: fn(members: [WorkspacePlanMember], name: String) -> Int? {
+env_member_index: fn(members: [workspace_plan.Member], name: String) -> Int? {
     loop index in 0..<members.len() {
         if members[index].name == name { return Val(index) }
     }
@@ -334,15 +332,15 @@ env_normalize_member_prefix: fn(path: String) -> String {
 }
 
 // No typed edit: `-p` is an argv selector, not a Jet source span.
-env_e1231_unknown_member: fn(query: String, plan: WorkspacePlan) -> MemberSelectError {
-    suggestions: pkg_ref_nearest(query, env_member_names(plan))
+env_e1231_unknown_member: fn(query: String, plan: workspace_plan.WorkspacePlan) -> SelectError {
+    suggestions: ref_spec.pkg_ref_nearest(query, env_member_names(plan))
     fix: if suggestions.len() == 0 { "check `workspace.jet` — that name isn't in the member index." } else { "did you mean: {suggestions.join(", ")}?" }
-    MemberSelectError{diagnostic: diagnostic_from_registry("E1231", None, "`{query}` is not a workspace member", "A `-p` selector must name a member listed in the workspace index (`workspace.jet` `members:`).", fix)}
+    SelectError{diagnostic: diagnostics.diagnostic_from_registry("E1231", None, "`{query}` is not a workspace member", "A `-p` selector must name a member listed in the workspace index (`workspace.jet` `members:`).", fix)}
 }
 
 // No typed edit: `--affected-since` names an argv/git ref and suggestions may
 // name several refs, not one Jet source span.
-env_e1292_bad_ref: fn(query: String, suggestions: [String], why_detail: String) -> MemberSelectError {
+env_e1292_bad_ref: fn(query: String, suggestions: [String], why_detail: String) -> SelectError {
     fix: if suggestions.len() == 0 { "pass a valid git ref (branch, tag, or commit); {why_detail}" } else { "did you mean: {suggestions.join(", ")}?" }
-    MemberSelectError{diagnostic: diagnostic_from_registry("E1295", None, "git ref `{query}` not found", "`--affected-since` needs a resolvable git ref so Jet can diff member input hashes against that baseline ({why_detail}).", fix)}
+    SelectError{diagnostic: diagnostics.diagnostic_from_registry("E1295", None, "git ref `{query}` not found", "`--affected-since` needs a resolvable git ref so Jet can diff member input hashes against that baseline ({why_detail}).", fix)}
 }

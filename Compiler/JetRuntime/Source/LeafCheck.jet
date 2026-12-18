@@ -13,30 +13,24 @@
 //   injectId@0, errno@8, failNth@16, flags@24, observed@32, injected@40.
 // `flags` bit 0 (LEAF_FAULT_FLAG_MSG_CTRUNC): inject MSG_CTRUNC on recvmsg.
 
-LEAF_FAULT_FLAG_MSG_CTRUNC: I64{1}
+use {
+    alloc
+    trap
+}
 
-// Bit 0: checked-alloc shadow ledger active; bit 1: leaf fault schedule active.
-^leaf_check_armed: I64{0}
+LEAF_FAULT_FLAG_MSG_CTRUNC: I64{1}
 
 ^leaf_fault_slot: I64{0}
 
 leaf_fault_slot_ensure: fn() -> I64 {
     existing: leaf_fault_slot
     if (existing != I64{0}) { return existing }
-    slot: jet_rt_alloc(I64{64}, I64{8})
-    thread_zero(slot, I64{64})
+    slot: alloc.jet_rt_alloc(I64{64}, I64{8})
+    shared3.zero3(slot, I64{64})
     #Raw("idempotent process-wide fault-injection slot install") {
         leaf_fault_slot = slot
     }
     slot
-}
-
-// The ledger and the fault schedule share the host wrappers' fast-path word.
-// Schedule changes also occur after initialization; this word is not frozen.
-leaf_check_arm: fn(bit: I64) {
-    #Raw("the process check controller sets its bit without clearing the other check") {
-        leaf_check_armed = leaf_check_armed | bit
-    }
 }
 
 // Arms the process-wide leaf fault schedule for integer `inject_id`
@@ -44,27 +38,27 @@ leaf_check_arm: fn(bit: I64) {
 // the `fail_nth`-th matching call (`fail_nth < 0` faults every call).
 #Export(c) jet_rt_leaf_fault_arm: fn(inject_id: I64, errno: I64, fail_nth: I64, flags: I64) {
     slot: leaf_fault_slot_ensure()
-    sync_store(slot, inject_id)
-    sync_store(wrapping(slot + I64{8}), errno)
-    sync_store(wrapping(slot + I64{16}), fail_nth)
-    sync_store(wrapping(slot + I64{24}), flags)
-    sync_store(wrapping(slot + I64{32}), I64{0})
-    sync_store(wrapping(slot + I64{40}), I64{0})
-    leaf_check_arm(I64{2})
+    shared3.sync_store(slot, inject_id)
+    shared3.sync_store(wrapping(slot + I64{8}), errno)
+    shared3.sync_store(wrapping(slot + I64{16}), fail_nth)
+    shared3.sync_store(wrapping(slot + I64{24}), flags)
+    shared3.sync_store(wrapping(slot + I64{32}), I64{0})
+    shared3.sync_store(wrapping(slot + I64{40}), I64{0})
+    shared3.check_arm(I64{2})
 }
 
 #Export(c) jet_rt_leaf_fault_clear: fn() {
     slot: leaf_fault_slot
     if (slot != I64{0}) {
-        sync_store(slot, I64{0})
-        sync_store(wrapping(slot + I64{8}), I64{0})
-        sync_store(wrapping(slot + I64{16}), I64{0})
-        sync_store(wrapping(slot + I64{24}), I64{0})
-        sync_store(wrapping(slot + I64{32}), I64{0})
-        sync_store(wrapping(slot + I64{40}), I64{0})
+        shared3.sync_store(slot, I64{0})
+        shared3.sync_store(wrapping(slot + I64{8}), I64{0})
+        shared3.sync_store(wrapping(slot + I64{16}), I64{0})
+        shared3.sync_store(wrapping(slot + I64{24}), I64{0})
+        shared3.sync_store(wrapping(slot + I64{32}), I64{0})
+        shared3.sync_store(wrapping(slot + I64{40}), I64{0})
     }
     #Raw("clearing leaf fault injection clears the schedule arm bit") {
-        leaf_check_armed = leaf_check_armed & I64{-3}
+        shared3.check_armed = shared3.check_armed & I64{-3}
     }
 }
 
@@ -72,18 +66,18 @@ leaf_check_arm: fn(bit: I64) {
 #Export(c) jet_rt_leaf_fault_fact: fn(index: I64) -> I64 {
     slot: leaf_fault_slot
     if (slot == I64{0}) { return I64{0} }
-    if (index == I64{0}) { return sync_load(wrapping(slot + I64{32})) }
-    if (index == I64{1}) { return sync_load(wrapping(slot + I64{40})) }
+    if (index == I64{0}) { return shared3.sync_load(wrapping(slot + I64{32})) }
+    if (index == I64{1}) { return shared3.sync_load(wrapping(slot + I64{40})) }
     I64{0}
 }
 
 // Parse a signed decimal field, excluding I64.min. On error leave an
 // invalid cursor: -1 is a valid schedule (fault every matching call).
 priv leaf_parse_dec: fn(bytes: I64, at: I64, end: I64, out_next: I64) -> I64 {
-    sync_store(out_next, I64{-1})
+    shared3.sync_store(out_next, I64{-1})
     ^pos: at
     ^neg: false
-    if (pos < end && host_u8_get(bytes, pos) == I64{45}) {
+    if (pos < end && shared3.host_u8_get(bytes, pos) == I64{45}) {
         neg = true
         pos += I64{1}
     }
@@ -91,7 +85,7 @@ priv leaf_parse_dec: fn(bytes: I64, at: I64, end: I64, out_next: I64) -> I64 {
     ^val: I64{0}
     ^digits: I64{0}
     loop pos < end {
-        ch: host_u8_get(bytes, pos)
+        ch: shared3.host_u8_get(bytes, pos)
         if (ch < I64{48} || ch > I64{57}) { break }
         digit: ch - I64{48}
         if (val > I64{922337203685477580} || (val == I64{922337203685477580} && digit > I64{7})) { return I64{-1} }
@@ -100,40 +94,25 @@ priv leaf_parse_dec: fn(bytes: I64, at: I64, end: I64, out_next: I64) -> I64 {
         pos += I64{1}
     }
     if (digits == I64{0}) { return I64{-1} }
-    sync_store(out_next, pos)
+    shared3.sync_store(out_next, pos)
     if neg { I64{0} - val } else { val }
-}
-
-// Arms leaf fault injection from `JET_LEAF_FAULT="<inject_id>:<errno>:<fail_nth>[:<flags>]"`
-// using purely numeric fields (no runtime selector string table).
-leaf_fault_init_from_env: fn() {
-    bytes: host_environment_value(rt_static_text("JET_LEAF_FAULT"))
-    if (bytes == I64{0}) { return }
-    ^end: I64{0}
-    loop host_u8_get(bytes, end) != I64{0} {
-        end = wrapping(end + I64{1})
-    }
-    if (end == I64{0}) { return }
-    next_cell: jet_rt_alloc(I64{8}, I64{8})
-    leaf_fault_parse(bytes, end, next_cell)
-    jet_rt_free(next_cell, I64{8}, I64{8})
 }
 
 leaf_fault_parse: fn(bytes: I64, end: I64, next_cell: I64) {
     inject_id: leaf_parse_dec(bytes, I64{0}, end, next_cell)
-    p1: sync_load(next_cell)
-    if (inject_id <= I64{0} || p1 < I64{0} || p1 >= end || host_u8_get(bytes, p1) != I64{58}) { return }
+    p1: shared3.sync_load(next_cell)
+    if (inject_id <= I64{0} || p1 < I64{0} || p1 >= end || shared3.host_u8_get(bytes, p1) != I64{58}) { return }
     errno: leaf_parse_dec(bytes, p1 + I64{1}, end, next_cell)
-    p2: sync_load(next_cell)
-    if (errno < I64{0} || errno > I64{4095} || p2 < I64{0} || p2 >= end || host_u8_get(bytes, p2) != I64{58}) { return }
+    p2: shared3.sync_load(next_cell)
+    if (errno < I64{0} || errno > I64{4095} || p2 < I64{0} || p2 >= end || shared3.host_u8_get(bytes, p2) != I64{58}) { return }
     fail_nth: leaf_parse_dec(bytes, p2 + I64{1}, end, next_cell)
-    p3: sync_load(next_cell)
+    p3: shared3.sync_load(next_cell)
     if (p3 < I64{0} || fail_nth == I64{0}) { return }
     ^flags: I64{0}
     if (p3 < end) {
-        if (host_u8_get(bytes, p3) != I64{58}) { return }
+        if (shared3.host_u8_get(bytes, p3) != I64{58}) { return }
         flags = leaf_parse_dec(bytes, p3 + I64{1}, end, next_cell)
-        if (sync_load(next_cell) != end) { return }
+        if (shared3.sync_load(next_cell) != end) { return }
     }
     if (flags == LEAF_FAULT_FLAG_MSG_CTRUNC) {
         if (inject_id != I64{OS_LEAF_INJECT_RECVMSG} || errno != I64{0}) { return }
@@ -141,26 +120,6 @@ leaf_fault_parse: fn(bytes: I64, end: I64, next_cell: I64) {
         if (flags != I64{0} || errno == I64{0}) { return }
     }
     jet_rt_leaf_fault_arm(inject_id, errno, fail_nth, flags)
-}
-
-// Pre-call leaf check on counted `host_sys_*` calls.
-// Returns 0 to proceed with the real syscall, < 0 to inject that `-errno`,
-// or 1 to withhold ancillary buffer capacity from recvmsg before the call.
-leaf_check_before: fn(inject_id: I64) -> I64 {
-    if ((leaf_check_armed & I64{2}) == I64{0}) { return I64{0} }
-    slot: leaf_fault_slot
-    if (slot == I64{0}) { return I64{0} }
-    if (sync_load(slot) != inject_id) { return I64{0} }
-    observed: wrapping(sync_add(wrapping(slot + I64{32}), I64{1}) + I64{1})
-    fail_nth: sync_load(wrapping(slot + I64{16}))
-    if (fail_nth == I64{0}) { return I64{0} }
-    if (fail_nth > I64{0} && observed != fail_nth) { return I64{0} }
-    sync_store(wrapping(slot + I64{40}), I64{1})
-    flags: sync_load(wrapping(slot + I64{24}))
-    if ((flags & LEAF_FAULT_FLAG_MSG_CTRUNC) != I64{0}) { return I64{1} }
-    errno: sync_load(wrapping(slot + I64{8}))
-    if (errno > I64{0}) { return I64{0} - errno }
-    I64{0}
 }
 
 // True for Linux 5.14 floor rows (all rows except the 12 declared .Fallback /
@@ -181,12 +140,59 @@ leaf_is_floor_row: fn(inject_id: I64) -> Bool {
     true
 }
 
+shared3: module {
+// Bit 0: checked-alloc shadow ledger active; bit 1: leaf fault schedule active.
+^check_armed: I64{0}
+
+// The ledger and the fault schedule share the host wrappers' fast-path word.
+// Schedule changes also occur after initialization; this word is not frozen.
+check_arm: fn(bit: I64) {
+    #Raw("the process check controller sets its bit without clearing the other check") {
+        check_armed = check_armed | bit
+    }
+}
+
+// Arms leaf fault injection from `JET_LEAF_FAULT="<inject_id>:<errno>:<fail_nth>[:<flags>]"`
+// using purely numeric fields (no runtime selector string table).
+leaf_fault_init_from_env: fn() {
+    bytes: host_environment_value(rt_static_text("JET_LEAF_FAULT"))
+    if (bytes == I64{0}) { return }
+    ^end: I64{0}
+    loop host_u8_get(bytes, end) != I64{0} {
+        end = wrapping(end + I64{1})
+    }
+    if (end == I64{0}) { return }
+    next_cell: alloc.jet_rt_alloc(I64{8}, I64{8})
+    leaf_fault_parse(bytes, end, next_cell)
+    alloc.jet_rt_free(next_cell, I64{8}, I64{8})
+}
+
+// Pre-call leaf check on counted `host_sys_*` calls.
+// Returns 0 to proceed with the real syscall, < 0 to inject that `-errno`,
+// or 1 to withhold ancillary buffer capacity from recvmsg before the call.
+check_before: fn(inject_id: I64) -> I64 {
+    if ((check_armed & I64{2}) == I64{0}) { return I64{0} }
+    slot: leaf_fault_slot
+    if (slot == I64{0}) { return I64{0} }
+    if (sync_load(slot) != inject_id) { return I64{0} }
+    observed: wrapping(sync_add(wrapping(slot + I64{32}), I64{1}) + I64{1})
+    fail_nth: sync_load(wrapping(slot + I64{16}))
+    if (fail_nth == I64{0}) { return I64{0} }
+    if (fail_nth > I64{0} && observed != fail_nth) { return I64{0} }
+    sync_store(wrapping(slot + I64{40}), I64{1})
+    flags: sync_load(wrapping(slot + I64{24}))
+    if ((flags & LEAF_FAULT_FLAG_MSG_CTRUNC) != I64{0}) { return I64{1} }
+    errno: sync_load(wrapping(slot + I64{8}))
+    if (errno > I64{0}) { return I64{0} - errno }
+    I64{0}
+}
+
 // Post-call Linux 5.14 floor check: if a required `.Floor` row returns
 // `-OS_ERRNO_ENOSYS` (WSL1, kernel < 5.14, or blocked required syscall),
 // stops with registered fault R0814.
-leaf_check_floor: fn(inject_id: I64, result: I64) -> I64 {
+check_floor: fn(inject_id: I64, result: I64) -> I64 {
     if (result == I64{0} - I64{OS_ERRNO_ENOSYS} && leaf_is_floor_row(inject_id)) {
-        jet_rt_coded_stop(rt_static_text("R0814"), trap_what_r0814_text())
+        trap.jet_rt_coded_stop(rt_static_text("R0814"), trap_what_r0814_text())
     }
     result
 }
@@ -389,3 +395,4 @@ leaf_check_floor: fn(inject_id: I64, result: I64) -> I64 {
 // leaf landlock_create_ruleset selector r:$2? n v
 // leaf landlock_add_rule raw fd v r:rule v
 // leaf landlock_restrict_self raw fd v
+}

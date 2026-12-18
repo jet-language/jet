@@ -8,51 +8,90 @@ use {
     cli_files: core.files
     cli_process: core.process
     cli_sys: core.sys
-    jet_driver.[JET_DRIVER_EXIT_USAGE, JET_DRIVER_EXIT_USER_ERROR]
-    jet_foundation.[
-        DerivationRecord,
-        EVIDENCE_REPORT_KEY,
-        EvidenceExpectation,
-        EvidenceOutcome,
-        EvidenceRecord,
-        HANDOFF_FLAG,
-        evidence_merge_error_text,
-        evidence_report_read,
-        evidence_report_try_from_records,
-        evidence_report_write,
-        handoff_get,
-        handoff_push,
-        TEST_SETTINGS_KEY,
-        TEST_SETTINGS_PLAN_KEY,
-        TestSetting,
-        TestSettingError,
-        build_option_level_flag,
-        build_option_level_of_flag,
-        test_settings_get,
-        test_settings_levels,
-        test_settings_lines,
-        test_settings_on,
-        test_setting_flag,
-        test_setting_flag_row,
-        test_setting_row,
-        test_settings_parse_lines,
-        test_settings_shard_count,
-    ]
-    jet_pkg_model.[TEST_CODE_SUITES_FILE, TEST_SUITE_TESTS, pkg_test_sets_settings]
-    jet_testkit.[KitCaseResult, kit_report_document]
+    verbs: jet_driver.verbs
+    foundation: jet_foundation.common
+    test_profiles: jet_pkg_model.test_profiles
+    testkit: jet_testkit.common
 }
-
-// The layer a flag writes.
-JET_CLI_TEST_FLAG_LAYER: "flag"
+use {
+    build_options: jet_foundation.build_options
+    evidence: jet_foundation.evidence
+    evidence_io: jet_foundation.evidence_io
+    evidence_report: jet_foundation.evidence_report
+    report_mod: jet_testkit.report
+    shared4: jet_foundation.shared4
+    test_settings: jet_foundation.test_settings
+}
 
 // The settings a parent run keeps for itself: it picks the compiler and the
 // optimize level of each child, writes the one `results` document, and runs
 // the corpus suites, which the corpus-pool settings size and steer.
-JET_CLI_TEST_PARENT_SETTINGS: [String]{"compiler", "optimize", "results", "jobs", "memory", "allow_shrink", "diagnostic_coverage", "jetpack"}
+TEST_PARENT_SETTINGS: [String]{"compiler", "optimize", "results", "jobs", "memory", "allow_shrink", "diagnostic_coverage", "jetpack"}
 
 // The settings only a corpus suite acts on (TestProfile.jet
 // jet_cli_test_profile_corpus): a run with no corpus suite refuses them.
-JET_CLI_TEST_CORPUS_SETTINGS: [String]{"jobs", "memory", "allow_shrink", "diagnostic_coverage", "jetpack"}
+TEST_CORPUS_SETTINGS: [String]{"jobs", "memory", "allow_shrink", "diagnostic_coverage", "jetpack"}
+
+// Whether `argument` writes a setting the parent keeps (`-O2`, `--jobs`,
+// `--diagnostic-coverage`, …), so a child's words leave it out.
+test_parent_word: fn(argument: String) -> Bool {
+    row: test_settings.test_setting_flag_row(argument) ?? return false
+    TEST_PARENT_SETTINGS.contains(row.name)
+}
+
+// The settings that steer the generated grade alone. `seed` is not one: it
+// is also the order number a `#Test(reruns:)` test replays.
+TEST_GENERATED_SETTINGS: [String]{"iterations", "time"}
+
+// The verdict row of one claim outcome: PASS or FAIL, KNOWN-FAILING and
+// UNEXPECTED-PASS for an expected failure, UNSUPPORTED for a claim that
+// didn't run and ERROR for one that couldn't (jet_testkit's statuses).
+test_record_status: fn(outcome: evidence.Outcome, expected: Bool) -> String {
+    if outcome == {
+        .Passed | .Proved | .Checked | .Generated -> if expected { "UNEXPECTED-PASS" } else { "PASS" }
+        .Failed -> if expected { "KNOWN-FAILING" } else { "FAIL" }
+        .Skipped | .NotObserved | .Unchecked -> "UNSUPPORTED"
+        .Unavailable | .Incomplete | .Error -> "ERROR"
+    }
+}
+
+#Test("child words drop the profile choice and the settings the parent keeps") {
+    argv: [String]{"test", "pkg", "--profile", "ui", "-O0", "-O2", "--shard", "2/4", "--compiler", "base/jet", "--results", "r.json", "--jobs", "4", "--diagnostic-coverage", "--", "-O1"}
+    assert_eq(shared5.test_child_words(argv), [String]{"test", "pkg", "--shard", "2/4", "--", "-O1"})
+    assert_eq(shared5.test_build_argv(argv, "O2"), [String]{"test", "pkg", "--profile", "ui", "--shard", "2/4", "--compiler", "base/jet", "--results", "r.json", "--jobs", "4", "--diagnostic-coverage", "-O2", "--", "-O1"})
+}
+
+#Test("a run of several levels writes one results document and hands each child a report file") {
+    settings: [test_settings.TestSetting]{test_settings.TestSetting{name: "optimize", value: "O0,O2", source: "flag"}, test_settings.TestSetting{name: "results", value: "r.json", source: "flag"}, test_settings.TestSetting{name: "jobs", value: "4", source: "flag"}}
+    plan: shared5.test_settings_fan_out([String]{"test", "pkg", "-O0", "-O2", "--results", "r.json"}, settings, true) ?? panic("two levels fan out")
+    if plan == {
+        .TestWorkspace(names, member_args, envs, executable, heading, results, tiers, quiet) -> {
+            assert_eq(names, [String]{"optimize O0", "optimize O2"})
+            assert_eq(member_args[1], [String]{"test", "pkg", "-O2"})
+            assert_eq(results, "r.json")
+            assert_eq(tiers, [String]{"tests at optimize O0", "tests at optimize O2"})
+            assert(executable == "" && heading == "run" && quiet)
+            // The children inherit neither `results` nor the corpus-pool settings.
+            assert_eq(envs[0], [String]{evidence_io.HANDOFF_FLAG, evidence_io.handoff_push("", test_settings.KEY, "")})
+            assert_eq(shared5.test_runs_envs(envs, 2, "/s")[1], [String]{evidence_io.HANDOFF_FLAG, evidence_io.handoff_push(evidence_io.handoff_push("", test_settings.KEY, ""), evidence_io.EVIDENCE_REPORT_KEY, "/s/1.bin")})
+        }
+        .Done(_) | .Refused(_, _, _, _) | .Diagnostics(_, _, _, _, _) | .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditEntry(_, _, _, _, _, _) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> {
+            panic("a fan-out is a TestWorkspace plan")
+        }
+    }
+}
+
+#Test("the settings notice shows only runs a profile or fn test wrote") {
+    flags: [test_settings.TestSetting]{test_settings.TestSetting{name: "list", value: "true", source: "flag"}}
+    assert_eq(shared5.test_settings_notice(flags), "")
+    mixed: [test_settings.TestSetting]{test_settings.TestSetting{name: "shard", value: "3/8", source: "fn test"}, test_settings.TestSetting{name: "list", value: "true", source: "flag"}}
+    assert_eq(shared5.test_settings_notice(mixed), "jet test: settings shard 3/8 (fn test), list true (flag)\n")
+    assert_eq(shared5.test_child_settings([test_settings.TestSetting]{test_settings.TestSetting{name: "compiler", value: "j", source: "flag"}, test_settings.TestSetting{name: "shard", value: "1/2", source: "flag"}}).len(), 1)
+}
+
+shared5: module {
+// The layer a flag writes.
+TEST_FLAG_LAYER: "flag"
 
 // The `test: fn` layer of the package at `root`: the settings its
 // `t.<setting>(…)` calls write in `jet test`'s plan step, a child
@@ -60,33 +99,33 @@ JET_CLI_TEST_CORPUS_SETTINGS: [String]{"jobs", "memory", "allow_shrink", "diagno
 // and exits before any test runs (JetIR BuildTests.jet). Empty, with no child,
 // when test.jet makes no such call (pkg_test_sets_settings). Err is why the
 // layer can't be read.
-jet_cli_test_code_layer: fn(root: String) -[FS, Env, Exec, State]> [TestSetting] TestSettingError! {
-    source: cli_files.read(jet_cli_rooted_join(root, TEST_CODE_SUITES_FILE)) !! return Ok([TestSetting]{})
-    if !pkg_test_sets_settings(source) { return Ok([TestSetting]{}) }
-    scratch: cli_files.temp_dir("jet-test-plan") !! return Err(TestSettingError{message: "couldn't create a scratch directory for the plan step: {err:Debug}"})
-    plan: jet_cli_rooted_join(scratch.path, "settings")
-    ran: cli_process.cmd([String]{cli_sys.executable(), HANDOFF_FLAG, handoff_push("", TEST_SETTINGS_PLAN_KEY, plan), "test", root.copy()}).stdout(.Capture).stderr(.Capture).run() !! return Err(TestSettingError{message: "couldn't run the plan step `jet test {root}`: {err:Debug}"})
+test_code_layer: fn(root: String) -[FS, Env, Exec, State]> [test_settings.TestSetting] test_settings.TestSettingError! {
+    source: cli_files.read(rooted_join(root, test_profiles.TEST_CODE_SUITES_FILE)) !! return Ok([test_settings.TestSetting]{})
+    if !test_profiles.pkg_test_sets_settings(source) { return Ok([test_settings.TestSetting]{}) }
+    scratch: cli_files.temp_dir("jet-test-plan") !! return Err(test_settings.TestSettingError{message: "couldn't create a scratch directory for the plan step: {err:Debug}"})
+    plan: rooted_join(scratch.path, "settings")
+    ran: cli_process.cmd([String]{cli_sys.executable(), evidence_io.HANDOFF_FLAG, evidence_io.handoff_push("", test_settings.PLAN_KEY, plan), "test", root.copy()}).stdout(.Capture).stderr(.Capture).run() !! return Err(test_settings.TestSettingError{message: "couldn't run the plan step `jet test {root}`: {err:Debug}"})
     if !ran.success {
-        return Err(TestSettingError{message: "The plan step that runs test.jet's `test: fn` stopped (exit code {ran.code}):\n{ran.errors.trim_end()}"})
+        return Err(test_settings.TestSettingError{message: "The plan step that runs test.jet's `test: fn` stopped (exit code {ran.code}):\n{ran.errors.trim_end()}"})
     }
     text: cli_files.read(plan) !! ""
-    test_settings_parse_lines(text, "fn test")!
+    test_settings.parse_lines(text, "fn test")!
 }
 
 // A `test: fn` layer that can't be read, as its refusal.
-jet_cli_test_code_refusal: fn(what: String, color: Bool) -> JetCLIPlan {
-    jet_cli_fail("E2104", what, jet_cli_why("E2104"), "correct the `t.<setting>(…)` call in test.jet's `test: fn`, or the test it names", color, JET_DRIVER_EXIT_USAGE)
+test_code_refusal: fn(what: String, color: Bool) -> Plan4 {
+    fail2("E2104", what, why3("E2104"), "correct the `t.<setting>(…)` call in test.jet's `test: fn`, or the test it names", color, verbs.EXIT_USAGE2)
 }
 
 // The settings this run inherits from the run that started it
 // (TEST_SETTINGS_KEY), none in a run nothing started.
-jet_cli_test_inherited_settings: fn() -[State.Read]> [TestSetting] TestSettingError! {
-    lines: handoff_get(TEST_SETTINGS_KEY) ?? return Ok([TestSetting]{})
-    test_settings_parse_lines(lines, JET_CLI_TEST_FLAG_LAYER)!
+test_inherited_settings: fn() -[State.Read]> [test_settings.TestSetting] test_settings.TestSettingError! {
+    lines: evidence_io.handoff_get(test_settings.KEY) ?? return Ok([test_settings.TestSetting]{})
+    test_settings.parse_lines(lines, TEST_FLAG_LAYER)!
 }
 
 // The layer that wrote row `name`, "" when none did.
-jet_cli_test_setting_source: fn(settings: [TestSetting], name: String) -> String {
+test_setting_source: fn(settings: [test_settings.TestSetting], name: String) -> String {
     loop setting in settings {
         if setting.name == name { return setting.source.copy() }
     }
@@ -101,48 +140,48 @@ jet_cli_test_setting_source: fn(settings: [TestSetting], name: String) -> String
 // setting needs a corpus suite (`corpus`: the run has one); `iterations` and
 // `seed` steer the generated grade, so each needs `grade`; a `cases` file
 // must be readable and a `results` file writable before any test runs.
-jet_cli_test_settings_refusal: fn(settings: [TestSetting], corpus: Bool, color: Bool) -[FS]> JetCLIPlan? {
+test_settings_refusal: fn(settings: [test_settings.TestSetting], corpus: Bool, color: Bool) -[FS]> Plan4? {
     // Only a native test run is instrumented; a corpus row never is.
-    if corpus && test_settings_on(settings, "coverage") {
-        return Val(jet_cli_not_ported("test <corpus run with --coverage>", color))
+    if corpus && test_settings.settings_on(settings, "coverage") {
+        return Val(not_ported2("test <corpus run with --coverage>", color))
     }
     loop setting in settings {
-        row: test_setting_row(setting.name) ?? skip
-        if row.of == "" || test_settings_get(settings, row.of) != Val("false") { skip }
-        if jet_cli_test_setting_source(settings, row.of) != setting.source { skip }
-        off: jet_cli_flag_off(test_setting_flag(row.of))
-        return Val(jet_cli_fail("E2104", "`{off}` and `{test_setting_flag(row.name)}` ({setting.source}) set one setting two ways", jet_cli_why("E2104"), "keep one of `{off}` and `{test_setting_flag(row.name)}`", color, JET_DRIVER_EXIT_USAGE))
+        row: shared4.test_setting_row(setting.name) ?? skip
+        if row.of == "" || test_settings.settings_get(settings, row.of) != Val("false") { skip }
+        if test_setting_source(settings, row.of) != setting.source { skip }
+        off: flag_off(shared4.test_setting_flag(row.of))
+        return Val(fail2("E2104", "`{off}` and `{shared4.test_setting_flag(row.name)}` ({setting.source}) set one setting two ways", why3("E2104"), "keep one of `{off}` and `{shared4.test_setting_flag(row.name)}`", color, verbs.EXIT_USAGE2))
     }
-    update: test_settings_on(settings, "update_snapshots")
-    blessing: "`update_snapshots` ({jet_cli_test_setting_source(settings, "update_snapshots")})"
-    if update && test_settings_on(settings, "list") {
-        return Val(jet_cli_fail("E2104", "`list` ({jet_cli_test_setting_source(settings, "list")}) and {blessing} don't combine", jet_cli_why("E2104"), "drop one of them: `list` runs no test, so it blesses nothing", color, JET_DRIVER_EXIT_USAGE))
+    update: test_settings.settings_on(settings, "update_snapshots")
+    blessing: "`update_snapshots` ({test_setting_source(settings, "update_snapshots")})"
+    if update && test_settings.settings_on(settings, "list") {
+        return Val(fail2("E2104", "`list` ({test_setting_source(settings, "list")}) and {blessing} don't combine", why3("E2104"), "drop one of them: `list` runs no test, so it blesses nothing", color, verbs.EXIT_USAGE2))
     }
-    if test_settings_get(settings, "record") != None && test_settings_on(settings, "list") {
-        return Val(jet_cli_fail("E2104", "`list` ({jet_cli_test_setting_source(settings, "list")}) and `record` ({jet_cli_test_setting_source(settings, "record")}) don't combine", jet_cli_why("E2104"), "drop one of them: `list` runs no test, so it records nothing", color, JET_DRIVER_EXIT_USAGE))
+    if test_settings.settings_get(settings, "record") != None && test_settings.settings_on(settings, "list") {
+        return Val(fail2("E2104", "`list` ({test_setting_source(settings, "list")}) and `record` ({test_setting_source(settings, "record")}) don't combine", why3("E2104"), "drop one of them: `list` runs no test, so it records nothing", color, verbs.EXIT_USAGE2))
     }
-    if update && test_settings_shard_count(settings) > 1 {
-        shard: test_settings_get(settings, "shard") ?? ""
-        return Val(jet_cli_fail("E2104", "`shard` {shard} ({jet_cli_test_setting_source(settings, "shard")}) and {blessing} don't combine", jet_cli_why("E2104"), "run `-u` without `shard`, so every selected row is blessed at once", color, JET_DRIVER_EXIT_USAGE))
+    if update && test_settings.shard_count(settings) > 1 {
+        shard: test_settings.settings_get(settings, "shard") ?? ""
+        return Val(fail2("E2104", "`shard` {shard} ({test_setting_source(settings, "shard")}) and {blessing} don't combine", why3("E2104"), "run `-u` without `shard`, so every selected row is blessed at once", color, verbs.EXIT_USAGE2))
     }
     loop setting in settings {
-        if corpus || setting.value == "false" || !JET_CLI_TEST_CORPUS_SETTINGS.contains(setting.name) {
+        if corpus || setting.value == "false" || !TEST_CORPUS_SETTINGS.contains(setting.name) {
             skip
         }
-        return Val(jet_cli_fail("E2104", "`{setting.name}` ({setting.source}) steers the corpus suites, and this run has none", jet_cli_why("E2104"), "drop `{test_setting_flag(setting.name)}`, or run a test profile whose suites include a golden, ui or cases corpus", color, JET_DRIVER_EXIT_USAGE))
+        return Val(fail2("E2104", "`{setting.name}` ({setting.source}) steers the corpus suites, and this run has none", why3("E2104"), "drop `{shared4.test_setting_flag(setting.name)}`, or run a test profile whose suites include a golden, ui or cases corpus", color, verbs.EXIT_USAGE2))
     }
-    loop name in JET_CLI_TEST_GENERATED_SETTINGS {
-        if test_settings_get(settings, "grade") != None || test_settings_get(settings, name) == None {
+    loop name in TEST_GENERATED_SETTINGS {
+        if test_settings.settings_get(settings, "grade") != None || test_settings.settings_get(settings, name) == None {
             skip
         }
-        return Val(jet_cli_fail("E2104", "`{name}` ({jet_cli_test_setting_source(settings, name)}) steers the generated grade, and this run has no `grade`", jet_cli_why("E2104"), "add `--grade generated`, or drop `{test_setting_flag(name)}`", color, JET_DRIVER_EXIT_USAGE))
+        return Val(fail2("E2104", "`{name}` ({test_setting_source(settings, name)}) steers the generated grade, and this run has no `grade`", why3("E2104"), "add `--grade generated`, or drop `{shared4.test_setting_flag(name)}`", color, verbs.EXIT_USAGE2))
     }
-    if test_settings_get(settings, "cases") == .Val(list) {
-        _: cli_files.read(list) !! return Val(jet_cli_fail("E2104", "the `cases` file `{list}` ({jet_cli_test_setting_source(settings, "cases")}) can't be read: {err:Debug}", jet_cli_why("E2104"), "name a file that lists one test name or corpus row id per line", color, JET_DRIVER_EXIT_USER_ERROR))
+    if test_settings.settings_get(settings, "cases") == .Val(list) {
+        _: cli_files.read(list) !! return Val(fail2("E2104", "the `cases` file `{list}` ({test_setting_source(settings, "cases")}) can't be read: {err:Debug}", why3("E2104"), "name a file that lists one test name or corpus row id per line", color, verbs.EXIT_USER_ERROR2))
     }
-    if !test_settings_on(settings, "list") && test_settings_get(settings, "results") == .Val(path) {
+    if !test_settings.settings_on(settings, "list") && test_settings.settings_get(settings, "results") == .Val(path) {
         existed: cli_files.exists(path)
-        cli_files.write(path, "") !! return Val(jet_cli_fail("E2104", "the `results` file `{path}` ({jet_cli_test_setting_source(settings, "results")}) can't be written: {err:Debug}", jet_cli_why("E2104"), "name a file in a writable directory", color, JET_DRIVER_EXIT_USER_ERROR))
+        cli_files.write(path, "") !! return Val(fail2("E2104", "the `results` file `{path}` ({test_setting_source(settings, "results")}) can't be written: {err:Debug}", why3("E2104"), "name a file in a writable directory", color, verbs.EXIT_USER_ERROR2))
         if !existed {
             cli_files.remove(path).drop("the probe only shows the file can be written; the run writes it")
         }
@@ -152,23 +191,16 @@ jet_cli_test_settings_refusal: fn(settings: [TestSetting], corpus: Bool, color: 
 
 // The settings line a run prints when a profile or `test: fn` wrote any of
 // them: each setting and the layer it came from. "" otherwise.
-jet_cli_test_settings_notice: fn(settings: [TestSetting]) -> String {
-    if !settings.any(fn(setting) { setting.source != JET_CLI_TEST_FLAG_LAYER }) { return "" }
+test_settings_notice: fn(settings: [test_settings.TestSetting]) -> String {
+    if !settings.any(fn(setting) { setting.source != TEST_FLAG_LAYER }) { return "" }
     shown: ([loop setting in settings { "{setting.name} {setting.value} ({setting.source})" }]).join(", ")
     "jet test: settings {shown}\n"
-}
-
-// Whether `argument` writes a setting the parent keeps (`-O2`, `--jobs`,
-// `--diagnostic-coverage`, …), so a child's words leave it out.
-jet_cli_test_parent_word: fn(argument: String) -> Bool {
-    row: test_setting_flag_row(argument) ?? return false
-    JET_CLI_TEST_PARENT_SETTINGS.contains(row.name)
 }
 
 // `jet_argv`'s words for a child `jet test`, without the `--profile` choice
 // and the settings the parent keeps, each with its value word; words after
 // `--` stay as written.
-jet_cli_test_child_words: fn(jet_argv: [String]) -> [String] {
+test_child_words: fn(jet_argv: [String]) -> [String] {
     ^words: [String]{"test"}
     ^index: 1
     loop index < jet_argv.len() {
@@ -177,8 +209,8 @@ jet_cli_test_child_words: fn(jet_argv: [String]) -> [String] {
             loop rest in index..<jet_argv.len() { words.push(jet_argv[rest].copy()) }
             break
         }
-        width: if jet_cli_value_flag(argument) && index + 1 < jet_argv.len() { 2 } else { 1 }
-        if argument != "--profile" && !jet_cli_test_parent_word(argument) {
+        width: if value_flag(argument) && index + 1 < jet_argv.len() { 2 } else { 1 }
+        if argument != "--profile" && !test_parent_word(argument) {
             loop at in index..<index + width { words.push(jet_argv[at].copy()) }
         }
         index += width
@@ -187,10 +219,10 @@ jet_cli_test_child_words: fn(jet_argv: [String]) -> [String] {
 }
 
 // The settings a child inherits: all but those the parent keeps.
-jet_cli_test_child_settings: fn(settings: [TestSetting]) -> [TestSetting] {
-    ^kept: [TestSetting]{}
+test_child_settings: fn(settings: [test_settings.TestSetting]) -> [test_settings.TestSetting] {
+    ^kept: [test_settings.TestSetting]{}
     loop setting in settings {
-        if !JET_CLI_TEST_PARENT_SETTINGS.contains(setting.name) { kept.push(setting.copy()) }  // copy: the decided list stays whole for the parent.
+        if !TEST_PARENT_SETTINGS.contains(setting.name) { kept.push(setting.copy()) }  // copy: the decided list stays whole for the parent.
     }
     kept
 }
@@ -198,19 +230,19 @@ jet_cli_test_child_settings: fn(settings: [TestSetting]) -> [TestSetting] {
 // `jet_argv` as the build options read it: the level flags, a test setting
 // here (several levels run once each), replaced by `level`'s flag (`-O2`;
 // "" adds none).
-jet_cli_test_build_argv: fn(jet_argv: [String], level: String) -> [String] {
+test_build_argv: fn(jet_argv: [String], level: String) -> [String] {
     ^argv: [String]{}
     ^passthrough: false
     loop argument in jet_argv {
         if argument == "--" && !passthrough {
             passthrough = true
             // Before the `--`, so the build options read it.
-            if level != "" { argv.push(build_option_level_flag(level)) }
+            if level != "" { argv.push(shared4.build_option_level_flag(level)) }
         }
-        if !passthrough && build_option_level_of_flag(argument) != None { skip }
+        if !passthrough && build_options.build_option_level_of_flag(argument) != None { skip }
         argv.push(argument.copy())
     }
-    if !passthrough && level != "" { argv.push(build_option_level_flag(level)) }
+    if !passthrough && level != "" { argv.push(shared4.build_option_level_flag(level)) }
     argv
 }
 
@@ -220,12 +252,12 @@ jet_cli_test_build_argv: fn(jet_argv: [String], level: String) -> [String] {
 // (TEST_SETTINGS_KEY) and its level flag. The `results` document
 // is this run's: every child's rows, each level's at `tests at optimize
 // <level>`. None runs the tests in this process.
-jet_cli_test_settings_fan_out: fn(jet_argv: [String], settings: [TestSetting], quiet: Bool) -> JetCLIPlan? {
-    levels: test_settings_levels(settings)
-    compiler: test_settings_get(settings, "compiler") ?? ""
+test_settings_fan_out: fn(jet_argv: [String], settings: [test_settings.TestSetting], quiet: Bool) -> Plan4? {
+    levels: test_settings.settings_levels(settings)
+    compiler: test_settings.settings_get(settings, "compiler") ?? ""
     if compiler == "" && levels.len() < 2 { return None }
-    words: jet_cli_test_child_words(jet_argv)
-    inherited: test_settings_lines(jet_cli_test_child_settings(settings))
+    words: test_child_words(jet_argv)
+    inherited: test_settings.settings_lines(test_child_settings(settings))
     picked: if levels.len() == 0 { [String]{""} } else { levels.copy() }
     ^names: [String]{}
     ^tiers: [String]{}
@@ -233,40 +265,40 @@ jet_cli_test_settings_fan_out: fn(jet_argv: [String], settings: [TestSetting], q
     ^envs: [[String]]{}
     loop level in picked {
         ^args: words.copy()  // copy: each level run starts from the same words.
-        if level != "" { args.push(build_option_level_flag(level)) }
+        if level != "" { args.push(shared4.build_option_level_flag(level)) }
         names.push(if levels.len() > 1 { "optimize {level}" } else { "compiler {compiler}" })
-        tiers.push(if levels.len() > 1 { "{TEST_SUITE_TESTS} at optimize {level}" } else { TEST_SUITE_TESTS })
+        tiers.push(if levels.len() > 1 { "{test_profiles.TEST_SUITE_TESTS} at optimize {level}" } else { test_profiles.TEST_SUITE_TESTS })
         member_args.push(args)
-        envs.push([String]{HANDOFF_FLAG, handoff_push("", TEST_SETTINGS_KEY, inherited)})
+        envs.push([String]{evidence_io.HANDOFF_FLAG, evidence_io.handoff_push("", test_settings.KEY, inherited)})
     }
     // A `list` run runs no test, so it has no verdict to write.
-    results: if test_settings_on(settings, "list") { "" } else { test_settings_get(settings, "results") ?? "" }
-    Val(JetCLIPlan.TestWorkspace{names: names, member_args: member_args, envs: envs, executable: compiler, heading: "run", results: results, tiers: tiers, quiet: quiet})
+    results: if test_settings.settings_on(settings, "list") { "" } else { test_settings.settings_get(settings, "results") ?? "" }
+    Val(Plan4.TestWorkspace{names: names, member_args: member_args, envs: envs, executable: compiler, heading: "run", results: results, tiers: tiers, quiet: quiet})
 }
 
 // Appends `key=value` into the `HANDOFF_FLAG` pair of `row` (creating one if absent).
-jet_cli_test_row_handoff_push: fn(row: ^[String], key: String, value: String) {
+test_row_handoff_push: fn(row: ^[String], key: String, value: String) {
     ^at: 0
     loop at + 1 < row.len() {
-        if row[at] == HANDOFF_FLAG {
-            row[at + 1] = handoff_push(row[at + 1], key, value)
+        if row[at] == evidence_io.HANDOFF_FLAG {
+            row[at + 1] = evidence_io.handoff_push(row[at + 1], key, value)
             return
         }
         at += 2
     }
-    row.push(HANDOFF_FLAG)
-    row.push(handoff_push("", key, value))
+    row.push(evidence_io.HANDOFF_FLAG)
+    row.push(evidence_io.handoff_push("", key, value))
 }
 
 // Each of `count` children's environment row: its `envs` row (none past
 // its end), and with a `scratch` directory the file it hands its evidence
 // report to, `<scratch>/<index>.bin`, folded into its HANDOFF_FLAG entry.
-jet_cli_test_runs_envs: fn(envs: [[String]], count: Int, scratch: String) -> [[String]] {
+test_runs_envs: fn(envs: [[String]], count: Int, scratch: String) -> [[String]] {
     ^rows: [[String]]{}
     loop index in 0..<count {
         ^row: if index < envs.len() { envs[index].copy() } else { [String]{} }  // copy: each child task owns its environment row.
         if scratch != "" {
-            jet_cli_test_row_handoff_push(^row, EVIDENCE_REPORT_KEY, jet_cli_rooted_join(scratch, "{index}.bin"))
+            test_row_handoff_push(^row, evidence_io.EVIDENCE_REPORT_KEY, rooted_join(scratch, "{index}.bin"))
         }
         rows.push(row)
     }
@@ -277,25 +309,25 @@ jet_cli_test_runs_envs: fn(envs: [[String]], count: Int, scratch: String) -> [[S
 // handed their evidence reports to `scratch` (jet_cli_test_runs_envs): each
 // run's rows at its `tiers` entry, `jet` the compiler that ran them. The
 // problems, one line each; "" when there are none.
-jet_cli_test_runs_results_write: fn(path: String, scratch: String, names: [String], tiers: [String], jet: String) -[FS, Env]> String {
-    ^results: [KitCaseResult]{}
+test_runs_results_write: fn(path: String, scratch: String, names: [String], tiers: [String], jet: String) -[FS, Env]> String {
+    ^results: [testkit.CaseResult]{}
     ^problems: ""
     loop (index, tier) in tiers {
-        report_path: jet_cli_rooted_join(scratch, "{index}.bin")
+        report_path: rooted_join(scratch, "{index}.bin")
         // The child stopped before its tests ran; its own stderr says why.
         if !cli_files.exists(report_path) {
             problems = "{problems}jet test: run `{names[index]}`: no test ran, so `results` holds none of its rows\n"
             skip
         }
-        report: evidence_report_read(report_path) !! {
+        report: evidence_io.evidence_report_read(report_path) !! {
             problems = "{problems}jet test: run `{names[index]}`: couldn't read its test evidence: {err.message}\n"
             skip
         }
-        loop result in jet_cli_test_record_results(report.records, TEST_SUITE_TESTS, tier) {
+        loop result in test_record_results(report.records, test_profiles.TEST_SUITE_TESTS, tier) {
             results.push(result)
         }
     }
-    if jet_cli_test_results_write(path, results, [String]{TEST_SUITE_TESTS}, jet) == .Val(problem) {
+    if test_results_write(path, results, [String]{test_profiles.TEST_SUITE_TESTS}, jet) == .Val(problem) {
         problems = "{problems}jet test: {problem}\n"
     }
     problems
@@ -306,18 +338,18 @@ jet_cli_test_runs_results_write: fn(path: String, scratch: String, names: [Strin
 // every child's records, for the parent that named `path` (a profile's
 // `tests` run, `jet prove`). A child that wrote none adds none. The problems,
 // one line each; "" when there are none.
-jet_cli_test_runs_report_write: fn(path: String, scratch: String, names: [String]) -[FS, Env]> String {
-    ^records: [EvidenceRecord]{}
-    ^derivations: [DerivationRecord]{}
+test_runs_report_write: fn(path: String, scratch: String, names: [String]) -[FS, Env]> String {
+    ^records: [evidence.Record2]{}
+    ^derivations: [foundation.DerivationRecord]{}
     ^problems: ""
     loop (index, name) in names {
-        report_path: jet_cli_rooted_join(scratch, "{index}.bin")
+        report_path: rooted_join(scratch, "{index}.bin")
         // The child stopped before its tests ran; its own stderr says why.
         if !cli_files.exists(report_path) {
             problems = "{problems}jet test: run `{name}`: no test ran, so the handed-on evidence holds none of its records\n"
             skip
         }
-        report: evidence_report_read(report_path) !! {
+        report: evidence_io.evidence_report_read(report_path) !! {
             problems = "{problems}jet test: run `{name}`: couldn't read its test evidence: {err.message}\n"
             skip
         }
@@ -326,8 +358,8 @@ jet_cli_test_runs_report_write: fn(path: String, scratch: String, names: [String
     }
     if records.len() == 0 { return problems }
     report_id: records[0].identity.report_id.copy()
-    merged: evidence_report_try_from_records(report_id, records, derivations) !! return "{problems}jet test: couldn't merge the runs' test evidence: {evidence_merge_error_text(err)}\n"
-    evidence_report_write(merged, path) !! return "{problems}jet test: couldn't hand on the runs' test evidence: {err.message}\n"
+    merged: evidence_report.try_from_records(report_id, records, derivations) !! return "{problems}jet test: couldn't merge the runs' test evidence: {evidence_report.evidence_merge_error_text(err)}\n"
+    evidence_io.evidence_report_write(merged, path) !! return "{problems}jet test: couldn't hand on the runs' test evidence: {err.message}\n"
     problems
 }
 
@@ -335,39 +367,35 @@ jet_cli_test_runs_report_write: fn(path: String, scratch: String, names: [String
 // and the settings themselves for the rest of the run (Host.jet
 // jet_cli_test_result). Measured samples never share the machine with
 // another claim, so `measure` runs serially.
-jet_cli_test_settings_apply: fn(options: ^JetCLITestOptions, settings: [TestSetting]) {
-    options.docs = test_settings_on(settings, "docs")
-    options.filter = test_settings_get(settings, "filter")
-    options.capture = test_settings_get(settings, "capture") ?? "failed"
-    options.update_snapshots = test_settings_on(settings, "update_snapshots")
-    options.shuffle_seed = test_settings_get(settings, "shuffle")
-    options.measure = test_settings_on(settings, "measure")
-    options.serial = test_settings_on(settings, "serial") || options.measure
-    options.trace_tiers = test_settings_on(settings, "trace_tiers")
+test_settings_apply: fn(options: ^TestOptions, settings: [test_settings.TestSetting]) {
+    options.docs = test_settings.settings_on(settings, "docs")
+    options.filter = test_settings.settings_get(settings, "filter")
+    options.capture = test_settings.settings_get(settings, "capture") ?? "failed"
+    options.update_snapshots = test_settings.settings_on(settings, "update_snapshots")
+    options.shuffle_seed = test_settings.settings_get(settings, "shuffle")
+    options.measure = test_settings.settings_on(settings, "measure")
+    options.serial = test_settings.settings_on(settings, "serial") || options.measure
+    options.trace_tiers = test_settings.settings_on(settings, "trace_tiers")
     options.settings = settings.copy()  // copy: the caller's decided list stays its own.
 }
-
-// The settings that steer the generated grade alone. `seed` is not one: it
-// is also the order number a `#Test(reruns:)` test replays.
-JET_CLI_TEST_GENERATED_SETTINGS: [String]{"iterations", "time"}
 
 // The case budget of each property test under the generated grade: the
 // `iterations` setting, else every case its `time` allows (the runtime's
 // largest budget, TestProperty.jet), else 1000; None when the run has no
 // `grade` (each property then keeps its default budget).
-jet_cli_test_generated_iterations: fn(settings: [TestSetting]) -> String? {
-    if test_settings_get(settings, "grade") == None { return None }
-    if test_settings_get(settings, "iterations") == .Val(count) { return Val(count) }
-    if test_settings_get(settings, "time") != None { return Val("9223372036854775807") }
+test_generated_iterations: fn(settings: [test_settings.TestSetting]) -> String? {
+    if test_settings.settings_get(settings, "grade") == None { return None }
+    if test_settings.settings_get(settings, "iterations") == .Val(count) { return Val(count) }
+    if test_settings.settings_get(settings, "time") != None { return Val("9223372036854775807") }
     Val("1000")
 }
 
 // The wall-clock budget, in milliseconds, of each property test under the
 // generated grade: the `time` setting; None when unset or the run has no
 // `grade`.
-jet_cli_test_generated_time_ms: fn(settings: [TestSetting]) -> String? {
-    if test_settings_get(settings, "grade") == None { return None }
-    value: test_settings_get(settings, "time") ?? return None
+test_generated_time_ms: fn(settings: [test_settings.TestSetting]) -> String? {
+    if test_settings.settings_get(settings, "grade") == None { return None }
+    value: test_settings.settings_get(settings, "time") ?? return None
     Val("{value.removesuffix("ms")}")
 }
 
@@ -375,42 +403,30 @@ jet_cli_test_generated_time_ms: fn(settings: [TestSetting]) -> String? {
 // `seed` setting, else JET_PROP_SEED when `inherited` (the caller's
 // environment names one, so None keeps it), else the fixed 0; None when the
 // run has no `grade` (each property then seeds itself).
-jet_cli_test_generated_seed: fn(settings: [TestSetting], inherited: Bool) -> String? {
-    if test_settings_get(settings, "grade") == None { return None }
-    if test_settings_get(settings, "seed") == .Val(seed) { return Val(seed) }
+test_generated_seed: fn(settings: [test_settings.TestSetting], inherited: Bool) -> String? {
+    if test_settings.settings_get(settings, "grade") == None { return None }
+    if test_settings.settings_get(settings, "seed") == .Val(seed) { return Val(seed) }
     if inherited { return None }
     Val("0")
 }
 
 // The count each `#Test(reruns:)` test of the child runs instead of its
 // own (JET_TEST_RERUNS): the `reruns` setting, None when unset.
-jet_cli_test_reruns: fn(settings: [TestSetting]) -> String? { test_settings_get(settings, "reruns") }
+test_reruns: fn(settings: [test_settings.TestSetting]) -> String? { test_settings.settings_get(settings, "reruns") }
 
 // The one task order each `#Test(reruns:)` test of the child replays
 // (JET_TEST_RERUN_SEED): the `seed` setting, None when unset. A run with the
 // generated grade seeds its properties from the same value.
-jet_cli_test_rerun_seed: fn(settings: [TestSetting]) -> String? { test_settings_get(settings, "seed") }
-
-// The verdict row of one claim outcome: PASS or FAIL, KNOWN-FAILING and
-// UNEXPECTED-PASS for an expected failure, UNSUPPORTED for a claim that
-// didn't run and ERROR for one that couldn't (jet_testkit's statuses).
-jet_cli_test_record_status: fn(outcome: EvidenceOutcome, expected: Bool) -> String {
-    if outcome == {
-        .Passed | .Proved | .Checked | .Generated -> if expected { "UNEXPECTED-PASS" } else { "PASS" }
-        .Failed -> if expected { "KNOWN-FAILING" } else { "FAIL" }
-        .Skipped | .NotObserved | .Unchecked -> "UNSUPPORTED"
-        .Unavailable | .Incomplete | .Error -> "ERROR"
-    }
-}
+test_rerun_seed: fn(settings: [test_settings.TestSetting]) -> String? { test_settings.settings_get(settings, "seed") }
 
 // A run's evidence records as `results` rows of `suite`, each claim's row at
 // `tier` (the run that made it).
-jet_cli_test_record_results: fn(records: [EvidenceRecord], suite: String, tier: String) -> [KitCaseResult] {
-    ^results: [KitCaseResult]{}
+test_record_results: fn(records: [evidence.Record2], suite: String, tier: String) -> [testkit.CaseResult] {
+    ^results: [testkit.CaseResult]{}
     loop record in records {
-        status: jet_cli_test_record_status(record.outcome, record.expectation == EvidenceExpectation.ExpectedFailure)
+        status: test_record_status(record.outcome, record.expectation == evidence.Expectation.ExpectedFailure)
         // copy: the rows outlive the records and the caller's names.
-        results.push(KitCaseResult{suite: suite.copy(), case: record.identity.claim_id.copy(), tier: tier.copy(), status: status, detail: record.detail.replace("\n", " "), exit: 0})
+        results.push(testkit.CaseResult{suite: suite.copy(), case: record.identity.claim_id.copy(), tier: tier.copy(), status: status, detail: record.detail.replace("\n", " "), exit: 0})
     }
     results
 }
@@ -418,42 +434,9 @@ jet_cli_test_record_results: fn(records: [EvidenceRecord], suite: String, tier: 
 // Writes the one `results` document (jet_testkit kit_report_document) of
 // `results`, whose rows come from `suites` and were made by the compiler
 // `jet`; the problem when it can't.
-jet_cli_test_results_write: fn(path: String, results: [KitCaseResult], suites: [String], jet: String) -[FS]> String? {
-    document: kit_report_document(jet, results, suites)
+test_results_write: fn(path: String, results: [testkit.CaseResult], suites: [String], jet: String) -[FS]> String? {
+    document: report_mod.kit_report_document(jet, results, suites)
     cli_files.write(path, document) !! return Val("couldn't write the `results` file `{path}`: {err:Debug}")
     None
 }
-
-#Test("child words drop the profile choice and the settings the parent keeps") {
-    argv: [String]{"test", "pkg", "--profile", "ui", "-O0", "-O2", "--shard", "2/4", "--compiler", "base/jet", "--results", "r.json", "--jobs", "4", "--diagnostic-coverage", "--", "-O1"}
-    assert_eq(jet_cli_test_child_words(argv), [String]{"test", "pkg", "--shard", "2/4", "--", "-O1"})
-    assert_eq(jet_cli_test_build_argv(argv, "O2"), [String]{"test", "pkg", "--profile", "ui", "--shard", "2/4", "--compiler", "base/jet", "--results", "r.json", "--jobs", "4", "--diagnostic-coverage", "-O2", "--", "-O1"})
-}
-
-#Test("a run of several levels writes one results document and hands each child a report file") {
-    settings: [TestSetting]{TestSetting{name: "optimize", value: "O0,O2", source: "flag"}, TestSetting{name: "results", value: "r.json", source: "flag"}, TestSetting{name: "jobs", value: "4", source: "flag"}}
-    plan: jet_cli_test_settings_fan_out([String]{"test", "pkg", "-O0", "-O2", "--results", "r.json"}, settings, true) ?? panic("two levels fan out")
-    if plan == {
-        .TestWorkspace(names, member_args, envs, executable, heading, results, tiers, quiet) -> {
-            assert_eq(names, [String]{"optimize O0", "optimize O2"})
-            assert_eq(member_args[1], [String]{"test", "pkg", "-O2"})
-            assert_eq(results, "r.json")
-            assert_eq(tiers, [String]{"tests at optimize O0", "tests at optimize O2"})
-            assert(executable == "" && heading == "run" && quiet)
-            // The children inherit neither `results` nor the corpus-pool settings.
-            assert_eq(envs[0], [String]{HANDOFF_FLAG, handoff_push("", TEST_SETTINGS_KEY, "")})
-            assert_eq(jet_cli_test_runs_envs(envs, 2, "/s")[1], [String]{HANDOFF_FLAG, handoff_push(handoff_push("", TEST_SETTINGS_KEY, ""), EVIDENCE_REPORT_KEY, "/s/1.bin")})
-        }
-        .Done(_) | .Refused(_, _, _, _) | .Diagnostics(_, _, _, _, _) | .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditEntry(_, _, _, _, _, _) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> {
-            panic("a fan-out is a TestWorkspace plan")
-        }
-    }
-}
-
-#Test("the settings notice shows only runs a profile or fn test wrote") {
-    flags: [TestSetting]{TestSetting{name: "list", value: "true", source: "flag"}}
-    assert_eq(jet_cli_test_settings_notice(flags), "")
-    mixed: [TestSetting]{TestSetting{name: "shard", value: "3/8", source: "fn test"}, TestSetting{name: "list", value: "true", source: "flag"}}
-    assert_eq(jet_cli_test_settings_notice(mixed), "jet test: settings shard 3/8 (fn test), list true (flag)\n")
-    assert_eq(jet_cli_test_child_settings([TestSetting]{TestSetting{name: "compiler", value: "j", source: "flag"}, TestSetting{name: "shard", value: "1/2", source: "flag"}}).len(), 1)
 }

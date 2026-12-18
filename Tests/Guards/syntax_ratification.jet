@@ -7,6 +7,10 @@
 // change re-blesses are the UI and case suites' own check. A new syntax
 // ratification adds its row to SR_CHANGES.
 use sr_files: core.files
+use {
+    grammar_highlight
+    repo_root
+}
 
 SR_SPEC: "Docs/Spec/syntax-decisions.md"
 
@@ -16,7 +20,7 @@ SR_SOURCE_ROOTS: [String]{"Compiler", "Core", "Examples", "Jetpack", "Tests", "T
 
 SR_SKIPPED: [String]{".jet", "target", "node_modules"}
 
-SyntaxRatificationRow: struct {
+Row: struct {
     // The `### ` heading of the change's teaching section.
     section: String,
     // The registry constants the change reads, each with its spelling.
@@ -27,8 +31,8 @@ SyntaxRatificationRow: struct {
     retired: [String],
 }
 
-SR_CHANGES: [SyntaxRatificationRow]{
-    SyntaxRatificationRow{
+SR_CHANGES: [Row]{
+    Row{
         section: "Comments",
         rows: [{name: String, value: String}]{
             {name: "COMMENT_PREFIX", value: "//"},
@@ -39,7 +43,7 @@ SR_CHANGES: [SyntaxRatificationRow]{
         highlighted: [String]{},
         retired: [String]{"//!"},
     },
-    SyntaxRatificationRow{
+    Row{
         section: "Whole-number division",
         rows: [{name: String, value: String}]{
             {name: "OP_SLASH_PERCENT", value: "/%"},
@@ -48,7 +52,7 @@ SR_CHANGES: [SyntaxRatificationRow]{
         highlighted: [String]{"/%", "/%="},
         retired: [String]{},
     },
-    SyntaxRatificationRow{
+    Row{
         section: "Test reruns",
         rows: [{name: String, value: String}]{
             {name: "TEST_RERUNS_PARAM", value: "reruns"},
@@ -83,7 +87,7 @@ sr_ratified_section: fn(spec: String, section: String) -> String {
 // What `change` lacks, one line each: its teaching section in `spec`, a
 // registry row in `constants`, a row or spelling its section names, or a
 // highlighted spelling in a generated grammar section.
-sr_change_findings: fn(change: SyntaxRatificationRow, spec: String, constants: [{name: String, value: String}], grammars: [{path: String, section: String}]) -> [String] {
+sr_change_findings: fn(change: Row, spec: String, constants: [{name: String, value: String}], grammars: [{path: String, section: String}]) -> [String] {
     ^findings: [String]{}
     text: sr_ratified_section(spec, change.section)
     if text == "" {
@@ -104,7 +108,7 @@ sr_change_findings: fn(change: SyntaxRatificationRow, spec: String, constants: [
     }
     loop spelling in change.highlighted {
         loop grammar in grammars {
-            if !gh_section_has_token(grammar.section, spelling) {
+            if !grammar_highlight.gh_section_has_token(grammar.section, spelling) {
                 findings.push("{grammar.path}: the generated highlight section lacks `{spelling}`; run `jet self devtools grammars`")
             }
         }
@@ -134,12 +138,12 @@ sr_walk: fn(path: String, out: ^[String]) {
 }
 
 #Test("syntax_ratification: each ratified syntax change has its registry rows, teaching section and grammar tokens") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     spec: sr_files.read(SR_SPEC) !! panic("read {SR_SPEC}: {err}")
-    constants: gh_constants()
+    constants: grammar_highlight.gh_constants()
     grammars: [{path: String, section: String}]{
-        {path: GH_VSCODE, section: gh_generated_section(GH_VSCODE)},
-        {path: GH_TREE_SITTER, section: gh_generated_section(GH_TREE_SITTER)},
+        {path: grammar_highlight.GH_VSCODE, section: grammar_highlight.gh_generated_section(grammar_highlight.GH_VSCODE)},
+        {path: grammar_highlight.GH_TREE_SITTER, section: grammar_highlight.gh_generated_section(grammar_highlight.GH_TREE_SITTER)},
     }
     ^findings: [String]{}
     loop change in SR_CHANGES {
@@ -149,7 +153,7 @@ sr_walk: fn(path: String, out: ^[String]) {
 }
 
 #Test("syntax_ratification: no Jet source writes a spelling a ratified change retired") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     ^sources: [String]{}
     loop root in SR_SOURCE_ROOTS { sr_walk(root, ^sources) }
     assert(sources.len() > 1000, "the census found only {sources.len()} Jet sources")
@@ -168,7 +172,7 @@ sr_walk: fn(path: String, out: ^[String]) {
 }
 
 #Test("syntax_ratification: a change without its section, registry row or grammar token is reported") {
-    change: SyntaxRatificationRow{
+    change: Row{
         section: "Probe",
         rows: [{name: String, value: String}]{{name: "OP_PROBE", value: "~~"}},
         highlighted: [String]{"~~"},

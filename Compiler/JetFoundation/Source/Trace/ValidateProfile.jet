@@ -1,10 +1,16 @@
+use {
+    canonical_json
+    names: "../AST/Names.jet"
+}
+
+shared5: module {
 // Explicit source sampling/measurement state.
-jettrace_optional_unsigned: fn(value: CanonicalJSON, label: String) -> U64? JetTraceError! {
-    if value == CanonicalJSON.Null { return Ok(None) }
+jettrace_optional_unsigned: fn(value: canonical_json.CanonicalJSON, label: String) -> U64? TraceError! {
+    if value == canonical_json.CanonicalJSON.Null { return Ok(None) }
     Ok(Val(jettrace_unsigned(value, label)!))
 }
 
-jettrace_validate_profile: fn(value: CanonicalJSON, source_identity: CanonicalJSON) JetTraceError! {
+jettrace_validate_profile: fn(value: canonical_json.CanonicalJSON, source_identity: canonical_json.CanonicalJSON) TraceError! {
     fields: jettrace_object_keys(value, "content.profile", [String]{"counters", "coverage", "method", "overhead_kernel_ns", "overhead_ns", "overhead_reason", "overhead_runtime_ns", "overhead_status", "reason", "row_limit", "rows", "rows_truncated", "status", "window_cpu_ns", "window_reason", "window_status", "window_wall_ns"})!
     method: jettrace_text(fields[jettrace_get(fields, "method")!].value, "content.profile.method")!
     if method != "sampling" { return Err(jettrace_error("content.profile.method must be sampling")) }
@@ -112,13 +118,13 @@ jettrace_validate_profile: fn(value: CanonicalJSON, source_identity: CanonicalJS
     // Source identities have been validated already. Index each path+digest
     // pair once, by its slot over `identity_names`, so this stays linear in
     // rows plus source identities.
-    ^identity_names: name_column_table()
+    ^identity_names: names.name_column_table()
     ^identity_index: [Int:Bool]{}
     loop identity in identities {
         identity_fields: jettrace_object_keys(identity, "content.source_identity", [String]{"path", "sha256", "symbols"})!
         path: jettrace_text(identity_fields[jettrace_get(identity_fields, "path")!].value, "content.source_identity.path")!
         digest: jettrace_text(identity_fields[jettrace_get(identity_fields, "sha256")!].value, "content.source_identity.sha256")!
-        identity_index[name_pair_slot(^identity_names, path, digest)] = true
+        identity_index[names.name_pair_slot(^identity_names, path, digest)] = true
     }
     loop index in 0..<rows.len() {
         label: "content.profile.rows[{index}]"
@@ -128,7 +134,7 @@ jettrace_validate_profile: fn(value: CanonicalJSON, source_identity: CanonicalJS
             return Err(jettrace_error("{label}.clock must be wall or cpu"))
         }
         execution: row[jettrace_get(row, "execution_count")!].value
-        if execution != CanonicalJSON.Null {
+        if execution != canonical_json.CanonicalJSON.Null {
             _: jettrace_unsigned(execution, "{label}.execution_count")!
         }
         _: jettrace_optional_unsigned(row[jettrace_get(row, "allocation_count")!].value, "{label}.allocation_count")!
@@ -161,10 +167,11 @@ jettrace_validate_profile: fn(value: CanonicalJSON, source_identity: CanonicalJS
             return Err(jettrace_error("{label}.symbol.path does not match source.path"))
         }
         _: jettrace_text(symbol[jettrace_get(symbol, "name")!].value, "{label}.symbol.name")!
-        slot: name_pair_find_slot(identity_names, path, digest) ?? return Err(jettrace_error("{label}.source does not match content.source_identity"))
+        slot: names.name_pair_find_slot(identity_names, path, digest) ?? return Err(jettrace_error("{label}.source does not match content.source_identity"))
         if !identity_index.has_key(slot) {
             return Err(jettrace_error("{label}.source does not match content.source_identity"))
         }
     }
     return
+}
 }

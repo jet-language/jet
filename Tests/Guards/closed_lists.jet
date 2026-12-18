@@ -1,4 +1,8 @@
 use closed_list_files: core.files
+use {
+    corpus_policy
+    repo_root
+}
 
 // The closed-list guard. A closed list is a top-level `enum` or `[String]`
 // constant with three or more members in the compiler, Core or Jetpack. Each
@@ -60,7 +64,7 @@ ClosedListFinding: struct {
     members: [String],
 }
 
-closed_list_ident_byte: fn(byte: U8) -> Bool { s3_truth_ascii_word_byte(byte) }
+closed_list_ident_byte: fn(byte: U8) -> Bool { common.s3_truth_ascii_word_byte(byte) }
 
 closed_list_upper_byte: fn(byte: U8) -> Bool { Int{byte} >= 65 && Int{byte} <= 90 }
 
@@ -72,7 +76,7 @@ closed_list_ident_prefix: fn(text: String) -> String {
         if end >= bytes.len() || !closed_list_ident_byte(bytes[end]) { break }
         end += 1
     }
-    policy_slice_bytes(text, 0, end)
+    corpus_policy.policy_slice_bytes(text, 0, end)
 }
 
 // The string literals on `line`, lower-cased.
@@ -100,7 +104,7 @@ closed_list_string_members: fn(line: String, out: ^[String]) {
             end += 1
         }
         if end > bytes.len() { break }
-        out.push(policy_slice_bytes(line, start, end).to_lower())
+        out.push(corpus_policy.policy_slice_bytes(line, start, end).to_lower())
         index = end + 1
     }
 }
@@ -163,7 +167,7 @@ closed_list_after: fn(text: String, needle: String) -> Int {
     bytes: text.bytes()
     width: needle.bytes().len()
     loop start in 0..<bytes.len() {
-        if start + width <= bytes.len() && policy_slice_bytes(text, start, start + width) == needle {
+        if start + width <= bytes.len() && corpus_policy.policy_slice_bytes(text, start, start + width) == needle {
             return start + width
         }
     }
@@ -361,7 +365,7 @@ closed_list_is_punct: fn(bytes: [U8], token: ClosedListToken, value: Int) -> Boo
 }
 
 closed_list_is_word: fn(text: String, token: ClosedListToken, word: String) -> Bool {
-    token.kind == CLOSED_LIST_TOKEN_WORD && token.end - token.start == word.bytes().len() && policy_slice_bytes(text, token.start, token.end) == word
+    token.kind == CLOSED_LIST_TOKEN_WORD && token.end - token.start == word.bytes().len() && corpus_policy.policy_slice_bytes(text, token.start, token.end) == word
 }
 
 // The index just past the `// END GENERATED` line that closes the generated
@@ -375,7 +379,7 @@ closed_list_block_end: fn(text: String, bytes: [U8], from: Int) -> Int {
         }
         ^end: start
         loop end < bytes.len() && closed_list_at(bytes, end) != 10 { end += 1 }
-        if policy_slice_bytes(text, start, end) == CLOSED_LIST_BLOCK_END { return end }
+        if corpus_policy.policy_slice_bytes(text, start, end) == CLOSED_LIST_BLOCK_END { return end }
         start = end
     }
     bytes.len()
@@ -432,7 +436,7 @@ closed_list_enum_members: fn(text: String, bytes: [U8], from: Int, out: ^[String
                     0 -> return cursor
                     1 -> {
                         if payload_start >= 0 {
-                            payloads[variant.copy()] = policy_slice_bytes(text, payload_start, cursor)
+                            payloads[variant.copy()] = corpus_policy.policy_slice_bytes(text, payload_start, cursor)
                         }
                         payload_start = -1
                         state = if resume { CLOSED_LIST_AFTER_VARIANT } else { CLOSED_LIST_AFTER_ITEM }
@@ -451,7 +455,7 @@ closed_list_enum_members: fn(text: String, bytes: [U8], from: Int, out: ^[String
             }
             upper: closed_list_upper_byte(bytes[token.start])
             if state != CLOSED_LIST_AFTER_ITEM && upper && !closed_list_is_punct(bytes, closed_list_code_token(bytes, token.end), 58) {
-                variant = policy_slice_bytes(text, token.start, token.end).to_lower()
+                variant = corpus_policy.policy_slice_bytes(text, token.start, token.end).to_lower()
                 out.push(variant.copy())
                 state = CLOSED_LIST_AFTER_VARIANT
                 skip
@@ -492,7 +496,7 @@ closed_list_string_body: fn(text: String, bytes: [U8], from: Int, out: ^[String]
         if token.kind == CLOSED_LIST_TOKEN_END { return cursor }
         cursor = token.end
         if token.kind == CLOSED_LIST_TOKEN_STRING && closed_list_at(bytes, token.start) == 34 && token.end - token.start >= 2 {
-            out.push(policy_slice_bytes(text, token.start + 1, token.end - 1).to_lower())
+            out.push(corpus_policy.policy_slice_bytes(text, token.start + 1, token.end - 1).to_lower())
             skip
         }
         if token.kind != CLOSED_LIST_TOKEN_PUNCT { skip }
@@ -528,7 +532,7 @@ closed_list_declaration: fn(path: String, text: String, bytes: [U8], name: Close
         if !closed_list_is_punct(bytes, open, 123) { return -1 }
         ^payloads: [String:String]{}
         end: closed_list_enum_members(text, bytes, open.end, ^members, ^payloads)
-        closed_list_record(path, policy_slice_bytes(text, name.start, name.end), members, ^out)
+        closed_list_record(path, corpus_policy.policy_slice_bytes(text, name.start, name.end), members, ^out)
         return end
     }
     ^bracket: head
@@ -548,7 +552,7 @@ closed_list_declaration: fn(path: String, text: String, bytes: [U8], name: Close
     if !closed_list_is_punct(bytes, open, 123) { return -1 }
     end: closed_list_string_body(text, bytes, open.end, ^members)
     if !closed_list_is_punct(bytes, closed_list_code_token(bytes, end), 46) {
-        closed_list_record(path, policy_slice_bytes(text, name.start, name.end), members, ^out)
+        closed_list_record(path, corpus_policy.policy_slice_bytes(text, name.start, name.end), members, ^out)
     }
     end
 }
@@ -571,7 +575,7 @@ closed_list_findings_in: fn(path: String, text: String, out: ^[ClosedListFinding
         if token.kind == CLOSED_LIST_TOKEN_END { break }
         cursor = token.end
         if token.kind == CLOSED_LIST_TOKEN_COMMENT {
-            if depth == 0 && (token.start == 0 || closed_list_at(bytes, token.start - 1) == 10) && closed_list_registered_block(policy_slice_bytes(text, token.start, token.end)) {
+            if depth == 0 && (token.start == 0 || closed_list_at(bytes, token.start - 1) == 10) && closed_list_registered_block(corpus_policy.policy_slice_bytes(text, token.start, token.end)) {
                 cursor = closed_list_block_end(text, bytes, token.end)
             }
             skip
@@ -702,7 +706,7 @@ closed_list_dispatch_key: fn(text: String, bytes: [U8], token: ClosedListToken) 
             loop word_start > 0 && closed_list_word_byte(closed_list_at(bytes, word_start - 1)) {
                 word_start -= 1
             }
-            word: policy_slice_bytes(text, word_start, before)
+            word: corpus_policy.policy_slice_bytes(text, word_start, before)
             if word == "starts_with" || word == "ends_with" || word == "removeprefix" || word == "removesuffix" {
                 return true
             }
@@ -731,7 +735,7 @@ closed_list_function_members: fn(text: String, bytes: [U8], from: Int, keys_only
         cursor = token.end
         if token.kind == CLOSED_LIST_TOKEN_STRING {
             if opened && closed_list_at(bytes, token.start) == 34 && token.end - token.start >= 2 && (!keys_only || closed_list_dispatch_key(text, bytes, token)) {
-                literal: policy_slice_bytes(text, token.start + 1, token.end - 1)
+                literal: corpus_policy.policy_slice_bytes(text, token.start + 1, token.end - 1)
                 if closed_list_member_shaped(literal) { out.push(literal.to_lower()) }
             }
             skip
@@ -771,7 +775,7 @@ closed_list_dispatch_in: fn(path: String, text: String, keys_only: Bool, out: ^[
         if !closed_list_is_word(text, head, "fn") { skip }
         ^members: [String]{}
         cursor = closed_list_function_members(text, bytes, head.end, keys_only, ^members)
-        closed_list_record(path, policy_slice_bytes(text, token.start, token.end), members, ^out)
+        closed_list_record(path, corpus_policy.policy_slice_bytes(text, token.start, token.end), members, ^out)
     }
 }
 
@@ -1068,7 +1072,7 @@ closed_list_payload_type: fn(payload: String) -> String {
         if value == 44 && (closed_list_is_punct(bytes, after, 41) || closed_list_is_punct(bytes, after, 125)) {
             skip
         }
-        piece: if value == 123 { "(" } else if value == 125 { ")" } else { policy_slice_bytes(payload, token.start, token.end) }
+        piece: if value == 123 { "(" } else if value == 125 { ")" } else { corpus_policy.policy_slice_bytes(payload, token.start, token.end) }
         out.push(piece)
     }
     out.join("")
@@ -1292,7 +1296,7 @@ closed_list_duplicate_problems: fn(findings: [ClosedListFinding], copies: [Strin
 
 // One scan of the roots feeds every check.
 #Test("every closed list is generated, kept closed by the kernel ledger, a checked copy or subset, or in the shrinking baseline, and no two files duplicate one") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     findings: closed_list_findings()
     ^problems: [String]{}
     ^copies: closed_list_mirror_problems(findings, closed_list_rows(CLOSED_LIST_MIRRORS_PATH), ^problems)
@@ -1318,7 +1322,7 @@ closed_list_duplicate_problems: fn(findings: [ClosedListFinding], copies: [Strin
 }
 
 #Test("a subset view counts as derived only while its file holds the #run check") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     view: ClosedListFinding{path: "v.jet", name: "View", members: [String]{"net", "fs", "db"}}
     rows: [[String]]{[String]{"v.jet", "View", "VIEW_COUNT", "ROOTS"}}
     checked: [String:String]{"v.jet": "use {{ x.[ROOTS] }}\nVIEW_COUNT: #run {{ view_count(embed_file(\"v.jet\"), ROOTS) }}\n"}
@@ -1350,7 +1354,7 @@ closed_list_duplicate_problems: fn(findings: [ClosedListFinding], copies: [Strin
 }
 
 #Test("a duplicate row's reason holds only while the sources bear it out") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     // Field names, blank space, a trailing comma and the bracket kind are not a payload's type.
     assert_eq(closed_list_payload_type("{{ value: I64, }}"), "(I64)")
     assert_eq(closed_list_payload_type("(name: String, items: [Value])"), "(String,[Value])")
@@ -1377,7 +1381,7 @@ closed_list_duplicate_problems: fn(findings: [ClosedListFinding], copies: [Strin
 }
 
 #Test("editing a mirror copy without its home fails the mirror ledger") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     home: ClosedListFinding{path: "h.jet", name: "HOME", members: [String]{"abi", "cli", "ffi"}}
     twin: ClosedListFinding{path: "c.jet", name: "COPY", members: [String]{"abi", "cli", "ffi"}}
     edited: ClosedListFinding{path: "c.jet", name: "COPY", members: [String]{"abi", "cli", "ffi", "gpu"}}
@@ -1410,7 +1414,7 @@ CLOSED_LIST_BUILD_OPTIONS_PATH: "Compiler/JetFoundation/Source/Registry/BuildOpt
 closed_list_build_option_values: fn(text: String, name: String) -> [String]? {
     loop line in text.lines() {
         if !line.trim().starts_with("{{name: \"{name}\",") { skip }
-        rest: policy_slice_bytes(line, closed_list_after(line, "values: [String]{{"), line.bytes().len())
+        rest: corpus_policy.policy_slice_bytes(line, closed_list_after(line, "values: [String]{{"), line.bytes().len())
         ^values: [String]{}
         closed_list_string_members(rest.split("}}").to_list()[0], ^values)
         return Val(values)
@@ -1434,7 +1438,7 @@ closed_list_core_levels_problem: fn(levels_text: String, options_text: String) -
 }
 
 #Test("the core suite's levels are the optimize build option's values") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     levels_text: closed_list_files.read(CLOSED_LIST_CORE_LEVELS_PATH) !! panic("read {CLOSED_LIST_CORE_LEVELS_PATH}")
     options_text: closed_list_files.read(CLOSED_LIST_BUILD_OPTIONS_PATH) !! panic("read {CLOSED_LIST_BUILD_OPTIONS_PATH}")
     assert_eq(closed_list_core_levels_problem(levels_text, options_text), "")
@@ -1445,7 +1449,7 @@ closed_list_core_levels_problem: fn(levels_text: String, options_text: String) -
 }
 
 #Test("the closed list scanner reads enums, string lists and generated headers") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     ^found: [ClosedListFinding]{}
     closed_list_findings_in("a.jet", "Color: enum {{\n    Red, Green,\n    Blue(Int),\n    Custom{{ name: String }},\n\n    name: fn(self) -> String {{ \"x\" }}\n}}\nNAMES: #run {{ [String]{{\n    \"go\", \"Java\", // \"cobol\"\n    \"r\",\n}} }}\nSHORT: [String]{{\"a\", \"b\"}}\nInline: enum {{ A, B, C }}\nlocal: fn() {{ x: [String]{{\"p\", \"q\", \"r\"}} }}\n", ^found)
     assert_eq(found.len(), 3)
@@ -1477,7 +1481,7 @@ closed_list_core_levels_problem: fn(levels_text: String, options_text: String) -
 }
 
 #Test("a route or dispatch file's functions are closed lists of the Core names they hold") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     ^found: [ClosedListFinding]{}
     source: "route: fn(name: String, method: String) -> String? {{\n    if name == \"Signal\" && method == {{\n        \"get\" | \"set\" -> return Val(\"jet_std.JetSignal.{{method}}\")\n        else -> panic(\"no route for this member\")\n    }}\n    None\n}}\nkeyed: fn(symbol: SymbolID) -> Int {{ symbol.id }}\nwords: fn(detail: String) -> Bool {{ detail.contains(\"tls\") || detail.contains(\"alert\") || fail(\"E3414\", \"handshake\") }}\nbuild: fn(member: String) -> Bool {{ member == \"BuildPlan.graph\" || member.starts_with(\"Build.\") || member == \"Code.pasted\" }}\n"
     closed_list_dispatch_in("r.jet", source, true, ^found)
@@ -1527,7 +1531,7 @@ closed_list_marker_names: fn(text: String) -> [String:Int] {
     ^names: [String:Int]{}
     loop line in text.lines() {
         ident: closed_list_ident_prefix(line)
-        if ident == "" || !policy_slice_bytes(line, ident.bytes().len(), line.bytes().len()).starts_with(": struct") {
+        if ident == "" || !corpus_policy.policy_slice_bytes(line, ident.bytes().len(), line.bytes().len()).starts_with(": struct") {
             skip
         }
         names[ident] = 1
@@ -1588,7 +1592,7 @@ closed_list_literal_at: fn(text: String, start: Int) -> String? {
             end += 2
             skip
         }
-        if (Int{bytes[end]}) == 34 { return Val(policy_slice_bytes(text, start + 1, end)) }
+        if (Int{bytes[end]}) == 34 { return Val(corpus_policy.policy_slice_bytes(text, start + 1, end)) }
         end += 1
     }
 }
@@ -1599,7 +1603,7 @@ closed_list_spellings_in: fn(path: String, text: String, out: ^[ClosedListSpelli
         ident: closed_list_ident_prefix(line)
         if ident == "" || !closed_list_upper_byte(ident.bytes()[0]) { skip }
         width: ident.bytes().len()
-        if !policy_slice_bytes(line, width, line.bytes().len()).starts_with(": \"") { skip }
+        if !corpus_policy.policy_slice_bytes(line, width, line.bytes().len()).starts_with(": \"") { skip }
         literal: closed_list_literal_at(line, width + 2) ?? skip
         out.push(ClosedListSpelling{name: ident, text: literal, path: path.copy()})
     }
@@ -1645,7 +1649,7 @@ closed_list_syntax_dictionary_problems: fn(dictionary: String, spellings: [Close
 }
 
 #Test("each syntax dictionary token is the registry spelling it names") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     ^spellings: [ClosedListSpelling]{}
     entries: closed_list_files.list_dir(CLOSED_LIST_SYNTAX_REGISTRY_DIR) !! panic("list {CLOSED_LIST_SYNTAX_REGISTRY_DIR}")
     loop entry in entries {
@@ -1677,7 +1681,7 @@ closed_list_syntax_dictionary_problems: fn(dictionary: String, spellings: [Close
 }
 
 #Test("the marker syntax file copies no marker name") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     markers: closed_list_registered_markers()
     ^spellings: [ClosedListSpelling]{}
     closed_list_spellings_in(CLOSED_LIST_MARKER_SYNTAX_PATH, closed_list_files.read(CLOSED_LIST_MARKER_SYNTAX_PATH) !! panic("read {CLOSED_LIST_MARKER_SYNTAX_PATH}"), ^spellings)
@@ -1729,7 +1733,7 @@ closed_list_marker_case_problems: fn(markers: [String:Int], dictionary: String) 
 }
 
 #Test("every marker row is named in the marker NameCase") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     markers: closed_list_registered_markers()
     assert(markers.len() > 50, "{CLOSED_LIST_MARKER_REGISTRY_PATH} declares no marker structs")
     dictionary: closed_list_files.read(CLOSED_LIST_SYNTAX_DICTIONARY_PATH) !! panic("read {CLOSED_LIST_SYNTAX_DICTIONARY_PATH}")
@@ -1748,3 +1752,5 @@ closed_list_marker_case_problems: fn(markers: [String:Int], dictionary: String) 
     assert(wrong[0].contains("has the marker row `allow`"))
     assert(wrong[1].contains("declares the marker `wire`"))
 }
+
+common: module {}

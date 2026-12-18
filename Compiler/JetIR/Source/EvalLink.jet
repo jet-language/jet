@@ -6,10 +6,11 @@
 // (JetCLI Request.jet), read from the library as built, before the optimizer
 // inlines, as the stops receipt is (BuildLibrary.jet ir_stop_exports).
 use {
-    jet_foundation.[name_count]
-    jet_backend.[X64_ASM_UNKNOWN]
-    jet_sema.[SemaUnitMap, sema_unsafe_last_at]
+    names: jet_foundation.names
+    inline_asm: jet_backend.inline_asm
+    unsafe_obligations: jet_sema.unsafe_obligations
 }
+use build_library
 
 // The runtime files whose every function the eval runtime replaces: the
 // allocator and its large-block cache with a bump arena, retain and release
@@ -17,11 +18,11 @@ use {
 // A file's stub row is its name, lower-cased, without `.jet` or a `TLS`
 // suffix (ir_eval_stub_file_row). A function's file is the source it stands
 // in (ir_eval_function_files).
-IR_EVAL_STUB_FILES: [String]{"Alloc.jet", "Refcount.jet", "Journey.jet", "JourneyTLS.jet"}
+EVAL_STUB_FILES: [String]{"Alloc.jet", "Refcount.jet", "Journey.jet", "JourneyTLS.jet"}
 
 // The stub row of runtime file `file`, one of IR_EVAL_STUB_FILES: its
 // thread-local half shares the stub of the file it extends.
-ir_eval_stub_file_row: fn(file: String) -> String {
+eval_stub_file_row: fn(file: String) -> String {
     file.removesuffix(".jet").removesuffix("TLS").to_lower()
 }
 
@@ -29,10 +30,10 @@ ir_eval_stub_file_row: fn(file: String) -> String {
 // cell's lock, which it takes in the fork's copy, and the scheduler's task
 // context, cleanup shield and stop propagation, which return at once. The
 // stop polls (ir_stop_key) return at once too.
-IR_EVAL_STUB_NAMES: [String]{"shared_acquire_until", "shared_release", "scheduler_control_current", "jet_rt_cleanup_enter", "jet_rt_cleanup_leave", "jet_scheduler_native_propagate"}
+EVAL_STUB_NAMES: [String]{"shared_acquire_until", "shared_release", "scheduler_control_current", "jet_rt_cleanup_enter", "jet_rt_cleanup_leave", "jet_scheduler_native_propagate"}
 
 // The stub row of each of IR_EVAL_STUB_NAMES.
-IR_EVAL_STUB_NAME_ROWS: [String]{"shared", "shared", "scheduler", "scheduler", "scheduler", "scheduler"}
+EVAL_STUB_NAME_ROWS: [String]{"shared", "shared", "scheduler", "scheduler", "scheduler", "scheduler"}
 
 // The files of the stop report. A function of theirs whose name ends in
 // `_stop` or `_exit` starts a stop report, and so does the report's header
@@ -40,26 +41,26 @@ IR_EVAL_STUB_NAME_ROWS: [String]{"shared", "shared", "scheduler", "scheduler", "
 // `jet_rt_panic_*`, `jet_rt_unreachable`, the stop's publication
 // `rt_task_panic_publish` and the functions that end the process
 // (IR_STOP_FATAL): ir_eval_stop_root.
-IR_EVAL_STOP_FILES: [String]{"Trap.jet", "TrapMessages.jet", "TrapDefectMessages.jet"}
+EVAL_STOP_FILES: [String]{"Trap.jet", "TrapMessages.jet", "TrapDefectMessages.jet"}
 
 // The syscalls the fork's seccomp filter allows: mmap, mprotect, munmap,
 // rt_sigreturn, madvise, futex and exit_group.
-IR_EVAL_SYSCALLS: [Int]{9, 10, 11, 15, 28, 202, 231}
+EVAL_SYSCALLS: [Int]{9, 10, 11, 15, 28, 202, 231}
 
-IR_EVAL_FUTEX: 202
+EVAL_FUTEX: 202
 
 // The futex operations that wait (the operation's low 7 bits): FUTEX_WAIT,
 // FUTEX_LOCK_PI, FUTEX_WAIT_BITSET, FUTEX_WAIT_REQUEUE_PI, FUTEX_LOCK_PI2.
-IR_EVAL_FUTEX_WAITS: [Int]{0, 6, 9, 11, 13}
+EVAL_FUTEX_WAITS: [Int]{0, 6, 9, 11, 13}
 
 // FUTEX_PRIVATE_FLAG, which the filter requires of every futex call.
-IR_EVAL_FUTEX_PRIVATE: 128
+EVAL_FUTEX_PRIVATE: 128
 
 // A syscall site of a function: the syscall number and the second argument
 // (a futex call's operation), each a constant (>= 0), the function's
 // parameter i (-1 - i) or X64_ASM_UNKNOWN; the callee it comes through (-1:
 // the function's own `#FFI(asm)` template) and that callee's site.
-IREvalSyscall: struct {
+EvalSyscall: struct {
     number: Int,
     second: Int,
     callee: Int,
@@ -70,7 +71,7 @@ IREvalSyscall: struct {
 // of those that run in the fork (`live`), and the callees of those that
 // never do (`dead`): a call that follows, in its block, a call of a function
 // that starts a stop report, whose stub ends the fork.
-IREvalCalls: struct {
+EvalCalls: struct {
     live: [[Int]],
     dead: [[Int]],
 }
@@ -94,11 +95,11 @@ IREvalCalls: struct {
 // eval link's other two (no runtime state, no loaded code address) are not.
 // `units` holds the sources of each composed unit of `m` with the unit's
 // path (JetSema sema_unsafe_unit_map): the runtime is built as one unit.
-ir_eval_link_receipt: fn(m: IRModule, exports: [IRLibraryExport], units: [IREvalUnit]) -> [String] {
+receipt2: fn(m: shared3.Module, exports: [shared3.LibraryExport], units: [EvalUnit]) -> [String] {
     count: m.functions.len()
-    ^name_callees: [loop _ in 0..<name_count(m.names) { -1 }]
+    ^name_callees: [loop _ in 0..<names.name_count(m.names) { -1 }]
     loop row in exports {
-        if ir_interned_name(m, row.symbol) == .Val(at) { name_callees[at] = row.function }
+        if shared3.interned_name(m, row.symbol) == .Val(at) { name_callees[at] = row.function }
     }
     ^entries: [loop f in m.functions { f.host_symbol.id != U32{0} }]
     loop row in exports { entries[row.function] = true }
@@ -107,14 +108,14 @@ ir_eval_link_receipt: fn(m: IRModule, exports: [IRLibraryExport], units: [IREval
             if op == .FunctionAddress && f.a[at] >= 0 && f.a[at] < count { entries[f.a[at]] = true }
         }
     }
-    files: ir_eval_function_files(m, units)
-    roots: [loop (id, f) in m.functions { ir_eval_stop_root(ir_name(m, f.name), files[id]) }]
-    calls: ir_eval_calls(m, name_callees, roots)
-    stubs: ir_eval_stubs(m, name_callees, calls, roots, entries, files)
-    sites: ir_eval_syscalls(m, stubs, name_callees, calls)
+    files: eval_function_files(m, units)
+    roots: [loop (id, f) in m.functions { eval_stop_root(shared3.name2(m, f.name), files[id]) }]
+    calls: eval_calls(m, name_callees, roots)
+    stubs: eval_stubs(m, name_callees, calls, roots, entries, files)
+    sites: eval_syscalls(m, stubs, name_callees, calls)
     ^rows: [String]{}
     loop (id, f) in m.functions {
-        if stubs[id] != "" { rows.push("stub\t{ir_name(m, f.name)}\t{stubs[id]}") }
+        if stubs[id] != "" { rows.push("stub\t{shared3.name2(m, f.name)}\t{stubs[id]}") }
     }
     loop row in exports {
         id: row.function
@@ -124,9 +125,9 @@ ir_eval_link_receipt: fn(m: IRModule, exports: [IRLibraryExport], units: [IREval
         }
         ^refused: ""
         loop (index, site) in sites[id] {
-            why: ir_eval_syscall_refusal(site)
+            why: eval_syscall_refusal(site)
             if why == "" { skip }
-            refused = "{why}\t{ir_eval_syscall_path(m, sites, id, index)}"
+            refused = "{why}\t{eval_syscall_path(m, sites, id, index)}"
             break
         }
         rows.push(if refused == "" { "export\t{row.symbol}\tallowed" } else { "export\t{row.symbol}\trefused\t{refused}" })
@@ -136,31 +137,31 @@ ir_eval_link_receipt: fn(m: IRModule, exports: [IRLibraryExport], units: [IREval
 
 // Whether a function named `name`, whose file name is `file`, starts a stop
 // report (IR_EVAL_STOP_FILES).
-ir_eval_stop_root: fn(name: String, file: String) -> Bool {
-    if IR_EVAL_STOP_FILES.contains(file) && (name.ends_with("_stop") || name.ends_with("_exit") || name == "trap_header") {
+eval_stop_root: fn(name: String, file: String) -> Bool {
+    if EVAL_STOP_FILES.contains(file) && (name.ends_with("_stop") || name.ends_with("_exit") || name == "trap_header") {
         return true
     }
-    name.starts_with("jet_rt_panic_") || name == "rt_task_panic_publish" || IR_STOP_FATAL.contains(name)
+    name.starts_with("jet_rt_panic_") || name == "rt_task_panic_publish" || build_library.STOP_FATAL.contains(name)
 }
 
 // A composed unit (JetSema sema_unsafe_unit_map) and the path of the source
 // file it is.
-IREvalUnit: struct {
+EvalUnit: struct {
     path: String,
-    map: SemaUnitMap,
+    map: unsafe_obligations.UnitMap,
 }
 
 // The file name of each function of `m`: in a composed unit of `units`, the
 // name of the source whose unit lines hold the function's first line; else
 // its own file's.
-ir_eval_function_files: fn(m: IRModule, units: [IREvalUnit]) -> [String] {
-    ^files: [loop f in m.functions { ir_eval_file_name(ir_name(m, f.source_file)) }]
+eval_function_files: fn(m: shared3.Module, units: [EvalUnit]) -> [String] {
+    ^files: [loop f in m.functions { eval_file_name(shared3.name2(m, f.source_file)) }]
     loop unit in units {
         starts: [loop source in unit.map.sources { source.line }]
         loop (id, f) in m.functions {
-            if ir_name(m, f.source_file) != unit.path { skip }
-            at: sema_unsafe_last_at(starts, f.line) ?? -1
-            files[id] = if at < 0 { "" } else { ir_eval_file_name(unit.map.sources[at].path) }
+            if shared3.name2(m, f.source_file) != unit.path { skip }
+            at: unsafe_obligations.unsafe_last_at(starts, f.line) ?? -1
+            files[id] = if at < 0 { "" } else { eval_file_name(unit.map.sources[at].path) }
         }
     }
     files
@@ -168,7 +169,7 @@ ir_eval_function_files: fn(m: IRModule, units: [IREvalUnit]) -> [String] {
 
 // The function call `at` of `f` calls, else -1. `name_callees` is the
 // function a CallRuntime of each name row reaches (-1: a C symbol).
-ir_eval_callee: fn(m: IRModule, f: IRFunction, at: Int, name_callees: [Int]) -> Int {
+eval_callee: fn(m: shared3.Module, f: shared3.Function, at: Int, name_callees: [Int]) -> Int {
     ^callee: -1
     if f.op[at] == .Call { callee = f.a[at] }
     if f.op[at] == .CallRuntime { callee = name_callees[f.a[at]] }
@@ -177,8 +178,8 @@ ir_eval_callee: fn(m: IRModule, f: IRFunction, at: Int, name_callees: [Int]) -> 
 
 // The calls of each function of `m`, live and dead (IREvalCalls); `roots`
 // marks the functions that start a stop report.
-ir_eval_calls: fn(m: IRModule, name_callees: [Int], roots: [Bool]) -> IREvalCalls {
-    ^calls: IREvalCalls{live: [[Int]]{}, dead: [[Int]]{}}
+eval_calls: fn(m: shared3.Module, name_callees: [Int], roots: [Bool]) -> EvalCalls {
+    ^calls: EvalCalls{live: [[Int]]{}, dead: [[Int]]{}}
     loop f in m.functions {
         ^live: [Int]{}
         ^dead: [Int]{}
@@ -196,7 +197,7 @@ ir_eval_calls: fn(m: IRModule, name_callees: [Int], roots: [Bool]) -> IREvalCall
                 depth += 1
                 skip
             }
-            callee: ir_eval_callee(m, f, at, name_callees)
+            callee: eval_callee(m, f, at, name_callees)
             if callee < 0 { skip }
             if dead_depth >= 0 { dead.push(callee) } else {
                 live.push(at)
@@ -218,16 +219,16 @@ ir_eval_calls: fn(m: IRModule, name_callees: [Int], roots: [Bool]) -> IREvalCall
 // function whose address is taken (`entries`), whose callers are unknown.
 // So a helper the success path calls too (`trap_word`, `trap_debug_escaped`)
 // is no stub and is checked itself.
-ir_eval_stubs: fn(m: IRModule, name_callees: [Int], calls: IREvalCalls, roots: [Bool], entries: [Bool], files: [String]) -> [String] {
+eval_stubs: fn(m: shared3.Module, name_callees: [Int], calls: EvalCalls, roots: [Bool], entries: [Bool], files: [String]) -> [String] {
     count: m.functions.len()
     ^stubs: [String]{}
     ^reached: [Bool]{}
     ^work: [Int]{}
     loop (id, f) in m.functions {
         ^row: ""
-        if IR_EVAL_STUB_FILES.contains(files[id]) { row = ir_eval_stub_file_row(files[id]) }
-        if IR_EVAL_STUB_NAMES.index_of(ir_name(m, f.name)) == .Val(at) { row = IR_EVAL_STUB_NAME_ROWS[at].copy() }
-        if ir_stop_key(ir_name(m, f.key)) { row = "stop-poll" }
+        if EVAL_STUB_FILES.contains(files[id]) { row = eval_stub_file_row(files[id]) }
+        if EVAL_STUB_NAMES.index_of(shared3.name2(m, f.name)) == .Val(at) { row = EVAL_STUB_NAME_ROWS[at].copy() }
+        if shared3.stop_key(shared3.name2(m, f.key)) { row = "stop-poll" }
         stubs.push(row)
         reached.push(roots[id])
         if roots[id] { work.push(id) }
@@ -241,14 +242,14 @@ ir_eval_stubs: fn(m: IRModule, name_callees: [Int], calls: IREvalCalls, roots: [
     }
     ^callers: [loop _ in 0..<count { [Int]{} }]
     loop (id, live) in calls.live {
-        loop at in live { callers[ir_eval_callee(m, m.functions[id], at, name_callees)].push(id) }
+        loop at in live { callers[eval_callee(m, m.functions[id], at, name_callees)].push(id) }
     }
     ^head: 0
     loop head < work.len() {
         id: work[head]
         head += 1
         f: m.functions[id]
-        ^callees: [loop at in calls.live[id] { ir_eval_callee(m, f, at, name_callees) }]
+        ^callees: [loop at in calls.live[id] { eval_callee(m, f, at, name_callees) }]
         loop callee in calls.dead[id] { callees.push(callee) }
         loop callee in callees {
             if reached[callee] { skip }
@@ -280,44 +281,44 @@ ir_eval_stubs: fn(m: IRModule, name_callees: [Int], calls: IREvalCalls, roots: [
 }
 
 // The last part of source path `path`.
-ir_eval_file_name: fn(path: String) -> String { path.rpartition("/").tail }
+eval_file_name: fn(path: String) -> String { path.rpartition("/").tail }
 
 // Per function of `m`, the syscall sites it reaches past the stubs `stubs`
 // (ir_eval_stubs), one per number and second argument: its own template's,
 // then, for each live call (`calls`), the callee's with the callee's
 // parameters read as the arguments the call passes (ir_eval_word_values),
 // grown until no function gains one.
-ir_eval_syscalls: fn(m: IRModule, stubs: [String], name_callees: [Int], calls: IREvalCalls) -> [[IREvalSyscall]] {
-    ^sites: [[IREvalSyscall]]{}
+eval_syscalls: fn(m: shared3.Module, stubs: [String], name_callees: [Int], calls: EvalCalls) -> [[EvalSyscall]] {
+    ^sites: [[EvalSyscall]]{}
     loop f in m.functions {
-        ^own: [IREvalSyscall]{}
+        ^own: [EvalSyscall]{}
         if f.asm {
             ^pair: 0
             loop pair + 1 < f.asm_syscalls.len() {
-                own.push(IREvalSyscall{number: f.asm_syscalls[pair], second: f.asm_syscalls[pair + 1], callee: -1, site: -1})
+                own.push(EvalSyscall{number: f.asm_syscalls[pair], second: f.asm_syscalls[pair + 1], callee: -1, site: -1})
                 pair += 2
             }
         }
         sites.push(^^own)
     }
-    writes: [loop f in m.functions { ir_slot_writes(f) }]
+    writes: [loop f in m.functions { build_library.slot_writes(f) }]
     loop {
         ^grown: false
         loop (id, f) in m.functions {
             if stubs[id] != "" { skip }
             loop at in calls.live[id] {
-                callee: ir_eval_callee(m, f, at, name_callees)
+                callee: eval_callee(m, f, at, name_callees)
                 if stubs[callee] != "" { skip }
                 loop index in 0..<sites[callee].len() {
                     site: sites[callee][index]
-                    numbers: ir_eval_argument(f, writes[id], at, site.number)
-                    seconds: ir_eval_argument(f, writes[id], at, site.second)
+                    numbers: eval_argument(f, writes[id], at, site.number)
+                    seconds: eval_argument(f, writes[id], at, site.second)
                     loop number in numbers {
                         loop second in seconds {
                             if sites[id].any(fn(known) { known.number == number && known.second == second }) {
                                 skip
                             }
-                            sites[id].push(IREvalSyscall{number: number, second: second, callee: callee, site: index})
+                            sites[id].push(EvalSyscall{number: number, second: second, callee: callee, site: index})
                             grown = true
                         }
                     }
@@ -333,61 +334,61 @@ ir_eval_syscalls: fn(m: IRModule, stubs: [String], name_callees: [Int], calls: I
 // the caller `f` at its call `at`: a constant stays, a callee parameter is
 // the values of the argument the call passes there, and an unknown word
 // stays unknown. `writes` is f's ir_slot_writes.
-ir_eval_argument: fn(f: IRFunction, writes: [[Int]], at: Int, word: Int) -> [Int] {
-    if word >= 0 || word == X64_ASM_UNKNOWN { return [Int]{word} }
+eval_argument: fn(f: shared3.Function, writes: [[Int]], at: Int, word: Int) -> [Int] {
+    if word >= 0 || word == inline_asm.X64_ASM_UNKNOWN { return [Int]{word} }
     index: -1 - word
-    if index >= f.c[at] { return [Int]{X64_ASM_UNKNOWN} }
-    ir_eval_word_values(f, writes, f.args[f.b[at] + index])
+    if index >= f.c[at] { return [Int]{inline_asm.X64_ASM_UNKNOWN} }
+    eval_word_values(f, writes, f.args[f.b[at] + index])
 }
 
 // The values slot `slot` of `f` can hold, traced back through copies and
 // numeric conversions to each write of it: a constant (>= 0), the function's
 // parameter i (-1 - i), else X64_ASM_UNKNOWN. `writes` is f's ir_slot_writes.
-ir_eval_word_values: fn(f: IRFunction, writes: [[Int]], slot: Int) -> [Int] {
+eval_word_values: fn(f: shared3.Function, writes: [[Int]], slot: Int) -> [Int] {
     ^found: [Int]{}
     ^seen: [Int]{}
     ^work: [Int]{slot}
     loop {
         at: work.pop() ?? break
         if at < 0 || at >= writes.len() {
-            ir_eval_value_add(^found, X64_ASM_UNKNOWN)
+            eval_value_add(^found, inline_asm.X64_ASM_UNKNOWN)
             skip
         }
         if seen.contains(at) { skip }
         seen.push(at)
         if {
-            at < f.param_count -> ir_eval_value_add(^found, -1 - at)
-            writes[at].len() == 0 -> ir_eval_value_add(^found, X64_ASM_UNKNOWN)
+            at < f.param_count -> eval_value_add(^found, -1 - at)
+            writes[at].len() == 0 -> eval_value_add(^found, inline_asm.X64_ASM_UNKNOWN)
         }
         loop index in writes[at] {
             op: f.op[index]
             if {
                 op == .Copy || op == .Move || op == .Convert -> work.push(f.a[index])
-                op == .Const && f.a[index] >= 0 -> ir_eval_value_add(^found, f.a[index])
-                else -> ir_eval_value_add(^found, X64_ASM_UNKNOWN)
+                op == .Const && f.a[index] >= 0 -> eval_value_add(^found, f.a[index])
+                else -> eval_value_add(^found, inline_asm.X64_ASM_UNKNOWN)
             }
         }
     }
     found
 }
 
-ir_eval_value_add: fn(found: ^[Int], value: Int) {
+eval_value_add: fn(found: ^[Int], value: Int) {
     if !found.contains(value) { found.push(value) }
 }
 
 // Why syscall site `site` of an export fails the eval link's syscall check,
 // else "".
-ir_eval_syscall_refusal: fn(site: IREvalSyscall) -> String {
-    if site.number == X64_ASM_UNKNOWN { return "a syscall number no constant fixes" }
+eval_syscall_refusal: fn(site: EvalSyscall) -> String {
+    if site.number == inline_asm.X64_ASM_UNKNOWN { return "a syscall number no constant fixes" }
     if site.number < 0 { return "a syscall number the export's caller passes" }
-    if !IR_EVAL_SYSCALLS.contains(site.number) { return "syscall {site.number}" }
-    if site.number != IR_EVAL_FUTEX { return "" }
-    if site.second == X64_ASM_UNKNOWN { return "a futex operation no constant fixes" }
+    if !EVAL_SYSCALLS.contains(site.number) { return "syscall {site.number}" }
+    if site.number != EVAL_FUTEX { return "" }
+    if site.second == inline_asm.X64_ASM_UNKNOWN { return "a futex operation no constant fixes" }
     if site.second < 0 { return "a futex operation the export's caller passes" }
-    if IR_EVAL_FUTEX_WAITS.contains(site.second %% IR_EVAL_FUTEX_PRIVATE) {
+    if EVAL_FUTEX_WAITS.contains(site.second %% EVAL_FUTEX_PRIVATE) {
         return "futex wait (operation {site.second})"
     }
-    if (site.second /% IR_EVAL_FUTEX_PRIVATE) %% 2 == 0 {
+    if (site.second /% EVAL_FUTEX_PRIVATE) %% 2 == 0 {
         return "shared futex (operation {site.second})"
     }
     ""
@@ -395,15 +396,17 @@ ir_eval_syscall_refusal: fn(site: IREvalSyscall) -> String {
 
 // The functions from `id` to the template that makes its syscall site
 // `index`, ` > ` between their names.
-ir_eval_syscall_path: fn(m: IRModule, sites: [[IREvalSyscall]], id: Int, index: Int) -> String {
-    ^path: ir_name(m, m.functions[id].name)
+eval_syscall_path: fn(m: shared3.Module, sites: [[EvalSyscall]], id: Int, index: Int) -> String {
+    ^path: shared3.name2(m, m.functions[id].name)
     ^at: id
     ^site: index
     loop sites[at][site].callee >= 0 {
         next_site: sites[at][site].site
         at = sites[at][site].callee
         site = next_site
-        path = "{path} > {ir_name(m, m.functions[at].name)}"
+        path = "{path} > {shared3.name2(m, m.functions[at].name)}"
     }
     path
 }
+
+shared3: module {}

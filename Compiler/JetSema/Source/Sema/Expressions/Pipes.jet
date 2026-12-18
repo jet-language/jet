@@ -7,59 +7,26 @@
 // receives; one that checks without an error fits. One fit is the Safe edit
 // `jet fix` applies. With several, the error lists each and offers each as a
 // suggested edit, first slot first, and `jet fix` leaves the step for a person.
-use jet_foundation.[
-    ASTTables,
-    AST_EMPTY_CALL_ARG_FLAGS,
-    AST_NODE_GENERATED,
-    AccessConvention,
-    Binding,
-    Call,
-    CallArg,
-    Diagnostic,
-    DiagnosticFixApplicability,
-    ExprNode,
-    InternerDelta,
-    Marker,
-    NameTable,
-    PipeStep,
-    Span,
-    StmtNode,
-    SymbolID,
-    TextEdit,
-    Type,
-    TypeID,
-    ast_add_expr_call,
-    ast_add_expr_ident,
-    ast_add_expr_method_call,
-    ast_add_stmt_val,
-    ast_over_expr_bool,
-    ast_over_expr_call,
-    ast_over_expr_ident,
-    ast_over_expr_int,
-    ast_over_expr_kind,
-    ast_over_expr_span,
-    ast_over_name_text,
-    diagnostic_with_alternative_edit,
-    diagnostic_with_edit,
-    diagnostic_with_edit_grade,
-    interner,
-    name_empty,
-    type_none,
-    types_intern_syntax,
-    types_syntax,
-]
+use foundation: jet_foundation.common
+use {
+    diagnostic_mod: jet_foundation.diagnostic
+    expressions: jet_foundation.expressions
+    names: jet_foundation.names
+    overlay: jet_foundation.overlay
+    views: jet_foundation.views
+}
 
 // One place `<>` can go: the step as rewritten, the edit that writes it, the
 // step as the error shows it, and whether it is the method form.
-SemaPipePlacement: struct {
-    value: ExprNode,
-    edit: TextEdit,
+PipePlacement: struct {
+    value: foundation.ExprNode,
+    edit: foundation.TextEdit,
     shown: String,
     method: Bool,
 }
 
 // The first step that never reads `<>`.
-sema_expr_pipe_unread_step: fn(steps: [PipeStep]) -> Int? {
+expr_pipe_unread_step: fn(steps: [foundation.PipeStep]) -> Int? {
     loop index in 0..<steps.len() {
         if steps[index].reads == 0 { return Val(index) }
     }
@@ -68,78 +35,78 @@ sema_expr_pipe_unread_step: fn(steps: [PipeStep]) -> Int? {
 
 // E0438 for `step`, whose hidden name `scopes` binds to the value it
 // receives.
-sema_expr_pipe_step_without_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, step: PipeStep, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Diagnostic {
+expr_pipe_step_without_value: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, step: foundation.PipeStep, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> foundation.Diagnostic {
     what: "This pipe step doesn't use `<>`"
     why: "Each `|>` step receives the value of the line above as `<>`; a step that never reads it drops that value"
     // The method form is a placement only when no function placement fits.
-    placements: sema_expr_pipe_placements(^type_delta, tables, step, program, environment, ^check)
+    placements: expr_pipe_placements(^type_delta, tables, step, program, environment, ^check)
     ^fits: [Int]{}
     forms: [Bool]{false, true}
     loop method in forms {
         if fits.len() > 0 { break }
         loop (index, placement) in placements {
             if placement.method != method { skip }
-            if sema_expr_pipe_fits(^type_delta, tables, placement.value, program, environment, ^check) { fits.push(index) }
+            if expr_pipe_fits(^type_delta, tables, placement.value, program, environment, ^check) { fits.push(index) }
         }
     }
     if fits.len() == 0 {
-        return sema_error("E0438", step.span, what, why, "Write `<>` where the value goes, such as `|> f(<>)`, or end the pipe before this step")
+        return shared3.error2("E0438", step.span, what, why, "Write `<>` where the value goes, such as `|> f(<>)`, or end the pipe before this step")
     }
     if fits.len() == 1 {
         fit: placements[fits[0]]
-        return diagnostic_with_edit(sema_error("E0438", step.span, what, why, "Write `<>` where the value goes: `{fit.shown}`"), fit.edit)
+        return diagnostic_mod.with_edit(shared3.error2("E0438", step.span, what, why, "Write `<>` where the value goes: `{fit.shown}`"), fit.edit)
     }
     shown: ([loop fit_index in fits { "`{placements[fit_index].shown}`" }]).join(", ")
-    ^diagnostic: diagnostic_with_edit_grade(sema_error("E0438", step.span, what, why, "`<>` fits in more than one place: {shown}; write it where the value goes"), placements[fits[0]].edit, DiagnosticFixApplicability.Suggested, DiagnosticFixSafety.NeedsReview)
+    ^diagnostic: diagnostic_mod.with_edit_grade(shared3.error2("E0438", step.span, what, why, "`<>` fits in more than one place: {shown}; write it where the value goes"), placements[fits[0]].edit, foundation.FixApplicability.Suggested, DiagnosticFixSafety.NeedsReview)
     loop index in 1..<fits.len() {
-        diagnostic = diagnostic_with_alternative_edit(diagnostic, placements[fits[index]].edit)
+        diagnostic = diagnostic_mod.with_alternative_edit(diagnostic, placements[fits[index]].edit)
     }
     diagnostic
 }
 
 // Whether `value` checks without an error; the probe leaves nothing behind.
-sema_expr_pipe_fits: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
-    ^probe_diagnostics: [Diagnostic]{}
-    probed: sema_probe_expression(^type_delta, tables, value, type_none(), program, environment, ^check, ^probe_diagnostics)
-    probed != None && !sema_has_error_since(probe_diagnostics, 0)
+expr_pipe_fits: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: foundation.ExprNode, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> Bool {
+    ^probe_diagnostics: [foundation.Diagnostic]{}
+    probed: shared3.probe_expression(^type_delta, tables, value, foundation.type_none(), program, environment, ^check, ^probe_diagnostics)
+    probed != None && !shared3.has_error_since(probe_diagnostics, 0)
 }
 
 // The places `<>` can go in `step`, in the order the error lists them: a
 // function call's argument slots first to last, then the method form of a
 // name with no dot. A call that already checks takes no value: its step
 // drops it, and only a person can say where the value goes.
-sema_expr_pipe_placements: fn(type_delta: ^[InternerDelta], tables: ASTTables, step: PipeStep, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [SemaPipePlacement] {
-    ^placements: [SemaPipePlacement]{}
-    if ast_over_expr_kind(tables, check.tables_own, step.value) == .Ident {
-        ident_view: ast_over_expr_ident(tables, check.tables_own, step.value)
+expr_pipe_placements: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, step: foundation.PipeStep, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> [PipePlacement] {
+    ^placements: [PipePlacement]{}
+    if foundation.ast_over_expr_kind(tables, check.tables_own, step.value) == .Ident {
+        ident_view: foundation.ast_over_expr_ident(tables, check.tables_own, step.value)
         name: ident_view.name
         span: ident_view.span
         id: ident_view.id
         // copy: each placement owns its rewritten step.
-        call: Call{name: name.copy(), name_span: span, type_args: [Type]{}, args: [CallArg]{sema_expr_pipe_argument(step, ^check)}}
-        placements.push(SemaPipePlacement{value: ast_add_expr_call(^check.tables_own, call, id), edit: TextEdit{span: Span{start: span.end, end: span.end}, new_text: "(<>)"}, shown: "{sema_name_text(program, check.context, name)}(<>)", method: false})
-        if !sema_name_text(program, check.context, name).contains(".") {
-            receiver: sema_expr_pipe_value(step, ^check)
+        call: foundation.Call{name: name.copy(), name_span: span, type_args: [foundation.Type]{}, args: [foundation.CallArg]{expr_pipe_argument(step, ^check)}}
+        placements.push(PipePlacement{value: foundation.ast_add_expr_call(^check.tables_own, call, id), edit: foundation.TextEdit{span: foundation.Span{start: span.end, end: span.end}, new_text: "(<>)"}, shown: "{shared3.name_text2(program, check.context, name)}(<>)", method: false})
+        if !shared3.name_text2(program, check.context, name).contains(".") {
+            receiver: expr_pipe_value(step, ^check)
             // copy: each placement owns its rewritten step.
-            method: ast_add_expr_method_call(^check.tables_own, receiver, name.copy(), span, [Type]{}, [Type]{}, [CallArg]{}, id)
-            placements.push(SemaPipePlacement{value: method, edit: TextEdit{span: span, new_text: "<>.{sema_name_text(program, check.context, name)}()"}, shown: "<>.{sema_name_text(program, check.context, name)}()", method: true})
+            method: foundation.ast_add_expr_method_call(^check.tables_own, receiver, name.copy(), span, [foundation.Type]{}, [foundation.Type]{}, [foundation.CallArg]{}, id)
+            placements.push(PipePlacement{value: method, edit: foundation.TextEdit{span: span, new_text: "<>.{shared3.name_text2(program, check.context, name)}()"}, shown: "<>.{shared3.name_text2(program, check.context, name)}()", method: true})
         }
         return placements
     }
-    if ast_over_expr_kind(tables, check.tables_own, step.value) == .Call {
-        call_view: ast_over_expr_call(tables, check.tables_own, step.value)
+    if foundation.ast_over_expr_kind(tables, check.tables_own, step.value) == .Call {
+        call_view: foundation.ast_over_expr_call(tables, check.tables_own, step.value)
         call: call_view.call
         id: call_view.id
-        if sema_expr_pipe_fits(^type_delta, tables, step.value, program, environment, ^check) { return placements }
-        written: [loop arg in call.args { sema_expr_pipe_argument_text(program.registration_graph.interner.names, tables, check.tables_own, arg) }]
+        if expr_pipe_fits(^type_delta, tables, step.value, program, environment, ^check) { return placements }
+        written: [loop arg in call.args { expr_pipe_argument_text(program.registration_graph.interner.names, tables, check.tables_own, arg) }]
         // The step ends at the call's `)`.
         close: step.span.end - 1
         loop slot in 0..call.args.len() {
-            ^args: [CallArg]{}
+            ^args: [foundation.CallArg]{}
             ^shown: ""
             loop index in 0..<call.args.len() {
                 if index == slot {
-                    args.push(sema_expr_pipe_argument(step, ^check))
+                    args.push(expr_pipe_argument(step, ^check))
                     shown = if shown == "" { "<>" } else { "{shown}, <>" }
                 }
                 // copy: each placement owns its rewritten step.
@@ -147,20 +114,20 @@ sema_expr_pipe_placements: fn(type_delta: ^[InternerDelta], tables: ASTTables, s
                 shown = if shown == "" { written[index].copy() } else { "{shown}, {written[index]}" }
             }
             if slot == call.args.len() {
-                args.push(sema_expr_pipe_argument(step, ^check))
+                args.push(expr_pipe_argument(step, ^check))
                 shown = if shown == "" { "<>" } else { "{shown}, <>" }
             }
-            edit: sema_expr_pipe_slot_edit(call.args, slot, close)
+            edit: expr_pipe_slot_edit(call.args, slot, close)
             // copy: each placement owns its rewritten step.
-            rewritten: Call{name: call.name.copy(), name_span: call.name_span, type_args: call.type_args.copy(), args: args}
-            placements.push(SemaPipePlacement{value: ast_add_expr_call(^check.tables_own, rewritten, id), edit: edit, shown: "{sema_name_text(program, check.context, call.name)}({shown})", method: false})
+            rewritten: foundation.Call{name: call.name.copy(), name_span: call.name_span, type_args: call.type_args.copy(), args: args}
+            placements.push(PipePlacement{value: foundation.ast_add_expr_call(^check.tables_own, rewritten, id), edit: edit, shown: "{shared3.name_text2(program, check.context, call.name)}({shown})", method: false})
         }
-        if !sema_name_text(program, check.context, call.name).contains(".") {
-            receiver: sema_expr_pipe_value(step, ^check)
+        if !shared3.name_text2(program, check.context, call.name).contains(".") {
+            receiver: expr_pipe_value(step, ^check)
             // copy: each placement owns its rewritten step.
-            type_args_id: [loop each_type in call.type_args { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
-            method: ast_add_expr_method_call(^check.tables_own, receiver, call.name.copy(), call.name_span, [Type]{}, [loop each_type in type_args_id { types_syntax(program.registration_graph.interner, type_delta, each_type) }], call.args.copy(), id)
-            placements.push(SemaPipePlacement{value: method, edit: TextEdit{span: Span{start: call.name_span.start, end: call.name_span.start}, new_text: "<>."}, shown: "<>.{sema_name_text(program, check.context, call.name)}({written.join(", ")})", method: true})
+            type_args_id: [loop each_type in call.type_args { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
+            method: foundation.ast_add_expr_method_call(^check.tables_own, receiver, call.name.copy(), call.name_span, [foundation.Type]{}, [loop each_type in type_args_id { foundation.types_syntax(program.registration_graph.interner, type_delta, each_type) }], call.args.copy(), id)
+            placements.push(PipePlacement{value: method, edit: foundation.TextEdit{span: foundation.Span{start: call.name_span.start, end: call.name_span.start}, new_text: "<>."}, shown: "<>.{shared3.name_text2(program, check.context, call.name)}({written.join(", ")})", method: true})
         }
     }
     placements
@@ -168,36 +135,37 @@ sema_expr_pipe_placements: fn(type_delta: ^[InternerDelta], tables: ASTTables, s
 
 // The edit that writes `<>` as argument `slot` of a call whose `)` is at
 // `close`: before the argument now in that slot, or after the last one.
-sema_expr_pipe_slot_edit: fn(args: [CallArg], slot: Int, close: Int) -> TextEdit {
+expr_pipe_slot_edit: fn(args: [foundation.CallArg], slot: Int, close: Int) -> foundation.TextEdit {
     if slot < args.len() {
-        return TextEdit{span: Span{start: args[slot].span.start, end: args[slot].span.start}, new_text: "<>, "}
+        return foundation.TextEdit{span: foundation.Span{start: args[slot].span.start, end: args[slot].span.start}, new_text: "<>, "}
     }
-    if args.len() > 0 { return TextEdit{span: Span{start: close, end: close}, new_text: ", <>"} }
-    TextEdit{span: Span{start: close, end: close}, new_text: "<>"}
+    if args.len() > 0 { return foundation.TextEdit{span: foundation.Span{start: close, end: close}, new_text: ", <>"} }
+    foundation.TextEdit{span: foundation.Span{start: close, end: close}, new_text: "<>"}
 }
 
 // `<>` as the value `step` receives: its hidden name.
-sema_expr_pipe_value: fn(step: PipeStep, check: ^SemaBodyCheck) -> ExprNode {
+expr_pipe_value: fn(step: foundation.PipeStep, check: ^shared3.BodyCheck) -> foundation.ExprNode {
     // copy: the rewritten step owns its own name.
-    ast_add_expr_ident(^check.tables_own, step.name.copy(), step.span, AST_NODE_GENERATED)
+    foundation.ast_add_expr_ident(^check.tables_own, step.name.copy(), step.span, foundation.AST_NODE_GENERATED)
 }
 
-sema_expr_pipe_argument: fn(step: PipeStep, check: ^SemaBodyCheck) -> CallArg {
-    CallArg{convention: AccessConvention.Read, expr: sema_expr_pipe_value(step, ^check), span: step.span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+expr_pipe_argument: fn(step: foundation.PipeStep, check: ^shared3.BodyCheck) -> foundation.CallArg {
+    foundation.CallArg{convention: foundation.AccessConvention.Read, expr: expr_pipe_value(step, ^check), span: step.span, flags: expressions.AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
 }
 
 // A written argument as the error shows it: a name or a literal as written,
 // anything longer as `…`.
-sema_expr_pipe_argument_text: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, arg: CallArg) -> String {
+expr_pipe_argument_text: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, arg: foundation.CallArg) -> String {
     ^text: "…"
     // copy: the text outlives the argument it reads.
-    if ast_over_expr_kind(tables, own, arg.expr) == .Ident { text = ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, arg.expr).name) }
-    if ast_over_expr_kind(tables, own, arg.expr) == .Int { text = (if ast_over_expr_int(tables, own, arg.expr).raw != name_empty() { ast_over_name_text(ast_names, own, ast_over_expr_int(tables, own, arg.expr).raw) } else { "{ast_over_expr_int(tables, own, arg.expr).value}" }) }
-    if ast_over_expr_kind(tables, own, arg.expr) == .Bool { text = "{ast_over_expr_bool(tables, own, arg.expr).value}" }
-    if arg.label == .Val(label) { return "{ast_over_name_text(ast_names, own, label.name)}: {text}" }
+    if foundation.ast_over_expr_kind(tables, own, arg.expr) == .Ident { text = foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_ident(tables, own, arg.expr).name) }
+    if foundation.ast_over_expr_kind(tables, own, arg.expr) == .Int { text = (if foundation.ast_over_expr_int(tables, own, arg.expr).raw != names.name_empty() { foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_int(tables, own, arg.expr).raw) } else { "{foundation.ast_over_expr_int(tables, own, arg.expr).value}" }) }
+    if foundation.ast_over_expr_kind(tables, own, arg.expr) == .Bool { text = "{foundation.ast_over_expr_bool(tables, own, arg.expr).value}" }
+    if arg.label == .Val(label) { return "{foundation.ast_over_name_text(ast_names, own, label.name)}: {text}" }
     text
 }
 
+shared3: module {
 // A pipe `head |> s1 |> … |> sN` is the hand-named form `p0: head`,
 // `p1: s1`, …, `sN` run in a frame of its own, where each step reads the
 // value before it through its hidden name (`<>`). A head that is a name has
@@ -206,21 +174,21 @@ sema_expr_pipe_argument_text: fn(ast_names: NameTable, tables: ASTTables, own: A
 // checker, so the pipe and the named form check, own and lower the same way.
 // A step that never reads `<>` is E0438: the steps before it are checked, so
 // its fix can probe where the value it receives fits (Expressions/Pipes.jet).
-sema_expr_check_pipe: fn(type_delta: ^[InternerDelta], tables: ASTTables, head: ExprNode, steps: [PipeStep], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+expr_check_pipe: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, head: foundation.ExprNode, steps: [foundation.PipeStep], span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
     // Step k reads its hidden name, bound to the head (k = 0) or to step k - 1.
-    ^bindings: [StmtNode]{}
-    in_place: if ast_over_expr_kind(tables, check.tables_own, head) == .Ident { ast_over_expr_ident(tables, check.tables_own, head).name == steps[0].name } else { false }
-    ^pipe_symbol: SymbolID?{None}
+    ^bindings: [foundation.StmtNode]{}
+    in_place: if foundation.ast_over_expr_kind(tables, check.tables_own, head) == .Ident { foundation.ast_over_expr_ident(tables, check.tables_own, head).name == steps[0].name } else { false }
+    ^pipe_symbol: foundation.SymbolID?{None}
     if in_place {
-        if sema_scope_resolve(check.scopes, sema_name_text(program, check.context, steps[0].name)) == .Val(symbol) {
+        if scope_resolve(check.scopes, name_text2(program, check.context, steps[0].name)) == .Val(symbol) {
             pipe_symbol = Val(symbol.id.copy())
         }
     }
-    if !in_place { bindings.push(sema_expr_pipe_binding(program.registration_graph.interner.names, sema_name_text(program, check.context, steps[0].name), head, steps[0].span, ^check)) }
+    if !in_place { bindings.push(expr_pipe_binding(program.registration_graph.interner.names, name_text2(program, check.context, steps[0].name), head, steps[0].span, ^check)) }
     loop index in 1..<steps.len() {
-        bindings.push(sema_expr_pipe_binding(program.registration_graph.interner.names, sema_name_text(program, check.context, steps[index].name), steps[index - 1].value, steps[index].span, ^check))
+        bindings.push(expr_pipe_binding(program.registration_graph.interner.names, name_text2(program, check.context, steps[index].name), steps[index - 1].value, steps[index].span, ^check))
     }
-    unread: sema_expr_pipe_unread_step(steps)
+    unread: expr_pipe_unread_step(steps)
     // The bindings up to the one an unread step receives.
     if unread == .Val(index) {
         bound: if in_place { index } else { index + 1 }
@@ -229,61 +197,62 @@ sema_expr_check_pipe: fn(type_delta: ^[InternerDelta], tables: ASTTables, head: 
     last: steps[steps.len() - 1]
     return_type: check.scopes.return_type
     previous_pipe_symbol: check.scopes.pipe_in_place_symbol
-    mark: sema_scope_mark(^check.scopes)
-    sema_scope_enter(^check.scopes, ^check.state, "pipe@{span.start}")
+    mark: scope_mark2(^check.scopes)
+    scope_enter(^check.scopes, ^check.state, "pipe@{span.start}")
     ^checked_bindings_complete: true
     ^checked_bindings_stmts: [TStmt]{}
     if in_place && bindings.len() > 0 {
         check.scopes.pipe_in_place_symbol = pipe_symbol.copy()
-        first_checked: sema_check_statements(^type_delta, tables, [StmtNode]{bindings[0]}, return_type, program, environment, ^check, check.scopes.loop_depth)
+        first_checked: check_statements2(^type_delta, tables, [foundation.StmtNode]{bindings[0]}, return_type, program, environment, ^check, check.scopes.loop_depth)
         check.scopes.pipe_in_place_symbol = previous_pipe_symbol.copy()
         checked_bindings_complete = first_checked.complete
         loop stmt in first_checked.value { checked_bindings_stmts.push(stmt) }
         if checked_bindings_complete && bindings.len() > 1 {
-            ^rest: [StmtNode]{}
+            ^rest: [foundation.StmtNode]{}
             loop index in 1..<bindings.len() { rest.push(bindings[index]) }
-            rest_checked: sema_check_statements(^type_delta, tables, rest, return_type, program, environment, ^check, check.scopes.loop_depth)
+            rest_checked: check_statements2(^type_delta, tables, rest, return_type, program, environment, ^check, check.scopes.loop_depth)
             checked_bindings_complete = rest_checked.complete
             loop stmt in rest_checked.value { checked_bindings_stmts.push(stmt) }
         }
     } else {
         check.scopes.pipe_in_place_symbol = previous_pipe_symbol.copy()
-        checked_bindings: sema_check_statements(^type_delta, tables, bindings, return_type, program, environment, ^check, check.scopes.loop_depth)
+        checked_bindings: check_statements2(^type_delta, tables, bindings, return_type, program, environment, ^check, check.scopes.loop_depth)
         checked_bindings_complete = checked_bindings.complete
         checked_bindings_stmts = checked_bindings.value.copy()
     }
     if unread == .Val(index) {
         if checked_bindings_complete {
-            check.diagnostics.push(sema_expr_pipe_step_without_value(^type_delta, tables, steps[index], program, environment, ^check))
+            check.diagnostics.push(expr_pipe_step_without_value(^type_delta, tables, steps[index], program, environment, ^check))
         } else {
-            check.diagnostics.push(sema_error("E0438", steps[index].span, "This pipe step doesn't use `<>`", "Each `|>` step receives the value of the line above as `<>`; a step that never reads it drops that value", "Write `<>` where the value goes, such as `|> f(<>)`, or end the pipe before this step"))
+            check.diagnostics.push(error2("E0438", steps[index].span, "This pipe step doesn't use `<>`", "Each `|>` step receives the value of the line above as `<>`; a step that never reads it drops that value", "Write `<>` where the value goes, such as `|> f(<>)`, or end the pipe before this step"))
         }
         check.scopes.pipe_in_place_symbol = previous_pipe_symbol.copy()
-        sema_scope_leave(^check.scopes, ^check.state)
+        scope_leave(^check.scopes, ^check.state)
         return None
     }
     if !checked_bindings_complete {
         check.scopes.pipe_in_place_symbol = previous_pipe_symbol.copy()
-        sema_scope_leave(^check.scopes, ^check.state)
+        scope_leave(^check.scopes, ^check.state)
         return None
     }
     if in_place && steps.len() == 1 { check.scopes.pipe_in_place_symbol = pipe_symbol } else {
         check.scopes.pipe_in_place_symbol = previous_pipe_symbol.copy()
     }
-    checked_last: sema_check_expression(^type_delta, tables, last.value, expected, program, environment, ^check)
+    checked_last: check_expression(^type_delta, tables, last.value, expected, program, environment, ^check)
     check.scopes.pipe_in_place_symbol = previous_pipe_symbol.copy()
     value: checked_last ?? {
-        sema_scope_leave(^check.scopes, ^check.state)
+        scope_leave(^check.scopes, ^check.state)
         return None
     }
-    sema_linear_leave_scope(^check)
-    sema_scope_rollback(^check.scopes, mark)
+    leave_scope(^check)
+    scope_rollback(^check.scopes, mark)
     ^body: checked_bindings_stmts
-    body.push(TStmt.ExprStmt{value: value.copy(), span: ast_over_expr_span(tables, check.tables_own, last.value)})
-    Val(sema_tree_node(program.registration_graph.interner, type_delta, value.ty, TExprKind.InlineBlock{body: body}, span))
+    body.push(TStmt.ExprStmt{value: value.copy(), span: overlay.ast_over_expr_span(tables, check.tables_own, last.value)})
+    Val(tree_node(program.registration_graph.interner, type_delta, value.ty, TExprKind.InlineBlock{body: body}, span))
 }
 
-sema_expr_pipe_binding: fn(ast_names: NameTable, name: String, init: ExprNode, span: Span, check: ^SemaBodyCheck) -> StmtNode {
+expr_pipe_binding: fn(ast_names: names.NameTable, name: String, init: foundation.ExprNode, span: foundation.Span, check: ^BodyCheck) -> foundation.StmtNode {
     // copy: the binding owns its initializer; the pipe's AST keeps its own.
-    ast_add_stmt_val(^check.tables_own, Binding{mutable: false, markers: [Marker]{}, reactive_upgrade: false, meta: None, name: sema_check_intern_name(ast_names, ^check.context, name), name_span: span, sigil_span: None, pattern: None, ty: None, ty_span: None, init: init.copy(), is_comptime: false, ct: None, uninit: false, arena_view: false, string_view: false})
+    views.ast_add_stmt_val(^check.tables_own, foundation.Binding{mutable: false, markers: [foundation.Marker]{}, reactive_upgrade: false, meta: None, name: check_intern_name(ast_names, ^check.context, name), name_span: span, sigil_span: None, pattern: None, ty: None, ty_span: None, init: init.copy(), is_comptime: false, ct: None, uninit: false, arena_view: false, string_view: false})
+}
 }

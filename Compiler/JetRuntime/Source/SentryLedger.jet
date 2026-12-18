@@ -1,29 +1,34 @@
+use {
+    alloc
+    text
+}
+
 // Observational JSONL persistence never changes the fault. Linux syscalls borrow
 // owned NUL paths and stack-independent scratch. Failures are discarded just as
 // jet_sentry_check discards its ledger-record Result.
-sentry_ledger_stat: fn(path: I64, scratch: I64) -> I64 {
-    host_sys_newfstatat(I64{-100}, path, scratch, I64{256})
+ledger_stat: fn(path: I64, scratch: I64) -> I64 {
+    shared3.host_sys_newfstatat(I64{-100}, path, scratch, I64{256})
 }
 
-sentry_ledger_parent: fn(path: I64, scratch: I64) -> Bool {
-    length: rt_text_len(path)
-    data_value: rt_text_data(path)
+ledger_parent: fn(path: I64, scratch: I64) -> Bool {
+    length: shared3.rt_text_len(path)
+    data_value: shared3.rt_text_data(path)
     ^end: I64{-1}
     ^at: I64{0}
     loop at < length {
-        if (trap_byte(wrapping(data_value + at)) == I64{47}) { end = at }
+        if (shared3.byte4(wrapping(data_value + at)) == I64{47}) { end = at }
         at += I64{1}
     }
     if (end < I64{0}) { return true }
     parent_len: if (end == I64{0}) { I64{1} } else { end }
-    parent: jet_rt_alloc(parent_len + I64{1}, I64{1})
-    coll_copy(data_value, parent, parent_len)
-    trap_put(wrapping(parent + parent_len), I64{0})
-    status: sentry_ledger_stat(parent, scratch)
+    parent: alloc.jet_rt_alloc(parent_len + I64{1}, I64{1})
+    shared3.coll_copy(data_value, parent, parent_len)
+    shared3.put3(wrapping(parent + parent_len), I64{0})
+    status: ledger_stat(parent, scratch)
     ^valid: false
     if {
         (status == I64{0}) -> {
-            valid = ((sync_load(wrapping(scratch + I64{24}))) & I64{61440}) == I64{16384}
+            valid = ((shared3.sync_load(wrapping(scratch + I64{24}))) & I64{61440}) == I64{16384}
         }
         (status == I64{-2}) -> {
             valid = true
@@ -31,11 +36,11 @@ sentry_ledger_parent: fn(path: I64, scratch: I64) -> Bool {
             // create_dir_all's mkdir succeeds over existing parents; inspect
             // the final directory nofollow before granting its 0700 mode.
             loop at <= parent_len {
-                if (at == parent_len || trap_byte(wrapping(parent + at)) == I64{47}) {
-                    saved: trap_byte(wrapping(parent + at))
-                    trap_put(wrapping(parent + at), I64{0})
-                    created: host_sys_mkdir(parent, I64{511})
-                    trap_put(wrapping(parent + at), saved)
+                if (at == parent_len || shared3.byte4(wrapping(parent + at)) == I64{47}) {
+                    saved: shared3.byte4(wrapping(parent + at))
+                    shared3.put3(wrapping(parent + at), I64{0})
+                    created: shared3.host_sys_mkdir(parent, I64{511})
+                    shared3.put3(wrapping(parent + at), saved)
                     if (created != I64{0} && created != I64{-17}) {
                         valid = false
                         break
@@ -44,86 +49,87 @@ sentry_ledger_parent: fn(path: I64, scratch: I64) -> Bool {
                 at += I64{1}
             }
             if valid {
-                valid = sentry_ledger_stat(parent, scratch) == I64{0} && (sync_load(wrapping(scratch + I64{24})) & I64{61440}) == I64{16384}
+                valid = ledger_stat(parent, scratch) == I64{0} && (shared3.sync_load(wrapping(scratch + I64{24})) & I64{61440}) == I64{16384}
                 if valid {
-                    valid = host_sys_chmod(parent, I64{448}) == I64{0}
+                    valid = shared3.host_sys_chmod(parent, I64{448}) == I64{0}
                 }
             }
         }
     }
-    jet_rt_free(parent, parent_len + I64{1}, I64{1})
+    alloc.jet_rt_free(parent, parent_len + I64{1}, I64{1})
     valid
 }
 
-sentry_ledger_write: fn(path: I64, row: I64) {
-    length: rt_text_len(path)
-    data_value: rt_text_data(path)
+ledger_write: fn(path: I64, row: I64) {
+    length: shared3.rt_text_len(path)
+    data_value: shared3.rt_text_data(path)
     ^at: I64{0}
     loop at < length {
-        if (trap_byte(wrapping(data_value + at)) == I64{0}) {
+        if (shared3.byte4(wrapping(data_value + at)) == I64{0}) {
             return
         }
         at += I64{1}
     }
-    name: jet_rt_alloc(length + I64{1}, I64{1})
-    coll_copy(data_value, name, length)
-    trap_put(wrapping(name + length), I64{0})
-    scratch: jet_rt_alloc(I64{144}, I64{8})
-    sync_mutex_lock(sentry_root)
-    ^allowed: rt_text_len(row) <= I64{4194304} && sentry_ledger_parent(path, scratch)
+    name: alloc.jet_rt_alloc(length + I64{1}, I64{1})
+    shared3.coll_copy(data_value, name, length)
+    shared3.put3(wrapping(name + length), I64{0})
+    scratch: alloc.jet_rt_alloc(I64{144}, I64{8})
+    shared3.mutex_lock(shared3.root10)
+    ^allowed: shared3.rt_text_len(row) <= I64{4194304} && ledger_parent(path, scratch)
     if allowed {
-        status: sentry_ledger_stat(name, scratch)
+        status: ledger_stat(name, scratch)
         if {
             (status == I64{0}) -> {
-                allowed = ((sync_load(wrapping(scratch + I64{24}))) & I64{61440}) == I64{32768} && sync_load(wrapping(scratch + I64{48})) <= I64{4194304} - rt_text_len(row)
+                allowed = ((shared3.sync_load(wrapping(scratch + I64{24}))) & I64{61440}) == I64{32768} && shared3.sync_load(wrapping(scratch + I64{48})) <= I64{4194304} - shared3.rt_text_len(row)
             }
             (status != I64{-2}) -> allowed = false
         }
     }
     if allowed {
-        fd: host_sys_open(name, I64{525377}, I64{384})
+        fd: shared3.host_sys_open(name, I64{525377}, I64{384})
         if (fd >= I64{0}) {
             ^used: I64{0}
-            count: rt_text_len(row)
+            count: shared3.rt_text_len(row)
             loop used < count {
-                written: host_sys_write(fd, rt_text_data(row) + used, count - used)
+                written: shared3.host_sys_write(fd, shared3.rt_text_data(row) + used, count - used)
                 if (written == I64{-4}) { skip }
                 if (written <= I64{0}) { break }
                 used += written
             }
-            ^_: host_sys_close(fd)
+            ^_: shared3.host_sys_close(fd)
         }
     }
-    sync_mutex_unlock(sentry_root)
-    jet_rt_free(scratch, I64{144}, I64{8})
-    jet_rt_free(name, length + I64{1}, I64{1})
+    shared3.mutex_unlock(shared3.root10)
+    alloc.jet_rt_free(scratch, I64{144}, I64{8})
+    alloc.jet_rt_free(name, length + I64{1}, I64{1})
 }
 
+shared3: module {
 sentry_ledger: fn(fault: I64, gate: I64, detail: I64) {
     name: services_msg_ledger_key()
     ^path: rt_env_get(name)
-    jet_rt_string_drop(name)
+    text.jet_rt_string_drop(name)
     if (path == I64{0} || rt_text_len(path) == I64{0}) {
-        jet_rt_string_drop(path)
+        text.jet_rt_string_drop(path)
         path = services_msg_ledger_default()
     }
-    code: sentry_code(fault)
+    code: code2(fault)
     row: services_msg_ledger_head()
     rt_text_push_scalar(row, I64{48} + code)
-    sentry_append_owned(row, services_msg_ledger_source())
-    base: thread_base()
+    append_owned(row, services_msg_ledger_source())
+    base: base2()
     file: rt_text_copy(sync_load(wrapping(base + I64{136})), sync_load(wrapping(base + I64{144})))
-    sentry_quote(row, file, true)
-    jet_rt_string_drop(file)
-    sentry_append_owned(row, services_msg_ledger_start())
-    sentry_append_number(row, sync_load(wrapping(base + I64{152})))
-    sentry_append_owned(row, services_msg_ledger_end())
-    sentry_append_number(row, sync_load(wrapping(base + I64{152})))
-    sentry_append_owned(row, services_msg_ledger_scope())
-    sentry_quote(row, gate, true)
-    sentry_append_owned(row, services_msg_ledger_provenance())
-    sentry_quote(row, detail, true)
-    sentry_append_owned(row, services_msg_ledger_repairs())
+    quote2(row, file, true)
+    text.jet_rt_string_drop(file)
+    append_owned(row, services_msg_ledger_start())
+    append_number(row, sync_load(wrapping(base + I64{152})))
+    append_owned(row, services_msg_ledger_end())
+    append_number(row, sync_load(wrapping(base + I64{152})))
+    append_owned(row, services_msg_ledger_scope())
+    quote2(row, gate, true)
+    append_owned(row, services_msg_ledger_provenance())
+    quote2(row, detail, true)
+    append_owned(row, services_msg_ledger_repairs())
     repairs: if {
         (code == I64{2}) -> services_msg_ledger_repairs2()
         (code == I64{3}) -> services_msg_ledger_repairs3()
@@ -133,8 +139,9 @@ sentry_ledger: fn(fault: I64, gate: I64, detail: I64) {
         (code == I64{7}) -> services_msg_ledger_repairs7()
         else -> services_msg_ledger_repairs1()
     }
-    sentry_append_owned(row, repairs)
-    sentry_ledger_write(path, row)
-    jet_rt_string_drop(path)
-    jet_rt_string_drop(row)
+    append_owned(row, repairs)
+    ledger_write(path, row)
+    text.jet_rt_string_drop(path)
+    text.jet_rt_string_drop(row)
+}
 }

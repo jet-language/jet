@@ -1,63 +1,43 @@
 use {
-    jet_foundation.[
-        BodyOrFallback,
-        NodeKind,
-        Span,
-        TYPE_ID_BOOL,
-        TYPE_ID_UNIT,
-        TypeView,
-        checked_user_local,
-        compiler_threads_single
-    ]
-    jet_ir.[
-        IROp,
-        IR_STOP_POLL_KEY,
-        ir_builder_new,
-        ir_emit,
-        ir_expr,
-        ir_function_new,
-        ir_module_new,
-        ir_name,
-        ir_name_at,
-        ir_node,
-        ir_program_standalone,
-        ir_result_box,
-        ir_return,
-        ir_type_make,
-        ir_type_row,
-        ir_verify_own_module
-    ]
+    body: jet_foundation.body
+    shared3: jet_ir.shared3
+}
+use {
+    build_expr: jet_ir.build_expr
+    checked_mod: jet_foundation.checked_mod
+    foundation: jet_foundation.common
+    threads: jet_foundation.threads
 }
 
 #Test("a handled Result owns the error box across the journey reset poll") {
-    ^m: ir_module_new()
+    ^m: shared3.module_new()
     m.stop_points = true
     m.user_values = true
-    p: ir_program_standalone()
-    ^b: ir_builder_new(ir_function_new(^m, "handle", "test:handle", "", "handle.jet", 1))
-    b.ret = TYPE_ID_BOOL
-    b.f.result = ir_type_row(^m, TYPE_ID_BOOL) ?? panic("missing Bool row")
-    span: Span{start: 0, end: 0}
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "handle", "test:handle", "", "handle.jet", 1))
+    b.ret = foundation.TYPE_ID_BOOL
+    b.f.result = shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? panic("missing Bool row")
+    span: foundation.Span{start: 0, end: 0}
     // A Unit success and a scalar error leave the box as the only owner.
-    carrier: ir_type_make(^m, p, TypeView.Result{ok: TYPE_ID_UNIT, err: TYPE_ID_BOOL})
-    failed: ir_node(^m, p, ^b, TYPE_ID_BOOL, NodeKind.BoolLit{value: true}, span)
-    failure: ir_node(^m, p, ^b, carrier, NodeKind.Err{value: failed}, span)
-    local: checked_user_local("err", span, TYPE_ID_BOOL)
-    read: ir_node(^m, p, ^b, TYPE_ID_BOOL, NodeKind.Local{local: local.copy()}, span)
-    fallback: BodyOrFallback.Return{value: Val(read)}
-    handled: ir_node(^m, p, ^b, TYPE_ID_UNIT, NodeKind.OrFallback{value: failure, fallback: fallback, ambient_err: Val(local)}, span)
-    _: ir_expr(^m, p, ^b, handled)
+    carrier: shared3.type_make2(^m, p, foundation.TypeView.Result{ok: foundation.TYPE_ID_UNIT, err: foundation.TYPE_ID_BOOL})
+    failed: shared3.node2(^m, p, ^b, foundation.TYPE_ID_BOOL, foundation.NodeKind.BoolLit{value: true}, span)
+    failure: shared3.node2(^m, p, ^b, carrier, foundation.NodeKind.Err{value: failed}, span)
+    local: checked_mod.user_local("err", span, foundation.TYPE_ID_BOOL)
+    read: shared3.node2(^m, p, ^b, foundation.TYPE_ID_BOOL, foundation.NodeKind.Local{local: local.copy()}, span)
+    fallback: body.OrFallback2.Return{value: Val(read)}
+    handled: shared3.node2(^m, p, ^b, foundation.TYPE_ID_UNIT, foundation.NodeKind.OrFallback{value: failure, fallback: fallback, ambient_err: Val(local)}, span)
+    _: shared3.expr2(^m, p, ^b, handled)
     assert_eq(b.error, "")
-    success: ir_node(^m, p, ^b, TYPE_ID_BOOL, NodeKind.BoolLit{value: false}, span)
-    ir_return(^m, p, ^b, Val(success), span)
+    success: shared3.node2(^m, p, ^b, foundation.TYPE_ID_BOOL, foundation.NodeKind.BoolLit{value: false}, span)
+    build_expr.return2(^m, p, ^b, Val(success), span)
     assert_eq(b.error, "")
 
     // No quiet-route receipts: the verifier must see the stop exit as well
     // as the ordinary return that reads the error.
     ^polled: false
     loop at in 0..<b.f.op.len() {
-        if b.f.op[at] != .CallRuntime || ir_name_at(m, b.f.a[at]) != "jet_journey_reset" { skip }
-        assert(b.f.op[at + 1] == .Call && ir_name(m, m.functions[b.f.a[at + 1]].key) == IR_STOP_POLL_KEY)
+        if b.f.op[at] != .CallRuntime || shared3.name_at(m, b.f.a[at]) != "jet_journey_reset" { skip }
+        assert(b.f.op[at + 1] == .Call && shared3.name2(m, m.functions[b.f.a[at + 1]].key) == shared3.STOP_POLL_KEY)
         assert(b.f.op[at + 2] == .If)
         ^drops: 0
         loop edge in at + 3..<b.f.c[at + 2] {
@@ -68,29 +48,29 @@ use {
     }
     assert(polled)
     m.functions.push(b.f.move())
-    findings: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+    findings: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
     assert_eq(findings.len(), 0)
 }
 
 #Test("a Result payload remains owned until the outer allocation succeeds") {
-    ^m: ir_module_new()
+    ^m: shared3.module_new()
     m.stop_points = true
     m.user_values = true
-    p: ir_program_standalone()
-    ^b: ir_builder_new(ir_function_new(^m, "wrap", "test:wrap", "", "wrap.jet", 1))
-    inner: ir_type_make(^m, p, TypeView.Result{ok: TYPE_ID_UNIT, err: TYPE_ID_BOOL})
-    outer: ir_type_make(^m, p, TypeView.Result{ok: inner, err: TYPE_ID_BOOL})
-    payload: ir_result_box(^m, p, ^b, inner, true, -1)
-    result: ir_result_box(^m, p, ^b, outer, true, payload)
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "wrap", "test:wrap", "", "wrap.jet", 1))
+    inner: shared3.type_make2(^m, p, foundation.TypeView.Result{ok: foundation.TYPE_ID_UNIT, err: foundation.TYPE_ID_BOOL})
+    outer: shared3.type_make2(^m, p, foundation.TypeView.Result{ok: inner, err: foundation.TYPE_ID_BOOL})
+    payload: shared3.result_box2(^m, p, ^b, inner, true, -1)
+    result: shared3.result_box2(^m, p, ^b, outer, true, payload)
     assert_eq(b.error, "")
     b.f.result = b.f.slot_type[result]
-    _: ir_emit(^b.f, IROp.Return, -1, result, -1, -1, 1)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, result, -1, -1, 1)
     ^cleanup: 0
     loop at in 0..<b.f.op.len() {
         if b.f.op[at] == .Drop && b.f.a[at] == payload { cleanup += 1 }
     }
     assert_eq(cleanup, 1)
     m.functions.push(b.f.move())
-    findings: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+    findings: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
     assert_eq(findings.len(), 0)
 }

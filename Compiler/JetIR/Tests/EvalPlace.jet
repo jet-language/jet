@@ -4,25 +4,26 @@
 // reference, call a function value or run an `#FFI(asm)` template, in its
 // own code or in a function it calls.
 use {
-    jet_foundation.[TYPE_ID_STRING]
-    jet_ir.[IRClass, IRFunction, IRModule, IROp, IRSlotKind, IRType, IRTypeKind, IR_STOP_TRAP_KEY, ir_args, ir_emit, ir_eval_place_refusal, ir_function_new, ir_intern_name, ir_intern_type, ir_module_new, ir_name_of, ir_slot]
+    foundation: jet_foundation.common
+    shared3: jet_ir.shared3
 }
+use eval_place: jet_ir.eval_place
 
-place_test_fn: fn(m: ^IRModule, name: String, params: Int, temps: Int) -> IRFunction {
-    ^f: ir_function_new(^m, name, name, name, "probe.jet", 1)
-    loop _ in 0..<params { ^_: ir_slot(^f, 0, IRSlotKind.Param, -1, 1) }
-    loop _ in 0..<temps { ^_: ir_slot(^f, 0, IRSlotKind.Temp, -1, 1) }
+place_test_fn: fn(m: ^shared3.Module, name: String, params: Int, temps: Int) -> shared3.Function {
+    ^f: shared3.function_new(^m, name, name, name, "probe.jet", 1)
+    loop _ in 0..<params { ^_: shared3.slot2(^f, 0, shared3.SlotKind.Param, -1, 1) }
+    loop _ in 0..<temps { ^_: shared3.slot2(^f, 0, shared3.SlotKind.Temp, -1, 1) }
     f
 }
 
-place_test_call: fn(f: ^IRFunction, callee: Int, args: [Int]) {
-    start: ir_args(^f, args)
-    ^_: ir_emit(^f, IROp.Call, -1, callee, start, args.len(), 1)
+place_test_call: fn(f: ^shared3.Function, callee: Int, args: [Int]) {
+    start: shared3.args2(^f, args)
+    ^_: shared3.emit2(^f, shared3.Op2.Call, -1, callee, start, args.len(), 1)
 }
 
 // A condition (row 0) of one parameter that compares it, then does what
 // `body` adds; row 1 is what it calls. `m` holds their names.
-place_test_module: fn(m: ^^IRModule, body: ^^IRFunction, callee: ^^IRFunction) -> IRModule {
+place_test_module: fn(m: ^^shared3.Module, body: ^^shared3.Function, callee: ^^shared3.Function) -> shared3.Module {
     ^out: m.move()
     out.functions.push(^^body)
     out.functions.push(^^callee)
@@ -30,119 +31,119 @@ place_test_module: fn(m: ^^IRModule, body: ^^IRFunction, callee: ^^IRFunction) -
 }
 
 #Test("a condition that reads and writes its own stack runs in the program") {
-    ^names: ir_module_new()
+    ^names: shared3.module_new()
     ^f: place_test_fn(^names, "condition", 1, 3)
-    ^_: ir_emit(^f, IROp.StackAddress, 1, -1, -1, -1, 1)
-    ^_: ir_emit(^f, IROp.Offset, 2, 1, 8, -1, 1)
-    ^_: ir_emit(^f, IROp.Store, -1, 2, 0, 0, 1)
-    ^_: ir_emit(^f, IROp.Load, 3, 2, 0, -1, 1)
-    ^_: ir_emit(^f, IROp.Return, -1, 3, -1, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.StackAddress, 1, -1, -1, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Offset, 2, 1, 8, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Store, -1, 2, 0, 0, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Load, 3, 2, 0, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, 3, -1, -1, 1)
     callee: place_test_fn(^names, "unused", 0, 0)
     m: place_test_module(^^names, ^^f, ^^callee)
-    assert_eq(ir_eval_place_refusal(m, 0), "")
+    assert_eq(eval_place.refusal2(m, 0), "")
 }
 
 #Test("a write through a parameter's address keeps the condition out of the program") {
-    ^names: ir_module_new()
+    ^names: shared3.module_new()
     ^f: place_test_fn(^names, "condition", 1, 1)
-    ^_: ir_emit(^f, IROp.Const, 1, 7, -1, -1, 1)
-    ^_: ir_emit(^f, IROp.Store, -1, 0, 0, 1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, 1, 7, -1, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Store, -1, 0, 0, 1, 1)
     callee: place_test_fn(^names, "unused", 0, 0)
     m: place_test_module(^^names, ^^f, ^^callee)
-    assert_eq(ir_eval_place_refusal(m, 0), "it writes memory it did not take on its own stack or allocate")
+    assert_eq(eval_place.refusal2(m, 0), "it writes memory it did not take on its own stack or allocate")
 }
 
 #Test("a slot that once holds another address is not the condition's own") {
-    ^names: ir_module_new()
+    ^names: shared3.module_new()
     ^f: place_test_fn(^names, "condition", 1, 1)
-    ^_: ir_emit(^f, IROp.StackAddress, 1, -1, -1, -1, 1)
-    ^_: ir_emit(^f, IROp.Copy, 1, 0, -1, -1, 1)
-    ^_: ir_emit(^f, IROp.Store, -1, 1, 0, 0, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.StackAddress, 1, -1, -1, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Copy, 1, 0, -1, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Store, -1, 1, 0, 0, 1)
     callee: place_test_fn(^names, "unused", 0, 0)
     m: place_test_module(^^names, ^^f, ^^callee)
-    assert_eq(ir_eval_place_refusal(m, 0), "it writes memory it did not take on its own stack or allocate")
+    assert_eq(eval_place.refusal2(m, 0), "it writes memory it did not take on its own stack or allocate")
 }
 
 #Test("a function the condition calls is checked as the condition is, and named") {
-    ^names: ir_module_new()
+    ^names: shared3.module_new()
     ^f: place_test_fn(^names, "condition", 1, 0)
     place_test_call(^f, 1, [Int]{0})
     ^callee: place_test_fn(^names, "helper", 1, 0)
-    ^_: ir_emit(^callee, IROp.CallIndirect, -1, 0, -1, 0, 1)
+    ^_: shared3.emit2(^callee, shared3.Op2.CallIndirect, -1, 0, -1, 0, 1)
     m: place_test_module(^^names, ^^f, ^^callee)
-    assert_eq(ir_eval_place_refusal(m, 0), "it calls a function value (in `helper`)")
+    assert_eq(eval_place.refusal2(m, 0), "it calls a function value (in `helper`)")
 }
 
 #Test("a stop poll the condition calls runs in the program; an `#FFI(asm)` function doesn't") {
-    ^names: ir_module_new()
+    ^names: shared3.module_new()
     ^f: place_test_fn(^names, "condition", 0, 0)
     place_test_call(^f, 1, [Int]{})
-    ^poll: ir_function_new(^names, "jet_ir_stop_trap", IR_STOP_TRAP_KEY, "jet_ir_stop_trap", "", 0)
+    ^poll: shared3.function_new(^names, "jet_ir_stop_trap", shared3.STOP_TRAP_KEY, "jet_ir_stop_trap", "", 0)
     poll.asm = true
     poll.asm_result = 0
     ^m: place_test_module(^^names, ^^f, ^^poll)
-    assert_eq(ir_eval_place_refusal(m, 0), "")
+    assert_eq(eval_place.refusal2(m, 0), "")
     ^leaf: place_test_fn(^m, "raw_store", 0, 0)
     leaf.asm = true
     leaf.asm_code = [U8]{0x90}
     leaf.asm_result = 0
     m.functions[1] = leaf
-    assert_eq(ir_eval_place_refusal(m, 0), "it runs the `#FFI(asm)` function `raw_store`")
+    assert_eq(eval_place.refusal2(m, 0), "it runs the `#FFI(asm)` function `raw_store`")
 }
 
 #Test("an inline retain keeps the condition out of the program; another runtime call doesn't") {
-    ^names: ir_module_new()
+    ^names: shared3.module_new()
     f: place_test_fn(^names, "condition", 1, 0)
     callee: place_test_fn(^names, "unused", 0, 0)
     ^m: place_test_module(^^names, ^^f, ^^callee)
-    slow: ir_intern_name(^m, "jet_int_mod")
-    retain: ir_intern_name(^m, "jet_rt_block_retain")
-    start: ir_args(^m.functions[0], [Int]{0})
-    ^_: ir_emit(^m.functions[0], IROp.CallRuntime, -1, slow, start, 1, 1)
-    assert_eq(ir_eval_place_refusal(m, 0), "")
-    again: ir_args(^m.functions[0], [Int]{0})
-    ^_: ir_emit(^m.functions[0], IROp.CallRuntime, -1, retain, again, 1, 1)
-    assert_eq(ir_eval_place_refusal(m, 0), "it takes a reference")
+    slow: shared3.intern_name(^m, "jet_int_mod")
+    retain: shared3.intern_name(^m, "jet_rt_block_retain")
+    start: shared3.args2(^m.functions[0], [Int]{0})
+    ^_: shared3.emit2(^m.functions[0], shared3.Op2.CallRuntime, -1, slow, start, 1, 1)
+    assert_eq(eval_place.refusal2(m, 0), "")
+    again: shared3.args2(^m.functions[0], [Int]{0})
+    ^_: shared3.emit2(^m.functions[0], shared3.Op2.CallRuntime, -1, retain, again, 1, 1)
+    assert_eq(eval_place.refusal2(m, 0), "it takes a reference")
 }
 
 #Test("a condition writes a block it allocated and releases it in the program") {
-    ^names: ir_module_new()
+    ^names: shared3.module_new()
     f: place_test_fn(^names, "condition", 1, 3)
     callee: place_test_fn(^names, "unused", 0, 0)
     ^m: place_test_module(^^names, ^^f, ^^callee)
-    alloc: ir_intern_name(^m, "jet_rt_alloc_value")
-    release: ir_intern_name(^m, "jet_rt_block_release")
-    sizes: ir_args(^m.functions[0], [Int]{0, 0})
-    ^_: ir_emit(^m.functions[0], IROp.CallRuntime, 1, alloc, sizes, 2, 1)
-    ^_: ir_emit(^m.functions[0], IROp.Offset, 2, 1, 8, -1, 1)
-    ^_: ir_emit(^m.functions[0], IROp.Store, -1, 2, 0, 0, 1)
-    block: ir_args(^m.functions[0], [Int]{1})
-    ^_: ir_emit(^m.functions[0], IROp.CallRuntime, 3, release, block, 1, 1)
-    assert_eq(ir_eval_place_refusal(m, 0), "")
+    alloc: shared3.intern_name(^m, "jet_rt_alloc_value")
+    release: shared3.intern_name(^m, "jet_rt_block_release")
+    sizes: shared3.args2(^m.functions[0], [Int]{0, 0})
+    ^_: shared3.emit2(^m.functions[0], shared3.Op2.CallRuntime, 1, alloc, sizes, 2, 1)
+    ^_: shared3.emit2(^m.functions[0], shared3.Op2.Offset, 2, 1, 8, -1, 1)
+    ^_: shared3.emit2(^m.functions[0], shared3.Op2.Store, -1, 2, 0, 0, 1)
+    block: shared3.args2(^m.functions[0], [Int]{1})
+    ^_: shared3.emit2(^m.functions[0], shared3.Op2.CallRuntime, 3, release, block, 1, 1)
+    assert_eq(eval_place.refusal2(m, 0), "")
     // Another routine's result is not a block the condition allocated.
-    other: ir_intern_name(^m, "jet_int_mod")
-    ^_: ir_emit(^m.functions[0], IROp.CallRuntime, 3, other, block, 1, 1)
-    ^_: ir_emit(^m.functions[0], IROp.Store, -1, 3, 0, 0, 1)
-    assert_eq(ir_eval_place_refusal(m, 0), "it writes memory it did not take on its own stack or allocate")
+    other: shared3.intern_name(^m, "jet_int_mod")
+    ^_: shared3.emit2(^m.functions[0], shared3.Op2.CallRuntime, 3, other, block, 1, 1)
+    ^_: shared3.emit2(^m.functions[0], shared3.Op2.Store, -1, 3, 0, 0, 1)
+    assert_eq(eval_place.refusal2(m, 0), "it writes memory it did not take on its own stack or allocate")
 }
 
 // A String type as a program's: a slot holds the address of its 24-byte
 // value, which drops and copies through the runtime.
-place_test_string: fn(m: ^IRModule) -> Int {
-    drop: ir_name_of(^m, "jet_rt_string_drop")
-    clone: ir_name_of(^m, "jet_rt_string_clone_into")
-    ir_intern_type(^m, "String", IRType{ty: TYPE_ID_STRING, kind: IRTypeKind.Aggregate, size: 24, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: drop, clone: clone})
+place_test_string: fn(m: ^shared3.Module) -> Int {
+    drop: shared3.name_of(^m, "jet_rt_string_drop")
+    clone: shared3.name_of(^m, "jet_rt_string_clone_into")
+    shared3.intern_type(^m, "String", shared3.Type2{ty: foundation.TYPE_ID_STRING, kind: shared3.TypeKind2.Aggregate, size: 24, align: 8, class: shared3.Class.Pointer, signed: false, bits: 64, drop: drop, clone: clone})
 }
 
 // A runtime call of `symbol` with `args` and no result.
-place_test_runtime: fn(m: ^IRModule, symbol: String, args: [Int]) {
-    name: ir_intern_name(^m, symbol)
-    start: ir_args(^m.functions[0], args)
-    ^_: ir_emit(^m.functions[0], IROp.CallRuntime, -1, name, start, args.len(), 1)
+place_test_runtime: fn(m: ^shared3.Module, symbol: String, args: [Int]) {
+    name: shared3.intern_name(^m, symbol)
+    start: shared3.args2(^m.functions[0], args)
+    ^_: shared3.emit2(^m.functions[0], shared3.Op2.CallRuntime, -1, name, start, args.len(), 1)
 }
 
 #Test("a condition copies and drops the text it made in the program; a parameter's text keeps it out") {
-    ^names: ir_module_new()
+    ^names: shared3.module_new()
     f: place_test_fn(^names, "condition", 1, 3)
     callee: place_test_fn(^names, "unused", 0, 0)
     ^m: place_test_module(^^names, ^^f, ^^callee)
@@ -152,23 +153,23 @@ place_test_runtime: fn(m: ^IRModule, symbol: String, args: [Int]) {
     m.functions[0].slot_type[3] = text
     // A rendered Int in a frame cell, a static text and a copy of the
     // rendered one in another cell, each dropped.
-    ^_: ir_emit(^m.functions[0], IROp.StackAddress, 1, 24, 8, -1, 1)
+    ^_: shared3.emit2(^m.functions[0], shared3.Op2.StackAddress, 1, 24, 8, -1, 1)
     place_test_runtime(^m, "jet_rt_int_to_string_into", [Int]{1, 0})
-    ^_: ir_emit(^m.functions[0], IROp.ConstText, 2, 0, -1, -1, 1)
-    ^_: ir_emit(^m.functions[0], IROp.StackAddress, 3, 24, 8, -1, 1)
+    ^_: shared3.emit2(^m.functions[0], shared3.Op2.ConstText, 2, 0, -1, -1, 1)
+    ^_: shared3.emit2(^m.functions[0], shared3.Op2.StackAddress, 3, 24, 8, -1, 1)
     place_test_runtime(^m, "jet_rt_string_clone_into", [Int]{3, 1})
-    ^_: ir_emit(^m.functions[0], IROp.Drop, -1, 1, -1, -1, 1)
-    ^_: ir_emit(^m.functions[0], IROp.Drop, -1, 2, -1, -1, 1)
-    ^_: ir_emit(^m.functions[0], IROp.Drop, -1, 3, -1, -1, 1)
-    assert_eq(ir_eval_place_refusal(m, 0), "")
+    ^_: shared3.emit2(^m.functions[0], shared3.Op2.Drop, -1, 1, -1, -1, 1)
+    ^_: shared3.emit2(^m.functions[0], shared3.Op2.Drop, -1, 2, -1, -1, 1)
+    ^_: shared3.emit2(^m.functions[0], shared3.Op2.Drop, -1, 3, -1, -1, 1)
+    assert_eq(eval_place.refusal2(m, 0), "")
     // The parameter's text is the program's.
     m.functions[0].slot_type[0] = text
-    ^_: ir_emit(^m.functions[0], IROp.Drop, -1, 0, -1, -1, 1)
-    assert_eq(ir_eval_place_refusal(m, 0), "it copies or drops a String it did not make")
+    ^_: shared3.emit2(^m.functions[0], shared3.Op2.Drop, -1, 0, -1, -1, 1)
+    assert_eq(eval_place.refusal2(m, 0), "it copies or drops a String it did not make")
 }
 
 #Test("text in the program's memory is not text the condition made") {
-    ^names: ir_module_new()
+    ^names: shared3.module_new()
     f: place_test_fn(^names, "condition", 1, 2)
     callee: place_test_fn(^names, "unused", 0, 0)
     ^m: place_test_module(^^names, ^^f, ^^callee)
@@ -176,9 +177,9 @@ place_test_runtime: fn(m: ^IRModule, symbol: String, args: [Int]) {
     m.functions[0].slot_type[1] = text
     m.functions[0].slot_type[2] = text
     // A copy of a String field of the program's record the parameter names.
-    ^_: ir_emit(^m.functions[0], IROp.Offset, 1, 0, 8, -1, 1)
-    ^_: ir_emit(^m.functions[0], IROp.StackAddress, 2, 24, 8, -1, 1)
+    ^_: shared3.emit2(^m.functions[0], shared3.Op2.Offset, 1, 0, 8, -1, 1)
+    ^_: shared3.emit2(^m.functions[0], shared3.Op2.StackAddress, 2, 24, 8, -1, 1)
     place_test_runtime(^m, "jet_rt_string_clone_into", [Int]{2, 1})
-    ^_: ir_emit(^m.functions[0], IROp.Drop, -1, 2, -1, -1, 1)
-    assert_eq(ir_eval_place_refusal(m, 0), "it copies or drops a String it did not make")
+    ^_: shared3.emit2(^m.functions[0], shared3.Op2.Drop, -1, 2, -1, -1, 1)
+    assert_eq(eval_place.refusal2(m, 0), "it copies or drops a String it did not make")
 }

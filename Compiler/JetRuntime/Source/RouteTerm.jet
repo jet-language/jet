@@ -1,15 +1,26 @@
 // core.term leaves over the runtime's one stdio layer.
 
+use {
+    alloc
+    environment_leaves
+    host_stdio
+    int
+    prove_journal
+    terminal_input
+    text_mod: text
+    thread
+}
+
 // Stdout write_all, then flush when asked, when the frame is nonempty, or when
 // stdout is a terminal; io.Error's Display on failure.
 #Export(c) jet_terminal8_write_stdout: fn(text: I64, flush: Bool, some: I64) -> I64 {
-    now: flush || rt_text_len(text) != I64{0} || host_is_tty(I64{1})
-    host_stdio_option_cause(host_stdio_text_failure(text, false, false, now), some)
+    now: flush || shared3.rt_text_len(text) != I64{0} || shared3.is_tty(I64{1})
+    host_stdio.option_cause(shared3.text_failure(text, false, false, now), some)
 }
 
 // Stderr is unbuffered, so its flush adds no work.
 #Export(c) jet_terminal8_write_stderr: fn(text: I64, flush: Bool, some: I64) -> I64 {
-    host_stdio_option_cause(host_stdio_text_failure(text, false, true, false), some)
+    host_stdio.option_cause(shared3.text_failure(text, false, true, false), some)
 }
 
 // stdin().read_line: appends the bytes through the first LF (kept) or end of
@@ -18,11 +29,11 @@
 // end of input (std's stdin handle_ebadf).
 term_read_line: fn(value: I64) -> I64 {
     ^failure: I64{0}
-    sync_mutex_lock(terminal_input_root)
+    shared3.mutex_lock(terminal_input.input_root)
     loop {
-        buffered: term_input_buffered()
+        buffered: terminal_input.term_input_buffered()
         if (buffered == I64{0}) {
-            got: term_input_fill(true, true)
+            got: terminal_input.term_input_fill(true, true)
             if (got == I64{0}) { break }
             if (got < I64{0}) {
                 failure = -got
@@ -30,13 +41,13 @@ term_read_line: fn(value: I64) -> I64 {
             }
             skip
         }
-        start: term_input_next()
-        run: rt_line_run(start, buffered)
-        rt_text_append(value, start, run)
-        term_input_consume(run)
-        if (rt_text_byte(wrapping(wrapping(start + run) - I64{1})) == I64{10}) { break }
+        start: terminal_input.term_input_next()
+        run: shared3.rt_line_run(start, buffered)
+        shared3.rt_text_append(value, start, run)
+        terminal_input.term_input_consume(run)
+        if (shared3.rt_text_byte(wrapping(wrapping(start + run) - I64{1})) == I64{10}) { break }
     }
-    sync_mutex_unlock(terminal_input_root)
+    shared3.mutex_unlock(terminal_input.input_root)
     failure
 }
 
@@ -44,29 +55,29 @@ term_read_line: fn(value: I64) -> I64 {
 // Display)). Invalid UTF-8 is std's InvalidData "stream did not contain valid
 // UTF-8".
 #Export(c) jet_terminal8_line: fn(eof: I64, line: I64, error_tag: I64, error: I64) {
-    value: jet_rt_string_builder_new()
+    value: text_mod.jet_rt_string_builder_new()
     code: term_read_line(value)
-    count: rt_text_len(value)
-    ^failure: if (code == I64{0}) { I64{0} } else { host_errno_cause(code) }
+    count: shared3.rt_text_len(value)
+    ^failure: if (code == I64{0}) { I64{0} } else { shared3.host_errno_cause(code) }
     if (failure == I64{0}) {
-        invalid: text_bytes_utf8_error(rt_text_data(value), rt_text_len(value))
+        invalid: shared3.utf8_error(shared3.rt_text_data(value), shared3.rt_text_len(value))
         if (invalid != I64{0}) {
-            jet_rt_string_drop(invalid)
-            failure = rt_static_text("stream did not contain valid UTF-8")
+            text_mod.jet_rt_string_drop(invalid)
+            failure = shared3.rt_static_text("stream did not contain valid UTF-8")
         }
     }
     // The caller lends the tuple's Bool byte, Text value and Option<Text>
     // tag/value cells.
     if (failure != I64{0}) {
-        jet_rt_string_drop(value)
-        rt_text_put(eof, I64{0})
-        rt_text_put_inline(line, I64{0}, I64{0})
-        rt_text_store(error_tag, I64{1})
-        rt_text_settle(error, failure)
+        text_mod.jet_rt_string_drop(value)
+        shared3.rt_text_put(eof, I64{0})
+        shared3.rt_text_put_inline(line, I64{0}, I64{0})
+        shared3.rt_text_store(error_tag, I64{1})
+        shared3.rt_text_settle(error, failure)
     } else {
-        rt_text_put(eof, if (count == I64{0}) { I64{1} } else { I64{0} })
-        jet_rt_string_builder_finish_into(line, value)
-        rt_text_store(error_tag, I64{0})
+        shared3.rt_text_put(eof, if (count == I64{0}) { I64{1} } else { I64{0} })
+        text_mod.jet_rt_string_builder_finish_into(line, value)
+        shared3.rt_text_store(error_tag, I64{0})
     }
 }
 
@@ -81,44 +92,44 @@ term_read_line: fn(value: I64) -> I64 {
 // (term_read_line). The lock is released between the two before any byte of
 // the line is taken.
 stdin_line_take: fn(error: I64) -> I64 {
-    sole: sync_sole_enter(terminal_input_root)
-    buffered: term_input_buffered()
+    sole: shared3.sync_sole_enter(terminal_input.input_root)
+    buffered: terminal_input.term_input_buffered()
     if (buffered > I64{0}) {
-        start: term_input_next()
+        start: terminal_input.term_input_next()
         scan: stdin_line_scan(start, buffered)
         run: if (scan < I64{0}) { wrapping(I64{0} - scan) } else { scan }
-        if (rt_text_byte(wrapping(wrapping(start + run) - I64{1})) == I64{10}) {
+        if (shared3.rt_text_byte(wrapping(wrapping(start + run) - I64{1})) == I64{10}) {
             end: stdin_line_end(start, run)
-            invalid: if (scan < I64{0}) { text_bytes_utf8_error(start, end) } else { I64{0} }
-            line: if (invalid == I64{0}) { rt_text_copy(start, end) } else { I64{0} }
-            term_input_consume(run)
-            sync_sole_exit(terminal_input_root, sole)
+            invalid: if (scan < I64{0}) { shared3.utf8_error(start, end) } else { I64{0} }
+            line: if (invalid == I64{0}) { shared3.rt_text_copy(start, end) } else { I64{0} }
+            terminal_input.term_input_consume(run)
+            shared3.sync_sole_exit(terminal_input.input_root, sole)
             if (invalid != I64{0}) {
-                jet_rt_string_drop(invalid)
+                text_mod.jet_rt_string_drop(invalid)
                 return stdin_utf8_error(error)
             }
             return line
         }
     }
-    sync_sole_exit(terminal_input_root, sole)
-    value: jet_rt_string_builder_new()
+    shared3.sync_sole_exit(terminal_input.input_root, sole)
+    value: text_mod.jet_rt_string_builder_new()
     code: term_read_line(value)
     if (code != I64{0}) {
-        jet_rt_string_drop(value)
-        ^_: compiler_fs_errno(HOST_IO_OP_READ, rt_static_text("stdin"), code, error)
+        text_mod.jet_rt_string_drop(value)
+        ^_: shared3.fs_errno(shared3.HOST_IO_OP_READ, shared3.rt_static_text("stdin"), code, error)
         return I64{-1}
     }
-    invalid: text_bytes_utf8_error(rt_text_data(value), rt_text_len(value))
+    invalid: shared3.utf8_error(shared3.rt_text_data(value), shared3.rt_text_len(value))
     if (invalid != I64{0}) {
-        jet_rt_string_drop(invalid)
-        jet_rt_string_drop(value)
+        text_mod.jet_rt_string_drop(invalid)
+        text_mod.jet_rt_string_drop(value)
         return stdin_utf8_error(error)
     }
-    if (rt_text_len(value) == I64{0}) {
-        jet_rt_string_drop(value)
+    if (shared3.rt_text_len(value) == I64{0}) {
+        text_mod.jet_rt_string_drop(value)
         return I64{0}
     }
-    rt_text_store(wrapping(value + I64{8}), stdin_line_end(rt_text_data(value), rt_text_len(value)))
+    shared3.rt_text_store(wrapping(value + I64{8}), stdin_line_end(shared3.rt_text_data(value), shared3.rt_text_len(value)))
     value
 }
 
@@ -127,7 +138,7 @@ stdin_line_end: fn(data_value: I64, count: I64) -> I64 {
     ^end: count
     loop {
         if (end == I64{0}) { break }
-        last: rt_text_byte(wrapping(data_value + end - I64{1}))
+        last: shared3.rt_text_byte(wrapping(data_value + end - I64{1}))
         if (last != I64{10} && last != I64{13}) { break }
         end = wrapping(end - I64{1})
     }
@@ -144,7 +155,7 @@ stdin_line_scan: fn(start: I64, count: I64) -> I64 {
     ^seen: I64{0}
     words: count - count % I64{8}
     loop at < words {
-        raw: rt_text_word(wrapping(start + at))
+        raw: shared3.rt_text_word(wrapping(start + at))
         word: raw ~ I64{723401728380766730}
         if (wrapping(word - I64{72340172838076673}) & (word ~ I64{-1}) & I64{-9187201950435737472} != I64{0}) {
             break
@@ -153,7 +164,7 @@ stdin_line_scan: fn(start: I64, count: I64) -> I64 {
         at = wrapping(at + I64{8})
     }
     loop at < count {
-        byte: rt_text_byte(wrapping(start + at))
+        byte: shared3.rt_text_byte(wrapping(start + at))
         at = wrapping(at + I64{1})
         if (byte == I64{10}) { break }
         seen |= byte
@@ -163,7 +174,7 @@ stdin_line_scan: fn(start: I64, count: I64) -> I64 {
 }
 
 stdin_utf8_error: fn(error: I64) -> I64 {
-    ^_: compiler_fs_error(HOST_IO_KIND_OTHER, HOST_IO_OP_READ, rt_static_text("stdin"), I64{0}, rt_static_text("stream did not contain valid UTF-8"), error)
+    ^_: shared3.compiler_fs_error(shared3.HOST_IO_KIND_OTHER, shared3.HOST_IO_OP_READ, shared3.rt_static_text("stdin"), I64{0}, shared3.rt_static_text("stream did not contain valid UTF-8"), error)
     I64{-1}
 }
 
@@ -173,11 +184,11 @@ stdin_utf8_error: fn(error: I64) -> I64 {
     value: stdin_line_take(error)
     if (value < I64{0}) { return I64{0} }
     if (value == I64{0}) {
-        rt_text_store(some, I64{0})
+        shared3.rt_text_store(some, I64{0})
         return I64{1}
     }
-    rt_text_store(some, I64{1})
-    rt_text_settle(line, value)
+    shared3.rt_text_store(some, I64{1})
+    shared3.rt_text_settle(line, value)
     I64{1}
 }
 
@@ -190,7 +201,7 @@ stdin_utf8_error: fn(error: I64) -> I64 {
     value: stdin_line_take(error)
     if (value < I64{0}) { return I64{2} }
     if (value == I64{0}) { return I64{0} }
-    rt_text_settle(output, value)
+    shared3.rt_text_settle(output, value)
     I64{1}
 }
 
@@ -200,41 +211,41 @@ stdin_utf8_error: fn(error: I64) -> I64 {
 // FromUtf8Error's Display. Bytes past the delimiter stay in the stdin buffer
 // for the next read.
 #Export(c) jet_terminal8_read_until: fn(delimiter: I64, output: I64, error_tag: I64, error: I64) {
-    needle: rt_text_data(delimiter)
-    width: rt_text_len(delimiter)
-    value: jet_rt_string_builder_new()
+    needle: shared3.rt_text_data(delimiter)
+    width: shared3.rt_text_len(delimiter)
+    value: text_mod.jet_rt_string_builder_new()
     ^failure: I64{0}
-    sync_mutex_lock(terminal_input_root)
+    shared3.mutex_lock(terminal_input.input_root)
     loop {
-        if (term_input_buffered() == I64{0}) {
-            got: term_input_fill(false, true)
+        if (terminal_input.term_input_buffered() == I64{0}) {
+            got: terminal_input.term_input_fill(false, true)
             if (got == I64{0}) { break }
             if (got < I64{0}) {
-                failure = host_errno_cause(-got)
+                failure = shared3.host_errno_cause(-got)
                 break
             }
         }
-        rt_text_append(value, term_input_next(), I64{1})
-        term_input_consume(I64{1})
-        length: rt_text_len(value)
-        if (length >= width && rt_text_equal_bytes(wrapping(wrapping(rt_text_data(value) + length) - width), needle, width)) {
-            rt_text_store(wrapping(value + I64{8}), length - width)
+        shared3.rt_text_append(value, terminal_input.term_input_next(), I64{1})
+        terminal_input.term_input_consume(I64{1})
+        length: shared3.rt_text_len(value)
+        if (length >= width && shared3.rt_text_equal_bytes(wrapping(wrapping(shared3.rt_text_data(value) + length) - width), needle, width)) {
+            shared3.rt_text_store(wrapping(value + I64{8}), length - width)
             break
         }
     }
-    sync_mutex_unlock(terminal_input_root)
+    shared3.mutex_unlock(terminal_input.input_root)
     if (failure == I64{0}) {
-        failure = text_bytes_utf8_error(rt_text_data(value), rt_text_len(value))
+        failure = shared3.utf8_error(shared3.rt_text_data(value), shared3.rt_text_len(value))
     }
     // The caller lends the tuple's Text value and Option<Text> tag/value cells.
     if (failure != I64{0}) {
-        jet_rt_string_drop(value)
-        rt_text_put_inline(output, I64{0}, I64{0})
-        rt_text_store(error_tag, I64{1})
-        rt_text_settle(error, failure)
+        text_mod.jet_rt_string_drop(value)
+        shared3.rt_text_put_inline(output, I64{0}, I64{0})
+        shared3.rt_text_store(error_tag, I64{1})
+        shared3.rt_text_settle(error, failure)
     } else {
-        jet_rt_string_builder_finish_into(output, value)
-        rt_text_store(error_tag, I64{0})
+        text_mod.jet_rt_string_builder_finish_into(output, value)
+        shared3.rt_text_store(error_tag, I64{0})
     }
 }
 
@@ -249,39 +260,39 @@ stdin_utf8_error: fn(error: I64) -> I64 {
 // and the read answers ([], None). The wait's answer is journaled like
 // jet_terminal8_take_within's.
 #Export(c) jet_terminal8_take: fn(n_int: I64, data_value: I64, length: I64, error_tag: I64, error: I64) {
-    n: int_saturated(n_int)
+    n: shared3.saturated(n_int)
     capacity: if (n > I64{0}) { n } else { I64{0} }
     ^got: I64{0}
     ^buffer: I64{0}
     ^late: false
     if (capacity != I64{0}) {
-        budget: if (scheduler_control_current() != I64{0}) { deadline_wait_budget_ns() } else { I64{-1} }
-        sync_mutex_lock(terminal_input_root)
-        if (budget >= I64{0} && budget != I64{9223372036854775807} && term_input_buffered() == I64{0}) {
-            host_stdout_drain()
-            late = rt_prove_stdin_wait(capacity, budget) == I64{0}
+        budget: if (shared3.control_current() != I64{0}) { shared3.wait_budget_ns() } else { I64{-1} }
+        shared3.mutex_lock(terminal_input.input_root)
+        if (budget >= I64{0} && budget != I64{9223372036854775807} && terminal_input.term_input_buffered() == I64{0}) {
+            shared3.stdout_drain()
+            late = prove_journal.rt_prove_stdin_wait(capacity, budget) == I64{0}
         }
         if !late {
-            buffer = jet_rt_alloc(capacity, I64{8})
-            got = term_input_take(buffer, capacity)
+            buffer = alloc.jet_rt_alloc(capacity, I64{8})
+            got = terminal_input.term_input_take(buffer, capacity)
         }
-        sync_mutex_unlock(terminal_input_root)
+        shared3.mutex_unlock(terminal_input.input_root)
         if (got == I64{-9}) { got = I64{0} }
     }
-    if late { scheduler_deliver_deadline(rt_static_text("terminal read")) }
+    if late { shared3.scheduler_deliver_deadline(shared3.rt_static_text("terminal read")) }
     if (got < I64{0}) {
-        jet_rt_free(buffer, capacity, I64{8})
-        rt_text_store(data_value, I64{0})
-        rt_text_store(length, I64{0})
-        rt_text_store(error_tag, I64{1})
-        jet_rt_string_builder_finish_into(error, host_errno_cause(-got))
+        alloc.jet_rt_free(buffer, capacity, I64{8})
+        shared3.rt_text_store(data_value, I64{0})
+        shared3.rt_text_store(length, I64{0})
+        shared3.rt_text_store(error_tag, I64{1})
+        text_mod.jet_rt_string_builder_finish_into(error, shared3.host_errno_cause(-got))
         return
     }
     if (buffer == I64{0}) {
-        rt_text_store(data_value, I64{0})
-        rt_text_store(length, I64{0})
-    } else { compiler_fs_bytes_take(buffer, capacity, got, data_value, length) }
-    rt_text_store(error_tag, I64{0})
+        shared3.rt_text_store(data_value, I64{0})
+        shared3.rt_text_store(length, I64{0})
+    } else { shared3.bytes_take(buffer, capacity, got, data_value, length) }
+    shared3.rt_text_store(error_tag, I64{0})
 }
 
 // One stdin read of up to `n` bytes that waits at most `wait` nanoseconds
@@ -295,91 +306,91 @@ stdin_utf8_error: fn(error: I64) -> I64 {
 // polls its keys with it (JetCLI Repl.jet, ReplRaw.jet); it observes no
 // `#Deadline`, its own `wait` being the bound.
 #Export(c) jet_terminal8_take_within: fn(n_int: I64, wait_int: I64, data_value: I64, length: I64, error_tag: I64, error: I64, waited_out: I64) {
-    n: int_saturated(n_int)
-    wait: int_saturated(wait_int)
+    n: shared3.saturated(n_int)
+    wait: shared3.saturated(wait_int)
     capacity: if (n > I64{0}) { n } else { I64{0} }
     ^got: I64{0}
     ^buffer: I64{0}
     ^late: false
     if (capacity != I64{0}) {
-        sync_mutex_lock(terminal_input_root)
-        if (term_input_buffered() == I64{0}) {
-            host_stdout_drain()
-            late = rt_prove_stdin_wait(capacity, if (wait > I64{0}) { wait } else { I64{0} }) == I64{0}
+        shared3.mutex_lock(terminal_input.input_root)
+        if (terminal_input.term_input_buffered() == I64{0}) {
+            shared3.stdout_drain()
+            late = prove_journal.rt_prove_stdin_wait(capacity, if (wait > I64{0}) { wait } else { I64{0} }) == I64{0}
         }
         if (!late) {
-            buffer = jet_rt_alloc(capacity, I64{8})
-            got = term_input_take(buffer, capacity)
+            buffer = alloc.jet_rt_alloc(capacity, I64{8})
+            got = terminal_input.term_input_take(buffer, capacity)
         }
-        sync_mutex_unlock(terminal_input_root)
+        shared3.mutex_unlock(terminal_input.input_root)
         if (got == I64{-9}) { got = I64{0} }
     }
     // The caller lends the tuple's [U8] words, Option<Text> tag/payload words
     // and Bool byte.
-    rt_text_put(waited_out, if late { I64{1} } else { I64{0} })
+    shared3.rt_text_put(waited_out, if late { I64{1} } else { I64{0} })
     if (got < I64{0}) {
-        jet_rt_free(buffer, capacity, I64{8})
-        rt_text_store(data_value, I64{0})
-        rt_text_store(length, I64{0})
-        rt_text_store(error_tag, I64{1})
-        jet_rt_string_builder_finish_into(error, host_errno_cause(-got))
+        alloc.jet_rt_free(buffer, capacity, I64{8})
+        shared3.rt_text_store(data_value, I64{0})
+        shared3.rt_text_store(length, I64{0})
+        shared3.rt_text_store(error_tag, I64{1})
+        text_mod.jet_rt_string_builder_finish_into(error, shared3.host_errno_cause(-got))
         return
     }
     if (buffer == I64{0}) {
-        rt_text_store(data_value, I64{0})
-        rt_text_store(length, I64{0})
-    } else { compiler_fs_bytes_take(buffer, capacity, got, data_value, length) }
-    rt_text_store(error_tag, I64{0})
+        shared3.rt_text_store(data_value, I64{0})
+        shared3.rt_text_store(length, I64{0})
+    } else { shared3.bytes_take(buffer, capacity, got, data_value, length) }
+    shared3.rt_text_store(error_tag, I64{0})
 }
 
 // One stdin read of up to six bytes (the buffered ones first; a failed read is
 // no bytes) and the key decoder's platform, 1 for Unix.
 #Export(c) jet_terminal8_key_bytes: fn(data_value: I64, length: I64, platform: I64) {
-    buffer: jet_rt_alloc(I64{8}, I64{8})
-    sync_mutex_lock(terminal_input_root)
-    ^got: term_input_take(buffer, I64{6})
-    sync_mutex_unlock(terminal_input_root)
+    buffer: alloc.jet_rt_alloc(I64{8}, I64{8})
+    shared3.mutex_lock(terminal_input.input_root)
+    ^got: terminal_input.term_input_take(buffer, I64{6})
+    shared3.mutex_unlock(terminal_input.input_root)
     if (got < I64{0}) { got = I64{0} }
-    compiler_fs_bytes_take(buffer, I64{8}, got, data_value, length)
-    rt_text_store(platform, I64{1})
+    shared3.bytes_take(buffer, I64{8}, got, data_value, length)
+    shared3.rt_text_store(platform, I64{1})
 }
 
 // `stty size` on stdin's terminal: TIOCGWINSZ on fd 0. Some (1) with the size
 // in the checked `(h, w)` member order, rows then columns, when both are
 // positive; None (0) otherwise.
 #Export(c) jet_terminal8_stty: fn(height: I64, width: I64) -> I64 {
-    size: jet_rt_alloc(I64{8}, I64{8})
-    thread_zero(size, I64{8})
-    result: host_sys_ioctl(I64{0}, I64{21523}, size)
-    packed: rt_text_word(size)
-    jet_rt_free(size, I64{8}, I64{8})
+    size: alloc.jet_rt_alloc(I64{8}, I64{8})
+    shared3.zero3(size, I64{8})
+    result: shared3.host_sys_ioctl(I64{0}, I64{21523}, size)
+    packed: shared3.rt_text_word(size)
+    alloc.jet_rt_free(size, I64{8}, I64{8})
     rows: packed & I64{65535}
     columns: (packed >> I64{16}) & I64{65535}
     none: I64{0}
     if result != none || rows <= none || columns <= none { return none }
-    rt_text_store(height, jet_int_owned_from_i64(rows))
-    rt_text_store(width, jet_int_owned_from_i64(columns))
+    shared3.rt_text_store(height, int.jet_int_owned_from_i64(rows))
+    shared3.rt_text_store(width, int.jet_int_owned_from_i64(columns))
     I64{1}
 }
 
 // jet_std_env_get: the logical environment, UTF-8 only.
-#Export(c) jet_terminal8_env: fn(name: I64, some: I64) -> I64 { jet_std_env_get(name, some) }
+#Export(c) jet_terminal8_env: fn(name: I64, some: I64) -> I64 { environment_leaves.jet_std_env_get(name, some) }
 
 // jet_env_value_raw(name).is_some(): logical presence, whatever the value's
 // encoding.
 #Export(c) jet_terminal8_env_has: fn(name: I64) -> Bool {
-    root: logical_environment_current()
-    shared_acquire(root, false)
-    entry: logical_environment_find(root, rt_text_data(name), rt_text_len(name))
-    shared_release(root, false)
+    root: shared3.environment_current()
+    shared3.acquire(root, false)
+    entry: shared3.environment_find(root, shared3.rt_text_data(name), shared3.rt_text_len(name))
+    shared3.release5(root, false)
     entry != I64{0}
 }
 
 // The process environment's JET_MACHINE_OUTPUT is exactly "1".
 #Export(c) jet_term_machine_output: fn() -> Bool {
-    value: host_environment_value(env_name_jet_machine_output())
+    value: shared3.host_environment_value(shared3.env_name_jet_machine_output())
     if (value == I64{0}) { return false }
-    rt_text_byte(value) == I64{49} && rt_text_byte(wrapping(value + I64{1})) == I64{0}
+    shared3.rt_text_byte(value) == I64{49} && shared3.rt_text_byte(wrapping(value + I64{1})) == I64{0}
 }
 
 // (Linux termios): the per-thread stack of saved stdin modes. A node is
@@ -388,11 +399,11 @@ stdin_utf8_error: fn(error: I64) -> I64 {
 
 term_mode_saved_key: fn() -> I64 {
     if (term_mode_key == I64{0}) {
-        host_lock()
+        shared3.lock2()
         if (term_mode_key == I64{0}) {
-            #Raw("written under the host lock") { term_mode_key = jet_rt_tls_key_new(I64{0}) }
+            #Raw("written under the host lock") { term_mode_key = thread.jet_rt_tls_key_new(I64{0}) }
         }
-        host_unlock()
+        shared3.unlock2()
     }
     term_mode_key
 }
@@ -401,7 +412,7 @@ term_mode_saved_key: fn() -> I64 {
 term_tcgetattr: fn(fd: I64, termios: I64) -> I64 {
     // TCGETS writes the kernel termios into the caller's writable 64-byte
     // struct.
-    if (host_sys_ioctl(fd, I64{21505}, termios) < I64{0}) {
+    if (shared3.host_sys_ioctl(fd, I64{21505}, termios) < I64{0}) {
         return I64{-1}
     }
     I64{0}
@@ -410,7 +421,7 @@ term_tcgetattr: fn(fd: I64, termios: I64) -> I64 {
 // musl's tcsetattr(fd, TCSANOW, termios): ioctl(fd, TCSETS, termios), 0 or -1.
 term_tcsetattr: fn(fd: I64, termios: I64) -> I64 {
     // TCSETS reads the kernel termios from the caller's initialized struct.
-    if (host_sys_ioctl(fd, I64{21506}, termios) < I64{0}) {
+    if (shared3.host_sys_ioctl(fd, I64{21506}, termios) < I64{0}) {
         return I64{-1}
     }
     I64{0}
@@ -419,44 +430,44 @@ term_tcsetattr: fn(fd: I64, termios: I64) -> I64 {
 // Clear ECHO; raw also clears ICANON and sets VMIN=1, VTIME=0. Any
 // tcgetattr/tcsetattr failure is false and saves nothing.
 #Export(c) jet_term_mode_enter: fn(raw: Bool) -> Bool {
-    node: jet_rt_alloc(I64{72}, I64{8})
-    thread_zero(node, I64{72})
+    node: alloc.jet_rt_alloc(I64{72}, I64{8})
+    shared3.zero3(node, I64{72})
     mode: wrapping(node + I64{8})
     if (term_tcgetattr(I64{0}, mode) != I64{0}) {
-        jet_rt_free(node, I64{72}, I64{8})
+        alloc.jet_rt_free(node, I64{72}, I64{8})
         return false
     }
-    next: jet_rt_alloc(I64{64}, I64{8})
-    rt_text_bytes_copy(next, mode, I64{64})
-    flags: net_load_uint(wrapping(next + I64{12}), I64{4})
+    next: alloc.jet_rt_alloc(I64{64}, I64{8})
+    shared3.rt_text_bytes_copy(next, mode, I64{64})
+    flags: shared3.net_load_uint(wrapping(next + I64{12}), I64{4})
     cleared: if raw { flags & I64{4294967285} } else { flags & I64{4294967287} }
-    net_store_uint(wrapping(next + I64{12}), I64{4}, cleared)
+    shared3.net_store_uint(wrapping(next + I64{12}), I64{4}, cleared)
     if raw {
-        net_store_uint(wrapping(wrapping(next + I64{17}) + I64{6}), I64{1}, I64{1})
-        net_store_uint(wrapping(wrapping(next + I64{17}) + I64{5}), I64{1}, I64{0})
+        shared3.net_store_uint(wrapping(wrapping(next + I64{17}) + I64{6}), I64{1}, I64{1})
+        shared3.net_store_uint(wrapping(wrapping(next + I64{17}) + I64{5}), I64{1}, I64{0})
     }
     status: term_tcsetattr(I64{0}, next)
-    jet_rt_free(next, I64{64}, I64{8})
+    alloc.jet_rt_free(next, I64{64}, I64{8})
     if (status != I64{0}) {
-        jet_rt_free(node, I64{72}, I64{8})
+        alloc.jet_rt_free(node, I64{72}, I64{8})
         return false
     }
     key: term_mode_saved_key()
-    trap_store(node, jet_rt_tls_get(key))
-    jet_rt_tls_set(key, node)
+    shared3.store7(node, thread.jet_rt_tls_get(key))
+    thread.jet_rt_tls_set(key, node)
     true
 }
 
 // Pop the newest saved mode and restore it; nothing saved is a no-op.
 #Export(c) jet_term_mode_leave: fn() {
     key: term_mode_saved_key()
-    node: jet_rt_tls_get(key)
+    node: thread.jet_rt_tls_get(key)
     if (node == I64{0}) {
         return
     }
-    jet_rt_tls_set(key, trap_word(node))
+    thread.jet_rt_tls_set(key, shared3.word8(node))
     ^_: term_tcsetattr(I64{0}, node + I64{8})
-    jet_rt_free(node, I64{72}, I64{8})
+    alloc.jet_rt_free(node, I64{72}, I64{8})
 }
 
 // The stdin mode saved before core.term's ledger (term.execute) first
@@ -473,31 +484,31 @@ term_tcsetattr: fn(fd: I64, termios: I64) -> I64 {
     if (mode == I64{0}) {
         if (saved != I64{0}) {
             ^_: term_tcsetattr(I64{0}, saved)
-            jet_rt_free(saved, I64{64}, I64{8})
+            alloc.jet_rt_free(saved, I64{64}, I64{8})
             #Raw("core.term's ledger guard serializes every caller") { term_ledger_saved = I64{0} }
         }
         return true
     }
     ^base: saved
     if (base == I64{0}) {
-        base = jet_rt_alloc(I64{64}, I64{8})
-        thread_zero(base, I64{64})
+        base = alloc.jet_rt_alloc(I64{64}, I64{8})
+        shared3.zero3(base, I64{64})
         if (term_tcgetattr(I64{0}, base) != I64{0}) {
-            jet_rt_free(base, I64{64}, I64{8})
+            alloc.jet_rt_free(base, I64{64}, I64{8})
             return false
         }
     }
-    next: jet_rt_alloc(I64{64}, I64{8})
-    rt_text_bytes_copy(next, base, I64{64})
-    flags: net_load_uint(wrapping(next + I64{12}), I64{4})
+    next: alloc.jet_rt_alloc(I64{64}, I64{8})
+    shared3.rt_text_bytes_copy(next, base, I64{64})
+    flags: shared3.net_load_uint(wrapping(next + I64{12}), I64{4})
     cleared: if (mode == I64{2}) { flags & I64{4294967284} } else { flags & I64{4294967285} }
-    net_store_uint(wrapping(next + I64{12}), I64{4}, cleared)
-    net_store_uint(wrapping(wrapping(next + I64{17}) + I64{6}), I64{1}, I64{1})
-    net_store_uint(wrapping(wrapping(next + I64{17}) + I64{5}), I64{1}, I64{0})
+    shared3.net_store_uint(wrapping(next + I64{12}), I64{4}, cleared)
+    shared3.net_store_uint(wrapping(wrapping(next + I64{17}) + I64{6}), I64{1}, I64{1})
+    shared3.net_store_uint(wrapping(wrapping(next + I64{17}) + I64{5}), I64{1}, I64{0})
     status: term_tcsetattr(I64{0}, next)
-    jet_rt_free(next, I64{64}, I64{8})
+    alloc.jet_rt_free(next, I64{64}, I64{8})
     if (status != I64{0}) {
-        if (saved == I64{0}) { jet_rt_free(base, I64{64}, I64{8}) }
+        if (saved == I64{0}) { alloc.jet_rt_free(base, I64{64}, I64{8}) }
         return false
     }
     if (saved == I64{0}) {
@@ -505,3 +516,5 @@ term_tcsetattr: fn(fd: I64, termios: I64) -> I64 {
     }
     true
 }
+
+shared3: module {}

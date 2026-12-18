@@ -1,3 +1,341 @@
+use alloc
+
+#[Export(c), Startup(4, if_linked: [shared3.stm_root, shared3.stm_key])]
+priv jet_rt_stm_init: fn() {
+    if shared3.stm_root != (I64{0}) {
+        return
+    }
+    root: alloc.jet_rt_alloc(I64{40}, I64{8})
+    shared3.stm_root = root
+    shared3.zero3(shared3.stm_root, I64{40})
+    // Scoped transaction owners, not TLS, own the states. Forgetting a
+    // transaction does not manufacture a rollback.
+    shared3.stm_key = shared3.via_jet_rt_tls_key_new(I64{0})
+}
+
+stm_state_drop: fn(state: I64) {
+    if state == (I64{0}) {
+        return
+    }
+    if shared3.sync_add(wrapping(state + I64{40}), I64{-1}) != (I64{1}) {
+        return
+    }
+    parent: shared3.sync_load(wrapping(state + I64{8}))
+    alloc.jet_rt_free(state, I64{48}, I64{8})
+    stm_state_drop(parent)
+}
+
+stm_pop: fn(state: I64) {
+    first: shared3.via_jet_rt_tls_get(shared3.stm_key)
+    if first == state {
+        shared3.via_jet_rt_tls_set(shared3.stm_key, shared3.sync_load(state))
+        return
+    }
+    ^before: first
+    loop before != (I64{0}) {
+        following: shared3.sync_load(before)
+        if following == state {
+            shared3.sync_store(before, shared3.sync_load(state))
+            return
+        }
+        before = following
+    }
+}
+
+#Export(c) jet_rt_native_stm_begin: fn() -> I64 {
+    parent: shared3.via_jet_rt_tls_get(shared3.stm_key)
+    gate: parent == I64{0}
+    if gate {
+        if !shared3.stm_gate_enter() { return I64{0} }
+    }
+    state: alloc.jet_rt_alloc(I64{48}, I64{8})
+    shared3.zero3(state, I64{48})
+    shared3.sync_store(state, parent)
+    shared3.sync_store(wrapping(state + I64{8}), parent)
+    shared3.sync_store(wrapping(state + I64{24}), I64{1})
+    shared3.sync_store(wrapping(state + I64{32}), if gate { I64{1} } else { I64{0} })
+    shared3.sync_store(wrapping(state + I64{40}), I64{1})
+    if parent != (I64{0}) { ^_: shared3.sync_add(wrapping(parent + I64{40}), I64{1}) }
+    shared3.via_jet_rt_tls_set(shared3.stm_key, state)
+    state
+}
+
+stm_clone: fn(source: I64, meta: I64) -> I64 {
+    target: shared3.coll_slot_new(meta)
+    shared3.coll_slot_clone(source, target, meta)
+    if shared3.via_jet_rt_session_propagate() != (I64{0}) {
+        // A failing checked clone cleans its partial output. It never creates
+        // an initialized owner in this log.
+        alloc.jet_rt_free(target, shared3.coll_size(meta), I64{8})
+        return I64{0}
+    }
+    target
+}
+
+#Export(c) jet_rt_native_shared_read_txn: fn(cell: I64, state: I64, env: I64, invoke: I64, out: I64) {
+    ^_: shared3.stm_part(state, cell)
+    staged: shared3.stm_staged(state, cell)
+    if staged != (I64{0}) {
+        ^_: shared3.coll_call3(invoke, env, staged, out)
+        return
+    }
+    if !shared3.acquire_checked(cell, false) { return }
+    ^_: shared3.coll_call3(invoke, env, shared3.sync_load(wrapping(cell + I64{64})), out)
+    shared3.release5(cell, false)
+}
+
+#Export(c) jet_rt_native_shared_edit_txn: fn(cell: I64, state: I64, env: I64, invoke: I64, out: I64) {
+    part: shared3.stm_part(state, cell)
+    ^staged: shared3.sync_load(wrapping(part + I64{16}))
+    if staged == (I64{0}) {
+        meta: shared3.sync_load(wrapping(part + I64{64}))
+        inherited: shared3.stm_staged(shared3.sync_load(wrapping(state + I64{8})), cell)
+        if {
+            inherited != (I64{0}) -> staged = stm_clone(inherited, meta)
+            else -> {
+                if !shared3.acquire_checked(cell, false) { return }
+                staged = stm_clone(shared3.sync_load(wrapping(cell + I64{64})), meta)
+                shared3.release5(cell, false)
+            }
+        }
+        if staged == (I64{0}) {
+            return
+        }
+        shared3.sync_store(wrapping(part + I64{16}), staged)
+    }
+    shared3.sync_store(wrapping(part + I64{24}), I64{1})
+    ^_: shared3.coll_call3(invoke, env, staged, out)
+    // The commit hook is installed only after the synchronous body returns.
+    if shared3.via_jet_rt_session_propagate() == (I64{0}) { shared3.sync_store(wrapping(part + I64{32}), I64{1}) }
+}
+
+stm_parts_drop: fn(first: I64) {
+    ^part: first
+    loop part != (I64{0}) {
+        following: shared3.sync_load(part)
+        meta: shared3.sync_load(wrapping(part + I64{64}))
+        shared3.coll_slot_free(shared3.sync_load(wrapping(part + I64{16})), meta)
+        shared3.coll_slot_free(shared3.sync_load(wrapping(part + I64{40})), meta)
+        shared3.coll_slot_free(shared3.sync_load(wrapping(part + I64{48})), meta)
+        shared3.via_jet_rt_native_shared_drop(shared3.sync_load(wrapping(part + I64{8})))
+        alloc.jet_rt_free(part, I64{72}, I64{8})
+        part = following
+    }
+}
+
+stm_finish: fn(state: I64) {
+    if shared3.sync_load(wrapping(state + I64{32})) != (I64{0}) {
+        shared3.sync_store(wrapping(state + I64{32}), I64{0})
+        shared3.stm_gate_leave()
+    }
+    stm_state_drop(state)
+}
+
+#Export(c) jet_rt_native_stm_rollback: fn(state: I64) {
+    if state == (I64{0}) {
+        return
+    }
+    if shared3.sync_swap(wrapping(state + I64{24}), I64{0}) != (I64{0}) {
+        stm_pop(state)
+        parts: shared3.sync_swap(wrapping(state + I64{16}), I64{0})
+        stm_parts_drop(parts)
+    }
+    stm_finish(state)
+}
+
+stm_merge: fn(parent: I64, first: I64) {
+    ^child: first
+    loop child != (I64{0}) {
+        target: shared3.stm_part(parent, shared3.sync_load(wrapping(child + I64{8})))
+        staged: shared3.sync_load(wrapping(child + I64{16}))
+        if staged != (I64{0}) {
+            previous: shared3.sync_load(wrapping(target + I64{16}))
+            // Transfer the child's initialized owner, as nested merge moves
+            // its staged authority. No clone or partial-merge failure path.
+            shared3.sync_store(wrapping(target + I64{16}), staged)
+            shared3.sync_store(wrapping(child + I64{16}), I64{0})
+            shared3.coll_slot_free(previous, shared3.sync_load(wrapping(target + I64{64})))
+        }
+        if shared3.sync_load(wrapping(child + I64{24})) != (I64{0}) {
+            shared3.sync_store(wrapping(target + I64{24}), I64{1})
+        }
+        if shared3.sync_load(wrapping(child + I64{32})) != (I64{0}) {
+            shared3.sync_store(wrapping(target + I64{32}), I64{1})
+        }
+        child = shared3.sync_load(child)
+    }
+}
+
+#Export(c) jet_rt_native_stm_commit: fn(state: I64) {
+    if state == (I64{0}) {
+        return
+    }
+    if shared3.sync_swap(wrapping(state + I64{24}), I64{0}) == (I64{0}) {
+        stm_finish(state)
+        return
+    }
+    stm_pop(state)
+    parts: shared3.sync_swap(wrapping(state + I64{16}), I64{0})
+    parent: shared3.sync_load(wrapping(state + I64{8}))
+    if parent != (I64{0}) && shared3.sync_load(wrapping(parent + I64{24})) != (I64{0}) {
+        stm_merge(parent, parts)
+        stm_parts_drop(parts)
+        stm_finish(state)
+        return
+    }
+    // The list is deduplicated and kept in physical-owner address order.
+    // Even read-only participants acquire editable permits, as Rust934-975.
+    ^part: parts
+    loop part != (I64{0}) {
+        if !shared3.acquire_checked_kind(shared3.sync_load(wrapping(part + I64{8})), true, shared3.COMMIT) {
+            ^acquired: parts
+            loop acquired != part {
+                shared3.release5(shared3.sync_load(wrapping(acquired + I64{8})), true)
+                acquired = shared3.sync_load(acquired)
+            }
+            stm_parts_drop(parts)
+            stm_finish(state)
+            return
+        }
+        part = shared3.sync_load(part)
+    }
+    ^prepared: true
+    ^exhausted: false
+    part = parts
+    loop part != (I64{0}) && prepared {
+        if shared3.sync_load(wrapping(part + I64{32})) != (I64{0}) {
+            revision: shared3.sync_load(wrapping(shared3.sync_load(wrapping(part + I64{8})) + I64{48}))
+            if {
+                revision == (I64{-1}) -> {
+                    exhausted = true
+                    prepared = false
+                }
+                else -> {
+                    // The commit hook clones the working value. Preserve the
+                    // observable clone count; prepare all copies before any
+                    // participant publishes.
+                    value: stm_clone(shared3.sync_load(wrapping(part + I64{16})), shared3.sync_load(wrapping(part + I64{64})))
+                    if {
+                        value == (I64{0}) -> prepared = false
+                        else -> {
+                            shared3.sync_store(wrapping(part + I64{40}), value)
+                            shared3.sync_store(wrapping(part + I64{56}), wrapping(revision + I64{1}))
+                        }
+                    }
+                }
+            }
+        }
+        part = shared3.sync_load(part)
+    }
+    // No participant publishes until every prepared clone and revision exists.
+    if prepared {
+        part = parts
+        loop part != (I64{0}) {
+            value: shared3.sync_load(wrapping(part + I64{40}))
+            if value != (I64{0}) {
+                cell: shared3.sync_load(wrapping(part + I64{8}))
+                shared3.sync_store(wrapping(part + I64{48}), shared3.sync_swap(wrapping(cell + I64{64}), value))
+                shared3.sync_store(wrapping(part + I64{40}), I64{0})
+                shared3.sync_store(wrapping(cell + I64{48}), shared3.sync_load(wrapping(part + I64{56})))
+            }
+            part = shared3.sync_load(part)
+        }
+    }
+    part = parts
+    loop part != (I64{0}) {
+        shared3.release5(shared3.sync_load(wrapping(part + I64{8})), true)
+        part = shared3.sync_load(part)
+    }
+    // Disposing old/staged values may call arbitrary glue: no permits remain.
+    stm_parts_drop(parts)
+    stm_finish(state)
+    if exhausted { shared3.revision_stop() }
+}
+
+// Cleanup on a stop edge (JetIR BuildDefer.jet ir_defer_run_body: a `#Defer`
+// body run while a stop unwinds its scope). Each cleanup runs under a root
+// control of its own, so it is masked from the cancellation, deadline or
+// stop that is unwinding the frame, and a failure inside it (a panic, a
+// trap, its deadline) stops only that cleanup: its frames leave by their
+// stop edges and the failure is taken here, never fatal, so the remaining
+// cleanups still run. The cleanup's own deadline is
+// TRANSACTION_HOOK_DEADLINE_MS, observed like any #Deadline at its wait
+// points. Frame56: control save32, deadline save16, control48.
+TRANSACTION_HOOK_DEADLINE_MS: I64{5000}
+
+#Export(c) jet_rt_transaction_hook_enter: fn() -> I64 {
+    frame: alloc.jet_rt_alloc(I64{56}, I64{8})
+    control: shared3.control_new()
+    // No SCHEDULER_SCOPE_INHERITED_STOP: a panic in the hook while a stop
+    // unwinds the frame is the hook's own failure, not a double panic.
+    shared3.sync_store(wrapping(control + I64{104}), shared3.SCOPE_ROOT)
+    shared3.control_enter(control, frame)
+    shared3.sync_store(wrapping(shared3.base2() + I64{64}), I64{0})
+    shared3.via_jet_ctx_push_deadline(wrapping(shared3.jet_std_time_now() + TRANSACTION_HOOK_DEADLINE_MS), wrapping(frame + I64{32}))
+    shared3.sync_store(wrapping(frame + I64{48}), control)
+    frame
+}
+
+#Export(c) jet_rt_transaction_hook_leave: fn(frame: I64) {
+    control: shared3.sync_load(wrapping(frame + I64{48}))
+    shared3.via_jet_ctx_pop_deadline(wrapping(frame + I64{32}))
+    record: shared3.control_take_stop(control)
+    shared3.control_leave(frame)
+    shared3.control_drop(control)
+    alloc.jet_rt_free(frame, I64{56}, I64{8})
+    if (record != I64{0}) { transaction_hook_failed(record) }
+}
+
+// A cleanup's failure during a stop is a secondary failure: appended to the
+// report of the stop that is unwinding the frame (the root writes it after
+// that report's own text). Normal-exit cleanup runs unguarded so a panic there
+// becomes the primary stop directly.
+transaction_hook_failed: fn(record: I64) {
+    rendered: shared3.sync_load(wrapping(record + I64{48})) != I64{0}
+    ^report: shared3.stop_take_message(record)
+    shared3.stop_drop(record)
+    if (report == I64{0}) { report = shared3.text_empty() }
+    if !rendered {
+        line: shared3.text_concat(report, shared3.rt_static_text("\n"))
+        shared3.via_jet_rt_string_drop(report)
+        report = line
+    }
+    text: shared3.text_concat(shared3.rt_static_text("while cleaning up, this also failed:\n"), report)
+    shared3.via_jet_rt_string_drop(report)
+    control: shared3.control_current()
+    if (control != I64{0}) {
+        shared3.mutex_lock(wrapping(control + I64{72}))
+        primary: shared3.sync_load(wrapping(control + I64{40}))
+        if (primary != I64{0}) {
+            old: shared3.sync_load(wrapping(primary + I64{40}))
+            ^joined: I64{0}
+            if {
+                (old == I64{0}) -> joined = text
+                (shared3.sync_load(wrapping(primary + I64{48})) != I64{0}) -> {
+                    joined = shared3.text_concat(old, text)
+                }
+                else -> {
+                    separated: shared3.text_concat(old, shared3.rt_static_text("\n"))
+                    joined = shared3.text_concat(separated, text)
+                    shared3.via_jet_rt_string_drop(separated)
+                }
+            }
+            shared3.sync_store(wrapping(primary + I64{40}), joined)
+            shared3.mutex_unlock(wrapping(control + I64{72}))
+            if (old != I64{0}) {
+                shared3.via_jet_rt_string_drop(old)
+                shared3.via_jet_rt_string_drop(text)
+            }
+            return
+        }
+        shared3.mutex_unlock(wrapping(control + I64{72}))
+    }
+    shared3.stdout_drain()
+    shared3.write_handle(text)
+    shared3.via_jet_rt_string_drop(text)
+}
+
+shared3: module {
 // Bodies execute once on an immediate owned stage. No callback environment is
 // stored in a transaction or replayed at commit. Root40: mutex0, owning
 // thread8, recursive gate depth16, wake sequence24, owner control32. State48: stack-next0, weak
@@ -11,113 +349,53 @@
 
 ^stm_key: I64{0}
 
-#[Export(c), Startup(4, if_linked: [stm_root, stm_key])]
-priv jet_rt_stm_init: fn() {
-    if stm_root != (I64{0}) {
-        return
-    }
-    root: jet_rt_alloc(I64{40}, I64{8})
-    stm_root = root
-    thread_zero(stm_root, I64{40})
-    // Scoped transaction owners, not TLS, own the states. Forgetting a
-    // transaction does not manufacture a rollback.
-    stm_key = jet_rt_tls_key_new(I64{0})
-}
-
 // The outermost process-wide gate is held from begin through commit/rollback,
 // including all body execution. Nested scopes join their parent's authority
 // rather than reacquiring it.
 stm_gate_enter: fn() -> Bool {
-    me: sync_load(wrapping(thread_base() + I64{8}))
-    sync_mutex_lock(stm_root)
-    ^cycle: if !scheduler_shielded() { scheduler_control_current() } else { I64{0} }
+    me: sync_load(wrapping(base2() + I64{8}))
+    mutex_lock(stm_root)
+    ^cycle: if !shielded2() { control_current() } else { I64{0} }
     ^armed: false
     loop sync_load(wrapping(stm_root + I64{8})) != (I64{0}) && sync_load(wrapping(stm_root + I64{8})) != me {
-        if (armed && wait_cycle_delivered(cycle)) {
-            sync_mutex_unlock(stm_root)
-            wait_cycle_leave(cycle)
-            wait_cycle_stop(cycle)
+        if (armed && cycle_delivered(cycle)) {
+            mutex_unlock(stm_root)
+            cycle_leave(cycle)
+            cycle_stop(cycle)
             return false
         }
         if (cycle != I64{0} && !armed) {
-            wait_cycle_note(cycle, WAIT_CYCLE_STM_GATE, stm_root)
-            sync_mutex_unlock(stm_root)
-            armed = wait_cycle_arm(cycle, I64{1})
-            sync_mutex_lock(stm_root)
+            cycle_note(cycle, STM_GATE, stm_root)
+            mutex_unlock(stm_root)
+            armed = cycle_arm(cycle, I64{1})
+            mutex_lock(stm_root)
             if !armed {
-                wait_cycle_note(cycle, I64{0}, I64{0})
+                cycle_note(cycle, I64{0}, I64{0})
                 cycle = I64{0}
             }
             skip
         }
-        ^_: sync_cond_wait(wrapping(stm_root + I64{24}), stm_root, sync_deadline(I64{10000000}))
+        ^_: cond_wait(wrapping(stm_root + I64{24}), stm_root, deadline2(I64{10000000}))
     }
     sync_store(wrapping(stm_root + I64{8}), me)
     if (sync_add(wrapping(stm_root + I64{16}), I64{1}) == I64{0}) {
-        sync_store(wrapping(stm_root + I64{32}), wait_cycle_writer())
+        sync_store(wrapping(stm_root + I64{32}), cycle_writer())
     }
-    sync_mutex_unlock(stm_root)
-    if armed { wait_cycle_leave(cycle) }
+    mutex_unlock(stm_root)
+    if armed { cycle_leave(cycle) }
     true
 }
 
 stm_gate_leave: fn() {
-    sync_mutex_lock(stm_root)
+    mutex_lock(stm_root)
     ^owner: I64{0}
     if sync_add(wrapping(stm_root + I64{16}), I64{-1}) == (I64{1}) {
         sync_store(wrapping(stm_root + I64{8}), I64{0})
         owner = sync_swap(wrapping(stm_root + I64{32}), I64{0})
-        sync_cond_notify_all(wrapping(stm_root + I64{24}))
+        cond_notify_all(wrapping(stm_root + I64{24}))
     }
-    sync_mutex_unlock(stm_root)
-    wait_cycle_writer_drop(owner)
-}
-
-stm_state_drop: fn(state: I64) {
-    if state == (I64{0}) {
-        return
-    }
-    if sync_add(wrapping(state + I64{40}), I64{-1}) != (I64{1}) {
-        return
-    }
-    parent: sync_load(wrapping(state + I64{8}))
-    jet_rt_free(state, I64{48}, I64{8})
-    stm_state_drop(parent)
-}
-
-stm_pop: fn(state: I64) {
-    first: jet_rt_tls_get(stm_key)
-    if first == state {
-        jet_rt_tls_set(stm_key, sync_load(state))
-        return
-    }
-    ^before: first
-    loop before != (I64{0}) {
-        following: sync_load(before)
-        if following == state {
-            sync_store(before, sync_load(state))
-            return
-        }
-        before = following
-    }
-}
-
-#Export(c) jet_rt_native_stm_begin: fn() -> I64 {
-    parent: jet_rt_tls_get(stm_key)
-    gate: parent == I64{0}
-    if gate {
-        if !stm_gate_enter() { return I64{0} }
-    }
-    state: jet_rt_alloc(I64{48}, I64{8})
-    thread_zero(state, I64{48})
-    sync_store(state, parent)
-    sync_store(wrapping(state + I64{8}), parent)
-    sync_store(wrapping(state + I64{24}), I64{1})
-    sync_store(wrapping(state + I64{32}), if gate { I64{1} } else { I64{0} })
-    sync_store(wrapping(state + I64{40}), I64{1})
-    if parent != (I64{0}) { ^_: sync_add(wrapping(parent + I64{40}), I64{1}) }
-    jet_rt_tls_set(stm_key, state)
-    state
+    mutex_unlock(stm_root)
+    writer_drop(owner)
 }
 
 stm_part: fn(state: I64, cell: I64) -> I64 {
@@ -129,9 +407,9 @@ stm_part: fn(state: I64, cell: I64) -> I64 {
         if owner > cell { break }
         link = part
     }
-    part: jet_rt_alloc(I64{72}, I64{8})
-    thread_zero(part, I64{72})
-    shared_retain(cell)
+    part: alloc.jet_rt_alloc(I64{72}, I64{8})
+    zero3(part, I64{72})
+    retain2(cell)
     sync_store(part, sync_load(link))
     sync_store(wrapping(part + I64{8}), cell)
     sync_store(wrapping(part + I64{64}), sync_load(wrapping(cell + I64{56})))
@@ -152,278 +430,6 @@ stm_staged: fn(state: I64, cell: I64) -> I64 {
     }
     stm_staged(sync_load(wrapping(state + I64{8})), cell)
 }
-
-stm_clone: fn(source: I64, meta: I64) -> I64 {
-    target: coll_slot_new(meta)
-    coll_slot_clone(source, target, meta)
-    if jet_rt_session_propagate() != (I64{0}) {
-        // A failing checked clone cleans its partial output. It never creates
-        // an initialized owner in this log.
-        jet_rt_free(target, coll_size(meta), I64{8})
-        return I64{0}
-    }
-    target
-}
-
-#Export(c) jet_rt_native_shared_read_txn: fn(cell: I64, state: I64, env: I64, invoke: I64, out: I64) {
-    ^_: stm_part(state, cell)
-    staged: stm_staged(state, cell)
-    if staged != (I64{0}) {
-        ^_: coll_call3(invoke, env, staged, out)
-        return
-    }
-    if !shared_acquire_checked(cell, false) { return }
-    ^_: coll_call3(invoke, env, sync_load(wrapping(cell + I64{64})), out)
-    shared_release(cell, false)
-}
-
-#Export(c) jet_rt_native_shared_edit_txn: fn(cell: I64, state: I64, env: I64, invoke: I64, out: I64) {
-    part: stm_part(state, cell)
-    ^staged: sync_load(wrapping(part + I64{16}))
-    if staged == (I64{0}) {
-        meta: sync_load(wrapping(part + I64{64}))
-        inherited: stm_staged(sync_load(wrapping(state + I64{8})), cell)
-        if {
-            inherited != (I64{0}) -> staged = stm_clone(inherited, meta)
-            else -> {
-                if !shared_acquire_checked(cell, false) { return }
-                staged = stm_clone(sync_load(wrapping(cell + I64{64})), meta)
-                shared_release(cell, false)
-            }
-        }
-        if staged == (I64{0}) {
-            return
-        }
-        sync_store(wrapping(part + I64{16}), staged)
-    }
-    sync_store(wrapping(part + I64{24}), I64{1})
-    ^_: coll_call3(invoke, env, staged, out)
-    // The commit hook is installed only after the synchronous body returns.
-    if jet_rt_session_propagate() == (I64{0}) { sync_store(wrapping(part + I64{32}), I64{1}) }
-}
-
-stm_parts_drop: fn(first: I64) {
-    ^part: first
-    loop part != (I64{0}) {
-        following: sync_load(part)
-        meta: sync_load(wrapping(part + I64{64}))
-        coll_slot_free(sync_load(wrapping(part + I64{16})), meta)
-        coll_slot_free(sync_load(wrapping(part + I64{40})), meta)
-        coll_slot_free(sync_load(wrapping(part + I64{48})), meta)
-        jet_rt_native_shared_drop(sync_load(wrapping(part + I64{8})))
-        jet_rt_free(part, I64{72}, I64{8})
-        part = following
-    }
-}
-
-stm_finish: fn(state: I64) {
-    if sync_load(wrapping(state + I64{32})) != (I64{0}) {
-        sync_store(wrapping(state + I64{32}), I64{0})
-        stm_gate_leave()
-    }
-    stm_state_drop(state)
-}
-
-#Export(c) jet_rt_native_stm_rollback: fn(state: I64) {
-    if state == (I64{0}) {
-        return
-    }
-    if sync_swap(wrapping(state + I64{24}), I64{0}) != (I64{0}) {
-        stm_pop(state)
-        parts: sync_swap(wrapping(state + I64{16}), I64{0})
-        stm_parts_drop(parts)
-    }
-    stm_finish(state)
-}
-
-stm_merge: fn(parent: I64, first: I64) {
-    ^child: first
-    loop child != (I64{0}) {
-        target: stm_part(parent, sync_load(wrapping(child + I64{8})))
-        staged: sync_load(wrapping(child + I64{16}))
-        if staged != (I64{0}) {
-            previous: sync_load(wrapping(target + I64{16}))
-            // Transfer the child's initialized owner, as nested merge moves
-            // its staged authority. No clone or partial-merge failure path.
-            sync_store(wrapping(target + I64{16}), staged)
-            sync_store(wrapping(child + I64{16}), I64{0})
-            coll_slot_free(previous, sync_load(wrapping(target + I64{64})))
-        }
-        if sync_load(wrapping(child + I64{24})) != (I64{0}) {
-            sync_store(wrapping(target + I64{24}), I64{1})
-        }
-        if sync_load(wrapping(child + I64{32})) != (I64{0}) {
-            sync_store(wrapping(target + I64{32}), I64{1})
-        }
-        child = sync_load(child)
-    }
-}
-
-#Export(c) jet_rt_native_stm_commit: fn(state: I64) {
-    if state == (I64{0}) {
-        return
-    }
-    if sync_swap(wrapping(state + I64{24}), I64{0}) == (I64{0}) {
-        stm_finish(state)
-        return
-    }
-    stm_pop(state)
-    parts: sync_swap(wrapping(state + I64{16}), I64{0})
-    parent: sync_load(wrapping(state + I64{8}))
-    if parent != (I64{0}) && sync_load(wrapping(parent + I64{24})) != (I64{0}) {
-        stm_merge(parent, parts)
-        stm_parts_drop(parts)
-        stm_finish(state)
-        return
-    }
-    // The list is deduplicated and kept in physical-owner address order.
-    // Even read-only participants acquire editable permits, as Rust934-975.
-    ^part: parts
-    loop part != (I64{0}) {
-        if !shared_acquire_checked_kind(sync_load(wrapping(part + I64{8})), true, WAIT_CYCLE_COMMIT) {
-            ^acquired: parts
-            loop acquired != part {
-                shared_release(sync_load(wrapping(acquired + I64{8})), true)
-                acquired = sync_load(acquired)
-            }
-            stm_parts_drop(parts)
-            stm_finish(state)
-            return
-        }
-        part = sync_load(part)
-    }
-    ^prepared: true
-    ^exhausted: false
-    part = parts
-    loop part != (I64{0}) && prepared {
-        if sync_load(wrapping(part + I64{32})) != (I64{0}) {
-            revision: sync_load(wrapping(sync_load(wrapping(part + I64{8})) + I64{48}))
-            if {
-                revision == (I64{-1}) -> {
-                    exhausted = true
-                    prepared = false
-                }
-                else -> {
-                    // The commit hook clones the working value. Preserve the
-                    // observable clone count; prepare all copies before any
-                    // participant publishes.
-                    value: stm_clone(sync_load(wrapping(part + I64{16})), sync_load(wrapping(part + I64{64})))
-                    if {
-                        value == (I64{0}) -> prepared = false
-                        else -> {
-                            sync_store(wrapping(part + I64{40}), value)
-                            sync_store(wrapping(part + I64{56}), wrapping(revision + I64{1}))
-                        }
-                    }
-                }
-            }
-        }
-        part = sync_load(part)
-    }
-    // No participant publishes until every prepared clone and revision exists.
-    if prepared {
-        part = parts
-        loop part != (I64{0}) {
-            value: sync_load(wrapping(part + I64{40}))
-            if value != (I64{0}) {
-                cell: sync_load(wrapping(part + I64{8}))
-                sync_store(wrapping(part + I64{48}), sync_swap(wrapping(cell + I64{64}), value))
-                sync_store(wrapping(part + I64{40}), I64{0})
-                sync_store(wrapping(cell + I64{48}), sync_load(wrapping(part + I64{56})))
-            }
-            part = sync_load(part)
-        }
-    }
-    part = parts
-    loop part != (I64{0}) {
-        shared_release(sync_load(wrapping(part + I64{8})), true)
-        part = sync_load(part)
-    }
-    // Disposing old/staged values may call arbitrary glue: no permits remain.
-    stm_parts_drop(parts)
-    stm_finish(state)
-    if exhausted { shared_revision_stop() }
-}
-
-// Cleanup on a stop edge (JetIR BuildDefer.jet ir_defer_run_body: a `#Defer`
-// body run while a stop unwinds its scope). Each cleanup runs under a root
-// control of its own, so it is masked from the cancellation, deadline or
-// stop that is unwinding the frame, and a failure inside it (a panic, a
-// trap, its deadline) stops only that cleanup: its frames leave by their
-// stop edges and the failure is taken here, never fatal, so the remaining
-// cleanups still run. The cleanup's own deadline is
-// TRANSACTION_HOOK_DEADLINE_MS, observed like any #Deadline at its wait
-// points. Frame56: control save32, deadline save16, control48.
-TRANSACTION_HOOK_DEADLINE_MS: I64{5000}
-
-#Export(c) jet_rt_transaction_hook_enter: fn() -> I64 {
-    frame: jet_rt_alloc(I64{56}, I64{8})
-    control: scheduler_control_new()
-    // No SCHEDULER_SCOPE_INHERITED_STOP: a panic in the hook while a stop
-    // unwinds the frame is the hook's own failure, not a double panic.
-    sync_store(wrapping(control + I64{104}), SCHEDULER_SCOPE_ROOT)
-    scheduler_control_enter(control, frame)
-    sync_store(wrapping(thread_base() + I64{64}), I64{0})
-    jet_ctx_push_deadline(wrapping(jet_std_time_now() + TRANSACTION_HOOK_DEADLINE_MS), wrapping(frame + I64{32}))
-    sync_store(wrapping(frame + I64{48}), control)
-    frame
-}
-
-#Export(c) jet_rt_transaction_hook_leave: fn(frame: I64) {
-    control: sync_load(wrapping(frame + I64{48}))
-    jet_ctx_pop_deadline(wrapping(frame + I64{32}))
-    record: scheduler_control_take_stop(control)
-    scheduler_control_leave(frame)
-    scheduler_control_drop(control)
-    jet_rt_free(frame, I64{56}, I64{8})
-    if (record != I64{0}) { transaction_hook_failed(record) }
-}
-
-// A cleanup's failure during a stop is a secondary failure: appended to the
-// report of the stop that is unwinding the frame (the root writes it after
-// that report's own text). Normal-exit cleanup runs unguarded so a panic there
-// becomes the primary stop directly.
-transaction_hook_failed: fn(record: I64) {
-    rendered: sync_load(wrapping(record + I64{48})) != I64{0}
-    ^report: scheduler_stop_take_message(record)
-    scheduler_stop_drop(record)
-    if (report == I64{0}) { report = scheduler_text_empty() }
-    if !rendered {
-        line: scheduler_text_concat(report, rt_static_text("\n"))
-        jet_rt_string_drop(report)
-        report = line
-    }
-    text: scheduler_text_concat(rt_static_text("while cleaning up, this also failed:\n"), report)
-    jet_rt_string_drop(report)
-    control: scheduler_control_current()
-    if (control != I64{0}) {
-        sync_mutex_lock(wrapping(control + I64{72}))
-        primary: sync_load(wrapping(control + I64{40}))
-        if (primary != I64{0}) {
-            old: sync_load(wrapping(primary + I64{40}))
-            ^joined: I64{0}
-            if {
-                (old == I64{0}) -> joined = text
-                (sync_load(wrapping(primary + I64{48})) != I64{0}) -> {
-                    joined = scheduler_text_concat(old, text)
-                }
-                else -> {
-                    separated: scheduler_text_concat(old, rt_static_text("\n"))
-                    joined = scheduler_text_concat(separated, text)
-                    jet_rt_string_drop(separated)
-                }
-            }
-            sync_store(wrapping(primary + I64{40}), joined)
-            sync_mutex_unlock(wrapping(control + I64{72}))
-            if (old != I64{0}) {
-                jet_rt_string_drop(old)
-                jet_rt_string_drop(text)
-            }
-            return
-        }
-        sync_mutex_unlock(wrapping(control + I64{72}))
-    }
-    host_stdout_drain()
-    trap_write_handle(text)
-    jet_rt_string_drop(text)
+via_jet_rt_native_shared_read_txn: fn(cell: I64, state: I64, env: I64, invoke: I64, out: I64) { jet_rt_native_shared_read_txn(cell, state, env, invoke, out) }
+via_jet_rt_native_shared_edit_txn: fn(cell: I64, state: I64, env: I64, invoke: I64, out: I64) { jet_rt_native_shared_edit_txn(cell, state, env, invoke, out) }
 }

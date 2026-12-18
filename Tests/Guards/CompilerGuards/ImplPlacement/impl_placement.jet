@@ -7,11 +7,15 @@
 // An impl whose head carries a parse error is that error's to report (rule f);
 // the file's other impls are checked.
 use {
-    jet_foundation.[Diagnostic, ParseResult]
-    jet_parser.[parse_generated_source, parse_source, parser_impl_placement_lints]
-    guards.[guards_enter_root]
+    foundation: jet_foundation.common
+    entry: jet_parser.entry
+    repo_root: guards.repo_root
     ip_files: core.files
     ip_process: core.process
+}
+use {
+    impl_placement: jet_parser.impl_placement
+    parser: jet_parser.shared
 }
 
 // The source trees the rule covers.
@@ -22,11 +26,11 @@ IP_ROOTS: [String]{"Compiler", "Core", "Jetpack", "Examples", "Tests", "Tools"}
 // user may write, the detached impl included.
 IP_EXCLUDED: [String]{"Tests/Cases/Cross/", "Tests/UI/", "Tests/Fuzz/"}
 
-ip_parse: fn(path: String, source: String) -> ParseResult {
+ip_parse: fn(path: String, source: String) -> foundation.ParseResult {
     if path.starts_with("Core/") || path.starts_with("Compiler/Prelude/") {
-        return parse_generated_source(source.bytes())
+        return entry.parse_generated_source(source.bytes())
     }
-    parse_source(source.bytes())
+    parser.parse_source(source.bytes())
 }
 
 // `path:line: what` for each impl placement finding in `source`.
@@ -34,7 +38,7 @@ ip_findings: fn(path: String, source: String) -> [String] {
     parsed: ip_parse(path, source)
     bytes: source.bytes()
     ^found: [String]{}
-    loop diagnostic in parser_impl_placement_lints(parsed.names, parsed.program, bytes, parsed.diagnostics) {
+    loop diagnostic in impl_placement.lints(parsed.names, parsed.program, bytes, parsed.diagnostics) {
         at: if diagnostic.span == .Val(span) { span.start } else { 0 }
         ^line: 1
         loop index in 0..<at {
@@ -68,7 +72,7 @@ ip_tracked_sources: fn() -> [String] {
 }
 
 #Test("no tracked .jet file keeps an impl outside its type's body") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     paths: ip_tracked_sources()
     assert(paths.len() > 10000, "the tracked .jet corpus must be readable, found {paths.len()} files")
     ^offenders: [String]{}

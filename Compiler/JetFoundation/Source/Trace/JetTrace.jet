@@ -1,3 +1,9 @@
+use {
+    canonical_json
+    canonical_json.[json_object]
+    canonical_json_read
+}
+
 // Artifact wire; not CompilerTraceSink. Version 3 adds a native run's
 // `instructions` receipt section (ValidateInstructions.jet); an older trace
 // is refused, to be recorded again.
@@ -5,6 +11,63 @@ TRACE_SCHEMA: "jet.trace"
 
 TRACE_VERSION: U32{3}
 
+TRACE_PROFILE_SAMPLE_LIMIT: U64{4096}
+
+// Fixed wrapper keys are unique; content's canonical LF participates in SHA256.
+jettrace_artifact: fn(content: ^^canonical_json.CanonicalJSON) -> canonical_json.CanonicalJSON shared5.TraceError! {
+    id: canonical_json.json_sha256(content)
+    shared5.jettrace_object(
+        [canonical_json.JSONField]{
+            shared5.jettrace_field("content", content),
+            shared5.jettrace_field("schema", canonical_json.CanonicalJSON.String(TRACE_SCHEMA)),
+            shared5.jettrace_field("trace_id", canonical_json.CanonicalJSON.String(id)),
+            shared5.jettrace_field("version", canonical_json.CanonicalJSON.Integer("{TRACE_VERSION}")),
+        },
+    )!
+}
+
+build_skeleton_bytes: fn(skeleton: shared5.TraceSkeleton) -> [U8] shared5.TraceError! {
+    Ok(canonical_json.json_bytes(jettrace_artifact(shared5.trace_skeleton_content_json(skeleton)!)!))
+}
+
+verify_jettrace: fn(bytes: [U8]) -> canonical_json.CanonicalJSON shared5.TraceError! {
+    report: canonical_json_read.canonical_json_parse(bytes) !! return Err(shared5.jettrace_error(err.message))
+    fields: shared5.jettrace_wrapper_fields(report)!
+    expected: [String]{"content", "schema", "trace_id", "version"}
+    if !shared5.jettrace_keys_match(fields, expected) {
+        return Err(shared5.jettrace_error("jettrace wrapper has missing or unknown keys"))
+    }
+    schema: fields[shared5.jettrace_get(fields, "schema")!].value
+    if schema != canonical_json.CanonicalJSON.String(TRACE_SCHEMA) {
+        return Err(shared5.jettrace_error("unsupported jettrace schema (need {TRACE_SCHEMA})"))
+    }
+    version: fields[shared5.jettrace_get(fields, "version")!].value
+    if version == {
+        .Integer(number) -> {
+            supported: "{TRACE_VERSION}"
+            if number != supported {
+                if number.len() < supported.len() || (number.len() == supported.len() && number < supported) {
+                    return Err(shared5.jettrace_error("jettrace version {number} is an older format this reader no longer reads (it reads {TRACE_VERSION}); record it again with `jet perf run`"))
+                }
+                return Err(shared5.jettrace_error("jettrace version {number} needs a newer jet toolchain (this reader supports {TRACE_VERSION})"))
+            }
+        }
+        .Null | .Bool(_) | .String(_) | .Array(_) | .Object(_) -> return Err(shared5.jettrace_error("jettrace version is not an integer"))
+    }
+    content: fields[shared5.jettrace_get(fields, "content")!].value
+    shared5.jettrace_validate_content(content)!
+    claimed: shared5.jettrace_text(fields[shared5.jettrace_get(fields, "trace_id")!].value, "jettrace trace_id")!
+    if !shared5.jettrace_hex64(claimed) {
+        return Err(shared5.jettrace_error("jettrace trace_id is not lowercase Hex64"))
+    }
+    actual: canonical_json.json_sha256(content)
+    if actual != claimed {
+        return Err(shared5.jettrace_error("content hash mismatch: claimed {claimed}, recomputed {actual}"))
+    }
+    Ok(report)
+}
+
+shared5: module {
 CAPTURE_POLICY_SCHEMA: "5"
 
 TRACE_GAME_FRAME_ROW_LIMIT: 4096
@@ -23,8 +86,6 @@ TRACE_SPAN_ROW_LIMIT: U64{4096}
 
 TRACE_PROFILE_ROW_LIMIT: 4096
 
-TRACE_PROFILE_SAMPLE_LIMIT: U64{4096}
-
 TRACE_RECEIPT_SECTION_NAME_BYTES: 128
 
 TRACE_RECEIPT_SECTION_TYPE_BYTES: 256
@@ -32,73 +93,20 @@ TRACE_RECEIPT_SECTION_TYPE_BYTES: 256
 DEFAULT_EXCLUSIONS: [String]{"arguments", "credentials", "environment", "request_bodies", "response_bodies", "secret_types", "sql", "urls", "values"}
 
 #Error
-JetTraceError: struct {
+TraceError: struct {
     message: String,
 }
 
-jettrace_error: fn(message: String) -> JetTraceError { JetTraceError{message: message.copy()} }
+jettrace_error: fn(message: String) -> TraceError { TraceError{message: message.copy()} }
 
-jettrace_field: fn(key: String, value: ^^CanonicalJSON) -> CanonicalJSONField {
-    CanonicalJSONField{key: key.copy(), value: value.move()}
+jettrace_field: fn(key: String, value: ^^canonical_json.CanonicalJSON) -> canonical_json.JSONField {
+    canonical_json.JSONField{key: key.copy(), value: value.move()}
 }
 
-jettrace_object: fn(fields: [CanonicalJSONField]) -> CanonicalJSON JetTraceError! {
-    if canonical_json_object(fields) == {
+jettrace_object: fn(fields: [canonical_json.JSONField]) -> canonical_json.CanonicalJSON TraceError! {
+    if json_object(fields) == {
         .Ok(value) -> Ok(value)
         .Err(error) -> Err(jettrace_error(error.message))
     }
 }
-
-// Fixed wrapper keys are unique; content's canonical LF participates in SHA256.
-jettrace_artifact: fn(content: ^^CanonicalJSON) -> CanonicalJSON JetTraceError! {
-    id: canonical_json_sha256(content)
-    jettrace_object(
-        [CanonicalJSONField]{
-            jettrace_field("content", content),
-            jettrace_field("schema", CanonicalJSON.String(TRACE_SCHEMA)),
-            jettrace_field("trace_id", CanonicalJSON.String(id)),
-            jettrace_field("version", CanonicalJSON.Integer("{TRACE_VERSION}")),
-        },
-    )!
-}
-
-build_skeleton_bytes: fn(skeleton: TraceSkeleton) -> [U8] JetTraceError! {
-    Ok(canonical_json_bytes(jettrace_artifact(trace_skeleton_content_json(skeleton)!)!))
-}
-
-verify_jettrace: fn(bytes: [U8]) -> CanonicalJSON JetTraceError! {
-    report: canonical_json_parse(bytes) !! return Err(jettrace_error(err.message))
-    fields: jettrace_wrapper_fields(report)!
-    expected: [String]{"content", "schema", "trace_id", "version"}
-    if !jettrace_keys_match(fields, expected) {
-        return Err(jettrace_error("jettrace wrapper has missing or unknown keys"))
-    }
-    schema: fields[jettrace_get(fields, "schema")!].value
-    if schema != CanonicalJSON.String(TRACE_SCHEMA) {
-        return Err(jettrace_error("unsupported jettrace schema (need {TRACE_SCHEMA})"))
-    }
-    version: fields[jettrace_get(fields, "version")!].value
-    if version == {
-        .Integer(number) -> {
-            supported: "{TRACE_VERSION}"
-            if number != supported {
-                if number.len() < supported.len() || (number.len() == supported.len() && number < supported) {
-                    return Err(jettrace_error("jettrace version {number} is an older format this reader no longer reads (it reads {TRACE_VERSION}); record it again with `jet perf run`"))
-                }
-                return Err(jettrace_error("jettrace version {number} needs a newer jet toolchain (this reader supports {TRACE_VERSION})"))
-            }
-        }
-        .Null | .Bool(_) | .String(_) | .Array(_) | .Object(_) -> return Err(jettrace_error("jettrace version is not an integer"))
-    }
-    content: fields[jettrace_get(fields, "content")!].value
-    jettrace_validate_content(content)!
-    claimed: jettrace_text(fields[jettrace_get(fields, "trace_id")!].value, "jettrace trace_id")!
-    if !jettrace_hex64(claimed) {
-        return Err(jettrace_error("jettrace trace_id is not lowercase Hex64"))
-    }
-    actual: canonical_json_sha256(content)
-    if actual != claimed {
-        return Err(jettrace_error("content hash mismatch: claimed {claimed}, recomputed {actual}"))
-    }
-    Ok(report)
 }

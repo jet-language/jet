@@ -1,128 +1,140 @@
 // One compile-time read model for source and policy gates.
 use {
-    jet_foundation.[ast_module_is_code, ast_module_is_template, ASTTables, CallArg, DeriveBodyItem, ExprNode, Func, GateDiagnostic, GateEntry, GateKind, GateLedger, GateOperation, GateSet, Interner, InternerDelta, Item, MARKER_ALLOW, MARKER_SCRUB, MARKER_UNCHECKED, Marker, NameLedger, PolicyKey, PolicyValue, Program, RuleSite, Span, StateDecl, StmtNode, StructureFact, TYPE_ID_STRING, ast_expr_call, ast_expr_field, ast_expr_ident, ast_expr_kind, ast_expr_method_call, ast_expr_raw_of, ast_expr_source_start, ast_expr_str, ast_name_is, ast_name_text, ast_stmt_authority_scope, ast_stmt_kind, ast_stmt_marked, ast_stmt_val, ast_visit_expr, ast_visit_statement, gate_kind_policy_key, gate_ledger_push, gate_ledger_sort, gate_source_entry, name_empty, policy_gate_forbidding, policy_key_name, ast_view_owned]
-    jet_foundation.[Diagnostic, Name, NameTable, Type, StrPart, ast_program, name_count, name_find, name_intern, name_table_sized, name_text]
-    jet_foundation.[MARKER_IMPURE, MARKER_NONDETERMINISTIC]
-    jet_lexer.[Token]
-    jet_parser.[jfmt_fmt_expr, jfmt_new, jfmt_out_text]
+    items_mod: jet_foundation.items
+    syntax_registry: jet_foundation.syntax_registry
+    lexer: jet_lexer.shared
+    parser: jet_parser.shared
+}
+use {
+    foundation: jet_foundation.common
+    gate_ledger: jet_foundation.gate_ledger
+    gates_mod: jet_foundation.gates
+    marker_names: jet_foundation.marker_names
+    name_facts: jet_foundation.name_facts
+    names_2: jet_foundation.names
+    names_mod: jet_foundation.names_mod
+    nodes: jet_foundation.nodes
+    policy_mod: jet_foundation.policy
+    statements: jet_foundation.statements
+    walk: jet_foundation.walk
 }
 
-SemaGateContext: struct {
-    dsl_string_types: NameTable,
-    unsafe_gates: [UnsafeGateInspection],
+GateContext: struct {
+    dsl_string_types: names_2.NameTable,
+    unsafe_gates: [shared3.UnsafeGateInspection],
 }
 
-sema_gate_ledger_collect: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, modules: [SemaGateModule], names: NameLedger, gates: GateSet, external: [GateEntry], dsl_string_types: NameTable) -> GateLedger {
-    inspection: sema_unsafe_inspect(type_table, ^type_delta, ast_names, modules, gates)
-    context: SemaGateContext{dsl_string_types: dsl_string_types.copy(), unsafe_gates: inspection.gates.move()}
-    ^ledger: GateLedger{}
+collect: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_2.NameTable, modules: [shared3.GateModule], names: names_mod.NameLedger, gates: gates_mod.GateSet, external: [gate_ledger.GateEntry], dsl_string_types: names_2.NameTable) -> gate_ledger.GateLedger {
+    inspection: shared3.unsafe_inspect(type_table, ^type_delta, ast_names, modules, gates)
+    context: GateContext{dsl_string_types: dsl_string_types.copy(), unsafe_gates: inspection.gates.move()}
+    ^ledger: gate_ledger.GateLedger{}
     loop gate in context.unsafe_gates {
         ^discharged: true
-        ^operations: [GateOperation]{}
+        ^operations: [gate_ledger.GateOperation]{}
         loop operation in gate.operations {
             if !operation.discharged { discharged = false }
-            operations.push(GateOperation{kind: operation.kind.copy(), span: operation.span.copy(), required: operation.required.copy(), asserted: operation.asserted.copy(), discharged: operation.discharged})
+            operations.push(gate_ledger.GateOperation{kind: operation.kind.copy(), span: operation.span.copy(), required: operation.required.copy(), asserted: operation.asserted.copy(), discharged: operation.discharged})
         }
         ^provenance: gate.provenance.copy()
         provenance.push("{gate.source}:{gate.span.start}..{gate.span.end}")
-        gate_ledger_push(^ledger, GateEntry{kind: GateKind.Unsafe, domain: "security", scope: "source", source: gate.source.copy(), span: Val(gate.span.copy()), subject: "#Raw", reason: gate.reason.copy(), status: Val(if discharged { "discharged" } else { "missing" }), detail: "mode={gate.mode}", provenance: provenance, operations: operations.move()})
+        gate_ledger.push(^ledger, gate_ledger.GateEntry{kind: gate_ledger.GateKind.Unsafe, domain: "security", scope: "source", source: gate.source.copy(), span: Val(gate.span.copy()), subject: "#Raw", reason: gate.reason.copy(), status: Val(if discharged { "discharged" } else { "missing" }), detail: "mode={gate.mode}", provenance: provenance, operations: operations.move()})
     }
     loop entry in inspection.diagnostics {
-        ledger.diagnostic_rows.push(GateDiagnostic{source: entry.source.copy(), diagnostic: entry.diagnostic.copy()})
+        ledger.diagnostic_rows.push(gate_ledger.GateDiagnostic{source: entry.source.copy(), diagnostic: entry.diagnostic.copy()})
     }
     // The ledger is the given modules' own: a structure fact of any other
     // loaded source (a Core module the caller left out) is not theirs.
-    ^owned: name_table_sized(2)
+    ^owned: names_2.name_table_sized(2)
     loop row in modules {
-        ^_: name_intern(^owned, row.source)
+        ^_: names_2.name_intern(^owned, row.source)
         loop imported in row.program.imports {
-            sema_gate_structure_name(row.source, ast_name_text(ast_names, imported.alias), imported.alias_span, ^ledger)
+            gate_structure_name(row.source, names_2.ast_name_text(ast_names, imported.alias), imported.alias_span, ^ledger)
         }
-        sema_gate_statements(type_table, ^type_delta, ast_names, row.source, row.program.tables, row.program.script_body, ^ledger, context)
-        sema_gate_items(type_table, ^type_delta, ast_names, row.source, row.program.tables, row.program.items, ^ledger, context)
+        gate_statements(type_table, ^type_delta, ast_names, row.source, row.program.tables, row.program.script_body, ^ledger, context)
+        gate_items(type_table, ^type_delta, ast_names, row.source, row.program.tables, row.program.items, ^ledger, context)
         loop application in row.program.rule_facts {
-            if ast_name_text(ast_names, application.marker.name) != MARKER_ALLOW { skip }
-            reason_expr: sema_gate_marker_expr(application.marker, 1)
-            reason: if sema_gate_literal_text(ast_names, row.program.tables, reason_expr) == .Val(literal) { Val(literal) } else if reason_expr == .Val(expression) { Val(sema_gate_expression_text(ast_names, row.program.tables, expression)) } else { String?{None} }
-            detail: if sema_gate_marker_expr(application.marker, 0) == .Val(value) { sema_gate_expression_text(ast_names, row.program.tables, value) } else { "None" }
-            scope: if application.site == .Val(site) { sema_gate_rule_site_name(site) } else { "source" }
-            gate_ledger_push(^ledger, gate_source_entry(GateKind.LintAllow, "lint", scope, row.source, application.marker.span, "#Allow", reason, detail, if reason_expr != None { "recorded" } else { "missing" }))
+            if names_2.ast_name_text(ast_names, application.marker.name) != marker_names.MARKER_ALLOW { skip }
+            reason_expr: gate_marker_expr(application.marker, 1)
+            reason: if gate_literal_text(ast_names, row.program.tables, reason_expr) == .Val(literal) { Val(literal) } else if reason_expr == .Val(expression) { Val(gate_expression_text(ast_names, row.program.tables, expression)) } else { String?{None} }
+            detail: if gate_marker_expr(application.marker, 0) == .Val(value) { gate_expression_text(ast_names, row.program.tables, value) } else { "None" }
+            scope: if application.site == .Val(site) { gate_rule_site_name(site) } else { "source" }
+            gate_ledger.push(^ledger, gate_ledger.gate_source_entry(gate_ledger.GateKind.LintAllow, "lint", scope, row.source, application.marker.span, "#Allow", reason, detail, if reason_expr != None { "recorded" } else { "missing" }))
         }
     }
     loop fact in names.facts.structure_facts {
-        if name_find(owned, fact.source) == None { skip }
-        sema_gate_push_structure(^ledger, fact)
+        if names_2.name_find(owned, fact.source) == None { skip }
+        gate_push_structure(^ledger, fact)
     }
     // copy: the ledger owns its entries, while `external` is the caller's read-only gate list,
     // which it keeps for the next module's ledger.
-    loop entry in external { gate_ledger_push(^ledger, entry.copy()) }
-    if gates.build_flag { sema_gate_invocation(^ledger, GateKind.BuildFlag, "build") }
-    if gates.session_flag { sema_gate_invocation(^ledger, GateKind.SessionFlag, "session") }
-    gate_ledger_sort(^ledger)
+    loop entry in external { gate_ledger.push(^ledger, entry.copy()) }
+    if gates.build_flag { gate_invocation(^ledger, gate_ledger.GateKind.BuildFlag, "build") }
+    if gates.session_flag { gate_invocation(^ledger, gate_ledger.GateKind.SessionFlag, "session") }
+    gate_ledger.ledger_sort(^ledger)
     ledger
 }
 
-sema_gate_invocation: fn(ledger: ^GateLedger, kind: GateKind, scope: String) {
-    gate_ledger_push(^ledger, GateEntry{kind: kind, domain: "security", scope: scope.copy(), source: "command line", span: None, subject: "invocation flags", reason: None, status: Val("recorded"), detail: "written invocation choice", provenance: ["command line"], operations: []})
+gate_invocation: fn(ledger: ^gate_ledger.GateLedger, kind: gate_ledger.GateKind, scope: String) {
+    gate_ledger.push(^ledger, gate_ledger.GateEntry{kind: kind, domain: "security", scope: scope.copy(), source: "command line", span: None, subject: "invocation flags", reason: None, status: Val("recorded"), detail: "written invocation choice", provenance: ["command line"], operations: []})
 }
 
-sema_gate_append_structure: fn(ledger: ^GateLedger, names: NameLedger) {
-    loop fact in names.facts.structure_facts { sema_gate_push_structure(^ledger, fact) }
+gate_append_structure: fn(ledger: ^gate_ledger.GateLedger, names: names_mod.NameLedger) {
+    loop fact in names.facts.structure_facts { gate_push_structure(^ledger, fact) }
 }
 
-sema_gate_push_structure: fn(ledger: ^GateLedger, fact: StructureFact) {
+gate_push_structure: fn(ledger: ^gate_ledger.GateLedger, fact: name_facts.StructureFact) {
     reason: fact.gate ?? return
     scope: if fact.kind == {
         .Liveness -> "liveness"
         .Lifecycle -> "lifecycle"
         .ImportEdge -> "import-edge"
     }
-    gate_ledger_push(^ledger, gate_source_entry(GateKind.Structure, "structure", scope, fact.source, fact.span, fact.subject, Val(reason), fact.detail, fact.status))
+    gate_ledger.push(^ledger, gate_ledger.gate_source_entry(gate_ledger.GateKind.Structure, "structure", scope, fact.source, fact.span, fact.subject, Val(reason), fact.detail, fact.status))
 }
 
-sema_gate_structure_name: fn(source: String, name: String, span: Span, ledger: ^GateLedger) {
+gate_structure_name: fn(source: String, name: String, span: foundation.Span, ledger: ^gate_ledger.GateLedger) {
     if name.starts_with("_") && !name.starts_with("__jet_") {
-        gate_ledger_push(^ledger, gate_source_entry(GateKind.Structure, "structure", "liveness", source, span, name, None, "written underscore name suppresses unused-name guidance", "recorded"))
+        gate_ledger.push(^ledger, gate_ledger.gate_source_entry(gate_ledger.GateKind.Structure, "structure", "liveness", source, span, name, None, "written underscore name suppresses unused-name guidance", "recorded"))
     }
 }
 
 // The checked-text types (Core checked-text structs and declared DSL types)
 // whose `.raw` is an audited escape gate.
-sema_gate_dsl_string_names: fn(ast_names: NameTable, programs: [Program]) -> NameTable {
-    ^names: name_table_sized(8)
-    ^_: name_intern(^names, "SQL")
-    ^_: name_intern(^names, "HTML")
-    ^_: name_intern(^names, "Sh")
-    ^_: name_intern(^names, "URL")
-    ^_: name_intern(^names, "Path")
-    loop dsl_name in SEMA_CORE_TIME_DSL_TYPES { ^_: name_intern(^names, dsl_name) }
+gate_dsl_string_names: fn(ast_names: names_2.NameTable, programs: [foundation.Program]) -> names_2.NameTable {
+    ^names: names_2.name_table_sized(8)
+    ^_: names_2.name_intern(^names, "SQL")
+    ^_: names_2.name_intern(^names, "HTML")
+    ^_: names_2.name_intern(^names, "Sh")
+    ^_: names_2.name_intern(^names, "URL")
+    ^_: names_2.name_intern(^names, "Path")
+    loop dsl_name in shared3.CORE_TIME_DSL_TYPES { ^_: names_2.name_intern(^names, dsl_name) }
     loop program in programs {
-        ^candidates: name_table_sized(2)
-        ^implementations: name_table_sized(2)
-        sema_gate_dsl_string_items(ast_names, program.items, ^candidates, ^implementations)
-        loop id in 1..<name_count(candidates) {
-            name: name_text(candidates, Name{id: U32{id}})
-            if name_find(implementations, name) != None { ^_: name_intern(^names, name) }
+        ^candidates: names_2.name_table_sized(2)
+        ^implementations: names_2.name_table_sized(2)
+        gate_dsl_string_items(ast_names, program.items, ^candidates, ^implementations)
+        loop id in 1..<names_2.name_count(candidates) {
+            name: names_2.name_text(candidates, names_2.Name{id: U32{id}})
+            if names_2.name_find(implementations, name) != None { ^_: names_2.name_intern(^names, name) }
         }
     }
     loop program in programs {
         loop imp in program.imports {
             if imp.kind == {
                 .Module(mod_name, _) -> {
-                    alias_text: ast_name_text(ast_names, imp.alias)
+                    alias_text: names_2.ast_name_text(ast_names, imp.alias)
                     if alias_text != "" {
-                        path_text: ast_name_text(ast_names, mod_name)
+                        path_text: names_2.ast_name_text(ast_names, mod_name)
                         ^parts: path_text.split(".").to_list()
-                        if parts.pop() == .Val(leaf) && name_find(names, leaf) != None {
-                            ^_: name_intern(^names, alias_text)
+                        if parts.pop() == .Val(leaf) && names_2.name_find(names, leaf) != None {
+                            ^_: names_2.name_intern(^names, alias_text)
                         }
                     }
                 }
                 .Unqualified(_, _, items, _, _) -> {
                     loop item in items {
-                        alias_text: ast_name_text(ast_names, item.alias)
-                        if alias_text != "" && name_find(names, ast_name_text(ast_names, item.original)) != None {
-                            ^_: name_intern(^names, alias_text)
+                        alias_text: names_2.ast_name_text(ast_names, item.alias)
+                        if alias_text != "" && names_2.name_find(names, names_2.ast_name_text(ast_names, item.original)) != None {
+                            ^_: names_2.name_intern(^names, alias_text)
                         }
                     }
                 }
@@ -133,38 +145,38 @@ sema_gate_dsl_string_names: fn(ast_names: NameTable, programs: [Program]) -> Nam
     names
 }
 
-sema_gate_dsl_string_items: fn(ast_names: NameTable, items: [Item], candidates: ^NameTable, implementations: ^NameTable) {
+gate_dsl_string_items: fn(ast_names: names_2.NameTable, items: [foundation.Item], candidates: ^names_2.NameTable, implementations: ^names_2.NameTable) {
     loop item in items {
         if item == {
             .Distinct(definition) -> {
-                if definition.base == Type.String { ^_: name_intern(^candidates, ast_name_text(ast_names, definition.name)) }
+                if definition.base == foundation.Type.String { ^_: names_2.name_intern(^candidates, names_2.ast_name_text(ast_names, definition.name)) }
                 loop derived in definition.derives {
-                    if ast_name_is(ast_names, derived.name, "DSL") {
-                        ^_: name_intern(^implementations, ast_name_text(ast_names, definition.name))
+                    if names_2.ast_name_is(ast_names, derived.name, "DSL") {
+                        ^_: names_2.name_intern(^implementations, names_2.ast_name_text(ast_names, definition.name))
                     }
                 }
             }
             .Struct(definition) -> {
-                ^_: name_intern(^candidates, ast_name_text(ast_names, definition.name))
+                ^_: names_2.name_intern(^candidates, names_2.ast_name_text(ast_names, definition.name))
                 loop derived in definition.derives {
-                    if ast_name_is(ast_names, derived.name, "DSL") {
-                        ^_: name_intern(^implementations, ast_name_text(ast_names, definition.name))
+                    if names_2.ast_name_is(ast_names, derived.name, "DSL") {
+                        ^_: names_2.name_intern(^implementations, names_2.ast_name_text(ast_names, definition.name))
                     }
                 }
                 loop trait_impl in definition.trait_impls {
-                    if ast_name_is(ast_names, trait_impl.trait_name, "DSL") {
-                        ^_: name_intern(^implementations, ast_name_text(ast_names, definition.name))
+                    if names_2.ast_name_is(ast_names, trait_impl.trait_name, "DSL") {
+                        ^_: names_2.name_intern(^implementations, names_2.ast_name_text(ast_names, definition.name))
                     }
                 }
             }
             .Impl(implementation) -> {
-                if ast_name_is(ast_names, implementation.trait_name, "DSL") {
-                    ^_: name_intern(^implementations, ast_name_text(ast_names, implementation.type_name))
+                if names_2.ast_name_is(ast_names, implementation.trait_name, "DSL") {
+                    ^_: names_2.name_intern(^implementations, names_2.ast_name_text(ast_names, implementation.type_name))
                 }
             }
             .Module(row) -> {
                 if row.body == .Val(body) {
-                    sema_gate_dsl_string_items(ast_names, body, ^candidates, ^implementations)
+                    gate_dsl_string_items(ast_names, body, ^candidates, ^implementations)
                 }
             }
             .Func(_) | .Enum(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
@@ -172,70 +184,70 @@ sema_gate_dsl_string_items: fn(ast_names: NameTable, items: [Item], candidates: 
     }
 }
 
-sema_gate_items: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, source: String, tables: ASTTables, items: [Item], ledger: ^GateLedger, context: SemaGateContext) {
+gate_items: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_2.NameTable, source: String, tables: foundation.ASTTables, items: [foundation.Item], ledger: ^gate_ledger.GateLedger, context: GateContext) {
     loop item in items {
         if item == {
-            .Func(function) -> { sema_gate_function(type_table, ^type_delta, ast_names, source, tables, function, ^ledger, context) }
+            .Func(function) -> { gate_function(type_table, ^type_delta, ast_names, source, tables, function, ^ledger, context) }
             .Const(constant) -> {
-                sema_gate_expression(type_table, ^type_delta, ast_names, source, tables, constant.value, ^ledger, context)
+                gate_expression(type_table, ^type_delta, ast_names, source, tables, constant.value, ^ledger, context)
             }
             .Struct(definition) -> {
                 loop function in definition.methods {
-                    sema_gate_function(type_table, ^type_delta, ast_names, source, tables, function, ^ledger, context)
+                    gate_function(type_table, ^type_delta, ast_names, source, tables, function, ^ledger, context)
                 }
                 loop implementation in definition.trait_impls {
                     loop function in implementation.methods {
-                        sema_gate_function(type_table, ^type_delta, ast_names, source, tables, function, ^ledger, context)
+                        gate_function(type_table, ^type_delta, ast_names, source, tables, function, ^ledger, context)
                     }
                 }
-                if definition.state == .Val(state) { sema_gate_state_moves(ast_names, source, state, ^ledger) }
+                if definition.state == .Val(state) { gate_state_moves(ast_names, source, state, ^ledger) }
                 loop field in definition.fields {
                     if field.computed == .Val(expression) {
-                        sema_gate_expression(type_table, ^type_delta, ast_names, source, tables, expression, ^ledger, context)
+                        gate_expression(type_table, ^type_delta, ast_names, source, tables, expression, ^ledger, context)
                     }
                     if field.default == .Val(expression) {
-                        sema_gate_expression(type_table, ^type_delta, ast_names, source, tables, expression, ^ledger, context)
+                        gate_expression(type_table, ^type_delta, ast_names, source, tables, expression, ^ledger, context)
                     }
                 }
                 if definition.marker == .Val(marker) && marker.body == .Val(body) {
-                    sema_gate_template(type_table, ^type_delta, ast_names, source, tables, body, ^ledger, context)
+                    gate_template(type_table, ^type_delta, ast_names, source, tables, body, ^ledger, context)
                 }
             }
             .Enum(definition) -> {
-                if definition.state == .Val(state) { sema_gate_state_moves(ast_names, source, state, ^ledger) }
+                if definition.state == .Val(state) { gate_state_moves(ast_names, source, state, ^ledger) }
                 loop function in definition.methods {
-                    sema_gate_function(type_table, ^type_delta, ast_names, source, tables, function, ^ledger, context)
+                    gate_function(type_table, ^type_delta, ast_names, source, tables, function, ^ledger, context)
                 }
                 loop implementation in definition.trait_impls {
                     loop function in implementation.methods {
-                        sema_gate_function(type_table, ^type_delta, ast_names, source, tables, function, ^ledger, context)
+                        gate_function(type_table, ^type_delta, ast_names, source, tables, function, ^ledger, context)
                     }
                 }
             }
             .Impl(implementation) -> {
                 loop function in implementation.methods {
-                    sema_gate_function(type_table, ^type_delta, ast_names, source, tables, function, ^ledger, context)
+                    gate_function(type_table, ^type_delta, ast_names, source, tables, function, ^ledger, context)
                 }
                 if implementation.derive == .Val(marker) && marker.body == .Val(body) {
-                    sema_gate_template(type_table, ^type_delta, ast_names, source, tables, body, ^ledger, context)
+                    gate_template(type_table, ^type_delta, ast_names, source, tables, body, ^ledger, context)
                 }
             }
-            .Test(test) -> { sema_gate_statements(type_table, ^type_delta, ast_names, source, tables, test.body, ^ledger, context) }
+            .Test(test) -> { gate_statements(type_table, ^type_delta, ast_names, source, tables, test.body, ^ledger, context) }
             .Module(row) -> {
                 if {
-                    ast_module_is_code(row) || ast_module_is_template(row) -> {
-                        if row.body == .Val(body) { sema_gate_items(type_table, ^type_delta, ast_names, source, tables, body, ^ledger, context) }
+                    items_mod.ast_module_is_code(row) || items_mod.ast_module_is_template(row) -> {
+                        if row.body == .Val(body) { gate_items(type_table, ^type_delta, ast_names, source, tables, body, ^ledger, context) }
                     }
                     row.config == .Val(config) -> {
                         loop expression in config.imports {
-                            sema_gate_expression(type_table, ^type_delta, ast_names, source, tables, expression, ^ledger, context)
+                            gate_expression(type_table, ^type_delta, ast_names, source, tables, expression, ^ledger, context)
                         }
                         loop expression in config.members {
-                            sema_gate_expression(type_table, ^type_delta, ast_names, source, tables, expression, ^ledger, context)
+                            gate_expression(type_table, ^type_delta, ast_names, source, tables, expression, ^ledger, context)
                         }
                         loop contribution in config.contributions {
                             if contribution.value == .Expr(expression) {
-                                sema_gate_expression(type_table, ^type_delta, ast_names, source, tables, expression, ^ledger, context)
+                                gate_expression(type_table, ^type_delta, ast_names, source, tables, expression, ^ledger, context)
                             }
                         }
                     }
@@ -244,27 +256,27 @@ sema_gate_items: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_name
             }
             .Comptime(comptime_item) -> {
                 if comptime_item.origin == .TemplateLoop(_, _, expression) {
-                    sema_gate_expression(type_table, ^type_delta, ast_names, source, tables, expression, ^ledger, context)
+                    gate_expression(type_table, ^type_delta, ast_names, source, tables, expression, ^ledger, context)
                 }
-                sema_gate_template(type_table, ^type_delta, ast_names, source, tables, comptime_item.body, ^ledger, context)
+                gate_template(type_table, ^type_delta, ast_names, source, tables, comptime_item.body, ^ledger, context)
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) -> {}
         }
     }
 }
 
-sema_gate_template: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, source: String, tables: ASTTables, body: [DeriveBodyItem], ledger: ^GateLedger, context: SemaGateContext) {
+gate_template: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_2.NameTable, source: String, tables: foundation.ASTTables, body: [foundation.DeriveBodyItem], ledger: ^gate_ledger.GateLedger, context: GateContext) {
     loop body_item in body {
         if body_item == {
             .Stmt(statement) -> {
-                sema_gate_statements(type_table, ^type_delta, ast_names, source, tables, [statement], ^ledger, context)
+                gate_statements(type_table, ^type_delta, ast_names, source, tables, [statement], ^ledger, context)
             }
-            .Item(item) -> { sema_gate_items(type_table, ^type_delta, ast_names, source, tables, [item.copy()], ^ledger, context) }
+            .Item(item) -> { gate_items(type_table, ^type_delta, ast_names, source, tables, [item.copy()], ^ledger, context) }
             .If(expression, _, then_body, else_body, _) -> {
-                sema_gate_expression(type_table, ^type_delta, ast_names, source, tables, expression, ^ledger, context)
-                sema_gate_template(type_table, ^type_delta, ast_names, source, tables, then_body, ^ledger, context)
+                gate_expression(type_table, ^type_delta, ast_names, source, tables, expression, ^ledger, context)
+                gate_template(type_table, ^type_delta, ast_names, source, tables, then_body, ^ledger, context)
                 if else_body == .Val(branch) {
-                    sema_gate_template(type_table, ^type_delta, ast_names, source, tables, branch, ^ledger, context)
+                    gate_template(type_table, ^type_delta, ast_names, source, tables, branch, ^ledger, context)
                 }
             }
         }
@@ -273,190 +285,190 @@ sema_gate_template: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_n
 
 // Each move a state list declares, `Pending -> Confirmed`, is one recorded
 // state transition.
-sema_gate_state_moves: fn(ast_names: NameTable, source: String, state: StateDecl, ledger: ^GateLedger) {
+gate_state_moves: fn(ast_names: names_2.NameTable, source: String, state: foundation.StateDecl, ledger: ^gate_ledger.GateLedger) {
     loop arrow in state.arrows {
         loop target in arrow.to {
-            spelling: "{ast_name_text(ast_names, arrow.from.name)} -> {ast_name_text(ast_names, target.name)}"
-            gate_ledger_push(^ledger, gate_source_entry(GateKind.StateTransition, "knowledge", "type", source, Span{start: arrow.from.span.start, end: target.span.end}, spelling, Val(spelling), "state transition {spelling}", "recorded"))
+            spelling: "{names_2.ast_name_text(ast_names, arrow.from.name)} -> {names_2.ast_name_text(ast_names, target.name)}"
+            gate_ledger.push(^ledger, gate_ledger.gate_source_entry(gate_ledger.GateKind.StateTransition, "knowledge", "type", source, foundation.Span{start: arrow.from.span.start, end: target.span.end}, spelling, Val(spelling), "state transition {spelling}", "recorded"))
         }
     }
 }
 
-sema_gate_function: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, source: String, tables: ASTTables, function: Func, ledger: ^GateLedger, context: SemaGateContext) {
+gate_function: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_2.NameTable, source: String, tables: foundation.ASTTables, function: foundation.Func, ledger: ^gate_ledger.GateLedger, context: GateContext) {
     if !function.compiler_generated {
-        sema_gate_structure_name(source, ast_name_text(ast_names, function.name), function.name_span, ^ledger)
+        gate_structure_name(source, names_2.ast_name_text(ast_names, function.name), function.name_span, ^ledger)
     }
     loop parameter_index in 0..<function.params.len() {
-        sema_gate_structure_name(source, ast_name_text(ast_names, function.params[parameter_index].name), function.params[parameter_index].name_span, ^ledger)
+        gate_structure_name(source, names_2.ast_name_text(ast_names, function.params[parameter_index].name), function.params[parameter_index].name_span, ^ledger)
     }
-    if function.scrub_tag != name_empty() {
-        scrubbed: ast_name_text(ast_names, function.scrub_tag)
+    if function.scrub_tag != names_2.name_empty() {
+        scrubbed: names_2.ast_name_text(ast_names, function.scrub_tag)
         ^span: function.name_span
         ^reason: String?{None}
         loop marker in function.markers {
-            if ast_name_text(ast_names, marker.name) == MARKER_SCRUB {
+            if names_2.ast_name_text(ast_names, marker.name) == marker_names.MARKER_SCRUB {
                 span = marker.span
-                reason = sema_gate_literal_text(ast_names, tables, sema_gate_marker_expr(marker, 1))
+                reason = gate_literal_text(ast_names, tables, gate_marker_expr(marker, 1))
                 break
             }
         }
-        gate_ledger_push(^ledger, gate_source_entry(GateKind.TaintScrub, "knowledge", "function", source, span, "#Scrub({scrubbed})", reason, "taint removed: {scrubbed}", "cleared"))
+        gate_ledger.push(^ledger, gate_ledger.gate_source_entry(gate_ledger.GateKind.TaintScrub, "knowledge", "function", source, span, "#Scrub({scrubbed})", reason, "taint removed: {scrubbed}", "cleared"))
     }
     loop marker in function.markers {
-        if ast_name_text(ast_names, marker.name) == {
-            MARKER_NONDETERMINISTIC -> {
-                gate_ledger_push(^ledger, gate_source_entry(GateKind.Nondeterministic, "security", "function", source, marker.span, "#Nondeterministic", sema_gate_literal_text(ast_names, tables, sema_gate_marker_expr(marker, 0)), "determinism escape", "recorded"))
+        if names_2.ast_name_text(ast_names, marker.name) == {
+            syntax_registry.MARKER_NONDETERMINISTIC -> {
+                gate_ledger.push(^ledger, gate_ledger.gate_source_entry(gate_ledger.GateKind.Nondeterministic, "security", "function", source, marker.span, "#Nondeterministic", gate_literal_text(ast_names, tables, gate_marker_expr(marker, 0)), "determinism escape", "recorded"))
             }
-            MARKER_IMPURE -> {
-                gate_ledger_push(^ledger, gate_source_entry(GateKind.Impure, "security", "function", source, marker.span, "#Impure", sema_gate_literal_text(ast_names, tables, sema_gate_marker_expr(marker, 0)), "impure function", "recorded"))
+            marker_names.MARKER_IMPURE -> {
+                gate_ledger.push(^ledger, gate_ledger.gate_source_entry(gate_ledger.GateKind.Impure, "security", "function", source, marker.span, "#Impure", gate_literal_text(ast_names, tables, gate_marker_expr(marker, 0)), "impure function", "recorded"))
             }
             else -> {}
         }
     }
-    sema_gate_statements(type_table, ^type_delta, ast_names, source, tables, function.body, ^ledger, context)
+    gate_statements(type_table, ^type_delta, ast_names, source, tables, function.body, ^ledger, context)
 }
 
 // The tables of the walked program stay with the walk: `visit` takes them
 // from the call that has them.
-SemaGateVisitor: struct {
+GateVisitor: struct {
     source: String,
-    ledger: GateLedger,
+    ledger: gate_ledger.GateLedger,
 
-    visit: fn(^self, ast_names: NameTable, tables: ASTTables, expression: ExprNode, context: SemaGateContext) -[Mem.Alloc, Mem.Rc]> {
-        sema_gate_expression_value(ast_names, tables, self.source, expression, ^self.ledger, context)
+    visit: fn(^self, ast_names: names_2.NameTable, tables: foundation.ASTTables, expression: foundation.ExprNode, context: GateContext) -[Mem.Alloc, Mem.Rc]> {
+        gate_expression_value(ast_names, tables, self.source, expression, ^self.ledger, context)
     }
 }
 
-sema_gate_statements: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, source: String, tables: ASTTables, body: [StmtNode], ledger: ^GateLedger, context: SemaGateContext) {
-    ^visitor: SemaGateVisitor{source: source.copy(), ledger: GateLedger{rows: []}}
+gate_statements: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_2.NameTable, source: String, tables: foundation.ASTTables, body: [foundation.StmtNode], ledger: ^gate_ledger.GateLedger, context: GateContext) {
+    ^visitor: GateVisitor{source: source.copy(), ledger: gate_ledger.GateLedger{rows: []}}
     loop statement in body {
-        ^visit_exprs_327: [ExprNode]{}
-        ast_visit_statement(tables, tables, statement, fn(^visit_exprs_327, expression: ExprNode) { visit_exprs_327.push(expression) }, false)
+        ^visit_exprs_327: [foundation.ExprNode]{}
+        walk.ast_visit_statement(tables, tables, statement, fn(^visit_exprs_327, expression: foundation.ExprNode) { visit_exprs_327.push(expression) }, false)
         loop expression in visit_exprs_327 { visitor.visit(ast_names, tables, expression, context) }
     }
     visitor.ledger.rows.reverse()
     loop visitor.ledger.rows.len() > 0 {
         entry: visitor.ledger.rows.pop() ?? break
-        gate_ledger_push(^ledger, entry)
+        gate_ledger.push(^ledger, entry)
     }
-    sema_gate_statement_gates(ast_names, tables, source, body, ^ledger)
+    gate_statement_gates(ast_names, tables, source, body, ^ledger)
 }
 
-sema_gate_expression: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, source: String, tables: ASTTables, expression: ExprNode, ledger: ^GateLedger, context: SemaGateContext) {
-    ^visitor: SemaGateVisitor{source: source.copy(), ledger: GateLedger{rows: []}}
-    ^visit_exprs_339: [ExprNode]{}
-    ast_visit_expr(tables, tables, expression, fn(^visit_exprs_339, value: ExprNode) { visit_exprs_339.push(value) })
+gate_expression: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_2.NameTable, source: String, tables: foundation.ASTTables, expression: foundation.ExprNode, ledger: ^gate_ledger.GateLedger, context: GateContext) {
+    ^visitor: GateVisitor{source: source.copy(), ledger: gate_ledger.GateLedger{rows: []}}
+    ^visit_exprs_339: [foundation.ExprNode]{}
+    walk.ast_visit_expr(tables, tables, expression, fn(^visit_exprs_339, value: foundation.ExprNode) { visit_exprs_339.push(value) })
     loop value in visit_exprs_339 { visitor.visit(ast_names, tables, value, context) }
     visitor.ledger.rows.reverse()
     loop visitor.ledger.rows.len() > 0 {
         entry: visitor.ledger.rows.pop() ?? break
-        gate_ledger_push(^ledger, entry)
+        gate_ledger.push(^ledger, entry)
     }
 }
 
-sema_gate_expression_value: fn(ast_names: NameTable, tables: ASTTables, source: String, expression: ExprNode, ledger: ^GateLedger, context: SemaGateContext) {
-    if ast_expr_kind(tables, expression) == {
+gate_expression_value: fn(ast_names: names_2.NameTable, tables: foundation.ASTTables, source: String, expression: foundation.ExprNode, ledger: ^gate_ledger.GateLedger, context: GateContext) {
+    if foundation.ast_expr_kind(tables, expression) == {
         .Call -> {
-            call: ast_expr_call(tables, expression).call
-            if ast_name_text(ast_names, call.name) == "approx" {
-                gate_ledger_push(^ledger, gate_source_entry(GateKind.PrecisionDemotion, "knowledge", "expression", source, call.name_span, "approx", None, "exact value widened to an approximation", "recorded"))
-            } else if ast_name_text(ast_names, call.name) == "wrapping" || ast_name_text(ast_names, call.name) == "saturating" || ast_name_text(ast_names, call.name) == "checked" {
-                detail: if ast_name_text(ast_names, call.name) == {
+            call: foundation.ast_expr_call(tables, expression).call
+            if names_2.ast_name_text(ast_names, call.name) == "approx" {
+                gate_ledger.push(^ledger, gate_ledger.gate_source_entry(gate_ledger.GateKind.PrecisionDemotion, "knowledge", "expression", source, call.name_span, "approx", None, "exact value widened to an approximation", "recorded"))
+            } else if names_2.ast_name_text(ast_names, call.name) == "wrapping" || names_2.ast_name_text(ast_names, call.name) == "saturating" || names_2.ast_name_text(ast_names, call.name) == "checked" {
+                detail: if names_2.ast_name_text(ast_names, call.name) == {
                     "saturating" -> "overflow fact replaced by saturating arithmetic"
                     "checked" -> "overflow fact represented as an optional result"
                     else -> "overflow fact replaced by wrapping arithmetic"
                 }
-                gate_ledger_push(^ledger, gate_source_entry(GateKind.PrecisionDemotion, "knowledge", "expression", source, call.name_span, ast_name_text(ast_names, call.name), None, detail, "recorded"))
+                gate_ledger.push(^ledger, gate_ledger.gate_source_entry(gate_ledger.GateKind.PrecisionDemotion, "knowledge", "expression", source, call.name_span, names_2.ast_name_text(ast_names, call.name), None, detail, "recorded"))
             }
         }
         .MethodCall -> {
-            method_call_view: ast_expr_method_call(tables, expression)
+            method_call_view: foundation.ast_expr_method_call(tables, expression)
             receiver: method_call_view.receiver
             method: method_call_view.method
             span: method_call_view.method_span
             args: method_call_view.args
             if {
-                sema_gate_rounded_conversion(ast_names, ast_name_text(ast_names, method), args.copy()) -> {
-                    gate_ledger_push(^ledger, gate_source_entry(GateKind.PrecisionDemotion, "knowledge", "expression", source, span, ast_name_text(ast_names, method), None, "unit conversion rounded with an explicit mode", "recorded"))
+                gate_rounded_conversion(ast_names, names_2.ast_name_text(ast_names, method), args.copy()) -> {
+                    gate_ledger.push(^ledger, gate_ledger.gate_source_entry(gate_ledger.GateKind.PrecisionDemotion, "knowledge", "expression", source, span, names_2.ast_name_text(ast_names, method), None, "unit conversion rounded with an explicit mode", "recorded"))
                 }
-                ast_name_text(ast_names, method) == "drop" -> {
-                    reason: if args.len() > 0 { sema_gate_literal_text(ast_names, tables, Val(args[0].expr)) } else { None }
-                    gate_ledger_push(^ledger, gate_source_entry(GateKind.DutyDrop, "duty", "expression", source, span, ".drop", reason, "result duty explicitly discharged", "discharged"))
+                names_2.ast_name_text(ast_names, method) == "drop" -> {
+                    reason: if args.len() > 0 { gate_literal_text(ast_names, tables, Val(args[0].expr)) } else { None }
+                    gate_ledger.push(^ledger, gate_ledger.gate_source_entry(gate_ledger.GateKind.DutyDrop, "duty", "expression", source, span, ".drop", reason, "result duty explicitly discharged", "discharged"))
                 }
-                ast_name_is(ast_names, method, "raw") -> {
-                    if sema_gate_checked_receiver_name(ast_names, tables, receiver, context.dsl_string_types) == .Val(checked_type) {
-                        gate_ledger_push(^ledger, sema_gate_checked_raw_named(source, span, "{checked_type}.raw", context))
+                names_2.ast_name_is(ast_names, method, "raw") -> {
+                    if gate_checked_receiver_name(ast_names, tables, receiver, context.dsl_string_types) == .Val(checked_type) {
+                        gate_ledger.push(^ledger, gate_checked_raw_named(source, span, "{checked_type}.raw", context))
                     } else {
-                        gate_ledger_push(^ledger, gate_source_entry(GateKind.PrecisionDemotion, "knowledge", "expression", source, span, ".raw", None, "typed fact extracted as a raw value", "recorded"))
+                        gate_ledger.push(^ledger, gate_ledger.gate_source_entry(gate_ledger.GateKind.PrecisionDemotion, "knowledge", "expression", source, span, ".raw", None, "typed fact extracted as a raw value", "recorded"))
                     }
                 }
-                ast_name_is(ast_names, method, "build") -> {
-                    if sema_gate_checked_receiver_name(ast_names, tables, receiver, context.dsl_string_types) == .Val(checked_type) {
-                        gate_ledger_push(^ledger, sema_gate_checked_raw_named(source, span, "{checked_type}.build", context))
+                names_2.ast_name_is(ast_names, method, "build") -> {
+                    if gate_checked_receiver_name(ast_names, tables, receiver, context.dsl_string_types) == .Val(checked_type) {
+                        gate_ledger.push(^ledger, gate_checked_raw_named(source, span, "{checked_type}.build", context))
                     }
                 }
-                ast_name_text(ast_names, method) == "detach" -> {
-                    gate_ledger_push(^ledger, gate_source_entry(GateKind.DutyDrop, "duty", "expression", source, span, "detach", None, "join duty explicitly abandoned", "discharged"))
+                names_2.ast_name_text(ast_names, method) == "detach" -> {
+                    gate_ledger.push(^ledger, gate_ledger.gate_source_entry(gate_ledger.GateKind.DutyDrop, "duty", "expression", source, span, "detach", None, "join duty explicitly abandoned", "discharged"))
                 }
                 else -> {}
             }
         }
         .RawOf -> {
-            span: ast_expr_raw_of(tables, expression).span
-            gate_ledger_push(^ledger, gate_source_entry(GateKind.PrecisionDemotion, "knowledge", "expression", source, span, ".raw", None, "typed fact extracted as a raw value", "recorded"))
+            span: foundation.ast_expr_raw_of(tables, expression).span
+            gate_ledger.push(^ledger, gate_ledger.gate_source_entry(gate_ledger.GateKind.PrecisionDemotion, "knowledge", "expression", source, span, ".raw", None, "typed fact extracted as a raw value", "recorded"))
         }
         // `#build.host.os`: the build reads the machine running it, the
         // whole read its site.
         .Field -> {
-            field_view: ast_expr_field(tables, expression)
+            field_view: foundation.ast_expr_field(tables, expression)
             base: field_view.base
             member: field_view.member
             span: field_view.span
-            if sema_fact_build_rooted(ast_names, tables, tables, base) && sema_fact_path_text(ast_names, tables, tables, base, ast_name_text(ast_names, member)) == .Val(path) && path.starts_with("#build.host.") {
-                gate_ledger_push(^ledger, gate_source_entry(GateKind.HostFacts, "build", "expression", source, Span{start: ast_expr_source_start(tables, base), end: span.end}, path, None, "read of the machine running the build", "recorded"))
+            if shared3.fact_build_rooted(ast_names, tables, tables, base) && shared3.fact_path_text(ast_names, tables, tables, base, names_2.ast_name_text(ast_names, member)) == .Val(path) && path.starts_with("#build.host.") {
+                gate_ledger.push(^ledger, gate_ledger.gate_source_entry(gate_ledger.GateKind.HostFacts, "build", "expression", source, foundation.Span{start: nodes.ast_expr_source_start(tables, base), end: span.end}, path, None, "read of the machine running the build", "recorded"))
             }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .Copy | .Place | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
 }
 
-sema_gate_receiver_is_path: fn(tables: ASTTables, expr: ExprNode) -> Bool {
-    if ast_expr_kind(tables, expr) == {
+gate_receiver_is_path: fn(tables: foundation.ASTTables, expr: foundation.ExprNode) -> Bool {
+    if foundation.ast_expr_kind(tables, expr) == {
         .Ident -> true
-        .Field -> sema_gate_receiver_is_path(tables, ast_expr_field(tables, expr).base)
+        .Field -> gate_receiver_is_path(tables, foundation.ast_expr_field(tables, expr).base)
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
 }
 
-sema_gate_checked_receiver_name: fn(ast_names: NameTable, tables: ASTTables, receiver: ExprNode, names: NameTable) -> String? {
+gate_checked_receiver_name: fn(ast_names: names_2.NameTable, tables: foundation.ASTTables, receiver: foundation.ExprNode, names: names_2.NameTable) -> String? {
     ^candidate: String?{None}
-    if ast_expr_kind(tables, receiver) == {
+    if foundation.ast_expr_kind(tables, receiver) == {
         .Ident -> {
-            ident_view: ast_expr_ident(tables, receiver)
-            candidate = Val(ast_name_text(ast_names, ident_view.name))
+            ident_view: foundation.ast_expr_ident(tables, receiver)
+            candidate = Val(names_2.ast_name_text(ast_names, ident_view.name))
         }
         .Field -> {
-            field_view: ast_expr_field(tables, receiver)
-            if sema_gate_receiver_is_path(tables, field_view.base) {
-                candidate = Val(ast_name_text(ast_names, field_view.member))
+            field_view: foundation.ast_expr_field(tables, receiver)
+            if gate_receiver_is_path(tables, field_view.base) {
+                candidate = Val(names_2.ast_name_text(ast_names, field_view.member))
             }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
     name: candidate ?? return None
-    if name_find(names, name) != None { return Val(name) }
+    if names_2.name_find(names, name) != None { return Val(name) }
     ^parts: name.split(".").to_list()
     leaf: parts.pop() ?? return None
-    if name_find(names, leaf) != None { return Val(leaf) }
+    if names_2.name_find(names, leaf) != None { return Val(leaf) }
     None
 }
 
-sema_gate_checked_raw: fn(source: String, span: Span, context: SemaGateContext) -> GateEntry {
-    sema_gate_checked_raw_named(source, span, "Type.raw", context)
+gate_checked_raw: fn(source: String, span: foundation.Span, context: GateContext) -> gate_ledger.GateEntry {
+    gate_checked_raw_named(source, span, "Type.raw", context)
 }
 
-sema_gate_checked_raw_named: fn(source: String, span: Span, label: String, context: SemaGateContext) -> GateEntry {
-    ^enclosing: UnsafeGateInspection?{None}
+gate_checked_raw_named: fn(source: String, span: foundation.Span, label: String, context: GateContext) -> gate_ledger.GateEntry {
+    ^enclosing: shared3.UnsafeGateInspection?{None}
     loop gate in context.unsafe_gates {
         if gate.source != source || gate.span.start > span.start || span.end > gate.span.end { skip }
         if enclosing == .Val(previous) {
@@ -469,26 +481,26 @@ sema_gate_checked_raw_named: fn(source: String, span: Span, label: String, conte
         enclosing = Val(gate.copy())
     }
     reason: if enclosing == .Val(enclosing_gate) { enclosing_gate.reason } else { String?{None} }
-    ^entry: gate_source_entry(GateKind.Unsafe, "security", "expression", source, span, label, reason, "checked text raw construction requires an audited unsafe region", if reason != None { "recorded" } else { "missing" })
+    ^entry: gate_ledger.gate_source_entry(gate_ledger.GateKind.Unsafe, "security", "expression", source, span, label, reason, "checked text raw construction requires an audited unsafe region", if reason != None { "recorded" } else { "missing" })
     if enclosing == .Val(gate) {
         entry.provenance.push("unsafe gate {gate.source}:{gate.span.start}..{gate.span.end}")
     }
     entry
 }
 
-sema_gate_rounded_conversion: fn(ast_names: NameTable, method: String, args: [CallArg]) -> Bool {
+gate_rounded_conversion: fn(ast_names: names_2.NameTable, method: String, args: [foundation.CallArg]) -> Bool {
     if !method.starts_with("from_") || !method.ends_with("_rounded") || args.len() != 3 {
         return false
     }
     loop argument in args {
         if argument.label == .Val(label) {
-            if ast_name_text(ast_names, label.name) == "digits" { return true }
+            if names_2.ast_name_text(ast_names, label.name) == "digits" { return true }
         }
     }
     false
 }
 
-sema_gate_marker_expr: fn(marker: Marker, position: Int) -> ExprNode? {
+gate_marker_expr: fn(marker: foundation.Marker, position: Int) -> foundation.ExprNode? {
     if position >= marker.args.len() { return None }
     if marker.args[position] == {
         // copy: `value` is a payload of read parameter `marker`, which keeps the original; the Val carrier owns this one
@@ -497,27 +509,27 @@ sema_gate_marker_expr: fn(marker: Marker, position: Int) -> ExprNode? {
     }
 }
 
-sema_gate_literal_text: fn(ast_names: NameTable, tables: ASTTables, expression: ExprNode?) -> String? {
+gate_literal_text: fn(ast_names: names_2.NameTable, tables: foundation.ASTTables, expression: foundation.ExprNode?) -> String? {
     value: expression.copy() ?? return None
-    if ast_expr_kind(tables, value) != .Str { return None }
-    str_view: ast_expr_str(tables, value)
+    if foundation.ast_expr_kind(tables, value) != .Str { return None }
+    str_view: foundation.ast_expr_str(tables, value)
     ^text: ""
     loop part in str_view.parts {
         if part == {
-            .Lit(literal) -> text = "{text}{ast_name_text(ast_names, literal)}"
+            .Lit(literal) -> text = "{text}{names_2.ast_name_text(ast_names, literal)}"
             .Interp(_, _) | .Byte(_) -> return None
         }
     }
     Val(text)
 }
 
-sema_gate_expression_text: fn(ast_names: NameTable, tables: ASTTables, expression: ExprNode) -> String {
-    ^formatter: jfmt_new(ast_names, ast_program(), "", [Token]{}, false)
-    jfmt_fmt_expr(tables, tables, ^formatter, expression, 0)
-    jfmt_out_text(formatter).trim()
+gate_expression_text: fn(ast_names: names_2.NameTable, tables: foundation.ASTTables, expression: foundation.ExprNode) -> String {
+    ^formatter: parser.jfmt_new(ast_names, items_mod.ast_program(), "", [lexer.Token]{}, false)
+    parser.jfmt_fmt_expr(tables, tables, ^formatter, expression, 0)
+    parser.jfmt_out_text(formatter).trim()
 }
 
-sema_gate_rule_site_name: fn(site: RuleSite) -> String {
+gate_rule_site_name: fn(site: items_mod.RuleSite) -> String {
     if site == {
         .Package -> "package"
         .File -> "file"
@@ -542,37 +554,37 @@ sema_gate_rule_site_name: fn(site: RuleSite) -> String {
     }
 }
 
-sema_gate_statement_gates: fn(ast_names: NameTable, tables: ASTTables, source: String, body: [StmtNode], ledger: ^GateLedger) {
+gate_statement_gates: fn(ast_names: names_2.NameTable, tables: foundation.ASTTables, source: String, body: [foundation.StmtNode], ledger: ^gate_ledger.GateLedger) {
     loop statement in body {
-        if ast_stmt_kind(tables, statement) == {
+        if foundation.ast_stmt_kind(tables, statement) == {
             .Val -> {
-                val_view: ast_stmt_val(tables, statement)
+                val_view: foundation.ast_stmt_val(tables, statement)
                 binding: val_view.binding.move()
-                sema_gate_structure_name(source, ast_name_text(ast_names, binding.name), binding.name_span, ^ledger)
+                gate_structure_name(source, names_2.ast_name_text(ast_names, binding.name), binding.name_span, ^ledger)
             }
             .AuthorityScope -> {
-                authority_scope_view: ast_stmt_authority_scope(tables, statement)
+                authority_scope_view: foundation.ast_stmt_authority_scope(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                caps: ast_view_owned(authority_scope_view.caps)
+                caps: foundation.ast_view_owned(authority_scope_view.caps)
                 span: authority_scope_view.span
                 effects: [loop cap in caps { cap.name.copy() }]
-                gate_ledger_push(^ledger, gate_source_entry(GateKind.DependencyGrant, "security", "block", source, span, "#FX", None, "effects: {effects.join(",")}", "recorded"))
+                gate_ledger.push(^ledger, gate_ledger.gate_source_entry(gate_ledger.GateKind.DependencyGrant, "security", "block", source, span, "#FX", None, "effects: {effects.join(",")}", "recorded"))
             }
             .Marked -> {
-                marked_view: ast_stmt_marked(tables, statement)
+                marked_view: foundation.ast_stmt_marked(tables, statement)
                 span: marked_view.span
                 if marked_view.kind == {
                     .Impure(reason, _) -> {
-                        gate_ledger_push(^ledger, gate_source_entry(GateKind.Impure, "security", "block", source, span, "#Impure", (if reason != name_empty() { Val(ast_name_text(ast_names, reason)) } else { None }), "ambient comptime effect gate", if reason != name_empty() { "recorded" } else { "missing" }))
+                        gate_ledger.push(^ledger, gate_ledger.gate_source_entry(gate_ledger.GateKind.Impure, "security", "block", source, span, "#Impure", (if reason != names_2.name_empty() { Val(names_2.ast_name_text(ast_names, reason)) } else { None }), "ambient comptime effect gate", if reason != names_2.name_empty() { "recorded" } else { "missing" }))
                     }
                     .AssumeDet(reason, _) -> {
-                        gate_ledger_push(^ledger, gate_source_entry(GateKind.Nondeterministic, "security", "block", source, span, "assume_deterministic", Val(ast_name_text(ast_names, reason)), "determinism escape", "recorded"))
+                        gate_ledger.push(^ledger, gate_ledger.gate_source_entry(gate_ledger.GateKind.Nondeterministic, "security", "block", source, span, "assume_deterministic", Val(names_2.ast_name_text(ast_names, reason)), "determinism escape", "recorded"))
                     }
                     // `#Unchecked(bounds)` drops the bounds checks of its block on O1
                     // and O2: the `check_removal` gate a policy can forbid (E3415).
                     .Switched(marker) -> {
-                        if ast_name_text(ast_names, marker.name) == MARKER_UNCHECKED {
-                            gate_ledger_push(^ledger, gate_source_entry(GateKind.CheckRemoval, "security", "block", source, span, "#Unchecked", None, "drops list bounds checks on O1 and O2", "recorded"))
+                        if names_2.ast_name_text(ast_names, marker.name) == marker_names.MARKER_UNCHECKED {
+                            gate_ledger.push(^ledger, gate_ledger.gate_source_entry(gate_ledger.GateKind.CheckRemoval, "security", "block", source, span, "#Unchecked", None, "drops list bounds checks on O1 and O2", "recorded"))
                         }
                     }
                     .Unsafe(_, _) | .Reactive | .Shield | .Region(_, _) | .Policy(_) | .Layout(_, _) | .ContextBlock(_) | .Live | .Transact(_) -> {}
@@ -580,14 +592,14 @@ sema_gate_statement_gates: fn(ast_names: NameTable, tables: ASTTables, source: S
             }
             .Expr | .Assign | .Return | .Switch | .Jump | .Loop | .Defer | .TaskGroup | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> {}
         }
-        if ast_stmt_kind(tables, statement) == .Marked && ast_stmt_marked(tables, statement).kind == .Unsafe(_, _) {
-            marked_view: ast_stmt_marked(tables, statement)
+        if foundation.ast_stmt_kind(tables, statement) == .Marked && foundation.ast_stmt_marked(tables, statement).kind == .Unsafe(_, _) {
+            marked_view: foundation.ast_stmt_marked(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            nested: ast_view_owned(marked_view.body)
-            sema_gate_statement_gates(ast_names, tables, source, nested, ^ledger)
+            nested: foundation.ast_view_owned(marked_view.body)
+            gate_statement_gates(ast_names, tables, source, nested, ^ledger)
         } else {
-            loop nested in sema_unsafe_nested_bodies(tables, statement) {
-                sema_gate_statement_gates(ast_names, tables, source, nested, ^ledger)
+            loop nested in shared3.unsafe_nested_bodies(tables, statement) {
+                gate_statement_gates(ast_names, tables, source, nested, ^ledger)
             }
         }
     }
@@ -596,11 +608,11 @@ sema_gate_statement_gates: fn(ast_names: NameTable, tables: ASTTables, source: S
 // The ledger's refusal of every audited gate an owning policy forbids.
 // `#Raw` keeps its obligation pass as its writer
 // (sema_unsafe_visit_gate), which resolves it with the invocation gates.
-sema_gate_policy_diagnostics: fn(ledger: GateLedger, modules: [SemaGateModule], entry_module: Int) -> [GateDiagnostic] {
-    ^result: [GateDiagnostic]{}
+gate_policy_diagnostics: fn(ledger: gate_ledger.GateLedger, modules: [shared3.GateModule], entry_module: Int) -> [gate_ledger.GateDiagnostic] {
+    ^result: [gate_ledger.GateDiagnostic]{}
     loop entry in ledger.rows {
-        key: gate_kind_policy_key(entry.kind)
-        if key == PolicyKey.Unsafe { skip }
+        key: gate_ledger.gate_kind_policy_key(entry.kind)
+        if key == statements.PolicyKey.Unsafe { skip }
         ^selected: entry_module
         loop (index, row) in modules {
             if row.source == entry.source {
@@ -612,9 +624,9 @@ sema_gate_policy_diagnostics: fn(ledger: GateLedger, modules: [SemaGateModule], 
         row: modules[selected]
         ^declarations: row.declarations.copy()
         loop declaration in row.program.policy_declarations { declarations.push(declaration.copy()) }
-        policy: policy_gate_forbidding(key, declarations) ?? skip
+        policy: gates_mod.policy_gate_forbidding(key, declarations) ?? skip
         site: if entry.span == .Val(span) { "{entry.source}:{span.start}..{span.end}" } else { "{entry.source} ({entry.subject})" }
-        result.push(GateDiagnostic{source: row.source.copy(), diagnostic: sema_gate_denied(key, site, entry.span, policy.source)})
+        result.push(gate_ledger.GateDiagnostic{source: row.source.copy(), diagnostic: shared3.gate_denied(key, site, entry.span, policy.source)})
     }
     result
 }
@@ -623,50 +635,52 @@ sema_gate_policy_diagnostics: fn(ledger: GateLedger, modules: [SemaGateModule], 
 // forbids, the organization's included: the source rows of the shared ledger,
 // read before registration as the obligation pass is. Only a module under
 // some `.Forbid` is walked.
-sema_gate_source_policy_diagnostics: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, modules: [SemaGateModule]) -> [GateDiagnostic] {
-    context: SemaGateContext{dsl_string_types: name_table_sized(2), unsafe_gates: [UnsafeGateInspection]{}}
-    ^ledger: GateLedger{}
+gate_source_policy_diagnostics: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_2.NameTable, modules: [shared3.GateModule]) -> [gate_ledger.GateDiagnostic] {
+    context: GateContext{dsl_string_types: names_2.name_table_sized(2), unsafe_gates: [shared3.UnsafeGateInspection]{}}
+    ^ledger: gate_ledger.GateLedger{}
     loop row in modules {
-        if !sema_gate_module_forbids(row) { skip }
-        sema_gate_statements(type_table, ^type_delta, ast_names, row.source, row.program.tables, row.program.script_body, ^ledger, context)
-        sema_gate_items(type_table, ^type_delta, ast_names, row.source, row.program.tables, row.program.items, ^ledger, context)
+        if !gate_module_forbids(row) { skip }
+        gate_statements(type_table, ^type_delta, ast_names, row.source, row.program.tables, row.program.script_body, ^ledger, context)
+        gate_items(type_table, ^type_delta, ast_names, row.source, row.program.tables, row.program.items, ^ledger, context)
     }
-    sema_gate_policy_diagnostics(ledger, modules, -1)
+    gate_policy_diagnostics(ledger, modules, -1)
 }
 
 // Each `#build.host.*` read written in `program`, in source order: the
 // `host_facts` gates the ledger records for it.
-sema_gate_host_reads: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, source: String, program: Program) -> [GateEntry] {
-    context: SemaGateContext{dsl_string_types: name_table_sized(2), unsafe_gates: [UnsafeGateInspection]{}}
-    ^ledger: GateLedger{}
-    sema_gate_statements(type_table, ^type_delta, ast_names, source, program.tables, program.script_body, ^ledger, context)
-    sema_gate_items(type_table, ^type_delta, ast_names, source, program.tables, program.items, ^ledger, context)
-    ^reads: [GateEntry]{}
+gate_host_reads: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_2.NameTable, source: String, program: foundation.Program) -> [gate_ledger.GateEntry] {
+    context: GateContext{dsl_string_types: names_2.name_table_sized(2), unsafe_gates: [shared3.UnsafeGateInspection]{}}
+    ^ledger: gate_ledger.GateLedger{}
+    gate_statements(type_table, ^type_delta, ast_names, source, program.tables, program.script_body, ^ledger, context)
+    gate_items(type_table, ^type_delta, ast_names, source, program.tables, program.items, ^ledger, context)
+    ^reads: [gate_ledger.GateEntry]{}
     loop entry in ledger.rows.move() {
-        if entry.kind == GateKind.HostFacts { reads.push(entry) }
+        if entry.kind == gate_ledger.GateKind.HostFacts { reads.push(entry) }
     }
-    reads.sort_by(fn(left, right) { sema_gate_start(left) <=> sema_gate_start(right) })
+    reads.sort_by(fn(left, right) { gate_start(left) <=> gate_start(right) })
     reads
 }
 
-sema_gate_start: fn(entry: GateEntry) -> Int {
+gate_start: fn(entry: gate_ledger.GateEntry) -> Int {
     if entry.span == .Val(span) { span.start } else { 0 }
 }
 
-sema_gate_module_forbids: fn(row: SemaGateModule) -> Bool {
+gate_module_forbids: fn(row: shared3.GateModule) -> Bool {
     loop declaration in row.declarations {
-        if declaration.value == PolicyValue.Forbid { return true }
+        if declaration.value == statements.PolicyValue.Forbid { return true }
     }
     loop declaration in row.program.policy_declarations {
-        if declaration.value == PolicyValue.Forbid { return true }
+        if declaration.value == statements.PolicyValue.Forbid { return true }
     }
     false
 }
 
+shared3: module {
 // The registered E3415 refusal of the `key` gate at `site`, which `policy`
 // forbids.
-sema_gate_denied: fn(key: PolicyKey, site: String, span: Span?, policy: String) -> Diagnostic {
-    row: sema_diagnostic_row("E3415")
-    what: row.what.replace("{{gate}}", policy_key_name(key)).replace("{{site}}", site).replace("{{policy}}", policy)
-    sema_error_optional("E3415", span, what, row.why, row.fix.replace("{{policy}}", policy))
+gate_denied: fn(key: statements.PolicyKey, site: String, span: foundation.Span?, policy: String) -> foundation.Diagnostic {
+    row: diagnostic_row("E3415")
+    what: row.what.replace("{{gate}}", policy_mod.key_name2(key)).replace("{{site}}", site).replace("{{policy}}", policy)
+    error_optional("E3415", span, what, row.why, row.fix.replace("{{policy}}", policy))
+}
 }

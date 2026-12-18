@@ -6,9 +6,13 @@
 // (`SandboxPolicy`) lives in Foundation/SandboxPolicy.jet.
 use {
     jet_environment_names.[ENV_JETPACK_FAKE_SANDBOX]
-    jetpack_foundation.[SandboxPolicy, Theme, env_read_sandbox_policy, foundation_native_sandbox_status]
+    sandbox_policy: jetpack_foundation.sandbox_policy
     json: core.encoding.json
     sys: core.sys
+}
+use {
+    native_sandbox: jetpack_foundation.native_sandbox
+    terminal: jetpack_foundation.terminal
 }
 
 // Test override: `available` or `unavailable` replaces the native probe.
@@ -53,7 +57,7 @@ env_detect_sandbox: fn() -[FS, Env, Exec, Time.Wait]> SandboxStatus {
     if !(sys.is_linux() || sys.is_macos() || sys.is_windows()) {
         return SandboxStatus.fallback("unsandboxed", "this platform has no Jetpack-native unprivileged build sandbox yet")
     }
-    native: foundation_native_sandbox_status()
+    native: native_sandbox.foundation_native_sandbox_status()
     level: if native.available { SandboxLevel.Strong } else { SandboxLevel.Fallback }
     SandboxStatus{level: level, mechanism: native.mechanism.copy(), policy: native.policy.copy(), reason: native.reason.copy()}
 }
@@ -61,10 +65,10 @@ env_detect_sandbox: fn() -[FS, Env, Exec, Time.Wait]> SandboxStatus {
 // Refuse under `Require` when no strong backend exists (E1275, exit 2);
 // under `AllowFallback` warn (L0205) and continue. Returns the exit code of a
 // refusal, or None to proceed.
-env_enforce_sandbox_policy: fn(theme: Theme, json_output: Bool) -[IO, FS, Env, Exec, Time.Wait, State]> Int? {
+env_enforce_sandbox_policy: fn(theme: terminal.Theme, json_output: Bool) -[IO, FS, Env, Exec, Time.Wait, State]> Int? {
     status: env_detect_sandbox()
     if status.level == SandboxLevel.Strong { return None }
-    if env_read_sandbox_policy() == {
+    if sandbox_policy.env_read_sandbox_policy() == {
         .Require -> {
             if {
                 json_output -> {
@@ -90,9 +94,9 @@ env_enforce_sandbox_policy: fn(theme: Theme, json_output: Bool) -[IO, FS, Env, E
 // The allow-mode capability loss at an executable-action boundary. A lint
 // only: the Store may still satisfy the action from a verified substitute, but
 // a local child must fail with E1275 when no substitute is available.
-env_warn_sandbox_fallback: fn(theme: Theme) -[IO, FS, Env, Exec, Time.Wait, State]> {
+env_warn_sandbox_fallback: fn(theme: terminal.Theme) -[IO, FS, Env, Exec, Time.Wait, State]> {
     status: env_detect_sandbox()
-    if status.level == SandboxLevel.Fallback && env_read_sandbox_policy() == SandboxPolicy.AllowFallback {
+    if status.level == SandboxLevel.Fallback && sandbox_policy.env_read_sandbox_policy() == sandbox_policy.SandboxPolicy.AllowFallback {
         theme.warning_coded("L0205", SANDBOX_FALLBACK_WARNING, status.reason, SANDBOX_FALLBACK_FIX)
     }
 }

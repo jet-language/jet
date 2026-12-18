@@ -1,4 +1,8 @@
-use jet_foundation.[CompilerThreads, Type, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_threads_single, compiler_transfer_rows, name_count, name_empty, type_is_none, TYPE_ID_BOOL, TYPE_ID_I64]
+use threads_mod: jet_foundation.threads
+use {
+    foundation: jet_foundation.common
+    names: jet_foundation.names
+}
 
 // Uniqueness hoisting (O1, O2), before inlining: a call making a local list's
 // counted buffer its own (the `#unique<..>` helper, ir_make_unique) moves
@@ -28,7 +32,1692 @@ use jet_foundation.[CompilerThreads, Type, compiler_take_rows, compiler_threads_
 // `jet inspect decisions` names each call in a Loop: `unique <function>
 // <list type>: made unique before the Loop`, or `declined (<why>)`.
 
-ir_opt_hoist_unique: fn(m: IRModule, f: ^IRFunction, keys: [String], notes: ^[String]) -> Int {
+// Whether type row `row` is a plain scalar List whose `#unique<..>` helper
+// copies only raw bytes (no element clone/copy fixup and no hashed map
+// rebuild), so speculatively making it unique before a Loop cannot introduce
+// a stop on a 0-iteration loop.
+plain_list: fn(m: shared3.Module, row: Int) -> Bool {
+    if row < 0 || row >= m.types.len() || m.types[row].kind != .Aggregate || m.interner.len() == 0 {
+        return false
+    }
+    ^tid: m.types[row].ty
+    if foundation.type_is_none(tid) { return false }
+    loop shared3.module_type_view(m, tid) == .Tagged(_, inner) { tid = inner }
+    element: if shared3.module_type_view(m, tid) == .List(el) { el } else { return false }
+    ^el: element
+    loop {
+        if shared3.module_type_view(m, el) == {
+            .Tagged(_, inner) -> el = inner
+            .InlineRange(base, _, _) -> el = base
+            .Quantity(base, _) -> el = base
+            .IntN(_, _) | .Float | .Float32 | .Bool | .Char -> return true
+            .Int | .String | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) | .Measure(_) | .Never -> return false
+        }
+    }
+}
+
+// Whether the paired stop check `at + 1 ..= f.c[at + 2]` after the `#unique`
+// call at `at` can safely move with it to right before the Loop at `candidate`
+// (whose End is `loop_end`): the stop edge is a self-contained dead end with no
+// gap restores, reads only slots defined before `candidate` (or temps local to
+// the edge), and matches the Loop's own entry cleanup.
+stop_movable: fn(f: shared3.Function, facts: shared3.Facts, keys: [String], at: Int, candidate: Int, loop_end: Int) -> Bool {
+    poll_at: at + 1
+    if_at: at + 2
+    stop_end: f.c[if_at]
+    count: facts.defs.len()
+    stopped: f.dst[poll_at]
+    if stopped < 0 || stopped >= count || facts.defs[stopped] != 1 || facts.uses[stopped] != 1 {
+        return false
+    }
+    if shared3.opt_dead_end(f, if_at) != stop_end { return false }
+    if shared3.opt_edge_restores_gap(f, if_at + 1, stop_end) { return false }
+    ^reads: [Int]{}
+    loop k in (if_at + 1)..<stop_end {
+        w: f.dst[k]
+        if w >= 0 && (w >= count || facts.defs[w] != 1 || facts.def_at[w] != k) { return false }
+        shared3.x64_reads_into(f, k, ^reads)
+        loop slot in reads {
+            if slot < 0 || slot >= count { return false }
+            if facts.defs[slot] != 1 { return false }
+            def: facts.def_at[slot]
+            if def >= candidate && !(def > if_at && def < stop_end) { return false }
+        }
+    }
+    turn_at: loop_turn(f, keys, candidate, at, loop_end)
+    if turn_at >= 0 {
+        if outer_touched(f, facts, keys, candidate + 1, turn_at, candidate, loop_end) { return false }
+        if !edges_same(f, facts, if_at + 1, stop_end, turn_at + 2, f.c[turn_at + 1]) { return false }
+        return !outer_touched(f, facts, keys, f.c[turn_at + 1] + 1, at, candidate, loop_end)
+    }
+    !outer_touched(f, facts, keys, candidate + 1, at, candidate, loop_end)
+}
+
+// The loop entry turn poll (`ir_loop_check`) directly inside the Loop at
+// `opener` (End at `end`) strictly before `before`, or -1 when none is
+// present.
+loop_turn: fn(f: shared3.Function, keys: [String], opener: Int, before: Int, end: Int) -> Int {
+    limit: if before < end { before } else { end }
+    ^k: opener + 1
+    ^depth: 0
+    loop k < limit {
+        op: f.op[k]
+        if op == .Loop {
+            k = f.a[k] + 1
+            skip
+        }
+        if op == .If {
+            k = f.c[k] + 1
+            skip
+        }
+        if op == .Block {
+            depth += 1
+            k += 1
+            skip
+        }
+        if op == .End {
+            if depth > 0 {
+                depth -= 1
+                k += 1
+                skip
+            }
+            break
+        }
+        if op == .Call && f.c[k] == 0 && f.dst[k] >= 0 && f.a[k] >= 0 && f.a[k] < keys.len() && keys[f.a[k]] == shared3.STOP_TURN_KEY && k + 1 < limit && f.op[k + 1] == .If && f.a[k + 1] == f.dst[k] && f.b[k + 1] < 0 && f.c[k + 1] < limit {
+            return k
+        }
+        k += 1
+    }
+    -1
+}
+
+// Whether `slot` is proved to be a single-definition local created inside
+// the Loop starting at `candidate` and before instruction `before` (never a
+// parameter, never defined outside the Loop, and never defined more than once).
+loop_local: fn(f: shared3.Function, facts: shared3.Facts, slot: Int, candidate: Int, before: Int) -> Bool {
+    count: facts.defs.len()
+    if slot < f.param_count || slot >= count { return false }
+    facts.defs[slot] == 1 && facts.def_at[slot] >= candidate && facts.def_at[slot] < before
+}
+
+// Whether `slot` is a single-definition `StackAddress` local created inside
+// the Loop starting at `candidate` and before instruction `before`.
+loop_local_stack: fn(f: shared3.Function, facts: shared3.Facts, slot: Int, candidate: Int, before: Int) -> Bool {
+    loop_local(f, facts, slot, candidate, before) && f.op[facts.def_at[slot]] == .StackAddress
+}
+
+// Whether `slot` is an address rooted in a loop-local `StackAddress` within
+// `candidate ..< before` (via zero or more loop-local `Offset`, `Copy`, or
+// `Move` steps). Fails closed on outer slots, loads, and static addresses.
+loop_fresh_stack: fn(f: shared3.Function, facts: shared3.Facts, slot: Int, candidate: Int, before: Int) -> Bool {
+    if !loop_local(f, facts, slot, candidate, before) { return false }
+    def: facts.def_at[slot]
+    op: f.op[def]
+    if op == {
+        .StackAddress -> true
+        .Offset | .Copy | .Move -> loop_fresh_stack(f, facts, f.a[def], candidate, def)
+        .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
+    }
+}
+
+// Whether `slot` is a freshly constructed loop-local value within
+// `candidate ..< before` that is not transitively derived from any outer slot,
+// load, call, or static address.
+loop_fresh: fn(f: shared3.Function, facts: shared3.Facts, slot: Int, candidate: Int, before: Int) -> Bool {
+    if !loop_local(f, facts, slot, candidate, before) { return false }
+    def: facts.def_at[slot]
+    op: f.op[def]
+    if op == {
+        .StackAddress | .Const | .ConstText | .ConstBigInt -> true
+        .Copy | .Move | .Neg | .Not | .Sqrt | .IntBig -> loop_fresh(f, facts, f.a[def], candidate, def)
+        .Offset -> loop_fresh_stack(f, facts, f.a[def], candidate, def)
+        .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {
+            loop_fresh(f, facts, f.a[def], candidate, def) && loop_fresh(f, facts, f.b[def], candidate, def)
+        }
+        .Nop | .Drop | .Close | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .StreamStore -> false
+    }
+}
+
+// Whether the live path in `start ..< end` (skipping dead-end `If`s that
+// close before `end`) can change outer ownership, parameter/outer slots, or
+// runtime scope state: writing to a parameter or non-loop-local slot;
+// dropping, closing or moving any slot not proved freshly loop-local;
+// calling any function or runtime route (other than a nested loop turn poll
+// whose stop edge is a dead end closing before `end`); or storing/copying
+// outside proved loop-local stack storage.
+outer_touched: fn(f: shared3.Function, facts: shared3.Facts, keys: [String], start: Int, end: Int, candidate: Int, loop_end: Int) -> Bool {
+    ^k: start
+    loop k < end {
+        exit: shared3.opt_dead_end(f, k)
+        if exit > k && exit < end {
+            k = exit + 1
+            skip
+        }
+        op: f.op[k]
+        if op == .Call && f.c[k] == 0 && f.dst[k] >= 0 && f.a[k] >= 0 && f.a[k] < keys.len() && keys[f.a[k]] == shared3.STOP_TURN_KEY && k + 1 < end && f.op[k + 1] == .If && f.a[k + 1] == f.dst[k] && f.b[k + 1] < 0 {
+            turn_end: shared3.opt_dead_end(f, k + 1)
+            if turn_end > k + 1 && turn_end < end && loop_local(f, facts, f.dst[k], candidate, loop_end) && facts.uses[f.dst[k]] == 1 {
+                k = turn_end + 1
+                skip
+            }
+            return true
+        }
+        w: f.dst[k]
+        if w >= 0 && !loop_local(f, facts, w, candidate, end) {
+            return true
+        }
+        touched: if op == {
+            .Drop | .Close | .Move -> !loop_fresh(f, facts, f.a[k], candidate, k)
+            .Call | .CallIndirect | .CallRuntime -> true
+            .Store | .StreamStore -> !loop_local_stack(f, facts, f.a[k], candidate, k) || !loop_fresh(f, facts, f.c[k], candidate, k)
+            .CopyBytes -> !loop_local_stack(f, facts, f.a[k], candidate, k) || !loop_local_stack(f, facts, f.b[k], candidate, k)
+            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .FunctionAddress | .DataAddress | .Load | .StackAddress | .Offset | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig -> false
+        }
+        if touched { return true }
+        k += 1
+    }
+    false
+}
+
+// Whether two stop edges `a_start ..< a_end` and `b_start ..< b_end` execute
+// the same cleanup instructions over the same outer slots (modulo fresh
+// edge-local temporaries).
+edges_same: fn(f: shared3.Function, facts: shared3.Facts, a_start: Int, a_end: Int, b_start: Int, b_end: Int) -> Bool {
+    len: a_end - a_start
+    if len != b_end - b_start { return false }
+    count: facts.defs.len()
+    ^ra: [Int]{}
+    ^rb: [Int]{}
+    loop d in 0..<len {
+        ia: a_start + d
+        ib: b_start + d
+        op: f.op[ia]
+        if f.op[ib] != op { return false }
+        if (f.dst[ia] >= 0) != (f.dst[ib] >= 0) { return false }
+        if f.dst[ia] >= 0 && f.slot_type[f.dst[ia]] != f.slot_type[f.dst[ib]] { return false }
+        same_imm: if op == {
+            .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .Br -> f.a[ia] == f.a[ib]
+            .Close | .Offset | .IntBig | .BrIf | .Store | .StreamStore -> f.b[ia] == f.b[ib]
+            .Load -> f.b[ia] == f.b[ib] && f.c[ia] == f.c[ib]
+            .StackAddress -> f.a[ia] == f.a[ib] && f.b[ia] == f.b[ib]
+            .CopyBytes | .CallIndirect | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr -> f.c[ia] == f.c[ib]
+            .Call | .CallRuntime -> f.a[ia] == f.a[ib] && f.c[ia] == f.c[ib]
+            .Block | .Else | .End -> f.a[ia] - a_start == f.a[ib] - b_start
+            .Loop -> f.a[ia] - a_start == f.a[ib] - b_start && f.b[ia] == f.b[ib]
+            .If -> (f.b[ia] < 0) == (f.b[ib] < 0) && (f.b[ia] < 0 || f.b[ia] - a_start == f.b[ib] - b_start) && f.c[ia] - a_start == f.c[ib] - b_start
+            .Return -> (f.a[ia] < 0) == (f.a[ib] < 0)
+            .Nop | .Copy | .Move | .Drop | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Unreachable | .Sqrt -> true
+        }
+        if !same_imm { return false }
+        shared3.x64_reads_into(f, ia, ^ra)
+        shared3.x64_reads_into(f, ib, ^rb)
+        if ra.len() != rb.len() { return false }
+        loop j in 0..<ra.len() {
+            sa: ra[j]
+            sb: rb[j]
+            if sa < 0 || sb < 0 || sa >= count || sb >= count { return false }
+            in_a: sa >= f.param_count && facts.defs[sa] == 1 && facts.def_at[sa] >= a_start && facts.def_at[sa] < a_end
+            in_b: sb >= f.param_count && facts.defs[sb] == 1 && facts.def_at[sb] >= b_start && facts.def_at[sb] < b_end
+            if in_a != in_b { return false }
+            if in_a {
+                if facts.def_at[sa] - a_start != facts.def_at[sb] - b_start { return false }
+                skip
+            }
+            if sa != sb { return false }
+        }
+    }
+    true
+}
+
+// The list type a `#unique<..>` helper's key names, as `[U8]`, for a row.
+list2: fn(key: String) -> String {
+    bytes: key.bytes()
+    open: U8{91}
+    loop at in 0..<bytes.len() {
+        if bytes[at] == open {
+            return String.from_bytes(bytes.slice(at, bytes.len() - 1)) !! key.copy()
+        }
+    }
+    key.copy()
+}
+
+// The header instruction `at` makes unique when it calls a `#unique<..>`
+// helper on a frame header or a field of one, else -1: the header's base
+// slot plus the slot count times its bytes past that base.
+header2: fn(f: shared3.Function, keys: [String], root: [Int], disp: [Int], at: Int) -> Int {
+    if f.op[at] != .Call || f.c[at] != 1 || f.dst[at] >= 0 { return -1 }
+    callee: f.a[at]
+    if callee < 0 || callee >= keys.len() || !keys[callee].starts_with("#unique<") { return -1 }
+    slot: f.args[f.b[at]]
+    if slot < 0 || slot >= root.len() || root[slot] < 0 { return -1 }
+    root[slot] + root.len() * disp[slot]
+}
+
+// Whether type row `row` is a sum type (Option, Result, Union, or Case) whose
+// payload offsets are only valid under a matching tag check.
+sum_base: fn(m: shared3.Module, row: Int) -> Bool {
+    if row < 0 || row >= m.types.len() || m.interner.len() == 0 { return false }
+    ^tid: m.types[row].ty
+    if foundation.type_is_none(tid) { return false }
+    loop shared3.module_type_view(m, tid) == .Tagged(_, inner) { tid = inner }
+    if shared3.module_type_view(m, tid) == {
+        .Option(_) | .Result(_, _) | .Union(_) | .Case(_, _) -> true
+        .Tagged(_, _) | .InlineRange(_, _, _) | .Quantity(_, _) | .IntN(_, _) | .Float | .Float32 | .Bool | .Char | .Int | .String | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Measure(_) | .Never -> false
+    }
+}
+
+// Whether instruction `at` lies inside an `If` or `Else` nested within the
+// Loop starting at `opener`.
+in_if: fn(f: shared3.Function, opener: Int, at: Int) -> Bool {
+    ^k: opener + 1
+    loop k < at {
+        if f.op[k] == .If {
+            if f.c[k] > at { return true }
+            k = f.c[k] + 1
+            skip
+        }
+        k += 1
+    }
+    false
+}
+
+// Whether `base` (or any tracked alias of it) may escape before the Loop at
+// `opener`: copied/moved/offset into a multi-def or parameter slot, stored as
+// a value into memory, handed to a non-unique Call/CallIndirect/CallRuntime,
+// or transformed by pointer arithmetic/conversion.
+opt_base_escaped: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, keys: [String], root: [Int], disp: [Int], base: Int, opener: Int) -> Bool {
+    count: root.len()
+    ^reads: [Int]{}
+    loop at in 0..<opener {
+        op: f.op[at]
+        shared3.x64_reads_into(f, at, ^reads)
+        loop slot in reads {
+            if slot < 0 || slot >= count || root[slot] != base { skip }
+            safe: if op == {
+                .Load -> f.a[at] == slot
+                .Store | .StreamStore -> f.a[at] == slot && f.c[at] != slot
+                .CopyBytes -> f.a[at] == slot && f.b[at] != slot
+                .Return | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> true
+                .Offset | .Move | .Copy -> {
+                    dst: f.dst[at]
+                    dst >= f.param_count && dst < count && facts.defs[dst] == 1 && root[dst] == base
+                }
+                .Call -> header2(f, keys, root, disp, at) >= 0
+                .CallRuntime -> shared3.calls_route(m, f, at, "jet_rt_alloc_value_grow")
+                .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg | .Not | .Convert | .CallIndirect | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Unreachable | .Sqrt | .IntBig -> false
+            }
+            if !safe { return true }
+        }
+    }
+    false
+}
+
+// Whether the buffer of `header` is stored before the Loop at `opener`, in
+// a region around it, by a Store of it or a CopyBytes of a whole list
+// header into it (`l := other`, or of a struct holding it); a parameter's
+// header, or a field of a parameter, holds one from the start.
+opt_header_ready: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, root: [Int], disp: [Int], header: Int, opener: Int) -> Bool {
+    count: root.len()
+    base: header %% count
+    low: header /% count
+    if sum_base(m, f.slot_type[base]) { return false }
+    if base < f.param_count { return true }
+    loop at in 0..<opener {
+        op: f.op[at]
+        if (op != .Store && op != .CopyBytes) || f.a[at] < 0 || f.a[at] >= count || root[f.a[at]] != base {
+            skip
+        }
+        start: disp[f.a[at]]
+        stores: op == .Store && start + f.b[at] == low + 16
+        copies: op == .CopyBytes && start <= low && start + f.c[at] >= low + 24
+        if !stores && !copies { skip }
+        if shared3.encloses(facts, facts.region[at], facts.region[opener]) { return true }
+    }
+    false
+}
+
+// Why the Loop at `opener` (End at `end`) can make the buffer of `header`
+// shared again, or "" when it cannot. What a dead end in it reads
+// (ir_opt_dead_end: a failure's cleanup) never reaches its next iteration.
+opt_reshares: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, keys: [String], root: [Int], disp: [Int], header: Int, opener: Int, end: Int) -> String {
+    count: f.slot_type.len()
+    base: header %% count
+    low: header /% count
+    // The slots holding the buffer pointer loaded from the header, plus any
+    // single-def aliases derived from it via Offset, Add, Sub, Copy, or Move.
+    ^buffer: [Int]{}
+    ^reads: [Int]{}
+    loop k in 0..<end {
+        if f.op[k] == .Load && f.a[k] >= 0 && f.a[k] < count && root[f.a[k]] == base && disp[f.a[k]] + f.b[k] == low + 16 && f.dst[k] >= 0 {
+            if !buffer.contains(f.dst[k]) { buffer.push(f.dst[k]) }
+        }
+    }
+    ^grew: true
+    loop grew {
+        grew = false
+        loop k in 0..<end {
+            dst: f.dst[k]
+            if dst < f.param_count || dst >= count || facts.defs[dst] != 1 || buffer.contains(dst) { skip }
+            op: f.op[k]
+            derived: if op == {
+                .Offset | .Copy | .Move -> f.a[k] >= 0 && buffer.contains(f.a[k])
+                .Add | .Sub -> (f.a[k] >= 0 && buffer.contains(f.a[k])) || (f.b[k] >= 0 && buffer.contains(f.b[k]))
+                .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
+            }
+            if derived {
+                buffer.push(dst)
+                grew = true
+            }
+        }
+    }
+    // Fail closed if a pre-loop buffer pointer escapes into memory, a call,
+    // a pointer-transforming arithmetic/bitwise op, or a multi-def/untracked
+    // slot that could reach the Loop.
+    loop k in 0..<opener {
+        op: f.op[k]
+        shared3.x64_reads_into(f, k, ^reads)
+        loop slot in reads {
+            if slot < 0 || slot >= count || !buffer.contains(slot) { skip }
+            if opt_buffer_reader(m, f, k) { skip }
+            pre_bad: if op == {
+                .Store | .StreamStore -> f.c[k] == slot
+                .Offset | .Add | .Sub | .Copy | .Move -> {
+                    dst: f.dst[k]
+                    dst < f.param_count || dst >= count || facts.defs[dst] != 1 || !buffer.contains(dst)
+                }
+                .Load | .CopyBytes | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> false
+                .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig -> true
+            }
+            if pre_bad { return "the buffer may escape before the Loop" }
+        }
+    }
+    ^at: opener + 1
+    loop at < end {
+        exit: shared3.opt_dead_end(f, at)
+        if exit > at {
+            at = exit
+            skip
+        }
+        op: f.op[at]
+        shared3.x64_reads_into(f, at, ^reads)
+        loop slot in reads {
+            if slot < 0 || slot >= count { skip }
+            if root[slot] == base {
+                if !opt_header_kept(m, f, facts, keys, root, disp, header, at, slot) {
+                    return "the Loop hands on the list by its {shared3.op_name(op)}"
+                }
+                skip
+            }
+            if buffer.contains(slot) {
+                if opt_buffer_reader(m, f, at) { skip }
+                if op == {
+                    .CallRuntime -> return "the Loop hands the buffer to a runtime route that may keep it"
+                    .Call | .CallIndirect | .Move | .Copy | .Convert -> return "the Loop hands the buffer on by its {shared3.op_name(op)}"
+                    .Store | .StreamStore -> {
+                        if f.c[at] == slot { return "the Loop stores the buffer" }
+                    }
+                    .Load | .CopyBytes | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {}
+                    .Offset | .Add | .Sub -> {
+                        dst: f.dst[at]
+                        if dst < f.param_count || dst >= count || facts.defs[dst] != 1 || !buffer.contains(dst) {
+                            return "the Loop hands the buffer on by its {shared3.op_name(op)}"
+                        }
+                    }
+                    .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg | .Not | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig -> return "the Loop hands the buffer on by its {shared3.op_name(op)}"
+                }
+            }
+        }
+        // An Offset of the base only names an address in it (its reads
+        // follow these rules).
+        written: shared3.x64_write(f, at)
+        if written >= 0 && written < count && root[written] == base && op != .Offset {
+            return "the Loop rebinds the list"
+        }
+        at += 1
+    }
+    ""
+}
+
+// Whether instruction `at`'s read of `slot`, an address `disp[slot]` bytes
+// into the base of `header` (whose 24 bytes start `low` bytes in), keeps
+// the header's buffer its own: an Offset whose address the rules follow
+// too; a `#unique<..>` call on the header or on another header apart from
+// it; a Load or Store through `slot` of bytes apart from the header; a
+// Load of a header word; a Store of one keeping the buffer
+// (ir_opt_header_store_keeps); or a growth's jet_rt_alloc_value_grow, handed
+// the header's address as its `place`.
+opt_header_kept: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, keys: [String], root: [Int], disp: [Int], header: Int, at: Int, slot: Int) -> Bool {
+    count: root.len()
+    low: header /% count
+    high: low + 24
+    op: f.op[at]
+    if op == .Offset { return f.dst[at] >= 0 && f.dst[at] < count && root[f.dst[at]] == root[slot] }
+    other: header2(f, keys, root, disp, at)
+    if other >= 0 {
+        start: other /% count
+        return other == header || start + 24 <= low || start >= high
+    }
+    if op == .Load && f.a[at] == slot && f.dst[at] >= 0 {
+        start: disp[slot] + f.b[at]
+        loaded: m.types[f.slot_type[f.dst[at]]]
+        return start + loaded.size <= low || start >= high || (loaded.kind != .Aggregate && loaded.size <= 8)
+    }
+    if (op == .Store || op == .StreamStore) && f.a[at] == slot && f.c[at] != slot && f.c[at] >= 0 {
+        start: disp[slot] + f.b[at]
+        size: m.types[f.slot_type[f.c[at]]].size
+        if start + size <= low || start >= high { return true }
+        // One header word, no wider than it.
+        within: start >= low && size <= 8 && (start - low) %% 8 + size <= 8
+        return op == .Store && within && opt_header_store_keeps(m, f, facts, at, start - low - (start - low) %% 8)
+    }
+    // A program list's growth hands jet_rt_alloc_value_grow the header's
+    // address as `place` (BuildRoutes.jet ir_list_grow_buffer), which it only
+    // compares with the stack and the allocator regions to find the allocator
+    // owning the list's storage (Alloc.jet alloc_grow_carrier, alloc_owner):
+    // it keeps no pointer to the header.
+    shared3.calls_route(m, f, at, "jet_rt_alloc_value_grow")
+}
+
+// Whether instruction `at` is a runtime route that only reads the buffer it
+// is handed, leaving its owners as they were: the growth's
+// jet_rt_alloc_value_grow, which reads the old buffer only to find the
+// allocator that served it (Alloc.jet alloc_grow_carrier), jet_rt_mem_move,
+// jet_rt_block_release and jet_rt_free; jet_rt_block_unique, which loads its
+// count (Refcount.jet jet_rt_rc_unique); jet_rt_block_inherit_zero, which
+// loads its zero mark and marks only the replica; jet_string_from_bytes
+// and jet_string_from_bytes_lossy_into, which copy its bytes into a new text
+// (TextBytes.jet: rt_text_copy_into, text_bytes_owned,
+// rt_text_builder_with_capacity); and
+// memcmp, which compares its bytes (a List equality, BuildTypes.jet).
+opt_buffer_reader: fn(m: shared3.Module, f: shared3.Function, at: Int) -> Bool {
+    if f.op[at] != .CallRuntime { return false }
+    readers: [String]{"jet_rt_alloc_value_grow", "jet_rt_mem_move", "jet_rt_block_release", "jet_rt_free", "jet_rt_block_unique", "jet_rt_block_inherit_zero", "jet_string_from_bytes", "jet_string_from_bytes_lossy_into", "memcmp"}
+    loop route in readers {
+        if shared3.calls_route(m, f, at, route) { return true }
+    }
+    false
+}
+
+// Whether the header Store at `at` of the header word `word` bytes in
+// keeps its buffer the header's own: a length or capacity, or a buffer
+// fresh from jet_rt_alloc or a program list's jet_rt_alloc_value or
+// jet_rt_alloc_value_grow (a growth).
+opt_header_store_keeps: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, at: Int, word: Int) -> Bool {
+    if word == 0 || word == 8 { return true }
+    if word != 16 { return false }
+    value: f.c[at]
+    if value < f.param_count || facts.defs[value] != 1 { return false }
+    def: facts.def_at[value]
+    shared3.calls_route(m, f, def, "jet_rt_alloc") || shared3.calls_route(m, f, def, "jet_rt_alloc_value") || shared3.calls_route(m, f, def, "jet_rt_alloc_value_grow")
+}
+
+// The functions of one thread of ir_opt_unique_to_callers, in order, from
+// function `start`, and what its walks found: the functions a
+// FunctionAddress names, per function whether it makes a parameter unique
+// and whether a `#unique<..>` helper can stop (walk 1); its notes, hoisted
+// calls and candidate columns (walk 2); per function whether it calls a
+// candidate, and the candidates a Call rules out (walk 3).
+Part5: struct {
+    functions: [shared3.Function],
+    start: Int,
+    addressed: [Int],
+    unique: [Bool],
+    helper_stops: [Bool],
+    notes: [String],
+    hoisted: Int,
+    callees: [Int],
+    params: [Int],
+    sites: [Int],
+    stop_ends: [Int],
+    helpers: [Int],
+    arity: [Int],
+    types: [Int],
+    calling: [Bool],
+    bad: [Int],
+}
+
+// The module-wide columns of ir_opt_unique_to_callers, merged after each
+// walk in function order.
+View2: struct {
+    addressed: [Bool],
+    unique: [Bool],
+    helper_stops: [Bool],
+    by_callee: [[Int]],
+    params: [Int],
+    sites: [Int],
+    stop_ends: [Int],
+    helpers: [Int],
+    arity: [Int],
+    types: [Int],
+    ok: [Bool],
+}
+
+// Walk `phase` over `parts`, in part order: the last part on its own
+// thread, the ones before it the same way, and the first on this one.
+walks3: fn(m: shared3.Module, keys: [String], view: View2, parts: ^^[Part5], phase: Int) -> [Part5] {
+    ^rest: parts.move()
+    last: rest.pop() ?? return rest
+    if rest.len() == 0 {
+        rest.push(part4(m, keys, view, ^^last, phase))
+        return rest
+    }
+    ^done: [Part5]{}
+    ir_opt_unique_group: #Task(.Group) {
+        head: #Task part4(m, keys, view, ^^last, phase)
+        done = walks3(m, keys, view, ^^rest, phase)
+        done.push(threads_mod.compiler_threads_joined(head))
+    }
+    done
+}
+
+// One part's walk `phase` over its functions.
+part4: fn(m: shared3.Module, keys: [String], view: View2, part: ^^Part5, phase: Int) -> Part5 {
+    ^walked: part.move()
+    if phase == {
+        1 -> scan3(m, ^walked, keys, view)
+        2 -> entries2(m, keys, ^walked, view)
+        3 -> judge(^walked, view)
+        else -> put3(^walked, view)
+    }
+    walked
+}
+
+// Whether `#unique<..>` helper `f` can publish or report a stop: an empty
+// body, any Call/CallIndirect (element `#copy<..>`, `map.rebuild`, clone,
+// or stop poll), any Drop or Close, any non-quiet op, or any runtime route
+// not proved quiet.
+helper_stops2: fn(m: shared3.Module, f: shared3.Function) -> Bool {
+    if f.op.len() == 0 { return true }
+    loop at in 0..<f.op.len() {
+        op: f.op[at]
+        if op == .Call || op == .CallIndirect || op == .Drop || op == .Close { return true }
+        if op == .CallRuntime {
+            id: f.a[at]
+            if id < 0 || id >= names.name_count(m.names) || shared3.route_can_stop(m, shared3.name_at(m, id)) { return true }
+            skip
+        }
+        if !shared3.quiet3(m, f, at) { return true }
+    }
+    false
+}
+
+// Walk 1 over one part: the functions a FunctionAddress names, per function
+// whether it makes a parameter unique anywhere, and whether a `#unique<..>`
+// helper can stop.
+scan3: fn(m: shared3.Module, part: ^Part5, keys: [String], view: View2) {
+    total: view.addressed.len()
+    ^row: 0
+    loop f in part.functions {
+        id: part.start + row
+        ^unique: false
+        loop at in 0..<f.op.len() {
+            callee: f.a[at]
+            if f.op[at] == .FunctionAddress && callee >= 0 && callee < total {
+                part.addressed.push(callee)
+            }
+            if !unique && param3(f, keys, at) >= 0 { unique = true }
+        }
+        part.unique.push(unique)
+        part.helper_stops.push(if id < keys.len() && keys[id].starts_with("#unique<") { helper_stops2(m, f) } else { true })
+        row += 1
+    }
+}
+
+// Walk 2 over one part: each function only direct Calls reach that makes a
+// parameter unique hoists its own unique calls, then lists its candidates
+// with its arity and the parameter's type row.
+entries2: fn(m: shared3.Module, keys: [String], part: ^Part5, view: View2) {
+    loop row in 0..<part.functions.len() {
+        id: part.start + row
+        if view.addressed[id] || !view.unique[id] { skip }
+        part.hoisted += shared3.opt_hoist_unique(m, ^part.functions[row], keys, ^part.notes)
+        first: part.callees.len()
+        opt_entry_uniques(m, part.functions[row], keys, view.helper_stops, id, ^part.callees, ^part.params, ^part.sites, ^part.stop_ends, ^part.helpers)
+        loop k in first..<part.callees.len() {
+            part.arity.push(part.functions[row].param_count)
+            part.types.push(part.functions[row].slot_type[part.params[k]])
+        }
+    }
+}
+
+// Walk 3 over one part: per function whether it calls a candidate, and the
+// candidates a Call rules out (an arity or argument type row that differs).
+judge: fn(part: ^Part5, view: View2) {
+    total: view.addressed.len()
+    loop g in part.functions {
+        ^found: false
+        loop at in 0..<g.op.len() {
+            callee: g.a[at]
+            if g.op[at] != .Call || callee < 0 || callee >= total { skip }
+            loop k in view.by_callee[callee] {
+                found = true
+                if g.c[at] != view.arity[k] {
+                    part.bad.push(k)
+                    skip
+                }
+                arg: g.args[g.b[at] + view.params[k]]
+                if arg < 0 || g.slot_type[arg] != view.types[k] { part.bad.push(k) }
+            }
+        }
+        part.calling.push(found)
+    }
+}
+
+// Walk 4 over one part: each accepted candidate's own call (and paired stop
+// check, when present) goes, and each Call of an accepted candidate's callee
+// gets the unique call before it.
+put3: fn(part: ^Part5, view: View2) {
+    loop row in 0..<part.functions.len() {
+        ^killed: false
+        loop k in view.by_callee[part.start + row] {
+            if !view.ok[k] { skip }
+            shared3.kill2(^part.functions[row], view.sites[k])
+            stop_end: view.stop_ends[k]
+            if stop_end >= 0 {
+                loop j in (view.sites[k] + 1)..<(stop_end + 1) {
+                    shared3.kill2(^part.functions[row], j)
+                }
+            }
+            killed = true
+        }
+        put: part.calling[row] && opt_put_uniques(^part.functions[row], view.by_callee, view.params, view.helpers, view.ok)
+        if put || killed { shared3.compact(^part.functions[row]) }
+    }
+}
+
+// Merges walk 1: the functions a FunctionAddress names, per function whether
+// it makes a parameter unique, and which `#unique<..>` helpers can stop.
+scanned2: fn(parts: ^[Part5], view: ^View2) {
+    loop at in 0..<parts.len() {
+        loop target in parts[at].addressed { view.addressed[target] = true }
+        foundation.compiler_transfer_rows<Bool>(^view.unique, ^parts[at].unique)
+        foundation.compiler_transfer_rows<Bool>(^view.helper_stops, ^parts[at].helper_stops)
+    }
+}
+
+// Merges walk 2 in function order: the notes go to `notes`, the candidate
+// columns to the view, with each function's candidates (`by_callee`).
+// Returns the calls ir_opt_hoist_unique moved.
+candidates2: fn(parts: ^[Part5], view: ^View2, notes: ^[String]) -> Int {
+    loop _ in 0..<view.addressed.len() { view.by_callee.push([Int]{}) }
+    ^hoisted: 0
+    loop at in 0..<parts.len() { hoisted += take2(^view, ^parts[at], ^notes) }
+    hoisted
+}
+
+// Moves one part's walk 2 results onto the view and `notes`; returns its
+// hoisted calls.
+take2: fn(view: ^View2, part: ^Part5, notes: ^[String]) -> Int {
+    foundation.compiler_transfer_rows<String>(^notes, ^part.notes)
+    loop callee in part.callees {
+        view.by_callee[callee].push(view.ok.len())
+        view.ok.push(true)
+    }
+    foundation.compiler_transfer_rows<Int>(^view.params, ^part.params)
+    foundation.compiler_transfer_rows<Int>(^view.sites, ^part.sites)
+    foundation.compiler_transfer_rows<Int>(^view.stop_ends, ^part.stop_ends)
+    foundation.compiler_transfer_rows<Int>(^view.helpers, ^part.helpers)
+    foundation.compiler_transfer_rows<Int>(^view.arity, ^part.arity)
+    foundation.compiler_transfer_rows<Int>(^view.types, ^part.types)
+    part.hoisted
+}
+
+// Merges walk 3: a candidate any Call of its callee rules out is not taken.
+judged: fn(parts: [Part5], view: ^View2) {
+    loop part in parts {
+        loop k in part.bad { view.ok[k] = false }
+    }
+}
+
+// The parameter instruction `at` makes unique by a `#unique<..>` call, else -1.
+param3: fn(f: shared3.Function, keys: [String], at: Int) -> Int {
+    if f.op[at] != .Call || f.c[at] != 1 || f.dst[at] >= 0 { return -1 }
+    callee: f.a[at]
+    if callee < 0 || callee >= keys.len() || !keys[callee].starts_with("#unique<") { return -1 }
+    slot: f.args[f.b[at]]
+    if slot < 0 || slot >= f.param_count { return -1 }
+    slot
+}
+
+// The `#unique<..>` calls on parameters that function `id` (`f`) makes
+// first (ir_opt_unique_to_callers), appended to the candidate columns. A
+// parameter any instruction writes is never one, and a `#unique<..>` helper
+// that can stop stays paired with its stop check in the callee.
+opt_entry_uniques: fn(m: shared3.Module, f: shared3.Function, keys: [String], helper_stops: [Bool], id: Int, callees: ^[Int], params: ^[Int], sites: ^[Int], stop_ends: ^[Int], helpers: ^[Int]) {
+    ^taken: [Int]{}
+    ^at: 0
+    loop at < f.op.len() {
+        if f.op[at] == .Block {
+            at += 1
+            skip
+        }
+        param: param3(f, keys, at)
+        if param >= 0 {
+            helper: f.a[at]
+            has_poll: shared3.poll2(f, keys, at + 1)
+            has_turn: !has_poll && shared3.point2(f, keys, at + 1)
+            if has_turn { break }
+            can_stop: helper < 0 || helper >= helper_stops.len() || helper_stops[helper]
+            if can_stop && (m.stop_points || has_poll) { break }
+            stop_end: if has_poll { f.c[at + 2] } else { -1 }
+            if !taken.contains(param) && !opt_param_written(f, param) {
+                taken.push(param)
+                callees.push(id)
+                params.push(param)
+                sites.push(at)
+                stop_ends.push(stop_end)
+                helpers.push(helper)
+            }
+            at = if stop_end >= 0 { stop_end + 1 } else { at + 1 }
+            skip
+        }
+        if f.op[at] == .Load || !shared3.opt_removable(m, f, at) || (f.dst[at] >= 0 && f.dst[at] < f.param_count) { break }
+        at += 1
+    }
+}
+
+opt_param_written: fn(f: shared3.Function, param: Int) -> Bool {
+    loop at in 0..<f.op.len() {
+        if f.dst[at] == param { return true }
+    }
+    false
+}
+
+// Puts the `#unique<..>` call of each accepted candidate (`ok`) before each
+// Call of its callee in `f`, on that Call's argument; `by_callee` holds each
+// function's candidates. Returns whether any went in.
+opt_put_uniques: fn(f: ^shared3.Function, by_callee: [[Int]], params: [Int], helpers: [Int], ok: [Bool]) -> Bool {
+    count: by_callee.len()
+    ^found: false
+    loop at in 0..<f.op.len() {
+        callee: f.a[at]
+        if f.op[at] != .Call || callee < 0 || callee >= count { skip }
+        loop k in by_callee[callee] {
+            if ok[k] { found = true }
+        }
+        if found { break }
+    }
+    if !found { return false }
+    ^code: shared3.OptCode{op: [shared3.Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
+    loop at in 0..<f.op.len() {
+        callee: f.a[at]
+        if f.op[at] == .Call && callee >= 0 && callee < count {
+            loop k in by_callee[callee] {
+                if !ok[k] { skip }
+                arg: f.args[f.b[at] + params[k]]
+                start: shared3.args2(^f, [Int]{arg})
+                shared3.opt_code_put(^code, shared3.Op2.Call, -1, helpers[k], start, 1, f.code_line[at])
+            }
+        }
+        shared3.opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
+    }
+    f.op = code.op.move()
+    f.dst = code.dst.move()
+    f.a = code.a.move()
+    f.b = code.b.move()
+    f.c = code.c.move()
+    f.code_line = code.line.move()
+    true
+}
+
+// fill(canvas): `loop i < canvas.words.len() { canvas.words[i] = 1 }` the
+// way the builder makes it: the field's address (an Offset 32 bytes into
+// the `^` struct) made again in the Loop for its `#unique<..>` call (row 1
+// of `keys`) and its data load. `spoil` 1 also hands the struct to a call
+// (row 2) in the Loop, 2 stores a word over the field's buffer pointer
+// through the struct, 3 only stores another field.
+field_test: fn(spoil: Int) -> String {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    canvas_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "Canvas"})
+    canvas_row: shared3.intern_type(^m, "Canvas", shared3.layout2(shared3.TypeKind2.Aggregate, canvas_tid, 56, 8, shared3.Class.Memory, false, 0, names.name_empty()))
+    list_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "[I64]"})
+    list_row: shared3.intern_type(^m, "[I64]", shared3.layout2(shared3.TypeKind2.Aggregate, list_tid, 24, 8, shared3.Class.Memory, false, 0, names.name_empty()))
+    ^f: shared3.function_new(^m, "fill", "test:fill.jet.fill", "", "fill.jet", 1)
+    canvas: shared3.slot2(^f, canvas_row, shared3.SlotKind.Param, shared3.intern_name(^m, "canvas"), 1)
+    outside: shared3.slot2(^f, list_row, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Offset, outside, canvas, 32, -1, 1)
+    n: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Load, n, outside, 0, -1, 1)
+    i: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, i, 0, -1, -1, 1)
+    one: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, one, 1, -1, -1, 1)
+    ^_: shared3.open2(^f, shared3.Op2.Loop, 2)
+    done: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Ge, done, i, n, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.BrIf, -1, done, 1, -1, 2)
+    field: shared3.slot2(^f, list_row, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Offset, field, canvas, 32, -1, 2)
+    unique_args: shared3.args2(^f, [Int]{field})
+    ^_: shared3.emit2(^f, shared3.Op2.Call, -1, 1, unique_args, 1, 2)
+    data: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Load, data, field, 16, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Store, -1, data, 0, one, 2)
+    if spoil == {
+        1 -> {
+            keep_args: shared3.args2(^f, [Int]{canvas})
+            ^_: shared3.emit2(^f, shared3.Op2.Call, -1, 2, keep_args, 1, 2)
+        }
+        2 -> ^_: shared3.emit2(^f, shared3.Op2.Store, -1, canvas, 48, one, 2)
+        3 -> ^_: shared3.emit2(^f, shared3.Op2.Store, -1, canvas, 0, one, 2)
+        else -> {}
+    }
+    ^_: shared3.emit2(^f, shared3.Op2.Add, i, i, one, shared3.OVERFLOW_WRAP, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Br, -1, 0, -1, -1, 2)
+    shared3.end2(^f, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 3)
+    shared3.compact(^f)
+    keys: [String]{"test:fill.jet.fill", "#unique<Aggregate:24:64:false:[I64]>", "test:fill.jet.keep"}
+    ^notes: [String]{}
+    moved: shared3.opt_hoist_unique(m, ^f, keys, ^notes)
+    assert_eq(notes.len(), 1)
+    if moved == 0 { return notes[0].copy() }
+    // The Offset, then the call, go before the Loop; the Loop's data load
+    // reads the Offset's address there.
+    loop at in 0..<f.op.len() {
+        if f.op[at] != .Loop { skip }
+        assert(f.op[at - 2] == .Offset && f.dst[at - 2] == field && f.op[at - 1] == .Call && f.args[f.b[at - 1]] == field)
+        loop k in (at + 1)..<f.a[at] {
+            assert(f.op[k] != .Offset && !(f.op[k] == .Call && f.a[k] == 1))
+        }
+    }
+    notes[0].copy()
+}
+
+#Test("A `^` struct's list field is made its own once, before the Loop") {
+    assert_eq(field_test(0), "unique fill [I64]: made unique before the Loop")
+    assert_eq(field_test(3), "unique fill [I64]: made unique before the Loop")
+}
+
+#Test("A Loop that hands on the struct or writes the field's header keeps its unique call") {
+    assert_eq(field_test(1), "unique fill [I64]: declined (the Loop hands on the list by its call)")
+    assert_eq(field_test(2), "unique fill [I64]: declined (the Loop hands on the list by its store)")
+}
+
+// main calls fill(list) twice, then fill(word) `words` times with a word in
+// the list's place; fill's first step makes its `^` list parameter unique
+// (the `#unique<..>` helper, row 1). Returns the unique calls in main and in
+// fill after ir_opt_unique_to_callers.
+callers_test: fn(words: Int) -> [Int] {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    list_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "[I64]"})
+    list_row: shared3.intern_type(^m, "[I64]", shared3.layout2(shared3.TypeKind2.Aggregate, list_tid, 24, 8, shared3.Class.Memory, false, 0, names.name_empty()))
+    ^main: shared3.function_new(^m, "main", "test:main.jet.main", "", "main.jet", 1)
+    list: shared3.slot2(^main, list_row, shared3.SlotKind.Temp, -1, 1)
+    loop _ in 0..<2 {
+        list_args: shared3.args2(^main, [Int]{list})
+        ^_: shared3.emit2(^main, shared3.Op2.Call, -1, 2, list_args, 1, 1)
+    }
+    loop _ in 0..<words {
+        n: shared3.slot2(^main, word, shared3.SlotKind.Temp, -1, 1)
+        ^_: shared3.emit2(^main, shared3.Op2.Const, n, 0, -1, -1, 1)
+        word_args: shared3.args2(^main, [Int]{n})
+        ^_: shared3.emit2(^main, shared3.Op2.Call, -1, 2, word_args, 1, 1)
+    }
+    ^_: shared3.emit2(^main, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    ^helper: shared3.function_new(^m, "#unique", "#unique<Aggregate:24:64:false:[I64]>", "", "", 1)
+    ^_: shared3.slot2(^helper, list_row, shared3.SlotKind.Param, shared3.intern_name(^m, "xs"), 1)
+    ^_: shared3.emit2(^helper, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    ^fill: shared3.function_new(^m, "fill", "test:main.jet.fill", "", "main.jet", 2)
+    xs: shared3.slot2(^fill, list_row, shared3.SlotKind.Param, shared3.intern_name(^m, "xs"), 2)
+    unique_args: shared3.args2(^fill, [Int]{xs})
+    ^_: shared3.emit2(^fill, shared3.Op2.Call, -1, 1, unique_args, 1, 2)
+    ^_: shared3.emit2(^fill, shared3.Op2.Return, -1, -1, -1, -1, 2)
+    m.entry = 0
+    ^functions: [shared3.Function]{main.move(), helper.move(), fill.move()}
+    loop id in 0..<functions.len() { shared3.compact(^functions[id]) }
+    keys: [String]{"test:main.jet.main", "#unique<Aggregate:24:64:false:[I64]>", "test:main.jet.fill"}
+    ^notes: [String]{}
+    ^_: shared3.to_callers(m, ^functions, keys, ^notes, threads_mod.compiler_threads_single())
+    ^counts: [Int]{}
+    rows: [Int]{0, 2}
+    loop id in rows {
+        ^made: 0
+        loop at in 0..<functions[id].op.len() {
+            if functions[id].op[at] == .Call && functions[id].a[at] == 1 { made += 1 }
+        }
+        counts.push(made)
+    }
+    counts
+}
+
+#Test("A list parameter only direct calls reach is made unique at each call") {
+    assert_eq(callers_test(0), [Int]{2, 0})
+    assert_eq(callers_test(1), [Int]{0, 1})
+}
+
+// A loop with an entry turn poll and a `#unique<..>` call paired with its
+// stop check. `mode` 0: plain `[U8]` with matching entry stop edge (hoists
+// call and stop check together); 1: `[String]` (declines, keeps both in the
+// loop); 2: plain `[U8]` whose stop edge drops a loop-local slot (declines,
+// keeps both in the loop). Returns moved count.
+hoist_stop_test: fn(mode: Int) -> Int {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    list_type: if mode == 1 { foundation.Type.List{element: foundation.Type.String} } else { foundation.Type.List{element: foundation.Type.IntN{signed: false, bits: 8}} }
+    list_label: if mode == 1 { "[String]" } else { "[U8]" }
+    list_tid: shared3.module_intern_tid(^m, list_type)
+    list_row: shared3.intern_type(^m, list_label, shared3.layout2(shared3.TypeKind2.Aggregate, list_tid, 24, 8, shared3.Class.Memory, false, 0, names.name_empty()))
+    ^f: shared3.function_new(^m, "fill", "test:fill.jet.fill", "", "fill.jet", 1)
+    xs: shared3.slot2(^f, list_row, shared3.SlotKind.Param, shared3.intern_name(^m, "xs"), 1)
+    n: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Load, n, xs, 0, -1, 1)
+    i: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, i, 0, -1, -1, 1)
+    one: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, one, 1, -1, -1, 1)
+    ^_: shared3.open2(^f, shared3.Op2.Loop, 2)
+    done: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Ge, done, i, n, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.BrIf, -1, done, 1, -1, 2)
+    turn_flag: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 2)
+    turn_args: shared3.args2(^f, [Int]{})
+    ^_: shared3.emit2(^f, shared3.Op2.Call, turn_flag, 3, turn_args, 0, 2)
+    shared3.open_if(^f, turn_flag, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 2)
+    shared3.end2(^f, 2)
+    local_slot: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 2)
+    if mode == 2 { ^_: shared3.emit2(^f, shared3.Op2.Const, local_slot, 7, -1, -1, 2) }
+    unique_args: shared3.args2(^f, [Int]{xs})
+    ^_: shared3.emit2(^f, shared3.Op2.Call, -1, 1, unique_args, 1, 2)
+    poll_flag: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 2)
+    poll_args: shared3.args2(^f, [Int]{})
+    ^_: shared3.emit2(^f, shared3.Op2.Call, poll_flag, 2, poll_args, 0, 2)
+    shared3.open_if(^f, poll_flag, 2)
+    if mode == 2 { ^_: shared3.emit2(^f, shared3.Op2.Drop, -1, local_slot, -1, -1, 2) }
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 2)
+    shared3.end2(^f, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Add, i, i, one, shared3.OVERFLOW_WRAP, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Br, -1, 0, -1, -1, 2)
+    shared3.end2(^f, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 3)
+    shared3.compact(^f)
+    keys: [String]{"test:fill.jet.fill", "#unique<Aggregate:24:64:false:{list_label}>", shared3.STOP_POLL_KEY, shared3.STOP_TURN_KEY}
+    ^notes: [String]{}
+    moved: shared3.opt_hoist_unique(m, ^f, keys, ^notes)
+    loop at in 0..<f.op.len() {
+        if f.op[at] != .Loop { skip }
+        if {
+            moved > 0 -> {
+                // The `#unique` call and its paired stop check moved together
+                // right before the Loop; neither remains inside the Loop.
+                assert(at >= 5)
+                assert(f.op[at - 5] == .Call && f.a[at - 5] == 1)
+                assert(shared3.poll2(f, keys, at - 4))
+                assert(f.c[at - 3] == at - 1)
+                loop k in (at + 1)..<f.a[at] {
+                    assert(!(f.op[k] == .Call && (f.a[k] == 1 || f.a[k] == 2)))
+                }
+            }
+            else -> {
+                // The `#unique` call stayed inside the Loop paired with its poll.
+                ^found_pair: false
+                loop k in (at + 1)..<f.a[at] {
+                    if f.op[k] == .Call && f.a[k] == 1 {
+                        assert(shared3.poll2(f, keys, k + 1))
+                        found_pair = true
+                    }
+                }
+                assert(found_pair)
+            }
+        }
+    }
+    moved
+}
+
+#Test("Hoisting unique calls keeps stop checks paired and declines stopping or mismatched-cleanup calls") {
+    assert_eq(hoist_stop_test(0), 1)
+    assert_eq(hoist_stop_test(1), 0)
+    assert_eq(hoist_stop_test(2), 0)
+}
+
+// main calls fill(list) twice; fill's entry makes its `^` list parameter
+// unique followed by a stop poll. When `stopping` is true the `#unique`
+// helper itself can stop, so fill keeps both the call and its poll; when
+// false, main takes the call and fill drops both the call and its poll.
+// Returns [main unique calls, fill unique calls, fill stop polls].
+callers_stop_test: fn(stopping: Bool) -> [Int] {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    list_tid: shared3.module_intern_tid(^m, foundation.Type.List{element: foundation.Type.IntN{signed: false, bits: 8}})
+    list_row: shared3.intern_type(^m, "[U8]", shared3.layout2(shared3.TypeKind2.Aggregate, list_tid, 24, 8, shared3.Class.Memory, false, 0, names.name_empty()))
+    ^main: shared3.function_new(^m, "main", "test:main.jet.main", "", "main.jet", 1)
+    list: shared3.slot2(^main, list_row, shared3.SlotKind.Temp, -1, 1)
+    loop _ in 0..<2 {
+        list_args: shared3.args2(^main, [Int]{list})
+        ^_: shared3.emit2(^main, shared3.Op2.Call, -1, 2, list_args, 1, 1)
+    }
+    ^_: shared3.emit2(^main, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    ^helper: shared3.function_new(^m, "#unique", "#unique<Aggregate:24:64:false:[U8]>", "", "", 1)
+    ^_: shared3.slot2(^helper, list_row, shared3.SlotKind.Param, shared3.intern_name(^m, "xs"), 1)
+    if stopping {
+        p_flag: shared3.slot2(^helper, flag, shared3.SlotKind.Temp, -1, 1)
+        p_args: shared3.args2(^helper, [Int]{})
+        ^_: shared3.emit2(^helper, shared3.Op2.Call, p_flag, 3, p_args, 0, 1)
+        shared3.open_if(^helper, p_flag, 1)
+        ^_: shared3.emit2(^helper, shared3.Op2.Return, -1, -1, -1, -1, 1)
+        shared3.end2(^helper, 1)
+    }
+    ^_: shared3.emit2(^helper, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    ^fill: shared3.function_new(^m, "fill", "test:main.jet.fill", "", "main.jet", 2)
+    xs: shared3.slot2(^fill, list_row, shared3.SlotKind.Param, shared3.intern_name(^m, "xs"), 2)
+    unique_args: shared3.args2(^fill, [Int]{xs})
+    ^_: shared3.emit2(^fill, shared3.Op2.Call, -1, 1, unique_args, 1, 2)
+    poll_flag: shared3.slot2(^fill, flag, shared3.SlotKind.Temp, -1, 2)
+    poll_args: shared3.args2(^fill, [Int]{})
+    ^_: shared3.emit2(^fill, shared3.Op2.Call, poll_flag, 3, poll_args, 0, 2)
+    shared3.open_if(^fill, poll_flag, 2)
+    ^_: shared3.emit2(^fill, shared3.Op2.Return, -1, -1, -1, -1, 2)
+    shared3.end2(^fill, 2)
+    ^_: shared3.emit2(^fill, shared3.Op2.Return, -1, -1, -1, -1, 2)
+    ^poll: shared3.function_new(^m, "jet_ir_stop_poll", shared3.STOP_POLL_KEY, "jet_ir_stop_poll", "", 0)
+    poll.result = flag
+    m.entry = 0
+    ^functions: [shared3.Function]{main.move(), helper.move(), fill.move(), poll.move()}
+    loop id in 0..<functions.len() { shared3.compact(^functions[id]) }
+    keys: [String]{"test:main.jet.main", "#unique<Aggregate:24:64:false:[U8]>", "test:main.jet.fill", shared3.STOP_POLL_KEY}
+    ^notes: [String]{}
+    ^_: shared3.to_callers(m, ^functions, keys, ^notes, threads_mod.compiler_threads_single())
+    ^main_uniques: 0
+    loop at in 0..<functions[0].op.len() {
+        if functions[0].op[at] == .Call && functions[0].a[at] == 1 { main_uniques += 1 }
+    }
+    ^fill_uniques: 0
+    ^fill_polls: 0
+    loop at in 0..<functions[2].op.len() {
+        if functions[2].op[at] == .Call && functions[2].a[at] == 1 {
+            fill_uniques += 1
+            if stopping { assert(shared3.poll2(functions[2], keys, at + 1)) }
+        }
+        if functions[2].op[at] == .Call && functions[2].a[at] == 3 { fill_polls += 1 }
+    }
+    [Int]{main_uniques, fill_uniques, fill_polls}
+}
+
+#Test("Caller unique promotion keeps stopping helpers paired and drops paired polls for quiet helpers") {
+    assert_eq(callers_stop_test(true), [Int]{0, 1, 1})
+    assert_eq(callers_stop_test(false), [Int]{2, 0, 0})
+}
+
+// Tests the stop-hoist guards in ir_opt_unique_stop_movable over a plain `[U8]`
+// loop:
+// 0: clean loop writing into `xs`'s elements after `#unique` (hoists: 1)
+// 1: multi-def outer slot `Drop` before `turn_at` (declines: 0)
+// 2: multi-def outer slot `Close` before `turn_at` (declines: 0)
+// 3: `CallRuntime` between `turn_at` and `#unique` (declines: 0)
+// 4: `Call` between loop entry and `turn_at` (declines: 0)
+// 5: `Store` touching outer slots before `#unique` (declines: 0)
+// 6: `CopyBytes` touching outer storage before `#unique` (declines: 0)
+// 7: `turn_at > at` with a `Call` before `#unique` (declines: 0)
+hoist_stop_guard_test: fn(mode: Int) -> Int {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    list_tid: shared3.module_intern_tid(^m, foundation.Type.List{element: foundation.Type.IntN{signed: false, bits: 8}})
+    list_row: shared3.intern_type(^m, "[U8]", shared3.layout2(shared3.TypeKind2.Aggregate, list_tid, 24, 8, shared3.Class.Memory, false, 0, names.name_empty()))
+    ^f: shared3.function_new(^m, "fill", "test:fill.jet.fill", "", "fill.jet", 1)
+    xs: shared3.slot2(^f, list_row, shared3.SlotKind.Param, shared3.intern_name(^m, "xs"), 1)
+    n: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Load, n, xs, 0, -1, 1)
+    i: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, i, 0, -1, -1, 1)
+    one: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, one, 1, -1, -1, 1)
+    outer_multi: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, outer_multi, 10, -1, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, outer_multi, 20, -1, -1, 1)
+    outer_buf: shared3.slot2(^f, list_row, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.StackAddress, outer_buf, 24, 8, -1, 1)
+    outer_dst: shared3.slot2(^f, list_row, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.StackAddress, outer_dst, 24, 8, -1, 1)
+    loop_pos: shared3.open2(^f, shared3.Op2.Loop, 2)
+    done: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Ge, done, i, n, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.BrIf, -1, done, 1, -1, 2)
+    if mode == {
+        1 -> ^_: shared3.emit2(^f, shared3.Op2.Drop, -1, outer_multi, -1, -1, 2)
+        2 -> ^_: shared3.emit2(^f, shared3.Op2.Close, -1, outer_multi, shared3.intern_name(^m, "close"), -1, 2)
+        4 | 7 -> {
+            side_args: shared3.args2(^f, [Int]{})
+            ^_: shared3.emit2(^f, shared3.Op2.Call, -1, 4, side_args, 0, 2)
+        }
+        else -> {}
+    }
+    if mode != 7 {
+        turn_flag: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 2)
+        turn_args: shared3.args2(^f, [Int]{})
+        ^_: shared3.emit2(^f, shared3.Op2.Call, turn_flag, 3, turn_args, 0, 2)
+        shared3.open_if(^f, turn_flag, 2)
+        ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 2)
+        shared3.end2(^f, 2)
+    }
+    if mode == {
+        3 -> {
+            rt_args: shared3.args2(^f, [Int]{})
+            ^_: shared3.emit2(^f, shared3.Op2.CallRuntime, -1, shared3.intern_name(^m, "jet_rt_transaction_hook_enter"), rt_args, 0, 2)
+        }
+        5 -> ^_: shared3.emit2(^f, shared3.Op2.Store, -1, outer_dst, 0, outer_multi, 2)
+        6 -> ^_: shared3.emit2(^f, shared3.Op2.CopyBytes, -1, outer_dst, outer_buf, 24, 2)
+        else -> {}
+    }
+    unique_args: shared3.args2(^f, [Int]{xs})
+    unique_pos: shared3.emit2(^f, shared3.Op2.Call, -1, 1, unique_args, 1, 2)
+    poll_flag: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 2)
+    poll_args: shared3.args2(^f, [Int]{})
+    ^_: shared3.emit2(^f, shared3.Op2.Call, poll_flag, 2, poll_args, 0, 2)
+    shared3.open_if(^f, poll_flag, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 2)
+    shared3.end2(^f, 2)
+    if mode == 7 {
+        late_turn: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 2)
+        late_args: shared3.args2(^f, [Int]{})
+        ^_: shared3.emit2(^f, shared3.Op2.Call, late_turn, 3, late_args, 0, 2)
+        shared3.open_if(^f, late_turn, 2)
+        ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 2)
+        shared3.end2(^f, 2)
+    }
+    data: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Load, data, xs, 16, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Store, -1, data, 0, one, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Add, i, i, one, shared3.OVERFLOW_WRAP, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Br, -1, 0, -1, -1, 2)
+    shared3.end2(^f, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 3)
+    shared3.compact(^f)
+    keys: [String]{"test:fill.jet.fill", "#unique<Aggregate:24:64:false:[U8]>", shared3.STOP_POLL_KEY, shared3.STOP_TURN_KEY, "test:fill.jet.side"}
+    if mode == 7 {
+        assert_eq(loop_turn(f, keys, loop_pos, unique_pos, f.a[loop_pos]), -1)
+    }
+    ^notes: [String]{}
+    shared3.opt_hoist_unique(m, ^f, keys, ^notes)
+}
+
+#Test("Unique stop hoisting declines multi-def outer Drop/Close, CallRuntime/Call/Store/CopyBytes before #unique, and turn polls after #unique") {
+    assert_eq(hoist_stop_guard_test(0), 1)
+    assert_eq(hoist_stop_guard_test(1), 0)
+    assert_eq(hoist_stop_guard_test(2), 0)
+    assert_eq(hoist_stop_guard_test(3), 0)
+    assert_eq(hoist_stop_guard_test(4), 0)
+    assert_eq(hoist_stop_guard_test(5), 0)
+    assert_eq(hoist_stop_guard_test(6), 0)
+    assert_eq(hoist_stop_guard_test(7), 0)
+}
+
+// Tests aliased outer Drop/Close/Move and reassigned parameter/outer writes
+// before `#unique` with a stop check:
+// 0: fresh loop-local StackAddress Drop before `#unique` (hoists: 1)
+// 1: `Offset outer, 8` then `Drop` (declines: 0)
+// 2: `Load outer, 8` then `Drop` (declines: 0)
+// 3: `Copy outer` then `Drop` (declines: 0)
+// 4: `Copy outer` then `Close` (declines: 0)
+// 5: `Copy outer` then `Move` (declines: 0)
+// 6: stop edge reads a reassigned parameter (declines: 0)
+// 7: pre-unique write to a parameter slot (declines: 0)
+// 8: pre-unique write to a multi-def outer slot (declines: 0)
+aliased_drop_and_param_test: fn(mode: Int) -> Int {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    list_tid: shared3.module_intern_tid(^m, foundation.Type.List{element: foundation.Type.IntN{signed: false, bits: 8}})
+    list_row: shared3.intern_type(^m, "[U8]", shared3.layout2(shared3.TypeKind2.Aggregate, list_tid, 24, 8, shared3.Class.Memory, false, 0, names.name_empty()))
+    ^f: shared3.function_new(^m, "fill", "test:fill.jet.fill", "", "fill.jet", 1)
+    xs: shared3.slot2(^f, list_row, shared3.SlotKind.Param, shared3.intern_name(^m, "xs"), 1)
+    other: shared3.slot2(^f, word, shared3.SlotKind.Param, shared3.intern_name(^m, "other"), 1)
+    n: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Load, n, xs, 0, -1, 1)
+    i: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, i, 0, -1, -1, 1)
+    one: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, one, 1, -1, -1, 1)
+    outer_box: shared3.slot2(^f, list_row, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.StackAddress, outer_box, 24, 8, -1, 1)
+    outer_multi: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, outer_multi, 10, -1, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, outer_multi, 20, -1, -1, 1)
+    ^_: shared3.open2(^f, shared3.Op2.Loop, 2)
+    done: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Ge, done, i, n, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.BrIf, -1, done, 1, -1, 2)
+    turn_flag: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 2)
+    turn_args: shared3.args2(^f, [Int]{})
+    ^_: shared3.emit2(^f, shared3.Op2.Call, turn_flag, 3, turn_args, 0, 2)
+    shared3.open_if(^f, turn_flag, 2)
+    if mode == 6 {
+        ^_: shared3.emit2(^f, shared3.Op2.Drop, -1, other, -1, -1, 2)
+    }
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 2)
+    shared3.end2(^f, 2)
+    if mode == {
+        0 -> {
+            fresh: shared3.slot2(^f, list_row, shared3.SlotKind.Temp, -1, 2)
+            ^_: shared3.emit2(^f, shared3.Op2.StackAddress, fresh, 24, 8, -1, 2)
+            ^_: shared3.emit2(^f, shared3.Op2.Drop, -1, fresh, -1, -1, 2)
+        }
+        1 -> {
+            fld: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 2)
+            ^_: shared3.emit2(^f, shared3.Op2.Offset, fld, outer_box, 8, -1, 2)
+            ^_: shared3.emit2(^f, shared3.Op2.Drop, -1, fld, -1, -1, 2)
+        }
+        2 -> {
+            loaded: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 2)
+            ^_: shared3.emit2(^f, shared3.Op2.Load, loaded, outer_box, 8, -1, 2)
+            ^_: shared3.emit2(^f, shared3.Op2.Drop, -1, loaded, -1, -1, 2)
+        }
+        3 -> {
+            alias_drop: shared3.slot2(^f, list_row, shared3.SlotKind.Temp, -1, 2)
+            ^_: shared3.emit2(^f, shared3.Op2.Copy, alias_drop, outer_box, -1, -1, 2)
+            ^_: shared3.emit2(^f, shared3.Op2.Drop, -1, alias_drop, -1, -1, 2)
+        }
+        4 -> {
+            alias_close: shared3.slot2(^f, list_row, shared3.SlotKind.Temp, -1, 2)
+            ^_: shared3.emit2(^f, shared3.Op2.Copy, alias_close, outer_box, -1, -1, 2)
+            ^_: shared3.emit2(^f, shared3.Op2.Close, -1, alias_close, shared3.intern_name(^m, "close"), -1, 2)
+        }
+        5 -> {
+            alias_move: shared3.slot2(^f, list_row, shared3.SlotKind.Temp, -1, 2)
+            ^_: shared3.emit2(^f, shared3.Op2.Copy, alias_move, outer_box, -1, -1, 2)
+            moved: shared3.slot2(^f, list_row, shared3.SlotKind.Temp, -1, 2)
+            ^_: shared3.emit2(^f, shared3.Op2.Move, moved, alias_move, -1, -1, 2)
+        }
+        7 -> ^_: shared3.emit2(^f, shared3.Op2.Const, other, 99, -1, -1, 2)
+        8 -> ^_: shared3.emit2(^f, shared3.Op2.Const, outer_multi, 99, -1, -1, 2)
+        else -> {}
+    }
+    unique_args: shared3.args2(^f, [Int]{xs})
+    ^_: shared3.emit2(^f, shared3.Op2.Call, -1, 1, unique_args, 1, 2)
+    poll_flag: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 2)
+    poll_args: shared3.args2(^f, [Int]{})
+    ^_: shared3.emit2(^f, shared3.Op2.Call, poll_flag, 2, poll_args, 0, 2)
+    shared3.open_if(^f, poll_flag, 2)
+    if mode == 6 {
+        ^_: shared3.emit2(^f, shared3.Op2.Drop, -1, other, -1, -1, 2)
+    }
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 2)
+    shared3.end2(^f, 2)
+    if mode == 6 {
+        ^_: shared3.emit2(^f, shared3.Op2.Const, other, 42, -1, -1, 2)
+    }
+    data: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Load, data, xs, 16, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Store, -1, data, 0, one, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Add, i, i, one, shared3.OVERFLOW_WRAP, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Br, -1, 0, -1, -1, 2)
+    shared3.end2(^f, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 3)
+    shared3.compact(^f)
+    keys: [String]{"test:fill.jet.fill", "#unique<Aggregate:24:64:false:[U8]>", shared3.STOP_POLL_KEY, shared3.STOP_TURN_KEY}
+    ^notes: [String]{}
+    shared3.opt_hoist_unique(m, ^f, keys, ^notes)
+}
+
+#Test("Unique stop hoisting declines aliased outer Drop/Close/Move and reassigned parameter or outer writes") {
+    assert_eq(aliased_drop_and_param_test(0), 1)
+    assert_eq(aliased_drop_and_param_test(1), 0)
+    assert_eq(aliased_drop_and_param_test(2), 0)
+    assert_eq(aliased_drop_and_param_test(3), 0)
+    assert_eq(aliased_drop_and_param_test(4), 0)
+    assert_eq(aliased_drop_and_param_test(5), 0)
+    assert_eq(aliased_drop_and_param_test(6), 0)
+    assert_eq(aliased_drop_and_param_test(7), 0)
+    assert_eq(aliased_drop_and_param_test(8), 0)
+}
+
+// Tests speculative hoisting of `#unique(Offset s, 8)` out of a tag-checking
+// `If` or from a sum-type base:
+// 0: `Param` of `Option<[U8]>` inside a tag-checking `If` (declines: 0)
+// 1: `Param` of `Named("MaybeList")` inside a tag-checking `If` (declines: 0)
+// 2: `StackAddress` initialized by `CopyBytes` inside a tag-checking `If` (declines: 0)
+// 3: `Param` of `Option<[U8]>` unconditionally after `BrIf` (declines: 0)
+conditional_offset_test: fn(mode: Int) -> Int {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    list_tid: shared3.module_intern_tid(^m, foundation.Type.List{element: foundation.Type.IntN{signed: false, bits: 8}})
+    list_row: shared3.intern_type(^m, "[U8]", shared3.layout2(shared3.TypeKind2.Aggregate, list_tid, 24, 8, shared3.Class.Memory, false, 0, names.name_empty()))
+    base_type: if mode == 1 || mode == 2 { foundation.Type.Named{name: "MaybeList"} } else { foundation.Type.Option{inner: foundation.Type.List{element: foundation.Type.IntN{signed: false, bits: 8}}} }
+    base_tid: shared3.module_intern_tid(^m, base_type)
+    base_row: shared3.intern_type(^m, "MaybeList", shared3.layout2(shared3.TypeKind2.Aggregate, base_tid, 32, 8, shared3.Class.Memory, false, 0, names.name_empty()))
+    ^f: shared3.function_new(^m, "fill", "test:fill.jet.fill", "", "fill.jet", 1)
+    src: shared3.slot2(^f, base_row, shared3.SlotKind.Param, shared3.intern_name(^m, "src"), 1)
+    n: shared3.slot2(^f, word, shared3.SlotKind.Param, shared3.intern_name(^m, "n"), 1)
+    holder: if {
+        mode == 2 -> {
+            local: shared3.slot2(^f, base_row, shared3.SlotKind.Temp, -1, 1)
+            ^_: shared3.emit2(^f, shared3.Op2.StackAddress, local, 32, 8, -1, 1)
+            ^_: shared3.emit2(^f, shared3.Op2.CopyBytes, -1, local, src, 32, 1)
+            local
+        }
+        else -> src
+    }
+    i: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, i, 0, -1, -1, 1)
+    one: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, one, 1, -1, -1, 1)
+    ^_: shared3.open2(^f, shared3.Op2.Loop, 2)
+    done: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Ge, done, i, n, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.BrIf, -1, done, 1, -1, 2)
+    tag: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Load, tag, holder, 0, -1, 2)
+    is_some: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Eq, is_some, tag, one, -1, 2)
+    if mode != 3 { shared3.open_if(^f, is_some, 2) }
+    field: shared3.slot2(^f, list_row, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Offset, field, holder, 8, -1, 2)
+    unique_args: shared3.args2(^f, [Int]{field})
+    ^_: shared3.emit2(^f, shared3.Op2.Call, -1, 1, unique_args, 1, 2)
+    data: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Load, data, field, 16, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Store, -1, data, 0, one, 2)
+    if mode != 3 { shared3.end2(^f, 2) }
+    ^_: shared3.emit2(^f, shared3.Op2.Add, i, i, one, shared3.OVERFLOW_WRAP, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Br, -1, 0, -1, -1, 2)
+    shared3.end2(^f, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 3)
+    shared3.compact(^f)
+    keys: [String]{"test:fill.jet.fill", "#unique<Aggregate:24:64:false:[U8]>"}
+    ^notes: [String]{}
+    shared3.opt_hoist_unique(m, ^f, keys, ^notes)
+}
+
+#Test("Unique hoisting never lifts an Offset header out of an enclosing If or off a sum-type base") {
+    assert_eq(conditional_offset_test(0), 0)
+    assert_eq(conditional_offset_test(1), 0)
+    assert_eq(conditional_offset_test(2), 0)
+    assert_eq(conditional_offset_test(3), 0)
+}
+
+// Tests pre-loop base aliasing/escapes and in-loop buffer alias derivations:
+// 0: clean element indexing `Add data, eight; Store elem, 0, one` (hoists: 1)
+// 1: pre-loop `Copy canvas` passed to a Call inside the Loop (declines: 0)
+// 2: pre-loop multi-def slot taking `canvas` via `Copy` (declines: 0)
+// 3: pre-loop `Store` escaping `canvas`'s address (declines: 0)
+// 4: pre-loop `Call` escaping `canvas`'s address (declines: 0)
+// 5: pre-loop `CallRuntime` escaping `canvas`'s address (declines: 0)
+// 6: pre-loop `CallIndirect` escaping `canvas`'s address (declines: 0)
+// 7: in-loop `Offset data, 8` passed to `Call` (declines: 0)
+// 8: in-loop `Add data, eight` stored as value into memory (declines: 0)
+// 9: in-loop `Convert data` (declines: 0)
+escape_and_buffer_test: fn(mode: Int) -> Int {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    canvas_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "Canvas"})
+    canvas_row: shared3.intern_type(^m, "Canvas", shared3.layout2(shared3.TypeKind2.Aggregate, canvas_tid, 56, 8, shared3.Class.Memory, false, 0, names.name_empty()))
+    list_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "[I64]"})
+    list_row: shared3.intern_type(^m, "[I64]", shared3.layout2(shared3.TypeKind2.Aggregate, list_tid, 24, 8, shared3.Class.Memory, false, 0, names.name_empty()))
+    ^f: shared3.function_new(^m, "fill", "test:fill.jet.fill", "", "fill.jet", 1)
+    canvas: shared3.slot2(^f, canvas_row, shared3.SlotKind.Param, shared3.intern_name(^m, "canvas"), 1)
+    fn_ptr: shared3.slot2(^f, word, shared3.SlotKind.Param, shared3.intern_name(^m, "fn_ptr"), 1)
+    outside: shared3.slot2(^f, list_row, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Offset, outside, canvas, 32, -1, 1)
+    n: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Load, n, outside, 0, -1, 1)
+    i: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, i, 0, -1, -1, 1)
+    one: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, one, 1, -1, -1, 1)
+    eight: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, eight, 8, -1, -1, 1)
+    holder: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.StackAddress, holder, 8, 8, -1, 1)
+    alias: shared3.slot2(^f, canvas_row, shared3.SlotKind.Temp, -1, 1)
+    if mode == {
+        1 -> ^_: shared3.emit2(^f, shared3.Op2.Copy, alias, canvas, -1, -1, 1)
+        2 -> {
+            other: shared3.slot2(^f, canvas_row, shared3.SlotKind.Temp, -1, 1)
+            ^_: shared3.emit2(^f, shared3.Op2.StackAddress, other, 56, 8, -1, 1)
+            multi: shared3.slot2(^f, canvas_row, shared3.SlotKind.Temp, -1, 1)
+            ^_: shared3.emit2(^f, shared3.Op2.Copy, multi, other, -1, -1, 1)
+            ^_: shared3.emit2(^f, shared3.Op2.Copy, multi, canvas, -1, -1, 1)
+        }
+        3 -> ^_: shared3.emit2(^f, shared3.Op2.Store, -1, holder, 0, canvas, 1)
+        4 -> {
+            stash_args: shared3.args2(^f, [Int]{canvas})
+            ^_: shared3.emit2(^f, shared3.Op2.Call, -1, 2, stash_args, 1, 1)
+        }
+        5 -> {
+            rt_args: shared3.args2(^f, [Int]{canvas})
+            ^_: shared3.emit2(^f, shared3.Op2.CallRuntime, -1, shared3.intern_name(^m, "jet_rt_stash_ptr"), rt_args, 1, 1)
+        }
+        6 -> {
+            ind_args: shared3.args2(^f, [Int]{canvas})
+            ^_: shared3.emit2(^f, shared3.Op2.CallIndirect, -1, fn_ptr, ind_args, 1, 1)
+        }
+        else -> {}
+    }
+    ^_: shared3.open2(^f, shared3.Op2.Loop, 2)
+    done: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Ge, done, i, n, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.BrIf, -1, done, 1, -1, 2)
+    field: shared3.slot2(^f, list_row, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Offset, field, canvas, 32, -1, 2)
+    unique_args: shared3.args2(^f, [Int]{field})
+    ^_: shared3.emit2(^f, shared3.Op2.Call, -1, 1, unique_args, 1, 2)
+    data: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Load, data, field, 16, -1, 2)
+    if mode == {
+        0 -> {
+            elem: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 2)
+            ^_: shared3.emit2(^f, shared3.Op2.Add, elem, data, eight, shared3.OVERFLOW_WRAP, 2)
+            ^_: shared3.emit2(^f, shared3.Op2.Store, -1, elem, 0, one, 2)
+        }
+        1 -> {
+            keep_alias_args: shared3.args2(^f, [Int]{alias})
+            ^_: shared3.emit2(^f, shared3.Op2.Call, -1, 2, keep_alias_args, 1, 2)
+        }
+        7 -> {
+            p_off: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 2)
+            ^_: shared3.emit2(^f, shared3.Op2.Offset, p_off, data, 8, -1, 2)
+            keep_off_args: shared3.args2(^f, [Int]{p_off})
+            ^_: shared3.emit2(^f, shared3.Op2.Call, -1, 2, keep_off_args, 1, 2)
+        }
+        8 -> {
+            p_add: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 2)
+            ^_: shared3.emit2(^f, shared3.Op2.Add, p_add, data, eight, shared3.OVERFLOW_WRAP, 2)
+            ^_: shared3.emit2(^f, shared3.Op2.Store, -1, holder, 0, p_add, 2)
+        }
+        9 -> {
+            p_conv: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 2)
+            ^_: shared3.emit2(^f, shared3.Op2.Convert, p_conv, data, -1, -1, 2)
+            ^_: shared3.emit2(^f, shared3.Op2.Store, -1, holder, 0, p_conv, 2)
+        }
+        else -> ^_: shared3.emit2(^f, shared3.Op2.Store, -1, data, 0, one, 2)
+    }
+    ^_: shared3.emit2(^f, shared3.Op2.Add, i, i, one, shared3.OVERFLOW_WRAP, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Br, -1, 0, -1, -1, 2)
+    shared3.end2(^f, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 3)
+    shared3.compact(^f)
+    keys: [String]{"test:fill.jet.fill", "#unique<Aggregate:24:64:false:[I64]>", "test:fill.jet.keep"}
+    ^notes: [String]{}
+    shared3.opt_hoist_unique(m, ^f, keys, ^notes)
+}
+
+#Test("Unique hoisting tracks Copy aliases, rejects pre-loop escapes, and rejects buffer alias escapes") {
+    assert_eq(escape_and_buffer_test(0), 1)
+    assert_eq(escape_and_buffer_test(1), 0)
+    assert_eq(escape_and_buffer_test(2), 0)
+    assert_eq(escape_and_buffer_test(3), 0)
+    assert_eq(escape_and_buffer_test(4), 0)
+    assert_eq(escape_and_buffer_test(5), 0)
+    assert_eq(escape_and_buffer_test(6), 0)
+    assert_eq(escape_and_buffer_test(7), 0)
+    assert_eq(escape_and_buffer_test(8), 0)
+    assert_eq(escape_and_buffer_test(9), 0)
+}
+
+// main calls fill(list) twice; fill loads from `xs` at `load_offset` before
+// calling `#unique(xs)`. Caller promotion must NOT hoist `#unique(xs)` across
+// the Load. Returns [main unique calls, fill unique calls].
+callers_load_test: fn(load_offset: Int) -> [Int] {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    list_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "[I64]"})
+    list_row: shared3.intern_type(^m, "[I64]", shared3.layout2(shared3.TypeKind2.Aggregate, list_tid, 24, 8, shared3.Class.Memory, false, 0, names.name_empty()))
+    ^main: shared3.function_new(^m, "main", "test:main.jet.main", "", "main.jet", 1)
+    list: shared3.slot2(^main, list_row, shared3.SlotKind.Temp, -1, 1)
+    loop _ in 0..<2 {
+        list_args: shared3.args2(^main, [Int]{list})
+        ^_: shared3.emit2(^main, shared3.Op2.Call, -1, 2, list_args, 1, 1)
+    }
+    ^_: shared3.emit2(^main, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    ^helper: shared3.function_new(^m, "#unique", "#unique<Aggregate:24:64:false:[I64]>", "", "", 1)
+    ^_: shared3.slot2(^helper, list_row, shared3.SlotKind.Param, shared3.intern_name(^m, "xs"), 1)
+    ^_: shared3.emit2(^helper, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    ^fill: shared3.function_new(^m, "fill", "test:main.jet.fill", "", "main.jet", 2)
+    xs: shared3.slot2(^fill, list_row, shared3.SlotKind.Param, shared3.intern_name(^m, "xs"), 2)
+    prev: shared3.slot2(^fill, word, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^fill, shared3.Op2.Load, prev, xs, load_offset, -1, 2)
+    unique_args: shared3.args2(^fill, [Int]{xs})
+    ^_: shared3.emit2(^fill, shared3.Op2.Call, -1, 1, unique_args, 1, 2)
+    ^_: shared3.emit2(^fill, shared3.Op2.Return, -1, -1, -1, -1, 2)
+    m.entry = 0
+    ^functions: [shared3.Function]{main.move(), helper.move(), fill.move()}
+    loop id in 0..<functions.len() { shared3.compact(^functions[id]) }
+    keys: [String]{"test:main.jet.main", "#unique<Aggregate:24:64:false:[I64]>", "test:main.jet.fill"}
+    ^notes: [String]{}
+    ^_: shared3.to_callers(m, ^functions, keys, ^notes, threads_mod.compiler_threads_single())
+    ^counts: [Int]{}
+    rows: [Int]{0, 2}
+    loop id in rows {
+        ^made: 0
+        loop at in 0..<functions[id].op.len() {
+            if functions[id].op[at] == .Call && functions[id].a[at] == 1 { made += 1 }
+        }
+        counts.push(made)
+    }
+    counts
+}
+
+#Test("Caller unique promotion does not hoist #unique across a Load from the parameter") {
+    assert_eq(callers_load_test(8), [Int]{0, 1})
+    assert_eq(callers_load_test(16), [Int]{0, 1})
+}
+
+#Test("Unique stop edge equivalence compares Load.c and Loop.b immediates") {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    ^f: shared3.function_new(^m, "edges", "test:edges.jet.edges", "", "edges.jet", 1)
+    ptr: shared3.slot2(^f, word, shared3.SlotKind.Param, shared3.intern_name(^m, "ptr"), 1)
+    a1: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    a_start: shared3.emit2(^f, shared3.Op2.Load, a1, ptr, 0, 0, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    a_end: f.op.len()
+    b1: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    b_start: shared3.emit2(^f, shared3.Op2.Load, b1, ptr, 0, 1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    b_end: f.op.len()
+    c_start: shared3.emit2(^f, shared3.Op2.Loop, -1, f.op.len() + 1, 0, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.End, -1, c_start, -1, -1, 1)
+    c_end: f.op.len()
+    d_start: shared3.emit2(^f, shared3.Op2.Loop, -1, f.op.len() + 1, 1, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.End, -1, d_start, -1, -1, 1)
+    d_end: f.op.len()
+    facts: shared3.facts3(f)
+    assert(edges_same(f, facts, a_start, a_end, a_start, a_end))
+    assert(!edges_same(f, facts, a_start, a_end, b_start, b_end))
+    assert(edges_same(f, facts, c_start, c_end, c_start, c_end))
+    assert(!edges_same(f, facts, c_start, c_end, d_start, d_end))
+}
+
+// Tests pre-loop loaded buffer pointer escapes and CopyBytes base escapes:
+// 0: clean local list initialized via CopyBytes as destination (`f.a == slot`) (hoists: 1)
+// 1: pre-loop CopyBytes reading `slot` as source (`f.b == slot`) (declines: 0)
+// 2: pre-loop loaded buffer passed to `Call` (declines: 0)
+// 3: pre-loop loaded buffer passed to non-reader `CallRuntime` (declines: 0)
+// 4: pre-loop loaded buffer passed to `CallIndirect` (declines: 0)
+// 5: pre-loop loaded buffer transformed by `Mul` (declines: 0)
+// 6: pre-loop loaded buffer transformed by `BitAnd` (declines: 0)
+// 7: pre-loop loaded buffer transformed by `BitOr` (declines: 0)
+// 8: pre-loop loaded buffer transformed by `BitXor` (declines: 0)
+// 9: pre-loop loaded buffer transformed by `Shl` (declines: 0)
+// 10: pre-loop loaded buffer transformed by `Shr` (declines: 0)
+preloop_buffer_and_copybytes_test: fn(mode: Int) -> Int {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    list_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "[I64]"})
+    list_row: shared3.intern_type(^m, "[I64]", shared3.layout2(shared3.TypeKind2.Aggregate, list_tid, 24, 8, shared3.Class.Memory, false, 0, names.name_empty()))
+    ^f: shared3.function_new(^m, "fill", "test:fill.jet.fill", "", "fill.jet", 1)
+    src: shared3.slot2(^f, list_row, shared3.SlotKind.Param, shared3.intern_name(^m, "src"), 1)
+    fn_ptr: shared3.slot2(^f, word, shared3.SlotKind.Param, shared3.intern_name(^m, "fn_ptr"), 1)
+    local: shared3.slot2(^f, list_row, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.StackAddress, local, 24, 8, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.CopyBytes, -1, local, src, 24, 1)
+    other: shared3.slot2(^f, list_row, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.StackAddress, other, 24, 8, -1, 1)
+    n: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Load, n, local, 0, -1, 1)
+    i: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, i, 0, -1, -1, 1)
+    one: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, one, 1, -1, -1, 1)
+    pre_buf: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^f, shared3.Op2.Load, pre_buf, local, 16, -1, 1)
+    out: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
+    if mode == {
+        1 -> ^_: shared3.emit2(^f, shared3.Op2.CopyBytes, -1, other, local, 24, 1)
+        2 -> {
+            call_args: shared3.args2(^f, [Int]{pre_buf})
+            ^_: shared3.emit2(^f, shared3.Op2.Call, -1, 2, call_args, 1, 1)
+        }
+        3 -> {
+            rt_args: shared3.args2(^f, [Int]{pre_buf})
+            ^_: shared3.emit2(^f, shared3.Op2.CallRuntime, -1, shared3.intern_name(^m, "jet_rt_stash_ptr"), rt_args, 1, 1)
+        }
+        4 -> {
+            ind_args: shared3.args2(^f, [Int]{pre_buf})
+            ^_: shared3.emit2(^f, shared3.Op2.CallIndirect, -1, fn_ptr, ind_args, 1, 1)
+        }
+        5 -> ^_: shared3.emit2(^f, shared3.Op2.Mul, out, pre_buf, one, shared3.OVERFLOW_WRAP, 1)
+        6 -> ^_: shared3.emit2(^f, shared3.Op2.BitAnd, out, pre_buf, one, -1, 1)
+        7 -> ^_: shared3.emit2(^f, shared3.Op2.BitOr, out, pre_buf, one, -1, 1)
+        8 -> ^_: shared3.emit2(^f, shared3.Op2.BitXor, out, pre_buf, one, -1, 1)
+        9 -> ^_: shared3.emit2(^f, shared3.Op2.Shl, out, pre_buf, one, -1, 1)
+        10 -> ^_: shared3.emit2(^f, shared3.Op2.Shr, out, pre_buf, one, -1, 1)
+        else -> {}
+    }
+    ^_: shared3.open2(^f, shared3.Op2.Loop, 2)
+    done: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Ge, done, i, n, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.BrIf, -1, done, 1, -1, 2)
+    unique_args: shared3.args2(^f, [Int]{local})
+    ^_: shared3.emit2(^f, shared3.Op2.Call, -1, 1, unique_args, 1, 2)
+    data: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Load, data, local, 16, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Store, -1, data, 0, one, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Add, i, i, one, shared3.OVERFLOW_WRAP, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Br, -1, 0, -1, -1, 2)
+    shared3.end2(^f, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 3)
+    shared3.compact(^f)
+    keys: [String]{"test:fill.jet.fill", "#unique<Aggregate:24:64:false:[I64]>", "test:fill.jet.keep"}
+    ^notes: [String]{}
+    shared3.opt_hoist_unique(m, ^f, keys, ^notes)
+}
+
+#Test("Unique hoisting declines pre-loop buffer call/bitwise/mul escapes and CopyBytes source escapes") {
+    assert_eq(preloop_buffer_and_copybytes_test(0), 1)
+    assert_eq(preloop_buffer_and_copybytes_test(1), 0)
+    assert_eq(preloop_buffer_and_copybytes_test(2), 0)
+    assert_eq(preloop_buffer_and_copybytes_test(3), 0)
+    assert_eq(preloop_buffer_and_copybytes_test(4), 0)
+    assert_eq(preloop_buffer_and_copybytes_test(5), 0)
+    assert_eq(preloop_buffer_and_copybytes_test(6), 0)
+    assert_eq(preloop_buffer_and_copybytes_test(7), 0)
+    assert_eq(preloop_buffer_and_copybytes_test(8), 0)
+    assert_eq(preloop_buffer_and_copybytes_test(9), 0)
+    assert_eq(preloop_buffer_and_copybytes_test(10), 0)
+}
+
+shared3: module {
+opt_hoist_unique: fn(m: Module, f: ^Function, keys: [String], notes: ^[String]) -> Int {
     ^has_loop: false
     ^has_unique: false
     loop at in 0..<f.op.len() {
@@ -46,7 +1735,7 @@ ir_opt_hoist_unique: fn(m: IRModule, f: ^IRFunction, keys: [String], notes: ^[St
     }
     if !has_loop || !has_unique { return 0 }
     count: f.slot_type.len()
-    facts: ir_opt_facts(f)
+    facts: facts3(f)
     // The header or struct base each slot points into (-1: none), and how
     // many bytes past that base (`disp`).
     ^root: [Int]{}
@@ -100,7 +1789,7 @@ ir_opt_hoist_unique: fn(m: IRModule, f: ^IRFunction, keys: [String], notes: ^[St
         outer.push(-1)
         ends.push(-1)
         if op == .End || op == .Else {
-            opener: ir_construct_closed(^open)
+            opener: construct_closed(^open)
             if f.op[opener] == .Loop {
                 ^_: loops.pop()
                 ends[opener] = at
@@ -133,18 +1822,18 @@ ir_opt_hoist_unique: fn(m: IRModule, f: ^IRFunction, keys: [String], notes: ^[St
     ^rows: [String]{}
     ^at: 0
     loop at < f.op.len() {
-        if ir_opt_stops_point(f, keys, at) {
+        if point2(f, keys, at) {
             at = f.c[at + 1] + 1
             skip
         }
-        header: ir_opt_unique_header(f, keys, root, disp, at)
+        header: header2(f, keys, root, disp, at)
         if header < 0 {
             at += 1
             skip
         }
         slot: f.args[f.b[at]]
-        has_poll: ir_opt_stops_poll(f, keys, at + 1)
-        has_turn: !has_poll && ir_opt_stops_point(f, keys, at + 1)
+        has_poll: poll2(f, keys, at + 1)
+        has_turn: !has_poll && point2(f, keys, at + 1)
         // Where the header's address is first there: its own write, or for
         // an Offset's, that Offset's base.
         def: facts.def_at[slot]
@@ -156,24 +1845,24 @@ ir_opt_hoist_unique: fn(m: IRModule, f: ^IRFunction, keys: [String], notes: ^[St
         if candidate >= 0 && ready < candidate {
             if {
                 has_turn -> why = "the unique step carries a loop turn poll"
-                has_poll && !ir_opt_unique_plain_list(m, f.slot_type[slot]) -> why = "making the list unique can stop"
+                has_poll && !plain_list(m, f.slot_type[slot]) -> why = "making the list unique can stop"
                 else -> {
                     loop candidate >= 0 && ready < candidate {
-                        if has_offset[slot] && ir_opt_unique_in_if(f, candidate, at) {
+                        if has_offset[slot] && in_if(f, candidate, at) {
                             why = "the field header is only reached conditionally in the Loop"
                             break
                         }
-                        if !ir_opt_header_ready(m, f, facts, root, disp, header, candidate) {
+                        if !opt_header_ready(m, f, facts, root, disp, header, candidate) {
                             why = "the list holds no buffer before the Loop"
                             break
                         }
-                        if ir_opt_base_escaped(m, f, facts, keys, root, disp, header %% count, candidate) {
+                        if opt_base_escaped(m, f, facts, keys, root, disp, header %% count, candidate) {
                             why = "the list may escape before the Loop"
                             break
                         }
-                        why = ir_opt_reshares(m, f, facts, keys, root, disp, header, candidate, ends[candidate])
+                        why = opt_reshares(m, f, facts, keys, root, disp, header, candidate, ends[candidate])
                         if why != "" { break }
-                        if has_poll && !ir_opt_unique_stop_movable(f, facts, keys, at, candidate, ends[candidate]) {
+                        if has_poll && !stop_movable(f, facts, keys, at, candidate, ends[candidate]) {
                             why = "its stop cleanup cannot move before the Loop"
                             break
                         }
@@ -184,8 +1873,8 @@ ir_opt_hoist_unique: fn(m: IRModule, f: ^IRFunction, keys: [String], notes: ^[St
             }
         }
         if place >= 0 || why != "" {
-            list: ir_opt_unique_list(keys[f.a[at]])
-            row: if place >= 0 { "unique {ir_name(m, f.name)} {list}: made unique before the Loop" } else { "unique {ir_name(m, f.name)} {list}: declined ({why})" }
+            list: list2(keys[f.a[at]])
+            row: if place >= 0 { "unique {name2(m, f.name)} {list}: made unique before the Loop" } else { "unique {name2(m, f.name)} {list}: declined ({why})" }
             if !rows.contains(row) { rows.push(row) }
         }
         if place >= 0 {
@@ -205,7 +1894,7 @@ ir_opt_hoist_unique: fn(m: IRModule, f: ^IRFunction, keys: [String], notes: ^[St
     }
     loop row in rows { notes.push(row) }
     if moved == 0 { return 0 }
-    ^code: IROptCode{op: [IROp]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
+    ^code: OptCode{op: [Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
     // The lifted Offsets already put before their Loop.
     ^put: [Int]{}
     loop pos in 0..<f.op.len() {
@@ -218,14 +1907,14 @@ ir_opt_hoist_unique: fn(m: IRModule, f: ^IRFunction, keys: [String], notes: ^[St
                 made: lift[k]
                 if made >= 0 && !put.contains(made) {
                     put.push(made)
-                    ir_opt_code_put(^code, f.op[made], f.dst[made], f.a[made], f.b[made], f.c[made], f.code_line[made])
+                    opt_code_put(^code, f.op[made], f.dst[made], f.a[made], f.b[made], f.c[made], f.code_line[made])
                 }
-                header: ir_opt_unique_header(f, keys, root, disp, k)
+                header: header2(f, keys, root, disp, k)
                 if done.contains(header) { skip }
                 ^emit: k
                 if stop_ends[emit] < 0 {
                     loop other in (k + 1)..<f.op.len() {
-                        if target[other] == pos && stop_ends[other] >= 0 && ir_opt_unique_header(f, keys, root, disp, other) == header {
+                        if target[other] == pos && stop_ends[other] >= 0 && header2(f, keys, root, disp, other) == header {
                             emit = other
                             break
                         }
@@ -234,19 +1923,19 @@ ir_opt_hoist_unique: fn(m: IRModule, f: ^IRFunction, keys: [String], notes: ^[St
                 emit_made: lift[emit]
                 if emit_made >= 0 && !put.contains(emit_made) {
                     put.push(emit_made)
-                    ir_opt_code_put(^code, f.op[emit_made], f.dst[emit_made], f.a[emit_made], f.b[emit_made], f.c[emit_made], f.code_line[emit_made])
+                    opt_code_put(^code, f.op[emit_made], f.dst[emit_made], f.a[emit_made], f.b[emit_made], f.c[emit_made], f.code_line[emit_made])
                 }
                 done.push(header)
-                ir_opt_code_put(^code, f.op[emit], f.dst[emit], f.a[emit], f.b[emit], f.c[emit], f.code_line[emit])
+                opt_code_put(^code, f.op[emit], f.dst[emit], f.a[emit], f.b[emit], f.c[emit], f.code_line[emit])
                 if stop_ends[emit] >= 0 {
                     loop j in (emit + 1)..<(stop_ends[emit] + 1) {
-                        ir_opt_code_put(^code, f.op[j], f.dst[j], f.a[j], f.b[j], f.c[j], f.code_line[j])
+                        opt_code_put(^code, f.op[j], f.dst[j], f.a[j], f.b[j], f.c[j], f.code_line[j])
                     }
                 }
             }
         }
         if target[pos] >= 0 || lifted[pos] { skip }
-        ir_opt_code_put(^code, f.op[pos], f.dst[pos], f.a[pos], f.b[pos], f.c[pos], f.code_line[pos])
+        opt_code_put(^code, f.op[pos], f.dst[pos], f.a[pos], f.b[pos], f.c[pos], f.code_line[pos])
     }
     f.op = code.op.move()
     f.dst = code.dst.move()
@@ -254,520 +1943,14 @@ ir_opt_hoist_unique: fn(m: IRModule, f: ^IRFunction, keys: [String], notes: ^[St
     f.b = code.b.move()
     f.c = code.c.move()
     f.code_line = code.line.move()
-    ir_opt_compact(^f)
+    compact(^f)
     moved
-}
-
-// Whether type row `row` is a plain scalar List whose `#unique<..>` helper
-// copies only raw bytes (no element clone/copy fixup and no hashed map
-// rebuild), so speculatively making it unique before a Loop cannot introduce
-// a stop on a 0-iteration loop.
-ir_opt_unique_plain_list: fn(m: IRModule, row: Int) -> Bool {
-    if row < 0 || row >= m.types.len() || m.types[row].kind != .Aggregate || m.interner.len() == 0 {
-        return false
-    }
-    ^tid: m.types[row].ty
-    if type_is_none(tid) { return false }
-    loop ir_module_type_view(m, tid) == .Tagged(_, inner) { tid = inner }
-    element: if ir_module_type_view(m, tid) == .List(el) { el } else { return false }
-    ^el: element
-    loop {
-        if ir_module_type_view(m, el) == {
-            .Tagged(_, inner) -> el = inner
-            .InlineRange(base, _, _) -> el = base
-            .Quantity(base, _) -> el = base
-            .IntN(_, _) | .Float | .Float32 | .Bool | .Char -> return true
-            .Int | .String | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) | .Measure(_) | .Never -> return false
-        }
-    }
-}
-
-// Whether the paired stop check `at + 1 ..= f.c[at + 2]` after the `#unique`
-// call at `at` can safely move with it to right before the Loop at `candidate`
-// (whose End is `loop_end`): the stop edge is a self-contained dead end with no
-// gap restores, reads only slots defined before `candidate` (or temps local to
-// the edge), and matches the Loop's own entry cleanup.
-ir_opt_unique_stop_movable: fn(f: IRFunction, facts: OptFacts, keys: [String], at: Int, candidate: Int, loop_end: Int) -> Bool {
-    poll_at: at + 1
-    if_at: at + 2
-    stop_end: f.c[if_at]
-    count: facts.defs.len()
-    stopped: f.dst[poll_at]
-    if stopped < 0 || stopped >= count || facts.defs[stopped] != 1 || facts.uses[stopped] != 1 {
-        return false
-    }
-    if ir_opt_dead_end(f, if_at) != stop_end { return false }
-    if ir_opt_edge_restores_gap(f, if_at + 1, stop_end) { return false }
-    ^reads: [Int]{}
-    loop k in (if_at + 1)..<stop_end {
-        w: f.dst[k]
-        if w >= 0 && (w >= count || facts.defs[w] != 1 || facts.def_at[w] != k) { return false }
-        ir_x64_reads_into(f, k, ^reads)
-        loop slot in reads {
-            if slot < 0 || slot >= count { return false }
-            if facts.defs[slot] != 1 { return false }
-            def: facts.def_at[slot]
-            if def >= candidate && !(def > if_at && def < stop_end) { return false }
-        }
-    }
-    turn_at: ir_opt_unique_loop_turn(f, keys, candidate, at, loop_end)
-    if turn_at >= 0 {
-        if ir_opt_unique_outer_touched(f, facts, keys, candidate + 1, turn_at, candidate, loop_end) { return false }
-        if !ir_opt_unique_edges_same(f, facts, if_at + 1, stop_end, turn_at + 2, f.c[turn_at + 1]) { return false }
-        return !ir_opt_unique_outer_touched(f, facts, keys, f.c[turn_at + 1] + 1, at, candidate, loop_end)
-    }
-    !ir_opt_unique_outer_touched(f, facts, keys, candidate + 1, at, candidate, loop_end)
-}
-
-// The loop entry turn poll (`ir_loop_check`) directly inside the Loop at
-// `opener` (End at `end`) strictly before `before`, or -1 when none is
-// present.
-ir_opt_unique_loop_turn: fn(f: IRFunction, keys: [String], opener: Int, before: Int, end: Int) -> Int {
-    limit: if before < end { before } else { end }
-    ^k: opener + 1
-    ^depth: 0
-    loop k < limit {
-        op: f.op[k]
-        if op == .Loop {
-            k = f.a[k] + 1
-            skip
-        }
-        if op == .If {
-            k = f.c[k] + 1
-            skip
-        }
-        if op == .Block {
-            depth += 1
-            k += 1
-            skip
-        }
-        if op == .End {
-            if depth > 0 {
-                depth -= 1
-                k += 1
-                skip
-            }
-            break
-        }
-        if op == .Call && f.c[k] == 0 && f.dst[k] >= 0 && f.a[k] >= 0 && f.a[k] < keys.len() && keys[f.a[k]] == IR_STOP_TURN_KEY && k + 1 < limit && f.op[k + 1] == .If && f.a[k + 1] == f.dst[k] && f.b[k + 1] < 0 && f.c[k + 1] < limit {
-            return k
-        }
-        k += 1
-    }
-    -1
-}
-
-// Whether `slot` is proved to be a single-definition local created inside
-// the Loop starting at `candidate` and before instruction `before` (never a
-// parameter, never defined outside the Loop, and never defined more than once).
-ir_opt_unique_loop_local: fn(f: IRFunction, facts: OptFacts, slot: Int, candidate: Int, before: Int) -> Bool {
-    count: facts.defs.len()
-    if slot < f.param_count || slot >= count { return false }
-    facts.defs[slot] == 1 && facts.def_at[slot] >= candidate && facts.def_at[slot] < before
-}
-
-// Whether `slot` is a single-definition `StackAddress` local created inside
-// the Loop starting at `candidate` and before instruction `before`.
-ir_opt_unique_loop_local_stack: fn(f: IRFunction, facts: OptFacts, slot: Int, candidate: Int, before: Int) -> Bool {
-    ir_opt_unique_loop_local(f, facts, slot, candidate, before) && f.op[facts.def_at[slot]] == .StackAddress
-}
-
-// Whether `slot` is an address rooted in a loop-local `StackAddress` within
-// `candidate ..< before` (via zero or more loop-local `Offset`, `Copy`, or
-// `Move` steps). Fails closed on outer slots, loads, and static addresses.
-ir_opt_unique_loop_fresh_stack: fn(f: IRFunction, facts: OptFacts, slot: Int, candidate: Int, before: Int) -> Bool {
-    if !ir_opt_unique_loop_local(f, facts, slot, candidate, before) { return false }
-    def: facts.def_at[slot]
-    op: f.op[def]
-    if op == {
-        .StackAddress -> true
-        .Offset | .Copy | .Move -> ir_opt_unique_loop_fresh_stack(f, facts, f.a[def], candidate, def)
-        .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
-    }
-}
-
-// Whether `slot` is a freshly constructed loop-local value within
-// `candidate ..< before` that is not transitively derived from any outer slot,
-// load, call, or static address.
-ir_opt_unique_loop_fresh: fn(f: IRFunction, facts: OptFacts, slot: Int, candidate: Int, before: Int) -> Bool {
-    if !ir_opt_unique_loop_local(f, facts, slot, candidate, before) { return false }
-    def: facts.def_at[slot]
-    op: f.op[def]
-    if op == {
-        .StackAddress | .Const | .ConstText | .ConstBigInt -> true
-        .Copy | .Move | .Neg | .Not | .Sqrt | .IntBig -> ir_opt_unique_loop_fresh(f, facts, f.a[def], candidate, def)
-        .Offset -> ir_opt_unique_loop_fresh_stack(f, facts, f.a[def], candidate, def)
-        .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {
-            ir_opt_unique_loop_fresh(f, facts, f.a[def], candidate, def) && ir_opt_unique_loop_fresh(f, facts, f.b[def], candidate, def)
-        }
-        .Nop | .Drop | .Close | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .StreamStore -> false
-    }
-}
-
-// Whether the live path in `start ..< end` (skipping dead-end `If`s that
-// close before `end`) can change outer ownership, parameter/outer slots, or
-// runtime scope state: writing to a parameter or non-loop-local slot;
-// dropping, closing or moving any slot not proved freshly loop-local;
-// calling any function or runtime route (other than a nested loop turn poll
-// whose stop edge is a dead end closing before `end`); or storing/copying
-// outside proved loop-local stack storage.
-ir_opt_unique_outer_touched: fn(f: IRFunction, facts: OptFacts, keys: [String], start: Int, end: Int, candidate: Int, loop_end: Int) -> Bool {
-    ^k: start
-    loop k < end {
-        exit: ir_opt_dead_end(f, k)
-        if exit > k && exit < end {
-            k = exit + 1
-            skip
-        }
-        op: f.op[k]
-        if op == .Call && f.c[k] == 0 && f.dst[k] >= 0 && f.a[k] >= 0 && f.a[k] < keys.len() && keys[f.a[k]] == IR_STOP_TURN_KEY && k + 1 < end && f.op[k + 1] == .If && f.a[k + 1] == f.dst[k] && f.b[k + 1] < 0 {
-            turn_end: ir_opt_dead_end(f, k + 1)
-            if turn_end > k + 1 && turn_end < end && ir_opt_unique_loop_local(f, facts, f.dst[k], candidate, loop_end) && facts.uses[f.dst[k]] == 1 {
-                k = turn_end + 1
-                skip
-            }
-            return true
-        }
-        w: f.dst[k]
-        if w >= 0 && !ir_opt_unique_loop_local(f, facts, w, candidate, end) {
-            return true
-        }
-        touched: if op == {
-            .Drop | .Close | .Move -> !ir_opt_unique_loop_fresh(f, facts, f.a[k], candidate, k)
-            .Call | .CallIndirect | .CallRuntime -> true
-            .Store | .StreamStore -> !ir_opt_unique_loop_local_stack(f, facts, f.a[k], candidate, k) || !ir_opt_unique_loop_fresh(f, facts, f.c[k], candidate, k)
-            .CopyBytes -> !ir_opt_unique_loop_local_stack(f, facts, f.a[k], candidate, k) || !ir_opt_unique_loop_local_stack(f, facts, f.b[k], candidate, k)
-            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .FunctionAddress | .DataAddress | .Load | .StackAddress | .Offset | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig -> false
-        }
-        if touched { return true }
-        k += 1
-    }
-    false
-}
-
-// Whether two stop edges `a_start ..< a_end` and `b_start ..< b_end` execute
-// the same cleanup instructions over the same outer slots (modulo fresh
-// edge-local temporaries).
-ir_opt_unique_edges_same: fn(f: IRFunction, facts: OptFacts, a_start: Int, a_end: Int, b_start: Int, b_end: Int) -> Bool {
-    len: a_end - a_start
-    if len != b_end - b_start { return false }
-    count: facts.defs.len()
-    ^ra: [Int]{}
-    ^rb: [Int]{}
-    loop d in 0..<len {
-        ia: a_start + d
-        ib: b_start + d
-        op: f.op[ia]
-        if f.op[ib] != op { return false }
-        if (f.dst[ia] >= 0) != (f.dst[ib] >= 0) { return false }
-        if f.dst[ia] >= 0 && f.slot_type[f.dst[ia]] != f.slot_type[f.dst[ib]] { return false }
-        same_imm: if op == {
-            .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .Br -> f.a[ia] == f.a[ib]
-            .Close | .Offset | .IntBig | .BrIf | .Store | .StreamStore -> f.b[ia] == f.b[ib]
-            .Load -> f.b[ia] == f.b[ib] && f.c[ia] == f.c[ib]
-            .StackAddress -> f.a[ia] == f.a[ib] && f.b[ia] == f.b[ib]
-            .CopyBytes | .CallIndirect | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr -> f.c[ia] == f.c[ib]
-            .Call | .CallRuntime -> f.a[ia] == f.a[ib] && f.c[ia] == f.c[ib]
-            .Block | .Else | .End -> f.a[ia] - a_start == f.a[ib] - b_start
-            .Loop -> f.a[ia] - a_start == f.a[ib] - b_start && f.b[ia] == f.b[ib]
-            .If -> (f.b[ia] < 0) == (f.b[ib] < 0) && (f.b[ia] < 0 || f.b[ia] - a_start == f.b[ib] - b_start) && f.c[ia] - a_start == f.c[ib] - b_start
-            .Return -> (f.a[ia] < 0) == (f.a[ib] < 0)
-            .Nop | .Copy | .Move | .Drop | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Unreachable | .Sqrt -> true
-        }
-        if !same_imm { return false }
-        ir_x64_reads_into(f, ia, ^ra)
-        ir_x64_reads_into(f, ib, ^rb)
-        if ra.len() != rb.len() { return false }
-        loop j in 0..<ra.len() {
-            sa: ra[j]
-            sb: rb[j]
-            if sa < 0 || sb < 0 || sa >= count || sb >= count { return false }
-            in_a: sa >= f.param_count && facts.defs[sa] == 1 && facts.def_at[sa] >= a_start && facts.def_at[sa] < a_end
-            in_b: sb >= f.param_count && facts.defs[sb] == 1 && facts.def_at[sb] >= b_start && facts.def_at[sb] < b_end
-            if in_a != in_b { return false }
-            if in_a {
-                if facts.def_at[sa] - a_start != facts.def_at[sb] - b_start { return false }
-                skip
-            }
-            if sa != sb { return false }
-        }
-    }
-    true
-}
-
-// The list type a `#unique<..>` helper's key names, as `[U8]`, for a row.
-ir_opt_unique_list: fn(key: String) -> String {
-    bytes: key.bytes()
-    open: U8{91}
-    loop at in 0..<bytes.len() {
-        if bytes[at] == open {
-            return String.from_bytes(bytes.slice(at, bytes.len() - 1)) !! key.copy()
-        }
-    }
-    key.copy()
-}
-
-// The header instruction `at` makes unique when it calls a `#unique<..>`
-// helper on a frame header or a field of one, else -1: the header's base
-// slot plus the slot count times its bytes past that base.
-ir_opt_unique_header: fn(f: IRFunction, keys: [String], root: [Int], disp: [Int], at: Int) -> Int {
-    if f.op[at] != .Call || f.c[at] != 1 || f.dst[at] >= 0 { return -1 }
-    callee: f.a[at]
-    if callee < 0 || callee >= keys.len() || !keys[callee].starts_with("#unique<") { return -1 }
-    slot: f.args[f.b[at]]
-    if slot < 0 || slot >= root.len() || root[slot] < 0 { return -1 }
-    root[slot] + root.len() * disp[slot]
-}
-
-// Whether type row `row` is a sum type (Option, Result, Union, or Case) whose
-// payload offsets are only valid under a matching tag check.
-ir_opt_unique_sum_base: fn(m: IRModule, row: Int) -> Bool {
-    if row < 0 || row >= m.types.len() || m.interner.len() == 0 { return false }
-    ^tid: m.types[row].ty
-    if type_is_none(tid) { return false }
-    loop ir_module_type_view(m, tid) == .Tagged(_, inner) { tid = inner }
-    if ir_module_type_view(m, tid) == {
-        .Option(_) | .Result(_, _) | .Union(_) | .Case(_, _) -> true
-        .Tagged(_, _) | .InlineRange(_, _, _) | .Quantity(_, _) | .IntN(_, _) | .Float | .Float32 | .Bool | .Char | .Int | .String | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Measure(_) | .Never -> false
-    }
-}
-
-// Whether instruction `at` lies inside an `If` or `Else` nested within the
-// Loop starting at `opener`.
-ir_opt_unique_in_if: fn(f: IRFunction, opener: Int, at: Int) -> Bool {
-    ^k: opener + 1
-    loop k < at {
-        if f.op[k] == .If {
-            if f.c[k] > at { return true }
-            k = f.c[k] + 1
-            skip
-        }
-        k += 1
-    }
-    false
-}
-
-// Whether `base` (or any tracked alias of it) may escape before the Loop at
-// `opener`: copied/moved/offset into a multi-def or parameter slot, stored as
-// a value into memory, handed to a non-unique Call/CallIndirect/CallRuntime,
-// or transformed by pointer arithmetic/conversion.
-ir_opt_base_escaped: fn(m: IRModule, f: IRFunction, facts: OptFacts, keys: [String], root: [Int], disp: [Int], base: Int, opener: Int) -> Bool {
-    count: root.len()
-    ^reads: [Int]{}
-    loop at in 0..<opener {
-        op: f.op[at]
-        ir_x64_reads_into(f, at, ^reads)
-        loop slot in reads {
-            if slot < 0 || slot >= count || root[slot] != base { skip }
-            safe: if op == {
-                .Load -> f.a[at] == slot
-                .Store | .StreamStore -> f.a[at] == slot && f.c[at] != slot
-                .CopyBytes -> f.a[at] == slot && f.b[at] != slot
-                .Return | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> true
-                .Offset | .Move | .Copy -> {
-                    dst: f.dst[at]
-                    dst >= f.param_count && dst < count && facts.defs[dst] == 1 && root[dst] == base
-                }
-                .Call -> ir_opt_unique_header(f, keys, root, disp, at) >= 0
-                .CallRuntime -> ir_opt_calls_route(m, f, at, "jet_rt_alloc_value_grow")
-                .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg | .Not | .Convert | .CallIndirect | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Unreachable | .Sqrt | .IntBig -> false
-            }
-            if !safe { return true }
-        }
-    }
-    false
-}
-
-// Whether the buffer of `header` is stored before the Loop at `opener`, in
-// a region around it, by a Store of it or a CopyBytes of a whole list
-// header into it (`l := other`, or of a struct holding it); a parameter's
-// header, or a field of a parameter, holds one from the start.
-ir_opt_header_ready: fn(m: IRModule, f: IRFunction, facts: OptFacts, root: [Int], disp: [Int], header: Int, opener: Int) -> Bool {
-    count: root.len()
-    base: header %% count
-    low: header /% count
-    if ir_opt_unique_sum_base(m, f.slot_type[base]) { return false }
-    if base < f.param_count { return true }
-    loop at in 0..<opener {
-        op: f.op[at]
-        if (op != .Store && op != .CopyBytes) || f.a[at] < 0 || f.a[at] >= count || root[f.a[at]] != base {
-            skip
-        }
-        start: disp[f.a[at]]
-        stores: op == .Store && start + f.b[at] == low + 16
-        copies: op == .CopyBytes && start <= low && start + f.c[at] >= low + 24
-        if !stores && !copies { skip }
-        if ir_opt_encloses(facts, facts.region[at], facts.region[opener]) { return true }
-    }
-    false
-}
-
-// Why the Loop at `opener` (End at `end`) can make the buffer of `header`
-// shared again, or "" when it cannot. What a dead end in it reads
-// (ir_opt_dead_end: a failure's cleanup) never reaches its next iteration.
-ir_opt_reshares: fn(m: IRModule, f: IRFunction, facts: OptFacts, keys: [String], root: [Int], disp: [Int], header: Int, opener: Int, end: Int) -> String {
-    count: f.slot_type.len()
-    base: header %% count
-    low: header /% count
-    // The slots holding the buffer pointer loaded from the header, plus any
-    // single-def aliases derived from it via Offset, Add, Sub, Copy, or Move.
-    ^buffer: [Int]{}
-    ^reads: [Int]{}
-    loop k in 0..<end {
-        if f.op[k] == .Load && f.a[k] >= 0 && f.a[k] < count && root[f.a[k]] == base && disp[f.a[k]] + f.b[k] == low + 16 && f.dst[k] >= 0 {
-            if !buffer.contains(f.dst[k]) { buffer.push(f.dst[k]) }
-        }
-    }
-    ^grew: true
-    loop grew {
-        grew = false
-        loop k in 0..<end {
-            dst: f.dst[k]
-            if dst < f.param_count || dst >= count || facts.defs[dst] != 1 || buffer.contains(dst) { skip }
-            op: f.op[k]
-            derived: if op == {
-                .Offset | .Copy | .Move -> f.a[k] >= 0 && buffer.contains(f.a[k])
-                .Add | .Sub -> (f.a[k] >= 0 && buffer.contains(f.a[k])) || (f.b[k] >= 0 && buffer.contains(f.b[k]))
-                .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
-            }
-            if derived {
-                buffer.push(dst)
-                grew = true
-            }
-        }
-    }
-    // Fail closed if a pre-loop buffer pointer escapes into memory, a call,
-    // a pointer-transforming arithmetic/bitwise op, or a multi-def/untracked
-    // slot that could reach the Loop.
-    loop k in 0..<opener {
-        op: f.op[k]
-        ir_x64_reads_into(f, k, ^reads)
-        loop slot in reads {
-            if slot < 0 || slot >= count || !buffer.contains(slot) { skip }
-            if ir_opt_buffer_reader(m, f, k) { skip }
-            pre_bad: if op == {
-                .Store | .StreamStore -> f.c[k] == slot
-                .Offset | .Add | .Sub | .Copy | .Move -> {
-                    dst: f.dst[k]
-                    dst < f.param_count || dst >= count || facts.defs[dst] != 1 || !buffer.contains(dst)
-                }
-                .Load | .CopyBytes | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> false
-                .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig -> true
-            }
-            if pre_bad { return "the buffer may escape before the Loop" }
-        }
-    }
-    ^at: opener + 1
-    loop at < end {
-        exit: ir_opt_dead_end(f, at)
-        if exit > at {
-            at = exit
-            skip
-        }
-        op: f.op[at]
-        ir_x64_reads_into(f, at, ^reads)
-        loop slot in reads {
-            if slot < 0 || slot >= count { skip }
-            if root[slot] == base {
-                if !ir_opt_header_kept(m, f, facts, keys, root, disp, header, at, slot) {
-                    return "the Loop hands on the list by its {ir_op_name(op)}"
-                }
-                skip
-            }
-            if buffer.contains(slot) {
-                if ir_opt_buffer_reader(m, f, at) { skip }
-                if op == {
-                    .CallRuntime -> return "the Loop hands the buffer to a runtime route that may keep it"
-                    .Call | .CallIndirect | .Move | .Copy | .Convert -> return "the Loop hands the buffer on by its {ir_op_name(op)}"
-                    .Store | .StreamStore -> {
-                        if f.c[at] == slot { return "the Loop stores the buffer" }
-                    }
-                    .Load | .CopyBytes | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {}
-                    .Offset | .Add | .Sub -> {
-                        dst: f.dst[at]
-                        if dst < f.param_count || dst >= count || facts.defs[dst] != 1 || !buffer.contains(dst) {
-                            return "the Loop hands the buffer on by its {ir_op_name(op)}"
-                        }
-                    }
-                    .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg | .Not | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig -> return "the Loop hands the buffer on by its {ir_op_name(op)}"
-                }
-            }
-        }
-        // An Offset of the base only names an address in it (its reads
-        // follow these rules).
-        written: ir_x64_write(f, at)
-        if written >= 0 && written < count && root[written] == base && op != .Offset {
-            return "the Loop rebinds the list"
-        }
-        at += 1
-    }
-    ""
-}
-
-// Whether instruction `at`'s read of `slot`, an address `disp[slot]` bytes
-// into the base of `header` (whose 24 bytes start `low` bytes in), keeps
-// the header's buffer its own: an Offset whose address the rules follow
-// too; a `#unique<..>` call on the header or on another header apart from
-// it; a Load or Store through `slot` of bytes apart from the header; a
-// Load of a header word; a Store of one keeping the buffer
-// (ir_opt_header_store_keeps); or a growth's jet_rt_alloc_value_grow, handed
-// the header's address as its `place`.
-ir_opt_header_kept: fn(m: IRModule, f: IRFunction, facts: OptFacts, keys: [String], root: [Int], disp: [Int], header: Int, at: Int, slot: Int) -> Bool {
-    count: root.len()
-    low: header /% count
-    high: low + 24
-    op: f.op[at]
-    if op == .Offset { return f.dst[at] >= 0 && f.dst[at] < count && root[f.dst[at]] == root[slot] }
-    other: ir_opt_unique_header(f, keys, root, disp, at)
-    if other >= 0 {
-        start: other /% count
-        return other == header || start + 24 <= low || start >= high
-    }
-    if op == .Load && f.a[at] == slot && f.dst[at] >= 0 {
-        start: disp[slot] + f.b[at]
-        loaded: m.types[f.slot_type[f.dst[at]]]
-        return start + loaded.size <= low || start >= high || (loaded.kind != .Aggregate && loaded.size <= 8)
-    }
-    if (op == .Store || op == .StreamStore) && f.a[at] == slot && f.c[at] != slot && f.c[at] >= 0 {
-        start: disp[slot] + f.b[at]
-        size: m.types[f.slot_type[f.c[at]]].size
-        if start + size <= low || start >= high { return true }
-        // One header word, no wider than it.
-        within: start >= low && size <= 8 && (start - low) %% 8 + size <= 8
-        return op == .Store && within && ir_opt_header_store_keeps(m, f, facts, at, start - low - (start - low) %% 8)
-    }
-    // A program list's growth hands jet_rt_alloc_value_grow the header's
-    // address as `place` (BuildRoutes.jet ir_list_grow_buffer), which it only
-    // compares with the stack and the allocator regions to find the allocator
-    // owning the list's storage (Alloc.jet alloc_grow_carrier, alloc_owner):
-    // it keeps no pointer to the header.
-    ir_opt_calls_route(m, f, at, "jet_rt_alloc_value_grow")
-}
-
-// Whether instruction `at` is a runtime route that only reads the buffer it
-// is handed, leaving its owners as they were: the growth's
-// jet_rt_alloc_value_grow, which reads the old buffer only to find the
-// allocator that served it (Alloc.jet alloc_grow_carrier), jet_rt_mem_move,
-// jet_rt_block_release and jet_rt_free; jet_rt_block_unique, which loads its
-// count (Refcount.jet jet_rt_rc_unique); jet_rt_block_inherit_zero, which
-// loads its zero mark and marks only the replica; jet_string_from_bytes
-// and jet_string_from_bytes_lossy_into, which copy its bytes into a new text
-// (TextBytes.jet: rt_text_copy_into, text_bytes_owned,
-// rt_text_builder_with_capacity); and
-// memcmp, which compares its bytes (a List equality, BuildTypes.jet).
-ir_opt_buffer_reader: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
-    if f.op[at] != .CallRuntime { return false }
-    readers: [String]{"jet_rt_alloc_value_grow", "jet_rt_mem_move", "jet_rt_block_release", "jet_rt_free", "jet_rt_block_unique", "jet_rt_block_inherit_zero", "jet_string_from_bytes", "jet_string_from_bytes_lossy_into", "memcmp"}
-    loop route in readers {
-        if ir_opt_calls_route(m, f, at, route) { return true }
-    }
-    false
 }
 
 // The End of the If at `at` when its then-part, with no Else, never comes
 // back: it ends in Return or Unreachable and branches nowhere (a stop's or
 // panic's cleanup); else -1.
-ir_opt_dead_end: fn(f: IRFunction, at: Int) -> Int {
+opt_dead_end: fn(f: Function, at: Int) -> Int {
     if f.op[at] != .If || f.b[at] >= 0 { return -1 }
     end: f.c[at]
     if end <= at + 1 || (f.op[end - 1] != .Return && f.op[end - 1] != .Unreachable) { return -1 }
@@ -775,19 +1958,6 @@ ir_opt_dead_end: fn(f: IRFunction, at: Int) -> Int {
         if f.op[k] == .Br || f.op[k] == .BrIf { return -1 }
     }
     end
-}
-
-// Whether the header Store at `at` of the header word `word` bytes in
-// keeps its buffer the header's own: a length or capacity, or a buffer
-// fresh from jet_rt_alloc or a program list's jet_rt_alloc_value or
-// jet_rt_alloc_value_grow (a growth).
-ir_opt_header_store_keeps: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int, word: Int) -> Bool {
-    if word == 0 || word == 8 { return true }
-    if word != 16 { return false }
-    value: f.c[at]
-    if value < f.param_count || facts.defs[value] != 1 { return false }
-    def: facts.def_at[value]
-    ir_opt_calls_route(m, f, def, "jet_rt_alloc") || ir_opt_calls_route(m, f, def, "jet_rt_alloc_value") || ir_opt_calls_route(m, f, def, "jet_rt_alloc_value_grow")
 }
 
 // Uniqueness at the caller (O1, O2, before the call graph is built). A
@@ -812,7 +1982,7 @@ ir_opt_header_store_keeps: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: I
 // columns, which none writes, and each owns its part; the merges go in
 // function order, so every body, note and candidate is the same for any
 // thread count.
-ir_opt_unique_to_callers: fn(m: IRModule, functions: ^[IRFunction], keys: [String], notes: ^[String], threads: CompilerThreads) -> Int {
+to_callers: fn(m: Module, functions: ^[Function], keys: [String], notes: ^[String], threads: threads_mod.CompilerThreads) -> Int {
     count: functions.len()
     if m.entry < 0 || m.entry >= count { return 0 }
     ^addressed: [Bool]{}
@@ -825,1214 +1995,46 @@ ir_opt_unique_to_callers: fn(m: IRModule, functions: ^[IRFunction], keys: [Strin
     }
     addressed[m.entry] = true
     loop ty in m.types {
-        drop: if ty.drop == name_empty() { -1 } else { ir_named_function(m, ty.drop) ?? -1 }
+        drop: if ty.drop == names.name_empty() { -1 } else { named_function(m, ty.drop) ?? -1 }
         if drop >= 0 && drop < count { addressed[drop] = true }
-        clone: if ty.clone == name_empty() { -1 } else { ir_named_function(m, ty.clone) ?? -1 }
+        clone: if ty.clone == names.name_empty() { -1 } else { named_function(m, ty.clone) ?? -1 }
         if clone >= 0 && clone < count { addressed[clone] = true }
     }
-    workers: compiler_threads_admit(threads, count, total, IR_OPT_MIN_INSTRUCTIONS_PER_THREAD, 0, 0)
-    bounds: compiler_threads_partition(weights, if workers < 1 { 1 } else { workers })
+    workers: threads_mod.compiler_threads_admit(threads, count, total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    bounds: threads_mod.compiler_threads_partition(weights, if workers < 1 { 1 } else { workers })
     // Parts leave the list last-first: the last part pops first.
-    ^parts: [IROptUniquePart]{}
+    ^parts: [Part5]{}
     ^part: bounds.len() - 2
     loop part >= 0 {
-        ^rows: [IRFunction]{}
+        ^rows: [Function]{}
         loop functions.len() > bounds[part] {
             row: functions.pop() ?? break
             rows.push(row)
         }
         rows.reverse()
-        parts.push(IROptUniquePart{functions: rows.move(), start: bounds[part], addressed: [Int]{}, unique: [Bool]{}, helper_stops: [Bool]{}, notes: [String]{}, hoisted: 0, callees: [Int]{}, params: [Int]{}, sites: [Int]{}, stop_ends: [Int]{}, helpers: [Int]{}, arity: [Int]{}, types: [Int]{}, calling: [Bool]{}, bad: [Int]{}})
+        parts.push(Part5{functions: rows.move(), start: bounds[part], addressed: [Int]{}, unique: [Bool]{}, helper_stops: [Bool]{}, notes: [String]{}, hoisted: 0, callees: [Int]{}, params: [Int]{}, sites: [Int]{}, stop_ends: [Int]{}, helpers: [Int]{}, arity: [Int]{}, types: [Int]{}, calling: [Bool]{}, bad: [Int]{}})
         part -= 1
     }
     parts.reverse()
-    ^view: IROptUniqueView{addressed: addressed.move(), unique: [Bool]{}, helper_stops: [Bool]{}, by_callee: [[Int]]{}, params: [Int]{}, sites: [Int]{}, stop_ends: [Int]{}, helpers: [Int]{}, arity: [Int]{}, types: [Int]{}, ok: [Bool]{}}
+    ^view: View2{addressed: addressed.move(), unique: [Bool]{}, helper_stops: [Bool]{}, by_callee: [[Int]]{}, params: [Int]{}, sites: [Int]{}, stop_ends: [Int]{}, helpers: [Int]{}, arity: [Int]{}, types: [Int]{}, ok: [Bool]{}}
     // One walk finds the functions a FunctionAddress names, those that make a
     // parameter unique anywhere, and which `#unique<..>` helpers can stop.
-    parts = ir_opt_unique_walks(m, keys, view, ^^parts, 1)
-    ir_opt_unique_scanned(^parts, ^view)
+    parts = walks3(m, keys, view, ^^parts, 1)
+    scanned2(^parts, ^view)
     // The candidates, in function order: callee, parameter, the call's
     // index and its helper, with the callee's arity and parameter type.
-    parts = ir_opt_unique_walks(m, keys, view, ^^parts, 2)
-    hoisted: ir_opt_unique_candidates(^parts, ^view, ^notes)
+    parts = walks3(m, keys, view, ^^parts, 2)
+    hoisted: candidates2(^parts, ^view, ^notes)
     if view.ok.len() > 0 {
         // Whether each function calls a candidate (only those take
         // uniques), and the candidates some Call of their callee rules out.
-        parts = ir_opt_unique_walks(m, keys, view, ^^parts, 3)
-        ir_opt_unique_judged(parts, ^view)
-        parts = ir_opt_unique_walks(m, keys, view, ^^parts, 4)
+        parts = walks3(m, keys, view, ^^parts, 3)
+        judged(parts, ^view)
+        parts = walks3(m, keys, view, ^^parts, 4)
     }
     loop at in 0..<parts.len() {
-        functions.extend(compiler_take_rows<IRFunction>(^parts[at].functions))
+        functions.extend(foundation.compiler_take_rows<Function>(^parts[at].functions))
     }
     hoisted
 }
-
-// The functions of one thread of ir_opt_unique_to_callers, in order, from
-// function `start`, and what its walks found: the functions a
-// FunctionAddress names, per function whether it makes a parameter unique
-// and whether a `#unique<..>` helper can stop (walk 1); its notes, hoisted
-// calls and candidate columns (walk 2); per function whether it calls a
-// candidate, and the candidates a Call rules out (walk 3).
-IROptUniquePart: struct {
-    functions: [IRFunction],
-    start: Int,
-    addressed: [Int],
-    unique: [Bool],
-    helper_stops: [Bool],
-    notes: [String],
-    hoisted: Int,
-    callees: [Int],
-    params: [Int],
-    sites: [Int],
-    stop_ends: [Int],
-    helpers: [Int],
-    arity: [Int],
-    types: [Int],
-    calling: [Bool],
-    bad: [Int],
 }
-
-// The module-wide columns of ir_opt_unique_to_callers, merged after each
-// walk in function order.
-IROptUniqueView: struct {
-    addressed: [Bool],
-    unique: [Bool],
-    helper_stops: [Bool],
-    by_callee: [[Int]],
-    params: [Int],
-    sites: [Int],
-    stop_ends: [Int],
-    helpers: [Int],
-    arity: [Int],
-    types: [Int],
-    ok: [Bool],
-}
-
-// Walk `phase` over `parts`, in part order: the last part on its own
-// thread, the ones before it the same way, and the first on this one.
-ir_opt_unique_walks: fn(m: IRModule, keys: [String], view: IROptUniqueView, parts: ^^[IROptUniquePart], phase: Int) -> [IROptUniquePart] {
-    ^rest: parts.move()
-    last: rest.pop() ?? return rest
-    if rest.len() == 0 {
-        rest.push(ir_opt_unique_part(m, keys, view, ^^last, phase))
-        return rest
-    }
-    ^done: [IROptUniquePart]{}
-    ir_opt_unique_group: #Task(.Group) {
-        head: #Task ir_opt_unique_part(m, keys, view, ^^last, phase)
-        done = ir_opt_unique_walks(m, keys, view, ^^rest, phase)
-        done.push(compiler_threads_joined(head))
-    }
-    done
-}
-
-// One part's walk `phase` over its functions.
-ir_opt_unique_part: fn(m: IRModule, keys: [String], view: IROptUniqueView, part: ^^IROptUniquePart, phase: Int) -> IROptUniquePart {
-    ^walked: part.move()
-    if phase == {
-        1 -> ir_opt_unique_scan(m, ^walked, keys, view)
-        2 -> ir_opt_unique_entries(m, keys, ^walked, view)
-        3 -> ir_opt_unique_judge(^walked, view)
-        else -> ir_opt_unique_put(^walked, view)
-    }
-    walked
-}
-
-// Whether `#unique<..>` helper `f` can publish or report a stop: an empty
-// body, any Call/CallIndirect (element `#copy<..>`, `map.rebuild`, clone,
-// or stop poll), any Drop or Close, any non-quiet op, or any runtime route
-// not proved quiet.
-ir_opt_unique_helper_stops: fn(m: IRModule, f: IRFunction) -> Bool {
-    if f.op.len() == 0 { return true }
-    loop at in 0..<f.op.len() {
-        op: f.op[at]
-        if op == .Call || op == .CallIndirect || op == .Drop || op == .Close { return true }
-        if op == .CallRuntime {
-            id: f.a[at]
-            if id < 0 || id >= name_count(m.names) || ir_route_can_stop(m, ir_name_at(m, id)) { return true }
-            skip
-        }
-        if !ir_opt_stops_quiet(m, f, at) { return true }
-    }
-    false
-}
-
-// Walk 1 over one part: the functions a FunctionAddress names, per function
-// whether it makes a parameter unique anywhere, and whether a `#unique<..>`
-// helper can stop.
-ir_opt_unique_scan: fn(m: IRModule, part: ^IROptUniquePart, keys: [String], view: IROptUniqueView) {
-    total: view.addressed.len()
-    ^row: 0
-    loop f in part.functions {
-        id: part.start + row
-        ^unique: false
-        loop at in 0..<f.op.len() {
-            callee: f.a[at]
-            if f.op[at] == .FunctionAddress && callee >= 0 && callee < total {
-                part.addressed.push(callee)
-            }
-            if !unique && ir_opt_unique_param(f, keys, at) >= 0 { unique = true }
-        }
-        part.unique.push(unique)
-        part.helper_stops.push(if id < keys.len() && keys[id].starts_with("#unique<") { ir_opt_unique_helper_stops(m, f) } else { true })
-        row += 1
-    }
-}
-
-// Walk 2 over one part: each function only direct Calls reach that makes a
-// parameter unique hoists its own unique calls, then lists its candidates
-// with its arity and the parameter's type row.
-ir_opt_unique_entries: fn(m: IRModule, keys: [String], part: ^IROptUniquePart, view: IROptUniqueView) {
-    loop row in 0..<part.functions.len() {
-        id: part.start + row
-        if view.addressed[id] || !view.unique[id] { skip }
-        part.hoisted += ir_opt_hoist_unique(m, ^part.functions[row], keys, ^part.notes)
-        first: part.callees.len()
-        ir_opt_entry_uniques(m, part.functions[row], keys, view.helper_stops, id, ^part.callees, ^part.params, ^part.sites, ^part.stop_ends, ^part.helpers)
-        loop k in first..<part.callees.len() {
-            part.arity.push(part.functions[row].param_count)
-            part.types.push(part.functions[row].slot_type[part.params[k]])
-        }
-    }
-}
-
-// Walk 3 over one part: per function whether it calls a candidate, and the
-// candidates a Call rules out (an arity or argument type row that differs).
-ir_opt_unique_judge: fn(part: ^IROptUniquePart, view: IROptUniqueView) {
-    total: view.addressed.len()
-    loop g in part.functions {
-        ^found: false
-        loop at in 0..<g.op.len() {
-            callee: g.a[at]
-            if g.op[at] != .Call || callee < 0 || callee >= total { skip }
-            loop k in view.by_callee[callee] {
-                found = true
-                if g.c[at] != view.arity[k] {
-                    part.bad.push(k)
-                    skip
-                }
-                arg: g.args[g.b[at] + view.params[k]]
-                if arg < 0 || g.slot_type[arg] != view.types[k] { part.bad.push(k) }
-            }
-        }
-        part.calling.push(found)
-    }
-}
-
-// Walk 4 over one part: each accepted candidate's own call (and paired stop
-// check, when present) goes, and each Call of an accepted candidate's callee
-// gets the unique call before it.
-ir_opt_unique_put: fn(part: ^IROptUniquePart, view: IROptUniqueView) {
-    loop row in 0..<part.functions.len() {
-        ^killed: false
-        loop k in view.by_callee[part.start + row] {
-            if !view.ok[k] { skip }
-            ir_opt_kill(^part.functions[row], view.sites[k])
-            stop_end: view.stop_ends[k]
-            if stop_end >= 0 {
-                loop j in (view.sites[k] + 1)..<(stop_end + 1) {
-                    ir_opt_kill(^part.functions[row], j)
-                }
-            }
-            killed = true
-        }
-        put: part.calling[row] && ir_opt_put_uniques(^part.functions[row], view.by_callee, view.params, view.helpers, view.ok)
-        if put || killed { ir_opt_compact(^part.functions[row]) }
-    }
-}
-
-// Merges walk 1: the functions a FunctionAddress names, per function whether
-// it makes a parameter unique, and which `#unique<..>` helpers can stop.
-ir_opt_unique_scanned: fn(parts: ^[IROptUniquePart], view: ^IROptUniqueView) {
-    loop at in 0..<parts.len() {
-        loop target in parts[at].addressed { view.addressed[target] = true }
-        compiler_transfer_rows<Bool>(^view.unique, ^parts[at].unique)
-        compiler_transfer_rows<Bool>(^view.helper_stops, ^parts[at].helper_stops)
-    }
-}
-
-// Merges walk 2 in function order: the notes go to `notes`, the candidate
-// columns to the view, with each function's candidates (`by_callee`).
-// Returns the calls ir_opt_hoist_unique moved.
-ir_opt_unique_candidates: fn(parts: ^[IROptUniquePart], view: ^IROptUniqueView, notes: ^[String]) -> Int {
-    loop _ in 0..<view.addressed.len() { view.by_callee.push([Int]{}) }
-    ^hoisted: 0
-    loop at in 0..<parts.len() { hoisted += ir_opt_unique_take(^view, ^parts[at], ^notes) }
-    hoisted
-}
-
-// Moves one part's walk 2 results onto the view and `notes`; returns its
-// hoisted calls.
-ir_opt_unique_take: fn(view: ^IROptUniqueView, part: ^IROptUniquePart, notes: ^[String]) -> Int {
-    compiler_transfer_rows<String>(^notes, ^part.notes)
-    loop callee in part.callees {
-        view.by_callee[callee].push(view.ok.len())
-        view.ok.push(true)
-    }
-    compiler_transfer_rows<Int>(^view.params, ^part.params)
-    compiler_transfer_rows<Int>(^view.sites, ^part.sites)
-    compiler_transfer_rows<Int>(^view.stop_ends, ^part.stop_ends)
-    compiler_transfer_rows<Int>(^view.helpers, ^part.helpers)
-    compiler_transfer_rows<Int>(^view.arity, ^part.arity)
-    compiler_transfer_rows<Int>(^view.types, ^part.types)
-    part.hoisted
-}
-
-// Merges walk 3: a candidate any Call of its callee rules out is not taken.
-ir_opt_unique_judged: fn(parts: [IROptUniquePart], view: ^IROptUniqueView) {
-    loop part in parts {
-        loop k in part.bad { view.ok[k] = false }
-    }
-}
-
-// The parameter instruction `at` makes unique by a `#unique<..>` call, else -1.
-ir_opt_unique_param: fn(f: IRFunction, keys: [String], at: Int) -> Int {
-    if f.op[at] != .Call || f.c[at] != 1 || f.dst[at] >= 0 { return -1 }
-    callee: f.a[at]
-    if callee < 0 || callee >= keys.len() || !keys[callee].starts_with("#unique<") { return -1 }
-    slot: f.args[f.b[at]]
-    if slot < 0 || slot >= f.param_count { return -1 }
-    slot
-}
-
-// The `#unique<..>` calls on parameters that function `id` (`f`) makes
-// first (ir_opt_unique_to_callers), appended to the candidate columns. A
-// parameter any instruction writes is never one, and a `#unique<..>` helper
-// that can stop stays paired with its stop check in the callee.
-ir_opt_entry_uniques: fn(m: IRModule, f: IRFunction, keys: [String], helper_stops: [Bool], id: Int, callees: ^[Int], params: ^[Int], sites: ^[Int], stop_ends: ^[Int], helpers: ^[Int]) {
-    ^taken: [Int]{}
-    ^at: 0
-    loop at < f.op.len() {
-        if f.op[at] == .Block {
-            at += 1
-            skip
-        }
-        param: ir_opt_unique_param(f, keys, at)
-        if param >= 0 {
-            helper: f.a[at]
-            has_poll: ir_opt_stops_poll(f, keys, at + 1)
-            has_turn: !has_poll && ir_opt_stops_point(f, keys, at + 1)
-            if has_turn { break }
-            can_stop: helper < 0 || helper >= helper_stops.len() || helper_stops[helper]
-            if can_stop && (m.stop_points || has_poll) { break }
-            stop_end: if has_poll { f.c[at + 2] } else { -1 }
-            if !taken.contains(param) && !ir_opt_param_written(f, param) {
-                taken.push(param)
-                callees.push(id)
-                params.push(param)
-                sites.push(at)
-                stop_ends.push(stop_end)
-                helpers.push(helper)
-            }
-            at = if stop_end >= 0 { stop_end + 1 } else { at + 1 }
-            skip
-        }
-        if f.op[at] == .Load || !ir_opt_removable(m, f, at) || (f.dst[at] >= 0 && f.dst[at] < f.param_count) { break }
-        at += 1
-    }
-}
-
-ir_opt_param_written: fn(f: IRFunction, param: Int) -> Bool {
-    loop at in 0..<f.op.len() {
-        if f.dst[at] == param { return true }
-    }
-    false
-}
-
-// Puts the `#unique<..>` call of each accepted candidate (`ok`) before each
-// Call of its callee in `f`, on that Call's argument; `by_callee` holds each
-// function's candidates. Returns whether any went in.
-ir_opt_put_uniques: fn(f: ^IRFunction, by_callee: [[Int]], params: [Int], helpers: [Int], ok: [Bool]) -> Bool {
-    count: by_callee.len()
-    ^found: false
-    loop at in 0..<f.op.len() {
-        callee: f.a[at]
-        if f.op[at] != .Call || callee < 0 || callee >= count { skip }
-        loop k in by_callee[callee] {
-            if ok[k] { found = true }
-        }
-        if found { break }
-    }
-    if !found { return false }
-    ^code: IROptCode{op: [IROp]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
-    loop at in 0..<f.op.len() {
-        callee: f.a[at]
-        if f.op[at] == .Call && callee >= 0 && callee < count {
-            loop k in by_callee[callee] {
-                if !ok[k] { skip }
-                arg: f.args[f.b[at] + params[k]]
-                start: ir_args(^f, [Int]{arg})
-                ir_opt_code_put(^code, IROp.Call, -1, helpers[k], start, 1, f.code_line[at])
-            }
-        }
-        ir_opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
-    }
-    f.op = code.op.move()
-    f.dst = code.dst.move()
-    f.a = code.a.move()
-    f.b = code.b.move()
-    f.c = code.c.move()
-    f.code_line = code.line.move()
-    true
-}
-
-// fill(canvas): `loop i < canvas.words.len() { canvas.words[i] = 1 }` the
-// way the builder makes it: the field's address (an Offset 32 bytes into
-// the `^` struct) made again in the Loop for its `#unique<..>` call (row 1
-// of `keys`) and its data load. `spoil` 1 also hands the struct to a call
-// (row 2) in the Loop, 2 stores a word over the field's buffer pointer
-// through the struct, 3 only stores another field.
-ir_opt_unique_field_test: fn(spoil: Int) -> String {
-    ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, TYPE_ID_I64)
-    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-    canvas_tid: ir_module_intern_tid(^m, Type.Named{name: "Canvas"})
-    canvas_row: ir_intern_type(^m, "Canvas", ir_layout(IRTypeKind.Aggregate, canvas_tid, 56, 8, IRClass.Memory, false, 0, name_empty()))
-    list_tid: ir_module_intern_tid(^m, Type.Named{name: "[I64]"})
-    list_row: ir_intern_type(^m, "[I64]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, name_empty()))
-    ^f: ir_function_new(^m, "fill", "test:fill.jet.fill", "", "fill.jet", 1)
-    canvas: ir_slot(^f, canvas_row, IRSlotKind.Param, ir_intern_name(^m, "canvas"), 1)
-    outside: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.Offset, outside, canvas, 32, -1, 1)
-    n: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.Load, n, outside, 0, -1, 1)
-    i: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.Const, i, 0, -1, -1, 1)
-    one: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.Const, one, 1, -1, -1, 1)
-    ^_: ir_open(^f, IROp.Loop, 2)
-    done: ir_slot(^f, flag, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(^f, IROp.Ge, done, i, n, -1, 2)
-    ^_: ir_emit(^f, IROp.BrIf, -1, done, 1, -1, 2)
-    field: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(^f, IROp.Offset, field, canvas, 32, -1, 2)
-    unique_args: ir_args(^f, [Int]{field})
-    ^_: ir_emit(^f, IROp.Call, -1, 1, unique_args, 1, 2)
-    data: ir_slot(^f, word, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(^f, IROp.Load, data, field, 16, -1, 2)
-    ^_: ir_emit(^f, IROp.Store, -1, data, 0, one, 2)
-    if spoil == {
-        1 -> {
-            keep_args: ir_args(^f, [Int]{canvas})
-            ^_: ir_emit(^f, IROp.Call, -1, 2, keep_args, 1, 2)
-        }
-        2 -> ^_: ir_emit(^f, IROp.Store, -1, canvas, 48, one, 2)
-        3 -> ^_: ir_emit(^f, IROp.Store, -1, canvas, 0, one, 2)
-        else -> {}
-    }
-    ^_: ir_emit(^f, IROp.Add, i, i, one, IR_OVERFLOW_WRAP, 2)
-    ^_: ir_emit(^f, IROp.Br, -1, 0, -1, -1, 2)
-    ir_end(^f, 2)
-    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 3)
-    ir_opt_compact(^f)
-    keys: [String]{"test:fill.jet.fill", "#unique<Aggregate:24:64:false:[I64]>", "test:fill.jet.keep"}
-    ^notes: [String]{}
-    moved: ir_opt_hoist_unique(m, ^f, keys, ^notes)
-    assert_eq(notes.len(), 1)
-    if moved == 0 { return notes[0].copy() }
-    // The Offset, then the call, go before the Loop; the Loop's data load
-    // reads the Offset's address there.
-    loop at in 0..<f.op.len() {
-        if f.op[at] != .Loop { skip }
-        assert(f.op[at - 2] == .Offset && f.dst[at - 2] == field && f.op[at - 1] == .Call && f.args[f.b[at - 1]] == field)
-        loop k in (at + 1)..<f.a[at] {
-            assert(f.op[k] != .Offset && !(f.op[k] == .Call && f.a[k] == 1))
-        }
-    }
-    notes[0].copy()
-}
-
-#Test("A `^` struct's list field is made its own once, before the Loop") {
-    assert_eq(ir_opt_unique_field_test(0), "unique fill [I64]: made unique before the Loop")
-    assert_eq(ir_opt_unique_field_test(3), "unique fill [I64]: made unique before the Loop")
-}
-
-#Test("A Loop that hands on the struct or writes the field's header keeps its unique call") {
-    assert_eq(ir_opt_unique_field_test(1), "unique fill [I64]: declined (the Loop hands on the list by its call)")
-    assert_eq(ir_opt_unique_field_test(2), "unique fill [I64]: declined (the Loop hands on the list by its store)")
-}
-
-// main calls fill(list) twice, then fill(word) `words` times with a word in
-// the list's place; fill's first step makes its `^` list parameter unique
-// (the `#unique<..>` helper, row 1). Returns the unique calls in main and in
-// fill after ir_opt_unique_to_callers.
-ir_opt_unique_callers_test: fn(words: Int) -> [Int] {
-    ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, TYPE_ID_I64)
-    list_tid: ir_module_intern_tid(^m, Type.Named{name: "[I64]"})
-    list_row: ir_intern_type(^m, "[I64]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, name_empty()))
-    ^main: ir_function_new(^m, "main", "test:main.jet.main", "", "main.jet", 1)
-    list: ir_slot(^main, list_row, IRSlotKind.Temp, -1, 1)
-    loop _ in 0..<2 {
-        list_args: ir_args(^main, [Int]{list})
-        ^_: ir_emit(^main, IROp.Call, -1, 2, list_args, 1, 1)
-    }
-    loop _ in 0..<words {
-        n: ir_slot(^main, word, IRSlotKind.Temp, -1, 1)
-        ^_: ir_emit(^main, IROp.Const, n, 0, -1, -1, 1)
-        word_args: ir_args(^main, [Int]{n})
-        ^_: ir_emit(^main, IROp.Call, -1, 2, word_args, 1, 1)
-    }
-    ^_: ir_emit(^main, IROp.Return, -1, -1, -1, -1, 1)
-    ^helper: ir_function_new(^m, "#unique", "#unique<Aggregate:24:64:false:[I64]>", "", "", 1)
-    ^_: ir_slot(^helper, list_row, IRSlotKind.Param, ir_intern_name(^m, "xs"), 1)
-    ^_: ir_emit(^helper, IROp.Return, -1, -1, -1, -1, 1)
-    ^fill: ir_function_new(^m, "fill", "test:main.jet.fill", "", "main.jet", 2)
-    xs: ir_slot(^fill, list_row, IRSlotKind.Param, ir_intern_name(^m, "xs"), 2)
-    unique_args: ir_args(^fill, [Int]{xs})
-    ^_: ir_emit(^fill, IROp.Call, -1, 1, unique_args, 1, 2)
-    ^_: ir_emit(^fill, IROp.Return, -1, -1, -1, -1, 2)
-    m.entry = 0
-    ^functions: [IRFunction]{main.move(), helper.move(), fill.move()}
-    loop id in 0..<functions.len() { ir_opt_compact(^functions[id]) }
-    keys: [String]{"test:main.jet.main", "#unique<Aggregate:24:64:false:[I64]>", "test:main.jet.fill"}
-    ^notes: [String]{}
-    ^_: ir_opt_unique_to_callers(m, ^functions, keys, ^notes, compiler_threads_single())
-    ^counts: [Int]{}
-    rows: [Int]{0, 2}
-    loop id in rows {
-        ^made: 0
-        loop at in 0..<functions[id].op.len() {
-            if functions[id].op[at] == .Call && functions[id].a[at] == 1 { made += 1 }
-        }
-        counts.push(made)
-    }
-    counts
-}
-
-#Test("A list parameter only direct calls reach is made unique at each call") {
-    assert_eq(ir_opt_unique_callers_test(0), [Int]{2, 0})
-    assert_eq(ir_opt_unique_callers_test(1), [Int]{0, 1})
-}
-
-// A loop with an entry turn poll and a `#unique<..>` call paired with its
-// stop check. `mode` 0: plain `[U8]` with matching entry stop edge (hoists
-// call and stop check together); 1: `[String]` (declines, keeps both in the
-// loop); 2: plain `[U8]` whose stop edge drops a loop-local slot (declines,
-// keeps both in the loop). Returns moved count.
-ir_opt_unique_hoist_stop_test: fn(mode: Int) -> Int {
-    ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, TYPE_ID_I64)
-    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-    list_type: if mode == 1 { Type.List{element: Type.String} } else { Type.List{element: Type.IntN{signed: false, bits: 8}} }
-    list_label: if mode == 1 { "[String]" } else { "[U8]" }
-    list_tid: ir_module_intern_tid(^m, list_type)
-    list_row: ir_intern_type(^m, list_label, ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, name_empty()))
-    ^f: ir_function_new(^m, "fill", "test:fill.jet.fill", "", "fill.jet", 1)
-    xs: ir_slot(^f, list_row, IRSlotKind.Param, ir_intern_name(^m, "xs"), 1)
-    n: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.Load, n, xs, 0, -1, 1)
-    i: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.Const, i, 0, -1, -1, 1)
-    one: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.Const, one, 1, -1, -1, 1)
-    ^_: ir_open(^f, IROp.Loop, 2)
-    done: ir_slot(^f, flag, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(^f, IROp.Ge, done, i, n, -1, 2)
-    ^_: ir_emit(^f, IROp.BrIf, -1, done, 1, -1, 2)
-    turn_flag: ir_slot(^f, flag, IRSlotKind.Temp, -1, 2)
-    turn_args: ir_args(^f, [Int]{})
-    ^_: ir_emit(^f, IROp.Call, turn_flag, 3, turn_args, 0, 2)
-    ir_open_if(^f, turn_flag, 2)
-    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 2)
-    ir_end(^f, 2)
-    local_slot: ir_slot(^f, word, IRSlotKind.Temp, -1, 2)
-    if mode == 2 { ^_: ir_emit(^f, IROp.Const, local_slot, 7, -1, -1, 2) }
-    unique_args: ir_args(^f, [Int]{xs})
-    ^_: ir_emit(^f, IROp.Call, -1, 1, unique_args, 1, 2)
-    poll_flag: ir_slot(^f, flag, IRSlotKind.Temp, -1, 2)
-    poll_args: ir_args(^f, [Int]{})
-    ^_: ir_emit(^f, IROp.Call, poll_flag, 2, poll_args, 0, 2)
-    ir_open_if(^f, poll_flag, 2)
-    if mode == 2 { ^_: ir_emit(^f, IROp.Drop, -1, local_slot, -1, -1, 2) }
-    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 2)
-    ir_end(^f, 2)
-    ^_: ir_emit(^f, IROp.Add, i, i, one, IR_OVERFLOW_WRAP, 2)
-    ^_: ir_emit(^f, IROp.Br, -1, 0, -1, -1, 2)
-    ir_end(^f, 2)
-    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 3)
-    ir_opt_compact(^f)
-    keys: [String]{"test:fill.jet.fill", "#unique<Aggregate:24:64:false:{list_label}>", IR_STOP_POLL_KEY, IR_STOP_TURN_KEY}
-    ^notes: [String]{}
-    moved: ir_opt_hoist_unique(m, ^f, keys, ^notes)
-    loop at in 0..<f.op.len() {
-        if f.op[at] != .Loop { skip }
-        if {
-            moved > 0 -> {
-                // The `#unique` call and its paired stop check moved together
-                // right before the Loop; neither remains inside the Loop.
-                assert(at >= 5)
-                assert(f.op[at - 5] == .Call && f.a[at - 5] == 1)
-                assert(ir_opt_stops_poll(f, keys, at - 4))
-                assert(f.c[at - 3] == at - 1)
-                loop k in (at + 1)..<f.a[at] {
-                    assert(!(f.op[k] == .Call && (f.a[k] == 1 || f.a[k] == 2)))
-                }
-            }
-            else -> {
-                // The `#unique` call stayed inside the Loop paired with its poll.
-                ^found_pair: false
-                loop k in (at + 1)..<f.a[at] {
-                    if f.op[k] == .Call && f.a[k] == 1 {
-                        assert(ir_opt_stops_poll(f, keys, k + 1))
-                        found_pair = true
-                    }
-                }
-                assert(found_pair)
-            }
-        }
-    }
-    moved
-}
-
-#Test("Hoisting unique calls keeps stop checks paired and declines stopping or mismatched-cleanup calls") {
-    assert_eq(ir_opt_unique_hoist_stop_test(0), 1)
-    assert_eq(ir_opt_unique_hoist_stop_test(1), 0)
-    assert_eq(ir_opt_unique_hoist_stop_test(2), 0)
-}
-
-// main calls fill(list) twice; fill's entry makes its `^` list parameter
-// unique followed by a stop poll. When `stopping` is true the `#unique`
-// helper itself can stop, so fill keeps both the call and its poll; when
-// false, main takes the call and fill drops both the call and its poll.
-// Returns [main unique calls, fill unique calls, fill stop polls].
-ir_opt_unique_callers_stop_test: fn(stopping: Bool) -> [Int] {
-    ^m: ir_module_new()
-    m.stop_points = true
-    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-    list_tid: ir_module_intern_tid(^m, Type.List{element: Type.IntN{signed: false, bits: 8}})
-    list_row: ir_intern_type(^m, "[U8]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, name_empty()))
-    ^main: ir_function_new(^m, "main", "test:main.jet.main", "", "main.jet", 1)
-    list: ir_slot(^main, list_row, IRSlotKind.Temp, -1, 1)
-    loop _ in 0..<2 {
-        list_args: ir_args(^main, [Int]{list})
-        ^_: ir_emit(^main, IROp.Call, -1, 2, list_args, 1, 1)
-    }
-    ^_: ir_emit(^main, IROp.Return, -1, -1, -1, -1, 1)
-    ^helper: ir_function_new(^m, "#unique", "#unique<Aggregate:24:64:false:[U8]>", "", "", 1)
-    ^_: ir_slot(^helper, list_row, IRSlotKind.Param, ir_intern_name(^m, "xs"), 1)
-    if stopping {
-        p_flag: ir_slot(^helper, flag, IRSlotKind.Temp, -1, 1)
-        p_args: ir_args(^helper, [Int]{})
-        ^_: ir_emit(^helper, IROp.Call, p_flag, 3, p_args, 0, 1)
-        ir_open_if(^helper, p_flag, 1)
-        ^_: ir_emit(^helper, IROp.Return, -1, -1, -1, -1, 1)
-        ir_end(^helper, 1)
-    }
-    ^_: ir_emit(^helper, IROp.Return, -1, -1, -1, -1, 1)
-    ^fill: ir_function_new(^m, "fill", "test:main.jet.fill", "", "main.jet", 2)
-    xs: ir_slot(^fill, list_row, IRSlotKind.Param, ir_intern_name(^m, "xs"), 2)
-    unique_args: ir_args(^fill, [Int]{xs})
-    ^_: ir_emit(^fill, IROp.Call, -1, 1, unique_args, 1, 2)
-    poll_flag: ir_slot(^fill, flag, IRSlotKind.Temp, -1, 2)
-    poll_args: ir_args(^fill, [Int]{})
-    ^_: ir_emit(^fill, IROp.Call, poll_flag, 3, poll_args, 0, 2)
-    ir_open_if(^fill, poll_flag, 2)
-    ^_: ir_emit(^fill, IROp.Return, -1, -1, -1, -1, 2)
-    ir_end(^fill, 2)
-    ^_: ir_emit(^fill, IROp.Return, -1, -1, -1, -1, 2)
-    ^poll: ir_function_new(^m, "jet_ir_stop_poll", IR_STOP_POLL_KEY, "jet_ir_stop_poll", "", 0)
-    poll.result = flag
-    m.entry = 0
-    ^functions: [IRFunction]{main.move(), helper.move(), fill.move(), poll.move()}
-    loop id in 0..<functions.len() { ir_opt_compact(^functions[id]) }
-    keys: [String]{"test:main.jet.main", "#unique<Aggregate:24:64:false:[U8]>", "test:main.jet.fill", IR_STOP_POLL_KEY}
-    ^notes: [String]{}
-    ^_: ir_opt_unique_to_callers(m, ^functions, keys, ^notes, compiler_threads_single())
-    ^main_uniques: 0
-    loop at in 0..<functions[0].op.len() {
-        if functions[0].op[at] == .Call && functions[0].a[at] == 1 { main_uniques += 1 }
-    }
-    ^fill_uniques: 0
-    ^fill_polls: 0
-    loop at in 0..<functions[2].op.len() {
-        if functions[2].op[at] == .Call && functions[2].a[at] == 1 {
-            fill_uniques += 1
-            if stopping { assert(ir_opt_stops_poll(functions[2], keys, at + 1)) }
-        }
-        if functions[2].op[at] == .Call && functions[2].a[at] == 3 { fill_polls += 1 }
-    }
-    [Int]{main_uniques, fill_uniques, fill_polls}
-}
-
-#Test("Caller unique promotion keeps stopping helpers paired and drops paired polls for quiet helpers") {
-    assert_eq(ir_opt_unique_callers_stop_test(true), [Int]{0, 1, 1})
-    assert_eq(ir_opt_unique_callers_stop_test(false), [Int]{2, 0, 0})
-}
-
-// Tests the stop-hoist guards in ir_opt_unique_stop_movable over a plain `[U8]`
-// loop:
-// 0: clean loop writing into `xs`'s elements after `#unique` (hoists: 1)
-// 1: multi-def outer slot `Drop` before `turn_at` (declines: 0)
-// 2: multi-def outer slot `Close` before `turn_at` (declines: 0)
-// 3: `CallRuntime` between `turn_at` and `#unique` (declines: 0)
-// 4: `Call` between loop entry and `turn_at` (declines: 0)
-// 5: `Store` touching outer slots before `#unique` (declines: 0)
-// 6: `CopyBytes` touching outer storage before `#unique` (declines: 0)
-// 7: `turn_at > at` with a `Call` before `#unique` (declines: 0)
-ir_opt_unique_hoist_stop_guard_test: fn(mode: Int) -> Int {
-    ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, TYPE_ID_I64)
-    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-    list_tid: ir_module_intern_tid(^m, Type.List{element: Type.IntN{signed: false, bits: 8}})
-    list_row: ir_intern_type(^m, "[U8]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, name_empty()))
-    ^f: ir_function_new(^m, "fill", "test:fill.jet.fill", "", "fill.jet", 1)
-    xs: ir_slot(^f, list_row, IRSlotKind.Param, ir_intern_name(^m, "xs"), 1)
-    n: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.Load, n, xs, 0, -1, 1)
-    i: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.Const, i, 0, -1, -1, 1)
-    one: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.Const, one, 1, -1, -1, 1)
-    outer_multi: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.Const, outer_multi, 10, -1, -1, 1)
-    ^_: ir_emit(^f, IROp.Const, outer_multi, 20, -1, -1, 1)
-    outer_buf: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.StackAddress, outer_buf, 24, 8, -1, 1)
-    outer_dst: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.StackAddress, outer_dst, 24, 8, -1, 1)
-    loop_pos: ir_open(^f, IROp.Loop, 2)
-    done: ir_slot(^f, flag, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(^f, IROp.Ge, done, i, n, -1, 2)
-    ^_: ir_emit(^f, IROp.BrIf, -1, done, 1, -1, 2)
-    if mode == {
-        1 -> ^_: ir_emit(^f, IROp.Drop, -1, outer_multi, -1, -1, 2)
-        2 -> ^_: ir_emit(^f, IROp.Close, -1, outer_multi, ir_intern_name(^m, "close"), -1, 2)
-        4 | 7 -> {
-            side_args: ir_args(^f, [Int]{})
-            ^_: ir_emit(^f, IROp.Call, -1, 4, side_args, 0, 2)
-        }
-        else -> {}
-    }
-    if mode != 7 {
-        turn_flag: ir_slot(^f, flag, IRSlotKind.Temp, -1, 2)
-        turn_args: ir_args(^f, [Int]{})
-        ^_: ir_emit(^f, IROp.Call, turn_flag, 3, turn_args, 0, 2)
-        ir_open_if(^f, turn_flag, 2)
-        ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 2)
-        ir_end(^f, 2)
-    }
-    if mode == {
-        3 -> {
-            rt_args: ir_args(^f, [Int]{})
-            ^_: ir_emit(^f, IROp.CallRuntime, -1, ir_intern_name(^m, "jet_rt_transaction_hook_enter"), rt_args, 0, 2)
-        }
-        5 -> ^_: ir_emit(^f, IROp.Store, -1, outer_dst, 0, outer_multi, 2)
-        6 -> ^_: ir_emit(^f, IROp.CopyBytes, -1, outer_dst, outer_buf, 24, 2)
-        else -> {}
-    }
-    unique_args: ir_args(^f, [Int]{xs})
-    unique_pos: ir_emit(^f, IROp.Call, -1, 1, unique_args, 1, 2)
-    poll_flag: ir_slot(^f, flag, IRSlotKind.Temp, -1, 2)
-    poll_args: ir_args(^f, [Int]{})
-    ^_: ir_emit(^f, IROp.Call, poll_flag, 2, poll_args, 0, 2)
-    ir_open_if(^f, poll_flag, 2)
-    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 2)
-    ir_end(^f, 2)
-    if mode == 7 {
-        late_turn: ir_slot(^f, flag, IRSlotKind.Temp, -1, 2)
-        late_args: ir_args(^f, [Int]{})
-        ^_: ir_emit(^f, IROp.Call, late_turn, 3, late_args, 0, 2)
-        ir_open_if(^f, late_turn, 2)
-        ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 2)
-        ir_end(^f, 2)
-    }
-    data: ir_slot(^f, word, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(^f, IROp.Load, data, xs, 16, -1, 2)
-    ^_: ir_emit(^f, IROp.Store, -1, data, 0, one, 2)
-    ^_: ir_emit(^f, IROp.Add, i, i, one, IR_OVERFLOW_WRAP, 2)
-    ^_: ir_emit(^f, IROp.Br, -1, 0, -1, -1, 2)
-    ir_end(^f, 2)
-    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 3)
-    ir_opt_compact(^f)
-    keys: [String]{"test:fill.jet.fill", "#unique<Aggregate:24:64:false:[U8]>", IR_STOP_POLL_KEY, IR_STOP_TURN_KEY, "test:fill.jet.side"}
-    if mode == 7 {
-        assert_eq(ir_opt_unique_loop_turn(f, keys, loop_pos, unique_pos, f.a[loop_pos]), -1)
-    }
-    ^notes: [String]{}
-    ir_opt_hoist_unique(m, ^f, keys, ^notes)
-}
-
-#Test("Unique stop hoisting declines multi-def outer Drop/Close, CallRuntime/Call/Store/CopyBytes before #unique, and turn polls after #unique") {
-    assert_eq(ir_opt_unique_hoist_stop_guard_test(0), 1)
-    assert_eq(ir_opt_unique_hoist_stop_guard_test(1), 0)
-    assert_eq(ir_opt_unique_hoist_stop_guard_test(2), 0)
-    assert_eq(ir_opt_unique_hoist_stop_guard_test(3), 0)
-    assert_eq(ir_opt_unique_hoist_stop_guard_test(4), 0)
-    assert_eq(ir_opt_unique_hoist_stop_guard_test(5), 0)
-    assert_eq(ir_opt_unique_hoist_stop_guard_test(6), 0)
-    assert_eq(ir_opt_unique_hoist_stop_guard_test(7), 0)
-}
-
-// Tests aliased outer Drop/Close/Move and reassigned parameter/outer writes
-// before `#unique` with a stop check:
-// 0: fresh loop-local StackAddress Drop before `#unique` (hoists: 1)
-// 1: `Offset outer, 8` then `Drop` (declines: 0)
-// 2: `Load outer, 8` then `Drop` (declines: 0)
-// 3: `Copy outer` then `Drop` (declines: 0)
-// 4: `Copy outer` then `Close` (declines: 0)
-// 5: `Copy outer` then `Move` (declines: 0)
-// 6: stop edge reads a reassigned parameter (declines: 0)
-// 7: pre-unique write to a parameter slot (declines: 0)
-// 8: pre-unique write to a multi-def outer slot (declines: 0)
-ir_opt_unique_aliased_drop_and_param_test: fn(mode: Int) -> Int {
-    ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, TYPE_ID_I64)
-    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-    list_tid: ir_module_intern_tid(^m, Type.List{element: Type.IntN{signed: false, bits: 8}})
-    list_row: ir_intern_type(^m, "[U8]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, name_empty()))
-    ^f: ir_function_new(^m, "fill", "test:fill.jet.fill", "", "fill.jet", 1)
-    xs: ir_slot(^f, list_row, IRSlotKind.Param, ir_intern_name(^m, "xs"), 1)
-    other: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "other"), 1)
-    n: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.Load, n, xs, 0, -1, 1)
-    i: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.Const, i, 0, -1, -1, 1)
-    one: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.Const, one, 1, -1, -1, 1)
-    outer_box: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.StackAddress, outer_box, 24, 8, -1, 1)
-    outer_multi: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.Const, outer_multi, 10, -1, -1, 1)
-    ^_: ir_emit(^f, IROp.Const, outer_multi, 20, -1, -1, 1)
-    ^_: ir_open(^f, IROp.Loop, 2)
-    done: ir_slot(^f, flag, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(^f, IROp.Ge, done, i, n, -1, 2)
-    ^_: ir_emit(^f, IROp.BrIf, -1, done, 1, -1, 2)
-    turn_flag: ir_slot(^f, flag, IRSlotKind.Temp, -1, 2)
-    turn_args: ir_args(^f, [Int]{})
-    ^_: ir_emit(^f, IROp.Call, turn_flag, 3, turn_args, 0, 2)
-    ir_open_if(^f, turn_flag, 2)
-    if mode == 6 {
-        ^_: ir_emit(^f, IROp.Drop, -1, other, -1, -1, 2)
-    }
-    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 2)
-    ir_end(^f, 2)
-    if mode == {
-        0 -> {
-            fresh: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 2)
-            ^_: ir_emit(^f, IROp.StackAddress, fresh, 24, 8, -1, 2)
-            ^_: ir_emit(^f, IROp.Drop, -1, fresh, -1, -1, 2)
-        }
-        1 -> {
-            fld: ir_slot(^f, word, IRSlotKind.Temp, -1, 2)
-            ^_: ir_emit(^f, IROp.Offset, fld, outer_box, 8, -1, 2)
-            ^_: ir_emit(^f, IROp.Drop, -1, fld, -1, -1, 2)
-        }
-        2 -> {
-            loaded: ir_slot(^f, word, IRSlotKind.Temp, -1, 2)
-            ^_: ir_emit(^f, IROp.Load, loaded, outer_box, 8, -1, 2)
-            ^_: ir_emit(^f, IROp.Drop, -1, loaded, -1, -1, 2)
-        }
-        3 -> {
-            alias_drop: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 2)
-            ^_: ir_emit(^f, IROp.Copy, alias_drop, outer_box, -1, -1, 2)
-            ^_: ir_emit(^f, IROp.Drop, -1, alias_drop, -1, -1, 2)
-        }
-        4 -> {
-            alias_close: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 2)
-            ^_: ir_emit(^f, IROp.Copy, alias_close, outer_box, -1, -1, 2)
-            ^_: ir_emit(^f, IROp.Close, -1, alias_close, ir_intern_name(^m, "close"), -1, 2)
-        }
-        5 -> {
-            alias_move: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 2)
-            ^_: ir_emit(^f, IROp.Copy, alias_move, outer_box, -1, -1, 2)
-            moved: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 2)
-            ^_: ir_emit(^f, IROp.Move, moved, alias_move, -1, -1, 2)
-        }
-        7 -> ^_: ir_emit(^f, IROp.Const, other, 99, -1, -1, 2)
-        8 -> ^_: ir_emit(^f, IROp.Const, outer_multi, 99, -1, -1, 2)
-        else -> {}
-    }
-    unique_args: ir_args(^f, [Int]{xs})
-    ^_: ir_emit(^f, IROp.Call, -1, 1, unique_args, 1, 2)
-    poll_flag: ir_slot(^f, flag, IRSlotKind.Temp, -1, 2)
-    poll_args: ir_args(^f, [Int]{})
-    ^_: ir_emit(^f, IROp.Call, poll_flag, 2, poll_args, 0, 2)
-    ir_open_if(^f, poll_flag, 2)
-    if mode == 6 {
-        ^_: ir_emit(^f, IROp.Drop, -1, other, -1, -1, 2)
-    }
-    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 2)
-    ir_end(^f, 2)
-    if mode == 6 {
-        ^_: ir_emit(^f, IROp.Const, other, 42, -1, -1, 2)
-    }
-    data: ir_slot(^f, word, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(^f, IROp.Load, data, xs, 16, -1, 2)
-    ^_: ir_emit(^f, IROp.Store, -1, data, 0, one, 2)
-    ^_: ir_emit(^f, IROp.Add, i, i, one, IR_OVERFLOW_WRAP, 2)
-    ^_: ir_emit(^f, IROp.Br, -1, 0, -1, -1, 2)
-    ir_end(^f, 2)
-    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 3)
-    ir_opt_compact(^f)
-    keys: [String]{"test:fill.jet.fill", "#unique<Aggregate:24:64:false:[U8]>", IR_STOP_POLL_KEY, IR_STOP_TURN_KEY}
-    ^notes: [String]{}
-    ir_opt_hoist_unique(m, ^f, keys, ^notes)
-}
-
-#Test("Unique stop hoisting declines aliased outer Drop/Close/Move and reassigned parameter or outer writes") {
-    assert_eq(ir_opt_unique_aliased_drop_and_param_test(0), 1)
-    assert_eq(ir_opt_unique_aliased_drop_and_param_test(1), 0)
-    assert_eq(ir_opt_unique_aliased_drop_and_param_test(2), 0)
-    assert_eq(ir_opt_unique_aliased_drop_and_param_test(3), 0)
-    assert_eq(ir_opt_unique_aliased_drop_and_param_test(4), 0)
-    assert_eq(ir_opt_unique_aliased_drop_and_param_test(5), 0)
-    assert_eq(ir_opt_unique_aliased_drop_and_param_test(6), 0)
-    assert_eq(ir_opt_unique_aliased_drop_and_param_test(7), 0)
-    assert_eq(ir_opt_unique_aliased_drop_and_param_test(8), 0)
-}
-
-// Tests speculative hoisting of `#unique(Offset s, 8)` out of a tag-checking
-// `If` or from a sum-type base:
-// 0: `Param` of `Option<[U8]>` inside a tag-checking `If` (declines: 0)
-// 1: `Param` of `Named("MaybeList")` inside a tag-checking `If` (declines: 0)
-// 2: `StackAddress` initialized by `CopyBytes` inside a tag-checking `If` (declines: 0)
-// 3: `Param` of `Option<[U8]>` unconditionally after `BrIf` (declines: 0)
-ir_opt_unique_conditional_offset_test: fn(mode: Int) -> Int {
-    ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, TYPE_ID_I64)
-    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-    list_tid: ir_module_intern_tid(^m, Type.List{element: Type.IntN{signed: false, bits: 8}})
-    list_row: ir_intern_type(^m, "[U8]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, name_empty()))
-    base_type: if mode == 1 || mode == 2 { Type.Named{name: "MaybeList"} } else { Type.Option{inner: Type.List{element: Type.IntN{signed: false, bits: 8}}} }
-    base_tid: ir_module_intern_tid(^m, base_type)
-    base_row: ir_intern_type(^m, "MaybeList", ir_layout(IRTypeKind.Aggregate, base_tid, 32, 8, IRClass.Memory, false, 0, name_empty()))
-    ^f: ir_function_new(^m, "fill", "test:fill.jet.fill", "", "fill.jet", 1)
-    src: ir_slot(^f, base_row, IRSlotKind.Param, ir_intern_name(^m, "src"), 1)
-    n: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
-    holder: if {
-        mode == 2 -> {
-            local: ir_slot(^f, base_row, IRSlotKind.Temp, -1, 1)
-            ^_: ir_emit(^f, IROp.StackAddress, local, 32, 8, -1, 1)
-            ^_: ir_emit(^f, IROp.CopyBytes, -1, local, src, 32, 1)
-            local
-        }
-        else -> src
-    }
-    i: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.Const, i, 0, -1, -1, 1)
-    one: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.Const, one, 1, -1, -1, 1)
-    ^_: ir_open(^f, IROp.Loop, 2)
-    done: ir_slot(^f, flag, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(^f, IROp.Ge, done, i, n, -1, 2)
-    ^_: ir_emit(^f, IROp.BrIf, -1, done, 1, -1, 2)
-    tag: ir_slot(^f, word, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(^f, IROp.Load, tag, holder, 0, -1, 2)
-    is_some: ir_slot(^f, flag, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(^f, IROp.Eq, is_some, tag, one, -1, 2)
-    if mode != 3 { ir_open_if(^f, is_some, 2) }
-    field: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(^f, IROp.Offset, field, holder, 8, -1, 2)
-    unique_args: ir_args(^f, [Int]{field})
-    ^_: ir_emit(^f, IROp.Call, -1, 1, unique_args, 1, 2)
-    data: ir_slot(^f, word, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(^f, IROp.Load, data, field, 16, -1, 2)
-    ^_: ir_emit(^f, IROp.Store, -1, data, 0, one, 2)
-    if mode != 3 { ir_end(^f, 2) }
-    ^_: ir_emit(^f, IROp.Add, i, i, one, IR_OVERFLOW_WRAP, 2)
-    ^_: ir_emit(^f, IROp.Br, -1, 0, -1, -1, 2)
-    ir_end(^f, 2)
-    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 3)
-    ir_opt_compact(^f)
-    keys: [String]{"test:fill.jet.fill", "#unique<Aggregate:24:64:false:[U8]>"}
-    ^notes: [String]{}
-    ir_opt_hoist_unique(m, ^f, keys, ^notes)
-}
-
-#Test("Unique hoisting never lifts an Offset header out of an enclosing If or off a sum-type base") {
-    assert_eq(ir_opt_unique_conditional_offset_test(0), 0)
-    assert_eq(ir_opt_unique_conditional_offset_test(1), 0)
-    assert_eq(ir_opt_unique_conditional_offset_test(2), 0)
-    assert_eq(ir_opt_unique_conditional_offset_test(3), 0)
-}
-
-// Tests pre-loop base aliasing/escapes and in-loop buffer alias derivations:
-// 0: clean element indexing `Add data, eight; Store elem, 0, one` (hoists: 1)
-// 1: pre-loop `Copy canvas` passed to a Call inside the Loop (declines: 0)
-// 2: pre-loop multi-def slot taking `canvas` via `Copy` (declines: 0)
-// 3: pre-loop `Store` escaping `canvas`'s address (declines: 0)
-// 4: pre-loop `Call` escaping `canvas`'s address (declines: 0)
-// 5: pre-loop `CallRuntime` escaping `canvas`'s address (declines: 0)
-// 6: pre-loop `CallIndirect` escaping `canvas`'s address (declines: 0)
-// 7: in-loop `Offset data, 8` passed to `Call` (declines: 0)
-// 8: in-loop `Add data, eight` stored as value into memory (declines: 0)
-// 9: in-loop `Convert data` (declines: 0)
-ir_opt_unique_escape_and_buffer_test: fn(mode: Int) -> Int {
-    ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, TYPE_ID_I64)
-    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-    canvas_tid: ir_module_intern_tid(^m, Type.Named{name: "Canvas"})
-    canvas_row: ir_intern_type(^m, "Canvas", ir_layout(IRTypeKind.Aggregate, canvas_tid, 56, 8, IRClass.Memory, false, 0, name_empty()))
-    list_tid: ir_module_intern_tid(^m, Type.Named{name: "[I64]"})
-    list_row: ir_intern_type(^m, "[I64]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, name_empty()))
-    ^f: ir_function_new(^m, "fill", "test:fill.jet.fill", "", "fill.jet", 1)
-    canvas: ir_slot(^f, canvas_row, IRSlotKind.Param, ir_intern_name(^m, "canvas"), 1)
-    fn_ptr: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "fn_ptr"), 1)
-    outside: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.Offset, outside, canvas, 32, -1, 1)
-    n: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.Load, n, outside, 0, -1, 1)
-    i: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.Const, i, 0, -1, -1, 1)
-    one: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.Const, one, 1, -1, -1, 1)
-    eight: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.Const, eight, 8, -1, -1, 1)
-    holder: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.StackAddress, holder, 8, 8, -1, 1)
-    alias: ir_slot(^f, canvas_row, IRSlotKind.Temp, -1, 1)
-    if mode == {
-        1 -> ^_: ir_emit(^f, IROp.Copy, alias, canvas, -1, -1, 1)
-        2 -> {
-            other: ir_slot(^f, canvas_row, IRSlotKind.Temp, -1, 1)
-            ^_: ir_emit(^f, IROp.StackAddress, other, 56, 8, -1, 1)
-            multi: ir_slot(^f, canvas_row, IRSlotKind.Temp, -1, 1)
-            ^_: ir_emit(^f, IROp.Copy, multi, other, -1, -1, 1)
-            ^_: ir_emit(^f, IROp.Copy, multi, canvas, -1, -1, 1)
-        }
-        3 -> ^_: ir_emit(^f, IROp.Store, -1, holder, 0, canvas, 1)
-        4 -> {
-            stash_args: ir_args(^f, [Int]{canvas})
-            ^_: ir_emit(^f, IROp.Call, -1, 2, stash_args, 1, 1)
-        }
-        5 -> {
-            rt_args: ir_args(^f, [Int]{canvas})
-            ^_: ir_emit(^f, IROp.CallRuntime, -1, ir_intern_name(^m, "jet_rt_stash_ptr"), rt_args, 1, 1)
-        }
-        6 -> {
-            ind_args: ir_args(^f, [Int]{canvas})
-            ^_: ir_emit(^f, IROp.CallIndirect, -1, fn_ptr, ind_args, 1, 1)
-        }
-        else -> {}
-    }
-    ^_: ir_open(^f, IROp.Loop, 2)
-    done: ir_slot(^f, flag, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(^f, IROp.Ge, done, i, n, -1, 2)
-    ^_: ir_emit(^f, IROp.BrIf, -1, done, 1, -1, 2)
-    field: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(^f, IROp.Offset, field, canvas, 32, -1, 2)
-    unique_args: ir_args(^f, [Int]{field})
-    ^_: ir_emit(^f, IROp.Call, -1, 1, unique_args, 1, 2)
-    data: ir_slot(^f, word, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(^f, IROp.Load, data, field, 16, -1, 2)
-    if mode == {
-        0 -> {
-            elem: ir_slot(^f, word, IRSlotKind.Temp, -1, 2)
-            ^_: ir_emit(^f, IROp.Add, elem, data, eight, IR_OVERFLOW_WRAP, 2)
-            ^_: ir_emit(^f, IROp.Store, -1, elem, 0, one, 2)
-        }
-        1 -> {
-            keep_alias_args: ir_args(^f, [Int]{alias})
-            ^_: ir_emit(^f, IROp.Call, -1, 2, keep_alias_args, 1, 2)
-        }
-        7 -> {
-            p_off: ir_slot(^f, word, IRSlotKind.Temp, -1, 2)
-            ^_: ir_emit(^f, IROp.Offset, p_off, data, 8, -1, 2)
-            keep_off_args: ir_args(^f, [Int]{p_off})
-            ^_: ir_emit(^f, IROp.Call, -1, 2, keep_off_args, 1, 2)
-        }
-        8 -> {
-            p_add: ir_slot(^f, word, IRSlotKind.Temp, -1, 2)
-            ^_: ir_emit(^f, IROp.Add, p_add, data, eight, IR_OVERFLOW_WRAP, 2)
-            ^_: ir_emit(^f, IROp.Store, -1, holder, 0, p_add, 2)
-        }
-        9 -> {
-            p_conv: ir_slot(^f, word, IRSlotKind.Temp, -1, 2)
-            ^_: ir_emit(^f, IROp.Convert, p_conv, data, -1, -1, 2)
-            ^_: ir_emit(^f, IROp.Store, -1, holder, 0, p_conv, 2)
-        }
-        else -> ^_: ir_emit(^f, IROp.Store, -1, data, 0, one, 2)
-    }
-    ^_: ir_emit(^f, IROp.Add, i, i, one, IR_OVERFLOW_WRAP, 2)
-    ^_: ir_emit(^f, IROp.Br, -1, 0, -1, -1, 2)
-    ir_end(^f, 2)
-    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 3)
-    ir_opt_compact(^f)
-    keys: [String]{"test:fill.jet.fill", "#unique<Aggregate:24:64:false:[I64]>", "test:fill.jet.keep"}
-    ^notes: [String]{}
-    ir_opt_hoist_unique(m, ^f, keys, ^notes)
-}
-
-#Test("Unique hoisting tracks Copy aliases, rejects pre-loop escapes, and rejects buffer alias escapes") {
-    assert_eq(ir_opt_unique_escape_and_buffer_test(0), 1)
-    assert_eq(ir_opt_unique_escape_and_buffer_test(1), 0)
-    assert_eq(ir_opt_unique_escape_and_buffer_test(2), 0)
-    assert_eq(ir_opt_unique_escape_and_buffer_test(3), 0)
-    assert_eq(ir_opt_unique_escape_and_buffer_test(4), 0)
-    assert_eq(ir_opt_unique_escape_and_buffer_test(5), 0)
-    assert_eq(ir_opt_unique_escape_and_buffer_test(6), 0)
-    assert_eq(ir_opt_unique_escape_and_buffer_test(7), 0)
-    assert_eq(ir_opt_unique_escape_and_buffer_test(8), 0)
-    assert_eq(ir_opt_unique_escape_and_buffer_test(9), 0)
-}
-
-// main calls fill(list) twice; fill loads from `xs` at `load_offset` before
-// calling `#unique(xs)`. Caller promotion must NOT hoist `#unique(xs)` across
-// the Load. Returns [main unique calls, fill unique calls].
-ir_opt_unique_callers_load_test: fn(load_offset: Int) -> [Int] {
-    ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, TYPE_ID_I64)
-    list_tid: ir_module_intern_tid(^m, Type.Named{name: "[I64]"})
-    list_row: ir_intern_type(^m, "[I64]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, name_empty()))
-    ^main: ir_function_new(^m, "main", "test:main.jet.main", "", "main.jet", 1)
-    list: ir_slot(^main, list_row, IRSlotKind.Temp, -1, 1)
-    loop _ in 0..<2 {
-        list_args: ir_args(^main, [Int]{list})
-        ^_: ir_emit(^main, IROp.Call, -1, 2, list_args, 1, 1)
-    }
-    ^_: ir_emit(^main, IROp.Return, -1, -1, -1, -1, 1)
-    ^helper: ir_function_new(^m, "#unique", "#unique<Aggregate:24:64:false:[I64]>", "", "", 1)
-    ^_: ir_slot(^helper, list_row, IRSlotKind.Param, ir_intern_name(^m, "xs"), 1)
-    ^_: ir_emit(^helper, IROp.Return, -1, -1, -1, -1, 1)
-    ^fill: ir_function_new(^m, "fill", "test:main.jet.fill", "", "main.jet", 2)
-    xs: ir_slot(^fill, list_row, IRSlotKind.Param, ir_intern_name(^m, "xs"), 2)
-    prev: ir_slot(^fill, word, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(^fill, IROp.Load, prev, xs, load_offset, -1, 2)
-    unique_args: ir_args(^fill, [Int]{xs})
-    ^_: ir_emit(^fill, IROp.Call, -1, 1, unique_args, 1, 2)
-    ^_: ir_emit(^fill, IROp.Return, -1, -1, -1, -1, 2)
-    m.entry = 0
-    ^functions: [IRFunction]{main.move(), helper.move(), fill.move()}
-    loop id in 0..<functions.len() { ir_opt_compact(^functions[id]) }
-    keys: [String]{"test:main.jet.main", "#unique<Aggregate:24:64:false:[I64]>", "test:main.jet.fill"}
-    ^notes: [String]{}
-    ^_: ir_opt_unique_to_callers(m, ^functions, keys, ^notes, compiler_threads_single())
-    ^counts: [Int]{}
-    rows: [Int]{0, 2}
-    loop id in rows {
-        ^made: 0
-        loop at in 0..<functions[id].op.len() {
-            if functions[id].op[at] == .Call && functions[id].a[at] == 1 { made += 1 }
-        }
-        counts.push(made)
-    }
-    counts
-}
-
-#Test("Caller unique promotion does not hoist #unique across a Load from the parameter") {
-    assert_eq(ir_opt_unique_callers_load_test(8), [Int]{0, 1})
-    assert_eq(ir_opt_unique_callers_load_test(16), [Int]{0, 1})
-}
-
-#Test("Unique stop edge equivalence compares Load.c and Loop.b immediates") {
-    ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, TYPE_ID_I64)
-    ^f: ir_function_new(^m, "edges", "test:edges.jet.edges", "", "edges.jet", 1)
-    ptr: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "ptr"), 1)
-    a1: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    a_start: ir_emit(^f, IROp.Load, a1, ptr, 0, 0, 1)
-    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 1)
-    a_end: f.op.len()
-    b1: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    b_start: ir_emit(^f, IROp.Load, b1, ptr, 0, 1, 1)
-    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 1)
-    b_end: f.op.len()
-    c_start: ir_emit(^f, IROp.Loop, -1, f.op.len() + 1, 0, -1, 1)
-    ^_: ir_emit(^f, IROp.End, -1, c_start, -1, -1, 1)
-    c_end: f.op.len()
-    d_start: ir_emit(^f, IROp.Loop, -1, f.op.len() + 1, 1, -1, 1)
-    ^_: ir_emit(^f, IROp.End, -1, d_start, -1, -1, 1)
-    d_end: f.op.len()
-    facts: ir_opt_facts(f)
-    assert(ir_opt_unique_edges_same(f, facts, a_start, a_end, a_start, a_end))
-    assert(!ir_opt_unique_edges_same(f, facts, a_start, a_end, b_start, b_end))
-    assert(ir_opt_unique_edges_same(f, facts, c_start, c_end, c_start, c_end))
-    assert(!ir_opt_unique_edges_same(f, facts, c_start, c_end, d_start, d_end))
-}
-
-// Tests pre-loop loaded buffer pointer escapes and CopyBytes base escapes:
-// 0: clean local list initialized via CopyBytes as destination (`f.a == slot`) (hoists: 1)
-// 1: pre-loop CopyBytes reading `slot` as source (`f.b == slot`) (declines: 0)
-// 2: pre-loop loaded buffer passed to `Call` (declines: 0)
-// 3: pre-loop loaded buffer passed to non-reader `CallRuntime` (declines: 0)
-// 4: pre-loop loaded buffer passed to `CallIndirect` (declines: 0)
-// 5: pre-loop loaded buffer transformed by `Mul` (declines: 0)
-// 6: pre-loop loaded buffer transformed by `BitAnd` (declines: 0)
-// 7: pre-loop loaded buffer transformed by `BitOr` (declines: 0)
-// 8: pre-loop loaded buffer transformed by `BitXor` (declines: 0)
-// 9: pre-loop loaded buffer transformed by `Shl` (declines: 0)
-// 10: pre-loop loaded buffer transformed by `Shr` (declines: 0)
-ir_opt_unique_preloop_buffer_and_copybytes_test: fn(mode: Int) -> Int {
-    ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, TYPE_ID_I64)
-    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-    list_tid: ir_module_intern_tid(^m, Type.Named{name: "[I64]"})
-    list_row: ir_intern_type(^m, "[I64]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, name_empty()))
-    ^f: ir_function_new(^m, "fill", "test:fill.jet.fill", "", "fill.jet", 1)
-    src: ir_slot(^f, list_row, IRSlotKind.Param, ir_intern_name(^m, "src"), 1)
-    fn_ptr: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "fn_ptr"), 1)
-    local: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.StackAddress, local, 24, 8, -1, 1)
-    ^_: ir_emit(^f, IROp.CopyBytes, -1, local, src, 24, 1)
-    other: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.StackAddress, other, 24, 8, -1, 1)
-    n: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.Load, n, local, 0, -1, 1)
-    i: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.Const, i, 0, -1, -1, 1)
-    one: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.Const, one, 1, -1, -1, 1)
-    pre_buf: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    ^_: ir_emit(^f, IROp.Load, pre_buf, local, 16, -1, 1)
-    out: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
-    if mode == {
-        1 -> ^_: ir_emit(^f, IROp.CopyBytes, -1, other, local, 24, 1)
-        2 -> {
-            call_args: ir_args(^f, [Int]{pre_buf})
-            ^_: ir_emit(^f, IROp.Call, -1, 2, call_args, 1, 1)
-        }
-        3 -> {
-            rt_args: ir_args(^f, [Int]{pre_buf})
-            ^_: ir_emit(^f, IROp.CallRuntime, -1, ir_intern_name(^m, "jet_rt_stash_ptr"), rt_args, 1, 1)
-        }
-        4 -> {
-            ind_args: ir_args(^f, [Int]{pre_buf})
-            ^_: ir_emit(^f, IROp.CallIndirect, -1, fn_ptr, ind_args, 1, 1)
-        }
-        5 -> ^_: ir_emit(^f, IROp.Mul, out, pre_buf, one, IR_OVERFLOW_WRAP, 1)
-        6 -> ^_: ir_emit(^f, IROp.BitAnd, out, pre_buf, one, -1, 1)
-        7 -> ^_: ir_emit(^f, IROp.BitOr, out, pre_buf, one, -1, 1)
-        8 -> ^_: ir_emit(^f, IROp.BitXor, out, pre_buf, one, -1, 1)
-        9 -> ^_: ir_emit(^f, IROp.Shl, out, pre_buf, one, -1, 1)
-        10 -> ^_: ir_emit(^f, IROp.Shr, out, pre_buf, one, -1, 1)
-        else -> {}
-    }
-    ^_: ir_open(^f, IROp.Loop, 2)
-    done: ir_slot(^f, flag, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(^f, IROp.Ge, done, i, n, -1, 2)
-    ^_: ir_emit(^f, IROp.BrIf, -1, done, 1, -1, 2)
-    unique_args: ir_args(^f, [Int]{local})
-    ^_: ir_emit(^f, IROp.Call, -1, 1, unique_args, 1, 2)
-    data: ir_slot(^f, word, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(^f, IROp.Load, data, local, 16, -1, 2)
-    ^_: ir_emit(^f, IROp.Store, -1, data, 0, one, 2)
-    ^_: ir_emit(^f, IROp.Add, i, i, one, IR_OVERFLOW_WRAP, 2)
-    ^_: ir_emit(^f, IROp.Br, -1, 0, -1, -1, 2)
-    ir_end(^f, 2)
-    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 3)
-    ir_opt_compact(^f)
-    keys: [String]{"test:fill.jet.fill", "#unique<Aggregate:24:64:false:[I64]>", "test:fill.jet.keep"}
-    ^notes: [String]{}
-    ir_opt_hoist_unique(m, ^f, keys, ^notes)
-}
-
-#Test("Unique hoisting declines pre-loop buffer call/bitwise/mul escapes and CopyBytes source escapes") {
-    assert_eq(ir_opt_unique_preloop_buffer_and_copybytes_test(0), 1)
-    assert_eq(ir_opt_unique_preloop_buffer_and_copybytes_test(1), 0)
-    assert_eq(ir_opt_unique_preloop_buffer_and_copybytes_test(2), 0)
-    assert_eq(ir_opt_unique_preloop_buffer_and_copybytes_test(3), 0)
-    assert_eq(ir_opt_unique_preloop_buffer_and_copybytes_test(4), 0)
-    assert_eq(ir_opt_unique_preloop_buffer_and_copybytes_test(5), 0)
-    assert_eq(ir_opt_unique_preloop_buffer_and_copybytes_test(6), 0)
-    assert_eq(ir_opt_unique_preloop_buffer_and_copybytes_test(7), 0)
-    assert_eq(ir_opt_unique_preloop_buffer_and_copybytes_test(8), 0)
-    assert_eq(ir_opt_unique_preloop_buffer_and_copybytes_test(9), 0)
-    assert_eq(ir_opt_unique_preloop_buffer_and_copybytes_test(10), 0)
-}
-
-
-
-

@@ -2,24 +2,23 @@
 // organization floor. Gates run before creating directories or process locks.
 use {
     jet_environment_names.[ENV_JET_ORG_UNSAFE_POLICY]
-    jet_foundation.[
-        Diagnostic,
-        PolicyDeclaration,
-        PolicyKey,
-        PolicyScope,
-        Span,
-        diagnostic_from_registry,
-        policy_gate_forbidding,
-        policy_key_is_audited_gate,
-        policy_key_name,
-    ]
+    foundation: jet_foundation.common
     sys: core.sys
     files: core.files
+}
+use {
+    diagnostics_mod: jet_foundation.diagnostics
+    entry_carrier
+    gates: jet_foundation.gates
+    overlay_policy
+    policy_2: jet_foundation.policy
+    policy_mod: policy
+    statements: jet_foundation.statements
 }
 
 #Error
 PackageGateError: struct {
-    diagnostics: [Diagnostic],
+    diagnostics: [foundation.Diagnostic],
 
     message: fn(self) -> String {
         ^messages: [String]{}
@@ -30,14 +29,14 @@ PackageGateError: struct {
 
 // The registered E3415 refusal of the `key` gate at `site` when an owning
 // declaration forbids it (Foundation policy_gate_forbidding).
-pkg_gate_refusal: fn(key: PolicyKey, site: String, span: Span?, declarations: [PolicyDeclaration]) -> Diagnostic? {
-    declaration: policy_gate_forbidding(key, declarations) ?? return None
-    Val(pkg_manifest_diagnostic_from_row(
+pkg_gate_refusal: fn(key: statements.PolicyKey, site: String, span: foundation.Span?, declarations: [foundation.PolicyDeclaration]) -> foundation.Diagnostic? {
+    declaration: gates.policy_gate_forbidding(key, declarations) ?? return None
+    Val(shared4.pkg_manifest_diagnostic_from_row(
         "E3415",
-        [ManifestEntry]{
-            ManifestEntry{key: "gate", value: policy_key_name(key)},
-            ManifestEntry{key: "site", value: site.copy()},
-            ManifestEntry{key: "policy", value: declaration.source.copy()},
+        [shared4.ManifestEntry]{
+            shared4.ManifestEntry{key: "gate", value: policy_2.key_name2(key)},
+            shared4.ManifestEntry{key: "site", value: site.copy()},
+            shared4.ManifestEntry{key: "policy", value: declaration.source.copy()},
         },
         span,
     ))
@@ -48,31 +47,31 @@ pkg_gate_refusal: fn(key: PolicyKey, site: String, span: Span?, declarations: [P
 // `authority: { deny: [...] }` denies every package; no package row lifts
 // either.
 PackageOrganizationPolicy: struct {
-    declarations: [PolicyDeclaration],
+    declarations: [foundation.PolicyDeclaration],
     deny: [String],
     // The configured file ("" when none is configured).
     source: String,
 }
 
 pkg_load_organization_gate_policy: fn() -[FS, Env]> PackageOrganizationPolicy PackageGateError! {
-    path: sys.get(ENV_JET_ORG_UNSAFE_POLICY) ?? return Ok(PackageOrganizationPolicy{declarations: [PolicyDeclaration]{}, deny: [String]{}, source: ""})
+    path: sys.get(ENV_JET_ORG_UNSAFE_POLICY) ?? return Ok(PackageOrganizationPolicy{declarations: [foundation.PolicyDeclaration]{}, deny: [String]{}, source: ""})
     source: files.read(path) !! return Err(
         PackageGateError{
-            diagnostics: [Diagnostic]{
-                diagnostic_from_registry(
+            diagnostics: [foundation.Diagnostic]{
+                diagnostics_mod.diagnostic_from_registry(
                     "E3109",
                     None,
                     "cannot read the configured organization gate policy",
-                    "JET_ORG_UNSAFE_POLICY names `{path}`, but it could not be read: {pkg_io_cause(err)}",
+                    "JET_ORG_UNSAFE_POLICY names `{path}`, but it could not be read: {shared5.pkg_io_cause(err)}",
                     "fix the policy path or remove the environment variable",
                 ),
             },
         },
     )
-    ^document: pkg_parse_organization_document(source) !! return Err(
+    ^document: policy_mod.pkg_parse_organization_document(source) !! return Err(
         PackageGateError{
-            diagnostics: [Diagnostic]{
-                diagnostic_from_registry(
+            diagnostics: [foundation.Diagnostic]{
+                diagnostics_mod.diagnostic_from_registry(
                     "E3109",
                     None,
                     "the configured organization gate policy is malformed",
@@ -84,13 +83,13 @@ pkg_load_organization_gate_policy: fn() -[FS, Env]> PackageOrganizationPolicy Pa
     )
     ^wrong_shape: document.declarations.len() == 0 && document.deny.len() == 0
     loop declaration in document.declarations {
-        if !policy_key_is_audited_gate(declaration.key) { wrong_shape = true }
+        if !policy_2.key_is_audited_gate(declaration.key) { wrong_shape = true }
     }
     if wrong_shape {
         return Err(
             PackageGateError{
-                diagnostics: [Diagnostic]{
-                    diagnostic_from_registry(
+                diagnostics: [foundation.Diagnostic]{
+                    diagnostics_mod.diagnostic_from_registry(
                         "E3109",
                         None,
                         "the organization gate policy has the wrong shape",
@@ -102,7 +101,7 @@ pkg_load_organization_gate_policy: fn() -[FS, Env]> PackageOrganizationPolicy Pa
         )
     }
     loop index in 0..<document.declarations.len() {
-        document.declarations[index].scope = PolicyScope.Organization
+        document.declarations[index].scope = statements.PolicyScope.Organization
         document.declarations[index].source = path.copy()
     }
     Ok(PackageOrganizationPolicy{declarations: document.declarations.move(), deny: document.deny.move(), source: path})
@@ -112,13 +111,13 @@ pkg_load_organization_gate_policy: fn() -[FS, Env]> PackageOrganizationPolicy Pa
 // then the package's own policy rows. `root` is the package's directory, or
 // an entry file whose Package it declares inline or inherits
 // (pkg_package_facts_for_entry).
-pkg_project_gate_declarations: fn(cache: ^WorkspaceDeclarationCache, root: String) -[FS, Env]> [PolicyDeclaration] PackageGateError! {
+pkg_project_gate_declarations: fn(cache: ^shared5.WorkspaceDeclarationCache, root: String) -[FS, Env]> [foundation.PolicyDeclaration] PackageGateError! {
     organization: pkg_load_organization_gate_policy()!
     ^declarations: organization.declarations.move()
     loaded: if pkg_gate_package_facts(^cache, root) == {
         .Ok(found) -> found
         .Err(error) -> {
-            return Err(PackageGateError{diagnostics: [Diagnostic]{error.diagnostic.copy()}})
+            return Err(PackageGateError{diagnostics: [foundation.Diagnostic]{error.diagnostic.copy()}})
         }
     }
     if loaded == .Val(facts) {
@@ -131,24 +130,24 @@ pkg_project_gate_declarations: fn(cache: ^WorkspaceDeclarationCache, root: Strin
     Ok(declarations)
 }
 
-pkg_gate_package_facts: fn(cache: ^WorkspaceDeclarationCache, root: String) -[FS, Env]> PackageFacts? ManifestError! {
-    if root.ends_with(".jet") { return pkg_package_facts_for_entry(^cache, root)! }
-    pkg_package_facts_for_root(^cache, root)!
+pkg_gate_package_facts: fn(cache: ^shared5.WorkspaceDeclarationCache, root: String) -[FS, Env]> shared4.PackageFacts? shared4.Error2! {
+    if root.ends_with(".jet") { return entry_carrier.pkg_package_facts_for_entry(^cache, root)! }
+    entry_carrier.pkg_package_facts_for_root(^cache, root)!
 }
 
-pkg_check_project_gate: fn(root: String, key: PolicyKey, site: String) -[FS, Env]> PackageGateError! {
-    ^cache: WorkspaceDeclarationCache.new()
+pkg_check_project_gate: fn(root: String, key: statements.PolicyKey, site: String) -[FS, Env]> PackageGateError! {
+    ^cache: shared5.WorkspaceDeclarationCache.new()
     declarations: pkg_project_gate_declarations(^cache, root)!
     if pkg_gate_refusal(key, site, None, declarations) == .Val(diagnostic) {
-        return Err(PackageGateError{diagnostics: [Diagnostic]{diagnostic}})
+        return Err(PackageGateError{diagnostics: [foundation.Diagnostic]{diagnostic}})
     }
 }
 
-pkg_invocation_gate_key: fn(argument: String) -> PolicyKey? {
+pkg_invocation_gate_key: fn(argument: String) -> statements.PolicyKey? {
     if argument == {
-        "--force" -> return Val(PolicyKey.ForcePin)
-        "--gate" | "--allow" | "--release" | "--target" | "--profile" -> return Val(PolicyKey.BuildFlag)
-        "--deny" | "--trust" | "--online" | "--try-anyway" | "--interpret" | "--offline" | "--locked" -> return Val(PolicyKey.SessionFlag)
+        "--force" -> return Val(statements.PolicyKey.ForcePin)
+        "--gate" | "--allow" | "--release" | "--target" | "--profile" -> return Val(statements.PolicyKey.BuildFlag)
+        "--deny" | "--trust" | "--online" | "--try-anyway" | "--interpret" | "--offline" | "--locked" -> return Val(statements.PolicyKey.SessionFlag)
         else -> {}
     }
     None
@@ -156,12 +155,12 @@ pkg_invocation_gate_key: fn(argument: String) -> PolicyKey? {
 
 // A gated flag takes its value as the next word, as every jet flag does, so
 // `--flag=value` is refused (E2102) with the spelling to write.
-pkg_invocation_flag_equals: fn(argument: String) -> Diagnostic? {
+pkg_invocation_flag_equals: fn(argument: String) -> foundation.Diagnostic? {
     loop flag in [String]{"--gate", "--allow", "--deny", "--target", "--profile"} {
         head: "{flag}="
         if argument.starts_with(head) {
             value: argument.removeprefix(head)
-            return Val(diagnostic_from_registry("E2102", None, "`{argument}` is not how jet writes this flag", "jet writes every flag one way, with its value as the next word (`--flag value`), so a command line, a settings file and the help read alike", "write `{flag} {value}`"))
+            return Val(diagnostics_mod.diagnostic_from_registry("E2102", None, "`{argument}` is not how jet writes this flag", "jet writes every flag one way, with its value as the next word (`--flag value`), so a command line, a settings file and the help read alike", "write `{flag} {value}`"))
         }
     }
     None
@@ -170,13 +169,13 @@ pkg_invocation_flag_equals: fn(argument: String) -> Diagnostic? {
 pkg_check_invocation_flags: fn(root: String, args: [String]) -[FS, Env]> PackageGateError! {
     ^gated: false
     loop argument in args {
-        if pkg_invocation_flag_equals(argument) == .Val(refusal) { return Err(PackageGateError{diagnostics: [Diagnostic]{refusal}}) }
+        if pkg_invocation_flag_equals(argument) == .Val(refusal) { return Err(PackageGateError{diagnostics: [foundation.Diagnostic]{refusal}}) }
         if pkg_invocation_gate_key(argument) != None { gated = true }
     }
     if !gated { return Ok() }
-    ^cache: WorkspaceDeclarationCache.new()
+    ^cache: shared5.WorkspaceDeclarationCache.new()
     declarations: pkg_project_gate_declarations(^cache, root)!
-    ^diagnostics: [Diagnostic]{}
+    ^diagnostics: [foundation.Diagnostic]{}
     loop argument in args {
         key: pkg_invocation_gate_key(argument) ?? skip
         site: "command line ({argument})"
@@ -184,7 +183,7 @@ pkg_check_invocation_flags: fn(root: String, args: [String]) -[FS, Env]> Package
             diagnostics.push(diagnostic)
         }
         if argument == "--allow" {
-            if pkg_gate_refusal(PolicyKey.DependencyGrant, site, None, declarations) == .Val(diagnostic) {
+            if pkg_gate_refusal(statements.PolicyKey.DependencyGrant, site, None, declarations) == .Val(diagnostic) {
                 diagnostics.push(diagnostic)
             }
         }
@@ -192,7 +191,7 @@ pkg_check_invocation_flags: fn(root: String, args: [String]) -[FS, Env]> Package
     if diagnostics.len() > 0 { return Err(PackageGateError{diagnostics: diagnostics}) }
 }
 
-pkg_is_forced_override: fn(package: PackageOverride) -> Bool {
+pkg_is_forced_override: fn(package: overlay_policy.PackageOverride) -> Bool {
     if package.priority >= 100 { return true }
     loop priority in package.field_priorities.values() {
         if priority >= 100 { return true }
@@ -201,7 +200,7 @@ pkg_is_forced_override: fn(package: PackageOverride) -> Bool {
 }
 
 // Refuse before process locking.
-pkg_check_workspace_overlay_gates: fn(cache: ^WorkspaceDeclarationCache, root: String, policy: OverlayPolicy) -[FS, Env]> PackageGateError! {
+pkg_check_workspace_overlay_gates: fn(cache: ^shared5.WorkspaceDeclarationCache, root: String, policy: overlay_policy.OverlayPolicy) -[FS, Env]> PackageGateError! {
     ^gated: false
     loop overlay in policy.overlays {
         loop package in overlay.packages {
@@ -213,20 +212,24 @@ pkg_check_workspace_overlay_gates: fn(cache: ^WorkspaceDeclarationCache, root: S
     }
     if !gated { return Ok() }
     declarations: pkg_project_gate_declarations(^cache, root)!
-    ^diagnostics: [Diagnostic]{}
+    ^diagnostics: [foundation.Diagnostic]{}
     loop overlay in policy.overlays {
         loop package in overlay.packages {
             if !pkg_is_forced_override(package) { skip }
-            if pkg_gate_refusal(PolicyKey.ForcePin, "workspace.jet overlay {overlay.name} package {package.package} .Force", None, declarations) == .Val(diagnostic) {
+            if pkg_gate_refusal(statements.PolicyKey.ForcePin, "workspace.jet overlay {overlay.name} package {package.package} .Force", None, declarations) == .Val(diagnostic) {
                 diagnostics.push(diagnostic)
             }
         }
     }
     loop grant in policy.build_grants {
         if grant.effects.len() == 0 { skip }
-        if pkg_gate_refusal(PolicyKey.DependencyGrant, "workspace.jet build grant {grant.subject}", None, declarations) == .Val(diagnostic) {
+        if pkg_gate_refusal(statements.PolicyKey.DependencyGrant, "workspace.jet build grant {grant.subject}", None, declarations) == .Val(diagnostic) {
             diagnostics.push(diagnostic)
         }
     }
     if diagnostics.len() > 0 { return Err(PackageGateError{diagnostics: diagnostics}) }
 }
+
+shared4: module {}
+
+shared5: module {}

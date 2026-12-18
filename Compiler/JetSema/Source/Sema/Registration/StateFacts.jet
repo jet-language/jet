@@ -1,46 +1,18 @@
 // Canonical state graph facts for reflection and semantic consumers, and the
 // one declaration diagnostic pass. Invalid transition labels are omitted from
 // the graph; the pass reports them.
-use jet_foundation.[
-    ast_name_text,
-    NameTable,
-    Diagnostic,
-    EnumDef,
-    Func,
-    Name,
-    Span,
-    StateArrow,
-    StateDecl,
-    StateTypeUse,
-    StructDef,
-    TextEdit,
-    diagnostic_with_edit,
-]
-
-SemaStateGraphNode: struct {
-    name: String,
-    terminal: Bool,
-    reachable: Bool?,
+use names_mod: jet_foundation.names
+use {
+    diagnostic_mod: jet_foundation.diagnostic
+    foundation: jet_foundation.common
 }
 
-SemaStateGraphTransition: struct {
-    operation: String,
-    from: String?,
-    to: String,
-}
-
-SemaStateGraphFact: struct {
-    type_name: String,
-    states: [SemaStateGraphNode],
-    transitions: [SemaStateGraphTransition],
-}
-
-SemaStateGraphEdge: struct {
+StateGraphEdge: struct {
     from: String,
     to: String,
 }
 
-sema_state_graph_contains: fn(ast_names: NameTable, values: [String], name: String) -> Bool {
+state_graph_contains: fn(ast_names: names_mod.NameTable, values: [String], name: String) -> Bool {
     loop value in values {
         if value == name { return true }
     }
@@ -50,66 +22,60 @@ sema_state_graph_contains: fn(ast_names: NameTable, values: [String], name: Stri
 // A function whose result names states of `owner` and whose first parameter
 // does not is an entry into those states; one whose first parameter does too
 // is a move. The list's arrows give the edges.
-priv sema_state_graph_add_typed_method: fn(ast_names: NameTable, method: Func, owner: String, state_names: [String], entries: ^[String], transitions: ^[SemaStateGraphTransition]) {
+priv sema_state_graph_add_typed_method: fn(ast_names: names_mod.NameTable, method: foundation.Func, owner: String, state_names: [String], entries: ^[String], transitions: ^[shared3.StateGraphTransition]) {
     ^sources: [String]{}
     ^targets: [String]{}
     loop typed in method.state_types {
-        if ast_name_text(ast_names, typed.owner) != owner { skip }
+        if names_mod.ast_name_text(ast_names, typed.owner) != owner { skip }
         if typed.position == 0 {
-            sources = [loop name in typed.states if sema_state_graph_contains(ast_names, state_names, name) { name.copy() }]
+            sources = [loop name in typed.states if state_graph_contains(ast_names, state_names, name) { name.copy() }]
         }
         if typed.position == -1 {
-            targets = [loop name in typed.states if sema_state_graph_contains(ast_names, state_names, name) { name.copy() }]
+            targets = [loop name in typed.states if state_graph_contains(ast_names, state_names, name) { name.copy() }]
         }
     }
     loop target in targets {
         if sources.len() == 0 {
             entries.push(target.copy())
-            transitions.push(SemaStateGraphTransition{operation: ast_name_text(ast_names, method.name), from: None, to: target})
+            transitions.push(shared3.StateGraphTransition{operation: names_mod.ast_name_text(ast_names, method.name), from: None, to: target})
             skip
         }
         loop source in sources {
             if source != target {
-                transitions.push(SemaStateGraphTransition{operation: ast_name_text(ast_names, method.name), from: Val(source), to: target.copy()})
+                transitions.push(shared3.StateGraphTransition{operation: names_mod.ast_name_text(ast_names, method.name), from: Val(source), to: target.copy()})
             }
         }
-    }
-}
-
-sema_state_graph_add_typed_transitions: fn(ast_names: NameTable, methods: [Func], owner: String, state_names: [String], entries: ^[String], transitions: ^[SemaStateGraphTransition]) {
-    loop method in methods {
-        sema_state_graph_add_typed_method(ast_names, method, owner, state_names, ^entries, ^transitions)
     }
 }
 
 // The state graph of one `States{…}` owner, a struct or an enum named
 // `owner`: its states, its arrows, and the transitions its typed methods
 // (inline, in an `impl`, or free functions) write.
-sema_state_graph_for_owner: fn(ast_names: NameTable, owner: Name, state: StateDecl, items: [Item]) -> SemaStateGraphFact {
-    owner_text: ast_name_text(ast_names, owner)
+state_graph_for_owner: fn(ast_names: names_mod.NameTable, owner: names_mod.Name, state: foundation.StateDecl, items: [foundation.Item]) -> shared3.StateGraphFact {
+    owner_text: names_mod.ast_name_text(ast_names, owner)
     state_names: [loop member in state.states { member.name }]
-    ^edges: [SemaStateGraphEdge]{}
-    ^transitions: [SemaStateGraphTransition]{}
+    ^edges: [StateGraphEdge]{}
+    ^transitions: [shared3.StateGraphTransition]{}
     ^entries: [String]{}
     loop item in items {
         if item == {
             .Impl(implementation) -> {
                 if implementation.type_name == owner {
-                    sema_state_graph_add_typed_transitions(ast_names, implementation.methods, owner_text, [loop _n in state_names { ast_name_text(ast_names, _n) }], ^entries, ^transitions)
+                    shared3.state_graph_add_typed_transitions(ast_names, implementation.methods, owner_text, [loop _n in state_names { names_mod.ast_name_text(ast_names, _n) }], ^entries, ^transitions)
                 }
             }
             .Struct(candidate) -> {
                 if candidate.name == owner {
-                    sema_state_graph_add_typed_transitions(ast_names, candidate.methods, owner_text, [loop _n in state_names { ast_name_text(ast_names, _n) }], ^entries, ^transitions)
+                    shared3.state_graph_add_typed_transitions(ast_names, candidate.methods, owner_text, [loop _n in state_names { names_mod.ast_name_text(ast_names, _n) }], ^entries, ^transitions)
                 }
             }
             .Enum(candidate) -> {
                 if candidate.name == owner {
-                    sema_state_graph_add_typed_transitions(ast_names, candidate.methods, owner_text, [loop _n in state_names { ast_name_text(ast_names, _n) }], ^entries, ^transitions)
+                    shared3.state_graph_add_typed_transitions(ast_names, candidate.methods, owner_text, [loop _n in state_names { names_mod.ast_name_text(ast_names, _n) }], ^entries, ^transitions)
                 }
             }
             .Func(function) -> {
-                sema_state_graph_add_typed_method(ast_names, function, owner_text, [loop _n in state_names { ast_name_text(ast_names, _n) }], ^entries, ^transitions)
+                sema_state_graph_add_typed_method(ast_names, function, owner_text, [loop _n in state_names { names_mod.ast_name_text(ast_names, _n) }], ^entries, ^transitions)
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
@@ -117,59 +83,290 @@ sema_state_graph_for_owner: fn(ast_names: NameTable, owner: Name, state: StateDe
     ^outgoing: [String]{}
     loop arrow in state.arrows {
         loop target in arrow.to {
-            if !sema_state_graph_contains(ast_names, [loop _n in state_names { ast_name_text(ast_names, _n) }], ast_name_text(ast_names, arrow.from.name)) || !sema_state_graph_contains(ast_names, [loop _n in state_names { ast_name_text(ast_names, _n) }], ast_name_text(ast_names, target.name)) {
+            if !state_graph_contains(ast_names, [loop _n in state_names { names_mod.ast_name_text(ast_names, _n) }], names_mod.ast_name_text(ast_names, arrow.from.name)) || !state_graph_contains(ast_names, [loop _n in state_names { names_mod.ast_name_text(ast_names, _n) }], names_mod.ast_name_text(ast_names, target.name)) {
                 skip
             }
-            outgoing.push(ast_name_text(ast_names, arrow.from.name))
-            edges.push(SemaStateGraphEdge{from: ast_name_text(ast_names, arrow.from.name), to: ast_name_text(ast_names, target.name)})
+            outgoing.push(names_mod.ast_name_text(ast_names, arrow.from.name))
+            edges.push(StateGraphEdge{from: names_mod.ast_name_text(ast_names, arrow.from.name), to: names_mod.ast_name_text(ast_names, target.name)})
         }
     }
     has_entries: entries.len() > 0
     ^reachable_states: [String]{}
     if has_entries {
         loop entry in entries.move() {
-            if !sema_state_graph_contains(ast_names, reachable_states, entry) { reachable_states.push(entry) }
+            if !state_graph_contains(ast_names, reachable_states, entry) { reachable_states.push(entry) }
         }
         ^cursor: 0
         loop cursor < reachable_states.len() {
             current: reachable_states[cursor]
             cursor += 1
             loop edge in edges {
-                if edge.from == current && !sema_state_graph_contains(ast_names, reachable_states, edge.to) {
+                if edge.from == current && !state_graph_contains(ast_names, reachable_states, edge.to) {
                     reachable_states.push(edge.to.copy())
                 }
             }
         }
     }
-    ^nodes: [SemaStateGraphNode]{}
+    ^nodes: [shared3.StateGraphNode]{}
     loop name in state_names.move() {
-        terminal: !sema_state_graph_contains(ast_names, outgoing, ast_name_text(ast_names, name))
-        reachable: if !has_entries { None } else { Val(sema_state_graph_contains(ast_names, reachable_states, ast_name_text(ast_names, name))) }
+        terminal: !state_graph_contains(ast_names, outgoing, names_mod.ast_name_text(ast_names, name))
+        reachable: if !has_entries { None } else { Val(state_graph_contains(ast_names, reachable_states, names_mod.ast_name_text(ast_names, name))) }
         nodes.push(
-            SemaStateGraphNode{
-                name: ast_name_text(ast_names, name),
+            shared3.StateGraphNode{
+                name: names_mod.ast_name_text(ast_names, name),
                 terminal: terminal,
                 reachable: reachable,
             },
         )
     }
-    SemaStateGraphFact{type_name: owner_text, states: nodes, transitions: transitions}
+    shared3.StateGraphFact{type_name: owner_text, states: nodes, transitions: transitions}
+}
+
+state_methods_use_state_types: fn(methods: [foundation.Func]) -> Bool {
+    loop method in methods {
+        if method.state_types.len() > 0 { return true }
+    }
+    false
+}
+
+// E0151: a state type or a state list names a state outside the owner's list.
+// `kind` names the owner: `struct` or `enum`. A suggestion replaces the text at
+// `edit_span`, when the name has one of its own.
+state_unknown: fn(state: String, type_name: String, kind: String, candidates: [String], span: foundation.Span, edit_span: foundation.Span?) -> foundation.Diagnostic {
+    parts: state.split(".").to_list()
+    suggestion: shared3.suggest_field(parts[parts.len() - 1], candidates)
+    fix: if suggestion == {
+        .Val(candidate) -> "did you mean `{candidate}`? Check the `{type_name}: {kind} {{ States{{ … }} }}` declaration for valid names"
+        .None -> "add `{state}` inside `{type_name}: {kind} {{ States{{ … }} }}`, or correct the spelling"
+    }
+    diagnostic: shared3.error2("E0151", span, "`{state}` is not a declared state of `{type_name}`", "typestate: `{type_name}: {kind} {{ States{{ … }} }}` defines the valid state labels; `{state}` is not among them — a typo here would silently create a phantom state that no transition reaches", fix)
+    if suggestion == .Val(candidate) && edit_span == .Val(at) {
+        return diagnostic_mod.with_edit(diagnostic, foundation.TextEdit{span: at, new_text: candidate})
+    }
+    diagnostic
+}
+
+state_check_reference: fn(ast_names: names_mod.NameTable, state: String, type_name: String, kind: String, state_names: [String], span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) {
+    if state_graph_contains(ast_names, state_names, state) {
+        return
+    }
+    candidates: [loop name in state_names if shared3.edit_distance2(state, name) <= 2 { name.copy() }]
+    diagnostics.push(state_unknown(state, type_name, kind, candidates, span, Val(span)))
+}
+
+// The moves and groups of a state list name only its own states (E0151),
+// and a group is named like no state (E0166).
+state_validate_list: fn(ast_names: names_mod.NameTable, state: foundation.StateDecl, type_name: String, kind: String, seen: [String], diagnostics: ^[foundation.Diagnostic]) {
+    loop arrow in state.arrows {
+        loop target in arrow.to {
+            state_check_reference(ast_names, names_mod.ast_name_text(ast_names, target.name), type_name, kind, seen, target.span, ^diagnostics)
+        }
+    }
+    ^groups: [String]{}
+    loop group in state.groups {
+        if state_graph_contains(ast_names, seen, names_mod.ast_name_text(ast_names, group.name.name)) || state_graph_contains(ast_names, groups, names_mod.ast_name_text(ast_names, group.name.name)) {
+            diagnostics.push(shared3.error2("E0166", group.name.span, "state `{names_mod.ast_name_text(ast_names, group.name.name)}` is declared more than once for `{type_name}`", "the owning {kind} has one bounded state set, so a group named like a state would make `{type_name}.{names_mod.ast_name_text(ast_names, group.name.name)}` ambiguous", "rename the group or the state so each name is declared once"))
+        } else { groups.push(names_mod.ast_name_text(ast_names, group.name.name)) }
+        loop member in group.members {
+            state_check_reference(ast_names, names_mod.ast_name_text(ast_names, member.name), type_name, kind, seen, member.span, ^diagnostics)
+        }
+    }
+}
+
+// The states of a list, each once (E0166), and none at all (E0169). `kind`
+// names the owner: `struct` or `enum`.
+state_declared_names: fn(ast_names: names_mod.NameTable, state: foundation.StateDecl, type_name: String, kind: String, diagnostics: ^[foundation.Diagnostic]) -> [String] {
+    if state.states.len() == 0 {
+        diagnostics.push(shared3.error2("E0169", state.span, "`{type_name}` has an empty `States{{ … }}` member", "an empty state set cannot validate markers or provide a useful reflected fact", "add at least one state name, or remove the member"))
+    }
+    ^seen: [String]{}
+    loop member in state.states {
+        if state_graph_contains(ast_names, seen, names_mod.ast_name_text(ast_names, member.name)) {
+            diagnostics.push(shared3.error2("E0166", member.span, "state `{names_mod.ast_name_text(ast_names, member.name)}` is declared more than once for `{type_name}`", "the owning {kind} has one bounded state set, so a repeated name would make `Type.State.{names_mod.ast_name_text(ast_names, member.name)}` ambiguous", "keep one declaration of `{names_mod.ast_name_text(ast_names, member.name)}` in the {kind}'s `States{{ … }}` member"))
+        } else { seen.push(names_mod.ast_name_text(ast_names, member.name)) }
+    }
+    seen
+}
+
+// An enum's state list: its states are the enum's cases (E0151 otherwise).
+state_validate_enum: fn(ast_names: names_mod.NameTable, definition: foundation.EnumDef, state: foundation.StateDecl, diagnostics: ^[foundation.Diagnostic]) {
+    type_name: definition.name
+    seen: state_declared_names(ast_names, state, names_mod.ast_name_text(ast_names, type_name), "enum", ^diagnostics)
+    cases: [loop variant in definition.variants { names_mod.ast_name_text(ast_names, variant.name) }]
+    loop member in state.states {
+        if state_graph_contains(ast_names, cases, names_mod.ast_name_text(ast_names, member.name)) { skip }
+        candidates: [loop name in cases if shared3.edit_distance2(names_mod.ast_name_text(ast_names, member.name), name) <= 2 { name }]
+        suggestion: shared3.suggest_field(names_mod.ast_name_text(ast_names, member.name), candidates)
+        fix: if suggestion == {
+            .Val(candidate) -> "did you mean `{candidate}`? An enum's states are its cases"
+            .None -> "add `{names_mod.ast_name_text(ast_names, member.name)}` as a case of `{names_mod.ast_name_text(ast_names, type_name)}`, or correct the spelling"
+        }
+        diagnostic: shared3.error2("E0151", member.span, "`{names_mod.ast_name_text(ast_names, member.name)}` is not a case of `{names_mod.ast_name_text(ast_names, type_name)}`", "the states of an enum are its cases, so a state list in `{names_mod.ast_name_text(ast_names, type_name)}: enum` names only cases", fix)
+        diagnostics.push(if suggestion == .Val(candidate) { diagnostic_mod.with_edit(diagnostic, foundation.TextEdit{span: member.span, new_text: candidate}) } else { diagnostic })
+    }
+    state_validate_list(ast_names, state, names_mod.ast_name_text(ast_names, type_name), "enum", seen, ^diagnostics)
+}
+
+// One owner's member: empty (E0169), repeated (E0166) and member-colliding
+// (E0167) labels and entry reachability (L0153).
+state_validate_owner: fn(ast_names: names_mod.NameTable, definition: foundation.StructDef, state: foundation.StateDecl, all_items: [foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
+    type_name: definition.name
+    seen: state_declared_names(ast_names, state, names_mod.ast_name_text(ast_names, type_name), "struct", ^diagnostics)
+    state_validate_list(ast_names, state, names_mod.ast_name_text(ast_names, type_name), "struct", seen, ^diagnostics)
+    ^members: [String]{}
+    loop field_index in 0..<definition.fields.len() {
+        members.push(names_mod.ast_name_text(ast_names, definition.fields[field_index].name))
+    }
+    loop method_index in 0..<definition.methods.len() {
+        members.push(names_mod.ast_name_text(ast_names, definition.methods[method_index].name))
+    }
+    loop block in definition.trait_impls {
+        loop method in block.methods { members.push(names_mod.ast_name_text(ast_names, method.name)) }
+    }
+    loop item in all_items {
+        if item == .Impl(implementation) && implementation.type_name == type_name {
+            loop method in implementation.methods { members.push(names_mod.ast_name_text(ast_names, method.name)) }
+        }
+    }
+    loop member in state.states {
+        if state_graph_contains(ast_names, members, names_mod.ast_name_text(ast_names, member.name)) {
+            diagnostics.push(shared3.error2("E0167", member.span, "state `{names_mod.ast_name_text(ast_names, member.name)}` collides with a member of `{names_mod.ast_name_text(ast_names, type_name)}`", "state facts and ordinary members share the owning type's namespace", "rename the state or the member so `Type.State.{names_mod.ast_name_text(ast_names, member.name)}` is unique"))
+        }
+    }
+    graph: state_graph_for_owner(ast_names, definition.name, state, all_items)
+    loop node in graph.states {
+        if node.reachable != Val(false) { skip }
+        ^span: foundation.Span{start: 0, end: 0}
+        loop member in state.states {
+            if names_mod.ast_name_text(ast_names, member.name) == node.name {
+                span = member.span
+                break
+            }
+        }
+        diagnostics.push(shared3.lint2("L0153", span, "`{names_mod.ast_name_text(ast_names, type_name)}.State.{node.name}` is unreachable from every entry transition.", "when a state graph has entry transitions, no entry path reaches this state. It may be an unused branch or a state name that is not connected to the protocol.", "add an entry or transition path to `{node.name}`, or remove it from the declaration."))
+    }
+}
+
+// The state list of the struct or enum `type_name`, and which of the two
+// it is. An unread `States{…}` member (StatesMembers.jet) names no list, so
+// its owner's state types report nothing.
+StateOwnerList: struct {
+    state: foundation.StateDecl,
+    kind: String,
+}
+
+state_owner_list: fn(ast_names: names_mod.NameTable, all_items: [foundation.Item], type_name: String) -> StateOwnerList? {
+    loop item in all_items {
+        if item == .Struct(definition) && names_mod.ast_name_text(ast_names, definition.name) == type_name {
+            if definition.state == .Val(state) && state.lowered {
+                return Val(StateOwnerList{state: state.copy(), kind: "struct"})
+            }
+        }
+        if item == .Enum(definition) && names_mod.ast_name_text(ast_names, definition.name) == type_name {
+            if definition.state == .Val(state) && state.lowered {
+                return Val(StateOwnerList{state: state.copy(), kind: "enum"})
+            }
+        }
+    }
+    None
+}
+
+// A function's state types name states of their owner (E0151). One whose
+// first parameter and result name states of the same owner is a move, and
+// each change of state it allows is an arrow of the list (E0174); staying in
+// the same state is not a move.
+state_validate_typed: fn(ast_names: names_mod.NameTable, function: foundation.Func, all_items: [foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
+    if function.state_types.len() == 0 {
+        return
+    }
+    loop typed in function.state_types {
+        list: state_owner_list(ast_names, all_items, names_mod.ast_name_text(ast_names, typed.owner)) ?? skip
+        names: [loop entry in list.state.states { names_mod.ast_name_text(ast_names, entry.name) }]
+        // The span is the whole type, so a suggestion stays in the fix text.
+        loop state in typed.states {
+            if names.contains(state) { skip }
+            candidates: [loop name in names if shared3.edit_distance2(state, name) <= 2 { name }]
+            diagnostics.push(state_unknown(state, names_mod.ast_name_text(ast_names, typed.owner), list.kind, candidates, typed.span, None))
+        }
+    }
+    ^from: foundation.StateTypeUse?{None}
+    ^to: foundation.StateTypeUse?{None}
+    loop typed in function.state_types {
+        if typed.position == 0 { from = Val(typed.copy()) }
+        if typed.position == -1 { to = Val(typed.copy()) }
+    }
+    start: from ?? return
+    end: to ?? return
+    if start.owner != end.owner {
+        return
+    }
+    list: state_owner_list(ast_names, all_items, names_mod.ast_name_text(ast_names, end.owner)) ?? return
+    // An unknown state already has its E0151.
+    declared: [loop entry in list.state.states { names_mod.ast_name_text(ast_names, entry.name) }]
+    loop source in start.states {
+        loop target in end.states {
+            if !declared.contains(source) || !declared.contains(target) { skip }
+            if source == target || state_list_has_arrow(ast_names, list.state, source, target) { skip }
+            sources: [loop arrow in list.state.arrows if state_arrow_reaches(ast_names, arrow, target) { arrow.from.name.copy() }]
+            fix: if sources.len() == 0 { "add `{source} -> {target}` to the state list of `{names_mod.ast_name_text(ast_names, end.owner)}`" } else { "add `{source} -> {target}` to the state list of `{names_mod.ast_name_text(ast_names, end.owner)}`, or start from `{names_mod.ast_name_text(ast_names, end.owner)}.{names_mod.ast_name_text(ast_names, sources[0])}`" }
+            diagnostics.push(shared3.error2("E0174", end.span, "`{names_mod.ast_name_text(ast_names, end.owner)}` has no `{source} -> {target}` in its state list", "`{names_mod.ast_name_text(ast_names, function.name)}` takes `{names_mod.ast_name_text(ast_names, end.owner)}.{source}` and returns `{names_mod.ast_name_text(ast_names, end.owner)}.{target}`, so it is a move, and every move is an arrow in the state list", fix))
+        }
+    }
+}
+
+state_list_has_arrow: fn(ast_names: names_mod.NameTable, state: foundation.StateDecl, source: String, target: String) -> Bool {
+    loop arrow in state.arrows {
+        if names_mod.ast_name_text(ast_names, arrow.from.name) == source && state_arrow_reaches(ast_names, arrow, target) { return true }
+    }
+    false
+}
+
+state_arrow_reaches: fn(ast_names: names_mod.NameTable, arrow: foundation.StateArrow, target: String) -> Bool {
+    loop to in arrow.to {
+        if names_mod.ast_name_text(ast_names, to.name) == target { return true }
+    }
+    false
+}
+
+shared3: module {
+StateGraphNode: struct {
+    name: String,
+    terminal: Bool,
+    reachable: Bool?,
+}
+
+StateGraphTransition: struct {
+    operation: String,
+    from: String?,
+    to: String,
+}
+
+StateGraphFact: struct {
+    type_name: String,
+    states: [StateGraphNode],
+    transitions: [StateGraphTransition],
+}
+
+state_graph_add_typed_transitions: fn(ast_names: names_mod.NameTable, methods: [foundation.Func], owner: String, state_names: [String], entries: ^[String], transitions: ^[StateGraphTransition]) {
+    loop method in methods {
+        sema_state_graph_add_typed_method(ast_names, method, owner, state_names, ^entries, ^transitions)
+    }
 }
 
 // The state graph of every struct and enum that declares `States{…}`, in
 // declaration order.
-sema_state_graph_facts: fn(ast_names: NameTable, items: [Item]) -> [SemaStateGraphFact] {
-    ^graphs: [SemaStateGraphFact]{}
+state_graph_facts: fn(ast_names: names_mod.NameTable, items: [foundation.Item]) -> [StateGraphFact] {
+    ^graphs: [StateGraphFact]{}
     loop item in items {
         if item == {
             .Struct(definition) -> {
                 if definition.state == .Val(state) {
-                    graphs.push(sema_state_graph_for_owner(ast_names, definition.name, state, items))
+                    graphs.push(state_graph_for_owner(ast_names, definition.name, state, items))
                 }
             }
             .Enum(definition) -> {
                 if definition.state == .Val(state) {
-                    graphs.push(sema_state_graph_for_owner(ast_names, definition.name, state, items))
+                    graphs.push(state_graph_for_owner(ast_names, definition.name, state, items))
                 }
             }
             .Func(_) | .Impl(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
@@ -178,28 +375,21 @@ sema_state_graph_facts: fn(ast_names: NameTable, items: [Item]) -> [SemaStateGra
     graphs
 }
 
-sema_state_methods_use_state_types: fn(methods: [Func]) -> Bool {
-    loop method in methods {
-        if method.state_types.len() > 0 { return true }
-    }
-    false
-}
-
 // Whether a module can produce any declaration report: a `States{…}` member or a
 // function with a state type.
-sema_state_items_use_typestate: fn(items: [Item]) -> Bool {
+state_items_use_typestate: fn(items: [foundation.Item]) -> Bool {
     loop item in items {
         if item == {
             .Struct(definition) -> {
-                if definition.state != None || sema_state_methods_use_state_types(definition.methods) {
+                if definition.state != None || state_methods_use_state_types(definition.methods) {
                     return true
                 }
             }
             .Impl(implementation) -> {
-                if sema_state_methods_use_state_types(implementation.methods) { return true }
+                if state_methods_use_state_types(implementation.methods) { return true }
             }
             .Enum(definition) -> {
-                if definition.state != None || sema_state_methods_use_state_types(definition.methods) {
+                if definition.state != None || state_methods_use_state_types(definition.methods) {
                     return true
                 }
             }
@@ -212,160 +402,42 @@ sema_state_items_use_typestate: fn(items: [Item]) -> Bool {
     false
 }
 
-// E0151: a state type or a state list names a state outside the owner's list.
-// `kind` names the owner: `struct` or `enum`. A suggestion replaces the text at
-// `edit_span`, when the name has one of its own.
-sema_state_unknown: fn(state: String, type_name: String, kind: String, candidates: [String], span: Span, edit_span: Span?) -> Diagnostic {
-    parts: state.split(".").to_list()
-    suggestion: sema_suggest_field(parts[parts.len() - 1], candidates)
-    fix: if suggestion == {
-        .Val(candidate) -> "did you mean `{candidate}`? Check the `{type_name}: {kind} {{ States{{ … }} }}` declaration for valid names"
-        .None -> "add `{state}` inside `{type_name}: {kind} {{ States{{ … }} }}`, or correct the spelling"
-    }
-    diagnostic: sema_error("E0151", span, "`{state}` is not a declared state of `{type_name}`", "typestate: `{type_name}: {kind} {{ States{{ … }} }}` defines the valid state labels; `{state}` is not among them — a typo here would silently create a phantom state that no transition reaches", fix)
-    if suggestion == .Val(candidate) && edit_span == .Val(at) {
-        return diagnostic_with_edit(diagnostic, TextEdit{span: at, new_text: candidate})
-    }
-    diagnostic
-}
-
-sema_state_check_reference: fn(ast_names: NameTable, state: String, type_name: String, kind: String, state_names: [String], span: Span, diagnostics: ^[Diagnostic]) {
-    if sema_state_graph_contains(ast_names, state_names, state) {
-        return
-    }
-    candidates: [loop name in state_names if sema_taint_edit_distance(state, name) <= 2 { name.copy() }]
-    diagnostics.push(sema_state_unknown(state, type_name, kind, candidates, span, Val(span)))
-}
-
-// The moves and groups of a state list name only its own states (E0151),
-// and a group is named like no state (E0166).
-sema_state_validate_list: fn(ast_names: NameTable, state: StateDecl, type_name: String, kind: String, seen: [String], diagnostics: ^[Diagnostic]) {
-    loop arrow in state.arrows {
-        loop target in arrow.to {
-            sema_state_check_reference(ast_names, ast_name_text(ast_names, target.name), type_name, kind, seen, target.span, ^diagnostics)
-        }
-    }
-    ^groups: [String]{}
-    loop group in state.groups {
-        if sema_state_graph_contains(ast_names, seen, ast_name_text(ast_names, group.name.name)) || sema_state_graph_contains(ast_names, groups, ast_name_text(ast_names, group.name.name)) {
-            diagnostics.push(sema_error("E0166", group.name.span, "state `{ast_name_text(ast_names, group.name.name)}` is declared more than once for `{type_name}`", "the owning {kind} has one bounded state set, so a group named like a state would make `{type_name}.{ast_name_text(ast_names, group.name.name)}` ambiguous", "rename the group or the state so each name is declared once"))
-        } else { groups.push(ast_name_text(ast_names, group.name.name)) }
-        loop member in group.members {
-            sema_state_check_reference(ast_names, ast_name_text(ast_names, member.name), type_name, kind, seen, member.span, ^diagnostics)
-        }
-    }
-}
-
-// The states of a list, each once (E0166), and none at all (E0169). `kind`
-// names the owner: `struct` or `enum`.
-sema_state_declared_names: fn(ast_names: NameTable, state: StateDecl, type_name: String, kind: String, diagnostics: ^[Diagnostic]) -> [String] {
-    if state.states.len() == 0 {
-        diagnostics.push(sema_error("E0169", state.span, "`{type_name}` has an empty `States{{ … }}` member", "an empty state set cannot validate markers or provide a useful reflected fact", "add at least one state name, or remove the member"))
-    }
-    ^seen: [String]{}
-    loop member in state.states {
-        if sema_state_graph_contains(ast_names, seen, ast_name_text(ast_names, member.name)) {
-            diagnostics.push(sema_error("E0166", member.span, "state `{ast_name_text(ast_names, member.name)}` is declared more than once for `{type_name}`", "the owning {kind} has one bounded state set, so a repeated name would make `Type.State.{ast_name_text(ast_names, member.name)}` ambiguous", "keep one declaration of `{ast_name_text(ast_names, member.name)}` in the {kind}'s `States{{ … }}` member"))
-        } else { seen.push(ast_name_text(ast_names, member.name)) }
-    }
-    seen
-}
-
-// An enum's state list: its states are the enum's cases (E0151 otherwise).
-sema_state_validate_enum: fn(ast_names: NameTable, definition: EnumDef, state: StateDecl, diagnostics: ^[Diagnostic]) {
-    type_name: definition.name
-    seen: sema_state_declared_names(ast_names, state, ast_name_text(ast_names, type_name), "enum", ^diagnostics)
-    cases: [loop variant in definition.variants { ast_name_text(ast_names, variant.name) }]
-    loop member in state.states {
-        if sema_state_graph_contains(ast_names, cases, ast_name_text(ast_names, member.name)) { skip }
-        candidates: [loop name in cases if sema_taint_edit_distance(ast_name_text(ast_names, member.name), name) <= 2 { name }]
-        suggestion: sema_suggest_field(ast_name_text(ast_names, member.name), candidates)
-        fix: if suggestion == {
-            .Val(candidate) -> "did you mean `{candidate}`? An enum's states are its cases"
-            .None -> "add `{ast_name_text(ast_names, member.name)}` as a case of `{ast_name_text(ast_names, type_name)}`, or correct the spelling"
-        }
-        diagnostic: sema_error("E0151", member.span, "`{ast_name_text(ast_names, member.name)}` is not a case of `{ast_name_text(ast_names, type_name)}`", "the states of an enum are its cases, so a state list in `{ast_name_text(ast_names, type_name)}: enum` names only cases", fix)
-        diagnostics.push(if suggestion == .Val(candidate) { diagnostic_with_edit(diagnostic, TextEdit{span: member.span, new_text: candidate}) } else { diagnostic })
-    }
-    sema_state_validate_list(ast_names, state, ast_name_text(ast_names, type_name), "enum", seen, ^diagnostics)
-}
-
-// One owner's member: empty (E0169), repeated (E0166) and member-colliding
-// (E0167) labels and entry reachability (L0153).
-sema_state_validate_owner: fn(ast_names: NameTable, definition: StructDef, state: StateDecl, all_items: [Item], diagnostics: ^[Diagnostic]) {
-    type_name: definition.name
-    seen: sema_state_declared_names(ast_names, state, ast_name_text(ast_names, type_name), "struct", ^diagnostics)
-    sema_state_validate_list(ast_names, state, ast_name_text(ast_names, type_name), "struct", seen, ^diagnostics)
-    ^members: [String]{}
-    loop field_index in 0..<definition.fields.len() {
-        members.push(ast_name_text(ast_names, definition.fields[field_index].name))
-    }
-    loop method_index in 0..<definition.methods.len() {
-        members.push(ast_name_text(ast_names, definition.methods[method_index].name))
-    }
-    loop block in definition.trait_impls {
-        loop method in block.methods { members.push(ast_name_text(ast_names, method.name)) }
-    }
-    loop item in all_items {
-        if item == .Impl(implementation) && implementation.type_name == type_name {
-            loop method in implementation.methods { members.push(ast_name_text(ast_names, method.name)) }
-        }
-    }
-    loop member in state.states {
-        if sema_state_graph_contains(ast_names, members, ast_name_text(ast_names, member.name)) {
-            diagnostics.push(sema_error("E0167", member.span, "state `{ast_name_text(ast_names, member.name)}` collides with a member of `{ast_name_text(ast_names, type_name)}`", "state facts and ordinary members share the owning type's namespace", "rename the state or the member so `Type.State.{ast_name_text(ast_names, member.name)}` is unique"))
-        }
-    }
-    graph: sema_state_graph_for_owner(ast_names, definition.name, state, all_items)
-    loop node in graph.states {
-        if node.reachable != Val(false) { skip }
-        ^span: Span{start: 0, end: 0}
-        loop member in state.states {
-            if ast_name_text(ast_names, member.name) == node.name {
-                span = member.span
-                break
-            }
-        }
-        diagnostics.push(sema_lint("L0153", span, "`{ast_name_text(ast_names, type_name)}.State.{node.name}` is unreachable from every entry transition.", "when a state graph has entry transitions, no entry path reaches this state. It may be an unused branch or a state name that is not connected to the protocol.", "add an entry or transition path to `{node.name}`, or remove it from the declaration."))
-    }
-}
-
 // State declarations are validated bundle-wide (an owner and its impls may sit
 // in different modules), so `all_items` is every user module's items; reports
 // cover `items`' owners.
-sema_state_validate_declarations: fn(ast_names: NameTable, items: [Item], all_items: [Item]) -> [Diagnostic] {
-    ^diagnostics: [Diagnostic]{}
+state_validate_declarations: fn(ast_names: names_mod.NameTable, items: [foundation.Item], all_items: [foundation.Item]) -> [foundation.Diagnostic] {
+    ^diagnostics: [foundation.Diagnostic]{}
     loop item in items {
         if item == {
             .Struct(definition) -> {
                 state: definition.state ?? skip
                 if !state.lowered { skip }
-                sema_state_validate_owner(ast_names, definition, state, all_items, ^diagnostics)
+                state_validate_owner(ast_names, definition, state, all_items, ^diagnostics)
             }
             .Enum(definition) -> {
                 state: definition.state ?? skip
                 if !state.lowered { skip }
-                sema_state_validate_enum(ast_names, definition, state, ^diagnostics)
+                state_validate_enum(ast_names, definition, state, ^diagnostics)
             }
             .Impl(_) | .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     loop item in items {
         if item == {
-            .Func(function) -> { sema_state_validate_typed(ast_names, function, all_items, ^diagnostics) }
+            .Func(function) -> { state_validate_typed(ast_names, function, all_items, ^diagnostics) }
             .Impl(implementation) -> {
                 loop method in implementation.methods {
-                    sema_state_validate_typed(ast_names, method, all_items, ^diagnostics)
+                    state_validate_typed(ast_names, method, all_items, ^diagnostics)
                 }
             }
             .Struct(definition) -> {
                 loop method in definition.methods {
-                    sema_state_validate_typed(ast_names, method, all_items, ^diagnostics)
+                    state_validate_typed(ast_names, method, all_items, ^diagnostics)
                 }
             }
             .Enum(definition) -> {
                 loop method in definition.methods {
-                    sema_state_validate_typed(ast_names, method, all_items, ^diagnostics)
+                    state_validate_typed(ast_names, method, all_items, ^diagnostics)
                 }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
@@ -373,84 +445,4 @@ sema_state_validate_declarations: fn(ast_names: NameTable, items: [Item], all_it
     }
     diagnostics
 }
-
-// The state list of the struct or enum `type_name`, and which of the two
-// it is. An unread `States{…}` member (StatesMembers.jet) names no list, so
-// its owner's state types report nothing.
-SemaStateOwnerList: struct {
-    state: StateDecl,
-    kind: String,
-}
-
-sema_state_owner_list: fn(ast_names: NameTable, all_items: [Item], type_name: String) -> SemaStateOwnerList? {
-    loop item in all_items {
-        if item == .Struct(definition) && ast_name_text(ast_names, definition.name) == type_name {
-            if definition.state == .Val(state) && state.lowered {
-                return Val(SemaStateOwnerList{state: state.copy(), kind: "struct"})
-            }
-        }
-        if item == .Enum(definition) && ast_name_text(ast_names, definition.name) == type_name {
-            if definition.state == .Val(state) && state.lowered {
-                return Val(SemaStateOwnerList{state: state.copy(), kind: "enum"})
-            }
-        }
-    }
-    None
-}
-
-// A function's state types name states of their owner (E0151). One whose
-// first parameter and result name states of the same owner is a move, and
-// each change of state it allows is an arrow of the list (E0174); staying in
-// the same state is not a move.
-sema_state_validate_typed: fn(ast_names: NameTable, function: Func, all_items: [Item], diagnostics: ^[Diagnostic]) {
-    if function.state_types.len() == 0 {
-        return
-    }
-    loop typed in function.state_types {
-        list: sema_state_owner_list(ast_names, all_items, ast_name_text(ast_names, typed.owner)) ?? skip
-        names: [loop entry in list.state.states { ast_name_text(ast_names, entry.name) }]
-        // The span is the whole type, so a suggestion stays in the fix text.
-        loop state in typed.states {
-            if names.contains(state) { skip }
-            candidates: [loop name in names if sema_taint_edit_distance(state, name) <= 2 { name }]
-            diagnostics.push(sema_state_unknown(state, ast_name_text(ast_names, typed.owner), list.kind, candidates, typed.span, None))
-        }
-    }
-    ^from: StateTypeUse?{None}
-    ^to: StateTypeUse?{None}
-    loop typed in function.state_types {
-        if typed.position == 0 { from = Val(typed.copy()) }
-        if typed.position == -1 { to = Val(typed.copy()) }
-    }
-    start: from ?? return
-    end: to ?? return
-    if start.owner != end.owner {
-        return
-    }
-    list: sema_state_owner_list(ast_names, all_items, ast_name_text(ast_names, end.owner)) ?? return
-    // An unknown state already has its E0151.
-    declared: [loop entry in list.state.states { ast_name_text(ast_names, entry.name) }]
-    loop source in start.states {
-        loop target in end.states {
-            if !declared.contains(source) || !declared.contains(target) { skip }
-            if source == target || sema_state_list_has_arrow(ast_names, list.state, source, target) { skip }
-            sources: [loop arrow in list.state.arrows if sema_state_arrow_reaches(ast_names, arrow, target) { arrow.from.name.copy() }]
-            fix: if sources.len() == 0 { "add `{source} -> {target}` to the state list of `{ast_name_text(ast_names, end.owner)}`" } else { "add `{source} -> {target}` to the state list of `{ast_name_text(ast_names, end.owner)}`, or start from `{ast_name_text(ast_names, end.owner)}.{ast_name_text(ast_names, sources[0])}`" }
-            diagnostics.push(sema_error("E0174", end.span, "`{ast_name_text(ast_names, end.owner)}` has no `{source} -> {target}` in its state list", "`{ast_name_text(ast_names, function.name)}` takes `{ast_name_text(ast_names, end.owner)}.{source}` and returns `{ast_name_text(ast_names, end.owner)}.{target}`, so it is a move, and every move is an arrow in the state list", fix))
-        }
-    }
-}
-
-sema_state_list_has_arrow: fn(ast_names: NameTable, state: StateDecl, source: String, target: String) -> Bool {
-    loop arrow in state.arrows {
-        if ast_name_text(ast_names, arrow.from.name) == source && sema_state_arrow_reaches(ast_names, arrow, target) { return true }
-    }
-    false
-}
-
-sema_state_arrow_reaches: fn(ast_names: NameTable, arrow: StateArrow, target: String) -> Bool {
-    loop to in arrow.to {
-        if ast_name_text(ast_names, to.name) == target { return true }
-    }
-    false
 }

@@ -1,17 +1,182 @@
 // `packages:` (U10) and `targets:` target-profile selections.
-use jetpack_foundation.[
-    PACKAGE_FIELD_TARGETS,
-    TARGET_EXAMPLE,
-    TARGET_EXECUTABLE,
-    TARGET_FIELD_ENTRY,
-    TARGET_FIELD_EXPORT,
-    TARGET_FIELD_NAME,
-    TARGET_LIBRARY,
-    TARGET_RESERVED,
-    TARGET_SANDBOX,
-    TARGET_TEST,
-]
+use syntax_registry: jetpack_foundation.syntax_registry
+use byte_text
 
+// Why a target-profile identity or selection set was refused.
+#Error
+TargetProfileError: struct {
+    detail: String,
+
+    message: fn(self) -> String { self.detail.copy() }
+}
+
+TARGET_PROFILE_WEB_BROWSER: "web.browser"
+
+TARGET_PROFILE_WEB_WASI_SERVER: "web.wasi_server"
+
+TARGET_PROFILE_WEB_NO_OS: "web.no_os"
+
+// One named package target and the exact profile it selects.
+TargetProfileSelection: struct {
+    name: String,
+    profile: shared4.TargetProfileIdentity,
+}
+
+pkg_target_profile_entries: fn(body: String) -> [shared4.ManifestEntry] shared4.PackageParseError! {
+    ^entries: [shared4.ManifestEntry]{}
+    loop piece in shared4.pkg_top_level_lines_or_commas(body) {
+        entry: piece.trim()
+        if entry.copy() == "" { skip }
+        parts: entry.copy().split_once(":") ?? return Err(shared4.PackageParseError.Composition("malformed target profile field `{entry}`"))
+        entries.push(shared4.ManifestEntry{key: parts.before.trim(), value: parts.after.trim()})
+    }
+    Ok(entries)
+}
+
+// Parse the body of `targets: { web: { profile: "web.browser" }, … }`.
+pkg_parse_target_profiles: fn(body: String) -> shared4.PackageTargets shared4.PackageParseError! {
+    entries: pkg_target_profile_entries(body)!
+    if entries.len() == 0 {
+        return Err(shared4.PackageParseError.BadTargetField{name: "targets", detail: "the `targets` block must declare at least one target"})
+    }
+    ^selections: [TargetProfileSelection]{}
+    loop entry in entries {
+        name: shared4.pkg_unquote(entry.key)
+        if name == "" {
+            return Err(shared4.PackageParseError.BadTargetField{name: "targets", detail: "target names must not be empty"})
+        }
+        inner: (shared4.pkg_strip_wrapped(entry.value.trim(), "{{", "}}") ?? return Err(shared4.PackageParseError.BadTargetField{name: name, detail: "target selection must be a record containing only `profile`"})).trim()
+        ^profile: shared4.TargetProfileIdentity?{None}
+        ^seen: [String]{}
+        loop field in pkg_target_profile_entries(inner)! {
+            if seen.contains(field.key) {
+                return Err(shared4.PackageParseError.BadTargetField{name: name, detail: "target field `{field.key}` is declared more than once"})
+            }
+            seen.push(field.key.copy())
+            if field.key != "profile" {
+                return Err(shared4.PackageParseError.BadTargetField{name: name, detail: "unknown target selection field `{field.key}` (allowed: `profile`)"})
+            }
+            if shared4.TargetProfileIdentity.parse(shared4.pkg_unquote(field.value)) == {
+                .Ok(identity) -> profile = Val(identity)
+                .Err(error) -> return Err(shared4.PackageParseError.BadTargetField{name: name.copy(), detail: error.detail.copy()})
+            }
+        }
+        selected: profile ?? return Err(shared4.PackageParseError.BadTargetField{name: name, detail: "target selection must declare `profile`"})
+        selections.push(TargetProfileSelection{name: name, profile: selected})
+    }
+    if shared4.PackageTargets.from_selections(selections) == {
+        .Ok(targets) -> Ok(targets)
+        .Err(error) -> Err(shared4.PackageParseError.BadTargetField{name: "targets", detail: error.detail.copy()})
+    }
+}
+
+// Parse the body of `packages: { name: executable, lib: { targets: [...] } }`.
+pkg_parse_packages: fn(body: String) -> [shared4.PackageEntry] shared4.PackageParseError! {
+    ^packages: [shared4.PackageEntry]{}
+    loop piece in shared4.pkg_top_level_commas(body) {
+        entry: piece.trim()
+        if entry.copy() == "" { skip }
+        if entry.copy().split_once(":") == {
+            .Val(parts) -> {
+                name: parts.before.trim()
+                value: parts.after.trim()
+                if value.starts_with("{{") {
+                    rest: value.removeprefix("{{").trim_end()
+                    inner: if rest.ends_with("}}") { rest.removesuffix("}}") } else { rest }
+                    packages.push(shared4.PackageEntry{name: name.copy(), targets: pkg_parse_package_entry_block(name, inner)!})
+                } else {
+                    packages.push(shared4.PackageEntry{name: name.copy(), targets: [shared4.PackageTarget]{pkg_parse_target(name, value)!}})
+                }
+            }
+            .None -> { packages.push(shared4.PackageEntry{name: entry.copy(), targets: [shared4.PackageTarget]{}}) }
+        }
+    }
+    Ok(packages)
+}
+
+pkg_parse_target: fn(name: String, value: String) -> shared4.PackageTarget shared4.PackageParseError! {
+    ^keyword: value.trim()
+    ^block: String?{None}
+    if value.split_once("{{") == {
+        .Val(parts) -> {
+            keyword = parts.before.trim()
+            rest: parts.after.trim_end()
+            block = Val(if rest.ends_with("}}") { rest.removesuffix("}}") } else { rest })
+        }
+        .None -> {}
+    }
+    if keyword == syntax_registry.TARGET_SANDBOX {
+        export: if block == {
+            .Val(body) -> pkg_validate_sandbox_block(name, body)!
+            .None -> None
+        }
+        return Ok(shared4.PackageTarget.Sandbox{export: export})
+    }
+    target: if keyword == {
+        syntax_registry.TARGET_LIBRARY -> shared4.PackageTarget.Library
+        syntax_registry.TARGET_EXECUTABLE -> shared4.PackageTarget.Executable
+        syntax_registry.TARGET_TEST -> shared4.PackageTarget.Test
+        syntax_registry.TARGET_EXAMPLE -> shared4.PackageTarget.Example
+        else -> {
+            return Err(shared4.PackageParseError.BadTarget{name: name.copy(), value: keyword.copy(), reserved: syntax_registry.TARGET_RESERVED.contains(keyword)})
+        }
+    }
+    if block == .Val(body) { pkg_validate_target_block(name, body)! }
+    Ok(target)
+}
+
+pkg_validate_target_block: fn(name: String, body: String) shared4.PackageParseError! {
+    ^seen: [String]{}
+    loop entry in shared4.pkg_key_value_entries(body)! {
+        if seen.contains(entry.key) {
+            return Err(shared4.PackageParseError.BadTargetField{name: name.copy(), detail: "target field `{entry.key}` is declared more than once"})
+        }
+        seen.push(entry.key.copy())
+        if entry.key != syntax_registry.TARGET_FIELD_ENTRY && entry.key != syntax_registry.TARGET_FIELD_NAME {
+            return Err(shared4.PackageParseError.BadTargetField{name: name.copy(), detail: "unknown target field `{entry.key}` (allowed: `{syntax_registry.TARGET_FIELD_ENTRY}`, `{syntax_registry.TARGET_FIELD_NAME}`)"})
+        }
+    }
+}
+
+pkg_validate_sandbox_block: fn(name: String, body: String) -> String? shared4.PackageParseError! {
+    ^export: String?{None}
+    ^seen: [String]{}
+    loop entry in shared4.pkg_key_value_entries(body)! {
+        if seen.contains(entry.key) {
+            return Err(shared4.PackageParseError.BadTargetField{name: name.copy(), detail: "sandbox field `{entry.key}` is declared more than once"})
+        }
+        seen.push(entry.key.copy())
+        if entry.key == {
+            syntax_registry.TARGET_FIELD_ENTRY | syntax_registry.TARGET_FIELD_NAME -> {}
+            syntax_registry.TARGET_FIELD_EXPORT -> export = Val(shared4.pkg_unquote(entry.value))
+            else -> return Err(shared4.PackageParseError.BadTargetField{name: name.copy(), detail: "unknown field `{entry.key}` on `sandbox` (allowed: `{syntax_registry.TARGET_FIELD_ENTRY}`, `{syntax_registry.TARGET_FIELD_NAME}`, `{syntax_registry.TARGET_FIELD_EXPORT}`)"})
+        }
+    }
+    Ok(export)
+}
+
+pkg_parse_package_entry_block: fn(name: String, body: String) -> [shared4.PackageTarget] shared4.PackageParseError! {
+    loop entry in shared4.pkg_key_value_entries(body)! {
+        if entry.key == syntax_registry.PACKAGE_FIELD_TARGETS {
+            return pkg_parse_targets_list(name, entry.value.trim())!
+        }
+        return Err(shared4.PackageParseError.BadTargetField{name: name.copy(), detail: "unknown package field `{entry.key}`"})
+    }
+    Ok([shared4.PackageTarget]{})
+}
+
+pkg_parse_targets_list: fn(name: String, value: String) -> [shared4.PackageTarget] shared4.PackageParseError! {
+    inner: shared4.pkg_strip_wrapped(value, "[", "]") ?? value.copy()
+    ^targets: [shared4.PackageTarget]{}
+    loop piece in shared4.pkg_top_level_commas(inner) {
+        entry: piece.trim()
+        if entry.copy() == "" { skip }
+        targets.push(pkg_parse_target(name, entry.copy())!)
+    }
+    Ok(targets)
+}
+
+shared4: module {
 // The realize axis for a package (U10).
 PackageKind: enum {
     Library,
@@ -33,20 +198,6 @@ PackageEntry: struct {
     targets: [PackageTarget],
 }
 
-// Why a target-profile identity or selection set was refused.
-#Error
-TargetProfileError: struct {
-    detail: String,
-
-    message: fn(self) -> String { self.detail.copy() }
-}
-
-TARGET_PROFILE_WEB_BROWSER: "web.browser"
-
-TARGET_PROFILE_WEB_WASI_SERVER: "web.wasi_server"
-
-TARGET_PROFILE_WEB_NO_OS: "web.no_os"
-
 // The exact identity selected for a package target. Built-in web identities
 // are closed; any other identity names a typed target-profile declaration.
 TargetProfileIdentity: enum {
@@ -63,7 +214,7 @@ TargetProfileIdentity: enum {
         }
         loop byte in value.bytes() {
             code: Int{byte}
-            if !(pkg_bytes_is_word(code) || code == 46 || code == 45) {
+            if !(byte_text.pkg_bytes_is_word(code) || code == 46 || code == 45) {
                 return Err(TargetProfileError{detail: "target profile identity `{value}` contains characters outside `[A-Za-z0-9_.-]`"})
             }
         }
@@ -76,7 +227,7 @@ TargetProfileIdentity: enum {
             TARGET_PROFILE_WEB_NO_OS -> return Ok(TargetProfileIdentity.WebNoOS)
             else -> {}
         }
-        lower: pkg_ascii_lower(value.copy())
+        lower: byte_text.pkg_ascii_lower(value.copy())
         if lower == "web" || lower.starts_with("web.") {
             return Err(TargetProfileError{detail: "unknown web target profile `{value}`; allowed identities are `{TARGET_PROFILE_WEB_BROWSER}`, `{TARGET_PROFILE_WEB_WASI_SERVER}`, and `{TARGET_PROFILE_WEB_NO_OS}`"})
         }
@@ -110,12 +261,6 @@ TargetProfileIdentity: enum {
     }
 }
 
-// One named package target and the exact profile it selects.
-TargetProfileSelection: struct {
-    name: String,
-    profile: TargetProfileIdentity,
-}
-
 // Target-profile selections keyed by target name.
 PackageTargets: struct {
     priv selections: [String:TargetProfileSelection],
@@ -130,7 +275,7 @@ PackageTargets: struct {
         loop selection in selections {
             name: selection.name.trim()
             if name == "" { return Err(TargetProfileError{detail: "target name must not be empty"}) }
-            if pkg_text_has_space(name) {
+            if shared4.pkg_text_has_space(name) {
                 return Err(TargetProfileError{detail: "target name `{name}` must not contain whitespace"})
             }
             if by_name.has_key(name) {
@@ -158,7 +303,7 @@ PackageTargets: struct {
     // Selections in target-name order.
     iter: fn(self) -> [TargetProfileSelection] {
         ^out: [TargetProfileSelection]{}
-        loop name in pkg_manifest_sorted(self.selections.keys().to_list()) {
+        loop name in shared4.pkg_manifest_sorted(self.selections.keys().to_list()) {
             out.push(self.selections[name].copy())
         }
         out
@@ -170,157 +315,4 @@ PackageTargets: struct {
 
     is_empty: fn(self) -> Bool { self.selections.len() == 0 }
 }
-
-pkg_target_profile_entries: fn(body: String) -> [ManifestEntry] PackageParseError! {
-    ^entries: [ManifestEntry]{}
-    loop piece in pkg_top_level_lines_or_commas(body) {
-        entry: piece.trim()
-        if entry.copy() == "" { skip }
-        parts: entry.copy().split_once(":") ?? return Err(PackageParseError.Composition("malformed target profile field `{entry}`"))
-        entries.push(ManifestEntry{key: parts.before.trim(), value: parts.after.trim()})
-    }
-    Ok(entries)
-}
-
-// Parse the body of `targets: { web: { profile: "web.browser" }, … }`.
-pkg_parse_target_profiles: fn(body: String) -> PackageTargets PackageParseError! {
-    entries: pkg_target_profile_entries(body)!
-    if entries.len() == 0 {
-        return Err(PackageParseError.BadTargetField{name: "targets", detail: "the `targets` block must declare at least one target"})
-    }
-    ^selections: [TargetProfileSelection]{}
-    loop entry in entries {
-        name: pkg_unquote(entry.key)
-        if name == "" {
-            return Err(PackageParseError.BadTargetField{name: "targets", detail: "target names must not be empty"})
-        }
-        inner: (pkg_strip_wrapped(entry.value.trim(), "{{", "}}") ?? return Err(PackageParseError.BadTargetField{name: name, detail: "target selection must be a record containing only `profile`"})).trim()
-        ^profile: TargetProfileIdentity?{None}
-        ^seen: [String]{}
-        loop field in pkg_target_profile_entries(inner)! {
-            if seen.contains(field.key) {
-                return Err(PackageParseError.BadTargetField{name: name, detail: "target field `{field.key}` is declared more than once"})
-            }
-            seen.push(field.key.copy())
-            if field.key != "profile" {
-                return Err(PackageParseError.BadTargetField{name: name, detail: "unknown target selection field `{field.key}` (allowed: `profile`)"})
-            }
-            if TargetProfileIdentity.parse(pkg_unquote(field.value)) == {
-                .Ok(identity) -> profile = Val(identity)
-                .Err(error) -> return Err(PackageParseError.BadTargetField{name: name.copy(), detail: error.detail.copy()})
-            }
-        }
-        selected: profile ?? return Err(PackageParseError.BadTargetField{name: name, detail: "target selection must declare `profile`"})
-        selections.push(TargetProfileSelection{name: name, profile: selected})
-    }
-    if PackageTargets.from_selections(selections) == {
-        .Ok(targets) -> Ok(targets)
-        .Err(error) -> Err(PackageParseError.BadTargetField{name: "targets", detail: error.detail.copy()})
-    }
-}
-
-// Parse the body of `packages: { name: executable, lib: { targets: [...] } }`.
-pkg_parse_packages: fn(body: String) -> [PackageEntry] PackageParseError! {
-    ^packages: [PackageEntry]{}
-    loop piece in pkg_top_level_commas(body) {
-        entry: piece.trim()
-        if entry.copy() == "" { skip }
-        if entry.copy().split_once(":") == {
-            .Val(parts) -> {
-                name: parts.before.trim()
-                value: parts.after.trim()
-                if value.starts_with("{{") {
-                    rest: value.removeprefix("{{").trim_end()
-                    inner: if rest.ends_with("}}") { rest.removesuffix("}}") } else { rest }
-                    packages.push(PackageEntry{name: name.copy(), targets: pkg_parse_package_entry_block(name, inner)!})
-                } else {
-                    packages.push(PackageEntry{name: name.copy(), targets: [PackageTarget]{pkg_parse_target(name, value)!}})
-                }
-            }
-            .None -> { packages.push(PackageEntry{name: entry.copy(), targets: [PackageTarget]{}}) }
-        }
-    }
-    Ok(packages)
-}
-
-pkg_parse_target: fn(name: String, value: String) -> PackageTarget PackageParseError! {
-    ^keyword: value.trim()
-    ^block: String?{None}
-    if value.split_once("{{") == {
-        .Val(parts) -> {
-            keyword = parts.before.trim()
-            rest: parts.after.trim_end()
-            block = Val(if rest.ends_with("}}") { rest.removesuffix("}}") } else { rest })
-        }
-        .None -> {}
-    }
-    if keyword == TARGET_SANDBOX {
-        export: if block == {
-            .Val(body) -> pkg_validate_sandbox_block(name, body)!
-            .None -> None
-        }
-        return Ok(PackageTarget.Sandbox{export: export})
-    }
-    target: if keyword == {
-        TARGET_LIBRARY -> PackageTarget.Library
-        TARGET_EXECUTABLE -> PackageTarget.Executable
-        TARGET_TEST -> PackageTarget.Test
-        TARGET_EXAMPLE -> PackageTarget.Example
-        else -> {
-            return Err(PackageParseError.BadTarget{name: name.copy(), value: keyword.copy(), reserved: TARGET_RESERVED.contains(keyword)})
-        }
-    }
-    if block == .Val(body) { pkg_validate_target_block(name, body)! }
-    Ok(target)
-}
-
-pkg_validate_target_block: fn(name: String, body: String) PackageParseError! {
-    ^seen: [String]{}
-    loop entry in pkg_key_value_entries(body)! {
-        if seen.contains(entry.key) {
-            return Err(PackageParseError.BadTargetField{name: name.copy(), detail: "target field `{entry.key}` is declared more than once"})
-        }
-        seen.push(entry.key.copy())
-        if entry.key != TARGET_FIELD_ENTRY && entry.key != TARGET_FIELD_NAME {
-            return Err(PackageParseError.BadTargetField{name: name.copy(), detail: "unknown target field `{entry.key}` (allowed: `{TARGET_FIELD_ENTRY}`, `{TARGET_FIELD_NAME}`)"})
-        }
-    }
-}
-
-pkg_validate_sandbox_block: fn(name: String, body: String) -> String? PackageParseError! {
-    ^export: String?{None}
-    ^seen: [String]{}
-    loop entry in pkg_key_value_entries(body)! {
-        if seen.contains(entry.key) {
-            return Err(PackageParseError.BadTargetField{name: name.copy(), detail: "sandbox field `{entry.key}` is declared more than once"})
-        }
-        seen.push(entry.key.copy())
-        if entry.key == {
-            TARGET_FIELD_ENTRY | TARGET_FIELD_NAME -> {}
-            TARGET_FIELD_EXPORT -> export = Val(pkg_unquote(entry.value))
-            else -> return Err(PackageParseError.BadTargetField{name: name.copy(), detail: "unknown field `{entry.key}` on `sandbox` (allowed: `{TARGET_FIELD_ENTRY}`, `{TARGET_FIELD_NAME}`, `{TARGET_FIELD_EXPORT}`)"})
-        }
-    }
-    Ok(export)
-}
-
-pkg_parse_package_entry_block: fn(name: String, body: String) -> [PackageTarget] PackageParseError! {
-    loop entry in pkg_key_value_entries(body)! {
-        if entry.key == PACKAGE_FIELD_TARGETS {
-            return pkg_parse_targets_list(name, entry.value.trim())!
-        }
-        return Err(PackageParseError.BadTargetField{name: name.copy(), detail: "unknown package field `{entry.key}`"})
-    }
-    Ok([PackageTarget]{})
-}
-
-pkg_parse_targets_list: fn(name: String, value: String) -> [PackageTarget] PackageParseError! {
-    inner: pkg_strip_wrapped(value, "[", "]") ?? value.copy()
-    ^targets: [PackageTarget]{}
-    loop piece in pkg_top_level_commas(inner) {
-        entry: piece.trim()
-        if entry.copy() == "" { skip }
-        targets.push(pkg_parse_target(name, entry.copy())!)
-    }
-    Ok(targets)
 }

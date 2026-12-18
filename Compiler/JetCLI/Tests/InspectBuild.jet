@@ -1,257 +1,225 @@
 // Checked declarations, not hand-authored BuildGraph rows, drive the reports.
 use {
-    jet_foundation.[DIAGNOSTIC_LINT, Diagnostic, diagnostic_from_registry]
+    foundation: jet_foundation.common
     core.build.[BuildGraphNode, BuildGraphInputDigest]
-    jet_driver.[
-        jet_driver_query_build_nodes,
-        jet_driver_compile,
-        jet_driver_source_query,
-        JET_DRIVER_EXIT_OK,
-        JET_DRIVER_EXIT_USER_ERROR,
-        JetDriverAuthorizedSourceFile,
-        JetDriverCoreSource,
-        JetDriverAuthorizedSourceRoot,
-        JetDriverAuthorizedSourceSnapshot,
-        JetDriverBuildQueryResult,
-        JetDriverBuildQueryScope,
-        JetDriverCompileMode,
-        JetDriverCompileRequest,
-        JetDriverGeneratedModule,
-        jet_driver_build_plan_json,
-        jet_driver_build_query_stopped,
-        jet_driver_query_build_plan,
-    ]
-    jet_cli.[
-        JET_CLI_EXIT_ICE,
-        jet_cli_build_nodes_host,
-        jet_cli_build_query_failure,
-        jet_cli_build_report,
-        jet_cli_driver_request,
-        jet_cli_core_sources,
-        jet_cli_generated_request,
-        jet_cli_generated_write,
-        jet_cli_native_session_at,
-    ]
-    jet_driver.[
-        BuildPlanExecution,
-        BuildSessionGeneratedModule,
-        BuildSessionPolicy,
-        BuildSessionReplyKind,
-        BuildSessionValue, BuildSessionValueKind,
-        build_plan_graph,
-        build_session_add_executable,
-        build_session_call,
-        build_session_default,
-        build_session_finish,
-        build_session_found,
-        build_session_new,
-        build_session_probe,
-        build_session_run,
-        build_session_step_input,
-        build_session_step_output,
-    ]
+    build_queries: jet_driver.build_queries
+    shared5: jet_cli.shared5
+    graph_mod: jet_driver.graph
     build_sys: core.sys
     build_process: core.process
     inspect_files: core.files
 }
+use {
+    build_reports: jet_driver.build_reports
+    declarations: jet_driver.declarations
+    diagnostics: jet_foundation.diagnostics
+    inspect_build: jet_cli.inspect_build
+    pipeline: jet_driver.pipeline
+    request_mod: jet_cli.request
+    session_mod: jet_driver.session
+    shared3: jet_driver.shared3
+    shared4: jet_driver.shared4
+    source_queries: jet_driver.source_queries
+    verbs: jet_driver.verbs
+}
 
-inspect_build_require: fn(ok: Bool, message: String) {
+build_require: fn(ok: Bool, message: String) {
     if !ok { panic("InspectBuild: {message}") }
 }
 
-inspect_build_node: fn(node: BuildGraphNode, kind: String, subject: String, key: String, inputs: [String]) {
-    inspect_build_require(node.kind == kind && node.subject == subject && node.key == key && node.inputs == inputs, "exact {kind} node {subject}")
+build_node: fn(node: BuildGraphNode, kind: String, subject: String, key: String, inputs: [String]) {
+    build_require(node.kind == kind && node.subject == subject && node.key == key && node.inputs == inputs, "exact {kind} node {subject}")
 }
 
-inspect_build_request: fn() -> JetDriverCompileRequest {
-    snapshot: JetDriverAuthorizedSourceSnapshot{
-        roots: [JetDriverAuthorizedSourceRoot]{{canonical_path: "/inspect-build", identity: "build-root", allow_hardlinks: false, files: [JetDriverAuthorizedSourceFile]{{path: "/inspect-build/main.jet", relative_path: "main.jet", identity: "build-source", source: "run: fn() {{}}"}}}},
+build_request: fn() -> shared4.CompileRequest {
+    snapshot: shared4.AuthorizedSourceSnapshot{
+        roots: [shared4.AuthorizedSourceRoot]{{canonical_path: "/inspect-build", identity: "build-root", allow_hardlinks: false, files: [shared4.AuthorizedSourceFile]{{path: "/inspect-build/main.jet", relative_path: "main.jet", identity: "build-source", source: "run: fn() {{}}"}}}},
         entry_root_identity: "build-root",
         entry_path: "/inspect-build/main.jet",
     }
-    jet_cli_driver_request(snapshot, [], Val(1), JetDriverCompileMode.Doc)
+    shared5.driver_request(snapshot, [], Val(1), shared4.CompileMode.Doc)
 }
 
 #Test("inspect_build") {
-    empty: JetDriverBuildQueryResult{plan: None, graph: None, generated: [], diagnostics: [], complete: true, internal_problem: None}
-    inspect_build_require(jet_cli_build_report(empty, None, false) == "Default pipeline: no root fn build\n", "default pipeline human")
-    inspect_build_require(jet_cli_build_report(empty, None, true) == "{{\"schema\":\"jet.status/v1\",\"action\":\"inspect.build\",\"ok\":true,\"reports\":[],\"build\":null}}\n", "default pipeline JSON")
-    policy: BuildSessionPolicy{plugins_denied: None}
-    ^session: build_session_new(101, "fixture", "compiler", policy)
-    probe_reply: build_session_call(^session, build_session_probe, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "compiler"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "find_program"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "compiler"}}, None, true, 1, 2)
-    if probe_reply.kind != BuildSessionReplyKind.Value { panic("checked probe failed") }
+    empty: build_queries.BuildQueryResult{plan: None, graph: None, generated: [], diagnostics: [], complete: true, internal_problem: None}
+    build_require(inspect_build.build_report(empty, None, false) == "Default pipeline: no root fn build\n", "default pipeline human")
+    build_require(inspect_build.build_report(empty, None, true) == "{{\"schema\":\"jet.status/v1\",\"action\":\"inspect.build\",\"ok\":true,\"reports\":[],\"build\":null}}\n", "default pipeline JSON")
+    policy: session_mod.BuildSessionPolicy{plugins_denied: None}
+    ^session: session_mod.build_session_new(101, "fixture", "compiler", policy)
+    probe_reply: session_mod.build_session_call(^session, session_mod.build_session_probe, [shared3.BuildSessionValue]{shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Text, text: "compiler"}, shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Text, text: "find_program"}, shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Text, text: "compiler"}}, None, true, 1, 2)
+    if probe_reply.kind != shared3.BuildSessionReplyKind.Value { panic("checked probe failed") }
     probe: probe_reply.value
-    found_reply: build_session_call(^session, build_session_found, [BuildSessionValue]{probe.copy()}, None, false, 1, 2)
-    if found_reply.kind != BuildSessionReplyKind.Value { panic("checked found program failed") }
+    found_reply: session_mod.build_session_call(^session, declarations.build_session_found, [shared3.BuildSessionValue]{probe.copy()}, None, false, 1, 2)
+    if found_reply.kind != shared3.BuildSessionReplyKind.Value { panic("checked found program failed") }
     found: found_reply.value
-    action_reply: build_session_call(^session, build_session_run, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "compile"}, found.copy(), BuildSessionValue{kind: BuildSessionValueKind.List, values: [BuildSessionValue]{}}}, None, false, 1, 2)
-    if action_reply.kind != BuildSessionReplyKind.Value { panic("checked step failed") }
+    action_reply: session_mod.build_session_call(^session, session_mod.build_session_run, [shared3.BuildSessionValue]{shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Text, text: "compile"}, found.copy(), shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.List, values: [shared3.BuildSessionValue]{}}}, None, false, 1, 2)
+    if action_reply.kind != shared3.BuildSessionReplyKind.Value { panic("checked step failed") }
     action: action_reply.value
-    input_reply: build_session_call(^session, build_session_step_input, [BuildSessionValue]{action.copy(), BuildSessionValue{kind: BuildSessionValueKind.Text, text: "main.jet"}}, None, false, 1, 2)
-    if input_reply.kind != BuildSessionReplyKind.Value { panic("checked step input failed") }
-    output_reply: build_session_call(^session, build_session_step_output, [BuildSessionValue]{action.copy(), BuildSessionValue{kind: BuildSessionValueKind.Text, text: "out/app"}}, None, false, 1, 2)
-    if output_reply.kind != BuildSessionReplyKind.Value { panic("checked step output failed") }
-    target_reply: build_session_call(^session, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, BuildSessionValue{kind: BuildSessionValueKind.List, values: [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "main.jet"}}}, BuildSessionValue{kind: BuildSessionValueKind.List, values: [BuildSessionValue]{action.copy()}}}, None, false, 3, 4)
-    if target_reply.kind != BuildSessionReplyKind.Value { panic("checked target failed") }
+    input_reply: session_mod.build_session_call(^session, declarations.build_session_step_input, [shared3.BuildSessionValue]{action.copy(), shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Text, text: "main.jet"}}, None, false, 1, 2)
+    if input_reply.kind != shared3.BuildSessionReplyKind.Value { panic("checked step input failed") }
+    output_reply: session_mod.build_session_call(^session, declarations.build_session_step_output, [shared3.BuildSessionValue]{action.copy(), shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Text, text: "out/app"}}, None, false, 1, 2)
+    if output_reply.kind != shared3.BuildSessionReplyKind.Value { panic("checked step output failed") }
+    target_reply: session_mod.build_session_call(^session, session_mod.build_session_add_executable, [shared3.BuildSessionValue]{shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Text, text: "app"}, shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.List, values: [shared3.BuildSessionValue]{shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Text, text: "main.jet"}}}, shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.List, values: [shared3.BuildSessionValue]{action.copy()}}}, None, false, 3, 4)
+    if target_reply.kind != shared3.BuildSessionReplyKind.Value { panic("checked target failed") }
     target: target_reply.value
     // `build: fn(b: Build)` names its default with `b.default(app)` and returns
     // nothing; the configured session is the plan (Graph.jet build_session_finish).
-    default_reply: build_session_call(^session, build_session_default, [BuildSessionValue]{target.copy()}, None, false, 5, 6)
-    if default_reply.kind != BuildSessionReplyKind.Value { panic("checked default failed") }
-    finished: build_session_finish(^^session, BuildSessionValue{kind: BuildSessionValueKind.Unit})
+    default_reply: session_mod.build_session_call(^session, session_mod.build_session_default, [shared3.BuildSessionValue]{target.copy()}, None, false, 5, 6)
+    if default_reply.kind != shared3.BuildSessionReplyKind.Value { panic("checked default failed") }
+    finished: graph_mod.build_session_finish(^^session, shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Unit})
     plan: finished.plan ?? panic("checked finish failed")
-    graph: build_plan_graph(plan)
-    query: JetDriverBuildQueryResult{plan: Val(plan.copy()), graph: Val(graph.copy()), generated: [], diagnostics: [], complete: true, internal_problem: None}
-    human: jet_cli_build_report(query, None, false)
-    inspect_build_require(human == "target\tapp\tExecutable\naction\tcompile\tout/app\n", "checked graph human")
-    machine: jet_cli_build_report(query, None, true)
+    graph: graph_mod.build_plan_graph(plan)
+    query: build_queries.BuildQueryResult{plan: Val(plan.copy()), graph: Val(graph.copy()), generated: [], diagnostics: [], complete: true, internal_problem: None}
+    human: inspect_build.build_report(query, None, false)
+    build_require(human == "target\tapp\tExecutable\naction\tcompile\tout/app\n", "checked graph human")
+    machine: inspect_build.build_report(query, None, true)
     key: graph.actions[0].key
     // The checked graph owns the key; every observable projection field is
     // pinned independently of the renderer, including the static file universe.
     files: "[{{\"path\":\"main.jet\",\"owner\":null,\"consumers\":[0],\"targets\":[0]}},{{\"path\":\"out/app\",\"owner\":0,\"consumers\":[],\"targets\":[0]}}]"
     payload: "{{\"schema_version\":1,\"default\":0,\"targets\":[{{\"id\":0,\"name\":\"app\",\"kind\":\"Executable\",\"deps\":[],\"actions\":[0],\"files\":[\"main.jet\"]}}],\"actions\":[{{\"id\":0,\"name\":\"compile\",\"inputs\":[\"main.jet\"],\"outputs\":[\"out/app\"],\"caps\":[],\"pools\":[\"cpu\"],\"toolchain\":\"host\",\"probes\":[\"compiler\"],\"reuse\":\"Reusable\",\"cache_status\":\"unknown\",\"key\":\"{key}\",\"compiler_owned\":false,\"provenance\":[\"argv=compiler main.jet out/app\",\"inputs=1\",\"outputs=1\",\"reuse=Reusable\"]}}],\"action_keys\":[{{\"action\":\"compile\",\"key\":\"{key}\"}}],\"cache_hits\":[],\"files\":{files},\"affected_files\":{files},\"toolchains\":[{{\"name\":\"host\",\"target\":\"host\"}}],\"probes\":[{{\"name\":\"compiler\",\"kind\":\"FindProgram {{ program: \\\"compiler\\\" }}\",\"reproducibility\":\"Ambient\"}}],\"generated\":[],\"schedule\":[{{\"round\":1,\"kind\":\"step\",\"name\":\"compile\",\"made_by\":\"`b.run(\\\"compile\\\")`\",\"outputs\":[\"out/app\"],\"waits\":[]}}]}}"
-    inspect_build_require(jet_driver_build_plan_json(plan) == payload, "canonical graph JSON exact fields and order")
+    build_require(build_reports.build_plan_json(plan) == payload, "canonical graph JSON exact fields and order")
     machine_expected: "{{\"schema\":\"jet.status/v1\",\"action\":\"inspect.build\",\"ok\":true,\"reports\":[],\"build\":{payload}}}\n"
-    inspect_build_require(machine == machine_expected, "checked graph JSON exact envelope")
-    inspect_build_require(jet_cli_build_report(query, Val("app"), false) == "app\n  kind=Executable\n  sources=1\n  deps=0\n  actions=1\n", "target explanation")
-    inspect_build_require(jet_cli_build_report(query, Val("compile"), false) == "compile\n  argv=compiler main.jet out/app\n  inputs=1\n  outputs=1\n  reuse=Reusable\n", "action explanation")
-    inspect_build_require(jet_cli_build_report(query, Val("out/app"), false) == "out/app\n  owner=Some(ActionId(0))\n  consumers=[]\n  targets=[TargetId(0)]\n", "file ownership explanation")
-    inspect_build_require(jet_cli_build_report(query, Val("missing"), false) == "missing\n  owner=None\n  consumers=[]\n  targets=[]\n", "unknown path is not an invented owner")
-    inspect_build_require(jet_cli_build_report(query, Val("app"), true) == "{{\"schema\":\"jet.status/v1\",\"action\":\"inspect.build\",\"ok\":true,\"reports\":[],\"label\":\"app\",\"provenance\":[\"kind=Executable\",\"sources=1\",\"deps=0\",\"actions=1\"]}}\n", "target explanation JSON")
-    inspect_build_require(jet_cli_build_report(query, Val("compile"), true) == "{{\"schema\":\"jet.status/v1\",\"action\":\"inspect.build\",\"ok\":true,\"reports\":[],\"label\":\"compile\",\"provenance\":[\"argv=compiler main.jet out/app\",\"inputs=1\",\"outputs=1\",\"reuse=Reusable\"]}}\n", "action explanation JSON")
-    inspect_build_require(jet_cli_build_report(query, Val("out/app"), true) == "{{\"schema\":\"jet.status/v1\",\"action\":\"inspect.build\",\"ok\":true,\"reports\":[],\"label\":\"out/app\",\"provenance\":[\"owner=Some(ActionId(0))\",\"consumers=[]\",\"targets=[TargetId(0)]\"]}}\n", "file explanation JSON")
-    inspect_build_require(jet_cli_build_report(query, Val("missing"), true) == "{{\"schema\":\"jet.status/v1\",\"action\":\"inspect.build\",\"ok\":true,\"reports\":[],\"label\":\"missing\",\"provenance\":[\"owner=None\",\"consumers=[]\",\"targets=[]\"]}}\n", "unknown file JSON")
-    unrequested: jet_driver_compile(inspect_build_request())!
-    inspect_build_require(unrequested.complete && unrequested.internal_problem == None, "checked fixture compiles")
-    inspect_build_require(unrequested.build_nodes == None, "unrequested compile does not allocate a node projection")
-    ^scope: JetDriverBuildQueryScope{}
-    static_response: jet_driver_query_build_nodes(inspect_build_request(), ^scope)!
+    build_require(machine == machine_expected, "checked graph JSON exact envelope")
+    build_require(inspect_build.build_report(query, Val("app"), false) == "app\n  kind=Executable\n  sources=1\n  deps=0\n  actions=1\n", "target explanation")
+    build_require(inspect_build.build_report(query, Val("compile"), false) == "compile\n  argv=compiler main.jet out/app\n  inputs=1\n  outputs=1\n  reuse=Reusable\n", "action explanation")
+    build_require(inspect_build.build_report(query, Val("out/app"), false) == "out/app\n  owner=Some(ActionId(0))\n  consumers=[]\n  targets=[TargetId(0)]\n", "file ownership explanation")
+    build_require(inspect_build.build_report(query, Val("missing"), false) == "missing\n  owner=None\n  consumers=[]\n  targets=[]\n", "unknown path is not an invented owner")
+    build_require(inspect_build.build_report(query, Val("app"), true) == "{{\"schema\":\"jet.status/v1\",\"action\":\"inspect.build\",\"ok\":true,\"reports\":[],\"label\":\"app\",\"provenance\":[\"kind=Executable\",\"sources=1\",\"deps=0\",\"actions=1\"]}}\n", "target explanation JSON")
+    build_require(inspect_build.build_report(query, Val("compile"), true) == "{{\"schema\":\"jet.status/v1\",\"action\":\"inspect.build\",\"ok\":true,\"reports\":[],\"label\":\"compile\",\"provenance\":[\"argv=compiler main.jet out/app\",\"inputs=1\",\"outputs=1\",\"reuse=Reusable\"]}}\n", "action explanation JSON")
+    build_require(inspect_build.build_report(query, Val("out/app"), true) == "{{\"schema\":\"jet.status/v1\",\"action\":\"inspect.build\",\"ok\":true,\"reports\":[],\"label\":\"out/app\",\"provenance\":[\"owner=Some(ActionId(0))\",\"consumers=[]\",\"targets=[TargetId(0)]\"]}}\n", "file explanation JSON")
+    build_require(inspect_build.build_report(query, Val("missing"), true) == "{{\"schema\":\"jet.status/v1\",\"action\":\"inspect.build\",\"ok\":true,\"reports\":[],\"label\":\"missing\",\"provenance\":[\"owner=None\",\"consumers=[]\",\"targets=[]\"]}}\n", "unknown file JSON")
+    unrequested: pipeline.compile2(build_request())!
+    build_require(unrequested.complete && unrequested.internal_problem == None, "checked fixture compiles")
+    build_require(unrequested.build_nodes == None, "unrequested compile does not allocate a node projection")
+    ^scope: build_queries.BuildQueryScope{}
+    static_response: build_queries.query_build_nodes(build_request(), ^scope)!
     static_request: static_response.request.move()
     static_query: static_response.query.move()
-    inspect_build_require(static_request.authorized_sources.entry_path == "/inspect-build/main.jet" && static_request.mode == JetDriverCompileMode.Doc && !static_request.capture_build_program && !static_request.capture_build_nodes, "no-build query returns its unchanged invocation request")
-    inspect_build_require(static_query.complete && static_query.plan == None && static_query.nodes.len() == 3, "no-build final checked bundle supplies nodes separately")
-    inspect_build_node(static_query.nodes[0], "check", "main.jet", "0984cbcd63f1947088648f5c4d7e9b27b7d0f39b025f227e250ca7d2ce4e7b9f", [String]{"main.jet"})
-    inspect_build_require(static_query.nodes[0].input_digests == [BuildGraphInputDigest]{{name: "main.jet", digest: "f5b8f89b424bcc30467c9377fa2593c409723a20730759d92391e55c4dab0edc"}}, "exact checked bytes")
-    inspect_build_node(static_query.nodes[1], "compile", "main", "fc25e6bcf7a37b9e22a1574a12a4554ce92960ca4f4558aa23c1c1ebea5b0629", [String]{"check:main.jet"})
-    inspect_build_node(static_query.nodes[2], "link", "main", "fa8fa4225fe9ff3c2e3d1c7c9047bfa17552676e618f5c4d91df4f325a86bc9e", [String]{"compile:main"})
-    ^moved: inspect_build_request()
+    build_require(static_request.authorized_sources.entry_path == "/inspect-build/main.jet" && static_request.mode == shared4.CompileMode.Doc && !static_request.capture_build_program && !static_request.capture_build_nodes, "no-build query returns its unchanged invocation request")
+    build_require(static_query.complete && static_query.plan == None && static_query.nodes.len() == 3, "no-build final checked bundle supplies nodes separately")
+    build_node(static_query.nodes[0], "check", "main.jet", "0984cbcd63f1947088648f5c4d7e9b27b7d0f39b025f227e250ca7d2ce4e7b9f", [String]{"main.jet"})
+    build_require(static_query.nodes[0].input_digests == [BuildGraphInputDigest]{{name: "main.jet", digest: "f5b8f89b424bcc30467c9377fa2593c409723a20730759d92391e55c4dab0edc"}}, "exact checked bytes")
+    build_node(static_query.nodes[1], "compile", "main", "fc25e6bcf7a37b9e22a1574a12a4554ce92960ca4f4558aa23c1c1ebea5b0629", [String]{"check:main.jet"})
+    build_node(static_query.nodes[2], "link", "main", "fa8fa4225fe9ff3c2e3d1c7c9047bfa17552676e618f5c4d91df4f325a86bc9e", [String]{"compile:main"})
+    ^moved: build_request()
     moved.authorized_sources.roots[0].canonical_path = "/relocated-build"
     moved.authorized_sources.roots[0].files[0].path = "/relocated-build/main.jet"
     moved.authorized_sources.entry_path = "/relocated-build/main.jet"
-    moved_response: jet_driver_query_build_nodes(moved, ^scope)!
+    moved_response: build_queries.query_build_nodes(moved, ^scope)!
     moved_query: moved_response.query.move()
-    inspect_build_require(moved_query.complete && moved_query.nodes == static_query.nodes, "checkout relocation preserves identity")
-    ^selected: inspect_build_request()
+    build_require(moved_query.complete && moved_query.nodes == static_query.nodes, "checkout relocation preserves identity")
+    ^selected: build_request()
     selected.capture_build_nodes = true
     selected.build_output_names = [String]{"z", "a", "z"}
-    selected_result: jet_driver_compile(selected)!
+    selected_result: pipeline.compile2(selected)!
     selected_nodes: selected_result.build_nodes ?? panic("selected outputs lost final nodes")
-    inspect_build_require(selected_result.complete && selected_nodes.len() == 5, "selected outputs sorted and deduplicated")
-    inspect_build_node(selected_nodes[1], "compile", "a", "b367c852ce09e0443d90eb0063d366107485516dcf1b527404820bb1c992dda4", [String]{"check:main.jet"})
-    inspect_build_node(selected_nodes[2], "compile", "z", "f5a6648d97434ad965f2d514441cd95f313a8552f646c78f3953f1c64632b3c2", [String]{"check:main.jet"})
-    inspect_build_node(selected_nodes[3], "link", "a", "1681d167e14a4756e39c418f57021e175412a19e5698dbbf7d75d42b1e0557b9", [String]{"compile:a"})
-    inspect_build_node(selected_nodes[4], "link", "z", "6ee262f6a76fc357f28a0c1626f449eee38b0cd71762db26600dd4d1812dd336", [String]{"compile:z"})
-    ^generated_request: inspect_build_request()
-    loaded: jet_driver_source_query(generated_request)!
-    inspect_build_require(loaded.complete && loaded.entry_module_index >= 0, "generated owner is loader selected")
-    generated_request.generated_modules = [JetDriverGeneratedModule]{{package_identity: loaded.modules[loaded.entry_module_index].package_identity.copy(), name: "generated", relative_path: "build/generated.jet", source: "generated_value: fn() -> Int {{ 7 }}"}}
-    generated_response: jet_driver_query_build_nodes(generated_request, ^scope)!
+    build_require(selected_result.complete && selected_nodes.len() == 5, "selected outputs sorted and deduplicated")
+    build_node(selected_nodes[1], "compile", "a", "b367c852ce09e0443d90eb0063d366107485516dcf1b527404820bb1c992dda4", [String]{"check:main.jet"})
+    build_node(selected_nodes[2], "compile", "z", "f5a6648d97434ad965f2d514441cd95f313a8552f646c78f3953f1c64632b3c2", [String]{"check:main.jet"})
+    build_node(selected_nodes[3], "link", "a", "1681d167e14a4756e39c418f57021e175412a19e5698dbbf7d75d42b1e0557b9", [String]{"compile:a"})
+    build_node(selected_nodes[4], "link", "z", "6ee262f6a76fc357f28a0c1626f449eee38b0cd71762db26600dd4d1812dd336", [String]{"compile:z"})
+    ^generated_request: build_request()
+    loaded: source_queries.source_query(generated_request)!
+    build_require(loaded.complete && loaded.entry_module_index >= 0, "generated owner is loader selected")
+    generated_request.generated_modules = [shared4.GeneratedModule]{{package_identity: loaded.modules[loaded.entry_module_index].package_identity.copy(), name: "generated", relative_path: "build/generated.jet", source: "generated_value: fn() -> Int {{ 7 }}"}}
+    generated_response: build_queries.query_build_nodes(generated_request, ^scope)!
     generated_owner: generated_response.request.move()
     generated_query: generated_response.query.move()
-    inspect_build_require(generated_owner.generated_modules.len() == 1, "preexisting generated source metadata is retained with its invocation owner")
-    inspect_build_require(generated_query.complete && generated_query.nodes.len() == 4, "final generated source is a checked module")
-    inspect_build_node(generated_query.nodes[0], "check", "build/generated.jet", "44c2d8f1800d86aa2eb502f4958d6957979516f43ff235564b842ad021e60129", [String]{"build/generated.jet"})
-    inspect_build_require(generated_query.nodes[0].input_digests == [BuildGraphInputDigest]{{name: "build/generated.jet", digest: "e649fe69ef43c105ef6226997fc29370d0e8d5c3573859aa308c57a16c3ba1a9"}}, "generated bytes are retained, not omitted Doc modules or virtual origins")
+    build_require(generated_owner.generated_modules.len() == 1, "preexisting generated source metadata is retained with its invocation owner")
+    build_require(generated_query.complete && generated_query.nodes.len() == 4, "final generated source is a checked module")
+    build_node(generated_query.nodes[0], "check", "build/generated.jet", "44c2d8f1800d86aa2eb502f4958d6957979516f43ff235564b842ad021e60129", [String]{"build/generated.jet"})
+    build_require(generated_query.nodes[0].input_digests == [BuildGraphInputDigest]{{name: "build/generated.jet", digest: "e649fe69ef43c105ef6226997fc29370d0e8d5c3573859aa308c57a16c3ba1a9"}}, "generated bytes are retained, not omitted Doc modules or virtual origins")
     // A module a `Compiler` value made carries the authority and consent the
     // build froze when `build` returned: both are inputs of its check node,
     // so a change to either is a new identity for it and every node after it.
-    ^made_request: inspect_build_request()
-    made_request.generated_modules = [JetDriverGeneratedModule]{{package_identity: loaded.modules[loaded.entry_module_index].package_identity.copy(), name: "generated", relative_path: "build/generated.jet", source: "generated_value: fn() -> Int {{ 7 }}", authority: "Meta.Rewrite", consent: "greet"}}
-    made_response: jet_driver_query_build_nodes(made_request, ^scope)!
+    ^made_request: build_request()
+    made_request.generated_modules = [shared4.GeneratedModule]{{package_identity: loaded.modules[loaded.entry_module_index].package_identity.copy(), name: "generated", relative_path: "build/generated.jet", source: "generated_value: fn() -> Int {{ 7 }}", authority: "Meta.Rewrite", consent: "greet"}}
+    made_response: build_queries.query_build_nodes(made_request, ^scope)!
     made_query: made_response.query.move()
-    inspect_build_require(made_query.complete && made_query.nodes.len() == 4, "a made module is a checked module")
-    inspect_build_require(made_query.nodes[0].inputs == [String]{"authority", "build/generated.jet", "consent"}, "the check node names the frozen authority and consent")
-    inspect_build_require(made_query.nodes[0].key != generated_query.nodes[0].key && made_query.nodes[1].key == generated_query.nodes[1].key && made_query.nodes[2].key != generated_query.nodes[2].key, "authority and consent are part of the module's and its output's identity, not its neighbor's")
-    ^other_request: inspect_build_request()
-    other_request.generated_modules = [JetDriverGeneratedModule]{{package_identity: loaded.modules[loaded.entry_module_index].package_identity.copy(), name: "generated", relative_path: "build/generated.jet", source: "generated_value: fn() -> Int {{ 7 }}", authority: "Meta.Rewrite", consent: "orm"}}
-    other_response: jet_driver_query_build_nodes(other_request, ^scope)!
+    build_require(made_query.complete && made_query.nodes.len() == 4, "a made module is a checked module")
+    build_require(made_query.nodes[0].inputs == [String]{"authority", "build/generated.jet", "consent"}, "the check node names the frozen authority and consent")
+    build_require(made_query.nodes[0].key != generated_query.nodes[0].key && made_query.nodes[1].key == generated_query.nodes[1].key && made_query.nodes[2].key != generated_query.nodes[2].key, "authority and consent are part of the module's and its output's identity, not its neighbor's")
+    ^other_request: build_request()
+    other_request.generated_modules = [shared4.GeneratedModule]{{package_identity: loaded.modules[loaded.entry_module_index].package_identity.copy(), name: "generated", relative_path: "build/generated.jet", source: "generated_value: fn() -> Int {{ 7 }}", authority: "Meta.Rewrite", consent: "orm"}}
+    other_response: build_queries.query_build_nodes(other_request, ^scope)!
     other_query: other_response.query.move()
-    inspect_build_require(other_query.complete && other_query.nodes[0].key != made_query.nodes[0].key, "another consent is another identity")
-    planned_text: jet_cli_build_nodes_host(inspect_build_request(), ^scope, "main.jet", "main", false, false, false)!
-    inspect_build_require(planned_text.exit_code == JET_DRIVER_EXIT_OK && planned_text.stdout == "Planned steps for main:\ncheck\t0984cbcd63f1947088648f5c4d7e9b27b7d0f39b025f227e250ca7d2ce4e7b9f\tmain.jet\tmain.jet\ncompile\tfc25e6bcf7a37b9e22a1574a12a4554ce92960ca4f4558aa23c1c1ebea5b0629\tmain\tcheck:main.jet\nlink\tfa8fa4225fe9ff3c2e3d1c7c9047bfa17552676e618f5c4d91df4f325a86bc9e\tmain\tcompile:main\n", "explain-build lists the planned steps with no time or reason")
-    planned_json: jet_cli_build_nodes_host(inspect_build_request(), ^scope, "main.jet", "main", true, false, false)!
-    inspect_build_require(planned_json.exit_code == JET_DRIVER_EXIT_OK && planned_json.stdout == "{{\"schema\":\"jet.explain-build/v1\",\"program\":\"main\",\"planned\":[{{\"kind\":\"check\",\"key\":\"0984cbcd63f1947088648f5c4d7e9b27b7d0f39b025f227e250ca7d2ce4e7b9f\",\"subject\":\"main.jet\",\"inputs\":[\"main.jet\"]}},{{\"kind\":\"compile\",\"key\":\"fc25e6bcf7a37b9e22a1574a12a4554ce92960ca4f4558aa23c1c1ebea5b0629\",\"subject\":\"main\",\"inputs\":[\"check:main.jet\"]}},{{\"kind\":\"link\",\"key\":\"fa8fa4225fe9ff3c2e3d1c7c9047bfa17552676e618f5c4d91df4f325a86bc9e\",\"subject\":\"main\",\"inputs\":[\"compile:main\"]}}]}}\n", "planned entries carry no duration_ms or why_ran")
-    ^broken: inspect_build_request()
+    build_require(other_query.complete && other_query.nodes[0].key != made_query.nodes[0].key, "another consent is another identity")
+    planned_text: shared5.build_nodes_host(build_request(), ^scope, "main.jet", "main", false, false, false)!
+    build_require(planned_text.exit_code == verbs.EXIT_OK2 && planned_text.stdout == "Planned steps for main:\ncheck\t0984cbcd63f1947088648f5c4d7e9b27b7d0f39b025f227e250ca7d2ce4e7b9f\tmain.jet\tmain.jet\ncompile\tfc25e6bcf7a37b9e22a1574a12a4554ce92960ca4f4558aa23c1c1ebea5b0629\tmain\tcheck:main.jet\nlink\tfa8fa4225fe9ff3c2e3d1c7c9047bfa17552676e618f5c4d91df4f325a86bc9e\tmain\tcompile:main\n", "explain-build lists the planned steps with no time or reason")
+    planned_json: shared5.build_nodes_host(build_request(), ^scope, "main.jet", "main", true, false, false)!
+    build_require(planned_json.exit_code == verbs.EXIT_OK2 && planned_json.stdout == "{{\"schema\":\"jet.explain-build/v1\",\"program\":\"main\",\"planned\":[{{\"kind\":\"check\",\"key\":\"0984cbcd63f1947088648f5c4d7e9b27b7d0f39b025f227e250ca7d2ce4e7b9f\",\"subject\":\"main.jet\",\"inputs\":[\"main.jet\"]}},{{\"kind\":\"compile\",\"key\":\"fc25e6bcf7a37b9e22a1574a12a4554ce92960ca4f4558aa23c1c1ebea5b0629\",\"subject\":\"main\",\"inputs\":[\"check:main.jet\"]}},{{\"kind\":\"link\",\"key\":\"fa8fa4225fe9ff3c2e3d1c7c9047bfa17552676e618f5c4d91df4f325a86bc9e\",\"subject\":\"main\",\"inputs\":[\"compile:main\"]}}]}}\n", "planned entries carry no duration_ms or why_ran")
+    ^broken: build_request()
     broken.authorized_sources.roots[0].files[0].source = "run: fn() -> Int {{ true }}"
-    failed_response: jet_driver_query_build_plan(broken, ^scope)!
+    failed_response: build_queries.query_build_plan(broken, ^scope)!
     broken = failed_response.request.move()
     failed_query: failed_response.query.move()
-    inspect_build_require(!failed_query.complete && failed_query.diagnostics.len() > 0, "no-build packages still undergo semantic checking")
-    inspect_build_require(failed_query.nodes.len() == 0, "failed check publishes no static identities")
-    human_failure: jet_cli_build_query_failure(broken, failed_query, "main.jet", false, false, false)
-    inspect_build_require(human_failure.exit_code == JET_DRIVER_EXIT_USER_ERROR && human_failure.stdout == "" && human_failure.stderr.contains("problem") && human_failure.stderr.contains("found"), "build failures preserve canonical problem-count report")
-    json_failure: jet_cli_build_query_failure(broken, failed_query, "main.jet", true, false, false)
-    inspect_build_require(json_failure.exit_code == JET_DRIVER_EXIT_USER_ERROR && json_failure.stderr == "" && json_failure.stdout.contains("\"action\":\"diagnostics\""), "build failures preserve canonical diagnostics status envelope")
-    ^advisory: diagnostic_from_registry("L0507", None, "prefer an ordered arm table", "one ordered arm table is the normal form", "use ordered arms")
-    advisory.severity = DIAGNOSTIC_LINT
+    build_require(!failed_query.complete && failed_query.diagnostics.len() > 0, "no-build packages still undergo semantic checking")
+    build_require(failed_query.nodes.len() == 0, "failed check publishes no static identities")
+    human_failure: inspect_build.build_query_failure(broken, failed_query, "main.jet", false, false, false)
+    build_require(human_failure.exit_code == verbs.EXIT_USER_ERROR2 && human_failure.stdout == "" && human_failure.stderr.contains("problem") && human_failure.stderr.contains("found"), "build failures preserve canonical problem-count report")
+    json_failure: inspect_build.build_query_failure(broken, failed_query, "main.jet", true, false, false)
+    build_require(json_failure.exit_code == verbs.EXIT_USER_ERROR2 && json_failure.stderr == "" && json_failure.stdout.contains("\"action\":\"diagnostics\""), "build failures preserve canonical diagnostics status envelope")
+    ^advisory: diagnostics.diagnostic_from_registry("L0507", None, "prefer an ordered arm table", "one ordered arm table is the normal form", "use ordered arms")
+    advisory.severity = foundation.LINT
     ^with_advisory: failed_query
     with_advisory.diagnostics.push(advisory)
-    quiet_failure: jet_cli_build_query_failure(broken, with_advisory, "main.jet", true, false, false)
-    verbose_failure: jet_cli_build_query_failure(broken, with_advisory, "main.jet", true, false, true)
-    inspect_build_require(!quiet_failure.stdout.contains("L0507") && verbose_failure.stdout.contains("L0507"), "build failure advisories require verbose presentation")
-    internal_query: JetDriverBuildQueryResult{plan: None, graph: None, generated: [], diagnostics: [], complete: false, internal_problem: Val("build query lost its plan")}
-    internal_failure: jet_cli_build_query_failure(inspect_build_request(), internal_query, "main.jet", true, false, false)
-    inspect_build_require(internal_failure.exit_code == JET_CLI_EXIT_ICE && internal_failure.stdout == "" && internal_failure.stderr.contains("Internal compiler error: build query lost its plan"), "internal query failures retain ICE exit and stream")
+    quiet_failure: inspect_build.build_query_failure(broken, with_advisory, "main.jet", true, false, false)
+    verbose_failure: inspect_build.build_query_failure(broken, with_advisory, "main.jet", true, false, true)
+    build_require(!quiet_failure.stdout.contains("L0507") && verbose_failure.stdout.contains("L0507"), "build failure advisories require verbose presentation")
+    internal_query: build_queries.BuildQueryResult{plan: None, graph: None, generated: [], diagnostics: [], complete: false, internal_problem: Val("build query lost its plan")}
+    internal_failure: inspect_build.build_query_failure(build_request(), internal_query, "main.jet", true, false, false)
+    build_require(internal_failure.exit_code == shared5.EXIT_ICE2 && internal_failure.stdout == "" && internal_failure.stderr.contains("Internal compiler error: build query lost its plan"), "internal query failures retain ICE exit and stream")
 }
 
 // A build query whose staging check failed, stopped before its plan with the
 // build's reports `ran`, a refused call (`refused`) and the internal
 // `problem`: an internal compiler error, never the staged report on the name
 // the build would have generated.
-inspect_build_stopped_is_internal: fn(ran: ^^[Diagnostic], refused: Bool, problem: String) {
-    errors: [Diagnostic]{diagnostic_from_registry("E0107", None, "Nothing named `Shape` exists here", "A name must be declared before it's used", "Declare it first")}
+stopped_is_internal: fn(ran: ^^[foundation.Diagnostic], refused: Bool, problem: String) {
+    errors: [foundation.Diagnostic]{diagnostics.diagnostic_from_registry("E0107", None, "Nothing named `Shape` exists here", "A name must be declared before it's used", "Declare it first")}
     reports: ran
     ^held: String?{None}
     // copy: the query owns its problem; the checks below read this one.
     held = Val(problem.copy())
-    request: inspect_build_request()
-    response: jet_driver_build_query_stopped(request, errors, reports, true, refused, held)
+    request: build_request()
+    response: build_queries.build_query_stopped(request, errors, reports, true, refused, held)
     query: response.query.move()
-    inspect_build_require(!query.complete && (query.internal_problem ?? "") == problem, "a staged build query keeps its internal problem: {problem}")
-    failure: jet_cli_build_query_failure(response.request.move(), query, "main.jet", false, false, false)
-    inspect_build_require(failure.exit_code == JET_CLI_EXIT_ICE && failure.stdout == "" && failure.stderr.contains("Internal compiler error: {problem}") && !failure.stderr.contains("Shape"), "a staged build that failed internally is an internal compiler error: {problem}")
+    build_require(!query.complete && (query.internal_problem ?? "") == problem, "a staged build query keeps its internal problem: {problem}")
+    failure: inspect_build.build_query_failure(response.request.move(), query, "main.jet", false, false, false)
+    build_require(failure.exit_code == shared5.EXIT_ICE2 && failure.stdout == "" && failure.stderr.contains("Internal compiler error: {problem}") && !failure.stderr.contains("Shape"), "a staged build that failed internally is an internal compiler error: {problem}")
 }
 
 #Test("inspect_build staged internal problem") {
     // The trapped compile failed internally.
-    inspect_build_stopped_is_internal([Diagnostic]{}, false, "the trapped compile lost its build entry")
+    stopped_is_internal([foundation.Diagnostic]{}, false, "the trapped compile lost its build entry")
     // The invocation could not run.
-    inspect_build_stopped_is_internal([Diagnostic]{}, false, "the IR builder refused the invocation's code: a value of String where Type is expected")
+    stopped_is_internal([foundation.Diagnostic]{}, false, "the IR builder refused the invocation's code: a value of String where Type is expected")
     // The native run failed internally after the build refused a call.
-    refusal: diagnostic_from_registry("E0357", None, "`meta.add_struct` was given the field name \"two words\", which is not an identifier", "generated source could not materialize", "Give a snake_case field name")
-    inspect_build_stopped_is_internal([Diagnostic]{refusal}, true, "the native run of the build entry failed internally: compiler value handle 3 is not live")
+    refusal: diagnostics.diagnostic_from_registry("E0357", None, "`meta.add_struct` was given the field name \"two words\", which is not an identifier", "generated source could not materialize", "Give a snake_case field name")
+    stopped_is_internal([foundation.Diagnostic]{refusal}, true, "the native run of the build entry failed internally: compiler value handle 3 is not live")
     // Without an internal problem, a run that stopped at a trap restates the
     // staged report.
-    staged: [Diagnostic]{diagnostic_from_registry("E0107", None, "Nothing named `Shape` exists here", "A name must be declared before it's used", "Declare it first")}
-    none: [Diagnostic]{}
+    staged: [foundation.Diagnostic]{diagnostics.diagnostic_from_registry("E0107", None, "Nothing named `Shape` exists here", "A name must be declared before it's used", "Declare it first")}
+    none: [foundation.Diagnostic]{}
     held: String?{None}
-    request: inspect_build_request()
-    trapped: jet_driver_build_query_stopped(request, staged, none, true, false, held)
+    request: build_request()
+    trapped: build_queries.build_query_stopped(request, staged, none, true, false, held)
     trapped_query: trapped.query.move()
-    trapped_failure: jet_cli_build_query_failure(trapped.request.move(), trapped_query, "main.jet", false, false, false)
-    inspect_build_require(trapped_failure.exit_code == JET_DRIVER_EXIT_USER_ERROR && trapped_failure.stderr.contains("Shape"), "a staged run that stopped at a trap reports the staged check")
+    trapped_failure: inspect_build.build_query_failure(trapped.request.move(), trapped_query, "main.jet", false, false, false)
+    build_require(trapped_failure.exit_code == verbs.EXIT_USER_ERROR2 && trapped_failure.stderr.contains("Shape"), "a staged run that stopped at a trap reports the staged check")
 }
 
 // The codes of a staged build query that stopped before its plan with the
 // build's reports `ran` and no internal problem.
-inspect_build_stopped_codes: fn(ran: ^^[Diagnostic]) -> [String] {
-    staged: [Diagnostic]{diagnostic_from_registry("E0107", None, "Nothing named `answer` exists here", "A name must be declared before it's used", "Declare it first")}
+stopped_codes: fn(ran: ^^[foundation.Diagnostic]) -> [String] {
+    staged: [foundation.Diagnostic]{diagnostics.diagnostic_from_registry("E0107", None, "Nothing named `answer` exists here", "A name must be declared before it's used", "Declare it first")}
     reports: ran
     held: String?{None}
-    request: inspect_build_request()
-    response: jet_driver_build_query_stopped(request, staged, reports, true, false, held)
+    request: build_request()
+    response: build_queries.build_query_stopped(request, staged, reports, true, false, held)
     query: response.query.move()
-    inspect_build_require(!query.complete && query.internal_problem == None, "a stopped build is a failed query, not an internal problem")
+    build_require(!query.complete && query.internal_problem == None, "a stopped build is a failed query, not an internal problem")
     [loop reported in query.diagnostics.move() { reported.code.copy() }]
 }
 
@@ -261,21 +229,21 @@ inspect_build_stopped_codes: fn(ran: ^^[Diagnostic]) -> [String] {
 // first, then the staged report. A stop of the build's own code (a keep-going
 // trap) restates the staged report, which stands alone.
 #Test("inspect_build a build cut short reports its stop before the staged report") {
-    fuel: diagnostic_from_registry("E0952", None, "Compile-time code ran past its step limit of 10000000 steps", "Compile-time code runs under a step limit", "Split the work so it fits")
-    assert_eq(inspect_build_stopped_codes([Diagnostic]{fuel}), [String]{"E0952", "E0107"})
-    ^canceled: diagnostic_from_registry("E3007", None, "compile-time code was ended by SIGINT from outside jet", "another process sent it SIGINT", "build again without stopping it")
+    fuel: diagnostics.diagnostic_from_registry("E0952", None, "Compile-time code ran past its step limit of 10000000 steps", "Compile-time code runs under a step limit", "Split the work so it fits")
+    assert_eq(stopped_codes([foundation.Diagnostic]{fuel}), [String]{"E0952", "E0107"})
+    ^canceled: diagnostics.diagnostic_from_registry("E3007", None, "compile-time code was ended by SIGINT from outside jet", "another process sent it SIGINT", "build again without stopping it")
     canceled.outside_signal = Val(2)
-    assert_eq(inspect_build_stopped_codes([Diagnostic]{canceled}), [String]{"E3007", "E0107"})
-    ^out_of_memory: diagnostic_from_registry("E3007", None, "compile-time code was ended by SIGKILL from outside jet", "the system sent it SIGKILL as memory ran out", "free memory or make the compile-time work smaller")
+    assert_eq(stopped_codes([foundation.Diagnostic]{canceled}), [String]{"E3007", "E0107"})
+    ^out_of_memory: diagnostics.diagnostic_from_registry("E3007", None, "compile-time code was ended by SIGKILL from outside jet", "the system sent it SIGKILL as memory ran out", "free memory or make the compile-time work smaller")
     out_of_memory.outside_signal = Val(9)
-    assert_eq(inspect_build_stopped_codes([Diagnostic]{out_of_memory}), [String]{"E3007", "E0107"})
-    trap: diagnostic_from_registry("E3010", None, "keep-going trap: this function calls `answer`, which did not check", "the function did not check", "fix the staged report")
-    assert_eq(inspect_build_stopped_codes([Diagnostic]{trap}), [String]{"E0107"})
+    assert_eq(stopped_codes([foundation.Diagnostic]{out_of_memory}), [String]{"E3007", "E0107"})
+    trap: diagnostics.diagnostic_from_registry("E3010", None, "keep-going trap: this function calls `answer`, which did not check", "the function did not check", "fix the staged report")
+    assert_eq(stopped_codes([foundation.Diagnostic]{trap}), [String]{"E0107"})
 }
 
 // The compiler under test, never this test binary, owns the runtime pack:
 // planning `build: fn` runs compile-time code over its jet_runtime.image.
-inspect_build_runtime_dir: fn() -> String {
+build_runtime_dir: fn() -> String {
     jet: build_sys.get("JET") ?? (build_process.which("jet") ?? panic("set JET to the compiler under test"))
     ^parts: jet.split("/").to_list()
     ^_: parts.pop()
@@ -284,34 +252,34 @@ inspect_build_runtime_dir: fn() -> String {
 
 // A request whose `build: fn` runs natively against the Core the compiler
 // under test loads, which declares Build and its handles.
-inspect_build_native_request: fn() -> JetDriverCompileRequest {
-    ^request: jet_cli_driver_request(inspect_build_request().authorized_sources, inspect_build_core(), Val(1), JetDriverCompileMode.Doc)
-    request.eval_config.native = Val(jet_cli_native_session_at(inspect_build_runtime_dir()) ?? panic("the compiler under test has no runtime pack"))
+native_request: fn() -> shared4.CompileRequest {
+    ^request: shared5.driver_request(build_request().authorized_sources, build_core(), Val(1), shared4.CompileMode.Doc)
+    request.eval_config.native = Val(request_mod.native_session_at(build_runtime_dir()) ?? panic("the compiler under test has no runtime pack"))
     request
 }
 
 #Test("inspect_build planned fn build") {
-    ^scope: JetDriverBuildQueryScope{}
-    ^planned: inspect_build_native_request()
+    ^scope: build_queries.BuildQueryScope{}
+    ^planned: native_request()
     planned.authorized_sources.roots[0].files[0].source = "build: fn(b: Build) {{}}\nrun: fn() {{}}"
-    planned_response: jet_driver_query_build_nodes(planned, ^scope)!
+    planned_response: build_queries.query_build_nodes(planned, ^scope)!
     planned_request: planned_response.request.move()
     planned_query: planned_response.query.move()
-    inspect_build_require(planned_request.authorized_sources.entry_path == "/inspect-build/main.jet" && planned_request.selected_entry == None && planned_request.mode == JetDriverCompileMode.Doc && !planned_request.capture_build_program && !planned_request.capture_build_nodes, "build staging restores entry and selection before returning the invocation")
-    inspect_build_require(planned_request.generated_modules.len() == 0 && planned_request.build_output_names.len() == 0, "final checked bundle leaves no temporary generated sources or output overrides in the request")
-    inspect_build_require(planned_query.complete && planned_query.generated.len() == 0 && planned_query.nodes.len() == 3, "zero-generated plan keeps the staging check's nodes")
+    build_require(planned_request.authorized_sources.entry_path == "/inspect-build/main.jet" && planned_request.selected_entry == None && planned_request.mode == shared4.CompileMode.Doc && !planned_request.capture_build_program && !planned_request.capture_build_nodes, "build staging restores entry and selection before returning the invocation")
+    build_require(planned_request.generated_modules.len() == 0 && planned_request.build_output_names.len() == 0, "final checked bundle leaves no temporary generated sources or output overrides in the request")
+    build_require(planned_query.complete && planned_query.generated.len() == 0 && planned_query.nodes.len() == 3, "zero-generated plan keeps the staging check's nodes")
     // A build that generates nothing keeps the staging check's nodes; they
     // are the ones the final ordinary checked bundle would name.
-    ^final_check: jet_cli_driver_request(inspect_build_request().authorized_sources, inspect_build_core(), Val(1), JetDriverCompileMode.Doc)
+    ^final_check: shared5.driver_request(build_request().authorized_sources, build_core(), Val(1), shared4.CompileMode.Doc)
     final_check.authorized_sources.roots[0].files[0].source = "build: fn(b: Build) {{}}\nrun: fn() {{}}"
     final_check.capture_build_nodes = true
     final_check.doc_core_on_demand = true
-    final_result: jet_driver_compile(final_check)!
+    final_result: pipeline.compile2(final_check)!
     final_nodes: final_result.build_nodes ?? panic("the final ordinary bundle lost its nodes")
-    inspect_build_require(final_nodes == planned_query.nodes, "the staging check's nodes are the final ordinary bundle's")
+    build_require(final_nodes == planned_query.nodes, "the staging check's nodes are the final ordinary bundle's")
     planned_graph: planned_query.graph ?? panic("checked plan lost graph")
     planned_plan: planned_query.plan ?? panic("checked plan lost plan")
-    inspect_build_require(planned_graph.nodes == planned_query.nodes && build_plan_graph(planned_plan).nodes == planned_query.nodes, "same finished Core plan owns the compiler nodes")
+    build_require(planned_graph.nodes == planned_query.nodes && graph_mod.build_plan_graph(planned_plan).nodes == planned_query.nodes, "same finished Core plan owns the compiler nodes")
 }
 
 // A build that fails makes none of the modules it promised. The staged
@@ -319,15 +287,15 @@ inspect_build_native_request: fn() -> JetDriverCompileRequest {
 // that promised the module and the function that uses the name; a name no
 // promised module declares stays an ordinary unknown name.
 #Test("inspect_build a promised module the build never made names its producer and consumer") {
-    ^scope: JetDriverBuildQueryScope{}
-    ^promising: inspect_build_native_request()
+    ^scope: build_queries.BuildQueryScope{}
+    ^promising: native_request()
     promising.authorized_sources.roots[0].files[0].source = "build: fn(b: Build) {{\n    b.generate(\"facts\") {{\n        answer: fn() -> Int {{ 42 }}\n    }}\n    b.generate(\"facts\") {{\n        other: fn() -> Int {{ 1 }}\n    }}\n}}\n\nrun: fn() {{\n    print(answer())\n    print(nowhere())\n}}\n"
-    response: jet_driver_query_build_plan(promising, ^scope)!
+    response: build_queries.query_build_plan(promising, ^scope)!
     owner: response.request.move()
     query: response.query.move()
     rows: [loop reported in query.diagnostics { "{reported.code}|{reported.what}|{reported.detail ?? "-"}" }]
-    failure: jet_cli_build_query_failure(owner, query, "main.jet", false, false, false)
-    inspect_build_require(failure.exit_code == JET_DRIVER_EXIT_USER_ERROR && failure.stderr.contains(" Note: `run` uses `answer`, which `b.generate(\"facts\")` at main.jet:2 promised") && failure.stderr.contains("3 problems found"), "the rendered report carries the promise note")
+    failure: inspect_build.build_query_failure(owner, query, "main.jet", false, false, false)
+    build_require(failure.exit_code == verbs.EXIT_USER_ERROR2 && failure.stderr.contains(" Note: `run` uses `answer`, which `b.generate(\"facts\")` at main.jet:2 promised") && failure.stderr.contains("3 problems found"), "the rendered report carries the promise note")
     assert_eq(
         rows,
         [String]{
@@ -344,11 +312,11 @@ inspect_build_native_request: fn() -> JetDriverCompileRequest {
 // promised modules: its report on that name still names the producer and
 // the consumer, after the build's own report.
 #Test("inspect_build a promised name used outside the build's members names its producer and consumer") {
-    ^scope: JetDriverBuildQueryScope{}
-    ^promising: inspect_build_native_request()
+    ^scope: build_queries.BuildQueryScope{}
+    ^promising: native_request()
     promising.authorized_sources.roots[0].files[0].source = "run: fn() {{\n    print(answer())\n    print(nowhere())\n}}\n"
     promising.authorized_sources.roots[0].files.push({path: "/inspect-build/package.jet", relative_path: "package.jet", identity: "build-package", source: "name: \"promise\"\nversion: \"0.1.0\"\nbuild: fn(b: Build) {{\n    b.generate(\"facts\") {{\n        answer: fn() -> Int {{ 42 }}\n    }}\n    b.generate(\"facts\") {{\n        other: fn() -> Int {{ 1 }}\n    }}\n}}\n"})
-    response: jet_driver_query_build_plan(promising, ^scope)!
+    response: build_queries.query_build_plan(promising, ^scope)!
     query: response.query.move()
     rows: [loop reported in query.diagnostics { "{reported.code}|{reported.what}|{reported.detail ?? "-"}" }]
     assert_eq(
@@ -372,23 +340,23 @@ inspect_build_native_request: fn() -> JetDriverCompileRequest {
     folder: "{root}/.jet/generated/main"
     inspect_files.create_dir_all("{folder}/third.jet.writing") !! panic("blocked staging folder")
     inspect_files.write("{folder}/first.jet", "first_value: fn() -> Int {{ 1 }}\n") !! panic("an earlier build's module")
-    modules: [BuildSessionGeneratedModule]{
+    modules: [shared3.BuildSessionGeneratedModule]{
         {name: "first", path: ".jet/generated/main/first.jet", source: "first_value: fn() -> Int {{ 2 }}\n", source_digest: "", plugin: None, start: 0, end: 0},
         {name: "second", path: ".jet/generated/main/second.jet", source: "second_value: fn() -> Int {{ 3 }}\n", source_digest: "", plugin: None, start: 0, end: 0},
         {name: "third", path: ".jet/generated/main/third.jet", source: "third_value: fn() -> Int {{ 4 }}\n", source_digest: "", plugin: None, start: 0, end: 0},
     }
-    graph: BuildPlanExecution{toolchains: [], signing: [], probes: [], plugins: [], actions: [], targets: [], files: [], default: -1}
-    refused: jet_cli_generated_write("{root}/build.jet", root, modules, graph, true, false) ?? panic("a module that can't be written was not refused")
-    inspect_build_require(refused.exit_code == JET_DRIVER_EXIT_USER_ERROR && refused.stderr.contains("Jet.BuildPlanFailed") && refused.stderr.contains("`b.generate(\"third\")` couldn't be written to `.jet/generated/main/third.jet`: "), "the refusal names the module and its path")
-    inspect_build_require(refused.stderr.contains("during write `.jet/generated/main/third.jet.writing`"), "the refusal names the staged path from the package folder")
-    inspect_build_require((inspect_files.read("{folder}/first.jet") !! "") == "first_value: fn() -> Int {{ 1 }}\n", "a module an earlier build left is put back as it was")
-    inspect_build_require(!inspect_files.exists("{folder}/second.jet"), "a module the write added is removed")
-    inspect_build_require(!inspect_files.exists("{folder}/first.jet.writing") && !inspect_files.exists("{folder}/second.jet.writing"), "no staged file is left")
+    graph: graph_mod.BuildPlanExecution{toolchains: [], signing: [], probes: [], plugins: [], actions: [], targets: [], files: [], default: -1}
+    refused: inspect_build.generated_write("{root}/build.jet", root, modules, graph, true, false) ?? panic("a module that can't be written was not refused")
+    build_require(refused.exit_code == verbs.EXIT_USER_ERROR2 && refused.stderr.contains("Jet.BuildPlanFailed") && refused.stderr.contains("`b.generate(\"third\")` couldn't be written to `.jet/generated/main/third.jet`: "), "the refusal names the module and its path")
+    build_require(refused.stderr.contains("during write `.jet/generated/main/third.jet.writing`"), "the refusal names the staged path from the package folder")
+    build_require((inspect_files.read("{folder}/first.jet") !! "") == "first_value: fn() -> Int {{ 1 }}\n", "a module an earlier build left is put back as it was")
+    build_require(!inspect_files.exists("{folder}/second.jet"), "a module the write added is removed")
+    build_require(!inspect_files.exists("{folder}/first.jet.writing") && !inspect_files.exists("{folder}/second.jet.writing"), "no staged file is left")
     inspect_files.remove_all("{folder}/third.jet.writing") !! panic("clear the staging folder")
-    inspect_build_require(jet_cli_generated_write("{root}/build.jet", root, modules, graph, true, false) == None, "a clear write succeeds")
+    build_require(inspect_build.generated_write("{root}/build.jet", root, modules, graph, true, false) == None, "a clear write succeeds")
     loop made in modules {
-        inspect_build_require((inspect_files.read("{root}/{made.path}") !! "") == made.source, "every module is written whole")
-        inspect_build_require(!inspect_files.exists("{root}/{made.path}.writing"), "and no staged file stays")
+        build_require((inspect_files.read("{root}/{made.path}") !! "") == made.source, "every module is written whole")
+        build_require(!inspect_files.exists("{root}/{made.path}.writing"), "and no staged file stays")
     }
     inspect_files.remove_all(root).drop("test scratch")
 }
@@ -397,15 +365,15 @@ inspect_build_native_request: fn() -> JetDriverCompileRequest {
 // with Core's handler run on it: the marked function's body, and no other,
 // is rewritten into a zone named after it, with no `authority` row asking.
 #Test("inspect_build profiled marker without build fn") {
-    ^scope: JetDriverBuildQueryScope{}
-    core: if jet_cli_core_sources("/inspect-build/main.jet") == {
+    ^scope: build_queries.BuildQueryScope{}
+    core: if shared5.core_sources2("/inspect-build/main.jet") == {
         .Loaded(sources) -> sources
         .Missing(what, _) -> panic("the compiler under test has no Core: {what}")
     }
-    ^marked: jet_cli_driver_request(inspect_build_request().authorized_sources, core, Val(1), JetDriverCompileMode.Doc)
-    marked.eval_config.native = Val(jet_cli_native_session_at(inspect_build_runtime_dir()) ?? panic("the compiler under test has no runtime pack"))
+    ^marked: shared5.driver_request(build_request().authorized_sources, core, Val(1), shared4.CompileMode.Doc)
+    marked.eval_config.native = Val(request_mod.native_session_at(build_runtime_dir()) ?? panic("the compiler under test has no runtime pack"))
     marked.authorized_sources.roots[0].files[0].source = "use perf: core.perf\n\n#Perf.Profiled step: fn(n: Int) -> Int {{\n    n + 1\n}}\n\nrun: fn() {{\n    print(step(1))\n}}\n"
-    response: jet_driver_query_build_plan(marked, ^scope)!
+    response: build_queries.query_build_plan(marked, ^scope)!
     query: response.query.move()
     assert(query.complete && query.internal_problem == None && query.diagnostics.len() == 0, "a marked program with no build fn plans")
     assert(query.generated.len() == 1 && query.generated[0].relative_path == ".jet/generated/main/rewrite_body/step.jet", "the one marked function is rewritten")
@@ -420,16 +388,16 @@ inspect_build_native_request: fn() -> JetDriverCompileRequest {
 #Test("inspect_build a check reports what the build's call watches raised") {
     watched: "Loud: struct {{\n    impl Diagnostic {{\n        code: \"app.Loud\",\n        tier: .Tidy,\n\n        what: fn(self) -> String {{ \"loud call\" }}\n\n        why: fn(self) -> String {{ \"quiet\" }}\n\n        fix: fn(self) -> String {{ \"hush\" }}\n    }}\n}}\n\nbuild: fn(b: Build) {{\n    app: b.add_executable(\"app\", [\"main.jet\"], [])\n    meta: b.compiler(app)\n    meta.events(watch: .Calls{{to: print}}, fn(event) {{\n        if event == .Checked(.Call(c)) {{ HANDLER }}\n    }})\n    b.default(app)\n}}\n\nrun: fn() {{ print(1) }}\n"
     shapes: [String]{"meta.report(Loud{{}}, at: c)", "panic(\"the watch refused\")"}
-    modes: [JetDriverCompileMode]{JetDriverCompileMode.Check, JetDriverCompileMode.Program}
+    modes: [shared4.CompileMode]{shared4.CompileMode.Check, shared4.CompileMode.Program}
     ^rows: [String]{}
     loop handler in shapes {
         loop mode in modes {
-            ^request: jet_cli_driver_request(inspect_build_request().authorized_sources, inspect_build_core(), Val(1), mode)
-            request.eval_config.native = Val(jet_cli_native_session_at(inspect_build_runtime_dir()) ?? panic("the compiler under test has no runtime pack"))
+            ^request: shared5.driver_request(build_request().authorized_sources, build_core(), Val(1), mode)
+            request.eval_config.native = Val(request_mod.native_session_at(build_runtime_dir()) ?? panic("the compiler under test has no runtime pack"))
             request.authorized_sources.roots[0].files[0].source = watched.replace("HANDLER", handler)
-            generated: jet_cli_generated_request(request)!
+            generated: shared5.generated_request(request)!
             loop reported in generated.reports {
-                rows.push("{mode == JetDriverCompileMode.Check}|{reported.code}|{reported.what}|{reported.why}")
+                rows.push("{mode == shared4.CompileMode.Check}|{reported.code}|{reported.what}|{reported.why}")
             }
         }
     }
@@ -446,8 +414,8 @@ inspect_build_native_request: fn() -> JetDriverCompileRequest {
 
 // The Core sources the compiler under test loads, listed afresh for each
 // request that owns them (each body is read when a compile first needs it).
-inspect_build_core: fn() -> [JetDriverCoreSource] {
-    if jet_cli_core_sources("/inspect-build/main.jet") == {
+build_core: fn() -> [shared4.CoreSource] {
+    if shared5.core_sources2("/inspect-build/main.jet") == {
         .Loaded(sources) -> sources
         .Missing(what, _) -> panic("the compiler under test has no Core: {what}")
     }

@@ -1,6 +1,13 @@
 use {
-    jet_foundation.[ASTTables, CompilerThreads, Item, ModuleID, NameTable, Program, Span, UnitFamilyDef, UnitFamilyMember, ast_copy_unit_family_def, compiler_threads_admit, compiler_threads_joined, compiler_threads_heaviest_first, name_column, name_column_get, name_column_set, name_column_table, name_intern, name_table, name_table_compilation, ast_name_text]
-    jet_parser.[parse_generated_source]
+    foundation: jet_foundation.common
+    entry: jet_parser.entry
+}
+use {
+    names_mod: jet_foundation.names
+    prelude_rows
+    prelude_units
+    threads_mod: jet_foundation.threads
+    views: jet_foundation.views
 }
 
 // `inject_units_prelude`: the only catalog is the ordinary Prelude source
@@ -11,30 +18,30 @@ use {
 // the two readers below return, written by Compiler/Toolchain/PreludeRows, so
 // neither a compile nor the compiler's build parses or scans the catalog text;
 // a text that does not parse is that tool's error.
-sema_units_catalog_parse: fn() -> Program SemaPreludeTextError! {
-    parsed: parse_generated_source(SEMA_PRELUDE_UNITS_SOURCE.bytes())
+units_catalog_parse: fn() -> foundation.Program shared3.PreludeTextError! {
+    parsed: entry.parse_generated_source(prelude_units.SOURCE.bytes())
     if parsed.diagnostics.len() > 0 {
-        return Err(sema_prelude_text_error("Prelude/Units.jet", SEMA_PRELUDE_UNITS_SOURCE, parsed.diagnostics))
+        return Err(shared3.prelude_text_error("Prelude/Units.jet", prelude_units.SOURCE, parsed.diagnostics))
     }
     Ok(parsed.program.copy())
 }
 
-sema_units_catalog_read: fn() -> [UnitFamilyDef] SemaPreludeTextError! {
-    parsed: parse_generated_source(SEMA_PRELUDE_UNITS_SOURCE.bytes())
+units_catalog_read: fn() -> [foundation.UnitFamilyDef] shared3.PreludeTextError! {
+    parsed: entry.parse_generated_source(prelude_units.SOURCE.bytes())
     if parsed.diagnostics.len() > 0 {
-        return Err(sema_prelude_text_error("Prelude/Units.jet", SEMA_PRELUDE_UNITS_SOURCE, parsed.diagnostics))
+        return Err(shared3.prelude_text_error("Prelude/Units.jet", prelude_units.SOURCE, parsed.diagnostics))
     }
-    ^families: [UnitFamilyDef]{}
+    ^families: [foundation.UnitFamilyDef]{}
     loop item in parsed.program.items {
         if item == .UnitFamily(family) { families.push(family) }
     }
-    sema_units_resolve_standard(parsed.names, parsed.program.tables, ^families)
+    shared3.units_resolve_standard(parsed.names, parsed.program.tables, ^families)
     Ok(families)
 }
 
 // The AST tables the catalog families' derived dimension expressions index.
-sema_units_catalog_tables: fn() -> ASTTables SemaPreludeTextError! {
-    program: sema_units_catalog_parse() !! return Err(err)
+units_catalog_tables: fn() -> foundation.ASTTables shared3.PreludeTextError! {
+    program: units_catalog_parse() !! return Err(err)
     Ok(program.tables.copy())
 }
 
@@ -42,100 +49,47 @@ sema_units_catalog_tables: fn() -> ASTTables SemaPreludeTextError! {
 // absent or non-integer. Readers of budget and allocator byte/time/percent
 // suffixes query the declared Prelude `#UnitFamily` catalog through this
 // helper instead of keeping separate suffix tables.
-SEMA_PRELUDE_WELL_KNOWN_NAMES: #run name_table_compilation()
-
-sema_units_catalog_scale: fn(family_name: String, suffix: String) -> Int? {
-    loop family in SEMA_UNITS_CATALOG {
-        if ast_name_text(SEMA_PRELUDE_WELL_KNOWN_NAMES, family.family) != family_name { skip }
-        loop member in family.members {
-            if ast_name_text(SEMA_PRELUDE_WELL_KNOWN_NAMES, member.name) == suffix && member.scale.denominator == 1 {
-                return Val(member.scale.numerator)
-            }
-        }
-        return None
-    }
-    None
-}
-
-// Member suffixes of catalog family `family_name` filtered by case and an
-// optional maximum integer scale (`max_scale > 0`).
-sema_units_catalog_suffixes: fn(family_name: String, uppercase_head: Bool, max_scale: Int) -> [String] {
-    ^names: [String]{}
-    loop family in SEMA_UNITS_CATALOG {
-        if ast_name_text(SEMA_PRELUDE_WELL_KNOWN_NAMES, family.family) != family_name { skip }
-        loop member in family.members {
-            if member.scale.denominator != 1 { skip }
-            if max_scale > 0 && member.scale.numerator > max_scale { skip }
-            member_text: ast_name_text(SEMA_PRELUDE_WELL_KNOWN_NAMES, member.name)
-            bytes: member_text.bytes()
-            if bytes.is_empty() { skip }
-            is_upper: bytes[0] >= (U8{65}) && bytes[0] <= (U8{90})
-            if is_upper != uppercase_head { skip }
-            names.push(member_text)
-        }
-        break
-    }
-    names
-}
+WELL_KNOWN_NAMES: #run names_mod.name_table_compilation()
 
 // The names a module's items declare (`occupied`) and the unit families it
 // declares itself (`families`), each a set of names with a row in its table.
-SemaUnitsLocalNames: struct {
-    occupied: NameTable{name_column_table()},
-    occupied_rows: [Int]{name_column()},
-    families: NameTable{name_column_table()},
-    family_rows: [Int]{name_column()},
+UnitsLocalNames: struct {
+    occupied: names_mod.NameTable{names_mod.name_column_table()},
+    occupied_rows: [Int]{names_mod.name_column()},
+    families: names_mod.NameTable{names_mod.name_column_table()},
+    family_rows: [Int]{names_mod.name_column()},
 }
 
 // Each item is read in place.
-sema_units_local_names: fn(ast_names: ^NameTable, items: [Item]) -> SemaUnitsLocalNames {
-    ^local: SemaUnitsLocalNames{}
+units_local_names: fn(ast_names: ^names_mod.NameTable, items: [foundation.Item]) -> UnitsLocalNames {
+    ^local: UnitsLocalNames{}
     loop item in items {
         if item == {
             .UnitFamily(family) -> {
-                name_column_set(^local.families, ^local.family_rows, ast_name_text(ast_names, family.family), 0)
-                loop named in sema_registration_unit_family_type_names(ast_names, family) {
-                    name_column_set(^local.occupied, ^local.occupied_rows, named.name, 0)
+                names_mod.name_column_set(^local.families, ^local.family_rows, names_mod.ast_name_text(ast_names, family.family), 0)
+                loop named in shared3.registration_unit_family_type_names(ast_names, family) {
+                    names_mod.name_column_set(^local.occupied, ^local.occupied_rows, named.name, 0)
                 }
             }
-            .Distinct(definition) -> name_column_set(^local.occupied, ^local.occupied_rows, ast_name_text(ast_names, definition.name), 0)
+            .Distinct(definition) -> names_mod.name_column_set(^local.occupied, ^local.occupied_rows, names_mod.ast_name_text(ast_names, definition.name), 0)
             .Struct(definition) -> {
                 if definition.fact == None {
-                    name_column_set(^local.occupied, ^local.occupied_rows, ast_name_text(ast_names, definition.name), 0)
+                    names_mod.name_column_set(^local.occupied, ^local.occupied_rows, names_mod.ast_name_text(ast_names, definition.name), 0)
                 }
             }
-            .Enum(definition) -> name_column_set(^local.occupied, ^local.occupied_rows, ast_name_text(ast_names, definition.name), 0)
-            .TypeAlias(definition) -> name_column_set(^local.occupied, ^local.occupied_rows, ast_name_text(ast_names, definition.name), 0)
-            .Trait(definition) -> name_column_set(^local.occupied, ^local.occupied_rows, ast_name_text(ast_names, definition.name), 0)
+            .Enum(definition) -> names_mod.name_column_set(^local.occupied, ^local.occupied_rows, names_mod.ast_name_text(ast_names, definition.name), 0)
+            .TypeAlias(definition) -> names_mod.name_column_set(^local.occupied, ^local.occupied_rows, names_mod.ast_name_text(ast_names, definition.name), 0)
+            .Trait(definition) -> names_mod.name_column_set(^local.occupied, ^local.occupied_rows, names_mod.ast_name_text(ast_names, definition.name), 0)
             .Func(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     local
 }
 
-// What each module's unit scan reads, built once per graph from the catalog:
-// `wanted` interns the names a source mention scan looks up
-// (sema_units_source_mentions), every catalog family name and member type
-// name; `members` interns every catalog member name, and `member_lengths`
-// holds their distinct byte lengths, shortest first, so a scan keeps only the
-// suffixes a member name prefixes; and `type_names[family][member]` is each
-// catalog member's type name (sema_registration_unit_type_name).
-SemaUnitsCatalogNames: struct {
-    wanted: NameTable,
-    members: NameTable,
-    member_lengths: [Int],
-    type_names: [[String]],
-    wanted_mask_lo: Int{0},
-    wanted_mask_hi: Int{0},
-    wanted_non_ascii: Bool{false},
-    wanted_min_len: Int{0},
-    wanted_max_len: Int{0},
-}
-
-sema_units_catalog_names: fn(catalog: [UnitFamilyDef]) -> SemaUnitsCatalogNames {
-    ast_names: name_table_compilation()
-    ^wanted: name_table()
-    ^members_named: name_table()
+units_catalog_names: fn(catalog: [foundation.UnitFamilyDef]) -> shared3.UnitsCatalogNames {
+    ast_names: names_mod.name_table_compilation()
+    ^wanted: names_mod.name_table()
+    ^members_named: names_mod.name_table()
     ^member_lengths: [Int]{}
     ^type_names: [[String]]{}
     ^mask_lo: 0
@@ -144,8 +98,8 @@ sema_units_catalog_names: fn(catalog: [UnitFamilyDef]) -> SemaUnitsCatalogNames 
     ^min_len: 0
     ^max_len: 0
     loop family in catalog {
-        family_text: ast_name_text(ast_names, family.family)
-        ^_: name_intern(^wanted, family_text)
+        family_text: names_mod.ast_name_text(ast_names, family.family)
+        ^_: names_mod.name_intern(^wanted, family_text)
         fb: family_text.bytes()
         if fb.len() > 0 {
             if min_len == 0 || fb.len() < min_len { min_len = fb.len() }
@@ -158,8 +112,8 @@ sema_units_catalog_names: fn(catalog: [UnitFamilyDef]) -> SemaUnitsCatalogNames 
             }
         }
         members: [loop member in family.members {
-            type_name: sema_registration_unit_type_name(ast_name_text(ast_names, member.name))
-            ^_: name_intern(^wanted, type_name)
+            type_name: shared3.registration_unit_type_name(names_mod.ast_name_text(ast_names, member.name))
+            ^_: names_mod.name_intern(^wanted, type_name)
             tb: type_name.bytes()
             if tb.len() > 0 {
                 if min_len == 0 || tb.len() < min_len { min_len = tb.len() }
@@ -171,8 +125,8 @@ sema_units_catalog_names: fn(catalog: [UnitFamilyDef]) -> SemaUnitsCatalogNames 
                     else -> non_ascii = true
                 }
             }
-            member_text: ast_name_text(ast_names, member.name)
-            ^_: name_intern(^members_named, member_text)
+            member_text: names_mod.ast_name_text(ast_names, member.name)
+            ^_: names_mod.name_intern(^members_named, member_text)
             length: member_text.count_bytes()
             if length > 0 && !member_lengths.contains(length) { member_lengths.push(length) }
             type_name
@@ -180,7 +134,7 @@ sema_units_catalog_names: fn(catalog: [UnitFamilyDef]) -> SemaUnitsCatalogNames 
         type_names.push(members)
     }
     member_lengths.sort()
-    SemaUnitsCatalogNames{
+    shared3.UnitsCatalogNames{
         wanted: wanted.move(),
         members: members_named.move(),
         member_lengths: member_lengths.move(),
@@ -193,15 +147,124 @@ sema_units_catalog_names: fn(catalog: [UnitFamilyDef]) -> SemaUnitsCatalogNames 
     }
 }
 
-SEMA_UNITS_CATALOG_NAMES: #run sema_units_catalog_names(SEMA_UNITS_CATALOG)
+// A compiler thread is admitted for at least this many bytes of module
+// source to scan for unit mentions.
+UNITS_SCAN_MIN_BYTES_PER_THREAD: 65536
+
+// The mentions an input held (`units_mentions`), taken out of it.
+units_held: fn(held: ^^shared3.UnitSourceMentions?) -> shared3.UnitSourceMentions? {
+    held.move()
+}
+
+// The next unclaimed rank, taken with one atomic add; every thread reads the
+// queue in place.
+UnitsScanQueue: struct {
+    next: Atomic<Int>,
+}
+
+// One input's mentions, scanned by one thread.
+UnitsScanned: struct {
+    module_index: Int,
+    mentions: shared3.UnitSourceMentions,
+}
+
+// Runs scanning threads `from..<workers`, one task each, and moves every row
+// a thread returned into its input's slot of `rows`. Neither the inputs, the
+// names, the claim order (`order[rank]` is the input claimed at `rank`) nor
+// the queue is written or moved before the group joins.
+units_scanners: fn(inputs: [shared3.RegistrationModuleInput], names: shared3.UnitsCatalogNames, order: [Int], queue: UnitsScanQueue, from: Int, workers: Int, rows: ^[shared3.UnitSourceMentions]) Err! {
+    if from >= workers {
+        return
+    }
+    sema_units_scan_threads: #Task(.Group) {
+        head: #Task units_scan_claimed(inputs, names, order, queue)
+        units_scanners(inputs, names, order, queue, from + 1, workers, ^rows)!
+        ^claimed: threads_mod.compiler_threads_joined(head)
+        loop claimed.len() > 0 {
+            done: claimed.pop() ?? break
+            rows[done.module_index] = done.mentions.move()
+        }
+    }
+}
+
+// One thread: scans the inputs it claims.
+units_scan_claimed: fn(inputs: [shared3.RegistrationModuleInput], names: shared3.UnitsCatalogNames, order: [Int], queue: UnitsScanQueue) -> [UnitsScanned] {
+    ^claimed: [UnitsScanned]{}
+    loop {
+        rank: units_scan_claim(queue)
+        if rank >= order.len() { break }
+        module_index: order[rank]
+        mentions: shared3.units_source_mentions(inputs[module_index].source, names)
+        claimed.push(UnitsScanned{module_index: module_index, mentions: mentions.move()})
+    }
+    claimed
+}
+
+units_scan_claim: fn(queue: UnitsScanQueue) -> Int { queue.next.add(1) }
+
+shared3: module {
+units_catalog_scale: fn(family_name: String, suffix: String) -> Int? {
+    loop family in prelude_rows.UNITS_CATALOG {
+        if names_mod.ast_name_text(WELL_KNOWN_NAMES, family.family) != family_name { skip }
+        loop member in family.members {
+            if names_mod.ast_name_text(WELL_KNOWN_NAMES, member.name) == suffix && member.scale.denominator == 1 {
+                return Val(member.scale.numerator)
+            }
+        }
+        return None
+    }
+    None
+}
+
+// Member suffixes of catalog family `family_name` filtered by case and an
+// optional maximum integer scale (`max_scale > 0`).
+units_catalog_suffixes: fn(family_name: String, uppercase_head: Bool, max_scale: Int) -> [String] {
+    ^names: [String]{}
+    loop family in prelude_rows.UNITS_CATALOG {
+        if names_mod.ast_name_text(WELL_KNOWN_NAMES, family.family) != family_name { skip }
+        loop member in family.members {
+            if member.scale.denominator != 1 { skip }
+            if max_scale > 0 && member.scale.numerator > max_scale { skip }
+            member_text: names_mod.ast_name_text(WELL_KNOWN_NAMES, member.name)
+            bytes: member_text.bytes()
+            if bytes.is_empty() { skip }
+            is_upper: bytes[0] >= (U8{65}) && bytes[0] <= (U8{90})
+            if is_upper != uppercase_head { skip }
+            names.push(member_text)
+        }
+        break
+    }
+    names
+}
+
+// What each module's unit scan reads, built once per graph from the catalog:
+// `wanted` interns the names a source mention scan looks up
+// (sema_units_source_mentions), every catalog family name and member type
+// name; `members` interns every catalog member name, and `member_lengths`
+// holds their distinct byte lengths, shortest first, so a scan keeps only the
+// suffixes a member name prefixes; and `type_names[family][member]` is each
+// catalog member's type name (sema_registration_unit_type_name).
+UnitsCatalogNames: struct {
+    wanted: names_mod.NameTable,
+    members: names_mod.NameTable,
+    member_lengths: [Int],
+    type_names: [[String]],
+    wanted_mask_lo: Int{0},
+    wanted_mask_hi: Int{0},
+    wanted_non_ascii: Bool{false},
+    wanted_min_len: Int{0},
+    wanted_max_len: Int{0},
+}
+
+UNITS_CATALOG_NAMES: #run units_catalog_names(prelude_rows.UNITS_CATALOG)
 
 // Whether `mentions` names any catalog family or member, the test
 // sema_units_inject starts its selection with: without one it adds nothing.
-sema_units_mentioned: fn(ast_names: NameTable, catalog: [UnitFamilyDef], names: SemaUnitsCatalogNames, mentions: SemaUnitSourceMentions) -> Bool {
+units_mentioned: fn(ast_names: names_mod.NameTable, catalog: [foundation.UnitFamilyDef], names: UnitsCatalogNames, mentions: UnitSourceMentions) -> Bool {
     loop (index, family) in catalog {
-        if sema_units_identifier(mentions, ast_name_text(ast_names, family.family)) { return true }
+        if units_identifier(mentions, names_mod.ast_name_text(ast_names, family.family)) { return true }
         loop (member_index, member) in family.members {
-            if sema_units_member(mentions, ast_name_text(ast_names, member.name), names.type_names[index][member_index]) {
+            if units_member(mentions, names_mod.ast_name_text(ast_names, member.name), names.type_names[index][member_index]) {
                 return true
             }
         }
@@ -209,13 +272,9 @@ sema_units_mentioned: fn(ast_names: NameTable, catalog: [UnitFamilyDef], names: 
     false
 }
 
-// A compiler thread is admitted for at least this many bytes of module
-// source to scan for unit mentions.
-SEMA_UNITS_SCAN_MIN_BYTES_PER_THREAD: 65536
-
 // Whether input `index` takes the catalog families: every source module
 // (the compiler-owned effect module `skipped` is none) that keeps its prelude.
-sema_units_scanned: fn(inputs: [SemaRegistrationModuleInput], index: Int, skipped: ModuleID) -> Bool {
+units_scanned: fn(inputs: [RegistrationModuleInput], index: Int, skipped: names_mod.ModuleID) -> Bool {
     !inputs[index].program.no_prelude && inputs[index].module_identity != skipped
 }
 
@@ -225,14 +284,14 @@ sema_units_scanned: fn(inputs: [SemaRegistrationModuleInput], index: Int, skippe
 // nothing but its input's source, so up to `threads` compiler threads scan
 // the sources in place, claimed largest first. Each row lands at its input,
 // so the rows are the same for any thread count.
-sema_units_scan_mentions: fn(inputs: ^[SemaRegistrationModuleInput], skipped: ModuleID, names: SemaUnitsCatalogNames, threads: CompilerThreads) -> [SemaUnitSourceMentions] Err! {
-    ^rows: [SemaUnitSourceMentions]{}
+units_scan_mentions: fn(inputs: ^[RegistrationModuleInput], skipped: names_mod.ModuleID, names: UnitsCatalogNames, threads: threads_mod.CompilerThreads) -> [UnitSourceMentions] Err! {
+    ^rows: [UnitSourceMentions]{}
     ^jobs: [Int]{}
     ^weights: [Int]{}
     ^work: 0
     loop index in 0..<inputs.len() {
-        rows.push(sema_units_mentions_empty())
-        if !sema_units_scanned(inputs, index, skipped) { skip }
+        rows.push(units_mentions_empty())
+        if !units_scanned(inputs, index, skipped) { skip }
         if replace(^inputs[index].units_mentions, None) == .Val(held) {
             rows[index] = held.move()
             skip
@@ -242,87 +301,36 @@ sema_units_scan_mentions: fn(inputs: ^[SemaRegistrationModuleInput], skipped: Mo
         weights.push(bytes)
         work += bytes
     }
-    workers: compiler_threads_admit(threads, jobs.len(), work, SEMA_UNITS_SCAN_MIN_BYTES_PER_THREAD, 0, 0)
+    workers: threads_mod.compiler_threads_admit(threads, jobs.len(), work, UNITS_SCAN_MIN_BYTES_PER_THREAD, 0, 0)
     if workers <= 1 {
-        loop index in jobs { rows[index] = sema_units_source_mentions(inputs[index].source, names) }
+        loop index in jobs { rows[index] = units_source_mentions(inputs[index].source, names) }
         return rows
     }
     ^order: [Int]{}
-    loop rank in compiler_threads_heaviest_first(weights) { order.push(jobs[rank]) }
-    queue: SemaUnitsScanQueue{next: 0}
-    sema_units_scanners(inputs, names, order, queue, 0, workers, ^rows)!
+    loop rank in threads_mod.compiler_threads_heaviest_first(weights) { order.push(jobs[rank]) }
+    queue: UnitsScanQueue{next: 0}
+    units_scanners(inputs, names, order, queue, 0, workers, ^rows)!
     rows
 }
 
-// The mentions an input held (`units_mentions`), taken out of it.
-sema_units_held: fn(held: ^^SemaUnitSourceMentions?) -> SemaUnitSourceMentions? {
-    held.move()
-}
-
-// The next unclaimed rank, taken with one atomic add; every thread reads the
-// queue in place.
-SemaUnitsScanQueue: struct {
-    next: Atomic<Int>,
-}
-
-// One input's mentions, scanned by one thread.
-SemaUnitsScanned: struct {
-    module_index: Int,
-    mentions: SemaUnitSourceMentions,
-}
-
-// Runs scanning threads `from..<workers`, one task each, and moves every row
-// a thread returned into its input's slot of `rows`. Neither the inputs, the
-// names, the claim order (`order[rank]` is the input claimed at `rank`) nor
-// the queue is written or moved before the group joins.
-sema_units_scanners: fn(inputs: [SemaRegistrationModuleInput], names: SemaUnitsCatalogNames, order: [Int], queue: SemaUnitsScanQueue, from: Int, workers: Int, rows: ^[SemaUnitSourceMentions]) Err! {
-    if from >= workers {
-        return
-    }
-    sema_units_scan_threads: #Task(.Group) {
-        head: #Task sema_units_scan_claimed(inputs, names, order, queue)
-        sema_units_scanners(inputs, names, order, queue, from + 1, workers, ^rows)!
-        ^claimed: compiler_threads_joined(head)
-        loop claimed.len() > 0 {
-            done: claimed.pop() ?? break
-            rows[done.module_index] = done.mentions.move()
-        }
-    }
-}
-
-// One thread: scans the inputs it claims.
-sema_units_scan_claimed: fn(inputs: [SemaRegistrationModuleInput], names: SemaUnitsCatalogNames, order: [Int], queue: SemaUnitsScanQueue) -> [SemaUnitsScanned] {
-    ^claimed: [SemaUnitsScanned]{}
-    loop {
-        rank: sema_units_scan_claim(queue)
-        if rank >= order.len() { break }
-        module_index: order[rank]
-        mentions: sema_units_source_mentions(inputs[module_index].source, names)
-        claimed.push(SemaUnitsScanned{module_index: module_index, mentions: mentions.move()})
-    }
-    claimed
-}
-
-sema_units_scan_claim: fn(queue: SemaUnitsScanQueue) -> Int { queue.next.add(1) }
-
 // `mentions` is the input's sema_units_scan_mentions row; `catalog_tables`
 // holds the catalog's derived dimension expressions.
-sema_units_inject: fn(ast_names: ^NameTable, input: ^SemaRegistrationModuleInput, catalog: [UnitFamilyDef], catalog_tables: ASTTables, names: SemaUnitsCatalogNames, mentions: SemaUnitSourceMentions) {
+units_inject: fn(ast_names: ^names_mod.NameTable, input: ^RegistrationModuleInput, catalog: [foundation.UnitFamilyDef], catalog_tables: foundation.ASTTables, names: UnitsCatalogNames, mentions: UnitSourceMentions) {
     if input.program.no_prelude {
         return
     }
-    local: sema_units_local_names(^ast_names, input.program.items)
+    local: units_local_names(^ast_names, input.program.items)
     // Each catalog family's index by its name, and whether the module uses it.
-    ^family_names: name_column_table()
-    ^family_rows: name_column()
+    ^family_names: names_mod.name_column_table()
+    ^family_rows: names_mod.name_column()
     ^selected: [loop _ in catalog { false }]
     ^queue: [Int]{}
     loop (index, family) in catalog {
-        name_column_set(^family_names, ^family_rows, ast_name_text(ast_names, family.family), index)
-        ^used: sema_units_identifier(mentions, ast_name_text(ast_names, family.family))
+        names_mod.name_column_set(^family_names, ^family_rows, names_mod.ast_name_text(ast_names, family.family), index)
+        ^used: units_identifier(mentions, names_mod.ast_name_text(ast_names, family.family))
         if !used {
             loop (member_index, member) in family.members {
-                if sema_units_member(mentions, ast_name_text(ast_names, member.name), names.type_names[index][member_index]) {
+                if units_member(mentions, names_mod.ast_name_text(ast_names, member.name), names.type_names[index][member_index]) {
                     used = true
                     break
                 }
@@ -341,9 +349,9 @@ sema_units_inject: fn(ast_names: ^NameTable, input: ^SemaRegistrationModuleInput
         if family.dimension == .Val(claim) {
             if claim == .Derived(expression) {
                 ^dependencies: [String]{}
-                sema_units_dimension_dependencies(ast_names, catalog_tables, expression, ^dependencies)
+                units_dimension_dependencies(ast_names, catalog_tables, expression, ^dependencies)
                 loop dependency in dependencies {
-                    row: name_column_get(family_names, family_rows, dependency) ?? skip
+                    row: names_mod.name_column_get(family_names, family_rows, dependency) ?? skip
                     if selected[row] { skip }
                     selected[row] = true
                     queue.push(row)
@@ -355,33 +363,34 @@ sema_units_inject: fn(ast_names: ^NameTable, input: ^SemaRegistrationModuleInput
         // A module's own declaration of the family's name (a unit family, or
         // a type such as `Percent: distinct Int(0..100)`) shadows the catalog
         // family, as an occupied member type name drops that member below.
-        if name_column_get(local.families, local.family_rows, ast_name_text(ast_names, standard.family)) != None || name_column_get(local.occupied, local.occupied_rows, ast_name_text(ast_names, standard.family)) != None || !selected[family_index] {
+        if names_mod.name_column_get(local.families, local.family_rows, names_mod.ast_name_text(ast_names, standard.family)) != None || names_mod.name_column_get(local.occupied, local.occupied_rows, names_mod.ast_name_text(ast_names, standard.family)) != None || !selected[family_index] {
             skip
         }
         ^family: standard.copy()
-        ^members: [UnitFamilyMember]{}
+        ^members: [foundation.UnitFamilyMember]{}
         // The type name of each kept member, by its index in `members`.
         ^member_types: [String]{}
         loop (member_index, member) in family.members {
             base: if family.base == .Val(value) { value.name == member.name } else { false }
             type_name: names.type_names[family_index][member_index]
-            if (base || sema_units_member(mentions, ast_name_text(ast_names, member.name), type_name)) && name_column_get(local.occupied, local.occupied_rows, type_name) == None {
+            if (base || units_member(mentions, names_mod.ast_name_text(ast_names, member.name), type_name)) && names_mod.name_column_get(local.occupied, local.occupied_rows, type_name) == None {
                 members.push(member)
                 member_types.push(type_name.copy())
             }
         }
         family.members = members
-        ^anchor: Span?{None}
+        ^anchor: foundation.Span?{None}
         loop (member_index, member) in family.members {
-            if sema_units_member_span(mentions, ast_name_text(ast_names, member.name), member_types[member_index]) == .Val(span) {
+            if units_member_span(mentions, names_mod.ast_name_text(ast_names, member.name), member_types[member_index]) == .Val(span) {
                 anchor = Val(span)
                 break
             }
         }
-        family_anchor: anchor ?? sema_units_identifier_span(mentions, ast_name_text(ast_names, family.family)) ?? Span{start: 0, end: 0}
+        family_anchor: anchor ?? units_identifier_span(mentions, names_mod.ast_name_text(ast_names, family.family)) ?? foundation.Span{start: 0, end: 0}
         loop index in 0..<family.members.len() {
-            family.members[index].name_span = sema_units_member_span(mentions, ast_name_text(ast_names, family.members[index].name), member_types[index]) ?? family_anchor
+            family.members[index].name_span = units_member_span(mentions, names_mod.ast_name_text(ast_names, family.members[index].name), member_types[index]) ?? family_anchor
         }
-        input.program.items.push(Item.UnitFamily{value: ast_copy_unit_family_def(SEMA_UNITS_CATALOG_TABLES, SEMA_UNITS_CATALOG_TABLES, family, ^input.program.tables)})
+        input.program.items.push(foundation.Item.UnitFamily{value: views.ast_copy_unit_family_def(prelude_rows.UNITS_CATALOG_TABLES, prelude_rows.UNITS_CATALOG_TABLES, family, ^input.program.tables)})
     }
+}
 }

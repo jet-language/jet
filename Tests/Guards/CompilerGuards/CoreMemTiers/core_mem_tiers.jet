@@ -15,28 +15,15 @@
 //   for an Audit item, so the audit gate is no reason) is refused for an
 //   Import or Audit item and checks clean for an Ambient one.
 use {
-    jet_foundation.[
-        CORE_DECLARATIONS,
-        CORE_DECLARATIONS_CORE_PATH,
-        CORE_DECLARATIONS_ENCODING_PATH,
-        CORE_DECLARATIONS_PARTS_PATH,
-        CORE_DECLARATIONS_RUNTIME_FILES,
-        CORE_DECLARATIONS_SURFACE_PATH,
-        CORE_DECLARATIONS_SYNTAX_FILES,
-        CoreDeclarationError,
-        CoreDeclarationFile,
-        CoreDeclarations,
-        EFFECT_VOCABULARY_ROWS,
-        core_declarations_read,
-        core_decl_mem_problem,
-        core_decl_mem_tier_problem,
-        core_decl_mem_tiers_body,
-        core_decl_resolve_items,
-        core_decl_syntax_constants,
-    ]
-    guards.[guards_enter_root, md_jet]
+    foundation: jet_foundation.common
+    repo_root: guards.repo_root
     mem_tiers_files: core.files
     mem_tiers_process: core.process
+}
+use {
+    declarations: jet_foundation.declarations
+    machine_doors_unchanged_by_case_law: guards.machine_doors_unchanged_by_case_law
+    sources_mod: jet_foundation.sources
 }
 
 // One row of the tier table: the item and its tier's name.
@@ -97,14 +84,14 @@ MEM_TIERS_PROBES: [MemTierProbe]{
 // The diagnostics with which the checker asks for an enclosing `#Raw`.
 MEM_TIERS_GATE_ERRORS: [String]{"Jet.MemoryOperationOutsideUnsafe", "Jet.RawCallOutsideRaw"}
 
-mem_tiers_declared: fn() -[FS]> CoreDeclarations CoreDeclarationError! {
-    source: mem_tiers_files.read(CORE_DECLARATIONS_CORE_PATH) !! panic("{CORE_DECLARATIONS_CORE_PATH} did not read")
-    parts: mem_tiers_files.read(CORE_DECLARATIONS_PARTS_PATH) !! panic("{CORE_DECLARATIONS_PARTS_PATH} did not read")
-    core_declarations_read(source, parts, CORE_DECLARATIONS_SYNTAX_FILES, CORE_DECLARATIONS_RUNTIME_FILES, EFFECT_VOCABULARY_ROWS)!
+mem_tiers_declared: fn() -[FS]> foundation.CoreDeclarations foundation.CoreDeclarationError! {
+    source: mem_tiers_files.read(foundation.CORE_DECLARATIONS_CORE_PATH) !! panic("{foundation.CORE_DECLARATIONS_CORE_PATH} did not read")
+    parts: mem_tiers_files.read(declarations.CORE_DECLARATIONS_PARTS_PATH) !! panic("{declarations.CORE_DECLARATIONS_PARTS_PATH} did not read")
+    declarations.core_declarations_read(source, parts, foundation.CORE_DECLARATIONS_SYNTAX_FILES, declarations.CORE_DECLARATIONS_RUNTIME_FILES, foundation.VOCABULARY_ROWS)!
 }
 
 // The text of every Core source `declared` names, as the checkout has it.
-mem_tiers_sources: fn(declared: CoreDeclarations) -[FS]> [CoreDeclarationFile] {
+mem_tiers_sources: fn(declared: foundation.CoreDeclarations) -[FS]> [foundation.CoreDeclarationFile] {
     ^paths: [String]{}
     loop row in declared.source_rows {
         if !paths.contains(row.path) { paths.push(row.path.copy()) }
@@ -112,19 +99,19 @@ mem_tiers_sources: fn(declared: CoreDeclarations) -[FS]> [CoreDeclarationFile] {
     loop part in declared.parts {
         if !paths.contains(part.path) { paths.push(part.path.copy()) }
     }
-    if !paths.contains(CORE_DECLARATIONS_ENCODING_PATH) { paths.push(CORE_DECLARATIONS_ENCODING_PATH) }
-    [loop path in paths { CoreDeclarationFile{path: path.copy(), text: mem_tiers_files.read(path) !! panic("{path} did not read")} }]
+    if !paths.contains(sources_mod.CORE_DECLARATIONS_ENCODING_PATH) { paths.push(sources_mod.CORE_DECLARATIONS_ENCODING_PATH) }
+    [loop path in paths { foundation.CoreDeclarationFile{path: path.copy(), text: mem_tiers_files.read(path) !! panic("{path} did not read")} }]
 }
 
 // The rows of the tier table, in table order.
 mem_tiers_rows: fn() -> [MemTierRow] {
-    body: core_decl_mem_tiers_body(CORE_DECLARATIONS_SYNTAX_FILES) !! panic("the core.mem tiers did not read: {err.message}")
-    constants: core_decl_syntax_constants(CORE_DECLARATIONS_SYNTAX_FILES) !! panic("the Syntax constants did not read: {err.message}")
+    body: declarations.core_decl_mem_tiers_body(foundation.CORE_DECLARATIONS_SYNTAX_FILES) !! panic("the core.mem tiers did not read: {err.message}")
+    constants: foundation.core_decl_syntax_constants(foundation.CORE_DECLARATIONS_SYNTAX_FILES) !! panic("the Syntax constants did not read: {err.message}")
     ^rows: [MemTierRow]{}
     loop entry in body.split("{{field_0:") {
         tier_at: entry.split_once("CoreMemGate.") ?? skip
         tier: tier_at.after.split_once("}}") ?? panic("a core.mem tier row is not closed: {entry}")
-        items: core_decl_resolve_items(tier_at.before, constants)
+        items: declarations.core_decl_resolve_items(tier_at.before, constants)
         assert(items.len() == 1, "a core.mem tier row names one item: {entry}")
         rows.push(MemTierRow{item: items[0].copy(), tier: tier.before.trim()})
     }
@@ -237,12 +224,12 @@ mem_tiers_run_problem: fn(run: MemTierRun, code: Int, output: String) -> String 
 }
 
 #Test("core_mem_tiers: the tier table names every core.mem export and agrees with core.mem's source") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     declared: mem_tiers_declared() !! panic("Core.rows was refused: {err.message}")
     sources: mem_tiers_sources(declared)
-    constants: core_decl_syntax_constants(CORE_DECLARATIONS_SYNTAX_FILES) !! panic("the Syntax constants did not read: {err.message}")
-    assert_eq(core_decl_mem_problem(CORE_DECLARATIONS, CORE_DECLARATIONS_SYNTAX_FILES, constants) !! panic("the core.mem tiers did not read: {err.message}"), "")
-    assert_eq(core_decl_mem_tier_problem(declared, CORE_DECLARATIONS_SYNTAX_FILES, sources) !! panic("the core.mem tiers did not read: {err.message}"), "")
+    constants: foundation.core_decl_syntax_constants(foundation.CORE_DECLARATIONS_SYNTAX_FILES) !! panic("the Syntax constants did not read: {err.message}")
+    assert_eq(declarations.core_decl_mem_problem(foundation.CORE_DECLARATIONS, foundation.CORE_DECLARATIONS_SYNTAX_FILES, constants) !! panic("the core.mem tiers did not read: {err.message}"), "")
+    assert_eq(declarations.core_decl_mem_tier_problem(declared, foundation.CORE_DECLARATIONS_SYNTAX_FILES, sources) !! panic("the core.mem tiers did not read: {err.message}"), "")
     rows: mem_tiers_rows()
     assert_eq(mem_tiers_probe_problem(rows), "")
     ambient: [loop row in rows if row.tier == "Ambient" { row.item.copy() }]
@@ -250,22 +237,22 @@ mem_tiers_run_problem: fn(run: MemTierRun, code: Int, output: String) -> String 
 }
 
 #Test("core_mem_tiers: a row with no export or a member of no export is named") {
-    constants: core_decl_syntax_constants(CORE_DECLARATIONS_SYNTAX_FILES) !! panic("the Syntax constants did not read: {err.message}")
+    constants: foundation.core_decl_syntax_constants(foundation.CORE_DECLARATIONS_SYNTAX_FILES) !! panic("the Syntax constants did not read: {err.message}")
     // `swap`'s row renamed away from its export, and `Region.adopt`'s row
     // moved onto a type core.mem does not export.
-    drifted: [loop file in CORE_DECLARATIONS_SYNTAX_FILES {
-        surface: file.path == CORE_DECLARATIONS_SURFACE_PATH
+    drifted: [loop file in foundation.CORE_DECLARATIONS_SYNTAX_FILES {
+        surface: file.path == declarations.CORE_DECLARATIONS_SURFACE_PATH
         text: if surface { file.text.replace("{{field_0: \"Region.adopt\"", "{{field_0: \"Regions.adopt\"").replace("{{field_0: \"swap\"", "{{field_0: \"swapped\"") } else { file.text.copy() }
-        CoreDeclarationFile{path: file.path.copy(), text: text}
+        foundation.CoreDeclarationFile{path: file.path.copy(), text: text}
     }]
-    problem: core_decl_mem_problem(CORE_DECLARATIONS, drifted, constants) !! panic("the core.mem tiers did not read: {err.message}")
+    problem: declarations.core_decl_mem_problem(foundation.CORE_DECLARATIONS, drifted, constants) !! panic("the core.mem tiers did not read: {err.message}")
     assert(problem.contains("missing=swapped "), problem)
     assert(problem.contains("extra=swap "), problem)
     assert(problem.ends_with("members of no export=Regions.adopt"), problem)
 }
 
 #Test("core_mem_tiers: a core.mem function or member whose declaration disagrees with its tier is named") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     declared: mem_tiers_declared() !! panic("Core.rows was refused: {err.message}")
     // `from_addr` and `Region.adopt` are tiered Audit but declared plain;
     // `stream_store` and `Region.claim` are not tiered Audit but declared
@@ -285,15 +272,15 @@ mem_tiers_run_problem: fn(run: MemTierRun, code: Int, output: String) -> String 
         "    peek: fn(self) -[Raw]> Int {{ 0 }}",
         "}}",
     }.join("\n")
-    drifted: [CoreDeclarationFile]{CoreDeclarationFile{path: "Core/Mem/Mem.jet", text: text}}
-    problem: core_decl_mem_tier_problem(declared, CORE_DECLARATIONS_SYNTAX_FILES, drifted) !! panic("the core.mem tiers did not read: {err.message}")
+    drifted: [foundation.CoreDeclarationFile]{foundation.CoreDeclarationFile{path: "Core/Mem/Mem.jet", text: text}}
+    problem: declarations.core_decl_mem_tier_problem(declared, foundation.CORE_DECLARATIONS_SYNTAX_FILES, drifted) !! panic("the core.mem tiers did not read: {err.message}")
     assert(problem.contains("not declared with a `Raw` duty=Region.adopt,from_addr "), problem)
     assert(problem.ends_with("not tiered Audit=Region.claim,stream_store"), problem)
 }
 
 #Test("core_mem_tiers: every row's probe gets the gate its tier names from the checker") {
-    guards_enter_root()
-    jet: md_jet()
+    repo_root.guards_enter_root()
+    jet: machine_doors_unchanged_by_case_law.md_jet()
     rows: mem_tiers_rows()
     assert_eq(mem_tiers_probe_problem(rows), "")
     scratch: mem_tiers_files.temp_dir("jet-core-mem-tiers-") !! panic("create temp dir: {err}")

@@ -1,21 +1,14 @@
 // Claims: pinned selectors, version matching, and structured hostile-tree
 // failures.
 use {
-    jet_pkg_model.[
-        InlineDep,
-        InlineDepUnresolved,
-        pkg_inline_deps_best_match,
-        pkg_inline_deps_e1253,
-        pkg_inline_deps_is_pinned,
-        pkg_inline_deps_resolve,
-    ]
-    jet_foundation.[Span]
-    jetpack_foundation.[MAX_TREE_DEPTH]
+    inline_deps: jet_pkg_model.inline_deps
+    foundation: jet_foundation.common
+    syntax: jetpack_foundation.syntax
     files: core.files
 }
 
-pkg_inline_deps_test_dep: fn(name: String) -> InlineDep {
-    InlineDep{name: name.copy(), selector: "1.0.0", span: Span{start: 0, end: 0}}
+pkg_inline_deps_test_dep: fn(name: String) -> inline_deps.InlineDep {
+    inline_deps.InlineDep{name: name.copy(), selector: "1.0.0", span: foundation.Span{start: 0, end: 0}}
 }
 
 pkg_inline_deps_test_candidates: fn(pairs: [String]) -> [{version: String, dir: String}] {
@@ -26,51 +19,51 @@ pkg_inline_deps_test_candidates: fn(pairs: [String]) -> [{version: String, dir: 
     out
 }
 
-pkg_inline_deps_test_unresolved: fn(dep: InlineDep, script_dir: String) -[FS, Env]> InlineDepUnresolved {
+pkg_inline_deps_test_unresolved: fn(dep: inline_deps.InlineDep, script_dir: String) -[FS, Env]> inline_deps.InlineDepUnresolved {
     pkg_inline_deps_test_unresolved_from(dep, script_dir, None)
 }
 
-pkg_inline_deps_test_unresolved_from: fn(dep: InlineDep, script_dir: String, batteries: String?) -[FS, Env]> InlineDepUnresolved {
-    if pkg_inline_deps_resolve(dep, script_dir, batteries) == {
+pkg_inline_deps_test_unresolved_from: fn(dep: inline_deps.InlineDep, script_dir: String, batteries: String?) -[FS, Env]> inline_deps.InlineDepUnresolved {
+    if inline_deps.pkg_inline_deps_resolve(dep, script_dir, batteries) == {
         .Ok(_) -> panic("inline dependency must not resolve")
         .Err(error) -> error
     }
 }
 
 #Test("pinned requires exact three parts") {
-    assert(pkg_inline_deps_is_pinned("1.4.2"))
-    assert(!pkg_inline_deps_is_pinned("1.4"))
-    assert(!pkg_inline_deps_is_pinned("1"))
-    assert(!pkg_inline_deps_is_pinned("latest"))
-    assert(!pkg_inline_deps_is_pinned("*"))
-    assert(!pkg_inline_deps_is_pinned("^1.4.2"))
-    assert(!pkg_inline_deps_is_pinned("01.4.2"))
-    assert(!pkg_inline_deps_is_pinned("1.4.999999999999999999999999"))
+    assert(inline_deps.pkg_inline_deps_is_pinned("1.4.2"))
+    assert(!inline_deps.pkg_inline_deps_is_pinned("1.4"))
+    assert(!inline_deps.pkg_inline_deps_is_pinned("1"))
+    assert(!inline_deps.pkg_inline_deps_is_pinned("latest"))
+    assert(!inline_deps.pkg_inline_deps_is_pinned("*"))
+    assert(!inline_deps.pkg_inline_deps_is_pinned("^1.4.2"))
+    assert(!inline_deps.pkg_inline_deps_is_pinned("01.4.2"))
+    assert(!inline_deps.pkg_inline_deps_is_pinned("1.4.999999999999999999999999"))
 }
 
 #Test("numeric selectors retain Rust unsigned parsing semantics") {
-    assert(pkg_inline_deps_is_pinned("18446744073709551615.1.2"))
-    assert(!pkg_inline_deps_is_pinned("18446744073709551616.1.2"))
-    assert(pkg_inline_deps_is_pinned("+1.4.2"))
-    assert(!pkg_inline_deps_is_pinned("01.4.2"))
-    selected: pkg_inline_deps_best_match("18446744073709551615", [{version: String, dir: String}]{{version: "18446744073709551615.0.1", dir: "older"}, {version: "18446744073709551615.0.2", dir: "newer"}}) ?? panic("full unsigned selector")
+    assert(inline_deps.pkg_inline_deps_is_pinned("18446744073709551615.1.2"))
+    assert(!inline_deps.pkg_inline_deps_is_pinned("18446744073709551616.1.2"))
+    assert(inline_deps.pkg_inline_deps_is_pinned("+1.4.2"))
+    assert(!inline_deps.pkg_inline_deps_is_pinned("01.4.2"))
+    selected: inline_deps.pkg_inline_deps_best_match("18446744073709551615", [{version: String, dir: String}]{{version: "18446744073709551615.0.1", dir: "older"}, {version: "18446744073709551615.0.2", dir: "newer"}}) ?? panic("full unsigned selector")
     assert_eq(selected.dir, "newer")
 }
 
 #Test("exact match does not accept incompatible or malformed versions") {
     candidates: pkg_inline_deps_test_candidates([String]{"1.4.2", "exact", "1.4.3", "newer", "1.4.2.1", "malformed"})
-    chosen: pkg_inline_deps_best_match("1.4.2", candidates) ?? panic("exact version matches")
+    chosen: inline_deps.pkg_inline_deps_best_match("1.4.2", candidates) ?? panic("exact version matches")
     assert_eq(chosen.version, "1.4.2")
-    assert_eq(pkg_inline_deps_best_match("1.4.1", candidates), None)
+    assert_eq(inline_deps.pkg_inline_deps_best_match("1.4.1", candidates), None)
 }
 
 #Test("best match prefers prefix and highest") {
     candidates: pkg_inline_deps_test_candidates([String]{"1.4.0", "a", "1.4.2", "b", "2.0.0", "c"})
-    loose: pkg_inline_deps_best_match("1.4", candidates) ?? panic("prefix match")
+    loose: inline_deps.pkg_inline_deps_best_match("1.4", candidates) ?? panic("prefix match")
     assert_eq(loose.version, "1.4.2")
-    exact: pkg_inline_deps_best_match("1.4.0", candidates) ?? panic("exact match")
+    exact: inline_deps.pkg_inline_deps_best_match("1.4.0", candidates) ?? panic("exact match")
     assert_eq(exact.version, "1.4.0")
-    assert_eq(pkg_inline_deps_best_match("9.9", candidates), None)
+    assert_eq(inline_deps.pkg_inline_deps_best_match("9.9", candidates), None)
 }
 
 #Test("resolve rejects recursive symlink as structured failure") {
@@ -94,7 +87,7 @@ pkg_inline_deps_test_unresolved_from: fn(dep: InlineDep, script_dir: String, bat
             panic("expected an invalid tree failure")
         }
     }
-    diagnostic: pkg_inline_deps_e1253(dependency, error)
+    diagnostic: inline_deps.pkg_inline_deps_e1253(dependency, error)
     assert_eq(diagnostic.code, "E1253")
     assert(diagnostic.why.contains("symlink"))
 }
@@ -103,7 +96,7 @@ pkg_inline_deps_test_unresolved_from: fn(dep: InlineDep, script_dir: String, bat
     root: files.temp_dir("jet-script-deps-depth") !! panic("scratch")
     ^current: files.join(root.path, ".jet/inline-deps/hostile/1.0.0")
     files.create_dir_all(current) !! panic("package root")
-    loop index in 0..<(MAX_TREE_DEPTH + 2) {
+    loop index in 0..<(syntax.MAX_TREE_DEPTH + 2) {
         current = files.join(current, "d{index}")
         files.create_dir_all(current) !! panic("nested directory")
     }
@@ -112,7 +105,7 @@ pkg_inline_deps_test_unresolved_from: fn(dep: InlineDep, script_dir: String, bat
     if error == {
         .InvalidTree(tree_error) -> {
             if tree_error == {
-                .TooLarge(_, limit) -> assert_eq(limit, MAX_TREE_DEPTH)
+                .TooLarge(_, limit) -> assert_eq(limit, syntax.MAX_TREE_DEPTH)
                 .IO(_, _) | .Symlink(_) | .Special(_) | .InvalidName(_) -> {
                     panic("expected a tree bound failure")
                 }
@@ -137,7 +130,7 @@ pkg_inline_deps_test_unresolved_from: fn(dep: InlineDep, script_dir: String, bat
             panic("an absent package must be unknown")
         }
     }
-    assert_eq(pkg_inline_deps_e1253(dependency, error).code, "E1253")
+    assert_eq(inline_deps.pkg_inline_deps_e1253(dependency, error).code, "E1253")
     assert(!files.exists(files.join(missing.path, ".jet")), "a missing dependency must not materialize a cache or lock tree")
 
     hostile: files.temp_dir("jet-script-deps-hostile-state") !! panic("scratch")
@@ -153,7 +146,7 @@ pkg_inline_deps_test_unresolved_from: fn(dep: InlineDep, script_dir: String, bat
             panic("a hostile tree must be an invalid tree failure")
         }
     }
-    hostile_diagnostic: pkg_inline_deps_e1253(hostile_dependency, hostile_error)
+    hostile_diagnostic: inline_deps.pkg_inline_deps_e1253(hostile_dependency, hostile_error)
     assert_eq(hostile_diagnostic.code, "E1253")
     assert(hostile_diagnostic.why.contains("cannot be hashed safely"), "the hostile failure must explain that the source cannot be hashed safely")
     assert(!files.exists(files.join(hostile.path, "standalone.jet.lock")), "a hostile dependency must not write a lock")
@@ -169,8 +162,8 @@ pkg_inline_deps_test_unresolved_from: fn(dep: InlineDep, script_dir: String, bat
     files.write(files.join(battery, "package.jet"), "name: \"web\"\nversion: \"0.1.0\"\nedition: \"2026\"\npackages: {{\n    web: library,\n}}\n") !! panic("battery manifest")
     files.write(files.join(battery, "web.jet"), "greet: fn() -> String {{ \"hi\" }}\n") !! panic("battery source")
     script: files.temp_dir("jet-script-deps-battery-script") !! panic("scratch")
-    exact: InlineDep{name: "web", selector: "0.1.0", span: Span{start: 0, end: 0}}
-    resolved: pkg_inline_deps_resolve(exact, script.path, Val(batteries.path)) !! panic("the battery must resolve: {err.message()}")
+    exact: inline_deps.InlineDep{name: "web", selector: "0.1.0", span: foundation.Span{start: 0, end: 0}}
+    resolved: inline_deps.pkg_inline_deps_resolve(exact, script.path, Val(batteries.path)) !! panic("the battery must resolve: {err.message()}")
     assert_eq(resolved.resolved_version, "0.1.0")
     assert_eq(resolved.dir, battery)
     assert(resolved.content_hash.starts_with("sha256-"))
@@ -180,7 +173,7 @@ pkg_inline_deps_test_unresolved_from: fn(dep: InlineDep, script_dir: String, bat
             panic("without a batteries directory the battery is unknown")
         }
     }
-    wrong: InlineDep{name: "web", selector: "2", span: Span{start: 0, end: 0}}
+    wrong: inline_deps.InlineDep{name: "web", selector: "2", span: foundation.Span{start: 0, end: 0}}
     if pkg_inline_deps_test_unresolved_from(wrong, script.path, Val(batteries.path)) == {
         .NoMatch -> {}
         .InvalidName | .InvalidSelector | .UnknownPackage | .InvalidTree(_) -> {

@@ -3,6 +3,11 @@
 // frame's kind, and the seccomp program that refuses a comptime run's
 // effects. The child serves; the compiler reads and writes its memory.
 
+use {
+    linux_x64_leaves
+    linux_x64_syscalls
+}
+
 // Compiler -> child commands.
 X64_COMPTIME_CALL: 1
 
@@ -147,7 +152,7 @@ x64_comptime_unsigned: fn(bytes: [U8], at: Int, width: Int) -> Int {
 // not compile-time evaluation, standard output) are checked by descriptor;
 // every other call traps to the refusal handler. Derived from the
 // `eval_allowed` rows of LINUX_X64_LEAVES (OS/LinuxX64Leaves.jet).
-x64_comptime_allowed: fn() -> [Int] { linux_x64_eval_allowed() }
+x64_comptime_allowed: fn() -> [Int] { linux_x64_leaves.linux_x64_eval_allowed() }
 
 // The file system calls an admitted `#Impure` block makes natively (the
 // child's ADMIT, JetEval Native.jet jet_eval_native_admit): the reads and
@@ -156,17 +161,17 @@ x64_comptime_allowed: fn() -> [Int] { linux_x64_eval_allowed() }
 // filter admits only what the child's refusal handler reissues with the
 // spawn's cookie as its sixth argument, which none of these calls reads.
 // Derived from the `reissue` rows of LINUX_X64_LEAVES.
-x64_comptime_file_calls: fn() -> [Int] { linux_x64_reissued() }
+x64_comptime_file_calls: fn() -> [Int] { linux_x64_leaves.linux_x64_reissued() }
 
 // The file calls whose first argument is a descriptor: only a descriptor
 // past the five the child starts with (standard input, output and error,
 // the command and reply descriptors), so one the block opened. Derived
 // from the `fd_checked` rows of LINUX_X64_LEAVES.
-x64_comptime_file_fd_calls: fn() -> [Int] { linux_x64_fd_checked() }
+x64_comptime_file_fd_calls: fn() -> [Int] { linux_x64_leaves.linux_x64_fd_checked() }
 
 X64_COMPTIME_FIRST_OPENED_FD: 5
 
-X64_COMPTIME_SIGRETURN: OS_SYS_RT_SIGRETURN
+X64_COMPTIME_SIGRETURN: linux_x64_syscalls.OS_SYS_RT_SIGRETURN
 
 // One classic BPF instruction and its symbolic jump targets (-1: next).
 X64ComptimeBpf: struct {
@@ -264,9 +269,9 @@ x64_comptime_refusal_block: fn(program: ^[X64ComptimeBpf], fds: [Int]) {
     write_check: read_check + 3
     allow: write_check + 1 + fds.len() + 1
     program.push(X64ComptimeBpf{code: X64_BPF_LD_W_ABS, k: 0, jt: -1, jf: -1})
-    program.push(X64ComptimeBpf{code: X64_BPF_JEQ_K, k: OS_SYS_READ, jt: read_check, jf: -1})
-    program.push(X64ComptimeBpf{code: X64_BPF_JEQ_K, k: OS_SYS_WRITE, jt: write_check, jf: -1})
-    program.push(X64ComptimeBpf{code: X64_BPF_JEQ_K, k: OS_SYS_WRITEV, jt: write_check, jf: -1})
+    program.push(X64ComptimeBpf{code: X64_BPF_JEQ_K, k: linux_x64_syscalls.OS_SYS_READ, jt: read_check, jf: -1})
+    program.push(X64ComptimeBpf{code: X64_BPF_JEQ_K, k: linux_x64_syscalls.OS_SYS_WRITE, jt: write_check, jf: -1})
+    program.push(X64ComptimeBpf{code: X64_BPF_JEQ_K, k: linux_x64_syscalls.OS_SYS_WRITEV, jt: write_check, jf: -1})
     loop number in allowed {
         program.push(X64ComptimeBpf{code: X64_BPF_JEQ_K, k: number, jt: allow, jf: -1})
     }
@@ -354,9 +359,9 @@ x64_comptime_bpf_run: fn(program: [U8], number: Int, first: Int, sixth: Int) -> 
     program: x64_comptime_filter(false, cookie)
     assert_eq(x64_comptime_bpf_run(program, X64_COMPTIME_SIGRETURN, 0, cookie), X64_SECCOMP_RET_ALLOW)
     assert_eq(x64_comptime_bpf_run(program, X64_COMPTIME_SIGRETURN, 0, 0), X64_SECCOMP_RET_ALLOW)
-    assert_eq(x64_comptime_bpf_run(program, OS_SYS_OPEN, 0, cookie), X64_SECCOMP_RET_ALLOW)
-    assert_eq(x64_comptime_bpf_run(program, OS_SYS_OPEN, 0, 0), X64_SECCOMP_RET_TRAP)
-    assert_eq(x64_comptime_bpf_run(program, OS_SYS_READ, 6, cookie), X64_SECCOMP_RET_ALLOW)
-    assert_eq(x64_comptime_bpf_run(program, OS_SYS_READ, 3, cookie), X64_SECCOMP_RET_UNADMITTED)
-    assert_eq(x64_comptime_bpf_run(program, OS_SYS_SOCKET, 0, cookie), X64_SECCOMP_RET_UNADMITTED)
+    assert_eq(x64_comptime_bpf_run(program, linux_x64_syscalls.OS_SYS_OPEN, 0, cookie), X64_SECCOMP_RET_ALLOW)
+    assert_eq(x64_comptime_bpf_run(program, linux_x64_syscalls.OS_SYS_OPEN, 0, 0), X64_SECCOMP_RET_TRAP)
+    assert_eq(x64_comptime_bpf_run(program, linux_x64_syscalls.OS_SYS_READ, 6, cookie), X64_SECCOMP_RET_ALLOW)
+    assert_eq(x64_comptime_bpf_run(program, linux_x64_syscalls.OS_SYS_READ, 3, cookie), X64_SECCOMP_RET_UNADMITTED)
+    assert_eq(x64_comptime_bpf_run(program, linux_x64_syscalls.OS_SYS_SOCKET, 0, cookie), X64_SECCOMP_RET_UNADMITTED)
 }

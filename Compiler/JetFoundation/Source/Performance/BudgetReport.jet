@@ -1,163 +1,171 @@
+use {
+    budget_mod: budget
+    canonical_json
+    canonical_json_read
+    names: "../AST/Names.jet"
+    sha256
+}
+
 // Canonical budget report reader and independent recomputation. math is owned
 // by Budget.jet. Fixed-schema field lists are bounded. Large sample lists are
 // traversed once. Stable report ids are computed and verified here.
-perf_stable_id: fn(content: CanonicalJSON) -> String { canonical_json_sha256(content) }
+perf_stable_id: fn(content: canonical_json.CanonicalJSON) -> String { canonical_json.json_sha256(content) }
 
-perf_verify_stable_id: fn(content: CanonicalJSON, claimed: String) PerfBudgetError! {
+perf_verify_stable_id: fn(content: canonical_json.CanonicalJSON, claimed: String) budget_mod.PerfBudgetError! {
     actual: perf_stable_id(content)
     if actual != claimed {
-        return Err(perf_error("content hash mismatch: claimed {claimed}, recomputed {actual}"))
+        return Err(budget_mod.perf_error("content hash mismatch: claimed {claimed}, recomputed {actual}"))
     }
 }
 
-perf_budget_report: fn(content: CanonicalJSON) -> CanonicalJSON {
+perf_budget_report: fn(content: canonical_json.CanonicalJSON) -> canonical_json.CanonicalJSON {
     id: perf_stable_id(content)
     perf_report_object_new(
-        [CanonicalJSONField]{
-            CanonicalJSONField{key: "content", value: content.copy()},
-            CanonicalJSONField{key: "report_id", value: CanonicalJSON.String(id)},
-            CanonicalJSONField{key: "schema", value: CanonicalJSON.String("jet.budget-report")},
-            CanonicalJSONField{key: "version", value: CanonicalJSON.Integer("1")},
+        [canonical_json.JSONField]{
+            canonical_json.JSONField{key: "content", value: content.copy()},
+            canonical_json.JSONField{key: "report_id", value: canonical_json.CanonicalJSON.String(id)},
+            canonical_json.JSONField{key: "schema", value: canonical_json.CanonicalJSON.String("jet.budget-report")},
+            canonical_json.JSONField{key: "version", value: canonical_json.CanonicalJSON.Integer("1")},
         },
     )
 }
 
-perf_report_object_new: fn(fields: [CanonicalJSONField]) -> CanonicalJSON {
-    canonical_json_object(fields) !! panic("budget report object has duplicate key")
+perf_report_object_new: fn(fields: [canonical_json.JSONField]) -> canonical_json.CanonicalJSON {
+    canonical_json.json_object(fields) !! panic("budget report object has duplicate key")
 }
 
 // An object; return indices, not copies of the object's large values.
-perf_report_object: fn(value: CanonicalJSON, name: String, keys: [String]) PerfBudgetError! {
+perf_report_object: fn(value: canonical_json.CanonicalJSON, name: String, keys: [String]) budget_mod.PerfBudgetError! {
     if value == .Object(fields) {
         if fields.len() == keys.len() {
             loop key in keys {
                 if perf_report_find(fields, key) == None {
-                    return Err(perf_error("{name} has missing or unknown fields"))
+                    return Err(budget_mod.perf_error("{name} has missing or unknown fields"))
                 }
             }
             return
         }
-        return Err(perf_error("{name} has missing or unknown fields"))
+        return Err(budget_mod.perf_error("{name} has missing or unknown fields"))
     }
-    return Err(perf_error("{name} is not an object"))
+    return Err(budget_mod.perf_error("{name} is not an object"))
 }
 
-perf_report_find: fn(fields: [CanonicalJSONField], key: String) -> Int? {
+perf_report_find: fn(fields: [canonical_json.JSONField], key: String) -> Int? {
     loop (index, field) in fields {
         if field.key == key { return Val(index) }
     }
     None
 }
 
-perf_report_index: fn(fields: [CanonicalJSONField], key: String) -> Int PerfBudgetError! {
-    Ok(perf_report_find(fields, key) ?? return Err(perf_error("object has no `{key}` field")))
+perf_report_index: fn(fields: [canonical_json.JSONField], key: String) -> Int budget_mod.PerfBudgetError! {
+    Ok(perf_report_find(fields, key) ?? return Err(budget_mod.perf_error("object has no `{key}` field")))
 }
 
-perf_report_text: fn(value: CanonicalJSON, name: String) -> String PerfBudgetError! {
+perf_report_text: fn(value: canonical_json.CanonicalJSON, name: String) -> String budget_mod.PerfBudgetError! {
     if value == {
         .String(v) -> Ok(v.copy())
-        .Null | .Bool(_) | .Integer(_) | .Array(_) | .Object(_) -> Err(perf_error("{name} is not text"))
+        .Null | .Bool(_) | .Integer(_) | .Array(_) | .Object(_) -> Err(budget_mod.perf_error("{name} is not text"))
     }
 }
 
-perf_report_integer: fn(value: CanonicalJSON, name: String) -> Int PerfBudgetError! {
+perf_report_integer: fn(value: canonical_json.CanonicalJSON, name: String) -> Int budget_mod.PerfBudgetError! {
     if value == .Integer(v) {
-        return Ok(perf_integer_parse(v) !! return Err(perf_error("{name} is not a canonical integer")))
+        return Ok(budget_mod.perf_integer_parse(v) !! return Err(budget_mod.perf_error("{name} is not a canonical integer")))
     }
-    Err(perf_error("{name} is not an integer"))
+    Err(budget_mod.perf_error("{name} is not an integer"))
 }
 
-perf_report_unsigned: fn(value: CanonicalJSON, name: String) -> Int PerfBudgetError! {
+perf_report_unsigned: fn(value: canonical_json.CanonicalJSON, name: String) -> Int budget_mod.PerfBudgetError! {
     v: perf_report_integer(value, name)!
-    if v < 0 { return Err(perf_error("{name} is negative")) }
+    if v < 0 { return Err(budget_mod.perf_error("{name} is negative")) }
     Ok(v)
 }
 
-perf_report_boolean: fn(value: CanonicalJSON, name: String) -> Bool PerfBudgetError! {
+perf_report_boolean: fn(value: canonical_json.CanonicalJSON, name: String) -> Bool budget_mod.PerfBudgetError! {
     if value == {
         .Bool(v) -> Ok(v)
-        .Null | .Integer(_) | .String(_) | .Array(_) | .Object(_) -> Err(perf_error("{name} is not boolean"))
+        .Null | .Integer(_) | .String(_) | .Array(_) | .Object(_) -> Err(budget_mod.perf_error("{name} is not boolean"))
     }
 }
 
-perf_report_array: fn(value: CanonicalJSON, name: String) PerfBudgetError! {
-    if !(value == .Array(_)) { return Err(perf_error("{name} is not an array")) }
+perf_report_array: fn(value: canonical_json.CanonicalJSON, name: String) budget_mod.PerfBudgetError! {
+    if !(value == .Array(_)) { return Err(budget_mod.perf_error("{name} is not an array")) }
 }
 
-perf_report_hex64: fn(value: CanonicalJSON, name: String) -> String PerfBudgetError! {
+perf_report_hex64: fn(value: canonical_json.CanonicalJSON, name: String) -> String budget_mod.PerfBudgetError! {
     v: perf_report_text(value, name)!
     bytes: v.bytes()
-    if bytes.len() != 64 { return Err(perf_error("{name} is not lowercase Hex64")) }
+    if bytes.len() != 64 { return Err(budget_mod.perf_error("{name} is not lowercase Hex64")) }
     loop byte in bytes {
         n: Int{byte}
         if !((n >= 48 && n <= 57) || (n >= 97 && n <= 102)) {
-            return Err(perf_error("{name} is not lowercase Hex64"))
+            return Err(budget_mod.perf_error("{name} is not lowercase Hex64"))
         }
     }
     Ok(v)
 }
 
-perf_report_one_of: fn(value: CanonicalJSON, name: String, allowed: [String]) PerfBudgetError! {
+perf_report_one_of: fn(value: canonical_json.CanonicalJSON, name: String, allowed: [String]) budget_mod.PerfBudgetError! {
     v: perf_report_text(value, name)!
     loop item in allowed {
         if item == v { return Ok() }
     }
-    return Err(perf_error("{name} has unknown value `{v}`"))
+    return Err(budget_mod.perf_error("{name} has unknown value `{v}`"))
 }
 
 // Dispatch through one validator, without copying its value.
-perf_report_nullable: fn(value: CanonicalJSON, validate: fn(CanonicalJSON) PerfBudgetError!) PerfBudgetError! {
+perf_report_nullable: fn(value: canonical_json.CanonicalJSON, validate: fn(canonical_json.CanonicalJSON) budget_mod.PerfBudgetError!) budget_mod.PerfBudgetError! {
     if value != .Null { validate(value)! }
 }
 
-perf_validate_rational: fn(value: CanonicalJSON, quantity: Bool, name: String) -> PerfRational PerfBudgetError! {
+perf_validate_rational: fn(value: canonical_json.CanonicalJSON, quantity: Bool, name: String) -> budget_mod.PerfRational budget_mod.PerfBudgetError! {
     perf_report_object(value, name, [String]{"num", "den"})!
     if value == .Object(f) {
         n: perf_report_integer(f[perf_report_index(f, "num")!].value, "{name}.num")!
         d: perf_report_integer(f[perf_report_index(f, "den")!].value, "{name}.den")!
-        if d <= 0 { return Err(perf_error("{name}.den must be positive")) }
-        if quantity && n < 0 { return Err(perf_error("{name} quantity is negative")) }
-        reduced: perf_rational_new(n, d)!
+        if d <= 0 { return Err(budget_mod.perf_error("{name}.den must be positive")) }
+        if quantity && n < 0 { return Err(budget_mod.perf_error("{name} quantity is negative")) }
+        reduced: budget_mod.perf_rational_new(n, d)!
         if reduced.num != n || reduced.den != d {
-            return Err(perf_error("{name} is not gcd-reduced"))
+            return Err(budget_mod.perf_error("{name} is not gcd-reduced"))
         }
         return Ok(reduced)
     }
-    Err(perf_error("{name} is not an object"))
+    Err(budget_mod.perf_error("{name} is not an object"))
 }
 
-perf_validate_policy: fn(value: CanonicalJSON) PerfBudgetError! {
+perf_validate_policy: fn(value: canonical_json.CanonicalJSON) budget_mod.PerfBudgetError! {
     perf_report_object(value, "measurement policy", [String]{"min_candidate_samples", "min_baseline_samples", "baseline_generations", "bootstrap_resamples", "lower_rank", "upper_rank", "stale_after_seconds", "trend_generations"})!
     if value == .Object(f) {
         loop field in f { _: perf_report_unsigned(field.value, "measurement policy.{field.key}")! }
     }
 }
 
-perf_validate_statistics: fn(value: CanonicalJSON) PerfBudgetError! {
+perf_validate_statistics: fn(value: canonical_json.CanonicalJSON) budget_mod.PerfBudgetError! {
     perf_report_object(value, "statistics", [String]{"count", "sorted_samples", "p50", "p90", "p95", "p99", "p999", "mean", "mad"})!
     if value == .Object(f) {
         count: perf_report_unsigned(f[perf_report_index(f, "count")!].value, "statistics.count")!
         samples: perf_report_quantities(f[perf_report_index(f, "sorted_samples")!].value, "statistics.sorted_samples", "statistics sample")!
         loop index in 1..<samples.len() {
-            if perf_rational_cmp(samples[index - 1], samples[index]) == Ordering.Greater {
-                return Err(perf_error("statistics.sorted_samples is not sorted"))
+            if budget_mod.perf_rational_cmp(samples[index - 1], samples[index]) == Ordering.Greater {
+                return Err(budget_mod.perf_error("statistics.sorted_samples is not sorted"))
             }
         }
         if count != samples.len() {
-            return Err(perf_error("statistics.count does not match sorted_samples"))
+            return Err(budget_mod.perf_error("statistics.count does not match sorted_samples"))
         }
-        actual: perf_statistics(samples)!
+        actual: budget_mod.perf_statistics(samples)!
         keys: [String]{"p50", "p90", "p95", "p99", "p999", "mean", "mad"}
-        wants: [PerfRational]{actual.p50.copy(), actual.p90.copy(), actual.p95.copy(), actual.p99.copy(), actual.p999.copy(), actual.mean.copy(), actual.mad.copy()}
+        wants: [budget_mod.PerfRational]{actual.p50.copy(), actual.p90.copy(), actual.p95.copy(), actual.p99.copy(), actual.p999.copy(), actual.mean.copy(), actual.mad.copy()}
         loop (index, key) in keys {
             if perf_validate_rational(f[perf_report_index(f, key)!].value, true, "statistics.{key}")! != wants[index] {
-                return Err(perf_error("statistics.{key} does not match independent recomputation"))
+                return Err(budget_mod.perf_error("statistics.{key} does not match independent recomputation"))
             }
         }
     }
 }
 
-perf_validate_history: fn(value: CanonicalJSON) PerfBudgetError! {
+perf_validate_history: fn(value: canonical_json.CanonicalJSON) budget_mod.PerfBudgetError! {
     perf_report_object(value, "history selection", [String]{"state_id", "report_ids"})!
     if value == .Object(f) {
         _: perf_report_hex64(f[perf_report_index(f, "state_id")!].value, "history.state_id")!
@@ -169,7 +177,7 @@ perf_validate_history: fn(value: CanonicalJSON) PerfBudgetError! {
     }
 }
 
-perf_validate_baseline: fn(value: CanonicalJSON) PerfBudgetError! {
+perf_validate_baseline: fn(value: canonical_json.CanonicalJSON) budget_mod.PerfBudgetError! {
     perf_report_object(value, "statistical baseline", [String]{"history", "pooled_samples", "statistics", "policy"})!
     if value == .Object(f) {
         perf_validate_history(f[perf_report_index(f, "history")!].value)!
@@ -183,7 +191,7 @@ perf_validate_baseline: fn(value: CanonicalJSON) PerfBudgetError! {
     }
 }
 
-perf_validate_trend: fn(value: CanonicalJSON) PerfBudgetError! {
+perf_validate_trend: fn(value: canonical_json.CanonicalJSON) budget_mod.PerfBudgetError! {
     perf_report_object(value, "trend", [String]{"label", "report_ids", "estimators", "score"})!
     if value == .Object(f) {
         perf_report_one_of(f[perf_report_index(f, "label")!].value, "trend.label", [String]{"improving", "stable", "regressing", "insufficient"})!
@@ -198,7 +206,7 @@ perf_validate_trend: fn(value: CanonicalJSON) PerfBudgetError! {
         perf_report_array(f[estimators].value, "trend.estimators")!
         if f[estimators].value == .Array(values) {
             if id_count != values.len() {
-                return Err(perf_error("trend inputs are not index-aligned"))
+                return Err(budget_mod.perf_error("trend inputs are not index-aligned"))
             }
             loop q in values { _: perf_validate_rational(q, true, "trend estimator")! }
         }
@@ -206,7 +214,7 @@ perf_validate_trend: fn(value: CanonicalJSON) PerfBudgetError! {
     }
 }
 
-perf_validate_decision: fn(value: CanonicalJSON) PerfBudgetError! {
+perf_validate_decision: fn(value: canonical_json.CanonicalJSON) budget_mod.PerfBudgetError! {
     perf_report_object(value, "decision", [String]{"evidence", "reason", "point", "lower95", "upper95", "trend", "policy_outcome"})!
     if value == .Object(f) {
         perf_report_one_of(f[perf_report_index(f, "evidence")!].value, "decision.evidence", [String]{"pass", "regression", "inconclusive", "unavailable"})!
@@ -221,7 +229,7 @@ perf_validate_decision: fn(value: CanonicalJSON) PerfBudgetError! {
     }
 }
 
-perf_validate_metric: fn(value: CanonicalJSON) PerfBudgetError! {
+perf_validate_metric: fn(value: canonical_json.CanonicalJSON) budget_mod.PerfBudgetError! {
     perf_report_object(value, "metric", [String]{"name", "percentile"})!
     if value == .Object(f) {
         _: perf_report_text(f[perf_report_index(f, "name")!].value, "metric.name")!
@@ -232,7 +240,7 @@ perf_validate_metric: fn(value: CanonicalJSON) PerfBudgetError! {
     }
 }
 
-perf_validate_provider: fn(value: CanonicalJSON) PerfBudgetError! {
+perf_validate_provider: fn(value: canonical_json.CanonicalJSON) budget_mod.PerfBudgetError! {
     perf_report_object(value, "provider", [String]{"kind", "identity", "version", "isolation", "cpu_arch", "cpu_model", "logical_cpus", "memory_bytes", "os", "kernel", "power_governor", "hardware_fingerprint"})!
     if value == .Object(f) {
         keys: [String]{"kind", "identity", "version", "isolation", "cpu_arch", "cpu_model", "os", "kernel", "power_governor"}
@@ -242,18 +250,18 @@ perf_validate_provider: fn(value: CanonicalJSON) PerfBudgetError! {
         _: perf_report_unsigned(f[perf_report_index(f, "logical_cpus")!].value, "provider.logical_cpus")!
         _: perf_report_unsigned(f[perf_report_index(f, "memory_bytes")!].value, "provider.memory_bytes")!
         hash: perf_report_hex64(f[perf_report_index(f, "hardware_fingerprint")!].value, "provider.hardware_fingerprint")!
-        ^unhashed: [CanonicalJSONField]{}
+        ^unhashed: [canonical_json.JSONField]{}
         loop field in f {
             if field.key != "hardware_fingerprint" { unhashed.push(field.copy()) }
         }
-        unhashed_obj: canonical_json_object(unhashed) !! return Err(perf_error(err.message))
-        perf_verify_stable_id(unhashed_obj, hash) !! return Err(perf_error("provider hardware_fingerprint mismatch"))
+        unhashed_obj: canonical_json.json_object(unhashed) !! return Err(budget_mod.perf_error(err.message))
+        perf_verify_stable_id(unhashed_obj, hash) !! return Err(budget_mod.perf_error("provider hardware_fingerprint mismatch"))
     }
 }
 
-perf_validate_comparison: fn(value: CanonicalJSON) PerfBudgetError! {
+perf_validate_comparison: fn(value: canonical_json.CanonicalJSON) budget_mod.PerfBudgetError! {
     if value == .Object(f) {
-        k: perf_report_find(f, "kind") ?? return Err(perf_error("comparison missing kind"))
+        k: perf_report_find(f, "kind") ?? return Err(budget_mod.perf_error("comparison missing kind"))
         kind: perf_report_text(f[k].value, "comparison.kind")!
         if kind == {
             "absolute" | "absolute_from" -> {
@@ -283,12 +291,12 @@ perf_validate_comparison: fn(value: CanonicalJSON) PerfBudgetError! {
             }
             else -> {}
         }
-        return Err(perf_error("comparison has unknown kind `{kind}`"))
+        return Err(budget_mod.perf_error("comparison has unknown kind `{kind}`"))
     }
-    return Err(perf_error("comparison is not an object"))
+    return Err(budget_mod.perf_error("comparison is not an object"))
 }
 
-perf_validate_measurement: fn(value: CanonicalJSON) PerfBudgetError! {
+perf_validate_measurement: fn(value: canonical_json.CanonicalJSON) budget_mod.PerfBudgetError! {
     if value == .Object(f) {
         ^required: [String]{"budget_id", "budget_spec", "budget_spec_sha256", "source", "metric", "target_class", "unit", "direction", "provider", "comparison", "enforcement", "context_key", "policy", "samples", "statistics", "history", "baseline", "decision"}
         compile: perf_report_find(f, "compile")
@@ -297,10 +305,10 @@ perf_validate_measurement: fn(value: CanonicalJSON) PerfBudgetError! {
         _: perf_report_text(f[perf_report_index(f, "budget_id")!].value, "measurement.budget_id")!
         spec: perf_report_index(f, "budget_spec")!
         if !(f[spec].value == .Object(_)) {
-            return Err(perf_error("measurement.budget_spec is not an object"))
+            return Err(budget_mod.perf_error("measurement.budget_spec is not an object"))
         }
         hash: perf_report_hex64(f[perf_report_index(f, "budget_spec_sha256")!].value, "measurement.budget_spec_sha256")!
-        perf_verify_stable_id(f[spec].value, hash) !! return Err(perf_error("measurement budget_spec_sha256 mismatch"))
+        perf_verify_stable_id(f[spec].value, hash) !! return Err(budget_mod.perf_error("measurement budget_spec_sha256 mismatch"))
         _: perf_report_text(f[perf_report_index(f, "source")!].value, "measurement.source")!
         metric: perf_report_index(f, "metric")!
         perf_validate_metric(f[metric].value)!
@@ -313,37 +321,37 @@ perf_validate_measurement: fn(value: CanonicalJSON) PerfBudgetError! {
         perf_validate_comparison(f[perf_report_index(f, "comparison")!].value)!
         perf_report_one_of(f[perf_report_index(f, "enforcement")!].value, "measurement.enforcement", [String]{"warn", "fail"})!
         _: perf_report_hex64(f[perf_report_index(f, "context_key")!].value, "measurement.context_key")!
-        perf_report_nullable(f[perf_report_index(f, "policy")!].value, fn(v: CanonicalJSON) { perf_validate_policy(v)! })!
+        perf_report_nullable(f[perf_report_index(f, "policy")!].value, fn(v: canonical_json.CanonicalJSON) { perf_validate_policy(v)! })!
         samples: perf_report_index(f, "samples")!
         perf_report_array(f[samples].value, "measurement.samples")!
         if f[samples].value == .Array(values) {
             loop q in values { _: perf_validate_rational(q, true, "measurement sample")! }
         }
-        perf_report_nullable(f[perf_report_index(f, "statistics")!].value, fn(v: CanonicalJSON) { perf_validate_statistics(v)! })!
-        perf_report_nullable(f[perf_report_index(f, "history")!].value, fn(v: CanonicalJSON) { perf_validate_history(v)! })!
-        perf_report_nullable(f[perf_report_index(f, "baseline")!].value, fn(v: CanonicalJSON) { perf_validate_baseline(v)! })!
-        perf_report_nullable(f[perf_report_index(f, "decision")!].value, fn(v: CanonicalJSON) { perf_validate_decision(v)! })!
+        perf_report_nullable(f[perf_report_index(f, "statistics")!].value, fn(v: canonical_json.CanonicalJSON) { perf_validate_statistics(v)! })!
+        perf_report_nullable(f[perf_report_index(f, "history")!].value, fn(v: canonical_json.CanonicalJSON) { perf_validate_history(v)! })!
+        perf_report_nullable(f[perf_report_index(f, "baseline")!].value, fn(v: canonical_json.CanonicalJSON) { perf_validate_baseline(v)! })!
+        perf_report_nullable(f[perf_report_index(f, "decision")!].value, fn(v: canonical_json.CanonicalJSON) { perf_validate_decision(v)! })!
         if f[provider].value == .Object(p) {
             kind: perf_report_text(p[perf_report_index(p, "kind")!].value, "provider.kind")!
             if {
                 compile == Val(c) -> {
                     if f[metric].value == .Object(m) {
-                        if perf_report_text(m[perf_report_index(m, "name")!].value, "metric.name")! != "CompileTime" || kind != "CompilerProbe" || f[unit].value != CanonicalJSON.String("Duration") || m[perf_report_index(m, "percentile")!].value == .Null {
-                            return Err(perf_error("compile metadata requires the CompilerProbe provider, CompileTime percentile, and Duration unit"))
+                        if perf_report_text(m[perf_report_index(m, "name")!].value, "metric.name")! != "CompileTime" || kind != "CompilerProbe" || f[unit].value != canonical_json.CanonicalJSON.String("Duration") || m[perf_report_index(m, "percentile")!].value == .Null {
+                            return Err(budget_mod.perf_error("compile metadata requires the CompilerProbe provider, CompileTime percentile, and Duration unit"))
                         }
                     }
                     perf_validate_compile_metadata(f[c].value, f[samples].value)!
                 }
                 else -> {
                     if kind == "CompilerProbe" {
-                        return Err(perf_error("CompilerProbe measurement has no compile metadata"))
+                        return Err(budget_mod.perf_error("CompilerProbe measurement has no compile metadata"))
                     }
                 }
             }
         }
         return
     }
-    return Err(perf_error("measurement is not an object"))
+    return Err(budget_mod.perf_error("measurement is not an object"))
 }
 
 // A phase's total time.
@@ -354,7 +362,7 @@ PerfPhaseTotal: struct {
 
 // The totals in phase order: a phase sorting at or before its predecessor,
 // a repeat among them, is refused.
-perf_validate_phase_totals: fn(value: CanonicalJSON, name: String) -> [PerfPhaseTotal] PerfBudgetError! {
+perf_validate_phase_totals: fn(value: canonical_json.CanonicalJSON, name: String) -> [PerfPhaseTotal] budget_mod.PerfBudgetError! {
     perf_report_array(value, name)!
     ^totals: [PerfPhaseTotal]{}
     ^prior: ""
@@ -364,7 +372,7 @@ perf_validate_phase_totals: fn(value: CanonicalJSON, name: String) -> [PerfPhase
             if entry == .Object(f) {
                 phase: perf_report_text(f[perf_report_index(f, "name")!].value, "{name}.name")!
                 if phase == "" || (prior != "" && prior >= phase) {
-                    return Err(perf_error("{name} is not sorted by phase name"))
+                    return Err(budget_mod.perf_error("{name} is not sorted by phase name"))
                 }
                 ns: perf_report_unsigned(f[perf_report_index(f, "ns")!].value, "{name}.ns")!
                 totals.push(PerfPhaseTotal{name: phase.copy(), ns: ns})
@@ -372,27 +380,27 @@ perf_validate_phase_totals: fn(value: CanonicalJSON, name: String) -> [PerfPhase
             }
         }
     }
-    if totals.len() == 0 { return Err(perf_error("{name} is empty")) }
+    if totals.len() == 0 { return Err(budget_mod.perf_error("{name} is empty")) }
     Ok(totals)
 }
 
 // The samples' running sums: a phase name's id in `phase_names` binds its
 // summed time in `phases`.
 PerfCompileAggregate: struct {
-    phase_names: NameTable{name_column_table()},
-    phases: [Int]{name_column()},
-    elapsed: [PerfRational],
+    phase_names: names.NameTable{names.name_column_table()},
+    phases: [Int]{names.name_column()},
+    elapsed: [budget_mod.PerfRational],
     peak_rss_bytes: Int,
 }
 
-perf_validate_compile_record: fn(value: CanonicalJSON, root: [CanonicalJSONField], aggregate: ^PerfCompileAggregate) PerfBudgetError! {
+perf_validate_compile_record: fn(value: canonical_json.CanonicalJSON, root: [canonical_json.JSONField], aggregate: ^PerfCompileAggregate) budget_mod.PerfBudgetError! {
     _: perf_report_unsigned(root[perf_report_index(root, "workload_bytes")!].value, "compile.workload_bytes")!
     perf_report_object(value, "compile sample record", [String]{"backend", "cache_state", "clock", "compiler_digest", "core_digest", "edit_bytes", "elapsed_ns", "host", "linker", "peak_rss_bytes", "phase_totals", "profile", "source_tree_sha256", "target", "workload_bytes"})!
     if value == .Object(f) {
         keys: [String]{"backend", "cache_state", "clock", "compiler_digest", "core_digest", "edit_bytes", "host", "linker", "profile", "source_tree_sha256", "target", "workload_bytes"}
         loop key in keys {
             if f[perf_report_index(f, key)!].value != root[perf_report_index(root, key)!].value {
-                return Err(perf_error("compile sample record `{key}` does not match its row identity"))
+                return Err(budget_mod.perf_error("compile sample record `{key}` does not match its row identity"))
             }
         }
         hashes: [String]{"compiler_digest", "core_digest", "source_tree_sha256"}
@@ -400,17 +408,17 @@ perf_validate_compile_record: fn(value: CanonicalJSON, root: [CanonicalJSONField
             _: perf_report_hex64(f[perf_report_index(f, key)!].value, "compile sample {key}")!
         }
         ns: perf_report_unsigned(f[perf_report_index(f, "elapsed_ns")!].value, "compile sample elapsed_ns")!
-        aggregate.elapsed.push(perf_rational_integer(ns))
+        aggregate.elapsed.push(budget_mod.perf_rational_integer(ns))
         rss: perf_report_unsigned(f[perf_report_index(f, "peak_rss_bytes")!].value, "compile sample peak_rss_bytes")!
         if rss > aggregate.peak_rss_bytes { aggregate.peak_rss_bytes = rss }
         phases: perf_validate_phase_totals(f[perf_report_index(f, "phase_totals")!].value, "compile sample phase_totals")!
         loop phase in phases {
-            name_column_set(^aggregate.phase_names, ^aggregate.phases, phase.name, (name_column_get(aggregate.phase_names, aggregate.phases, phase.name) ?? 0) + phase.ns)
+            names.name_column_set(^aggregate.phase_names, ^aggregate.phases, phase.name, (names.name_column_get(aggregate.phase_names, aggregate.phases, phase.name) ?? 0) + phase.ns)
         }
     }
 }
 
-perf_validate_compile_metadata: fn(value: CanonicalJSON, measurement_samples: CanonicalJSON) PerfBudgetError! {
+perf_validate_compile_metadata: fn(value: canonical_json.CanonicalJSON, measurement_samples: canonical_json.CanonicalJSON) budget_mod.PerfBudgetError! {
     perf_report_object(value, "compile metadata", [String]{"backend", "cache_state", "clock", "compiler_digest", "core_digest", "edit_bytes", "edit_sha256", "host", "linker", "peak_rss_bytes", "phase_totals", "profile", "sample_records", "samples", "source_tree_sha256", "target", "variance", "warmups", "workload_bytes"})!
     if value == .Object(f) {
         _: perf_report_text(f[perf_report_index(f, "backend")!].value, "compile.backend")!
@@ -429,90 +437,90 @@ perf_validate_compile_metadata: fn(value: CanonicalJSON, measurement_samples: Ca
         keys: [String]{"backend", "host", "linker", "profile", "target"}
         loop key in keys {
             if perf_report_text(f[perf_report_index(f, key)!].value, "compile.{key}")! == "" {
-                return Err(perf_error("compile.{key} is empty"))
+                return Err(budget_mod.perf_error("compile.{key} is empty"))
             }
         }
         samples: perf_report_usize_wire(f[perf_report_index(f, "samples")!].value, "compile.samples")!
         warmups: perf_report_usize_wire(f[perf_report_index(f, "warmups")!].value, "compile.warmups")!
         if samples != 20 || warmups != 1 {
-            return Err(perf_error("compile metadata does not use the pinned warmup/sample policy"))
+            return Err(budget_mod.perf_error("compile metadata does not use the pinned warmup/sample policy"))
         }
         records: perf_report_index(f, "sample_records")!
         perf_report_array(f[records].value, "compile.sample_records")!
-        ^aggregate: PerfCompileAggregate{elapsed: [PerfRational]{}, peak_rss_bytes: 0}
+        ^aggregate: PerfCompileAggregate{elapsed: [budget_mod.PerfRational]{}, peak_rss_bytes: 0}
         if f[records].value == .Array(entries) {
             if entries.len() != samples {
-                return Err(perf_error("compile.sample_records count does not match compile.samples"))
+                return Err(budget_mod.perf_error("compile.sample_records count does not match compile.samples"))
             }
             loop record in entries { perf_validate_compile_record(record, f, ^aggregate)! }
         }
         if aggregate.peak_rss_bytes != peak {
-            return Err(perf_error("compile.peak_rss_bytes does not equal the maximum per-sample peak RSS"))
+            return Err(budget_mod.perf_error("compile.peak_rss_bytes does not equal the maximum per-sample peak RSS"))
         }
         perf_report_array(measurement_samples, "measurement.samples")!
         if measurement_samples == .Array(measured) {
             if measured.len() != aggregate.elapsed.len() {
-                return Err(perf_error("measurement.samples count does not match compile.sample_records"))
+                return Err(budget_mod.perf_error("measurement.samples count does not match compile.sample_records"))
             }
             loop (index, sample) in measured {
                 if perf_validate_rational(sample, true, "measurement.samples[{index}]")! != aggregate.elapsed[index] {
-                    return Err(perf_error("measurement.samples does not match compile.sample_records"))
+                    return Err(budget_mod.perf_error("measurement.samples does not match compile.sample_records"))
                 }
             }
         }
         phases: perf_validate_phase_totals(f[perf_report_index(f, "phase_totals")!].value, "compile.phase_totals")!
-        summed: name_column_sorted(aggregate.phase_names, aggregate.phases)
+        summed: names.name_column_sorted(aggregate.phase_names, aggregate.phases)
         ^same: phases.len() == summed.len()
         loop index in 0..<phases.len() {
             if same && (phases[index].name != summed[index].key || phases[index].ns != summed[index].local) { same = false }
         }
         if !same {
-            return Err(perf_error("compile.phase_totals does not equal the per-sample phase totals"))
+            return Err(budget_mod.perf_error("compile.phase_totals does not equal the per-sample phase totals"))
         }
-        ^sum: perf_rational_zero()
-        loop v in aggregate.elapsed { sum = perf_rational_add(sum, v)! }
-        mean: perf_rational_div(sum, perf_rational_integer(aggregate.elapsed.len()))!
-        ^squares: perf_rational_zero()
+        ^sum: budget_mod.perf_rational_zero()
+        loop v in aggregate.elapsed { sum = budget_mod.perf_rational_add(sum, v)! }
+        mean: budget_mod.perf_rational_div(sum, budget_mod.perf_rational_integer(aggregate.elapsed.len()))!
+        ^squares: budget_mod.perf_rational_zero()
         loop v in aggregate.elapsed {
-            delta: perf_rational_sub(v, mean)!
-            squares = perf_rational_add(squares, perf_rational_mul(delta, delta)!)!
+            delta: budget_mod.perf_rational_sub(v, mean)!
+            squares = budget_mod.perf_rational_add(squares, budget_mod.perf_rational_mul(delta, delta)!)!
         }
-        variance: perf_rational_div(squares, perf_rational_integer(aggregate.elapsed.len()))!
+        variance: budget_mod.perf_rational_div(squares, budget_mod.perf_rational_integer(aggregate.elapsed.len()))!
         if perf_validate_rational(f[perf_report_index(f, "variance")!].value, true, "compile.variance")! != variance {
-            return Err(perf_error("compile.variance does not match elapsed samples"))
+            return Err(budget_mod.perf_error("compile.variance does not match elapsed samples"))
         }
     }
 }
 
-perf_sanitize_measurement: fn(value: CanonicalJSON) -> CanonicalJSON PerfBudgetError! {
+perf_sanitize_measurement: fn(value: canonical_json.CanonicalJSON) -> canonical_json.CanonicalJSON budget_mod.PerfBudgetError! {
     if value == .Object(f) {
-        ^out: [CanonicalJSONField]{}
+        ^out: [canonical_json.JSONField]{}
         loop field in f {
             if field.key != "history" && field.key != "baseline" && field.key != "decision" {
                 out.push(field.copy())
             }
         }
         keys: [String]{"history", "baseline", "decision"}
-        loop key in keys { out.push(CanonicalJSONField{key: key, value: CanonicalJSON.Null}) }
-        sanitized_obj: canonical_json_object(out) !! return Err(perf_error(err.message))
+        loop key in keys { out.push(canonical_json.JSONField{key: key, value: canonical_json.CanonicalJSON.Null}) }
+        sanitized_obj: canonical_json.json_object(out) !! return Err(budget_mod.perf_error(err.message))
         return Ok(sanitized_obj)
     }
-    Err(perf_error("measurement is not object"))
+    Err(budget_mod.perf_error("measurement is not object"))
 }
 
 perf_report_frame: fn(input: ^[U8], value: String) {
     bytes: value.bytes()
-    perf_push_u64(^input, bytes.len())
+    budget_mod.perf_push_u64(^input, bytes.len())
     loop byte in bytes { input.push(byte) }
 }
 
-perf_report_wire_text: fn(value: CanonicalJSON) -> String {
+perf_report_wire_text: fn(value: canonical_json.CanonicalJSON) -> String {
     if value == {
         .String(v) -> v.copy()
         .Integer(v) -> v.copy()
         .Null -> ""
         .Bool(_) | .Array(_) | .Object(_) -> {
-            bytes: canonical_json_bytes(value)
+            bytes: canonical_json.json_bytes(value)
             // Valid UTF-8: canonical JSON is encoded from Strings and ASCII, and the dropped last byte is the ASCII newline canonical_json_bytes appends, so the lossy decode keeps every byte.
             String.from_bytes_lossy(bytes[0..<bytes.len() - 1])
         }
@@ -520,7 +528,7 @@ perf_report_wire_text: fn(value: CanonicalJSON) -> String {
 }
 
 // Validate a context key; the context builder is also available to producers.
-perf_budget_context_key: fn(subject: [CanonicalJSONField], tool: [CanonicalJSONField], measurement: [CanonicalJSONField]) -> String PerfBudgetError! {
+perf_budget_context_key: fn(subject: [canonical_json.JSONField], tool: [canonical_json.JSONField], measurement: [canonical_json.JSONField]) -> String budget_mod.PerfBudgetError! {
     metric: perf_report_index(measurement, "metric")!
     provider: perf_report_index(measurement, "provider")!
     if measurement[metric].value == .Object(m) {
@@ -543,43 +551,43 @@ perf_budget_context_key: fn(subject: [CanonicalJSONField], tool: [CanonicalJSONF
             loop key in provider_keys {
                 perf_report_frame(^input, perf_report_wire_text(p[perf_report_index(p, key)!].value))
             }
-            return Ok(sha256_hex_bytes(sha256_bytes(input)))
+            return Ok(sha256.hex_bytes(sha256.bytes2(input)))
         }
-        return Err(perf_error("provider is not object"))
+        return Err(budget_mod.perf_error("provider is not object"))
     }
-    Err(perf_error("metric is not object"))
+    Err(budget_mod.perf_error("metric is not object"))
 }
 
-perf_validate_context_key: fn(subject: [CanonicalJSONField], tool: [CanonicalJSONField], measurement: [CanonicalJSONField]) PerfBudgetError! {
+perf_validate_context_key: fn(subject: [canonical_json.JSONField], tool: [canonical_json.JSONField], measurement: [canonical_json.JSONField]) budget_mod.PerfBudgetError! {
     actual: perf_budget_context_key(subject, tool, measurement)!
     if perf_report_text(measurement[perf_report_index(measurement, "context_key")!].value, "context_key")! != actual {
-        return Err(perf_error("measurement context_key mismatch"))
+        return Err(budget_mod.perf_error("measurement context_key mismatch"))
     }
 }
 
-perf_report_usize_wire: fn(value: CanonicalJSON, name: String) -> Int PerfBudgetError! {
+perf_report_usize_wire: fn(value: canonical_json.CanonicalJSON, name: String) -> Int budget_mod.PerfBudgetError! {
     v: perf_report_unsigned(value, name)!
     if v > 18446744073709551615 {
-        return Err(perf_error("{name} exceeds implementation resource limit"))
+        return Err(budget_mod.perf_error("{name} exceeds implementation resource limit"))
     }
     Ok(v)
 }
 
-perf_report_rational_or_none: fn(value: CanonicalJSON, name: String) -> PerfRational? PerfBudgetError! {
+perf_report_rational_or_none: fn(value: canonical_json.CanonicalJSON, name: String) -> budget_mod.PerfRational? budget_mod.PerfBudgetError! {
     if value == .Null { return Ok(None) }
     Ok(Val(perf_validate_rational(value, false, name)!))
 }
 
-perf_report_quantities: fn(value: CanonicalJSON, name: String, item_name: String) -> [PerfRational] PerfBudgetError! {
+perf_report_quantities: fn(value: canonical_json.CanonicalJSON, name: String, item_name: String) -> [budget_mod.PerfRational] budget_mod.PerfBudgetError! {
     perf_report_array(value, name)!
-    ^out: [PerfRational]{}
+    ^out: [budget_mod.PerfRational]{}
     if value == .Array(v) {
         loop q in v { out.push(perf_validate_rational(q, true, item_name)!) }
     }
     Ok(out)
 }
 
-perf_report_ids: fn(value: CanonicalJSON, name: String, item_name: String) -> [String] PerfBudgetError! {
+perf_report_ids: fn(value: canonical_json.CanonicalJSON, name: String, item_name: String) -> [String] budget_mod.PerfBudgetError! {
     perf_report_array(value, name)!
     ^out: [String]{}
     if value == .Array(v) {
@@ -588,48 +596,48 @@ perf_report_ids: fn(value: CanonicalJSON, name: String, item_name: String) -> [S
     Ok(out)
 }
 
-perf_report_history_ids: fn(value: CanonicalJSON) -> [String] PerfBudgetError! {
+perf_report_history_ids: fn(value: canonical_json.CanonicalJSON) -> [String] budget_mod.PerfBudgetError! {
     if value == .Null { return Ok([String]{}) }
     if value == .Object(f) {
         return perf_report_ids(f[perf_report_index(f, "report_ids")!].value, "history.report_ids", "history report id")!
     }
-    Err(perf_error("history is not object"))
+    Err(budget_mod.perf_error("history is not object"))
 }
 
-perf_report_parse_percentile: fn(value: CanonicalJSON) -> PerfPercentile? PerfBudgetError! {
+perf_report_parse_percentile: fn(value: canonical_json.CanonicalJSON) -> budget_mod.PerfPercentile? budget_mod.PerfBudgetError! {
     if value == .Null { return Ok(None) }
     if value == .String(v) {
         return if v == {
-            "p50" -> Ok(Val(PerfPercentile.P50))
-            "p90" -> Ok(Val(PerfPercentile.P90))
-            "p95" -> Ok(Val(PerfPercentile.P95))
-            "p99" -> Ok(Val(PerfPercentile.P99))
-            "p999" -> Ok(Val(PerfPercentile.P999))
-            else -> Err(perf_error("unknown percentile"))
+            "p50" -> Ok(Val(budget_mod.PerfPercentile.P50))
+            "p90" -> Ok(Val(budget_mod.PerfPercentile.P90))
+            "p95" -> Ok(Val(budget_mod.PerfPercentile.P95))
+            "p99" -> Ok(Val(budget_mod.PerfPercentile.P99))
+            "p999" -> Ok(Val(budget_mod.PerfPercentile.P999))
+            else -> Err(budget_mod.perf_error("unknown percentile"))
         }
     }
-    Err(perf_error("percentile is not text or null"))
+    Err(budget_mod.perf_error("percentile is not text or null"))
 }
 
-perf_report_parse_direction: fn(value: CanonicalJSON) -> PerfDirection PerfBudgetError! {
+perf_report_parse_direction: fn(value: canonical_json.CanonicalJSON) -> budget_mod.PerfDirection budget_mod.PerfBudgetError! {
     v: perf_report_text(value, "direction")!
     if v == {
-        "lower_is_better" -> Ok(PerfDirection.LowerIsBetter)
-        "higher_is_better" -> Ok(PerfDirection.HigherIsBetter)
-        else -> Err(perf_error("unknown direction"))
+        "lower_is_better" -> Ok(budget_mod.PerfDirection.LowerIsBetter)
+        "higher_is_better" -> Ok(budget_mod.PerfDirection.HigherIsBetter)
+        else -> Err(budget_mod.perf_error("unknown direction"))
     }
 }
 
-perf_report_parse_enforcement: fn(value: CanonicalJSON) -> PerfEnforcement PerfBudgetError! {
+perf_report_parse_enforcement: fn(value: canonical_json.CanonicalJSON) -> budget_mod.PerfEnforcement budget_mod.PerfBudgetError! {
     v: perf_report_text(value, "enforcement")!
     if v == {
-        "warn" -> Ok(PerfEnforcement.Warn)
-        "fail" -> Ok(PerfEnforcement.Fail)
-        else -> Err(perf_error("unknown enforcement"))
+        "warn" -> Ok(budget_mod.PerfEnforcement.Warn)
+        "fail" -> Ok(budget_mod.PerfEnforcement.Fail)
+        else -> Err(budget_mod.perf_error("unknown enforcement"))
     }
 }
 
-perf_report_parse_comparison: fn(value: CanonicalJSON) -> PerfComparison PerfBudgetError! {
+perf_report_parse_comparison: fn(value: canonical_json.CanonicalJSON) -> budget_mod.PerfComparison budget_mod.PerfBudgetError! {
     if value == .Object(f) {
         kind: perf_report_text(f[perf_report_index(f, "kind")!].value, "comparison.kind")!
         if kind == {
@@ -637,16 +645,16 @@ perf_report_parse_comparison: fn(value: CanonicalJSON) -> PerfComparison PerfBud
                 limit: perf_validate_rational(f[perf_report_index(f, "limit")!].value, true, "comparison.limit")!
                 d: perf_report_text(f[perf_report_index(f, "direction")!].value, "comparison.direction")!
                 direction: if d == {
-                    "at_most" -> PerfLimitDirection.AtMost
-                    "at_least" -> PerfLimitDirection.AtLeast
+                    "at_most" -> budget_mod.PerfLimitDirection.AtMost
+                    "at_least" -> budget_mod.PerfLimitDirection.AtLeast
                     else -> {
-                        return Err(perf_error("unknown limit direction"))
+                        return Err(budget_mod.perf_error("unknown limit direction"))
                     }
                 }
                 return Ok(
                     if {
-                        kind == "absolute" -> PerfComparison.Absolute{limit: limit, direction: direction}
-                        else -> PerfComparison.AbsoluteFrom{limit: limit, direction: direction}
+                        kind == "absolute" -> budget_mod.PerfComparison.Absolute{limit: limit, direction: direction}
+                        else -> budget_mod.PerfComparison.AbsoluteFrom{limit: limit, direction: direction}
                     },
                 )
             }
@@ -654,68 +662,68 @@ perf_report_parse_comparison: fn(value: CanonicalJSON) -> PerfComparison PerfBud
                 limit: perf_report_unsigned(f[perf_report_index(f, "limit_basis_points")!].value, "comparison.limit_basis_points")!
                 g: perf_report_text(f[perf_report_index(f, "goal")!].value, "comparison.goal")!
                 goal: if g == {
-                    "regression_at_most" -> PerfRelativeGoal.RegressionAtMost
-                    "improvement_at_least" -> PerfRelativeGoal.ImprovementAtLeast
+                    "regression_at_most" -> budget_mod.PerfRelativeGoal.RegressionAtMost
+                    "improvement_at_least" -> budget_mod.PerfRelativeGoal.ImprovementAtLeast
                     else -> {
-                        return Err(perf_error("unknown relative goal"))
+                        return Err(budget_mod.perf_error("unknown relative goal"))
                     }
                 }
-                return Ok(PerfComparison.RelativeTo{limit_basis_points: limit, goal: goal})
+                return Ok(budget_mod.PerfComparison.RelativeTo{limit_basis_points: limit, goal: goal})
             }
             else -> {}
         }
-        return Err(perf_error("unknown comparison kind"))
+        return Err(budget_mod.perf_error("unknown comparison kind"))
     }
-    Err(perf_error("comparison is not object"))
+    Err(budget_mod.perf_error("comparison is not object"))
 }
 
-perf_report_parse_policy: fn(value: CanonicalJSON) -> PerfMeasurementPolicy? PerfBudgetError! {
+perf_report_parse_policy: fn(value: canonical_json.CanonicalJSON) -> budget_mod.PerfMeasurementPolicy? budget_mod.PerfBudgetError! {
     if value == .Null { return Ok(None) }
     if value == .Object(f) {
         return Ok(
-            Val(PerfMeasurementPolicy{
+            Val(budget_mod.PerfMeasurementPolicy{
                 bootstrap_resamples: perf_report_usize_wire(f[perf_report_index(f, "bootstrap_resamples")!].value, "policy.bootstrap_resamples")!,
                 lower_rank: perf_report_usize_wire(f[perf_report_index(f, "lower_rank")!].value, "policy.lower_rank")!,
                 upper_rank: perf_report_usize_wire(f[perf_report_index(f, "upper_rank")!].value, "policy.upper_rank")!,
             }),
         )
     }
-    Err(perf_error("policy is not object"))
+    Err(budget_mod.perf_error("policy is not object"))
 }
 
-perf_report_evidence_enum: fn(value: CanonicalJSON) -> PerfEvidence PerfBudgetError! {
+perf_report_evidence_enum: fn(value: canonical_json.CanonicalJSON) -> budget_mod.PerfEvidence budget_mod.PerfBudgetError! {
     v: perf_report_text(value, "decision.evidence")!
     if v == {
-        "pass" -> Ok(PerfEvidence.Pass)
-        "regression" -> Ok(PerfEvidence.Regression)
-        "inconclusive" -> Ok(PerfEvidence.Inconclusive)
-        "unavailable" -> Ok(PerfEvidence.Unavailable)
-        else -> Err(perf_error("unknown evidence"))
+        "pass" -> Ok(budget_mod.PerfEvidence.Pass)
+        "regression" -> Ok(budget_mod.PerfEvidence.Regression)
+        "inconclusive" -> Ok(budget_mod.PerfEvidence.Inconclusive)
+        "unavailable" -> Ok(budget_mod.PerfEvidence.Unavailable)
+        else -> Err(budget_mod.perf_error("unknown evidence"))
     }
 }
 
-perf_report_outcome_enum: fn(value: CanonicalJSON) -> PerfPolicyOutcome PerfBudgetError! {
+perf_report_outcome_enum: fn(value: canonical_json.CanonicalJSON) -> budget_mod.PerfPolicyOutcome budget_mod.PerfBudgetError! {
     v: perf_report_text(value, "decision.policy_outcome")!
     if v == {
-        "pass" -> Ok(PerfPolicyOutcome.Pass)
-        "warn" -> Ok(PerfPolicyOutcome.Warn)
-        "fail" -> Ok(PerfPolicyOutcome.Fail)
-        else -> Err(perf_error("unknown policy outcome"))
+        "pass" -> Ok(budget_mod.PerfPolicyOutcome.Pass)
+        "warn" -> Ok(budget_mod.PerfPolicyOutcome.Warn)
+        "fail" -> Ok(budget_mod.PerfPolicyOutcome.Fail)
+        else -> Err(budget_mod.perf_error("unknown policy outcome"))
     }
 }
 
-perf_report_trend_label_enum: fn(value: CanonicalJSON) -> PerfTrendLabel PerfBudgetError! {
+perf_report_trend_label_enum: fn(value: canonical_json.CanonicalJSON) -> budget_mod.PerfTrendLabel budget_mod.PerfBudgetError! {
     v: perf_report_text(value, "trend.label")!
     if v == {
-        "improving" -> Ok(PerfTrendLabel.Improving)
-        "stable" -> Ok(PerfTrendLabel.Stable)
-        "regressing" -> Ok(PerfTrendLabel.Regressing)
-        "insufficient" -> Ok(PerfTrendLabel.Insufficient)
-        else -> Err(perf_error("unknown trend label"))
+        "improving" -> Ok(budget_mod.PerfTrendLabel.Improving)
+        "stable" -> Ok(budget_mod.PerfTrendLabel.Stable)
+        "regressing" -> Ok(budget_mod.PerfTrendLabel.Regressing)
+        "insufficient" -> Ok(budget_mod.PerfTrendLabel.Insufficient)
+        else -> Err(budget_mod.perf_error("unknown trend label"))
     }
 }
 
-perf_verify_wire_evaluation: fn(evidence_id: String, m: [CanonicalJSONField]) PerfBudgetError! {
+perf_verify_wire_evaluation: fn(evidence_id: String, m: [canonical_json.JSONField]) budget_mod.PerfBudgetError! {
     decision: perf_report_index(m, "decision")!
     if m[decision].value == .Null {
         return
@@ -726,7 +734,7 @@ perf_verify_wire_evaluation: fn(evidence_id: String, m: [CanonicalJSONField]) Pe
         comparison: perf_report_parse_comparison(m[perf_report_index(m, "comparison")!].value)!
         policy: perf_report_parse_policy(m[perf_report_index(m, "policy")!].value)!
         candidate: perf_report_quantities(m[perf_report_index(m, "samples")!].value, "measurement.samples", "measurement.samples")!
-        ^baseline: [PerfRational]{}
+        ^baseline: [budget_mod.PerfRational]{}
         ^ids: [String]{}
         b: perf_report_index(m, "baseline")!
         if {
@@ -740,21 +748,21 @@ perf_verify_wire_evaluation: fn(evidence_id: String, m: [CanonicalJSONField]) Pe
         outcome: perf_report_outcome_enum(d[perf_report_index(d, "policy_outcome")!].value)!
         statistical: !(comparison == .Absolute(_, _))
         if {
-            baseline.len() == 0 && statistical && evidence == PerfEvidence.Unavailable -> {
+            baseline.len() == 0 && statistical && evidence == budget_mod.PerfEvidence.Unavailable -> {
                 expected: if {
-                    enforcement == PerfEnforcement.Warn -> PerfPolicyOutcome.Warn
-                    else -> PerfPolicyOutcome.Fail
+                    enforcement == budget_mod.PerfEnforcement.Warn -> budget_mod.PerfPolicyOutcome.Warn
+                    else -> budget_mod.PerfPolicyOutcome.Fail
                 }
                 if outcome != expected {
-                    return Err(perf_error("unavailable decision policy outcome mismatch"))
+                    return Err(budget_mod.perf_error("unavailable decision policy outcome mismatch"))
                 }
             }
             else -> {
                 metric: perf_report_index(m, "metric")!
                 if m[metric].value == .Object(f) {
-                    actual: perf_evaluate(evidence_id, perf_report_text(m[perf_report_index(m, "context_key")!].value, "context_key")!, ids, candidate, baseline, perf_report_parse_percentile(f[perf_report_index(f, "percentile")!].value)!, comparison, direction, enforcement, policy)!
+                    actual: budget_mod.perf_evaluate(evidence_id, perf_report_text(m[perf_report_index(m, "context_key")!].value, "context_key")!, ids, candidate, baseline, perf_report_parse_percentile(f[perf_report_index(f, "percentile")!].value)!, comparison, direction, enforcement, policy)!
                     if perf_report_rational_or_none(d[perf_report_index(d, "point")!].value, "decision.point")! != Val(actual.point) || perf_report_rational_or_none(d[perf_report_index(d, "lower95")!].value, "decision.lower95")! != actual.lower95 || perf_report_rational_or_none(d[perf_report_index(d, "upper95")!].value, "decision.upper95")! != actual.upper95 || evidence != actual.evidence || outcome != actual.outcome {
-                        return Err(perf_error("persisted decision does not match independent evaluator recomputation"))
+                        return Err(budget_mod.perf_error("persisted decision does not match independent evaluator recomputation"))
                     }
                 }
             }
@@ -762,9 +770,9 @@ perf_verify_wire_evaluation: fn(evidence_id: String, m: [CanonicalJSONField]) Pe
         if d[perf_report_index(d, "trend")!].value == .Object(t) {
             tids: perf_report_ids(t[perf_report_index(t, "report_ids")!].value, "history.report_ids", "history report id")!
             estimators: perf_report_quantities(t[perf_report_index(t, "estimators")!].value, "trend.estimators", "trend.estimators")!
-            actual: perf_trend(tids, estimators, direction)!
+            actual: budget_mod.perf_trend(tids, estimators, direction)!
             if perf_report_trend_label_enum(t[perf_report_index(t, "label")!].value)! != actual.label || perf_report_rational_or_none(t[perf_report_index(t, "score")!].value, "trend.score")! != actual.score {
-                return Err(perf_error("persisted trend does not match independent recomputation"))
+                return Err(budget_mod.perf_error("persisted trend does not match independent recomputation"))
             }
         }
     }
@@ -774,23 +782,23 @@ PerfEvaluationInputs: struct {
     evidence_id: String,
     context_key: String,
     baseline_report_ids: [String],
-    candidate: [PerfRational],
-    baseline: [PerfRational],
-    percentile: PerfPercentile?,
-    comparison: PerfComparison,
-    direction: PerfDirection,
-    enforcement: PerfEnforcement,
-    policy: PerfMeasurementPolicy?,
+    candidate: [budget_mod.PerfRational],
+    baseline: [budget_mod.PerfRational],
+    percentile: budget_mod.PerfPercentile?,
+    comparison: budget_mod.PerfComparison,
+    direction: budget_mod.PerfDirection,
+    enforcement: budget_mod.PerfEnforcement,
+    policy: budget_mod.PerfMeasurementPolicy?,
 }
 
-perf_verify_evaluation: fn(expected: PerfEvaluation, inputs: PerfEvaluationInputs) PerfBudgetError! {
-    actual: perf_evaluate(inputs.evidence_id, inputs.context_key, inputs.baseline_report_ids, inputs.candidate, inputs.baseline, inputs.percentile, inputs.comparison, inputs.direction, inputs.enforcement, inputs.policy)!
+perf_verify_evaluation: fn(expected: budget_mod.PerfEvaluation, inputs: PerfEvaluationInputs) budget_mod.PerfBudgetError! {
+    actual: budget_mod.perf_evaluate(inputs.evidence_id, inputs.context_key, inputs.baseline_report_ids, inputs.candidate, inputs.baseline, inputs.percentile, inputs.comparison, inputs.direction, inputs.enforcement, inputs.policy)!
     if actual != expected {
-        return Err(perf_error("persisted budget evaluation does not match independent recomputation"))
+        return Err(budget_mod.perf_error("persisted budget evaluation does not match independent recomputation"))
     }
 }
 
-perf_validate_report_content: fn(value: CanonicalJSON) PerfBudgetError! {
+perf_validate_report_content: fn(value: canonical_json.CanonicalJSON) budget_mod.PerfBudgetError! {
     perf_report_object(value, "report content", [String]{"subject", "toolchain", "evidence_id", "measurements", "summary", "privacy"})!
     if value == .Object(f) {
         s: perf_report_index(f, "subject")!
@@ -812,7 +820,7 @@ perf_validate_report_content: fn(value: CanonicalJSON) PerfBudgetError! {
                         path: perf_report_text(sf[perf_report_index(sf, "path")!].value, "member source.path")!
                         hash: perf_report_hex64(sf[perf_report_index(sf, "sha256")!].value, "member source.sha256")!
                         if seen && (prior_path > path || (prior_path == path && prior_hash > hash)) {
-                            return Err(perf_error("member_sources is not sorted"))
+                            return Err(budget_mod.perf_error("member_sources is not sorted"))
                         }
                         prior_path = path
                         prior_hash = hash
@@ -832,18 +840,18 @@ perf_validate_report_content: fn(value: CanonicalJSON) PerfBudgetError! {
             perf_report_object(f[tool_index].value, "toolchain", [String]{"jet_version", "compiler_build_id", "stdlib_id", "runner_id", "digest"})!
             if f[tool_index].value == .Object(tool) {
                 tool_keys: [String]{"jet_version", "compiler_build_id", "stdlib_id", "runner_id"}
-                ^digest_fields: [CanonicalJSONField]{}
+                ^digest_fields: [canonical_json.JSONField]{}
                 loop key in tool_keys {
                     i: perf_report_index(tool, key)!
                     _: perf_report_text(tool[i].value, "toolchain.{key}")!
                     digest_fields.push(tool[i].copy())
                 }
                 digest: perf_report_hex64(tool[perf_report_index(tool, "digest")!].value, "toolchain.digest")!
-                perf_verify_stable_id(perf_report_object_new(digest_fields), digest) !! return Err(perf_error("toolchain digest mismatch"))
+                perf_verify_stable_id(perf_report_object_new(digest_fields), digest) !! return Err(budget_mod.perf_error("toolchain digest mismatch"))
                 evidence: perf_report_hex64(f[perf_report_index(f, "evidence_id")!].value, "evidence_id")!
                 measurements: perf_report_index(f, "measurements")!
                 perf_report_array(f[measurements].value, "measurements")!
-                ^sanitized: [CanonicalJSON]{}
+                ^sanitized: [canonical_json.CanonicalJSON]{}
                 ^prior_budget: ""
                 ^prior_source: ""
                 ^has_prior: false
@@ -854,7 +862,7 @@ perf_validate_report_content: fn(value: CanonicalJSON) PerfBudgetError! {
                             budget: perf_report_text(mf[perf_report_index(mf, "budget_id")!].value, "budget_id")!
                             source: perf_report_text(mf[perf_report_index(mf, "source")!].value, "source")!
                             if has_prior && (prior_budget > budget || (prior_budget == budget && prior_source > source)) {
-                                return Err(perf_error("measurements is not sorted by budget_id then source"))
+                                return Err(budget_mod.perf_error("measurements is not sorted by budget_id then source"))
                             }
                             prior_budget = budget
                             prior_source = source
@@ -866,13 +874,13 @@ perf_validate_report_content: fn(value: CanonicalJSON) PerfBudgetError! {
                     }
                 }
                 hash_content: perf_report_object_new(
-                    [CanonicalJSONField]{
-                        CanonicalJSONField{key: "measurements", value: CanonicalJSON.Array(sanitized)},
-                        CanonicalJSONField{key: "subject", value: f[s].value.copy()},
-                        CanonicalJSONField{key: "toolchain", value: f[tool_index].value.copy()},
+                    [canonical_json.JSONField]{
+                        canonical_json.JSONField{key: "measurements", value: canonical_json.CanonicalJSON.Array(sanitized)},
+                        canonical_json.JSONField{key: "subject", value: f[s].value.copy()},
+                        canonical_json.JSONField{key: "toolchain", value: f[tool_index].value.copy()},
                     },
                 )
-                perf_verify_stable_id(hash_content, evidence) !! return Err(perf_error("evidence_id mismatch"))
+                perf_verify_stable_id(hash_content, evidence) !! return Err(budget_mod.perf_error("evidence_id mismatch"))
             }
         }
         summary: perf_report_index(f, "summary")!
@@ -887,8 +895,8 @@ perf_validate_report_content: fn(value: CanonicalJSON) PerfBudgetError! {
         privacy: perf_report_index(f, "privacy")!
         perf_report_object(f[privacy].value, "privacy", [String]{"schema", "workspace_paths_only", "retained", "excluded"})!
         if f[privacy].value == .Object(fields) {
-            if fields[perf_report_index(fields, "schema")!].value != CanonicalJSON.Integer("1") || !perf_report_boolean(fields[perf_report_index(fields, "workspace_paths_only")!].value, "privacy.workspace_paths_only")! {
-                return Err(perf_error("unsupported privacy schema/policy"))
+            if fields[perf_report_index(fields, "schema")!].value != canonical_json.CanonicalJSON.Integer("1") || !perf_report_boolean(fields[perf_report_index(fields, "workspace_paths_only")!].value, "privacy.workspace_paths_only")! {
+                return Err(budget_mod.perf_error("unsupported privacy schema/policy"))
             }
             keys: [String]{"retained", "excluded"}
             loop key in keys {
@@ -900,7 +908,7 @@ perf_validate_report_content: fn(value: CanonicalJSON) PerfBudgetError! {
                     loop v in values {
                         text: perf_report_text(v, "privacy.{key} item")!
                         if has_prior && prior > text {
-                            return Err(perf_error("privacy.{key} is not sorted"))
+                            return Err(budget_mod.perf_error("privacy.{key} is not sorted"))
                         }
                         prior = text
                         has_prior = true
@@ -912,19 +920,19 @@ perf_validate_report_content: fn(value: CanonicalJSON) PerfBudgetError! {
 }
 
 // Verify a budget report. Validate content before the wrapper's claimed ID.
-perf_verify_budget_report: fn(bytes: [U8]) -> CanonicalJSON PerfBudgetError! {
-    report: canonical_json_parse(bytes) !! return Err(perf_error(err.message))
+perf_verify_budget_report: fn(bytes: [U8]) -> canonical_json.CanonicalJSON budget_mod.PerfBudgetError! {
+    report: canonical_json_read.canonical_json_parse(bytes) !! return Err(budget_mod.perf_error(err.message))
     if report == .Object(fields) {
-        perf_report_object(report, "budget report wrapper", [String]{"content", "report_id", "schema", "version"}) !! return Err(perf_error("budget report wrapper has missing or unknown keys"))
-        if fields[perf_report_index(fields, "schema")!].value != CanonicalJSON.String("jet.budget-report") || fields[perf_report_index(fields, "version")!].value != CanonicalJSON.Integer("1") {
-            return Err(perf_error("unsupported budget report schema/version"))
+        perf_report_object(report, "budget report wrapper", [String]{"content", "report_id", "schema", "version"}) !! return Err(budget_mod.perf_error("budget report wrapper has missing or unknown keys"))
+        if fields[perf_report_index(fields, "schema")!].value != canonical_json.CanonicalJSON.String("jet.budget-report") || fields[perf_report_index(fields, "version")!].value != canonical_json.CanonicalJSON.Integer("1") {
+            return Err(budget_mod.perf_error("unsupported budget report schema/version"))
         }
         content: perf_report_index(fields, "content")!
         perf_validate_report_content(fields[content].value)!
         claimed: perf_report_text(fields[perf_report_index(fields, "report_id")!].value, "budget report_id")!
-        _: perf_report_hex64(CanonicalJSON.String(claimed.copy()), "budget report_id")!
+        _: perf_report_hex64(canonical_json.CanonicalJSON.String(claimed.copy()), "budget report_id")!
         perf_verify_stable_id(fields[content].value, claimed)!
         return Ok(report)
     }
-    Err(perf_error("budget report wrapper is not an object"))
+    Err(budget_mod.perf_error("budget report wrapper is not an object"))
 }

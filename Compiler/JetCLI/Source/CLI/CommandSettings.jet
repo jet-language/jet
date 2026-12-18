@@ -18,151 +18,115 @@
 // are the layers (the user settings file and the package's `commands:`).
 use {
     core.encoding.[Dyn]
-    jet_driver.[JetDriverFailure, JetDriverVerbOutput, JET_DRIVER_EXIT_USAGE]
-    jet_foundation.[
-        Diagnostic,
-        JET_CLI_COMMANDS,
-        JET_CLI_FLAGS,
-        JET_CLI_HANDLERS,
-        JetCLIFlagSpec,
-        JetCLIFlagValue,
-        build_option_level_of_flag,
-        diagnostic_from_registry,
-        diagnostic_registry_row,
-        diagnostic_render_all,
-        jet_cli_flag_typed_reason,
-    ]
+    verbs: jet_driver.verbs
+    foundation: jet_foundation.common
 }
-
-// One `key = value` a layer holds; `line` is its 1-based line in the layer,
-// 0 when the layer has no lines. The value is the data the layer was read as:
-// true or false, a string, or a list of strings, as JetCLIFlagValue says the
-// flag takes; any other value is refused (E2104).
-JetCLICommandSetting: struct {
-    key: String,
-    value: Dyn,
-    line: Int{0},
-}
-
-// One place that holds settings; `source` names it in diagnostics.
-JetCLICommandSettingLayer: struct {
-    source: String,
-    settings: [JetCLICommandSetting],
-}
-
-// The words the layers add to one command line, or every problem they have.
-JetCLICommandSettingWords: enum {
-    Words(words: [String]),
-    Refused(reports: [Diagnostic]),
+use {
+    build_options: jet_foundation.build_options
+    cli_commands: jet_foundation.cli_commands
+    diagnostics: jet_foundation.diagnostics
+    jet_foundation.cli_commands.[JET_CLI_HANDLERS]
+    render: jet_foundation.render
+    shared4: jet_foundation.shared4
 }
 
 // A command that has settings: the word that dispatches it, which its flags
 // are scoped by, and its key prefix.
-JetCLISettingCommand: struct {
+SettingCommand: struct {
     word: String,
     path: String,
 }
 
 // One checked setting: the command it belongs to, its flag, and the words it
 // writes; or its report.
-JetCLISettingCheck: enum {
-    Flag(path: String, spec: JetCLIFlagSpec, words: [String]),
-    Refused(report: Diagnostic),
+SettingCheck: enum {
+    Flag(path: String, spec: shared4.JetCLIFlagSpec, words: [String]),
+    Refused(report: foundation.Diagnostic),
 }
 
 // The flags of one setting the layers remember for this command line, and
 // their words; `group` is the setting's flag (jet_cli_setting_group), `key`
 // the key that wrote it.
-JetCLISettingChosen: struct {
+SettingChosen: struct {
     group: String,
     key: String,
     words: [String],
 }
 
-// The key name of a flag: `--sign` is `sign`, `-p` is `p`.
-jet_cli_setting_flag_name: fn(long: String) -> String {
-    long.removeprefix("--").removeprefix("-").replace("-", "_")
-}
-
 // The flag whose setting `spec` writes: the flag it is `of` (`--trace` for
 // `--trace-file`), else its own.
-jet_cli_setting_group: fn(spec: JetCLIFlagSpec) -> String {
+setting_group: fn(spec: shared4.JetCLIFlagSpec) -> String {
     if spec.of != "" { return spec.of.copy() }  // copy: the registry keeps its row.
     spec.long.copy()  // copy: the registry keeps its row.
 }
 
 // Keys that name no flag since their flag moved, and the setting that
 // replaced each: the old name and the new key with its value.
-JET_CLI_SETTING_MOVED: [{name: String, replacement: String}]{
+SETTING_MOVED: [{name: String, replacement: String}]{
     {name: "no_color", replacement: "color` as \"never\""},
     {name: "force_color", replacement: "color` as \"always\""},
-}
-
-// The key prefix of a dispatch word: `publish` is `registry.publish`.
-jet_cli_setting_command_path: fn(word: String) -> String {
-    jet_cli_dispatch_form([String]{word.copy()}).replace(" ", ".")  // copy: the caller keeps its word.
 }
 
 // Every command that has settings: each top-level command and each group
 // action dispatched under its own word (`publish`, `digest`). An action that
 // keeps its group's word (`inspect expand`) has its group's settings.
-jet_cli_setting_commands: fn() -> [JetCLISettingCommand] {
-    ^commands: [JetCLISettingCommand]{}
-    loop command in JET_CLI_COMMANDS {
-        jet_cli_setting_command_add(^commands, command.name)
+setting_commands: fn() -> [SettingCommand] {
+    ^commands: [SettingCommand]{}
+    loop command in cli_commands.JET_CLI_COMMANDS {
+        setting_command_add(^commands, command.name)
         loop action in command.actions {
-            index: jet_cli_handler_index(action.handler) ?? skip
+            index: shared5.handler_index(action.handler) ?? skip
             handler: JET_CLI_HANDLERS[index]
             if handler.keeps_group { skip }
-            jet_cli_setting_command_add(^commands, handler.dispatch_word)
+            setting_command_add(^commands, handler.dispatch_word)
         }
     }
     commands
 }
 
-jet_cli_setting_command_add: fn(commands: ^[JetCLISettingCommand], word: String) {
-    path: jet_cli_setting_command_path(word)
+setting_command_add: fn(commands: ^[SettingCommand], word: String) {
+    path: shared5.setting_command_path(word)
     loop known in commands {
         if known.path == path {
             return
         }
     }
-    commands.push(JetCLISettingCommand{word: word.copy(), path: path})  // copy: the registry keeps its word.
+    commands.push(SettingCommand{word: word.copy(), path: path})  // copy: the registry keeps its word.
 }
 
 // The flags `command` has settings for: every flag row it takes and has
 // built, short forms aside.
-jet_cli_setting_command_flags: fn(command: JetCLISettingCommand) -> [JetCLIFlagSpec] {
+setting_command_flags: fn(command: SettingCommand) -> [shared4.JetCLIFlagSpec] {
     form: command.path.replace(".", " ")
-    ^flags: [JetCLIFlagSpec]{}
-    loop spec in JET_CLI_FLAGS {
+    ^flags: [shared4.JetCLIFlagSpec]{}
+    loop spec in shared4.JET_CLI_FLAGS {
         if spec.help.starts_with("Short form of ") { skip }
-        if !jet_cli_flag_takes(spec, command.word) { skip }
-        if !jet_cli_form_ported("{form} {spec.long}") { skip }
+        if !shared5.flag_takes(spec, command.word) { skip }
+        if !shared5.form_ported("{form} {spec.long}") { skip }
         flags.push(spec.copy())  // copy: the registry keeps its row.
     }
     flags
 }
 
 // Every setting key, persistable or not, of every command.
-jet_cli_setting_keys: fn(commands: [JetCLISettingCommand]) -> [String] {
+setting_keys: fn(commands: [SettingCommand]) -> [String] {
     ^keys: [String]{}
     loop command in commands {
-        loop spec in jet_cli_setting_command_flags(command) {
-            keys.push("{command.path}.{jet_cli_setting_flag_name(spec.long)}")
+        loop spec in setting_command_flags(command) {
+            keys.push("{command.path}.{shared5.setting_flag_name(spec.long)}")
         }
     }
     keys
 }
 
 // Where a setting is, as a diagnostic names it.
-jet_cli_setting_place: fn(source: String, line: Int) -> String {
+setting_place: fn(source: String, line: Int) -> String {
     if line > 0 { return "`{source}` line {line}" }
     "`{source}`"
 }
 
 // What a flag's setting takes, as a diagnostic says it.
-jet_cli_setting_wanted: fn(value: JetCLIFlagValue) -> String {
+setting_wanted: fn(value: shared4.JetCLIFlagValue) -> String {
     if value == {
         .Switch -> "true or false"
         .Value -> "one value, as a string"
@@ -171,17 +135,17 @@ jet_cli_setting_wanted: fn(value: JetCLIFlagValue) -> String {
 }
 
 // What a setting holds, as a diagnostic says it.
-jet_cli_setting_held: fn(value: Dyn) -> String {
+setting_held: fn(value: Dyn) -> String {
     if value == {
         .Bool(_) -> "true or false"
         .Text(text) -> if text == "" { "an empty string" } else { "a string" }
-        .Array(items) -> if jet_cli_setting_strings(items) == None { "a list with an item that isn't a string" } else { "a list" }
+        .Array(items) -> if setting_strings(items) == None { "a list with an item that isn't a string" } else { "a list" }
         .Null | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> "not true or false, a string or a list"
     }
 }
 
 // The items of a list setting, or None when one isn't a string.
-jet_cli_setting_strings: fn(items: [Dyn]) -> [String]? {
+setting_strings: fn(items: [Dyn]) -> [String]? {
     ^out: [String]{}
     loop item in items {
         if item == .Text(text) && text != "" {
@@ -194,91 +158,91 @@ jet_cli_setting_strings: fn(items: [Dyn]) -> [String]? {
 }
 
 // The words one valued flag is written as: the flag, then its value.
-jet_cli_setting_valued: fn(long: String, value: String) -> [String] {
+setting_valued: fn(long: String, value: String) -> [String] {
     [String]{long.copy(), value.copy()}  // copy: the caller keeps the flag and its value.
 }
 
 // The words a setting's value writes for `spec`, or None when the value is
 // not the shape the flag takes.
-jet_cli_setting_value_words: fn(spec: JetCLIFlagSpec, value: Dyn) -> [String]? {
+setting_value_words: fn(spec: shared4.JetCLIFlagSpec, value: Dyn) -> [String]? {
     if value == {
-        .Bool(on) -> jet_cli_setting_on_words(spec, on)
-        .Text(text) -> if text != "" && spec.value == .Value { Val(jet_cli_setting_valued(spec.long, text)) } else { None }
-        .Array(items) -> jet_cli_setting_items_words(spec, jet_cli_setting_strings(items) ?? return None)
+        .Bool(on) -> setting_on_words(spec, on)
+        .Text(text) -> if text != "" && spec.value == .Value { Val(setting_valued(spec.long, text)) } else { None }
+        .Array(items) -> setting_items_words(spec, setting_strings(items) ?? return None)
         .Null | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> None
     }
 }
 
 // The words true or false writes for `spec`: a Switch is its flag or its off
 // form (`--no-sign`), and a Value flag takes them as text.
-jet_cli_setting_on_words: fn(spec: JetCLIFlagSpec, on: Bool) -> [String]? {
+setting_on_words: fn(spec: shared4.JetCLIFlagSpec, on: Bool) -> [String]? {
     if spec.value == {
         .Switch -> {
             if on { return Val([String]{spec.long.copy()}) }  // copy: the registry keeps its row.
-            if jet_cli_flag_pairs(spec) { return Val([String]{jet_cli_flag_off(spec.long)}) }
+            if shared5.flag_pairs(spec) { return Val([String]{shared5.flag_off(spec.long)}) }
             Val([String]{})
         }
-        .Value -> Val(jet_cli_setting_valued(spec.long, if on { "true" } else { "false" }))
+        .Value -> Val(setting_valued(spec.long, if on { "true" } else { "false" }))
         .Repeated -> None
     }
 }
 
 // The words a list writes for a Repeated `spec`: one flag per item.
-jet_cli_setting_items_words: fn(spec: JetCLIFlagSpec, items: [String]) -> [String]? {
+setting_items_words: fn(spec: shared4.JetCLIFlagSpec, items: [String]) -> [String]? {
     if spec.value != .Repeated { return None }
     ^words: [String]{}
     loop item in items {
-        loop word in jet_cli_setting_valued(spec.long, item) { words.push(word) }
+        loop word in setting_valued(spec.long, item) { words.push(word) }
     }
     Val(words)
 }
 
 // One setting checked against the registry: the command and flag its key
 // names, that the flag is persistable, and that the value is the flag's shape.
-jet_cli_setting_check: fn(commands: [JetCLISettingCommand], key: String, place: String, value: Dyn) -> JetCLISettingCheck {
+setting_check: fn(commands: [SettingCommand], key: String, place: String, value: Dyn) -> SettingCheck {
     loop command in commands {
         if !key.starts_with("{command.path}.") { skip }
         name: key.slice(command.path.len() + 1..<key.len())
-        loop spec in jet_cli_setting_command_flags(command) {
-            if jet_cli_setting_flag_name(spec.long) != name { skip }
+        loop spec in setting_command_flags(command) {
+            if shared5.setting_flag_name(spec.long) != name { skip }
             if spec.typed != "" {
-                row: diagnostic_registry_row("E2117") ?? panic("E2117 is not registered")
-                reason: (jet_cli_flag_typed_reason(spec.typed) ?? panic("flag `{spec.long}` names no typed reason `{spec.typed}`")).reason
-                what: jet_cli_setting_text(row.what, key, spec.long, place, reason)
-                why: jet_cli_setting_text(row.why, key, spec.long, place, reason)
-                fix: jet_cli_setting_text(row.fix, key, spec.long, place, reason)
-                return JetCLISettingCheck.Refused{report: diagnostic_from_registry("E2117", None, what, why, fix)}
+                row: foundation.diagnostic_registry_row("E2117") ?? panic("E2117 is not registered")
+                reason: (cli_commands.jet_cli_flag_typed_reason(spec.typed) ?? panic("flag `{spec.long}` names no typed reason `{spec.typed}`")).reason
+                what: setting_text(row.what, key, spec.long, place, reason)
+                why: setting_text(row.why, key, spec.long, place, reason)
+                fix: setting_text(row.fix, key, spec.long, place, reason)
+                return SettingCheck.Refused{report: diagnostics.diagnostic_from_registry("E2117", None, what, why, fix)}
             }
-            words: jet_cli_setting_value_words(spec, value) ?? {
-                wanted: jet_cli_setting_wanted(spec.value)
-                return JetCLISettingCheck.Refused{report: diagnostic_from_registry("E2104", None, "`{key}` in {place} is {jet_cli_setting_held(value)}, but `{spec.long}` takes {wanted}.", jet_cli_why("E2104"), jet_cli_setting_shape_fix(command.path, key, spec, value, wanted))}
+            words: setting_value_words(spec, value) ?? {
+                wanted: setting_wanted(spec.value)
+                return SettingCheck.Refused{report: diagnostics.diagnostic_from_registry("E2104", None, "`{key}` in {place} is {setting_held(value)}, but `{spec.long}` takes {wanted}.", shared5.why3("E2104"), setting_shape_fix(command.path, key, spec, value, wanted))}
             }
-            return JetCLISettingCheck.Flag{path: command.path.copy(), spec: spec, words: words}  // copy: the command list keeps its path.
+            return SettingCheck.Flag{path: command.path.copy(), spec: spec, words: words}  // copy: the command list keeps its path.
         }
     }
     ^fix: "Name a setting `<command>.<flag>` after a flag that command takes (`jet help <command>` lists them), or remove `{key}`."
     if {
-        jet_cli_setting_moved(commands, key) == .Val(moved) -> { fix = moved }
-        jet_cli_closest(key, jet_cli_setting_near_keys(commands, key)) == .Val(closest) -> {
+        setting_moved(commands, key) == .Val(moved) -> { fix = moved }
+        shared5.closest2(key, setting_near_keys(commands, key)) == .Val(closest) -> {
             fix = "Write `{closest}`, or remove `{key}`."
         }
     }
-    JetCLISettingCheck.Refused{report: diagnostic_from_registry("E2104", None, "`{key}` in {place} isn't a setting of any `jet` command.", jet_cli_why("E2104"), fix)}
+    SettingCheck.Refused{report: diagnostics.diagnostic_from_registry("E2104", None, "`{key}` in {place} isn't a setting of any `jet` command.", shared5.why3("E2104"), fix)}
 }
 
 // The fix for a setting of `spec` that holds the wrong shape: a string on a
 // Switch is `off` or `on`, written as false or true, or the value of a value
 // flag `of` it (`build.trace` as "out.json" is `build.trace_file`).
-jet_cli_setting_shape_fix: fn(path: String, key: String, spec: JetCLIFlagSpec, value: Dyn, wanted: String) -> String {
+setting_shape_fix: fn(path: String, key: String, spec: shared4.JetCLIFlagSpec, value: Dyn, wanted: String) -> String {
     if spec.value == .Switch && value == .Text(text) {
         if text == {
             "off" | "false" -> return "Write `{key}` as false."
             "on" | "true" -> return "Write `{key}` as true."
             else -> {}
         }
-        loop other in JET_CLI_FLAGS {
+        loop other in shared4.JET_CLI_FLAGS {
             if other.of == spec.long && other.value != .Switch {
-                return "Write `{path}.{jet_cli_setting_flag_name(other.long)}` as \"{text}\" in place of `{key}`."
+                return "Write `{path}.{shared5.setting_flag_name(other.long)}` as \"{text}\" in place of `{key}`."
             }
         }
     }
@@ -288,17 +252,17 @@ jet_cli_setting_shape_fix: fn(path: String, key: String, spec: JetCLIFlagSpec, v
 // The fix for a key whose flag moved: `build.no_sign` is `build.sign` as
 // false, and each JET_CLI_SETTING_MOVED name its replacement. None for any
 // other key.
-jet_cli_setting_moved: fn(commands: [JetCLISettingCommand], key: String) -> String? {
+setting_moved: fn(commands: [SettingCommand], key: String) -> String? {
     loop command in commands {
         if !key.starts_with("{command.path}.") { skip }
         name: key.slice(command.path.len() + 1..<key.len())
-        loop moved in JET_CLI_SETTING_MOVED {
+        loop moved in SETTING_MOVED {
             if moved.name == name { return Val("Write `{command.path}.{moved.replacement} in place of `{key}`.") }
         }
         if !name.starts_with("no_") { skip }
         on: name.removeprefix("no_")
-        loop spec in jet_cli_setting_command_flags(command) {
-            if jet_cli_setting_flag_name(spec.long) == on && jet_cli_flag_pairs(spec) {
+        loop spec in setting_command_flags(command) {
+            if shared5.setting_flag_name(spec.long) == on && shared5.flag_pairs(spec) {
                 return Val("Write `{command.path}.{on}` as false in place of `{key}`.")
             }
         }
@@ -309,18 +273,18 @@ jet_cli_setting_moved: fn(commands: [JetCLISettingCommand], key: String) -> Stri
 // The keys a misspelled `key` is matched against: those of the command its
 // longest known prefix names (`fmt.chek` is matched against `fmt`'s), else
 // every command's.
-jet_cli_setting_near_keys: fn(commands: [JetCLISettingCommand], key: String) -> [String] {
+setting_near_keys: fn(commands: [SettingCommand], key: String) -> [String] {
     ^best: -1
     loop (index, command) in commands {
         if !key.starts_with("{command.path}.") { skip }
         if best < 0 || command.path.len() > commands[best].path.len() { best = index }
     }
-    if best < 0 { return jet_cli_setting_keys(commands) }
-    jet_cli_setting_keys([JetCLISettingCommand]{commands[best].copy()})  // copy: the command list keeps its row.
+    if best < 0 { return setting_keys(commands) }
+    setting_keys([SettingCommand]{commands[best].copy()})  // copy: the command list keeps its row.
 }
 
 // An E2117 row text with its holes filled.
-jet_cli_setting_text: fn(text: String, key: String, flag: String, source: String, reason: String) -> String {
+setting_text: fn(text: String, key: String, flag: String, source: String, reason: String) -> String {
     text.replace("{{key}}", key).replace("{{flag}}", flag).replace("{{source}}", source).replace("{{reason}}", reason)
 }
 
@@ -328,17 +292,50 @@ jet_cli_setting_text: fn(text: String, key: String, flag: String, source: String
 // as itself, its off form, a value flag `of` it, or a short form? A level
 // flag (`-O2`) is typed when any level flag is, since one level replaces
 // another. Words after `--` are the program's.
-jet_cli_setting_typed: fn(spec: JetCLIFlagSpec, written: [String]) -> Bool {
+setting_typed: fn(spec: shared4.JetCLIFlagSpec, written: [String]) -> Bool {
     short: "Short form of {spec.long}"
-    group: jet_cli_setting_group(spec)
-    level: build_option_level_of_flag(spec.long) != None
+    group: setting_group(spec)
+    level: build_options.build_option_level_of_flag(spec.long) != None
     loop word in written {
         if word == "--" { return false }
-        if level && build_option_level_of_flag(word) != None { return true }
-        typed: jet_cli_flag_spec(word) ?? skip
-        if typed.help == short || jet_cli_setting_group(typed) == group { return true }
+        if level && build_options.build_option_level_of_flag(word) != None { return true }
+        typed: shared5.flag_spec(word) ?? skip
+        if typed.help == short || setting_group(typed) == group { return true }
     }
     false
+}
+
+shared5: module {
+// One `key = value` a layer holds; `line` is its 1-based line in the layer,
+// 0 when the layer has no lines. The value is the data the layer was read as:
+// true or false, a string, or a list of strings, as JetCLIFlagValue says the
+// flag takes; any other value is refused (E2104).
+CommandSetting: struct {
+    key: String,
+    value: Dyn,
+    line: Int{0},
+}
+
+// One place that holds settings; `source` names it in diagnostics.
+CommandSettingLayer: struct {
+    source: String,
+    settings: [CommandSetting],
+}
+
+// The words the layers add to one command line, or every problem they have.
+CommandSettingWords: enum {
+    Words(words: [String]),
+    Refused(reports: [foundation.Diagnostic]),
+}
+
+// The key name of a flag: `--sign` is `sign`, `-p` is `p`.
+setting_flag_name: fn(long: String) -> String {
+    long.removeprefix("--").removeprefix("-").replace("-", "_")
+}
+
+// The key prefix of a dispatch word: `publish` is `registry.publish`.
+setting_command_path: fn(word: String) -> String {
+    dispatch_form([String]{word.copy()}).replace(" ", ".")  // copy: the caller keeps its word.
 }
 
 // The words the layers add to the command line of the command `word`
@@ -346,33 +343,33 @@ jet_cli_setting_typed: fn(spec: JetCLIFlagSpec, written: [String]) -> Bool {
 // every layer is checked, for any command, so each problem a layer has is
 // reported at once; a layer with any problem adds nothing. The caller places
 // the words after the command's own words.
-jet_cli_command_settings_words: fn(word: String, written: [String], layers: [JetCLICommandSettingLayer]) -> JetCLICommandSettingWords {
-    commands: jet_cli_setting_commands()
-    path: jet_cli_setting_command_path(word)
-    ^reports: [Diagnostic]{}
-    ^chosen: [JetCLISettingChosen]{}
+words2: fn(word: String, written: [String], layers: [CommandSettingLayer]) -> CommandSettingWords {
+    commands: setting_commands()
+    path: setting_command_path(word)
+    ^reports: [foundation.Diagnostic]{}
+    ^chosen: [SettingChosen]{}
     loop layer in layers {
         // The settings this layer names, by setting: two flags of one
         // setting in one layer add up, unless they set it two ways.
-        ^named: [JetCLISettingChosen]{}
+        ^named: [SettingChosen]{}
         loop setting in layer.settings {
-            place: jet_cli_setting_place(layer.source, setting.line)
-            if jet_cli_setting_check(commands, setting.key, place, setting.value) == {
+            place: setting_place(layer.source, setting.line)
+            if setting_check(commands, setting.key, place, setting.value) == {
                 .Refused(report) -> { reports.push(report) }
                 .Flag(owner, spec, words) -> {
-                    if owner != path || jet_cli_setting_typed(spec, written) { skip }
-                    group: jet_cli_setting_group(spec)
+                    if owner != path || setting_typed(spec, written) { skip }
+                    group: setting_group(spec)
                     ^found: -1
                     loop (index, earlier) in named {
                         if earlier.group == group { found = index }
                     }
                     if found < 0 {
-                        named.push(JetCLISettingChosen{group: group, key: setting.key.copy(), words: words})  // copy: the layer keeps its key.
+                        named.push(SettingChosen{group: group, key: setting.key.copy(), words: words})  // copy: the layer keeps its key.
                         skip
                     }
                     both: named[found].words.concat(words)
-                    if jet_cli_flag_conflict(both) != None {
-                        reports.push(diagnostic_from_registry("E2104", None, "`{named[found].key}` and `{setting.key}` in {place} set one setting two ways.", jet_cli_why("E2104"), "Keep one of `{named[found].key}` and `{setting.key}`."))
+                    if flag_conflict(both) != None {
+                        reports.push(diagnostics.diagnostic_from_registry("E2104", None, "`{named[found].key}` and `{setting.key}` in {place} set one setting two ways.", why3("E2104"), "Keep one of `{named[found].key}` and `{setting.key}`."))
                         skip
                     }
                     named[found].words = both
@@ -389,16 +386,17 @@ jet_cli_command_settings_words: fn(word: String, written: [String], layers: [Jet
             if found >= 0 { chosen[found] = setting.copy() } else { chosen.push(setting.copy()) }  // copy: the layer's list keeps its setting.
         }
     }
-    if reports.len() > 0 { return JetCLICommandSettingWords.Refused{reports: reports} }
+    if reports.len() > 0 { return CommandSettingWords.Refused{reports: reports} }
     ^words: [String]{}
     loop flag in chosen {
         loop item in flag.words { words.push(item.copy()) }  // copy: the chosen list keeps its words.
     }
-    JetCLICommandSettingWords.Words{words: words}
+    CommandSettingWords.Words{words: words}
 }
 
 // A refused layer as the command's failure: every report on stderr, and the
 // typed reports a `--json` run prints in their place.
-jet_cli_command_settings_output: fn(reports: [Diagnostic], color: Bool) -> JetDriverVerbOutput {
-    JetDriverVerbOutput{stdout: "", stderr: diagnostic_render_all("", "", reports, color), exit_code: JET_DRIVER_EXIT_USAGE, failure: Val(JetDriverFailure{reports: reports.copy(), notice: ""})}  // copy: the caller keeps its reports.
+output3: fn(reports: [foundation.Diagnostic], color: Bool) -> verbs.VerbOutput {
+    verbs.VerbOutput{stdout: "", stderr: render.diagnostic_render_all("", "", reports, color), exit_code: verbs.EXIT_USAGE2, failure: Val(verbs.Failure{reports: reports.copy(), notice: ""})}  // copy: the caller keeps its reports.
+}
 }

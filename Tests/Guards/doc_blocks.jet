@@ -4,6 +4,12 @@ use {
     doc_blocks_files: core.files
     doc_blocks_process: core.process
 }
+use {
+    corpus_policy
+    machine_doors_unchanged_by_case_law
+    repo_root
+    truthfulness
+}
 
 DocBlock: struct {
     file: String,
@@ -12,7 +18,7 @@ DocBlock: struct {
     code: String,
 }
 
-doc_blocks_is_runnable: fn(code: String) -> Bool {
+is_runnable: fn(code: String) -> Bool {
     loop raw in code.lines() {
         trimmed: raw.trim()
         if trimmed.starts_with("run: fn") || trimmed.starts_with("run:fn") || trimmed.starts_with("fn run") {
@@ -22,7 +28,7 @@ doc_blocks_is_runnable: fn(code: String) -> Bool {
     false
 }
 
-doc_blocks_extract: fn(file: String, text: String) -> [DocBlock] {
+extract: fn(file: String, text: String) -> [DocBlock] {
     ^blocks: [DocBlock]{}
     ^in_block: false
     ^tag: ""
@@ -42,7 +48,7 @@ doc_blocks_extract: fn(file: String, text: String) -> [DocBlock] {
         } else {
             if trimmed.starts_with("```") {
                 code: buf.join("\n")
-                if doc_blocks_is_runnable(code) {
+                if is_runnable(code) {
                     blocks.push(DocBlock{file: file.copy(), line: start_line, tag: tag.copy(), code: code})
                 }
                 in_block = false
@@ -52,14 +58,14 @@ doc_blocks_extract: fn(file: String, text: String) -> [DocBlock] {
     blocks
 }
 
-doc_blocks_json_ok: fn(line: String) -> Bool {
+json_ok: fn(line: String) -> Bool {
     line.starts_with(`{"schema":"jet.status/v1","action":"check","ok":true,`) || line.starts_with(`{"schema":"jet.status/v1","action":"diagnostics","ok":true,`)
 }
 
-doc_blocks_json_field: fn(line: String, key: String) -> String {
+json_field: fn(line: String, key: String) -> String {
     raw: line.bytes()
     needle: "\"{key}\":\"".bytes()
-    pos: s3_truth_find_bytes(raw, needle, 0)
+    pos: truthfulness.s3_truth_find_bytes(raw, needle, 0)
     if pos < 0 { return "" }
     val_start: pos + needle.len()
     ^end: val_start
@@ -80,27 +86,27 @@ doc_blocks_json_field: fn(line: String, key: String) -> String {
         end += 1
     }
     if end <= val_start { return "" }
-    policy_slice_raw(raw, val_start, end).replace("\\\"", "\"")
+    corpus_policy.policy_slice_raw(raw, val_start, end).replace("\\\"", "\"")
 }
 
-doc_blocks_first_json_error: fn(line: String) -> String {
-    code: doc_blocks_json_field(line, "code")
-    message: doc_blocks_json_field(line, "message")
+first_json_error: fn(line: String) -> String {
+    code: json_field(line, "code")
+    message: json_field(line, "message")
     if code != "" && message != "" { return "Error[{code}]: {message}" }
     if message != "" { return "Error: {message}" }
     line.trim()
 }
 
 #Test("doc_blocks") {
-    guards_enter_root()
-    jet: md_jet()
+    repo_root.guards_enter_root()
+    jet: machine_doors_unchanged_by_case_law.md_jet()
     ^docs: [String]{"README.md"}
-    loop path in s3_truth_md_paths("Docs/Spec") { docs.push(path) }
+    loop path in truthfulness.s3_truth_md_paths("Docs/Spec") { docs.push(path) }
     docs.sort()
     ^blocks: [DocBlock]{}
     loop doc in docs {
         text: doc_blocks_files.read(doc) !! panic("read {doc}: {err}")
-        loop block in doc_blocks_extract(doc, text) { blocks.push(block) }
+        loop block in extract(doc, text) { blocks.push(block) }
     }
     assert(blocks.len() > 0, "no runnable ```jet blocks found in README.md or Docs/Spec/")
     scratch: doc_blocks_files.temp_dir("jet-doc-blocks-") !! panic("create temp dir: {err}")
@@ -131,14 +137,14 @@ doc_blocks_first_json_error: fn(line: String) -> String {
     loop i in 0..<checked {
         block: runnable[i]
         line: lines[i]
-        passed: doc_blocks_json_ok(line)
+        passed: json_ok(line)
         if block.tag == "jet error" {
             if passed {
                 failures.push("{block.file}:{block.line} [jet error]: expected jet check to fail, but it passed")
             }
         } else {
             if !passed {
-                msg: doc_blocks_first_json_error(line)
+                msg: first_json_error(line)
                 failures.push("{block.file}:{block.line} [{block.tag}]: {msg}")
             }
         }

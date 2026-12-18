@@ -5,38 +5,15 @@
 use {
     manifest_core_files: core.files
     manifest_core_sys: core.sys
-    jet_foundation.[
-        Diagnostic,
-        AllocatorPolicy,
-        RuntimeLayer,
-        Span,
-        diagnostic_from_registry,
-        diagnostic_registry_row,
-    ]
-    jetpack_foundation.[
-        BINARY_NAME,
-        FILE_EXT,
-        MANIFEST_BLOCK_AUTHORITY,
-        MANIFEST_FIELD_CORE,
-        MANIFEST_FIELD_EDITION,
-        PACKAGE_FILE,
-        TARGET_EXAMPLE,
-        TARGET_EXECUTABLE,
-        TARGET_FIELD_ENTRY,
-        TARGET_FIELD_NAME,
-        TARGET_LIBRARY,
-        TARGET_SANDBOX,
-        TARGET_TEST,
-    ]
+    foundation: jet_foundation.common
+    syntax_registry: jetpack_foundation.syntax_registry
 }
-
-// Jet's own version, `a0.0.N`: the alpha release this source line becomes.
-// The commit after a release raises N, and Tools/Release `admit` refuses a
-// tree whose JET_VERSION is not the release it names. The compiler identity,
-// `jet --version`, help, the REPL banner, `jet new`, the engine handshake and
-// the E1208 toolchain check all read it; Tests/Guards/jet_version.jet keeps
-// any other self-version spelling out.
-JET_VERSION: "a0.0.47"
+use {
+    byte_text
+    diagnostics: jet_foundation.diagnostics
+    json_tree
+    target_facts: jet_foundation.target_facts
+}
 
 // The release channel the `a` of JET_VERSION names.
 JET_VERSION_CHANNEL: "alpha"
@@ -95,7 +72,7 @@ pkg_current_release_status: fn() -> ReleaseStatus {
 
 // An edition label's year; unknown labels sort before every edition.
 pkg_edition_year: fn(edition: String) -> Int {
-    year: pkg_parse_u64(edition.trim()) ?? return 0
+    year: shared4.pkg_parse_u64(edition.trim()) ?? return 0
     if year > 65535 { return 0 }
     year
 }
@@ -105,7 +82,7 @@ pkg_edition_at_least: fn(edition: String, baseline: String) -> Bool {
 }
 
 // A manifest's effective edition, defaulting to the newest stable one.
-pkg_effective_edition: fn(manifest: Manifest) -> String {
+pkg_effective_edition: fn(manifest: shared4.Manifest) -> String {
     edition: manifest.package.edition ?? return pkg_latest_edition()
     if edition.trim() == "" { return pkg_latest_edition() }
     edition.copy()
@@ -118,21 +95,21 @@ pkg_edition_is_supported: fn(edition: String) -> Bool {
 }
 
 // A manifest asking for an edition this toolchain lacks is E2001.
-pkg_check_edition_support: fn(manifest: Manifest, file: String) ManifestError! {
+pkg_check_edition_support: fn(manifest: shared4.Manifest, file: String) shared4.Error2! {
     edition: manifest.package.edition ?? return
     if pkg_edition_is_supported(edition) {
         return
     }
-    return Err(ManifestError{diagnostic: pkg_e2001(edition)})
+    return Err(shared4.Error2{diagnostic: pkg_e2001(edition)})
 }
 
-pkg_e2001: fn(requested: String) -> Diagnostic {
-    diagnostic_from_registry(
+pkg_e2001: fn(requested: String) -> foundation.Diagnostic {
+    diagnostics.diagnostic_from_registry(
         "E2001",
         None,
         "this package needs a newer Jet",
-        "editions opt a project into a specific era of Jet syntax. A newer edition can use syntax this compiler does not understand. This toolchain supports editions up to {pkg_latest_edition()}, but `{PACKAGE_FILE}` asks for `{requested}`.",
-        "upgrade with `{BINARY_NAME} self upgrade`, or set `{MANIFEST_FIELD_EDITION}: \"{pkg_latest_edition()}\"` in `{PACKAGE_FILE}`.",
+        "editions opt a project into a specific era of Jet syntax. A newer edition can use syntax this compiler does not understand. This toolchain supports editions up to {pkg_latest_edition()}, but `{syntax_registry.PACKAGE_FILE}` asks for `{requested}`.",
+        "upgrade with `{syntax_registry.BINARY_NAME} self upgrade`, or set `{syntax_registry.MANIFEST_FIELD_EDITION}: \"{pkg_latest_edition()}\"` in `{syntax_registry.PACKAGE_FILE}`.",
     )
 }
 
@@ -153,17 +130,17 @@ JetBuild: struct {
 pkg_jet_build_from_stamps: fn(version_stamp: String?, commit_stamp: String?) -> JetBuild {
     if version_stamp == .Val(text) {
         words: text.trim().split(" ").to_list()
-        if words.len() == 3 && words[0] == JET_VERSION && pkg_is_commit_hex(words[1]) && pkg_is_iso_date(words[2]) {
-            return JetBuild{version: JET_VERSION, commit: words[1].copy(), date: words[2].copy(), released: true}
+        if words.len() == 3 && words[0] == shared4.JET_VERSION && pkg_is_commit_hex(words[1]) && pkg_is_iso_date(words[2]) {
+            return JetBuild{version: shared4.JET_VERSION, commit: words[1].copy(), date: words[2].copy(), released: true}
         }
     }
     if commit_stamp == .Val(text) {
         commit: text.trim().split("\n").to_list()[0].trim()
         if pkg_is_commit_hex(commit) {
-            return JetBuild{version: "{JET_VERSION}-dev+{commit.slice(0..<10)}", commit: commit.copy(), date: "", released: false}
+            return JetBuild{version: "{shared4.JET_VERSION}-dev+{commit.slice(0..<10)}", commit: commit.copy(), date: "", released: false}
         }
     }
-    JetBuild{version: "{JET_VERSION}-dev", commit: "", date: "", released: false}
+    JetBuild{version: "{shared4.JET_VERSION}-dev", commit: "", date: "", released: false}
 }
 
 // The running compiler's build, from the stamps beside its executable.
@@ -200,9 +177,9 @@ pkg_is_iso_date: fn(text: String) -> Bool {
 // a0.0.43-dev+29517f5447` otherwise.
 pkg_version_line: fn(build: JetBuild) -> String {
     if build.released {
-        return "{BINARY_NAME} {build.version} ({build.commit.slice(0..<10)}, {build.date}, {JET_VERSION_CHANNEL})"
+        return "{syntax_registry.BINARY_NAME} {build.version} ({build.commit.slice(0..<10)}, {build.date}, {JET_VERSION_CHANNEL})"
     }
-    "{BINARY_NAME} {build.version}"
+    "{syntax_registry.BINARY_NAME} {build.version}"
 }
 
 // The `jet --version` banner (E2-D1). Each readout line starts with a
@@ -227,11 +204,11 @@ pkg_version_json: fn(build: JetBuild) -> String {
     release: pkg_current_release_status()
     commit: if build.commit == "" { Dyn.Null } else { Dyn.Text(build.commit.copy()) }
     date: if build.date == "" { Dyn.Null } else { Dyn.Text(build.date.copy()) }
-    report: pkg_json_render(
+    report: json_tree.pkg_json_render(
         Dyn.Object(
             [
                 "version": Dyn.Text(build.version.copy()),
-                "release": Dyn.Text(JET_VERSION),
+                "release": Dyn.Text(shared4.JET_VERSION),
                 "released": Dyn.Bool(build.released),
                 "commit": commit,
                 "date": date,
@@ -241,7 +218,7 @@ pkg_version_json: fn(build: JetBuild) -> String {
                 "release_readiness": Dyn.Text(release.readiness.copy()),
                 "compatibility_policy": Dyn.Text(release.policy.copy()),
                 "compatibility_policy_active": Dyn.Bool(release.policy_active),
-                "supported_editions": pkg_json_texts(SUPPORTED_EDITIONS),
+                "supported_editions": json_tree.pkg_json_texts(SUPPORTED_EDITIONS),
                 "registry_protocol": Dyn.Text(REGISTRY_COMPAT),
             ],
         ),
@@ -249,11 +226,293 @@ pkg_version_json: fn(build: JetBuild) -> String {
     "{report}\n"
 }
 
+// Parse a `package.jet` manifest: the package's own declared facts
+// (uncomposed), its guarantees, then the compiler-facing conversion.
+pkg_manifest_parse: fn(path: String, raw: String) -> shared4.Manifest shared4.Error2! {
+    facts: if shared4.PackageFacts.parse_uncomposed(raw, path) == {
+        .Ok(parsed) -> parsed
+        .Err(error) -> {
+            return Err(shared4.Error2{diagnostic: pkg_manifest_parse_diagnostic(path, error)})
+        }
+    }
+    if facts.validate_guarantees() == .Err(error) {
+        return Err(shared4.Error2{diagnostic: pkg_manifest_parse_diagnostic(path, error)})
+    }
+    if shared4.pkg_to_manifest(facts, raw) == {
+        .Ok(manifest) -> Ok(manifest)
+        .Err(error) -> Err(error)
+    }
+}
+
+// The path to the one package manifest in a project directory.
+pkg_manifest_path_in: fn(dir: String) -> String {
+    manifest_core_files.join(dir, syntax_registry.PACKAGE_FILE)
+}
+
+// Validate the `jet:` toolchain constraint (E1208). A channel pin is owned
+// by version dispatch only an operator constraint is
+// checked here.
+pkg_check_toolchain: fn(manifest: shared4.Manifest, file: String) shared4.Error2! {
+    constraint: manifest.package.jet_constraint ?? return
+    if !pkg_is_range_constraint(constraint) {
+        return
+    }
+    if pkg_satisfies_constraint(shared4.JET_VERSION, constraint) {
+        return
+    }
+    return Err(
+        shared4.Error2{
+            diagnostic: diagnostics.diagnostic_from_registry(
+                "E1208",
+                None,
+                "this project requires Jet `{constraint}` but this is Jet {shared4.JET_VERSION}",
+                "the top-level `jet` field specifies a minimum toolchain version",
+                "update Jet to a newer version, or change the `jet` field in `{syntax_registry.PACKAGE_FILE}`",
+            ),
+        },
+    )
+}
+
+// Whether `value` is an exact Core version, `MAJOR.MINOR.PATCH` in decimal
+// digits: the one form the root `core:` pin takes, since a toolchain ships
+// exactly one Core.
+pkg_core_pin_is_exact: fn(value: String) -> Bool {
+    parts: value.split(".").to_list()
+    if parts.len() != 3 { return false }
+    loop part in parts {
+        if part == "" { return false }
+        loop byte in part.bytes() {
+            code: Int{byte}
+            if code < 48 || code > 57 { return false }
+        }
+    }
+    true
+}
+
+pkg_is_range_constraint: fn(value: String) -> Bool {
+    first: byte_text.pkg_bytes_code(value.trim().bytes(), 0)
+    first == 62 || first == 60 || first == 61 || first == 94 || first == 126 || first == 42
+}
+
+pkg_satisfies_constraint: fn(version: String, input: String) -> Bool {
+    constraint: input.trim()
+    if constraint.copy() == "*" || constraint.copy() == "" { return true }
+    if constraint.starts_with(">=") {
+        return pkg_version_ge(version, constraint.removeprefix(">=").trim())
+    }
+    if constraint.starts_with("^") {
+        return pkg_version_ge(version, constraint.removeprefix("^").trim())
+    }
+    version.trim() == constraint.copy()
+}
+
+pkg_version_ge: fn(a: String, b: String) -> Bool {
+    left: pkg_version_rank(a)
+    right: pkg_version_rank(b)
+    loop index in 0..<4 {
+        if left[index] != right[index] { return left[index] > right[index] }
+    }
+    true
+}
+
+// `[a]major.minor.patch` as major, minor, patch and then 0 for an alpha (the
+// `a` prefix Jet's own versions carry) or 1 for a plain version, so an alpha
+// sorts just before the plain version of the same numbers. Each missing or
+// malformed part reads as 0.
+pkg_version_rank: fn(text: String) -> [Int] {
+    trimmed: text.trim()
+    alpha: trimmed.starts_with("a")
+    parts: (if alpha { trimmed.removeprefix("a") } else { trimmed.copy() }).split(".").to_list()
+    ^out: [Int]{}
+    loop index in 0..<3 {
+        if index >= parts.len() {
+            out.push(0)
+            skip
+        }
+        piece: if index == 2 && parts.len() > 3 { parts[2..<parts.len()].join(".") } else { parts[index].copy() }
+        out.push(shared4.pkg_parse_u64(piece) ?? 0)
+    }
+    out.push(if alpha { 0 } else { 1 })
+    out
+}
+
+// Comment-preserving `jet add`/`jet remove` edits.
+pkg_add_dependency: fn(raw: String, name: String, spec: shared4.DepSpec) -> String {
+    shared4.pkg_add_dep(raw, name, spec)
+}
+
+pkg_remove_dependency: fn(raw: String, name: String) -> String { shared4.pkg_remove_dep(raw, name) }
+
+// The registered diagnostic for one Package parse failure.
+pkg_manifest_parse_diagnostic: fn(path: String, error: shared4.PackageParseError) -> foundation.Diagnostic {
+    if error == {
+        .UnknownField(field) -> pkg_e1215_unknown_field(field)
+        .MissingName -> pkg_e1215("`{syntax_registry.PACKAGE_FILE}` needs a `name` field")
+        .MissingRecord(field) -> pkg_e1215("`{field}:` needs a record value")
+        .MalformedField(value) -> pkg_e1215("malformed field `{value}`")
+        .UnknownOutputKind(kind) -> pkg_e1215("unknown Output kind `{kind}`")
+        .RetiredRecordHead -> pkg_e1215("record literals use `{{ … }}`; remove the dot before `{{`")
+        .InvalidValue(field, value) -> {
+            if field == "runtime" {
+                return pkg_e1215("`runtime` must be `core`, `alloc`, or `hosted`, not `{value}`")
+            }
+            if field == syntax_registry.MANIFEST_FIELD_CORE {
+                return pkg_e1215("`{syntax_registry.MANIFEST_FIELD_CORE}` must be an exact Core version such as `0.0.1`, not `{value}`")
+            }
+            pkg_e1215("invalid value for `{field}`: `{value}`")
+        }
+        .ConfigMembers -> pkg_e1215("a Config file cannot declare `members`")
+        .NestedMembers(root, member) -> diagnostics.diagnostic_from_registry(
+            "E1323",
+            None,
+            "member Package `{member}` declares `members`",
+            "Package membership has depth cap one: `{root}` owns the member list, but `{member}` declares another one",
+            "remove `members:` from `{member}` and lift its references into `{root}`",
+        )
+        .LintPolicyCode(code, name) -> shared4.pkg_manifest_diagnostic_from_row("E1206", [shared4.ManifestEntry]{shared4.ManifestEntry{key: "code", value: code.copy()}, shared4.ManifestEntry{key: "name", value: name.copy()}}, None)
+        .Composition(detail) -> pkg_e1215(detail)
+        .BadTarget(name, value, reserved) -> {
+            if reserved {
+                return pkg_e1210("package `{name}` lists target `{value}`, which has no backend yet (reserved for a future increment)")
+            }
+            pkg_e1210("package `{name}` lists target `{value}`, which is not a known target")
+        }
+        .BadTargetField(name, detail) -> pkg_e1216("package `{name}`: {detail}")
+        .ReservedSection(section) -> pkg_e1209(path, section)
+        .BadEffectsBlock(detail) -> pkg_e1221(detail)
+        .RetiredAuthorityField(field, replacement) -> diagnostics.diagnostic_from_registry(
+            "E1215",
+            None,
+            "`{field}` is not a field",
+            "`{field}` moved into `{replacement}` in the one `authority:` block.",
+            "write `{replacement}` inside `authority: {{ … }}`",
+        )
+        .BadMemoryPolicy(detail) -> {
+            if detail.contains("is not a memory floor") || detail.contains("memory floors belong in `authority.deny`") {
+                why: if detail.contains("memory floors belong in `authority.deny`") { "{detail}." } else { "{detail}; memory floors belong in `authority.deny`." }
+                return diagnostics.diagnostic_from_registry(
+                    "E1215",
+                    None,
+                    "`{syntax_registry.PACKAGE_FILE}` names an unknown memory floor",
+                    why,
+                    "write the denial in `authority.deny` inside `authority: {{ deny: […] }}`",
+                )
+            }
+            pkg_e1215("memory policy is malformed: {detail}")
+        }
+        .BadGuaranteePolicy(detail) -> pkg_e1215("package guarantee policy is malformed: {detail}")
+        .BadPackagePolicy(detail) -> pkg_e1215("package metadata policy is malformed: {detail}")
+        .BadAllocatorPolicy(detail) -> diagnostics.diagnostic_from_registry(
+            "E1222",
+            None,
+            "invalid hosted program allocator",
+            detail,
+            "use `allocator: mem.Heap` or wrap it with `allocator: mem.Counting.over(mem.Heap, cap: 2.gb)`",
+        )
+    }
+}
+
+// An unknown top-level manifest field.
+pkg_e1215_unknown_field: fn(field: String) -> foundation.Diagnostic {
+    diagnostics.diagnostic_from_registry(
+        "E1215",
+        None,
+        "unknown field `{field}:` in `{syntax_registry.PACKAGE_FILE}`",
+        "`{field}:` is not part of the Package vocabulary. Identity is bare `name:` and `version:` at the top level — there is no `identity:` or `payload:` wrapper.",
+        "use `name:`, `version:`, `deps:`, `boundaries:`, `outputs:`, `settings:`, `build:`, `authority:`, `policy:`, `strictness:`, or `members:`",
+    )
+}
+
+// E1221: a malformed `authority:` block.
+pkg_e1221: fn(detail: String) -> foundation.Diagnostic {
+    diagnostics.diagnostic_from_registry(
+        "E1221",
+        None,
+        "`{syntax_registry.PACKAGE_FILE}` has a malformed `{syntax_registry.MANIFEST_BLOCK_AUTHORITY}` block",
+        detail,
+        "`authority: {{ allow: […], deny: […], grants: {{ \"dep\": […] }}, trust: {{ … }}, providers: {{ … }} }}` is the one package authority block; rights use the grantable roots and their leaves, `FFI` under `Raw` and package language kinds (`c.FFI`, `python.FFI`), plus deny-only `Raw`/`Panic`/`Mem`",
+    )
+}
+
+pkg_e1215: fn(detail: String) -> foundation.Diagnostic {
+    diagnostics.diagnostic_from_registry(
+        "E1215",
+        None,
+        "`{syntax_registry.PACKAGE_FILE}` has a shape error",
+        detail,
+        "check `{syntax_registry.PACKAGE_FILE}` against Docs/Spec/syntax-decisions.md",
+    )
+}
+
+pkg_e1209: fn(file: String, section: String) -> foundation.Diagnostic {
+    diagnostics.diagnostic_from_registry(
+        "E1209",
+        None,
+        "`{section}` is reserved and not yet implemented",
+        "this section name is reserved for a future Jet feature — using it now is an error",
+        "remove the `{section}` block from `{syntax_registry.PACKAGE_FILE}`, or leave it empty",
+    )
+}
+
+pkg_e1210: fn(detail: String) -> foundation.Diagnostic {
+    diagnostics.diagnostic_from_registry(
+        "E1210",
+        None,
+        "`{syntax_registry.PACKAGE_FILE}` lists an unknown target",
+        detail,
+        "use a shipped target: `{syntax_registry.TARGET_LIBRARY}`, `{syntax_registry.TARGET_EXECUTABLE}`, `{syntax_registry.TARGET_TEST}`, `{syntax_registry.TARGET_EXAMPLE}`, or `{syntax_registry.TARGET_SANDBOX}`",
+    )
+}
+
+pkg_e1216: fn(detail: String) -> foundation.Diagnostic {
+    diagnostics.diagnostic_from_registry(
+        "E1216",
+        None,
+        "`{syntax_registry.PACKAGE_FILE}` has an invalid target field",
+        detail,
+        "a target block accepts `{syntax_registry.TARGET_FIELD_ENTRY}: \"…\"` and `{syntax_registry.TARGET_FIELD_NAME}: \"…\"`",
+    )
+}
+
+pkg_e1212: fn(file: String, name: String) -> foundation.Diagnostic {
+    diagnostics.diagnostic_from_registry(
+        "E1212",
+        None,
+        "`{syntax_registry.PACKAGE_FILE}` declares package `{name}` but no `{name}: module` was found",
+        "each `packages:` name must correspond to a `module <name> {{ … }}` declaration in a `.{syntax_registry.FILE_EXT}` file in the source tree",
+        "add a `.{syntax_registry.FILE_EXT}` file containing `{name}: module {{ … }}`, or remove `{name}` from `packages:` in `{syntax_registry.PACKAGE_FILE}`",
+    )
+}
+
+pkg_e1213: fn(file: String, name: String, paths: [String]) -> foundation.Diagnostic {
+    diagnostics.diagnostic_from_registry(
+        "E1213",
+        None,
+        "`{syntax_registry.PACKAGE_FILE}` declares package `{name}` but `{name}: module` is ambiguous",
+        "`{name}: module` was found in multiple files: {paths.join(", ")}; each package name must map to exactly one module",
+        "rename one of the conflicting `{name}: module` declarations so each package has a unique name",
+    )
+}
+
+// `--profile=<name>` names no blessed or declared profile.
+pkg_e1219: fn(name: String) -> foundation.Diagnostic {
+    shared4.pkg_manifest_diagnostic_from_row("E1219", [shared4.ManifestEntry]{shared4.ManifestEntry{key: "name", value: name.copy()}}, None)
+}
+
+shared4: module {
+// Jet's own version, `a0.0.N`: the alpha release this source line becomes.
+// The commit after a release raises N, and Tools/Release `admit` refuses a
+// tree whose JET_VERSION is not the release it names. The compiler identity,
+// `jet --version`, help, the REPL banner, `jet new`, the engine handshake and
+// the E1208 toolchain check all read it; Tests/Guards/jet_version.jet keeps
+// any other self-version spelling out.
+JET_VERSION: "a0.0.47"
+
 // The one error carrier of the compiler-facing manifest API: the registered
 // diagnostic the load or check stopped on.
 #Error
-ManifestError: struct {
-    diagnostic: Diagnostic,
+Error2: struct {
+    diagnostic: foundation.Diagnostic,
 }
 
 Manifest: struct {
@@ -272,7 +531,7 @@ Manifest: struct {
     raw: String,
 
     // Parse a `package.jet` manifest from its text.
-    parse: fn(path: String, raw: String) -> Manifest ManifestError! {
+    parse: fn(path: String, raw: String) -> Manifest Error2! {
         pkg_manifest_parse(path, raw)!
     }
 }
@@ -288,9 +547,9 @@ PackageMeta: struct {
     license: String?,
     repository: String?,
     // Optional runtime ceiling from `runtime:`.
-    layer: RuntimeLayer?,
+    layer: target_facts.RuntimeLayer?,
     // Selected hosted whole-program allocator.
-    allocator: AllocatorPolicy,
+    allocator: target_facts.AllocatorPolicy,
 }
 
 DepSpec: enum {
@@ -335,127 +594,10 @@ GitSelector: enum {
     }
 }
 
-// Parse a `package.jet` manifest: the package's own declared facts
-// (uncomposed), its guarantees, then the compiler-facing conversion.
-pkg_manifest_parse: fn(path: String, raw: String) -> Manifest ManifestError! {
-    facts: if PackageFacts.parse_uncomposed(raw, path) == {
-        .Ok(parsed) -> parsed
-        .Err(error) -> {
-            return Err(ManifestError{diagnostic: pkg_manifest_parse_diagnostic(path, error)})
-        }
-    }
-    if facts.validate_guarantees() == .Err(error) {
-        return Err(ManifestError{diagnostic: pkg_manifest_parse_diagnostic(path, error)})
-    }
-    if pkg_to_manifest(facts, raw) == {
-        .Ok(manifest) -> Ok(manifest)
-        .Err(error) -> Err(error)
-    }
-}
-
-// The path to the one package manifest in a project directory.
-pkg_manifest_path_in: fn(dir: String) -> String {
-    manifest_core_files.join(dir, PACKAGE_FILE)
-}
-
-// Validate the `jet:` toolchain constraint (E1208). A channel pin is owned
-// by version dispatch only an operator constraint is
-// checked here.
-pkg_check_toolchain: fn(manifest: Manifest, file: String) ManifestError! {
-    constraint: manifest.package.jet_constraint ?? return
-    if !pkg_is_range_constraint(constraint) {
-        return
-    }
-    if pkg_satisfies_constraint(JET_VERSION, constraint) {
-        return
-    }
-    return Err(
-        ManifestError{
-            diagnostic: diagnostic_from_registry(
-                "E1208",
-                None,
-                "this project requires Jet `{constraint}` but this is Jet {JET_VERSION}",
-                "the top-level `jet` field specifies a minimum toolchain version",
-                "update Jet to a newer version, or change the `jet` field in `{PACKAGE_FILE}`",
-            ),
-        },
-    )
-}
-
-// Whether `value` is an exact Core version, `MAJOR.MINOR.PATCH` in decimal
-// digits: the one form the root `core:` pin takes, since a toolchain ships
-// exactly one Core.
-pkg_core_pin_is_exact: fn(value: String) -> Bool {
-    parts: value.split(".").to_list()
-    if parts.len() != 3 { return false }
-    loop part in parts {
-        if part == "" { return false }
-        loop byte in part.bytes() {
-            code: Int{byte}
-            if code < 48 || code > 57 { return false }
-        }
-    }
-    true
-}
-
-pkg_is_range_constraint: fn(value: String) -> Bool {
-    first: pkg_bytes_code(value.trim().bytes(), 0)
-    first == 62 || first == 60 || first == 61 || first == 94 || first == 126 || first == 42
-}
-
-pkg_satisfies_constraint: fn(version: String, input: String) -> Bool {
-    constraint: input.trim()
-    if constraint.copy() == "*" || constraint.copy() == "" { return true }
-    if constraint.starts_with(">=") {
-        return pkg_version_ge(version, constraint.removeprefix(">=").trim())
-    }
-    if constraint.starts_with("^") {
-        return pkg_version_ge(version, constraint.removeprefix("^").trim())
-    }
-    version.trim() == constraint.copy()
-}
-
-pkg_version_ge: fn(a: String, b: String) -> Bool {
-    left: pkg_version_rank(a)
-    right: pkg_version_rank(b)
-    loop index in 0..<4 {
-        if left[index] != right[index] { return left[index] > right[index] }
-    }
-    true
-}
-
-// `[a]major.minor.patch` as major, minor, patch and then 0 for an alpha (the
-// `a` prefix Jet's own versions carry) or 1 for a plain version, so an alpha
-// sorts just before the plain version of the same numbers. Each missing or
-// malformed part reads as 0.
-pkg_version_rank: fn(text: String) -> [Int] {
-    trimmed: text.trim()
-    alpha: trimmed.starts_with("a")
-    parts: (if alpha { trimmed.removeprefix("a") } else { trimmed.copy() }).split(".").to_list()
-    ^out: [Int]{}
-    loop index in 0..<3 {
-        if index >= parts.len() {
-            out.push(0)
-            skip
-        }
-        piece: if index == 2 && parts.len() > 3 { parts[2..<parts.len()].join(".") } else { parts[index].copy() }
-        out.push(pkg_parse_u64(piece) ?? 0)
-    }
-    out.push(if alpha { 0 } else { 1 })
-    out
-}
-
-// Comment-preserving `jet add`/`jet remove` edits.
-pkg_add_dependency: fn(raw: String, name: String, spec: DepSpec) -> String {
-    pkg_add_dep(raw, name, spec)
-}
-
-pkg_remove_dependency: fn(raw: String, name: String) -> String { pkg_remove_dep(raw, name) }
-
 // Fill the registered row's `{hole}` templates and project its protocol
 // metadata.
-pkg_manifest_diagnostic_from_row: fn(code: String, holes: [ManifestEntry], span: Span?) -> Diagnostic {
-    row: diagnostic_registry_row(code) ?? panic("diagnostic `{code}` has no typed row")
+pkg_manifest_diagnostic_from_row: fn(code: String, holes: [ManifestEntry], span: foundation.Span?) -> foundation.Diagnostic {
+    row: foundation.diagnostic_registry_row(code) ?? panic("diagnostic `{code}` has no typed row")
     ^what: row.what.copy()
     ^why: row.why.copy()
     ^fix: row.fix.copy()
@@ -465,161 +607,6 @@ pkg_manifest_diagnostic_from_row: fn(code: String, holes: [ManifestEntry], span:
         why = why.replace(marker, hole.value)
         fix = fix.replace(marker, hole.value)
     }
-    diagnostic_from_registry(code, span, what, why, fix)
+    diagnostics.diagnostic_from_registry(code, span, what, why, fix)
 }
-
-// The registered diagnostic for one Package parse failure.
-pkg_manifest_parse_diagnostic: fn(path: String, error: PackageParseError) -> Diagnostic {
-    if error == {
-        .UnknownField(field) -> pkg_e1215_unknown_field(field)
-        .MissingName -> pkg_e1215("`{PACKAGE_FILE}` needs a `name` field")
-        .MissingRecord(field) -> pkg_e1215("`{field}:` needs a record value")
-        .MalformedField(value) -> pkg_e1215("malformed field `{value}`")
-        .UnknownOutputKind(kind) -> pkg_e1215("unknown Output kind `{kind}`")
-        .RetiredRecordHead -> pkg_e1215("record literals use `{{ … }}`; remove the dot before `{{`")
-        .InvalidValue(field, value) -> {
-            if field == "runtime" {
-                return pkg_e1215("`runtime` must be `core`, `alloc`, or `hosted`, not `{value}`")
-            }
-            if field == MANIFEST_FIELD_CORE {
-                return pkg_e1215("`{MANIFEST_FIELD_CORE}` must be an exact Core version such as `0.0.1`, not `{value}`")
-            }
-            pkg_e1215("invalid value for `{field}`: `{value}`")
-        }
-        .ConfigMembers -> pkg_e1215("a Config file cannot declare `members`")
-        .NestedMembers(root, member) -> diagnostic_from_registry(
-            "E1323",
-            None,
-            "member Package `{member}` declares `members`",
-            "Package membership has depth cap one: `{root}` owns the member list, but `{member}` declares another one",
-            "remove `members:` from `{member}` and lift its references into `{root}`",
-        )
-        .LintPolicyCode(code, name) -> pkg_manifest_diagnostic_from_row("E1206", [ManifestEntry]{ManifestEntry{key: "code", value: code.copy()}, ManifestEntry{key: "name", value: name.copy()}}, None)
-        .Composition(detail) -> pkg_e1215(detail)
-        .BadTarget(name, value, reserved) -> {
-            if reserved {
-                return pkg_e1210("package `{name}` lists target `{value}`, which has no backend yet (reserved for a future increment)")
-            }
-            pkg_e1210("package `{name}` lists target `{value}`, which is not a known target")
-        }
-        .BadTargetField(name, detail) -> pkg_e1216("package `{name}`: {detail}")
-        .ReservedSection(section) -> pkg_e1209(path, section)
-        .BadEffectsBlock(detail) -> pkg_e1221(detail)
-        .RetiredAuthorityField(field, replacement) -> diagnostic_from_registry(
-            "E1215",
-            None,
-            "`{field}` is not a field",
-            "`{field}` moved into `{replacement}` in the one `authority:` block.",
-            "write `{replacement}` inside `authority: {{ … }}`",
-        )
-        .BadMemoryPolicy(detail) -> {
-            if detail.contains("is not a memory floor") || detail.contains("memory floors belong in `authority.deny`") {
-                why: if detail.contains("memory floors belong in `authority.deny`") { "{detail}." } else { "{detail}; memory floors belong in `authority.deny`." }
-                return diagnostic_from_registry(
-                    "E1215",
-                    None,
-                    "`{PACKAGE_FILE}` names an unknown memory floor",
-                    why,
-                    "write the denial in `authority.deny` inside `authority: {{ deny: […] }}`",
-                )
-            }
-            pkg_e1215("memory policy is malformed: {detail}")
-        }
-        .BadGuaranteePolicy(detail) -> pkg_e1215("package guarantee policy is malformed: {detail}")
-        .BadPackagePolicy(detail) -> pkg_e1215("package metadata policy is malformed: {detail}")
-        .BadAllocatorPolicy(detail) -> diagnostic_from_registry(
-            "E1222",
-            None,
-            "invalid hosted program allocator",
-            detail,
-            "use `allocator: mem.Heap` or wrap it with `allocator: mem.Counting.over(mem.Heap, cap: 2.gb)`",
-        )
-    }
-}
-
-// An unknown top-level manifest field.
-pkg_e1215_unknown_field: fn(field: String) -> Diagnostic {
-    diagnostic_from_registry(
-        "E1215",
-        None,
-        "unknown field `{field}:` in `{PACKAGE_FILE}`",
-        "`{field}:` is not part of the Package vocabulary. Identity is bare `name:` and `version:` at the top level — there is no `identity:` or `payload:` wrapper.",
-        "use `name:`, `version:`, `deps:`, `boundaries:`, `outputs:`, `settings:`, `build:`, `authority:`, `policy:`, `strictness:`, or `members:`",
-    )
-}
-
-// E1221: a malformed `authority:` block.
-pkg_e1221: fn(detail: String) -> Diagnostic {
-    diagnostic_from_registry(
-        "E1221",
-        None,
-        "`{PACKAGE_FILE}` has a malformed `{MANIFEST_BLOCK_AUTHORITY}` block",
-        detail,
-        "`authority: {{ allow: […], deny: […], grants: {{ \"dep\": […] }}, trust: {{ … }}, providers: {{ … }} }}` is the one package authority block; rights use the grantable roots and their leaves, `FFI` under `Raw` and package language kinds (`c.FFI`, `python.FFI`), plus deny-only `Raw`/`Panic`/`Mem`",
-    )
-}
-
-pkg_e1215: fn(detail: String) -> Diagnostic {
-    diagnostic_from_registry(
-        "E1215",
-        None,
-        "`{PACKAGE_FILE}` has a shape error",
-        detail,
-        "check `{PACKAGE_FILE}` against Docs/Spec/syntax-decisions.md",
-    )
-}
-
-pkg_e1209: fn(file: String, section: String) -> Diagnostic {
-    diagnostic_from_registry(
-        "E1209",
-        None,
-        "`{section}` is reserved and not yet implemented",
-        "this section name is reserved for a future Jet feature — using it now is an error",
-        "remove the `{section}` block from `{PACKAGE_FILE}`, or leave it empty",
-    )
-}
-
-pkg_e1210: fn(detail: String) -> Diagnostic {
-    diagnostic_from_registry(
-        "E1210",
-        None,
-        "`{PACKAGE_FILE}` lists an unknown target",
-        detail,
-        "use a shipped target: `{TARGET_LIBRARY}`, `{TARGET_EXECUTABLE}`, `{TARGET_TEST}`, `{TARGET_EXAMPLE}`, or `{TARGET_SANDBOX}`",
-    )
-}
-
-pkg_e1216: fn(detail: String) -> Diagnostic {
-    diagnostic_from_registry(
-        "E1216",
-        None,
-        "`{PACKAGE_FILE}` has an invalid target field",
-        detail,
-        "a target block accepts `{TARGET_FIELD_ENTRY}: \"…\"` and `{TARGET_FIELD_NAME}: \"…\"`",
-    )
-}
-
-pkg_e1212: fn(file: String, name: String) -> Diagnostic {
-    diagnostic_from_registry(
-        "E1212",
-        None,
-        "`{PACKAGE_FILE}` declares package `{name}` but no `{name}: module` was found",
-        "each `packages:` name must correspond to a `module <name> {{ … }}` declaration in a `.{FILE_EXT}` file in the source tree",
-        "add a `.{FILE_EXT}` file containing `{name}: module {{ … }}`, or remove `{name}` from `packages:` in `{PACKAGE_FILE}`",
-    )
-}
-
-pkg_e1213: fn(file: String, name: String, paths: [String]) -> Diagnostic {
-    diagnostic_from_registry(
-        "E1213",
-        None,
-        "`{PACKAGE_FILE}` declares package `{name}` but `{name}: module` is ambiguous",
-        "`{name}: module` was found in multiple files: {paths.join(", ")}; each package name must map to exactly one module",
-        "rename one of the conflicting `{name}: module` declarations so each package has a unique name",
-    )
-}
-
-// `--profile=<name>` names no blessed or declared profile.
-pkg_e1219: fn(name: String) -> Diagnostic {
-    pkg_manifest_diagnostic_from_row("E1219", [ManifestEntry]{ManifestEntry{key: "name", value: name.copy()}}, None)
 }

@@ -2,13 +2,14 @@
 // to the runtime-only unit: it supplies the contracts, not a dependency on
 // the compiler. Linux itself is an uninterpreted transition, not proved code.
 use {
-    jet_backend.[LINUX_X64_LEAVES, linux_x64_leaf_index]
-    jet_foundation.[sha256_hex_bytes]
-    jet_ir.[IRModule, IRFunction, IROp, ir_name, ir_module_new, ir_name_of, ir_function_named, ir_emit]
+    linux_x64_leaves: jet_backend.linux_x64_leaves
+    sha256: jet_foundation.sha256
+    shared3: jet_ir.shared3
     leaf_crypto: core.crypto
 }
+use jet_backend.linux_x64_leaves.[LINUX_X64_LEAVES]
 
-jet_cli_leaf_operand: fn(fields: [String], slot: Int, row: Int) -> Bool {
+leaf_operand: fn(fields: [String], slot: Int, row: Int) -> Bool {
     token: fields[slot + 2]
     shape: LINUX_X64_LEAVES[row].args[slot]
     if shape == .Fd { return [String]{"fd", "consume", "dir", "mapped", "replace", "index", "bound"}.contains(token) }
@@ -30,7 +31,7 @@ jet_cli_leaf_operand: fn(fields: [String], slot: Int, row: Int) -> Bool {
     false
 }
 
-jet_cli_leaf_schema: fn(contracts: [String]) -> Bool {
+leaf_schema: fn(contracts: [String]) -> Bool {
     posts: [String]{"raw", "newfd", "bytes", "retire", "mapping", "word", "noreturn", "selector", "pair", "replace", "lend", "rights", "fork", "exec", "range"}
     if contracts.len() != LINUX_X64_LEAVES.len() { return false }
     loop (i, line) in contracts {
@@ -39,7 +40,7 @@ jet_cli_leaf_schema: fn(contracts: [String]) -> Bool {
         if fields.len() != row.arity + 2 || fields[0] != row.name || row.arity != row.args.len() { return false }
         if !posts.contains(fields[1]) { return false }
         loop slot in 0..<row.arity {
-            if !jet_cli_leaf_operand(fields, slot, i) { return false }
+            if !leaf_operand(fields, slot, i) { return false }
         }
     }
     true
@@ -49,18 +50,18 @@ jet_cli_leaf_schema: fn(contracts: [String]) -> Bool {
 // words, -8 dead, -9 a fresh kernel result (including all errors), -10
 // literal SIG_ERR. Each path must make exactly one specified transition
 // on the original operands and return its result without modification.
-jet_cli_leaf_replay: fn(f: IRFunction, bridge: Int, number: Int, arity: Int) -> Bool {
+leaf_replay: fn(f: shared3.Function, bridge: Int, number: Int, arity: Int) -> Bool {
     if number < 0 || arity < 0 || arity > 6 { return false }
     ^args: [Int]{number}
     loop i in 1..<7 { args.push(if i <= arity { -i } else { 0 }) }
-    jet_cli_leaf_path(f, arity, bridge, args, 0, 0)
+    leaf_path(f, arity, bridge, args, 0, 0)
 }
 
 // Only predicates used by these adapters split a symbolic argument. For
 // signal actions the exhaustive partition is SIG_ERR / everything else;
 // for segment bases it is GET_FS / GET_GS / everything else. No sample
 // value substitutes for an unconstrained argument in the call itself.
-jet_cli_leaf_path: fn(f: IRFunction, arity: Int, target: Int, args: [Int], guard: Int, choice: Int) -> Bool {
+leaf_path: fn(f: shared3.Function, arity: Int, target: Int, args: [Int], guard: Int, choice: Int) -> Bool {
     if target < 0 || f.asm || f.param_count != arity || f.slot_type.len() < arity { return false }
     ^terms: [Int]{}
     loop i in 0..<f.slot_type.len() { terms.push(if i < arity { -1 - i } else { -8 }) }
@@ -115,26 +116,26 @@ jet_cli_leaf_path: fn(f: IRFunction, arity: Int, target: Int, args: [Int], guard
     false
 }
 
-jet_cli_leaf_adapter: fn(m: IRModule, f: IRFunction, name: String, bridge: Int) -> Bool {
+leaf_adapter: fn(m: shared3.Module, f: shared3.Function, name: String, bridge: Int) -> Bool {
     if name == "os_seccomp_reissue_i64" || name == "os_syscall_forwarded_i64" {
-        return jet_cli_leaf_path(f, 7, bridge, [Int]{-1,-2,-3,-4,-5,-6,-7}, 0, 0)
+        return leaf_path(f, 7, bridge, [Int]{-1,-2,-3,-4,-5,-6,-7}, 0, 0)
     }
     loop (id, callee) in m.functions {
-        target: ir_name(m, callee.name)
+        target: shared3.name2(m, callee.name)
         if name == "os_rt_sigaction_i64" && target == "os_sigaction_stack_i64" {
-            return jet_cli_leaf_path(f, 6, bridge, [Int]{13,-1,0,-6,8,0,0}, -2, -10) &&
-                jet_cli_leaf_path(f, 6, id, [Int]{-1,-2,-3,-4,-5,-6}, -2, 0)
+            return leaf_path(f, 6, bridge, [Int]{13,-1,0,-6,8,0,0}, -2, -10) &&
+                leaf_path(f, 6, id, [Int]{-1,-2,-3,-4,-5,-6}, -2, 0)
         }
         if name == "os_writev_i64" && target == "os_writev_stack_i64" {
-            return jet_cli_leaf_path(f, 5, id, [Int]{-1,-2,-3,-4,-5}, 0, 0)
+            return leaf_path(f, 5, id, [Int]{-1,-2,-3,-4,-5}, 0, 0)
         }
         if name == "os_rt_sigprocmask_i64" && target == "os_sigprocmask_stack_i64" {
-            return jet_cli_leaf_path(f, 2, id, [Int]{-1,-2}, 0, 0)
+            return leaf_path(f, 2, id, [Int]{-1,-2}, 0, 0)
         }
         if name == "os_arch_prctl_i64" && target == "os_arch_prctl_stack_i64" {
-            return jet_cli_leaf_path(f, 2, id, [Int]{-1,-2,1}, -1, 4099) &&
-                jet_cli_leaf_path(f, 2, id, [Int]{-1,-2,1}, -1, 4100) &&
-                jet_cli_leaf_path(f, 2, id, [Int]{-1,-2,0}, -1, 0)
+            return leaf_path(f, 2, id, [Int]{-1,-2,1}, -1, 4099) &&
+                leaf_path(f, 2, id, [Int]{-1,-2,1}, -1, 4100) &&
+                leaf_path(f, 2, id, [Int]{-1,-2,0}, -1, 0)
         }
     }
     false
@@ -143,8 +144,8 @@ jet_cli_leaf_adapter: fn(m: IRModule, f: IRFunction, name: String, bridge: Int) 
 // Reviewed x86-64 template certificates. Compare the entire IR payload,
 // including restoration, not a search for 0f05 or a second invocation of
 // the assembler. The register binding vector is part of the certificate.
-jet_cli_leaf_template: fn(f: IRFunction, name: String) -> Bool {
-    hex: sha256_hex_bytes(f.asm_code)
+leaf_template: fn(f: shared3.Function, name: String) -> Bool {
+    hex: sha256.hex_bytes(f.asm_code)
     regs: [Int]{7, 6, 2, 1, 8, 9, 10}
     if !f.asm || f.param_count != f.asm_regs.len() || f.param_count > regs.len() { return false }
     loop (i, reg) in f.asm_regs { if reg != regs[i] { return false } }
@@ -161,29 +162,29 @@ jet_cli_leaf_template: fn(f: IRFunction, name: String) -> Bool {
     }
 }
 
-jet_cli_leaf_row: fn(name: String) -> Int {
+leaf_row: fn(name: String) -> Int {
     if !name.starts_with("os_") || !name.ends_with("_i64") { return -1 }
     key: name.remove_prefix("os_").remove_suffix("_i64")
-    if key == "map_untracked" { return linux_x64_leaf_index("mmap") }
-    if key == "unmap_untracked" { return linux_x64_leaf_index("munmap") }
-    if key == "remap_untracked" { return linux_x64_leaf_index("mremap") }
+    if key == "map_untracked" { return linux_x64_leaves.linux_x64_leaf_index("mmap") }
+    if key == "unmap_untracked" { return linux_x64_leaves.linux_x64_leaf_index("munmap") }
+    if key == "remap_untracked" { return linux_x64_leaves.linux_x64_leaf_index("mremap") }
     special: [String]{"writev", "rt_sigaction", "rt_sigprocmask", "arch_prctl", "clone"}
     if special.contains(key) { return -1 }
-    linux_x64_leaf_index(key)
+    linux_x64_leaves.linux_x64_leaf_index(key)
 }
 
 // Replay on the actual reachable module every time. No cached receipt is
 // accepted as proof. The receipt identifies the verifier, input and rows
 // discharged; an omitted wrapper cannot masquerade as a proved wrapper.
-jet_cli_leaf_certificates: fn(m: IRModule, contracts: [String], issues: ^[String]) -> [String] {
+leaf_certificates: fn(m: shared3.Module, contracts: [String], issues: ^[String]) -> [String] {
     ^proofs: [String]{}
-    if !jet_cli_leaf_schema(contracts) {
+    if !leaf_schema(contracts) {
         issues.push("runtime leaf contracts: missing, reordered or invalid frame")
         return proofs
     }
     ^bridge: -1
     loop (id, f) in m.functions {
-        if ir_name(m, f.name) == "os_syscall_i64" {
+        if shared3.name2(m, f.name) == "os_syscall_i64" {
             if bridge >= 0 { issues.push("duplicate syscall bridge") }
             bridge = id
         }
@@ -202,17 +203,17 @@ jet_cli_leaf_certificates: fn(m: IRModule, contracts: [String], issues: ^[String
     templates: [String]{"os_syscall_i64", "os_writev_stack_i64", "os_sigaction_stack_i64", "os_sigprocmask_stack_i64", "os_arch_prctl_stack_i64", "os_clone_i64", "os_signal_return"}
     ^direct: 0
     loop f in m.functions {
-        name: ir_name(m, f.name)
+        name: shared3.name2(m, f.name)
         if templates.contains(name) || f.asm_syscalls.len() > 0 {
-            if !jet_cli_leaf_template(f, name) {
+            if !leaf_template(f, name) {
                 issues.push("{name}: missing or stale assembly certificate")
             } else { proofs.push("asm {name} {leaf_crypto.sha256(f.asm_code).hex()}") }
             skip
         }
-        row: jet_cli_leaf_row(name)
+        row: leaf_row(name)
         adapters: [String]{"os_seccomp_reissue_i64", "os_syscall_forwarded_i64", "os_rt_sigaction_i64", "os_rt_sigprocmask_i64", "os_arch_prctl_i64", "os_writev_i64"}
         if adapters.contains(name) {
-            if !jet_cli_leaf_adapter(m, f, name, bridge) {
+            if !leaf_adapter(m, f, name, bridge) {
                 issues.push("{name}: cannot prove adapter paths")
             } else {
                 adapter_body: "{f.param_count} {f.result} {f.slot_type:Debug} {f.op:Debug} {f.dst:Debug} {f.a:Debug} {f.b:Debug} {f.c:Debug} {f.args:Debug}"
@@ -233,7 +234,7 @@ jet_cli_leaf_certificates: fn(m: IRModule, contracts: [String], issues: ^[String
         loop tid in f.slot_type {
             if tid < 0 || tid >= m.types.len() || m.types[tid].kind != .Word || m.types[tid].size != 8 || !m.types[tid].signed { words = false }
         }
-        if !words || !jet_cli_leaf_replay(f, bridge, spec.number, arity) {
+        if !words || !leaf_replay(f, bridge, spec.number, arity) {
             issues.push("{name}: cannot prove word, error or frame preservation")
             skip
         }
@@ -246,26 +247,26 @@ jet_cli_leaf_certificates: fn(m: IRModule, contracts: [String], issues: ^[String
 }
 
 #Test("leaf_contract_proofs: reject permutations, forged results and hidden stores") {
-    ^m: ir_module_new()
-    name: ir_name_of(^m, "probe")
-    ^f: ir_function_named(name, name, name, name, 1)
+    ^m: shared3.module_new()
+    name: shared3.name_of(^m, "probe")
+    ^f: shared3.function_named(name, name, name, name, 1)
     f.param_count = 2
     f.slot_type = [Int]{0, 0, 0, 0, 0}
     f.args = [Int]{2, 0, 1, 3, 3, 3, 3}
-    _: ir_emit(^f, .Const, 2, 19, -1, -1, 1)
-    _: ir_emit(^f, .Const, 3, 0, -1, -1, 1)
-    _: ir_emit(^f, .Call, 4, 7, 0, 7, 1)
-    _: ir_emit(^f, .Return, -1, 4, -1, -1, 1)
-    assert(jet_cli_leaf_replay(f, 7, 19, 2))
-    assert(!jet_cli_leaf_replay(f, 7, 18, 2))
+    _: shared3.emit2(^f, .Const, 2, 19, -1, -1, 1)
+    _: shared3.emit2(^f, .Const, 3, 0, -1, -1, 1)
+    _: shared3.emit2(^f, .Call, 4, 7, 0, 7, 1)
+    _: shared3.emit2(^f, .Return, -1, 4, -1, -1, 1)
+    assert(leaf_replay(f, 7, 19, 2))
+    assert(!leaf_replay(f, 7, 18, 2))
     f.args[1] = 1
     f.args[2] = 0
-    assert(!jet_cli_leaf_replay(f, 7, 19, 2))
+    assert(!leaf_replay(f, 7, 19, 2))
     f.args[1] = 0
     f.args[2] = 1
     f.a[3] = 0
-    assert(!jet_cli_leaf_replay(f, 7, 19, 2))
+    assert(!leaf_replay(f, 7, 19, 2))
     f.a[3] = 4
-    f.op[0] = IROp.Store
-    assert(!jet_cli_leaf_replay(f, 7, 19, 2))
+    f.op[0] = shared3.Op2.Store
+    assert(!leaf_replay(f, 7, 19, 2))
 }

@@ -1,3 +1,11 @@
+use {
+    alloc
+    logical_environment
+    mem_registry
+    text_mod: text
+    trap
+}
+
 // Native records contain only the canonical identity/event metadata, never
 // payloads. Writer120: mutex0, exited8, sequence16, started24,
 // CPU-ticks32, clock-hz40, boot-ns48, identity56..88, directory96, path104,
@@ -38,16 +46,16 @@ OBSERVE_RAW_MAGIC: I64{3622396348102624586}
 
 observe_text_clone: fn(value: I64) -> I64 {
     if value == (I64{0}) { return I64{0} }
-    rt_text_copy(rt_text_data(value), rt_text_len(value))
+    shared3.rt_text_copy(shared3.rt_text_data(value), shared3.rt_text_len(value))
 }
 
 observe_text_cmp: fn(a: I64, b: I64) -> I64 {
-    al: rt_text_len(a)
-    bl: rt_text_len(b)
+    al: shared3.rt_text_len(a)
+    bl: shared3.rt_text_len(b)
     ^at: I64{0}
     loop at < al && at < bl {
-        av: trap_byte(wrapping(rt_text_data(a) + at))
-        bv: trap_byte(wrapping(rt_text_data(b) + at))
+        av: shared3.byte4(wrapping(shared3.rt_text_data(a) + at))
+        bv: shared3.byte4(wrapping(shared3.rt_text_data(b) + at))
         if av != bv { return av - bv }
         at += I64{1}
     }
@@ -57,10 +65,10 @@ observe_text_cmp: fn(a: I64, b: I64) -> I64 {
 observe_text_controls: fn(value: I64) -> Bool {
     if value == (I64{0}) { return false }
     ^at: I64{0}
-    loop at < rt_text_len(value) {
-        cp: rt_text_decode(wrapping(rt_text_data(value) + at))
+    loop at < shared3.rt_text_len(value) {
+        cp: shared3.rt_text_decode(wrapping(shared3.rt_text_data(value) + at))
         if cp < (I64{32}) || (cp >= I64{127} && cp <= I64{159}) { return true }
-        at += rt_text_width(wrapping(rt_text_data(value) + at))
+        at += shared3.rt_text_width(wrapping(shared3.rt_text_data(value) + at))
     }
     false
 }
@@ -68,11 +76,11 @@ observe_text_controls: fn(value: I64) -> Bool {
 observe_value_drop: fn(node: I64) {
     ^at: I64{8}
     loop at <= (I64{40}) {
-        text: sync_load(wrapping(node + at))
-        if text != (I64{0}) { jet_rt_string_drop(text) }
+        text: shared3.sync_load(wrapping(node + at))
+        if text != (I64{0}) { text_mod.jet_rt_string_drop(text) }
         at += I64{8}
     }
-    jet_rt_free(node, I64{48}, I64{8})
+    alloc.jet_rt_free(node, I64{48}, I64{8})
 }
 
 // The source carrier has exactly Foundation's JetLiveValueDecision fields:
@@ -84,33 +92,33 @@ observe_value_drop: fn(node: I64) {
             observe_values_code = rt_observe_raw_values_address()
         }
     }
-    sync_mutex_lock(observe_root)
-    ^link: observe_root + I64{112}
-    id: sync_load(source)
+    shared3.mutex_lock(shared3.root7)
+    ^link: shared3.root7 + I64{112}
+    id: shared3.sync_load(source)
     ^previous: I64{0}
-    loop sync_load(link) != (I64{0}) {
-        node: sync_load(link)
-        order: observe_text_cmp(sync_load(wrapping(node + I64{8})), id)
+    loop shared3.sync_load(link) != (I64{0}) {
+        node: shared3.sync_load(link)
+        order: observe_text_cmp(shared3.sync_load(wrapping(node + I64{8})), id)
         if order >= (I64{0}) {
             if order == (I64{0}) { previous = node }
             break
         }
         link = node
     }
-    if previous == (I64{0}) && sync_load(wrapping(observe_root + I64{120})) >= (I64{4096}) {
-        sync_mutex_unlock(observe_root)
+    if previous == (I64{0}) && shared3.sync_load(wrapping(shared3.root7 + I64{120})) >= (I64{4096}) {
+        shared3.mutex_unlock(shared3.root7)
         return
     }
-    node: jet_rt_alloc(I64{48}, I64{8})
-    sync_store(node, if previous == (I64{0}) { sync_load(link) } else { sync_load(previous) })
+    node: alloc.jet_rt_alloc(I64{48}, I64{8})
+    shared3.sync_store(node, if previous == (I64{0}) { shared3.sync_load(link) } else { shared3.sync_load(previous) })
     ^at: I64{0}
     loop at < (I64{40}) {
-        sync_store(wrapping(wrapping(node + at) + I64{8}), observe_text_clone(sync_load(wrapping(source + at))))
+        shared3.sync_store(wrapping(wrapping(node + at) + I64{8}), observe_text_clone(shared3.sync_load(wrapping(source + at))))
         at += I64{8}
     }
-    sync_store(link, node)
-    if previous == (I64{0}) { ^_: sync_add(wrapping(observe_root + I64{120}), I64{1}) }
-    sync_mutex_unlock(observe_root)
+    shared3.sync_store(link, node)
+    if previous == (I64{0}) { ^_: shared3.sync_add(wrapping(shared3.root7 + I64{120}), I64{1}) }
+    shared3.mutex_unlock(shared3.root7)
     if previous != (I64{0}) { observe_value_drop(previous) }
 }
 
@@ -122,21 +130,21 @@ observe_event_drop: fn(node: I64) {
     ^at: I64{0}
     loop at < (I64{120}) {
         if observe_event_text_field(at) {
-            jet_rt_string_drop(sync_load(wrapping(wrapping(node + at) + I64{8})))
+            text_mod.jet_rt_string_drop(shared3.sync_load(wrapping(wrapping(node + at) + I64{8})))
         }
         at += I64{8}
     }
-    jet_rt_free(node, I64{128}, I64{8})
+    alloc.jet_rt_free(node, I64{128}, I64{8})
 }
 
 // Source has canonical Event fields:49-65 order; sequence is assigned under the
 // same lock as append.
 #Export(c) jet_observe_event: fn(source: I64) {
-    node: jet_rt_alloc(I64{128}, I64{8})
+    node: alloc.jet_rt_alloc(I64{128}, I64{8})
     ^at: I64{8}
     loop at < (I64{120}) {
-        word: sync_load(wrapping(source + at))
-        sync_store(wrapping(wrapping(node + at) + I64{8}), if observe_event_text_field(at) { observe_text_clone(word) } else { word })
+        word: shared3.sync_load(wrapping(source + at))
+        shared3.sync_store(wrapping(wrapping(node + at) + I64{8}), if observe_event_text_field(at) { observe_text_clone(word) } else { word })
         at += I64{8}
     }
     observe_event_append(node)
@@ -150,21 +158,21 @@ observe_event: fn(source: I64, event_value: I64, owner: I64, subscription: I64, 
     if !observe_live() {
         return
     }
-    node: jet_rt_alloc(I64{128}, I64{8})
-    sync_store(wrapping(node + I64{16}), source)
-    sync_store(wrapping(node + I64{24}), event_value)
-    sync_store(wrapping(node + I64{32}), owner)
-    sync_store(wrapping(node + I64{40}), subscription)
-    sync_store(wrapping(node + I64{48}), dispatch)
-    sync_store(wrapping(node + I64{56}), lifecycle)
-    sync_store(wrapping(node + I64{64}), queued)
-    sync_store(wrapping(node + I64{72}), blocked)
-    sync_store(wrapping(node + I64{80}), running)
-    sync_store(wrapping(node + I64{88}), capacity)
-    sync_store(wrapping(node + I64{96}), overflow)
-    sync_store(wrapping(node + I64{104}), priority)
-    sync_store(wrapping(node + I64{112}), failure)
-    sync_store(wrapping(node + I64{120}), terminal)
+    node: alloc.jet_rt_alloc(I64{128}, I64{8})
+    shared3.sync_store(wrapping(node + I64{16}), source)
+    shared3.sync_store(wrapping(node + I64{24}), event_value)
+    shared3.sync_store(wrapping(node + I64{32}), owner)
+    shared3.sync_store(wrapping(node + I64{40}), subscription)
+    shared3.sync_store(wrapping(node + I64{48}), dispatch)
+    shared3.sync_store(wrapping(node + I64{56}), lifecycle)
+    shared3.sync_store(wrapping(node + I64{64}), queued)
+    shared3.sync_store(wrapping(node + I64{72}), blocked)
+    shared3.sync_store(wrapping(node + I64{80}), running)
+    shared3.sync_store(wrapping(node + I64{88}), capacity)
+    shared3.sync_store(wrapping(node + I64{96}), overflow)
+    shared3.sync_store(wrapping(node + I64{104}), priority)
+    shared3.sync_store(wrapping(node + I64{112}), failure)
+    shared3.sync_store(wrapping(node + I64{120}), terminal)
     observe_event_append(node)
 }
 
@@ -172,7 +180,7 @@ observe_event: fn(source: I64, event_value: I64, owner: I64, subscription: I64, 
 // observations name, from 1; 0 while the run publishes no live snapshot.
 observe_event_id: fn() -> I64 {
     if !observe_live() { return I64{0} }
-    sync_add(wrapping(observe_root + I64{168}), I64{1})
+    shared3.sync_add(wrapping(shared3.root7 + I64{168}), I64{1})
 }
 
 // Appends the filled record `node` (Event128) to the registry's ring: past
@@ -183,23 +191,23 @@ observe_event_append: fn(node: I64) {
             observe_events_code = rt_observe_raw_events_address()
         }
     }
-    sync_store(node, I64{0})
-    sync_mutex_lock(observe_root)
-    sync_store(wrapping(node + I64{8}), sync_add(wrapping(observe_root + I64{80}), I64{1}))
-    tail: sync_load(wrapping(observe_root + I64{96}))
-    if tail == (I64{0}) { sync_store(wrapping(observe_root + I64{88}), node) } else {
-        sync_store(tail, node)
+    shared3.sync_store(node, I64{0})
+    shared3.mutex_lock(shared3.root7)
+    shared3.sync_store(wrapping(node + I64{8}), shared3.sync_add(wrapping(shared3.root7 + I64{80}), I64{1}))
+    tail: shared3.sync_load(wrapping(shared3.root7 + I64{96}))
+    if tail == (I64{0}) { shared3.sync_store(wrapping(shared3.root7 + I64{88}), node) } else {
+        shared3.sync_store(tail, node)
     }
-    sync_store(wrapping(observe_root + I64{96}), node)
+    shared3.sync_store(wrapping(shared3.root7 + I64{96}), node)
     ^retired: I64{0}
     if {
-        sync_load(wrapping(observe_root + I64{104})) == (I64{256}) -> {
-            retired = sync_load(wrapping(observe_root + I64{88}))
-            sync_store(wrapping(observe_root + I64{88}), sync_load(retired))
+        shared3.sync_load(wrapping(shared3.root7 + I64{104})) == (I64{256}) -> {
+            retired = shared3.sync_load(wrapping(shared3.root7 + I64{88}))
+            shared3.sync_store(wrapping(shared3.root7 + I64{88}), shared3.sync_load(retired))
         }
-        else -> ^_: sync_add(wrapping(observe_root + I64{104}), I64{1})
+        else -> ^_: shared3.sync_add(wrapping(shared3.root7 + I64{104}), I64{1})
     }
-    sync_mutex_unlock(observe_root)
+    shared3.mutex_unlock(shared3.root7)
     if retired != (I64{0}) { observe_event_drop(retired) }
 }
 
@@ -210,12 +218,12 @@ OBSERVE_GAME_RECORDS: I64{512}
 // Whether the run publishes live snapshots, the only reader of the game
 // relay and of the event observations: an unobserved run records neither.
 observe_live: fn() -> Bool {
-    observe_root != (I64{0}) && sync_load(wrapping(observe_root + I64{72})) != (I64{0})
+    shared3.root7 != (I64{0}) && shared3.sync_load(wrapping(shared3.root7 + I64{72})) != (I64{0})
 }
 
 observe_game_drop: fn(node: I64) {
-    if sync_load(wrapping(node + I64{64})) != (I64{0}) { jet_rt_string_drop(wrapping(node + I64{72})) }
-    jet_rt_free(node, I64{96}, I64{8})
+    if shared3.sync_load(wrapping(node + I64{64})) != (I64{0}) { text_mod.jet_rt_string_drop(wrapping(node + I64{72})) }
+    alloc.jet_rt_free(node, I64{96}, I64{8})
 }
 
 // One record of the game relay. GameRecord96: next0, sequence8, kind16 (0 an
@@ -233,296 +241,270 @@ observe_game_record: fn(kind: I64, index: I64, start: I64, ns: I64, code: I64, o
             observe_games_code = rt_observe_raw_games_address()
         }
     }
-    node: jet_rt_alloc(I64{96}, I64{8})
-    sync_store(node, I64{0})
-    sync_store(wrapping(node + I64{16}), kind)
-    sync_store(wrapping(node + I64{24}), index)
-    sync_store(wrapping(node + I64{32}), start)
-    sync_store(wrapping(node + I64{40}), ns)
-    sync_store(wrapping(node + I64{48}), code)
-    sync_store(wrapping(node + I64{56}), ordinal)
-    if text == (I64{0}) { sync_store(wrapping(node + I64{64}), I64{0}) } else {
-        jet_rt_string_clone_into(wrapping(node + I64{72}), text)
-        sync_store(wrapping(node + I64{64}), wrapping(node + I64{72}))
+    node: alloc.jet_rt_alloc(I64{96}, I64{8})
+    shared3.sync_store(node, I64{0})
+    shared3.sync_store(wrapping(node + I64{16}), kind)
+    shared3.sync_store(wrapping(node + I64{24}), index)
+    shared3.sync_store(wrapping(node + I64{32}), start)
+    shared3.sync_store(wrapping(node + I64{40}), ns)
+    shared3.sync_store(wrapping(node + I64{48}), code)
+    shared3.sync_store(wrapping(node + I64{56}), ordinal)
+    if text == (I64{0}) { shared3.sync_store(wrapping(node + I64{64}), I64{0}) } else {
+        text_mod.jet_rt_string_clone_into(wrapping(node + I64{72}), text)
+        shared3.sync_store(wrapping(node + I64{64}), wrapping(node + I64{72}))
     }
-    sync_mutex_lock(observe_root)
-    sync_store(wrapping(node + I64{8}), wrapping(sync_add(wrapping(observe_root + I64{136}), I64{1}) + I64{1}))
-    tail: sync_load(wrapping(observe_root + I64{152}))
-    if tail == (I64{0}) { sync_store(wrapping(observe_root + I64{144}), node) } else {
-        sync_store(tail, node)
+    shared3.mutex_lock(shared3.root7)
+    shared3.sync_store(wrapping(node + I64{8}), wrapping(shared3.sync_add(wrapping(shared3.root7 + I64{136}), I64{1}) + I64{1}))
+    tail: shared3.sync_load(wrapping(shared3.root7 + I64{152}))
+    if tail == (I64{0}) { shared3.sync_store(wrapping(shared3.root7 + I64{144}), node) } else {
+        shared3.sync_store(tail, node)
     }
-    sync_store(wrapping(observe_root + I64{152}), node)
+    shared3.sync_store(wrapping(shared3.root7 + I64{152}), node)
     ^retired: I64{0}
     if {
-        sync_load(wrapping(observe_root + I64{160})) == OBSERVE_GAME_RECORDS -> {
-            retired = sync_load(wrapping(observe_root + I64{144}))
-            sync_store(wrapping(observe_root + I64{144}), sync_load(retired))
+        shared3.sync_load(wrapping(shared3.root7 + I64{160})) == OBSERVE_GAME_RECORDS -> {
+            retired = shared3.sync_load(wrapping(shared3.root7 + I64{144}))
+            shared3.sync_store(wrapping(shared3.root7 + I64{144}), shared3.sync_load(retired))
         }
-        else -> ^_: sync_add(wrapping(observe_root + I64{160}), I64{1})
+        else -> ^_: shared3.sync_add(wrapping(shared3.root7 + I64{160}), I64{1})
     }
-    sync_mutex_unlock(observe_root)
+    shared3.mutex_unlock(shared3.root7)
     if retired != (I64{0}) { observe_game_drop(retired) }
 }
 
 #Export(c) jet_rt_observe_live: fn() -> Bool { observe_live() }
 
-#Export(c) jet_rt_observe_now_ns: fn() -> I64 { sync_now_ns() }
+#Export(c) jet_rt_observe_now_ns: fn() -> I64 { shared3.now_ns3() }
 
-#Export(c) jet_rt_observe_thread_cpu_ns: fn() -> I64 { sync_thread_cpu_ns() }
+#Export(c) jet_rt_observe_thread_cpu_ns: fn() -> I64 { shared3.thread_cpu_ns2() }
 
 #Export(c) jet_rt_observe_frame_record: fn(kind: I64, index: I64, start: I64, ns: I64, ordinal: I64, text: I64) {
     if !observe_live() { return }
-    payload: if text == (I64{0}) || rt_text_len(text) == (I64{0}) { I64{0} } else { text }
+    payload: if text == (I64{0}) || shared3.rt_text_len(text) == (I64{0}) { I64{0} } else { text }
     observe_game_record(kind, index, start, ns, I64{0}, ordinal, payload)
 }
 
-observe_raw_word: fn(builder: I64, word: I64) { rt_text_append_raw_word(builder, word, I64{8}) }
+observe_raw_word: fn(builder: I64, word: I64) { shared3.rt_text_append_raw_word(builder, word, I64{8}) }
 
 observe_raw_text: fn(builder: I64, value: I64) {
     if value == (I64{0}) {
         observe_raw_word(builder, I64{-1})
         return
     }
-    data_value: rt_text_data(value)
-    length: rt_text_len(value)
+    data_value: shared3.rt_text_data(value)
+    length: shared3.rt_text_len(value)
     ^at: I64{0}
     ^scalars: I64{0}
     loop at < length && scalars < (I64{160}) {
-        at += rt_text_width(wrapping(data_value + at))
+        at += shared3.rt_text_width(wrapping(data_value + at))
         scalars += I64{1}
     }
     observe_raw_word(builder, at)
-    rt_text_append(builder, data_value, at)
+    shared3.rt_text_append(builder, data_value, at)
 }
 
 // The section writers run with the registry mutex held (observe_snapshot).
 observe_raw_tasks: fn(builder: I64) {
     observe_raw_word(builder, I64{1})
-    observe_raw_word(builder, sync_load(wrapping(observe_root + I64{32})))
-    ^node: sync_load(wrapping(observe_root + I64{24}))
+    observe_raw_word(builder, shared3.sync_load(wrapping(shared3.root7 + I64{32})))
+    ^node: shared3.sync_load(wrapping(shared3.root7 + I64{24}))
     loop node != (I64{0}) {
         ^at: I64{8}
         loop at <= (I64{72}) {
             if at != (I64{32}) && at != (I64{48}) {
-                observe_raw_word(builder, sync_load(wrapping(node + at)))
+                observe_raw_word(builder, shared3.sync_load(wrapping(node + at)))
             }
             at += I64{8}
         }
-        observe_raw_word(builder, sync_load(wrapping(node + OBSERVE_TASK_SPANS)))
-        observe_raw_word(builder, sync_load(wrapping(node + OBSERVE_TASK_ALLOCATIONS)))
-        observe_raw_text(builder, sync_load(wrapping(node + I64{32})))
-        observe_raw_text(builder, sync_load(wrapping(node + I64{48})))
-        node = sync_load(node)
+        observe_raw_word(builder, shared3.sync_load(wrapping(node + shared3.TASK_SPANS)))
+        observe_raw_word(builder, shared3.sync_load(wrapping(node + shared3.TASK_ALLOCATIONS)))
+        observe_raw_text(builder, shared3.sync_load(wrapping(node + I64{32})))
+        observe_raw_text(builder, shared3.sync_load(wrapping(node + I64{48})))
+        node = shared3.sync_load(node)
     }
 }
 
-// RuntimeLower resolves these checked function-address entries, never the bodies.
-rt_observe_raw_channels_address: fn() -> I64 {
-    loop { jet_rt_unreachable(I64{0}, I64{0}) }
-}
-
 rt_observe_raw_values_address: fn() -> I64 {
-    loop { jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 rt_observe_raw_events_address: fn() -> I64 {
-    loop { jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 rt_observe_raw_games_address: fn() -> I64 {
-    loop { jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 #Export(c) jet_rt_observe_raw_channels: fn(builder: I64) -> I64 {
     ^count: I64{0}
-    ^node: sync_load(wrapping(observe_root + I64{40}))
+    ^node: shared3.sync_load(wrapping(shared3.root7 + I64{40}))
     loop node != (I64{0}) {
         count += I64{1}
-        node = sync_load(node)
+        node = shared3.sync_load(node)
     }
     observe_raw_word(builder, I64{2})
     observe_raw_word(builder, count)
-    node = sync_load(wrapping(observe_root + I64{40}))
+    node = shared3.sync_load(wrapping(shared3.root7 + I64{40}))
     loop node != (I64{0}) {
         ^at: I64{8}
         loop at <= (I64{56}) {
-            observe_raw_word(builder, sync_load(wrapping(node + at)))
+            observe_raw_word(builder, shared3.sync_load(wrapping(node + at)))
             at += I64{8}
         }
-        node = sync_load(node)
+        node = shared3.sync_load(node)
     }
     I64{0}
 }
 
 #Export(c) jet_rt_observe_raw_values: fn(builder: I64) -> I64 {
     observe_raw_word(builder, I64{3})
-    observe_raw_word(builder, sync_load(wrapping(observe_root + I64{120})))
-    ^node: sync_load(wrapping(observe_root + I64{112}))
+    observe_raw_word(builder, shared3.sync_load(wrapping(shared3.root7 + I64{120})))
+    ^node: shared3.sync_load(wrapping(shared3.root7 + I64{112}))
     loop node != (I64{0}) {
         ^at: I64{8}
         loop at <= (I64{40}) {
-            observe_raw_text(builder, sync_load(wrapping(node + at)))
+            observe_raw_text(builder, shared3.sync_load(wrapping(node + at)))
             at += I64{8}
         }
-        node = sync_load(node)
+        node = shared3.sync_load(node)
     }
     I64{0}
 }
 
 #Export(c) jet_rt_observe_raw_events: fn(builder: I64) -> I64 {
     observe_raw_word(builder, I64{4})
-    observe_raw_word(builder, sync_load(wrapping(observe_root + I64{104})))
-    ^node: sync_load(wrapping(observe_root + I64{88}))
+    observe_raw_word(builder, shared3.sync_load(wrapping(shared3.root7 + I64{104})))
+    ^node: shared3.sync_load(wrapping(shared3.root7 + I64{88}))
     loop node != (I64{0}) {
         ^at: I64{8}
         loop at <= (I64{120}) {
             if at != (I64{8}) && observe_event_text_field(at - I64{8}) {
-                observe_raw_text(builder, sync_load(wrapping(node + at)))
-            } else { observe_raw_word(builder, sync_load(wrapping(node + at))) }
+                observe_raw_text(builder, shared3.sync_load(wrapping(node + at)))
+            } else { observe_raw_word(builder, shared3.sync_load(wrapping(node + at))) }
             at += I64{8}
         }
-        node = sync_load(node)
+        node = shared3.sync_load(node)
     }
     I64{0}
 }
 
 #Export(c) jet_rt_observe_raw_games: fn(builder: I64) -> I64 {
     observe_raw_word(builder, I64{5})
-    observe_raw_word(builder, sync_load(wrapping(observe_root + I64{160})))
-    ^node: sync_load(wrapping(observe_root + I64{144}))
+    observe_raw_word(builder, shared3.sync_load(wrapping(shared3.root7 + I64{160})))
+    ^node: shared3.sync_load(wrapping(shared3.root7 + I64{144}))
     loop node != (I64{0}) {
         ^at: I64{8}
         loop at <= (I64{56}) {
-            observe_raw_word(builder, sync_load(wrapping(node + at)))
+            observe_raw_word(builder, shared3.sync_load(wrapping(node + at)))
             at += I64{8}
         }
-        observe_raw_text(builder, sync_load(wrapping(node + I64{64})))
-        node = sync_load(node)
+        observe_raw_text(builder, shared3.sync_load(wrapping(node + I64{64})))
+        node = shared3.sync_load(node)
     }
     I64{0}
-}
-
-observe_cstring: fn(text: I64) -> I64 {
-    length: rt_text_len(text)
-    buffer: jet_rt_alloc(length + I64{1}, I64{1})
-    rt_text_bytes_copy(buffer, rt_text_data(text), length)
-    trap_put(wrapping(buffer + length), I64{0})
-    buffer
 }
 
 // The raw snapshot (layout at the top of this file). The writer's lock is
 // held by the caller.
 observe_snapshot: fn(writer: I64, exit: I64) -> I64 {
-    text: jet_rt_string_builder_new()
-    scratch: jet_rt_alloc(I64{24}, I64{8})
+    text: text_mod.jet_rt_string_builder_new()
+    scratch: alloc.jet_rt_alloc(I64{24}, I64{8})
     observe_raw_word(text, OBSERVE_RAW_MAGIC)
-    observe_raw_word(text, sync_load(wrapping(writer + I64{16})))
+    observe_raw_word(text, shared3.sync_load(wrapping(writer + I64{16})))
     observe_raw_word(text, os_getpid_i64())
     ^captured: I64{0}
     if os_clock_gettime_i64(I64{0}, scratch) == (I64{0}) {
-        captured = sync_load(scratch) * I64{1000} + sync_load(wrapping(scratch + I64{8})) /% I64{1000000}
+        captured = shared3.sync_load(scratch) * I64{1000} + shared3.sync_load(wrapping(scratch + I64{8})) /% I64{1000000}
     }
     observe_raw_word(text, captured)
-    observe_raw_word(text, sync_now_ns() - sync_load(wrapping(writer + I64{24})))
-    observe_raw_word(text, sync_load(wrapping(writer + I64{48})))
-    observe_raw_word(text, sync_load(wrapping(writer + I64{32})))
-    observe_raw_word(text, sync_load(wrapping(writer + I64{40})))
+    observe_raw_word(text, shared3.now_ns3() - shared3.sync_load(wrapping(writer + I64{24})))
+    observe_raw_word(text, shared3.sync_load(wrapping(writer + I64{48})))
+    observe_raw_word(text, shared3.sync_load(wrapping(writer + I64{32})))
+    observe_raw_word(text, shared3.sync_load(wrapping(writer + I64{40})))
     observe_raw_word(text, exit)
     // These are the canonical Mem/Arena producer's three actual counters,
     // not program allocation counts or inferred registry cardinalities.
-    jet_rt_mem_resources(scratch)
-    observe_raw_word(text, sync_load(scratch))
-    observe_raw_word(text, sync_load(wrapping(scratch + I64{8})))
-    observe_raw_word(text, sync_load(wrapping(scratch + I64{16})))
-    jet_rt_free(scratch, I64{24}, I64{8})
-    sync_mutex_lock(observe_root)
-    observe_raw_word(text, sync_load(wrapping(observe_root + I64{48})))
-    observe_raw_word(text, sync_load(wrapping(observe_root + I64{56})))
+    mem_registry.jet_rt_mem_resources(scratch)
+    observe_raw_word(text, shared3.sync_load(scratch))
+    observe_raw_word(text, shared3.sync_load(wrapping(scratch + I64{8})))
+    observe_raw_word(text, shared3.sync_load(wrapping(scratch + I64{16})))
+    alloc.jet_rt_free(scratch, I64{24}, I64{8})
+    shared3.mutex_lock(shared3.root7)
+    observe_raw_word(text, shared3.sync_load(wrapping(shared3.root7 + I64{48})))
+    observe_raw_word(text, shared3.sync_load(wrapping(shared3.root7 + I64{56})))
     ^at: I64{56}
     loop at <= (I64{88}) {
-        observe_raw_text(text, sync_load(wrapping(writer + at)))
+        observe_raw_text(text, shared3.sync_load(wrapping(writer + at)))
         at += I64{8}
     }
     observe_raw_tasks(text)
-    if observe_channels_code != (I64{0}) { ^_: coll_call1(observe_channels_code, text) }
-    if observe_values_code != (I64{0}) { ^_: coll_call1(observe_values_code, text) }
-    if observe_events_code != (I64{0}) { ^_: coll_call1(observe_events_code, text) }
-    if observe_games_code != (I64{0}) { ^_: coll_call1(observe_games_code, text) }
-    sync_mutex_unlock(observe_root)
+    if shared3.channels_code != (I64{0}) { ^_: shared3.coll_call1(shared3.channels_code, text) }
+    if observe_values_code != (I64{0}) { ^_: shared3.coll_call1(observe_values_code, text) }
+    if observe_events_code != (I64{0}) { ^_: shared3.coll_call1(observe_events_code, text) }
+    if observe_games_code != (I64{0}) { ^_: shared3.coll_call1(observe_games_code, text) }
+    shared3.mutex_unlock(shared3.root7)
     observe_raw_word(text, I64{0})
     text
-}
-
-observe_append_directory: fn(target: I64, directory: I64) {
-    length: rt_text_len(directory)
-    rt_text_append(target, rt_text_data(directory), length)
-    if length != (I64{0}) && trap_byte(wrapping(wrapping(rt_text_data(directory) + length) - I64{1})) != (I64{47}) {
-        rt_text_push_scalar(target, I64{47})
-    }
 }
 
 // Holds the run mutex through staging+rename. A periodic publication that loses
 // to final publication cannot overwrite it; failed publication still closes
 // this run.
 observe_publish: fn(writer: I64, exit: I64) {
-    sync_mutex_lock(writer)
-    if sync_load(wrapping(writer + I64{8})) != (I64{0}) {
-        sync_mutex_unlock(writer)
+    shared3.mutex_lock(writer)
+    if shared3.sync_load(wrapping(writer + I64{8})) != (I64{0}) {
+        shared3.mutex_unlock(writer)
         return
     }
-    sequence: wrapping(sync_load(wrapping(writer + I64{16})) + I64{1})
-    sync_store(wrapping(writer + I64{16}), sequence)
+    sequence: wrapping(shared3.sync_load(wrapping(writer + I64{16})) + I64{1})
+    shared3.sync_store(wrapping(writer + I64{16}), sequence)
     snapshot: observe_snapshot(writer, exit)
-    stage: jet_rt_string_builder_new()
-    directory: sync_load(wrapping(writer + I64{96}))
-    observe_append_directory(stage, directory)
-    observe_msg_stage_head(stage)
-    observe_decimal_unsigned(stage, os_getpid_i64())
-    rt_text_push_scalar(stage, I64{45})
-    observe_decimal_unsigned(stage, sync_load(wrapping(writer + I64{48})))
-    rt_text_push_scalar(stage, I64{45})
-    observe_decimal_unsigned(stage, sequence)
-    observe_msg_stage_tail(stage)
-    name: observe_cstring(stage)
-    if rt_text_len(snapshot) <= (I64{1048576}) {
+    stage: text_mod.jet_rt_string_builder_new()
+    directory: shared3.sync_load(wrapping(writer + I64{96}))
+    shared3.observe_append_directory(stage, directory)
+    shared3.observe_msg_stage_head(stage)
+    shared3.decimal_unsigned(stage, os_getpid_i64())
+    shared3.rt_text_push_scalar(stage, I64{45})
+    shared3.decimal_unsigned(stage, shared3.sync_load(wrapping(writer + I64{48})))
+    shared3.rt_text_push_scalar(stage, I64{45})
+    shared3.decimal_unsigned(stage, sequence)
+    shared3.observe_msg_stage_tail(stage)
+    name: shared3.observe_cstring(stage)
+    if shared3.rt_text_len(snapshot) <= (I64{1048576}) {
         fd: os_openat_i64(I64{-100}, name, I64{524481}, I64{384})
         if fd >= (I64{0}) {
             ^at: I64{0}
-            loop at < rt_text_len(snapshot) {
-                written: os_write_i64(fd, rt_text_data(snapshot) + at, rt_text_len(snapshot) - at)
+            loop at < shared3.rt_text_len(snapshot) {
+                written: os_write_i64(fd, shared3.rt_text_data(snapshot) + at, shared3.rt_text_len(snapshot) - at)
                 if written == (I64{-4}) { skip }
                 if written <= (I64{0}) { break }
                 at += written
             }
-            if at == rt_text_len(snapshot) && os_fsync_i64(fd) == (I64{0}) {
-                target: observe_cstring(sync_load(wrapping(writer + I64{104})))
+            if at == shared3.rt_text_len(snapshot) && os_fsync_i64(fd) == (I64{0}) {
+                target: shared3.observe_cstring(shared3.sync_load(wrapping(writer + I64{104})))
                 ^_: os_rename_i64(name, target)
-                jet_rt_free(target, rt_text_len(sync_load(wrapping(writer + I64{104}))) + I64{1}, I64{1})
+                alloc.jet_rt_free(target, shared3.rt_text_len(shared3.sync_load(wrapping(writer + I64{104}))) + I64{1}, I64{1})
             }
             ^_: os_close_i64(fd)
         }
     }
     ^_: os_unlink_i64(name)
-    jet_rt_free(name, rt_text_len(stage) + I64{1}, I64{1})
-    jet_rt_string_drop(stage)
-    jet_rt_string_drop(snapshot)
-    sync_store(wrapping(writer + I64{8}), exit)
-    sync_mutex_unlock(writer)
-}
-
-observe_publish_exit: fn() {
-    writer: sync_load(wrapping(observe_root + I64{72}))
-    if writer != (I64{0}) { observe_publish(writer, I64{1}) }
+    alloc.jet_rt_free(name, shared3.rt_text_len(stage) + I64{1}, I64{1})
+    text_mod.jet_rt_string_drop(stage)
+    text_mod.jet_rt_string_drop(snapshot)
+    shared3.sync_store(wrapping(writer + I64{8}), exit)
+    shared3.mutex_unlock(writer)
 }
 
 // Accepted startup identity is the five canonical nonempty control-free E4
 // fields, not an inferred identity. Directory is the host's actual temp_dir.
 // The caller performs JET_OBSERVE=1/environment identity agreement before entry.
-observe_live_start: fn(identity: I64, directory: I64) -> I64 {
+live_start: fn(identity: I64, directory: I64) -> I64 {
     ^at: I64{0}
     loop at < (I64{40}) {
-        value: sync_load(wrapping(identity + at))
-        if value == (I64{0}) || rt_text_len(value) == (I64{0}) || observe_text_controls(value) {
+        value: shared3.sync_load(wrapping(identity + at))
+        if value == (I64{0}) || shared3.rt_text_len(value) == (I64{0}) || observe_text_controls(value) {
             return I64{0}
         }
         at += I64{8}
@@ -530,64 +512,64 @@ observe_live_start: fn(identity: I64, directory: I64) -> I64 {
     // The process facts `jet inspect` compares with /proc/<pid>/stat: CPU
     // ticks so far (times(2) counts the clock that file shows; AT_CLKTCK
     // below) and the boot clock, which bounds the process start time.
-    facts: jet_rt_alloc(I64{32}, I64{8})
+    facts: alloc.jet_rt_alloc(I64{32}, I64{8})
     ^_: os_times_i64(facts)
-    cpu: wrapping(sync_load(facts) + sync_load(wrapping(facts + I64{8})))
-    boot: if os_clock_gettime_i64(I64{7}, facts) == (I64{0}) { wrapping(sync_load(facts) * I64{1000000000} + sync_load(wrapping(facts + I64{8}))) } else { I64{0} }
-    sync_mutex_lock(observe_root)
-    ^writer: sync_load(wrapping(observe_root + I64{72}))
+    cpu: wrapping(shared3.sync_load(facts) + shared3.sync_load(wrapping(facts + I64{8})))
+    boot: if os_clock_gettime_i64(I64{7}, facts) == (I64{0}) { wrapping(shared3.sync_load(facts) * I64{1000000000} + shared3.sync_load(wrapping(facts + I64{8}))) } else { I64{0} }
+    shared3.mutex_lock(shared3.root7)
+    ^writer: shared3.sync_load(wrapping(shared3.root7 + I64{72}))
     fresh: writer == I64{0}
     if fresh {
-        writer = jet_rt_alloc(I64{120}, I64{8})
-        thread_zero(writer, I64{120})
+        writer = alloc.jet_rt_alloc(I64{120}, I64{8})
+        shared3.zero3(writer, I64{120})
         at = I64{0}
         loop at < (I64{40}) {
-            sync_store(wrapping(wrapping(writer + I64{56}) + at), observe_text_clone(sync_load(wrapping(identity + at))))
+            shared3.sync_store(wrapping(wrapping(writer + I64{56}) + at), observe_text_clone(shared3.sync_load(wrapping(identity + at))))
             at += I64{8}
         }
-        sync_store(wrapping(writer + I64{96}), observe_text_clone(directory))
-        sync_store(wrapping(writer + I64{48}), boot)
-        path: jet_rt_string_builder_new()
-        observe_append_directory(path, directory)
-        observe_msg_path_head(path)
-        observe_decimal_unsigned(path, os_getpid_i64())
-        observe_msg_path_tail(path)
-        sync_store(wrapping(writer + I64{104}), path)
-        ^root: observe_task_find(I64{1})
+        shared3.sync_store(wrapping(writer + I64{96}), observe_text_clone(directory))
+        shared3.sync_store(wrapping(writer + I64{48}), boot)
+        path: text_mod.jet_rt_string_builder_new()
+        shared3.observe_append_directory(path, directory)
+        shared3.observe_msg_path_head(path)
+        shared3.decimal_unsigned(path, os_getpid_i64())
+        shared3.observe_msg_path_tail(path)
+        shared3.sync_store(wrapping(writer + I64{104}), path)
+        ^root: shared3.task_find(I64{1})
         if root == (I64{0}) {
-            root = jet_rt_alloc(OBSERVE_TASK_BYTES, I64{8})
-            thread_zero(root, OBSERVE_TASK_BYTES)
-            sync_store(wrapping(root + I64{8}), I64{1})
-            label: jet_rt_string_builder_new()
-            observe_msg_root_label(label)
-            sync_store(wrapping(root + I64{32}), label)
-            sync_store(wrapping(root + I64{40}), I64{1})
-            observe_task_link(root)
+            root = alloc.jet_rt_alloc(shared3.TASK_BYTES, I64{8})
+            shared3.zero3(root, shared3.TASK_BYTES)
+            shared3.sync_store(wrapping(root + I64{8}), I64{1})
+            label: text_mod.jet_rt_string_builder_new()
+            shared3.observe_msg_root_label(label)
+            shared3.sync_store(wrapping(root + I64{32}), label)
+            shared3.sync_store(wrapping(root + I64{40}), I64{1})
+            shared3.task_link(root)
         }
-        sync_store(wrapping(observe_root + I64{72}), writer)
-        observe_exit_install()
+        shared3.sync_store(wrapping(shared3.root7 + I64{72}), writer)
+        shared3.exit_install()
     }
-    sync_mutex_unlock(observe_root)
-    sync_mutex_lock(writer)
+    shared3.mutex_unlock(shared3.root7)
+    shared3.mutex_lock(writer)
     // A process's first run starts at the process epoch (HostTime.jet
     // time_host_monotonic_i64), which this sets when nothing has read the
     // clock yet: each publication's elapsed time is then the clock that
     // zones, waits and log spans are timed on. A resident host's next run
     // starts now.
-    if fresh { ^_: time_host_monotonic_i64() }
-    sync_store(wrapping(writer + I64{24}), if fresh { time_host_epoch_ns(time_host_root) } else { sync_now_ns() })
-    sync_store(wrapping(writer + I64{32}), cpu)
-    sync_store(wrapping(writer + I64{40}), host_getauxval(I64{17}))
-    sync_store(wrapping(writer + I64{8}), I64{0})
-    jet_rt_free(facts, I64{32}, I64{8})
-    sync_store(wrapping(observe_root + I64{64}), I64{0})
-    sync_mutex_unlock(writer)
+    if fresh { ^_: shared3.time_host_monotonic_i64() }
+    shared3.sync_store(wrapping(writer + I64{24}), if fresh { shared3.time_host_epoch_ns(shared3.time_host_root) } else { shared3.now_ns3() })
+    shared3.sync_store(wrapping(writer + I64{32}), cpu)
+    shared3.sync_store(wrapping(writer + I64{40}), shared3.host_getauxval(I64{17}))
+    shared3.sync_store(wrapping(writer + I64{8}), I64{0})
+    alloc.jet_rt_free(facts, I64{32}, I64{8})
+    shared3.sync_store(wrapping(shared3.root7 + I64{64}), I64{0})
+    shared3.mutex_unlock(writer)
     writer
 }
 
 // RuntimeLower resolves this checked function-address entry, never the body.
 rt_observe_writer_address: fn() -> I64 {
-    loop { jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 // The periodic writer shares the same run lock and never publishes after
@@ -596,24 +578,24 @@ rt_observe_writer_address: fn() -> I64 {
 // Its blocks are the observation's own, which a heap snapshot leaves out
 // (Alloc.jet alloc_check_track_skip_thread).
 #Export(c) jet_rt_observe_writer: fn(argument: I64) -> I64 {
-    alloc_check_track_skip_thread()
+    shared3.check_track_skip_thread()
     writer: argument
-    slot: sync_park_new()
+    slot: shared3.park_new()
     loop {
-        sync_park(slot, I64{100000000})
+        shared3.park3(slot, I64{100000000})
         observe_publish(writer, I64{0})
-        perf_flight_publish(sync_load(wrapping(writer + I64{96})))
+        shared3.perf_flight_publish(shared3.sync_load(wrapping(writer + I64{96})))
     }
 }
 
 observe_env_key: fn(index: I64) -> I64 {
-    key: jet_rt_string_builder_new()
+    key: text_mod.jet_rt_string_builder_new()
     if {
-        index == (I64{0}) -> observe_msg_env_session(key)
-        index == (I64{1}) -> observe_msg_env_source(key)
-        index == (I64{2}) -> observe_msg_env_build(key)
-        index == (I64{3}) -> observe_msg_env_revision(key)
-        else -> observe_msg_env_world(key)
+        index == (I64{0}) -> shared3.observe_msg_env_session(key)
+        index == (I64{1}) -> shared3.observe_msg_env_source(key)
+        index == (I64{2}) -> shared3.observe_msg_env_build(key)
+        index == (I64{3}) -> shared3.observe_msg_env_revision(key)
+        else -> shared3.observe_msg_env_world(key)
     }
     key
 }
@@ -624,33 +606,33 @@ observe_env_key: fn(index: I64) -> I64 {
 // run under `jet run --record` or `jet debug --replay` starts its log here
 // (RecordReplay.jet).
 #Export(c) jet_rt_observe_runtime_start_from_env: fn() {
-    replay_start()
-    key: jet_rt_string_builder_new()
-    observe_msg_env_observe(key)
-    enabled: rt_logical_env_get(key)
-    jet_rt_string_drop(key)
+    shared3.replay_start()
+    key: text_mod.jet_rt_string_builder_new()
+    shared3.observe_msg_env_observe(key)
+    enabled: shared3.rt_logical_env_get(key)
+    text_mod.jet_rt_string_drop(key)
     if enabled == (I64{0}) {
         return
     }
-    live: rt_text_len(enabled) == I64{1} && trap_byte(rt_text_data(enabled)) == I64{49}
-    jet_rt_string_drop(enabled)
+    live: shared3.rt_text_len(enabled) == I64{1} && shared3.byte4(shared3.rt_text_data(enabled)) == I64{49}
+    text_mod.jet_rt_string_drop(enabled)
     if !live {
         return
     }
-    perf_samples_start()
-    inputs: jet_rt_alloc(I64{56}, I64{8})
-    thread_zero(inputs, I64{56})
+    shared3.samples_start()
+    inputs: alloc.jet_rt_alloc(I64{56}, I64{8})
+    shared3.zero3(inputs, I64{56})
     ^at: I64{0}
     ^valid: true
     loop at < (I64{5}) {
         name: observe_env_key(at)
-        value: rt_handoff_get(name)
-        jet_rt_string_drop(name)
-        sync_store(wrapping(inputs + at * I64{8}), value)
+        value: shared3.rt_handoff_get(name)
+        text_mod.jet_rt_string_drop(name)
+        shared3.sync_store(wrapping(inputs + at * I64{8}), value)
         if {
             value == (I64{0}) -> valid = false
             else -> {
-                if rt_text_len(value) == (I64{0}) || rt_text_len(value) > (I64{16384}) || observe_text_controls(value) {
+                if shared3.rt_text_len(value) == (I64{0}) || shared3.rt_text_len(value) > (I64{16384}) || observe_text_controls(value) {
                     valid = false
                 }
             }
@@ -658,44 +640,97 @@ observe_env_key: fn(index: I64) -> I64 {
         at += I64{1}
     }
     if valid {
-        name: jet_rt_string_builder_new()
-        observe_msg_env_tmpdir(name)
-        present: jet_rt_logical_env_get_os(name, wrapping(inputs + I64{40}), wrapping(inputs + I64{48}))
-        jet_rt_string_drop(name)
+        name: text_mod.jet_rt_string_builder_new()
+        shared3.observe_msg_env_tmpdir(name)
+        present: logical_environment.jet_rt_logical_env_get_os(name, wrapping(inputs + I64{40}), wrapping(inputs + I64{48}))
+        text_mod.jet_rt_string_drop(name)
         ^directory: I64{0}
         if {
             present == (I64{0}) -> {
-                directory = jet_rt_string_builder_new()
-                observe_msg_default_tmpdir(directory)
+                directory = text_mod.jet_rt_string_builder_new()
+                shared3.observe_msg_default_tmpdir(directory)
             }
             else -> {
                 // OS path bytes can be non-UTF8. This private buffer is used
                 // only for Linux path syscalls, never as a public String.
-                buf_data: sync_load(wrapping(inputs + I64{40}))
-                length: sync_load(wrapping(inputs + I64{48}))
-                directory = rt_text_copy(buf_data, length)
-                if length != (I64{0}) { jet_rt_free(buf_data, length, I64{1}) }
+                buf_data: shared3.sync_load(wrapping(inputs + I64{40}))
+                length: shared3.sync_load(wrapping(inputs + I64{48}))
+                directory = shared3.rt_text_copy(buf_data, length)
+                if length != (I64{0}) { alloc.jet_rt_free(buf_data, length, I64{1}) }
             }
         }
-        writer: observe_live_start(inputs, directory)
-        jet_rt_string_drop(directory)
+        writer: live_start(inputs, directory)
+        text_mod.jet_rt_string_drop(directory)
         // The run's first publication precedes its entry, so an observer
         // sees its root task from the run's start; the writer publishes each
         // turn after.
         if writer != (I64{0}) { observe_publish(writer, I64{0}) }
-        if writer != (I64{0}) && sync_cas(wrapping(writer + I64{112}), I64{0}, I64{1}) == (I64{0}) {
-            handle: thread_spawn(rt_observe_writer_address(), writer)
-            if handle < (I64{0}) { scheduler_start_failed() }
-            ^_: thread_detach(handle)
+        if writer != (I64{0}) && shared3.sync_cas(wrapping(writer + I64{112}), I64{0}, I64{1}) == (I64{0}) {
+            handle: shared3.spawn2(rt_observe_writer_address(), writer)
+            if handle < (I64{0}) { shared3.start_failed() }
+            ^_: shared3.detach2(handle)
         }
     }
     at = I64{0}
     loop at < (I64{5}) {
-        value: sync_load(wrapping(inputs + at * I64{8}))
-        if value != (I64{0}) { jet_rt_string_drop(value) }
+        value: shared3.sync_load(wrapping(inputs + at * I64{8}))
+        if value != (I64{0}) { text_mod.jet_rt_string_drop(value) }
         at += I64{1}
     }
-    jet_rt_free(inputs, I64{56}, I64{8})
+    alloc.jet_rt_free(inputs, I64{56}, I64{8})
+}
+
+#[Export(c), Startup(4, if_linked: [shared3.task_linked, shared3.channels_code, observe_values_code, observe_events_code, observe_games_code])]
+priv jet_rt_observe_start_init: fn() {
+    shared3.observe_start_code = rt_observe_start_address()
+}
+
+// A `jet run --observe` build's entry calls this first (JetIR
+// ir_observe_link): the call is the link's reason to keep the observation
+// start, so a program with nothing else to observe still publishes its run.
+// It reads one word, so a program that owns its main keeps it (JetIR
+// EntryOwned.jet IR_ROOT_FREE_ROUTES) and is observed as it is built.
+#Export(c) jet_rt_observe_link: fn() -> I64 { shared3.task_linked }
+
+// jet_rt_observe_runtime_start_from_env as a code word's target. Returns
+// whether a task registered before this start (Observe.jet
+// observe_task_linked): 0 at a process start, 1 when a resident host starts
+// another run after one that spawned tasks.
+#Export(c) jet_rt_observe_start: fn(argument: I64) -> I64 {
+    jet_rt_observe_runtime_start_from_env()
+    shared3.task_linked
+}
+
+// RuntimeLower resolves this checked function-address entry, never the body.
+rt_observe_start_address: fn() -> I64 {
+    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
+}
+
+shared3: module {
+// RuntimeLower resolves these checked function-address entries, never the bodies.
+rt_observe_raw_channels_address: fn() -> I64 {
+    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
+}
+
+observe_cstring: fn(text: I64) -> I64 {
+    length: rt_text_len(text)
+    buffer: alloc.jet_rt_alloc(length + I64{1}, I64{1})
+    rt_text_bytes_copy(buffer, rt_text_data(text), length)
+    put3(wrapping(buffer + length), I64{0})
+    buffer
+}
+
+observe_append_directory: fn(target: I64, directory: I64) {
+    length: rt_text_len(directory)
+    rt_text_append(target, rt_text_data(directory), length)
+    if length != (I64{0}) && byte4(wrapping(wrapping(rt_text_data(directory) + length) - I64{1})) != (I64{47}) {
+        rt_text_push_scalar(target, I64{47})
+    }
+}
+
+observe_publish_exit: fn() {
+    writer: sync_load(wrapping(root7 + I64{72}))
+    if writer != (I64{0}) { observe_publish(writer, I64{1}) }
 }
 
 // The observation start jet_rt_main runs before the entry, as does a
@@ -706,29 +741,4 @@ observe_env_key: fn(index: I64) -> I64 {
 // `jet run --observe` (jet_rt_observe_link). Any other program links no
 // writer, no thread spawn and no environment read for it.
 ^observe_start_code: I64{0}
-
-#[Export(c), Startup(4, if_linked: [observe_task_linked, observe_channels_code, observe_values_code, observe_events_code, observe_games_code])]
-priv jet_rt_observe_start_init: fn() {
-    observe_start_code = rt_observe_start_address()
-}
-
-// A `jet run --observe` build's entry calls this first (JetIR
-// ir_observe_link): the call is the link's reason to keep the observation
-// start, so a program with nothing else to observe still publishes its run.
-// It reads one word, so a program that owns its main keeps it (JetIR
-// EntryOwned.jet IR_ROOT_FREE_ROUTES) and is observed as it is built.
-#Export(c) jet_rt_observe_link: fn() -> I64 { observe_task_linked }
-
-// jet_rt_observe_runtime_start_from_env as a code word's target. Returns
-// whether a task registered before this start (Observe.jet
-// observe_task_linked): 0 at a process start, 1 when a resident host starts
-// another run after one that spawned tasks.
-#Export(c) jet_rt_observe_start: fn(argument: I64) -> I64 {
-    jet_rt_observe_runtime_start_from_env()
-    observe_task_linked
-}
-
-// RuntimeLower resolves this checked function-address entry, never the body.
-rt_observe_start_address: fn() -> I64 {
-    loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }

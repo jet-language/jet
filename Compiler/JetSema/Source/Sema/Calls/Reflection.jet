@@ -1,99 +1,20 @@
 // Reflection call contracts and the shared displayability gate used by
 // `core.reflect.of`. Runtime reflection may expose only values accepted by the
 // same semantic predicate as display interpolation.
-use jet_foundation.[
-    ast_over_name_text,
-    NameTable,
-    AST_NODE_GENERATED,
-    EnumLitArg,
-    BodyHandleOp,
-    AccessConvention,
-    CallArg,
-    Diagnostic,
-    EffectRowEntry,
-    InternalTag,
-    IR_PRELUDE_MARKER_RECORD,
-    IR_RUNTIME_HANDLES,
-    RoleImpl,
-    MarkerHook,
-    ParamZone,
-    Span,
-    Symbol,
-    TagMarker,
-    TPredicateRule,
-    TYPE_REFLECTION_TRAIT,
-    TypedLitBody,
-    Type,
-    TypeParam,
-    core_bare_source_declared,
-    core_identity_in_module,
-    core_type_shown,
-    ir_host_value_name,
-    ir_runtime_handle_row,
-    sema_collection_is_iter,
-    sema_collection_kind,
-    symbol_key_leaf,
-    type_carrier_identity,
-    type_name,
-    type_written_head,
-    ASTTables,
-    ExprNode,
-    ast_add_expr_enum_lit,
-    ast_add_expr_typed_lit,
-    name_empty,
-    ast_over_expr_field,
-    ast_over_expr_ident,
-    ast_over_expr_kind,
-    ast_tables_over,
-    ast_tables_swap,
-    TYPE_ID_BOOL,
-    TYPE_ID_INT,
-    TYPE_ID_STRING,
-    TypeID,
-    Interner,
-    InternerDelta,
-    interner,
-    type_is_none,
-    type_none,
-    type_syntax,
-    type_view,
-    TYPE_ID_CHAR,
-    TYPE_ID_FLOAT,
-    TypeView,
-    types_make,
-    types_intern_syntax,
-    types_view,
-    types_syntax,
-]
-
-sema_call_reflection_leaf_name: fn(name: String) -> String { symbol_key_leaf(name) }
-
-// `reflect.of(x)` carries its checked names to the IR as text after the
-// value (sema_call_reflection_names), then the value's level
-// (sema_call_reflection_level_args): its stored struct fields and enum cases
-// as a preorder tree. None, with its E0112 reported at `value_span`, when a
-// stored field or case payload can't be captured, or the value holds what a
-// capture can't copy: a capture holds the whole value or refuses it. A field
-// the capture can't hold is named first, since it says more than the whole
-// value's copy gate (a secret-bearing field also makes its value one owner's).
-sema_call_reflection_name_args: fn(type_delta: ^[InternerDelta], ty: TypeID, span: Span, value_span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [TExpr]? {
-    ^args: [TExpr]{}
-    ^open: [String]{}
-    sema_call_reflection_names(^type_delta, ty, span, program, environment, check, ^args)
-    if !sema_call_reflection_level_args(^type_delta, ty, span, value_span, program, environment, ^check, ^open, ^args) {
-        return None
-    }
-    ^held: ""
-    facts: sema_copy_classify(^type_delta, ty, SemaCopyIntent.Clone, environment, program, environment.generic_params, false)
-    if facts.holds_resource { held = "resource state, which has one owner" }
-    if sema_copy_holds_declared_in(^type_delta, ty, environment, program, MarkerHook.Linear) {
-        held = "a `#Linear` value, whose one duty a copy would double"
-    }
-    if held != "" {
-        check.diagnostics.push(sema_error("E0112", value_span, "`reflect.of` can't capture {sema_type_show(program.registration_graph.interner, type_delta, ty)}", "a capture keeps its own copy of the whole value, and {sema_type_show(program.registration_graph.interner, type_delta, ty)} holds {held}", "reflect the parts of the value that hold plain data instead"))
-        return None
-    }
-    Val(args)
+use foundation: jet_foundation.common
+use {
+    body: jet_foundation.body
+    collections: jet_foundation.collections
+    core_modules: jet_foundation.core_modules
+    marker_hooks: jet_foundation.marker_hooks
+    names_mod: jet_foundation.names
+    nodes: jet_foundation.nodes
+    overlay: jet_foundation.overlay
+    prelude_rows
+    runtime_handles: jet_foundation.runtime_handles
+    type_views: jet_foundation.type_views
+    types: jet_foundation.types
+    views: jet_foundation.views
 }
 
 // The names a reflected value of `ty` carries: its type name and canonical
@@ -102,15 +23,15 @@ sema_call_reflection_name_args: fn(type_delta: ^[InternerDelta], ty: TypeID, spa
 // one's payload identity, type name and path, so the IR names a trait value
 // by the type whose payload key its box holds (ir_trait_reflect_text). Any
 // other type holds none.
-sema_call_reflection_names: fn(type_delta: ^[InternerDelta], ty: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, args: ^[TExpr]) {
-    names: sema_call_reflection_type_names(^type_delta, ty, environment, program)
-    args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, names.type_name, span))
-    args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, names.path, span))
+call_reflection_names: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck, args: ^[shared3.TExpr]) {
+    names: call_reflection_type_names(^type_delta, ty, environment, program)
+    args.push(call_reflection_text(program.registration_graph.interner, type_delta, names.type_name, span))
+    args.push(call_reflection_text(program.registration_graph.interner, type_delta, names.path, span))
     count_at: args.len()
-    args.push(sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_INT, TExprKind.IntLit{value: 0, width: None}, span))
-    if types_view(program.registration_graph.interner, type_delta, ty) == .TraitObject(bounds) {
-        count: sema_call_reflection_declared_impls(^type_delta, bounds, span, program, ^args)
-        args[count_at] = sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_INT, TExprKind.IntLit{value: count, width: None}, span)
+    args.push(shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_INT, shared3.TExprKind.IntLit{value: 0, width: None}, span))
+    if foundation.types_view(program.registration_graph.interner, type_delta, ty) == .TraitObject(bounds) {
+        count: call_reflection_declared_impls(^type_delta, bounds, span, program, ^args)
+        args[count_at] = shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_INT, shared3.TExprKind.IntLit{value: count, width: None}, span)
     }
 }
 
@@ -120,30 +41,30 @@ sema_call_reflection_names: fn(type_delta: ^[InternerDelta], ty: TypeID, span: S
 // A declared type's identity is its checked key. A builtin scalar's
 // (`impl Int.Shown`) is its carrier identity, and it reflects under its own
 // spelling (`Int`) for both names, as any value of it does.
-sema_call_reflection_declared_impls: fn(type_delta: ^[InternerDelta], bounds: [String], span: Span, program: SemaProgramTables, args: ^[TExpr]) -> Int {
+call_reflection_declared_impls: fn(type_delta: ^[foundation.InternerDelta], bounds: [String], span: foundation.Span, program: shared3.ProgramTables, args: ^[shared3.TExpr]) -> Int {
     graph: program.registration_graph
-    holders: sema_call_reflection_trait_holders(graph, bounds) ?? return 0
-    ^rows: [SemaRegistrationRowRef]{}
+    holders: shared3.call_reflection_trait_holders(graph, bounds) ?? return 0
+    ^rows: [shared3.RegistrationRowRef]{}
     ^builtins: 0
     loop reference in holders.impls {
         target: graph.modules[reference.module_index].impls[reference.row].target_type
-        if sema_type_resolve_nominal_row_at(^type_delta, graph, target, reference.module_index) == .Val(row) {
+        if shared3.type_resolve_nominal_row_at(^type_delta, graph, target, reference.module_index) == .Val(row) {
             rows.push(row)
             skip
         }
-        if sema_type_graph_base_name(program.registration_graph.interner, type_delta, target) != None { skip }
-        shown: type_name(types_syntax(program.registration_graph.interner, type_delta, target))
-        args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, type_carrier_identity(types_syntax(program.registration_graph.interner, type_delta, target)), span))
-        args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, shown, span))
-        args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, shown, span))
+        if shared3.type_graph_base_name(program.registration_graph.interner, type_delta, target) != None { skip }
+        shown: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, target))
+        args.push(call_reflection_text(program.registration_graph.interner, type_delta, foundation.type_carrier_identity(foundation.types_syntax(program.registration_graph.interner, type_delta, target)), span))
+        args.push(call_reflection_text(program.registration_graph.interner, type_delta, shown, span))
+        args.push(call_reflection_text(program.registration_graph.interner, type_delta, shown, span))
         builtins += 1
     }
     rows.extend(holders.nominals.copy())
     loop row in rows {
-        concrete: sema_call_reflection_row_names(graph, row)
-        args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, sema_checked_nominal_key(graph, graph.modules[row.module_index], graph.modules[row.module_index].nominals[row.row]), span))
-        args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, concrete.type_name, span))
-        args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, concrete.path, span))
+        concrete: call_reflection_row_names(graph, row)
+        args.push(call_reflection_text(program.registration_graph.interner, type_delta, shared3.nominal_key2(graph, graph.modules[row.module_index], graph.modules[row.module_index].nominals[row.row]), span))
+        args.push(call_reflection_text(program.registration_graph.interner, type_delta, concrete.type_name, span))
+        args.push(call_reflection_text(program.registration_graph.interner, type_delta, concrete.path, span))
     }
     builtins + rows.len()
 }
@@ -152,16 +73,16 @@ sema_call_reflection_declared_impls: fn(type_delta: ^[InternerDelta], bounds: [S
 // then its cases (sema_call_reflection_case_args). A type already open on the
 // way down lists no fields or cases again: its level is two zero counts.
 // False after reporting the first part that can't be captured.
-sema_call_reflection_level_args: fn(type_delta: ^[InternerDelta], ty: TypeID, span: Span, value_span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, open: ^[String], args: ^[TExpr]) -> Bool {
-    path: sema_call_reflection_type_names(^type_delta, ty, environment, program).path
-    if sema_call_reflection_has_name(open, path) {
-        args.push(sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_INT, TExprKind.IntLit{value: 0, width: None}, span))
-        args.push(sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_INT, TExprKind.IntLit{value: 0, width: None}, span))
+call_reflection_level_args: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, span: foundation.Span, value_span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, open: ^[String], args: ^[shared3.TExpr]) -> Bool {
+    path: call_reflection_type_names(^type_delta, ty, environment, program).path
+    if shared3.call_reflection_has_name(open, path) {
+        args.push(shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_INT, shared3.TExprKind.IntLit{value: 0, width: None}, span))
+        args.push(shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_INT, shared3.TExprKind.IntLit{value: 0, width: None}, span))
         return true
     }
     open.push(path)
-    ^ok: sema_call_reflection_field_args(^type_delta, ty, span, value_span, program, environment, ^check, ^open, ^args)
-    if ok { ok = sema_call_reflection_case_args(^type_delta, ty, open.len() - 1, span, value_span, program, environment, ^check, ^open, ^args) }
+    ^ok: call_reflection_field_args(^type_delta, ty, span, value_span, program, environment, ^check, ^open, ^args)
+    if ok { ok = call_reflection_case_args(^type_delta, ty, open.len() - 1, span, value_span, program, environment, ^check, ^open, ^args) }
     ^_: open.pop()
     ok
 }
@@ -172,34 +93,34 @@ sema_call_reflection_level_args: fn(type_delta: ^[InternerDelta], ty: TypeID, sp
 // types open above it. False after reporting the first stored field whose
 // type is unknown or can't be reflected the way the value itself is
 // (sema_call_reflection_validate_value).
-sema_call_reflection_field_args: fn(type_delta: ^[InternerDelta], ty: TypeID, span: Span, value_span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, open: ^[String], args: ^[TExpr]) -> Bool {
+call_reflection_field_args: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, span: foundation.Span, value_span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, open: ^[String], args: ^[shared3.TExpr]) -> Bool {
     count_at: args.len()
-    args.push(sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_INT, TExprKind.IntLit{value: 0, width: None}, span))
-    definition: sema_find_struct(^type_delta, program, environment, check, ty, environment.module_identity) ?? return true
+    args.push(shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_INT, shared3.TExprKind.IntLit{value: 0, width: None}, span))
+    definition: shared3.find_struct(^type_delta, program, environment, check, ty, environment.module_identity) ?? return true
     ^count: 0
     loop field in definition.fields {
         if field.computed != None { skip }
-        field_ty: sema_shared_access_field_type(^type_delta, ty, sema_name_text(program, check.context, field.name), environment, program, ^check.scopes)
-        if type_is_none(field_ty) {
-            check.diagnostics.push(sema_error("E0112", value_span, "field `{sema_name_text(program, check.context, field.name)}` of {sema_type_show(program.registration_graph.interner, type_delta, ty)} can't be captured", "`reflect.of` captures every stored field of the value or refuses the value, and this field's type is unknown here", "pass one of the value's other fields instead"))
+        field_ty: shared3.field_type3(^type_delta, ty, shared3.name_text2(program, check.context, field.name), environment, program, ^check.scopes)
+        if foundation.type_is_none(field_ty) {
+            check.diagnostics.push(shared3.error2("E0112", value_span, "field `{shared3.name_text2(program, check.context, field.name)}` of {shared3.type_show(program.registration_graph.interner, type_delta, ty)} can't be captured", "`reflect.of` captures every stored field of the value or refuses the value, and this field's type is unknown here", "pass one of the value's other fields instead"))
             return false
         }
-        if sema_call_reflection_secret_bearing(program.registration_graph.interner, type_delta, field_ty) {
-            check.diagnostics.push(sema_error("E0112", value_span, "field `{sema_name_text(program, check.context, field.name)}` of {sema_type_show(program.registration_graph.interner, type_delta, ty)} holds secret-bearing {sema_type_show(program.registration_graph.interner, type_delta, field_ty)}, which can't be reflected", "`reflect.of` captures every stored field of the value or refuses the value, and this field would expose a cryptographic secret", "reflect the value's public fields instead"))
+        if shared3.call_reflection_secret_bearing(program.registration_graph.interner, type_delta, field_ty) {
+            check.diagnostics.push(shared3.error2("E0112", value_span, "field `{shared3.name_text2(program, check.context, field.name)}` of {shared3.type_show(program.registration_graph.interner, type_delta, ty)} holds secret-bearing {shared3.type_show(program.registration_graph.interner, type_delta, field_ty)}, which can't be reflected", "`reflect.of` captures every stored field of the value or refuses the value, and this field would expose a cryptographic secret", "reflect the value's public fields instead"))
             return false
         }
-        if !sema_call_reflection_field_capturable(^type_delta, field_ty, program, environment, check) {
-            check.diagnostics.push(sema_error("E0112", value_span, "field `{sema_name_text(program, check.context, field.name)}` of {sema_type_show(program.registration_graph.interner, type_delta, ty)} holds {sema_type_show(program.registration_graph.interner, type_delta, field_ty)}, which can't be reflected", "`reflect.of` captures every stored field of the value or refuses the value, and each field must show the way `\"{{x}}\"` interpolation does", "implement `Display` for the field's type, or reflect the fields that show instead"))
+        if !call_reflection_field_capturable(^type_delta, field_ty, program, environment, check) {
+            check.diagnostics.push(shared3.error2("E0112", value_span, "field `{shared3.name_text2(program, check.context, field.name)}` of {shared3.type_show(program.registration_graph.interner, type_delta, ty)} holds {shared3.type_show(program.registration_graph.interner, type_delta, field_ty)}, which can't be reflected", "`reflect.of` captures every stored field of the value or refuses the value, and each field must show the way `\"{{x}}\"` interpolation does", "implement `Display` for the field's type, or reflect the fields that show instead"))
             return false
         }
-        args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, sema_name_text(program, check.context, field.name), span))
-        sema_call_reflection_names(^type_delta, field_ty, span, program, environment, check, ^args)
-        if !sema_call_reflection_level_args(^type_delta, field_ty, span, value_span, program, environment, ^check, ^open, ^args) {
+        args.push(call_reflection_text(program.registration_graph.interner, type_delta, shared3.name_text2(program, check.context, field.name), span))
+        call_reflection_names(^type_delta, field_ty, span, program, environment, check, ^args)
+        if !call_reflection_level_args(^type_delta, field_ty, span, value_span, program, environment, ^check, ^open, ^args) {
             return false
         }
         count += 1
     }
-    args[count_at] = sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_INT, TExprKind.IntLit{value: count, width: None}, span)
+    args[count_at] = shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_INT, shared3.TExprKind.IntLit{value: count, width: None}, span)
     true
 }
 
@@ -212,67 +133,67 @@ sema_call_reflection_field_args: fn(type_delta: ^[InternerDelta], ty: TypeID, sp
 // listed, not just the one a value holds, so a payload no case could capture
 // refuses the value whichever case it holds. False after reporting the first
 // payload member that can't be reflected.
-sema_call_reflection_case_args: fn(type_delta: ^[InternerDelta], ty: TypeID, path_index: Int, span: Span, value_span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, open: ^[String], args: ^[TExpr]) -> Bool {
+call_reflection_case_args: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, path_index: Int, span: foundation.Span, value_span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, open: ^[String], args: ^[shared3.TExpr]) -> Bool {
     count_at: args.len()
-    args.push(sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_INT, TExprKind.IntLit{value: 0, width: None}, span))
-    if sema_call_reflection_outcome_cases(program.registration_graph.interner, type_delta, ty) == .Val(cases) {
+    args.push(shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_INT, shared3.TExprKind.IntLit{value: 0, width: None}, span))
+    if call_reflection_outcome_cases(program.registration_graph.interner, type_delta, ty) == .Val(cases) {
         loop case in cases {
-            args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, case.name, span))
-            args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, "{open[path_index]}.{case.name}", span))
+            args.push(call_reflection_text(program.registration_graph.interner, type_delta, case.name, span))
+            args.push(call_reflection_text(program.registration_graph.interner, type_delta, "{open[path_index]}.{case.name}", span))
             ^members: 0
-            if !type_is_none(case.payload) { members = 1 }
-            args.push(sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_INT, TExprKind.IntLit{value: members, width: None}, span))
-            if !type_is_none(case.payload) {
+            if !foundation.type_is_none(case.payload) { members = 1 }
+            args.push(shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_INT, shared3.TExprKind.IntLit{value: members, width: None}, span))
+            if !foundation.type_is_none(case.payload) {
                 member_ty: case.payload
-                if !sema_call_reflection_case_member(^type_delta, ty, case.name, "value", member_ty, span, value_span, program, environment, ^check, ^open, ^args) {
+                if !call_reflection_case_member(^type_delta, ty, case.name, "value", member_ty, span, value_span, program, environment, ^check, ^open, ^args) {
                     return false
                 }
             }
         }
-        args[count_at] = sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_INT, TExprKind.IntLit{value: cases.len(), width: None}, span)
+        args[count_at] = shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_INT, shared3.TExprKind.IntLit{value: cases.len(), width: None}, span)
         return true
     }
     graph: program.registration_graph
-    row: sema_pattern_nominal_row(^type_delta, graph, environment.module_identity, ty) ?? return true
+    row: shared3.pattern_nominal_row(^type_delta, graph, environment.module_identity, ty) ?? return true
     nominal: graph.modules[row.module_index].nominals[row.row]
-    if nominal.kind != SemaRegistrationNominalKind.Enum || nominal.compiler_owned { return true }
+    if nominal.kind != shared3.RegistrationNominalKind.Enum || nominal.compiler_owned { return true }
     loop variant in nominal.variants {
         declared: variant.symbol.name
         leaf: if declared.cut_last(".") == .Val(parts) { parts.after } else { declared.copy() }
         labels: if variant.payload == {
             .Unit -> [String]{}
             .Single(_, _) -> [String]{"value"}
-            .Named(fields) -> [loop field in fields { sema_name_text(program, check.context, field.name) }]
+            .Named(fields) -> [loop field in fields { shared3.name_text2(program, check.context, field.name) }]
         }
-        members: sema_pattern_variant_types(^type_delta, program.registration_graph, variant.payload, nominal, ty)
-        args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, leaf, span))
-        args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, "{open[path_index]}.{declared}", span))
-        args.push(sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_INT, TExprKind.IntLit{value: members.len(), width: None}, span))
+        members: shared3.pattern_variant_types(^type_delta, program.registration_graph, variant.payload, nominal, ty)
+        args.push(call_reflection_text(program.registration_graph.interner, type_delta, leaf, span))
+        args.push(call_reflection_text(program.registration_graph.interner, type_delta, "{open[path_index]}.{declared}", span))
+        args.push(shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_INT, shared3.TExprKind.IntLit{value: members.len(), width: None}, span))
         loop (index, member_ty) in members {
-            if !sema_call_reflection_case_member(^type_delta, ty, leaf, labels[index], member_ty, span, value_span, program, environment, ^check, ^open, ^args) {
+            if !call_reflection_case_member(^type_delta, ty, leaf, labels[index], member_ty, span, value_span, program, environment, ^check, ^open, ^args) {
                 return false
             }
         }
     }
-    args[count_at] = sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_INT, TExprKind.IntLit{value: nominal.variants.len(), width: None}, span)
+    args[count_at] = shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_INT, shared3.TExprKind.IntLit{value: nominal.variants.len(), width: None}, span)
     true
 }
 
 // One payload member `label` of case `leaf` of `ty`: its name, its names and
 // its own level pushed onto `args`. False after reporting a member that holds
 // a secret or doesn't show the way `"{x}"` interpolation does.
-sema_call_reflection_case_member: fn(type_delta: ^[InternerDelta], ty: TypeID, leaf: String, label: String, member_ty: TypeID, span: Span, value_span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, open: ^[String], args: ^[TExpr]) -> Bool {
-    if sema_call_reflection_secret_bearing(program.registration_graph.interner, type_delta, member_ty) {
-        check.diagnostics.push(sema_error("E0112", value_span, "case `{leaf}` of {sema_type_show(program.registration_graph.interner, type_delta, ty)} holds secret-bearing {sema_type_show(program.registration_graph.interner, type_delta, member_ty)} in `{label}`, which can't be reflected", "`reflect.of` captures every case payload the value could hold or refuses the value, and this payload would expose a cryptographic secret", "reflect a value whose cases hold no secret instead"))
+call_reflection_case_member: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, leaf: String, label: String, member_ty: foundation.TypeID, span: foundation.Span, value_span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, open: ^[String], args: ^[shared3.TExpr]) -> Bool {
+    if shared3.call_reflection_secret_bearing(program.registration_graph.interner, type_delta, member_ty) {
+        check.diagnostics.push(shared3.error2("E0112", value_span, "case `{leaf}` of {shared3.type_show(program.registration_graph.interner, type_delta, ty)} holds secret-bearing {shared3.type_show(program.registration_graph.interner, type_delta, member_ty)} in `{label}`, which can't be reflected", "`reflect.of` captures every case payload the value could hold or refuses the value, and this payload would expose a cryptographic secret", "reflect a value whose cases hold no secret instead"))
         return false
     }
-    if !sema_call_reflection_field_capturable(^type_delta, member_ty, program, environment, check) {
-        check.diagnostics.push(sema_error("E0112", value_span, "case `{leaf}` of {sema_type_show(program.registration_graph.interner, type_delta, ty)} holds {sema_type_show(program.registration_graph.interner, type_delta, member_ty)} in `{label}`, which can't be reflected", "`reflect.of` captures every case payload the value could hold or refuses the value, and each payload must show the way `\"{{x}}\"` interpolation does", "implement `Display` for the payload's type, or reflect a value whose cases show"))
+    if !call_reflection_field_capturable(^type_delta, member_ty, program, environment, check) {
+        check.diagnostics.push(shared3.error2("E0112", value_span, "case `{leaf}` of {shared3.type_show(program.registration_graph.interner, type_delta, ty)} holds {shared3.type_show(program.registration_graph.interner, type_delta, member_ty)} in `{label}`, which can't be reflected", "`reflect.of` captures every case payload the value could hold or refuses the value, and each payload must show the way `\"{{x}}\"` interpolation does", "implement `Display` for the payload's type, or reflect a value whose cases show"))
         return false
     }
-    args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, label, span))
-    sema_call_reflection_names(^type_delta, member_ty, span, program, environment, check, ^args)
-    sema_call_reflection_level_args(^type_delta, member_ty, span, value_span, program, environment, ^check, ^open, ^args)
+    args.push(call_reflection_text(program.registration_graph.interner, type_delta, label, span))
+    call_reflection_names(^type_delta, member_ty, span, program, environment, check, ^args)
+    call_reflection_level_args(^type_delta, member_ty, span, value_span, program, environment, ^check, ^open, ^args)
 }
 
 // The built-in cases of an outcome type, in the order its patterns name them,
@@ -283,40 +204,40 @@ sema_call_reflection_case_member: fn(type_delta: ^[InternerDelta], ty: TypeID, l
 // optional type. A unit success or a `Never` error holds no payload. The IR
 // reads the held case in the same order (ir_reflect_outcome_cases). None for
 // any other type.
-sema_call_reflection_outcome_cases: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> [{name: String, payload: TypeID}]? {
-    if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, ty)) == {
-        .Option(inner) -> Val([{name: String, payload: TypeID}]{{name: "Val", payload: sema_call_reflection_outcome_payload(type_table, type_delta, inner)}, {name: "None", payload: type_none()}})
+call_reflection_outcome_cases: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> [{name: String, payload: foundation.TypeID}]? {
+    if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, ty)) == {
+        .Option(inner) -> Val([{name: String, payload: foundation.TypeID}]{{name: "Val", payload: call_reflection_outcome_payload(type_table, type_delta, inner)}, {name: "None", payload: foundation.type_none()}})
         .Result(ok, error) -> {
-            failed: {name: "Err", payload: sema_call_reflection_outcome_payload(type_table, type_delta, error)}
-            if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, ok)) == .Option(inner) {
-                return Val([{name: String, payload: TypeID}]{{name: "Val", payload: sema_call_reflection_outcome_payload(type_table, type_delta, inner)}, {name: "None", payload: type_none()}, failed})
+            failed: {name: "Err", payload: call_reflection_outcome_payload(type_table, type_delta, error)}
+            if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, ok)) == .Option(inner) {
+                return Val([{name: String, payload: foundation.TypeID}]{{name: "Val", payload: call_reflection_outcome_payload(type_table, type_delta, inner)}, {name: "None", payload: foundation.type_none()}, failed})
             }
-            Val([{name: String, payload: TypeID}]{{name: "Ok", payload: sema_call_reflection_outcome_payload(type_table, type_delta, ok)}, failed})
+            Val([{name: String, payload: foundation.TypeID}]{{name: "Ok", payload: call_reflection_outcome_payload(type_table, type_delta, ok)}, failed})
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
 }
 
 // An outcome case's payload of type `ty`: none for a unit or `Never`.
-sema_call_reflection_outcome_payload: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
-    if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, ty)) == {
-        .Never -> return type_none()
+call_reflection_outcome_payload: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
+    if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, ty)) == {
+        .Never -> return foundation.type_none()
         .Named(name) -> {
-            if name == "Unit" || name == "()" { return type_none() }
+            if name == "Unit" || name == "()" { return foundation.type_none() }
         }
         .Tuple(fields) -> {
-            if fields.len() == 0 { return type_none() }
+            if fields.len() == 0 { return foundation.type_none() }
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
-    TypeID{id: ty.id}
+    foundation.TypeID{id: ty.id}
 }
 
 // A stored field reflects under the gate the value itself passes: it shows
 // like `"{x}"` interpolation, or is a Unit.
-sema_call_reflection_field_capturable: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    if sema_expression_displayable(^type_delta, ty, environment, program) { return true }
-    if types_view(program.registration_graph.interner, type_delta, ty) == .Named(name) { return sema_call_reflection_leaf_name(name) == "Unit" }
+call_reflection_field_capturable: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> Bool {
+    if shared3.expression_displayable(^type_delta, ty, environment, program) { return true }
+    if foundation.types_view(program.registration_graph.interner, type_delta, ty) == .Named(name) { return shared3.call_reflection_leaf_name(name) == "Unit" }
     false
 }
 
@@ -325,40 +246,40 @@ sema_call_reflection_field_capturable: fn(type_delta: ^[InternerDelta], ty: Type
 // (type_name), each nominal it holds as an optional's, result's or list's
 // part named the same way: an `Int? Lookup!` field is `Int? Lookup!` at
 // `Int? app.Lookup!`, never its module identity.
-sema_call_reflection_type_names: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> {type_name: String, path: String} {
+call_reflection_type_names: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> {type_name: String, path: String} {
     graph: program.registration_graph
-    if sema_type_resolve_nominal_row(^type_delta, graph, ty, environment.module_identity) == .Val(row) {
-        return sema_call_reflection_row_names(graph, row)
+    if shared3.type_resolve_nominal_row(^type_delta, graph, ty, environment.module_identity) == .Val(row) {
+        return call_reflection_row_names(graph, row)
     }
-    if types_view(program.registration_graph.interner, type_delta, ty) == .Option(inner) {
-        names: sema_call_reflection_marked_names(^type_delta, inner, environment, program)
+    if foundation.types_view(program.registration_graph.interner, type_delta, ty) == .Option(inner) {
+        names: call_reflection_marked_names(^type_delta, inner, environment, program)
         return {type_name: "{names.type_name}?", path: "{names.path}?"}
     }
-    if types_view(program.registration_graph.interner, type_delta, ty) == .Result(ok, err) {
-        if types_view(program.registration_graph.interner, type_delta, ok) == TypeView.Named{name: "Unit"} {
-            names: sema_call_reflection_marked_names(^type_delta, err, environment, program)
+    if foundation.types_view(program.registration_graph.interner, type_delta, ty) == .Result(ok, err) {
+        if foundation.types_view(program.registration_graph.interner, type_delta, ok) == (foundation.TypeView.Named{name: "Unit"}) {
+            names: call_reflection_marked_names(^type_delta, err, environment, program)
             return {type_name: "{names.type_name}!", path: "{names.path}!"}
         }
-        if types_view(program.registration_graph.interner, type_delta, err) == TypeView.Named{name: "Err"} {
-            return sema_call_reflection_type_names(^type_delta, ok, environment, program)
+        if foundation.types_view(program.registration_graph.interner, type_delta, err) == (foundation.TypeView.Named{name: "Err"}) {
+            return call_reflection_type_names(^type_delta, ok, environment, program)
         }
-        success: sema_call_reflection_marked_names(^type_delta, ok, environment, program)
-        failure: sema_call_reflection_marked_names(^type_delta, err, environment, program)
+        success: call_reflection_marked_names(^type_delta, ok, environment, program)
+        failure: call_reflection_marked_names(^type_delta, err, environment, program)
         return {type_name: "{success.type_name} {failure.type_name}!", path: "{success.path} {failure.path}!"}
     }
-    if types_view(program.registration_graph.interner, type_delta, ty) == .List(element) {
-        names: sema_call_reflection_type_names(^type_delta, element, environment, program)
+    if foundation.types_view(program.registration_graph.interner, type_delta, ty) == .List(element) {
+        names: call_reflection_type_names(^type_delta, element, environment, program)
         return {type_name: "[{names.type_name}]", path: "[{names.path}]"}
     }
-    shown: type_name(types_syntax(program.registration_graph.interner, type_delta, ty))
+    shown: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, ty))
     {type_name: shown, path: shown}
 }
 
 // The names of a type written before a suffix mark, grouped as
 // type_marked_name groups it.
-sema_call_reflection_marked_names: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> {type_name: String, path: String} {
-    names: sema_call_reflection_type_names(^type_delta, ty, environment, program)
-    if types_view(program.registration_graph.interner, type_delta, ty) == .Union(_) || types_view(program.registration_graph.interner, type_delta, ty) == .Result(_, _) || types_view(program.registration_graph.interner, type_delta, ty) == .Tagged(_, _) || types_view(program.registration_graph.interner, type_delta, ty) == .Fn(_, _, _, _, _, _) {
+call_reflection_marked_names: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> {type_name: String, path: String} {
+    names: call_reflection_type_names(^type_delta, ty, environment, program)
+    if foundation.types_view(program.registration_graph.interner, type_delta, ty) == .Union(_) || foundation.types_view(program.registration_graph.interner, type_delta, ty) == .Result(_, _) || foundation.types_view(program.registration_graph.interner, type_delta, ty) == .Tagged(_, _) || foundation.types_view(program.registration_graph.interner, type_delta, ty) == .Fn(_, _, _, _, _, _) {
         return {type_name: "({names.type_name})", path: "({names.path})"}
     }
     names
@@ -368,22 +289,22 @@ sema_call_reflection_marked_names: fn(type_delta: ^[InternerDelta], ty: TypeID, 
 // (sema_name_type_path, the module path as an identifier: `reflect-value.jet`
 // is `reflect_value`): a type lifted from an inline module is `Point` at
 // `app.geo.Point`, never its generated name.
-sema_call_reflection_row_names: fn(graph: SemaRegistrationGraph, row: SemaRegistrationRowRef) -> {type_name: String, path: String} {
+call_reflection_row_names: fn(graph: shared3.RegistrationGraph, row: shared3.RegistrationRowRef) -> {type_name: String, path: String} {
     registered: graph.modules[row.module_index]
     name: registered.nominals[row.row].symbol.name
-    leaf: sema_name_type_leaf(graph.interner.names, registered.program.items, name)
-    {type_name: leaf, path: sema_name_type_path(graph.interner.names, registered.module_path.replace("-", "_"), registered.program.items, name)}
+    leaf: shared3.name_type_leaf(graph.interner.names, registered.program.items, name)
+    {type_name: leaf, path: shared3.name_type_path(graph.interner.names, registered.module_path.replace("-", "_"), registered.program.items, name)}
 }
 
-sema_call_reflection_text: fn(type_table: Interner, type_delta: [InternerDelta], text: String, span: Span) -> TExpr {
-    sema_tree_node(type_table, type_delta, TYPE_ID_STRING, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: text.copy()}}}, span)
+call_reflection_text: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], text: String, span: foundation.Span) -> shared3.TExpr {
+    shared3.tree_node(type_table, type_delta, foundation.TYPE_ID_STRING, shared3.TExprKind.StrLit{parts: [shared3.TStrPart]{shared3.TStrPart.Literal{text: text.copy()}}}, span)
 }
 
 // Structs `Core/Crypto/Crypto.jet` declares with `impl Close` (each wipes
 // secret material on drop and refuses codable/equatable projection). When
 // `require_from_bytes` is true, keeps only the storable secret/key types that
 // also declare `from_bytes` (for `ExpiringSecret`).
-sema_crypto_declared_secret_types: fn(source: String, require_from_bytes: Bool) -> [String] {
+crypto_declared_secret_types: fn(source: String, require_from_bytes: Bool) -> [String] {
     ^found: [String]{}
     ^current: ""
     ^has_close: false
@@ -414,96 +335,34 @@ sema_crypto_declared_secret_types: fn(source: String, require_from_bytes: Bool) 
     found
 }
 
-SEMA_CRYPTO_SECRET_TYPES: #run sema_crypto_declared_secret_types(embed_file("toolchain:Core/Crypto/Crypto.jet"), false)
+CRYPTO_SECRET_TYPES: #run crypto_declared_secret_types(embed_file("toolchain:Core/Crypto/Crypto.jet"), false)
 
-SEMA_CRYPTO_VAULT_SECRET_TYPES: #run sema_crypto_declared_secret_types(embed_file("toolchain:Core/Crypto/Crypto.jet"), true)
-
-sema_call_reflection_secret_leaf: fn(name: String) -> Bool {
-    SEMA_CRYPTO_SECRET_TYPES.contains(sema_call_reflection_leaf_name(name))
+call_reflection_secret_leaf: fn(name: String) -> Bool {
+    CRYPTO_SECRET_TYPES.contains(shared3.call_reflection_leaf_name(name))
 }
 
-// A Core crypto secret: tagged by a registry signature, or named by its
-// canonical source identity (`core.crypto.Secret`).
-sema_call_reflection_secret_bearing: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == {
-        .Tagged(marker, inner) -> {
-            if marker == (TagMarker.Internal{internal_tag: InternalTag.CoreCryptoNominal}) {
-                if types_view(type_table, type_delta, inner) == .Named(name) { return sema_call_reflection_secret_leaf(name) }
-                return false
-            }
-            return sema_call_reflection_secret_bearing(type_table, type_delta, inner)
-        }
-        .Never -> core_identity_in_module("Never", "core.crypto") && sema_call_reflection_secret_leaf("Never")
-        .Named(name) -> core_identity_in_module(name, "core.crypto") && sema_call_reflection_secret_leaf(name)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
-}
-
-// A source that can be read once: an iterator or stream, or core.http's
-// request `Body` and its chunk reader (by their Core identity, so a user type
-// with the same name is an ordinary value).
-sema_call_reflection_one_pass: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == {
-        .Apply(_, _) -> sema_collection_is_iter(type_table, type_delta, ty)
-        .Named(_) | .Never -> {
-            name: type_written_head(types_syntax(type_table, type_delta, ty))
-            leaf: sema_call_reflection_leaf_name(name)
-            core_identity_in_module(name, "core.http") && (leaf == "Body" || leaf == "HTTPBodyChunks")
-        }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
-}
-
-// Whether a value of the Core type `name` shows without its row resolving:
-// its declaration implements Display (CoreTraits.rows `display_types`), the
-// runtime renders it (Intrinsics.rows `shown_types`), a prelude rename spells
-// one (`Date` is `LocalDate`), or it is a Core error family member. A user
-// identity (`module:…`) names no Core type, whatever its leaf.
-sema_call_reflection_core_shown: fn(name: String) -> Bool {
-    if sema_core_error_family_member(name) { return true }
-    if name.contains(":") { return false }
-    leaf: sema_call_reflection_leaf_name(name)
-    core_type_shown(core_bare_source_declared(leaf) ?? leaf)
-}
-
-sema_call_reflection_bound: fn(type_delta: ^[InternerDelta], ty: TypeID, bound: String, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+call_reflection_bound: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, bound: String, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> Bool {
     graph: program.registration_graph
-    if sema_type_bound_satisfied_at(^type_delta, graph, ty, bound, sema_scope_caller_row(environment, graph), environment.generic_params) == (Val(true)) {
+    if shared3.type_bound_satisfied_at(^type_delta, graph, ty, bound, shared3.scope_caller_row(environment, graph), environment.generic_params) == (Val(true)) {
         return true
     }
     // Imported nominal capabilities belong to their declaring registry. A
     // caller need not import the trait name as well as the displayed type.
-    owner: sema_type_resolve_nominal_row_at(^type_delta, graph, ty, sema_scope_caller_row(environment, graph)) ?? return false
+    owner: shared3.type_resolve_nominal_row_at(^type_delta, graph, ty, shared3.scope_caller_row(environment, graph)) ?? return false
     nominal: graph.modules[owner.module_index].nominals[owner.row]
-    sema_type_bound_satisfied_with_generics(^type_delta, graph, nominal.ty, bound, graph.modules[owner.module_index].module_identity, environment.generic_params) ?? false
-}
-
-sema_call_reflection_named_displayable: fn(type_delta: ^[InternerDelta], name: String, ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
-    // S80 the Prelude-owned default error shows its message.
-    if sema_call_reflection_core_shown(name) || sema_call_reflection_leaf_name(name) == "Err" {
-        return true
-    }
-    if sema_call_reflection_err_record(program.registration_graph.interner, type_delta, ty) || sema_call_reflection_runtime_shown(^type_delta, name, ty, environment, program) {
-        return true
-    }
-    // The compiler's `Type` shows its path (JetIR ir_type_display).
-    if sema_type_value_named(program.registration_graph.interner, type_delta, ty) { return true }
-    if sema_call_reflection_bound(^type_delta, ty, "Display", environment, program) {
-        return true
-    }
-    false
+    shared3.type_bound_satisfied_with_generics(^type_delta, graph, nominal.ty, bound, graph.modules[owner.module_index].module_identity, environment.generic_params) ?? false
 }
 
 // A type the checker owns, with no source declaration where it is shown,
 // whose runtime handle row (IR_RUNTIME_HANDLES, keyed by its bare name) has a
 // display or show form: the runtime renders it (`IOError`, `TcpStream`,
 // `GameImage`). A program's own type of the same name is its declaration's.
-sema_call_reflection_runtime_shown: fn(type_delta: ^[InternerDelta], name: String, ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
-    if !(types_view(program.registration_graph.interner, type_delta, ty) == .Named(_)) || name.contains("/") { return false }
-    handle: IR_RUNTIME_HANDLES[ir_runtime_handle_row(name) ?? return false]
+call_reflection_runtime_shown: fn(type_delta: ^[foundation.InternerDelta], name: String, ty: foundation.TypeID, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> Bool {
+    if !(foundation.types_view(program.registration_graph.interner, type_delta, ty) == .Named(_)) || name.contains("/") { return false }
+    handle: foundation.IR_RUNTIME_HANDLES[runtime_handles.ir_runtime_handle_row(name) ?? return false].copy()
     if !handle.display && !handle.show { return false }
     graph: program.registration_graph
-    sema_type_resolve_nominal_row_at(^type_delta, graph, ty, sema_scope_caller_row(environment, graph)) == None
+    shared3.type_resolve_nominal_row_at(^type_delta, graph, ty, shared3.scope_caller_row(environment, graph)) == None
 }
 
 // A compiler value whose record already is a default Err: a host value
@@ -511,81 +370,8 @@ sema_call_reflection_runtime_shown: fn(type_delta: ^[InternerDelta], name: Strin
 // Prelude/Errors.jet's `impl From(<name>)` in `Err`), the build's `BuildError`. It
 // shows as that Err does, its message in every form (JetIR ir_render). A
 // program's own type of the name is spelled by its key, never bare.
-sema_call_reflection_err_record: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == .Named(name) { return ir_host_value_name(name) && JET_CORE_ERROR_FAMILY.contains(name) }
-    false
-}
-
-sema_call_reflection_is_displayable: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
-    if sema_call_reflection_secret_bearing(program.registration_graph.interner, type_delta, ty) || sema_call_reflection_one_pass(program.registration_graph.interner, type_delta, ty) { return false }
-    if types_view(program.registration_graph.interner, type_delta, ty) == {
-        .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 -> return true
-        .Option(inner) -> return sema_call_reflection_is_displayable(^type_delta, inner, environment, program)
-        .Result(ok, err) -> return sema_call_reflection_is_displayable(^type_delta, ok, environment, program) && sema_call_reflection_is_displayable(^type_delta, err, environment, program)
-        .List(inner) -> return sema_call_reflection_is_displayable(^type_delta, inner, environment, program)
-        .Map(key, _, value) -> return sema_call_reflection_is_displayable(^type_delta, key, environment, program) && sema_call_reflection_is_displayable(^type_delta, value, environment, program)
-        .Never -> return sema_call_reflection_leaf_name("Never") == "Unit" || sema_call_reflection_named_displayable(^type_delta, "Never", ty, environment, program)
-        .Named(name) -> return sema_call_reflection_leaf_name(name) == "Unit" || sema_call_reflection_named_displayable(^type_delta, name, ty, environment, program)
-        .Quantity(_, _) -> return true
-        .Apply(name, args) -> {
-            // A string view shows its text, as the String it borrows from.
-            if sema_stmt_string_view_type(program.registration_graph.interner, type_delta, ty) { return true }
-            leaf: sema_call_reflection_leaf_name(name)
-            if sema_call_reflection_bound(^type_delta, ty, "Display", environment, program) {
-                return true
-            }
-            native_composite: leaf == "List" || sema_collection_kind(program.registration_graph.interner, type_delta, ty) == .Val(.Set(_)) || leaf == "Rank" || leaf == "ExpiringValue" || leaf == "Loadable" || leaf == "View"
-            if !native_composite && !sema_call_reflection_named_displayable(^type_delta, name, ty, environment, program) {
-                return false
-            }
-            loop argument in args {
-                if !sema_call_reflection_is_displayable(^type_delta, argument, environment, program) {
-                    return false
-                }
-            }
-            return true
-        }
-        .Tuple(fields) -> {
-            loop field in fields {
-                if !sema_call_reflection_is_displayable(^type_delta, field.ty, environment, program) {
-                    return false
-                }
-            }
-            return true
-        }
-        .TraitObject(bounds) -> {
-            if sema_call_reflection_has_name(bounds, "Display") { return true }
-            graph: program.registration_graph
-            holders: sema_call_reflection_trait_holders(graph, bounds) ?? return false
-            loop reference in holders.impls {
-                if !sema_call_reflection_is_displayable(^type_delta, graph.modules[reference.module_index].impls[reference.row].target_type, environment, program) {
-                    return false
-                }
-            }
-            loop reference in holders.nominals {
-                if !sema_call_reflection_is_displayable(^type_delta, graph.modules[reference.module_index].nominals[reference.row].ty, environment, program) {
-                    return false
-                }
-            }
-            return true
-        }
-        .Shared(_) | .Fn(_, _, _, _, _, _) | .Measure(_) -> return false
-        .FixedList(element, _) | .Tagged(_, element) | .Case(_, element) | .InlineRange(element, _, _) -> return sema_call_reflection_is_displayable(^type_delta, element, environment, program)
-        .Union(members) -> {
-            loop member in members {
-                if !sema_call_reflection_is_displayable(^type_delta, member, environment, program) {
-                    return false
-                }
-            }
-            return true
-        }
-    }
-}
-
-sema_call_reflection_has_name: fn(names: [String], wanted: String) -> Bool {
-    loop name in names {
-        if name == wanted || sema_call_reflection_leaf_name(name) == wanted { return true }
-    }
+call_reflection_err_record: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    if foundation.types_view(type_table, type_delta, ty) == .Named(name) { return runtime_handles.ir_host_value_name(name) && shared3.JET_CORE_ERROR_FAMILY.contains(name) }
     false
 }
 
@@ -593,170 +379,119 @@ sema_call_reflection_has_name: fn(names: [String], wanted: String) -> Bool {
 // None when `bounds` is not one trait. A trait value renders as the concrete
 // value its box holds, so it shows one way (print, `{value}` or Debug)
 // exactly when the type of every one of these rows does.
-SemaCallTraitHolders: struct {
+CallTraitHolders: struct {
     // Each `impl Owner.Trait`, from the graph's by-name impl index
     // (`impl_trait_name_buckets`).
-    impls: [SemaRegistrationRowRef],
+    impls: [shared3.RegistrationRowRef],
     // Each struct or enum nominal whose own body implements the trait,
     // which that index does not hold.
-    nominals: [SemaRegistrationRowRef],
-}
-
-sema_call_reflection_trait_holders: fn(graph: SemaRegistrationGraph, bounds: [String]) -> SemaCallTraitHolders? {
-    if bounds.len() != 1 { return None }
-    // Snapshot: a lone program registers no impl or nominal to hold the trait.
-    if graph.mode == .Snapshot { return None }
-    leaf: sema_call_reflection_leaf_name(bounds[0])
-    ^holders: SemaCallTraitHolders{impls: [SemaRegistrationRowRef]{}, nominals: [SemaRegistrationRowRef]{}}
-    if sema_registration_impl_trait_name_slot(graph, leaf) == .Val(slot) {
-        loop reference in graph.impl_trait_name_buckets[slot] {
-            holders.impls.push(SemaRegistrationRowRef{module_index: reference.module_index, row: reference.row})
-        }
-    }
-    loop module_index in 0..<graph.modules.len() {
-        loop row in 0..<graph.modules[module_index].nominals.len() {
-            // Matched in place: a pattern on the indexed path copies the whole item.
-            nominal: graph.modules[module_index].nominals[row]
-            if nominal.source == .SourceAST(item) {
-                if sema_call_reflection_body_implements(graph.interner.names, item, leaf) {
-                    holders.nominals.push(SemaRegistrationRowRef{module_index: module_index, row: row})
-                }
-            }
-        }
-    }
-    Val(holders)
+    nominals: [shared3.RegistrationRowRef],
 }
 
 // Whether the struct or enum `item` implements the trait named `leaf` in an
 // `impl` block of its own body or by a derive.
-sema_call_reflection_body_implements: fn(ast_names: NameTable, item: Item, leaf: String) -> Bool {
+call_reflection_body_implements: fn(ast_names: names_mod.NameTable, item: foundation.Item, leaf: String) -> Bool {
     if item == .Struct(definition) {
-        return sema_type_blocks_or_derives_name(ast_names, definition.trait_impls, definition.derives, leaf)
+        return shared3.type_blocks_or_derives_name(ast_names, definition.trait_impls, definition.derives, leaf)
     }
     if item == .Enum(definition) {
-        return sema_type_blocks_or_derives_name(ast_names, definition.trait_impls, definition.derives, leaf)
+        return shared3.type_blocks_or_derives_name(ast_names, definition.trait_impls, definition.derives, leaf)
     }
     false
-}
-
-// `T.reflect()` on an enum returns its case catalog, so the query reads every
-// declaration detail the cases reach: each payload type, the fields of every
-// struct and the cases of every enum it names, through type arguments and
-// containers, each declaration once. A detail the checking module can't read
-// refuses the whole query (E0605), as a generic enum named without one type
-// per parameter does (E0904): no catalog is filtered, and none is made up.
-// None for any other type, whose catalog is empty.
-sema_call_reflection_cases_refusal: fn(type_delta: ^[InternerDelta], owner: Symbol, written: String, args: [TypeID], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Diagnostic? {
-    graph: program.registration_graph
-    row: sema_type_graph_nominal_row(graph, owner.id) ?? return None
-    item: sema_registration_nominal_source_item(graph.modules[row.module_index].nominals[row.row].source) ?? return None
-    if item == .Enum(definition) {
-        if definition.type_params.len() > 0 && args.len() != definition.type_params.len() {
-            return Val(sema_error("E0904", span, "`{written}` is generic, so `{written}.reflect()` has no payload types to list its cases with", "a case catalog describes each payload at one type, and a generic enum named without its type arguments is a family of types", "name one type per parameter, as `{written}<…>.reflect()`"))
-        }
-        ^visited: [SemaRegistrationRowRef]{}
-        caller: sema_type_module_row(graph, environment.module_identity)
-        loop arg in args {
-            refusal: sema_call_reflection_cases_reach(^type_delta, graph, arg, caller, [TypeParam]{}, written, span, program, environment, check, ^visited)
-            if refusal != None { return refusal }
-        }
-        return sema_call_reflection_cases_row(^type_delta, graph, row, written, span, program, environment, check, ^visited)
-    }
-    None
 }
 
 // One type within a case catalog's reach, named from module row `caller`;
 // `params` are the type parameters of the declaration it is written in,
 // which name no declaration of their own.
-sema_call_reflection_cases_reach: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, caller: Int, params: [TypeParam], written: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, visited: ^[SemaRegistrationRowRef]) -> Diagnostic? {
-    if types_view(graph.interner, type_delta, ty) == {
+call_reflection_cases_reach: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, ty: foundation.TypeID, caller: Int, params: [foundation.TypeParam], written: String, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck, visited: ^[shared3.RegistrationRowRef]) -> foundation.Diagnostic? {
+    if foundation.types_view(graph.interner, type_delta, ty) == {
         .Named(_) | .Never -> {
-            name: type_written_head(types_syntax(graph.interner, type_delta, ty))
+            name: foundation.type_written_head(foundation.types_syntax(graph.interner, type_delta, ty))
             loop param in params {
-                if sema_name_text(program, check.context, param.name) == name { return None }
+                if shared3.name_text2(program, check.context, param.name) == name { return None }
             }
         }
         .Apply(_, args) -> {
             loop arg in args {
-                refusal: sema_call_reflection_cases_reach(^type_delta, graph, arg, caller, params, written, span, program, environment, check, ^visited)
+                refusal: call_reflection_cases_reach(^type_delta, graph, arg, caller, params, written, span, program, environment, check, ^visited)
                 if refusal != None { return refusal }
             }
         }
-        .List(element) -> return sema_call_reflection_cases_reach(^type_delta, graph, element, caller, params, written, span, program, environment, check, ^visited)
-        .Shared(inner) -> return sema_call_reflection_cases_reach(^type_delta, graph, inner, caller, params, written, span, program, environment, check, ^visited)
-        .Option(inner) -> return sema_call_reflection_cases_reach(^type_delta, graph, inner, caller, params, written, span, program, environment, check, ^visited)
-        .FixedList(element, _) -> return sema_call_reflection_cases_reach(^type_delta, graph, element, caller, params, written, span, program, environment, check, ^visited)
-        .Tagged(_, inner) -> return sema_call_reflection_cases_reach(^type_delta, graph, inner, caller, params, written, span, program, environment, check, ^visited)
-        .InlineRange(base, _, _) -> return sema_call_reflection_cases_reach(^type_delta, graph, base, caller, params, written, span, program, environment, check, ^visited)
-        .Quantity(base, _) -> return sema_call_reflection_cases_reach(^type_delta, graph, base, caller, params, written, span, program, environment, check, ^visited)
-        .Case(_, payload) -> return sema_call_reflection_cases_reach(^type_delta, graph, payload, caller, params, written, span, program, environment, check, ^visited)
+        .List(element) -> return call_reflection_cases_reach(^type_delta, graph, element, caller, params, written, span, program, environment, check, ^visited)
+        .Shared(inner) -> return call_reflection_cases_reach(^type_delta, graph, inner, caller, params, written, span, program, environment, check, ^visited)
+        .Option(inner) -> return call_reflection_cases_reach(^type_delta, graph, inner, caller, params, written, span, program, environment, check, ^visited)
+        .FixedList(element, _) -> return call_reflection_cases_reach(^type_delta, graph, element, caller, params, written, span, program, environment, check, ^visited)
+        .Tagged(_, inner) -> return call_reflection_cases_reach(^type_delta, graph, inner, caller, params, written, span, program, environment, check, ^visited)
+        .InlineRange(base, _, _) -> return call_reflection_cases_reach(^type_delta, graph, base, caller, params, written, span, program, environment, check, ^visited)
+        .Quantity(base, _) -> return call_reflection_cases_reach(^type_delta, graph, base, caller, params, written, span, program, environment, check, ^visited)
+        .Case(_, payload) -> return call_reflection_cases_reach(^type_delta, graph, payload, caller, params, written, span, program, environment, check, ^visited)
         .Map(key, _, value) -> {
-            refusal: sema_call_reflection_cases_reach(^type_delta, graph, key, caller, params, written, span, program, environment, check, ^visited)
+            refusal: call_reflection_cases_reach(^type_delta, graph, key, caller, params, written, span, program, environment, check, ^visited)
             if refusal != None { return refusal }
-            return sema_call_reflection_cases_reach(^type_delta, graph, value, caller, params, written, span, program, environment, check, ^visited)
+            return call_reflection_cases_reach(^type_delta, graph, value, caller, params, written, span, program, environment, check, ^visited)
         }
         .Result(ok, err) -> {
-            refusal: sema_call_reflection_cases_reach(^type_delta, graph, ok, caller, params, written, span, program, environment, check, ^visited)
+            refusal: call_reflection_cases_reach(^type_delta, graph, ok, caller, params, written, span, program, environment, check, ^visited)
             if refusal != None { return refusal }
-            return sema_call_reflection_cases_reach(^type_delta, graph, err, caller, params, written, span, program, environment, check, ^visited)
+            return call_reflection_cases_reach(^type_delta, graph, err, caller, params, written, span, program, environment, check, ^visited)
         }
         .Tuple(fields) -> {
             loop field in fields {
-                refusal: sema_call_reflection_cases_reach(^type_delta, graph, field.ty, caller, params, written, span, program, environment, check, ^visited)
+                refusal: call_reflection_cases_reach(^type_delta, graph, field.ty, caller, params, written, span, program, environment, check, ^visited)
                 if refusal != None { return refusal }
             }
             return None
         }
         .Union(members) -> {
             loop member in members {
-                refusal: sema_call_reflection_cases_reach(^type_delta, graph, member, caller, params, written, span, program, environment, check, ^visited)
+                refusal: call_reflection_cases_reach(^type_delta, graph, member, caller, params, written, span, program, environment, check, ^visited)
                 if refusal != None { return refusal }
             }
             return None
         }
         .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> return None
     }
-    row: sema_type_resolve_nominal_row_at(^type_delta, graph, ty, caller) ?? return None
-    sema_call_reflection_cases_row(^type_delta, graph, row, written, span, program, environment, check, ^visited)
+    row: shared3.type_resolve_nominal_row_at(^type_delta, graph, ty, caller) ?? return None
+    call_reflection_cases_row(^type_delta, graph, row, written, span, program, environment, check, ^visited)
 }
 
 // The declaration at `row` within a case catalog's reach: readable from the
 // checking module, with each stored field of a struct readable and its type
 // reached, or each case payload of an enum reached. A row already reached
 // closes its edge.
-sema_call_reflection_cases_row: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, row: SemaRegistrationRowRef, written: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, visited: ^[SemaRegistrationRowRef]) -> Diagnostic? {
+call_reflection_cases_row: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, row: shared3.RegistrationRowRef, written: String, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck, visited: ^[shared3.RegistrationRowRef]) -> foundation.Diagnostic? {
     loop seen in visited {
         if seen.module_index == row.module_index && seen.row == row.row { return None }
     }
-    visited.push(SemaRegistrationRowRef{module_index: row.module_index, row: row.row})
+    visited.push(shared3.RegistrationRowRef{module_index: row.module_index, row: row.row})
     registered: graph.modules[row.module_index]
     nominal: registered.nominals[row.row]
-    if !sema_registration_visible(nominal.symbol.visibility, environment.module_identity, environment.package_identity, registered.module_identity, registered.package_identity) {
-        return Val(sema_call_reflection_cases_private(written, nominal.symbol.name, span))
+    if !shared3.registration_visible(nominal.symbol.visibility, environment.module_identity, environment.package_identity, registered.module_identity, registered.package_identity) {
+        return Val(call_reflection_cases_private(written, nominal.symbol.name, span))
     }
-    item: sema_registration_nominal_source_item(nominal.source) ?? return None
+    item: shared3.registration_nominal_source_item(nominal.source) ?? return None
     if item == .Struct(definition) {
         loop field in definition.fields {
             if field.computed != None { skip }
-            if !sema_expression_field_visible(field.is_pub, field.is_package_pub, registered.module_identity, definition.inline_module, span, false, environment, program) {
-                return Val(sema_call_reflection_cases_private(written, "{nominal.symbol.name}.{sema_name_text(program, check.context, field.name)}", span))
+            if !shared3.expression_field_visible(field.is_pub, field.is_package_pub, registered.module_identity, definition.inline_module, span, false, environment, program) {
+                return Val(call_reflection_cases_private(written, "{nominal.symbol.name}.{shared3.name_text2(program, check.context, field.name)}", span))
             }
-            ty_id: types_intern_syntax(graph.interner, ^type_delta, field.ty)
-            refusal: sema_call_reflection_cases_reach(^type_delta, graph, ty_id, row.module_index, definition.type_params, written, span, program, environment, check, ^visited)
+            ty_id: foundation.types_intern_syntax(graph.interner, ^type_delta, field.ty)
+            refusal: call_reflection_cases_reach(^type_delta, graph, ty_id, row.module_index, definition.type_params, written, span, program, environment, check, ^visited)
             if refusal != None { return refusal }
         }
     }
     if item == .Enum(definition) {
         loop variant in definition.variants {
             if variant.payload == .Single(ty, _) {
-                ty_id2: types_intern_syntax(graph.interner, ^type_delta, ty)
-                refusal: sema_call_reflection_cases_reach(^type_delta, graph, ty_id2, row.module_index, definition.type_params, written, span, program, environment, check, ^visited)
+                ty_id2: foundation.types_intern_syntax(graph.interner, ^type_delta, ty)
+                refusal: call_reflection_cases_reach(^type_delta, graph, ty_id2, row.module_index, definition.type_params, written, span, program, environment, check, ^visited)
                 if refusal != None { return refusal }
             }
             if variant.payload == .Named(fields) {
                 loop field in fields {
-                    ty_id3: types_intern_syntax(graph.interner, ^type_delta, field.ty)
-                    refusal: sema_call_reflection_cases_reach(^type_delta, graph, ty_id3, row.module_index, definition.type_params, written, span, program, environment, check, ^visited)
+                    ty_id3: foundation.types_intern_syntax(graph.interner, ^type_delta, field.ty)
+                    refusal: call_reflection_cases_reach(^type_delta, graph, ty_id3, row.module_index, definition.type_params, written, span, program, environment, check, ^visited)
                     if refusal != None { return refusal }
                 }
             }
@@ -765,86 +500,68 @@ sema_call_reflection_cases_row: fn(type_delta: ^[InternerDelta], graph: SemaRegi
     None
 }
 
-sema_call_reflection_cases_private: fn(written: String, detail: String, span: Span) -> Diagnostic {
-    sema_error("E0605", span, "`{written}.reflect()` can't list its cases here: `{detail}` is private to its module", "a case catalog describes every declaration its cases reach, so the module asking for it must be able to read each one", "reflect `{written}` inside the module that declares `{detail}`, or remove its `priv`")
-}
-
-// Apply the runtime reflection gate after the normal Core argument checker has
-// inferred the value. This keeps argument evaluation and ownership in the
-// ordinary call path while centralizing secret/display diagnostics. A value
-// reflects exactly where bare `"{x}"` interpolation shows it.
-sema_call_reflection_validate_value: fn(type_delta: ^[InternerDelta], value: TExpr, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
-    if sema_expression_displayable(^type_delta, value.ty, environment, program) { return true }
-    if types_view(program.registration_graph.interner, type_delta, value.ty) == .Named(name) && sema_call_reflection_leaf_name(name) == "Unit" { return true }
-    if {
-        sema_call_reflection_secret_bearing(program.registration_graph.interner, type_delta, value.ty) -> {
-            check.diagnostics.push(sema_error("E0112", span, "secret-bearing `{type_name(types_syntax(program.registration_graph.interner, type_delta, value.ty))}` cannot be reflected", "reflection would expose a cryptographic secret through generic inspection or display", "keep the value opaque; inspect only public keys, signatures, digests, or envelope metadata"))
-        }
-        else -> {
-            check.diagnostics.push(sema_error("E0112", span, "{type_name(types_syntax(program.registration_graph.interner, type_delta, value.ty))} can't be reflected yet", "`reflect.of` inspects the same values `\"{{x}}\"` interpolation can show", "implement `Display` for its type, or pass one of its fields instead"))
-        }
-    }
-    false
+call_reflection_cases_private: fn(written: String, detail: String, span: foundation.Span) -> foundation.Diagnostic {
+    shared3.error2("E0605", span, "`{written}.reflect()` can't list its cases here: `{detail}` is private to its module", "a case catalog describes every declaration its cases reach, so the module asking for it must be able to read each one", "reflect `{written}` inside the module that declares `{detail}`, or remove its `priv`")
 }
 
 // Runtime handle method contracts shared by direct method dispatch.
-sema_call_reflection_method_return: fn(type_table: Interner, type_delta: ^[InternerDelta], type_name_value: String, method: String, args: [TypeID]) -> TypeID {
+call_reflection_method_return: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], type_name_value: String, method: String, args: [foundation.TypeID]) -> foundation.TypeID {
     if type_name_value == "Value" {
-        if args.len() != 0 { return type_none() }
+        if args.len() != 0 { return foundation.type_none() }
         if method == "type_name" || method == "path" || method == "display" {
-            return TYPE_ID_STRING
+            return foundation.TYPE_ID_STRING
         }
-        named_id: types_make(type_table, ^type_delta, TypeView.Named{name: "Field"})
-        if method == "fields" { return types_make(type_table, ^type_delta, TypeView.List{element: named_id}) }
+        named_id: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: "Field"})
+        if method == "fields" { return foundation.types_make(type_table, ^type_delta, foundation.TypeView.List{element: named_id}) }
         // The case an enum value held when it was captured; None for a
         // value of any other type.
-        named_id2: types_make(type_table, ^type_delta, TypeView.Named{name: "Case"})
+        named_id2: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: "Case"})
         if method == {
-            "case" -> return types_make(type_table, ^type_delta, TypeView.Option{inner: named_id2})
+            "case" -> return foundation.types_make(type_table, ^type_delta, foundation.TypeView.Option{inner: named_id2})
             // A typed read of the captured value: Some when it is that exact
             // scalar, None for any other type.
-            "int" -> return types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_INT})
-            "float" -> return types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_FLOAT})
-            "bool" -> return types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_BOOL})
-            "char" -> return types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_CHAR})
-            "string" -> return types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_STRING})
+            "int" -> return foundation.types_make(type_table, ^type_delta, foundation.TypeView.Option{inner: foundation.TYPE_ID_INT})
+            "float" -> return foundation.types_make(type_table, ^type_delta, foundation.TypeView.Option{inner: foundation.TYPE_ID_FLOAT})
+            "bool" -> return foundation.types_make(type_table, ^type_delta, foundation.TypeView.Option{inner: foundation.TYPE_ID_BOOL})
+            "char" -> return foundation.types_make(type_table, ^type_delta, foundation.TypeView.Option{inner: foundation.TYPE_ID_CHAR})
+            "string" -> return foundation.types_make(type_table, ^type_delta, foundation.TypeView.Option{inner: foundation.TYPE_ID_STRING})
             else -> {}
         }
     }
     if type_name_value == "Field" && args.len() == 0 {
         if method == {
-            "name" -> return TYPE_ID_STRING
-            "value" -> return types_make(type_table, ^type_delta, TypeView.Named{name: "Value"})
+            "name" -> return foundation.TYPE_ID_STRING
+            "value" -> return foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: "Value"})
             else -> {}
         }
     }
     if type_name_value == "Case" && args.len() == 0 {
-        if method == "name" || method == "path" { return TYPE_ID_STRING }
-        named_id3: types_make(type_table, ^type_delta, TypeView.Named{name: "Field"})
-        if method == "fields" { return types_make(type_table, ^type_delta, TypeView.List{element: named_id3}) }
+        if method == "name" || method == "path" { return foundation.TYPE_ID_STRING }
+        named_id3: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: "Field"})
+        if method == "fields" { return foundation.types_make(type_table, ^type_delta, foundation.TypeView.List{element: named_id3}) }
     }
     // `field.key(format)`: the field's `#Rename` key under that codec format.
     if (type_name_value == "FieldInfo" || type_name_value == "CaseInfo") && method == "key" {
-        if args.len() != 1 || args[0] != TYPE_ID_STRING { return type_none() }
-        return types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_STRING})
+        if args.len() != 1 || args[0] != foundation.TYPE_ID_STRING { return foundation.type_none() }
+        return foundation.types_make(type_table, ^type_delta, foundation.TypeView.Option{inner: foundation.TYPE_ID_STRING})
     }
     if type_name_value == "TypeInfo" && method == "has_method" {
-        if args.len() != 1 || args[0] != TYPE_ID_STRING { return type_none() }
-        return TYPE_ID_BOOL
+        if args.len() != 1 || args[0] != foundation.TYPE_ID_STRING { return foundation.type_none() }
+        return foundation.TYPE_ID_BOOL
     }
-    type_none()
+    foundation.type_none()
 }
 
-sema_call_reflection_metadata_owner: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String? {
-    if types_view(type_table, type_delta, ty) == {
-        .Tagged(_, inner) -> return sema_call_reflection_metadata_owner(type_table, type_delta, inner)
-        .Never -> return Val(sema_call_reflection_leaf_name("Never"))
-        .Named(name) | .Apply(name, _) -> return Val(sema_call_reflection_leaf_name(name))
+call_reflection_metadata_owner: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> String? {
+    if foundation.types_view(type_table, type_delta, ty) == {
+        .Tagged(_, inner) -> return call_reflection_metadata_owner(type_table, type_delta, inner)
+        .Never -> return Val(shared3.call_reflection_leaf_name("Never"))
+        .Named(name) | .Apply(name, _) -> return Val(shared3.call_reflection_leaf_name(name))
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
 }
 
-sema_call_reflection_metadata_method: fn(owner: String, method: String) -> Bool {
+call_reflection_metadata_method: fn(owner: String, method: String) -> Bool {
     if owner == {
         "TypeInfo" -> return method == "has_method" || method == "marker"
         "FieldInfo" | "CaseInfo" -> return method == "marker" || method == "key"
@@ -855,15 +572,15 @@ sema_call_reflection_metadata_method: fn(owner: String, method: String) -> Bool 
 }
 
 // The marker struct a `marker(T)` argument names: `T` or a dotted path to it.
-sema_call_reflection_marker_name: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode) -> String? {
+call_reflection_marker_name: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expression: foundation.ExprNode) -> String? {
     // copy: the result owns its `name`; the view it is read from is a borrowed node's.
-    if ast_over_expr_kind(tables, own, expression) == .Ident { return Val(ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, expression).name)) }
-    if ast_over_expr_kind(tables, own, expression) == .Field {
-        field_view: ast_over_expr_field(tables, own, expression)
+    if foundation.ast_over_expr_kind(tables, own, expression) == .Ident { return Val(foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_ident(tables, own, expression).name)) }
+    if foundation.ast_over_expr_kind(tables, own, expression) == .Field {
+        field_view: foundation.ast_over_expr_field(tables, own, expression)
         base: field_view.base
         member: field_view.member
-        owner: sema_call_reflection_marker_name(ast_names, tables, own, base) ?? return None
-        return Val("{owner}.{ast_over_name_text(ast_names, own, member)}")
+        owner: call_reflection_marker_name(ast_names, tables, own, base) ?? return None
+        return Val("{owner}.{foundation.ast_over_name_text(ast_names, own, member)}")
     }
     None
 }
@@ -877,26 +594,26 @@ sema_call_reflection_marker_name: fn(ast_names: NameTable, tables: ASTTables, ow
 // The host call carries the marker's name, then each parameter with a
 // declared default as its name and default value, which fill the arguments
 // the use site left out (jet_eval_reflection_marker_value).
-sema_call_reflection_marker_lookup: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
+call_reflection_marker_lookup: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, 
     owner: String,
-    receiver: ExprNode,
-    receiver_value: TExpr,
-    args: [CallArg],
-    span: Span,
-    expected: TypeID,
-    program: SemaProgramTables,
-    environment: SemaScopeEnvironment,
-    check: ^SemaBodyCheck,
-) -> SemaMethodSpecialCheck {
-    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
-        return SemaMethodSpecialCheck{handled: true, value: None}
+    receiver: foundation.ExprNode,
+    receiver_value: shared3.TExpr,
+    args: [foundation.CallArg],
+    span: foundation.Span,
+    expected: foundation.TypeID,
+    program: shared3.ProgramTables,
+    environment: shared3.ScopeEnvironment,
+    check: ^shared3.BodyCheck,
+) -> shared3.MethodSpecialCheck {
+    if !shared3.ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, foundation.AccessConvention.Read, span) {
+        return shared3.MethodSpecialCheck{handled: true, value: None}
     }
     if args.len() != 1 || args[0].label != None {
-        check.diagnostics.push(sema_error("E0104", span, "`{owner}.marker` expects one marker type, got {args.len()} arguments", "`marker(T)` reads the one marker `T` written on the reflected item", "call `.marker(T)` with the marker struct's name"))
-        return SemaMethodSpecialCheck{handled: true, value: None}
+        check.diagnostics.push(shared3.error2("E0104", span, "`{owner}.marker` expects one marker type, got {args.len()} arguments", "`marker(T)` reads the one marker `T` written on the reflected item", "call `.marker(T)` with the marker struct's name"))
+        return shared3.MethodSpecialCheck{handled: true, value: None}
     }
-    written: sema_call_reflection_marker_name(program.registration_graph.interner.names, tables, check.tables_own, args[0].expr) ?? ""
-    ^declaration: RoleImpl?{None}
+    written: call_reflection_marker_name(program.registration_graph.interner.names, tables, check.tables_own, args[0].expr) ?? ""
+    ^declaration: foundation.RoleImpl?{None}
     // The graph row of the module that declares the marker: its parameter
     // defaults index that module's AST tables.
     ^declaring_index: Int?{None}
@@ -905,14 +622,14 @@ sema_call_reflection_marker_lookup: fn(type_delta: ^[InternerDelta], tables: AST
     ^foreign: false
     graph: program.registration_graph
     if written != "" {
-        ^resolved: sema_marker_module_resolve(graph, environment.module_identity, written)
+        ^resolved: shared3.marker_module_resolve(graph, environment.module_identity, written)
         // A Core-declared marker spelled bare (`Codable`) is read in the Core
         // module that declares it, as `#Codable` on a type is.
-        if resolved.declaration == None && sema_marker_module_core_bare(graph, written) == .Val(core_resolved) {
+        if resolved.declaration == None && shared3.marker_module_core_bare(graph, written) == .Val(core_resolved) {
             resolved = core_resolved
         }
         declaration = resolved.declaration.copy()
-        declaring_index = sema_registration_module_index(graph, resolved.declaring_module_identity)
+        declaring_index = shared3.registration_module_index2(graph, resolved.declaring_module_identity)
         foreign = resolved.declaring_module_identity != environment.module_identity
     }
     // A Prelude marker is no type in the program: its record is a compiler
@@ -920,36 +637,36 @@ sema_call_reflection_marker_lookup: fn(type_delta: ^[InternerDelta], tables: AST
     // the lookup is written. Its defaults index SEMA_PRELUDE_MARKER_TABLES.
     ^prelude: false
     if declaration == None && written != "" && !written.contains(".") {
-        declaration = sema_marker_module_prelude_declaration(program.registration_graph.interner.names, written)
+        declaration = shared3.marker_module_prelude_declaration(program.registration_graph.interner.names, written)
         prelude = declaration != None
     }
     marker: declaration ?? {
         shown: if written == "" { "this argument" } else { "`{written}`" }
-        check.diagnostics.push(sema_error("E1134", args[0].span, "{shown} is not a marker", "`marker(T)` reads the marker `T` written on a reflected item, so `T` names a struct with an `impl Marker` block, a Core-declared marker or a Prelude marker", "name a marker struct visible here, a Core marker such as `Codable` or a Prelude marker such as `Inline`"))
-        return SemaMethodSpecialCheck{handled: true, value: None}
+        check.diagnostics.push(shared3.error2("E1134", args[0].span, "{shown} is not a marker", "`marker(T)` reads the marker `T` written on a reflected item, so `T` names a struct with an `impl Marker` block, a Core-declared marker or a Prelude marker", "name a marker struct visible here, a Core marker such as `Codable` or a Prelude marker such as `Inline`"))
+        return shared3.MethodSpecialCheck{handled: true, value: None}
     }
-    if !sema_effect_record_intrinsic_effects(program, environment, ^check, "{owner}.marker", span, [EffectRowEntry]{}) {
-        return SemaMethodSpecialCheck{handled: true, value: None}
+    if !shared3.effect_record_intrinsic_effects(program, environment, ^check, "{owner}.marker", span, [foundation.EffectRowEntry]{}) {
+        return shared3.MethodSpecialCheck{handled: true, value: None}
     }
-    ^host_args: [TExpr]{sema_call_reflection_text(program.registration_graph.interner, type_delta, sema_name_text(program, check.context, marker.name), span)}
+    ^host_args: [shared3.TExpr]{call_reflection_text(program.registration_graph.interner, type_delta, shared3.name_text2(program, check.context, marker.name), span)}
     loop param in marker.params {
-        if sema_name_text(program, check.context, param.name).starts_with("$") { skip }
+        if shared3.name_text2(program, check.context, param.name).starts_with("$") { skip }
         default: param.value ?? skip
         if prelude {
-            ^refusals: [Diagnostic]{}
-            sema_body_check_swap_diagnostics(^check, ^refusals)
-            refused_checked: sema_check_expression(^type_delta, SEMA_PRELUDE_MARKER_TABLES, default, type_none(), program, environment, ^check)
-            sema_body_check_swap_diagnostics(^check, ^refusals)
+            ^refusals: [foundation.Diagnostic]{}
+            shared3.body_check_swap_diagnostics(^check, ^refusals)
+            refused_checked: shared3.check_expression(^type_delta, prelude_rows.PRELUDE_MARKER_TABLES, default, foundation.type_none(), program, environment, ^check)
+            shared3.body_check_swap_diagnostics(^check, ^refusals)
             checked: refused_checked ?? skip
             if refusals.len() > 0 { skip }
-            host_args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, sema_name_text(program, check.context, param.name), span))
+            host_args.push(call_reflection_text(program.registration_graph.interner, type_delta, shared3.name_text2(program, check.context, param.name), span))
             host_args.push(checked)
             skip
         }
         declaring: declaring_index ?? skip
         if !foreign {
-            checked: sema_check_expression(^type_delta, graph.modules[declaring].program.tables, default, type_none(), program, environment, ^check) ?? skip
-            host_args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, sema_name_text(program, check.context, param.name), span))
+            checked: shared3.check_expression(^type_delta, graph.modules[declaring].program.tables, default, foundation.type_none(), program, environment, ^check) ?? skip
+            host_args.push(call_reflection_text(program.registration_graph.interner, type_delta, shared3.name_text2(program, check.context, param.name), span))
             host_args.push(checked)
             skip
         }
@@ -960,84 +677,84 @@ sema_call_reflection_marker_lookup: fn(type_delta: ^[InternerDelta], tables: AST
         // the declaration's own problem, reported at its own check: the
         // lookup leaves it out.
         owner_tables: graph.modules[declaring].program.tables
-        ^owner_own: ast_tables_over(owner_tables)
-        sema_sync_own_names_from_context(^owner_own, check.context)
-        ast_tables_swap(^check.tables_own, ^owner_own)
-        owner_scope: sema_default_owner_scope(owner_tables, program, environment, ^check, graph.modules[declaring].module_identity, default)
-        ^foreign_refusals: [Diagnostic]{}
-        sema_body_check_swap_diagnostics(^check, ^foreign_refusals)
-        ^foreign_checked: TExpr?{None}
+        ^owner_own: overlay.ast_tables_over(owner_tables)
+        shared3.sync_own_names_from_context(^owner_own, check.context)
+        nodes.ast_tables_swap(^check.tables_own, ^owner_own)
+        owner_scope: shared3.default_owner_scope(owner_tables, program, environment, ^check, graph.modules[declaring].module_identity, default)
+        ^foreign_refusals: [foundation.Diagnostic]{}
+        shared3.body_check_swap_diagnostics(^check, ^foreign_refusals)
+        ^foreign_checked: shared3.TExpr?{None}
         if owner_scope.move() == .Val(taken_scope) {
             ^scope: taken_scope
-            sema_body_check_swap_state(^check, ^scope.state)
-            sema_body_check_swap_scopes(^check, ^scope.scopes)
-            foreign_checked = sema_check_expression(^type_delta, owner_tables, default, type_none(), program, scope.environment, ^check)
-            sema_body_check_swap_scopes(^check, ^scope.scopes)
-            sema_body_check_swap_state(^check, ^scope.state)
-            sema_default_owner_scope_release(^check, ^scope)
+            shared3.body_check_swap_state(^check, ^scope.state)
+            shared3.body_check_swap_scopes(^check, ^scope.scopes)
+            foreign_checked = shared3.check_expression(^type_delta, owner_tables, default, foundation.type_none(), program, scope.environment, ^check)
+            shared3.body_check_swap_scopes(^check, ^scope.scopes)
+            shared3.body_check_swap_state(^check, ^scope.state)
+            shared3.default_owner_scope_release(^check, ^scope)
         } else {
-            foreign_checked = sema_check_expression(^type_delta, owner_tables, default, type_none(), program, environment, ^check)
+            foreign_checked = shared3.check_expression(^type_delta, owner_tables, default, foundation.type_none(), program, environment, ^check)
         }
-        sema_body_check_swap_diagnostics(^check, ^foreign_refusals)
-        ast_tables_swap(^check.tables_own, ^owner_own)
+        shared3.body_check_swap_diagnostics(^check, ^foreign_refusals)
+        nodes.ast_tables_swap(^check.tables_own, ^owner_own)
         checked: foreign_checked.move() ?? skip
         if foreign_refusals.len() > 0 { skip }
-        host_args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, sema_name_text(program, check.context, param.name), span))
+        host_args.push(call_reflection_text(program.registration_graph.interner, type_delta, shared3.name_text2(program, check.context, param.name), span))
         host_args.push(checked)
     }
-    named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: written})
-    marker_type: if prelude { types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: IR_PRELUDE_MARKER_RECORD}) } else { sema_call_resolved_type(^type_delta, named_id, environment, program) }
-    value: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: marker_type}), TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value.copy(), method: "marker", args: host_args}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
+    named_id: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: written})
+    marker_type: if prelude { foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: runtime_handles.IR_PRELUDE_MARKER_RECORD}) } else { shared3.call_resolved_type(^type_delta, named_id, environment, program) }
+    value: shared3.tree_node(program.registration_graph.interner, type_delta, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Option{inner: marker_type}), shared3.TExprKind.HostCall{call: shared3.THostCall.Method{receiver: receiver_value.copy(), method: "marker", args: host_args}}, span)
+    shared3.MethodSpecialCheck{handled: true, value: shared3.expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }
 
-sema_call_try_reflection_metadata_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
-    receiver: ExprNode,
-    receiver_value: TExpr,
+call_try_reflection_metadata_method: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, 
+    receiver: foundation.ExprNode,
+    receiver_value: shared3.TExpr,
     method: String,
-    args: [CallArg],
-    span: Span,
-    expected: TypeID,
-    program: SemaProgramTables,
-    environment: SemaScopeEnvironment,
-    check: ^SemaBodyCheck,
-) -> SemaMethodSpecialCheck {
-    owner: sema_call_reflection_metadata_owner(program.registration_graph.interner, type_delta, receiver_value.ty) ?? return SemaMethodSpecialCheck{handled: false, value: None}
+    args: [foundation.CallArg],
+    span: foundation.Span,
+    expected: foundation.TypeID,
+    program: shared3.ProgramTables,
+    environment: shared3.ScopeEnvironment,
+    check: ^shared3.BodyCheck,
+) -> shared3.MethodSpecialCheck {
+    owner: call_reflection_metadata_owner(program.registration_graph.interner, type_delta, receiver_value.ty) ?? return shared3.MethodSpecialCheck{handled: false, value: None}
     if owner == "TypeInfo" && method == "predicates" {
-        return sema_call_reflection_type_predicates(^type_delta, tables, receiver_value, args, span, expected, program, environment, ^check)
+        return call_reflection_type_predicates(^type_delta, tables, receiver_value, args, span, expected, program, environment, ^check)
     }
-    if !sema_call_reflection_metadata_method(owner, method) {
-        return SemaMethodSpecialCheck{handled: false, value: None}
+    if !call_reflection_metadata_method(owner, method) {
+        return shared3.MethodSpecialCheck{handled: false, value: None}
     }
     if method == "marker" {
-        return sema_call_reflection_marker_lookup(^type_delta, tables, owner, receiver, receiver_value, args, span, expected, program, environment, ^check)
+        return call_reflection_marker_lookup(^type_delta, tables, owner, receiver, receiver_value, args, span, expected, program, environment, ^check)
     }
     if args.len() != 1 {
-        loop argument in args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
-        if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
-            return SemaMethodSpecialCheck{handled: true, value: None}
+        loop argument in args { ^_: shared3.check_expression(^type_delta, tables, argument.expr, foundation.type_none(), program, environment, ^check) }
+        if !shared3.ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, foundation.AccessConvention.Read, span) {
+            return shared3.MethodSpecialCheck{handled: true, value: None}
         }
-        check.diagnostics.push(sema_error("E0104", span, "`{owner}.{method}` expects one String argument, got {args.len()}", "metadata predicates inspect one trait or method name", "call `.{method}(name)` with one String"))
-        return SemaMethodSpecialCheck{handled: true, value: None}
+        check.diagnostics.push(shared3.error2("E0104", span, "`{owner}.{method}` expects one String argument, got {args.len()}", "metadata predicates inspect one trait or method name", "call `.{method}(name)` with one String"))
+        return shared3.MethodSpecialCheck{handled: true, value: None}
     }
-    params: [SemaCallParam]{SemaCallParam{label: "name", name: "name", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: AccessConvention.Read, ty: TYPE_ID_STRING, variadic: false}}
+    params: [shared3.CallParam]{shared3.CallParam{label: "name", name: "name", zone: foundation.ParamZone.PositionalOnly, default: None, default_ref: None, convention: foundation.AccessConvention.Read, ty: foundation.TYPE_ID_STRING, variadic: false}}
     ^checked_args: args
-    binding: sema_call_bind_args(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, "{owner}.{method}", params, ^checked_args, span, ^check.diagnostics) ?? {
-        loop argument in checked_args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
-        return SemaMethodSpecialCheck{handled: true, value: None}
+    binding: shared3.call_bind_args(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, "{owner}.{method}", params, ^checked_args, span, ^check.diagnostics) ?? {
+        loop argument in checked_args { ^_: shared3.check_expression(^type_delta, tables, argument.expr, foundation.type_none(), program, environment, ^check) }
+        return shared3.MethodSpecialCheck{handled: true, value: None}
     }
-    typed: sema_call_typecheck_bound_arguments(^type_delta, tables, "{owner}.{method}", params, None, false, binding, ^checked_args, program, environment, ^check, span, true) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    ownership: sema_ownership_check_method_call(^type_delta, tables, program, environment, ^check, "{owner}.{method}", receiver, AccessConvention.Read, params, ^checked_args, span)
+    typed: shared3.call_typecheck_bound_arguments(^type_delta, tables, "{owner}.{method}", params, None, false, binding, ^checked_args, program, environment, ^check, span, true) ?? return shared3.MethodSpecialCheck{handled: true, value: None}
+    ownership: shared3.ownership_check_method_call(^type_delta, tables, program, environment, ^check, "{owner}.{method}", receiver, foundation.AccessConvention.Read, params, ^checked_args, span)
     if !ownership.accepted || !ownership.complete {
-        return SemaMethodSpecialCheck{handled: true, value: None}
+        return shared3.MethodSpecialCheck{handled: true, value: None}
     }
-    if !sema_effect_record_intrinsic_effects(program, environment, ^check, "{owner}.{method}", span, [EffectRowEntry]{}) {
-        return SemaMethodSpecialCheck{handled: true, value: None}
+    if !shared3.effect_record_intrinsic_effects(program, environment, ^check, "{owner}.{method}", span, [foundation.EffectRowEntry]{}) {
+        return shared3.MethodSpecialCheck{handled: true, value: None}
     }
-    result_type: sema_call_reflection_method_return(program.registration_graph.interner, ^type_delta, owner, method, [TypeID]{TYPE_ID_STRING})
-    if type_is_none(result_type) { return SemaMethodSpecialCheck{handled: true, value: None} }
-    value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value.copy(), method: method.copy(), args: typed.values.copy()}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
+    result_type: call_reflection_method_return(program.registration_graph.interner, ^type_delta, owner, method, [foundation.TypeID]{foundation.TYPE_ID_STRING})
+    if foundation.type_is_none(result_type) { return shared3.MethodSpecialCheck{handled: true, value: None} }
+    value: shared3.tree_node(program.registration_graph.interner, type_delta, result_type, shared3.TExprKind.HostCall{call: shared3.THostCall.Method{receiver: receiver_value.copy(), method: method.copy(), args: typed.values.copy()}}, span)
+    shared3.MethodSpecialCheck{handled: true, value: shared3.expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }
 
 // `info.predicates()`: the rules the type `info` describes publishes
@@ -1053,37 +770,37 @@ sema_call_try_reflection_metadata_method: fn(type_delta: ^[InternerDelta], table
 // `[PredicateInfo]{PredicateInfo.of(.Check, site, path, message, source), …}`,
 // so every tier builds the same values with core.predicate's own
 // constructor. A builtin number publishes none.
-sema_call_reflection_type_predicates: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver_value: TExpr, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+call_reflection_type_predicates: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver_value: shared3.TExpr, args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.MethodSpecialCheck {
     if args.len() != 0 {
-        loop argument in args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
-        check.diagnostics.push(sema_error("E0104", span, "`TypeInfo.predicates` takes no arguments, got {args.len()}", "the rules it lists are the reflected type's own", "call `.predicates()` with no arguments"))
-        return SemaMethodSpecialCheck{handled: true, value: None}
+        loop argument in args { ^_: shared3.check_expression(^type_delta, tables, argument.expr, foundation.type_none(), program, environment, ^check) }
+        check.diagnostics.push(shared3.error2("E0104", span, "`TypeInfo.predicates` takes no arguments, got {args.len()}", "the rules it lists are the reflected type's own", "call `.predicates()` with no arguments"))
+        return shared3.MethodSpecialCheck{handled: true, value: None}
     }
     graph: program.registration_graph
-    ^rules: [TPredicateRule]{}
-    if sema_fact_constant_path_value(receiver_value, check.context) == .Val(info) {
-        if sema_refinement_reflected_row(graph, info) == .Val(row) {
-            rules = sema_refinement_predicates_at(type_delta, graph, row)
+    ^rules: [foundation.TPredicateRule]{}
+    if shared3.fact_constant_path_value(receiver_value, check.context) == .Val(info) {
+        if shared3.reflected_row(graph, info) == .Val(row) {
+            rules = shared3.predicates_at(type_delta, graph, row)
         }
-    } else if !check.context.generic_site || !sema_call_reflection_reads_param(receiver_value, check.context) {
-        check.diagnostics.push(sema_error("E0956", span, "this `TypeInfo`'s `predicates()` isn't known while compiling", "the compiler reads a type's rules from its declaration, so it needs to know which type the record describes where `.predicates()` is called", "call it on the written type, as `Point.reflect().predicates()`"))
-        return SemaMethodSpecialCheck{handled: true, value: None}
+    } else if !check.context.generic_site || !call_reflection_reads_param(receiver_value, check.context) {
+        check.diagnostics.push(shared3.error2("E0956", span, "this `TypeInfo`'s `predicates()` isn't known while compiling", "the compiler reads a type's rules from its declaration, so it needs to know which type the record describes where `.predicates()` is called", "call it on the written type, as `Point.reflect().predicates()`"))
+        return shared3.MethodSpecialCheck{handled: true, value: None}
     }
     ast_names: graph.interner.names
-    elements: [loop rule in rules { sema_call_reflection_predicate_info(ast_names, ^check, rule, span) }]
-    info_type: types_make(graph.interner, ^type_delta, TypeView.Named{name: "PredicateInfo"})
-    head: types_make(graph.interner, ^type_delta, TypeView.List{element: info_type})
-    catalog: ast_add_expr_typed_lit(^check.tables_own, Val(types_syntax(graph.interner, type_delta, head)), TypedLitBody.Elements{elements: elements}, span, AST_NODE_GENERATED)
-    SemaMethodSpecialCheck{handled: true, value: sema_check_expression(^type_delta, tables, catalog, expected, program, environment, ^check)}
+    elements: [loop rule in rules { call_reflection_predicate_info(ast_names, ^check, rule, span) }]
+    info_type: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: "PredicateInfo"})
+    head: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.List{element: info_type})
+    catalog: views.ast_add_expr_typed_lit(^check.tables_own, Val(foundation.types_syntax(graph.interner, type_delta, head)), foundation.TypedLitBody.Elements{elements: elements}, span, foundation.AST_NODE_GENERATED)
+    shared3.MethodSpecialCheck{handled: true, value: shared3.check_expression(^type_delta, tables, catalog, expected, program, environment, ^check)}
 }
 
 // Whether checked `value` is a `T.reflect()` read over a type parameter
 // (sema_call_static_reflect_param), the TraitConst of TYPE_REFLECTION_TRAIT
 // each instance folds.
-sema_call_reflection_reads_param: fn(value: TExpr, context: SemaCheckContext) -> Bool {
+call_reflection_reads_param: fn(value: shared3.TExpr, context: shared3.CheckContext) -> Bool {
     if value.kind == .Flat(row) {
         if context.arena.tree.nodes[row - context.arena.tree.node_base].kind == .TraitConst(_, trait_name, _) {
-            return trait_name == TYPE_REFLECTION_TRAIT
+            return trait_name == body.TYPE_REFLECTION_TRAIT
         }
     }
     false
@@ -1091,76 +808,312 @@ sema_call_reflection_reads_param: fn(value: TExpr, context: SemaCheckContext) ->
 
 // `PredicateInfo.of(.<origin>, "<site>", "<path>", "<message>", "<source>")`
 // for the published `rule`.
-sema_call_reflection_predicate_info: fn(ast_names: NameTable, check: ^SemaBodyCheck, rule: TPredicateRule, span: Span) -> ExprNode {
+call_reflection_predicate_info: fn(ast_names: names_mod.NameTable, check: ^shared3.BodyCheck, rule: foundation.TPredicateRule, span: foundation.Span) -> foundation.ExprNode {
     origin_name: if rule.origin == {
         .Check -> "Check"
         .Range -> "Range"
         .Pre -> "Pre"
         .Post -> "Post"
     }
-    origin: ast_add_expr_enum_lit(^check.tables_own, name_empty(), sema_check_intern_name(ast_names, ^check.context, origin_name), None, [EnumLitArg]{}, true, span, AST_NODE_GENERATED)
-    site: sema_predicate_lift_text(ast_names, ^check, rule.site, span)
-    path: sema_predicate_lift_text(ast_names, ^check, rule.path, span)
-    message: sema_predicate_lift_text(ast_names, ^check, rule.message, span)
-    source: sema_predicate_lift_text(ast_names, ^check, rule.source, span)
-    owner: sema_predicate_lift_ident(ast_names, ^check, "PredicateInfo", span)
-    sema_predicate_lift_call(ast_names, ^check, owner, "of", [Type]{}, [ExprNode]{origin, site, path, message, source}, span)
+    origin: views.ast_add_expr_enum_lit(^check.tables_own, names_mod.name_empty(), shared3.check_intern_name(ast_names, ^check.context, origin_name), None, [foundation.EnumLitArg]{}, true, span, foundation.AST_NODE_GENERATED)
+    site: shared3.text5(ast_names, ^check, rule.site, span)
+    path: shared3.text5(ast_names, ^check, rule.path, span)
+    message: shared3.text5(ast_names, ^check, rule.message, span)
+    source: shared3.text5(ast_names, ^check, rule.source, span)
+    owner: shared3.ident2(ast_names, ^check, "PredicateInfo", span)
+    shared3.call2(ast_names, ^check, owner, "of", [foundation.Type]{}, [foundation.ExprNode]{origin, site, path, message, source}, span)
 }
 
-sema_call_reflection_handle_operation: fn(owner: String, method: String) -> BodyHandleOp? {
+call_reflection_handle_operation: fn(owner: String, method: String) -> foundation.HandleOp? {
     if owner == "Value" {
         // A Value read names its runtime export by the method itself
         // (`jet_jit_reflect_{method}`); `fields` builds a list instead.
         if method == {
-            "fields" -> return Val(BodyHandleOp.ReflectValueFields)
-            "type_name" | "path" | "display" | "int" | "float" | "bool" | "char" | "string" | "case" -> return Val(BodyHandleOp.ReflectValueRead{symbol: "jet_jit_reflect_{method}"})
+            "fields" -> return Val(foundation.HandleOp.ReflectValueFields)
+            "type_name" | "path" | "display" | "int" | "float" | "bool" | "char" | "string" | "case" -> return Val(foundation.HandleOp.ReflectValueRead{symbol: "jet_jit_reflect_{method}"})
             else -> {}
         }
     }
     // A Case read is named the same way, as `jet_jit_reflect_case_{method}`.
     if owner == "Case" && (method == "name" || method == "path" || method == "fields") {
-        return Val(BodyHandleOp.ReflectValueRead{symbol: "jet_jit_reflect_case_{method}"})
+        return Val(foundation.HandleOp.ReflectValueRead{symbol: "jet_jit_reflect_case_{method}"})
     }
     if owner == "Field" {
         if method == {
-            "name" -> return Val(BodyHandleOp.ReflectFieldName)
-            "value" -> return Val(BodyHandleOp.ReflectFieldValue)
+            "name" -> return Val(foundation.HandleOp.ReflectFieldName)
+            "value" -> return Val(foundation.HandleOp.ReflectFieldValue)
             else -> {}
         }
     }
     None
 }
 
-sema_call_try_reflection_handle_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
-    receiver: ExprNode,
+shared3: module {
+call_reflection_leaf_name: fn(name: String) -> String { foundation.symbol_key_leaf(name) }
+
+// `reflect.of(x)` carries its checked names to the IR as text after the
+// value (sema_call_reflection_names), then the value's level
+// (sema_call_reflection_level_args): its stored struct fields and enum cases
+// as a preorder tree. None, with its E0112 reported at `value_span`, when a
+// stored field or case payload can't be captured, or the value holds what a
+// capture can't copy: a capture holds the whole value or refuses it. A field
+// the capture can't hold is named first, since it says more than the whole
+// value's copy gate (a secret-bearing field also makes its value one owner's).
+call_reflection_name_args: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, span: foundation.Span, value_span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> [TExpr]? {
+    ^args: [TExpr]{}
+    ^open: [String]{}
+    call_reflection_names(^type_delta, ty, span, program, environment, check, ^args)
+    if !call_reflection_level_args(^type_delta, ty, span, value_span, program, environment, ^check, ^open, ^args) {
+        return None
+    }
+    ^held: ""
+    facts: classify(^type_delta, ty, Intent.Clone, environment, program, environment.generic_params, false)
+    if facts.holds_resource { held = "resource state, which has one owner" }
+    if holds_declared_in(^type_delta, ty, environment, program, marker_hooks.MarkerHook.Linear) {
+        held = "a `#Linear` value, whose one duty a copy would double"
+    }
+    if held != "" {
+        check.diagnostics.push(error2("E0112", value_span, "`reflect.of` can't capture {type_show(program.registration_graph.interner, type_delta, ty)}", "a capture keeps its own copy of the whole value, and {type_show(program.registration_graph.interner, type_delta, ty)} holds {held}", "reflect the parts of the value that hold plain data instead"))
+        return None
+    }
+    Val(args)
+}
+
+CRYPTO_VAULT_SECRET_TYPES: #run crypto_declared_secret_types(embed_file("toolchain:Core/Crypto/Crypto.jet"), true)
+
+// A Core crypto secret: tagged by a registry signature, or named by its
+// canonical source identity (`core.crypto.Secret`).
+call_reflection_secret_bearing: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    if foundation.types_view(type_table, type_delta, ty) == {
+        .Tagged(marker, inner) -> {
+            if marker == (foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.CoreCryptoNominal}) {
+                if foundation.types_view(type_table, type_delta, inner) == .Named(name) { return call_reflection_secret_leaf(name) }
+                return false
+            }
+            return call_reflection_secret_bearing(type_table, type_delta, inner)
+        }
+        .Never -> foundation.core_identity_in_module("Never", "core.crypto") && call_reflection_secret_leaf("Never")
+        .Named(name) -> foundation.core_identity_in_module(name, "core.crypto") && call_reflection_secret_leaf(name)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+// A source that can be read once: an iterator or stream, or core.http's
+// request `Body` and its chunk reader (by their Core identity, so a user type
+// with the same name is an ordinary value).
+call_reflection_one_pass: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    if foundation.types_view(type_table, type_delta, ty) == {
+        .Apply(_, _) -> collections.sema_collection_is_iter(type_table, type_delta, ty)
+        .Named(_) | .Never -> {
+            name: foundation.type_written_head(foundation.types_syntax(type_table, type_delta, ty))
+            leaf: call_reflection_leaf_name(name)
+            foundation.core_identity_in_module(name, "core.http") && (leaf == "Body" || leaf == "HTTPBodyChunks")
+        }
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+// Whether a value of the Core type `name` shows without its row resolving:
+// its declaration implements Display (CoreTraits.rows `display_types`), the
+// runtime renders it (Intrinsics.rows `shown_types`), a prelude rename spells
+// one (`Date` is `LocalDate`), or it is a Core error family member. A user
+// identity (`module:…`) names no Core type, whatever its leaf.
+call_reflection_core_shown: fn(name: String) -> Bool {
+    if core_error_family_member(name) { return true }
+    if name.contains(":") { return false }
+    leaf: call_reflection_leaf_name(name)
+    core_modules.core_type_shown(core_modules.core_bare_source_declared(leaf) ?? leaf)
+}
+
+call_reflection_named_displayable: fn(type_delta: ^[foundation.InternerDelta], name: String, ty: foundation.TypeID, environment: ScopeEnvironment, program: ProgramTables) -> Bool {
+    // S80 the Prelude-owned default error shows its message.
+    if call_reflection_core_shown(name) || call_reflection_leaf_name(name) == "Err" {
+        return true
+    }
+    if call_reflection_err_record(program.registration_graph.interner, type_delta, ty) || call_reflection_runtime_shown(^type_delta, name, ty, environment, program) {
+        return true
+    }
+    // The compiler's `Type` shows its path (JetIR ir_type_display).
+    if type_value_named(program.registration_graph.interner, type_delta, ty) { return true }
+    if call_reflection_bound(^type_delta, ty, "Display", environment, program) {
+        return true
+    }
+    false
+}
+
+call_reflection_is_displayable: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, environment: ScopeEnvironment, program: ProgramTables) -> Bool {
+    if call_reflection_secret_bearing(program.registration_graph.interner, type_delta, ty) || call_reflection_one_pass(program.registration_graph.interner, type_delta, ty) { return false }
+    if foundation.types_view(program.registration_graph.interner, type_delta, ty) == {
+        .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 -> return true
+        .Option(inner) -> return call_reflection_is_displayable(^type_delta, inner, environment, program)
+        .Result(ok, err) -> return call_reflection_is_displayable(^type_delta, ok, environment, program) && call_reflection_is_displayable(^type_delta, err, environment, program)
+        .List(inner) -> return call_reflection_is_displayable(^type_delta, inner, environment, program)
+        .Map(key, _, value) -> return call_reflection_is_displayable(^type_delta, key, environment, program) && call_reflection_is_displayable(^type_delta, value, environment, program)
+        .Never -> return call_reflection_leaf_name("Never") == "Unit" || call_reflection_named_displayable(^type_delta, "Never", ty, environment, program)
+        .Named(name) -> return call_reflection_leaf_name(name) == "Unit" || call_reflection_named_displayable(^type_delta, name, ty, environment, program)
+        .Quantity(_, _) -> return true
+        .Apply(name, args) -> {
+            // A string view shows its text, as the String it borrows from.
+            if stmt_string_view_type(program.registration_graph.interner, type_delta, ty) { return true }
+            leaf: call_reflection_leaf_name(name)
+            if call_reflection_bound(^type_delta, ty, "Display", environment, program) {
+                return true
+            }
+            native_composite: leaf == "List" || collections.sema_collection_kind(program.registration_graph.interner, type_delta, ty) == .Val(.Set(_)) || leaf == "Rank" || leaf == "ExpiringValue" || leaf == "Loadable" || leaf == "View"
+            if !native_composite && !call_reflection_named_displayable(^type_delta, name, ty, environment, program) {
+                return false
+            }
+            loop argument in args {
+                if !call_reflection_is_displayable(^type_delta, argument, environment, program) {
+                    return false
+                }
+            }
+            return true
+        }
+        .Tuple(fields) -> {
+            loop field in fields {
+                if !call_reflection_is_displayable(^type_delta, field.ty, environment, program) {
+                    return false
+                }
+            }
+            return true
+        }
+        .TraitObject(bounds) -> {
+            if call_reflection_has_name(bounds, "Display") { return true }
+            graph: program.registration_graph
+            holders: call_reflection_trait_holders(graph, bounds) ?? return false
+            loop reference in holders.impls {
+                if !call_reflection_is_displayable(^type_delta, graph.modules[reference.module_index].impls[reference.row].target_type, environment, program) {
+                    return false
+                }
+            }
+            loop reference in holders.nominals {
+                if !call_reflection_is_displayable(^type_delta, graph.modules[reference.module_index].nominals[reference.row].ty, environment, program) {
+                    return false
+                }
+            }
+            return true
+        }
+        .Shared(_) | .Fn(_, _, _, _, _, _) | .Measure(_) -> return false
+        .FixedList(element, _) | .Tagged(_, element) | .Case(_, element) | .InlineRange(element, _, _) -> return call_reflection_is_displayable(^type_delta, element, environment, program)
+        .Union(members) -> {
+            loop member in members {
+                if !call_reflection_is_displayable(^type_delta, member, environment, program) {
+                    return false
+                }
+            }
+            return true
+        }
+    }
+}
+
+call_reflection_has_name: fn(names: [String], wanted: String) -> Bool {
+    loop name in names {
+        if name == wanted || call_reflection_leaf_name(name) == wanted { return true }
+    }
+    false
+}
+
+call_reflection_trait_holders: fn(graph: RegistrationGraph, bounds: [String]) -> CallTraitHolders? {
+    if bounds.len() != 1 { return None }
+    // Snapshot: a lone program registers no impl or nominal to hold the trait.
+    if graph.mode == .Snapshot { return None }
+    leaf: call_reflection_leaf_name(bounds[0])
+    ^holders: CallTraitHolders{impls: [RegistrationRowRef]{}, nominals: [RegistrationRowRef]{}}
+    if registration_impl_trait_name_slot(graph, leaf) == .Val(slot) {
+        loop reference in graph.impl_trait_name_buckets[slot] {
+            holders.impls.push(RegistrationRowRef{module_index: reference.module_index, row: reference.row})
+        }
+    }
+    loop module_index in 0..<graph.modules.len() {
+        loop row in 0..<graph.modules[module_index].nominals.len() {
+            // Matched in place: a pattern on the indexed path copies the whole item.
+            nominal: graph.modules[module_index].nominals[row]
+            if nominal.source == .SourceAST(item) {
+                if call_reflection_body_implements(graph.interner.names, item, leaf) {
+                    holders.nominals.push(RegistrationRowRef{module_index: module_index, row: row})
+                }
+            }
+        }
+    }
+    Val(holders)
+}
+
+// `T.reflect()` on an enum returns its case catalog, so the query reads every
+// declaration detail the cases reach: each payload type, the fields of every
+// struct and the cases of every enum it names, through type arguments and
+// containers, each declaration once. A detail the checking module can't read
+// refuses the whole query (E0605), as a generic enum named without one type
+// per parameter does (E0904): no catalog is filtered, and none is made up.
+// None for any other type, whose catalog is empty.
+call_reflection_cases_refusal: fn(type_delta: ^[foundation.InternerDelta], owner: types.Symbol, written: String, args: [foundation.TypeID], span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> foundation.Diagnostic? {
+    graph: program.registration_graph
+    row: type_graph_nominal_row(graph, owner.id) ?? return None
+    item: registration_nominal_source_item(graph.modules[row.module_index].nominals[row.row].source) ?? return None
+    if item == .Enum(definition) {
+        if definition.type_params.len() > 0 && args.len() != definition.type_params.len() {
+            return Val(error2("E0904", span, "`{written}` is generic, so `{written}.reflect()` has no payload types to list its cases with", "a case catalog describes each payload at one type, and a generic enum named without its type arguments is a family of types", "name one type per parameter, as `{written}<…>.reflect()`"))
+        }
+        ^visited: [RegistrationRowRef]{}
+        caller: type_module_row(graph, environment.module_identity)
+        loop arg in args {
+            refusal: call_reflection_cases_reach(^type_delta, graph, arg, caller, [foundation.TypeParam]{}, written, span, program, environment, check, ^visited)
+            if refusal != None { return refusal }
+        }
+        return call_reflection_cases_row(^type_delta, graph, row, written, span, program, environment, check, ^visited)
+    }
+    None
+}
+
+// Apply the runtime reflection gate after the normal Core argument checker has
+// inferred the value. This keeps argument evaluation and ownership in the
+// ordinary call path while centralizing secret/display diagnostics. A value
+// reflects exactly where bare `"{x}"` interpolation shows it.
+call_reflection_validate_value: fn(type_delta: ^[foundation.InternerDelta], value: TExpr, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
+    if expression_displayable(^type_delta, value.ty, environment, program) { return true }
+    if foundation.types_view(program.registration_graph.interner, type_delta, value.ty) == .Named(name) && call_reflection_leaf_name(name) == "Unit" { return true }
+    if {
+        call_reflection_secret_bearing(program.registration_graph.interner, type_delta, value.ty) -> {
+            check.diagnostics.push(error2("E0112", span, "secret-bearing `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, value.ty))}` cannot be reflected", "reflection would expose a cryptographic secret through generic inspection or display", "keep the value opaque; inspect only public keys, signatures, digests, or envelope metadata"))
+        }
+        else -> {
+            check.diagnostics.push(error2("E0112", span, "{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, value.ty))} can't be reflected yet", "`reflect.of` inspects the same values `\"{{x}}\"` interpolation can show", "implement `Display` for its type, or pass one of its fields instead"))
+        }
+    }
+    false
+}
+
+call_try_reflection_handle_method: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, 
+    receiver: foundation.ExprNode,
     receiver_value: TExpr,
     method: String,
-    args: [CallArg],
-    span: Span,
-    expected: TypeID,
-    program: SemaProgramTables,
-    environment: SemaScopeEnvironment,
-    check: ^SemaBodyCheck,
-) -> SemaMethodSpecialCheck {
-    metadata: sema_call_try_reflection_metadata_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+    args: [foundation.CallArg],
+    span: foundation.Span,
+    expected: foundation.TypeID,
+    program: ProgramTables,
+    environment: ScopeEnvironment,
+    check: ^BodyCheck,
+) -> MethodSpecialCheck {
+    metadata: call_try_reflection_metadata_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if metadata.handled { return metadata }
-    owner: if types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == {
+    owner: if foundation.types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == {
         .Never -> "Never"
         .Named(name) -> name
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
     }
-    operation: sema_call_reflection_handle_operation(owner, method)
-    if operation == None { return SemaMethodSpecialCheck{handled: false, value: None} }
-    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
-        return SemaMethodSpecialCheck{handled: true, value: None}
+    operation: call_reflection_handle_operation(owner, method)
+    if operation == None { return MethodSpecialCheck{handled: false, value: None} }
+    if !ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, foundation.AccessConvention.Read, span) {
+        return MethodSpecialCheck{handled: true, value: None}
     }
     if args.len() != 0 {
-        loop argument in args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
-        check.diagnostics.push(sema_error("E0104", span, "`{owner}.{method}` takes no arguments, got {args.len()}", "reflection handle accessors only inspect their existing value", "call `.{method}()` with no arguments"))
-        return SemaMethodSpecialCheck{handled: true, value: None}
+        loop argument in args { ^_: check_expression(^type_delta, tables, argument.expr, foundation.type_none(), program, environment, ^check) }
+        check.diagnostics.push(error2("E0104", span, "`{owner}.{method}` takes no arguments, got {args.len()}", "reflection handle accessors only inspect their existing value", "call `.{method}()` with no arguments"))
+        return MethodSpecialCheck{handled: true, value: None}
     }
-    result_type: sema_call_reflection_method_return(program.registration_graph.interner, ^type_delta, owner, method, [TypeID]{})
-    if type_is_none(result_type) { return SemaMethodSpecialCheck{handled: true, value: None} }
-    value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HandleMethod{receiver: receiver_value.copy(), operation: operation, args: [TExpr]{}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
+    result_type: call_reflection_method_return(program.registration_graph.interner, ^type_delta, owner, method, [foundation.TypeID]{})
+    if foundation.type_is_none(result_type) { return MethodSpecialCheck{handled: true, value: None} }
+    value: tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HandleMethod{receiver: receiver_value.copy(), operation: operation, args: [TExpr]{}}, span)
+    MethodSpecialCheck{handled: true, value: expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
+}
 }

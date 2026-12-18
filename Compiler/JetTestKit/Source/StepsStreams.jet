@@ -1,5 +1,14 @@
 use json: core.encoding.json
 
+// `text` is one of E, L or W and four digits.
+kit_steps_bare_code: fn(text: String) -> Bool {
+    bytes: text.bytes()
+    if bytes.len() != 5 { return false }
+    if bytes[0] != (U8{69}) && bytes[0] != (U8{76}) && bytes[0] != (U8{87}) { return false }
+    bytes.slice(1, 5).all(fn(byte) { byte >= (U8{48}) && byte <= (U8{57}) })
+}
+
+common: module {
 kit_steps_relation_label: fn(reference: String) -> String {
     if reference.ends_with(".stdout") || reference.ends_with(".stderr") {
         return kit_steps_byte_slice(reference, 0, reference.count_bytes() - 7)
@@ -13,7 +22,7 @@ kit_steps_relation_stream: fn(reference: String, fallback: String) -> String {
     fallback.copy()
 }
 
-kit_steps_known_relation: fn(plan: KitPlan, reference: String, before: Int) -> Bool {
+kit_steps_known_relation: fn(plan: Plan, reference: String, before: Int) -> Bool {
     kit_steps_known_label(plan, kit_steps_relation_label(reference), before)
 }
 
@@ -38,7 +47,7 @@ kit_steps_assertion_subject_valid: fn(selector: String) -> Bool {
     kit_steps_subject_valid(kit_steps_json_preview(selector))
 }
 
-kit_steps_stream_assertion: fn(key: String, original: String) -> KitAssertion? {
+kit_steps_stream_assertion: fn(key: String, original: String) -> Assertion? {
     value: kit_steps_body(original)
     tokens: kit_steps_tokens(value) ?? return None
     subject: kit_steps_subject(key)
@@ -75,7 +84,7 @@ kit_steps_stream_assertion: fn(key: String, original: String) -> KitAssertion? {
         if arity != 2 { return None }
         data = tokens[offset + 1].text.copy()
         if !data.starts_with("{{cap:") || !data.ends_with("}}") { return None }
-        return Val(KitAssertion{stream: stream.copy(), path: path, mode: mode, value: data.copy()})
+        return Val(Assertion{stream: stream.copy(), path: path, mode: mode, value: data.copy()})
     }
     if stream == "file" && mode == "names" {
         if arity < 3 || (tokens[offset + 1].text != "=" && tokens[offset + 1].text != "==") {
@@ -86,7 +95,7 @@ kit_steps_stream_assertion: fn(key: String, original: String) -> KitAssertion? {
         if extra == "==" {
             if arity != 3 || !kit_steps_relative_path(data) { return None }
         } else if kit_steps_string_array(data) == None { return None }
-        return Val(KitAssertion{stream: stream, path: path, mode: mode, value: data, extra: extra.copy()})
+        return Val(Assertion{stream: stream, path: path, mode: mode, value: data, extra: extra.copy()})
     }
     if stream == "file" && (mode == "size" || mode == "mode" || mode == "permissions" || mode == "sha256") {
         if arity != 3 || !kit_expect_named(["=", ">=", "<=", ">", "<"], tokens[offset + 1].text) {
@@ -104,7 +113,7 @@ kit_steps_stream_assertion: fn(key: String, original: String) -> KitAssertion? {
         } else if !token_value && (Int.parse(data) !! -1) < 0 && kit_steps_arithmetic(kit_steps_json_preview(data)) == None {
             return None
         }
-        return Val(KitAssertion{stream: stream, path: path, mode: mode, value: data, extra: extra, optional_file: subject == "file?"})
+        return Val(Assertion{stream: stream, path: path, mode: mode, value: data, extra: extra, optional_file: subject == "file?"})
     }
     if kit_expect_named(["empty", "nonempty", "exists", "absent", "is-file", "is-dir", "!is-file", "!is-dir", "is-symlink", "not-symlink"], mode) {
         if arity != 1 || (stream != "file" && mode != "empty" && mode != "nonempty") { return None }
@@ -179,7 +188,7 @@ kit_steps_stream_assertion: fn(key: String, original: String) -> KitAssertion? {
         }
     }
     // #4814: jet fmt adds a trailing comma inside Val(...) here; keep this layout
-    Val(KitAssertion{
+    Val(Assertion{
         stream: stream,
         path: path,
         mode: mode,
@@ -196,7 +205,7 @@ kit_steps_stream_assertion: fn(key: String, original: String) -> KitAssertion? {
 // A stdout or stderr match on a diagnostic code alone, such as `E1220` or
 // `L0104`. A report prints its diagnostic's Jet.Name and never the code, so
 // the match fails, or, negated, passes whatever the report says.
-kit_steps_stream_names_bare_code: fn(assertion: KitAssertion) -> Bool {
+kit_steps_stream_names_bare_code: fn(assertion: Assertion) -> Bool {
     if !assertion.stream.contains("stdout") && !assertion.stream.contains("stderr") { return false }
     if assertion.mode == "~" || assertion.mode == "!~" {
         return kit_steps_bare_code(assertion.value)
@@ -205,14 +214,6 @@ kit_steps_stream_names_bare_code: fn(assertion: KitAssertion) -> Bool {
         return assertion.alternatives.any(fn(text) { kit_steps_bare_code(text) })
     }
     false
-}
-
-// `text` is one of E, L or W and four digits.
-kit_steps_bare_code: fn(text: String) -> Bool {
-    bytes: text.bytes()
-    if bytes.len() != 5 { return false }
-    if bytes[0] != (U8{69}) && bytes[0] != (U8{76}) && bytes[0] != (U8{87}) { return false }
-    bytes.slice(1, 5).all(fn(byte) { byte >= (U8{48}) && byte <= (U8{57}) })
 }
 
 kit_steps_ascii_lower: fn(text: String) -> String {
@@ -375,4 +376,5 @@ kit_steps_string_array: fn(text: String) -> [String]? {
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> return None
     }
+}
 }

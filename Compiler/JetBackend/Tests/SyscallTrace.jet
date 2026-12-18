@@ -3,16 +3,16 @@
 // thread go on to its next system call's entry or exit and waits for the
 // next stop or end. A system call stop carries the thread's registers, the
 // end its wait status and its reap's CPU and memory.
-use jet_backend.[X64_TRACE_ORIG_RAX, X64_TRACE_REGISTERS, X64_TRACE_SYSCALL_STOP, x64_trace_close, x64_trace_command, x64_trace_syscall_step]
+use loader: jet_backend.loader
 
 // x86-64's exit_group.
-SYSCALL_TRACE_EXIT_GROUP: 231
+EXIT_GROUP: 231
 
 #Test("a traced command stops at each system call's entry and exit, and its end gives its exit status") {
-    ^trace: x64_trace_command("/bin/sh", [String]{"sh", "-c", "exit 3"}, None)
+    ^trace: loader.x64_trace_command("/bin/sh", [String]{"sh", "-c", "exit 3"}, None)
     if trace.refused != 0 {
         // The kernel's ptrace policy refused the trace: the command never ran.
-        x64_trace_close(^trace)
+        loader.x64_trace_close(^trace)
         return
     }
     assert_eq(trace.failure, "")
@@ -21,7 +21,7 @@ SYSCALL_TRACE_EXIT_GROUP: 231
     ^status: -1
     ^resume: trace.pid
     loop {
-        step: x64_trace_syscall_step(trace, resume, 0)
+        step: loader.x64_trace_syscall_step(trace, resume, 0)
         if step.thread <= 0 { break }
         resume = step.thread
         if step.status & 0xff != 0x7f {
@@ -32,23 +32,23 @@ SYSCALL_TRACE_EXIT_GROUP: 231
             resume = 0
             skip
         }
-        if (step.status >> 8) & 0xff == X64_TRACE_SYSCALL_STOP {
-            assert_eq(step.registers.len(), X64_TRACE_REGISTERS)
+        if (step.status >> 8) & 0xff == loader.X64_TRACE_SYSCALL_STOP {
+            assert_eq(step.registers.len(), loader.X64_TRACE_REGISTERS)
             stops += 1
-            if step.registers[X64_TRACE_ORIG_RAX] == SYSCALL_TRACE_EXIT_GROUP { exited = true }
+            if step.registers[loader.X64_TRACE_ORIG_RAX] == EXIT_GROUP { exited = true }
         }
     }
-    x64_trace_close(^trace)
+    loader.x64_trace_close(^trace)
     assert(stops > 2, "the shell made system calls")
     assert(exited, "the shell's last call was exit_group")
     assert_eq((status >> 8) & 0xff, 3)
 }
 
 #Test("a traced command whose program can't be started gives the execve's error") {
-    ^trace: x64_trace_command("/nonexistent/syscall-trace-program", [String]{"syscall-trace-program"}, None)
+    ^trace: loader.x64_trace_command("/nonexistent/syscall-trace-program", [String]{"syscall-trace-program"}, None)
     assert(trace.pid <= 0, "no program started")
     if trace.refused == 0 {
         assert_eq(trace.failure, "execve of /nonexistent/syscall-trace-program failed")
     } else { assert(trace.failure != "", "the trace says why") }
-    x64_trace_close(^trace)
+    loader.x64_trace_close(^trace)
 }

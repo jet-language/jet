@@ -7,100 +7,55 @@
 // internal error (exit 101), never a result.
 use {
     prove_crypto: core.crypto
-    jet_driver.[JetDriverCompileMode, JetDriverLoweringInputs, JetDriverSourceDocument, jet_driver_lowering_inputs, jet_driver_run_receipt_frame]
-    jet_foundation.[Diagnostic, Span, TPredicateRule, TTypeDef, diagnostic_column_at, diagnostic_from_registry, diagnostic_line_at, foundation_json_quote]
+    shared4: jet_driver.shared4
+    foundation: jet_foundation.common
 }
-
-// One solver row: the obligation, the member path and the line and column
-// its span starts and ends at, its evidence and obligation ids, its formula
-// hash ("" with no formula), and the outcome.
-JetCLISolverRow: struct {
-    obligation: JetCLISolverObligation,
-    path: String,
-    line: Int,
-    column: Int,
-    end_line: Int,
-    end_column: Int,
-    id: String,
-    obligation_id: String,
-    formula_sha: String,
-    outcome: JetCLISolverOutcome,
-}
-
-// `jet prove TARGET --lens solver`: one check compile per proof group, kept
-// before lowering, gives the checked functions; every owned member's
-// obligations are ordered, then searched. A group whose check failed has no
-// checked functions; its front-end errors already fail the run.
-jet_cli_prove_solver: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMember], groups: [JetCLIProveGroup], cwd: String, color: Bool) -> [JetCLISolverRow] JetCLIProveStop! {
-    ^rows: [JetCLISolverRow]{}
-    ^claimed: [loop _ in members { false }]
-    loop group in groups {
-        ^owned: [JetCLIProveMember]{}
-        loop (index, member) in members {
-            if claimed[index] { skip }
-            if index != group.entry && !group.files.contains(member.absolute) { skip }
-            claimed[index] = true
-            owned.push(member.copy())
-        }
-        entry: members[group.entry].path
-        front: jet_cli_solver_inputs(jet_cli_prepare_overlays(entry, entry, [JetDriverSourceDocument]{}, color, None, JetDriverCompileMode.Check)) !! return Err(JetCLIProveStop{output: jet_cli_ice("the solver's check compile of `{entry}` failed inside Jet")})
-        if front == {
-            .Refused(output) -> return Err(JetCLIProveStop{output: output.copy()})
-            .Checked(found) -> {
-                if found == .Val(inputs) {
-                    loop row in jet_cli_solver_rows(identity, owned, inputs, cwd) { rows.push(row) }
-                }
-            }
-        }
-    }
-    // A closure comparator: a compiler older than JetIR's named-comparator fix frees a named one's result twice.
-    rows.sort_by(fn(left: JetCLISolverRow, right: JetCLISolverRow) { jet_cli_solver_row_order(left, right) })
-    loop index in 0..<rows.len() {
-        if index >= JET_CLI_SOLVER_MAX_OBLIGATIONS {
-            rows[index].outcome = JetCLISolverOutcome.Unknown(JetCLISolverUnknownAt{reason: "structural_limit", steps: 0})
-            skip
-        }
-        if rows[index].obligation.formula == .Val(formula) {
-            rows[index].outcome = jet_cli_solver_checked_outcome(formula)
-        }
-    }
-    Ok(rows)
+use {
+    diagnostics: jet_foundation.diagnostics
+    json: jet_foundation.json
+    pipeline: jet_driver.pipeline
+    prove_obligations
+    prove_solver_mod: prove_solver
+    render: jet_foundation.render
+    run_receipt: jet_driver.run_receipt
+    source_documents: jet_driver.source_documents
+    verbs: jet_driver.verbs
 }
 
 // The checked functions of a prepared check compile, stopped before
 // lowering (None when the check failed), or the refusal that stopped it.
-JetCLISolverFront: enum {
-    Checked(inputs: JetDriverLoweringInputs?),
-    Refused(output: JetDriverVerbOutput),
+SolverFront: enum {
+    Checked(inputs: shared4.LoweringInputs?),
+    Refused(output: verbs.VerbOutput),
 }
 
-jet_cli_solver_inputs: fn(prepared: ^^JetCLIPrepared) -> JetCLISolverFront Err! {
+solver_inputs: fn(prepared: ^^shared5.Prepared) -> SolverFront Err! {
     if prepared.move() == {
-        .Refused(output) -> JetCLISolverFront.Refused{output: output}
+        .Refused(output) -> SolverFront.Refused{output: output}
         .Prepared(request, _) -> {
-            front: jet_driver_lowering_inputs(request, None)!
-            JetCLISolverFront.Checked{inputs: front.inputs.move()}
+            front: pipeline.lowering_inputs(request, None)!
+            SolverFront.Checked{inputs: front.inputs.move()}
         }
     }
 }
 
-jet_cli_solver_obligation_id: fn(identity: JetCLIProveIdentity, kind: String, path: String, source: String, span: Span, formula_sha: String) -> String {
+solver_obligation_id: fn(identity: shared5.ProveIdentity, kind: String, path: String, source: String, span: foundation.Span, formula_sha: String) -> String {
     ^out: [U8]{}
     fields: [String]{
         identity.input_sha256.copy(),
         kind,
         path,
-        "{diagnostic_line_at(source, span.start)}",
-        "{diagnostic_column_at(source, span.start)}",
-        "{diagnostic_line_at(source, span.end)}",
-        "{diagnostic_column_at(source, span.end)}",
+        "{render.diagnostic_line_at(source, span.start)}",
+        "{render.diagnostic_column_at(source, span.start)}",
+        "{render.diagnostic_line_at(source, span.end)}",
+        "{render.diagnostic_column_at(source, span.end)}",
         formula_sha,
     }
-    loop field in fields { jet_driver_run_receipt_frame(^out, field.bytes()) }
+    loop field in fields { run_receipt.frame2(^out, field.bytes()) }
     prove_crypto.sha256(out).hex()
 }
 
-jet_cli_solver_row_order: fn(left: JetCLISolverRow, right: JetCLISolverRow) -> Ordering {
+solver_row_order: fn(left: shared5.SolverRow, right: shared5.SolverRow) -> Ordering {
     if left.path != right.path { return left.path <=> right.path }
     if left.obligation.span.start != right.obligation.span.start {
         return left.obligation.span.start <=> right.obligation.span.start
@@ -117,9 +72,9 @@ jet_cli_solver_row_order: fn(left: JetCLISolverRow, right: JetCLISolverRow) -> O
 // The unsearched rows of every member's obligations, each `unknown` with its
 // extraction reason until jet_cli_prove_solver searches it. A checked
 // function's file is the path the compile was given, relative to `cwd`.
-jet_cli_solver_rows: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMember], inputs: JetDriverLoweringInputs, cwd: String) -> [JetCLISolverRow] {
+solver_rows: fn(identity: shared5.ProveIdentity, members: [shared5.ProveMember], inputs: shared4.LoweringInputs, cwd: String) -> [shared5.SolverRow] {
     ^names: [String:String]{}
-    ^predicates: [String:[TPredicateRule]]{}
+    ^predicates: [String:[foundation.TPredicateRule]]{}
     ^param_names: [String:[String]]{}
     loop function in inputs.functions {
         names[function.key] = function.name.copy()
@@ -128,31 +83,31 @@ jet_cli_solver_rows: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMemb
         }
         param_names[function.key] = [loop param in function.params { param.name.copy() }]
     }
-    callees: JetCLISolverCallees{decls: inputs.decls.copy(), symbols: inputs.symbols.copy(), interner: inputs.interner.copy(), names: names, types: jet_cli_solver_rule_types(inputs), predicates: predicates, param_names: param_names}
+    callees: prove_obligations.SolverCallees{decls: inputs.decls.copy(), symbols: inputs.symbols.copy(), interner: inputs.interner.copy(), names: names, types: solver_rule_types(inputs), predicates: predicates, param_names: param_names}
     ^files: [String]{}
     loop function in inputs.functions {
         if !files.contains(function.source_file) { files.push(function.source_file.copy()) }
     }
-    ^rows: [JetCLISolverRow]{}
+    ^rows: [shared5.SolverRow]{}
     loop member in members {
-        home: jet_cli_solver_absolute(member.absolute, cwd)
+        home: solver_absolute(member.absolute, cwd)
         loop file in files {
-            if jet_cli_solver_absolute(file, cwd) != home { skip }
-            loop obligation in jet_cli_solver_obligations(inputs.functions, callees, file, member.source) {
-                formula_sha: if obligation.formula == .Val(formula) { jet_cli_solver_formula_sha256(formula) } else { "" }
-                obligation_id: jet_cli_solver_obligation_id(identity, obligation.kind, member.path, member.source, obligation.span, formula_sha)
+            if solver_absolute(file, cwd) != home { skip }
+            loop obligation in prove_obligations.solver_obligations(inputs.functions, callees, file, member.source) {
+                formula_sha: if obligation.formula == .Val(formula) { prove_solver_mod.solver_formula_sha256(formula) } else { "" }
+                obligation_id: solver_obligation_id(identity, obligation.kind, member.path, member.source, obligation.span, formula_sha)
                 rows.push(
-                    JetCLISolverRow{
+                    shared5.SolverRow{
                         obligation: obligation.copy(),
                         path: member.path.copy(),
-                        line: diagnostic_line_at(member.source, obligation.span.start),
-                        column: diagnostic_column_at(member.source, obligation.span.start),
-                        end_line: diagnostic_line_at(member.source, obligation.span.end),
-                        end_column: diagnostic_column_at(member.source, obligation.span.end),
-                        id: jet_cli_prove_evidence_id(identity, "solver", member.path, jet_cli_prove_span_text(member.source, obligation.span), obligation_id),
+                        line: render.diagnostic_line_at(member.source, obligation.span.start),
+                        column: render.diagnostic_column_at(member.source, obligation.span.start),
+                        end_line: render.diagnostic_line_at(member.source, obligation.span.end),
+                        end_column: render.diagnostic_column_at(member.source, obligation.span.end),
+                        id: shared5.prove_evidence_id(identity, "solver", member.path, shared5.prove_span_text(member.source, obligation.span), obligation_id),
                         obligation_id: obligation_id,
                         formula_sha: formula_sha,
-                        outcome: JetCLISolverOutcome.Unknown(JetCLISolverUnknownAt{reason: obligation.reason.copy(), steps: 0}),
+                        outcome: prove_solver_mod.SolverOutcome.Unknown(prove_solver_mod.SolverUnknownAt{reason: obligation.reason.copy(), steps: 0}),
                     },
                 )
             }
@@ -163,12 +118,12 @@ jet_cli_solver_rows: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMemb
 
 // Each checked struct or distinct type with published rules, by its key, and
 // by its name where no other checked type has that name.
-jet_cli_solver_rule_types: fn(inputs: JetDriverLoweringInputs) -> [String:TTypeDef] {
+solver_rule_types: fn(inputs: shared4.LoweringInputs) -> [String:foundation.TTypeDef] {
     ^named: [String:Int]{}
     loop checked in inputs.modules {
         loop definition in checked.declarations.type_defs { named[definition.name] = (named.get(definition.name) ?? 0) + 1 }
     }
-    ^types: [String:TTypeDef]{}
+    ^types: [String:foundation.TTypeDef]{}
     loop checked in inputs.modules {
         loop definition in checked.declarations.type_defs {
             if definition.kind == .Struct(_, _) || definition.kind == .Distinct(_, _) {
@@ -181,7 +136,7 @@ jet_cli_solver_rule_types: fn(inputs: JetDriverLoweringInputs) -> [String:TTypeD
 }
 
 // `file` as an absolute path with empty and `.` parts dropped.
-jet_cli_solver_absolute: fn(file: String, cwd: String) -> String {
+solver_absolute: fn(file: String, cwd: String) -> String {
     joined: if file.starts_with("/") { file.copy() } else { "{cwd}/{file}" }
     ^parts: [String]{}
     loop part in joined.split("/").to_list() {
@@ -191,17 +146,17 @@ jet_cli_solver_absolute: fn(file: String, cwd: String) -> String {
 }
 
 // The search's outcome after its independent check.
-jet_cli_solver_checked_outcome: fn(formula: JetCLISolverFormula) -> JetCLISolverOutcome {
-    outcome: jet_cli_solver_prove(formula)
+solver_checked_outcome: fn(formula: prove_solver_mod.SolverFormula) -> prove_solver_mod.SolverOutcome {
+    outcome: prove_solver_mod.solver_prove(formula)
     if outcome == {
         .Proved(proved) -> {
-            if !jet_cli_solver_certificate_valid(formula, proved.certificate) {
-                panic("the solver's certificate failed its independent check for formula {jet_cli_solver_formula_sha256(formula)}")
+            if !prove_solver_mod.solver_certificate_valid(formula, proved.certificate) {
+                panic("the solver's certificate failed its independent check for formula {prove_solver_mod.solver_formula_sha256(formula)}")
             }
         }
         .Disproved(disproved) -> {
-            if !jet_cli_solver_counterexample_holds(formula, disproved.values) {
-                panic("the solver's counterexample failed its independent check for formula {jet_cli_solver_formula_sha256(formula)}")
+            if !prove_solver_mod.solver_counterexample_holds(formula, disproved.values) {
+                panic("the solver's counterexample failed its independent check for formula {prove_solver_mod.solver_formula_sha256(formula)}")
             }
         }
         .Unknown(_) -> {}
@@ -209,92 +164,20 @@ jet_cli_solver_checked_outcome: fn(formula: JetCLISolverFormula) -> JetCLISolver
     outcome
 }
 
-jet_cli_solver_quote_or_null: fn(value: String) -> String {
-    if value == "" { "null" } else { foundation_json_quote(value) }
+solver_quote_or_null: fn(value: String) -> String {
+    if value == "" { "null" } else { json.quote2(value) }
 }
-
-// The row's evidence body, open for the derivation.
-jet_cli_solver_row_body: fn(row: JetCLISolverRow, indexes: String) -> String {
-    head: "\"backend\":\"{JET_CLI_SOLVER_BACKEND}\",\"backendVersion\":\"{JET_CLI_SOLVER_BACKEND_VERSION}\""
-    tail: "\"formulaSha256\":{jet_cli_solver_quote_or_null(row.formula_sha)},\"obligationId\":{foundation_json_quote(row.obligation_id)},\"obligationKind\":{foundation_json_quote(row.obligation.kind)}"
-    payload: if row.outcome == {
-        .Proved(proved) -> "{{{head},\"certificate\":{proved.certificate},\"certificateSha256\":{foundation_json_quote(prove_crypto.sha256("{proved.certificate}\n".bytes()).hex())},\"counterexample\":null,{tail},\"reason\":null,\"status\":\"proved\",\"stepLimit\":{JET_CLI_SOLVER_MAX_STEPS},\"steps\":{proved.steps}}}"
-        .Disproved(disproved) -> {
-            values: [loop value in disproved.values { "{{\"name\":{foundation_json_quote(value.name)},\"value\":\"{value.value}\"}}" }]
-            "{{{head},\"certificate\":null,\"certificateSha256\":null,\"counterexample\":[{values.join(",")}],{tail},\"reason\":null,\"status\":\"disproved\",\"stepLimit\":{JET_CLI_SOLVER_MAX_STEPS},\"steps\":{disproved.steps}}}"
-        }
-        .Unknown(unknown) -> "{{{head},\"certificate\":null,\"certificateSha256\":null,\"counterexample\":null,{tail},\"reason\":{foundation_json_quote(unknown.reason)},\"status\":\"unknown\",\"stepLimit\":{JET_CLI_SOLVER_MAX_STEPS},\"steps\":{unknown.steps}}}"
-    }
-    "{{\"attachment\":null,\"budget\":null,\"contract\":null,\"count\":1,\"diagnosticIndexes\":{indexes},\"facet\":\"solver\",\"id\":{foundation_json_quote(row.id)},\"kind\":\"solver\",\"outcome\":\"{jet_cli_solver_status(row)}\",\"producer\":\"{JET_CLI_SOLVER_BACKEND}\",\"property\":null,\"reason\":null,\"solver\":{payload},\"source\":{{\"column\":{row.column},\"line\":{row.line},\"path\":{foundation_json_quote(row.path)}}},\"state\":\"checked\""
-}
-
-jet_cli_solver_status: fn(row: JetCLISolverRow) -> String {
-    if row.outcome == {
-        .Proved(_) -> "proved"
-        .Disproved(_) -> "disproved"
-        .Unknown(_) -> "unknown"
-    }
-}
-
-jet_cli_solver_count: fn(rows: [JetCLISolverRow], status: String) -> Int {
-    ^count: 0
-    loop row in rows {
-        if jet_cli_solver_status(row) == status { count += 1 }
-    }
-    count
-}
-
-// The `solver` summary. Every native-presburger obligation runs, so none is
-// unavailable.
-jet_cli_solver_summary_json: fn(rows: [JetCLISolverRow]) -> String {
-    "{{\"disproved\":{jet_cli_solver_count(rows, "disproved")},\"proved\":{jet_cli_solver_count(rows, "proved")},\"selected\":{rows.len()},\"unavailable\":0,\"unknown\":{jet_cli_solver_count(rows, "unknown")}}}"
-}
-
-// A disproved row's E2950, or None.
-jet_cli_solver_diagnostic: fn(row: JetCLISolverRow) -> Diagnostic? {
-    if row.outcome == .Disproved(disproved) { Val(jet_cli_solver_counterexample(row, disproved.values)) } else { None }
-}
-
-// The report's E2950 entry, at the obligation's span.
-jet_cli_solver_diagnostic_json: fn(row: JetCLISolverRow, diagnostic: Diagnostic) -> String {
-    span: "{{\"endColumn\":{row.end_column},\"endLine\":{row.end_line},\"path\":{foundation_json_quote(row.path)},\"sourceLine\":null,\"startColumn\":{row.column},\"startLine\":{row.line}}}"
-    "{{\"caret\":null,\"code\":{foundation_json_quote(diagnostic.code)},\"context\":[],\"frames\":[],\"message\":{foundation_json_quote(diagnostic.what)},\"notes\":[{foundation_json_quote("Why: {diagnostic.why}")},{foundation_json_quote("Fix: {diagnostic.fix}")}],\"origin\":{{\"producer\":\"{JET_CLI_SOLVER_BACKEND}\",\"stage\":\"solver\"}},\"safeLocals\":[],\"severity\":\"error\",\"span\":{span},\"type\":\"solver\"}}"
-}
-
-// The human SOLVER section: the counts, then each row with its backend work
-// or the reason it is unknown, in plain words when there are some.
-jet_cli_solver_human: fn(rows: [JetCLISolverRow]) -> String {
-    ^text: "SOLVER   proved {jet_cli_solver_count(rows, "proved")}; disproved {jet_cli_solver_count(rows, "disproved")}; unknown {jet_cli_solver_count(rows, "unknown")}; unavailable 0\n"
-    loop row in rows {
-        text = "{text}  {jet_cli_solver_status(row)}  {row.obligation.kind} at {row.path}:{row.line}:{row.column}\n"
-        if row.outcome == {
-            .Proved(proved) -> {
-                text = "{text}  Backend {JET_CLI_SOLVER_BACKEND}-v{JET_CLI_SOLVER_BACKEND_VERSION}; steps {proved.steps}/{JET_CLI_SOLVER_MAX_STEPS}\n"
-            }
-            .Disproved(disproved) -> {
-                text = "{text}  Backend {JET_CLI_SOLVER_BACKEND}-v{JET_CLI_SOLVER_BACKEND_VERSION}; steps {disproved.steps}/{JET_CLI_SOLVER_MAX_STEPS}\n"
-            }
-            .Unknown(unknown) -> {
-                detail: if unknown.reason == row.obligation.reason && row.obligation.detail != "" { " ({row.obligation.detail})" } else { "" }
-                text = "{text}  Reason: {unknown.reason}{detail}\n"
-            }
-        }
-    }
-    text
-}
-
-// --- E2950 -------------------------------------------------------------------
 
 // "`a = 1`", "`a = 1` and `b = 2`", "`a = 1`, `b = 2` and `c = 3`": code is
 // quoted, as diagnostic prose quotes it, so sentence case never touches a name.
-jet_cli_solver_values_text: fn(values: [JetCLISolverValue]) -> String {
+solver_values_text: fn(values: [prove_solver_mod.SolverValue]) -> String {
     parts: [loop value in values { "`{value.name} = {value.value}`" }]
     if parts.len() <= 1 { return parts.join("") }
     "{parts.slice(0, parts.len() - 1).join(", ")} and {parts[parts.len() - 1]}"
 }
 
 // What the claim asks of `result` in words, when it is `result <op> rhs`.
-jet_cli_solver_return_rule: fn(claim: String) -> String? {
+solver_return_rule: fn(claim: String) -> String? {
     rules: [[String]]{
         [String]{"result >= ", "is at least "},
         [String]{"result <= ", "is at most "},
@@ -311,7 +194,7 @@ jet_cli_solver_return_rule: fn(claim: String) -> String? {
 
 // The E2950 diagnostic of a disproved row: what was disproved, the values
 // that do it, and the fix for that kind of claim.
-jet_cli_solver_counterexample: fn(row: JetCLISolverRow, values: [JetCLISolverValue]) -> Diagnostic {
+solver_counterexample: fn(row: shared5.SolverRow, values: [prove_solver_mod.SolverValue]) -> foundation.Diagnostic {
     obligation: row.obligation
     callee: if obligation.callee == "" { "its callee" } else { "`{obligation.callee}`" }
     subject: if obligation.kind == {
@@ -325,11 +208,141 @@ jet_cli_solver_counterexample: fn(row: JetCLISolverRow, values: [JetCLISolverVal
     holds: if obligation.pre { "{satisfy} the precondition" } else { "{satisfy} every assumption" }
     fix: if obligation.kind == {
         "function_postcondition" -> {
-            rule: jet_cli_solver_return_rule(obligation.claim)
+            rule: solver_return_rule(obligation.claim)
             if rule == .Val(text) { "change `{obligation.function}` so every return {text}, or correct the `#Ensures` claim" } else { "change `{obligation.function}` so every return makes `{obligation.claim}` true, or correct the `#Ensures` claim" }
         }
         "call_precondition" -> "check that `{obligation.claim}` holds before calling {callee}, or correct the `#Requires` claim"
         else -> "keep the index inside the list, or give the index a type whose range fits"
     }
-    diagnostic_from_registry("E2950", None, "solver found a counterexample to {subject}", "{jet_cli_solver_values_text(values)} {holds} but {make} `{obligation.claim}` false", fix)
+    diagnostics.diagnostic_from_registry("E2950", None, "solver found a counterexample to {subject}", "{solver_values_text(values)} {holds} but {make} `{obligation.claim}` false", fix)
+}
+
+shared5: module {
+// One solver row: the obligation, the member path and the line and column
+// its span starts and ends at, its evidence and obligation ids, its formula
+// hash ("" with no formula), and the outcome.
+SolverRow: struct {
+    obligation: prove_obligations.SolverObligation,
+    path: String,
+    line: Int,
+    column: Int,
+    end_line: Int,
+    end_column: Int,
+    id: String,
+    obligation_id: String,
+    formula_sha: String,
+    outcome: prove_solver_mod.SolverOutcome,
+}
+
+// `jet prove TARGET --lens solver`: one check compile per proof group, kept
+// before lowering, gives the checked functions; every owned member's
+// obligations are ordered, then searched. A group whose check failed has no
+// checked functions; its front-end errors already fail the run.
+prove_solver: fn(identity: ProveIdentity, members: [ProveMember], groups: [ProveGroup], cwd: String, color: Bool) -> [SolverRow] ProveStop! {
+    ^rows: [SolverRow]{}
+    ^claimed: [loop _ in members { false }]
+    loop group in groups {
+        ^owned: [ProveMember]{}
+        loop (index, member) in members {
+            if claimed[index] { skip }
+            if index != group.entry && !group.files.contains(member.absolute) { skip }
+            claimed[index] = true
+            owned.push(member.copy())
+        }
+        entry: members[group.entry].path
+        front: solver_inputs(prepare_overlays(entry, entry, [source_documents.SourceDocument]{}, color, None, shared4.CompileMode.Check)) !! return Err(ProveStop{output: ice2("the solver's check compile of `{entry}` failed inside Jet")})
+        if front == {
+            .Refused(output) -> return Err(ProveStop{output: output.copy()})
+            .Checked(found) -> {
+                if found == .Val(inputs) {
+                    loop row in solver_rows(identity, owned, inputs, cwd) { rows.push(row) }
+                }
+            }
+        }
+    }
+    // A closure comparator: a compiler older than JetIR's named-comparator fix frees a named one's result twice.
+    rows.sort_by(fn(left: SolverRow, right: SolverRow) { solver_row_order(left, right) })
+    loop index in 0..<rows.len() {
+        if index >= prove_solver_mod.SOLVER_MAX_OBLIGATIONS {
+            rows[index].outcome = prove_solver_mod.SolverOutcome.Unknown(prove_solver_mod.SolverUnknownAt{reason: "structural_limit", steps: 0})
+            skip
+        }
+        if rows[index].obligation.formula == .Val(formula) {
+            rows[index].outcome = solver_checked_outcome(formula)
+        }
+    }
+    Ok(rows)
+}
+
+// The row's evidence body, open for the derivation.
+solver_row_body: fn(row: SolverRow, indexes: String) -> String {
+    head: "\"backend\":\"{prove_solver_mod.SOLVER_BACKEND}\",\"backendVersion\":\"{prove_solver_mod.SOLVER_BACKEND_VERSION}\""
+    tail: "\"formulaSha256\":{solver_quote_or_null(row.formula_sha)},\"obligationId\":{json.quote2(row.obligation_id)},\"obligationKind\":{json.quote2(row.obligation.kind)}"
+    payload: if row.outcome == {
+        .Proved(proved) -> "{{{head},\"certificate\":{proved.certificate},\"certificateSha256\":{json.quote2(prove_crypto.sha256("{proved.certificate}\n".bytes()).hex())},\"counterexample\":null,{tail},\"reason\":null,\"status\":\"proved\",\"stepLimit\":{prove_solver_mod.SOLVER_MAX_STEPS},\"steps\":{proved.steps}}}"
+        .Disproved(disproved) -> {
+            values: [loop value in disproved.values { "{{\"name\":{json.quote2(value.name)},\"value\":\"{value.value}\"}}" }]
+            "{{{head},\"certificate\":null,\"certificateSha256\":null,\"counterexample\":[{values.join(",")}],{tail},\"reason\":null,\"status\":\"disproved\",\"stepLimit\":{prove_solver_mod.SOLVER_MAX_STEPS},\"steps\":{disproved.steps}}}"
+        }
+        .Unknown(unknown) -> "{{{head},\"certificate\":null,\"certificateSha256\":null,\"counterexample\":null,{tail},\"reason\":{json.quote2(unknown.reason)},\"status\":\"unknown\",\"stepLimit\":{prove_solver_mod.SOLVER_MAX_STEPS},\"steps\":{unknown.steps}}}"
+    }
+    "{{\"attachment\":null,\"budget\":null,\"contract\":null,\"count\":1,\"diagnosticIndexes\":{indexes},\"facet\":\"solver\",\"id\":{json.quote2(row.id)},\"kind\":\"solver\",\"outcome\":\"{solver_status(row)}\",\"producer\":\"{prove_solver_mod.SOLVER_BACKEND}\",\"property\":null,\"reason\":null,\"solver\":{payload},\"source\":{{\"column\":{row.column},\"line\":{row.line},\"path\":{json.quote2(row.path)}}},\"state\":\"checked\""
+}
+
+solver_status: fn(row: SolverRow) -> String {
+    if row.outcome == {
+        .Proved(_) -> "proved"
+        .Disproved(_) -> "disproved"
+        .Unknown(_) -> "unknown"
+    }
+}
+
+solver_count: fn(rows: [SolverRow], status: String) -> Int {
+    ^count: 0
+    loop row in rows {
+        if solver_status(row) == status { count += 1 }
+    }
+    count
+}
+
+// The `solver` summary. Every native-presburger obligation runs, so none is
+// unavailable.
+solver_summary_json: fn(rows: [SolverRow]) -> String {
+    "{{\"disproved\":{solver_count(rows, "disproved")},\"proved\":{solver_count(rows, "proved")},\"selected\":{rows.len()},\"unavailable\":0,\"unknown\":{solver_count(rows, "unknown")}}}"
+}
+
+// A disproved row's E2950, or None.
+solver_diagnostic: fn(row: SolverRow) -> foundation.Diagnostic? {
+    if row.outcome == .Disproved(disproved) { Val(solver_counterexample(row, disproved.values)) } else { None }
+}
+
+// The report's E2950 entry, at the obligation's span.
+solver_diagnostic_json: fn(row: SolverRow, diagnostic: foundation.Diagnostic) -> String {
+    span: "{{\"endColumn\":{row.end_column},\"endLine\":{row.end_line},\"path\":{json.quote2(row.path)},\"sourceLine\":null,\"startColumn\":{row.column},\"startLine\":{row.line}}}"
+    "{{\"caret\":null,\"code\":{json.quote2(diagnostic.code)},\"context\":[],\"frames\":[],\"message\":{json.quote2(diagnostic.what)},\"notes\":[{json.quote2("Why: {diagnostic.why}")},{json.quote2("Fix: {diagnostic.fix}")}],\"origin\":{{\"producer\":\"{prove_solver_mod.SOLVER_BACKEND}\",\"stage\":\"solver\"}},\"safeLocals\":[],\"severity\":\"error\",\"span\":{span},\"type\":\"solver\"}}"
+}
+
+// The human SOLVER section: the counts, then each row with its backend work
+// or the reason it is unknown, in plain words when there are some.
+solver_human: fn(rows: [SolverRow]) -> String {
+    ^text: "SOLVER   proved {solver_count(rows, "proved")}; disproved {solver_count(rows, "disproved")}; unknown {solver_count(rows, "unknown")}; unavailable 0\n"
+    loop row in rows {
+        text = "{text}  {solver_status(row)}  {row.obligation.kind} at {row.path}:{row.line}:{row.column}\n"
+        if row.outcome == {
+            .Proved(proved) -> {
+                text = "{text}  Backend {prove_solver_mod.SOLVER_BACKEND}-v{prove_solver_mod.SOLVER_BACKEND_VERSION}; steps {proved.steps}/{prove_solver_mod.SOLVER_MAX_STEPS}\n"
+            }
+            .Disproved(disproved) -> {
+                text = "{text}  Backend {prove_solver_mod.SOLVER_BACKEND}-v{prove_solver_mod.SOLVER_BACKEND_VERSION}; steps {disproved.steps}/{prove_solver_mod.SOLVER_MAX_STEPS}\n"
+            }
+            .Unknown(unknown) -> {
+                detail: if unknown.reason == row.obligation.reason && row.obligation.detail != "" { " ({row.obligation.detail})" } else { "" }
+                text = "{text}  Reason: {unknown.reason}{detail}\n"
+            }
+        }
+    }
+    text
+}
+
+// --- E2950 -------------------------------------------------------------------
 }

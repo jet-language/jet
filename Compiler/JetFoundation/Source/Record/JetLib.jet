@@ -8,6 +8,13 @@
 // header before it writes or maps the payload. Moved from PackageModel's
 // Artifacts/JetLibStamp.jet + JetLibTrust.jet; no second wire owner.
 
+use {
+    diagnostic
+    names_mod: "../AST/Names.jet"
+    record_codec
+    spellings
+}
+
 JETLIB_MAGIC: "jet-jetlib-v3"
 
 JETLIB_ABI_VERSION: 3
@@ -24,29 +31,29 @@ JETLIB_MAX_EXPORT_PARAMS: 4096
 JETLIB_NUL: #run { String.from_bytes([U8]{U8{0}}) !! "" }
 
 // Actual compiler/host facts are passed by the existing identity provider.
-JetLibIdentity: struct {
+LibIdentity: struct {
     compiler_version: String,
     target: String,
     host_max: Int,
 }
 
 // Private structured parser failures keep producer and loader wording distinct.
-JetLibParseKind: enum {
+ParseKind: enum {
     Length,
     Field,
     TooLarge,
     UTF8,
 }
 
-JetLibParseFailure: struct {
-    kind: JetLibParseKind,
+ParseFailure: struct {
+    kind: ParseKind,
     field: String,
 }
 
 // The one scalar vocabulary admits for native Library rows. Each case number
 // is the byte a .jetlib header stores for it.
 #[Specified, Layout(U8)]
-JetLibScalar: enum {
+Scalar: enum {
     Int = 0,
     Float = 1,
     Bool = 2,
@@ -57,7 +64,7 @@ JetLibScalar: enum {
 // carries a Jet scalar type, and `Text` is its name for String. While the
 // compiler builds, JET_LIB_SCALAR_COUNT stops the build naming any other case
 // TYPE_NAMES lacks.
-JET_LIB_SCALAR_COUNT: #run effect_vocabulary_enum_view_count("Record/JetLib.jet", embed_file("JetLib.jet"), "JetLibScalar", TYPE_NAMES, "TYPE_NAMES", [String]{"Text"})!
+SCALAR_COUNT: #run common.enum_view_count("Record/JetLib.jet", embed_file("JetLib.jet"), "Scalar", spellings.TYPE_NAMES, "TYPE_NAMES", [String]{"Text"})!
 
 // Homogeneous signatures use the scalar tag. A typed row has a separate
 // tag (never a fallback scalar) followed by one length-prefixed type per
@@ -65,28 +72,28 @@ JET_LIB_SCALAR_COUNT: #run effect_vocabulary_enum_view_count("Record/JetLib.jet"
 // mapping. Each position retains its checked access convention.
 JETLIB_TYPED_ROW: 255
 
-JetLibExport: struct {
+Export: struct {
     name: String,
     symbol: String,
-    scalar: JetLibScalar?,
+    scalar: Scalar?,
     types: [String]{[String]{}},
     params: U32,
-    conventions: [AccessConvention],
+    conventions: [common.AccessConvention],
 
-    new: fn(name: String, scalar: JetLibScalar, params: Int) -> JetLibExport {
-        ^conventions: [AccessConvention]{}
-        loop _ in 0..<params { conventions.push(AccessConvention.Read) }
-        JetLibExport.with_conventions(name, scalar, conventions)
+    new: fn(name: String, scalar: Scalar, params: Int) -> Export {
+        ^conventions: [common.AccessConvention]{}
+        loop _ in 0..<params { conventions.push(common.AccessConvention.Read) }
+        Export.with_conventions(name, scalar, conventions)
     }
 
-    with_conventions: fn(name: String, scalar: JetLibScalar, conventions: [AccessConvention]) -> JetLibExport {
+    with_conventions: fn(name: String, scalar: Scalar, conventions: [common.AccessConvention]) -> Export {
         assert(conventions.len() <= 4294967295, "a function cannot have more than u32 params")
-        JetLibExport{name: name.copy(), symbol: pkg_jetlib_c_symbol(name), scalar: Val(scalar), params: U32{conventions.len()}, conventions: conventions.copy()}
+        Export{name: name.copy(), symbol: pkg_jetlib_c_symbol(name), scalar: Val(scalar), params: U32{conventions.len()}, conventions: conventions.copy()}
     }
 }
 
 // The load-time identity a `.jetlib` header carries.
-JetLibStamp: struct {
+Stamp: struct {
     compiler_version: String,
     compiler_build: String,
     library_name: String,
@@ -97,14 +104,14 @@ JetLibStamp: struct {
     linker_identity: String,
     abi_identity: String,
     abi_version: U32,
-    exports: [JetLibExport],
+    exports: [Export],
     // Sorted and duplicate-free.
     declared_effects: [String],
     payload_digest: String,
 
     // The all-empty stamp.
-    empty: fn() -> JetLibStamp {
-        JetLibStamp{
+    empty: fn() -> Stamp {
+        Stamp{
             compiler_version: "",
             compiler_build: "",
             library_name: "",
@@ -114,23 +121,23 @@ JetLibStamp: struct {
             linker_identity: "",
             abi_identity: "",
             abi_version: U32{0},
-            exports: [JetLibExport]{},
+            exports: [Export]{},
             declared_effects: [String]{},
             payload_digest: "",
         }
     }
 
     // The compiler, library, and library-with-identity record constructors.
-    for_this_compiler: fn(declared_effects: [String], identity: JetLibIdentity) -> JetLibStamp {
-        JetLibStamp.for_library_with_identity("anonymous", [JetLibExport]{}, declared_effects, identity.compiler_version, identity.target, "system", identity)
+    for_this_compiler: fn(declared_effects: [String], identity: LibIdentity) -> Stamp {
+        Stamp.for_library_with_identity("anonymous", [Export]{}, declared_effects, identity.compiler_version, identity.target, "system", identity)
     }
 
-    for_library: fn(name: String, exports: [JetLibExport], declared_effects: [String], identity: JetLibIdentity) -> JetLibStamp {
-        JetLibStamp.for_library_with_identity(name, exports, declared_effects, identity.compiler_version, identity.target, "system", identity)
+    for_library: fn(name: String, exports: [Export], declared_effects: [String], identity: LibIdentity) -> Stamp {
+        Stamp.for_library_with_identity(name, exports, declared_effects, identity.compiler_version, identity.target, "system", identity)
     }
 
-    for_library_with_identity: fn(name: String, exports: [JetLibExport], declared_effects: [String], compiler_build: String, target_triple: String, linker_identity: String, identity: JetLibIdentity) -> JetLibStamp {
-        JetLibStamp{
+    for_library_with_identity: fn(name: String, exports: [Export], declared_effects: [String], compiler_build: String, target_triple: String, linker_identity: String, identity: LibIdentity) -> Stamp {
+        Stamp{
             compiler_version: identity.compiler_version.copy(),
             compiler_build: compiler_build.copy(),
             library_name: name.copy(),
@@ -154,7 +161,7 @@ JetLibStamp: struct {
     // The header bytes: magic, identities, the checked export table, the
     // count of length-prefixed effect names (sorted), and the payload digest.
     encode_bytes: fn(self) -> [U8] {
-        ^out: JetLibWriter.new()
+        ^out: LibWriter.new()
         loop byte in JETLIB_MAGIC.bytes() { out.bytes.push(byte) }
         out.bytes.push(U8{0})
         out.push_text(self.compiler_version)
@@ -194,15 +201,15 @@ JetLibStamp: struct {
 
     // Decode, or decode a prefix. Ordered wire effects stay intact in prefix
     // decode; only package entrypoints project the canonical set.
-    decode_bytes: fn(bytes: View<U8>) -> JetLibStamp Err! {
-        ^reader: JetLibReader{bytes: bytes[0..<bytes.len()], at: 0, loader: false}
-        ^stamp: JetLibStamp.decode_prefix(^reader) !! return Err(err)
+    decode_bytes: fn(bytes: View<U8>) -> Stamp Err! {
+        ^reader: LibReader{bytes: bytes[0..<bytes.len()], at: 0, loader: false}
+        ^stamp: Stamp.decode_prefix(^reader) !! return Err(err)
         if reader.at != bytes.len() { return Err("unexpected payload after .jetlib stamp") }
         stamp.declared_effects = jetlib_effects_canonical(stamp.declared_effects)
         Ok(stamp)
     }
 
-    decode_prefix: fn(reader: ^JetLibReader) -> JetLibStamp Err! {
+    decode_prefix: fn(reader: ^LibReader) -> Stamp Err! {
         magic: JETLIB_MAGIC.bytes()
         if reader.bytes.len() <= magic.len() { return Err("not a .jetlib artifact (bad magic)") }
         loop i in 0..<magic.len() {
@@ -226,23 +233,23 @@ JetLibStamp: struct {
         abi_identity: reader.take_string("ABI identity") !! return Err(err)
         abi_version: reader.take_u32("ABI version") !! return Err(err)
         export_count: reader.take_count("export") !! return Err(err)
-        ^exports: [JetLibExport]{}
+        ^exports: [Export]{}
         loop _ in 0..<export_count {
             name: reader.take_string("export name") !! return Err(err)
             symbol: reader.take_string("export symbol") !! return Err(err)
             scalar_code: reader.take_byte() ?? return Err("truncated .jetlib header (export scalar)")
-            ^scalar: JetLibScalar?{None}
+            ^scalar: Scalar?{None}
             if scalar_code != JETLIB_TYPED_ROW {
-                scalar = Val(JetLibScalar.from_int(scalar_code) !! return Err("unknown .jetlib scalar tag {scalar_code}"))
+                scalar = Val(Scalar.from_int(scalar_code) !! return Err("unknown .jetlib scalar tag {scalar_code}"))
             }
             params: reader.take_u32("export parameter count") !! return Err(err)
             if params > JETLIB_MAX_EXPORT_PARAMS {
                 return Err(".jetlib export has too many parameters")
             }
-            ^conventions: [AccessConvention]{}
+            ^conventions: [common.AccessConvention]{}
             loop _ in 0..<params {
                 convention: reader.take_byte() ?? return Err("truncated .jetlib header (access convention)")
-                conventions.push(AccessConvention.from_int(convention) !! return Err("unknown .jetlib access-convention tag {convention}"))
+                conventions.push(common.AccessConvention.from_int(convention) !! return Err("unknown .jetlib access-convention tag {convention}"))
             }
             ^types: [String]{}
             if scalar == None {
@@ -252,7 +259,7 @@ JetLibStamp: struct {
                     types.push(ty)
                 }
             }
-            exports.push(JetLibExport{name: name, symbol: symbol, scalar: scalar, types: types, params: U32{params}, conventions: conventions})
+            exports.push(Export{name: name, symbol: symbol, scalar: scalar, types: types, params: U32{params}, conventions: conventions})
         }
         effect_count: reader.take_count("effect") !! return Err(err)
         ^effects: [String]{}
@@ -262,7 +269,7 @@ JetLibStamp: struct {
         }
         payload_digest: reader.take_string("payload digest") !! return Err(err)
         Ok(
-            JetLibStamp{
+            Stamp{
                 compiler_version: compiler_version,
                 compiler_build: compiler_build,
                 library_name: library_name,
@@ -283,21 +290,21 @@ JetLibStamp: struct {
 // Artifact encode/decode. The payload is a View of the original input owner
 // and extent; no payload to_list/to_vec conversion. host_max is the actual
 // target's largest word value.
-JetLibArtifact: struct {
-    stamp: JetLibStamp,
+Artifact: struct {
+    stamp: Stamp,
     payload: View<U8>,
 
     encode_bytes: fn(self) -> [U8] {
-        ^out: JetLibWriter{bytes: self.stamp.encode_bytes()}
+        ^out: LibWriter{bytes: self.stamp.encode_bytes()}
         loop i in 0..<8 { out.bytes.push(U8{(self.payload.len() >> ((7 - i) * 8)) & 255}) }
         out.push_raw(self.payload)
         out.bytes.copy()
     }
 
-    decode_bytes: fn(bytes: [U8], host_max: Int, loader: Bool) -> JetLibArtifact Err! from bytes {
+    decode_bytes: fn(bytes: [U8], host_max: Int, loader: Bool) -> Artifact Err! from bytes {
         input: bytes[0..<bytes.len()]
-        ^reader: JetLibReader{bytes: input, at: 0, loader: loader}
-        ^stamp: JetLibStamp.decode_prefix(^reader) !! return Err(err)
+        ^reader: LibReader{bytes: input, at: 0, loader: loader}
+        ^stamp: Stamp.decode_prefix(^reader) !! return Err(err)
         if bytes.len() - reader.at < 8 { return Err("truncated .jetlib artifact (payload length)") }
         ^declared: 0
         loop index in 0..<8 { declared = (declared << 8) | Int{bytes[reader.at + index]} }
@@ -307,15 +314,15 @@ JetLibArtifact: struct {
             return Err("truncated .jetlib artifact (payload declares {declared} bytes, found {payload.len()})")
         }
         if !loader { stamp.declared_effects = jetlib_effects_canonical(stamp.declared_effects) }
-        Ok(JetLibArtifact{stamp: stamp, payload: payload})
+        Ok(Artifact{stamp: stamp, payload: payload})
     }
 }
 
 // Big-endian header writer.
-JetLibWriter: struct {
+LibWriter: struct {
     bytes: [U8],
 
-    new: fn() -> JetLibWriter { JetLibWriter{bytes: [U8]{}} }
+    new: fn() -> LibWriter { LibWriter{bytes: [U8]{}} }
 
     push_raw: fn(^self, bytes: View<U8>) {
         loop byte in bytes { self.bytes.push(byte) }
@@ -338,7 +345,7 @@ JetLibWriter: struct {
 
 // Take bytes or a string. One structured private failure rail; each
 // consumer's original strings render only here.
-JetLibReader: struct {
+LibReader: struct {
     bytes: View<U8>,
     at: Int,
     loader: Bool,
@@ -362,14 +369,14 @@ JetLibReader: struct {
     // copied out of the input; only the payload keeps the input owner.
     take_field: fn(^self, what: String) -> [U8] Err! {
         if self.bytes.len() - self.at < 4 {
-            return Err(jetlib_parse_message(JetLibParseFailure{kind: JetLibParseKind.Length, field: what.copy()}, self.loader))
+            return Err(jetlib_parse_message(ParseFailure{kind: ParseKind.Length, field: what.copy()}, self.loader))
         }
         length: self.take_u32(what) !! return Err(err)
         if length > JETLIB_MAX_HEADER_FIELD_BYTES {
-            return Err(jetlib_parse_message(JetLibParseFailure{kind: JetLibParseKind.TooLarge, field: what.copy()}, self.loader))
+            return Err(jetlib_parse_message(ParseFailure{kind: ParseKind.TooLarge, field: what.copy()}, self.loader))
         }
         if self.bytes.len() - self.at < length {
-            return Err(jetlib_parse_message(JetLibParseFailure{kind: JetLibParseKind.Field, field: what.copy()}, self.loader))
+            return Err(jetlib_parse_message(ParseFailure{kind: ParseKind.Field, field: what.copy()}, self.loader))
         }
         ^field: [U8]{}
         loop index in self.at..<self.at + length { field.push(self.bytes[index]) }
@@ -379,7 +386,7 @@ JetLibReader: struct {
 
     take_string: fn(^self, what: String) -> String Err! {
         raw: self.take_field(what) !! return Err(err)
-        text: String.from_bytes(raw) !! return Err(jetlib_parse_message(JetLibParseFailure{kind: JetLibParseKind.UTF8, field: what.copy()}, self.loader))
+        text: String.from_bytes(raw) !! return Err(jetlib_parse_message(ParseFailure{kind: ParseKind.UTF8, field: what.copy()}, self.loader))
         Ok(text)
     }
 
@@ -401,7 +408,7 @@ JetLibReader: struct {
     }
 }
 
-jetlib_parse_message: fn(failure: JetLibParseFailure, loader: Bool) -> String {
+jetlib_parse_message: fn(failure: ParseFailure, loader: Bool) -> String {
     field: failure.field
     if {
         loader -> {
@@ -426,14 +433,14 @@ jetlib_parse_message: fn(failure: JetLibParseFailure, loader: Bool) -> String {
 
 // The payload's identity: the SHA-256 of its bytes, as a blob record's key.
 pkg_jetlib_payload_digest: fn(payload: [U8]) -> String {
-    "sha256-{record_blob_key(payload)}"
+    "sha256-{record_codec.record_blob_key(payload)}"
 }
 
 jetlib_effects_canonical: fn(effects: [String]) -> [String] {
-    ^names: name_column_table(effects.len())
-    ^rows: name_column(effects.len())
-    loop effect_name in effects { name_column_set(^names, ^rows, effect_name, 0) }
-    [loop cell in name_column_sorted(names, rows) { cell.key.copy() }]
+    ^names: names_mod.name_column_table(effects.len())
+    ^rows: names_mod.name_column(effects.len())
+    loop effect_name in effects { names_mod.name_column_set(^names, ^rows, effect_name, 0) }
+    [loop cell in names_mod.name_column_sorted(names, rows) { cell.key.copy() }]
 }
 
 // The emitted C symbol of an export name: ASCII alphanumerics and `_` kept,
@@ -466,7 +473,7 @@ pkg_jetlib_c_symbol: fn(name: String) -> String {
 // Identity is checked first, so a forged or foreign artifact fails the pin
 // before anything about its claimed effects is trusted.
 
-pkg_jetlib_validate_payload_digest: fn(stamp: JetLibStamp, payload: [U8]) Err! {
+pkg_jetlib_validate_payload_digest: fn(stamp: Stamp, payload: [U8]) Err! {
     if stamp.payload_digest == "" {
         return Err("Jet.InvalidLibraryOutput: library `{pkg_jetlib_display_name(stamp)}` has no native payload digest")
     }
@@ -477,7 +484,7 @@ pkg_jetlib_validate_payload_digest: fn(stamp: JetLibStamp, payload: [U8]) Err! {
     return
 }
 
-pkg_jetlib_display_name: fn(stamp: JetLibStamp) -> String {
+pkg_jetlib_display_name: fn(stamp: Stamp) -> String {
     if stamp.library_name == "" { return "<unnamed>" }
     stamp.library_name.copy()
 }
@@ -497,21 +504,21 @@ pkg_jetlib_valid_payload_digest: fn(digest: String) -> Bool {
 // identity stays a separate first check so E1338 wins over any untrusted
 // effect or ABI claim. A structured result also supplies the loader's
 // Invalid/Unsupported classification without a second validation walk.
-JetLibMetadataKind: enum {
+MetadataKind: enum {
     Invalid,
     Unsupported,
 }
 
-JetLibMetadataFailure: struct {
-    kind: JetLibMetadataKind,
+MetadataFailure: struct {
+    kind: MetadataKind,
     reason: String,
 }
 
-jetlib_metadata_failure: fn(reason: String, unsupported: Bool) -> JetLibMetadataFailure? {
-    Val(JetLibMetadataFailure{kind: if unsupported { JetLibMetadataKind.Unsupported } else { JetLibMetadataKind.Invalid }, reason: reason.copy()})
+jetlib_metadata_failure: fn(reason: String, unsupported: Bool) -> MetadataFailure? {
+    Val(MetadataFailure{kind: if unsupported { MetadataKind.Unsupported } else { MetadataKind.Invalid }, reason: reason.copy()})
 }
 
-pkg_jetlib_validate_load_metadata: fn(stamp: JetLibStamp, target: String, loader: Bool) -> JetLibMetadataFailure? {
+pkg_jetlib_validate_load_metadata: fn(stamp: Stamp, target: String, loader: Bool) -> MetadataFailure? {
     name: if loader { stamp.library_name.copy() } else { pkg_jetlib_display_name(stamp) }
     if stamp.abi_version != (U32{JETLIB_ABI_VERSION}) {
         return jetlib_metadata_failure("Jet.InvalidLibraryOutput: library `{name}` uses unsupported .jetlib ABI version {stamp.abi_version}; this loader accepts ABI version {JETLIB_ABI_VERSION}", true)
@@ -546,10 +553,10 @@ pkg_jetlib_validate_load_metadata: fn(stamp: JetLibStamp, target: String, loader
     if stamp.exports.len() == 0 {
         return jetlib_metadata_failure("Jet.InvalidLibraryOutput: library `{stamp.library_name}` has no exported functions", false)
     }
-    ^names: name_column_table(stamp.exports.len())
-    ^name_rows: name_column(stamp.exports.len())
-    ^symbols: name_column_table(stamp.exports.len())
-    ^symbol_rows: name_column(stamp.exports.len())
+    ^names: names_mod.name_column_table(stamp.exports.len())
+    ^name_rows: names_mod.name_column(stamp.exports.len())
+    ^symbols: names_mod.name_column_table(stamp.exports.len())
+    ^symbol_rows: names_mod.name_column(stamp.exports.len())
     loop export in stamp.exports {
         if export.name == "" || export.name.contains(JETLIB_NUL) {
             return jetlib_metadata_failure("Jet.InvalidLibraryOutput: .jetlib metadata has an invalid export name", false)
@@ -557,14 +564,14 @@ pkg_jetlib_validate_load_metadata: fn(stamp: JetLibStamp, target: String, loader
         if export.symbol == "" || export.symbol.contains(JETLIB_NUL) || export.symbol != pkg_jetlib_c_symbol(export.name) {
             return jetlib_metadata_failure("Jet.InvalidLibraryOutput: .jetlib export `{export.name}` has an invalid native symbol `{export.symbol}`", false)
         }
-        if name_column_get(names, name_rows, export.name) != None {
+        if names_mod.name_column_get(names, name_rows, export.name) != None {
             return jetlib_metadata_failure("Jet.InvalidLibraryOutput: .jetlib metadata repeats export `{export.name}`", false)
         }
-        name_column_set(^names, ^name_rows, export.name, 0)
-        if name_column_get(symbols, symbol_rows, export.symbol) != None {
+        names_mod.name_column_set(^names, ^name_rows, export.name, 0)
+        if names_mod.name_column_get(symbols, symbol_rows, export.symbol) != None {
             return jetlib_metadata_failure("Jet.InvalidLibraryOutput: .jetlib metadata repeats native symbol `{export.symbol}`", false)
         }
-        name_column_set(^symbols, ^symbol_rows, export.symbol, 0)
+        names_mod.name_column_set(^symbols, ^symbol_rows, export.symbol, 0)
         if (Int{export.params}) > JETLIB_MAX_EXPORT_PARAMS || export.conventions.len() != (Int{export.params}) {
             return jetlib_metadata_failure("Jet.InvalidLibraryOutput: .jetlib export `{export.name}` has invalid access-convention metadata", false)
         }
@@ -582,9 +589,9 @@ pkg_jetlib_validate_load_metadata: fn(stamp: JetLibStamp, target: String, loader
 }
 
 // E1338/E1339 as the canonical Foundation Diagnostic value.
-pkg_e1338: fn(artifact_version: String, version: String) -> Diagnostic {
-    Diagnostic{
-        severity: DIAGNOSTIC_ERROR,
+pkg_e1338: fn(artifact_version: String, version: String) -> common.Diagnostic {
+    common.Diagnostic{
+        severity: diagnostic.ERROR,
         code: "E1338",
         what: "this loadable library was built by Jet `{artifact_version}`, but the loading program uses Jet `{version}`",
         why: "a `.jetlib` artifact pins the exact compiler identity that built it — Jet makes no cross-version binary layout promise, so a mismatched artifact is refused before it is mapped",
@@ -592,9 +599,9 @@ pkg_e1338: fn(artifact_version: String, version: String) -> Diagnostic {
     }
 }
 
-pkg_e1339: fn(library: String, effect_name: String) -> Diagnostic {
-    Diagnostic{
-        severity: DIAGNOSTIC_ERROR,
+pkg_e1339: fn(library: String, effect_name: String) -> common.Diagnostic {
+    common.Diagnostic{
+        severity: diagnostic.ERROR,
         code: "E1339",
         what: "library `{library}` declares the `{effect_name}` effect, which this load site doesn't grant",
         why: "a loadable Jet library declares its effects like any package; the host states what it grants at the load site, and a library asking for more is refused before it is mapped",
@@ -604,17 +611,17 @@ pkg_e1339: fn(library: String, effect_name: String) -> Diagnostic {
 
 // A diagnostic result uses the existing result-carrier convention, not a new
 // public #Error identity.
-JetLibRefusal: struct {
-    diagnostics: [Diagnostic],
+Refusal: struct {
+    diagnostics: [common.Diagnostic],
 }
 
-pkg_jetlib_check_compiler_identity: fn(stamp: JetLibStamp, version: String) -> Diagnostic? {
+pkg_jetlib_check_compiler_identity: fn(stamp: Stamp, version: String) -> common.Diagnostic? {
     if stamp.compiler_version != version { return Val(pkg_e1338(stamp.compiler_version, version)) }
     None
 }
 
-pkg_jetlib_check_effect_grant: fn(library: String, stamp: JetLibStamp, grant: [String]) -> JetLibRefusal {
-    ^diagnostics: [Diagnostic]{}
+pkg_jetlib_check_effect_grant: fn(library: String, stamp: Stamp, grant: [String]) -> Refusal {
+    ^diagnostics: [common.Diagnostic]{}
     loop effect_name in jetlib_effects_canonical(stamp.declared_effects) {
         ^covered: false
         loop bound in grant {
@@ -625,12 +632,12 @@ pkg_jetlib_check_effect_grant: fn(library: String, stamp: JetLibStamp, grant: [S
         }
         if !covered { diagnostics.push(pkg_e1339(library, effect_name)) }
     }
-    JetLibRefusal{diagnostics: diagnostics}
+    Refusal{diagnostics: diagnostics}
 }
 
-pkg_jetlib_check_before_map: fn(library: String, stamp: JetLibStamp, grant: [String], version: String) -> JetLibRefusal {
+pkg_jetlib_check_before_map: fn(library: String, stamp: Stamp, grant: [String], version: String) -> Refusal {
     if pkg_jetlib_check_compiler_identity(stamp, version) == .Val(problem) {
-        return JetLibRefusal{diagnostics: [Diagnostic]{problem}}
+        return Refusal{diagnostics: [common.Diagnostic]{problem}}
     }
     pkg_jetlib_check_effect_grant(library, stamp, grant)
 }
@@ -638,12 +645,14 @@ pkg_jetlib_check_before_map: fn(library: String, stamp: JetLibStamp, grant: [Str
 // The one covers rule (Policy/EffectScope.jet): an effect covers itself and
 // every leaf below it, and a scoped effect covers by its scope's law.
 sema_effect_covers: fn(bound: String, effect_name: String) -> Bool {
-    effect_scope_covers(bound, effect_name)
+    common.scope_covers(bound, effect_name)
 }
 
 // Whether a denial of `bound` refuses `effect_name` (Policy/EffectScope.jet
 // effect_denial_covers): the covers rule, and a root's `parent:` too, so
 // `!Raw` refuses `FFI`.
 sema_effect_denies: fn(bound: String, effect_name: String) -> Bool {
-    effect_denial_covers(bound, effect_name)
+    common.effect_denial_covers(bound, effect_name)
 }
+
+common: module {}

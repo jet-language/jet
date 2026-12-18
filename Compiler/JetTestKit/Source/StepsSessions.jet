@@ -7,7 +7,7 @@ use {
 KitRecvForm: struct {
     line: Bool,
     collect: Bool,
-    predicates: [KitAssertion],
+    predicates: [common.Assertion],
     // Nanoseconds; 0 uses the run's step limits.
     deadline: Int,
     // `within`: the deadline is the answer's whole CPU budget; `timeout`: it
@@ -29,15 +29,6 @@ KitRecvLimits: struct {
 // own work fits its deadline many times over.
 KIT_RECV_WALL_FLOOR: 10000000000
 
-// A recv samples its session's CPU time at most this often.
-KIT_RECV_CPU_SAMPLE_NS: 10000000
-
-// `value` times `factor`, saturating at the largest Int.
-kit_steps_recv_scaled: fn(value: Int, factor: Int) -> Int {
-    if factor > 0 && value > 9223372036854775807 /% factor { return 9223372036854775807 }
-    value * factor
-}
-
 // A recv's limits. `within D` claims the answer's own cost: the session's
 // process tree may use D of CPU time in all before it answers. `timeout D`
 // bounds the wait as a step's limit bounds a step: D of CPU time on each
@@ -46,29 +37,15 @@ kit_steps_recv_scaled: fn(value: Int, factor: Int) -> Int {
 // loaded host slows a recv without failing it; the wall clock is only the
 // hang guard, for a session that waits without working. A known-failing case
 // lowers both to its answer limit.
-kit_steps_recv_limits: fn(form: KitRecvForm, env: KitEnv) -> KitRecvLimits {
+kit_steps_recv_limits: fn(form: KitRecvForm, env: common.Env2) -> KitRecvLimits {
     if form.deadline <= 0 {
         cpu: if env.cpu_limit == .Val(limit) { limit.ns } else { 0 }
-        return KitRecvLimits{cpu: kit_steps_answer_deadline(env, cpu), wall: kit_steps_answer_deadline(env, env.timeout.ns)}
+        return KitRecvLimits{cpu: common.kit_steps_answer_deadline(env, cpu), wall: common.kit_steps_answer_deadline(env, env.timeout.ns)}
     }
-    cpu: if form.cost { form.deadline } else { kit_steps_recv_scaled(form.deadline, sys.cpu_count()) }
-    scaled: kit_steps_recv_scaled(form.deadline, KIT_WALL_GUARD)
+    cpu: if form.cost { form.deadline } else { common.kit_steps_recv_scaled(form.deadline, sys.cpu_count()) }
+    scaled: common.kit_steps_recv_scaled(form.deadline, common.KIT_WALL_GUARD)
     floor: if form.deadline > 9223372036854775807 - KIT_RECV_WALL_FLOOR { 9223372036854775807 } else { form.deadline + KIT_RECV_WALL_FLOOR }
-    KitRecvLimits{cpu: kit_steps_answer_deadline(env, cpu), wall: kit_steps_answer_deadline(env, if scaled > floor { scaled } else { floor })}
-}
-
-// Limits for a `wait`, `poll` or `await` with `timeout D`: when `track_cpu`
-// holds, the watched process trees may use D of CPU time on each core, and
-// the wall clock is only the hang guard (KIT_WALL_GUARD times D); otherwise
-// it stays a plain wall-clock limit. A known-failing case caps both at its
-// answer limit.
-kit_steps_wait_limits: fn(deadline: Int, env: KitEnv, track_cpu: Bool) -> KitRecvLimits {
-    if !track_cpu {
-        return KitRecvLimits{cpu: 0, wall: kit_steps_answer_deadline(env, deadline)}
-    }
-    cpu: kit_steps_recv_scaled(deadline, sys.cpu_count())
-    wall: kit_steps_recv_scaled(deadline, KIT_WALL_GUARD)
-    KitRecvLimits{cpu: kit_steps_answer_deadline(env, cpu), wall: kit_steps_answer_deadline(env, wall)}
+    KitRecvLimits{cpu: common.kit_steps_answer_deadline(env, cpu), wall: common.kit_steps_answer_deadline(env, if scaled > floor { scaled } else { floor })}
 }
 
 // One live child process tree whose CPU time a wait tracks monotonically:
@@ -79,55 +56,8 @@ KitWatchedTree: struct {
     delta: Int,
 }
 
-kit_steps_watch_pid: fn(pid: Int) -> [KitWatchedTree] {
-    if pid > 0 && sys.tree_cpu_time(pid) == .Ok(spent) {
-        return [KitWatchedTree{pid: pid, base: spent.ns, delta: 0}]
-    }
-    [KitWatchedTree]{}
-}
-
-kit_steps_watch_trees: fn(children: [KitPendingChild]) -> [KitWatchedTree] {
-    ^watched: [KitWatchedTree]{}
-    loop pending in children {
-        if pending.joined { skip }
-        pid: pending.child.id()
-        if pid > 0 && sys.tree_cpu_time(pid) == .Ok(spent) {
-            watched.push(KitWatchedTree{pid: pid, base: spent.ns, delta: 0})
-        }
-    }
-    watched
-}
-
-kit_steps_watch_sample: fn(trees: ^[KitWatchedTree]) -> Int {
-    ^total: 0
-    loop i in 0..<trees.len() {
-        if sys.tree_cpu_time(trees[i].pid) == .Ok(spent) {
-            delta: if spent.ns > trees[i].base { spent.ns - trees[i].base } else { 0 }
-            if delta > trees[i].delta { trees[i].delta = delta }
-        }
-        total += trees[i].delta
-    }
-    total
-}
-
-// The FAIL detail of a wait (`recv`, `wait`, `poll`, `await`) that ran past a
-// limit, or "": past `cpu` of the watched process trees' CPU time, or past
-// `wall` on the wall clock. `cpu` 0 leaves the deadline a plain wall-clock
-// limit.
-kit_steps_deadline_exceeded: fn(label: String, limits: KitRecvLimits, used: Int, waited: Int) -> String {
-    detail: "used {used /% 1000000} ms CPU in {waited /% 1000000} ms wall"
-    if limits.cpu > 0 && used >= limits.cpu {
-        return "{label} deadline exceeded: cpu limit {limits.cpu /% 1000000} ms: {detail}"
-    }
-    if waited >= limits.wall {
-        kind: if limits.cpu > 0 { "wall-clock guard" } else { "wall-clock limit" }
-        return "{label} deadline exceeded: {kind} {limits.wall /% 1000000} ms: {detail}"
-    }
-    ""
-}
-
 kit_steps_recv_exceeded: fn(limits: KitRecvLimits, used: Int, waited: Int) -> String {
-    kit_steps_deadline_exceeded("recv", limits, used, waited)
+    common.kit_steps_deadline_exceeded("recv", limits, used, waited)
 }
 
 KitRecvUnit: struct {
@@ -138,9 +68,9 @@ KitRecvUnit: struct {
 }
 
 kit_steps_recv_form: fn(text: String) -> KitRecvForm? {
-    words: kit_steps_tokens(kit_steps_body(text)) ?? return None
+    words: common.kit_steps_tokens(common.kit_steps_body(text)) ?? return None
     if words.len() < 2 || words[0].text != "recv" { return None }
-    ^form: KitRecvForm{line: false, collect: false, predicates: [KitAssertion]{}, deadline: 0, cost: false, every: 0, optional: false}
+    ^form: KitRecvForm{line: false, collect: false, predicates: [common.Assertion]{}, deadline: 0, cost: false, every: 0, optional: false}
     ^cursor: 2
     if cursor < words.len() && words[cursor].text == "line" {
         form.line = true
@@ -152,24 +82,24 @@ kit_steps_recv_form: fn(text: String) -> KitRecvForm? {
         cursor += 1
         start: cursor
         loop cursor < words.len() {
-            raw: kit_steps_byte_slice(text, words[cursor].start, words[cursor].end)
-            if kit_expect_named(["timeout", "within", "every", "optional"], raw) { break }
+            raw: common.kit_steps_byte_slice(text, words[cursor].start, words[cursor].end)
+            if common.kit_expect_named(["timeout", "within", "every", "optional"], raw) { break }
             cursor += 1
         }
         if cursor == start { return None }
-        predicates: kit_steps_predicates(kit_steps_byte_slice(text, words[start].start, words[cursor - 1].end)) ?? return None
-        reason: kit_steps_byte_slice(text, kit_steps_comment(text), text.count_bytes())
+        predicates: common.kit_steps_predicates(common.kit_steps_byte_slice(text, words[start].start, words[cursor - 1].end)) ?? return None
+        reason: common.kit_steps_byte_slice(text, common.kit_steps_comment(text), text.count_bytes())
         loop predicate in predicates {
-            tokens: kit_steps_tokens(predicate) ?? return None
+            tokens: common.kit_steps_tokens(predicate) ?? return None
             assertion: if predicate.starts_with("$") {
-                if tokens.len() < 3 || tokens[1].text != "=" || kit_steps_json_path(tokens[0].text) == None {
+                if tokens.len() < 3 || tokens[1].text != "=" || common.kit_steps_json_path(tokens[0].text) == None {
                     return None
                 }
-                kit_steps_json_assertion("stdout doc {predicate}") ?? return None
+                common.kit_steps_json_assertion("stdout doc {predicate}") ?? return None
             } else if predicate.starts_with("ndjson ") {
-                kit_steps_json_assertion("stdout {predicate} {reason}") ?? return None
+                common.kit_steps_json_assertion("stdout {predicate} {reason}") ?? return None
             } else {
-                kit_steps_stream_assertion("stdout", "{predicate} {reason}") ?? return None
+                common.kit_steps_stream_assertion("stdout", "{predicate} {reason}") ?? return None
             }
             form.predicates.push(assertion)
         }
@@ -183,7 +113,7 @@ kit_steps_recv_form: fn(text: String) -> KitRecvForm? {
             break
         }
         if cursor + 1 >= words.len() { return None }
-        duration: kit_steps_duration_ns(words[cursor + 1].text) ?? return None
+        duration: common.kit_steps_duration_ns(words[cursor + 1].text) ?? return None
         if key == "timeout" || key == "within" {
             if deadline != "" { return None }
             deadline = key.copy()
@@ -197,11 +127,6 @@ kit_steps_recv_form: fn(text: String) -> KitRecvForm? {
     }
     if form.every > 0 && deadline == "" { return None }
     Val(form)
-}
-
-kit_steps_recv_valid: fn(text: String) -> Bool {
-    _: kit_steps_recv_form(text) ?? return false
-    true
 }
 
 // One chunk to the session's reader; a refused send means the reader is gone.
@@ -231,13 +156,13 @@ kit_steps_recv_unit: fn(buffer: [U8], unit: String, ended: Bool) -> KitRecvUnit 
     incomplete: KitRecvUnit{record: "", subject: "", size: 0}
     if unit == "frame" {
         separator: [U8]{13, 10, 13, 10}
-        at: kit_steps_bytes_search(buffer, separator, 0, buffer.len(), false) ?? return Ok(incomplete)
+        at: common.kit_steps_bytes_search(buffer, separator, 0, buffer.len(), false) ?? return Ok(incomplete)
         header: String.from_bytes(buffer.slice(0, at)) !! return Err("recv frame header is not UTF-8")
         ^length: -1
         loop field in header.lines() {
             pair: field.trim().copy()
-            if !kit_steps_ascii_lower(pair).starts_with("content-length:") { skip }
-            length = Int.parse(kit_steps_byte_slice(pair, 15, pair.count_bytes()).trim()) !! return Err("recv frame length is not a number")
+            if !common.kit_steps_ascii_lower(pair).starts_with("content-length:") { skip }
+            length = Int.parse(common.kit_steps_byte_slice(pair, 15, pair.count_bytes()).trim()) !! return Err("recv frame length is not a number")
         }
         if length < 0 { return Err("recv frame has no Content-Length header") }
         start: at + 4
@@ -245,33 +170,33 @@ kit_steps_recv_unit: fn(buffer: [U8], unit: String, ended: Bool) -> KitRecvUnit 
         body: String.from_bytes(buffer.slice(start, start + length)) !! return Err("recv frame body is not UTF-8")
         return Ok(KitRecvUnit{record: body.copy(), subject: body, size: start + length})
     }
-    newline: kit_steps_bytes_search(buffer, [U8]{10}, 0, buffer.len(), false)
+    newline: common.kit_steps_bytes_search(buffer, [U8]{10}, 0, buffer.len(), false)
     if newline == None && !(ended && buffer.len() > 0) { return Ok(incomplete) }
     end: (newline ?? (buffer.len() - 1)) + 1
     record: String.from_bytes(buffer.slice(0, end)) !! return Err("recv line is not UTF-8")
-    ^subject: if record.ends_with("\n") { kit_steps_byte_slice(record, 0, record.count_bytes() - 1) } else { record.copy() }
+    ^subject: if record.ends_with("\n") { common.kit_steps_byte_slice(record, 0, record.count_bytes() - 1) } else { record.copy() }
     if subject.ends_with("\r") {
-        subject = kit_steps_byte_slice(subject, 0, subject.count_bytes() - 1)
+        subject = common.kit_steps_byte_slice(subject, 0, subject.count_bytes() - 1)
     }
     Ok(KitRecvUnit{record: if record.ends_with("\n") { record } else { "{record}\n" }, subject: subject, size: end})
 }
 
 // PASS when every predicate holds for `text`; FAIL when one does not yet.
-kit_steps_recv_holds: fn(predicates: [KitAssertion], text: String, context: KitStepCtx, state: KitStepState) -> KitVerdict {
+kit_steps_recv_holds: fn(predicates: [common.Assertion], text: String, context: common.StepCtx, state: common.StepState) -> common.Verdict {
     ^probe: state
-    probe.last = KitRun{stdout: text.copy(), stderr: "", code: 0, signal: None, timed_out: false, error: ""}
+    probe.last = common.Run{stdout: text.copy(), stderr: "", code: 0, signal: None, timed_out: false, error: ""}
     probe.json_stdout = None
     probe.json_stderr = None
     loop assertion in predicates {
-        verdict: kit_steps_check_assertion(assertion, context, probe, "", false)
+        verdict: common.kit_steps_check_assertion(assertion, context, probe, "", false)
         if verdict.status != "PASS" { return verdict }
     }
-    kit_expect_verdict("PASS", "")
+    common.kit_expect_verdict("PASS", "")
 }
 
 kit_steps_recv_tail: fn(text: String) -> String {
     if text.count_bytes() <= 200 { return text.copy() }
-    kit_steps_byte_slice(text, text.count_bytes() - 200, text.count_bytes())
+    common.kit_steps_byte_slice(text, text.count_bytes() - 200, text.count_bytes())
 }
 
 // Reads the session child's stdout until the form's unit or predicates are
@@ -284,9 +209,9 @@ kit_steps_recv_tail: fn(text: String) -> String {
 // CPU time the session's process tree uses from the recv's start, sampled
 // every KIT_RECV_CPU_SAMPLE_NS, and the wall-clock guard. A host that can't
 // read the tree's CPU time judges the deadline on the wall clock alone.
-kit_steps_session_read: fn(step: KitStep, context: KitStepCtx, previous: KitStepState) -> KitStepResult {
+kit_steps_session_read: fn(step: common.Step, context: common.StepCtx, previous: common.StepState) -> common.StepResult {
     ^state: previous
-    form: kit_steps_recv_form(step.instruction) ?? return kit_steps_action_error(state, "invalid recv")
+    form: kit_steps_recv_form(step.instruction) ?? return common.kit_steps_action_error(state, "invalid recv")
     ^index: -1
     loop at in 0..<state.children.len() {
         if state.children[at].label == step.label && !state.children[at].joined {
@@ -294,12 +219,12 @@ kit_steps_session_read: fn(step: KitStep, context: KitStepCtx, previous: KitStep
             break
         }
     }
-    if index < 0 { return kit_steps_action_error(state, "session label unavailable") }
+    if index < 0 { return common.kit_steps_action_error(state, "session label unavailable") }
     pending: state.children[index]
     unit: if pending.step.session_mode == "content-length" { "frame" } else if form.line || pending.step.session_mode == "line" { "line" } else { "raw" }
     pid: pending.child.id()
     base: if sys.tree_cpu_time(pid) == .Ok(spent) { spent.ns } else { -1 }
-    limits: if base >= 0 { kit_steps_recv_limits(form, context.env) } else { KitRecvLimits{cpu: 0, wall: kit_steps_answer_deadline(context.env, if form.deadline > 0 { form.deadline } else { context.env.timeout.ns })} }
+    limits: if base >= 0 { kit_steps_recv_limits(form, context.env) } else { KitRecvLimits{cpu: 0, wall: common.kit_steps_answer_deadline(context.env, if form.deadline > 0 { form.deadline } else { context.env.timeout.ns })} }
     ^used: 0
     ^sample_due: 0
     ^overrun: ""
@@ -321,7 +246,7 @@ kit_steps_session_read: fn(step: KitStep, context: KitStepCtx, previous: KitStep
             // A chunk may end inside a UTF-8 sequence; wait for the rest.
             text: if buffer.len() > 0 { String.from_bytes(buffer.slice(0, buffer.len())) !! "" } else { "" }
             if text != "" {
-                holds: if form.predicates.len() == 0 { kit_expect_verdict("PASS", "") } else { kit_steps_recv_holds(form.predicates, text, check, state) }
+                holds: if form.predicates.len() == 0 { common.kit_expect_verdict("PASS", "") } else { kit_steps_recv_holds(form.predicates, text, check, state) }
                 if holds.status == "PASS" {
                     output = text
                     taken += buffer.len()
@@ -366,7 +291,7 @@ kit_steps_session_read: fn(step: KitStep, context: KitStepCtx, previous: KitStep
         }
         waited: started.elapsed().ns
         if base >= 0 && waited >= sample_due {
-            sample_due = waited + KIT_RECV_CPU_SAMPLE_NS
+            sample_due = waited + common.KIT_RECV_CPU_SAMPLE_NS
             if sys.tree_cpu_time(pid) == .Ok(spent) { used = if spent.ns > base { spent.ns - base } else { 0 } }
         }
         overrun = kit_steps_recv_exceeded(limits, used, waited)
@@ -394,24 +319,147 @@ kit_steps_session_read: fn(step: KitStep, context: KitStepCtx, previous: KitStep
     state.children[index].buffer = buffer.copy()
     state.children[index].taken = taken
     state.children[index].ended = ended
-    if read_error != "" { return kit_steps_action_error(state, "recv read: {read_error}") }
+    if read_error != "" { return common.kit_steps_action_error(state, "recv read: {read_error}") }
     elapsed: started.elapsed().ns
     // A raw session's bytes may stop inside a character or not be UTF-8; show them with U+FFFD, never as nothing.
     seen: if unit == "raw" { String.from_bytes_lossy(buffer) } else { output.copy() }
     if !matched {
         if failure == "deadline" && form.optional {
-            state.last = KitRun{stdout: seen, stderr: "", code: 0, signal: None, timed_out: false, error: "", elapsed_ns: elapsed}
-            return KitStepResult{state: state, verdict: kit_expect_verdict("PASS", "")}
+            state.last = common.Run{stdout: seen, stderr: "", code: 0, signal: None, timed_out: false, error: "", elapsed_ns: elapsed}
+            return common.StepResult{state: state, verdict: common.kit_expect_verdict("PASS", "")}
         }
-        if failure.starts_with("recv predicate:") { return kit_steps_action_error(state, failure) }
+        if failure.starts_with("recv predicate:") { return common.kit_steps_action_error(state, failure) }
         detail: if failure == "deadline" { overrun } else { failure }
-        return KitStepResult{state: state.copy(), verdict: kit_expect_verdict("FAIL", "{detail}; stdout seen: {kit_steps_recv_tail(seen)}")}
+        return common.StepResult{state: state.copy(), verdict: common.kit_expect_verdict("FAIL", "{detail}; stdout seen: {kit_steps_recv_tail(seen)}")}
     }
-    state.last = KitRun{stdout: output, stderr: "", code: 0, signal: None, timed_out: false, error: "", elapsed_ns: elapsed}
-    KitStepResult{state: state, verdict: kit_expect_verdict("PASS", "")}
+    state.last = common.Run{stdout: output, stderr: "", code: 0, signal: None, timed_out: false, error: "", elapsed_ns: elapsed}
+    common.StepResult{state: state, verdict: common.kit_expect_verdict("PASS", "")}
 }
 
-kit_steps_session_action: fn(step: KitStep, context: KitStepCtx, previous: KitStepState) -> KitStepResult {
+kit_steps_signal: fn(pid: Int, name: String) -> Bool Err! {
+    number: common.kit_steps_signal_number(name) ?? return Err("unknown signal")
+    #Raw("the case explicitly authorizes signaling its own spawned child") {
+        sys.kill(pid, number) !! return Err("signal delivery failed")
+    }
+    Ok(number != 0)
+}
+
+// Keep the report infallible; transport failures remain ordinary ERROR details.
+kit_steps_send_result: fn(step: common.Step, context: common.StepCtx, state: common.StepState) -> String {
+    result: common.kit_steps_session_action(step, context, state)
+    if result.verdict.status == "PASS" { "" } else { result.verdict.detail.copy() }
+}
+
+// One report to the parallel group's collector; a refused send means the
+// collector is gone.
+kit_steps_send_message: fn(sender: Sender<String>, message: ^^String) Err! { sender.send(message)! }
+
+kit_steps_send_report: fn(step: common.Step, context: common.StepCtx, state: common.StepState, sender: Sender<String>) {
+    kit_steps_send_message(sender, kit_steps_send_result(step, context, state)).drop("nobody collects a gone group")
+}
+
+kit_steps_parallel_start: fn(group: Group, steps: [common.Step], index: Int, context: common.StepCtx, state: common.StepState, sender: Sender<String>) {
+    if index >= steps.len() {
+        return
+    }
+    original: steps[index]
+    if original.action != "send" {
+        kit_steps_send_message(sender, "parallel contains a non-send action").drop("nobody collects a gone group")
+        kit_steps_parallel_start(group, steps, index + 1, context, state, sender)
+        return
+    }
+    step: common.kit_steps_resolve_step(original, context, state) ?? {
+        kit_steps_send_message(sender, "parallel send token unavailable").drop("nobody collects a gone group")
+        kit_steps_parallel_start(group, steps, index + 1, context, state, sender)
+        return
+    }
+    reporter: sender.copy()
+    worker: #Task kit_steps_send_report(step, context, state, reporter)
+    // Start all remaining sends before joining this one, preserving concurrency.
+    kit_steps_parallel_start(group, steps, index + 1, context, state, sender)
+    worker.join() !! {
+        kit_steps_send_message(sender, "parallel task join failed").drop("nobody collects a gone group")
+        return
+    }
+}
+
+common: module {
+// A recv samples its session's CPU time at most this often.
+KIT_RECV_CPU_SAMPLE_NS: 10000000
+
+// `value` times `factor`, saturating at the largest Int.
+kit_steps_recv_scaled: fn(value: Int, factor: Int) -> Int {
+    if factor > 0 && value > 9223372036854775807 /% factor { return 9223372036854775807 }
+    value * factor
+}
+
+// Limits for a `wait`, `poll` or `await` with `timeout D`: when `track_cpu`
+// holds, the watched process trees may use D of CPU time on each core, and
+// the wall clock is only the hang guard (KIT_WALL_GUARD times D); otherwise
+// it stays a plain wall-clock limit. A known-failing case caps both at its
+// answer limit.
+kit_steps_wait_limits: fn(deadline: Int, env: Env2, track_cpu: Bool) -> KitRecvLimits {
+    if !track_cpu {
+        return KitRecvLimits{cpu: 0, wall: kit_steps_answer_deadline(env, deadline)}
+    }
+    cpu: kit_steps_recv_scaled(deadline, sys.cpu_count())
+    wall: kit_steps_recv_scaled(deadline, KIT_WALL_GUARD)
+    KitRecvLimits{cpu: kit_steps_answer_deadline(env, cpu), wall: kit_steps_answer_deadline(env, wall)}
+}
+
+kit_steps_watch_pid: fn(pid: Int) -> [KitWatchedTree] {
+    if pid > 0 && sys.tree_cpu_time(pid) == .Ok(spent) {
+        return [KitWatchedTree{pid: pid, base: spent.ns, delta: 0}]
+    }
+    [KitWatchedTree]{}
+}
+
+kit_steps_watch_trees: fn(children: [PendingChild]) -> [KitWatchedTree] {
+    ^watched: [KitWatchedTree]{}
+    loop pending in children {
+        if pending.joined { skip }
+        pid: pending.child.id()
+        if pid > 0 && sys.tree_cpu_time(pid) == .Ok(spent) {
+            watched.push(KitWatchedTree{pid: pid, base: spent.ns, delta: 0})
+        }
+    }
+    watched
+}
+
+kit_steps_watch_sample: fn(trees: ^[KitWatchedTree]) -> Int {
+    ^total: 0
+    loop i in 0..<trees.len() {
+        if sys.tree_cpu_time(trees[i].pid) == .Ok(spent) {
+            delta: if spent.ns > trees[i].base { spent.ns - trees[i].base } else { 0 }
+            if delta > trees[i].delta { trees[i].delta = delta }
+        }
+        total += trees[i].delta
+    }
+    total
+}
+
+// The FAIL detail of a wait (`recv`, `wait`, `poll`, `await`) that ran past a
+// limit, or "": past `cpu` of the watched process trees' CPU time, or past
+// `wall` on the wall clock. `cpu` 0 leaves the deadline a plain wall-clock
+// limit.
+kit_steps_deadline_exceeded: fn(label: String, limits: KitRecvLimits, used: Int, waited: Int) -> String {
+    detail: "used {used /% 1000000} ms CPU in {waited /% 1000000} ms wall"
+    if limits.cpu > 0 && used >= limits.cpu {
+        return "{label} deadline exceeded: cpu limit {limits.cpu /% 1000000} ms: {detail}"
+    }
+    if waited >= limits.wall {
+        kind: if limits.cpu > 0 { "wall-clock guard" } else { "wall-clock limit" }
+        return "{label} deadline exceeded: {kind} {limits.wall /% 1000000} ms: {detail}"
+    }
+    ""
+}
+
+kit_steps_recv_valid: fn(text: String) -> Bool {
+    _: kit_steps_recv_form(text) ?? return false
+    true
+}
+
+kit_steps_session_action: fn(step: Step, context: StepCtx, previous: StepState) -> StepResult {
     ^state: previous
     if step.action == "recv" { return kit_steps_session_read(step, context, state) }
     if step.action == "session" {
@@ -429,9 +477,9 @@ kit_steps_session_action: fn(step: KitStep, context: KitStepCtx, previous: KitSt
         child: kit_exec_spawn(spec, prepared.env.timeout) !! return kit_steps_action_error(state, "session spawn: {err:Debug}")
         if step.stdin == "null" { child.stdin.close() }
         input_error: if step.stdin == "null" { "" } else { kit_exec_feed(child, prepared.stdin, "session stdin") }
-        state.children.push(KitPendingChild{label: step.label.copy(), child: child, started: started, step: step.copy(), joined: false, input_error: input_error.copy(), witness: prepared.witness.copy()})
+        state.children.push(PendingChild{label: step.label.copy(), child: child, started: started, step: step.copy(), joined: false, input_error: input_error.copy(), witness: prepared.witness.copy()})
         if input_error != "" { return kit_steps_action_error(state, input_error) }
-        return KitStepResult{state: state, verdict: kit_expect_verdict("PASS", "")}
+        return StepResult{state: state, verdict: kit_expect_verdict("PASS", "")}
     }
     loop index in 0..<state.children.len() {
         if state.children[index].label != step.label || state.children[index].joined { skip }
@@ -439,20 +487,20 @@ kit_steps_session_action: fn(step: KitStep, context: KitStepCtx, previous: KitSt
         if step.action == "send" {
             payload: if step.literal_input { step.argv[0].copy() } else { files.read(kit_steps_snapshot_path(context.snapshots, context.plan.fixture, step.argv[0])) !! return kit_steps_action_error(state, "send file: {err:Debug}") }
             if kit_steps_build_target_text(payload) {
-                return KitStepResult{state: state, verdict: kit_expect_verdict("REFUSED", "build-target")}
+                return StepResult{state: state, verdict: kit_expect_verdict("REFUSED", "build-target")}
             }
             expanded: kit_steps_runtime_expand(payload, context, state) ?? return kit_steps_action_error(state, "send token unavailable")
             cr: "\r"
             framed: if step.session_mode == "raw" { expanded } else if pending.step.session_mode == "content-length" { "Content-Length: {expanded.count_bytes()}{cr}\n{cr}\n{expanded}" } else if pending.step.session_mode == "line" { "{expanded}\n" } else { expanded }
             // A child that has closed its input fails the step, as a child
             // whose output ended before a recv was satisfied does.
-            pending.child.stdin.write(framed) !! return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", "session send: {err:Debug}")}
-            return KitStepResult{state: state, verdict: kit_expect_verdict("PASS", "")}
+            pending.child.stdin.write(framed) !! return StepResult{state: state, verdict: kit_expect_verdict("FAIL", "session send: {err:Debug}")}
+            return StepResult{state: state, verdict: kit_expect_verdict("PASS", "")}
         }
         if step.action == "signal" {
-            delivered: kit_steps_signal(pending.child.id(), step.argv[0]) !! return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", "signal delivery: {err:Debug}")}
+            delivered: kit_steps_signal(pending.child.id(), step.argv[0]) !! return StepResult{state: state, verdict: kit_expect_verdict("FAIL", "signal delivery: {err:Debug}")}
             state.children[index].signaled = delivered
-            return KitStepResult{state: state, verdict: kit_expect_verdict("PASS", "")}
+            return StepResult{state: state, verdict: kit_expect_verdict("PASS", "")}
         }
         // Closing a terminal session's input types the end-of-file character;
         // closing the terminal itself would hang up the child.
@@ -476,7 +524,7 @@ kit_steps_session_action: fn(step: KitStep, context: KitStepCtx, previous: KitSt
                 }
                 overrun: kit_steps_deadline_exceeded("wait", limits, used, waited)
                 if overrun != "" {
-                    return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", overrun)}
+                    return StepResult{state: state, verdict: kit_expect_verdict("FAIL", overrun)}
                 }
                 time.sleep(1ms)
             }
@@ -488,7 +536,7 @@ kit_steps_session_action: fn(step: KitStep, context: KitStepCtx, previous: KitSt
             state.last.stdout = kit_steps_byte_slice(state.last.stdout, pending.taken, state.last.stdout.count_bytes())
         }
         state.children[index].joined = true
-        return KitStepResult{state: state, verdict: kit_expect_verdict("PASS", "")}
+        return StepResult{state: state, verdict: kit_expect_verdict("PASS", "")}
     }
     kit_steps_action_error(state, "session label unavailable")
 }
@@ -508,15 +556,7 @@ kit_steps_signal_number: fn(name: String) -> Int? {
     Val(Int.parse(name) !! return None)
 }
 
-kit_steps_signal: fn(pid: Int, name: String) -> Bool Err! {
-    number: kit_steps_signal_number(name) ?? return Err("unknown signal")
-    #Raw("the case explicitly authorizes signaling its own spawned child") {
-        sys.kill(pid, number) !! return Err("signal delivery failed")
-    }
-    Ok(number != 0)
-}
-
-kit_steps_parallel: fn(steps: [KitStep], context: KitStepCtx, state: KitStepState) -> KitStepResult {
+kit_steps_parallel: fn(steps: [Step], context: StepCtx, state: StepState) -> StepResult {
     // #4790: keep task handles in joined call frames, not a typed Task list.
     { sender, receiver: reports }: channel<String>()
     ^errors: [String]{}
@@ -528,44 +568,6 @@ kit_steps_parallel: fn(steps: [KitStep], context: KitStepCtx, state: KitStepStat
         message: reports.receive() !! break
         if message != "" { errors.push(message) }
     }
-    KitStepResult{state: state.copy(), verdict: if errors.len() == 0 { kit_expect_verdict("PASS", "") } else { kit_expect_verdict("ERROR", errors.join("; ")) }}
+    StepResult{state: state.copy(), verdict: if errors.len() == 0 { kit_expect_verdict("PASS", "") } else { kit_expect_verdict("ERROR", errors.join("; ")) }}
 }
-
-// Keep the report infallible; transport failures remain ordinary ERROR details.
-kit_steps_send_result: fn(step: KitStep, context: KitStepCtx, state: KitStepState) -> String {
-    result: kit_steps_session_action(step, context, state)
-    if result.verdict.status == "PASS" { "" } else { result.verdict.detail.copy() }
-}
-
-// One report to the parallel group's collector; a refused send means the
-// collector is gone.
-kit_steps_send_message: fn(sender: Sender<String>, message: ^^String) Err! { sender.send(message)! }
-
-kit_steps_send_report: fn(step: KitStep, context: KitStepCtx, state: KitStepState, sender: Sender<String>) {
-    kit_steps_send_message(sender, kit_steps_send_result(step, context, state)).drop("nobody collects a gone group")
-}
-
-kit_steps_parallel_start: fn(group: Group, steps: [KitStep], index: Int, context: KitStepCtx, state: KitStepState, sender: Sender<String>) {
-    if index >= steps.len() {
-        return
-    }
-    original: steps[index]
-    if original.action != "send" {
-        kit_steps_send_message(sender, "parallel contains a non-send action").drop("nobody collects a gone group")
-        kit_steps_parallel_start(group, steps, index + 1, context, state, sender)
-        return
-    }
-    step: kit_steps_resolve_step(original, context, state) ?? {
-        kit_steps_send_message(sender, "parallel send token unavailable").drop("nobody collects a gone group")
-        kit_steps_parallel_start(group, steps, index + 1, context, state, sender)
-        return
-    }
-    reporter: sender.copy()
-    worker: #Task kit_steps_send_report(step, context, state, reporter)
-    // Start all remaining sends before joining this one, preserving concurrency.
-    kit_steps_parallel_start(group, steps, index + 1, context, state, sender)
-    worker.join() !! {
-        kit_steps_send_message(sender, "parallel task join failed").drop("nobody collects a gone group")
-        return
-    }
 }

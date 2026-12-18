@@ -2,8 +2,12 @@
 // lowered into deterministic records. The evaluator owns shape and path
 // validation; the runtime only resolves path-backed bytes and applies them.
 use {
-    jet_foundation.[CtValue, ast_comptime_value_show]
-    jet_pkg_model.[pkg_ascii_lower, pkg_sha256_hex]
+    foundation: jet_foundation.common
+    byte_text: jet_pkg_model.byte_text
+}
+use {
+    comptime: jet_foundation.comptime
+    digest: jet_pkg_model.digest
 }
 
 // The one managed-file write policy. The default is a symlink to an immutable
@@ -36,6 +40,145 @@ FileConflict: enum {
     }
 }
 
+#Error
+ManagedFileError: enum {
+    InvalidDestination(String),
+    InvalidSource(String),
+    InvalidEntry(String),
+    InvalidMode(String),
+    InvalidPermissions(String),
+
+    message: fn(self) -> String {
+        if self == {
+            .InvalidDestination(value) -> "managed file destination `{value}` is unsafe"
+            .InvalidSource(value) -> "managed file source `{value}` is unsafe"
+            .InvalidEntry(value) -> value
+            .InvalidMode(value) -> "unknown managed file mode `{value}`"
+            .InvalidPermissions(value) -> "managed file permissions `{value}` are invalid"
+        }
+    }
+
+    // Shape failures from the shared field readers are invalid entries.
+    impl From(shared.EnvironmentFactError) {
+        from: fn(error: shared.EnvironmentFactError) -> ManagedFileError {
+            ManagedFileError.InvalidEntry(error.message.copy())
+        }
+    }
+}
+
+// One declared destination and its still-unlowered value.
+ManagedFileEntry: struct {
+    destination: String,
+    value: foundation.CtValue,
+}
+
+envmodel_managed_file_from_value: fn(destination: String, value: foundation.CtValue) -> shared.ManagedFile ManagedFileError! {
+    if !shared.envmodel_relative_path_is_valid(destination, false) {
+        return Err(ManagedFileError.InvalidDestination(destination.copy()))
+    }
+    ^file: shared.ManagedFile{destination: destination.copy()}
+    if value == {
+        .Str(text) -> { file.content = Val(text.bytes()) }
+        .Bytes(bytes) -> file.content = Val(bytes.copy())
+        .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .BigInt(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
+            fields: envmodel_checked_managed_fields(value, file.destination)!
+            has_source: fields.get("source") != None
+            has_content: fields.get("content") != None
+            if has_source && has_content {
+                return Err(ManagedFileError.InvalidEntry("managed file `{file.destination}` must choose either `source` or `content`"))
+            }
+            if !has_source && !has_content {
+                return Err(ManagedFileError.InvalidEntry("managed file `{file.destination}` needs `source` or `content`"))
+            }
+            chosen: if has_content { fields["content"].copy() } else { fields["source"].copy() }
+            if chosen == {
+                .Str(text) -> {
+                    if has_content { file.content = Val(text.bytes()) } else {
+                        if !shared.envmodel_relative_path_is_valid(text, true) {
+                            return Err(ManagedFileError.InvalidSource(text))
+                        }
+                        file.source = Val(text)
+                    }
+                }
+                .Bytes(bytes) -> file.content = Val(bytes)
+                .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .BigInt(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
+                    return Err(ManagedFileError.InvalidEntry("managed file `{file.destination}` source/content must be a string or bytes"))
+                }
+            }
+            if fields.get("mode") == .Val(mode) { file.mode = envmodel_file_mode(mode)! }
+            if fields.get("permissions") == .Val(permissions) {
+                if permissions == {
+                    .Int(number) -> {
+                        if number < 0 || number > 4095 {
+                            return Err(ManagedFileError.InvalidPermissions("{number}"))
+                        }
+                        file.permissions = Val(number)
+                    }
+                    .Float(_) | .Bool(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
+                        return Err(ManagedFileError.InvalidPermissions(comptime.ast_comptime_value_show(permissions)))
+                    }
+                }
+            }
+            if fields.get("sensitive") == .Val(sensitive) {
+                if sensitive == {
+                    .Bool(flag) -> file.sensitive = flag
+                    .Int(_) | .Float(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
+                        return Err(ManagedFileError.InvalidEntry("managed file `{file.destination}` sensitive must be Bool"))
+                    }
+                }
+            }
+            if fields.get("generation") == .Val(generation) {
+                text: shared.envmodel_string_value(generation) ?? return Err(ManagedFileError.InvalidEntry("managed file `{file.destination}` generation must be a string"))
+                file.generation = Val(text)
+            }
+        }
+    }
+    identity: if file.content == {
+        .Val(bytes) -> bytes
+        .None -> (file.source ?? "").bytes()
+    }
+    file.source_digest = digest.pkg_sha256_hex(identity)
+    Ok(file)
+}
+
+envmodel_file_mode: fn(value: foundation.CtValue) -> FileMode ManagedFileError! {
+    raw: if value == {
+        .Str(text) -> text
+        .Enum(_, variant, _) -> shared.envmodel_last_segment(variant)
+        .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
+            return Err(ManagedFileError.InvalidMode(comptime.ast_comptime_value_show(value)))
+        }
+    }
+    if byte_text.pkg_ascii_lower(raw) == {
+        "symlink" | "link" -> Ok(FileMode.Symlink)
+        "seed" -> Ok(FileMode.Seed)
+        "copy" -> Ok(FileMode.Copy)
+        else -> Err(ManagedFileError.InvalidMode(raw))
+    }
+}
+
+// The fields of one managed-file record, de-duplicated and restricted to the
+// closed managed-file vocabulary.
+envmodel_checked_managed_fields: fn(value: foundation.CtValue, scope: String) -> [String:foundation.CtValue] ManagedFileError! {
+    fields: if value == {
+        .Struct(_, record_fields) -> record_fields
+        .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
+            return Err(ManagedFileError.InvalidEntry("managed file {scope} must be a typed record"))
+        }
+    }
+    unique: shared.envmodel_checked_unique_fields(fields, "managed file {scope}")!
+    loop name in shared.envmodel_sorted_keys(unique) {
+        if name == {
+            "destination" | "source" | "content" | "mode" | "permissions" | "sensitive" | "generation" -> {}
+            else -> {
+                return Err(ManagedFileError.InvalidEntry("unknown managed file field `{name}`"))
+            }
+        }
+    }
+    Ok(unique)
+}
+
+shared: module {
 ManagedFile: struct {
     destination: String{""},
     // A project-relative source path, when the declaration names one.
@@ -72,42 +215,10 @@ ManagedFile: struct {
     }
 }
 
-#Error
-ManagedFileError: enum {
-    InvalidDestination(String),
-    InvalidSource(String),
-    InvalidEntry(String),
-    InvalidMode(String),
-    InvalidPermissions(String),
-
-    message: fn(self) -> String {
-        if self == {
-            .InvalidDestination(value) -> "managed file destination `{value}` is unsafe"
-            .InvalidSource(value) -> "managed file source `{value}` is unsafe"
-            .InvalidEntry(value) -> value
-            .InvalidMode(value) -> "unknown managed file mode `{value}`"
-            .InvalidPermissions(value) -> "managed file permissions `{value}` are invalid"
-        }
-    }
-
-    // Shape failures from the shared field readers are invalid entries.
-    impl From(EnvironmentFactError) {
-        from: fn(error: EnvironmentFactError) -> ManagedFileError {
-            ManagedFileError.InvalidEntry(error.message.copy())
-        }
-    }
-}
-
-// One declared destination and its still-unlowered value.
-ManagedFileEntry: struct {
-    destination: String,
-    value: CtValue,
-}
-
 // Convert the closed `files: [destination: value]` fact into deterministic
 // managed-file records, ordered by destination; a repeated destination is
 // rejected.
-envmodel_files_from_value: fn(value: CtValue) -> [ManagedFile] ManagedFileError! {
+envmodel_files_from_value: fn(value: foundation.CtValue) -> [ManagedFile] ManagedFileError! {
     ^entries: [ManagedFileEntry]{}
     if value == {
         .Map(map_entries) -> {
@@ -151,109 +262,4 @@ envmodel_files_from_value: fn(value: CtValue) -> [ManagedFile] ManagedFileError!
     }
     Ok(managed)
 }
-
-envmodel_managed_file_from_value: fn(destination: String, value: CtValue) -> ManagedFile ManagedFileError! {
-    if !envmodel_relative_path_is_valid(destination, false) {
-        return Err(ManagedFileError.InvalidDestination(destination.copy()))
-    }
-    ^file: ManagedFile{destination: destination.copy()}
-    if value == {
-        .Str(text) -> { file.content = Val(text.bytes()) }
-        .Bytes(bytes) -> file.content = Val(bytes.copy())
-        .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .BigInt(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
-            fields: envmodel_checked_managed_fields(value, file.destination)!
-            has_source: fields.get("source") != None
-            has_content: fields.get("content") != None
-            if has_source && has_content {
-                return Err(ManagedFileError.InvalidEntry("managed file `{file.destination}` must choose either `source` or `content`"))
-            }
-            if !has_source && !has_content {
-                return Err(ManagedFileError.InvalidEntry("managed file `{file.destination}` needs `source` or `content`"))
-            }
-            chosen: if has_content { fields["content"].copy() } else { fields["source"].copy() }
-            if chosen == {
-                .Str(text) -> {
-                    if has_content { file.content = Val(text.bytes()) } else {
-                        if !envmodel_relative_path_is_valid(text, true) {
-                            return Err(ManagedFileError.InvalidSource(text))
-                        }
-                        file.source = Val(text)
-                    }
-                }
-                .Bytes(bytes) -> file.content = Val(bytes)
-                .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .BigInt(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
-                    return Err(ManagedFileError.InvalidEntry("managed file `{file.destination}` source/content must be a string or bytes"))
-                }
-            }
-            if fields.get("mode") == .Val(mode) { file.mode = envmodel_file_mode(mode)! }
-            if fields.get("permissions") == .Val(permissions) {
-                if permissions == {
-                    .Int(number) -> {
-                        if number < 0 || number > 4095 {
-                            return Err(ManagedFileError.InvalidPermissions("{number}"))
-                        }
-                        file.permissions = Val(number)
-                    }
-                    .Float(_) | .Bool(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
-                        return Err(ManagedFileError.InvalidPermissions(ast_comptime_value_show(permissions)))
-                    }
-                }
-            }
-            if fields.get("sensitive") == .Val(sensitive) {
-                if sensitive == {
-                    .Bool(flag) -> file.sensitive = flag
-                    .Int(_) | .Float(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
-                        return Err(ManagedFileError.InvalidEntry("managed file `{file.destination}` sensitive must be Bool"))
-                    }
-                }
-            }
-            if fields.get("generation") == .Val(generation) {
-                text: envmodel_string_value(generation) ?? return Err(ManagedFileError.InvalidEntry("managed file `{file.destination}` generation must be a string"))
-                file.generation = Val(text)
-            }
-        }
-    }
-    identity: if file.content == {
-        .Val(bytes) -> bytes
-        .None -> (file.source ?? "").bytes()
-    }
-    file.source_digest = pkg_sha256_hex(identity)
-    Ok(file)
-}
-
-envmodel_file_mode: fn(value: CtValue) -> FileMode ManagedFileError! {
-    raw: if value == {
-        .Str(text) -> text
-        .Enum(_, variant, _) -> envmodel_last_segment(variant)
-        .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
-            return Err(ManagedFileError.InvalidMode(ast_comptime_value_show(value)))
-        }
-    }
-    if pkg_ascii_lower(raw) == {
-        "symlink" | "link" -> Ok(FileMode.Symlink)
-        "seed" -> Ok(FileMode.Seed)
-        "copy" -> Ok(FileMode.Copy)
-        else -> Err(ManagedFileError.InvalidMode(raw))
-    }
-}
-
-// The fields of one managed-file record, de-duplicated and restricted to the
-// closed managed-file vocabulary.
-envmodel_checked_managed_fields: fn(value: CtValue, scope: String) -> [String:CtValue] ManagedFileError! {
-    fields: if value == {
-        .Struct(_, record_fields) -> record_fields
-        .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
-            return Err(ManagedFileError.InvalidEntry("managed file {scope} must be a typed record"))
-        }
-    }
-    unique: envmodel_checked_unique_fields(fields, "managed file {scope}")!
-    loop name in envmodel_sorted_keys(unique) {
-        if name == {
-            "destination" | "source" | "content" | "mode" | "permissions" | "sensitive" | "generation" -> {}
-            else -> {
-                return Err(ManagedFileError.InvalidEntry("unknown managed file field `{name}`"))
-            }
-        }
-    }
-    Ok(unique)
 }

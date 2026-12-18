@@ -2,25 +2,14 @@
 // token boundaries; this layer interns each token's exact spelling and decoded
 // value and turns literal bytes into parser-ready literal facts.
 use {
-    jet_foundation.[
-        BLOCK_COMMENT_CLOSE,
-        BLOCK_COMMENT_OPEN,
-        Diagnostic,
-        DiagnosticLabel,
-        Name,
-        Span,
-        TextEdit,
-        diagnostic_from_registry,
-        diagnostic_registry_row_of,
-        diagnostic_with_edit,
-        foundation_byte_text,
-        name_empty,
-        name_index,
-        name_intern,
-        name_intern_bytes,
-        name_start,
-    ]
+    syntax_registry: jet_foundation.syntax_registry
     unicode: core.text
+}
+use {
+    diagnostic_mod: jet_foundation.diagnostic
+    diagnostics_mod: jet_foundation.diagnostics
+    foundation: jet_foundation.common
+    names: jet_foundation.names
 }
 
 MAX_INTERPOLATION_DEPTH: 256
@@ -28,24 +17,24 @@ MAX_INTERPOLATION_DEPTH: 256
 // The tokens and diagnostics of one lexed range; their names and literal
 // facts went into the caller's `TokenTables`.
 LexedTokens: struct {
-    tokens: [Token],
-    diagnostics: [Diagnostic],
+    tokens: [shared.Token],
+    diagnostics: [foundation.Diagnostic],
 }
 
 // The interned spelling of `source[start..<end]`, clamped to the source as
 // `slice_text` reads it.
-intern_source: fn(tables: ^TokenTables, source: [U8], start: Int, end: Int) -> Name {
+intern_source: fn(tables: ^shared.TokenTables, source: [U8], start: Int, end: Int) -> names.Name {
     bounded_end: if end > source.len() { source.len() } else { end }
-    if start >= bounded_end { return name_empty() }
-    name_intern_bytes(^tables.names, source, start, bounded_end)
+    if start >= bounded_end { return names.name_empty() }
+    names.name_intern_bytes(^tables.names, source, start, bounded_end)
 }
 
 // The interned NFC spelling of an identifier slice `source[start..<end]`.
 // ASCII-only identifiers skip normalization completely; non-ASCII identifiers
 // normalize to Unicode NFC while token spans keep original source byte offsets.
-intern_identifier_nfc: fn(tables: ^TokenTables, source: [U8], start: Int, end: Int) -> Name {
+intern_identifier_nfc: fn(tables: ^shared.TokenTables, source: [U8], start: Int, end: Int) -> names.Name {
     bounded_end: if end > source.len() { source.len() } else { end }
-    if start >= bounded_end { return name_empty() }
+    if start >= bounded_end { return names.name_empty() }
     ^non_ascii: false
     ^at: start
     loop at < bounded_end {
@@ -55,50 +44,50 @@ intern_identifier_nfc: fn(tables: ^TokenTables, source: [U8], start: Int, end: I
         }
         at += 1
     }
-    if !non_ascii { return name_intern_bytes(^tables.names, source, start, bounded_end) }
-    name_intern(^tables.names, unicode.nfc(foundation_byte_text(source, start, bounded_end)))
+    if !non_ascii { return names.name_intern_bytes(^tables.names, source, start, bounded_end) }
+    names.name_intern(^tables.names, unicode.nfc(foundation.byte_text(source, start, bounded_end)))
 }
 
 // A keyword or punctuation kind: the scanner gives every token of the kind
 // the same bytes (literals, names, comments, fences and EOF excluded).
 fixed_spelling_kind: fn(kind: Int) -> Bool {
-    (kind >= TOKEN_TRUE && kind <= TOKEN_SHR) || (kind >= TOKEN_DOT && kind <= TOKEN_LBRACKET) || kind == TOKEN_BANG || kind == TOKEN_UNIFIED_ARROW || kind == TOKEN_EQ || (kind >= TOKEN_KW_FN && kind <= TOKEN_KW_MODULE) || (kind >= TOKEN_COLON && kind <= TOKEN_CARET_CARET)
+    (kind >= shared.TOKEN_TRUE && kind <= shared.TOKEN_SHR) || (kind >= shared.TOKEN_DOT && kind <= shared.TOKEN_LBRACKET) || kind == shared.TOKEN_BANG || kind == shared.TOKEN_UNIFIED_ARROW || kind == shared.TOKEN_EQ || (kind >= shared.TOKEN_KW_FN && kind <= shared.TOKEN_KW_MODULE) || (kind >= shared.TOKEN_COLON && kind <= shared.TOKEN_CARET_CARET)
 }
 
 // `intern_source` of a token of `kind`: a fixed-spelling kind reuses the id
 // its first token interned (the same id the probe returns), checked against
 // the spelling's length.
-intern_token_source: fn(tables: ^TokenTables, kind: Int, source: [U8], start: Int, end: Int) -> Name {
+intern_token_source: fn(tables: ^shared.TokenTables, kind: Int, source: [U8], start: Int, end: Int) -> names.Name {
     if !fixed_spelling_kind(kind) { return intern_source(^tables, source, start, end) }
     cached: tables.spellings[kind]
-    if cached > 0 && tables.names.ends[cached] - name_start(tables.names, cached) == end - start && end <= source.len() {
-        return Name{id: U32{cached}}
+    if cached > 0 && tables.names.ends[cached] - names.name_start(tables.names, cached) == end - start && end <= source.len() {
+        return names.Name{id: U32{cached}}
     }
     text: intern_source(^tables, source, start, end)
-    tables.spellings[kind] = name_index(text)
+    tables.spellings[kind] = names.name_index(text)
     text
 }
 
 // Moves `literal` into the table and returns its row.
-literal_row: fn(tables: ^TokenTables, literal: ^^TokenLiteral) -> Int {
+literal_row: fn(tables: ^shared.TokenTables, literal: ^^shared.TokenLiteral) -> Int {
     tables.literals.push(literal)
     tables.literals.len() - 1
 }
 
-number_literal: fn(integer: Int?, decimal: Float?, suffix: Name) -> TokenLiteral {
-    TokenLiteral{integer: integer.copy(), decimal: decimal.copy(), suffix: suffix, interpolations: 0, string_parts: [StringPart]{}, head: -1, head_decoded: name_empty(), deferred: [Diagnostic]{}, escapes: [TextEscape]{}}
+number_literal: fn(integer: Int?, decimal: Float?, suffix: names.Name) -> shared.TokenLiteral {
+    shared.TokenLiteral{integer: integer.copy(), decimal: decimal.copy(), suffix: suffix, interpolations: 0, string_parts: [shared.StringPart]{}, head: -1, head_decoded: names.name_empty(), deferred: [foundation.Diagnostic]{}, escapes: [shared.TextEscape]{}}
 }
 
-text_literal: fn(interpolations: Int, parts: [StringPart]) -> TokenLiteral {
-    TokenLiteral{integer: None, decimal: None, suffix: name_empty(), interpolations: interpolations, string_parts: parts.copy(), head: -1, head_decoded: name_empty(), deferred: [Diagnostic]{}, escapes: [TextEscape]{}}
+text_literal: fn(interpolations: Int, parts: [shared.StringPart]) -> shared.TokenLiteral {
+    shared.TokenLiteral{integer: None, decimal: None, suffix: names.name_empty(), interpolations: interpolations, string_parts: parts.copy(), head: -1, head_decoded: names.name_empty(), deferred: [foundation.Diagnostic]{}, escapes: [shared.TextEscape]{}}
 }
 
-add_diagnostic: fn(diagnostics: ^[Diagnostic], code: String, start: Int, end: Int, what: String, why: String, fix: String) {
-    diagnostics.push(diagnostic_from_registry(code, Val(Span{start: start, end: end}), what, why, fix))
+add_diagnostic: fn(diagnostics: ^[foundation.Diagnostic], code: String, start: Int, end: Int, what: String, why: String, fix: String) {
+    diagnostics.push(diagnostics_mod.diagnostic_from_registry(code, Val(foundation.Span{start: start, end: end}), what, why, fix))
 }
 
 // E0001 for the escape `\{escape_text}` at `start..<end`, which Jet doesn't know.
-add_unknown_escape: fn(diagnostics: ^[Diagnostic], start: Int, end: Int, escape_text: String) {
+add_unknown_escape: fn(diagnostics: ^[foundation.Diagnostic], start: Int, end: Int, escape_text: String) {
     what: "`\\{escape_text}` isn't an escape Jet knows"
     why: "inside quoted text, `\\` starts an escape: `\\n` (new line), `\\r` (carriage return), `\\t` (tab), `\\\"` (quote), `\\\\` (backslash), `\\u{{H}}` (the Unicode scalar with hexadecimal value H)"
     add_diagnostic(^diagnostics, "E0001", start, end, what, why, "write `\\\\` for a real backslash")
@@ -107,13 +96,13 @@ add_unknown_escape: fn(diagnostics: ^[Diagnostic], start: Int, end: Int, escape_
 // E0002 for a character literal `raw` holding more than one character, as
 // Python and JavaScript quote text. When the text needs no escaping its
 // edit writes it as a String.
-add_long_char: fn(diagnostics: ^[Diagnostic], raw: [U8], source_start: Int, span_end: Int) {
-    ^diagnostic: diagnostic_from_registry("E0002", Val(Span{start: source_start, end: span_end}), "a character literal must be exactly one character", "write `'x'` with a single character between the quotes", "use a String for longer text")
-    if raw.len() > 3 && byte_at(raw, raw.len() - 1) == 39 {
-        text: foundation_byte_text(raw, 1, raw.len() - 1)
+add_long_char: fn(diagnostics: ^[foundation.Diagnostic], raw: [U8], source_start: Int, span_end: Int) {
+    ^diagnostic: diagnostics_mod.diagnostic_from_registry("E0002", Val(foundation.Span{start: source_start, end: span_end}), "a character literal must be exactly one character", "write `'x'` with a single character between the quotes", "use a String for longer text")
+    if raw.len() > 3 && shared.byte_at(raw, raw.len() - 1) == 39 {
+        text: foundation.byte_text(raw, 1, raw.len() - 1)
         plain: !text.contains("\"") && !text.contains("\\") && !text.contains("{{") && !text.contains("}}") && !text.contains("'") && !text.contains("\n")
         if plain {
-            diagnostic = diagnostic_with_edit(diagnostic, TextEdit{span: Span{start: source_start, end: source_start + raw.len()}, new_text: "\"{text}\""})
+            diagnostic = diagnostic_mod.with_edit(diagnostic, foundation.TextEdit{span: foundation.Span{start: source_start, end: source_start + raw.len()}, new_text: "\"{text}\""})
         }
     }
     diagnostics.push(diagnostic)
@@ -123,12 +112,12 @@ add_long_char: fn(diagnostics: ^[Diagnostic], raw: [U8], source_start: Int, span
 // byte highest (TextEscape.bytes).
 packed_bytes: fn(source: [U8], start: Int, end: Int) -> Int {
     ^packed: 0
-    loop index in start..<end { packed = packed * 256 + byte_at(source, index) }
+    loop index in start..<end { packed = packed * 256 + shared.byte_at(source, index) }
     packed
 }
 
 // The scalar a TextEscape escapes, as its diagnostic spells it.
-text_escape_text: fn(escape: TextEscape) -> String {
+text_escape_text: fn(escape: shared.TextEscape) -> String {
     width: escape.span.end - escape.span.start - 1
     ^scale: if width > 1 { 1 << (8 * (width - 1)) } else { 1 }
     ^out: [U8]{}
@@ -142,8 +131,8 @@ text_escape_text: fn(escape: TextEscape) -> String {
 // The diagnostics a reading of quoted text reports once the parser picks it
 // (TokenLiteral): those it kept (`deferred`), with an E0001 for each escape
 // it doesn't know (`escapes`), in the order the lexer met them.
-text_reading_diagnostics: fn(deferred: [Diagnostic], escapes: [TextEscape]) -> [Diagnostic] {
-    ^out: [Diagnostic]{}
+text_reading_diagnostics: fn(deferred: [foundation.Diagnostic], escapes: [shared.TextEscape]) -> [foundation.Diagnostic] {
+    ^out: [foundation.Diagnostic]{}
     ^escape: 0
     loop index in 0..<deferred.len() + 1 {
         loop escape < escapes.len() && escapes[escape].before <= index {
@@ -249,37 +238,32 @@ escape_value: fn(value: Int) -> Int {
     }
 }
 
-hex_value: fn(value: Int) -> Int {
-    digit: digit_value(value)
-    if digit >= 0 && digit < 16 { digit } else { -1 }
-}
-
 // A `\u{H}` escape whose backslash is at `at`, read up to `limit`: one to
 // six hexadecimal digits naming a Unicode scalar, any value up to 10FFFF but
 // the surrogates D800-DFFF. `end` is the index after the escape. `scalar` is
 // -1 when it names none, with an E0001 at the escape's exact span; `origin`
 // places `source` in the file.
-read_scalar_escape: fn(source: [U8], at: Int, limit: Int, origin: Int, diagnostics: ^[Diagnostic]) -> {scalar: Int, end: Int} {
+read_scalar_escape: fn(source: [U8], at: Int, limit: Int, origin: Int, diagnostics: ^[foundation.Diagnostic]) -> {scalar: Int, end: Int} {
     why: "`\\u{{H}}` names one Unicode scalar by one to six hexadecimal digits, up to 10FFFF and not a surrogate (D800-DFFF)"
     fix: "write the scalar's hexadecimal value in braces, for example `\\u{{e9}}`"
-    if at + 2 >= limit || byte_at(source, at + 2) != 123 {
+    if at + 2 >= limit || shared.byte_at(source, at + 2) != 123 {
         add_diagnostic(^diagnostics, "E0001", origin + at, origin + at + 2, "`\\u` needs a scalar in braces", why, fix)
         return {scalar: -1, end: at + 2}
     }
     ^cursor: at + 3
     ^value: 0
-    loop cursor < limit && hex_value(byte_at(source, cursor)) >= 0 {
+    loop cursor < limit && shared.hex_value(shared.byte_at(source, cursor)) >= 0 {
         // Seven digits are already too many; the value stops growing there.
-        if cursor - at - 3 < 7 { value = value * 16 + hex_value(byte_at(source, cursor)) }
+        if cursor - at - 3 < 7 { value = value * 16 + shared.hex_value(shared.byte_at(source, cursor)) }
         cursor += 1
     }
-    if cursor >= limit || byte_at(source, cursor) != 125 {
+    if cursor >= limit || shared.byte_at(source, cursor) != 125 {
         add_diagnostic(^diagnostics, "E0001", origin + at, origin + cursor, "this `\\u{{` never gets its closing `}}`", why, fix)
         return {scalar: -1, end: cursor}
     }
     digits: cursor - at - 3
     end: cursor + 1
-    text: foundation_byte_text(source, at, end)
+    text: foundation.byte_text(source, at, end)
     what: if {
         digits == 0 -> "`{text}` has no digits"
         digits > 6 -> "`{text}` has more than six digits"
@@ -319,8 +303,8 @@ push_scalar: fn(out: ^[U8], scalar: Int) {
 previous_code_index: fn(facts: [Int], index: Int) -> Int {
     ^cursor: index - 1
     loop cursor >= 0 {
-        kind: kind_at(facts, cursor)
-        if kind != TOKEN_LINE_COMMENT && kind != TOKEN_BLOCK_COMMENT { return cursor }
+        kind: shared.kind_at(facts, cursor)
+        if kind != shared.TOKEN_LINE_COMMENT && kind != shared.TOKEN_BLOCK_COMMENT { return cursor }
         cursor -= 1
     }
     -1
@@ -328,78 +312,36 @@ previous_code_index: fn(facts: [Int], index: Int) -> Int {
 
 fact_text: fn(source: [U8], facts: [Int], index: Int) -> String {
     if index < 0 || index >= facts.len() /% 4 { return "" }
-    foundation_byte_text(source, facts[index * 4 + 1], facts[index * 4 + 2])
-}
-
-// Whether the quoted text at fact `index` can be a typed head's body: it
-// follows a `{` after a name whose first character is an ASCII capital
-// (non-ASCII capitals do not count), after `.`, or after `[U8]` or `[U8#N]`.
-// Such text gets its typed-head reading beside the plain one; whether a head
-// takes it is the parser's call, since the same `String {` opens a function
-// body after a return type.
-string_head_modes: fn(source: [U8], facts: [Int], index: Int) -> {raw_head: Bool, byte_head: Bool} {
-    open: previous_code_index(facts, index)
-    if open < 0 || kind_at(facts, open) != TOKEN_LBRACE {
-        return {byte_head: false, raw_head: false}
-    }
-    before_open: previous_code_index(facts, open)
-    ^raw: before_open >= 0 && kind_at(facts, before_open) == TOKEN_DOT
-    if before_open >= 0 && kind_at(facts, before_open) == TOKEN_IDENT {
-        first: byte_at(source, facts[before_open * 4 + 1])
-        if first >= 65 && first <= 90 { raw = true }
-    }
-    ^byte: false
-    if before_open >= 0 && kind_at(facts, before_open) == TOKEN_RBRACKET {
-        before_close: previous_code_index(facts, before_open)
-        if {
-            before_close >= 0 && kind_at(facts, before_close) == TOKEN_IDENT && fact_text(source, facts, before_close) == "U8" -> {
-                before_type: previous_code_index(facts, before_close)
-                byte = before_type >= 0 && kind_at(facts, before_type) == TOKEN_LBRACKET
-            }
-            else -> {
-                if before_close >= 0 {
-                    hash: previous_code_index(facts, before_close)
-                    if hash >= 0 && kind_at(facts, hash) == TOKEN_HASH {
-                        u8: previous_code_index(facts, hash)
-                        if u8 >= 0 && kind_at(facts, u8) == TOKEN_IDENT && fact_text(source, facts, u8) == "U8" {
-                            bracket: previous_code_index(facts, u8)
-                            byte = bracket >= 0 && kind_at(facts, bracket) == TOKEN_LBRACKET
-                        }
-                    }
-                }
-            }
-        }
-    }
-    {byte_head: byte, raw_head: raw}
+    foundation.byte_text(source, facts[index * 4 + 1], facts[index * 4 + 2])
 }
 
 group_has_ffi_marker: fn(source: [U8], facts: [Int], hash_index: Int, limit: Int) -> Bool {
     open: previous_code_index(facts, hash_index + 2)
-    if open < 0 || kind_at(facts, open) != TOKEN_LBRACKET { return false }
+    if open < 0 || shared.kind_at(facts, open) != shared.TOKEN_LBRACKET { return false }
     ^cursor: open + 1
     ^depth: 0
     ^segment_head: true
     loop cursor < limit {
-        kind: kind_at(facts, cursor)
+        kind: shared.kind_at(facts, cursor)
         // The prelude scan drops comments before reading marker names.
-        if kind == TOKEN_LINE_COMMENT || kind == TOKEN_BLOCK_COMMENT {
+        if kind == shared.TOKEN_LINE_COMMENT || kind == shared.TOKEN_BLOCK_COMMENT {
             cursor += 1
             skip
         }
-        if depth == 0 && segment_head && kind == TOKEN_IDENT && fact_text(source, facts, cursor) == "FFI" {
+        if depth == 0 && segment_head && kind == shared.TOKEN_IDENT && fact_text(source, facts, cursor) == "FFI" {
             return true
         }
         is_open_delimiter: if kind == {
-            TOKEN_LPAREN -> true
-            TOKEN_LBRACKET -> true
-            TOKEN_LBRACE -> true
+            shared.TOKEN_LPAREN -> true
+            shared.TOKEN_LBRACKET -> true
+            shared.TOKEN_LBRACE -> true
             else -> false
         }
         if is_open_delimiter { depth += 1 } else {
             is_close_delimiter: if kind == {
-                TOKEN_RPAREN -> true
-                TOKEN_RBRACKET -> true
-                TOKEN_RBRACE -> true
+                shared.TOKEN_RPAREN -> true
+                shared.TOKEN_RBRACKET -> true
+                shared.TOKEN_RBRACE -> true
                 else -> false
             }
             if {
@@ -407,7 +349,7 @@ group_has_ffi_marker: fn(source: [U8], facts: [Int], hash_index: Int, limit: Int
                     if depth == 0 { return false }
                     depth -= 1
                 }
-                kind == TOKEN_COMMA && depth == 0 -> { segment_head = true }
+                kind == shared.TOKEN_COMMA && depth == 0 -> { segment_head = true }
                 depth == 0 -> { segment_head = false }
                 else -> {}
             }
@@ -421,7 +363,7 @@ matching_open: fn(facts: [Int], index: Int, open_kind: Int, close_kind: Int) -> 
     ^cursor: index
     ^depth: 0
     loop cursor >= 0 {
-        kind: kind_at(facts, cursor)
+        kind: shared.kind_at(facts, cursor)
         if kind == close_kind { depth += 1 }
         if kind == open_kind {
             depth -= 1
@@ -435,11 +377,11 @@ matching_open: fn(facts: [Int], index: Int, open_kind: Int, close_kind: Int) -> 
 has_ffi_marker: fn(source: [U8], facts: [Int], function_index: Int) -> Bool {
     ^cursor: previous_code_index(facts, function_index)
     // `add: fn(…)`: the name path and its `:` sit between the markers and `fn`.
-    if kind_at(facts, cursor) == TOKEN_COLON {
+    if shared.kind_at(facts, cursor) == shared.TOKEN_COLON {
         cursor = previous_code_index(facts, cursor)
-        loop cursor >= 0 && kind_at(facts, cursor) == TOKEN_IDENT {
+        loop cursor >= 0 && shared.kind_at(facts, cursor) == shared.TOKEN_IDENT {
             before: previous_code_index(facts, cursor)
-            if before < 0 || kind_at(facts, before) != TOKEN_DOT {
+            if before < 0 || shared.kind_at(facts, before) != shared.TOKEN_DOT {
                 cursor = before
                 break
             }
@@ -447,40 +389,40 @@ has_ffi_marker: fn(source: [U8], facts: [Int], function_index: Int) -> Bool {
         }
     }
     loop cursor >= 0 {
-        kind: kind_at(facts, cursor)
+        kind: shared.kind_at(facts, cursor)
         // Comments and `;` between markers and `fn` are skipped.
         is_skipped: if kind == {
-            TOKEN_SEMI -> true
-            TOKEN_LINE_COMMENT -> true
-            TOKEN_BLOCK_COMMENT -> true
+            shared.TOKEN_SEMI -> true
+            shared.TOKEN_LINE_COMMENT -> true
+            shared.TOKEN_BLOCK_COMMENT -> true
             else -> false
         }
         if is_skipped {
             cursor -= 1
             skip
         }
-        if kind == TOKEN_IDENT {
+        if kind == shared.TOKEN_IDENT {
             marker: previous_code_index(facts, cursor)
-            if marker >= 0 && kind_at(facts, marker) == TOKEN_HASH {
+            if marker >= 0 && shared.kind_at(facts, marker) == shared.TOKEN_HASH {
                 if fact_text(source, facts, cursor) == "FFI" { return true }
                 cursor = marker - 1
                 skip
             }
         }
-        if kind == TOKEN_RPAREN {
-            open: matching_open(facts, cursor, TOKEN_LPAREN, TOKEN_RPAREN)
+        if kind == shared.TOKEN_RPAREN {
+            open: matching_open(facts, cursor, shared.TOKEN_LPAREN, shared.TOKEN_RPAREN)
             marker: if open >= 0 { previous_code_index(facts, open) } else { -1 }
             hash: if marker >= 0 { previous_code_index(facts, marker) } else { -1 }
-            if marker >= 0 && hash >= 0 && kind_at(facts, marker) == TOKEN_IDENT && kind_at(facts, hash) == TOKEN_HASH {
+            if marker >= 0 && hash >= 0 && shared.kind_at(facts, marker) == shared.TOKEN_IDENT && shared.kind_at(facts, hash) == shared.TOKEN_HASH {
                 if fact_text(source, facts, marker) == "FFI" { return true }
                 cursor = hash - 1
                 skip
             }
         }
-        if kind == TOKEN_RBRACKET {
-            open: matching_open(facts, cursor, TOKEN_LBRACKET, TOKEN_RBRACKET)
+        if kind == shared.TOKEN_RBRACKET {
+            open: matching_open(facts, cursor, shared.TOKEN_LBRACKET, shared.TOKEN_RBRACKET)
             hash: if open >= 0 { previous_code_index(facts, open) } else { -1 }
-            if hash >= 0 && kind_at(facts, hash) == TOKEN_HASH {
+            if hash >= 0 && shared.kind_at(facts, hash) == shared.TOKEN_HASH {
                 if group_has_ffi_marker(source, facts, hash, function_index) { return true }
                 cursor = hash - 1
                 skip
@@ -491,46 +433,8 @@ has_ffi_marker: fn(source: [U8], facts: [Int], function_index: Int) -> Bool {
     false
 }
 
-raw_foreign_body_at: fn(source: [U8], facts: [Int], index: Int) -> Bool {
-    open: previous_code_index(facts, index)
-    if open < 0 || kind_at(facts, open) != TOKEN_LBRACE { return false }
-    ^cursor: open - 1
-    loop cursor >= 0 {
-        if kind_at(facts, cursor) == TOKEN_KW_FN { return has_ffi_marker(source, facts, cursor) }
-        cursor -= 1
-    }
-    false
-}
-
-shifted_span: fn(span: Span, offset: Int) -> Span {
-    Span{start: span.start + offset, end: span.end + offset}
-}
-
-shifted_diagnostic: fn(diagnostic: ^Diagnostic, offset: Int) {
-    diagnostic.span = if diagnostic.span == {
-        .Val(span) -> Val(shifted_span(span, offset))
-        .None -> None
-    }
-    if diagnostic.edit.in_place() == .Val(edit) { edit.span = shifted_span(edit.span, offset) }
-    shifted_labels: [loop label in diagnostic.labels { DiagnosticLabel{span: shifted_span(label.span, offset), message: label.message.copy()} }]
-    diagnostic.labels = shifted_labels
-}
-
-// The tokens of `facts`, which cover `source[from..<to]`: the gaps between
-// facts are checked from `from` to `to` (the whole source for a one-range
-// lex; a range of a chunked lex ends between tokens). The terminator
-// `events` of the same facts apply in the same walk: each event's `;`
-// lands before its fact's token, and its diagnostics go to
-// `terminator_diagnostics`.
-lex_payload_from_facts: fn(source: [U8], facts: [Int], events: [Int], config_surface: Bool, allow_reserved_identifiers: Bool, depth: Int, from: Int, to: Int, tables: ^TokenTables, terminator_diagnostics: ^[Diagnostic]) -> LexedTokens {
-    ^bidi_diagnostics: [Diagnostic]{}
-    lexed: lex_payload_from_facts_range(source, facts, events, config_surface, allow_reserved_identifiers, depth, from, to, false, ^tables, ^terminator_diagnostics, ^bidi_diagnostics)
-    if bidi_diagnostics.len() > 0 {
-        ^diagnostics: lexed.diagnostics.move()
-        diagnostics.extend(bidi_diagnostics)
-        return LexedTokens{tokens: lexed.tokens.move(), diagnostics: diagnostics.move()}
-    }
-    lexed
+shifted_span: fn(span: foundation.Span, offset: Int) -> foundation.Span {
+    foundation.Span{start: span.start + offset, end: span.end + offset}
 }
 
 // Like `lex_payload_from_facts`, with `skip_first` omitting a seeded leading
@@ -538,12 +442,12 @@ lex_payload_from_facts: fn(source: [U8], facts: [Int], events: [Int], config_sur
 // recording E0088 bidirectional-control diagnostics in `bidi_diagnostics` so
 // chunked lexing keeps payload, bidi and terminator diagnostics in exact
 // one-thread order.
-lex_payload_from_facts_range: fn(source: [U8], facts: [Int], events: [Int], config_surface: Bool, allow_reserved_identifiers: Bool, depth: Int, from: Int, to: Int, skip_first: Bool, tables: ^TokenTables, terminator_diagnostics: ^[Diagnostic], bidi_diagnostics: ^[Diagnostic]) -> LexedTokens {
+lex_payload_from_facts_range: fn(source: [U8], facts: [Int], events: [Int], config_surface: Bool, allow_reserved_identifiers: Bool, depth: Int, from: Int, to: Int, skip_first: Bool, tables: ^shared.TokenTables, terminator_diagnostics: ^[foundation.Diagnostic], bidi_diagnostics: ^[foundation.Diagnostic]) -> LexedTokens {
     fact_count: facts.len() /% 4
     event_count: events.len() /% 3
-    ^tokens: [Token]{}
+    ^tokens: [shared.Token]{}
     tokens.try_reserve(fact_count + event_count) !! ()
-    ^diagnostics: [Diagnostic]{}
+    ^diagnostics: [foundation.Diagnostic]{}
     ^cursor: from
     ^index: 0
     if skip_first && fact_count > 0 {
@@ -556,8 +460,8 @@ lex_payload_from_facts_range: fn(source: [U8], facts: [Int], events: [Int], conf
         // An authored `;` lands as its terminator event, never as itself.
         ^taken: false
         if event_index < event_count && events[event_index * 3 + 1] == index {
-            taken = terminator_events_take_fact(events, event_index, index)
-            event_index = terminator_events_apply(facts, events, event_index, index, ^tokens, ^terminator_diagnostics)
+            taken = shared.terminator_events_take_fact(events, event_index, index)
+            event_index = shared.terminator_events_apply(facts, events, event_index, index, ^tokens, ^terminator_diagnostics)
         }
         base: index * 4
         kind: facts[base]
@@ -582,24 +486,24 @@ lex_payload_from_facts_range: fn(source: [U8], facts: [Int], events: [Int], conf
             taken -> {}
             fixed_spelling_kind(kind) -> {
                 text: intern_token_source(^tables, kind, source, start, end)
-                if kind == TOKEN_HASH {
-                    lexer_preintern_marker_paths(source, facts, index, fact_count, ^tables)
+                if kind == shared.TOKEN_HASH {
+                    preintern_marker_paths(source, facts, index, fact_count, ^tables)
                 }
-                tokens.push(Token{kind: kind, span: Span{start: start, end: end}, text: text, decoded: text, literal: -1})
+                tokens.push(shared.Token{kind: kind, span: foundation.Span{start: start, end: end}, text: text, decoded: text, literal: -1})
             }
-            kind == TOKEN_IDENT -> {
+            kind == shared.TOKEN_IDENT -> {
                 text: intern_identifier_nfc(^tables, source, start, end)
                 if !allow_reserved_identifiers && end - start >= 2 && source[start] == (U8{95}) && source[start + 1] == (U8{95}) {
                     ^_: identifier_respelling(source, start, end, allow_reserved_identifiers, ^diagnostics)
                 }
-                tokens.push(Token{kind: kind, span: Span{start: start, end: end}, text: text, decoded: text, literal: -1})
+                tokens.push(shared.Token{kind: kind, span: foundation.Span{start: start, end: end}, text: text, decoded: text, literal: -1})
             }
             else -> {
-                if kind == TOKEN_FENCE_OPEN || kind == TOKEN_FENCE_CLOSE { tables.has_fences = true }
+                if kind == shared.TOKEN_FENCE_OPEN || kind == shared.TOKEN_FENCE_CLOSE { tables.has_fences = true }
                 text: intern_source(^tables, source, start, end)
-                built: payload_for(kind, source, facts, index, text, config_surface, allow_reserved_identifiers, depth, ^tables, ^diagnostics)
+                built: for(kind, source, facts, index, text, config_surface, allow_reserved_identifiers, depth, ^tables, ^diagnostics)
                 if built.keep {
-                    tokens.push(Token{kind: kind, span: Span{start: start, end: end}, text: text, decoded: built.decoded.copy(), literal: built.literal})
+                    tokens.push(shared.Token{kind: kind, span: foundation.Span{start: start, end: end}, text: text, decoded: built.decoded.copy(), literal: built.literal})
                 }
             }
         }
@@ -622,62 +526,62 @@ lex_payload_from_facts_range: fn(source: [U8], facts: [Int], events: [Int], conf
     }
     // An interpolation's nested source is a copy of bytes the depth-0 range
     // already covers.
-    if depth == 0 { lexer_report_bidi_controls(source, from, to, ^bidi_diagnostics) }
+    if depth == 0 { report_bidi_controls(source, from, to, ^bidi_diagnostics) }
     LexedTokens{tokens: tokens.move(), diagnostics: diagnostics.move()}
 }
 
 // Pre-interns touching `#A.B` (and `#!A.B`, `#A.B.C`, `#[A.B, !C.D]`) dotted
 // library marker paths into `tables.names` so the parser can look them up via
 // `name_find` / `token_find_name` without interning during parse.
-lexer_preintern_marker_paths: fn(source: [U8], facts: [Int], hash_index: Int, fact_count: Int, tables: ^TokenTables) {
+preintern_marker_paths: fn(source: [U8], facts: [Int], hash_index: Int, fact_count: Int, tables: ^shared.TokenTables) {
     ^at: hash_index + 1
     if at >= fact_count { return }
     kind: facts[at * 4]
-    if kind == TOKEN_BANG {
+    if kind == shared.TOKEN_BANG {
         at += 1
-        if at < fact_count && facts[at * 4] == TOKEN_IDENT {
-            lexer_preintern_dotted_path(source, facts, at, fact_count, ^tables)
+        if at < fact_count && facts[at * 4] == shared.TOKEN_IDENT {
+            preintern_dotted_path(source, facts, at, fact_count, ^tables)
         }
         return
     }
-    if kind == TOKEN_IDENT {
-        lexer_preintern_dotted_path(source, facts, at, fact_count, ^tables)
+    if kind == shared.TOKEN_IDENT {
+        preintern_dotted_path(source, facts, at, fact_count, ^tables)
         return
     }
-    if kind == TOKEN_LBRACKET {
+    if kind == shared.TOKEN_LBRACKET {
         ^cursor: at + 1
         ^depth: 1
         ^expect_entry: true
         loop cursor < fact_count && depth > 0 {
             entry_kind: facts[cursor * 4]
-            if entry_kind == TOKEN_LINE_COMMENT || entry_kind == TOKEN_BLOCK_COMMENT {
+            if entry_kind == shared.TOKEN_LINE_COMMENT || entry_kind == shared.TOKEN_BLOCK_COMMENT {
                 cursor += 1
                 skip
             }
-            if entry_kind == TOKEN_LBRACKET || entry_kind == TOKEN_LPAREN || entry_kind == TOKEN_LBRACE {
+            if entry_kind == shared.TOKEN_LBRACKET || entry_kind == shared.TOKEN_LPAREN || entry_kind == shared.TOKEN_LBRACE {
                 depth += 1
                 expect_entry = false
                 cursor += 1
                 skip
             }
-            if entry_kind == TOKEN_RBRACKET || entry_kind == TOKEN_RPAREN || entry_kind == TOKEN_RBRACE {
+            if entry_kind == shared.TOKEN_RBRACKET || entry_kind == shared.TOKEN_RPAREN || entry_kind == shared.TOKEN_RBRACE {
                 depth -= 1
                 expect_entry = false
                 cursor += 1
                 skip
             }
             if depth == 1 {
-                if entry_kind == TOKEN_COMMA {
+                if entry_kind == shared.TOKEN_COMMA {
                     expect_entry = true
                     cursor += 1
                     skip
                 }
-                if expect_entry && entry_kind == TOKEN_BANG {
+                if expect_entry && entry_kind == shared.TOKEN_BANG {
                     cursor += 1
                     skip
                 }
-                if expect_entry && entry_kind == TOKEN_IDENT {
-                    lexer_preintern_dotted_path(source, facts, cursor, fact_count, ^tables)
+                if expect_entry && entry_kind == shared.TOKEN_IDENT {
+                    preintern_dotted_path(source, facts, cursor, fact_count, ^tables)
                 }
                 expect_entry = false
             }
@@ -686,28 +590,28 @@ lexer_preintern_marker_paths: fn(source: [U8], facts: [Int], hash_index: Int, fa
     }
 }
 
-lexer_preintern_dotted_path: fn(source: [U8], facts: [Int], start_index: Int, fact_count: Int, tables: ^TokenTables) {
+preintern_dotted_path: fn(source: [U8], facts: [Int], start_index: Int, fact_count: Int, tables: ^shared.TokenTables) {
     path_start: facts[start_index * 4 + 1]
     ^prev_end: facts[start_index * 4 + 2]
     ^cursor: start_index + 1
-    ^touching_ascii: lexer_range_is_ascii(source, path_start, prev_end)
+    ^touching_ascii: range_is_ascii(source, path_start, prev_end)
     ^joined: ""
-    loop cursor + 1 < fact_count && facts[cursor * 4] == TOKEN_DOT && facts[cursor * 4 + 1] == prev_end && facts[(cursor + 1) * 4] == TOKEN_IDENT {
+    loop cursor + 1 < fact_count && facts[cursor * 4] == shared.TOKEN_DOT && facts[cursor * 4 + 1] == prev_end && facts[(cursor + 1) * 4] == shared.TOKEN_IDENT {
         dot_end: facts[cursor * 4 + 2]
         seg_start: facts[(cursor + 1) * 4 + 1]
         seg_end: facts[(cursor + 1) * 4 + 2]
         if {
-            touching_ascii && seg_start == dot_end && lexer_range_is_ascii(source, seg_start, seg_end) -> {
-                ^_: name_intern_bytes(^tables.names, source, path_start, seg_end)
+            touching_ascii && seg_start == dot_end && range_is_ascii(source, seg_start, seg_end) -> {
+                ^_: names.name_intern_bytes(^tables.names, source, path_start, seg_end)
             }
             else -> {
                 if touching_ascii || joined == "" {
-                    joined = unicode.nfc(foundation_byte_text(source, path_start, prev_end))
+                    joined = unicode.nfc(foundation.byte_text(source, path_start, prev_end))
                     touching_ascii = false
                 }
-                seg_text: unicode.nfc(foundation_byte_text(source, seg_start, seg_end))
+                seg_text: unicode.nfc(foundation.byte_text(source, seg_start, seg_end))
                 joined = "{joined}.{seg_text}"
-                ^_: name_intern(^tables.names, joined)
+                ^_: names.name_intern(^tables.names, joined)
             }
         }
         prev_end = seg_end
@@ -715,7 +619,7 @@ lexer_preintern_dotted_path: fn(source: [U8], facts: [Int], start_index: Int, fa
     }
 }
 
-lexer_range_is_ascii: fn(source: [U8], start: Int, end: Int) -> Bool {
+range_is_ascii: fn(source: [U8], start: Int, end: Int) -> Bool {
     ^at: start
     limit: if end < source.len() { end } else { source.len() }
     loop at < limit {
@@ -728,17 +632,17 @@ lexer_range_is_ascii: fn(source: [U8], start: Int, end: Int) -> Bool {
 // A literal bidirectional control (U+202A-U+202E, U+2066-U+2069) starts at
 // `at`. It reorders how the text around it displays, so the code a reviewer
 // reads could differ from the code Jet compiles.
-lexer_bidi_control_at: fn(source: [U8], at: Int) -> Bool {
-    if byte_at(source, at) != 226 { return false }
-    second: byte_at(source, at + 1)
-    third: byte_at(source, at + 2)
+bidi_control_at: fn(source: [U8], at: Int) -> Bool {
+    if shared.byte_at(source, at) != 226 { return false }
+    second: shared.byte_at(source, at + 1)
+    third: shared.byte_at(source, at + 2)
     (second == 128 && third >= 170 && third <= 174) || (second == 129 && third >= 166 && third <= 169)
 }
 
 // E0088: every literal bidirectional control in `source[from..<to]`, in
 // code, comments and quoted text alike. Every bidi control starts with 0xE2
 // (high bit set), so 8-byte ASCII blocks skip in one check.
-lexer_report_bidi_controls: fn(source: [U8], from: Int, to: Int, diagnostics: ^[Diagnostic]) {
+report_bidi_controls: fn(source: [U8], from: Int, to: Int, diagnostics: ^[foundation.Diagnostic]) {
     limit: if to < source.len() { to } else { source.len() }
     ^at: from
     loop at < limit {
@@ -746,8 +650,8 @@ lexer_report_bidi_controls: fn(source: [U8], from: Int, to: Int, diagnostics: ^[
             at += 8
             skip
         }
-        if (source[at] == U8{226}) && lexer_bidi_control_at(source, at) {
-            row: diagnostic_registry_row_of("E0088")
+        if (source[at] == U8{226}) && bidi_control_at(source, at) {
+            row: foundation.diagnostic_registry_row_of("E0088")
             add_diagnostic(^diagnostics, row.code, at, at + 3, row.what.replace("{{character}}", codepoint_hex(scalar_codepoint(source, at, 3))), row.why, row.fix)
             at += 3
             skip
@@ -757,31 +661,31 @@ lexer_report_bidi_controls: fn(source: [U8], from: Int, to: Int, diagnostics: ^[
 }
 
 // An interpolation's nested source: payload only, no terminator pass.
-lex_payload_at_depth: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool, depth: Int, tables: ^TokenTables) -> LexedTokens {
+lex_payload_at_depth: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool, depth: Int, tables: ^shared.TokenTables) -> LexedTokens {
     ^facts: [Int]{}
     if source.len() > 16 { facts.try_reserve(source.len()) !! () }
-    scanned: raw_token_facts_range(source, config_surface, 0, source.len(), -1, ^facts)
+    scanned: shared.raw_token_facts_range(source, config_surface, 0, source.len(), -1, ^facts)
     if scanned.has_paste { tables.has_paste = true }
-    ^unused: [Diagnostic]{}
-    lex_payload_from_facts(source, facts, [Int]{}, config_surface, allow_reserved_identifiers, depth, 0, source.len(), ^tables, ^unused)
+    ^unused: [foundation.Diagnostic]{}
+    shared.lex_payload_from_facts(source, facts, [Int]{}, config_surface, allow_reserved_identifiers, depth, 0, source.len(), ^tables, ^unused)
 }
 
-lex_expression: fn(source: [U8], start: Int, end: Int, _config_surface: Bool, allow_reserved_identifiers: Bool, depth: Int, span: Span, tables: ^TokenTables, diagnostics: ^[Diagnostic]) -> [Token] {
+lex_expression: fn(source: [U8], start: Int, end: Int, _config_surface: Bool, allow_reserved_identifiers: Bool, depth: Int, span: foundation.Span, tables: ^shared.TokenTables, diagnostics: ^[foundation.Diagnostic]) -> [shared.Token] {
     if depth >= MAX_INTERPOLATION_DEPTH {
         add_diagnostic(^diagnostics, "E1403", span.start, span.end, "source nesting exceeds the supported limit", "interpolated expressions are lexed as nested Jet source", "pull inner parts out into named bindings or helper functions")
-        return [Token]{}
+        return [shared.Token]{}
     }
     nested_source: source.slice(start, end)
     ^nested: lex_payload_at_depth(nested_source, false, allow_reserved_identifiers, depth + 1, ^tables)
     nested_diagnostics: nested.diagnostics.move()
     loop source_diagnostic in nested_diagnostics.move() {
         ^diagnostic: source_diagnostic.move()
-        shifted_diagnostic(^diagnostic, start)
+        shared.shifted_diagnostic(^diagnostic, start)
         diagnostics.push(diagnostic)
     }
     ^index: 0
     loop index < nested.tokens.len() {
-        token_shift_spans(^nested.tokens[index], start, ^tables.literals)
+        shared.token_shift_spans(^nested.tokens[index], start, ^tables.literals)
         index += 1
     }
     nested.tokens.copy()
@@ -790,8 +694,8 @@ lex_expression: fn(source: [U8], start: Int, end: Int, _config_surface: Bool, al
 only_whitespace: fn(source: [U8], start: Int, end: Int) -> Bool {
     ^cursor: start
     loop cursor < end {
-        if !is_whitespace_at(source, cursor) { return false }
-        cursor += utf8_width(source, cursor)
+        if !shared.is_whitespace_at(source, cursor) { return false }
+        cursor += shared.utf8_width(source, cursor)
     }
     true
 }
@@ -800,28 +704,28 @@ interpolation_end: fn(source: [U8], start: Int, limit: Int) -> Int {
     ^cursor: start + 1
     ^depth: 1
     loop cursor < limit {
-        value: byte_at(source, cursor)
-        if value == LINE_COMMENT_FIRST && byte_at(source, cursor + 1) == LINE_COMMENT_SECOND {
+        value: shared.byte_at(source, cursor)
+        if value == shared.LINE_COMMENT_FIRST && shared.byte_at(source, cursor + 1) == shared.LINE_COMMENT_SECOND {
             cursor += 2
-            loop cursor < limit && byte_at(source, cursor) != 10 {
-                cursor += utf8_width(source, cursor)
+            loop cursor < limit && shared.byte_at(source, cursor) != 10 {
+                cursor += shared.utf8_width(source, cursor)
             }
             skip
         }
-        if value == BLOCK_OPEN_FIRST && byte_at(source, cursor + 1) == BLOCK_OPEN_SECOND {
+        if value == shared.BLOCK_OPEN_FIRST && shared.byte_at(source, cursor + 1) == shared.BLOCK_OPEN_SECOND {
             cursor += 2
             ^comment_depth: 1
             loop cursor < limit && comment_depth > 0 {
                 if {
-                    byte_at(source, cursor) == BLOCK_OPEN_FIRST && byte_at(source, cursor + 1) == BLOCK_OPEN_SECOND -> {
+                    shared.byte_at(source, cursor) == shared.BLOCK_OPEN_FIRST && shared.byte_at(source, cursor + 1) == shared.BLOCK_OPEN_SECOND -> {
                         comment_depth += 1
                         cursor += 2
                     }
-                    byte_at(source, cursor) == BLOCK_CLOSE_FIRST && byte_at(source, cursor + 1) == BLOCK_CLOSE_SECOND -> {
+                    shared.byte_at(source, cursor) == shared.BLOCK_CLOSE_FIRST && shared.byte_at(source, cursor + 1) == shared.BLOCK_CLOSE_SECOND -> {
                         comment_depth -= 1
                         cursor += 2
                     }
-                    else -> { cursor += utf8_width(source, cursor) }
+                    else -> { cursor += shared.utf8_width(source, cursor) }
                 }
             }
             if comment_depth > 0 { return -1 }
@@ -829,30 +733,30 @@ interpolation_end: fn(source: [U8], start: Int, limit: Int) -> Int {
         }
         if value == {
             34 -> {
-                triple: byte_at(source, cursor + 1) == 34 && byte_at(source, cursor + 2) == 34
-                nested: if triple { scan_triple_string_end(source, cursor, false) } else { scan_plain_string_end(source, cursor, false) }
+                triple: shared.byte_at(source, cursor + 1) == 34 && shared.byte_at(source, cursor + 2) == 34
+                nested: if triple { shared.triple_string_end(source, cursor, false) } else { shared.plain_string_end(source, cursor, false) }
                 if nested < 0 || nested > limit { return -1 }
                 cursor = nested
                 skip
             }
             39 -> {
-                nested: scan_char_end(source, cursor)
+                nested: shared.scan_char_end(source, cursor)
                 if nested < 0 || nested > limit { return -1 }
                 cursor = nested
                 skip
             }
             96 -> {
                 ^fence: 0
-                loop cursor + fence < limit && byte_at(source, cursor + fence) == 96 { fence += 1 }
+                loop cursor + fence < limit && shared.byte_at(source, cursor + fence) == 96 { fence += 1 }
                 ^fence_end: cursor + fence
                 ^closed: false
                 loop fence_end < limit {
-                    if byte_at(source, fence_end) != 96 {
+                    if shared.byte_at(source, fence_end) != 96 {
                         fence_end += 1
                         skip
                     }
                     run_start: fence_end
-                    loop fence_end < limit && byte_at(source, fence_end) == 96 { fence_end += 1 }
+                    loop fence_end < limit && shared.byte_at(source, fence_end) == 96 { fence_end += 1 }
                     if fence_end - run_start == fence {
                         closed = true
                         break
@@ -869,7 +773,7 @@ interpolation_end: fn(source: [U8], start: Int, limit: Int) -> Int {
             }
             else -> {}
         }
-        cursor += utf8_width(source, cursor)
+        cursor += shared.utf8_width(source, cursor)
     }
     -1
 }
@@ -887,22 +791,22 @@ push_text: fn(out: ^[U8], text: String) {
 
 text_from_bytes: fn(bytes: [U8]) -> String { String.from_bytes(bytes) !! panic("text_from_bytes: decoded text holds whole source characters and checked scalars") }
 
-append_text_part: fn(parts: ^[StringPart], start: Int, end: Int, text: Name) {
+append_text_part: fn(parts: ^[shared.StringPart], start: Int, end: Int, text: names.Name) {
     parts.push(
-        StringPart{
-            kind: STRING_PART_TEXT,
-            span: Span{start: start, end: end},
+        shared.StringPart{
+            kind: shared.STRING_PART_TEXT,
+            span: foundation.Span{start: start, end: end},
             text: text,
             byte: 0,
-            tokens: [Token]{},
+            tokens: [shared.Token]{},
         },
     )
 }
 
-decode_string_content: fn(source: [U8], start: Int, end: Int, triple: Bool, indent: Int, raw_head: Bool, byte_head: Bool, config_surface: Bool, allow_reserved_identifiers: Bool, depth: Int, tables: ^TokenTables, diagnostics: ^[Diagnostic], defer_escapes: Bool, escapes: ^[TextEscape]) -> {decoded: String, interpolations: Int, parts: [StringPart], valid: Bool} {
+decode_string_content: fn(source: [U8], start: Int, end: Int, triple: Bool, indent: Int, raw_head: Bool, byte_head: Bool, config_surface: Bool, allow_reserved_identifiers: Bool, depth: Int, tables: ^shared.TokenTables, diagnostics: ^[foundation.Diagnostic], defer_escapes: Bool, escapes: ^[shared.TextEscape]) -> {decoded: String, interpolations: Int, parts: [shared.StringPart], valid: Bool} {
     ^decoded: [U8]{}
     ^literal: [U8]{}
-    ^parts: [StringPart]{}
+    ^parts: [shared.StringPart]{}
     ^interpolations: 0
     ^valid: true
     ^cursor: start
@@ -911,14 +815,14 @@ decode_string_content: fn(source: [U8], start: Int, end: Int, triple: Bool, inde
     loop cursor < end {
         if at_line_start {
             ^stripped: 0
-            loop stripped < indent && cursor < end && (byte_at(source, cursor) == 32 || byte_at(source, cursor) == 9) {
+            loop stripped < indent && cursor < end && (shared.byte_at(source, cursor) == 32 || shared.byte_at(source, cursor) == 9) {
                 cursor += 1
                 stripped += 1
             }
             at_line_start = false
             if literal_start == start && literal.len() == 0 { literal_start = cursor }
         }
-        value: byte_at(source, cursor)
+        value: shared.byte_at(source, cursor)
         // Plain ASCII text bytes copy through inline.
         if value >= 0 && value < 128 && value != 10 && value != 92 && value != 123 && value != 125 {
             literal.push(U8{value})
@@ -940,7 +844,7 @@ decode_string_content: fn(source: [U8], start: Int, end: Int, triple: Bool, inde
                 if raw_head {
                     literal.push(U8{92})
                     decoded.push(U8{92})
-                    paired: byte_at(source, cursor + 1)
+                    paired: shared.byte_at(source, cursor + 1)
                     if {
                         paired == 34 || paired == 92 -> {
                             literal.push(U8{paired})
@@ -951,22 +855,22 @@ decode_string_content: fn(source: [U8], start: Int, end: Int, triple: Bool, inde
                     }
                     skip
                 }
-                next_value: byte_at(source, cursor + 1)
+                next_value: shared.byte_at(source, cursor + 1)
                 if byte_head && next_value == 120 {
-                    high: hex_value(byte_at(source, cursor + 2))
-                    low: hex_value(byte_at(source, cursor + 3))
+                    high: shared.hex_value(shared.byte_at(source, cursor + 2))
+                    low: shared.hex_value(shared.byte_at(source, cursor + 3))
                     if high >= 0 && low >= 0 && cursor + 3 < end {
                         if literal.len() > 0 {
-                            append_text_part(^parts, literal_start, cursor, name_intern_bytes(^tables.names, literal, 0, literal.len()))
+                            append_text_part(^parts, literal_start, cursor, names.name_intern_bytes(^tables.names, literal, 0, literal.len()))
                             literal = [U8]{}
                         }
                         parts.push(
-                            StringPart{
-                                kind: STRING_PART_BYTE,
-                                span: Span{start: cursor, end: cursor + 4},
-                                text: name_empty(),
+                            shared.StringPart{
+                                kind: shared.STRING_PART_BYTE,
+                                span: foundation.Span{start: cursor, end: cursor + 4},
+                                text: names.name_empty(),
                                 byte: high * 16 + low,
-                                tokens: [Token]{},
+                                tokens: [shared.Token]{},
                             },
                         )
                         cursor += 4
@@ -981,7 +885,7 @@ decode_string_content: fn(source: [U8], start: Int, end: Int, triple: Bool, inde
                     // A byte literal holds bytes, so a scalar escape has no place
                     // in one; it still spans its braces, which open no hole.
                     if byte_head {
-                        ^skipped: [Diagnostic]{}
+                        ^skipped: [foundation.Diagnostic]{}
                         escape: read_scalar_escape(source, cursor, end, 0, ^skipped)
                         add_diagnostic(^diagnostics, "E0001", cursor, escape.end, "a byte literal has no `\\u{{…}}` escape", "a byte literal holds bytes, and `\\u{{H}}` names a Unicode scalar, which can take several bytes", "write each byte as `\\xNN`, or use a String")
                         cursor = escape.end
@@ -996,14 +900,14 @@ decode_string_content: fn(source: [U8], start: Int, end: Int, triple: Bool, inde
                     skip
                 }
                 escaped: escape_value(next_value)
-                escape_width: utf8_width(source, cursor + 1)
+                escape_width: shared.utf8_width(source, cursor + 1)
                 escape_end: cursor + 1 + escape_width
                 if {
                     escaped < 0 && defer_escapes -> {
-                        escapes.push(TextEscape{span: Span{start: cursor, end: escape_end}, bytes: packed_bytes(source, cursor + 1, escape_end), before: diagnostics.len()})
+                        escapes.push(shared.TextEscape{span: foundation.Span{start: cursor, end: escape_end}, bytes: packed_bytes(source, cursor + 1, escape_end), before: diagnostics.len()})
                     }
                     escaped < 0 -> {
-                        add_unknown_escape(^diagnostics, cursor, escape_end, foundation_byte_text(source, cursor + 1, escape_end))
+                        add_unknown_escape(^diagnostics, cursor, escape_end, foundation.byte_text(source, cursor + 1, escape_end))
                     }
                     else -> {
                         push_ascii_byte(^literal, escaped)
@@ -1015,13 +919,13 @@ decode_string_content: fn(source: [U8], start: Int, end: Int, triple: Bool, inde
             }
             else -> {}
         }
-        if value == 123 && byte_at(source, cursor + 1) == 123 {
+        if value == 123 && shared.byte_at(source, cursor + 1) == 123 {
             literal.push(U8{123})
             decoded.push(U8{123})
             cursor += 2
             skip
         }
-        if value == 125 && byte_at(source, cursor + 1) == 125 {
+        if value == 125 && shared.byte_at(source, cursor + 1) == 125 {
             literal.push(U8{125})
             decoded.push(U8{125})
             cursor += 2
@@ -1035,7 +939,7 @@ decode_string_content: fn(source: [U8], start: Int, end: Int, triple: Bool, inde
             cursor += 1
             ^nesting: 1
             loop cursor < end && nesting > 0 {
-                next_byte: byte_at(source, cursor)
+                next_byte: shared.byte_at(source, cursor)
                 literal.push(U8{(next_byte) & 255})
                 decoded.push(U8{(next_byte) & 255})
                 if next_byte == {
@@ -1068,15 +972,15 @@ decode_string_content: fn(source: [U8], start: Int, end: Int, triple: Bool, inde
                     skip
                 }
                 if literal.len() > 0 {
-                    append_text_part(^parts, literal_start, cursor, name_intern_bytes(^tables.names, literal, 0, literal.len()))
+                    append_text_part(^parts, literal_start, cursor, names.name_intern_bytes(^tables.names, literal, 0, literal.len()))
                     literal = [U8]{}
                 }
                 expr_start: cursor + 1
-                part_span: Span{start: cursor, end: close + 1}
+                part_span: foundation.Span{start: cursor, end: close + 1}
                 children: lex_expression(source, expr_start, close, config_surface, allow_reserved_identifiers, depth, part_span, ^tables, ^diagnostics)
                 parts.push(
-                    StringPart{
-                        kind: STRING_PART_INTERPOLATION,
+                    shared.StringPart{
+                        kind: shared.STRING_PART_INTERPOLATION,
                         span: part_span,
                         text: intern_source(^tables, source, expr_start, close),
                         byte: 0,
@@ -1096,24 +1000,24 @@ decode_string_content: fn(source: [U8], start: Int, end: Int, triple: Bool, inde
             cursor += 1
             skip
         }
-        width: utf8_width(source, cursor)
-        scalar: foundation_byte_text(source, cursor, cursor + width)
+        width: shared.utf8_width(source, cursor)
+        scalar: foundation.byte_text(source, cursor, cursor + width)
         push_text(^literal, scalar)
         push_text(^decoded, scalar)
         cursor += width
     }
     if literal.len() > 0 || parts.len() == 0 {
-        append_text_part(^parts, literal_start, end, name_intern_bytes(^tables.names, literal, 0, literal.len()))
+        append_text_part(^parts, literal_start, end, names.name_intern_bytes(^tables.names, literal, 0, literal.len()))
     }
     {decoded: text_from_bytes(decoded), interpolations: interpolations, parts: parts, valid: valid}
 }
 
-decode_raw_string: fn(text: String, source_start: Int, tables: ^TokenTables) -> {decoded: String, parts: [StringPart]} {
+decode_raw_string: fn(text: String, source_start: Int, tables: ^shared.TokenTables) -> {decoded: String, parts: [shared.StringPart]} {
     raw: text.bytes()
-    if raw.len() == 0 { return {decoded: "", parts: [StringPart]{}} }
+    if raw.len() == 0 { return {decoded: "", parts: [shared.StringPart]{}} }
     ^fence: 0
     loop fence < raw.len() && (Int{raw[fence]}) == 96 { fence += 1 }
-    if fence == 0 || raw.len() < fence * 2 { return {decoded: "", parts: [StringPart]{}} }
+    if fence == 0 || raw.len() < fence * 2 { return {decoded: "", parts: [shared.StringPart]{}} }
     ^begin: fence
     ^finish: raw.len() - fence
     // A fence of three or more backticks followed immediately by a newline
@@ -1169,8 +1073,8 @@ decode_raw_string: fn(text: String, source_start: Int, tables: ^TokenTables) -> 
                 if (Int{byte}) == 10 { at_line_start = true }
             }
             decoded: text_from_bytes(out)
-            ^parts: [StringPart]{}
-            append_text_part(^parts, source_start + content_start, source_start + content_end, name_intern(^tables.names, decoded))
+            ^parts: [shared.StringPart]{}
+            append_text_part(^parts, source_start + content_start, source_start + content_end, names.name_intern(^tables.names, decoded))
             return {decoded: decoded, parts: parts}
         }
     }
@@ -1189,30 +1093,30 @@ decode_raw_string: fn(text: String, source_start: Int, tables: ^TokenTables) -> 
         begin += 1
         finish -= 1
     }
-    decoded: foundation_byte_text(raw, begin, finish)
-    ^parts: [StringPart]{}
-    append_text_part(^parts, source_start + begin, source_start + finish, name_intern(^tables.names, decoded))
+    decoded: foundation.byte_text(raw, begin, finish)
+    ^parts: [shared.StringPart]{}
+    append_text_part(^parts, source_start + begin, source_start + finish, names.name_intern(^tables.names, decoded))
     {decoded: decoded, parts: parts}
 }
 
 // Use the same first offending run and byte span as Native.
-check_triple_delimiter_text: fn(source: [U8], begin: Int, end: Int, position: String, diagnostics: ^[Diagnostic]) {
+check_triple_delimiter_text: fn(source: [U8], begin: Int, end: Int, position: String, diagnostics: ^[foundation.Diagnostic]) {
     ^finish: end
-    if byte_at(source, end) == 10 && finish > begin && byte_at(source, finish - 1) == 13 {
+    if shared.byte_at(source, end) == 10 && finish > begin && shared.byte_at(source, finish - 1) == 13 {
         finish -= 1
     }
     ^first: begin
-    loop first < finish && (byte_at(source, first) == 32 || byte_at(source, first) == 9) {
+    loop first < finish && (shared.byte_at(source, first) == 32 || shared.byte_at(source, first) == 9) {
         first += 1
     }
     if first == finish {
         return
     }
     ^last: first
-    loop last < finish && byte_at(source, last) != 32 && byte_at(source, last) != 9 {
-        last += utf8_width(source, last)
+    loop last < finish && shared.byte_at(source, last) != 32 && shared.byte_at(source, last) != 9 {
+        last += shared.utf8_width(source, last)
     }
-    row: diagnostic_registry_row_of("E0084")
+    row: foundation.diagnostic_registry_row_of("E0084")
     add_diagnostic(^diagnostics, row.code, first, last, row.what.replace("{{position}}", position), row.why, row.fix)
 }
 
@@ -1221,8 +1125,8 @@ check_triple_delimiter_text: fn(source: [U8], begin: Int, end: Int, position: St
 // and a byte head's body (`byte_head`) decodes them and reads `\xNN` as a byte.
 // A reading the parser may not pick (`defer_escapes`) keeps the escapes it
 // doesn't know in `escapes` instead of reporting them (TextEscape).
-decode_string: fn(source: [U8], start: Int, end: Int, raw_head: Bool, byte_head: Bool, config_surface: Bool, allow_reserved_identifiers: Bool, depth: Int, tables: ^TokenTables, diagnostics: ^[Diagnostic], defer_escapes: Bool, escapes: ^[TextEscape]) -> {decoded: String, interpolations: Int, parts: [StringPart], valid: Bool} {
-    triple: byte_at(source, start) == 34 && byte_at(source, start + 1) == 34 && byte_at(source, start + 2) == 34
+decode_string: fn(source: [U8], start: Int, end: Int, raw_head: Bool, byte_head: Bool, config_surface: Bool, allow_reserved_identifiers: Bool, depth: Int, tables: ^shared.TokenTables, diagnostics: ^[foundation.Diagnostic], defer_escapes: Bool, escapes: ^[shared.TextEscape]) -> {decoded: String, interpolations: Int, parts: [shared.StringPart], valid: Bool} {
+    triple: shared.byte_at(source, start) == 34 && shared.byte_at(source, start + 1) == 34 && shared.byte_at(source, start + 2) == 34
     ^content_start: start + 1
     ^content_end: end - 1
     ^indent: 0
@@ -1230,40 +1134,40 @@ decode_string: fn(source: [U8], start: Int, end: Int, raw_head: Bool, byte_head:
         open_end: start + 3
         close: end - 3
         ^close_line_start: close
-        loop close_line_start > open_end && byte_at(source, close_line_start - 1) != 10 {
+        loop close_line_start > open_end && shared.byte_at(source, close_line_start - 1) != 10 {
             close_line_start -= 1
         }
         ^only_indent: true
         loop cursor in close_line_start..<close {
-            if byte_at(source, cursor) != 32 && byte_at(source, cursor) != 9 { only_indent = false }
+            if shared.byte_at(source, cursor) != 32 && shared.byte_at(source, cursor) != 9 { only_indent = false }
         }
         if only_indent { indent = close - close_line_start }
         content_start = open_end
         ^cursor: open_end
-        loop cursor < close && byte_at(source, cursor) != 10 { cursor += utf8_width(source, cursor) }
+        loop cursor < close && shared.byte_at(source, cursor) != 10 { cursor += shared.utf8_width(source, cursor) }
         check_triple_delimiter_text(source, open_end, cursor, "after the opening", ^diagnostics)
         check_triple_delimiter_text(source, close_line_start, close, "before the closing", ^diagnostics)
-        if cursor < close && byte_at(source, cursor) == 10 { content_start = cursor + 1 }
+        if cursor < close && shared.byte_at(source, cursor) == 10 { content_start = cursor + 1 }
         content_end = close_line_start
-        if content_end > content_start && byte_at(source, content_end - 1) == 10 { content_end -= 1 }
+        if content_end > content_start && shared.byte_at(source, content_end - 1) == 10 { content_end -= 1 }
         if content_end < content_start { content_end = content_start }
     }
     decode_string_content(source, content_start, content_end, triple, indent, raw_head, byte_head, config_surface, allow_reserved_identifiers, depth, ^tables, ^diagnostics, defer_escapes, ^escapes)
 }
 
-decode_char: fn(text: String, source_start: Int, diagnostics: ^[Diagnostic]) -> String {
+decode_char: fn(text: String, source_start: Int, diagnostics: ^[foundation.Diagnostic]) -> String {
     raw: text.bytes()
     if raw.len() < 2 { return "" }
     if (Int{raw[1]}) != 92 {
-        width: utf8_width(raw, 1)
-        if byte_at(raw, 1 + width) != 39 {
+        width: shared.utf8_width(raw, 1)
+        if shared.byte_at(raw, 1 + width) != 39 {
             ^span_end: source_start + 1 + width
             if span_end > source_start + raw.len() { span_end = source_start + raw.len() }
             add_long_char(^diagnostics, raw, source_start, span_end)
         }
-        return foundation_byte_text(raw, 1, 1 + width)
+        return foundation.byte_text(raw, 1, 1 + width)
     }
-    escape_width: if raw.len() > 2 { utf8_width(raw, 2) } else { 0 }
+    escape_width: if raw.len() > 2 { shared.utf8_width(raw, 2) } else { 0 }
     ^escape_end: 2 + escape_width
     ^scalar: -1
     if {
@@ -1273,8 +1177,8 @@ decode_char: fn(text: String, source_start: Int, diagnostics: ^[Diagnostic]) -> 
             scalar = escape.scalar
         }
         escape_width > 0 && (Int{raw[2]}) == 120 -> {
-            high: hex_value(byte_at(raw, 3))
-            low: hex_value(byte_at(raw, 4))
+            high: shared.hex_value(shared.byte_at(raw, 3))
+            low: shared.hex_value(shared.byte_at(raw, 4))
             if {
                 high >= 0 && low >= 0 && 4 < raw.len() -> {
                     code: high * 16 + low
@@ -1288,8 +1192,8 @@ decode_char: fn(text: String, source_start: Int, diagnostics: ^[Diagnostic]) -> 
                 }
                 else -> {
                     ^bad_end: 3
-                    if hex_value(byte_at(raw, bad_end)) >= 0 { bad_end += 1 }
-                    if hex_value(byte_at(raw, bad_end)) >= 0 { bad_end += 1 }
+                    if shared.hex_value(shared.byte_at(raw, bad_end)) >= 0 { bad_end += 1 }
+                    if shared.hex_value(shared.byte_at(raw, bad_end)) >= 0 { bad_end += 1 }
                     escape_end = bad_end
                     add_diagnostic(^diagnostics, "E0001", source_start + 1, source_start + escape_end, "`\\x` needs two hexadecimal digits", "a hex character escape writes one ASCII character as `\\xNN`, where both digits are hexadecimal", "write two hexadecimal digits after `\\x`, for example `\\x1b`")
                 }
@@ -1300,14 +1204,14 @@ decode_char: fn(text: String, source_start: Int, diagnostics: ^[Diagnostic]) -> 
                 scalar = if (Int{raw[2]}) == 39 { 39 } else { escape_value(Int{raw[2]}) }
             }
             if scalar < 0 {
-                escape_text: foundation_byte_text(raw, 2, escape_end)
+                escape_text: foundation.byte_text(raw, 2, escape_end)
                 what: "`\\{escape_text}` isn't an escape Jet knows"
                 why: "inside a character literal, `\\` starts an escape: `\\n`, `\\r`, `\\t`, `\\\"`, `\\'`, `\\\\`, `\\xNN`, `\\u{{H}}`"
                 add_diagnostic(^diagnostics, "E0001", source_start + 1, source_start + escape_end, what, why, "use a supported escape or a plain character")
             }
         }
     }
-    if byte_at(raw, escape_end) != 39 {
+    if shared.byte_at(raw, escape_end) != 39 {
         ^span_end: source_start + escape_end
         if span_end > source_start + raw.len() { span_end = source_start + raw.len() }
         add_diagnostic(^diagnostics, "E0002", source_start, span_end, "a character literal must be exactly one character", "write `'x'` with a single character between the quotes", "use a String for longer text")
@@ -1369,64 +1273,64 @@ parse_integer_bytes: fn(source: [U8], start: Int, end: Int) -> Int? {
     Val(value)
 }
 
-numeric_payload: fn(kind: Int, source: [U8], start: Int, end: Int, tables: ^TokenTables, diagnostics: ^[Diagnostic]) -> {decoded: Name, literal: Int} {
-    numeric_end: scan_numeric_end(source, start)
+numeric_payload: fn(kind: Int, source: [U8], start: Int, end: Int, tables: ^shared.TokenTables, diagnostics: ^[foundation.Diagnostic]) -> {decoded: names.Name, literal: Int} {
+    numeric_end: shared.numeric_end2(source, start)
     ^bounded_end: numeric_end
     if bounded_end < start || bounded_end > end { bounded_end = end }
-    ^suffix: name_empty()
-    if kind == TOKEN_UNIT_NUMBER { suffix = intern_identifier_nfc(^tables, source, bounded_end, end) }
-    marker: byte_at(source, start + 1)
+    ^suffix: names.name_empty()
+    if kind == shared.TOKEN_UNIT_NUMBER { suffix = intern_identifier_nfc(^tables, source, bounded_end, end) }
+    marker: shared.byte_at(source, start + 1)
     radix: if marker == {
         120 | 88 -> 16
         111 | 79 -> 8
         98 | 66 -> 2
         else -> 0
     }
-    base_prefix: byte_at(source, start) == 48 && radix > 0
+    base_prefix: shared.byte_at(source, start) == 48 && radix > 0
     ^has_base_digit: false
     if base_prefix {
         ^cursor: start + 2
         loop cursor < bounded_end {
-            if base_digit(byte_at(source, cursor), radix) { has_base_digit = true }
+            if shared.base_digit(shared.byte_at(source, cursor), radix) { has_base_digit = true }
             cursor += 1
         }
     }
     if base_prefix && !has_base_digit {
         add_diagnostic(^diagnostics, "E0001", start, end, "this number prefix has no digits after it", "`0x`, `0o`, and `0b` must be followed by digits, e.g. `0xFF`, `0o17`, `0b1010`", "add digits after the base prefix")
         decoded: intern_source(^tables, source, start, bounded_end)
-        return {decoded: decoded, literal: literal_row(^tables, number_literal(Val(0), None, name_empty()))}
+        return {decoded: decoded, literal: literal_row(^tables, number_literal(Val(0), None, names.name_empty()))}
     }
     is_float: if kind == {
-        TOKEN_FLOAT -> true
-        TOKEN_UNIT_NUMBER -> numeric_is_float(source, start)
+        shared.TOKEN_FLOAT -> true
+        shared.TOKEN_UNIT_NUMBER -> shared.numeric_is_float(source, start)
         else -> false
     }
     if is_float {
-        number_text: foundation_byte_text(source, start, bounded_end)
-        decoded: name_intern(^tables.names, decimal_number_spelling(number_text))
+        number_text: foundation.byte_text(source, start, bounded_end)
+        decoded: names.name_intern(^tables.names, decimal_number_spelling(number_text))
         return {decoded: decoded, literal: literal_row(^tables, number_literal(None, Val(parse_float_literal(number_text) ?? Float{0}), suffix))}
     }
-    decoded: if kind == TOKEN_UNIT_NUMBER { name_intern(^tables.names, decimal_number_spelling(foundation_byte_text(source, start, bounded_end))) } else { intern_source(^tables, source, start, bounded_end) }
+    decoded: if kind == shared.TOKEN_UNIT_NUMBER { names.name_intern(^tables.names, decimal_number_spelling(foundation.byte_text(source, start, bounded_end))) } else { intern_source(^tables, source, start, bounded_end) }
     {decoded: decoded, literal: literal_row(^tables, number_literal(Val(parse_integer_bytes(source, start, bounded_end) ?? 0), None, suffix))}
 }
 
 // Identifier check: reserved double-underscore names. No identifier is
 // respelled.
-identifier_respelling: fn(source: [U8], start: Int, end: Int, allow_reserved_identifiers: Bool, diagnostics: ^[Diagnostic]) -> String? {
+identifier_respelling: fn(source: [U8], start: Int, end: Int, allow_reserved_identifiers: Bool, diagnostics: ^[foundation.Diagnostic]) -> String? {
     width: end - start
-    if !allow_reserved_identifiers && width >= 2 && byte_at(source, start) == 95 && byte_at(source, start + 1) == 95 {
-        text: foundation_byte_text(source, start, end)
+    if !allow_reserved_identifiers && width >= 2 && shared.byte_at(source, start) == 95 && shared.byte_at(source, start + 1) == 95 {
+        text: foundation.byte_text(source, start, end)
         add_diagnostic(^diagnostics, "E0067", start, end, "`{text}` is reserved for Jet", "double-underscore names belong to the compiler, generated binders, debugger, serializer, and tools", "rename it without the second leading underscore")
     }
     None
 }
 
 scalar_codepoint: fn(source: [U8], start: Int, width: Int) -> Int {
-    first: byte_at(source, start)
+    first: shared.byte_at(source, start)
     if width == {
-        2 -> return (first - 192) * 64 + (byte_at(source, start + 1) - 128)
-        3 -> return (first - 224) * 4096 + (byte_at(source, start + 1) - 128) * 64 + (byte_at(source, start + 2) - 128)
-        4 -> return (first - 240) * 262144 + (byte_at(source, start + 1) - 128) * 4096 + (byte_at(source, start + 2) - 128) * 64 + (byte_at(source, start + 3) - 128)
+        2 -> return (first - 192) * 64 + (shared.byte_at(source, start + 1) - 128)
+        3 -> return (first - 224) * 4096 + (shared.byte_at(source, start + 1) - 128) * 64 + (shared.byte_at(source, start + 2) - 128)
+        4 -> return (first - 240) * 262144 + (shared.byte_at(source, start + 1) - 128) * 4096 + (shared.byte_at(source, start + 2) - 128) * 64 + (shared.byte_at(source, start + 3) - 128)
         else -> {}
     }
     first
@@ -1455,13 +1359,13 @@ codepoint_hex: fn(value: Int) -> String {
 }
 
 printable_character: fn(source: [U8], start: Int, width: Int) -> String {
-    value: byte_at(source, start)
+    value: shared.byte_at(source, start)
     if value == {
         0 -> return "\\0"
         9 -> return "\\t"
         else -> {}
     }
-    scalar: foundation_byte_text(source, start, start + width)
+    scalar: foundation.byte_text(source, start, start + width)
     if unicode.display_width(scalar) == 0 {
         return codepoint_hex(scalar_codepoint(source, start, width))
     }
@@ -1474,38 +1378,38 @@ fact_index_at: fn(facts: [Int], start: Int) -> Int {
     index
 }
 
-gap_diagnostic: fn(source: [U8], facts: [Int], start: Int, end: Int, config_surface: Bool, allow_reserved_identifiers: Bool, depth: Int, tables: ^TokenTables, diagnostics: ^[Diagnostic]) {
+gap_diagnostic: fn(source: [U8], facts: [Int], start: Int, end: Int, config_surface: Bool, allow_reserved_identifiers: Bool, depth: Int, tables: ^shared.TokenTables, diagnostics: ^[foundation.Diagnostic]) {
     ^cursor: start
     loop cursor < end {
         // ASCII whitespace (every ordinary gap byte) advances inline.
-        gap_byte: byte_at(source, cursor)
+        gap_byte: shared.byte_at(source, cursor)
         if gap_byte == 32 || (gap_byte >= 9 && gap_byte <= 13) {
             cursor += 1
             skip
         }
-        if cursor == 0 && byte_at(source, 0) == 35 && byte_at(source, 1) == 33 && byte_at(source, 2) == 47 {
-            loop cursor < end && byte_at(source, cursor) != 10 { cursor += 1 }
+        if cursor == 0 && shared.byte_at(source, 0) == 35 && shared.byte_at(source, 1) == 33 && shared.byte_at(source, 2) == 47 {
+            loop cursor < end && shared.byte_at(source, cursor) != 10 { cursor += 1 }
             if cursor < end { cursor += 1 }
             skip
         }
-        if is_whitespace_at(source, cursor) {
-            cursor += utf8_width(source, cursor)
+        if shared.is_whitespace_at(source, cursor) {
+            cursor += shared.utf8_width(source, cursor)
             skip
         }
-        value: byte_at(source, cursor)
-        if value == 35 && byte_at(source, cursor + 1) == 33 && byte_at(source, cursor + 2) == 47 {
+        value: shared.byte_at(source, cursor)
+        if value == 35 && shared.byte_at(source, cursor + 1) == 33 && shared.byte_at(source, cursor + 2) == 47 {
             add_diagnostic(^diagnostics, "E0042", cursor, cursor + 2, "a shebang line is only recognized at the very start of the file", "the operating system reads launch metadata only from byte 0; Jet does not treat another `#!` as a launch line", "move `#!...` to line 1, or delete it")
-            loop cursor < end && byte_at(source, cursor) != 10 { cursor += 1 }
+            loop cursor < end && shared.byte_at(source, cursor) != 10 { cursor += 1 }
             if cursor < end { cursor += 1 }
             skip
         }
         if value == {
             34 -> {
                 index: fact_index_at(facts, cursor)
-                triple: byte_at(source, cursor + 1) == 34 && byte_at(source, cursor + 2) == 34
+                triple: shared.byte_at(source, cursor + 1) == 34 && shared.byte_at(source, cursor + 2) == 34
                 if triple {
                     if {
-                        raw_foreign_body_at(source, facts, index) -> {
+                        shared.raw_foreign_body_at(source, facts, index) -> {
                             add_diagnostic(^diagnostics, "E0002", cursor, source.len(), "this raw foreign body never gets a closing `\"\"\"`", "a `#FFI` body preserves everything between its opening and closing `\"\"\"`", "add a closing `\"\"\"` after the foreign source")
                         }
                         else -> {
@@ -1518,10 +1422,10 @@ gap_diagnostic: fn(source: [U8], facts: [Int], start: Int, end: Int, config_surf
                 // (escapes, lone braces, holes) up to the line end; an unclosed
                 // `{` hole is then its one error, else the quote is. Text a typed
                 // head may take reports as that head's body.
-                modes: string_head_modes(source, facts, index)
-                scanned: scan_plain_string_end(source, cursor, modes.raw_head)
+                modes: shared.string_head_modes(source, facts, index)
+                scanned: shared.plain_string_end(source, cursor, modes.raw_head)
                 stop: if scanned < 0 { -scanned - 1 } else { scanned }
-                ^unreported: [TextEscape]{}
+                ^unreported: [shared.TextEscape]{}
                 body: decode_string_content(source, cursor + 1, stop, false, 0, modes.raw_head, modes.byte_head, config_surface, allow_reserved_identifiers, depth, ^tables, ^diagnostics, false, ^unreported)
                 if body.valid {
                     add_diagnostic(^diagnostics, "E0002", cursor, stop, "this text never gets a closing quote", "a piece of text must start and end with a `\"` on the same line", "add a closing `\"` before the end of the line")
@@ -1531,7 +1435,7 @@ gap_diagnostic: fn(source: [U8], facts: [Int], start: Int, end: Int, config_surf
             }
             96 -> {
                 ^fence: 0
-                loop byte_at(source, cursor + fence) == 96 { fence += 1 }
+                loop shared.byte_at(source, cursor + fence) == 96 { fence += 1 }
                 plural: if fence == 1 { "" } else { "s" }
                 add_diagnostic(^diagnostics, "E0002", cursor, source.len(), "this raw text never gets a closing backtick fence", "a raw string closes with a backtick run that has the same length as its opening run", "add a closing fence of {fence} backtick{plural}")
                 return
@@ -1545,9 +1449,9 @@ gap_diagnostic: fn(source: [U8], facts: [Int], start: Int, end: Int, config_surf
             }
             else -> {}
         }
-        width: utf8_width(source, cursor)
+        width: shared.utf8_width(source, cursor)
         // A bidirectional control has its own report (E0088).
-        if !lexer_bidi_control_at(source, cursor) {
+        if !bidi_control_at(source, cursor) {
             character: printable_character(source, cursor, width)
             add_diagnostic(^diagnostics, "E0001", cursor, cursor + width, "the character `{character}` doesn't mean anything here (yet)", "unprintable characters are shown as `\\0`, `\\t`, or `U+XXXX` so you can identify them", "remove it, or use supported syntax")
         }
@@ -1557,38 +1461,38 @@ gap_diagnostic: fn(source: [U8], facts: [Int], start: Int, end: Int, config_surf
 
 // The token's decoded spelling and literal row; `keep` is false for a string
 // whose body cannot be decoded.
-payload_for: fn(kind: Int, source: [U8], facts: [Int], index: Int, text: Name, config_surface: Bool, allow_reserved_identifiers: Bool, depth: Int, tables: ^TokenTables, diagnostics: ^[Diagnostic]) -> {decoded: Name, literal: Int, keep: Bool} {
+for: fn(kind: Int, source: [U8], facts: [Int], index: Int, text: names.Name, config_surface: Bool, allow_reserved_identifiers: Bool, depth: Int, tables: ^shared.TokenTables, diagnostics: ^[foundation.Diagnostic]) -> {decoded: names.Name, literal: Int, keep: Bool} {
     start: facts[index * 4 + 1]
     end: facts[index * 4 + 2]
-    if kind == TOKEN_IDENT {
+    if kind == shared.TOKEN_IDENT {
         decoded: if identifier_respelling(source, start, end, allow_reserved_identifiers, ^diagnostics) == {
-            .Val(respelled) -> name_intern(^tables.names, respelled)
+            .Val(respelled) -> names.name_intern(^tables.names, respelled)
             .None -> text
         }
         return {decoded: decoded, keep: true, literal: -1}
     }
-    if kind == TOKEN_INT {
+    if kind == shared.TOKEN_INT {
         if end > start && (end - start == 1 || source[start] != (U8{48})) {
             if parse_integer_bytes(source, start, end) == .Val(parsed_int) {
-                return {decoded: text, keep: true, literal: literal_row(^tables, number_literal(Val(parsed_int), None, name_empty()))}
+                return {decoded: text, keep: true, literal: literal_row(^tables, number_literal(Val(parsed_int), None, names.name_empty()))}
             }
         }
         number: numeric_payload(kind, source, start, end, ^tables, ^diagnostics)
         return {decoded: number.decoded.copy(), keep: true, literal: number.literal}
     }
-    if kind == TOKEN_FLOAT || kind == TOKEN_UNIT_NUMBER {
+    if kind == shared.TOKEN_FLOAT || kind == shared.TOKEN_UNIT_NUMBER {
         number: numeric_payload(kind, source, start, end, ^tables, ^diagnostics)
         return {decoded: number.decoded.copy(), keep: true, literal: number.literal}
     }
-    if kind == TOKEN_STRING {
+    if kind == shared.TOKEN_STRING {
         triple: end - start >= 6 && source[start] == (U8{34}) && source[start + 1] == (U8{34}) && source[start + 2] == (U8{34})
-        if triple && raw_foreign_body_at(source, facts, index) {
-            body: foundation_byte_text(source, start + 3, end - 3)
-            ^parts: [StringPart]{}
-            append_text_part(^parts, start + 3, end - 3, name_intern(^tables.names, body))
-            return {decoded: name_intern(^tables.names, body), keep: true, literal: literal_row(^tables, text_literal(0, parts))}
+        if triple && shared.raw_foreign_body_at(source, facts, index) {
+            body: foundation.byte_text(source, start + 3, end - 3)
+            ^parts: [shared.StringPart]{}
+            append_text_part(^parts, start + 3, end - 3, names.name_intern(^tables.names, body))
+            return {decoded: names.name_intern(^tables.names, body), keep: true, literal: literal_row(^tables, text_literal(0, parts))}
         }
-        modes: string_head_modes(source, facts, index)
+        modes: shared.string_head_modes(source, facts, index)
         if modes.raw_head || modes.byte_head {
             return string_readings_payload(source, start, end, modes.raw_head, modes.byte_head, config_surface, allow_reserved_identifiers, depth, ^tables, ^diagnostics)
         }
@@ -1606,26 +1510,26 @@ payload_for: fn(kind: Int, source: [U8], facts: [Int], index: Int, text: Name, c
                 scan_at += 1
             }
             if plain_fast {
-                decoded_name: if c_end > c_start { name_intern_bytes(^tables.names, source, c_start, c_end) } else { name_empty() }
-                ^parts: [StringPart]{}
+                decoded_name: if c_end > c_start { names.name_intern_bytes(^tables.names, source, c_start, c_end) } else { names.name_empty() }
+                ^parts: [shared.StringPart]{}
                 append_text_part(^parts, c_start, c_end, decoded_name)
                 return {decoded: decoded_name, keep: true, literal: literal_row(^tables, text_literal(0, parts))}
             }
         }
-        ^unreported: [TextEscape]{}
+        ^unreported: [shared.TextEscape]{}
         decoded: decode_string(source, start, end, false, false, config_surface, allow_reserved_identifiers, depth, ^tables, ^diagnostics, false, ^unreported)
-        if !decoded.valid { return {decoded: name_empty(), keep: false, literal: -1} }
-        return {decoded: name_intern(^tables.names, decoded.decoded), keep: true, literal: literal_row(^tables, text_literal(decoded.interpolations, decoded.parts))}
+        if !decoded.valid { return {decoded: names.name_empty(), keep: false, literal: -1} }
+        return {decoded: names.name_intern(^tables.names, decoded.decoded), keep: true, literal: literal_row(^tables, text_literal(decoded.interpolations, decoded.parts))}
     }
-    if kind == TOKEN_RAW_STRING {
-        raw: decode_raw_string(foundation_byte_text(source, start, end), start, ^tables)
-        return {decoded: name_intern(^tables.names, raw.decoded), keep: true, literal: literal_row(^tables, text_literal(0, raw.parts))}
+    if kind == shared.TOKEN_RAW_STRING {
+        raw: decode_raw_string(foundation.byte_text(source, start, end), start, ^tables)
+        return {decoded: names.name_intern(^tables.names, raw.decoded), keep: true, literal: literal_row(^tables, text_literal(0, raw.parts))}
     }
-    if kind == TOKEN_CHAR {
-        return {decoded: name_intern(^tables.names, decode_char(foundation_byte_text(source, start, end), start, ^diagnostics)), keep: true, literal: -1}
+    if kind == shared.TOKEN_CHAR {
+        return {decoded: names.name_intern(^tables.names, decode_char(foundation.byte_text(source, start, end), start, ^diagnostics)), keep: true, literal: -1}
     }
-    if kind == TOKEN_BLOCK_COMMENT && scan_block_comment_end(source, start) < 0 {
-        add_diagnostic(^diagnostics, "E0002", start, end, "this `{BLOCK_COMMENT_OPEN}` comment never gets a closing `{BLOCK_COMMENT_CLOSE}`", "a block comment starts with `{BLOCK_COMMENT_OPEN}` and runs until a matching `{BLOCK_COMMENT_CLOSE}`", "add a `{BLOCK_COMMENT_CLOSE}` to close the comment")
+    if kind == shared.TOKEN_BLOCK_COMMENT && shared.scan_block_comment_end(source, start) < 0 {
+        add_diagnostic(^diagnostics, "E0002", start, end, "this `{syntax_registry.BLOCK_COMMENT_OPEN}` comment never gets a closing `{syntax_registry.BLOCK_COMMENT_CLOSE}`", "a block comment starts with `{syntax_registry.BLOCK_COMMENT_OPEN}` and runs until a matching `{syntax_registry.BLOCK_COMMENT_CLOSE}`", "add a `{syntax_registry.BLOCK_COMMENT_CLOSE}` to close the comment")
     }
     {decoded: text, keep: true, literal: -1}
 }
@@ -1636,36 +1540,123 @@ payload_for: fn(kind: Int, source: [U8], facts: [Int], index: Int, text: Name, c
 // reading that doesn't close (a `{` with no `}` after it) is still kept while
 // the other reading closes, as `\{{` does in a typed head's body; text that
 // closes neither way fails as any string does.
-string_readings_payload: fn(source: [U8], start: Int, end: Int, raw_head: Bool, byte_head: Bool, config_surface: Bool, allow_reserved_identifiers: Bool, depth: Int, tables: ^TokenTables, diagnostics: ^[Diagnostic]) -> {decoded: Name, literal: Int, keep: Bool} {
-    ^plain_diagnostics: [Diagnostic]{}
-    ^plain_escapes: [TextEscape]{}
+string_readings_payload: fn(source: [U8], start: Int, end: Int, raw_head: Bool, byte_head: Bool, config_surface: Bool, allow_reserved_identifiers: Bool, depth: Int, tables: ^shared.TokenTables, diagnostics: ^[foundation.Diagnostic]) -> {decoded: names.Name, literal: Int, keep: Bool} {
+    ^plain_diagnostics: [foundation.Diagnostic]{}
+    ^plain_escapes: [shared.TextEscape]{}
     plain: decode_string(source, start, end, false, false, config_surface, allow_reserved_identifiers, depth, ^tables, ^plain_diagnostics, true, ^plain_escapes)
-    ^head_diagnostics: [Diagnostic]{}
-    ^head_escapes: [TextEscape]{}
+    ^head_diagnostics: [foundation.Diagnostic]{}
+    ^head_escapes: [shared.TextEscape]{}
     head: decode_string(source, start, end, raw_head, byte_head, config_surface, allow_reserved_identifiers, depth, ^tables, ^head_diagnostics, true, ^head_escapes)
     if !plain.valid && !head.valid {
         loop diagnostic in text_reading_diagnostics(plain_diagnostics, plain_escapes) {
             diagnostics.push(^^diagnostic)
         }
-        return {decoded: name_empty(), keep: false, literal: -1}
+        return {decoded: names.name_empty(), keep: false, literal: -1}
     }
     ^head_literal: text_literal(head.interpolations, head.parts)
     head_literal.deferred = head_diagnostics.move()
     head_literal.escapes = head_escapes.move()
     ^literal: text_literal(plain.interpolations, plain.parts)
     literal.head = literal_row(^tables, head_literal)
-    literal.head_decoded = name_intern(^tables.names, head.decoded)
+    literal.head_decoded = names.name_intern(^tables.names, head.decoded)
     literal.deferred = plain_diagnostics.move()
     literal.escapes = plain_escapes.move()
-    {decoded: name_intern(^tables.names, plain.decoded), keep: true, literal: literal_row(^tables, literal)}
+    {decoded: names.name_intern(^tables.names, plain.decoded), keep: true, literal: literal_row(^tables, literal)}
 }
 
-lexed_from: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool) -> Lexed {
-    ^tables: token_tables()
+lexed_from: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool) -> shared.Lexed {
+    ^tables: shared.token_tables()
     raw: lex_payload_at_depth(source, config_surface, allow_reserved_identifiers, 0, ^tables)
-    Lexed{tokens: raw.tokens.copy(), tables: tables, diagnostics: raw.diagnostics.copy()}
+    shared.Lexed{tokens: raw.tokens.copy(), tables: tables, diagnostics: raw.diagnostics.copy()}
 }
 
-lex_payload: fn(source: [U8], config_surface: Bool) -> Lexed {
+lex_payload: fn(source: [U8], config_surface: Bool) -> shared.Lexed {
     lexed_from(source, config_surface, false)
+}
+
+shared: module {
+priv(package) hex_value: fn(value: Int) -> Int {
+    digit: digit_value(value)
+    if digit >= 0 && digit < 16 { digit } else { -1 }
+}
+
+// Whether the quoted text at fact `index` can be a typed head's body: it
+// follows a `{` after a name whose first character is an ASCII capital
+// (non-ASCII capitals do not count), after `.`, or after `[U8]` or `[U8#N]`.
+// Such text gets its typed-head reading beside the plain one; whether a head
+// takes it is the parser's call, since the same `String {` opens a function
+// body after a return type.
+string_head_modes: fn(source: [U8], facts: [Int], index: Int) -> {raw_head: Bool, byte_head: Bool} {
+    open: previous_code_index(facts, index)
+    if open < 0 || kind_at(facts, open) != TOKEN_LBRACE {
+        return {byte_head: false, raw_head: false}
+    }
+    before_open: previous_code_index(facts, open)
+    ^raw: before_open >= 0 && kind_at(facts, before_open) == TOKEN_DOT
+    if before_open >= 0 && kind_at(facts, before_open) == TOKEN_IDENT {
+        first: byte_at(source, facts[before_open * 4 + 1])
+        if first >= 65 && first <= 90 { raw = true }
+    }
+    ^byte: false
+    if before_open >= 0 && kind_at(facts, before_open) == TOKEN_RBRACKET {
+        before_close: previous_code_index(facts, before_open)
+        if {
+            before_close >= 0 && kind_at(facts, before_close) == TOKEN_IDENT && fact_text(source, facts, before_close) == "U8" -> {
+                before_type: previous_code_index(facts, before_close)
+                byte = before_type >= 0 && kind_at(facts, before_type) == TOKEN_LBRACKET
+            }
+            else -> {
+                if before_close >= 0 {
+                    hash: previous_code_index(facts, before_close)
+                    if hash >= 0 && kind_at(facts, hash) == TOKEN_HASH {
+                        u8: previous_code_index(facts, hash)
+                        if u8 >= 0 && kind_at(facts, u8) == TOKEN_IDENT && fact_text(source, facts, u8) == "U8" {
+                            bracket: previous_code_index(facts, u8)
+                            byte = bracket >= 0 && kind_at(facts, bracket) == TOKEN_LBRACKET
+                        }
+                    }
+                }
+            }
+        }
+    }
+    {byte_head: byte, raw_head: raw}
+}
+
+raw_foreign_body_at: fn(source: [U8], facts: [Int], index: Int) -> Bool {
+    open: previous_code_index(facts, index)
+    if open < 0 || kind_at(facts, open) != TOKEN_LBRACE { return false }
+    ^cursor: open - 1
+    loop cursor >= 0 {
+        if kind_at(facts, cursor) == TOKEN_KW_FN { return has_ffi_marker(source, facts, cursor) }
+        cursor -= 1
+    }
+    false
+}
+
+shifted_diagnostic: fn(diagnostic: ^foundation.Diagnostic, offset: Int) {
+    diagnostic.span = if diagnostic.span == {
+        .Val(span) -> Val(shifted_span(span, offset))
+        .None -> None
+    }
+    if diagnostic.edit.in_place() == .Val(edit) { edit.span = shifted_span(edit.span, offset) }
+    shifted_labels: [loop label in diagnostic.labels { diagnostic_mod.Label{span: shifted_span(label.span, offset), message: label.message.copy()} }]
+    diagnostic.labels = shifted_labels
+}
+
+// The tokens of `facts`, which cover `source[from..<to]`: the gaps between
+// facts are checked from `from` to `to` (the whole source for a one-range
+// lex; a range of a chunked lex ends between tokens). The terminator
+// `events` of the same facts apply in the same walk: each event's `;`
+// lands before its fact's token, and its diagnostics go to
+// `terminator_diagnostics`.
+lex_payload_from_facts: fn(source: [U8], facts: [Int], events: [Int], config_surface: Bool, allow_reserved_identifiers: Bool, depth: Int, from: Int, to: Int, tables: ^TokenTables, terminator_diagnostics: ^[foundation.Diagnostic]) -> LexedTokens {
+    ^bidi_diagnostics: [foundation.Diagnostic]{}
+    lexed: lex_payload_from_facts_range(source, facts, events, config_surface, allow_reserved_identifiers, depth, from, to, false, ^tables, ^terminator_diagnostics, ^bidi_diagnostics)
+    if bidi_diagnostics.len() > 0 {
+        ^diagnostics: lexed.diagnostics.move()
+        diagnostics.extend(bidi_diagnostics)
+        return LexedTokens{tokens: lexed.tokens.move(), diagnostics: diagnostics.move()}
+    }
+    lexed
+}
 }

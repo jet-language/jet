@@ -6,12 +6,17 @@
 // outside it and a compile with no tree refuse with E0945; every read is
 // recorded under its `toolchain:` name.
 use {
-    jet_cli.[JetCLIBuildInputs, JetCLIToolchainPackages, jet_cli_comptime_inputs_read]
-    jet_driver.[JetDriverComptimeInputRecord, JetDriverComptimeInputs, JetDriverToolchainTree, jet_driver_shared_build_inputs]
-    jet_foundation.[Span, TComptimeValue]
+    shared5: jet_cli.shared5
+    shared4: jet_driver.shared4
+    foundation: jet_foundation.common
     cli_sys: core.sys
     cli_files: core.files
     cli_process: core.process
+}
+use {
+    comptime_inputs: jet_driver.comptime_inputs
+    identity: jet_driver.identity
+    request: jet_cli.request
 }
 
 toolchain_inputs_test_write: fn(path: String, text: String) {
@@ -21,19 +26,19 @@ toolchain_inputs_test_write: fn(path: String, text: String) {
 
 // The comptime input host of the file `file`, over the real transport, with
 // the toolchain tree `tree`.
-toolchain_inputs_test_adapter: fn(file: String, tree: ^^JetDriverToolchainTree?, log: Sender<JetDriverComptimeInputRecord>) -> JetDriverComptimeInputs {
-    JetDriverComptimeInputs{inputs: jet_driver_shared_build_inputs(JetCLIBuildInputs{}), base_dir: cli_files.dirname(file), log: Val(log.copy()), file: file.copy(), toolchain: tree.move()}
+toolchain_inputs_test_adapter: fn(file: String, tree: ^^shared4.ToolchainTree?, log: Sender<shared4.ComptimeInputRecord>) -> comptime_inputs.ComptimeInputs {
+    comptime_inputs.ComptimeInputs{inputs: identity.shared_build_inputs(shared5.BuildInputs{}), base_dir: cli_files.dirname(file), log: Val(log.copy()), file: file.copy(), toolchain: tree.move()}
 }
 
-toolchain_inputs_test_text: fn(adapter: ^JetDriverComptimeInputs, builtin: String, path: String) -> TComptimeValue {
-    if adapter.comptime_input(builtin, path, Span{start: 0, end: 1}) == {
+toolchain_inputs_test_text: fn(adapter: ^comptime_inputs.ComptimeInputs, builtin: String, path: String) -> foundation.TComptimeValue {
+    if adapter.comptime_input(builtin, path, foundation.Span{start: 0, end: 1}) == {
         .Ok(value) -> value
         .Err(problem) -> panic("`{builtin}(\"{path}\")`: {problem.diagnostic.code} {problem.diagnostic.what}: {problem.diagnostic.why}")
     }
 }
 
-toolchain_inputs_test_refused: fn(adapter: ^JetDriverComptimeInputs, builtin: String, path: String) -> String {
-    if adapter.comptime_input(builtin, path, Span{start: 0, end: 1}) == {
+toolchain_inputs_test_refused: fn(adapter: ^comptime_inputs.ComptimeInputs, builtin: String, path: String) -> String {
+    if adapter.comptime_input(builtin, path, foundation.Span{start: 0, end: 1}) == {
         .Ok(_) -> panic("`{builtin}(\"{path}\")` was admitted")
         .Err(problem) -> problem.diagnostic.code
     }
@@ -52,8 +57,8 @@ toolchain_inputs_test_refused: fn(adapter: ^JetDriverComptimeInputs, builtin: St
     toolchain_inputs_test_write("{made}-outside/secret.txt", "secret\n")
     cli_files.symlink("{made}-outside/secret.txt", "{made}/Data/escape.txt") !! panic("test escape link")
     root: cli_files.realpath(made) !! panic("test root")
-    { sender: log, receiver: logged }: channel<JetDriverComptimeInputRecord>()
-    ^member: toolchain_inputs_test_adapter("{root}/Compiler/Member/main.jet", Val(JetDriverToolchainTree{root: Val(root.copy()), reader: JetCLIToolchainPackages{}}), log)
+    { sender: log, receiver: logged }: channel<shared4.ComptimeInputRecord>()
+    ^member: toolchain_inputs_test_adapter("{root}/Compiler/Member/main.jet", Val(shared4.ToolchainTree{root: Val(root.copy()), reader: request.ToolchainPackages{}}), log)
     if toolchain_inputs_test_text(^member, "embed_file", "toolchain:Data/table.txt") == .String(text) {
         assert_eq(text, "row\n")
     } else { panic("embed_file gives text") }
@@ -69,7 +74,7 @@ toolchain_inputs_test_refused: fn(adapter: ^JetDriverComptimeInputs, builtin: St
     assert_eq(tree.packages.len(), 1)
     assert_eq(tree.packages[0].directories, [String]{"{root}/Compiler", "{root}/Compiler/Member", "{root}/Dep"})
     member.toolchain = Val(tree.move())
-    read: jet_cli_comptime_inputs_read(logged)
+    read: shared5.comptime_inputs_read(logged)
     names: [loop record in read { record.path.copy() }]
     assert_eq(names, [String]{"toolchain:Data/table.txt", "toolchain:Data/rows/a.txt", "toolchain:Data/rows/b.txt", "toolchain:Data/rows/*.txt"})
     assert_eq(read[0].file, "{root}/Data/table.txt")
@@ -92,8 +97,8 @@ toolchain_inputs_test_refused: fn(adapter: ^JetDriverComptimeInputs, builtin: St
 }
 
 // A tree no compile names, found from the reading file.
-toolchain_inputs_test_found: fn() -> JetDriverToolchainTree? {
-    Val(JetDriverToolchainTree{root: None, reader: JetCLIToolchainPackages{}})
+toolchain_inputs_test_found: fn() -> shared4.ToolchainTree? {
+    Val(shared4.ToolchainTree{root: None, reader: request.ToolchainPackages{}})
 }
 
 #Test("toolchain: comptime inputs with no tree named read the tree that holds the reading package") {
@@ -107,12 +112,12 @@ toolchain_inputs_test_found: fn() -> JetDriverToolchainTree? {
     toolchain_inputs_test_write("{made}-outside/Tool/package.jet", "name: \"tool\"\nversion: \"0.0.1\"\n")
     root: cli_files.realpath(made) !! panic("test root")
     outside: cli_files.realpath("{made}-outside") !! panic("test outside root")
-    { sender: log, receiver: logged }: channel<JetDriverComptimeInputRecord>()
+    { sender: log, receiver: logged }: channel<shared4.ComptimeInputRecord>()
     ^member: toolchain_inputs_test_adapter("{root}/Compiler/Member/main.jet", toolchain_inputs_test_found(), log)
     if toolchain_inputs_test_text(^member, "embed_file", "toolchain:Data/table.txt") == .String(text) {
         assert_eq(text, "row\n")
     } else { panic("embed_file gives text") }
-    assert_eq(jet_cli_comptime_inputs_read(logged)[0].file, "{root}/Data/table.txt")
+    assert_eq(shared5.comptime_inputs_read(logged)[0].file, "{root}/Data/table.txt")
     ^vendored: toolchain_inputs_test_adapter("{root}/Vendored/main.jet", toolchain_inputs_test_found(), log)
     assert_eq(toolchain_inputs_test_refused(^vendored, "embed_file", "toolchain:Data/table.txt"), "E0945")
     ^tool: toolchain_inputs_test_adapter("{outside}/Tool/main.jet", toolchain_inputs_test_found(), log)

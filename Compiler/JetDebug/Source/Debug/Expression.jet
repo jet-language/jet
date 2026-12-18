@@ -4,131 +4,73 @@
 // Jet expression; nothing here has a grammar of its own. Evaluating an
 // expression is the compiler's work (NativeEval.jet).
 use {
-    jet_foundation.[ASTTables, DIAGNOSTIC_ERROR, ExprNode, NameTable, ast_expr_field, ast_expr_ident, ast_expr_index, ast_expr_int, ast_expr_kind, ast_name_text, ast_stmt_expr, ast_stmt_kind]
-    jet_parser.[parse_source]
+    foundation: jet_foundation.common
+    parser: jet_parser.shared
+}
+use {
+    diagnostic_mod: jet_foundation.diagnostic
+    names_mod: jet_foundation.names
 }
 
 // The most UTF-8 bytes one debugger expression may have.
-DEBUG_EXPRESSION_MAX_BYTES: 16384
+MAX_BYTES: 16384
 
 // One debugger expression the parser read: the AST tables of its parse and
 // its root node.
-DebugExpression: struct {
-    names: NameTable,
-    tables: ASTTables,
-    root: ExprNode,
-}
-
-// `text` read by the compiler's parser as one Jet expression.
-debug_parse_expression: fn(text: String) -> DebugExpression DebugEvaluationError! {
-    if text.trim() == "" { return Err(debug_evaluation_error("the expression is empty")) }
-    if text.bytes().len() > DEBUG_EXPRESSION_MAX_BYTES {
-        return Err(debug_evaluation_error("the expression is longer than {DEBUG_EXPRESSION_MAX_BYTES} bytes"))
-    }
-    parsed: parse_source("debug_expression: fn() {{\n{text}\n}}\n".bytes())
-    loop diagnostic in parsed.diagnostics {
-        if diagnostic.severity == DIAGNOSTIC_ERROR {
-            return Err(debug_evaluation_error("`{text}` is not a Jet expression: {diagnostic.what}"))
-        }
-    }
-    if parsed.program.items.len() == 1 && parsed.program.items[0] == .Func(function) && function.body.len() == 1 && ast_stmt_kind(parsed.program.tables, function.body[0]) == .Expr {
-        expr: ast_stmt_expr(parsed.program.tables, function.body[0]).expr
-        return Ok(DebugExpression{names: parsed.names.copy(), tables: parsed.program.tables.copy(), root: expr})
-    }
-    Err(debug_evaluation_error("`{text}` is not one Jet expression"))
-}
-
-// Whether `expr` names a place: a local, a named field of a place, or a
-// place indexed by an integer literal.
-debug_is_place: fn(names: NameTable, tables: ASTTables, expr: ExprNode) -> Bool {
-    if ast_expr_kind(tables, expr) == .Ident { return true }
-    if ast_expr_kind(tables, expr) == .Field {
-        field_view: ast_expr_field(tables, expr)
-        base: field_view.base
-        member: ast_name_text(names, field_view.member)
-        first: member.bytes()
-        return first.len() > 0 && (Int{first[0]} < 48 || Int{first[0]} > 57) && debug_is_place(names, tables, base)
-    }
-    if ast_expr_kind(tables, expr) == .Index {
-        index_view: ast_expr_index(tables, expr)
-        if ast_expr_kind(tables, index_view.index) == .Int {
-            return ast_expr_int(tables, index_view.index).value >= 0 && debug_is_place(names, tables, index_view.base)
-        }
-    }
-    false
+Expression: struct {
+    names: names_mod.NameTable,
+    tables: foundation.ASTTables,
+    root: foundation.ExprNode,
 }
 
 // Whether the debugger expression `text`, read by the compiler's parser,
 // names a local by its name alone.
-debug_is_local_name: fn(text: String) -> Bool {
-    expr: debug_parse_expression(text) !! return false
-    ast_expr_kind(expr.tables, expr.root) == .Ident
+is_local_name: fn(text: String) -> Bool {
+    expr: shared.parse_expression(text) !! return false
+    foundation.ast_expr_kind(expr.tables, expr.root) == .Ident
 }
 
 // A place a debugger names, as the parser reads it: the local it starts at
 // (`root`), the fields under it (`fields`, outermost first) and the text of
 // the index at its end (`index`, "" when it has none), with the index's
 // value when it is an integer literal (`literal`, else -1).
-DebugPlace: struct {
+Place: struct {
     root: String,
     fields: [String],
     index: String,
     literal: Int,
 }
 
-// The place `text` names: a local or a field path under one, and an index
-// at its end or none. Refused when the parser refuses `text` or it names
-// no place.
-debug_place: fn(text: String) -> DebugPlace DebugEvaluationError! {
-    parsed: debug_parse_expression(text) !! return Err(err)
-    ^node: parsed.root.copy()
-    ^index: ""
-    ^literal: -1
-    if ast_expr_kind(parsed.tables, parsed.root) == .Index {
-        index_view: ast_expr_index(parsed.tables, parsed.root)
-        base: index_view.base
-        item: index_view.index
-        node = base
-        // The place before the index is a local or a field path, which has
-        // no brackets, so the index runs from the first `[` to the last `]`.
-        index = "{text.rpartition("]").head.after("[").trim()}"
-        literal = if ast_expr_kind(parsed.tables, item) == .Int { ast_expr_int(parsed.tables, item).value } else { -1 }
-    }
-    ^fields: [String]{}
-    root: debug_place_fields(parsed.names, parsed.tables, node, ^fields) ?? return Err(debug_evaluation_error("`{text.trim()}` names no place; a place is a local or a field path under one, with an index at its end or none, as `order.lines[i + 1]`"))
-    Ok(DebugPlace{root: root, fields: fields, index: index, literal: literal})
-}
-
 // The fields `node` goes through, outermost first, into `fields`, and the
 // local it starts at; None when it is not a local or a field path under one.
-debug_place_fields: fn(names: NameTable, tables: ASTTables, node: ExprNode, fields: ^[String]) -> String? {
-    if ast_expr_kind(tables, node) == .Ident { return Val(ast_name_text(names, ast_expr_ident(tables, node).name)) }
-    if ast_expr_kind(tables, node) == .Field {
-        field_view: ast_expr_field(tables, node)
-        root: debug_place_fields(names, tables, field_view.base, ^fields) ?? return None
-        fields.push(ast_name_text(names, field_view.member))
+place_fields: fn(names: names_mod.NameTable, tables: foundation.ASTTables, node: foundation.ExprNode, fields: ^[String]) -> String? {
+    if foundation.ast_expr_kind(tables, node) == .Ident { return Val(names_mod.ast_name_text(names, foundation.ast_expr_ident(tables, node).name)) }
+    if foundation.ast_expr_kind(tables, node) == .Field {
+        field_view: foundation.ast_expr_field(tables, node)
+        root: place_fields(names, tables, field_view.base, ^fields) ?? return None
+        fields.push(names_mod.ast_name_text(names, field_view.member))
         return Val(root)
     }
     None
 }
 
-debug_expression_test_place: fn(text: String) -> Bool {
-    expr: debug_parse_expression(text) !! return false
-    debug_is_place(expr.names, expr.tables, expr.root)
+test_place: fn(text: String) -> Bool {
+    expr: shared.parse_expression(text) !! return false
+    shared.is_place(expr.names, expr.tables, expr.root)
 }
 
 #Test("A debugger place is read by the compiler's parser") {
     places: [String]{"account.items[12].name", " a ", "a._b[0][7]", "_a"}
-    loop text in places { assert(debug_expression_test_place(text)) }
+    loop text in places { assert(test_place(text)) }
     refused: [String]{"", "a[]", "a.", "a.1", "a[1", "a[x]", "a()", "a + 1", "a b", "1"}
-    loop text in refused { assert(!debug_expression_test_place(text)) }
-    assert(debug_is_local_name(" a "))
-    assert(!debug_is_local_name("a.b"))
-    assert(!debug_is_local_name("a b"))
+    loop text in refused { assert(!test_place(text)) }
+    assert(is_local_name(" a "))
+    assert(!is_local_name("a.b"))
+    assert(!is_local_name("a b"))
 }
 
-debug_expression_test_refusal: fn(text: String) -> String {
-    if debug_parse_expression(text) == {
+test_refusal: fn(text: String) -> String {
+    if shared.parse_expression(text) == {
         .Ok(_) -> {
             panic("expected `{text}` to be refused")
         }
@@ -137,13 +79,13 @@ debug_expression_test_refusal: fn(text: String) -> String {
 }
 
 #Test("A debugger expression the parser refuses says why") {
-    assert(debug_expression_test_refusal("i ==").starts_with("`i ==` is not a Jet expression: "))
-    assert_eq(debug_expression_test_refusal("   "), "the expression is empty")
-    assert_eq(debug_expression_test_refusal("i\n}}\nother: fn() {{\ni"), "`i\n}}\nother: fn() {{\ni` is not one Jet expression")
+    assert(test_refusal("i ==").starts_with("`i ==` is not a Jet expression: "))
+    assert_eq(test_refusal("   "), "the expression is empty")
+    assert_eq(test_refusal("i\n}}\nother: fn() {{\ni"), "`i\n}}\nother: fn() {{\ni` is not one Jet expression")
 }
 
-debug_place_test_refusal: fn(text: String) -> String {
-    if debug_place(text) == {
+place_test_refusal: fn(text: String) -> String {
+    if shared.place2(text) == {
         .Ok(_) -> {
             panic("expected `{text}` to name no place")
         }
@@ -152,20 +94,84 @@ debug_place_test_refusal: fn(text: String) -> String {
 }
 
 #Test("A watched place, its index any expression, is read by the compiler's parser") {
-    item: debug_place(" order.lines[i + 1] ") !! panic(err.message)
+    item: shared.place2(" order.lines[i + 1] ") !! panic(err.message)
     assert_eq(item.root, "order")
     assert_eq(item.fields.len(), 1)
     assert_eq(item.fields[0], "lines")
     assert_eq(item.index, "i + 1")
     assert_eq(item.literal, -1)
-    third: debug_place("xs[3]") !! panic(err.message)
+    third: shared.place2("xs[3]") !! panic(err.message)
     assert_eq(third.root, "xs")
     assert_eq(third.index, "3")
     assert_eq(third.literal, 3)
-    field: debug_place("order.total") !! panic(err.message)
+    field: shared.place2("order.total") !! panic(err.message)
     assert_eq(field.fields[0], "total")
     assert_eq(field.index, "")
-    assert(debug_place_test_refusal("order.total + 1").starts_with("`order.total + 1` names no place; "))
-    assert(debug_place_test_refusal("xs[0].total").starts_with("`xs[0].total` names no place; "))
-    assert(debug_place_test_refusal("order.lines[").starts_with("`order.lines[` is not a Jet expression: "))
+    assert(place_test_refusal("order.total + 1").starts_with("`order.total + 1` names no place; "))
+    assert(place_test_refusal("xs[0].total").starts_with("`xs[0].total` names no place; "))
+    assert(place_test_refusal("order.lines[").starts_with("`order.lines[` is not a Jet expression: "))
+}
+
+shared: module {
+// `text` read by the compiler's parser as one Jet expression.
+parse_expression: fn(text: String) -> Expression EvaluationError! {
+    if text.trim() == "" { return Err(evaluation_error("the expression is empty")) }
+    if text.bytes().len() > MAX_BYTES {
+        return Err(evaluation_error("the expression is longer than {MAX_BYTES} bytes"))
+    }
+    parsed: parser.parse_source("debug_expression: fn() {{\n{text}\n}}\n".bytes())
+    loop diagnostic in parsed.diagnostics {
+        if diagnostic.severity == diagnostic_mod.ERROR {
+            return Err(evaluation_error("`{text}` is not a Jet expression: {diagnostic.what}"))
+        }
+    }
+    if parsed.program.items.len() == 1 && parsed.program.items[0] == .Func(function) && function.body.len() == 1 && foundation.ast_stmt_kind(parsed.program.tables, function.body[0]) == .Expr {
+        expr: foundation.ast_stmt_expr(parsed.program.tables, function.body[0]).expr
+        return Ok(Expression{names: parsed.names.copy(), tables: parsed.program.tables.copy(), root: expr})
+    }
+    Err(evaluation_error("`{text}` is not one Jet expression"))
+}
+
+// Whether `expr` names a place: a local, a named field of a place, or a
+// place indexed by an integer literal.
+is_place: fn(names: names_mod.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode) -> Bool {
+    if foundation.ast_expr_kind(tables, expr) == .Ident { return true }
+    if foundation.ast_expr_kind(tables, expr) == .Field {
+        field_view: foundation.ast_expr_field(tables, expr)
+        base: field_view.base
+        member: names_mod.ast_name_text(names, field_view.member)
+        first: member.bytes()
+        return first.len() > 0 && (Int{first[0]} < 48 || Int{first[0]} > 57) && is_place(names, tables, base)
+    }
+    if foundation.ast_expr_kind(tables, expr) == .Index {
+        index_view: foundation.ast_expr_index(tables, expr)
+        if foundation.ast_expr_kind(tables, index_view.index) == .Int {
+            return foundation.ast_expr_int(tables, index_view.index).value >= 0 && is_place(names, tables, index_view.base)
+        }
+    }
+    false
+}
+
+// The place `text` names: a local or a field path under one, and an index
+// at its end or none. Refused when the parser refuses `text` or it names
+// no place.
+place2: fn(text: String) -> Place EvaluationError! {
+    parsed: parse_expression(text) !! return Err(err)
+    ^node: parsed.root.copy()
+    ^index: ""
+    ^literal: -1
+    if foundation.ast_expr_kind(parsed.tables, parsed.root) == .Index {
+        index_view: foundation.ast_expr_index(parsed.tables, parsed.root)
+        base: index_view.base
+        item: index_view.index
+        node = base
+        // The place before the index is a local or a field path, which has
+        // no brackets, so the index runs from the first `[` to the last `]`.
+        index = "{text.rpartition("]").head.after("[").trim()}"
+        literal = if foundation.ast_expr_kind(parsed.tables, item) == .Int { foundation.ast_expr_int(parsed.tables, item).value } else { -1 }
+    }
+    ^fields: [String]{}
+    root: place_fields(parsed.names, parsed.tables, node, ^fields) ?? return Err(evaluation_error("`{text.trim()}` names no place; a place is a local or a field path under one, with an index at its end or none, as `order.lines[i + 1]`"))
+    Ok(Place{root: root, fields: fields, index: index, literal: literal})
+}
 }

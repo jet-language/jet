@@ -1,90 +1,80 @@
 // Pure ReceiptStore/RecordIndex contracts; assemble with Compiler and run.
 use {
-    jet_cli.[
-        JetCLIReceiptSectionRecord,
-        JetCLIRecordIdentity,
-        JetCLIRecordIndexEntry,
-        jet_cli_receipt_lookup_bytes,
-        jet_cli_receipt_merge_sections,
-        jet_cli_receipt_prepare,
-        jet_cli_record_index_find,
-        jet_cli_record_index_fresh_sequence,
-        jet_cli_record_index_from_bytes,
-        jet_cli_record_index_new,
-        jet_cli_record_index_next_sequence,
-        jet_cli_record_index_query,
-        jet_cli_record_index_to_bytes,
-        jet_cli_record_index_update,
-    ]
-    jet_driver.[JetDriverRecordLink, JetDriverRunReceiptClaim, JetDriverRunReceiptInput, JetDriverRunReceiptSection, jet_driver_run_receipt_encode, jet_driver_run_receipt_section_new]
+    receipt_sections: jet_cli.receipt_sections
+    run_receipt: jet_driver.run_receipt
+}
+use {
+    receipt_store: jet_cli.receipt_store
+    record_index: jet_cli.record_index
+    shared5: jet_cli.shared5
 }
 
-record_receipt_memory_require: fn(ok: Bool, name: String) {
+memory_require: fn(ok: Bool, name: String) {
     if !ok { panic("record/receipt memory contract: {name}") }
 }
 
 #Test("record_receipt_memory") {
     digest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    claim: JetDriverRunReceiptClaim{act: "run", closure: digest.copy(), inputs: [JetDriverRunReceiptInput]{}}
-    receipt: jet_cli_receipt_prepare(claim, 0, [U8]{255, 115, 101, 99, 114, 101, 116}, [U8]{}, [JetDriverRunReceiptSection]{}, [JetDriverRecordLink]{}, [JetDriverRecordLink]{}, [String]{"secret"}) !! panic("prepare")
-    record_receipt_memory_require(receipt.outcome.stdout == [U8]{255, 60, 114, 101, 100, 97, 99, 116, 101, 100, 62}, "redaction preserves non UTF8")
-    bytes: jet_driver_run_receipt_encode(receipt) !! panic("encode")
-    found: (jet_cli_receipt_lookup_bytes(Val(bytes), claim, [JetDriverRunReceiptInput]{}, [JetCLIReceiptSectionRecord]{}) !! panic("lookup")) ?? panic("authenticated cache hit")
-    record_receipt_memory_require(found.digest == receipt.digest, "authenticated cache hit")
-    stale: if jet_cli_receipt_lookup_bytes(Val(bytes), claim, [JetDriverRunReceiptInput]{JetDriverRunReceiptInput{path: "changed", digest: digest.copy()}}, [JetCLIReceiptSectionRecord]{}) == {
+    claim: run_receipt.Claim{act: "run", closure: digest.copy(), inputs: [run_receipt.Input]{}}
+    receipt: shared5.receipt_prepare(claim, 0, [U8]{255, 115, 101, 99, 114, 101, 116}, [U8]{}, [run_receipt.Section]{}, [run_receipt.RecordLink]{}, [run_receipt.RecordLink]{}, [String]{"secret"}) !! panic("prepare")
+    memory_require(receipt.outcome.stdout == [U8]{255, 60, 114, 101, 100, 97, 99, 116, 101, 100, 62}, "redaction preserves non UTF8")
+    bytes: run_receipt.encode(receipt) !! panic("encode")
+    found: (receipt_store.receipt_lookup_bytes(Val(bytes), claim, [run_receipt.Input]{}, [receipt_sections.ReceiptSectionRecord]{}) !! panic("lookup")) ?? panic("authenticated cache hit")
+    memory_require(found.digest == receipt.digest, "authenticated cache hit")
+    stale: if receipt_store.receipt_lookup_bytes(Val(bytes), claim, [run_receipt.Input]{run_receipt.Input{path: "changed", digest: digest.copy()}}, [receipt_sections.ReceiptSectionRecord]{}) == {
         .Val(_) -> false
         .None -> true
         .Err(error) -> {
             panic(error.message)
         }
     }
-    record_receipt_memory_require(stale, "changed input misses without a read failure")
-    ^index: jet_cli_record_index_new() !! panic("index")
-    identity: JetCLIRecordIdentity{target_inputs_sha256: digest.copy(), tool_version: "jet", engine: "interpreter"}
-    entry: JetCLIRecordIndexEntry{identity: identity.copy(), kind: "replay", artifact_id: digest.copy(), path: ".jet/replays/{digest}.jetreplay", recorded_sequence: U64{1}, size: U64{1}, capture: "safe", saved: false, consumed: [JetDriverRecordLink]{}, produced: [JetDriverRecordLink]{}}
-    jet_cli_record_index_update(^index, entry) !! panic("insert")
-    jet_cli_record_index_update(^index, entry) !! panic("idempotent insert")
-    record_receipt_memory_require(jet_cli_record_index_query(index, false).len() == 1, "idempotent rows")
-    snapshot: jet_cli_record_index_to_bytes(index) !! panic("snapshot")
-    restored: jet_cli_record_index_from_bytes(snapshot) !! panic("restore")
-    record_receipt_memory_require(jet_cli_record_index_find(restored, "replay", digest, false) == Val((entry)), "canonical JSONL snapshot round trip")
-    sequence: jet_cli_record_index_next_sequence(restored) !! panic("sequence")
-    record_receipt_memory_require(sequence == U64{2}, "sequence increment")
-    fresh: jet_cli_record_index_fresh_sequence(restored, JetCLIRecordIndexEntry{identity: identity.copy(), kind: "replay", artifact_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", path: ".jet/replays/new.jetreplay", recorded_sequence: U64{1}, size: U64{1}, capture: "safe", saved: false, consumed: [JetDriverRecordLink]{}, produced: [JetDriverRecordLink]{}}) !! panic("fresh sequence")
-    record_receipt_memory_require(fresh.recorded_sequence == U64{2}, "new key receives a sequence after the latest disk snapshot")
+    memory_require(stale, "changed input misses without a read failure")
+    ^index: record_index.new3() !! panic("index")
+    identity: shared5.RecordIdentity{target_inputs_sha256: digest.copy(), tool_version: "jet", engine: "interpreter"}
+    entry: shared5.RecordIndexEntry{identity: identity.copy(), kind: "replay", artifact_id: digest.copy(), path: ".jet/replays/{digest}.jetreplay", recorded_sequence: U64{1}, size: U64{1}, capture: "safe", saved: false, consumed: [run_receipt.RecordLink]{}, produced: [run_receipt.RecordLink]{}}
+    record_index.update3(^index, entry) !! panic("insert")
+    record_index.update3(^index, entry) !! panic("idempotent insert")
+    memory_require(record_index.query2(index, false).len() == 1, "idempotent rows")
+    snapshot: record_index.to_bytes(index) !! panic("snapshot")
+    restored: record_index.from_bytes(snapshot) !! panic("restore")
+    memory_require(shared5.find3(restored, "replay", digest, false) == Val((entry)), "canonical JSONL snapshot round trip")
+    sequence: shared5.next_sequence(restored) !! panic("sequence")
+    memory_require(sequence == U64{2}, "sequence increment")
+    fresh: record_index.fresh_sequence(restored, shared5.RecordIndexEntry{identity: identity.copy(), kind: "replay", artifact_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", path: ".jet/replays/new.jetreplay", recorded_sequence: U64{1}, size: U64{1}, capture: "safe", saved: false, consumed: [run_receipt.RecordLink]{}, produced: [run_receipt.RecordLink]{}}) !! panic("fresh sequence")
+    memory_require(fresh.recorded_sequence == U64{2}, "new key receives a sequence after the latest disk snapshot")
     // copy: `entry` (a payload view of the index lookup above) is compared again at line 35, and
     // the take argument needs its own row (owner: `sequence_entry`).
     sequence_entry: entry.copy()
-    same: jet_cli_record_index_fresh_sequence(restored, sequence_entry) !! panic("existing sequence")
-    record_receipt_memory_require(same == entry, "existing identity preserves its sequence for idempotence")
+    same: record_index.fresh_sequence(restored, sequence_entry) !! panic("existing sequence")
+    memory_require(same == entry, "existing identity preserves its sequence for idempotence")
     // A section payload is canonical JSON, which ends in exactly one LF.
-    section: jet_driver_run_receipt_section_new("test", "TestRecord", "{{}}\n".bytes()) !! panic("section")
-    appended: JetCLIReceiptSectionRecord{claim_key: claim.closure.copy(), parent_digest: receipt.digest.copy(), section: section.copy()}
+    section: run_receipt.section_new("test", "TestRecord", "{{}}\n".bytes()) !! panic("section")
+    appended: receipt_sections.ReceiptSectionRecord{claim_key: claim.closure.copy(), parent_digest: receipt.digest.copy(), section: section.copy()}
     // copy: `receipt` stays with `receipt`, which is read again at line 40, and the binding
     // `original` owns its own.
     original: receipt.copy()
-    projected: jet_cli_receipt_merge_sections(original, claim, [JetCLIReceiptSectionRecord]{appended.copy(), appended}) !! panic("merge")
-    record_receipt_memory_require(projected.outcome.sections.len() == 1 && projected.digest == receipt.digest, "append-only sections deduplicate and retain immutable parent identity")
-    wrong: JetCLIReceiptSectionRecord{claim_key: claim.closure.copy(), parent_digest: digest.copy(), section: section}
+    projected: receipt_store.receipt_merge_sections(original, claim, [receipt_sections.ReceiptSectionRecord]{appended.copy(), appended}) !! panic("merge")
+    memory_require(projected.outcome.sections.len() == 1 && projected.digest == receipt.digest, "append-only sections deduplicate and retain immutable parent identity")
+    wrong: receipt_sections.ReceiptSectionRecord{claim_key: claim.closure.copy(), parent_digest: digest.copy(), section: section}
     // copy: `receipt` stays the test's fixture (read for its digest and claim) while the rejected
     // merge takes its own copy (owner: `invalid_parent`).
     invalid_parent: receipt.copy()
-    rejected: jet_cli_receipt_merge_sections(invalid_parent, claim, [JetCLIReceiptSectionRecord]{wrong}) == .Err(_)
-    record_receipt_memory_require(rejected, "section parent authentication is mandatory")
+    rejected: receipt_store.receipt_merge_sections(invalid_parent, claim, [receipt_sections.ReceiptSectionRecord]{wrong}) == .Err(_)
+    memory_require(rejected, "section parent authentication is mandatory")
     // Authenticated admission of sensitive records: unauthenticated update refuses,
     // authenticated update admits, and unauthenticated query hides the sensitive row
     // and strips links pointing to it.
     sensitive_id: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
-    sensitive_entry: JetCLIRecordIndexEntry{identity: identity.copy(), kind: "replay", artifact_id: sensitive_id.copy(), path: ".jet/replays/{sensitive_id}.jetproof-replay", recorded_sequence: U64{3}, size: U64{10}, capture: "sensitive", saved: false, consumed: [JetDriverRecordLink]{}, produced: [JetDriverRecordLink]{}}
-    unauth_rejected: jet_cli_record_index_update(^index, sensitive_entry) == .Err(_)
-    record_receipt_memory_require(unauth_rejected, "sensitive record admission requires authentication")
-    jet_cli_record_index_update(^index, sensitive_entry, authenticated: true) !! panic("authenticated sensitive admission")
-    linked_proof: JetCLIRecordIndexEntry{identity: identity, kind: "proof", artifact_id: "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", path: ".jet/proofs/file/main/dddddddddddddddd.jetproof", recorded_sequence: U64{4}, size: U64{10}, capture: "safe", saved: true, consumed: [JetDriverRecordLink]{JetDriverRecordLink{kind: "replay", artifact_id: sensitive_id.copy()}}, produced: [JetDriverRecordLink]{}}
-    jet_cli_record_index_update(^index, linked_proof) !! panic("insert proof linked to sensitive replay")
-    record_receipt_memory_require(jet_cli_record_index_find(index, "replay", sensitive_id, false) == None, "unauthenticated query hides sensitive record")
-    record_receipt_memory_require(jet_cli_record_index_find(index, "replay", sensitive_id, true) != None, "authenticated query exposes sensitive record")
-    redacted_proof: jet_cli_record_index_find(index, "proof", "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", false) ?? panic("unauthenticated proof visible")
-    record_receipt_memory_require(redacted_proof.consumed.len() == 0, "unauthenticated query strips links to sensitive records")
-    auth_proof: jet_cli_record_index_find(index, "proof", "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", true) ?? panic("authenticated proof visible")
-    record_receipt_memory_require(auth_proof.consumed.len() == 1, "authenticated query preserves links to sensitive records")
+    sensitive_entry: shared5.RecordIndexEntry{identity: identity.copy(), kind: "replay", artifact_id: sensitive_id.copy(), path: ".jet/replays/{sensitive_id}.jetproof-replay", recorded_sequence: U64{3}, size: U64{10}, capture: "sensitive", saved: false, consumed: [run_receipt.RecordLink]{}, produced: [run_receipt.RecordLink]{}}
+    unauth_rejected: record_index.update3(^index, sensitive_entry) == .Err(_)
+    memory_require(unauth_rejected, "sensitive record admission requires authentication")
+    record_index.update3(^index, sensitive_entry, authenticated: true) !! panic("authenticated sensitive admission")
+    linked_proof: shared5.RecordIndexEntry{identity: identity, kind: "proof", artifact_id: "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", path: ".jet/proofs/file/main/dddddddddddddddd.jetproof", recorded_sequence: U64{4}, size: U64{10}, capture: "safe", saved: true, consumed: [run_receipt.RecordLink]{run_receipt.RecordLink{kind: "replay", artifact_id: sensitive_id.copy()}}, produced: [run_receipt.RecordLink]{}}
+    record_index.update3(^index, linked_proof) !! panic("insert proof linked to sensitive replay")
+    memory_require(shared5.find3(index, "replay", sensitive_id, false) == None, "unauthenticated query hides sensitive record")
+    memory_require(shared5.find3(index, "replay", sensitive_id, true) != None, "authenticated query exposes sensitive record")
+    redacted_proof: shared5.find3(index, "proof", "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", false) ?? panic("unauthenticated proof visible")
+    memory_require(redacted_proof.consumed.len() == 0, "unauthenticated query strips links to sensitive records")
+    auth_proof: shared5.find3(index, "proof", "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", true) ?? panic("authenticated proof visible")
+    memory_require(auth_proof.consumed.len() == 1, "authenticated query preserves links to sensitive records")
 }

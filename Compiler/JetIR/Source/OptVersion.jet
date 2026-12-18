@@ -102,31 +102,28 @@
 // caller that inlines a callee whose loop was versioned gets both copies;
 // copying them again behind the same guards only grows the code (the copy
 // of the loop as it was runs only after those guards failed).
-use jet_foundation.[Type, compiler_threads_single, name_empty, TYPE_ID_BOOL, TYPE_ID_INT, TYPE_ID_U8]
+use foundation: jet_foundation.common
+use {
+    names_mod: jet_foundation.names
+    threads: jet_foundation.threads
+}
 
-IR_VERSION_BODY: 160
+VERSION_COPIES: 3
 
-IR_VERSION_BODY_SMALL: 64
-
-IR_VERSION_COPIES: 3
-
-IR_VERSION_GUARDS: 4
-
-// The Loop's `b` once versioning copied it (IR.jet; -1 otherwise).
-IR_LOOP_VERSIONED: 1
+VERSION_GUARDS: 4
 
 // The guard's bounds: OptRange reads a compare with an inline constant, so
 // `n < IR_VERSION_HIGH` and `n > IR_VERSION_LOW` leave n inline.
-IR_VERSION_HIGH: 4611686018427387902
+VERSION_HIGH: 4611686018427387902
 
-IR_VERSION_LOW: -4611686018427387903
+VERSION_LOW: -4611686018427387903
 
 // An IntBig guard passes an Int of IR_VERSION_GUARD_BITS signed bits, two
 // short of every inline word: below it a sum of four such Ints, or one
 // times a factor up to 4, is still inline (OptRange), so the copy's
 // arithmetic needs no overflow tests. A larger inline Int runs the code as
 // it was.
-IR_VERSION_GUARD_BITS: 61
+VERSION_GUARD_BITS: 61
 
 // A factor's guard: an Int guarded before the loop that a Mul in it reads
 // passes IR_VERSION_PRODUCT_BITS signed bits instead, so that below it the
@@ -136,237 +133,19 @@ IR_VERSION_GUARD_BITS: 61
 // A Mul whose other factor the loop carries and writes otherwise narrows
 // nothing (ir_version_narrow). An Int past 2^30 in magnitude runs the loop
 // as it was.
-IR_VERSION_PRODUCT_BITS: 31
-
-// Versions the loops of `f` that fit `body` instructions (IR_VERSION_BODY
-// at O2, IR_VERSION_BODY_SMALL at O1); returns how many copies it made. Each
-// index a guarded loop writes gets a row in `report` (stepped or not), and
-// so does each factor (IR_VERSION_PRODUCT_BITS).
-ir_opt_version_loops: fn(m: IRModule, f: ^IRFunction, body: Int, report: ^IROptReport) -> Int {
-    ir_opt_compact(^f)
-    facts: ir_opt_facts(f)
-    // Per slot the first and last instruction naming it.
-    ^first: [Int]{}
-    ^latest: [Int]{}
-    loop _ in 0..<f.slot_type.len() {
-        first.push(f.op.len())
-        latest.push(-1)
-    }
-    ^reads: [Int]{}
-    loop k in 0..<f.op.len() {
-        ir_x64_reads_into(f, k, ^reads)
-        written: ir_x64_write(f, k)
-        if written >= 0 { reads.push(written) }
-        loop slot in reads {
-            if slot < 0 { skip }
-            if k < first[slot] { first[slot] = k }
-            if k > latest[slot] { latest[slot] = k }
-        }
-    }
-    bool_row: ir_version_bool_row(m, f)
-    ^starts: [Int]{}
-    ^lasts: [Int]{}
-    ^bounds: [Int]{}
-    ^word_indices: [Int]{}
-    ^word_limits: [Int]{}
-    ^word_maxes: [Int]{}
-    // The IntBig guards of the guarded loops: the region each guards, its
-    // slot, whether it tests at the head of every pass, and for a stepped
-    // index the step it is tested to grow by and the bound slot its head
-    // tests it against (ir_version_step; -1 for none), whether that head
-    // is a range Loop's test, and the width it passes.
-    ^guard_region: [Int]{}
-    ^guard_slot: [Int]{}
-    ^guard_head: [Bool]{}
-    ^guard_step: [Int]{}
-    ^guard_limit: [Int]{}
-    ^guard_range: [Bool]{}
-    ^guard_bits: [Int]{}
-    ^budget: IR_VERSION_COPIES * body
-    // The End of the last loop met that an earlier versioning copied.
-    ^versioned: -1
-    loop at in 0..<f.op.len() {
-        if f.op[at] != .Loop { skip }
-        // A loop inside one already copied goes with it.
-        if lasts.len() > 0 && at <= lasts[lasts.len() - 1] { skip }
-        if at < versioned { skip }
-        end: f.a[at]
-        // A copy an earlier versioning made, the inlined body of a callee
-        // versioned on its own: its guards already split it, and copying it
-        // again behind the same guards only grows the code.
-        if f.b[at] == IR_LOOP_VERSIONED {
-            versioned = end
-            skip
-        }
-        // The Block a loop leaves by is copied with it.
-        wrapped: at > 0 && f.op[at - 1] == .Block && f.a[at - 1] == end + 1
-        start: if wrapped { at - 1 } else { at }
-        last: if wrapped { end + 1 } else { end }
-        size: last - start + 1
-        bound: ir_version_bound(m, f, facts, at)
-        ^guards: [Int]{}
-        if bound < 0 && bool_row >= 0 {
-            guards = ir_version_guarded(m, f, facts, first, start, at, end)
-        }
-        if bound < 0 && guards.len() == 0 { skip }
-        if size > body || size > budget { skip }
-        budget -= size
-        // The Ints guarded once before the loop: those it never writes, and
-        // an index it steps up by one of them.
-        ^others: [Int]{}
-        loop slot in guards {
-            if !ir_version_writes(f, at, end, slot) { others.push(slot) }
-        }
-        ^stepping: [IRVersionStep]{}
-        loop slot in guards {
-            stepped: if others.contains(slot) { IRVersionStep{step: -1, bound: -1, range_head: false, reason: "-"} } else { ir_version_step(m, f, facts, at, end, slot, others) }
-            if stepped.reason == "" {
-                report.stepped += 1
-                report.steps.push("stepped index {ir_name(m, f.name)}: guarded before the Loop")
-            } else if stepped.reason != "-" {
-                report.steps_declined += 1
-                report.steps.push("stepped index {ir_name(m, f.name)}: declined ({stepped.reason})")
-            }
-            stepping.push(stepped)
-        }
-        narrow: ir_version_narrow(m, f, facts, at, end, guards, others, stepping, ^report)
-        accum: ir_version_accumulators(m, f, facts, first, start, at, end, guards, others, stepping)
-        loop (k, slot) in guards {
-            stepped: stepping[k]
-            step: stepped.step
-            promoted: accum.promoted.contains(slot)
-            ^bits: if narrow.contains(slot) { IR_VERSION_PRODUCT_BITS } else { IR_VERSION_GUARD_BITS }
-            loop j in 0..<accum.narrow_slots.len() {
-                if accum.narrow_slots[j] == slot && accum.narrow_bits[j] < bits {
-                    bits = accum.narrow_bits[j]
-                }
-            }
-            guard_region.push(starts.len())
-            guard_slot.push(slot)
-            guard_head.push(!others.contains(slot) && step < 0 && !promoted)
-            guard_step.push(if step >= 0 && !ir_version_constant(f, facts, step) { step } else { -1 })
-            guard_limit.push(if stepped.bound >= 0 && !ir_version_constant(f, facts, stepped.bound) { stepped.bound } else { -1 })
-            guard_range.push(stepped.range_head)
-            guard_bits.push(bits)
-        }
-        starts.push(start)
-        lasts.push(last)
-        bounds.push(bound)
-        word_indices.push(accum.word_index)
-        word_limits.push(accum.word_limit)
-        word_maxes.push(accum.word_max)
-    }
-    if starts.len() == 0 { return 0 }
-    ^code: IROptCode{op: [IROp]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
-    ^region: 0
-    ^at: 0
-    loop at < f.op.len() {
-        if region >= starts.len() || at != starts[region] {
-            ir_opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
-            at += 1
-            skip
-        }
-        ^pre: [Int]{}
-        ^pre_bits: [Int]{}
-        ^head: [Int]{}
-        ^signs: [Int]{}
-        ^limits: [Int]{}
-        ^range_head: false
-        loop k in 0..<guard_slot.len() {
-            if guard_region[k] != region { skip }
-            if guard_head[k] { head.push(guard_slot[k]) } else { pre.push(guard_slot[k]) }
-            if !guard_head[k] { pre_bits.push(guard_bits[k]) }
-            if guard_step[k] >= 0 && !signs.contains(guard_step[k]) { signs.push(guard_step[k]) }
-            if guard_limit[k] >= 0 && !limits.contains(guard_limit[k]) {
-                limits.push(guard_limit[k])
-            }
-            if guard_range[k] { range_head = true }
-        }
-        if bounds[region] >= 0 {
-            ir_version_counted(^f, ^code, first, latest, starts[region], lasts[region], bounds[region])
-        } else {
-            ir_version_guarded_copy(^f, ^code, facts, first, latest, starts[region], lasts[region], pre, pre_bits, head, IRVersionSteps{signs: signs, limits: limits, range_head: range_head, word_index: word_indices[region], word_limit: word_limits[region], word_max: word_maxes[region]}, bool_row)
-        }
-        at = lasts[region] + 1
-        region += 1
-    }
-    f.op = code.op.move()
-    f.dst = code.dst.move()
-    f.a = code.a.move()
-    f.b = code.b.move()
-    f.c = code.c.move()
-    f.code_line = code.line.move()
-    ir_opt_compact(^f)
-    starts.len()
-}
-
-// The loop versioning of `f` (ir_opt_version_loops) unless the SSA round
-// trip makes its loops plain without it. The guards cost their tests on
-// every pass, and a body whose Int arithmetic OptRange proves inline
-// without them gains nothing from the copy: ScriptBench w14's
-// `sum += i * i %% 7919` is bounded by its trip count, so its head guard on
-// `sum` took 5 of the loop's 23 instructions a pass. When the round trip may
-// run on this body (`checking`, or no `options.verify`) and a loop was
-// copied, it runs first on the versioned body. An instruction left there
-// that a guard could make plain in the loops of the body's own slots
-// (ir_version_gains: the loops as they were and those left alone; the
-// slots versioning made hold only its guards' tests and its copies' values)
-// keeps the versioned body, its round trip done: the loop as it was is
-// entered only by the guards' failures and the head guards' exits, which
-// leave no range narrower than the body as it was gives it, so that body
-// keeps the instruction too. With none left, the body as it was takes its
-// own round trip and is kept when none is left in it either; the guards
-// may have proven more than it can, so otherwise the versioned body stays.
-// Either way true is returned, the round trip done; otherwise `f` is
-// versioned and false is returned, the round trip the caller's. With
-// `checking`, IR Lint runs on the versioned body (pass "version"), and an
-// invalid SSA form clears `checking`.
-ir_opt_version_function: fn(m: IRModule, f: ^IRFunction, body: Int, options: IROptOptions, lint: IRLintContext, checking: ^Bool, report: ^IROptReport) -> Bool {
-    if (options.verify && !checking) || !f.op.contains(IROp.Loop) {
-        ^_: ir_opt_version_loops(m, ^f, body, ^report)
-        if checking { checking = ir_opt_lint(m, lint, f, "version", ^report) }
-        return false
-    }
-    ^plain: f.copy()
-    slots: f.slot_type.len()
-    ^versioned: ir_opt_report(report.level)
-    copies: ir_opt_version_loops(m, ^f, body, ^versioned)
-    if checking { checking = ir_opt_lint(m, lint, f, "version", ^versioned) }
-    if copies == 0 || (options.verify && !checking) {
-        ir_opt_report_add(^report, ^versioned)
-        return false
-    }
-    ir_opt_ssa(m, ^f, options, lint, ^versioned)
-    if versioned.lint.len() > 0 {
-        checking = false
-        ir_opt_report_add(^report, ^versioned)
-        return true
-    }
-    profitable: ir_version_profitable(m, f, slots)
-    if profitable && ir_version_gains(m, f, slots) > 0 {
-        ir_opt_report_add(^report, ^versioned)
-        return true
-    }
-    ^trial: ir_opt_report(report.level)
-    ir_opt_ssa(m, ^plain, options, lint, ^trial)
-    if trial.lint.len() == 0 && (!profitable || ir_version_gains(m, plain, slots) == 0) {
-        f = plain.move()
-        ir_opt_report_add(^report, ^trial)
-    } else { ir_opt_report_add(^report, ^versioned) }
-    true
-}
+VERSION_PRODUCT_BITS: 31
 
 // Whether at least one newly versioned loop pair in `f` (whose fast copy or
 // guards write a slot >= `slots`) converted more Int operations to wrapping
 // than it added in per-iteration IntBig head guards, or eliminated a
 // range-head If without head guards. Returns true when no duplicated pair
 // remains (e.g., constant guards folded one copy away).
-ir_version_profitable: fn(m: IRModule, f: IRFunction, slots: Int) -> Bool {
+version_profitable: fn(m: shared3.Module, f: shared3.Function, slots: Int) -> Bool {
     count: f.op.len()
     ^new_pairs: 0
     ^profitable: false
     loop fall in 0..<count {
-        if f.op[fall] != .Loop || f.b[fall] != IR_LOOP_VERSIONED { skip }
+        if f.op[fall] != .Loop || f.b[fall] != shared3.LOOP_VERSIONED { skip }
         fall_loop_end: f.a[fall]
         if fall_loop_end <= fall || fall_loop_end >= count { skip }
         wrapped: fall > 0 && f.op[fall - 1] == .Block && f.a[fall - 1] == fall_loop_end + 1
@@ -380,9 +159,9 @@ ir_version_profitable: fn(m: IRModule, f: IRFunction, slots: Int) -> Bool {
         ^fast: -1
         ^is_new: false
         loop k in (outer + 1)..<fall_start {
-            w: ir_x64_write(f, k)
+            w: shared3.x64_write(f, k)
             if w >= slots { is_new = true }
-            if fast < 0 && f.op[k] == .Loop && f.b[k] == IR_LOOP_VERSIONED { fast = k }
+            if fast < 0 && f.op[k] == .Loop && f.b[k] == shared3.LOOP_VERSIONED { fast = k }
         }
         if fast < 0 || !is_new { skip }
         fast_end: f.a[fast]
@@ -392,14 +171,14 @@ ir_version_profitable: fn(m: IRModule, f: IRFunction, slots: Int) -> Bool {
         ^head_bigs: 0
         ^fast_ifs: 0
         loop k in (fast + 1)..<fast_end {
-            if ir_version_gain(m, f, k) { fast_traps += 1 }
+            if version_gain(m, f, k) { fast_traps += 1 }
             if f.op[k] == .IntBig { head_bigs += 1 }
             if f.op[k] == .If { fast_ifs += 1 }
         }
         ^fall_traps: 0
         ^fall_ifs: 0
         loop k in (fall + 1)..<fall_loop_end {
-            if ir_version_gain(m, f, k) { fall_traps += 1 }
+            if version_gain(m, f, k) { fall_traps += 1 }
             if f.op[k] == .If { fall_ifs += 1 }
         }
         wrapped_gain: fall_traps - fast_traps
@@ -414,7 +193,7 @@ ir_version_profitable: fn(m: IRModule, f: IRFunction, slots: Int) -> Bool {
 // plain (ir_version_gain), of those that write a slot below `slots` (the
 // body's own, before versioning made more). Code outside every loop runs
 // once a call, so what a guard would gain there does not pay for its tests.
-ir_version_gains: fn(m: IRModule, f: IRFunction, slots: Int) -> Int {
+version_gains: fn(m: shared3.Module, f: shared3.Function, slots: Int) -> Int {
     ^count: 0
     // The open regions, true for a Loop.
     ^open: [Bool]{}
@@ -430,7 +209,7 @@ ir_version_gains: fn(m: IRModule, f: IRFunction, slots: Int) -> Int {
                 if (open.pop() ?? false) { loops -= 1 }
             }
             .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Else | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {
-                if loops > 0 && f.dst[k] < slots && ir_version_gain(m, f, k) { count += 1 }
+                if loops > 0 && f.dst[k] < slots && version_gain(m, f, k) { count += 1 }
             }
         }
     }
@@ -439,7 +218,7 @@ ir_version_gains: fn(m: IRModule, f: IRFunction, slots: Int) -> Int {
 
 // The counted loop start..=last with bound `bound` behind its test
 // (the header comment's first form).
-ir_version_counted: fn(f: ^IRFunction, code: ^IROptCode, first: [Int], latest: [Int], start: Int, last: Int, bound: Int) {
+version_counted: fn(f: ^shared3.Function, code: ^shared3.OptCode, first: [Int], latest: [Int], start: Int, last: Int, bound: Int) {
     line: f.code_line[start]
     int_row: f.slot_type[bound]
     // The loop test's Bool row and index (ir_version_bound checked the
@@ -448,27 +227,27 @@ ir_version_counted: fn(f: ^IRFunction, code: ^IROptCode, first: [Int], latest: [
     bool_row: f.slot_type[f.dst[head]]
     index: if f.a[head] == bound { f.b[head] } else { f.a[head] }
     // Both copies carry the mark (ir_opt_version_loops).
-    f.b[head - 1] = IR_LOOP_VERSIONED
-    high: ir_slot(^f, int_row, .Temp, -1, line)
-    low: ir_slot(^f, int_row, .Temp, -1, line)
-    inline_bound: ir_slot(^f, int_row, .Temp, -1, line)
-    ir_opt_code_put(^code, .Block, -1, -1, -1, -1, line)
-    ir_opt_code_put(^code, .Const, high, IR_VERSION_HIGH, -1, -1, line)
-    ir_opt_code_put(^code, .Const, low, IR_VERSION_LOW, -1, -1, line)
+    f.b[head - 1] = shared3.LOOP_VERSIONED
+    high: shared3.slot2(^f, int_row, .Temp, -1, line)
+    low: shared3.slot2(^f, int_row, .Temp, -1, line)
+    inline_bound: shared3.slot2(^f, int_row, .Temp, -1, line)
+    shared3.opt_code_put(^code, .Block, -1, -1, -1, -1, line)
+    shared3.opt_code_put(^code, .Const, high, VERSION_HIGH, -1, -1, line)
+    shared3.opt_code_put(^code, .Const, low, VERSION_LOW, -1, -1, line)
     // The bound, then the index the loop starts from when it is named
     // before the loop (a constant start the ranges decide, and simplify
     // drops its two Ifs).
     ^guarded: [Int]{bound}
     if index < f.param_count || first[index] < start { guarded.push(index) }
     loop value in guarded {
-        below: ir_slot(^f, bool_row, .Temp, -1, line)
-        above: ir_slot(^f, bool_row, .Temp, -1, line)
-        ir_opt_code_put(^code, .Lt, below, value, high, -1, line)
-        ir_opt_code_put(^code, .If, -1, below, -1, -1, line)
-        ir_opt_code_put(^code, .Gt, above, value, low, -1, line)
-        ir_opt_code_put(^code, .If, -1, above, -1, -1, line)
+        below: shared3.slot2(^f, bool_row, .Temp, -1, line)
+        above: shared3.slot2(^f, bool_row, .Temp, -1, line)
+        shared3.opt_code_put(^code, .Lt, below, value, high, -1, line)
+        shared3.opt_code_put(^code, .If, -1, below, -1, -1, line)
+        shared3.opt_code_put(^code, .Gt, above, value, low, -1, line)
+        shared3.opt_code_put(^code, .If, -1, above, -1, -1, line)
     }
-    ir_opt_code_put(^code, .Copy, inline_bound, bound, -1, -1, line)
+    shared3.opt_code_put(^code, .Copy, inline_bound, bound, -1, -1, line)
     // The first copy reads the inline bound and has slots of its own for
     // the values that live only in the loop, so that each copy's values
     // stay in it (a register each, and a constant stays one).
@@ -479,21 +258,21 @@ ir_version_counted: fn(f: ^IRFunction, code: ^IROptCode, first: [Int], latest: [
     }
     loop slot in 0..<names.len() {
         if names[slot] != -2 { skip }
-        names[slot] = ir_version_slot(^f, slot)
+        names[slot] = shared3.version_slot(^f, slot)
     }
     names[bound] = inline_bound
-    ir_version_copy(^f, ^code, start, last, 1 + 2 * guarded.len(), names, 0)
-    ir_opt_code_put(^code, .Br, -1, 2 * guarded.len(), -1, -1, line)
-    loop _ in 0..<(2 * guarded.len()) { ir_opt_code_put(^code, .End, -1, -1, -1, -1, line) }
-    ir_version_copy(^f, ^code, start, last, 1, [Int]{}, 0)
-    ir_opt_code_put(^code, .End, -1, -1, -1, -1, line)
+    shared3.version_copy(^f, ^code, start, last, 1 + 2 * guarded.len(), names, 0)
+    shared3.opt_code_put(^code, .Br, -1, 2 * guarded.len(), -1, -1, line)
+    loop _ in 0..<(2 * guarded.len()) { shared3.opt_code_put(^code, .End, -1, -1, -1, -1, line) }
+    shared3.version_copy(^f, ^code, start, last, 1, [Int]{}, 0)
+    shared3.opt_code_put(^code, .End, -1, -1, -1, -1, line)
 }
 
 // The steps of a guarded loop's stepped indices (ir_version_step): `signs`
 // the steps tested positive before the loop, `limits` the bound slots their
 // heads test them against, and whether the loop's head is a range Loop's
 // test (`if s > 0 { t <- x < n } else { t <- x > n }`, ir_version_exit).
-IRVersionSteps: struct {
+VersionSteps: struct {
     signs: [Int],
     limits: [Int],
     range_head: Bool,
@@ -511,85 +290,74 @@ IRVersionSteps: struct {
 // direction `d <- s > 0` was written once before the loop from that same
 // `s`, and neither changes from there on (ir_version_exit,
 // ir_version_step), so `d` holds in every pass.
-ir_version_guarded_copy: fn(f: ^IRFunction, code: ^IROptCode, facts: OptFacts, first: [Int], latest: [Int], start: Int, last: Int, pre: [Int], pre_bits: [Int], head: [Int], steps: IRVersionSteps, bool_row: Int) {
+version_guarded_copy: fn(f: ^shared3.Function, code: ^shared3.OptCode, facts: shared3.Facts, first: [Int], latest: [Int], start: Int, last: Int, pre: [Int], pre_bits: [Int], head: [Int], steps: VersionSteps, bool_row: Int) {
     line: f.code_line[start]
     loop_at: if f.op[start] == .Block { start + 1 } else { start }
     // Both copies carry the mark (ir_opt_version_loops).
-    f.b[loop_at] = IR_LOOP_VERSIONED
+    f.b[loop_at] = shared3.LOOP_VERSIONED
     // The constructs of the region open at the loop's head: a head guard
     // leaves them and goes to the inner block's End.
     inner: loop_at - start + 1
-    ^names: ir_version_locals(^f, facts, first, latest, start, last)
-    ir_opt_code_put(^code, .Block, -1, -1, -1, -1, line)
-    ir_opt_code_put(^code, .Block, -1, -1, -1, -1, line)
-    loop (k, slot) in pre { ir_version_guard(^f, ^code, slot, pre_bits[k], 0, bool_row, line) }
+    ^names: version_locals(^f, facts, first, latest, start, last)
+    shared3.opt_code_put(^code, .Block, -1, -1, -1, -1, line)
+    shared3.opt_code_put(^code, .Block, -1, -1, -1, -1, line)
+    loop (k, slot) in pre { version_guard(^f, ^code, slot, pre_bits[k], 0, bool_row, line) }
     loop step in steps.signs {
-        one: ir_slot(^f, f.slot_type[step], .Temp, -1, line)
-        below: ir_slot(^f, bool_row, .Temp, -1, line)
-        ir_opt_code_put(^code, .Const, one, 1, -1, -1, line)
-        ir_opt_code_put(^code, .Lt, below, step, one, -1, line)
-        ir_opt_code_put(^code, .BrIf, -1, below, 0, -1, line)
+        one: shared3.slot2(^f, f.slot_type[step], .Temp, -1, line)
+        below: shared3.slot2(^f, bool_row, .Temp, -1, line)
+        shared3.opt_code_put(^code, .Const, one, 1, -1, -1, line)
+        shared3.opt_code_put(^code, .Lt, below, step, one, -1, line)
+        shared3.opt_code_put(^code, .BrIf, -1, below, 0, -1, line)
     }
     if steps.word_limit >= 0 && steps.word_index >= 0 {
         word_row: f.slot_type[steps.word_limit]
-        max_slot: ir_slot(^f, word_row, .Temp, -1, line)
-        too_big: ir_slot(^f, bool_row, .Temp, -1, line)
-        ir_opt_code_put(^code, .Const, max_slot, steps.word_max, -1, -1, line)
-        ir_opt_code_put(^code, .Gt, too_big, steps.word_limit, max_slot, -1, line)
-        ir_opt_code_put(^code, .BrIf, -1, too_big, 0, -1, line)
-        zero_slot: ir_slot(^f, word_row, .Temp, -1, line)
-        neg_idx: ir_slot(^f, bool_row, .Temp, -1, line)
-        ir_opt_code_put(^code, .Const, zero_slot, 0, -1, -1, line)
-        ir_opt_code_put(^code, .Lt, neg_idx, steps.word_index, zero_slot, -1, line)
-        ir_opt_code_put(^code, .BrIf, -1, neg_idx, 0, -1, line)
-        own_limit: ir_slot(^f, word_row, .Temp, -1, line)
-        ir_opt_code_put(^code, .Copy, own_limit, steps.word_limit, -1, -1, line)
+        max_slot: shared3.slot2(^f, word_row, .Temp, -1, line)
+        too_big: shared3.slot2(^f, bool_row, .Temp, -1, line)
+        shared3.opt_code_put(^code, .Const, max_slot, steps.word_max, -1, -1, line)
+        shared3.opt_code_put(^code, .Gt, too_big, steps.word_limit, max_slot, -1, line)
+        shared3.opt_code_put(^code, .BrIf, -1, too_big, 0, -1, line)
+        zero_slot: shared3.slot2(^f, word_row, .Temp, -1, line)
+        neg_idx: shared3.slot2(^f, bool_row, .Temp, -1, line)
+        shared3.opt_code_put(^code, .Const, zero_slot, 0, -1, -1, line)
+        shared3.opt_code_put(^code, .Lt, neg_idx, steps.word_index, zero_slot, -1, line)
+        shared3.opt_code_put(^code, .BrIf, -1, neg_idx, 0, -1, line)
+        own_limit: shared3.slot2(^f, word_row, .Temp, -1, line)
+        shared3.opt_code_put(^code, .Copy, own_limit, steps.word_limit, -1, -1, line)
         names[steps.word_limit] = own_limit
     }
     // A limit the loop never writes, inline below its guard.
     loop limit in steps.limits {
-        own: ir_slot(^f, f.slot_type[limit], .Temp, -1, line)
-        ir_opt_code_put(^code, .Copy, own, limit, -1, -1, line)
+        own: shared3.slot2(^f, f.slot_type[limit], .Temp, -1, line)
+        shared3.opt_code_put(^code, .Copy, own, limit, -1, -1, line)
         names[limit] = own
     }
-    ir_version_copy(^f, ^code, start, loop_at, 2, names, 0)
+    shared3.version_copy(^f, ^code, start, loop_at, 2, names, 0)
     loop slot in head {
-        ir_version_guard(^f, ^code, slot, IR_VERSION_GUARD_BITS, inner, bool_row, line)
+        version_guard(^f, ^code, slot, VERSION_GUARD_BITS, inner, bool_row, line)
     }
     // The If's then arm (its ascending test), then from the Not on.
     body: if steps.range_head { loop_at + 6 } else { loop_at + 1 }
-    if steps.range_head { ir_version_copy(^f, ^code, loop_at + 2, loop_at + 2, 2, names, inner) }
-    ir_version_copy(^f, ^code, body, last, 2, names, inner)
-    ir_opt_code_put(^code, .Br, -1, 1, -1, -1, line)
-    ir_opt_code_put(^code, .End, -1, -1, -1, -1, line)
-    ir_version_copy(^f, ^code, start, last, 1, [Int]{}, 0)
-    ir_opt_code_put(^code, .End, -1, -1, -1, -1, line)
-}
-
-// Versions `f` at its entry when it has no loops (the header comment's
-// third form); returns 1 when it is copied, else 0.
-ir_opt_version_entry: fn(m: IRModule, f: ^IRFunction) -> Int {
-    loop op in f.op {
-        if op == .Loop { return 0 }
-    }
-    ir_opt_compact(^f)
-    bool_row: ir_version_bool_row(m, f)
-    ir_version_entry(m, ^f, bool_row)
+    if steps.range_head { shared3.version_copy(^f, ^code, loop_at + 2, loop_at + 2, 2, names, inner) }
+    shared3.version_copy(^f, ^code, body, last, 2, names, inner)
+    shared3.opt_code_put(^code, .Br, -1, 1, -1, -1, line)
+    shared3.opt_code_put(^code, .End, -1, -1, -1, -1, line)
+    shared3.version_copy(^f, ^code, start, last, 1, [Int]{}, 0)
+    shared3.opt_code_put(^code, .End, -1, -1, -1, -1, line)
 }
 
 // A function without loops behind IntBig guards on its Int parameters;
 // returns 1 when it is copied, else 0.
-ir_version_entry: fn(m: IRModule, f: ^IRFunction, bool_row: Int) -> Int {
+version_entry: fn(m: shared3.Module, f: ^shared3.Function, bool_row: Int) -> Int {
     count: f.op.len()
-    if bool_row < 0 || count == 0 || count > IR_VERSION_BODY { return 0 }
+    if bool_row < 0 || count == 0 || count > shared3.VERSION_BODY { return 0 }
     if f.op[count - 1] != .Return && f.op[count - 1] != .Unreachable { return 0 }
     ^params: [Int]{}
     ^reads: [Int]{}
     loop k in 0..<count {
-        if !ir_version_gain(m, f, k) { skip }
-        ir_x64_reads_into(f, k, ^reads)
+        if !version_gain(m, f, k) { skip }
+        shared3.x64_reads_into(f, k, ^reads)
         loop slot in reads {
-            if slot < 0 || slot >= f.param_count || m.types[f.slot_type[slot]].kind != .Int || params.contains(slot) || params.len() >= IR_VERSION_GUARDS {
+            if slot < 0 || slot >= f.param_count || m.types[f.slot_type[slot]].kind != .Int || params.contains(slot) || params.len() >= VERSION_GUARDS {
                 skip
             }
             params.push(slot)
@@ -602,33 +370,33 @@ ir_version_entry: fn(m: IRModule, f: ^IRFunction, bool_row: Int) -> Int {
     ^names: [Int]{}
     loop _ in 0..<f.param_count { names.push(-1) }
     total: f.slot_type.len()
-    loop slot in f.param_count..<total { names.push(ir_version_slot(^f, slot)) }
-    ^code: IROptCode{op: [IROp]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
-    ir_opt_code_put(^code, .Block, -1, -1, -1, -1, line)
-    loop slot in params { ir_version_guard(^f, ^code, slot, IR_VERSION_GUARD_BITS, 0, bool_row, line) }
-    ir_version_copy(^f, ^code, 0, count - 1, 1, names, 0)
-    ir_opt_code_put(^code, .End, -1, -1, -1, -1, line)
-    ir_version_copy(^f, ^code, 0, count - 1, 0, [Int]{}, 0)
+    loop slot in f.param_count..<total { names.push(shared3.version_slot(^f, slot)) }
+    ^code: shared3.OptCode{op: [shared3.Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
+    shared3.opt_code_put(^code, .Block, -1, -1, -1, -1, line)
+    loop slot in params { version_guard(^f, ^code, slot, VERSION_GUARD_BITS, 0, bool_row, line) }
+    shared3.version_copy(^f, ^code, 0, count - 1, 1, names, 0)
+    shared3.opt_code_put(^code, .End, -1, -1, -1, -1, line)
+    shared3.version_copy(^f, ^code, 0, count - 1, 0, [Int]{}, 0)
     f.op = code.op.move()
     f.dst = code.dst.move()
     f.a = code.a.move()
     f.b = code.b.move()
     f.c = code.c.move()
     f.code_line = code.line.move()
-    ir_opt_compact(^f)
+    shared3.compact(^f)
     1
 }
 
 // `br_if int_big(slot, bits), depth`.
-ir_version_guard: fn(f: ^IRFunction, code: ^IROptCode, slot: Int, bits: Int, depth: Int, bool_row: Int, line: Int) {
-    big: ir_slot(^f, bool_row, .Temp, -1, line)
-    ir_opt_code_put(^code, .IntBig, big, slot, bits, -1, line)
-    ir_opt_code_put(^code, .BrIf, -1, big, depth, -1, line)
+version_guard: fn(f: ^shared3.Function, code: ^shared3.OptCode, slot: Int, bits: Int, depth: Int, bool_row: Int, line: Int) {
+    big: shared3.slot2(^f, bool_row, .Temp, -1, line)
+    shared3.opt_code_put(^code, .IntBig, big, slot, bits, -1, line)
+    shared3.opt_code_put(^code, .BrIf, -1, big, depth, -1, line)
 }
 
 // A Bool type row: one of `f`'s slots', else the module's first; -1 when
 // there is none.
-ir_version_bool_row: fn(m: IRModule, f: IRFunction) -> Int {
+version_bool_row: fn(m: shared3.Module, f: shared3.Function) -> Int {
     loop row in f.slot_type {
         if m.types[row].kind == .Bool { return row }
     }
@@ -641,13 +409,13 @@ ir_version_bool_row: fn(m: IRModule, f: IRFunction) -> Int {
 // Whether instruction `k` is Int arithmetic that can still trap or an Int
 // comparison not yet proven inline: what inline operands turn into plain
 // i64 instructions.
-ir_version_gain: fn(m: IRModule, f: IRFunction, k: Int) -> Bool {
+version_gain: fn(m: shared3.Module, f: shared3.Function, k: Int) -> Bool {
     op: f.op[k]
     arithmetic: op == .Add || op == .Sub || op == .Mul || op == .Div || op == .Rem || op == .FloorDiv || op == .Mod
     compare: op == .Eq || op == .Ne || op == .Lt || op == .Le || op == .Gt || op == .Ge
     if !arithmetic && !compare { return false }
     if f.a[k] < 0 || m.types[f.slot_type[f.a[k]]].kind != .Int { return false }
-    !ir_overflow_wraps(f.c[k])
+    !shared3.overflow_wraps(f.c[k])
 }
 
 // The Int slots the innermost loop `at` (its End `end`; its region from
@@ -655,29 +423,29 @@ ir_version_gain: fn(m: IRModule, f: IRFunction, k: Int) -> Bool {
 // before it: named before the region or a parameter, and first named in
 // the body by a read. Not a constant; up to IR_VERSION_GUARDS of them;
 // none when the loop holds another.
-ir_version_guarded: fn(m: IRModule, f: IRFunction, facts: OptFacts, first: [Int], start: Int, at: Int, end: Int) -> [Int] {
+version_guarded: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, first: [Int], start: Int, at: Int, end: Int) -> [Int] {
     // Per slot: 0 not yet named in the body, 1 first read, 2 first written.
     ^state: [Int]{}
     loop _ in 0..<f.slot_type.len() { state.push(0) }
     ^out: [Int]{}
     ^reads: [Int]{}
-    if ir_version_holds_loop(f, at, end) { return [Int]{} }
+    if shared3.version_holds_loop(f, at, end) { return [Int]{} }
     loop k in (at + 1)..<end {
-        ir_x64_reads_into(f, k, ^reads)
-        gain: ir_version_gain(m, f, k)
+        shared3.x64_reads_into(f, k, ^reads)
+        gain: version_gain(m, f, k)
         loop slot in reads {
             if slot < 0 { skip }
             if state[slot] == 0 { state[slot] = 1 }
-            if !gain || state[slot] != 1 || out.contains(slot) || out.len() >= IR_VERSION_GUARDS {
+            if !gain || state[slot] != 1 || out.contains(slot) || out.len() >= VERSION_GUARDS {
                 skip
             }
             if slot >= f.param_count && first[slot] >= start { skip }
-            if m.types[f.slot_type[slot]].kind != .Int || ir_version_constant(f, facts, slot) {
+            if m.types[f.slot_type[slot]].kind != .Int || shared3.version_constant(f, facts, slot) {
                 skip
             }
             out.push(slot)
         }
-        written: ir_x64_write(f, k)
+        written: shared3.x64_write(f, k)
         if written >= 0 && state[written] == 0 { state[written] = 2 }
     }
     out
@@ -686,15 +454,15 @@ ir_version_guarded: fn(m: IRModule, f: IRFunction, facts: OptFacts, first: [Int]
 // A stepped index (ir_version_step): its step, the bound its head tests it
 // against and whether that head is a range Loop's test, or -1s and why it
 // is not one.
-IRVersionStep: struct {
+VersionStep: struct {
     step: Int,
     bound: Int,
     range_head: Bool,
     reason: String,
 }
 
-ir_version_not_stepped: fn(reason: String) -> IRVersionStep {
-    IRVersionStep{step: -1, bound: -1, range_head: false, reason: reason.copy()}
+version_not_stepped: fn(reason: String) -> VersionStep {
+    VersionStep{step: -1, bound: -1, range_head: false, reason: reason.copy()}
 }
 
 // The step `s` of the Int `slot` when the loop `at` (its End `end`) writes
@@ -709,29 +477,29 @@ ir_version_not_stepped: fn(reason: String) -> IRVersionStep {
 // a guarded one is: below 2^62 - 1 alone, it keeps `n + s` inline only for
 // `s <= 2`, while the copy's own slot of it, inline below its guard, keeps
 // it so for any step the guards pass.
-ir_version_step: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int, end: Int, slot: Int, others: [Int]) -> IRVersionStep {
+version_step: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, at: Int, end: Int, slot: Int, others: [Int]) -> VersionStep {
     ^step: -1
     loop k in (at + 1)..<end {
-        if ir_x64_write(f, k) != slot { skip }
-        add: ir_version_step_add(f, facts, at, k, slot)
+        if shared3.x64_write(f, k) != slot { skip }
+        add: version_step_add(f, facts, at, k, slot)
         if step >= 0 || add < 0 {
-            return ir_version_not_stepped("the Loop writes the index other than by one add to it")
+            return version_not_stepped("the Loop writes the index other than by one add to it")
         }
         s: if f.a[add] == slot { f.b[add] } else { f.a[add] }
-        if !ir_version_fixed(m, f, facts, s, slot, others) {
-            return ir_version_not_stepped("the step is not a constant or an Int guarded before the Loop")
+        if !version_fixed(m, f, facts, s, slot, others) {
+            return version_not_stepped("the step is not a constant or an Int guarded before the Loop")
         }
-        if ir_version_constant(f, facts, s) && f.a[facts.def_at[s]] < 1 {
-            return ir_version_not_stepped("the step is not positive")
+        if shared3.version_constant(f, facts, s) && f.a[facts.def_at[s]] < 1 {
+            return version_not_stepped("the step is not positive")
         }
         step = s
     }
-    bound: ir_version_exit(f, facts, at, end, slot, step)
-    fixed: ir_version_fixed(m, f, facts, bound, slot, others)
-    if !fixed && !ir_version_length(m, f, facts, bound, slot) {
-        return ir_version_not_stepped("the Loop's head does not leave once the index reaches a bound")
+    bound: version_exit(f, facts, at, end, slot, step)
+    fixed: version_fixed(m, f, facts, bound, slot, others)
+    if !fixed && !version_length(m, f, facts, bound, slot) {
+        return version_not_stepped("the Loop's head does not leave once the index reaches a bound")
     }
-    IRVersionStep{step: step, bound: if fixed { bound } else { -1 }, range_head: f.op[at + 1] == .If, reason: ""}
+    VersionStep{step: step, bound: if fixed { bound } else { -1 }, range_head: f.op[at + 1] == .If, reason: ""}
 }
 
 // The add that writes `slot` at `k` in the loop `at`, else -1: `k` itself
@@ -740,7 +508,7 @@ ir_version_step: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int, end: I
 // `t <- slot + s` with nothing but Drops of `slot` between them. That is
 // the form an add whose operand may be a big Int takes: the sum lands in a
 // temporary, the old value is dropped and the sum moves in.
-ir_version_step_add: fn(f: IRFunction, facts: OptFacts, at: Int, k: Int, slot: Int) -> Int {
+version_step_add: fn(f: shared3.Function, facts: shared3.Facts, at: Int, k: Int, slot: Int) -> Int {
     if f.op[k] == .Add { return if f.a[k] == slot || f.b[k] == slot { k } else { -1 } }
     if f.op[k] != .Move { return -1 }
     t: f.a[k]
@@ -768,7 +536,7 @@ ir_version_step_add: fn(f: IRFunction, facts: OptFacts, at: Int, k: Int, slot: I
 //
 // (`<=` and `>=` for an inclusive range), which leaves at `slot >= n` (or
 // `slot > n`) once `step > 0`.
-ir_version_exit: fn(f: IRFunction, facts: OptFacts, at: Int, end: Int, slot: Int, step: Int) -> Int {
+version_exit: fn(f: shared3.Function, facts: shared3.Facts, at: Int, end: Int, slot: Int, step: Int) -> Int {
     ^head: at + 1
     loop head < end && (f.op[head] == .Load || f.op[head] == .Offset) { head += 1 }
     if head + 1 >= end { return -1 }
@@ -787,7 +555,7 @@ ir_version_exit: fn(f: IRFunction, facts: OptFacts, at: Int, end: Int, slot: Int
     if head != at + 1 || head + 6 >= end || step < 0 { return -1 }
     up: f.op[head + 1]
     if up != .Lt && up != .Le { return -1 }
-    down: if up == .Lt { IROp.Gt } else { IROp.Ge }
+    down: if up == .Lt { shared3.Op2.Gt } else { shared3.Op2.Ge }
     if f.op[head + 2] != .Else || f.op[head + 3] != down || f.op[head + 4] != .End || f.op[head + 5] != .Not || f.op[head + 6] != .BrIf {
         return -1
     }
@@ -805,31 +573,31 @@ ir_version_exit: fn(f: IRFunction, facts: OptFacts, at: Int, end: Int, slot: Int
         return -1
     }
     sign: facts.def_at[direction]
-    if f.op[sign] != .Gt || f.a[sign] != step || !ir_version_constant(f, facts, f.b[sign]) || f.a[facts.def_at[f.b[sign]]] != 0 {
+    if f.op[sign] != .Gt || f.a[sign] != step || !shared3.version_constant(f, facts, f.b[sign]) || f.a[facts.def_at[f.b[sign]]] != 0 {
         return -1
     }
     loop k in (sign + 1)..<at {
-        if ir_x64_write(f, k) == step || (f.op[k] == .Loop && f.a[k] > at) { return -1 }
+        if shared3.x64_write(f, k) == step || (f.op[k] == .Loop && f.a[k] > at) { return -1 }
     }
     bound
 }
 
 // Whether `value` is an Int other than `slot` that is a constant or one of
 // `others` (ir_version_step).
-ir_version_fixed: fn(m: IRModule, f: IRFunction, facts: OptFacts, value: Int, slot: Int, others: [Int]) -> Bool {
+version_fixed: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, value: Int, slot: Int, others: [Int]) -> Bool {
     if value < 0 || value == slot || m.types[f.slot_type[value]].kind != .Int { return false }
-    others.contains(value) || ir_version_constant(f, facts, value)
+    others.contains(value) || shared3.version_constant(f, facts, value)
 }
 
 // Whether `value` is an Int other than `slot` written once, by a Load of a
 // List's length (OptRange.jet ir_range_length_load): below 2^62 - 1 in every
 // pass, so it bounds a stepped index as an Int guarded before the loop does
 // (ir_version_step).
-ir_version_length: fn(m: IRModule, f: IRFunction, facts: OptFacts, value: Int, slot: Int) -> Bool {
+version_length: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, value: Int, slot: Int) -> Bool {
     if value < f.param_count || value == slot || m.types[f.slot_type[value]].kind != .Int {
         return false
     }
-    facts.defs[value] == 1 && facts.def_at[value] >= 0 && ir_range_length_load(m, f, facts.def_at[value])
+    facts.defs[value] == 1 && facts.def_at[value] >= 0 && shared3.range_length_load(m, f, facts.def_at[value])
 }
 
 // The guarded Ints of the loop `at` (its End `end`) whose guards pass
@@ -840,7 +608,7 @@ ir_version_length: fn(m: IRModule, f: IRFunction, facts: OptFacts, value: Int, s
 // product, and a narrower test there would leave the copy each time it grew
 // past it. One row in `report` per factor that has limits or that the loop
 // carries.
-ir_version_narrow: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int, end: Int, guards: [Int], others: [Int], stepping: [IRVersionStep], report: ^IROptReport) -> [Int] {
+version_narrow: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, at: Int, end: Int, guards: [Int], others: [Int], stepping: [VersionStep], report: ^shared3.Report) -> [Int] {
     ^narrow: [Int]{}
     // Per factor (`seen`): whether some Mul narrows it, and whether the
     // loop carries it.
@@ -848,11 +616,11 @@ ir_version_narrow: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int, end:
     ^used: [Bool]{}
     ^carried: [Bool]{}
     loop k in (at + 1)..<end {
-        if f.op[k] != .Mul || !ir_version_gain(m, f, k) { skip }
-        left: ir_version_factor(m, f, facts, at, end, f.a[k], guards, others, stepping)
-        right: ir_version_factor(m, f, facts, at, end, f.b[k], guards, others, stepping)
+        if f.op[k] != .Mul || !version_gain(m, f, k) { skip }
+        left: version_factor(m, f, facts, at, end, f.a[k], guards, others, stepping)
+        right: version_factor(m, f, facts, at, end, f.b[k], guards, others, stepping)
         apply: !left.carried && !right.carried
-        sides: [IRVersionFactor]{left, right}
+        sides: [VersionFactor]{left, right}
         loop side in sides {
             if !side.carried && side.limits.len() == 0 { skip }
             ^row: -1
@@ -876,11 +644,11 @@ ir_version_narrow: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int, end:
         if !used[r] {
             report.factors_declined += 1
             why: if carried[r] { "the Loop writes it other than as a stepped index" } else { "each product of it has a factor the Loop writes other than as a stepped index" }
-            report.steps.push("factor {ir_name(m, f.name)}: declined ({why})")
+            report.steps.push("factor {shared3.name2(m, f.name)}: declined ({why})")
             skip
         }
         report.factors += 1
-        report.steps.push("factor {ir_name(m, f.name)}: guarded to {IR_VERSION_PRODUCT_BITS} bits before the Loop")
+        report.steps.push("factor {shared3.name2(m, f.name)}: guarded to {VERSION_PRODUCT_BITS} bits before the Loop")
     }
     narrow
 }
@@ -893,37 +661,37 @@ ir_version_narrow: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int, end:
 // among `others`. A slot the loop writes once and never before it, a temp
 // of the pass, has neither: OptRange bounds it from what it is computed
 // from.
-IRVersionFactor: struct {
+VersionFactor: struct {
     slot: Int,
     limits: [Int],
     carried: Bool,
 }
 
-ir_version_factor: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int, end: Int, slot: Int, guards: [Int], others: [Int], stepping: [IRVersionStep]) -> IRVersionFactor {
-    none: IRVersionFactor{slot: slot, limits: [Int]{}, carried: false}
+version_factor: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, at: Int, end: Int, slot: Int, guards: [Int], others: [Int], stepping: [VersionStep]) -> VersionFactor {
+    none: VersionFactor{slot: slot, limits: [Int]{}, carried: false}
     if slot < 0 || m.types[f.slot_type[slot]].kind != .Int { return none }
     if others.contains(slot) {
-        return IRVersionFactor{slot: slot, limits: [Int]{slot}, carried: false}
+        return VersionFactor{slot: slot, limits: [Int]{slot}, carried: false}
     }
-    ^stepped: ir_version_not_stepped("-")
+    ^stepped: version_not_stepped("-")
     ^guarded: false
     loop (g, other) in guards {
         if other == slot { guarded = true }
         if other == slot { stepped = stepping[g].copy() }
     }
     if !guarded {
-        if !ir_version_writes(f, at, end, slot) { return none }
+        if !shared3.version_writes(f, at, end, slot) { return none }
         if facts.defs[slot] == 1 && facts.def_at[slot] > at && facts.def_at[slot] < end {
             return none
         }
-        stepped = ir_version_step(m, f, facts, at, end, slot, others)
+        stepped = version_step(m, f, facts, at, end, slot, others)
     }
-    if stepped.reason != "" { return IRVersionFactor{slot: slot, limits: [Int]{}, carried: true} }
+    if stepped.reason != "" { return VersionFactor{slot: slot, limits: [Int]{}, carried: true} }
     ^limits: [Int]{}
     if guarded { limits.push(slot) }
     if stepped.step >= 0 && others.contains(stepped.step) { limits.push(stepped.step) }
     if stepped.bound >= 0 && others.contains(stepped.bound) { limits.push(stepped.bound) }
-    IRVersionFactor{slot: slot, limits: limits, carried: false}
+    VersionFactor{slot: slot, limits: limits, carried: false}
 }
 
 // Bounded accumulators of a counted loop (ir_version_accumulators): `promoted`
@@ -932,7 +700,7 @@ ir_version_factor: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int, end:
 // before the loop so `acc + passes * K` stays inline, and `word_index`/
 // `word_limit`/`word_max` guard a Word/8 counted loop's bound when no Int
 // stepped index drives the loop.
-IRVersionAccum: struct {
+VersionAccum: struct {
     promoted: [Int],
     narrow_slots: [Int],
     narrow_bits: [Int],
@@ -941,11 +709,11 @@ IRVersionAccum: struct {
     word_max: Int,
 }
 
-ir_version_accum_none: fn() -> IRVersionAccum {
-    IRVersionAccum{promoted: [Int]{}, narrow_slots: [Int]{}, narrow_bits: [Int]{}, word_index: -1, word_limit: -1, word_max: -1}
+version_accum_none: fn() -> VersionAccum {
+    VersionAccum{promoted: [Int]{}, narrow_slots: [Int]{}, narrow_bits: [Int]{}, word_index: -1, word_limit: -1, word_max: -1}
 }
 
-ir_version_accumulators: fn(m: IRModule, f: IRFunction, facts: OptFacts, first: [Int], start: Int, at: Int, end: Int, guards: [Int], others: [Int], stepping: [IRVersionStep]) -> IRVersionAccum {
+version_accumulators: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, first: [Int], start: Int, at: Int, end: Int, guards: [Int], others: [Int], stepping: [VersionStep]) -> VersionAccum {
     // First look for an Int stepped index whose bound is a constant or guarded
     // before the loop (`others`).
     ^int_index: -1
@@ -962,15 +730,15 @@ ir_version_accumulators: fn(m: IRModule, f: IRFunction, facts: OptFacts, first: 
     ^word_index: -1
     ^word_limit: -1
     if int_index < 0 {
-        found: ir_version_word_counter(m, f, facts, first, start, at, end)
+        found: version_word_counter(m, f, facts, first, start, at, end)
         word_index = found.index
         word_limit = found.limit
     }
-    if int_index < 0 && word_index < 0 { return ir_version_accum_none() }
-    ^out: ir_version_accum_none()
+    if int_index < 0 && word_index < 0 { return version_accum_none() }
+    ^out: version_accum_none()
     loop (k, slot) in guards {
         if others.contains(slot) || stepping[k].step >= 0 { skip }
-        max_delta: ir_version_accum_bound(m, f, facts, at, end, slot)
+        max_delta: version_accum_bound(m, f, facts, at, end, slot)
         if max_delta <= 0 { skip }
         ^delta_bits: 0
         ^span: 1
@@ -979,10 +747,10 @@ ir_version_accumulators: fn(m: IRModule, f: IRFunction, facts: OptFacts, first: 
             delta_bits += 1
         }
         bound_bits: 59 - delta_bits
-        if bound_bits < 2 || bound_bits > IR_VERSION_GUARD_BITS { skip }
+        if bound_bits < 2 || bound_bits > VERSION_GUARD_BITS { skip }
         max_val: (1 << (bound_bits - 1)) - 1
         if int_index >= 0 {
-            if ir_version_constant(f, facts, int_limit) {
+            if shared3.version_constant(f, facts, int_limit) {
                 v: f.a[facts.def_at[int_limit]]
                 if v < 0 - (1 << (bound_bits - 1)) || v > max_val { skip }
             } else {
@@ -1002,7 +770,7 @@ ir_version_accumulators: fn(m: IRModule, f: IRFunction, facts: OptFacts, first: 
     out
 }
 
-IRVersionWordCounter: struct {
+VersionWordCounter: struct {
     index: Int,
     limit: Int,
 }
@@ -1010,8 +778,8 @@ IRVersionWordCounter: struct {
 // A signed 64-bit Word loop counter of `at..end`: written once by adding a
 // positive constant and tested at the loop head against an invariant Word
 // bound defined before `start`.
-ir_version_word_counter: fn(m: IRModule, f: IRFunction, facts: OptFacts, first: [Int], start: Int, at: Int, end: Int) -> IRVersionWordCounter {
-    none: IRVersionWordCounter{index: -1, limit: -1}
+version_word_counter: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, first: [Int], start: Int, at: Int, end: Int) -> VersionWordCounter {
+    none: VersionWordCounter{index: -1, limit: -1}
     ^head: at + 1
     loop head < end && (f.op[head] == .Load || f.op[head] == .Offset) { head += 1 }
     if head + 1 >= end || f.dst[head] < 0 { return none }
@@ -1033,34 +801,34 @@ ir_version_word_counter: fn(m: IRModule, f: IRFunction, facts: OptFacts, first: 
     if m.types[lim_row].kind != .Word || !m.types[lim_row].signed || m.types[lim_row].size != 8 {
         return none
     }
-    if ir_version_writes(f, at, end, limit) { return none }
+    if shared3.version_writes(f, at, end, limit) { return none }
     if limit >= f.param_count && first[limit] >= start { return none }
     if idx >= f.param_count && first[idx] >= start { return none }
     ^step: -1
     loop k in (at + 1)..<end {
-        if ir_x64_write(f, k) != idx { skip }
+        if shared3.x64_write(f, k) != idx { skip }
         if step >= 0 || f.op[k] != .Add { return none }
         s: if f.a[k] == idx { f.b[k] } else if f.b[k] == idx { f.a[k] } else { -1 }
-        if s < 0 || !ir_version_constant(f, facts, s) || f.a[facts.def_at[s]] < 1 { return none }
+        if s < 0 || !shared3.version_constant(f, facts, s) || f.a[facts.def_at[s]] < 1 { return none }
         step = s
     }
     if step < 0 { return none }
-    IRVersionWordCounter{index: idx, limit: limit}
+    VersionWordCounter{index: idx, limit: limit}
 }
 
 // Maximum total |delta| per iteration across all writes to `slot` in `at..end`
 // when every write is an Add or Sub to `slot` by a statically bounded value;
 // -1 otherwise.
-ir_version_accum_bound: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int, end: Int, slot: Int) -> Int {
+version_accum_bound: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, at: Int, end: Int, slot: Int) -> Int {
     ^writes: 0
     ^total: 0
     cap: 1 << 30
     loop k in (at + 1)..<end {
-        if ir_x64_write(f, k) != slot { skip }
-        op_at: ir_version_accum_op(f, facts, at, k, slot)
+        if shared3.x64_write(f, k) != slot { skip }
+        op_at: version_accum_op(f, facts, at, k, slot)
         if op_at < 0 { return -1 }
         delta_slot: if f.op[op_at] == .Sub { f.b[op_at] } else if f.a[op_at] == slot { f.b[op_at] } else { f.a[op_at] }
-        bound: ir_version_delta_bound(m, f, facts, at, end, delta_slot, 0)
+        bound: version_delta_bound(m, f, facts, at, end, delta_slot, 0)
         if bound < 0 || total > cap - bound { return -1 }
         total += bound
         writes += 1
@@ -1071,7 +839,7 @@ ir_version_accum_bound: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int,
 
 // The Add or Sub writing `slot` at `k` in loop `at`, either directly or via a
 // single-use temporary moved into `slot` after dropping `slot`; -1 otherwise.
-ir_version_accum_op: fn(f: IRFunction, facts: OptFacts, at: Int, k: Int, slot: Int) -> Int {
+version_accum_op: fn(f: shared3.Function, facts: shared3.Facts, at: Int, k: Int, slot: Int) -> Int {
     if f.op[k] == .Add { return if f.a[k] == slot || f.b[k] == slot { k } else { -1 } }
     if f.op[k] == .Sub { return if f.a[k] == slot { k } else { -1 } }
     if f.op[k] != .Move { return -1 }
@@ -1088,7 +856,7 @@ ir_version_accum_op: fn(f: IRFunction, facts: OptFacts, at: Int, k: Int, slot: I
 }
 
 // Static upper bound K >= 0 on |value| for `slot` (<= 2^30), or -1 if unknown.
-ir_version_delta_bound: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int, end: Int, slot: Int, depth: Int) -> Int {
+version_delta_bound: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, at: Int, end: Int, slot: Int, depth: Int) -> Int {
     if slot < 0 || depth > 4 { return -1 }
     cap: 1 << 30
     type_row: f.slot_type[slot]
@@ -1107,108 +875,57 @@ ir_version_delta_bound: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int,
         return if mag <= cap { mag } else { -1 }
     }
     if op == .Copy || op == .Move || op == .Convert {
-        return ir_version_delta_bound(m, f, facts, at, end, f.a[def], depth + 1)
+        return version_delta_bound(m, f, facts, at, end, f.a[def], depth + 1)
     }
     if op == .BitAnd {
-        if ir_version_constant(f, facts, f.b[def]) {
+        if shared3.version_constant(f, facts, f.b[def]) {
             c: f.a[facts.def_at[f.b[def]]]
             if c >= 0 && c <= cap { return c }
         }
-        if ir_version_constant(f, facts, f.a[def]) {
+        if shared3.version_constant(f, facts, f.a[def]) {
             c: f.a[facts.def_at[f.a[def]]]
             if c >= 0 && c <= cap { return c }
         }
         return -1
     }
-    if (op == .Mod || op == .Rem) && ir_version_constant(f, facts, f.b[def]) {
+    if (op == .Mod || op == .Rem) && shared3.version_constant(f, facts, f.b[def]) {
         c: f.a[facts.def_at[f.b[def]]]
         if c >= 1 && c <= cap { return c - 1 }
         return -1
     }
     if op == .Add || op == .Sub {
-        left: ir_version_delta_bound(m, f, facts, at, end, f.a[def], depth + 1)
-        right: ir_version_delta_bound(m, f, facts, at, end, f.b[def], depth + 1)
+        left: version_delta_bound(m, f, facts, at, end, f.a[def], depth + 1)
+        right: version_delta_bound(m, f, facts, at, end, f.b[def], depth + 1)
         if left >= 0 && right >= 0 && left <= cap - right { return left + right }
     }
     -1
 }
 
-// Whether the loop `at` (its End `end`) writes `slot`.
-ir_version_writes: fn(f: IRFunction, at: Int, end: Int, slot: Int) -> Bool {
-    loop k in (at + 1)..<end {
-        if ir_x64_write(f, k) == slot { return true }
-    }
-    false
-}
-
-// Whether the loop `at` (its End `end`) holds another Loop outside its exit
-// arms (ir_version_exit_arm).
-ir_version_holds_loop: fn(f: IRFunction, at: Int, end: Int) -> Bool {
-    ^k: at + 1
-    loop k < end {
-        op: f.op[k]
-        if op == .Loop { return true }
-        // An If's then arm runs to its Else or End, an Else's arm to the End.
-        arm_end: if op == {
-            .If -> if f.b[k] >= 0 { f.b[k] } else { f.c[k] }
-            .Else -> f.a[k]
-            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> -1
-        }
-        k = if arm_end >= 0 && ir_version_exit_arm(f, k + 1, arm_end) { arm_end } else { k + 1 }
-    }
-    false
-}
-
-// Whether the If or Else arm `from`..<`to` is an exit arm: it ends in a
-// Return or Unreachable and every Br and BrIf in it stays inside it, so
-// control that enters it never comes back out.
-ir_version_exit_arm: fn(f: IRFunction, from: Int, to: Int) -> Bool {
-    if to <= from || (f.op[to - 1] != .Return && f.op[to - 1] != .Unreachable) { return false }
-    ^open: 0
-    loop k in from..<to {
-        op: f.op[k]
-        if op == .Block || op == .Loop || op == .If { open += 1 }
-        if op == .End { open -= 1 }
-        if op == .Br && f.a[k] >= open { return false }
-        if op == .BrIf && f.b[k] >= open { return false }
-    }
-    true
-}
-
 // Fresh names for the slots of the region start..=last whose one write is
 // their first naming there and reaches every read (ir_opt_reaching_def):
 // values that live within one pass of the region (-1: kept).
-ir_version_locals: fn(f: ^IRFunction, facts: OptFacts, first: [Int], latest: [Int], start: Int, last: Int) -> [Int] {
+version_locals: fn(f: ^shared3.Function, facts: shared3.Facts, first: [Int], latest: [Int], start: Int, last: Int) -> [Int] {
     ^own: [Bool]{}
     loop slot in 0..<first.len() {
         own.push(slot >= f.param_count && first[slot] >= start && latest[slot] <= last && facts.defs[slot] == 1 && facts.def_at[slot] == first[slot])
     }
     ^reads: [Int]{}
     loop k in start..<(last + 1) {
-        ir_x64_reads_into(f, k, ^reads)
+        shared3.x64_reads_into(f, k, ^reads)
         loop slot in reads {
-            if slot >= 0 && slot < own.len() && own[slot] && ir_opt_reaching_def(f, facts, slot, k) < 0 {
+            if slot >= 0 && slot < own.len() && own[slot] && shared3.reaching_def(f, facts, slot, k) < 0 {
                 own[slot] = false
             }
         }
     }
     ^names: [Int]{}
-    loop slot in 0..<own.len() { names.push(if own[slot] { ir_version_slot(^f, slot) } else { -1 }) }
+    loop slot in 0..<own.len() { names.push(if own[slot] { shared3.version_slot(^f, slot) } else { -1 }) }
     names
-}
-
-// A fresh slot like `slot`.
-ir_version_slot: fn(f: ^IRFunction, slot: Int) -> Int {
-    ty: f.slot_type[slot]
-    kind: f.slot_kind[slot]
-    name: f.slot_name[slot]
-    line: f.slot_line[slot]
-    ir_slot(^f, ty, kind, name, line)
 }
 
 // The bound slot of the loop opened at `at` when it is one to version
 // (ir_opt_version_loops), else -1.
-ir_version_bound: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int) -> Int {
+version_bound: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, at: Int) -> Int {
     end: f.a[at]
     head: at + 1
     if head + 1 >= end { return -1 }
@@ -1220,11 +937,11 @@ ir_version_bound: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int) -> In
     if left < 0 || right < 0 || m.types[f.slot_type[left]].kind != .Int || m.types[f.slot_type[right]].kind != .Int {
         return -1
     }
-    if ir_version_holds_loop(f, at, end) { return -1 }
+    if shared3.version_holds_loop(f, at, end) { return -1 }
     ^left_written: false
     ^right_written: false
     loop k in head..<end {
-        written: ir_x64_write(f, k)
+        written: shared3.x64_write(f, k)
         if written == left { left_written = true }
         if written == right { right_written = true }
     }
@@ -1232,8 +949,8 @@ ir_version_bound: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int) -> In
     bound: if left_written { right } else { left }
     index: if left_written { left } else { right }
     // A constant bound is already one OptRange reads.
-    if ir_version_constant(f, facts, bound) { return -1 }
-    if !ir_version_derives(m, f, facts, head, end, index) { return -1 }
+    if shared3.version_constant(f, facts, bound) { return -1 }
+    if !version_derives(m, f, facts, head, end, index) { return -1 }
     bound
 }
 
@@ -1244,7 +961,7 @@ ir_version_bound: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int) -> In
 // (A product of the index grows past the inline range, and a sum with any
 // other value is unbounded, so a loop with only those has nothing to gain
 // from the test.)
-ir_version_derives: fn(m: IRModule, f: IRFunction, facts: OptFacts, head: Int, end: Int, index: Int) -> Bool {
+version_derives: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, head: Int, end: Int, index: Int) -> Bool {
     ^derived: [Int]{index}
     loop k in head..<end {
         op: f.op[k]
@@ -1257,101 +974,52 @@ ir_version_derives: fn(m: IRModule, f: IRFunction, facts: OptFacts, head: Int, e
             derived.push(dst)
             skip
         }
-        if f.c[k] != IR_OVERFLOW_TRAP || m.types[f.slot_type[dst]].kind != .Int { skip }
+        if f.c[k] != shared3.OVERFLOW_TRAP || m.types[f.slot_type[dst]].kind != .Int { skip }
         from_b: b >= 0 && derived.contains(b)
         division: op == .Div || op == .Rem || op == .FloorDiv || op == .Mod
         sum: op == .Add || op == .Sub
         if division && from_a { return true }
-        if sum && from_a && (from_b || ir_version_constant(f, facts, b)) { return true }
-        if op == .Add && from_b && ir_version_constant(f, facts, a) { return true }
+        if sum && from_a && (from_b || shared3.version_constant(f, facts, b)) { return true }
+        if op == .Add && from_b && shared3.version_constant(f, facts, a) { return true }
     }
     false
-}
-
-// Whether `slot` is a constant (one write, a Const).
-ir_version_constant: fn(f: IRFunction, facts: OptFacts, slot: Int) -> Bool {
-    slot >= f.param_count && facts.defs[slot] == 1 && facts.def_at[slot] >= 0 && f.op[facts.def_at[slot]] == .Const
-}
-
-// Appends instructions start..=last of `f` to `code`, `open` constructs of
-// the copied code already open at `start`: each Br or BrIf that leaves them
-// goes `shift` constructs further out, and each slot with a name in `names`
-// (>= 0; an empty list renames none) is that slot instead, read or written.
-// Renamed call arguments go to fresh `args` rows (a row is read by one
-// instruction).
-ir_version_copy: fn(f: ^IRFunction, code: ^IROptCode, start: Int, last: Int, shift: Int, names: [Int], open_in: Int) {
-    ^open: open_in
-    loop k in start..<(last + 1) {
-        op: f.op[k]
-        if op == .End { open -= 1 }
-        ^dst: f.dst[k]
-        ^a: f.a[k]
-        ^b: f.b[k]
-        ^c: f.c[k]
-        if op == .Br && a >= open { a += shift }
-        if op == .BrIf && b >= open { b += shift }
-        if names.len() > 0 {
-            form: ir_x64_read_form(op)
-            reads_a: form == IR_X64_READS_A || form == IR_X64_READS_AB || form == IR_X64_READS_AC || form == IR_X64_READS_A_ARGS || form == IR_X64_READS_RESULT
-            if reads_a { a = ir_version_name(names, a) }
-            if form == IR_X64_READS_AB { b = ir_version_name(names, b) }
-            if form == IR_X64_READS_AC { c = ir_version_name(names, c) }
-            if form == IR_X64_READS_ARGS || form == IR_X64_READS_A_ARGS {
-                row: f.args.len()
-                loop index in b..<(b + c) {
-                    slot: f.args[index]
-                    f.args.push(ir_version_name(names, slot))
-                }
-                b = row
-            }
-            if ir_x64_write(f, k) >= 0 { dst = ir_version_name(names, dst) }
-        }
-        ir_opt_code_put(^code, op, dst, a, b, c, f.code_line[k])
-        if op == .Block || op == .Loop || op == .If { open += 1 }
-    }
-}
-
-// Slot `slot` under `names` (ir_version_copy).
-ir_version_name: fn(names: [Int], slot: Int) -> Int {
-    if slot < 0 || slot >= names.len() || names[slot] < 0 { return slot }
-    names[slot]
 }
 
 // steps(x) runs x = 3x + 1 until x is 1, counting the passes in t: the
 // loop's guards pass Ints of IR_VERSION_GUARD_BITS bits, so in the copy
 // 3x + 1 and t + 1 stay inline and wrap, with no overflow test.
 #Test("A guarded loop's arithmetic on its guarded Ints wraps") {
-    ^m: ir_module_new()
-    exact: ir_scalar_type_row(^m, TYPE_ID_INT)
-    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-    ^g: ir_function_new(^m, "steps", "test:steps.jet.steps", "", "steps.jet", 1)
-    x: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
+    ^m: shared3.module_new()
+    exact: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    ^g: shared3.function_new(^m, "steps", "test:steps.jet.steps", "", "steps.jet", 1)
+    x: shared3.slot2(^g, exact, shared3.SlotKind.Param, shared3.intern_name(^m, "x"), 1)
     g.result = exact
-    t: ir_slot(^g, exact, IRSlotKind.Local, ir_intern_name(^m, "t"), 2)
-    one: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
-    three: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
-    tripled: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
-    done: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^g, IROp.Const, t, 0, -1, -1, 2)
-    ^_: ir_emit(^g, IROp.Const, one, 1, -1, -1, 2)
-    ^_: ir_emit(^g, IROp.Const, three, 3, -1, -1, 2)
-    ^_: ir_open(^g, IROp.Block, 3)
-    ^_: ir_open(^g, IROp.Loop, 3)
-    ^_: ir_emit(^g, IROp.Eq, done, x, one, -1, 3)
-    ^_: ir_emit(^g, IROp.BrIf, -1, done, 1, -1, 3)
-    ^_: ir_emit(^g, IROp.Mul, tripled, three, x, IR_OVERFLOW_TRAP, 4)
-    ^_: ir_emit(^g, IROp.Add, x, tripled, one, IR_OVERFLOW_TRAP, 4)
-    ^_: ir_emit(^g, IROp.Add, t, t, one, IR_OVERFLOW_TRAP, 5)
-    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 5)
-    ir_end(^g, 5)
-    ir_end(^g, 5)
-    ^_: ir_emit(^g, IROp.Return, -1, t, -1, -1, 6)
+    t: shared3.slot2(^g, exact, shared3.SlotKind.Local, shared3.intern_name(^m, "t"), 2)
+    one: shared3.slot2(^g, exact, shared3.SlotKind.Temp, -1, 0)
+    three: shared3.slot2(^g, exact, shared3.SlotKind.Temp, -1, 0)
+    tripled: shared3.slot2(^g, exact, shared3.SlotKind.Temp, -1, 0)
+    done: shared3.slot2(^g, flag, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, t, 0, -1, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, one, 1, -1, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, three, 3, -1, -1, 2)
+    ^_: shared3.open2(^g, shared3.Op2.Block, 3)
+    ^_: shared3.open2(^g, shared3.Op2.Loop, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.Eq, done, x, one, -1, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.BrIf, -1, done, 1, -1, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.Mul, tripled, three, x, shared3.OVERFLOW_TRAP, 4)
+    ^_: shared3.emit2(^g, shared3.Op2.Add, x, tripled, one, shared3.OVERFLOW_TRAP, 4)
+    ^_: shared3.emit2(^g, shared3.Op2.Add, t, t, one, shared3.OVERFLOW_TRAP, 5)
+    ^_: shared3.emit2(^g, shared3.Op2.Br, -1, 0, -1, -1, 5)
+    shared3.end2(^g, 5)
+    shared3.end2(^g, 5)
+    ^_: shared3.emit2(^g, shared3.Op2.Return, -1, t, -1, -1, 6)
     m.entry = 0
-    ir_function_bind_name(^m, g.key, 0)
+    shared3.function_bind_name(^m, g.key, 0)
     m.functions.push(g)
-    ^options: ir_opt_options(2)
+    ^options: shared3.options2(2)
     options.verify = true
-    report: ir_optimize_module(^m, options, compiler_threads_single())
+    report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
     assert_eq(report.lint.len(), 0)
     // 3x: x is written by the loop other than by an add, so its guard
     // keeps the full width.
@@ -1363,10 +1031,10 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int {
     ^wrapped: 0
     loop at in 0..<f.op.len() {
         if f.op[at] == .IntBig {
-            assert_eq(f.b[at], IR_VERSION_GUARD_BITS)
+            assert_eq(f.b[at], VERSION_GUARD_BITS)
             guards += 1
         }
-        if f.op[at] == .Mul && f.c[at] == IR_OVERFLOW_WRAP { wrapped += 1 }
+        if f.op[at] == .Mul && f.c[at] == shared3.OVERFLOW_WRAP { wrapped += 1 }
     }
     assert(guards > 0)
     assert(wrapped > 0)
@@ -1376,62 +1044,62 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int {
 // as in a caller that inlined the versioned body, copies neither again: not
 // the guarded loop of steps(x), nor the counted loop of count(n).
 #Test("A versioned loop is not versioned again") {
-    ^m: ir_module_new()
-    exact: ir_scalar_type_row(^m, TYPE_ID_INT)
-    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-    ^g: ir_function_new(^m, "steps", "test:steps.jet.steps", "", "steps.jet", 1)
-    x: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
+    ^m: shared3.module_new()
+    exact: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    ^g: shared3.function_new(^m, "steps", "test:steps.jet.steps", "", "steps.jet", 1)
+    x: shared3.slot2(^g, exact, shared3.SlotKind.Param, shared3.intern_name(^m, "x"), 1)
     g.result = exact
-    t: ir_slot(^g, exact, IRSlotKind.Local, ir_intern_name(^m, "t"), 2)
-    one: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
-    three: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
-    tripled: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
-    done: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^g, IROp.Const, t, 0, -1, -1, 2)
-    ^_: ir_emit(^g, IROp.Const, one, 1, -1, -1, 2)
-    ^_: ir_emit(^g, IROp.Const, three, 3, -1, -1, 2)
-    ^_: ir_open(^g, IROp.Block, 3)
-    ^_: ir_open(^g, IROp.Loop, 3)
-    ^_: ir_emit(^g, IROp.Eq, done, x, one, -1, 3)
-    ^_: ir_emit(^g, IROp.BrIf, -1, done, 1, -1, 3)
-    ^_: ir_emit(^g, IROp.Mul, tripled, three, x, IR_OVERFLOW_TRAP, 4)
-    ^_: ir_emit(^g, IROp.Add, x, tripled, one, IR_OVERFLOW_TRAP, 4)
-    ^_: ir_emit(^g, IROp.Add, t, t, one, IR_OVERFLOW_TRAP, 5)
-    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 5)
-    ir_end(^g, 5)
-    ir_end(^g, 5)
-    ^_: ir_emit(^g, IROp.Return, -1, t, -1, -1, 6)
-    ^h: ir_function_new(^m, "count", "test:count.jet.count", "", "count.jet", 1)
-    n: ir_slot(^h, exact, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
+    t: shared3.slot2(^g, exact, shared3.SlotKind.Local, shared3.intern_name(^m, "t"), 2)
+    one: shared3.slot2(^g, exact, shared3.SlotKind.Temp, -1, 0)
+    three: shared3.slot2(^g, exact, shared3.SlotKind.Temp, -1, 0)
+    tripled: shared3.slot2(^g, exact, shared3.SlotKind.Temp, -1, 0)
+    done: shared3.slot2(^g, flag, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, t, 0, -1, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, one, 1, -1, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, three, 3, -1, -1, 2)
+    ^_: shared3.open2(^g, shared3.Op2.Block, 3)
+    ^_: shared3.open2(^g, shared3.Op2.Loop, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.Eq, done, x, one, -1, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.BrIf, -1, done, 1, -1, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.Mul, tripled, three, x, shared3.OVERFLOW_TRAP, 4)
+    ^_: shared3.emit2(^g, shared3.Op2.Add, x, tripled, one, shared3.OVERFLOW_TRAP, 4)
+    ^_: shared3.emit2(^g, shared3.Op2.Add, t, t, one, shared3.OVERFLOW_TRAP, 5)
+    ^_: shared3.emit2(^g, shared3.Op2.Br, -1, 0, -1, -1, 5)
+    shared3.end2(^g, 5)
+    shared3.end2(^g, 5)
+    ^_: shared3.emit2(^g, shared3.Op2.Return, -1, t, -1, -1, 6)
+    ^h: shared3.function_new(^m, "count", "test:count.jet.count", "", "count.jet", 1)
+    n: shared3.slot2(^h, exact, shared3.SlotKind.Param, shared3.intern_name(^m, "n"), 1)
     h.result = exact
-    i: ir_slot(^h, exact, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
-    step: ir_slot(^h, exact, IRSlotKind.Temp, -1, 0)
-    over: ir_slot(^h, flag, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^h, IROp.Const, i, 0, -1, -1, 2)
-    ^_: ir_emit(^h, IROp.Const, step, 1, -1, -1, 2)
-    ^_: ir_open(^h, IROp.Block, 3)
-    ^_: ir_open(^h, IROp.Loop, 3)
-    ^_: ir_emit(^h, IROp.Ge, over, i, n, -1, 3)
-    ^_: ir_emit(^h, IROp.BrIf, -1, over, 1, -1, 3)
-    ^_: ir_emit(^h, IROp.Add, i, i, step, IR_OVERFLOW_TRAP, 4)
-    ^_: ir_emit(^h, IROp.Br, -1, 0, -1, -1, 4)
-    ir_end(^h, 4)
-    ir_end(^h, 4)
-    ^_: ir_emit(^h, IROp.Return, -1, i, -1, -1, 5)
-    ^notes: ir_opt_report(2)
-    bodies: [IRFunction]{g, h}
+    i: shared3.slot2(^h, exact, shared3.SlotKind.Local, shared3.intern_name(^m, "i"), 2)
+    step: shared3.slot2(^h, exact, shared3.SlotKind.Temp, -1, 0)
+    over: shared3.slot2(^h, flag, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^h, shared3.Op2.Const, i, 0, -1, -1, 2)
+    ^_: shared3.emit2(^h, shared3.Op2.Const, step, 1, -1, -1, 2)
+    ^_: shared3.open2(^h, shared3.Op2.Block, 3)
+    ^_: shared3.open2(^h, shared3.Op2.Loop, 3)
+    ^_: shared3.emit2(^h, shared3.Op2.Ge, over, i, n, -1, 3)
+    ^_: shared3.emit2(^h, shared3.Op2.BrIf, -1, over, 1, -1, 3)
+    ^_: shared3.emit2(^h, shared3.Op2.Add, i, i, step, shared3.OVERFLOW_TRAP, 4)
+    ^_: shared3.emit2(^h, shared3.Op2.Br, -1, 0, -1, -1, 4)
+    shared3.end2(^h, 4)
+    shared3.end2(^h, 4)
+    ^_: shared3.emit2(^h, shared3.Op2.Return, -1, i, -1, -1, 5)
+    ^notes: shared3.report2(2)
+    bodies: [shared3.Function]{g, h}
     loop body in bodies {
         ^versioned: body.copy()
-        assert_eq(ir_opt_version_loops(m, ^versioned, IR_VERSION_BODY, ^notes), 1)
+        assert_eq(shared3.loops4(m, ^versioned, shared3.VERSION_BODY, ^notes), 1)
         ^loops: 0
         loop (at, op) in versioned.op {
             if op != .Loop { skip }
-            assert_eq(versioned.b[at], IR_LOOP_VERSIONED)
+            assert_eq(versioned.b[at], shared3.LOOP_VERSIONED)
             loops += 1
         }
         assert_eq(loops, 2)
         size: versioned.op.len()
-        assert_eq(ir_opt_version_loops(m, ^versioned, IR_VERSION_BODY, ^notes), 0)
+        assert_eq(shared3.loops4(m, ^versioned, shared3.VERSION_BODY, ^notes), 0)
         assert_eq(versioned.op.len(), size)
     }
 }
@@ -1439,30 +1107,30 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int {
 // walk(x, n, p) steps x by p until x >= n: x is a stepped index, guarded
 // once before the loop with n and p, so no pass tests it and x + p wraps.
 #Test("A stepped index is guarded once, before its loop") {
-    ^m: ir_module_new()
-    exact: ir_scalar_type_row(^m, TYPE_ID_INT)
-    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-    ^g: ir_function_new(^m, "walk", "test:walk.jet.walk", "", "walk.jet", 1)
-    x: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
-    n: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
-    p: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "p"), 1)
+    ^m: shared3.module_new()
+    exact: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    ^g: shared3.function_new(^m, "walk", "test:walk.jet.walk", "", "walk.jet", 1)
+    x: shared3.slot2(^g, exact, shared3.SlotKind.Param, shared3.intern_name(^m, "x"), 1)
+    n: shared3.slot2(^g, exact, shared3.SlotKind.Param, shared3.intern_name(^m, "n"), 1)
+    p: shared3.slot2(^g, exact, shared3.SlotKind.Param, shared3.intern_name(^m, "p"), 1)
     g.result = exact
-    done: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
-    ^_: ir_open(^g, IROp.Block, 2)
-    ^_: ir_open(^g, IROp.Loop, 2)
-    ^_: ir_emit(^g, IROp.Ge, done, x, n, -1, 2)
-    ^_: ir_emit(^g, IROp.BrIf, -1, done, 1, -1, 2)
-    ^_: ir_emit(^g, IROp.Add, x, x, p, IR_OVERFLOW_TRAP, 3)
-    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 3)
-    ir_end(^g, 3)
-    ir_end(^g, 3)
-    ^_: ir_emit(^g, IROp.Return, -1, x, -1, -1, 4)
+    done: shared3.slot2(^g, flag, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.open2(^g, shared3.Op2.Block, 2)
+    ^_: shared3.open2(^g, shared3.Op2.Loop, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Ge, done, x, n, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.BrIf, -1, done, 1, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Add, x, x, p, shared3.OVERFLOW_TRAP, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.Br, -1, 0, -1, -1, 3)
+    shared3.end2(^g, 3)
+    shared3.end2(^g, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.Return, -1, x, -1, -1, 4)
     m.entry = 0
-    ir_function_bind_name(^m, g.key, 0)
+    shared3.function_bind_name(^m, g.key, 0)
     m.functions.push(g)
-    ^options: ir_opt_options(2)
+    ^options: shared3.options2(2)
     options.verify = true
-    report: ir_optimize_module(^m, options, compiler_threads_single())
+    report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
     assert_eq(report.lint.len(), 0)
     assert_eq(report.stepped, 1)
     assert_eq(report.steps[0], "stepped index walk: guarded before the Loop")
@@ -1472,7 +1140,7 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int {
     ^wrapped: 0
     loop at in 0..<f.op.len() {
         if f.op[at] == .IntBig { guards += 1 }
-        if f.op[at] == .Add && f.c[at] == IR_OVERFLOW_WRAP { wrapped += 1 }
+        if f.op[at] == .Add && f.c[at] == shared3.OVERFLOW_WRAP { wrapped += 1 }
         if f.op[at] != .Loop { skip }
         loop k in (at + 1)..<f.a[at] {
             if f.op[k] == .IntBig { in_loops += 1 }
@@ -1490,46 +1158,46 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int {
 // before the loop with no bound of its own, so no pass tests it and i + 1
 // wraps.
 #Test("An index stepped up to a List's length is guarded once, before its loop") {
-    ^m: ir_module_new()
-    exact: ir_scalar_type_row(^m, TYPE_ID_INT)
-    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-    list_tid: ir_module_intern_tid(^m, Type.List{element: Type.Int})
-    list: ir_intern_type(^m, "test [Int]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Pointer, false, 64, name_empty()))
-    holder_tid: ir_module_intern_tid(^m, Type.Named{name: "Holder"})
-    holder: ir_intern_type(^m, "test Holder", ir_layout(IRTypeKind.Aggregate, holder_tid, 48, 8, IRClass.Memory, false, 64, name_empty()))
-    ^g: ir_function_new(^m, "sum", "test:sum.jet.sum", "", "sum.jet", 1)
-    h: ir_slot(^g, holder, IRSlotKind.Param, ir_intern_name(^m, "h"), 1)
-    from: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "from"), 1)
+    ^m: shared3.module_new()
+    exact: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    list_tid: shared3.module_intern_tid(^m, foundation.Type.List{element: foundation.Type.Int})
+    list: shared3.intern_type(^m, "test [Int]", shared3.layout2(shared3.TypeKind2.Aggregate, list_tid, 24, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
+    holder_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "Holder"})
+    holder: shared3.intern_type(^m, "test Holder", shared3.layout2(shared3.TypeKind2.Aggregate, holder_tid, 48, 8, shared3.Class.Memory, false, 64, names_mod.name_empty()))
+    ^g: shared3.function_new(^m, "sum", "test:sum.jet.sum", "", "sum.jet", 1)
+    h: shared3.slot2(^g, holder, shared3.SlotKind.Param, shared3.intern_name(^m, "h"), 1)
+    from: shared3.slot2(^g, exact, shared3.SlotKind.Param, shared3.intern_name(^m, "from"), 1)
     g.result = exact
-    i: ir_slot(^g, exact, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
-    one: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
-    xs: ir_slot(^g, list, IRSlotKind.Temp, -1, 0)
-    n: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
-    below: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
-    done: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
-    sum: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^g, IROp.Copy, i, from, -1, -1, 2)
-    ^_: ir_emit(^g, IROp.Const, one, 1, -1, -1, 2)
-    ^_: ir_open(^g, IROp.Block, 3)
-    ^_: ir_open(^g, IROp.Loop, 3)
-    ^_: ir_emit(^g, IROp.Offset, xs, h, 24, -1, 3)
-    ^_: ir_emit(^g, IROp.Load, n, xs, 0, -1, 3)
-    ^_: ir_emit(^g, IROp.Lt, below, i, n, -1, 3)
-    ^_: ir_emit(^g, IROp.Not, done, below, -1, -1, 3)
-    ^_: ir_emit(^g, IROp.BrIf, -1, done, 1, -1, 3)
-    ^_: ir_emit(^g, IROp.Add, sum, i, one, IR_OVERFLOW_TRAP, 4)
-    ^_: ir_emit(^g, IROp.Drop, -1, i, -1, -1, 4)
-    ^_: ir_emit(^g, IROp.Move, i, sum, -1, -1, 4)
-    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 4)
-    ir_end(^g, 4)
-    ir_end(^g, 4)
-    ^_: ir_emit(^g, IROp.Return, -1, i, -1, -1, 5)
+    i: shared3.slot2(^g, exact, shared3.SlotKind.Local, shared3.intern_name(^m, "i"), 2)
+    one: shared3.slot2(^g, exact, shared3.SlotKind.Temp, -1, 0)
+    xs: shared3.slot2(^g, list, shared3.SlotKind.Temp, -1, 0)
+    n: shared3.slot2(^g, exact, shared3.SlotKind.Temp, -1, 0)
+    below: shared3.slot2(^g, flag, shared3.SlotKind.Temp, -1, 0)
+    done: shared3.slot2(^g, flag, shared3.SlotKind.Temp, -1, 0)
+    sum: shared3.slot2(^g, exact, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^g, shared3.Op2.Copy, i, from, -1, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, one, 1, -1, -1, 2)
+    ^_: shared3.open2(^g, shared3.Op2.Block, 3)
+    ^_: shared3.open2(^g, shared3.Op2.Loop, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.Offset, xs, h, 24, -1, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.Load, n, xs, 0, -1, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.Lt, below, i, n, -1, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.Not, done, below, -1, -1, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.BrIf, -1, done, 1, -1, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.Add, sum, i, one, shared3.OVERFLOW_TRAP, 4)
+    ^_: shared3.emit2(^g, shared3.Op2.Drop, -1, i, -1, -1, 4)
+    ^_: shared3.emit2(^g, shared3.Op2.Move, i, sum, -1, -1, 4)
+    ^_: shared3.emit2(^g, shared3.Op2.Br, -1, 0, -1, -1, 4)
+    shared3.end2(^g, 4)
+    shared3.end2(^g, 4)
+    ^_: shared3.emit2(^g, shared3.Op2.Return, -1, i, -1, -1, 5)
     m.entry = 0
-    ir_function_bind_name(^m, g.key, 0)
+    shared3.function_bind_name(^m, g.key, 0)
     m.functions.push(g)
-    ^options: ir_opt_options(2)
+    ^options: shared3.options2(2)
     options.verify = true
-    report: ir_optimize_module(^m, options, compiler_threads_single())
+    report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
     assert_eq(report.lint.len(), 0)
     assert_eq(report.stepped, 1)
     assert(report.steps.contains("stepped index sum: guarded before the Loop"))
@@ -1538,8 +1206,8 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int {
     ^in_loops: 0
     ^wrapped: 0
     loop at in 0..<f.op.len() {
-        if f.op[at] == .Load && f.c[at] == IR_LOAD_LENGTH { lengths += 1 }
-        if f.op[at] == .Add && f.c[at] == IR_OVERFLOW_WRAP { wrapped += 1 }
+        if f.op[at] == .Load && f.c[at] == shared3.LOAD_LENGTH { lengths += 1 }
+        if f.op[at] == .Add && f.c[at] == shared3.OVERFLOW_WRAP { wrapped += 1 }
         if f.op[at] != .Loop { skip }
         loop k in (at + 1)..<f.a[at] {
             if f.op[k] == .IntBig { in_loops += 1 }
@@ -1555,37 +1223,37 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int {
 // IR_VERSION_PRODUCT_BITS before the loop, and in the copy i * w is at
 // most 2^60 and wraps. The total, written by the loop, keeps its test.
 #Test("A loop's Mul factors are guarded to the product width") {
-    ^m: ir_module_new()
-    exact: ir_scalar_type_row(^m, TYPE_ID_INT)
-    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-    ^g: ir_function_new(^m, "rows", "test:rows.jet.rows", "", "rows.jet", 1)
-    i: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "i"), 1)
-    n: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
-    w: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "w"), 1)
+    ^m: shared3.module_new()
+    exact: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    ^g: shared3.function_new(^m, "rows", "test:rows.jet.rows", "", "rows.jet", 1)
+    i: shared3.slot2(^g, exact, shared3.SlotKind.Param, shared3.intern_name(^m, "i"), 1)
+    n: shared3.slot2(^g, exact, shared3.SlotKind.Param, shared3.intern_name(^m, "n"), 1)
+    w: shared3.slot2(^g, exact, shared3.SlotKind.Param, shared3.intern_name(^m, "w"), 1)
     g.result = exact
-    t: ir_slot(^g, exact, IRSlotKind.Local, ir_intern_name(^m, "t"), 2)
-    one: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
-    product: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
-    done: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^g, IROp.Const, t, 0, -1, -1, 2)
-    ^_: ir_emit(^g, IROp.Const, one, 1, -1, -1, 2)
-    ^_: ir_open(^g, IROp.Block, 3)
-    ^_: ir_open(^g, IROp.Loop, 3)
-    ^_: ir_emit(^g, IROp.Ge, done, i, n, -1, 3)
-    ^_: ir_emit(^g, IROp.BrIf, -1, done, 1, -1, 3)
-    ^_: ir_emit(^g, IROp.Mul, product, i, w, IR_OVERFLOW_TRAP, 4)
-    ^_: ir_emit(^g, IROp.Add, t, t, product, IR_OVERFLOW_TRAP, 4)
-    ^_: ir_emit(^g, IROp.Add, i, i, one, IR_OVERFLOW_TRAP, 5)
-    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 5)
-    ir_end(^g, 5)
-    ir_end(^g, 5)
-    ^_: ir_emit(^g, IROp.Return, -1, t, -1, -1, 6)
+    t: shared3.slot2(^g, exact, shared3.SlotKind.Local, shared3.intern_name(^m, "t"), 2)
+    one: shared3.slot2(^g, exact, shared3.SlotKind.Temp, -1, 0)
+    product: shared3.slot2(^g, exact, shared3.SlotKind.Temp, -1, 0)
+    done: shared3.slot2(^g, flag, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, t, 0, -1, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, one, 1, -1, -1, 2)
+    ^_: shared3.open2(^g, shared3.Op2.Block, 3)
+    ^_: shared3.open2(^g, shared3.Op2.Loop, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.Ge, done, i, n, -1, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.BrIf, -1, done, 1, -1, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.Mul, product, i, w, shared3.OVERFLOW_TRAP, 4)
+    ^_: shared3.emit2(^g, shared3.Op2.Add, t, t, product, shared3.OVERFLOW_TRAP, 4)
+    ^_: shared3.emit2(^g, shared3.Op2.Add, i, i, one, shared3.OVERFLOW_TRAP, 5)
+    ^_: shared3.emit2(^g, shared3.Op2.Br, -1, 0, -1, -1, 5)
+    shared3.end2(^g, 5)
+    shared3.end2(^g, 5)
+    ^_: shared3.emit2(^g, shared3.Op2.Return, -1, t, -1, -1, 6)
     m.entry = 0
-    ir_function_bind_name(^m, g.key, 0)
+    shared3.function_bind_name(^m, g.key, 0)
     m.functions.push(g)
-    ^options: ir_opt_options(2)
+    ^options: shared3.options2(2)
     options.verify = true
-    report: ir_optimize_module(^m, options, compiler_threads_single())
+    report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
     assert_eq(report.lint.len(), 0)
     assert_eq(report.factors, 2)
     assert_eq(report.factors_declined, 0)
@@ -1593,8 +1261,8 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int {
     ^narrow: 0
     ^wrapped: 0
     loop at in 0..<f.op.len() {
-        if f.op[at] == .IntBig && f.b[at] == IR_VERSION_PRODUCT_BITS { narrow += 1 }
-        if f.op[at] == .Mul && f.c[at] == IR_OVERFLOW_WRAP { wrapped += 1 }
+        if f.op[at] == .IntBig && f.b[at] == VERSION_PRODUCT_BITS { narrow += 1 }
+        if f.op[at] == .Mul && f.c[at] == shared3.OVERFLOW_WRAP { wrapped += 1 }
     }
     assert_eq(narrow, 3)
     assert_eq(wrapped, 1)
@@ -1605,42 +1273,42 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int {
 // once p >= 1 and keeps i < n alone, so i + p wraps there; the loop as it
 // was keeps both tests and the overflow test.
 #Test("A range Loop's stepped index is guarded once, before its loop") {
-    ^m: ir_module_new()
-    exact: ir_scalar_type_row(^m, TYPE_ID_INT)
-    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-    ^g: ir_function_new(^m, "walk", "test:walk.jet.walk", "", "walk.jet", 1)
-    x: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
-    n: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
-    p: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "p"), 1)
+    ^m: shared3.module_new()
+    exact: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    ^g: shared3.function_new(^m, "walk", "test:walk.jet.walk", "", "walk.jet", 1)
+    x: shared3.slot2(^g, exact, shared3.SlotKind.Param, shared3.intern_name(^m, "x"), 1)
+    n: shared3.slot2(^g, exact, shared3.SlotKind.Param, shared3.intern_name(^m, "n"), 1)
+    p: shared3.slot2(^g, exact, shared3.SlotKind.Param, shared3.intern_name(^m, "p"), 1)
     g.result = exact
-    zero: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
-    d: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
-    t: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
-    u: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
-    i: ir_slot(^g, exact, IRSlotKind.Local, -1, 0)
-    ^_: ir_emit(^g, IROp.Const, zero, 0, -1, -1, 2)
-    ^_: ir_emit(^g, IROp.Gt, d, p, zero, -1, 2)
-    ^_: ir_emit(^g, IROp.Copy, i, x, -1, -1, 2)
-    ^_: ir_open(^g, IROp.Block, 2)
-    ^_: ir_open(^g, IROp.Loop, 2)
-    ir_open_if(^g, d, 2)
-    ^_: ir_emit(^g, IROp.Lt, t, i, n, -1, 2)
-    ir_else(^g, 2)
-    ^_: ir_emit(^g, IROp.Gt, t, i, n, -1, 2)
-    ir_end(^g, 2)
-    ^_: ir_emit(^g, IROp.Not, u, t, -1, -1, 2)
-    ^_: ir_emit(^g, IROp.BrIf, -1, u, 1, -1, 2)
-    ^_: ir_emit(^g, IROp.Add, i, i, p, IR_OVERFLOW_TRAP, 3)
-    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 3)
-    ir_end(^g, 3)
-    ir_end(^g, 3)
-    ^_: ir_emit(^g, IROp.Return, -1, i, -1, -1, 4)
+    zero: shared3.slot2(^g, exact, shared3.SlotKind.Temp, -1, 0)
+    d: shared3.slot2(^g, flag, shared3.SlotKind.Temp, -1, 0)
+    t: shared3.slot2(^g, flag, shared3.SlotKind.Temp, -1, 0)
+    u: shared3.slot2(^g, flag, shared3.SlotKind.Temp, -1, 0)
+    i: shared3.slot2(^g, exact, shared3.SlotKind.Local, -1, 0)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, zero, 0, -1, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Gt, d, p, zero, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Copy, i, x, -1, -1, 2)
+    ^_: shared3.open2(^g, shared3.Op2.Block, 2)
+    ^_: shared3.open2(^g, shared3.Op2.Loop, 2)
+    shared3.open_if(^g, d, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Lt, t, i, n, -1, 2)
+    shared3.else2(^g, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Gt, t, i, n, -1, 2)
+    shared3.end2(^g, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Not, u, t, -1, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.BrIf, -1, u, 1, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Add, i, i, p, shared3.OVERFLOW_TRAP, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.Br, -1, 0, -1, -1, 3)
+    shared3.end2(^g, 3)
+    shared3.end2(^g, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.Return, -1, i, -1, -1, 4)
     m.entry = 0
-    ir_function_bind_name(^m, g.key, 0)
+    shared3.function_bind_name(^m, g.key, 0)
     m.functions.push(g)
-    ^options: ir_opt_options(2)
+    ^options: shared3.options2(2)
     options.verify = true
-    report: ir_optimize_module(^m, options, compiler_threads_single())
+    report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
     assert_eq(report.lint.len(), 0)
     assert_eq(report.stepped, 1)
     f: m.functions[0]
@@ -1648,8 +1316,8 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int {
     ^trapped: 0
     ^ifs: 0
     loop at in 0..<f.op.len() {
-        if f.op[at] == .Add && f.c[at] == IR_OVERFLOW_WRAP { wrapped += 1 }
-        if f.op[at] == .Add && f.c[at] == IR_OVERFLOW_TRAP { trapped += 1 }
+        if f.op[at] == .Add && f.c[at] == shared3.OVERFLOW_WRAP { wrapped += 1 }
+        if f.op[at] == .Add && f.c[at] == shared3.OVERFLOW_TRAP { trapped += 1 }
         if f.op[at] == .If { ifs += 1 }
     }
     assert_eq(wrapped, 1)
@@ -1662,46 +1330,46 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int {
 // `n` is narrowed to 51 bits before the loop, so inside the fast loop there is
 // zero IntBig and both `total += delta` and `m += 3` wrap.
 #Test("A bounded U8 accumulator in a strided loop has no per-iteration IntBig guard") {
-    ^m: ir_module_new()
-    exact: ir_scalar_type_row(^m, TYPE_ID_INT)
-    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-    byte_row: ir_scalar_type_row(^m, TYPE_ID_U8)
-    word: ir_word_row(^m)
-    ^g: ir_function_new(^m, "stride_accum", "test:stride.jet.stride_accum", "", "stride.jet", 1)
-    ptr: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "ptr"), 1)
-    n: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
+    ^m: shared3.module_new()
+    exact: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    byte_row: shared3.scalar_type_row(^m, foundation.TYPE_ID_U8)
+    word: shared3.word_row2(^m)
+    ^g: shared3.function_new(^m, "stride_accum", "test:stride.jet.stride_accum", "", "stride.jet", 1)
+    ptr: shared3.slot2(^g, word, shared3.SlotKind.Param, shared3.intern_name(^m, "ptr"), 1)
+    n: shared3.slot2(^g, exact, shared3.SlotKind.Param, shared3.intern_name(^m, "n"), 1)
     g.result = exact
-    total: ir_slot(^g, exact, IRSlotKind.Local, ir_intern_name(^m, "total"), 2)
-    i: ir_slot(^g, exact, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
-    step: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
-    done: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
-    raw_i: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-    addr: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-    b: ir_slot(^g, byte_row, IRSlotKind.Temp, -1, 0)
-    widen: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^g, IROp.Const, total, 0, -1, -1, 2)
-    ^_: ir_emit(^g, IROp.Const, i, 9, -1, -1, 2)
-    ^_: ir_emit(^g, IROp.Const, step, 3, -1, -1, 2)
-    ^_: ir_open(^g, IROp.Block, 3)
-    ^_: ir_open(^g, IROp.Loop, 3)
-    ^_: ir_emit(^g, IROp.Ge, done, i, n, -1, 3)
-    ^_: ir_emit(^g, IROp.BrIf, -1, done, 1, -1, 3)
-    ^_: ir_emit(^g, IROp.Move, raw_i, i, -1, -1, 4)
-    ^_: ir_emit(^g, IROp.Add, addr, ptr, raw_i, IR_OVERFLOW_WRAP, 4)
-    ^_: ir_emit(^g, IROp.Load, b, addr, 0, -1, 4)
-    ^_: ir_emit(^g, IROp.Copy, widen, b, -1, -1, 4)
-    ^_: ir_emit(^g, IROp.Add, total, total, widen, IR_OVERFLOW_TRAP, 4)
-    ^_: ir_emit(^g, IROp.Add, i, i, step, IR_OVERFLOW_TRAP, 5)
-    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 5)
-    ir_end(^g, 5)
-    ir_end(^g, 5)
-    ^_: ir_emit(^g, IROp.Return, -1, total, -1, -1, 6)
+    total: shared3.slot2(^g, exact, shared3.SlotKind.Local, shared3.intern_name(^m, "total"), 2)
+    i: shared3.slot2(^g, exact, shared3.SlotKind.Local, shared3.intern_name(^m, "i"), 2)
+    step: shared3.slot2(^g, exact, shared3.SlotKind.Temp, -1, 0)
+    done: shared3.slot2(^g, flag, shared3.SlotKind.Temp, -1, 0)
+    raw_i: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+    addr: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+    b: shared3.slot2(^g, byte_row, shared3.SlotKind.Temp, -1, 0)
+    widen: shared3.slot2(^g, exact, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, total, 0, -1, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, i, 9, -1, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, step, 3, -1, -1, 2)
+    ^_: shared3.open2(^g, shared3.Op2.Block, 3)
+    ^_: shared3.open2(^g, shared3.Op2.Loop, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.Ge, done, i, n, -1, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.BrIf, -1, done, 1, -1, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.Move, raw_i, i, -1, -1, 4)
+    ^_: shared3.emit2(^g, shared3.Op2.Add, addr, ptr, raw_i, shared3.OVERFLOW_WRAP, 4)
+    ^_: shared3.emit2(^g, shared3.Op2.Load, b, addr, 0, -1, 4)
+    ^_: shared3.emit2(^g, shared3.Op2.Copy, widen, b, -1, -1, 4)
+    ^_: shared3.emit2(^g, shared3.Op2.Add, total, total, widen, shared3.OVERFLOW_TRAP, 4)
+    ^_: shared3.emit2(^g, shared3.Op2.Add, i, i, step, shared3.OVERFLOW_TRAP, 5)
+    ^_: shared3.emit2(^g, shared3.Op2.Br, -1, 0, -1, -1, 5)
+    shared3.end2(^g, 5)
+    shared3.end2(^g, 5)
+    ^_: shared3.emit2(^g, shared3.Op2.Return, -1, total, -1, -1, 6)
     m.entry = 0
-    ir_function_bind_name(^m, g.key, 0)
+    shared3.function_bind_name(^m, g.key, 0)
     m.functions.push(g)
-    ^options: ir_opt_options(2)
+    ^options: shared3.options2(2)
     options.verify = true
-    report: ir_optimize_module(^m, options, compiler_threads_single())
+    report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
     assert_eq(report.lint.len(), 0)
     f: m.functions[0]
     ^in_loops: 0
@@ -1709,7 +1377,7 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int {
     ^wrapped_int_adds: 0
     loop at in 0..<f.op.len() {
         if f.op[at] == .IntBig && f.b[at] == 51 { narrow51 += 1 }
-        if f.op[at] == .Add && f.c[at] == IR_OVERFLOW_WRAP && m.types[f.slot_type[f.dst[at]]].kind == .Int {
+        if f.op[at] == .Add && f.c[at] == shared3.OVERFLOW_WRAP && m.types[f.slot_type[f.dst[at]]].kind == .Int {
             wrapped_int_adds += 1
         }
         if f.op[at] != .Loop { skip }
@@ -1725,63 +1393,63 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int {
 // A counted loop with a conditional +1 accumulator (`if b == 111 { count += 1 }`)
 // bounded by a List length proves `count` inline in OptRange without any IntBig guard.
 #Test("A conditional +1 accumulator bounded by a List length wraps without IntBig") {
-    ^m: ir_module_new()
-    exact: ir_scalar_type_row(^m, TYPE_ID_INT)
-    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-    byte_ty: Type.IntN{signed: false, bits: 8}
-    byte_row: ir_scalar_type_row(^m, TYPE_ID_U8)
-    word: ir_word_row(^m)
-    list_tid: ir_module_intern_tid(^m, Type.List{element: byte_ty})
-    list: ir_intern_type(^m, "test [U8]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Pointer, false, 64, name_empty()))
-    ^g: ir_function_new(^m, "cond_count", "test:count.jet.cond_count", "", "count.jet", 1)
-    xs: ir_slot(^g, list, IRSlotKind.Param, ir_intern_name(^m, "xs"), 1)
+    ^m: shared3.module_new()
+    exact: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    byte_ty: foundation.Type.IntN{signed: false, bits: 8}
+    byte_row: shared3.scalar_type_row(^m, foundation.TYPE_ID_U8)
+    word: shared3.word_row2(^m)
+    list_tid: shared3.module_intern_tid(^m, foundation.Type.List{element: byte_ty})
+    list: shared3.intern_type(^m, "test [U8]", shared3.layout2(shared3.TypeKind2.Aggregate, list_tid, 24, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
+    ^g: shared3.function_new(^m, "cond_count", "test:count.jet.cond_count", "", "count.jet", 1)
+    xs: shared3.slot2(^g, list, shared3.SlotKind.Param, shared3.intern_name(^m, "xs"), 1)
     g.result = exact
-    count: ir_slot(^g, exact, IRSlotKind.Local, ir_intern_name(^m, "count"), 2)
-    i: ir_slot(^g, word, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
-    n: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-    data: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-    one_w: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-    one_i: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
-    target: ir_slot(^g, byte_row, IRSlotKind.Temp, -1, 0)
-    done: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
-    addr: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-    b: ir_slot(^g, byte_row, IRSlotKind.Temp, -1, 0)
-    hit: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^g, IROp.Const, count, 0, -1, -1, 2)
-    ^_: ir_emit(^g, IROp.Const, i, 0, -1, -1, 2)
-    ^_: ir_emit(^g, IROp.Load, n, xs, 0, -1, 2)
-    ^_: ir_emit(^g, IROp.Load, data, xs, 16, -1, 2)
-    ^_: ir_emit(^g, IROp.Const, one_w, 1, -1, -1, 2)
-    ^_: ir_emit(^g, IROp.Const, one_i, 1, -1, -1, 2)
-    ^_: ir_emit(^g, IROp.Const, target, 111, -1, -1, 2)
-    ^_: ir_open(^g, IROp.Block, 3)
-    ^_: ir_open(^g, IROp.Loop, 3)
-    ^_: ir_emit(^g, IROp.Ge, done, i, n, -1, 3)
-    ^_: ir_emit(^g, IROp.BrIf, -1, done, 1, -1, 3)
-    ^_: ir_emit(^g, IROp.Add, addr, data, i, IR_OVERFLOW_WRAP, 4)
-    ^_: ir_emit(^g, IROp.Load, b, addr, 0, -1, 4)
-    ^_: ir_emit(^g, IROp.Eq, hit, b, target, -1, 4)
-    ir_open_if(^g, hit, 4)
-    ^_: ir_emit(^g, IROp.Add, count, count, one_i, IR_OVERFLOW_TRAP, 4)
-    ir_end(^g, 4)
-    ^_: ir_emit(^g, IROp.Add, i, i, one_w, IR_OVERFLOW_WRAP, 5)
-    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 5)
-    ir_end(^g, 5)
-    ir_end(^g, 5)
-    ^_: ir_emit(^g, IROp.Return, -1, count, -1, -1, 6)
+    count: shared3.slot2(^g, exact, shared3.SlotKind.Local, shared3.intern_name(^m, "count"), 2)
+    i: shared3.slot2(^g, word, shared3.SlotKind.Local, shared3.intern_name(^m, "i"), 2)
+    n: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+    data: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+    one_w: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+    one_i: shared3.slot2(^g, exact, shared3.SlotKind.Temp, -1, 0)
+    target: shared3.slot2(^g, byte_row, shared3.SlotKind.Temp, -1, 0)
+    done: shared3.slot2(^g, flag, shared3.SlotKind.Temp, -1, 0)
+    addr: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+    b: shared3.slot2(^g, byte_row, shared3.SlotKind.Temp, -1, 0)
+    hit: shared3.slot2(^g, flag, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, count, 0, -1, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, i, 0, -1, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Load, n, xs, 0, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Load, data, xs, 16, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, one_w, 1, -1, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, one_i, 1, -1, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, target, 111, -1, -1, 2)
+    ^_: shared3.open2(^g, shared3.Op2.Block, 3)
+    ^_: shared3.open2(^g, shared3.Op2.Loop, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.Ge, done, i, n, -1, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.BrIf, -1, done, 1, -1, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.Add, addr, data, i, shared3.OVERFLOW_WRAP, 4)
+    ^_: shared3.emit2(^g, shared3.Op2.Load, b, addr, 0, -1, 4)
+    ^_: shared3.emit2(^g, shared3.Op2.Eq, hit, b, target, -1, 4)
+    shared3.open_if(^g, hit, 4)
+    ^_: shared3.emit2(^g, shared3.Op2.Add, count, count, one_i, shared3.OVERFLOW_TRAP, 4)
+    shared3.end2(^g, 4)
+    ^_: shared3.emit2(^g, shared3.Op2.Add, i, i, one_w, shared3.OVERFLOW_WRAP, 5)
+    ^_: shared3.emit2(^g, shared3.Op2.Br, -1, 0, -1, -1, 5)
+    shared3.end2(^g, 5)
+    shared3.end2(^g, 5)
+    ^_: shared3.emit2(^g, shared3.Op2.Return, -1, count, -1, -1, 6)
     m.entry = 0
-    ir_function_bind_name(^m, g.key, 0)
+    shared3.function_bind_name(^m, g.key, 0)
     m.functions.push(g)
-    ^options: ir_opt_options(2)
+    ^options: shared3.options2(2)
     options.verify = true
-    report: ir_optimize_module(^m, options, compiler_threads_single())
+    report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
     assert_eq(report.lint.len(), 0)
     f: m.functions[0]
     ^int_bigs: 0
     ^wrapped_counts: 0
     loop at in 0..<f.op.len() {
         if f.op[at] == .IntBig { int_bigs += 1 }
-        if f.op[at] == .Add && f.c[at] == IR_OVERFLOW_WRAP && m.types[f.slot_type[f.dst[at]]].kind == .Int {
+        if f.op[at] == .Add && f.c[at] == shared3.OVERFLOW_WRAP && m.types[f.slot_type[f.dst[at]]].kind == .Int {
             wrapped_counts += 1
         }
     }
@@ -1793,45 +1461,45 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int {
 // at the head with IntBig cannot make `total + elem` wrap because `elem` is
 // loaded from memory, so OptVersion reverts to the plain unversioned loop.
 #Test("A loop whose loaded operand prevents wrapping is not unprofitably versioned") {
-    ^m: ir_module_new()
-    exact: ir_scalar_type_row(^m, TYPE_ID_INT)
-    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-    word: ir_word_row(^m)
-    ^g: ir_function_new(^m, "load_accum", "test:load.jet.load_accum", "", "load.jet", 1)
-    ptr: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "ptr"), 1)
-    n: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
+    ^m: shared3.module_new()
+    exact: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    word: shared3.word_row2(^m)
+    ^g: shared3.function_new(^m, "load_accum", "test:load.jet.load_accum", "", "load.jet", 1)
+    ptr: shared3.slot2(^g, word, shared3.SlotKind.Param, shared3.intern_name(^m, "ptr"), 1)
+    n: shared3.slot2(^g, word, shared3.SlotKind.Param, shared3.intern_name(^m, "n"), 1)
     g.result = exact
-    total: ir_slot(^g, exact, IRSlotKind.Local, ir_intern_name(^m, "total"), 2)
-    i: ir_slot(^g, word, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
-    one: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-    eight: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-    done: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
-    off: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-    addr: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-    elem: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^g, IROp.Const, total, 0, -1, -1, 2)
-    ^_: ir_emit(^g, IROp.Const, i, 0, -1, -1, 2)
-    ^_: ir_emit(^g, IROp.Const, one, 1, -1, -1, 2)
-    ^_: ir_emit(^g, IROp.Const, eight, 8, -1, -1, 2)
-    ^_: ir_open(^g, IROp.Block, 3)
-    ^_: ir_open(^g, IROp.Loop, 3)
-    ^_: ir_emit(^g, IROp.Ge, done, i, n, -1, 3)
-    ^_: ir_emit(^g, IROp.BrIf, -1, done, 1, -1, 3)
-    ^_: ir_emit(^g, IROp.Mul, off, i, eight, IR_OVERFLOW_WRAP, 4)
-    ^_: ir_emit(^g, IROp.Add, addr, ptr, off, IR_OVERFLOW_WRAP, 4)
-    ^_: ir_emit(^g, IROp.Load, elem, addr, 0, -1, 4)
-    ^_: ir_emit(^g, IROp.Add, total, total, elem, IR_OVERFLOW_TRAP, 4)
-    ^_: ir_emit(^g, IROp.Add, i, i, one, IR_OVERFLOW_WRAP, 5)
-    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 5)
-    ir_end(^g, 5)
-    ir_end(^g, 5)
-    ^_: ir_emit(^g, IROp.Return, -1, total, -1, -1, 6)
+    total: shared3.slot2(^g, exact, shared3.SlotKind.Local, shared3.intern_name(^m, "total"), 2)
+    i: shared3.slot2(^g, word, shared3.SlotKind.Local, shared3.intern_name(^m, "i"), 2)
+    one: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+    eight: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+    done: shared3.slot2(^g, flag, shared3.SlotKind.Temp, -1, 0)
+    off: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+    addr: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+    elem: shared3.slot2(^g, exact, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, total, 0, -1, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, i, 0, -1, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, one, 1, -1, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, eight, 8, -1, -1, 2)
+    ^_: shared3.open2(^g, shared3.Op2.Block, 3)
+    ^_: shared3.open2(^g, shared3.Op2.Loop, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.Ge, done, i, n, -1, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.BrIf, -1, done, 1, -1, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.Mul, off, i, eight, shared3.OVERFLOW_WRAP, 4)
+    ^_: shared3.emit2(^g, shared3.Op2.Add, addr, ptr, off, shared3.OVERFLOW_WRAP, 4)
+    ^_: shared3.emit2(^g, shared3.Op2.Load, elem, addr, 0, -1, 4)
+    ^_: shared3.emit2(^g, shared3.Op2.Add, total, total, elem, shared3.OVERFLOW_TRAP, 4)
+    ^_: shared3.emit2(^g, shared3.Op2.Add, i, i, one, shared3.OVERFLOW_WRAP, 5)
+    ^_: shared3.emit2(^g, shared3.Op2.Br, -1, 0, -1, -1, 5)
+    shared3.end2(^g, 5)
+    shared3.end2(^g, 5)
+    ^_: shared3.emit2(^g, shared3.Op2.Return, -1, total, -1, -1, 6)
     m.entry = 0
-    ir_function_bind_name(^m, g.key, 0)
+    shared3.function_bind_name(^m, g.key, 0)
     m.functions.push(g)
-    ^options: ir_opt_options(2)
+    ^options: shared3.options2(2)
     options.verify = true
-    report: ir_optimize_module(^m, options, compiler_threads_single())
+    report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
     assert_eq(report.lint.len(), 0)
     f: m.functions[0]
     ^loops: 0
@@ -1842,4 +1510,342 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int {
     }
     assert_eq(loops, 1)
     assert_eq(int_bigs, 0)
+}
+
+shared3: module {
+VERSION_BODY: 160
+
+VERSION_BODY_SMALL: 64
+
+// The Loop's `b` once versioning copied it (IR.jet; -1 otherwise).
+LOOP_VERSIONED: 1
+
+// Versions the loops of `f` that fit `body` instructions (IR_VERSION_BODY
+// at O2, IR_VERSION_BODY_SMALL at O1); returns how many copies it made. Each
+// index a guarded loop writes gets a row in `report` (stepped or not), and
+// so does each factor (IR_VERSION_PRODUCT_BITS).
+loops4: fn(m: Module, f: ^Function, body: Int, report: ^Report) -> Int {
+    compact(^f)
+    facts: facts3(f)
+    // Per slot the first and last instruction naming it.
+    ^first: [Int]{}
+    ^latest: [Int]{}
+    loop _ in 0..<f.slot_type.len() {
+        first.push(f.op.len())
+        latest.push(-1)
+    }
+    ^reads: [Int]{}
+    loop k in 0..<f.op.len() {
+        x64_reads_into(f, k, ^reads)
+        written: x64_write(f, k)
+        if written >= 0 { reads.push(written) }
+        loop slot in reads {
+            if slot < 0 { skip }
+            if k < first[slot] { first[slot] = k }
+            if k > latest[slot] { latest[slot] = k }
+        }
+    }
+    bool_row: version_bool_row(m, f)
+    ^starts: [Int]{}
+    ^lasts: [Int]{}
+    ^bounds: [Int]{}
+    ^word_indices: [Int]{}
+    ^word_limits: [Int]{}
+    ^word_maxes: [Int]{}
+    // The IntBig guards of the guarded loops: the region each guards, its
+    // slot, whether it tests at the head of every pass, and for a stepped
+    // index the step it is tested to grow by and the bound slot its head
+    // tests it against (ir_version_step; -1 for none), whether that head
+    // is a range Loop's test, and the width it passes.
+    ^guard_region: [Int]{}
+    ^guard_slot: [Int]{}
+    ^guard_head: [Bool]{}
+    ^guard_step: [Int]{}
+    ^guard_limit: [Int]{}
+    ^guard_range: [Bool]{}
+    ^guard_bits: [Int]{}
+    ^budget: VERSION_COPIES * body
+    // The End of the last loop met that an earlier versioning copied.
+    ^versioned: -1
+    loop at in 0..<f.op.len() {
+        if f.op[at] != .Loop { skip }
+        // A loop inside one already copied goes with it.
+        if lasts.len() > 0 && at <= lasts[lasts.len() - 1] { skip }
+        if at < versioned { skip }
+        end: f.a[at]
+        // A copy an earlier versioning made, the inlined body of a callee
+        // versioned on its own: its guards already split it, and copying it
+        // again behind the same guards only grows the code.
+        if f.b[at] == LOOP_VERSIONED {
+            versioned = end
+            skip
+        }
+        // The Block a loop leaves by is copied with it.
+        wrapped: at > 0 && f.op[at - 1] == .Block && f.a[at - 1] == end + 1
+        start: if wrapped { at - 1 } else { at }
+        last: if wrapped { end + 1 } else { end }
+        size: last - start + 1
+        bound: version_bound(m, f, facts, at)
+        ^guards: [Int]{}
+        if bound < 0 && bool_row >= 0 {
+            guards = version_guarded(m, f, facts, first, start, at, end)
+        }
+        if bound < 0 && guards.len() == 0 { skip }
+        if size > body || size > budget { skip }
+        budget -= size
+        // The Ints guarded once before the loop: those it never writes, and
+        // an index it steps up by one of them.
+        ^others: [Int]{}
+        loop slot in guards {
+            if !version_writes(f, at, end, slot) { others.push(slot) }
+        }
+        ^stepping: [VersionStep]{}
+        loop slot in guards {
+            stepped: if others.contains(slot) { VersionStep{step: -1, bound: -1, range_head: false, reason: "-"} } else { version_step(m, f, facts, at, end, slot, others) }
+            if stepped.reason == "" {
+                report.stepped += 1
+                report.steps.push("stepped index {name2(m, f.name)}: guarded before the Loop")
+            } else if stepped.reason != "-" {
+                report.steps_declined += 1
+                report.steps.push("stepped index {name2(m, f.name)}: declined ({stepped.reason})")
+            }
+            stepping.push(stepped)
+        }
+        narrow: version_narrow(m, f, facts, at, end, guards, others, stepping, ^report)
+        accum: version_accumulators(m, f, facts, first, start, at, end, guards, others, stepping)
+        loop (k, slot) in guards {
+            stepped: stepping[k]
+            step: stepped.step
+            promoted: accum.promoted.contains(slot)
+            ^bits: if narrow.contains(slot) { VERSION_PRODUCT_BITS } else { VERSION_GUARD_BITS }
+            loop j in 0..<accum.narrow_slots.len() {
+                if accum.narrow_slots[j] == slot && accum.narrow_bits[j] < bits {
+                    bits = accum.narrow_bits[j]
+                }
+            }
+            guard_region.push(starts.len())
+            guard_slot.push(slot)
+            guard_head.push(!others.contains(slot) && step < 0 && !promoted)
+            guard_step.push(if step >= 0 && !version_constant(f, facts, step) { step } else { -1 })
+            guard_limit.push(if stepped.bound >= 0 && !version_constant(f, facts, stepped.bound) { stepped.bound } else { -1 })
+            guard_range.push(stepped.range_head)
+            guard_bits.push(bits)
+        }
+        starts.push(start)
+        lasts.push(last)
+        bounds.push(bound)
+        word_indices.push(accum.word_index)
+        word_limits.push(accum.word_limit)
+        word_maxes.push(accum.word_max)
+    }
+    if starts.len() == 0 { return 0 }
+    ^code: OptCode{op: [Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
+    ^region: 0
+    ^at: 0
+    loop at < f.op.len() {
+        if region >= starts.len() || at != starts[region] {
+            opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
+            at += 1
+            skip
+        }
+        ^pre: [Int]{}
+        ^pre_bits: [Int]{}
+        ^head: [Int]{}
+        ^signs: [Int]{}
+        ^limits: [Int]{}
+        ^range_head: false
+        loop k in 0..<guard_slot.len() {
+            if guard_region[k] != region { skip }
+            if guard_head[k] { head.push(guard_slot[k]) } else { pre.push(guard_slot[k]) }
+            if !guard_head[k] { pre_bits.push(guard_bits[k]) }
+            if guard_step[k] >= 0 && !signs.contains(guard_step[k]) { signs.push(guard_step[k]) }
+            if guard_limit[k] >= 0 && !limits.contains(guard_limit[k]) {
+                limits.push(guard_limit[k])
+            }
+            if guard_range[k] { range_head = true }
+        }
+        if bounds[region] >= 0 {
+            version_counted(^f, ^code, first, latest, starts[region], lasts[region], bounds[region])
+        } else {
+            version_guarded_copy(^f, ^code, facts, first, latest, starts[region], lasts[region], pre, pre_bits, head, VersionSteps{signs: signs, limits: limits, range_head: range_head, word_index: word_indices[region], word_limit: word_limits[region], word_max: word_maxes[region]}, bool_row)
+        }
+        at = lasts[region] + 1
+        region += 1
+    }
+    f.op = code.op.move()
+    f.dst = code.dst.move()
+    f.a = code.a.move()
+    f.b = code.b.move()
+    f.c = code.c.move()
+    f.code_line = code.line.move()
+    compact(^f)
+    starts.len()
+}
+
+// The loop versioning of `f` (ir_opt_version_loops) unless the SSA round
+// trip makes its loops plain without it. The guards cost their tests on
+// every pass, and a body whose Int arithmetic OptRange proves inline
+// without them gains nothing from the copy: ScriptBench w14's
+// `sum += i * i %% 7919` is bounded by its trip count, so its head guard on
+// `sum` took 5 of the loop's 23 instructions a pass. When the round trip may
+// run on this body (`checking`, or no `options.verify`) and a loop was
+// copied, it runs first on the versioned body. An instruction left there
+// that a guard could make plain in the loops of the body's own slots
+// (ir_version_gains: the loops as they were and those left alone; the
+// slots versioning made hold only its guards' tests and its copies' values)
+// keeps the versioned body, its round trip done: the loop as it was is
+// entered only by the guards' failures and the head guards' exits, which
+// leave no range narrower than the body as it was gives it, so that body
+// keeps the instruction too. With none left, the body as it was takes its
+// own round trip and is kept when none is left in it either; the guards
+// may have proven more than it can, so otherwise the versioned body stays.
+// Either way true is returned, the round trip done; otherwise `f` is
+// versioned and false is returned, the round trip the caller's. With
+// `checking`, IR Lint runs on the versioned body (pass "version"), and an
+// invalid SSA form clears `checking`.
+function5: fn(m: Module, f: ^Function, body: Int, options: Options, lint: Context2, checking: ^Bool, report: ^Report) -> Bool {
+    if (options.verify && !checking) || !f.op.contains(Op2.Loop) {
+        ^_: loops4(m, ^f, body, ^report)
+        if checking { checking = lint2(m, lint, f, "version", ^report) }
+        return false
+    }
+    ^plain: f.copy()
+    slots: f.slot_type.len()
+    ^versioned: report2(report.level)
+    copies: loops4(m, ^f, body, ^versioned)
+    if checking { checking = lint2(m, lint, f, "version", ^versioned) }
+    if copies == 0 || (options.verify && !checking) {
+        report_add(^report, ^versioned)
+        return false
+    }
+    ssa(m, ^f, options, lint, ^versioned)
+    if versioned.lint.len() > 0 {
+        checking = false
+        report_add(^report, ^versioned)
+        return true
+    }
+    profitable: version_profitable(m, f, slots)
+    if profitable && version_gains(m, f, slots) > 0 {
+        report_add(^report, ^versioned)
+        return true
+    }
+    ^trial: report2(report.level)
+    ssa(m, ^plain, options, lint, ^trial)
+    if trial.lint.len() == 0 && (!profitable || version_gains(m, plain, slots) == 0) {
+        f = plain.move()
+        report_add(^report, ^trial)
+    } else { report_add(^report, ^versioned) }
+    true
+}
+
+// Versions `f` at its entry when it has no loops (the header comment's
+// third form); returns 1 when it is copied, else 0.
+entry2: fn(m: Module, f: ^Function) -> Int {
+    loop op in f.op {
+        if op == .Loop { return 0 }
+    }
+    compact(^f)
+    bool_row: version_bool_row(m, f)
+    version_entry(m, ^f, bool_row)
+}
+
+// Whether the loop `at` (its End `end`) writes `slot`.
+version_writes: fn(f: Function, at: Int, end: Int, slot: Int) -> Bool {
+    loop k in (at + 1)..<end {
+        if x64_write(f, k) == slot { return true }
+    }
+    false
+}
+
+// Whether the loop `at` (its End `end`) holds another Loop outside its exit
+// arms (ir_version_exit_arm).
+version_holds_loop: fn(f: Function, at: Int, end: Int) -> Bool {
+    ^k: at + 1
+    loop k < end {
+        op: f.op[k]
+        if op == .Loop { return true }
+        // An If's then arm runs to its Else or End, an Else's arm to the End.
+        arm_end: if op == {
+            .If -> if f.b[k] >= 0 { f.b[k] } else { f.c[k] }
+            .Else -> f.a[k]
+            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> -1
+        }
+        k = if arm_end >= 0 && version_exit_arm(f, k + 1, arm_end) { arm_end } else { k + 1 }
+    }
+    false
+}
+
+// Whether the If or Else arm `from`..<`to` is an exit arm: it ends in a
+// Return or Unreachable and every Br and BrIf in it stays inside it, so
+// control that enters it never comes back out.
+version_exit_arm: fn(f: Function, from: Int, to: Int) -> Bool {
+    if to <= from || (f.op[to - 1] != .Return && f.op[to - 1] != .Unreachable) { return false }
+    ^open: 0
+    loop k in from..<to {
+        op: f.op[k]
+        if op == .Block || op == .Loop || op == .If { open += 1 }
+        if op == .End { open -= 1 }
+        if op == .Br && f.a[k] >= open { return false }
+        if op == .BrIf && f.b[k] >= open { return false }
+    }
+    true
+}
+
+// A fresh slot like `slot`.
+version_slot: fn(f: ^Function, slot: Int) -> Int {
+    ty: f.slot_type[slot]
+    kind: f.slot_kind[slot]
+    name: f.slot_name[slot]
+    line: f.slot_line[slot]
+    slot2(^f, ty, kind, name, line)
+}
+
+// Whether `slot` is a constant (one write, a Const).
+version_constant: fn(f: Function, facts: Facts, slot: Int) -> Bool {
+    slot >= f.param_count && facts.defs[slot] == 1 && facts.def_at[slot] >= 0 && f.op[facts.def_at[slot]] == .Const
+}
+
+// Appends instructions start..=last of `f` to `code`, `open` constructs of
+// the copied code already open at `start`: each Br or BrIf that leaves them
+// goes `shift` constructs further out, and each slot with a name in `names`
+// (>= 0; an empty list renames none) is that slot instead, read or written.
+// Renamed call arguments go to fresh `args` rows (a row is read by one
+// instruction).
+version_copy: fn(f: ^Function, code: ^OptCode, start: Int, last: Int, shift: Int, names: [Int], open_in: Int) {
+    ^open: open_in
+    loop k in start..<(last + 1) {
+        op: f.op[k]
+        if op == .End { open -= 1 }
+        ^dst: f.dst[k]
+        ^a: f.a[k]
+        ^b: f.b[k]
+        ^c: f.c[k]
+        if op == .Br && a >= open { a += shift }
+        if op == .BrIf && b >= open { b += shift }
+        if names.len() > 0 {
+            form: x64_read_form(op)
+            reads_a: form == X64_READS_A || form == X64_READS_AB || form == X64_READS_AC || form == X64_READS_A_ARGS || form == X64_READS_RESULT
+            if reads_a { a = version_name(names, a) }
+            if form == X64_READS_AB { b = version_name(names, b) }
+            if form == X64_READS_AC { c = version_name(names, c) }
+            if form == X64_READS_ARGS || form == X64_READS_A_ARGS {
+                row: f.args.len()
+                loop index in b..<(b + c) {
+                    slot: f.args[index]
+                    f.args.push(version_name(names, slot))
+                }
+                b = row
+            }
+            if x64_write(f, k) >= 0 { dst = version_name(names, dst) }
+        }
+        opt_code_put(^code, op, dst, a, b, c, f.code_line[k])
+        if op == .Block || op == .Loop || op == .If { open += 1 }
+    }
+}
+
+// Slot `slot` under `names` (ir_version_copy).
+version_name: fn(names: [Int], slot: Int) -> Int {
+    if slot < 0 || slot >= names.len() || names[slot] < 0 { return slot }
+    names[slot]
+}
 }

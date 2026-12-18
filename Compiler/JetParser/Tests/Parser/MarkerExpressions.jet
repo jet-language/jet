@@ -5,12 +5,16 @@
 // application whose target is the marked value, or a Block-site one when it
 // marks a block.
 use {
-    jet_foundation.[AppliedRuleApplication, ExprNode, ParseResult, RuleSite, Span, ast_expr_binary, ast_expr_call_value, ast_expr_kind, ast_expr_or_fallback, ast_expr_paren, ast_expr_list_lit, ast_expr_tainted, ast_name_text, ast_stmt_kind, ast_stmt_scope_member, ast_stmt_val]
-    jet_parser.[parse_source]
+    foundation: jet_foundation.common
+    parser: jet_parser.shared
+}
+use {
+    items: jet_foundation.items
+    names: jet_foundation.names
 }
 
-marked_parse: fn(source: String) -> ParseResult {
-    parsed: parse_source(source.bytes())
+marked_parse: fn(source: String) -> foundation.ParseResult {
+    parsed: parser.parse_source(source.bytes())
     loop diagnostic in parsed.diagnostics {
         assert(diagnostic.severity != 1, "unexpected {diagnostic.code}: {diagnostic.what}")
     }
@@ -18,11 +22,11 @@ marked_parse: fn(source: String) -> ParseResult {
 }
 
 // The value bound by the first binding in `run`.
-marked_init: fn(parsed: ParseResult) -> ExprNode {
+marked_init: fn(parsed: foundation.ParseResult) -> foundation.ExprNode {
     loop item in parsed.program.items {
-        if item == .Func(function) && ast_name_text(parsed.names, function.name) == "run" {
+        if item == .Func(function) && names.ast_name_text(parsed.names, function.name) == "run" {
             loop statement in function.body {
-                if ast_stmt_kind(parsed.program.tables, statement) == .Val { return ast_stmt_val(parsed.program.tables, statement).binding.init }
+                if foundation.ast_stmt_kind(parsed.program.tables, statement) == .Val { return foundation.ast_stmt_val(parsed.program.tables, statement).binding.init }
             }
         }
     }
@@ -31,25 +35,25 @@ marked_init: fn(parsed: ParseResult) -> ExprNode {
 
 // The targets of the Expression-site applications of the marker `name`, in
 // source order.
-marked_targets: fn(parsed: ParseResult, name: String) -> [Span] {
-    marked_site_targets(parsed, name, RuleSite.Expression)
+marked_targets: fn(parsed: foundation.ParseResult, name: String) -> [foundation.Span] {
+    marked_site_targets(parsed, name, items.RuleSite.Expression)
 }
 
 // The targets of the `site` applications of the marker `name`, in source
 // order.
-marked_site_targets: fn(parsed: ParseResult, name: String, site: RuleSite) -> [Span] {
-    ^found: [Span]{}
+marked_site_targets: fn(parsed: foundation.ParseResult, name: String, site: items.RuleSite) -> [foundation.Span] {
+    ^found: [foundation.Span]{}
     loop application in parsed.program.applied_rules {
-        if ast_name_text(parsed.names, application.marker.name) == name && marked_at_site(application, site) { found.push(marked_target(application)) }
+        if names.ast_name_text(parsed.names, application.marker.name) == name && marked_at_site(application, site) { found.push(marked_target(application)) }
     }
     found
 }
 
 // The argument count, or with `labels` the label count, of the one
 // Expression- or Block-site application of the marker `name`.
-marked_arguments: fn(parsed: ParseResult, name: String, labels: Bool) -> Int {
+marked_arguments: fn(parsed: foundation.ParseResult, name: String, labels: Bool) -> Int {
     loop application in parsed.program.applied_rules {
-        if ast_name_text(parsed.names, application.marker.name) == name && (marked_at_site(application, RuleSite.Expression) || marked_at_site(application, RuleSite.Block)) {
+        if names.ast_name_text(parsed.names, application.marker.name) == name && (marked_at_site(application, items.RuleSite.Expression) || marked_at_site(application, items.RuleSite.Block)) {
             return if labels { application.marker.arg_labels.len() } else { application.marker.args.len() }
         }
     }
@@ -58,17 +62,17 @@ marked_arguments: fn(parsed: ParseResult, name: String, labels: Bool) -> Int {
 
 // The value a marker with arguments marks: the grouping node the parser
 // holds it in, which sema's wrap lowering rewrites.
-marked_value: fn(parsed: ParseResult, node: ExprNode) -> ExprNode {
-    assert(ast_expr_kind(parsed.program.tables, node) == .Paren, "a marked value is held in a grouping node")
-    ast_expr_paren(parsed.program.tables, node).value
+marked_value: fn(parsed: foundation.ParseResult, node: foundation.ExprNode) -> foundation.ExprNode {
+    assert(foundation.ast_expr_kind(parsed.program.tables, node) == .Paren, "a marked value is held in a grouping node")
+    foundation.ast_expr_paren(parsed.program.tables, node).value
 }
 
-marked_at_site: fn(application: AppliedRuleApplication, site: RuleSite) -> Bool {
+marked_at_site: fn(application: foundation.AppliedRuleApplication, site: items.RuleSite) -> Bool {
     if application.site == .Val(actual) { return actual == site }
     false
 }
 
-marked_target: fn(application: AppliedRuleApplication) -> Span {
+marked_target: fn(application: foundation.AppliedRuleApplication) -> foundation.Span {
     application.target.copy() ?? panic("an Expression application targets its marked value")
 }
 
@@ -79,7 +83,7 @@ marked_at: fn(source: String, needle: String) -> Int {
 #Test("marker_arguments_touch_the_name_and_mark_the_value") {
     source: `run: fn() { x: #Retry(3) fetch(url) }`
     p: marked_parse(source)
-    assert(ast_expr_kind(p.program.tables, marked_value(p, marked_init(p))) == .Call, "the marked value is the call itself")
+    assert(foundation.ast_expr_kind(p.program.tables, marked_value(p, marked_init(p))) == .Call, "the marked value is the call itself")
     targets: marked_targets(p, "Retry")
     assert_eq(targets.len(), 1)
     assert_eq(marked_arguments(p, "Retry", false), 1)
@@ -91,26 +95,26 @@ marked_at: fn(source: String, needle: String) -> Int {
 #Test("a_spaced_paren_is_the_operand_not_arguments") {
     p: marked_parse(`run: fn() { x: #Reviewed (a) }`)
     init: marked_init(p)
-    assert(ast_expr_kind(p.program.tables, init) == .Tainted, "a bare marker tags its value")
-    tagged: ast_expr_tainted(p.program.tables, init)
-    assert_eq(ast_name_text(p.names, tagged.tag), "Reviewed")
-    assert(ast_expr_kind(p.program.tables, tagged.value) == .Paren, "`(a)` is the operand")
+    assert(foundation.ast_expr_kind(p.program.tables, init) == .Tainted, "a bare marker tags its value")
+    tagged: foundation.ast_expr_tainted(p.program.tables, init)
+    assert_eq(names.ast_name_text(p.names, tagged.tag), "Reviewed")
+    assert(foundation.ast_expr_kind(p.program.tables, tagged.value) == .Paren, "`(a)` is the operand")
     assert_eq(marked_targets(p, "Reviewed").len(), 0)
 }
 
 #Test("a_spaced_path_segment_is_the_operand") {
     p: marked_parse(`run: fn() { x: #Reviewed .Red }`)
-    tagged: ast_expr_tainted(p.program.tables, marked_init(p))
-    assert_eq(ast_name_text(p.names, tagged.tag), "Reviewed")
-    assert(ast_expr_kind(p.program.tables, tagged.value) == .EnumLit)
+    tagged: foundation.ast_expr_tainted(p.program.tables, marked_init(p))
+    assert_eq(names.ast_name_text(p.names, tagged.tag), "Reviewed")
+    assert(foundation.ast_expr_kind(p.program.tables, tagged.value) == .EnumLit)
 }
 
 #Test("a_marker_binds_tighter_than_a_binary_operator") {
     source: `run: fn() { x: #Retry(3) a + b }`
     p: marked_parse(source)
     init: marked_init(p)
-    assert(ast_expr_kind(p.program.tables, init) == .Binary, "`#M a + b` is `(#M a) + b`")
-    assert(ast_expr_kind(p.program.tables, marked_value(p, ast_expr_binary(p.program.tables, init).left)) == .Ident)
+    assert(foundation.ast_expr_kind(p.program.tables, init) == .Binary, "`#M a + b` is `(#M a) + b`")
+    assert(foundation.ast_expr_kind(p.program.tables, marked_value(p, foundation.ast_expr_binary(p.program.tables, init).left)) == .Ident)
     targets: marked_targets(p, "Retry")
     assert_eq(targets.len(), 1)
     assert_eq(targets[0].end, marked_at(source, " + b"))
@@ -119,7 +123,7 @@ marked_at: fn(source: String, needle: String) -> Int {
 #Test("a_marker_list_is_the_markers_in_order") {
     source: `run: fn() { x: #[Deadline(2s), Retry(3)] fetch() }`
     p: marked_parse(source)
-    assert(ast_expr_kind(p.program.tables, marked_value(p, marked_value(p, marked_init(p)))) == .Call, "each marker holds the next")
+    assert(foundation.ast_expr_kind(p.program.tables, marked_value(p, marked_value(p, marked_init(p)))) == .Call, "each marker holds the next")
     deadline: marked_targets(p, "Deadline")
     retry: marked_targets(p, "Retry")
     assert_eq(deadline.len(), 1)
@@ -133,12 +137,12 @@ marked_at: fn(source: String, needle: String) -> Int {
 #Test("a_marker_block_is_a_value_body_run_in_place") {
     p: marked_parse("run: fn() {{\n    x: #Retry(attempts: 2) {{\n        y: fetch()\n        y + 1\n    }}\n}}\n")
     init: marked_value(p, marked_init(p))
-    assert(ast_expr_kind(p.program.tables, init) == .CallValue, "the block runs where it stands")
-    call: ast_expr_call_value(p.program.tables, init)
+    assert(foundation.ast_expr_kind(p.program.tables, init) == .CallValue, "the block runs where it stands")
+    call: foundation.ast_expr_call_value(p.program.tables, init)
     assert_eq(call.args.len(), 0)
-    assert(ast_expr_kind(p.program.tables, call.callee) == .Lambda)
+    assert(foundation.ast_expr_kind(p.program.tables, call.callee) == .Lambda)
     assert_eq(marked_targets(p, "Retry").len(), 0)
-    assert_eq(marked_site_targets(p, "Retry", RuleSite.Block).len(), 1)
+    assert_eq(marked_site_targets(p, "Retry", items.RuleSite.Block).len(), 1)
     assert_eq(marked_arguments(p, "Retry", true), 1)
 }
 
@@ -146,8 +150,8 @@ marked_at: fn(source: String, needle: String) -> Int {
 #Test("a_marker_list_before_a_block_marks_the_block") {
     source: "run: fn() {{\n    x: #[Deadline(2s), Retry(3)] {{\n        fetch()\n    }}\n}}\n"
     p: marked_parse(source)
-    outer: marked_site_targets(p, "Deadline", RuleSite.Block)
-    inner: marked_site_targets(p, "Retry", RuleSite.Block)
+    outer: marked_site_targets(p, "Deadline", items.RuleSite.Block)
+    inner: marked_site_targets(p, "Retry", items.RuleSite.Block)
     assert_eq(outer.len(), 1)
     assert_eq(inner.len(), 1)
     assert(outer[0].start < inner[0].start && outer[0].end == inner[0].end, "the first marker is outermost")
@@ -158,14 +162,14 @@ marked_at: fn(source: String, needle: String) -> Int {
 #Test("a_marked_block_statement_is_a_block_site_application") {
     source: "run: fn() {{\n    #Log(\"stmt\") {{\n        fetch()\n    }}\n}}\n"
     p: marked_parse(source)
-    targets: marked_site_targets(p, "Log", RuleSite.Block)
+    targets: marked_site_targets(p, "Log", items.RuleSite.Block)
     assert_eq(targets.len(), 1)
     ^found: false
     loop item in p.program.items {
-        if item == .Func(function) && ast_name_text(p.names, function.name) == "run" {
+        if item == .Func(function) && names.ast_name_text(p.names, function.name) == "run" {
             assert_eq(function.body.len(), 1)
-            assert(ast_stmt_kind(p.program.tables, function.body[0]) == .ScopeMember, "the block is a block statement")
-            span: ast_stmt_scope_member(p.program.tables, function.body[0]).span
+            assert(foundation.ast_stmt_kind(p.program.tables, function.body[0]) == .ScopeMember, "the block is a block statement")
+            span: foundation.ast_stmt_scope_member(p.program.tables, function.body[0]).span
             assert(span.start == targets[0].start && span.end == targets[0].end, "the application targets the block statement")
             found = true
         }
@@ -177,12 +181,12 @@ marked_at: fn(source: String, needle: String) -> Int {
 #Test("a_marked_block_statement_may_end_in_a_value") {
     source: "run: fn() {{\n    #Log(\"step\") {{\n        fetch()\n        \"done\"\n    }}\n    after()\n}}\n"
     p: marked_parse(source)
-    assert_eq(marked_site_targets(p, "Log", RuleSite.Block).len(), 1)
+    assert_eq(marked_site_targets(p, "Log", items.RuleSite.Block).len(), 1)
     ^found: false
     loop item in p.program.items {
-        if item == .Func(function) && ast_name_text(p.names, function.name) == "run" {
+        if item == .Func(function) && names.ast_name_text(p.names, function.name) == "run" {
             assert_eq(function.body.len(), 2)
-            assert(ast_stmt_kind(p.program.tables, function.body[0]) == .ScopeMember, "the block is a block statement")
+            assert(foundation.ast_stmt_kind(p.program.tables, function.body[0]) == .ScopeMember, "the block is a block statement")
             found = true
         }
     }
@@ -192,8 +196,8 @@ marked_at: fn(source: String, needle: String) -> Int {
 #Test("a_bare_marker_keeps_the_value_tag") {
     p: marked_parse(`run: fn() { x: #Reviewed fetch(url) }`)
     init: marked_init(p)
-    assert(ast_expr_kind(p.program.tables, init) == .Tainted)
-    assert(ast_expr_kind(p.program.tables, ast_expr_tainted(p.program.tables, init).value) == .Call)
+    assert(foundation.ast_expr_kind(p.program.tables, init) == .Tainted)
+    assert(foundation.ast_expr_kind(p.program.tables, foundation.ast_expr_tainted(p.program.tables, init).value) == .Call)
 }
 
 // The marked value takes every postfix, as minus's operand does: a member
@@ -201,15 +205,15 @@ marked_at: fn(source: String, needle: String) -> Int {
 #Test("the_operand_is_the_whole_postfix_chain") {
     tail: marked_parse(`run: fn() { x: #Reviewed holder.value.len() }`)
     init: marked_init(tail)
-    assert(ast_expr_kind(tail.program.tables, init) == .Tainted, "the tag covers the outer call")
-    assert(ast_expr_kind(tail.program.tables, ast_expr_tainted(tail.program.tables, init).value) == .MethodCall)
+    assert(foundation.ast_expr_kind(tail.program.tables, init) == .Tainted, "the tag covers the outer call")
+    assert(foundation.ast_expr_kind(tail.program.tables, foundation.ast_expr_tainted(tail.program.tables, init).value) == .MethodCall)
     indexed: `run: fn() { x: #Retry(3) a.b(c)[i] }`
     q: marked_parse(indexed)
-    assert(ast_expr_kind(q.program.tables, marked_value(q, marked_init(q))) == .Index, "`#M a.b(c)[i]` marks `a.b(c)[i]`")
+    assert(foundation.ast_expr_kind(q.program.tables, marked_value(q, marked_init(q))) == .Index, "`#M a.b(c)[i]` marks `a.b(c)[i]`")
     assert_eq(marked_targets(q, "Retry")[0].end, marked_at(indexed, "i]") + 2)
     source: `run: fn() { x: #Retry(3) client.get(url)! }`
     p: marked_parse(source)
-    assert(ast_expr_kind(p.program.tables, marked_value(p, marked_init(p))) == .Try, "the failure mark is inside the marked value")
+    assert(foundation.ast_expr_kind(p.program.tables, marked_value(p, marked_init(p))) == .Try, "the failure mark is inside the marked value")
     targets: marked_targets(p, "Retry")
     assert_eq(targets.len(), 1)
     assert_eq(targets[0].end, marked_at(source, "! }}") + 1)
@@ -219,7 +223,7 @@ marked_at: fn(source: String, needle: String) -> Int {
 #Test("an_outer_mark_passes_the_wrap_failure_up") {
     source: `run: fn() { x: (#Retry(3) fetch()!)! }`
     p: marked_parse(source)
-    assert(ast_expr_kind(p.program.tables, marked_init(p)) == .Try, "the outer `!` marks the parenthesized value")
+    assert(foundation.ast_expr_kind(p.program.tables, marked_init(p)) == .Try, "the outer `!` marks the parenthesized value")
     targets: marked_targets(p, "Retry")
     assert_eq(targets.len(), 1)
     assert_eq(targets[0].end, marked_at(source, "!)") + 1)
@@ -231,15 +235,15 @@ marked_at: fn(source: String, needle: String) -> Int {
     failing: `run: fn() { y: #Retry(3) fetch()! !! "none" }`
     p: marked_parse(failing)
     init: marked_init(p)
-    assert(ast_expr_kind(p.program.tables, init) == .OrFallback, "`!!` takes the marked value as its left side")
-    left: ast_expr_or_fallback(p.program.tables, init).value
-    assert(ast_expr_kind(p.program.tables, marked_value(p, left)) == .Try, "the inner `!` belongs to the marked value")
+    assert(foundation.ast_expr_kind(p.program.tables, init) == .OrFallback, "`!!` takes the marked value as its left side")
+    left: foundation.ast_expr_or_fallback(p.program.tables, init).value
+    assert(foundation.ast_expr_kind(p.program.tables, marked_value(p, left)) == .Try, "the inner `!` belongs to the marked value")
     assert_eq(marked_targets(p, "Retry")[0].end, marked_at(failing, "! !!") + 1)
     absent: `run: fn() { z: #Retry(3) lookup() ?? 0 }`
     q: marked_parse(absent)
     fallback: marked_init(q)
-    assert(ast_expr_kind(q.program.tables, fallback) == .OrFallback, "`??` takes the marked value as its left side")
-    assert(ast_expr_kind(q.program.tables, marked_value(q, ast_expr_or_fallback(q.program.tables, fallback).value)) == .Call)
+    assert(foundation.ast_expr_kind(q.program.tables, fallback) == .OrFallback, "`??` takes the marked value as its left side")
+    assert(foundation.ast_expr_kind(q.program.tables, marked_value(q, foundation.ast_expr_or_fallback(q.program.tables, fallback).value)) == .Call)
     assert_eq(marked_targets(q, "Retry")[0].end, marked_at(absent, " ??"))
 }
 
@@ -248,24 +252,24 @@ marked_at: fn(source: String, needle: String) -> Int {
 #Test("fallback_operators_stay_outside_a_marker_block") {
     grouped: marked_parse("run: fn() {{\n    x: (#Deadline(20ms) {{\n        fetch()\n    }}) !! 0\n}}\n")
     init: marked_init(grouped)
-    assert(ast_expr_kind(grouped.program.tables, init) == .OrFallback, "`!!` takes the parenthesized block as its left side")
-    left: ast_expr_or_fallback(grouped.program.tables, init).value
-    assert(ast_expr_kind(grouped.program.tables, left) == .Paren, "the parentheses group the block")
-    block: marked_value(grouped, ast_expr_paren(grouped.program.tables, left).value)
-    assert(ast_expr_kind(grouped.program.tables, block) == .CallValue, "the block runs where it stands")
-    assert_eq(marked_site_targets(grouped, "Deadline", RuleSite.Block).len(), 1)
+    assert(foundation.ast_expr_kind(grouped.program.tables, init) == .OrFallback, "`!!` takes the parenthesized block as its left side")
+    left: foundation.ast_expr_or_fallback(grouped.program.tables, init).value
+    assert(foundation.ast_expr_kind(grouped.program.tables, left) == .Paren, "the parentheses group the block")
+    block: marked_value(grouped, foundation.ast_expr_paren(grouped.program.tables, left).value)
+    assert(foundation.ast_expr_kind(grouped.program.tables, block) == .CallValue, "the block runs where it stands")
+    assert_eq(marked_site_targets(grouped, "Deadline", items.RuleSite.Block).len(), 1)
     bare: marked_parse("run: fn() {{\n    x: #Deadline(20ms) {{\n        fetch()\n    }} !! 0\n}}\n")
     bare_init: marked_init(bare)
-    assert(ast_expr_kind(bare.program.tables, bare_init) == .OrFallback, "`!!` stays outside the bare block")
-    bare_block: marked_value(bare, ast_expr_or_fallback(bare.program.tables, bare_init).value)
-    assert(ast_expr_kind(bare.program.tables, bare_block) == .CallValue)
-    assert_eq(marked_site_targets(bare, "Deadline", RuleSite.Block).len(), 1)
+    assert(foundation.ast_expr_kind(bare.program.tables, bare_init) == .OrFallback, "`!!` stays outside the bare block")
+    bare_block: marked_value(bare, foundation.ast_expr_or_fallback(bare.program.tables, bare_init).value)
+    assert(foundation.ast_expr_kind(bare.program.tables, bare_block) == .CallValue)
+    assert_eq(marked_site_targets(bare, "Deadline", items.RuleSite.Block).len(), 1)
 }
 
 #Test("a_lambda_is_a_marked_operand") {
     source: `run: fn() { x: #Retry(3) fn() -> Int { 1 } }`
     p: marked_parse(source)
-    assert(ast_expr_kind(p.program.tables, marked_value(p, marked_init(p))) == .Lambda)
+    assert(foundation.ast_expr_kind(p.program.tables, marked_value(p, marked_init(p))) == .Lambda)
     targets: marked_targets(p, "Retry")
     assert_eq(targets.len(), 1)
     assert_eq(targets[0].end, marked_at(source, "1 }}") + 3)
@@ -273,9 +277,9 @@ marked_at: fn(source: String, needle: String) -> Int {
 
 #Test("value_free_markers_keep_their_meaning") {
     todo: marked_parse(`run: fn() { x: [#Todo] }`)
-    goals: ast_expr_list_lit(todo.program.tables, marked_init(todo))
-    assert(ast_expr_kind(todo.program.tables, goals.elements[0]) == .Todo)
-    switched: parse_source(`run: fn() { x: #On(.Deep) 1 }`.bytes())
+    goals: foundation.ast_expr_list_lit(todo.program.tables, marked_init(todo))
+    assert(foundation.ast_expr_kind(todo.program.tables, goals.elements[0]) == .Todo)
+    switched: parser.parse_source(`run: fn() { x: #On(.Deep) 1 }`.bytes())
     ^switch_refused: false
     loop diagnostic in switched.diagnostics {
         if diagnostic.code == "E0343" { switch_refused = true }

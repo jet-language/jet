@@ -2,8 +2,8 @@ use files: core.files
 
 // A case is a public-CLI scenario, not a program entry. Descend through
 // groups and fixture directories alike; only .case files are entries.
-kit_cases_collect: fn(root: String, directory: String) -> [KitEntry] {
-    ^entries: [KitEntry]{}
+kit_cases_collect: fn(root: String, directory: String) -> [common.Entry] {
+    ^entries: [common.Entry]{}
     if !files.exists(files.join(root, directory)) { return entries }
     children: files.list_dir(files.join(root, directory)) !! panic("discover cases {directory}: {err:Debug}")
     loop child in children {
@@ -12,54 +12,11 @@ kit_cases_collect: fn(root: String, directory: String) -> [KitEntry] {
         if child.is_dir {
             loop entry in kit_cases_collect(root, shown) { entries.push(entry) }
         } else if child.name.ends_with(".case") {
-            entries.push(KitEntry{path: shown.copy(), expected: shown, project: directory.copy(), suite: "cases", mode: ""})
+            entries.push(common.Entry{path: shown.copy(), expected: shown, project: directory.copy(), suite: "cases", mode: ""})
         }
     }
     entries
 }
-
-kit_cases_discover: fn(context: KitCtx) -> [KitEntry] {
-    ^entries: [KitEntry]{}
-    loop corpus in context.options.cases_corpora {
-        loop entry in kit_cases_collect(context.root, corpus) { entries.push(entry) }
-    }
-    entries.sort_by(fn(entry) { entry.path })
-    entries
-}
-
-kit_cases_run: fn(entry: KitEntry, context: KitCtx) -> [KitOutcome] Err! {
-    source: files.read(files.join(context.root, entry.path)) !! return [KitOutcome{verdict: kit_expect_verdict("ERROR", "read case: {err:Debug}"), run: kit_exec_failed("{err:Debug}")}]
-    plan: kit_steps_parse_case(source)
-    exact_id: context.options.cases != "" || context.options.filter == entry.path || kit_expect_named(context.options.bless.ids, entry.path)
-    if plan.error == "" && plan.opt_in != "" && !context.options.opt_in && !exact_id {
-        return [KitOutcome{verdict: kit_expect_verdict("OPT-IN", plan.opt_in), run: kit_steps_action_run()}]
-    }
-    if plan.error == "" && plan.repo_cwd != "" {
-        return [KitOutcome{verdict: kit_expect_verdict("REFUSED", "repo-cwd is golden-only; a case runs in its own work directory"), run: kit_exec_failed("repo-cwd is golden-only")}]
-    }
-    work: files.join(context.scratch, "work")
-    files.create_dir_all(work) !! return [KitOutcome{verdict: kit_expect_verdict("ERROR", "case work: {err:Debug}"), run: kit_exec_failed("{err:Debug}")}]
-    // Steps owns the single grammar, host requirements, fixture state staging,
-    // token expansion, process policy, assertions and snapshot blessing.
-    // CLI scenarios run once, independent of the golden tier selection.
-    annotation: kit_cases_known_failure(entry, context.known, source)
-    ^env: context.env.copy()
-    if annotation != "" { env.answer_limit = KIT_KNOWN_ANSWER_LIMIT }
-    env.jet_alone = kit_cases_jet_alone(entry.path)
-    steps: kit_steps_context(
-        plan,
-        entry.path,
-        env,
-        work,
-        context.scratch,
-        files.join(context.root, entry.project),
-        context.bless,
-    )
-    [kit_cases_known_verdict(kit_steps_execute(steps, kit_steps_hooks())!, annotation)]
-}
-
-// The host debuggers and profilers a Debug or Perf case runs without.
-KIT_OUTSIDE_TOOLS: [String]{"lldb", "gdb", "perf", "go", "otelcol"}
 
 // Whether the case at `path` proves a jet debug or jet perf behavior: its
 // suite (the folder under Tests/Cases) is a Debug or Perf one. A case that
@@ -79,12 +36,73 @@ kit_cases_jet_alone: fn(path: String) -> Bool {
 // still shows as an unexpected pass.
 KIT_KNOWN_ANSWER_LIMIT: 3000000000
 
+// A failure the product owns, which a ledger row may annotate. Beyond FAIL,
+// that is a refusal of the input as not supported (a build that says a call is
+// not built yet, where the same row run at O0 fails), an ICE or a signal
+// death, never a kit fault such as a spawn or wait error.
+kit_cases_owned_failure: fn(verdict: common.Verdict) -> Bool {
+    if verdict.status == "FAIL" || verdict.status == "UNSUPPORTED" { return true }
+    ice: common.kit_exec_ice_detail()
+    verdict.status == "ERROR" && (verdict.detail.contains(ice) || verdict.detail.contains("child terminated by signal"))
+}
+
+// A seam refusal a ledger row owns: its reason starts `REFUSED: <seam> ` with
+// the exact seam this run refused on, so a refusal for any other reason (a
+// grammar error, a different seam) stays REFUSED.
+kit_cases_owned_refusal: fn(verdict: common.Verdict, annotation: String) -> Bool {
+    verdict.status == "REFUSED" && verdict.detail != "" && annotation.contains(" REFUSED: {verdict.detail} ")
+}
+
+common: module {
+kit_cases_discover: fn(context: Ctx) -> [Entry] {
+    ^entries: [Entry]{}
+    loop corpus in context.options.cases_corpora {
+        loop entry in kit_cases_collect(context.root, corpus) { entries.push(entry) }
+    }
+    entries.sort_by(fn(entry) { entry.path })
+    entries
+}
+
+kit_cases_run: fn(entry: Entry, context: Ctx) -> [Outcome] Err! {
+    source: files.read(files.join(context.root, entry.path)) !! return [Outcome{verdict: kit_expect_verdict("ERROR", "read case: {err:Debug}"), run: kit_exec_failed("{err:Debug}")}]
+    plan: kit_steps_parse_case(source)
+    exact_id: context.options.cases != "" || context.options.filter == entry.path || kit_expect_named(context.options.bless.ids, entry.path)
+    if plan.error == "" && plan.opt_in != "" && !context.options.opt_in && !exact_id {
+        return [Outcome{verdict: kit_expect_verdict("OPT-IN", plan.opt_in), run: kit_steps_action_run()}]
+    }
+    if plan.error == "" && plan.repo_cwd != "" {
+        return [Outcome{verdict: kit_expect_verdict("REFUSED", "repo-cwd is golden-only; a case runs in its own work directory"), run: kit_exec_failed("repo-cwd is golden-only")}]
+    }
+    work: files.join(context.scratch, "work")
+    files.create_dir_all(work) !! return [Outcome{verdict: kit_expect_verdict("ERROR", "case work: {err:Debug}"), run: kit_exec_failed("{err:Debug}")}]
+    // Steps owns the single grammar, host requirements, fixture state staging,
+    // token expansion, process policy, assertions and snapshot blessing.
+    // CLI scenarios run once, independent of the golden tier selection.
+    annotation: kit_cases_known_failure(entry, context.known, source)
+    ^env: context.env.copy()
+    if annotation != "" { env.answer_limit = KIT_KNOWN_ANSWER_LIMIT }
+    env.jet_alone = kit_cases_jet_alone(entry.path)
+    steps: kit_steps_context(
+        plan,
+        entry.path,
+        env,
+        work,
+        context.scratch,
+        files.join(context.root, entry.project),
+        context.bless,
+    )
+    [kit_cases_known_verdict(steps_execute(steps, steps_hooks())!, annotation)]
+}
+
+// The host debuggers and profilers a Debug or Perf case runs without.
+KIT_OUTSIDE_TOOLS: [String]{"lldb", "gdb", "perf", "go", "otelcol"}
+
 // An annotation changes the verdict, and caps the case's waits for an answer
 // at KIT_KNOWN_ANSWER_LIMIT; it never changes the steps or their receipts.
 // Header ownership wins over the central ledger for the same case. Besides FAIL,
 // an annotation owns a crashed process (ICE exit 101 or a signal), keeping its
 // ERROR detail. Other ERRORs and TIMEOUT are never owned.
-kit_cases_known_failure: fn(entry: KitEntry, known: [String:String], source: String) -> String {
+kit_cases_known_failure: fn(entry: Entry, known: [String:String], source: String) -> String {
     prefix: "# KNOWN-FAILING "
     loop raw in source.split("\n") {
         line: raw.trim()
@@ -122,7 +140,7 @@ kit_known_ledger: fn(known: [String:String], path: String) -> String {
     known.get(kit_steps_byte_slice(path, 0, path.count_bytes() - 4)) ?? ""
 }
 
-kit_cases_known_verdict: fn(outcome: KitOutcome, annotation: String) -> KitOutcome {
+kit_cases_known_verdict: fn(outcome: Outcome, annotation: String) -> Outcome {
     ^result: outcome
     if annotation == "" { return result }
     if kit_cases_owned_failure(result.verdict) || kit_cases_owned_refusal(result.verdict, annotation) {
@@ -134,20 +152,4 @@ kit_cases_known_verdict: fn(outcome: KitOutcome, annotation: String) -> KitOutco
     }
     result
 }
-
-// A failure the product owns, which a ledger row may annotate. Beyond FAIL,
-// that is a refusal of the input as not supported (a build that says a call is
-// not built yet, where the same row run at O0 fails), an ICE or a signal
-// death, never a kit fault such as a spawn or wait error.
-kit_cases_owned_failure: fn(verdict: KitVerdict) -> Bool {
-    if verdict.status == "FAIL" || verdict.status == "UNSUPPORTED" { return true }
-    ice: kit_exec_ice_detail()
-    verdict.status == "ERROR" && (verdict.detail.contains(ice) || verdict.detail.contains("child terminated by signal"))
-}
-
-// A seam refusal a ledger row owns: its reason starts `REFUSED: <seam> ` with
-// the exact seam this run refused on, so a refusal for any other reason (a
-// grammar error, a different seam) stays REFUSED.
-kit_cases_owned_refusal: fn(verdict: KitVerdict, annotation: String) -> Bool {
-    verdict.status == "REFUSED" && verdict.detail != "" && annotation.contains(" REFUSED: {verdict.detail} ")
 }

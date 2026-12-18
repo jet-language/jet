@@ -11,16 +11,14 @@
 //   copying prose or reading markdown.
 use {
     dgr_files: core.files
-    guards.[guards_enter_root]
-    jet_foundation.[
-        DIAGNOSTIC_SOURCE_PATH,
-        DiagnosticSourceRow,
-        diagnostic_explanation,
-        diagnostic_registry_row,
-        diagnostic_registry_row_named,
-        diagnostic_registry_rows,
-        diagnostic_sentence_case_line,
-    ]
+    repo_root: guards.repo_root
+    diagnostic_rows: jet_foundation.diagnostic_rows
+}
+use {
+    diagnostics: jet_foundation.diagnostics
+    explain: jet_foundation.explain
+    foundation: jet_foundation.common
+    report_sites
 }
 
 DGR_DIAGNOSTIC_ROWS_PATH: "Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet"
@@ -49,13 +47,13 @@ dgr_hardcoded_bypass_problems: fn(path: String, text: String) -> [String] {
         if trimmed.starts_with("//") { skip }
         line_no: index + 1
         if DGR_MARKDOWN_READ.is_match(line) {
-            problems.push("{path}:{line_no}: reads diagnostics.md instead of generating from {DIAGNOSTIC_SOURCE_PATH}")
+            problems.push("{path}:{line_no}: reads diagnostics.md instead of generating from {diagnostic_rows.DIAGNOSTIC_SOURCE_PATH}")
         }
         if DGR_HARDCODED_ROW.is_match(line) {
-            problems.push("{path}:{line_no}: hardcodes a diagnostic row instead of generating from {DIAGNOSTIC_SOURCE_PATH}")
+            problems.push("{path}:{line_no}: hardcodes a diagnostic row instead of generating from {diagnostic_rows.DIAGNOSTIC_SOURCE_PATH}")
         }
         if DGR_HARDCODED_HEADING.is_match(line) {
-            problems.push("{path}:{line_no}: hardcodes a diagnostic heading string instead of generating from {DIAGNOSTIC_SOURCE_PATH}")
+            problems.push("{path}:{line_no}: hardcodes a diagnostic heading string instead of generating from {diagnostic_rows.DIAGNOSTIC_SOURCE_PATH}")
         }
     }
     problems
@@ -112,7 +110,7 @@ dgr_check_site_generator_source: fn(source: String) -> [String] {
     loop (index, line) in prod.split("\n").to_list() {
         if line.trim().starts_with("//") { skip }
         if DGR_MARKDOWN_READ.is_match(line) {
-            problems.push("{DGR_SITE_GENERATOR_PATH}:{index + 1}: reads diagnostics.md instead of generating from {DIAGNOSTIC_SOURCE_PATH}")
+            problems.push("{DGR_SITE_GENERATOR_PATH}:{index + 1}: reads diagnostics.md instead of generating from {diagnostic_rows.DIAGNOSTIC_SOURCE_PATH}")
         }
     }
     guide_start: prod.find("\nrender_page:")
@@ -137,42 +135,42 @@ dgr_check_site_generator_source: fn(source: String) -> [String] {
 
 // Verify every compiled registry row and `jet explain` projection matches the
 // live typed rows declared in Compiler/Prelude/Diagnostics.jet.
-dgr_check_live_parity: fn(rows: [DiagnosticSourceRow]) -> [String] {
+dgr_check_live_parity: fn(rows: [diagnostic_rows.DiagnosticSourceRow]) -> [String] {
     ^problems: [String]{}
-    compiled: diagnostic_registry_rows()
+    compiled: diagnostics.diagnostic_registry_rows()
     if rows.len() == 0 {
-        problems.push("{DIAGNOSTIC_SOURCE_PATH}: declared zero diagnostic rows")
+        problems.push("{diagnostic_rows.DIAGNOSTIC_SOURCE_PATH}: declared zero diagnostic rows")
         return problems
     }
     if rows.len() != compiled.len() {
-        problems.push("compiled DIAGNOSTIC_ROWS has {compiled.len()} rows, but {DIAGNOSTIC_SOURCE_PATH} declares {rows.len()}")
+        problems.push("compiled DIAGNOSTIC_ROWS has {compiled.len()} rows, but {diagnostic_rows.DIAGNOSTIC_SOURCE_PATH} declares {rows.len()}")
     }
     loop found in rows {
         expected: found.row
-        actual: diagnostic_registry_row(expected.code) ?? {
-            problems.push("DIAGNOSTIC_ROWS is missing {expected.code} ({expected.name}) from {DIAGNOSTIC_SOURCE_PATH}")
+        actual: foundation.diagnostic_registry_row(expected.code) ?? {
+            problems.push("DIAGNOSTIC_ROWS is missing {expected.code} ({expected.name}) from {diagnostic_rows.DIAGNOSTIC_SOURCE_PATH}")
             skip
         }
         if actual.name != expected.name || actual.stage != expected.stage || actual.severity != expected.severity || actual.meaning != expected.meaning || actual.what != expected.what || actual.why != expected.why || actual.fix != expected.fix {
-            problems.push("DIAGNOSTIC_ROWS row for {expected.code} diverged from {DIAGNOSTIC_SOURCE_PATH}")
+            problems.push("DIAGNOSTIC_ROWS row for {expected.code} diverged from {diagnostic_rows.DIAGNOSTIC_SOURCE_PATH}")
         }
-        named: diagnostic_registry_row_named(expected.name)
+        named: foundation.diagnostic_registry_row_named(expected.name)
         if named == None {
             problems.push("diagnostic_registry_row_named cannot resolve {expected.name} ({expected.code})")
         }
-        essay: diagnostic_explanation(expected.code) ?? {
+        essay: explain.diagnostic_explanation(expected.code) ?? {
             problems.push("diagnostic_explanation has no entry for {expected.code}")
             skip
         }
         if essay.code != expected.code || essay.stage != expected.stage || essay.meaning != expected.meaning {
-            problems.push("diagnostic_explanation for {expected.code} diverged from {DIAGNOSTIC_SOURCE_PATH}")
+            problems.push("diagnostic_explanation for {expected.code} diverged from {diagnostic_rows.DIAGNOSTIC_SOURCE_PATH}")
         }
         if expected.detail {
-            if essay.what != Val(diagnostic_sentence_case_line(expected.what)) || essay.why != Val(diagnostic_sentence_case_line(expected.why)) || essay.fix != Val(diagnostic_sentence_case_line(expected.fix)) {
-                problems.push("diagnostic_explanation prose for {expected.code} diverged from {DIAGNOSTIC_SOURCE_PATH}")
+            if essay.what != Val(diagnostics.diagnostic_sentence_case_line(expected.what)) || essay.why != Val(diagnostics.diagnostic_sentence_case_line(expected.why)) || essay.fix != Val(diagnostics.diagnostic_sentence_case_line(expected.fix)) {
+                problems.push("diagnostic_explanation prose for {expected.code} diverged from {diagnostic_rows.DIAGNOSTIC_SOURCE_PATH}")
             }
         }
-        explained_by_name: diagnostic_explanation(expected.name)
+        explained_by_name: explain.diagnostic_explanation(expected.name)
         if explained_by_name == None {
             problems.push("diagnostic_explanation cannot resolve {expected.name}")
         }
@@ -181,7 +179,7 @@ dgr_check_live_parity: fn(rows: [DiagnosticSourceRow]) -> [String] {
 }
 
 #Test("diagnostics_generated_from_registry") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     rows_source: dgr_files.read(DGR_DIAGNOSTIC_ROWS_PATH) !! panic("read {DGR_DIAGNOSTIC_ROWS_PATH}: {err}")
     reg_explain_source: dgr_files.read(DGR_REGISTRY_EXPLAIN_PATH) !! panic("read {DGR_REGISTRY_EXPLAIN_PATH}: {err}")
     cli_explain_source: dgr_files.read(DGR_CLI_EXPLAIN_PATH) !! panic("read {DGR_CLI_EXPLAIN_PATH}: {err}")
@@ -192,12 +190,12 @@ dgr_check_live_parity: fn(rows: [DiagnosticSourceRow]) -> [String] {
     loop problem in dgr_check_registry_explain_source(reg_explain_source) { problems.push(problem) }
     loop problem in dgr_check_cli_explain_source(cli_explain_source) { problems.push(problem) }
     loop problem in dgr_check_site_generator_source(site_source) { problems.push(problem) }
-    loop problem in dgr_check_live_parity(report_rows()) { problems.push(problem) }
+    loop problem in dgr_check_live_parity(report_sites.report_rows()) { problems.push(problem) }
     assert_eq(problems.join("\n"), "")
 }
 
 #Test("diagnostics_generated_from_registry rejects hardcoded bypasses") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     rows_source: dgr_files.read(DGR_DIAGNOSTIC_ROWS_PATH) !! panic("read {DGR_DIAGNOSTIC_ROWS_PATH}: {err}")
     reg_explain_source: dgr_files.read(DGR_REGISTRY_EXPLAIN_PATH) !! panic("read {DGR_REGISTRY_EXPLAIN_PATH}: {err}")
     cli_explain_source: dgr_files.read(DGR_CLI_EXPLAIN_PATH) !! panic("read {DGR_CLI_EXPLAIN_PATH}: {err}")

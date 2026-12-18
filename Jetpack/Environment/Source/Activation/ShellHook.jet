@@ -13,16 +13,14 @@
 // with the CLI env verbs, which reuse the same composition as `jet env` (I8:
 // one env engine).
 use {
-    jetpack_foundation.[
-        ENV_EXPORT_VERB,
-        ENV_HOOK_ACTIVE_DIR_VAR,
-        ENV_HOOK_ACTIVE_HASH_VAR,
-        ENV_HOOK_OLD_PATH_VAR,
-        JETPACK_ENV_MARKER,
-        JETPACK_REF_VAR,
-    ]
-    jet_env_model.[env_hook_has_parent_component, env_hook_path_within, envmodel_sorted_keys, envmodel_valid_env_name]
+    syntax_registry: jetpack_foundation.syntax_registry
+    definition_fingerprint: jet_env_model.definition_fingerprint
     files: core.files
+}
+use {
+    branded_shell
+    env_model: jet_env_model.shared
+    environment_error
 }
 
 ENV_HOOK_GIT_CONFIG_COUNT: "GIT_CONFIG_COUNT"
@@ -35,17 +33,17 @@ ENV_HOOK_GIT_CONFIG_VALUE_0: "GIT_CONFIG_VALUE_0"
 // uses. The model rejects lexical escapes; this runtime check also rejects a
 // symlinked directory that leaves the project and requires the target to
 // exist before entry can claim the hook path is active.
-env_hook_git_hooks_environment: fn(root: String, relative: String) -[FS, Env]> [String:String] EnvironmentError! {
-    if relative.trim() == "" || files.is_absolute(relative) || env_hook_has_parent_component(relative) {
-        return Err(EnvironmentError.Activation("git hook path `{relative}` must be a non-empty project-relative path without `..`"))
+env_hook_git_hooks_environment: fn(root: String, relative: String) -[FS, Env]> [String:String] environment_error.EnvironmentError! {
+    if relative.trim() == "" || files.is_absolute(relative) || definition_fingerprint.env_hook_has_parent_component(relative) {
+        return Err(environment_error.EnvironmentError.Activation("git hook path `{relative}` must be a non-empty project-relative path without `..`"))
     }
-    project: files.canonicalize(root) !! return Err(EnvironmentError.Activation("could not resolve project root for git hooks: {err:Debug}"))
-    hooks: files.canonicalize(files.join(project, relative)) !! return Err(EnvironmentError.Activation("git hook path `{relative}` does not name an existing directory: {err:Debug}"))
+    project: files.canonicalize(root) !! return Err(environment_error.EnvironmentError.Activation("could not resolve project root for git hooks: {err:Debug}"))
+    hooks: files.canonicalize(files.join(project, relative)) !! return Err(environment_error.EnvironmentError.Activation("git hook path `{relative}` does not name an existing directory: {err:Debug}"))
     if !files.is_dir(hooks) {
-        return Err(EnvironmentError.Activation("git hook path `{relative}` does not name a directory"))
+        return Err(environment_error.EnvironmentError.Activation("git hook path `{relative}` does not name a directory"))
     }
-    if !env_hook_path_within(hooks, project) {
-        return Err(EnvironmentError.Activation("git hook path `{relative}` resolves outside the project"))
+    if !definition_fingerprint.env_hook_path_within(hooks, project) {
+        return Err(environment_error.EnvironmentError.Activation("git hook path `{relative}` resolves outside the project"))
     }
     Ok(
         [String:String]{
@@ -60,8 +58,8 @@ env_hook_git_hooks_environment: fn(root: String, relative: String) -[FS, Env]> [
 // double-registers. It also installs the bare `jet` / Alt-? help-app prefill
 // widgets so a normal shell gets the same editable-buffer behavior as a
 // branded jetpack subshell.
-env_hook_render_hook: fn(kind: ShellKind) -> String {
-    export: ENV_EXPORT_VERB
+env_hook_render_hook: fn(kind: branded_shell.ShellKind) -> String {
+    export: syntax_registry.ENV_EXPORT_VERB
     lines: if kind == {
         .Bash -> [String]{
             "__jet_env_hook() {{",
@@ -111,57 +109,57 @@ EnvHookActivation: struct {
     // The statements that load this env into the current shell. Variable
     // names are checked here, at the render boundary, so no name can carry
     // shell syntax.
-    render_activate: fn(self, kind: ShellKind) -> String EnvironmentError! {
+    render_activate: fn(self, kind: branded_shell.ShellKind) -> String environment_error.EnvironmentError! {
         self.validate()!
         vars: env_hook_render_vars(kind, self.vars)
         unset: env_hook_render_unset(kind, self.unset)
         lines: if kind == {
             .Bash | .Zsh -> [String]{
-                "export {ENV_HOOK_OLD_PATH_VAR}={env_hook_sh_quote(self.base_path)}",
+                "export {syntax_registry.ENV_HOOK_OLD_PATH_VAR}={env_hook_sh_quote(self.base_path)}",
                 "export PATH={env_hook_sh_quote(self.composed_path)}",
-                "export {JETPACK_ENV_MARKER}=1",
-                "export {JETPACK_REF_VAR}={env_hook_sh_quote(self.refs)}",
-                "export {ENV_HOOK_ACTIVE_DIR_VAR}={env_hook_sh_quote(self.root)}",
-                "export {ENV_HOOK_ACTIVE_HASH_VAR}={env_hook_sh_quote(self.plan_hash)}",
+                "export {syntax_registry.JETPACK_ENV_MARKER}=1",
+                "export {syntax_registry.JETPACK_REF_VAR}={env_hook_sh_quote(self.refs)}",
+                "export {syntax_registry.ENV_HOOK_ACTIVE_DIR_VAR}={env_hook_sh_quote(self.root)}",
+                "export {syntax_registry.ENV_HOOK_ACTIVE_HASH_VAR}={env_hook_sh_quote(self.plan_hash)}",
             }
             .Fish -> [String]{
-                "set -gx {ENV_HOOK_OLD_PATH_VAR} {env_hook_fish_quote(self.base_path)}",
+                "set -gx {syntax_registry.ENV_HOOK_OLD_PATH_VAR} {env_hook_fish_quote(self.base_path)}",
                 "set -gx PATH (string split : {env_hook_fish_quote(self.composed_path)})",
-                "set -gx {JETPACK_ENV_MARKER} 1",
-                "set -gx {JETPACK_REF_VAR} {env_hook_fish_quote(self.refs)}",
-                "set -gx {ENV_HOOK_ACTIVE_DIR_VAR} {env_hook_fish_quote(self.root)}",
-                "set -gx {ENV_HOOK_ACTIVE_HASH_VAR} {env_hook_fish_quote(self.plan_hash)}",
+                "set -gx {syntax_registry.JETPACK_ENV_MARKER} 1",
+                "set -gx {syntax_registry.JETPACK_REF_VAR} {env_hook_fish_quote(self.refs)}",
+                "set -gx {syntax_registry.ENV_HOOK_ACTIVE_DIR_VAR} {env_hook_fish_quote(self.root)}",
+                "set -gx {syntax_registry.ENV_HOOK_ACTIVE_HASH_VAR} {env_hook_fish_quote(self.plan_hash)}",
             }
         }
         Ok("{lines.join("\n")}\n{vars}{unset}")
     }
 
-    validate: fn(self) EnvironmentError! {
-        loop name in envmodel_sorted_keys(self.vars) {
-            if !envmodel_valid_env_name(name) { return Err(env_hook_invalid_name(name)) }
+    validate: fn(self) environment_error.EnvironmentError! {
+        loop name in env_model.envmodel_sorted_keys(self.vars) {
+            if !env_model.envmodel_valid_env_name(name) { return Err(env_hook_invalid_name(name)) }
         }
         loop name in self.unset {
-            if !envmodel_valid_env_name(name) { return Err(env_hook_invalid_name(name)) }
+            if !env_model.envmodel_valid_env_name(name) { return Err(env_hook_invalid_name(name)) }
         }
     }
 }
 
-env_hook_invalid_name: fn(name: String) -> EnvironmentError {
-    EnvironmentError.Activation("activation variable '{name}' is not a valid environment name")
+env_hook_invalid_name: fn(name: String) -> environment_error.EnvironmentError {
+    environment_error.EnvironmentError.Activation("activation variable '{name}' is not a valid environment name")
 }
 
 // The statements that unload the active env: restore `base_path` (the
 // `PATH` from before the env loaded) and clear every marker.
-env_hook_render_unload: fn(kind: ShellKind, base_path: String) -> String {
+env_hook_render_unload: fn(kind: branded_shell.ShellKind, base_path: String) -> String {
     names: [String]{
-        JETPACK_ENV_MARKER,
-        JETPACK_REF_VAR,
-        ENV_HOOK_ACTIVE_DIR_VAR,
-        ENV_HOOK_ACTIVE_HASH_VAR,
+        syntax_registry.JETPACK_ENV_MARKER,
+        syntax_registry.JETPACK_REF_VAR,
+        syntax_registry.ENV_HOOK_ACTIVE_DIR_VAR,
+        syntax_registry.ENV_HOOK_ACTIVE_HASH_VAR,
         ENV_HOOK_GIT_CONFIG_COUNT,
         ENV_HOOK_GIT_CONFIG_KEY_0,
         ENV_HOOK_GIT_CONFIG_VALUE_0,
-        ENV_HOOK_OLD_PATH_VAR,
+        syntax_registry.ENV_HOOK_OLD_PATH_VAR,
     }
     path_line: if kind == {
         .Bash | .Zsh -> "export PATH={env_hook_sh_quote(base_path)}\n"
@@ -170,9 +168,9 @@ env_hook_render_unload: fn(kind: ShellKind, base_path: String) -> String {
     "{path_line}{env_hook_render_unset(kind, names)}"
 }
 
-env_hook_render_vars: fn(kind: ShellKind, vars: [String:String]) -> String {
+env_hook_render_vars: fn(kind: branded_shell.ShellKind, vars: [String:String]) -> String {
     ^out: [String]{}
-    loop name in envmodel_sorted_keys(vars) {
+    loop name in env_model.envmodel_sorted_keys(vars) {
         line: if kind == {
             .Bash | .Zsh -> "export {name}={env_hook_sh_quote(vars[name])}\n"
             .Fish -> "set -gx {name} {env_hook_fish_quote(vars[name])}\n"
@@ -182,7 +180,7 @@ env_hook_render_vars: fn(kind: ShellKind, vars: [String:String]) -> String {
     out.join("")
 }
 
-env_hook_render_unset: fn(kind: ShellKind, names: [String]) -> String {
+env_hook_render_unset: fn(kind: branded_shell.ShellKind, names: [String]) -> String {
     ^out: [String]{}
     loop name in names {
         line: if kind == {

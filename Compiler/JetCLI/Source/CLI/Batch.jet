@@ -11,47 +11,33 @@
 use {
     batch_files: core.files
     batch_time: core.time
-    jet_backend.[x64_image_part_file]
-    jet_driver.[
-        JetDriverCompileMode,
-        JetDriverCompileRequest,
-        JetDriverCoreSource,
-        JetDriverSourceDocument,
-        JetDriverVerbOutput,
-        JET_DRIVER_EXIT_OK,
-        JET_DRIVER_EXIT_USAGE,
-        JET_DRIVER_EXIT_USER_ERROR,
-        jet_driver_core_text,
-        jet_driver_core_text_file,
-        jet_driver_present_diagnostics,
-        jet_driver_report_problems,
-        jet_driver_runtime_interface_sources,
-    ]
-    jet_foundation.[
-        BuildSettingOverride,
-        CORE_DECLARATIONS_PARTS_PATH,
-        Diagnostic,
-        JET_BUILD_DEFAULT_PROFILE,
-        PolicyDeclaration,
-        PolicyValue,
-        Span,
-        compiler_threads_failed,
-        compiler_threads_joined,
-    ]
-    jet_pkg_model.[pkg_load_organization_gate_policy]
-    jet_sema.[SemaCoreBodies, SemaCoreBodiesHead, sema_core_bodies_head]
-    jet_semindex.[semindex_summaries, semindex_witnesses]
+    loader: jet_backend.loader
+    shared4: jet_driver.shared4
+    build_options: jet_foundation.build_options
+    gate_policy: jet_pkg_model.gate_policy
+    shared3: jet_sema.shared3
+    build_mod: jet_semindex.build_mod
+}
+use {
+    core_bodies: jet_sema.core_bodies
+    declarations: jet_foundation.declarations
+    foundation: jet_foundation.common
+    runtime_interface: jet_driver.runtime_interface
+    source_documents: jet_driver.source_documents
+    statements: jet_foundation.statements
+    threads_mod: jet_foundation.threads
+    verbs: jet_driver.verbs
 }
 
 // Memory claim per concurrent in-process batch compile worker (4 GiB) and hard
 // concurrency cap so batched `explain effects` / `check` across hundreds of
 // targets never oversubscribe RAM or thrash swap.
-JET_CLI_BATCH_WORKER_MEMORY: 4294967296
-JET_CLI_BATCH_MAX_WORKERS: 8
+WORKER_MEMORY: 4294967296
+MAX_WORKERS: 8
 
 // Plain Send-safe prebuilt `jet.runtime.<m>` interface source row shared by
 // borrow across every batch worker.
-JetCLIBatchRuntimeSource: struct {
+RuntimeSource: struct {
     module_name: String,
     alias: String,
     path: String,
@@ -61,7 +47,7 @@ JetCLIBatchRuntimeSource: struct {
 
 // Plain Send-safe pre-validated toolchain Core row shared by borrow across
 // batch workers when Core is loaded from a toolchain tree on disk.
-JetCLIBatchCoreRow: struct {
+CoreRow: struct {
     module_name: String,
     alias: String,
     path: String,
@@ -75,34 +61,34 @@ JetCLIBatchCoreRow: struct {
 // Plain Send-safe fields only: each worker builds its own request readers
 // from these facts without re-reading the Core tree, organization policy,
 // runtime interface rows, CLI controls, or ELF headers.
-JetCLIBatchEnv: struct {
-    host: JetCLIBatchHostFacts,
+Env2: struct {
+    host: shared5.BatchHostFacts,
     toolchain: String,
     has_toolchain: Bool,
-    toolchain_tree: JetCLIBatchToolchainTree,
+    toolchain_tree: shared5.BatchToolchainTree,
     core_bound: Bool,
     core_bodies_at: Int,
     core_bodies_size: Int,
-    core_bodies_head: SemaCoreBodiesHead?,
+    core_bodies_head: core_bodies.Head?,
     core_bodies_error: String?,
-    runtime_interface_rows: [JetCLIBatchRuntimeSource],
-    toolchain_core_rows: [JetCLIBatchCoreRow],
+    runtime_interface_rows: [RuntimeSource],
+    toolchain_core_rows: [CoreRow],
     toolchain_core_missing_what: String,
     toolchain_core_missing_fix: String,
-    organization_declarations: [PolicyDeclaration],
+    organization_declarations: [foundation.PolicyDeclaration],
     organization_deny: [String],
     organization_source: String,
     organization_error: String?,
 }
 
 // One completed target outcome, placed back at its original input index.
-JetCLIBatchOutcome: struct {
+Outcome: struct {
     index: Int,
-    output: JetDriverVerbOutput,
+    output: verbs.VerbOutput,
 }
 
 // One resolved target inside an `explain effects` entry group.
-JetCLIEffectsBatchItem: struct {
+EffectsBatchItem: struct {
     index: Int,
     site: String,
     line: Int,
@@ -110,20 +96,20 @@ JetCLIEffectsBatchItem: struct {
 }
 
 // All `explain effects` targets that share one compiled entry file.
-JetCLIEffectsBatchGroup: struct {
+EffectsBatchGroup: struct {
     entry_file: String,
-    items: [JetCLIEffectsBatchItem],
+    items: [EffectsBatchItem],
 }
 
 // One resolved file target for a batched `jet check`.
-JetCLICheckBatchItem: struct {
+CheckBatchItem: struct {
     index: Int,
     file: String,
     source: String,
 }
 
 // Shared configuration passed by value into `jet check` batch workers.
-JetCLICheckBatchConfig: struct {
+CheckBatchConfig: struct {
     color: Bool,
     quiet: Bool,
     json: Bool,
@@ -132,12 +118,12 @@ JetCLICheckBatchConfig: struct {
     profile: String,
     target_machine: String,
     severity: String,
-    settings: [BuildSettingOverride],
+    settings: [build_options.BuildSettingOverride],
     inner_threads: Int,
 }
 
 // Shared configuration passed by value into `explain effects` batch workers.
-JetCLIEffectsBatchConfig: struct {
+EffectsBatchConfig: struct {
     color: Bool,
     json: Bool,
     inner_threads: Int,
@@ -149,49 +135,49 @@ JetCLIEffectsBatchConfig: struct {
 // and ELF offset once, pre-builds runtime interface rows once, pre-validates
 // toolchain Core rows once when unbound, and loads organization gate policy
 // once.
-priv jet_cli_batch_env_prepare: fn(anchor: String, color: Bool) -> JetCLIBatchEnv {
-    toolchain_opt: jet_cli_named_toolchain(anchor)
+priv jet_cli_batch_env_prepare: fn(anchor: String, color: Bool) -> Env2 {
+    toolchain_opt: shared5.named_toolchain(anchor)
     has_toolchain: toolchain_opt != None
     toolchain: toolchain_opt ?? ""
     batch_inc_root: if has_toolchain {
         "{toolchain}"
     } else {
-        batch_files.cwd() !! (jet_cli_parent(anchor) ?? ".")
+        batch_files.cwd() !! (shared5.parent2(anchor) ?? ".")
     }
-    host: jet_cli_batch_host_facts_prepare(batch_inc_root, resolve_keep_going: true)
+    host: shared5.batch_host_facts_prepare(batch_inc_root, resolve_keep_going: true)
     toolchain_tree: if has_toolchain {
         if batch_files.realpath(toolchain) == .Ok(real) {
-            JetCLIBatchToolchainTree.Resolved{root: Val(real)}
+            shared5.BatchToolchainTree.Resolved{root: Val(real)}
         } else {
-            JetCLIBatchToolchainTree.Missing
+            shared5.BatchToolchainTree.Missing
         }
     } else {
-        JetCLIBatchToolchainTree.Resolved{root: None}
+        shared5.BatchToolchainTree.Resolved{root: None}
     }
-    core_bound: jet_cli_lsp_core_binding(if has_toolchain { Val("{toolchain}") } else { None })
+    core_bound: shared5.core_binding2(if has_toolchain { Val("{toolchain}") } else { None })
     ^core_bodies_at: -1
     ^core_bodies_size: 0
-    ^core_bodies_head: SemaCoreBodiesHead?{None}
+    ^core_bodies_head: core_bodies.Head?{None}
     ^core_bodies_error: String?{None}
     if core_bound {
-        size: jet_cli_runtime_part_size(JET_CLI_CORE_BODIES_FILE)
+        size: shared5.runtime_part_size(shared5.CORE_BODIES_FILE)
         if size > 0 {
             core_bodies_size = size
-            lent: jet_cli_runtime_part(JET_CLI_CORE_BODIES_FILE)
-            if sema_core_bodies_head(lent) == .Val(head) {
+            lent: shared5.runtime_part(shared5.CORE_BODIES_FILE)
+            if core_bodies.head3(lent) == .Val(head) {
                 core_bodies_head = Val(head)
             } else {
-                core_bodies_error = Val("this jet's Core bodies part `{JET_CLI_CORE_BODIES_FILE}` has no header a compile reads")
+                core_bodies_error = Val("this jet's Core bodies part `{shared5.CORE_BODIES_FILE}` has no header a compile reads")
             }
-            if x64_image_part_file("{JET_CLI_RUNTIME_PART_PREFIX}{JET_CLI_CORE_BODIES_FILE}") == .Val(found) && found.size == size {
+            if loader.x64_image_part_file("{shared5.RUNTIME_PART_PREFIX}{shared5.CORE_BODIES_FILE}") == .Val(found) && found.size == size {
                 core_bodies_at = found.at
             }
         }
     }
-    ^runtime_interface_rows: [JetCLIBatchRuntimeSource]{}
-    loop row in jet_driver_runtime_interface_sources() {
+    ^runtime_interface_rows: [RuntimeSource]{}
+    loop row in runtime_interface.sources2() {
         source_text: if row.text.text == .Val(text) { "{text}" } else { "" }
-        runtime_interface_rows.push(JetCLIBatchRuntimeSource{
+        runtime_interface_rows.push(RuntimeSource{
             module_name: "{row.module_name}",
             alias: "{row.alias}",
             path: "{row.path}",
@@ -199,21 +185,21 @@ priv jet_cli_batch_env_prepare: fn(anchor: String, color: Bool) -> JetCLIBatchEn
             source: source_text,
         })
     }
-    ^toolchain_core_rows: [JetCLIBatchCoreRow]{}
+    ^toolchain_core_rows: [CoreRow]{}
     ^toolchain_core_missing_what: ""
     ^toolchain_core_missing_fix: ""
     if has_toolchain && !core_bound {
-        if jet_cli_toolchain_core_rows(toolchain) == {
+        if shared5.toolchain_core_rows2(toolchain) == {
             .Ok(rows) -> {
                 loop row in rows {
-                    core_path: jet_cli_authority_path(toolchain, row.path)
+                    core_path: shared5.authority_path(toolchain, row.path)
                     if !batch_files.is_file(core_path) {
-                        toolchain_core_rows = [JetCLIBatchCoreRow]{}
+                        toolchain_core_rows = [CoreRow]{}
                         toolchain_core_missing_what = "can't read the Core library source `{core_path}`"
-                        toolchain_core_missing_fix = "set `{JET_CLI_TOOLCHAIN_ROOT_ENV}` to the Jet toolchain source tree, the directory that holds `Core/`"
+                        toolchain_core_missing_fix = "set `{shared5.TOOLCHAIN_ROOT_ENV}` to the Jet toolchain source tree, the directory that holds `Core/`"
                         break
                     }
-                    toolchain_core_rows.push(JetCLIBatchCoreRow{
+                    toolchain_core_rows.push(CoreRow{
                         module_name: "{row.module_name}",
                         alias: "{row.alias}",
                         path: "{row.path}",
@@ -226,25 +212,25 @@ priv jet_cli_batch_env_prepare: fn(anchor: String, color: Bool) -> JetCLIBatchEn
             }
             .Err(error) -> {
                 toolchain_core_missing_what = "{error.message}"
-                toolchain_core_missing_fix = "set `{JET_CLI_TOOLCHAIN_ROOT_ENV}` to the Jet toolchain source tree, and keep its `{CORE_DECLARATIONS_PARTS_PATH}` rows whole"
+                toolchain_core_missing_fix = "set `{shared5.TOOLCHAIN_ROOT_ENV}` to the Jet toolchain source tree, and keep its `{declarations.CORE_DECLARATIONS_PARTS_PATH}` rows whole"
             }
         }
     }
-    ^organization_declarations: [PolicyDeclaration]{}
+    ^organization_declarations: [foundation.PolicyDeclaration]{}
     ^organization_deny: [String]{}
     ^organization_source: ""
     ^organization_error: String?{None}
-    if pkg_load_organization_gate_policy() == {
+    if gate_policy.pkg_load_organization_gate_policy() == {
         .Ok(policy) -> {
             organization_declarations = policy.declarations.move()
             organization_deny = policy.deny.move()
             organization_source = policy.source.move()
         }
         .Err(error) -> {
-            organization_error = Val(jet_driver_report_problems("", "", error.diagnostics, color, true))
+            organization_error = Val(verbs.report_problems("", "", error.diagnostics, color, true))
         }
     }
-    JetCLIBatchEnv{
+    Env2{
         host: host,
         toolchain: toolchain,
         has_toolchain: has_toolchain,
@@ -266,13 +252,13 @@ priv jet_cli_batch_env_prepare: fn(anchor: String, color: Bool) -> JetCLIBatchEn
 }
 
 // Worker count and per-worker thread cap for `job_count` batch jobs.
-priv jet_cli_batch_parallelism: fn(env: JetCLIBatchEnv, threads: Int?, job_count: Int) -> {workers: Int, inner: Int} {
+priv jet_cli_batch_parallelism: fn(env: Env2, threads: Int?, job_count: Int) -> {workers: Int, inner: Int} {
     avail: if env.host.memory_available == .Val(bytes) { Val(bytes) } else { None }
-    mem_width: jet_cli_native_test_width(env.host.host_cores, avail, JET_CLI_BATCH_WORKER_MEMORY)
-    ^budget: if threads == .Val(n) { n } else { jet_cli_build_threads() ?? mem_width }
+    mem_width: shared5.native_test_width(env.host.host_cores, avail, WORKER_MEMORY)
+    ^budget: if threads == .Val(n) { n } else { shared5.build_threads() ?? mem_width }
     if budget < 1 { budget = 1 }
     ^workers: if budget < mem_width { budget } else { mem_width }
-    if workers > JET_CLI_BATCH_MAX_WORKERS { workers = JET_CLI_BATCH_MAX_WORKERS }
+    if workers > MAX_WORKERS { workers = MAX_WORKERS }
     if workers > job_count { workers = job_count }
     if workers < 1 { workers = 1 }
     inner: if budget /% workers > 1 { budget /% workers } else { 1 }
@@ -280,43 +266,43 @@ priv jet_cli_batch_parallelism: fn(env: JetCLIBatchEnv, threads: Int?, job_count
 }
 
 // Whether `entry_path` selects the same toolchain tree that `env` verified.
-priv jet_cli_batch_same_toolchain: fn(env: JetCLIBatchEnv, entry_path: String) -> Bool {
-    if jet_cli_named_toolchain(entry_path) == {
+priv jet_cli_batch_same_toolchain: fn(env: Env2, entry_path: String) -> Bool {
+    if shared5.named_toolchain(entry_path) == {
         .Val(tree) -> env.has_toolchain && tree == env.toolchain
         .None -> !env.has_toolchain
     }
 }
 
 // Appends the batch's pre-built `jet.runtime.<m>` interface rows into `into`.
-priv jet_cli_batch_append_runtime_interface: fn(env: JetCLIBatchEnv, into: ^[JetDriverCoreSource]) {
+priv jet_cli_batch_append_runtime_interface: fn(env: Env2, into: ^[shared4.CoreSource]) {
     loop row in env.runtime_interface_rows {
-        into.push(JetDriverCoreSource{
+        into.push(shared4.CoreSource{
             module_name: "{row.module_name}",
             alias: "{row.alias}",
             path: "{row.path}",
             owner: "",
             owned_members: [loop m in row.owned_members { "{m}" }],
             runtime: false,
-            text: jet_driver_core_text(row.source),
+            text: shared4.core_text(row.source),
         })
     }
 }
 
 // Lends this jet's `core.bodies` part using the header and file offset `env`
 // already parsed once, avoiding per-target header parses and ELF reads.
-priv jet_cli_batch_lend_core_bodies: fn(env: JetCLIBatchEnv, request: ^JetDriverCompileRequest) -> String? {
+priv jet_cli_batch_lend_core_bodies: fn(env: Env2, request: ^shared4.CompileRequest) -> String? {
     if request.deep_checks.all || request.deep_checks.scopes.len() > 0 { return None }
     if env.core_bodies_size <= 0 { return None }
     if env.core_bodies_error == .Val(message) { return Val("{message}") }
     head: if env.core_bodies_head == .Val(h) {
-        SemaCoreBodiesHead{context: "{h.context}", count: h.count, table: h.table}
+        core_bodies.Head{context: "{h.context}", count: h.count, table: h.table}
     } else {
         return None
     }
-    lent: jet_cli_runtime_part(JET_CLI_CORE_BODIES_FILE)
-    request.host_hooks.core_bodies = Val(SemaCoreBodies{bytes: lent, head: head})
+    lent: shared5.runtime_part(shared5.CORE_BODIES_FILE)
+    request.host_hooks.core_bodies = Val(shared3.CoreBodies{bytes: lent, head: head})
     if env.core_bodies_at >= 0 {
-        request.host_hooks.core_bodies_records = Val(JetCLICoreBodiesRecords{at: env.core_bodies_at})
+        request.host_hooks.core_bodies_records = Val(shared5.CoreBodiesRecords{at: env.core_bodies_at})
     }
     None
 }
@@ -325,76 +311,76 @@ priv jet_cli_batch_lend_core_bodies: fn(env: JetCLIBatchEnv, request: ^JetDriver
 // facts, Core binding, runtime interface rows, organization policy, opt-in
 // incremental session, and pre-parsed `core.bodies` header.
 priv jet_cli_batch_compile_entry: fn(
-    env: JetCLIBatchEnv,
+    env: Env2,
     file: String,
     color: Bool,
     inner_threads: Int,
-    mode: JetDriverCompileMode,
-    settings: [BuildSettingOverride],
+    mode: shared4.CompileMode,
+    settings: [build_options.BuildSettingOverride],
     profile: String,
     target_machine: String,
     doc_core_on_demand: Bool{false},
-) -> JetCLICompiled Err! {
-    held: jet_cli_prepare_snapshot(file, file, [JetDriverSourceDocument]{}, color)
+) -> shared5.Compiled Err! {
+    held: shared5.prepare_snapshot(file, file, [source_documents.SourceDocument]{}, color)
     snapshot: if held.move() == {
-        .Refused(output) -> return JetCLICompiled.Refused{output: output}
+        .Refused(output) -> return shared5.Compiled.Refused{output: output}
         .Held(snap) -> snap
     }
     same_tree: jet_cli_batch_same_toolchain(env, snapshot.entry_path)
-    bound: if same_tree { env.core_bound } else { jet_cli_core_binding(snapshot.entry_path, "") }
-    ^core_sources: [JetDriverCoreSource]{}
+    bound: if same_tree { env.core_bound } else { shared5.core_binding(snapshot.entry_path, "") }
+    ^core_sources: [shared4.CoreSource]{}
     if same_tree {
         if env.host.compiler_identity == None {
-            missing: jet_cli_identity_missing()
-            return JetCLICompiled.Refused{output: jet_cli_prepare_refusal(missing.what, missing.fix, color)}
+            missing: shared5.identity_missing()
+            return shared5.Compiled.Refused{output: shared5.prepare_refusal(missing.what, missing.fix, color)}
         }
         if bound || !env.has_toolchain {
-            core_sources = jet_cli_builtin_core_rows()
+            core_sources = shared5.builtin_core_rows()
         } else {
             if env.toolchain_core_missing_what != "" {
-                return JetCLICompiled.Refused{output: jet_cli_prepare_refusal("{env.toolchain_core_missing_what}", "{env.toolchain_core_missing_fix}", color)}
+                return shared5.Compiled.Refused{output: shared5.prepare_refusal("{env.toolchain_core_missing_what}", "{env.toolchain_core_missing_fix}", color)}
             }
             loop row in env.toolchain_core_rows {
-                core_sources.push(JetDriverCoreSource{
+                core_sources.push(shared4.CoreSource{
                     module_name: "{row.module_name}",
                     alias: "{row.alias}",
                     path: "{row.path}",
                     owner: "{row.owner}",
                     owned_members: [loop m in row.owned_members { "{m}" }],
                     runtime: row.runtime,
-                    text: jet_driver_core_text_file(row.file_path, JetCLICoreSourceReader{}),
+                    text: shared4.core_text_file(row.file_path, shared5.CoreSourceReader{}),
                 })
             }
         }
         jet_cli_batch_append_runtime_interface(env, ^core_sources)
     } else {
-        if jet_cli_core_sources(snapshot.entry_path) == {
+        if shared5.core_sources2(snapshot.entry_path) == {
             .Loaded(sources) -> core_sources = sources
-            .Missing(what, fix) -> return JetCLICompiled.Refused{output: jet_cli_prepare_refusal(what, fix, color)}
+            .Missing(what, fix) -> return shared5.Compiled.Refused{output: shared5.prepare_refusal(what, fix, color)}
         }
     }
     if env.organization_error == .Val(stderr_text) {
-        return JetCLICompiled.Refused{output: JetDriverVerbOutput{stdout: "", stderr: "{stderr_text}", exit_code: JET_DRIVER_EXIT_USER_ERROR}}
+        return shared5.Compiled.Refused{output: verbs.VerbOutput{stdout: "", stderr: "{stderr_text}", exit_code: verbs.EXIT_USER_ERROR2}}
     }
-    ^selected: jet_cli_driver_request_with_host(snapshot, ^^core_sources, Val(inner_threads), mode, env.host, env.toolchain_tree, !same_tree)
+    ^selected: shared5.driver_request_with_host(snapshot, ^^core_sources, Val(inner_threads), mode, env.host, env.toolchain_tree, !same_tree)
     if env.organization_declarations.len() > 0 {
         selected.organization_policy = [loop decl in env.organization_declarations {
             val_owned: if decl.value == {
-                .Enabled -> PolicyValue.Enabled
-                .Limit(v) -> PolicyValue.Limit{value: v}
-                .Forbid -> PolicyValue.Forbid
-                .Default -> PolicyValue.Default
-                .GateOnly -> PolicyValue.GateOnly
-                .Allow -> PolicyValue.Allow
-                .NoEager -> PolicyValue.NoEager
-                .Only -> PolicyValue.Only
+                .Enabled -> statements.PolicyValue.Enabled
+                .Limit(v) -> statements.PolicyValue.Limit{value: v}
+                .Forbid -> statements.PolicyValue.Forbid
+                .Default -> statements.PolicyValue.Default
+                .GateOnly -> statements.PolicyValue.GateOnly
+                .Allow -> statements.PolicyValue.Allow
+                .NoEager -> statements.PolicyValue.NoEager
+                .Only -> statements.PolicyValue.Only
             }
-            PolicyDeclaration{
+            foundation.PolicyDeclaration{
                 key: decl.key,
                 value: val_owned,
                 scope: decl.scope,
-                span: Span{start: decl.span.start, end: decl.span.end},
-                target: if decl.target == .Val(s) { Val(Span{start: s.start, end: s.end}) } else { None },
+                span: foundation.Span{start: decl.span.start, end: decl.span.end},
+                target: if decl.target == .Val(s) { Val(foundation.Span{start: s.start, end: s.end}) } else { None },
                 source: "{decl.source}",
             }
         }]
@@ -406,34 +392,34 @@ priv jet_cli_batch_compile_entry: fn(
         selected.organization_source = "{env.organization_source}"
     }
     if settings.len() > 0 {
-        selected.setting_overrides = [loop row in settings { BuildSettingOverride{name: "{row.name}", value: "{row.value}"} }]
+        selected.setting_overrides = [loop row in settings { build_options.BuildSettingOverride{name: "{row.name}", value: "{row.value}"} }]
     }
     if profile != "" { selected.profile = "{profile}" }
     if target_machine != "" { selected.target_machine = "{target_machine}" }
     if doc_core_on_demand { selected.doc_core_on_demand = true }
-    generated: jet_cli_generated_request(^^selected)!
+    generated: shared5.generated_request(^^selected)!
     selected = generated.request.move()
     build_reports: generated.reports.move()
     if bound {
-        stand_ins: selected.profile != "release" && selected.profile != "hardened" && !selected.deep_checks.all && selected.deep_checks.scopes.len() == 0 && selected.target_machine == "" && (selected.mode == JetDriverCompileMode.Check || selected.doc_core_on_demand)
+        stand_ins: selected.profile != "release" && selected.profile != "hardened" && !selected.deep_checks.all && selected.deep_checks.scopes.len() == 0 && selected.target_machine == "" && (selected.mode == shared4.CompileMode.Check || selected.doc_core_on_demand)
         if stand_ins {
-            selected.host_hooks.core_seal = Val(JetCLICoreSealRead{})
+            selected.host_hooks.core_seal = Val(shared5.CoreSealRead{})
         }
-        problem: if same_tree { jet_cli_batch_lend_core_bodies(env, ^selected) } else { jet_cli_core_bodies_lend(^selected) }
+        problem: if same_tree { jet_cli_batch_lend_core_bodies(env, ^selected) } else { shared5.core_bodies_lend(^selected) }
         if problem == .Val(message) {
-            return JetCLICompiled.Refused{output: jet_cli_ice(message)}
+            return shared5.Compiled.Refused{output: shared5.ice2(message)}
         }
     }
-    ^result: jet_cli_compile_request_with_host(^^selected, env.host, None)!
+    ^result: shared5.compile_request_with_host(^^selected, env.host, None)!
     loop report in build_reports.move() { result.diagnostics.push(report) }
-    JetCLICompiled.Compiled{result: result, snapshot: snapshot}
+    shared5.Compiled.Compiled{result: result, snapshot: snapshot}
 }
 
 // Combines per-target outcomes in exact input order; exit code is the highest.
-priv jet_cli_batch_combine_outputs: fn(outputs: ^^[JetDriverVerbOutput?]) -> JetDriverVerbOutput {
+priv jet_cli_batch_combine_outputs: fn(outputs: ^^[verbs.VerbOutput?]) -> verbs.VerbOutput {
     ^stdout: [String]{}
     ^stderr: [String]{}
-    ^exit_code: JET_DRIVER_EXIT_OK
+    ^exit_code: verbs.EXIT_OK2
     loop slot in outputs.move() {
         if slot == .Val(done) {
             d: done
@@ -442,38 +428,187 @@ priv jet_cli_batch_combine_outputs: fn(outputs: ^^[JetDriverVerbOutput?]) -> Jet
             if d.exit_code > exit_code { exit_code = d.exit_code }
         }
     }
-    JetDriverVerbOutput{stdout: stdout.join(""), stderr: stderr.join(""), exit_code: exit_code}
+    verbs.VerbOutput{stdout: stdout.join(""), stderr: stderr.join(""), exit_code: exit_code}
 }
 
 // Formats a spanless CLI error for one batch item: one `cli` JSON line when
 // `json` is true, else the standard human stderr report.
-priv jet_cli_batch_cli_error: fn(notice: String, code: String, what: String, why: String, fix: String, color: Bool, json: Bool, exit_code: Int) -> JetDriverVerbOutput {
+priv jet_cli_batch_cli_error: fn(notice: String, code: String, what: String, why: String, fix: String, color: Bool, json: Bool, exit_code: Int) -> verbs.VerbOutput {
     if json {
-        return JetDriverVerbOutput{stdout: jet_cli_fail_json(code, what, why, fix), stderr: "", exit_code: exit_code}
+        return verbs.VerbOutput{stdout: shared5.fail_json(code, what, why, fix), stderr: "", exit_code: exit_code}
     }
-    jet_cli_report_output(notice, code, what, why, fix, color, exit_code)
+    shared5.report_output(notice, code, what, why, fix, color, exit_code)
 }
 
 // Ensures a failed batch item emits one JSON line under `--json` even when
 // the underlying refusal or ICE only populated `stderr`.
-priv jet_cli_batch_ensure_json_line: fn(output: ^^JetDriverVerbOutput, json: Bool, code: String) -> JetDriverVerbOutput {
+priv jet_cli_batch_ensure_json_line: fn(output: ^^verbs.VerbOutput, json: Bool, code: String) -> verbs.VerbOutput {
     if !json || output.stdout.len() > 0 { return output }
     trimmed: output.stderr.trim()
     what: if trimmed != "" { trimmed } else { "Compilation failed" }
-    JetDriverVerbOutput{
-        stdout: jet_cli_fail_json(code, what, jet_cli_why(code), "Check the named target and try again"),
+    verbs.VerbOutput{
+        stdout: shared5.fail_json(code, what, shared5.why3(code), "Check the named target and try again"),
         stderr: "",
         exit_code: output.exit_code,
     }
 }
 
+priv jet_cli_explain_effects_claimers: fn(
+    claims: Receiver<EffectsBatchGroup>,
+    env: Env2,
+    config: EffectsBatchConfig,
+    from: Int,
+    workers: Int,
+    outputs: ^[verbs.VerbOutput?],
+) Err! {
+    if from >= workers { return }
+    effects_workers: #Task(.Group) {
+        head: #Task jet_cli_explain_effects_worker(claims, env, config)!
+        jet_cli_explain_effects_claimers(claims, env, config, from + 1, workers, ^outputs)!
+        ^claimed: threads_mod.compiler_threads_joined(head)
+        loop claimed.len() > 0 {
+            done: claimed.pop() ?? break
+            index: done.index
+            outputs[index] = Val(done.output.move())
+        }
+    }
+}
+
+priv jet_cli_explain_effects_worker: fn(
+    claims: Receiver<EffectsBatchGroup>,
+    env: Env2,
+    config: EffectsBatchConfig,
+) -> [Outcome] Err! {
+    ^claimed: [Outcome]{}
+    empty_settings: [build_options.BuildSettingOverride]{}
+    loop {
+        group: claims.receive() !! break
+        compiled: jet_cli_batch_compile_entry(env, group.entry_file, config.color, config.inner_threads, shared4.CompileMode.Doc, empty_settings, "", "", doc_core_on_demand: true)!
+        if compiled.move() == {
+            .Refused(refusal) -> {
+                base: jet_cli_batch_ensure_json_line(^^refusal, config.json, "E2105")
+                loop item in group.items {
+                    claimed.push(Outcome{index: item.index, output: verbs.VerbOutput{stdout: "{base.stdout}", stderr: "{base.stderr}", exit_code: base.exit_code}})
+                }
+            }
+            .Compiled(result, snapshot) -> {
+                diagnostics: verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
+                errors: shared5.errors2(diagnostics)
+                if {
+                    errors.len() > 0 -> {
+                        source: batch_files.read(group.entry_file) !! ""
+                        if !config.json && result.doc_modules.len() > 0 {
+                            summaries: build_mod.summaries2(result.doc_modules, result.doc_name_ledger)
+                            witnesses: build_mod.witnesses2(summaries, result.doc_modules, result.doc_name_ledger)
+                            loop item in group.items {
+                                item_job: jet_cli_batch_effects_item_job(group.entry_file, item, config)
+                                failed: shared5.check_failed(item_job, source, errors)
+                                report: shared5.report_with(result, item_job, summaries, witnesses)
+                                claimed.push(Outcome{index: item.index, output: verbs.VerbOutput{stdout: report.stdout.move(), stderr: failed.stderr.move(), exit_code: failed.exit_code}})
+                            }
+                        } else {
+                            base_job: shared5.Job{action: "explain-effects", file: "{group.entry_file}", subject: None, json: config.json, color: config.color, threads: Val(config.inner_threads), notice: "", project: false}
+                            failed: shared5.check_failed(base_job, source, errors)
+                            loop item in group.items {
+                                claimed.push(Outcome{index: item.index, output: verbs.VerbOutput{stdout: "{failed.stdout}", stderr: "{failed.stderr}", exit_code: failed.exit_code}})
+                            }
+                        }
+                    }
+                    result.internal_problem == .Val(problem) -> {
+                        ice: jet_cli_batch_ensure_json_line(shared5.ice2(problem), config.json, "E2104")
+                        loop item in group.items {
+                            claimed.push(Outcome{index: item.index, output: verbs.VerbOutput{stdout: "{ice.stdout}", stderr: "{ice.stderr}", exit_code: ice.exit_code}})
+                        }
+                    }
+                    else -> {
+                        summaries: build_mod.summaries2(result.doc_modules, result.doc_name_ledger)
+                        witnesses: build_mod.witnesses2(summaries, result.doc_modules, result.doc_name_ledger)
+                        loop item in group.items {
+                            item_job: jet_cli_batch_effects_item_job(group.entry_file, item, config)
+                            report: shared5.report_with(result, item_job, summaries, witnesses)
+                            claimed.push(Outcome{index: item.index, output: report})
+                        }
+                    }
+                }
+            }
+        }
+    }
+    claimed
+}
+
+priv jet_cli_batch_effects_item_job: fn(entry_file: String, item: EffectsBatchItem, config: EffectsBatchConfig) -> shared5.Job {
+    shared5.Job{
+        action: "explain-effects",
+        file: "{entry_file}",
+        subject: None,
+        json: config.json,
+        color: config.color,
+        threads: Val(config.inner_threads),
+        notice: "{item.notice}",
+        project: false,
+        site: "{item.site}",
+        line: item.line,
+    }
+}
+
+priv jet_cli_check_batch_claimers: fn(
+    claims: Receiver<CheckBatchItem>,
+    env: Env2,
+    config: CheckBatchConfig,
+    from: Int,
+    workers: Int,
+    outputs: ^[verbs.VerbOutput?],
+) Err! {
+    if from >= workers { return }
+    check_workers: #Task(.Group) {
+        head: #Task jet_cli_check_batch_worker(claims, env, config)!
+        jet_cli_check_batch_claimers(claims, env, config, from + 1, workers, ^outputs)!
+        ^claimed: threads_mod.compiler_threads_joined(head)
+        loop claimed.len() > 0 {
+            done: claimed.pop() ?? break
+            index: done.index
+            outputs[index] = Val(done.output.move())
+        }
+    }
+}
+
+priv jet_cli_check_batch_worker: fn(
+    claims: Receiver<CheckBatchItem>,
+    env: Env2,
+    config: CheckBatchConfig,
+) -> [Outcome] Err! {
+    ^claimed: [Outcome]{}
+    selected: if config.profile == "" { build_options.JET_BUILD_DEFAULT_PROFILE } else { "{config.profile}" }
+    loop {
+        item: claims.receive() !! break
+        watch: batch_time.start()
+        if shared5.core_test_path(item.file) == .Val(path) {
+            checked: shared5.compile_core_file_check(item.file, item.source, path, config.color, config.quiet, Val(config.inner_threads), config.json, None)!
+            claimed.push(Outcome{index: item.index, output: jet_cli_batch_ensure_json_line(^^checked, config.json, "E2105")})
+            skip
+        }
+        compiled: jet_cli_batch_compile_entry(env, item.file, config.color, config.inner_threads, shared4.CompileMode.Check, config.settings, config.profile, config.target_machine)!
+        if compiled.move() == {
+            .Refused(refusal) -> {
+                claimed.push(Outcome{index: item.index, output: jet_cli_batch_ensure_json_line(^^refusal, config.json, "E2105")})
+            }
+            .Compiled(result, snapshot) -> {
+                out: shared5.check_root_outcome(item.file, item.source, result.diagnostics, result, snapshot, result.run_member_paths, true, config.color, config.quiet, false, config.json, config.verbose, config.style, watch.elapsed_millis(), selected, config.severity)
+                claimed.push(Outcome{index: item.index, output: jet_cli_batch_ensure_json_line(^^out, config.json, "E2104")})
+            }
+        }
+    }
+    claimed
+}
+
+shared5: module {
 // Plans a multi-target `jet explain effects <t1> <t2> ...` batch.
-jet_cli_explain_effects_batch_plan: fn(args: [String], color: Bool, json: Bool, threads: Int?) -> JetCLIPlan {
+explain_effects_batch_plan: fn(args: [String], color: Bool, json: Bool, threads: Int?) -> Plan4 {
     ^targets: [String]{}
     loop i in 2..<args.len() { targets.push("{args[i]}") }
     cap: if threads == .Val(n) { Val(n) } else { None }
-    JetCLIPlan.Inspect{
-        job: JetCLIInspectJob{
+    Plan4.Inspect{
+        job: Job{
             action: "explain-effects-batch",
             file: "",
             subject: None,
@@ -488,25 +623,25 @@ jet_cli_explain_effects_batch_plan: fn(args: [String], color: Bool, json: Bool, 
 }
 
 // Executes a multi-target `jet explain effects <t1> <t2> ...` batch.
-jet_cli_explain_effects_batch: fn(job: JetCLIInspectJob, finish: Bool{true}) -> JetDriverVerbOutput Err! {
+explain_effects_batch: fn(job: Job, finish: Bool{true}) -> verbs.VerbOutput Err! {
     total: job.batch_targets.len()
-    ^outputs: [JetDriverVerbOutput?]{}
+    ^outputs: [verbs.VerbOutput?]{}
     loop _ in 0..<total { outputs.push(None) }
-    ^groups: [JetCLIEffectsBatchGroup]{}
+    ^groups: [EffectsBatchGroup]{}
     ^group_by_entry: [String:Int]{}
     loop i in 0..<total {
         raw_target: job.batch_targets[i]
         ^target: "{raw_target}"
         ^line: 0
-        colon: jet_cli_effects_line_colon(target)
+        colon: effects_line_colon(target)
         if colon >= 0 {
             written_line: target.slice((colon + 1)..<target.len())
-            site_res: jet_cli_explain_marker_site(target) !! {
-                outputs[i] = Val(jet_cli_batch_cli_error("", "E2104", err.message, jet_cli_why("E2104"), "correct the named argument or input, then run the command again", job.color, job.json, JET_DRIVER_EXIT_USAGE))
+            site_res: explain_marker_site(target) !! {
+                outputs[i] = Val(jet_cli_batch_cli_error("", "E2104", err.message, why3("E2104"), "correct the named argument or input, then run the command again", job.color, job.json, verbs.EXIT_USAGE2))
                 skip
             }
             parsed_line: Int.parse(written_line) !! {
-                outputs[i] = Val(jet_cli_batch_cli_error("", "E2104", "`:{written_line}` is not a line number", jet_cli_why("E2104"), "write the line as a whole number", job.color, job.json, JET_DRIVER_EXIT_USAGE))
+                outputs[i] = Val(jet_cli_batch_cli_error("", "E2104", "`:{written_line}` is not a line number", why3("E2104"), "write the line as a whole number", job.color, job.json, verbs.EXIT_USAGE2))
                 skip
             }
             line = parsed_line
@@ -516,13 +651,13 @@ jet_cli_explain_effects_batch: fn(job: JetCLIInspectJob, finish: Bool{true}) -> 
         ^notice: ""
         is_dir: batch_files.is_dir(target)
         if is_dir {
-            if jet_cli_resolve_directory_target("run", target, None, false, job.color) == {
+            if resolve_directory_target("run", target, None, false, job.color) == {
                 .File(path, _, written) -> {
                     file = path
                     notice = written
                 }
                 .Refused(plan) -> {
-                    refused: jet_cli_execute(plan, finish: false)!
+                    refused: execute(plan, finish: false)!
                     outputs[i] = Val(jet_cli_batch_ensure_json_line(^^refused, job.json, "E2104"))
                     skip
                 }
@@ -534,171 +669,73 @@ jet_cli_explain_effects_batch: fn(job: JetCLIInspectJob, finish: Bool{true}) -> 
             }
         }
         source: batch_files.read(file) !! {
-            outputs[i] = Val(jet_cli_batch_cli_error(notice, "E2105", "can't find the file `{file}`", jet_cli_why("E2105"), "check the spelling, or run jet from the folder that contains it", job.color, job.json, JET_DRIVER_EXIT_USER_ERROR))
+            outputs[i] = Val(jet_cli_batch_cli_error(notice, "E2105", "can't find the file `{file}`", why3("E2105"), "check the spelling, or run jet from the folder that contains it", job.color, job.json, verbs.EXIT_USER_ERROR2))
             skip
         }
         if line > 0 {
-            lines: jet_cli_effects_line_count(source)
+            lines: effects_line_count(source)
             if line > lines {
-                outputs[i] = Val(jet_cli_batch_cli_error("", "E2104", "line {line} is past the end of `{file}`, which has {lines} lines", jet_cli_why("E2104"), "name a line from 1 to {lines}", job.color, job.json, JET_DRIVER_EXIT_USAGE))
+                outputs[i] = Val(jet_cli_batch_cli_error("", "E2104", "line {line} is past the end of `{file}`, which has {lines} lines", why3("E2104"), "name a line from 1 to {lines}", job.color, job.json, verbs.EXIT_USAGE2))
                 skip
             }
         }
-        abs_file: jet_cli_inspect_absolute(file)
+        abs_file: absolute2(file)
         ^site: ""
         ^entry_file: "{abs_file}"
         if target != "" && !is_dir && !source.starts_with("#!") {
-            if jet_cli_manifest_root(jet_cli_parent(abs_file) ?? ".") == .Val(root) {
+            if manifest_root(parent2(abs_file) ?? ".") == .Val(root) {
                 ^notices: [String]{}
-                if jet_cli_resolve_bare_entry("run", root, None, false, job.color, ^notices) == .Entry(entry) {
+                if resolve_bare_entry("run", root, None, false, job.color, ^notices) == .Entry(entry) {
                     site = "{abs_file}"
-                    entry_file = jet_cli_inspect_absolute(entry.path)
+                    entry_file = absolute2(entry.path)
                     notice = notices.join("")
                 }
             }
         }
-        item: JetCLIEffectsBatchItem{index: i, site: site, line: line, notice: notice}
+        item: EffectsBatchItem{index: i, site: site, line: line, notice: notice}
         if group_by_entry.get(entry_file) == .Val(gi) {
             groups[gi].items.push(item)
         } else {
             gi: groups.len()
             group_by_entry["{entry_file}"] = gi
-            groups.push(JetCLIEffectsBatchGroup{entry_file: entry_file, items: [JetCLIEffectsBatchItem]{item}})
+            groups.push(EffectsBatchGroup{entry_file: entry_file, items: [EffectsBatchItem]{item}})
         }
     }
     if groups.len() > 0 {
         env: jet_cli_batch_env_prepare(groups[0].entry_file, job.color)
         par: jet_cli_batch_parallelism(env, job.threads, groups.len())
-        config: JetCLIEffectsBatchConfig{color: job.color, json: job.json, inner_threads: par.inner}
-        { sender: tx, receiver: rx }: channel<JetCLIEffectsBatchGroup>()
+        config: EffectsBatchConfig{color: job.color, json: job.json, inner_threads: par.inner}
+        { sender: tx, receiver: rx }: channel<EffectsBatchGroup>()
         loop group in groups.move() {
-            tx.send(group) !! compiler_threads_failed(TaskFailure.Canceled)
+            tx.send(group) !! threads_mod.compiler_threads_failed(TaskFailure.Canceled)
         }
         tx.close()
-        batch_stack: #Task(.Group, stack: JET_CLI_COMPILE_STACK_BYTES) {
+        batch_stack: #Task(.Group, stack: COMPILE_STACK_BYTES) {
             jet_cli_explain_effects_claimers(rx, env, config, 0, par.workers, ^outputs)!
         }
     }
     outcome: jet_cli_batch_combine_outputs(^^outputs)
-    if finish { jet_cli_finish(outcome) }
+    if finish { finish3(outcome) }
     outcome
 }
 
-priv jet_cli_explain_effects_claimers: fn(
-    claims: Receiver<JetCLIEffectsBatchGroup>,
-    env: JetCLIBatchEnv,
-    config: JetCLIEffectsBatchConfig,
-    from: Int,
-    workers: Int,
-    outputs: ^[JetDriverVerbOutput?],
-) Err! {
-    if from >= workers { return }
-    effects_workers: #Task(.Group) {
-        head: #Task jet_cli_explain_effects_worker(claims, env, config)!
-        jet_cli_explain_effects_claimers(claims, env, config, from + 1, workers, ^outputs)!
-        ^claimed: compiler_threads_joined(head)
-        loop claimed.len() > 0 {
-            done: claimed.pop() ?? break
-            index: done.index
-            outputs[index] = Val(done.output.move())
-        }
-    }
-}
-
-priv jet_cli_explain_effects_worker: fn(
-    claims: Receiver<JetCLIEffectsBatchGroup>,
-    env: JetCLIBatchEnv,
-    config: JetCLIEffectsBatchConfig,
-) -> [JetCLIBatchOutcome] Err! {
-    ^claimed: [JetCLIBatchOutcome]{}
-    empty_settings: [BuildSettingOverride]{}
-    loop {
-        group: claims.receive() !! break
-        compiled: jet_cli_batch_compile_entry(env, group.entry_file, config.color, config.inner_threads, JetDriverCompileMode.Doc, empty_settings, "", "", doc_core_on_demand: true)!
-        if compiled.move() == {
-            .Refused(refusal) -> {
-                base: jet_cli_batch_ensure_json_line(^^refusal, config.json, "E2105")
-                loop item in group.items {
-                    claimed.push(JetCLIBatchOutcome{index: item.index, output: JetDriverVerbOutput{stdout: "{base.stdout}", stderr: "{base.stderr}", exit_code: base.exit_code}})
-                }
-            }
-            .Compiled(result, snapshot) -> {
-                diagnostics: jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
-                errors: jet_cli_errors(diagnostics)
-                if {
-                    errors.len() > 0 -> {
-                        source: batch_files.read(group.entry_file) !! ""
-                        if !config.json && result.doc_modules.len() > 0 {
-                            summaries: semindex_summaries(result.doc_modules, result.doc_name_ledger)
-                            witnesses: semindex_witnesses(summaries, result.doc_modules, result.doc_name_ledger)
-                            loop item in group.items {
-                                item_job: jet_cli_batch_effects_item_job(group.entry_file, item, config)
-                                failed: jet_cli_inspect_check_failed(item_job, source, errors)
-                                report: jet_cli_explain_effects_report_with(result, item_job, summaries, witnesses)
-                                claimed.push(JetCLIBatchOutcome{index: item.index, output: JetDriverVerbOutput{stdout: report.stdout.move(), stderr: failed.stderr.move(), exit_code: failed.exit_code}})
-                            }
-                        } else {
-                            base_job: JetCLIInspectJob{action: "explain-effects", file: "{group.entry_file}", subject: None, json: config.json, color: config.color, threads: Val(config.inner_threads), notice: "", project: false}
-                            failed: jet_cli_inspect_check_failed(base_job, source, errors)
-                            loop item in group.items {
-                                claimed.push(JetCLIBatchOutcome{index: item.index, output: JetDriverVerbOutput{stdout: "{failed.stdout}", stderr: "{failed.stderr}", exit_code: failed.exit_code}})
-                            }
-                        }
-                    }
-                    result.internal_problem == .Val(problem) -> {
-                        ice: jet_cli_batch_ensure_json_line(jet_cli_ice(problem), config.json, "E2104")
-                        loop item in group.items {
-                            claimed.push(JetCLIBatchOutcome{index: item.index, output: JetDriverVerbOutput{stdout: "{ice.stdout}", stderr: "{ice.stderr}", exit_code: ice.exit_code}})
-                        }
-                    }
-                    else -> {
-                        summaries: semindex_summaries(result.doc_modules, result.doc_name_ledger)
-                        witnesses: semindex_witnesses(summaries, result.doc_modules, result.doc_name_ledger)
-                        loop item in group.items {
-                            item_job: jet_cli_batch_effects_item_job(group.entry_file, item, config)
-                            report: jet_cli_explain_effects_report_with(result, item_job, summaries, witnesses)
-                            claimed.push(JetCLIBatchOutcome{index: item.index, output: report})
-                        }
-                    }
-                }
-            }
-        }
-    }
-    claimed
-}
-
-priv jet_cli_batch_effects_item_job: fn(entry_file: String, item: JetCLIEffectsBatchItem, config: JetCLIEffectsBatchConfig) -> JetCLIInspectJob {
-    JetCLIInspectJob{
-        action: "explain-effects",
-        file: "{entry_file}",
-        subject: None,
-        json: config.json,
-        color: config.color,
-        threads: Val(config.inner_threads),
-        notice: "{item.notice}",
-        project: false,
-        site: "{item.site}",
-        line: item.line,
-    }
-}
-
 // Plans a multi-file `jet check <f1> <f2> ...` batch.
-jet_cli_check_batch_plan: fn(
+check_batch_plan: fn(
     jet_argv: [String],
     targets: [String],
     color: Bool,
     quiet: Bool,
     threads: Int?,
     json: Bool,
-    settings: ^^[BuildSettingOverride],
+    settings: ^^[build_options.BuildSettingOverride],
     style: Bool,
     machine: String,
     severity: String,
-) -[FS, Env]> JetCLIPlan {
+) -[FS, Env]> Plan4 {
     ^files: [String]{}
     loop i in 1..<targets.len() { files.push("{targets[i]}") }
     ^profile: ""
-    if jet_cli_profile_name(jet_argv) != "" {
+    if profile_name(jet_argv) != "" {
         ^profile_files: [String]{}
         ^profile_sources: [String]{}
         loop raw in files {
@@ -709,15 +746,15 @@ jet_cli_check_batch_plan: fn(
                 profile_sources.push(src)
             }
         }
-        if jet_cli_check_profile(jet_argv, profile_files, profile_sources, color) == {
+        if check_profile(jet_argv, profile_files, profile_sources, color) == {
             .Refused(refusal) -> return refusal.move()
             .Given(selected_profile) -> profile = selected_profile
         }
     }
     verbose: jet_argv.contains("--verbose") || jet_argv.contains("-v")
     cap: if threads == .Val(n) { Val(n) } else { None }
-    JetCLIPlan.Inspect{
-        job: JetCLIInspectJob{
+    Plan4.Inspect{
+        job: Job{
             action: "check-batch",
             file: "",
             subject: None,
@@ -739,43 +776,43 @@ jet_cli_check_batch_plan: fn(
 }
 
 // Executes a multi-file `jet check <f1> <f2> ...` batch.
-jet_cli_check_batch: fn(job: JetCLIInspectJob, finish: Bool{true}) -> JetDriverVerbOutput Err! {
+check_batch: fn(job: Job, finish: Bool{true}) -> verbs.VerbOutput Err! {
     total: job.batch_targets.len()
-    ^outputs: [JetDriverVerbOutput?]{}
+    ^outputs: [verbs.VerbOutput?]{}
     loop _ in 0..<total { outputs.push(None) }
-    ^items: [JetCLICheckBatchItem]{}
-    selected_profile: if job.profile == "" { JET_BUILD_DEFAULT_PROFILE } else { "{job.profile}" }
+    ^items: [CheckBatchItem]{}
+    selected_profile: if job.profile == "" { build_options.JET_BUILD_DEFAULT_PROFILE } else { "{job.profile}" }
     loop i in 0..<total {
         target: job.batch_targets[i]
         ^file: "{target}"
         if !batch_files.is_file(target) && batch_files.is_file("{target}.jet") {
             file = "{target}.jet"
         }
-        extension: jet_cli_source_extension(file)
-        if extension != "" && extension != "jet" && batch_files.is_file(file) && !jet_cli_jet_script(file) {
-            refused: jet_cli_execute(jet_cli_unhandled_extension(file, extension, "check", job.color), finish: false)!
+        extension: source_extension(file)
+        if extension != "" && extension != "jet" && batch_files.is_file(file) && !jet_script(file) {
+            refused: execute(unhandled_extension(file, extension, "check", job.color), finish: false)!
             outputs[i] = Val(jet_cli_batch_ensure_json_line(^^refused, job.json, "E2116"))
             skip
         }
         source: batch_files.read(file) !! {
-            outputs[i] = Val(jet_cli_batch_cli_error("", "E2105", jet_cli_unread_file_what(file), jet_cli_why("E2105"), "check the spelling, or run jet from the folder that contains it", job.color, job.json, JET_DRIVER_EXIT_USER_ERROR))
+            outputs[i] = Val(jet_cli_batch_cli_error("", "E2105", unread_file_what(file), why3("E2105"), "check the spelling, or run jet from the folder that contains it", job.color, job.json, verbs.EXIT_USER_ERROR2))
             skip
         }
-        if jet_cli_missing_project_context(file, source) == .Val(missing) {
-            diags: [Diagnostic]{missing}
+        if missing_project_context(file, source) == .Val(missing) {
+            diags: [foundation.Diagnostic]{missing}
             outputs[i] = Val(if job.json {
-                jet_cli_check_json_outcome(file, source, diags, 0, selected_profile)
+                check_json_outcome(file, source, diags, 0, selected_profile)
             } else {
-                JetDriverVerbOutput{stdout: "", stderr: jet_driver_report_problems(file, source, diags, job.color, true), exit_code: JET_DRIVER_EXIT_USER_ERROR}
+                verbs.VerbOutput{stdout: "", stderr: verbs.report_problems(file, source, diags, job.color, true), exit_code: verbs.EXIT_USER_ERROR2}
             })
             skip
         }
-        items.push(JetCLICheckBatchItem{index: i, file: file, source: source})
+        items.push(CheckBatchItem{index: i, file: file, source: source})
     }
     if items.len() > 0 {
         env: jet_cli_batch_env_prepare(items[0].file, job.color)
         par: jet_cli_batch_parallelism(env, job.threads, items.len())
-        config: JetCLICheckBatchConfig{
+        config: CheckBatchConfig{
             color: job.color,
             quiet: job.quiet,
             json: job.json,
@@ -784,69 +821,20 @@ jet_cli_check_batch: fn(job: JetCLIInspectJob, finish: Bool{true}) -> JetDriverV
             profile: "{job.profile}",
             target_machine: "{job.target_machine}",
             severity: "{job.severity}",
-            settings: [loop row in job.settings { BuildSettingOverride{name: "{row.name}", value: "{row.value}"} }],
+            settings: [loop row in job.settings { build_options.BuildSettingOverride{name: "{row.name}", value: "{row.value}"} }],
             inner_threads: par.inner,
         }
-        { sender: tx, receiver: rx }: channel<JetCLICheckBatchItem>()
+        { sender: tx, receiver: rx }: channel<CheckBatchItem>()
         loop item in items.move() {
-            tx.send(item) !! compiler_threads_failed(TaskFailure.Canceled)
+            tx.send(item) !! threads_mod.compiler_threads_failed(TaskFailure.Canceled)
         }
         tx.close()
-        batch_stack: #Task(.Group, stack: JET_CLI_COMPILE_STACK_BYTES) {
+        batch_stack: #Task(.Group, stack: COMPILE_STACK_BYTES) {
             jet_cli_check_batch_claimers(rx, env, config, 0, par.workers, ^outputs)!
         }
     }
     outcome: jet_cli_batch_combine_outputs(^^outputs)
-    if finish { jet_cli_finish(outcome) }
+    if finish { finish3(outcome) }
     outcome
 }
-
-priv jet_cli_check_batch_claimers: fn(
-    claims: Receiver<JetCLICheckBatchItem>,
-    env: JetCLIBatchEnv,
-    config: JetCLICheckBatchConfig,
-    from: Int,
-    workers: Int,
-    outputs: ^[JetDriverVerbOutput?],
-) Err! {
-    if from >= workers { return }
-    check_workers: #Task(.Group) {
-        head: #Task jet_cli_check_batch_worker(claims, env, config)!
-        jet_cli_check_batch_claimers(claims, env, config, from + 1, workers, ^outputs)!
-        ^claimed: compiler_threads_joined(head)
-        loop claimed.len() > 0 {
-            done: claimed.pop() ?? break
-            index: done.index
-            outputs[index] = Val(done.output.move())
-        }
-    }
-}
-
-priv jet_cli_check_batch_worker: fn(
-    claims: Receiver<JetCLICheckBatchItem>,
-    env: JetCLIBatchEnv,
-    config: JetCLICheckBatchConfig,
-) -> [JetCLIBatchOutcome] Err! {
-    ^claimed: [JetCLIBatchOutcome]{}
-    selected: if config.profile == "" { JET_BUILD_DEFAULT_PROFILE } else { "{config.profile}" }
-    loop {
-        item: claims.receive() !! break
-        watch: batch_time.start()
-        if jet_cli_core_test_path(item.file) == .Val(path) {
-            checked: jet_cli_compile_core_file_check(item.file, item.source, path, config.color, config.quiet, Val(config.inner_threads), config.json, None)!
-            claimed.push(JetCLIBatchOutcome{index: item.index, output: jet_cli_batch_ensure_json_line(^^checked, config.json, "E2105")})
-            skip
-        }
-        compiled: jet_cli_batch_compile_entry(env, item.file, config.color, config.inner_threads, JetDriverCompileMode.Check, config.settings, config.profile, config.target_machine)!
-        if compiled.move() == {
-            .Refused(refusal) -> {
-                claimed.push(JetCLIBatchOutcome{index: item.index, output: jet_cli_batch_ensure_json_line(^^refusal, config.json, "E2105")})
-            }
-            .Compiled(result, snapshot) -> {
-                out: jet_cli_check_root_outcome(item.file, item.source, result.diagnostics, result, snapshot, result.run_member_paths, true, config.color, config.quiet, false, config.json, config.verbose, config.style, watch.elapsed_millis(), selected, config.severity)
-                claimed.push(JetCLIBatchOutcome{index: item.index, output: jet_cli_batch_ensure_json_line(^^out, config.json, "E2104")})
-            }
-        }
-    }
-    claimed
 }

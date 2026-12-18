@@ -1,19 +1,13 @@
 // Comment-preserving authority holds and the hostile-nesting block boundary.
-use jet_pkg_model.[
-    DepSpec,
-    PackageFacts,
-    PackageParseError,
-    pkg_add_authority_hold,
-    pkg_add_dep,
-    pkg_edit_block_line_range,
-]
+use shared4: jet_pkg_model.shared4
+use edit: jet_pkg_model.edit
 
 #Test("authority hold edit preserves comments and reparses") {
     raw: "name: \"app\"\nversion: \"0.1.0\"\n\n// keep this review note\nauthority: {{\n    allow: [FS],\n}}\n"
-    updated: pkg_add_authority_hold(raw, "Net")
+    updated: edit.pkg_add_authority_hold(raw, "Net")
     assert(updated.contains("// keep this review note"))
     assert(updated.contains("allow: [FS, Net]"))
-    facts: PackageFacts.parse(updated, "package.jet") !! panic("the comment-preserving authority edit must remain valid")
+    facts: shared4.PackageFacts.parse(updated, "package.jet") !! panic("the comment-preserving authority edit must remain valid")
     assert_eq(facts.authority.allow, Val([String]{"FS", "Net"}))
 }
 
@@ -29,7 +23,7 @@ use jet_pkg_model.[
         "}}",
         "outputs: {{ x: .Library{{}} }}",
     }
-    range: pkg_edit_block_line_range(nested, "deps") ?? panic("deps block")
+    range: edit.pkg_edit_block_line_range(nested, "deps") ?? panic("deps block")
     assert_eq(range.start, 3)
     assert_eq(range.end, 7)
     truncated: [String]{
@@ -38,31 +32,31 @@ use jet_pkg_model.[
         "    nested: {{",
         "        inner: {{ value: \"unterminated\" }},",
     }
-    assert(pkg_edit_block_line_range(truncated, "deps") == None)
+    assert(edit.pkg_edit_block_line_range(truncated, "deps") == None)
 }
 
 // The edited carrier must be canonical and parseable, not merely contain the
 // dependency name.
 #Test("add path dependency expands an empty canonical deps record") {
     raw: "name: \"app\"\nversion: \"0.1.0\"\n// keep this review note\ndeps: {{}}\n"
-    updated: pkg_add_dep(raw, "mylib", DepSpec.Path{path: "./mylib"})
+    updated: shared4.pkg_add_dep(raw, "mylib", shared4.DepSpec.Path{path: "./mylib"})
     assert_eq(updated, "name: \"app\"\nversion: \"0.1.0\"\n// keep this review note\ndeps: {{\n    mylib: ./mylib,\n}}\n")
-    facts: PackageFacts.parse(updated, "package.jet") !! panic("the dependency edit must leave a parseable manifest")
+    facts: shared4.PackageFacts.parse(updated, "package.jet") !! panic("the dependency edit must leave a parseable manifest")
     assert(facts.deps.keys().to_list().contains("mylib"))
 }
 
 #Test("add path dependency creates a canonical missing deps record") {
     raw: "name: \"app\"\nversion: \"0.1.0\"\n"
-    updated: pkg_add_dep(raw, "mylib", DepSpec.Path{path: "./mylib"})
+    updated: shared4.pkg_add_dep(raw, "mylib", shared4.DepSpec.Path{path: "./mylib"})
     assert_eq(updated, "name: \"app\"\nversion: \"0.1.0\"\n\ndeps: {{\n    mylib: ./mylib,\n}}\n")
-    facts: PackageFacts.parse(updated, "package.jet") !! panic("the appended dependency record must be parseable")
+    facts: shared4.PackageFacts.parse(updated, "package.jet") !! panic("the appended dependency record must be parseable")
     assert(facts.deps.keys().to_list().contains("mylib"))
 }
 
 #Test("manifest parser still rejects a retired deps record head") {
     raw: "name: \"app\"\nversion: \"0.1.0\"\ndeps: .{{ mylib: ./mylib }}\n"
-    if PackageFacts.parse(raw, "package.jet") == {
-        .Err(error) -> { assert(error == PackageParseError.RetiredRecordHead) }
+    if shared4.PackageFacts.parse(raw, "package.jet") == {
+        .Err(error) -> { assert(error == shared4.PackageParseError.RetiredRecordHead) }
         .Ok(_) -> panic("retired record heads must not be accepted")
     }
 }

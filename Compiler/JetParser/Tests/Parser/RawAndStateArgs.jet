@@ -3,27 +3,32 @@
 // parses with no reason (sema answers the missing reason as a lint), the
 // bootstrap `Raw` marker spelling reads as `#Raw`, and `State.Read(g)`
 // names its module variable in a `fn` row and in a function type alike.
-use jet_foundation.[MARKER_UNSAFE, ParseResult, StmtNode, StructDef, ast_name_text, ast_stmt_authority_scope, ast_stmt_kind, ast_stmt_marked, name_empty]
+use marker_names: jet_foundation.marker_names
+use {
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+    support
+}
 
 // The written effect names of the function `w` in `source`.
 raw_state_names: fn(source: String) -> [String] {
-    function: parser_test_function(parser_test_parsed(source), "w")
+    function: support.parser_test_function(support.parser_test_parsed(source), "w")
     entries: function.declared_effects ?? panic("expected an effect row")
     [loop entry in entries { "{entry.name}" }]
 }
 
-raw_state_struct: fn(parsed: ParseResult, name: String) -> StructDef {
+raw_state_struct: fn(parsed: foundation.ParseResult, name: String) -> foundation.StructDef {
     loop item in parsed.program.items {
-        if item == .Struct(value) && ast_name_text(parsed.names, value.name) == name { return value.copy() }
+        if item == .Struct(value) && names_mod.ast_name_text(parsed.names, value.name) == name { return value.copy() }
     }
     panic("expected struct {name}")
 }
 
 // The one marked statement the function `run` in `parsed` holds.
-raw_marked_statement: fn(parsed: ParseResult) -> StmtNode {
-    function: parser_test_function(parsed, "run")
+raw_marked_statement: fn(parsed: foundation.ParseResult) -> foundation.StmtNode {
+    function: support.parser_test_function(parsed, "run")
     assert_eq(function.body.len(), 1)
-    assert(ast_stmt_kind(parsed.program.tables, function.body[0]) == .Marked, "expected a marked block")
+    assert(foundation.ast_stmt_kind(parsed.program.tables, function.body[0]) == .Marked, "expected a marked block")
     function.body[0]
 }
 
@@ -32,7 +37,7 @@ raw_marked_statement: fn(parsed: ParseResult) -> StmtNode {
 }
 
 #Test("a State.Read entry names its module variable in a struct field's fn type") {
-    parsed: parser_test_parsed("Holder: struct {{\n    step: fn() -[State.Read(score)]> Int,\n}}\n")
+    parsed: support.parser_test_parsed("Holder: struct {{\n    step: fn() -[State.Read(score)]> Int,\n}}\n")
     holder: raw_state_struct(parsed, "Holder")
     ^names: [String]{}
     if holder.fields[0].ty == .Fn(_, _, .Val(row), _, _, _) {
@@ -44,45 +49,45 @@ raw_marked_statement: fn(parsed: ParseResult) -> StmtNode {
 // An `#FX` cap reads a State entry as a row spells it; sema, not the parser,
 // decides whether a cap may name module state.
 #Test("an #FX cap keeps the State entry spelling for sema to judge") {
-    parsed: parser_test_parsed("w: fn() {{\n    #FX(State(score)) {{\n        score += 1\n    }}\n}}\n")
-    function: parser_test_function(parsed, "w")
+    parsed: support.parser_test_parsed("w: fn() {{\n    #FX(State(score)) {{\n        score += 1\n    }}\n}}\n")
+    function: support.parser_test_function(parsed, "w")
     ^names: [String]{}
     loop statement in function.body {
-        if ast_stmt_kind(parsed.program.tables, statement) == .AuthorityScope {
-            view: ast_stmt_authority_scope(parsed.program.tables, statement)
-            loop cap in view.caps { names.push(ast_name_text(parsed.names, cap.name)) }
+        if foundation.ast_stmt_kind(parsed.program.tables, statement) == .AuthorityScope {
+            view: foundation.ast_stmt_authority_scope(parsed.program.tables, statement)
+            loop cap in view.caps { names.push(names_mod.ast_name_text(parsed.names, cap.name)) }
         }
     }
     assert_eq(names, [String]{"State(score)"})
 }
 
 #Test("a bare #Raw block parses with no reason") {
-    parsed: parser_test_parsed("run: fn() {{\n    #Raw {{\n        touch()\n    }}\n}}\n")
-    view: ast_stmt_marked(parsed.program.tables, raw_marked_statement(parsed))
-    assert(if view.kind == .Unsafe(audit, audit_expr) { audit == name_empty() && audit_expr == None } else { false }, "a bare scrub carries no reason")
+    parsed: support.parser_test_parsed("run: fn() {{\n    #Raw {{\n        touch()\n    }}\n}}\n")
+    view: foundation.ast_stmt_marked(parsed.program.tables, raw_marked_statement(parsed))
+    assert(if view.kind == .Unsafe(audit, audit_expr) { audit == names_mod.name_empty() && audit_expr == None } else { false }, "a bare scrub carries no reason")
 }
 
 #Test("a #Raw block keeps its written reason") {
-    parsed: parser_test_parsed("run: fn() {{\n    #Raw(\"the index is checked above\") {{\n        touch()\n    }}\n}}\n")
-    view: ast_stmt_marked(parsed.program.tables, raw_marked_statement(parsed))
-    assert(if view.kind == .Unsafe(audit, audit_expr) { ast_name_text(parsed.names, audit) == "the index is checked above" && audit_expr != None } else { false }, "the scrub keeps its reason")
+    parsed: support.parser_test_parsed("run: fn() {{\n    #Raw(\"the index is checked above\") {{\n        touch()\n    }}\n}}\n")
+    view: foundation.ast_stmt_marked(parsed.program.tables, raw_marked_statement(parsed))
+    assert(if view.kind == .Unsafe(audit, audit_expr) { names_mod.ast_name_text(parsed.names, audit) == "the index is checked above" && audit_expr != None } else { false }, "the scrub keeps its reason")
 }
 
 // The bootstrap spelling is built from its constant: it reads as the same
 // scrub, and the formatter writes it as `#Raw`.
 #Test("the bootstrap marker spelling parses and formats as #Raw") {
-    source: "run: fn() {{\n    #{MARKER_UNSAFE}(\"checked\") {{\n        touch()\n    }}\n}}\n"
-    parsed: parser_test_parsed(source)
-    view: ast_stmt_marked(parsed.program.tables, raw_marked_statement(parsed))
-    assert(if view.kind == .Unsafe(audit, _) { ast_name_text(parsed.names, audit) == "checked" } else { false }, "the bootstrap spelling is the scrub")
-    formatted: parser_test_format(source)
+    source: "run: fn() {{\n    #{marker_names.MARKER_UNSAFE}(\"checked\") {{\n        touch()\n    }}\n}}\n"
+    parsed: support.parser_test_parsed(source)
+    view: foundation.ast_stmt_marked(parsed.program.tables, raw_marked_statement(parsed))
+    assert(if view.kind == .Unsafe(audit, _) { names_mod.ast_name_text(parsed.names, audit) == "checked" } else { false }, "the bootstrap spelling is the scrub")
+    formatted: support.parser_test_format(source)
     assert(formatted.contains("#Raw(\"checked\") {{"), formatted)
-    assert(!formatted.contains("#{MARKER_UNSAFE}"), formatted)
+    assert(!formatted.contains("#{marker_names.MARKER_UNSAFE}"), formatted)
 }
 
 #Test("a bare #Nondeterministic block parses with no reason") {
-    parsed: parser_test_parsed("run: fn() {{\n    #Nondeterministic {{\n        touch()\n    }}\n}}\n")
-    view: ast_stmt_marked(parsed.program.tables, raw_marked_statement(parsed))
-    assert(if view.kind == .AssumeDet(reason, _) { reason == name_empty() } else { false }, "a bare block carries no reason")
-    assert(!parser_test_errors("run: fn() {{\n    #Nondeterministic(\"one\", \"two\") {{\n        touch()\n    }}\n}}\n").is_empty())
+    parsed: support.parser_test_parsed("run: fn() {{\n    #Nondeterministic {{\n        touch()\n    }}\n}}\n")
+    view: foundation.ast_stmt_marked(parsed.program.tables, raw_marked_statement(parsed))
+    assert(if view.kind == .AssumeDet(reason, _) { reason == names_mod.name_empty() } else { false }, "a bare block carries no reason")
+    assert(!support.parser_test_errors("run: fn() {{\n    #Nondeterministic(\"one\", \"two\") {{\n        touch()\n    }}\n}}\n").is_empty())
 }

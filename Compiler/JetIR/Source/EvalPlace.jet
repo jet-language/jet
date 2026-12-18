@@ -17,12 +17,12 @@
 // whose free goes back to the arena. The stop polls are placed too, and
 // their routine is a runtime call.
 
-use jet_foundation.[name_count]
+use names: jet_foundation.names
 
 // Why the expression function `row` of `m` can't run in the program, "" when
 // it can: the first thing it, or a function it calls, does inline that the
 // program would see.
-ir_eval_place_refusal: fn(m: IRModule, row: Int) -> String {
+refusal2: fn(m: shared3.Module, row: Int) -> String {
     ^seen: [Int:Bool]{}
     ^pending: [Int]{row}
     loop pending.len() > 0 {
@@ -30,11 +30,11 @@ ir_eval_place_refusal: fn(m: IRModule, row: Int) -> String {
         if id < 0 || id >= m.functions.len() || seen.has_key(id) { skip }
         seen[id] = true
         f: m.functions[id]
-        if ir_stop_key(ir_name(m, f.key)) { skip }
-        place: if id == row { "" } else { " (in `{ir_name(m, f.name)}`)" }
-        if f.asm { return "it runs the `#FFI(asm)` function `{ir_name(m, f.name)}`" }
-        own: ir_eval_place_own(m, f, false)
-        made: ir_eval_place_own(m, f, true)
+        if shared3.stop_key(shared3.name2(m, f.key)) { skip }
+        place: if id == row { "" } else { " (in `{shared3.name2(m, f.name)}`)" }
+        if f.asm { return "it runs the `#FFI(asm)` function `{shared3.name2(m, f.name)}`" }
+        own: own2(m, f, false)
+        made: own2(m, f, true)
         loop at in 0..<f.op.len() {
             if f.op[at] == {
                 .Store | .StreamStore | .CopyBytes -> {
@@ -46,11 +46,11 @@ ir_eval_place_refusal: fn(m: IRModule, row: Int) -> String {
                 .CallIndirect -> return "it calls a function value{place}"
                 .Call -> pending.push(f.a[at])
                 .CallRuntime -> {
-                    symbol: if f.a[at] >= 0 && f.a[at] < name_count(m.names) { ir_name_at(m, f.a[at]) } else { "" }
-                    if ir_x64_inline_atomic(m, f, at) != "" { return "it uses an atomic{place}" }
+                    symbol: if f.a[at] >= 0 && f.a[at] < names.name_count(m.names) { shared3.name_at(m, f.a[at]) } else { "" }
+                    if shared3.x64_inline_atomic(m, f, at) != "" { return "it uses an atomic{place}" }
                     if symbol == "jet_rt_block_retain" { return "it takes a reference{place}" }
                     // A String's copy (IR_TEXT_CLONE(out, src)) holds its source's owner.
-                    if symbol == IR_TEXT_CLONE && f.c[at] == 2 {
+                    if symbol == shared3.TEXT_CLONE && f.c[at] == 2 {
                         source: f.args[f.b[at] + 1]
                         if source >= 0 && source < made.len() && !made[source] {
                             return "it copies or drops a String it did not make{place}"
@@ -61,13 +61,13 @@ ir_eval_place_refusal: fn(m: IRModule, row: Int) -> String {
                     slot: f.a[at]
                     if slot >= 0 && slot < f.slot_type.len() && f.slot_type[slot] >= 0 && f.slot_type[slot] < m.types.len() {
                         ty: m.types[f.slot_type[slot]]
-                        if ir_name(m, ty.drop) == IR_TEXT_DROP && !made[slot] {
+                        if shared3.name2(m, ty.drop) == shared3.TEXT_DROP && !made[slot] {
                             return "it copies or drops a String it did not make{place}"
                         }
                         // A drop routine the module builds (a List's, a
                         // box's) is placed and called as a function is.
                         if f.op[at] == .Drop && ty.drop.id != U32{0} {
-                            if ir_named_function(m, ty.drop) == .Val(glue) { pending.push(glue) }
+                            if shared3.named_function(m, ty.drop) == .Val(glue) { pending.push(glue) }
                         }
                     }
                 }
@@ -80,7 +80,7 @@ ir_eval_place_refusal: fn(m: IRModule, row: Int) -> String {
 
 // The runtime routines that allocate, which the debugger sends to the
 // placed code's arena.
-IR_EVAL_PLACE_ALLOCS: [String]{"jet_rt_alloc", "jet_rt_alloc_value"}
+ALLOCS: [String]{"jet_rt_alloc", "jet_rt_alloc_value"}
 
 // Which slots of `f` (of `m`) only ever hold an address on its own stack or
 // in a block it allocated: each write of one is a StackAddress, a call of an
@@ -92,14 +92,14 @@ IR_EVAL_PLACE_ALLOCS: [String]{"jet_rt_alloc", "jet_rt_alloc_value"}
 // StackAddress (a String's own frame cell, which only the code's routine
 // calls fill), or a Copy or Move of such a slot. Each slot written starts
 // as one, and loses it at a write that isn't.
-ir_eval_place_own: fn(m: IRModule, f: IRFunction, text: Bool) -> [Bool] {
+own2: fn(m: shared3.Module, f: shared3.Function, text: Bool) -> [Bool] {
     count: f.slot_type.len()
     ^own: [loop _ in 0..<count { false }]
     loop at in 0..<f.op.len() {
         if f.dst[at] >= 0 && f.dst[at] < count { own[f.dst[at]] = true }
     }
     loop slot in 0..<count {
-        if slot < f.slot_kind.len() && f.slot_kind[slot] == IRSlotKind.Param { own[slot] = false }
+        if slot < f.slot_kind.len() && f.slot_kind[slot] == shared3.SlotKind.Param { own[slot] = false }
     }
     ^changed: true
     loop changed {
@@ -109,8 +109,8 @@ ir_eval_place_own: fn(m: IRModule, f: IRFunction, text: Bool) -> [Bool] {
             if dst < 0 || dst >= count || !own[dst] { skip }
             source: f.a[at]
             op: f.op[at]
-            moved: op == IROp.Copy || op == IROp.Move || (!text && op == IROp.Offset)
-            made: if text { op == IROp.ConstText || op == IROp.CallRuntime || op == IROp.StackAddress } else { op == IROp.StackAddress || (op == IROp.CallRuntime && source >= 0 && source < name_count(m.names) && IR_EVAL_PLACE_ALLOCS.contains(ir_name_at(m, source))) }
+            moved: op == shared3.Op2.Copy || op == shared3.Op2.Move || (!text && op == shared3.Op2.Offset)
+            made: if text { op == shared3.Op2.ConstText || op == shared3.Op2.CallRuntime || op == shared3.Op2.StackAddress } else { op == shared3.Op2.StackAddress || (op == shared3.Op2.CallRuntime && source >= 0 && source < names.name_count(m.names) && ALLOCS.contains(shared3.name_at(m, source))) }
             kept: made || (moved && source >= 0 && source < count && own[source])
             if !kept {
                 own[dst] = false
@@ -120,3 +120,5 @@ ir_eval_place_own: fn(m: IRModule, f: IRFunction, text: Bool) -> [Bool] {
     }
     own
 }
+
+shared3: module {}

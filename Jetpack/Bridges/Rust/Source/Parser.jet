@@ -8,7 +8,7 @@
 // C-ABI `#Import c.<crate>` function bindings.
 
 /// Access convention of one Rust bridge parameter.
-RustParamAccess: enum {
+ParamAccess: enum {
     RustRead,
     RustWrite,
     RustMove,
@@ -23,23 +23,23 @@ RustParamAccess: enum {
 }
 
 /// One typed parameter of a bound Rust function.
-RustParam: struct {
+Param: struct {
     name: String,
-    access: RustParamAccess,
+    access: ParamAccess,
     ty: String,
 }
 
 /// One bound Rust function declaration (`= "c_symbol"` or `"crate::path"`).
-RustFunction: struct {
+Function: struct {
     name: String,
-    params: [RustParam],
+    params: [Param],
     return_type: String,
     rust_path: String,
     is_unsafe: Bool,
 }
 
 /// One owned Rust foreign handle with infallible `Close` and optional consuming `finish`.
-RustHandle: struct {
+Handle: struct {
     name: String,
     close_fn: String,
     finish_fn: String,
@@ -47,7 +47,7 @@ RustHandle: struct {
 }
 
 /// Complete compile-time plan parsed from a `RustBridge{ ... }` DSL body.
-RustBridgePlan: struct {
+BridgePlan: struct {
     crate_name: String,
     dep_key: String,
     dep_spec: String,
@@ -55,13 +55,13 @@ RustBridgePlan: struct {
     crate_version: String,
     target: String,
     toolchain_fingerprint: String,
-    handles: [RustHandle],
-    functions: [RustFunction],
+    handles: [Handle],
+    functions: [Function],
     raw_source: String,
 }
 
 /// Builds the error for an unpinned non-`std` Rust bridge crate.
-rust_bridge_missing_version_error: fn(crate_name: String, span: DSLSpan) -[]> DSLError {
+bridge_missing_version_error: fn(crate_name: String, span: DSLSpan) -[]> DSLError {
     DSLError{
         span: span,
         message: "Non-`std` Rust bridge crate `{crate_name}` missing `@version` pin or `c@\"<dir>\"` archive path",
@@ -73,7 +73,7 @@ rust_bridge_missing_version_error: fn(crate_name: String, span: DSLSpan) -[]> DS
 
 /// Builds the E0702 diagnostic for a disallowed FFI boundary type or
 /// unaudited mutable/moving foreign access.
-rust_bridge_boundary_error: fn(subject: String, reason: String, fix_text: String, span: DSLSpan) -[]> DSLError {
+bridge_boundary_error: fn(subject: String, reason: String, fix_text: String, span: DSLSpan) -[]> DSLError {
     DSLError{
         span: span,
         message: "An FFI boundary rejects {subject}",
@@ -84,7 +84,7 @@ rust_bridge_boundary_error: fn(subject: String, reason: String, fix_text: String
 }
 
 /// Builds the error when `cargo` is unavailable for building a Rust archive.
-rust_bridge_missing_cargo_error: fn(crate_name: String) -[]> DSLError {
+bridge_missing_cargo_error: fn(crate_name: String) -[]> DSLError {
     DSLError{
         span: DSLSpan{start: 0, end: 0},
         message: "`cargo` not installed (needed to build Rust bridge crate `{crate_name}`)",
@@ -95,7 +95,7 @@ rust_bridge_missing_cargo_error: fn(crate_name: String) -[]> DSLError {
 }
 
 /// Builds the error when Cargo fails to fetch or build a crate.
-rust_bridge_crate_build_failed_error: fn(crate_name: String, detail: String) -[]> DSLError {
+bridge_crate_build_failed_error: fn(crate_name: String, detail: String) -[]> DSLError {
     DSLError{
         span: DSLSpan{start: 0, end: 0},
         message: "Foreign crate `{crate_name}` fetch/build failed: {detail}",
@@ -106,7 +106,7 @@ rust_bridge_crate_build_failed_error: fn(crate_name: String, detail: String) -[]
 }
 
 /// Builds the error when `= "rust::path"` mismatches or is malformed.
-rust_bridge_signature_mismatch_error: fn(rust_path: String, detail: String, span: DSLSpan) -[]> DSLError {
+bridge_signature_mismatch_error: fn(rust_path: String, detail: String, span: DSLSpan) -[]> DSLError {
     DSLError{
         span: span,
         message: "`= \"{rust_path}\"` doesn't match the Jet signature ({detail})",
@@ -118,13 +118,13 @@ rust_bridge_signature_mismatch_error: fn(rust_path: String, detail: String, span
 
 /// Verifies a bound Jet function against observed Rust arity and return presence,
 /// returning a signature-mismatch error on mismatch.
-rust_bridge_check_signature_match: fn(func: RustFunction, rust_arity: Int, rust_returns_value: Bool) -[]> DSLError? {
+bridge_check_signature_match: fn(func: Function, rust_arity: Int, rust_returns_value: Bool) -[]> DSLError? {
     if func.params.len() != rust_arity {
-        return Val(rust_bridge_signature_mismatch_error(func.rust_path, "expected {func.params.len()} parameter(s), Rust path takes {rust_arity}", DSLSpan{start: 0, end: 0}))
+        return Val(bridge_signature_mismatch_error(func.rust_path, "expected {func.params.len()} parameter(s), Rust path takes {rust_arity}", DSLSpan{start: 0, end: 0}))
     }
     jet_returns: func.return_type != "" && func.return_type != "Unit"
     if jet_returns != rust_returns_value {
-        return Val(rust_bridge_signature_mismatch_error(func.rust_path, "return value presence disagrees with Jet signature", DSLSpan{start: 0, end: 0}))
+        return Val(bridge_signature_mismatch_error(func.rust_path, "return value presence disagrees with Jet signature", DSLSpan{start: 0, end: 0}))
     }
     None
 }
@@ -220,14 +220,14 @@ priv rust_valid_path: fn(path: String) -[]> Bool {
     true
 }
 
-priv rust_is_handle_type: fn(handles: [RustHandle], ty: String) -[]> Bool {
+priv rust_is_handle_type: fn(handles: [Handle], ty: String) -[]> Bool {
     loop h in handles {
         if h.name == ty { return true }
     }
     false
 }
 
-priv rust_boundary_type_allowed: fn(raw_ty: String, handles: [RustHandle]) -[]> Bool {
+priv rust_boundary_type_allowed: fn(raw_ty: String, handles: [Handle]) -[]> Bool {
     ty: raw_ty.trim()
     if ty == "" { return false }
     if ty.starts_with("*") || ty.starts_with("fn(") || ty.starts_with("dyn ") || ty.contains("|") {
@@ -248,7 +248,7 @@ priv rust_boundary_type_allowed: fn(raw_ty: String, handles: [RustHandle]) -[]> 
     rust_is_ident(ty.copy())
 }
 
-priv rust_parse_handle_directive: fn(text: String) -[]> RustHandle? {
+priv rust_parse_handle_directive: fn(text: String) -[]> Handle? {
     words: rust_words(text)
     if words.len() < 3 { return None }
     name: rust_strip_quotes(words[0])
@@ -287,46 +287,46 @@ priv rust_parse_handle_directive: fn(text: String) -[]> RustHandle? {
         i += 1
     }
     if !rust_is_ident(close_fn) { return None }
-    Val(RustHandle{name: name, close_fn: close_fn, finish_fn: finish_fn, finish_return: finish_ret})
+    Val(Handle{name: name, close_fn: close_fn, finish_fn: finish_fn, finish_return: finish_ret})
 }
 
-priv rust_parse_params: fn(params_src: String, is_unsafe: Bool, handles: [RustHandle], span: DSLSpan, errors: ^[DSLError]) -[]> [RustParam] {
-    ^out: [RustParam]{}
+priv rust_parse_params: fn(params_src: String, is_unsafe: Bool, handles: [Handle], span: DSLSpan, errors: ^[DSLError]) -[]> [Param] {
+    ^out: [Param]{}
     if params_src.trim() == "" { return out }
     loop raw in params_src.split(",") {
         part: raw.trim()
         bytes: part.bytes()
         colon: rust_find_byte(bytes, 58, 0)
         if colon < 0 {
-            errors.push(rust_bridge_boundary_error("parameter `{part}`", "every foreign Rust parameter needs an explicit Jet type", "Write `name: Type`.", span))
+            errors.push(bridge_boundary_error("parameter `{part}`", "every foreign Rust parameter needs an explicit Jet type", "Write `name: Type`.", span))
             return out
         }
         pname: DSLSpan.byte_slice(bytes, 0, colon).trim()
         raw_ty: DSLSpan.byte_slice(bytes, colon + 1, bytes.len()).trim()
-        ^access: RustParamAccess.RustRead
+        ^access: ParamAccess.RustRead
         ^base_ty: raw_ty.copy()
         if raw_ty.starts_with("^^") {
-            access = RustParamAccess.RustMove
+            access = ParamAccess.RustMove
             base_ty = raw_ty.removeprefix("^^").trim()
         } else if raw_ty.starts_with("^") {
-            access = RustParamAccess.RustWrite
+            access = ParamAccess.RustWrite
             base_ty = raw_ty.removeprefix("^").trim()
         }
         if !rust_boundary_type_allowed(base_ty, handles) {
-            errors.push(rust_bridge_boundary_error("type `{raw_ty}`", "the type has no checked layout agreed across the Rust boundary", "Use an FFI-safe scalar, `String`, list, option, or declared handle type.", span))
+            errors.push(bridge_boundary_error("type `{raw_ty}`", "the type has no checked layout agreed across the Rust boundary", "Use an FFI-safe scalar, `String`, list, option, or declared handle type.", span))
             return out
         }
         is_handle: rust_is_handle_type(handles, base_ty)
-        if access != RustParamAccess.RustRead && !is_unsafe && !is_handle {
-            errors.push(rust_bridge_boundary_error("`{access.sigil()}{base_ty}` outside an audited `#Raw` boundary", "`{access.sigil()}` gives foreign Rust code mutable or consuming access to Jet storage", "Pass a read-only value, use an owned handle, or mark the binding `#Raw`.", span))
+        if access != ParamAccess.RustRead && !is_unsafe && !is_handle {
+            errors.push(bridge_boundary_error("`{access.sigil()}{base_ty}` outside an audited `#Raw` boundary", "`{access.sigil()}` gives foreign Rust code mutable or consuming access to Jet storage", "Pass a read-only value, use an owned handle, or mark the binding `#Raw`.", span))
             return out
         }
-        out.push(RustParam{name: pname, access: access, ty: base_ty})
+        out.push(Param{name: pname, access: access, ty: base_ty})
     }
     out
 }
 
-priv rust_parse_fn_line: fn(line: String, handles: [RustHandle], span: DSLSpan, errors: ^[DSLError]) -[]> RustFunction? {
+priv rust_parse_fn_line: fn(line: String, handles: [Handle], span: DSLSpan, errors: ^[DSLError]) -[]> Function? {
     ^rest: line.trim()
     ^is_unsafe: false
     if rest.starts_with("#Raw") {
@@ -350,13 +350,13 @@ priv rust_parse_fn_line: fn(line: String, handles: [RustHandle], span: DSLSpan, 
         return None
     }
     if !rust_is_ident(fname) {
-        errors.push(rust_bridge_signature_mismatch_error(fname, "invalid Jet function name", span))
+        errors.push(bridge_signature_mismatch_error(fname, "invalid Jet function name", span))
         return None
     }
     sig_bytes: sig.bytes()
     close: rust_find_byte(sig_bytes, 41, 1)
     if close < 0 {
-        errors.push(rust_bridge_signature_mismatch_error(fname, "unclosed parameter list", span))
+        errors.push(bridge_signature_mismatch_error(fname, "unclosed parameter list", span))
         return None
     }
     before_errs: errors.len()
@@ -364,7 +364,7 @@ priv rust_parse_fn_line: fn(line: String, handles: [RustHandle], span: DSLSpan, 
     if errors.len() > before_errs { return None }
     tail: DSLSpan.byte_slice(sig_bytes, close + 1, sig_bytes.len()).trim()
     eq_split: tail.split_once("=") ?? {
-        errors.push(rust_bridge_signature_mismatch_error(fname, "missing `= \"crate::path\"` target", span))
+        errors.push(bridge_signature_mismatch_error(fname, "missing `= \"crate::path\"` target", span))
         return None
     }
     ret_part: eq_split.before.trim()
@@ -372,20 +372,20 @@ priv rust_parse_fn_line: fn(line: String, handles: [RustHandle], span: DSLSpan, 
     if ret_part.starts_with("->") {
         ret_ty = ret_part.removeprefix("->").trim()
         if !rust_boundary_type_allowed(ret_ty, handles) {
-            errors.push(rust_bridge_boundary_error("return type `{ret_ty}`", "the return type has no checked layout agreed across the Rust boundary", "Return an FFI-safe scalar, `String`, list, option, or declared handle type.", span))
+            errors.push(bridge_boundary_error("return type `{ret_ty}`", "the return type has no checked layout agreed across the Rust boundary", "Return an FFI-safe scalar, `String`, list, option, or declared handle type.", span))
             return None
         }
     }
     rust_path: rust_strip_quotes(eq_split.after)
     if !rust_valid_path(rust_path) {
-        errors.push(rust_bridge_signature_mismatch_error(rust_path, "invalid Rust path spelling", span))
+        errors.push(bridge_signature_mismatch_error(rust_path, "invalid Rust path spelling", span))
         return None
     }
-    Val(RustFunction{name: fname, params: params, return_type: ret_ty, rust_path: rust_path, is_unsafe: is_unsafe})
+    Val(Function{name: fname, params: params, return_type: ret_ty, rust_path: rust_path, is_unsafe: is_unsafe})
 }
 
 /// Parses a `RustBridge{ ... }` DSL body into a `RustBridgePlan`, tokens, and validation errors.
-rust_bridge_parse_body: fn(raw: String) -[]> DSLParseResult<RustBridgePlan, DSLSlot> {
+bridge_parse_body: fn(raw: String) -[]> DSLParseResult<BridgePlan, DSLSlot> {
     ^crate_name: ""
     ^dep_key: ""
     ^dep_spec: ""
@@ -393,8 +393,8 @@ rust_bridge_parse_body: fn(raw: String) -[]> DSLParseResult<RustBridgePlan, DSLS
     ^crate_version: ""
     ^target: ""
     ^toolchain: ""
-    ^handles: [RustHandle]{}
-    ^functions: [RustFunction]{}
+    ^handles: [Handle]{}
+    ^functions: [Function]{}
     ^tokens: [DSLToken]{}
     ^errors: [DSLError]{}
     ^offset: 0
@@ -469,9 +469,9 @@ rust_bridge_parse_body: fn(raw: String) -[]> DSLParseResult<RustBridgePlan, DSLS
         offset += line_len + 1
     }
     if crate_name != "" && crate_name != "std" && crate_path == "" && crate_version == "" {
-        errors.push(rust_bridge_missing_version_error(crate_name, DSLSpan{start: 0, end: 0}))
+        errors.push(bridge_missing_version_error(crate_name, DSLSpan{start: 0, end: 0}))
     }
-    plan: RustBridgePlan{
+    plan: BridgePlan{
         crate_name: crate_name,
         dep_key: dep_key,
         dep_spec: dep_spec,
@@ -483,9 +483,9 @@ rust_bridge_parse_body: fn(raw: String) -[]> DSLParseResult<RustBridgePlan, DSLS
         functions: functions,
         raw_source: raw.copy(),
     }
-    DSLParseResult<RustBridgePlan, DSLSlot>{shape: Val(plan), holes: [DSLHoleSpec<DSLSlot>]{}, tokens: tokens, errors: errors}
+    DSLParseResult<BridgePlan, DSLSlot>{shape: Val(plan), holes: [DSLHoleSpec<DSLSlot>]{}, tokens: tokens, errors: errors}
 }
 
-rust_bridge_snake_ident: fn(raw: String, fallback: String) -[]> String {
+bridge_snake_ident: fn(raw: String, fallback: String) -[]> String {
     rust_snake_ident(raw, fallback)
 }

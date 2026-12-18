@@ -8,112 +8,118 @@
 // bytes of word-aligned scratch and 32 writable digest bytes. No allocation,
 // padded-message copy, or owning Core list crosses this boundary.
 
+use {
+    alloc
+    int
+    trap
+}
+
 // The SHA extensions' byte-swap shuffle mask (16 bytes), the 64 round
 // constants as U32s (256 bytes) that os_sha256_block_i64 reads, then the same
 // constants as one word each (512 bytes) for the portable rounds. Built once
 // by runtime-init; it lives for the process.
-^sha256_table: I64{0}
+^table2: I64{0}
 
 // 1 when os_sha256_block_i64 compresses: the host's cpuid reports SHA, SSSE3
 // and SSE4.1.
-^sha256_ni: I64{0}
+^ni2: I64{0}
 
-SHA256_TABLE_WORDS: I64{272}
+TABLE_WORDS: I64{272}
 
 // Priority 1, right after the allocator: every runtime-init that may hash
 // runs later.
-#[Export(c), Startup(1, if_linked: [sha256_table, sha256_ni])]
+#[Export(c), Startup(1, if_linked: [table2, ni2])]
 priv jet_rt_sha256_init: fn() {
-    if (sha256_table != I64{0}) {
+    if (table2 != I64{0}) {
         return
     }
-    table: jet_rt_alloc(I64{784}, I64{8})
+    table: alloc.jet_rt_alloc(I64{784}, I64{8})
     // FIPS 180-4 section 4.2.2.
-    words: wrapping(table + SHA256_TABLE_WORDS)
-    rt_text_store(wrapping(words + I64{0}), I64{0x428a2f98})
-    rt_text_store(wrapping(words + I64{8}), I64{0x71374491})
-    rt_text_store(wrapping(words + I64{16}), I64{0xb5c0fbcf})
-    rt_text_store(wrapping(words + I64{24}), I64{0xe9b5dba5})
-    rt_text_store(wrapping(words + I64{32}), I64{0x3956c25b})
-    rt_text_store(wrapping(words + I64{40}), I64{0x59f111f1})
-    rt_text_store(wrapping(words + I64{48}), I64{0x923f82a4})
-    rt_text_store(wrapping(words + I64{56}), I64{0xab1c5ed5})
-    rt_text_store(wrapping(words + I64{64}), I64{0xd807aa98})
-    rt_text_store(wrapping(words + I64{72}), I64{0x12835b01})
-    rt_text_store(wrapping(words + I64{80}), I64{0x243185be})
-    rt_text_store(wrapping(words + I64{88}), I64{0x550c7dc3})
-    rt_text_store(wrapping(words + I64{96}), I64{0x72be5d74})
-    rt_text_store(wrapping(words + I64{104}), I64{0x80deb1fe})
-    rt_text_store(wrapping(words + I64{112}), I64{0x9bdc06a7})
-    rt_text_store(wrapping(words + I64{120}), I64{0xc19bf174})
-    rt_text_store(wrapping(words + I64{128}), I64{0xe49b69c1})
-    rt_text_store(wrapping(words + I64{136}), I64{0xefbe4786})
-    rt_text_store(wrapping(words + I64{144}), I64{0x0fc19dc6})
-    rt_text_store(wrapping(words + I64{152}), I64{0x240ca1cc})
-    rt_text_store(wrapping(words + I64{160}), I64{0x2de92c6f})
-    rt_text_store(wrapping(words + I64{168}), I64{0x4a7484aa})
-    rt_text_store(wrapping(words + I64{176}), I64{0x5cb0a9dc})
-    rt_text_store(wrapping(words + I64{184}), I64{0x76f988da})
-    rt_text_store(wrapping(words + I64{192}), I64{0x983e5152})
-    rt_text_store(wrapping(words + I64{200}), I64{0xa831c66d})
-    rt_text_store(wrapping(words + I64{208}), I64{0xb00327c8})
-    rt_text_store(wrapping(words + I64{216}), I64{0xbf597fc7})
-    rt_text_store(wrapping(words + I64{224}), I64{0xc6e00bf3})
-    rt_text_store(wrapping(words + I64{232}), I64{0xd5a79147})
-    rt_text_store(wrapping(words + I64{240}), I64{0x06ca6351})
-    rt_text_store(wrapping(words + I64{248}), I64{0x14292967})
-    rt_text_store(wrapping(words + I64{256}), I64{0x27b70a85})
-    rt_text_store(wrapping(words + I64{264}), I64{0x2e1b2138})
-    rt_text_store(wrapping(words + I64{272}), I64{0x4d2c6dfc})
-    rt_text_store(wrapping(words + I64{280}), I64{0x53380d13})
-    rt_text_store(wrapping(words + I64{288}), I64{0x650a7354})
-    rt_text_store(wrapping(words + I64{296}), I64{0x766a0abb})
-    rt_text_store(wrapping(words + I64{304}), I64{0x81c2c92e})
-    rt_text_store(wrapping(words + I64{312}), I64{0x92722c85})
-    rt_text_store(wrapping(words + I64{320}), I64{0xa2bfe8a1})
-    rt_text_store(wrapping(words + I64{328}), I64{0xa81a664b})
-    rt_text_store(wrapping(words + I64{336}), I64{0xc24b8b70})
-    rt_text_store(wrapping(words + I64{344}), I64{0xc76c51a3})
-    rt_text_store(wrapping(words + I64{352}), I64{0xd192e819})
-    rt_text_store(wrapping(words + I64{360}), I64{0xd6990624})
-    rt_text_store(wrapping(words + I64{368}), I64{0xf40e3585})
-    rt_text_store(wrapping(words + I64{376}), I64{0x106aa070})
-    rt_text_store(wrapping(words + I64{384}), I64{0x19a4c116})
-    rt_text_store(wrapping(words + I64{392}), I64{0x1e376c08})
-    rt_text_store(wrapping(words + I64{400}), I64{0x2748774c})
-    rt_text_store(wrapping(words + I64{408}), I64{0x34b0bcb5})
-    rt_text_store(wrapping(words + I64{416}), I64{0x391c0cb3})
-    rt_text_store(wrapping(words + I64{424}), I64{0x4ed8aa4a})
-    rt_text_store(wrapping(words + I64{432}), I64{0x5b9cca4f})
-    rt_text_store(wrapping(words + I64{440}), I64{0x682e6ff3})
-    rt_text_store(wrapping(words + I64{448}), I64{0x748f82ee})
-    rt_text_store(wrapping(words + I64{456}), I64{0x78a5636f})
-    rt_text_store(wrapping(words + I64{464}), I64{0x84c87814})
-    rt_text_store(wrapping(words + I64{472}), I64{0x8cc70208})
-    rt_text_store(wrapping(words + I64{480}), I64{0x90befffa})
-    rt_text_store(wrapping(words + I64{488}), I64{0xa4506ceb})
-    rt_text_store(wrapping(words + I64{496}), I64{0xbef9a3f7})
-    rt_text_store(wrapping(words + I64{504}), I64{0xc67178f2})
-    rt_text_store(table, I64{0x0405060700010203})
-    rt_text_store(wrapping(table + I64{8}), I64{0x0c0d0e0f08090a0b})
+    words: wrapping(table + TABLE_WORDS)
+    shared3.rt_text_store(wrapping(words + I64{0}), I64{0x428a2f98})
+    shared3.rt_text_store(wrapping(words + I64{8}), I64{0x71374491})
+    shared3.rt_text_store(wrapping(words + I64{16}), I64{0xb5c0fbcf})
+    shared3.rt_text_store(wrapping(words + I64{24}), I64{0xe9b5dba5})
+    shared3.rt_text_store(wrapping(words + I64{32}), I64{0x3956c25b})
+    shared3.rt_text_store(wrapping(words + I64{40}), I64{0x59f111f1})
+    shared3.rt_text_store(wrapping(words + I64{48}), I64{0x923f82a4})
+    shared3.rt_text_store(wrapping(words + I64{56}), I64{0xab1c5ed5})
+    shared3.rt_text_store(wrapping(words + I64{64}), I64{0xd807aa98})
+    shared3.rt_text_store(wrapping(words + I64{72}), I64{0x12835b01})
+    shared3.rt_text_store(wrapping(words + I64{80}), I64{0x243185be})
+    shared3.rt_text_store(wrapping(words + I64{88}), I64{0x550c7dc3})
+    shared3.rt_text_store(wrapping(words + I64{96}), I64{0x72be5d74})
+    shared3.rt_text_store(wrapping(words + I64{104}), I64{0x80deb1fe})
+    shared3.rt_text_store(wrapping(words + I64{112}), I64{0x9bdc06a7})
+    shared3.rt_text_store(wrapping(words + I64{120}), I64{0xc19bf174})
+    shared3.rt_text_store(wrapping(words + I64{128}), I64{0xe49b69c1})
+    shared3.rt_text_store(wrapping(words + I64{136}), I64{0xefbe4786})
+    shared3.rt_text_store(wrapping(words + I64{144}), I64{0x0fc19dc6})
+    shared3.rt_text_store(wrapping(words + I64{152}), I64{0x240ca1cc})
+    shared3.rt_text_store(wrapping(words + I64{160}), I64{0x2de92c6f})
+    shared3.rt_text_store(wrapping(words + I64{168}), I64{0x4a7484aa})
+    shared3.rt_text_store(wrapping(words + I64{176}), I64{0x5cb0a9dc})
+    shared3.rt_text_store(wrapping(words + I64{184}), I64{0x76f988da})
+    shared3.rt_text_store(wrapping(words + I64{192}), I64{0x983e5152})
+    shared3.rt_text_store(wrapping(words + I64{200}), I64{0xa831c66d})
+    shared3.rt_text_store(wrapping(words + I64{208}), I64{0xb00327c8})
+    shared3.rt_text_store(wrapping(words + I64{216}), I64{0xbf597fc7})
+    shared3.rt_text_store(wrapping(words + I64{224}), I64{0xc6e00bf3})
+    shared3.rt_text_store(wrapping(words + I64{232}), I64{0xd5a79147})
+    shared3.rt_text_store(wrapping(words + I64{240}), I64{0x06ca6351})
+    shared3.rt_text_store(wrapping(words + I64{248}), I64{0x14292967})
+    shared3.rt_text_store(wrapping(words + I64{256}), I64{0x27b70a85})
+    shared3.rt_text_store(wrapping(words + I64{264}), I64{0x2e1b2138})
+    shared3.rt_text_store(wrapping(words + I64{272}), I64{0x4d2c6dfc})
+    shared3.rt_text_store(wrapping(words + I64{280}), I64{0x53380d13})
+    shared3.rt_text_store(wrapping(words + I64{288}), I64{0x650a7354})
+    shared3.rt_text_store(wrapping(words + I64{296}), I64{0x766a0abb})
+    shared3.rt_text_store(wrapping(words + I64{304}), I64{0x81c2c92e})
+    shared3.rt_text_store(wrapping(words + I64{312}), I64{0x92722c85})
+    shared3.rt_text_store(wrapping(words + I64{320}), I64{0xa2bfe8a1})
+    shared3.rt_text_store(wrapping(words + I64{328}), I64{0xa81a664b})
+    shared3.rt_text_store(wrapping(words + I64{336}), I64{0xc24b8b70})
+    shared3.rt_text_store(wrapping(words + I64{344}), I64{0xc76c51a3})
+    shared3.rt_text_store(wrapping(words + I64{352}), I64{0xd192e819})
+    shared3.rt_text_store(wrapping(words + I64{360}), I64{0xd6990624})
+    shared3.rt_text_store(wrapping(words + I64{368}), I64{0xf40e3585})
+    shared3.rt_text_store(wrapping(words + I64{376}), I64{0x106aa070})
+    shared3.rt_text_store(wrapping(words + I64{384}), I64{0x19a4c116})
+    shared3.rt_text_store(wrapping(words + I64{392}), I64{0x1e376c08})
+    shared3.rt_text_store(wrapping(words + I64{400}), I64{0x2748774c})
+    shared3.rt_text_store(wrapping(words + I64{408}), I64{0x34b0bcb5})
+    shared3.rt_text_store(wrapping(words + I64{416}), I64{0x391c0cb3})
+    shared3.rt_text_store(wrapping(words + I64{424}), I64{0x4ed8aa4a})
+    shared3.rt_text_store(wrapping(words + I64{432}), I64{0x5b9cca4f})
+    shared3.rt_text_store(wrapping(words + I64{440}), I64{0x682e6ff3})
+    shared3.rt_text_store(wrapping(words + I64{448}), I64{0x748f82ee})
+    shared3.rt_text_store(wrapping(words + I64{456}), I64{0x78a5636f})
+    shared3.rt_text_store(wrapping(words + I64{464}), I64{0x84c87814})
+    shared3.rt_text_store(wrapping(words + I64{472}), I64{0x8cc70208})
+    shared3.rt_text_store(wrapping(words + I64{480}), I64{0x90befffa})
+    shared3.rt_text_store(wrapping(words + I64{488}), I64{0xa4506ceb})
+    shared3.rt_text_store(wrapping(words + I64{496}), I64{0xbef9a3f7})
+    shared3.rt_text_store(wrapping(words + I64{504}), I64{0xc67178f2})
+    shared3.rt_text_store(table, I64{0x0405060700010203})
+    shared3.rt_text_store(wrapping(table + I64{8}), I64{0x0c0d0e0f08090a0b})
     ^round: I64{0}
     loop round < I64{64} {
-        rt_text_store(wrapping(table + (I64{16} + round * I64{4})), rt_crypto_word64(rt_text_word(wrapping(words + (round + I64{1}) * I64{8})), rt_text_word(wrapping(words + round * I64{8}))))
+        shared3.rt_text_store(wrapping(table + (I64{16} + round * I64{4})), shared3.rt_crypto_word64(shared3.rt_text_word(wrapping(words + (round + I64{1}) * I64{8})), shared3.rt_text_word(wrapping(words + round * I64{8}))))
         round += I64{2}
     }
     ni: if {
-        sha256_ni_present() -> I64{1}
+        ni_present() -> I64{1}
         else -> I64{0}
     }
-    sha256_table = table
-    sha256_ni = ni
+    table2 = table
+    ni2 = ni
 }
 
 // CPUID.7.0:EBX bit 29 (SHA) with CPUID.1:ECX bits 9 (SSSE3) and 19 (SSE4.1).
-sha256_ni_present: fn() -> Bool {
-    if (host_cpuid(I64{0}, I64{0}, HOST_CPUID_EAX) < I64{7}) { return false }
-    if (host_cpuid(I64{1}, I64{0}, HOST_CPUID_ECX) & I64{524800} != I64{524800}) { return false }
-    if (host_cpuid(I64{7}, I64{0}, HOST_CPUID_EBX) & I64{536870912} != I64{0}) { return true }
+ni_present: fn() -> Bool {
+    if (shared3.cpuid(I64{0}, I64{0}, shared3.CPUID_EAX) < I64{7}) { return false }
+    if (shared3.cpuid(I64{1}, I64{0}, shared3.CPUID_ECX) & I64{524800} != I64{524800}) { return false }
+    if (shared3.cpuid(I64{7}, I64{0}, shared3.CPUID_EBX) & I64{536870912} != I64{0}) { return true }
     false
 }
 
@@ -125,14 +131,14 @@ rt_sha256_rotate: fn(word: I64, shift: I64) -> I64 {
 // `state`, on the SHA extensions where the host has them, else by the
 // portable rounds with `schedule`, 128 bytes of word-aligned scratch.
 rt_sha256_block: fn(state: I64, block: I64, schedule: I64) {
-    table: sha256_table
-    if (sha256_ni != I64{0}) {
+    table: table2
+    if (ni2 != I64{0}) {
         #Raw("the state holds eight U32 words and the block 64 readable bytes") {
             os_sha256_block_i64(state, block, table)
         }
         return
     }
-    rt_sha256_rounds(state, block, schedule, wrapping(table + SHA256_TABLE_WORDS))
+    rt_sha256_rounds(state, block, schedule, wrapping(table + TABLE_WORDS))
 }
 
 // The portable rounds (FIPS 180-4 section 6.2.2): the message schedule rolls
@@ -144,30 +150,30 @@ rt_sha256_rounds: fn(state: I64, block: I64, schedule: I64, k: I64) {
     ^t: I64{0}
     loop t < I64{16} {
         at: wrapping(block + t * I64{4})
-        rt_text_store(wrapping(schedule + t * I64{8}), (rt_text_byte(at) << I64{24}) | (rt_text_byte(wrapping(at + I64{1})) << I64{16}) | (rt_text_byte(wrapping(at + I64{2})) << I64{8}) | rt_text_byte(wrapping(at + I64{3})))
+        shared3.rt_text_store(wrapping(schedule + t * I64{8}), (shared3.rt_text_byte(at) << I64{24}) | (shared3.rt_text_byte(wrapping(at + I64{1})) << I64{16}) | (shared3.rt_text_byte(wrapping(at + I64{2})) << I64{8}) | shared3.rt_text_byte(wrapping(at + I64{3})))
         t += I64{1}
     }
-    ^a: rt_crypto_le32(state)
-    ^b: rt_crypto_le32(wrapping(state + I64{4}))
-    ^c: rt_crypto_le32(wrapping(state + I64{8}))
-    ^d: rt_crypto_le32(wrapping(state + I64{12}))
-    ^e: rt_crypto_le32(wrapping(state + I64{16}))
-    ^f: rt_crypto_le32(wrapping(state + I64{20}))
-    ^g: rt_crypto_le32(wrapping(state + I64{24}))
-    ^h: rt_crypto_le32(wrapping(state + I64{28}))
+    ^a: shared3.rt_crypto_le32(state)
+    ^b: shared3.rt_crypto_le32(wrapping(state + I64{4}))
+    ^c: shared3.rt_crypto_le32(wrapping(state + I64{8}))
+    ^d: shared3.rt_crypto_le32(wrapping(state + I64{12}))
+    ^e: shared3.rt_crypto_le32(wrapping(state + I64{16}))
+    ^f: shared3.rt_crypto_le32(wrapping(state + I64{20}))
+    ^g: shared3.rt_crypto_le32(wrapping(state + I64{24}))
+    ^h: shared3.rt_crypto_le32(wrapping(state + I64{28}))
     t = I64{0}
     loop t < I64{64} {
         slot: wrapping(schedule + (t & I64{15}) * I64{8})
         if (t >= I64{16}) {
-            x: rt_text_word(wrapping(schedule + ((t - I64{15}) & I64{15}) * I64{8}))
-            y: rt_text_word(wrapping(schedule + ((t - I64{2}) & I64{15}) * I64{8}))
+            x: shared3.rt_text_word(wrapping(schedule + ((t - I64{15}) & I64{15}) * I64{8}))
+            y: shared3.rt_text_word(wrapping(schedule + ((t - I64{2}) & I64{15}) * I64{8}))
             s0: ((x >> I64{7}) | (x << I64{25})) ~ ((x >> I64{18}) | (x << I64{14})) ~ (x >> I64{3})
             s1: ((y >> I64{17}) | (y << I64{15})) ~ ((y >> I64{19}) | (y << I64{13})) ~ (y >> I64{10})
-            rt_text_store(slot, (rt_text_word(slot) + s0 + rt_text_word(wrapping(schedule + ((t - I64{7}) & I64{15}) * I64{8})) + s1) & I64{0xffffffff})
+            shared3.rt_text_store(slot, (shared3.rt_text_word(slot) + s0 + shared3.rt_text_word(wrapping(schedule + ((t - I64{7}) & I64{15}) * I64{8})) + s1) & I64{0xffffffff})
         }
         big1: ((e >> I64{6}) | (e << I64{26})) ~ ((e >> I64{11}) | (e << I64{21})) ~ ((e >> I64{25}) | (e << I64{7}))
         ch: g ~ (e & (f ~ g))
-        temp1: h + big1 + ch + rt_text_word(wrapping(k + t * I64{8})) + rt_text_word(slot)
+        temp1: h + big1 + ch + shared3.rt_text_word(wrapping(k + t * I64{8})) + shared3.rt_text_word(slot)
         big0: ((a >> I64{2}) | (a << I64{30})) ~ ((a >> I64{13}) | (a << I64{19})) ~ ((a >> I64{22}) | (a << I64{10}))
         maj: (a & b) | (c & (a | b))
         h = g
@@ -180,28 +186,28 @@ rt_sha256_rounds: fn(state: I64, block: I64, schedule: I64, k: I64) {
         a = (temp1 + big0 + maj) & I64{0xffffffff}
         t += I64{1}
     }
-    rt_crypto_put32(state, (rt_crypto_le32(state) + a) & I64{0xffffffff})
-    rt_crypto_put32(wrapping(state + I64{4}), (rt_crypto_le32(wrapping(state + I64{4})) + b) & I64{0xffffffff})
-    rt_crypto_put32(wrapping(state + I64{8}), (rt_crypto_le32(wrapping(state + I64{8})) + c) & I64{0xffffffff})
-    rt_crypto_put32(wrapping(state + I64{12}), (rt_crypto_le32(wrapping(state + I64{12})) + d) & I64{0xffffffff})
-    rt_crypto_put32(wrapping(state + I64{16}), (rt_crypto_le32(wrapping(state + I64{16})) + e) & I64{0xffffffff})
-    rt_crypto_put32(wrapping(state + I64{20}), (rt_crypto_le32(wrapping(state + I64{20})) + f) & I64{0xffffffff})
-    rt_crypto_put32(wrapping(state + I64{24}), (rt_crypto_le32(wrapping(state + I64{24})) + g) & I64{0xffffffff})
-    rt_crypto_put32(wrapping(state + I64{28}), (rt_crypto_le32(wrapping(state + I64{28})) + h) & I64{0xffffffff})
+    shared3.rt_crypto_put32(state, (shared3.rt_crypto_le32(state) + a) & I64{0xffffffff})
+    shared3.rt_crypto_put32(wrapping(state + I64{4}), (shared3.rt_crypto_le32(wrapping(state + I64{4})) + b) & I64{0xffffffff})
+    shared3.rt_crypto_put32(wrapping(state + I64{8}), (shared3.rt_crypto_le32(wrapping(state + I64{8})) + c) & I64{0xffffffff})
+    shared3.rt_crypto_put32(wrapping(state + I64{12}), (shared3.rt_crypto_le32(wrapping(state + I64{12})) + d) & I64{0xffffffff})
+    shared3.rt_crypto_put32(wrapping(state + I64{16}), (shared3.rt_crypto_le32(wrapping(state + I64{16})) + e) & I64{0xffffffff})
+    shared3.rt_crypto_put32(wrapping(state + I64{20}), (shared3.rt_crypto_le32(wrapping(state + I64{20})) + f) & I64{0xffffffff})
+    shared3.rt_crypto_put32(wrapping(state + I64{24}), (shared3.rt_crypto_le32(wrapping(state + I64{24})) + g) & I64{0xffffffff})
+    shared3.rt_crypto_put32(wrapping(state + I64{28}), (shared3.rt_crypto_le32(wrapping(state + I64{28})) + h) & I64{0xffffffff})
 }
 
 // The byte at `at` of the padded message: the four spans in order, then the
 // 0x80 marker, zeros and the big-endian bit length ending at `end`.
 rt_sha256_byte: fn(left: I64, left_len: I64, right: I64, right_len: I64, third: I64, third_len: I64, fourth: I64, length: I64, at: I64, end: I64) -> I64 {
-    if (at < left_len) { return rt_text_byte(wrapping(left + at)) }
+    if (at < left_len) { return shared3.rt_text_byte(wrapping(left + at)) }
     if (at < left_len + right_len) {
-        return rt_text_byte(wrapping(wrapping(right + at) - left_len))
+        return shared3.rt_text_byte(wrapping(wrapping(right + at) - left_len))
     }
     if (at < left_len + right_len + third_len) {
-        return rt_text_byte(wrapping(wrapping(wrapping(third + at) - left_len) - right_len))
+        return shared3.rt_text_byte(wrapping(wrapping(wrapping(third + at) - left_len) - right_len))
     }
     if (at < length) {
-        return rt_text_byte(wrapping(wrapping(wrapping(wrapping(fourth + at) - left_len) - right_len) - third_len))
+        return shared3.rt_text_byte(wrapping(wrapping(wrapping(wrapping(fourth + at) - left_len) - right_len) - third_len))
     }
     if (at == length) { return I64{128} }
     if (at >= end - I64{8}) {
@@ -219,17 +225,17 @@ rt_sha256_byte: fn(left: I64, left_len: I64, right: I64, right_len: I64, third: 
 // span is compressed where it lies; any other is gathered into the block.
 rt_sha2_32_parts4: fn(left: I64, left_len: I64, right: I64, right_len: I64, third: I64, third_len: I64, fourth: I64, fourth_len: I64, digest: I64, scratch: I64, short: Bool) {
     if (left_len < I64{0} || right_len < I64{0} || third_len < I64{0} || fourth_len < I64{0} || left_len > I64{9223372036854775735} - right_len) {
-        jet_rt_unreachable(I64{0}, I64{0})
+        trap.jet_rt_unreachable(I64{0}, I64{0})
         return
     }
     first_two: left_len + right_len
     if (third_len > I64{9223372036854775735} - first_two) {
-        jet_rt_unreachable(I64{0}, I64{0})
+        trap.jet_rt_unreachable(I64{0}, I64{0})
         return
     }
     first_three: first_two + third_len
     if (fourth_len > I64{9223372036854775735} - first_three) {
-        jet_rt_unreachable(I64{0}, I64{0})
+        trap.jet_rt_unreachable(I64{0}, I64{0})
         return
     }
     length: first_three + fourth_len
@@ -238,23 +244,23 @@ rt_sha2_32_parts4: fn(left: I64, left_len: I64, right: I64, right_len: I64, thir
     block: wrapping(scratch + I64{64})
     schedule: wrapping(scratch + I64{128})
     if short {
-        rt_crypto_put32(state, I64{0xc1059ed8})
-        rt_crypto_put32(wrapping(state + I64{4}), I64{0x367cd507})
-        rt_crypto_put32(wrapping(state + I64{8}), I64{0x3070dd17})
-        rt_crypto_put32(wrapping(state + I64{12}), I64{0xf70e5939})
-        rt_crypto_put32(wrapping(state + I64{16}), I64{0xffc00b31})
-        rt_crypto_put32(wrapping(state + I64{20}), I64{0x68581511})
-        rt_crypto_put32(wrapping(state + I64{24}), I64{0x64f98fa7})
-        rt_crypto_put32(wrapping(state + I64{28}), I64{0xbefa4fa4})
+        shared3.rt_crypto_put32(state, I64{0xc1059ed8})
+        shared3.rt_crypto_put32(wrapping(state + I64{4}), I64{0x367cd507})
+        shared3.rt_crypto_put32(wrapping(state + I64{8}), I64{0x3070dd17})
+        shared3.rt_crypto_put32(wrapping(state + I64{12}), I64{0xf70e5939})
+        shared3.rt_crypto_put32(wrapping(state + I64{16}), I64{0xffc00b31})
+        shared3.rt_crypto_put32(wrapping(state + I64{20}), I64{0x68581511})
+        shared3.rt_crypto_put32(wrapping(state + I64{24}), I64{0x64f98fa7})
+        shared3.rt_crypto_put32(wrapping(state + I64{28}), I64{0xbefa4fa4})
     } else {
-        rt_crypto_put32(state, I64{0x6a09e667})
-        rt_crypto_put32(wrapping(state + I64{4}), I64{0xbb67ae85})
-        rt_crypto_put32(wrapping(state + I64{8}), I64{0x3c6ef372})
-        rt_crypto_put32(wrapping(state + I64{12}), I64{0xa54ff53a})
-        rt_crypto_put32(wrapping(state + I64{16}), I64{0x510e527f})
-        rt_crypto_put32(wrapping(state + I64{20}), I64{0x9b05688c})
-        rt_crypto_put32(wrapping(state + I64{24}), I64{0x1f83d9ab})
-        rt_crypto_put32(wrapping(state + I64{28}), I64{0x5be0cd19})
+        shared3.rt_crypto_put32(state, I64{0x6a09e667})
+        shared3.rt_crypto_put32(wrapping(state + I64{4}), I64{0xbb67ae85})
+        shared3.rt_crypto_put32(wrapping(state + I64{8}), I64{0x3c6ef372})
+        shared3.rt_crypto_put32(wrapping(state + I64{12}), I64{0xa54ff53a})
+        shared3.rt_crypto_put32(wrapping(state + I64{16}), I64{0x510e527f})
+        shared3.rt_crypto_put32(wrapping(state + I64{20}), I64{0x9b05688c})
+        shared3.rt_crypto_put32(wrapping(state + I64{24}), I64{0x1f83d9ab})
+        shared3.rt_crypto_put32(wrapping(state + I64{28}), I64{0x5be0cd19})
     }
     ^off: I64{0}
     loop off < end {
@@ -265,7 +271,7 @@ rt_sha2_32_parts4: fn(left: I64, left_len: I64, right: I64, right_len: I64, thir
         } else {
             ^j: I64{0}
             loop j < I64{64} {
-                rt_text_put(wrapping(block + j), rt_sha256_byte(left, left_len, right, right_len, third, third_len, fourth, length, off + j, end))
+                shared3.rt_text_put(wrapping(block + j), rt_sha256_byte(left, left_len, right, right_len, third, third_len, fourth, length, off + j, end))
                 j += I64{1}
             }
             rt_sha256_block(state, block, schedule)
@@ -278,14 +284,14 @@ rt_sha2_32_parts4: fn(left: I64, left_len: I64, right: I64, right_len: I64, thir
         else -> I64{32}
     }
     loop at < output_length {
-        word: rt_crypto_le32(wrapping(state + (at / I64{4}) * I64{4}))
-        rt_text_put(wrapping(digest + at), (word >> (I64{24} - (at % I64{4}) * I64{8})) & I64{255})
+        word: shared3.rt_crypto_le32(wrapping(state + (at / I64{4}) * I64{4}))
+        shared3.rt_text_put(wrapping(digest + at), (word >> (I64{24} - (at % I64{4}) * I64{8})) & I64{255})
         at += I64{1}
     }
     // The state, block and schedule hold secret-derived words for vault
     // callers. Wipe before returning; the scratch owner is responsible for its
     // eventual free.
-    rt_wipe_bytes(scratch, I64{576})
+    shared3.rt_wipe_bytes(scratch, I64{576})
 }
 
 rt_sha256_parts4: fn(left: I64, left_len: I64, right: I64, right_len: I64, third: I64, third_len: I64, fourth: I64, fourth_len: I64, digest: I64, scratch: I64) {
@@ -311,28 +317,30 @@ rt_sha256_parts: fn(left: I64, left_len: I64, right: I64, right_len: I64, digest
 // nothing, only for a state or range outside those bounds. The portable
 // rounds' schedule is one allocation per call, wiped before it is freed.
 #Export(c) jet_crypto_sha256_blocks: fn(header: I64, data_value: I64, length: I64, offset: I64, count: I64) -> Bool {
-    if (RT_HOST_U8_STRIDE != I64{1}) { return false }
-    start: jet_int_owned_to_i64(offset)
-    blocks: jet_int_owned_to_i64(count)
-    if (rt_text_word(header) != I64{8} || start < I64{0} || blocks < I64{0} || start > length || blocks > (length - start) / I64{64}) {
+    if (shared3.RT_HOST_U8_STRIDE != I64{1}) { return false }
+    start: int.jet_int_owned_to_i64(offset)
+    blocks: int.jet_int_owned_to_i64(count)
+    if (shared3.rt_text_word(header) != I64{8} || start < I64{0} || blocks < I64{0} || start > length || blocks > (length - start) / I64{64}) {
         return false
     }
-    state: rt_text_word(wrapping(header + I64{16}))
+    state: shared3.rt_text_word(wrapping(header + I64{16}))
     ^at: start
     end: start + blocks * I64{64}
-    if (sha256_ni != I64{0}) {
+    if (ni2 != I64{0}) {
         loop at < end {
             rt_sha256_block(state, wrapping(data_value + at), I64{0})
             at += I64{64}
         }
         return true
     }
-    schedule: jet_rt_alloc(I64{128}, I64{8})
+    schedule: alloc.jet_rt_alloc(I64{128}, I64{8})
     loop at < end {
         rt_sha256_block(state, wrapping(data_value + at), schedule)
         at += I64{64}
     }
-    rt_wipe_bytes(schedule, I64{128})
-    jet_rt_free(schedule, I64{128}, I64{8})
+    shared3.rt_wipe_bytes(schedule, I64{128})
+    alloc.jet_rt_free(schedule, I64{128}, I64{8})
     true
 }
+
+shared3: module {}

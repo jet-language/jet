@@ -40,9 +40,18 @@
 //   `t.run()`.
 //   Without one: call test.run.
 use {
-    jet_environment_names.[ENV_JET_NATIVE_TEST_ID, ENV_JET_NATIVE_TEST_RECORDS_PATH, ENV_JET_NATIVE_TEST_REPORT_PATH]
-    jet_foundation.[Interner, compiler_take_rows, type_view, BodyScopeMemberKind, DeclTable, NameTable, Span, SymbolTable, TConstantDef, FnBody, TEST_SETTINGS_PLAN_KEY, TImplDef, TPanicLoc, TPanicLocal, TPredicateRule, TTypeDef, Type, measure_literal_value, name_column, name_column_get, name_column_set, name_column_table, symbol_none, TYPE_ID_BOOL, TYPE_ID_FLOAT, TYPE_ID_INT, TypeID]
-    jet_sema.[SemaCheckedForeignFunction, sema_predicate_int_domain, sema_type_def_instance_type]
+    environment_names: jet_environment_names
+    foundation: jet_foundation.common
+    shared3_mod: jet_sema.shared3
+}
+use {
+    checked_mod: jet_foundation.checked_mod
+    instances: jet_sema.instances
+    names: jet_foundation.names
+    refinement: jet_sema.refinement
+    test_settings: jet_foundation.test_settings
+    type_views: jet_foundation.type_views
+    types: jet_foundation.types
 }
 
 // One test the harness runs: its checked function `key`, the identity `id`
@@ -54,7 +63,7 @@ use {
 // `#Test(reruns: n)` names (0: it names none), and `replay` the command
 // that reruns it alone, which its failed rerun's report ends with
 // `--seed <order>` after (JetRuntime TestSchedule.jet).
-IRTestCase: struct {
+TestCase: struct {
     id: Int,
     key: String,
     name: String,
@@ -66,7 +75,7 @@ IRTestCase: struct {
 }
 
 // A selected Check Output: its name and its checked zero-argument function.
-IROutputCheck: struct {
+OutputCheck: struct {
     name: String,
     key: String,
 }
@@ -79,135 +88,96 @@ IROutputCheck: struct {
 // (IRProgram.coverage). `branches` (`grade: generated`) names the functions
 // whose branch arms report to the guided generator, each by its probe base
 // (IRProgram.branches).
-IRTestHarness: struct {
-    tests: [IRTestCase],
-    checks: [IROutputCheck],
+TestHarness: struct {
+    tests: [TestCase],
+    checks: [OutputCheck],
     serial: Bool,
     stock: Bool{false},
-    coverage: IRCoverage{ir_coverage()},
-    branches: IRCoverage{ir_coverage()},
-}
-
-// The source line of each probed function, at its checked function key's
-// id in `keys`.
-IRCoverage: struct {
-    keys: NameTable,
-    lines: [Int],
-}
-
-ir_coverage: fn() -> IRCoverage {
-    IRCoverage{keys: name_column_table(), lines: name_column()}
+    coverage: shared3.Coverage{shared3.coverage2()},
+    branches: shared3.Coverage{shared3.coverage2()},
 }
 
 // Probes function `key` at source line `line`.
-ir_coverage_put: fn(coverage: ^IRCoverage, key: String, line: Int) {
-    name_column_set(^coverage.keys, ^coverage.lines, key, line)
+coverage_put: fn(coverage: ^shared3.Coverage, key: String, line: Int) {
+    names.name_column_set(^coverage.keys, ^coverage.lines, key, line)
 }
 
 // Builds `harness` and every function it reaches, keeping `checks`
 // (IRChecks).
-ir_build_tests: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolTable, interner: ^^Interner, type_defs: ^^[TTypeDef], impls: ^^[TImplDef], sources: ^^IRSourceTexts, constants: ^^[TConstantDef], foreign: ^^[SemaCheckedForeignFunction], harness: IRTestHarness, checks: IRChecks) -> IRBuildResult {
-    ^p: ir_program_new(functions, decls, symbols, interner, type_defs, impls, sources, constants)
+build_tests: fn(functions: ^^[foundation.FnBody], decls: types.DeclTable, symbols: ^^types.SymbolTable, interner: ^^foundation.Interner, type_defs: ^^[foundation.TTypeDef], impls: ^^[foundation.TImplDef], sources: ^^shared3.SourceTexts, constants: ^^[foundation.TConstantDef], foreign: ^^[shared3_mod.ForeignFunction], harness: TestHarness, checks: shared3.Checks) -> shared3.Result2 {
+    ^p: shared3.program_new(functions, decls, symbols, interner, type_defs, impls, sources, constants)
     p.checks = checks.copy()
     p.zone_table = true
-    p.sentries = ir_checks_sentries(checks)
+    p.sentries = shared3.checks_sentries(checks)
     p.user_values = true
     p.contract_records = true
     p.coverage = harness.coverage.copy()
     p.branches = harness.branches.copy()
-    ir_foreign_index(^p, foreign, decls)
-    ^m: ir_module_for(p)
+    shared3.foreign_index(^p, foreign, decls)
+    ^m: shared3.module_for(p)
     m.test_reset = true
-    ^failures: [IRBuildFailure]{}
+    ^failures: [shared3.Failure]{}
     ^bodies: [Int]{}
     loop test in harness.tests {
-        id: ir_function_id(^m, p, test.key, [TypeID]{}) ?? -1
+        id: shared3.function_id(^m, p, test.key, [foundation.TypeID]{}) ?? -1
         if id < 0 {
-            failures.push(IRBuildFailure{key: test.key.copy(), name: test.name.copy(), message: "the test function is not among the checked functions", source_file: "", span: Span{start: 0, end: 0}})
+            failures.push(shared3.Failure{key: test.key.copy(), name: test.name.copy(), message: "the test function is not among the checked functions", source_file: "", span: foundation.Span{start: 0, end: 0}})
         }
         // A stop in the body names the test as its source
         // does, not by its checked key (`<module>.test.<name>@<span>`).
         if id >= 0 {
-            name: ir_name_of(^m, "test \"{test.name}\"")
+            name: shared3.name_of(^m, "test \"{test.name}\"")
             m.functions[id].name = name
         }
         bodies.push(id)
     }
     ^check_ids: [Int]{}
     loop check in harness.checks {
-        id: ir_function_id(^m, p, check.key, [TypeID]{}) ?? -1
+        id: shared3.function_id(^m, p, check.key, [foundation.TypeID]{}) ?? -1
         if id < 0 {
-            failures.push(IRBuildFailure{key: check.key.copy(), name: check.name.copy(), message: "the output check function is not among the checked functions", source_file: "", span: Span{start: 0, end: 0}})
+            failures.push(shared3.Failure{key: check.key.copy(), name: check.name.copy(), message: "the output check function is not among the checked functions", source_file: "", span: foundation.Span{start: 0, end: 0}})
         }
         check_ids.push(id)
     }
     if failures.len() > 0 {
-        ir_module_finalize_interner(^m, p.interner.move())
-        return IRBuildResult{program: m, failures: failures}
+        shared3.module_finalize_interner(^m, p.interner.move())
+        return shared3.Result2{program: m, failures: failures}
     }
-    override: if harness.stock { -1 } else { ir_test_override(^m, p) }
-    built: ir_build_queue(^m, p, ^failures, 0)
-    reset_id: ir_test_reserve(^m, "test.reset", -1, "reset")
-    m.entry = ir_test_main(^m, p, harness, bodies, check_ids, override, reset_id, ^failures)
+    override: if harness.stock { -1 } else { test_override(^m, p) }
+    built: shared3.queue2(^m, p, ^failures, 0)
+    reset_id: test_reserve(^m, "test.reset", -1, "reset")
+    m.entry = test_main(^m, p, harness, bodies, check_ids, override, reset_id, ^failures)
     // The functions the harness's renders reached (a Display impl).
-    built_renders: ir_build_queue(^m, p, ^failures, built)
-    ir_test_reset_body(^m, p, reset_id, ^failures)
-    _: ir_build_queue(^m, p, ^failures, built_renders)
-    ^type_tokens: compiler_take_rows<IRTypeToken>(^m.type_tokens)
-    ir_type_tokens_sort(^type_tokens)
-    ir_type_display_fill(^m, p, type_tokens)
-    ir_debug_variants(^m, p)
-    ir_drop_glues(^m, p)
-    ir_module_finalize_interner(^m, p.interner.move())
-    ^merged: ir_merge_serial(m)
-    ir_recursion_checks(^merged, 1)
-    IRBuildResult{program: merged.move(), failures: failures}
-}
-
-// `jet test --coverage`: a probed function's entry hands its line to the
-// runtime (JetRuntime Coverage.jet), which records the first entry of each
-// line in the test process.
-ir_coverage_probe: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBody) {
-    line: name_column_get(p.coverage.keys, p.coverage.lines, function.key) ?? return
-    word: ir_word_const(^m, ^b, line)
-    _: ir_runtime(^m, ^b, "jet_rt_coverage_function", [Int]{word}, -1)
+    built_renders: shared3.queue2(^m, p, ^failures, built)
+    test_reset_body(^m, p, reset_id, ^failures)
+    _: shared3.queue2(^m, p, ^failures, built_renders)
+    ^type_tokens: foundation.compiler_take_rows<shared3.TypeToken>(^m.type_tokens)
+    shared3.type_tokens_sort(^type_tokens)
+    shared3.type_display_fill(^m, p, type_tokens)
+    shared3.debug_variants(^m, p)
+    shared3.drop_glues(^m, p)
+    shared3.module_finalize_interner(^m, p.interner.move())
+    ^merged: shared3.merge_serial(m)
+    shared3.recursion_checks(^merged, 1)
+    shared3.Result2{program: merged.move(), failures: failures}
 }
 
 // The arms one probed function's branches number from its probe base
 // (ir_branch_probe): its arm ids are base * IR_BRANCH_PROBE_ARMS + arm.
-IR_BRANCH_PROBE_ARMS: 64
-
-// `grade: generated`: a function IRProgram.branches names numbers the arms
-// of its branches from its probe base, and each arm hands its id to the
-// runtime as it starts (JetRuntime Coverage.jet jet_rt_coverage_branch),
-// which the property engine reads as the case's branch coverage.
-ir_branch_probes_open: fn(p: IRProgram, b: ^IRBuilder, function: FnBody) {
-    b.branch_probe = -1
-    b.branch_arms = 0
-    base: name_column_get(p.branches.keys, p.branches.lines, function.key) ?? return
-    b.branch_probe = base * IR_BRANCH_PROBE_ARMS
-}
-
-// The arm that starts here, in a probed function (ir_branch_probes_open).
-ir_branch_probe: fn(m: ^IRModule, b: ^IRBuilder) {
-    if b.branch_probe < 0 { return }
-    word: ir_word_const(^m, ^b, b.branch_probe + b.branch_arms)
-    b.branch_arms += 1
-    _: ir_runtime(^m, ^b, "jet_rt_coverage_branch", [Int]{word}, -1)
-}
+BRANCH_PROBE_ARMS: 64
 
 // The package's `test: fn(t: Test)`, when it has one: the project's test
 // entry, called with the suite before the harness runs the discovered tests,
 // unless the harness is the stock one. -1 when there is none.
-ir_test_override: fn(m: ^IRModule, p: IRProgram) -> Int {
-    key: ir_test_override_key(p.interner, p.functions)
+test_override: fn(m: ^shared3.Module, p: shared3.Program) -> Int {
+    key: test_override_key(p.interner, p.functions)
     if key == "" { return -1 }
-    ir_function_id(^m, p, key, [TypeID]{}) ?? -1
+    shared3.function_id(^m, p, key, [foundation.TypeID]{}) ?? -1
 }
 
 // The key of the package's `test: fn(t: Test)` among `functions`, "" when
 // there is none; `jet test` announces the override it runs.
-ir_test_override_key: fn(interner: Interner, functions: [FnBody]) -> String {
+test_override_key: fn(interner: foundation.Interner, functions: [foundation.FnBody]) -> String {
     loop function in functions {
         if function.name != "test" || function.params.len() != 1 || function.generic_params.len() > 0 || function.module_name.starts_with("core") {
             skip
@@ -219,14 +189,14 @@ ir_test_override_key: fn(interner: Interner, functions: [FnBody]) -> String {
         if !top_level { skip }
         ^cur: function.params[0].ty
         loop {
-            if type_view(interner, cur) == .Tagged(_, inner) { cur = inner } else { break }
+            if type_views.type_view(interner, cur) == .Tagged(_, inner) { cur = inner } else { break }
         }
-        name: if type_view(interner, cur) == {
+        name: if type_views.type_view(interner, cur) == {
             .Named(n) -> n
             .Apply(n, _) -> n
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> skip
         }
-        if ir_short_name(name) != "Test" { skip }
+        if shared3.short_name(name) != "Test" { skip }
         return function.key.copy()
     }
     ""
@@ -235,189 +205,189 @@ ir_test_override_key: fn(interner: Interner, functions: [FnBody]) -> String {
 // A generated harness function builder: `name`, keyed and symbolled after the
 // function `from` (`suffix` appended), at its source location; a shared
 // helper (`from` < 0) is keyed `jet_ir_test_<suffix>`.
-ir_test_builder: fn(m: ^IRModule, name: String, from: Int, suffix: String) -> IRBuilder {
-    key: if from >= 0 { "{ir_name(m, m.functions[from].key)}#test.{suffix}" } else { "jet_ir_test_{suffix}" }
-    symbol: if from >= 0 { "{ir_name(m, m.functions[from].symbol)}__test_{suffix}" } else { "jet_ir_test_{suffix}" }
+test_builder: fn(m: ^shared3.Module, name: String, from: Int, suffix: String) -> shared3.Builder {
+    key: if from >= 0 { "{shared3.name2(m, m.functions[from].key)}#test.{suffix}" } else { "jet_ir_test_{suffix}" }
+    symbol: if from >= 0 { "{shared3.name2(m, m.functions[from].symbol)}__test_{suffix}" } else { "jet_ir_test_{suffix}" }
     line: if from >= 0 { m.functions[from].line } else { 0 }
-    source_file: if from >= 0 { ir_name(m, m.functions[from].source_file) } else { "" }
-    function: ir_function_new(^m, name, key, symbol, source_file, line)
-    ir_builder_new(function)
+    source_file: if from >= 0 { shared3.name2(m, m.functions[from].source_file) } else { "" }
+    function: shared3.function_new(^m, name, key, symbol, source_file, line)
+    shared3.builder_new(function)
 }
 
 // Ends a generated function: records its failure, resolves its deferred
 // calls, stores it in `m.functions` and returns its id.
-ir_test_finish: fn(m: ^IRModule, p: IRProgram, b: ^^IRBuilder, failures: ^[IRBuildFailure]) -> Int {
+test_finish: fn(m: ^shared3.Module, p: shared3.Program, b: ^^shared3.Builder, failures: ^[shared3.Failure]) -> Int {
     ^built: b.move()
     if built.error != "" {
-        failures.push(IRBuildFailure{key: ir_name(m, built.f.key), name: ir_name(m, built.f.name), message: built.error.copy(), source_file: ir_name(m, built.f.source_file), span: built.error_span.copy()})
+        failures.push(shared3.Failure{key: shared3.name2(m, built.f.key), name: shared3.name2(m, built.f.name), message: built.error.copy(), source_file: shared3.name2(m, built.f.source_file), span: built.error_span.copy()})
     }
-    ir_resolve_deferred(^m, p, ^built)
+    shared3.resolve_deferred(^m, p, ^built)
     id: m.functions.len()
-    key: Name{id: built.f.key.id}
+    key: names.Name{id: built.f.key.id}
     m.functions.push(built.f.move())
-    ir_function_bind_name(^m, key, id)
+    shared3.function_bind_name(^m, key, id)
     id
 }
 
 // Reserves a function slot for a harness helper whose body is built after
 // its callers are lowered (such as `test.reset`).
-ir_test_reserve: fn(m: ^IRModule, name: String, from: Int, suffix: String) -> Int {
-    b: ir_test_builder(^m, name, from, suffix)
+test_reserve: fn(m: ^shared3.Module, name: String, from: Int, suffix: String) -> Int {
+    b: test_builder(^m, name, from, suffix)
     id: m.functions.len()
-    key: Name{id: b.f.key.id}
+    key: names.Name{id: b.f.key.id}
     m.functions.push(b.f.move())
-    ir_function_bind_name(^m, key, id)
+    shared3.function_bind_name(^m, key, id)
     id
 }
 
 // Completes a pre-reserved harness function slot without adding a new slot.
-ir_test_finish_at: fn(m: ^IRModule, p: IRProgram, b: ^^IRBuilder, id: Int, failures: ^[IRBuildFailure]) {
+test_finish_at: fn(m: ^shared3.Module, p: shared3.Program, b: ^^shared3.Builder, id: Int, failures: ^[shared3.Failure]) {
     ^built: b.move()
     if built.error != "" {
-        failures.push(IRBuildFailure{key: ir_name(m, built.f.key), name: ir_name(m, built.f.name), message: built.error.copy(), source_file: ir_name(m, built.f.source_file), span: built.error_span.copy()})
+        failures.push(shared3.Failure{key: shared3.name2(m, built.f.key), name: shared3.name2(m, built.f.name), message: built.error.copy(), source_file: shared3.name2(m, built.f.source_file), span: built.error_span.copy()})
     }
-    ir_resolve_deferred(^m, p, ^built)
+    shared3.resolve_deferred(^m, p, ^built)
     m.functions[id] = built.f.move()
 }
 
 // Drops `slot` when its type has a drop, leaving its freshness alone.
-ir_test_drop: fn(m: IRModule, b: ^IRBuilder, slot: Int) {
-    if slot >= 0 && ir_has_drop(m, b, slot) { ir_emit(^b.f, IROp.Drop, -1, slot, -1, -1, b.line) }
+test_drop: fn(m: shared3.Module, b: ^shared3.Builder, slot: Int) {
+    if slot >= 0 && shared3.has_drop2(m, b, slot) { shared3.emit2(^b.f, shared3.Op2.Drop, -1, slot, -1, -1, b.line) }
 }
 
 // A fresh owned String of `text`.
-ir_test_text: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, text: String) -> Int {
-    string_row: ir_string_row(^m)
-    pair: ir_static_text(p, ^m, ^b, text)
-    ir_runtime(^m, ^b, "jet_rt_string_from_static_into", pair, string_row)
+test_text: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, text: String) -> Int {
+    string_row: shared3.string_row2(^m)
+    pair: shared3.static_text(p, ^m, ^b, text)
+    shared3.runtime3(^m, ^b, "jet_rt_string_from_static_into", pair, string_row)
 }
 
-ir_test_bool: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, value: Bool) -> Int {
-    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-    slot: ir_temp(m, ^b, bool_row)
-    ir_emit(^b.f, IROp.Const, slot, if value { 1 } else { 0 }, -1, -1, b.line)
+test_bool: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, value: Bool) -> Int {
+    bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    slot: shared3.temp2(m, ^b, bool_row)
+    shared3.emit2(^b.f, shared3.Op2.Const, slot, if value { 1 } else { 0 }, -1, -1, b.line)
     slot
 }
 
 // The environment variable `name` as a Text value in a 24-byte stack cell
 // (its address): all zero when it is unset (ir_test_env_present). Every read
 // is a runtime call guarded by its presence; ir_test_env_drop drops it.
-ir_test_env: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, name: String) -> Int {
-    pointer_row: ir_pointer_row(^m)
-    word_row: ir_word_row(^m)
-    key: ir_test_text(p, ^m, ^b, name)
-    cell: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.StackAddress, cell, 24, 8, -1, b.line)
-    zero: ir_word_const(^m, ^b, 0)
-    ir_emit(^b.f, IROp.Store, -1, cell, 0, zero, b.line)
-    ir_emit(^b.f, IROp.Store, -1, cell, 8, zero, b.line)
-    ir_emit(^b.f, IROp.Store, -1, cell, 16, zero, b.line)
-    _: ir_runtime(^m, ^b, "jet_std_env_get", [Int]{key, cell}, word_row)
-    ir_test_drop(m, ^b, key)
+test_env: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, name: String) -> Int {
+    pointer_row: shared3.pointer_row2(^m)
+    word_row: shared3.word_row2(^m)
+    key: test_text(p, ^m, ^b, name)
+    cell: shared3.temp2(m, ^b, pointer_row)
+    shared3.emit2(^b.f, shared3.Op2.StackAddress, cell, 24, 8, -1, b.line)
+    zero: shared3.word_const(^m, ^b, 0)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, cell, 0, zero, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, cell, 8, zero, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, cell, 16, zero, b.line)
+    _: shared3.runtime3(^m, ^b, "jet_std_env_get", [Int]{key, cell}, word_row)
+    test_drop(m, ^b, key)
     cell
 }
 
 // Drops an ir_test_env cell's value (String drop leaves the unset cell).
-ir_test_env_drop: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, cell: Int) {
-    _: ir_runtime(^m, ^b, "jet_rt_string_drop", [Int]{cell}, -1)
+test_env_drop: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, cell: Int) {
+    _: shared3.runtime3(^m, ^b, "jet_rt_string_drop", [Int]{cell}, -1)
 }
 
 // Whether the ir_test_env cell `cell` holds the variable: a read writes its
 // tag word (offset 16), which is never zero.
-ir_test_env_present: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, cell: Int) -> Int {
-    tag: ir_load_word(p, ^m, ^b, cell, 16)
-    zero: ir_word_const(^m, ^b, 0)
-    ir_bool_op(p, ^m, ^b, IROp.Ne, tag, zero)
+test_env_present: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, cell: Int) -> Int {
+    tag: shared3.load_word(p, ^m, ^b, cell, 16)
+    zero: shared3.word_const(^m, ^b, 0)
+    shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, tag, zero)
 }
 
 // Whether the task handle word `value` is not null: compared as a raw word.
-ir_test_present: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, value: Int) -> Int {
-    pointer_row: ir_pointer_row(^m)
-    word: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.Move, word, value, -1, -1, b.line)
-    null: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.Const, null, 0, -1, -1, b.line)
-    ir_bool_op(p, ^m, ^b, IROp.Ne, word, null)
+test_present: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, value: Int) -> Int {
+    pointer_row: shared3.pointer_row2(^m)
+    word: shared3.temp2(m, ^b, pointer_row)
+    shared3.emit2(^b.f, shared3.Op2.Move, word, value, -1, -1, b.line)
+    null: shared3.temp2(m, ^b, pointer_row)
+    shared3.emit2(^b.f, shared3.Op2.Const, null, 0, -1, -1, b.line)
+    shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, word, null)
 }
 
 // Ends the process with `code`.
-ir_test_exit: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, code: Int) {
-    status: ir_word_const(^m, ^b, code)
-    _: ir_runtime(^m, ^b, "jet_std_process_exit", [Int]{status}, -1)
-    _: ir_emit(^b.f, IROp.Unreachable, -1, -1, -1, -1, b.line)
+test_exit: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, code: Int) {
+    status: shared3.word_const(^m, ^b, code)
+    _: shared3.runtime3(^m, ^b, "jet_std_process_exit", [Int]{status}, -1)
+    _: shared3.emit2(^b.f, shared3.Op2.Unreachable, -1, -1, -1, -1, b.line)
 }
 
 // test.invoke(env, out) for the test body `body`.
-ir_test_invoke: fn(m: ^IRModule, p: IRProgram, body: Int, failures: ^[IRBuildFailure]) -> Int {
-    ^b: ir_test_builder(^m, "test.invoke", body, "invoke")
+test_invoke: fn(m: ^shared3.Module, p: shared3.Program, body: Int, failures: ^[shared3.Failure]) -> Int {
+    ^b: test_builder(^m, "test.invoke", body, "invoke")
     b.line = m.functions[body].line
-    span: Span{start: 0, end: 0}
-    pointer_row: ir_pointer_row(^m)
-    env_name: ir_intern_name(^m, "env")
-    env: ir_new_slot(^b, pointer_row, IRSlotKind.Param, env_name)
-    out: ir_new_slot(^b, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "out"))
-    b.f.result = ir_word_row(^m)
+    span: foundation.Span{start: 0, end: 0}
+    pointer_row: shared3.pointer_row2(^m)
+    env_name: shared3.intern_name(^m, "env")
+    env: shared3.new_slot(^b, pointer_row, shared3.SlotKind.Param, env_name)
+    out: shared3.new_slot(^b, pointer_row, shared3.SlotKind.Param, shared3.intern_name(^m, "out"))
+    b.f.result = shared3.word_row2(^m)
     no_args: [Int]{}
     ^result: -1
-    if m.functions[body].param_count > 0 { result = ir_test_property_call(^m, p, ^b, body, env, span) } else {
+    if m.functions[body].param_count > 0 { result = test_property_call(^m, p, ^b, body, env, span) } else {
         row: m.functions[body].result
-        if row >= 0 && m.types[row].kind != .Unit { result = ir_temp(m, ^b, row) }
-        operands: ir_args(^b.f, no_args)
-        ir_emit(^b.f, IROp.Call, result, body, operands, 0, b.line)
-        ir_stop_check(^m, ^b)
+        if row >= 0 && m.types[row].kind != .Unit { result = shared3.temp2(m, ^b, row) }
+        operands: shared3.args2(^b.f, no_args)
+        shared3.emit2(^b.f, shared3.Op2.Call, result, body, operands, 0, b.line)
+        shared3.stop_check(^m, ^b)
     }
-    if result >= 0 && !ir_failed(b) {
+    if result >= 0 && !shared3.failed2(b) {
         row: b.f.slot_type[result]
-        ty: ir_row_ty(m, p, row)
-        if ir_type_view(m, p, ir_untag(m, p, ty)) == {
+        ty: shared3.row_ty2(m, p, row)
+        if shared3.type_view2(m, p, shared3.untag2(m, p, ty)) == {
             .Result(_, err_ty) -> {
                 // A kept `T Never!` carrier never holds an Err.
-                if !ir_never_type(m, p, err_ty) {
-                    verdict: ir_load_word(p, ^m, ^b, result, 0)
-                    zero: ir_word_const(^m, ^b, 0)
-                    failed: ir_bool_op(p, ^m, ^b, IROp.Eq, verdict, zero)
-                    ir_open_if(^b.f, failed, b.line)
+                if !shared3.never_type(m, p, err_ty) {
+                    verdict: shared3.load_word(p, ^m, ^b, result, 0)
+                    zero: shared3.word_const(^m, ^b, 0)
+                    failed: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, verdict, zero)
+                    shared3.open_if(^b.f, failed, b.line)
                     // Rendering borrows the error and can stop before the message is stored.
                     mark: b.statement_guards.len()
-                    if ir_has_drop(m, b, result) { ir_hold_statement_guard(^b, result, -1, true) }
-                    err_row: ir_value_type(^m, p, err_ty) ?? pointer_row
-                    error: ir_load_at(m, ^b, result, 8, err_row)
-                    text: ir_render(^m, p, ^b, err_ty, error, IRRender.Debug, span)
+                    if shared3.has_drop2(m, b, result) { shared3.hold_statement_guard(^b, result, -1, true) }
+                    err_row: shared3.value_type2(^m, p, err_ty) ?? pointer_row
+                    error: shared3.load_at(m, ^b, result, 8, err_row)
+                    text: shared3.render(^m, p, ^b, err_ty, error, shared3.Render.Debug, span)
                     // The message outlives the dropped carrier.
-                    reported: ir_test_message(^m, p, ^b, out, text)
-                    ir_release_statement_guards(m, ^b, mark)
-                    ir_emit(^b.f, IROp.Return, -1, reported, -1, -1, b.line)
-                    ir_end(^b.f, b.line)
+                    reported: test_message(^m, p, ^b, out, text)
+                    shared3.release_statement_guards(m, ^b, mark)
+                    shared3.emit2(^b.f, shared3.Op2.Return, -1, reported, -1, -1, b.line)
+                    shared3.end2(^b.f, b.line)
                 }
             }
             .Option(_) -> {
-                if m.types[row].kind != .Pointer && !ir_option_inline(m, row) {
-                    ir_fail(^b, span, "a test returning {ir_type_name(m, p, ty)}")
+                if m.types[row].kind != .Pointer && !shared3.option_inline(m, row) {
+                    shared3.fail(^b, span, "a test returning {shared3.type_name2(m, p, ty)}")
                 } else {
-                    absent: ir_is_null(p, ^m, ^b, result)
-                    ir_open_if(^b.f, absent, b.line)
-                    message: ir_test_text(p, ^m, ^b, "test returned no value")
-                    reported: ir_test_message(^m, p, ^b, out, message)
-                    ir_emit(^b.f, IROp.Return, -1, reported, -1, -1, b.line)
-                    ir_end(^b.f, b.line)
+                    absent: shared3.is_null(p, ^m, ^b, result)
+                    shared3.open_if(^b.f, absent, b.line)
+                    message: test_text(p, ^m, ^b, "test returned no value")
+                    reported: test_message(^m, p, ^b, out, message)
+                    shared3.emit2(^b.f, shared3.Op2.Return, -1, reported, -1, -1, b.line)
+                    shared3.end2(^b.f, b.line)
                 }
             }
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-                ir_fail(^b, span, "native unit test body does not return Unit or its checked failure carrier")
+                shared3.fail(^b, span, "native unit test body does not return Unit or its checked failure carrier")
             }
         }
-        ir_test_drop(m, ^b, result)
+        test_drop(m, ^b, result)
     }
-    passed: ir_word_const(^m, ^b, 0)
-    ir_emit(^b.f, IROp.Return, -1, passed, -1, -1, b.line)
-    ir_test_finish(^m, p, b, ^failures)
+    passed: shared3.word_const(^m, ^b, 0)
+    shared3.emit2(^b.f, shared3.Op2.Return, -1, passed, -1, -1, b.line)
+    test_finish(^m, p, b, ^failures)
 }
 
 // The word test.invoke returns for the failure message `text`: 1, with
 // `text` written as the String value at `out`, which the test runtime owns.
-ir_test_message: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, out: Int, text: Int) -> Int {
-    ir_store_at(^m, p, ^b, out, 0, text)
-    ir_word_const(^m, ^b, 1)
+test_message: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, out: Int, text: Int) -> Int {
+    shared3.store_at(^m, p, ^b, out, 0, text)
+    shared3.word_const(^m, ^b, 1)
 }
 
 // The call of property body `body` on parameters generated from the property
@@ -425,31 +395,31 @@ ir_test_message: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, out: Int, text: I
 // clauses is rejected (ir_test_property_reject) before anything else. The
 // rendered inputs (`name = value, …`) go to the context first, so a failing
 // case reports them. The result is owned by the caller, -1 for Unit.
-ir_test_property_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, body: Int, ctx: Int, span: Span) -> Int {
-    key: ir_name(m, m.functions[body].key)
-    row: ir_function_row(p, key) ?? return ir_fail_slot(^b, span, "a property test outside the checked program")
+test_property_call: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, body: Int, ctx: Int, span: foundation.Span) -> Int {
+    key: shared3.name2(m, m.functions[body].key)
+    row: shared3.function_row2(p, key) ?? return shared3.fail_slot(^b, span, "a property test outside the checked program")
     params: p.functions[row].params
     ^values: [Int]{}
     loop param in params {
-        value: ir_test_generate(^m, p, ^b, ctx, param.ty, span)
-        if ir_failed(b) { return -1 }
+        value: test_generate(^m, p, ^b, ctx, param.ty, span)
+        if shared3.failed2(b) { return -1 }
         values.push(value)
     }
-    ir_test_property_reject(^m, p, ^b, row, ctx, values)
-    if ir_failed(b) { return -1 }
-    pointer_row: ir_pointer_row(^m)
-    builder: ir_runtime(^m, ^b, "jet_rt_string_builder_new", [Int]{}, pointer_row)
+    test_property_reject(^m, p, ^b, row, ctx, values)
+    if shared3.failed2(b) { return -1 }
+    pointer_row: shared3.pointer_row2(^m)
+    builder: shared3.runtime3(^m, ^b, "jet_rt_string_builder_new", [Int]{}, pointer_row)
     b.fresh[builder] = false
     loop (index, param) in params {
-        if index > 0 { ir_push_static(p, ^m, ^b, builder, ", ") }
-        ir_push_static(p, ^m, ^b, builder, "{param.name} = ")
-        ir_render_push(^m, p, ^b, builder, values[index], IRRender.Debug, true, span)
-        if ir_failed(b) { return -1 }
+        if index > 0 { shared3.push_static(p, ^m, ^b, builder, ", ") }
+        shared3.push_static(p, ^m, ^b, builder, "{param.name} = ")
+        shared3.render_push(^m, p, ^b, builder, values[index], shared3.Render.Debug, true, span)
+        if shared3.failed2(b) { return -1 }
     }
     // The context takes the rendered inputs as an owned handle word: the
     // builder is the finished handle.
-    _: ir_runtime(^m, ^b, "jet_rt_test_property_inputs", [Int]{ctx, builder}, -1)
-    result: ir_call_row_values(^m, p, ^b, row, values, span)
+    _: shared3.runtime3(^m, ^b, "jet_rt_test_property_inputs", [Int]{ctx, builder}, -1)
+    result: shared3.call_row_values(^m, p, ^b, row, values, span)
     if result >= 0 { b.fresh[result] = false }
     result
 }
@@ -459,35 +429,35 @@ ir_test_property_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, body: Int, 
 // (jet_rt_test_property_reject) and test.invoke returns without calling the
 // body. The clauses read the property's own tree, so they build with its row
 // and its parameters bound to the values.
-ir_test_property_reject: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, ctx: Int, values: [Int]) {
+test_property_reject: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, ctx: Int, values: [Int]) {
     pre: p.functions[row].pre
     if pre.len() == 0 {
         return
     }
     outer_row: b.row
     outer_bounds: b.bounds
-    ir_builder_from(^b, Val(row))
+    shared3.builder_from(^b, Val(row))
     mark: b.bindings.len()
     loop (index, param) in p.functions[row].params {
-        symbol: if param.local.symbol_id == .Val(id) { id } else { symbol_none() }
-        b.bindings.push(IRBinding{name: param.local.name.copy(), slot: values[index], owned: false, symbol: symbol})
+        symbol: if param.local.symbol_id == .Val(id) { id } else { foundation.symbol_none() }
+        b.bindings.push(shared3.Binding{name: param.local.name.copy(), slot: values[index], owned: false, symbol: symbol})
     }
-    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+    bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
     loop clause in pre {
-        condition: ir_expr(^m, p, ^b, clause.condition)
-        if ir_failed(b) || condition < 0 { break }
-        rejected: ir_temp(m, ^b, bool_row)
-        ir_emit(^b.f, IROp.Not, rejected, condition, -1, -1, b.line)
-        ir_open_if(^b.f, rejected, b.line)
-        _: ir_runtime(^m, ^b, "jet_rt_test_property_reject", [Int]{ctx}, -1)
+        condition: shared3.expr2(^m, p, ^b, clause.condition)
+        if shared3.failed2(b) || condition < 0 { break }
+        rejected: shared3.temp2(m, ^b, bool_row)
+        shared3.emit2(^b.f, shared3.Op2.Not, rejected, condition, -1, -1, b.line)
+        shared3.open_if(^b.f, rejected, b.line)
+        _: shared3.runtime3(^m, ^b, "jet_rt_test_property_reject", [Int]{ctx}, -1)
         loop value in values {
-            if b.fresh[value] { ir_test_drop(m, ^b, value) }
+            if b.fresh[value] { test_drop(m, ^b, value) }
         }
-        passed: ir_word_const(^m, ^b, 0)
-        ir_emit(^b.f, IROp.Return, -1, passed, -1, -1, b.line)
-        ir_end(^b.f, b.line)
+        passed: shared3.word_const(^m, ^b, 0)
+        shared3.emit2(^b.f, shared3.Op2.Return, -1, passed, -1, -1, b.line)
+        shared3.end2(^b.f, b.line)
     }
-    ir_truncate_bindings(^b, mark)
+    shared3.truncate_bindings(^b, mark)
     b.row = outer_row.copy()
     b.bounds = outer_bounds
 }
@@ -496,93 +466,93 @@ ir_test_property_reject: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int,
 // (JetRuntime TestProperty.jet): fresh where its type owns storage. An
 // integer stays within ±2^62; a struct is its stored fields, each drawn in
 // turn.
-ir_test_generate: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ctx: Int, ty: TypeID, span: Span) -> Int {
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    word_row: ir_word_row(^m)
+test_generate: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ctx: Int, ty: foundation.TypeID, span: foundation.Span) -> Int {
+    row: shared3.value_type2(^m, p, ty) ?? return shared3.type_fail(m, p, ^b, span, ty)
+    word_row: shared3.word_row2(^m)
     limit: 4611686018427387904
-    untagged: ir_untag(m, p, ty)
-    if ir_type_view(m, p, untagged) == .Int { return ir_test_generate_word(^m, p, ^b, ctx, 0 - limit, limit, row, span) }
-    if ir_type_view(m, p, untagged) == .InlineRange(_, lo, hi) {
-        return ir_test_generate_word(^m, p, ^b, ctx, if lo < 0 - limit { 0 - limit } else { lo }, if hi > limit { limit } else { hi }, row, span)
+    untagged: shared3.untag2(m, p, ty)
+    if shared3.type_view2(m, p, untagged) == .Int { return test_generate_word(^m, p, ^b, ctx, 0 - limit, limit, row, span) }
+    if shared3.type_view2(m, p, untagged) == .InlineRange(_, lo, hi) {
+        return test_generate_word(^m, p, ^b, ctx, if lo < 0 - limit { 0 - limit } else { lo }, if hi > limit { limit } else { hi }, row, span)
     }
-    if ir_type_view(m, p, untagged) == .IntN(signed, bits) {
+    if shared3.type_view2(m, p, untagged) == .IntN(signed, bits) {
         top: if signed { (if bits >= 64 { limit } else { (1 << (bits - 1)) - 1 }) } else { (if bits >= 63 { limit } else { (1 << bits) - 1 }) }
         bottom: if !signed { 0 } else if bits >= 64 { 0 - limit } else { 0 - (1 << (bits - 1)) }
-        return ir_test_generate_word(^m, p, ^b, ctx, bottom, top, row, span)
+        return test_generate_word(^m, p, ^b, ctx, bottom, top, row, span)
     }
-    if ir_type_view(m, p, untagged) == .Bool {
-        two: ir_word_const(^m, ^b, 2)
-        drawn: ir_runtime(^m, ^b, "jet_rt_test_property_draw", [Int]{ctx, two}, word_row)
-        zero: ir_word_const(^m, ^b, 0)
-        return ir_bool_op(p, ^m, ^b, IROp.Ne, drawn, zero)
+    if shared3.type_view2(m, p, untagged) == .Bool {
+        two: shared3.word_const(^m, ^b, 2)
+        drawn: shared3.runtime3(^m, ^b, "jet_rt_test_property_draw", [Int]{ctx, two}, word_row)
+        zero: shared3.word_const(^m, ^b, 0)
+        return shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, drawn, zero)
     }
-    if ir_type_view(m, p, untagged) == .Char { return ir_runtime(^m, ^b, "jet_rt_test_property_char", [Int]{ctx}, row) }
-    if ir_type_view(m, p, untagged) == .String {
-        return ir_runtime(^m, ^b, "jet_rt_test_property_string_into", [Int]{ctx}, row)
+    if shared3.type_view2(m, p, untagged) == .Char { return shared3.runtime3(^m, ^b, "jet_rt_test_property_char", [Int]{ctx}, row) }
+    if shared3.type_view2(m, p, untagged) == .String {
+        return shared3.runtime3(^m, ^b, "jet_rt_test_property_string_into", [Int]{ctx}, row)
     }
-    if ir_type_view(m, p, untagged) == .Float { return ir_runtime(^m, ^b, "jet_rt_test_property_float", [Int]{ctx}, row) }
-    if ir_type_view(m, p, untagged) == .Float32 {
-        float_row: ir_type_row(^m, TYPE_ID_FLOAT) ?? return ir_type_fail(m, p, ^b, span, TYPE_ID_FLOAT)
-        wide: ir_runtime(^m, ^b, "jet_rt_test_property_float", [Int]{ctx}, float_row)
-        return ir_numeric_cast(^m, p, ^b, wide, row, span)
+    if shared3.type_view2(m, p, untagged) == .Float { return shared3.runtime3(^m, ^b, "jet_rt_test_property_float", [Int]{ctx}, row) }
+    if shared3.type_view2(m, p, untagged) == .Float32 {
+        float_row: shared3.type_row2(^m, foundation.TYPE_ID_FLOAT) ?? return shared3.type_fail(m, p, ^b, span, foundation.TYPE_ID_FLOAT)
+        wide: shared3.runtime3(^m, ^b, "jet_rt_test_property_float", [Int]{ctx}, float_row)
+        return shared3.numeric_cast(^m, p, ^b, wide, row, span)
     }
-    if ir_type_view(m, p, untagged) == .List(element) {
-        bound: ir_word_const(^m, ^b, 17)
-        count: ir_runtime(^m, ^b, "jet_rt_test_property_draw", [Int]{ctx, bound}, word_row)
-        return ir_test_generate_list(^m, p, ^b, ctx, row, element, count, span)
+    if shared3.type_view2(m, p, untagged) == .List(element) {
+        bound: shared3.word_const(^m, ^b, 17)
+        count: shared3.runtime3(^m, ^b, "jet_rt_test_property_draw", [Int]{ctx, bound}, word_row)
+        return test_generate_list(^m, p, ^b, ctx, row, element, count, span)
     }
-    if ir_type_view(m, p, untagged) == .FixedList(element, measure) {
-        length: measure_literal_value(measure) ?? return ir_fail_slot(^b, span, "a property input of {ir_type_name(m, p, ty)} without a literal length")
-        count: ir_word_const(^m, ^b, length)
+    if shared3.type_view2(m, p, untagged) == .FixedList(element, measure) {
+        length: foundation.measure_literal_value(measure) ?? return shared3.fail_slot(^b, span, "a property input of {shared3.type_name2(m, p, ty)} without a literal length")
+        count: shared3.word_const(^m, ^b, length)
         // An inline `[T#N]` takes the elements of a drawn List.
-        if ir_fixed_list_row(^m, p, row) == .Val(list_row) {
-            drawn: ir_test_generate_list(^m, p, ^b, ctx, list_row, element, count, span)
-            if ir_failed(b) || drawn < 0 { return -1 }
-            storage: ir_fresh_temp(m, ^b, row)
-            ir_emit(^b.f, IROp.StackAddress, storage, m.types[row].size, 8, -1, b.line)
-            ir_fixed_store_back(^m, p, ^b, storage, drawn)
+        if shared3.fixed_list_row(^m, p, row) == .Val(list_row) {
+            drawn: test_generate_list(^m, p, ^b, ctx, list_row, element, count, span)
+            if shared3.failed2(b) || drawn < 0 { return -1 }
+            storage: shared3.fresh_temp(m, ^b, row)
+            shared3.emit2(^b.f, shared3.Op2.StackAddress, storage, m.types[row].size, 8, -1, b.line)
+            shared3.fixed_store_back(^m, p, ^b, storage, drawn)
             return storage
         }
-        return ir_test_generate_list(^m, p, ^b, ctx, row, element, count, span)
+        return test_generate_list(^m, p, ^b, ctx, row, element, count, span)
     }
-    if ir_type_view(m, p, untagged) == .Option(inner) {
-        inner_row: ir_value_type(^m, p, inner) ?? return ir_type_fail(m, p, ^b, span, inner)
-        result: ir_option_none_temp(m, ^b, row)
-        two: ir_word_const(^m, ^b, 2)
-        drawn: ir_runtime(^m, ^b, "jet_rt_test_property_draw", [Int]{ctx, two}, word_row)
-        zero: ir_word_const(^m, ^b, 0)
-        present: ir_bool_op(p, ^m, ^b, IROp.Ne, drawn, zero)
-        ir_open_if(^b.f, present, b.line)
-        value: ir_test_generate(^m, p, ^b, ctx, inner, span)
-        if ir_failed(b) { return -1 }
+    if shared3.type_view2(m, p, untagged) == .Option(inner) {
+        inner_row: shared3.value_type2(^m, p, inner) ?? return shared3.type_fail(m, p, ^b, span, inner)
+        result: shared3.option_none_temp(m, ^b, row)
+        two: shared3.word_const(^m, ^b, 2)
+        drawn: shared3.runtime3(^m, ^b, "jet_rt_test_property_draw", [Int]{ctx, two}, word_row)
+        zero: shared3.word_const(^m, ^b, 0)
+        present: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, drawn, zero)
+        shared3.open_if(^b.f, present, b.line)
+        value: test_generate(^m, p, ^b, ctx, inner, span)
+        if shared3.failed2(b) { return -1 }
         size: m.types[inner_row].size
-        made: ir_option_make(^m, p, ^b, row, value, size)
-        ir_option_set(m, ^b, result, made)
-        ir_end(^b.f, b.line)
+        made: shared3.option_make(^m, p, ^b, row, value, size)
+        shared3.option_set(m, ^b, result, made)
+        shared3.end2(^b.f, b.line)
         b.fresh[result] = true
         return result
     }
-    if ir_nominal_name(m, p, untagged) == .Val(nominal) {
-        definition: ir_type_def(p, nominal) ?? return ir_fail_slot(^b, span, "a property input of {ir_type_name(m, p, ty)}")
+    if shared3.nominal_name(m, p, untagged) == .Val(nominal) {
+        definition: shared3.type_def(p, nominal) ?? return shared3.fail_slot(^b, span, "a property input of {shared3.type_name2(m, p, ty)}")
         if p.types[definition].kind == .Struct(fields, _) && m.types[row].kind == .Aggregate {
-            args: ir_type_args(m, p, untagged)
-            storage: ir_fresh_temp(m, ^b, row)
-            ir_emit(^b.f, IROp.StackAddress, storage, m.types[row].size, 8, -1, b.line)
+            args: shared3.type_args2(m, p, untagged)
+            storage: shared3.fresh_temp(m, ^b, row)
+            shared3.emit2(^b.f, shared3.Op2.StackAddress, storage, m.types[row].size, 8, -1, b.line)
             loop field in fields {
                 if field.computed { skip }
-                member: ir_member_of_row(^m, p, row, field.name) ?? return ir_fail_slot(^b, span, "a property input of {ir_type_name(m, p, ty)}")
+                member: shared3.member_of_row(^m, p, row, field.name) ?? return shared3.fail_slot(^b, span, "a property input of {shared3.type_name2(m, p, ty)}")
                 if member.boxed {
-                    return ir_fail_slot(^b, span, "a property input of {ir_type_name(m, p, ty)}, which holds itself")
+                    return shared3.fail_slot(^b, span, "a property input of {shared3.type_name2(m, p, ty)}, which holds itself")
                 }
-                instance_type: sema_type_def_instance_type(p.interner, ^m.type_delta, p.types[definition], args, field.ty)
-                value: ir_test_generate_field(^m, p, ^b, ctx, instance_type, p.types[definition].predicates, field.name, span)
-                if ir_failed(b) || value < 0 { return -1 }
-                ir_member_write(^m, p, ^b, storage, member, value, -1)
+                instance_type: instances.type_def_instance_type(p.interner, ^m.type_delta, p.types[definition], args, field.ty)
+                value: test_generate_field(^m, p, ^b, ctx, instance_type, p.types[definition].predicates, field.name, span)
+                if shared3.failed2(b) || value < 0 { return -1 }
+                shared3.member_write(^m, p, ^b, storage, member, value, -1)
             }
             return storage
         }
     }
-    ir_fail_slot(^b, span, "a property input of {ir_type_name(m, p, ty)}")
+    shared3.fail_slot(^b, span, "a property input of {shared3.type_name2(m, p, ty)}")
 }
 
 // A stored field `field` of type `ty` of a struct whose published rules are
@@ -591,421 +561,421 @@ ir_test_generate: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ctx: Int, ty: Ty
 // any other field as its type is. Sema admits a `#Check` struct only when
 // that range keeps every rule and is not empty (Tests.jet
 // sema_property_checks_refusal).
-ir_test_generate_field: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ctx: Int, ty: TypeID, rules: [TPredicateRule], field: String, span: Span) -> Int {
-    if rules.len() == 0 { return ir_test_generate(^m, p, ^b, ctx, ty, span) }
+test_generate_field: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ctx: Int, ty: foundation.TypeID, rules: [foundation.TPredicateRule], field: String, span: foundation.Span) -> Int {
+    if rules.len() == 0 { return test_generate(^m, p, ^b, ctx, ty, span) }
     limit: 4611686018427387904
-    untagged: ir_untag(m, p, ty)
+    untagged: shared3.untag2(m, p, ty)
     ^low: 0 - limit
     ^high: limit
     ^integer: false
-    if ir_type_view(m, p, untagged) == .Int { integer = true }
-    if ir_type_view(m, p, untagged) == .InlineRange(_, lo, hi) {
+    if shared3.type_view2(m, p, untagged) == .Int { integer = true }
+    if shared3.type_view2(m, p, untagged) == .InlineRange(_, lo, hi) {
         integer = true
         if lo > low { low = lo }
         if hi < high { high = hi }
     }
-    if !integer { return ir_test_generate(^m, p, ^b, ctx, ty, span) }
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    domain: sema_predicate_int_domain(rules, field, low, high)
-    if domain.low > domain.high { return ir_fail_slot(^b, span, "a property input field `{field}` no value of which satisfies its type's checks") }
-    ir_test_generate_word(^m, p, ^b, ctx, domain.low, domain.high, row, span)
+    if !integer { return test_generate(^m, p, ^b, ctx, ty, span) }
+    row: shared3.value_type2(^m, p, ty) ?? return shared3.type_fail(m, p, ^b, span, ty)
+    domain: refinement.predicate_int_domain(rules, field, low, high)
+    if domain.low > domain.high { return shared3.fail_slot(^b, span, "a property input field `{field}` no value of which satisfies its type's checks") }
+    test_generate_word(^m, p, ^b, ctx, domain.low, domain.high, row, span)
 }
 
 // An integer of type row `row` in lo...hi.
-ir_test_generate_word: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ctx: Int, lo: Int, hi: Int, row: Int, span: Span) -> Int {
-    low: ir_word_const(^m, ^b, lo)
-    high: ir_word_const(^m, ^b, hi)
-    word_row: ir_word_row(^m)
-    drawn: ir_runtime(^m, ^b, "jet_rt_test_property_word", [Int]{ctx, low, high}, word_row)
-    ir_numeric_cast(^m, p, ^b, drawn, row, span)
+test_generate_word: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ctx: Int, lo: Int, hi: Int, row: Int, span: foundation.Span) -> Int {
+    low: shared3.word_const(^m, ^b, lo)
+    high: shared3.word_const(^m, ^b, hi)
+    word_row: shared3.word_row2(^m)
+    drawn: shared3.runtime3(^m, ^b, "jet_rt_test_property_word", [Int]{ctx, low, high}, word_row)
+    shared3.numeric_cast(^m, p, ^b, drawn, row, span)
 }
 
 // A List of type row `row` holding `count` (a word slot) generated
 // `element`s, in fresh frame storage.
-ir_test_generate_list: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ctx: Int, row: Int, element: TypeID, count: Int, span: Span) -> Int {
-    element_row: ir_value_type(^m, p, element) ?? return ir_type_fail(m, p, ^b, span, element)
-    list: ir_list_empty(^m, p, ^b, row)
-    index: ir_count_open(p, ^m, ^b, count)
-    value: ir_test_generate(^m, p, ^b, ctx, element, span)
-    if ir_failed(b) { return -1 }
-    ir_list_push(^m, p, ^b, list, element_row, value)
-    ir_count_close(p, ^m, ^b, index)
+test_generate_list: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ctx: Int, row: Int, element: foundation.TypeID, count: Int, span: foundation.Span) -> Int {
+    element_row: shared3.value_type2(^m, p, element) ?? return shared3.type_fail(m, p, ^b, span, element)
+    list: shared3.list_empty(^m, p, ^b, row)
+    index: shared3.count_open(p, ^m, ^b, count)
+    value: test_generate(^m, p, ^b, ctx, element, span)
+    if shared3.failed2(b) { return -1 }
+    shared3.list_push(^m, p, ^b, list, element_row, value)
+    shared3.count_close(p, ^m, ^b, index)
     list
 }
 
 // test.unit(env) for `test`, whose body is `body`: the canonical test rail
 // over its test.invoke.
-ir_test_unit: fn(m: ^IRModule, p: IRProgram, test: IRTestCase, body: Int, failures: ^[IRBuildFailure]) -> Int {
-    invoke: ir_test_invoke(^m, p, body, ^failures)
-    ^b: ir_test_builder(^m, "test.unit", body, "unit")
+test_unit: fn(m: ^shared3.Module, p: shared3.Program, test: TestCase, body: Int, failures: ^[shared3.Failure]) -> Int {
+    invoke: test_invoke(^m, p, body, ^failures)
+    ^b: test_builder(^m, "test.unit", body, "unit")
     b.line = m.functions[body].line
-    pointer_row: ir_pointer_row(^m)
-    env_name: ir_intern_name(^m, "env")
-    env: ir_new_slot(^b, pointer_row, IRSlotKind.Param, env_name)
+    pointer_row: shared3.pointer_row2(^m)
+    env_name: shared3.intern_name(^m, "env")
+    env: shared3.new_slot(^b, pointer_row, shared3.SlotKind.Param, env_name)
     b.f.result = pointer_row
-    name: ir_test_text(p, ^m, ^b, test.name)
-    expected: ir_test_bool(p, ^m, ^b, test.expected_failure)
-    code: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.FunctionAddress, code, invoke, -1, -1, b.line)
+    name: test_text(p, ^m, ^b, test.name)
+    expected: test_bool(p, ^m, ^b, test.expected_failure)
+    code: shared3.temp2(m, ^b, pointer_row)
+    shared3.emit2(^b.f, shared3.Op2.FunctionAddress, code, invoke, -1, -1, b.line)
     property: m.functions[body].param_count > 0
     ^outcome: -1
     if test.faults.len() > 0 {
-        selectors: ir_test_text(p, ^m, ^b, test.faults.join("\n"))
-        flag: ir_test_bool(p, ^m, ^b, property)
-        outcome = ir_runtime(^m, ^b, "jet_rt_test_unit_faults", [Int]{name, expected, env, code, selectors, flag}, pointer_row)
-        ir_test_drop(m, ^b, selectors)
+        selectors: test_text(p, ^m, ^b, test.faults.join("\n"))
+        flag: test_bool(p, ^m, ^b, property)
+        outcome = shared3.runtime3(^m, ^b, "jet_rt_test_unit_faults", [Int]{name, expected, env, code, selectors, flag}, pointer_row)
+        test_drop(m, ^b, selectors)
     } else if test.reruns > 0 && !property {
-        count: ir_word_const(^m, ^b, test.reruns)
-        replay: ir_test_text(p, ^m, ^b, test.replay)
-        outcome = ir_runtime(^m, ^b, "jet_rt_test_unit_reruns", [Int]{name, expected, env, code, count, replay}, pointer_row)
-        ir_test_drop(m, ^b, replay)
+        count: shared3.word_const(^m, ^b, test.reruns)
+        replay: test_text(p, ^m, ^b, test.replay)
+        outcome = shared3.runtime3(^m, ^b, "jet_rt_test_unit_reruns", [Int]{name, expected, env, code, count, replay}, pointer_row)
+        test_drop(m, ^b, replay)
     } else {
         symbol: if property { "jet_rt_test_property" } else { "jet_rt_test_unit" }
-        outcome = ir_runtime(^m, ^b, symbol, [Int]{name, expected, env, code}, pointer_row)
+        outcome = shared3.runtime3(^m, ^b, symbol, [Int]{name, expected, env, code}, pointer_row)
     }
-    ir_test_drop(m, ^b, name)
-    ir_emit(^b.f, IROp.Return, -1, outcome, -1, -1, b.line)
-    ir_test_finish(^m, p, b, ^failures)
+    test_drop(m, ^b, name)
+    shared3.emit2(^b.f, shared3.Op2.Return, -1, outcome, -1, -1, b.line)
+    test_finish(^m, p, b, ^failures)
 }
 
 // test.release(env): the harness spawns with a null environment, so it owns
 // nothing.
-ir_test_release: fn(m: ^IRModule, p: IRProgram, failures: ^[IRBuildFailure]) -> Int {
-    ^b: ir_test_builder(^m, "test.release", -1, "release")
-    pointer_row: ir_pointer_row(^m)
-    env_name: ir_intern_name(^m, "env")
-    _: ir_new_slot(^b, pointer_row, IRSlotKind.Param, env_name)
-    ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, b.line)
-    ir_test_finish(^m, p, b, ^failures)
+test_release: fn(m: ^shared3.Module, p: shared3.Program, failures: ^[shared3.Failure]) -> Int {
+    ^b: test_builder(^m, "test.release", -1, "release")
+    pointer_row: shared3.pointer_row2(^m)
+    env_name: shared3.intern_name(^m, "env")
+    _: shared3.new_slot(^b, pointer_row, shared3.SlotKind.Param, env_name)
+    shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, b.line)
+    test_finish(^m, p, b, ^failures)
 }
 
 // Appends `text` to the records file `path`; a write failure is a protocol
 // failure (exit 103), never a failure of the joined test.
-ir_test_append: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, path: Int, text: Int) {
-    pointer_row: ir_pointer_row(^m)
-    word_row: ir_word_row(^m)
-    string_row: ir_string_row(^m)
-    error_slot: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.StackAddress, error_slot, 8, 8, -1, b.line)
-    status: ir_runtime(^m, ^b, "jet_rt_test_append", [Int]{path, text, error_slot}, word_row)
-    zero: ir_word_const(^m, ^b, 0)
-    failed: ir_bool_op(p, ^m, ^b, IROp.Eq, status, zero)
-    ir_open_if(^b.f, failed, b.line)
-    error: ir_load_at(m, ^b, error_slot, 0, pointer_row)
-    message: ir_runtime(^m, ^b, "jet_rt_handle_show_io_error_into", [Int]{error}, string_row)
+test_append: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, path: Int, text: Int) {
+    pointer_row: shared3.pointer_row2(^m)
+    word_row: shared3.word_row2(^m)
+    string_row: shared3.string_row2(^m)
+    error_slot: shared3.temp2(m, ^b, pointer_row)
+    shared3.emit2(^b.f, shared3.Op2.StackAddress, error_slot, 8, 8, -1, b.line)
+    status: shared3.runtime3(^m, ^b, "jet_rt_test_append", [Int]{path, text, error_slot}, word_row)
+    zero: shared3.word_const(^m, ^b, 0)
+    failed: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, status, zero)
+    shared3.open_if(^b.f, failed, b.line)
+    error: shared3.load_at(m, ^b, error_slot, 0, pointer_row)
+    message: shared3.runtime3(^m, ^b, "jet_rt_handle_show_io_error_into", [Int]{error}, string_row)
     mark: b.statement_guards.len()
-    ir_hold_statement_guard(^b, message, -1, true)
-    _: ir_runtime(^m, ^b, "jet_rt_test_eprint", [Int]{message}, -1)
-    _: ir_runtime(^m, ^b, "jet_rt_handle_drop_io_error", [Int]{error}, -1)
-    ir_release_statement_guards(m, ^b, mark)
-    ir_test_exit(p, ^m, ^b, 103)
-    ir_end(^b.f, b.line)
+    shared3.hold_statement_guard(^b, message, -1, true)
+    _: shared3.runtime3(^m, ^b, "jet_rt_test_eprint", [Int]{message}, -1)
+    _: shared3.runtime3(^m, ^b, "jet_rt_handle_drop_io_error", [Int]{error}, -1)
+    shared3.release_statement_guards(m, ^b, mark)
+    test_exit(p, ^m, ^b, 103)
+    shared3.end2(^b.f, b.line)
 }
 
 // Joins the spawned test `handle`, appends its record and adds 1 to the word
 // slot `failed` when the test did not pass (outcome flag `ok`, Test.jet).
-ir_test_stream: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, handle: Int, id: Int, path: Int, failed: Int) {
-    pointer_row: ir_pointer_row(^m)
-    string_row: ir_string_row(^m)
-    outcome: ir_runtime(^m, ^b, "jet_rt_test_join", [Int]{handle}, pointer_row)
-    flags: ir_load_word(p, ^m, ^b, outcome, 0)
-    one: ir_word_const(^m, ^b, 1)
-    passed: ir_word_op(p, ^m, ^b, IROp.BitAnd, flags, one)
-    missed: ir_word_op(p, ^m, ^b, IROp.Sub, one, passed)
-    ir_emit(^b.f, IROp.Add, failed, failed, missed, IR_OVERFLOW_WRAP, b.line)
-    wire: ir_runtime(^m, ^b, "jet_rt_test_outcome_wire_into", [Int]{outcome}, string_row)
+test_stream: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, handle: Int, id: Int, path: Int, failed: Int) {
+    pointer_row: shared3.pointer_row2(^m)
+    string_row: shared3.string_row2(^m)
+    outcome: shared3.runtime3(^m, ^b, "jet_rt_test_join", [Int]{handle}, pointer_row)
+    flags: shared3.load_word(p, ^m, ^b, outcome, 0)
+    one: shared3.word_const(^m, ^b, 1)
+    passed: shared3.word_op(p, ^m, ^b, shared3.Op2.BitAnd, flags, one)
+    missed: shared3.word_op(p, ^m, ^b, shared3.Op2.Sub, one, passed)
+    shared3.emit2(^b.f, shared3.Op2.Add, failed, failed, missed, shared3.OVERFLOW_WRAP, b.line)
+    wire: shared3.runtime3(^m, ^b, "jet_rt_test_outcome_wire_into", [Int]{outcome}, string_row)
     // Both appends borrow the record. A stop while reporting either
     // failure must unwind the error message first, then the record.
     mark: b.statement_guards.len()
-    ir_hold_statement_guard(^b, wire, -1, true)
-    newline: ir_test_text(p, ^m, ^b, "\n")
-    ir_append(p, ^m, ^b, wire, newline)
-    ir_test_drop(m, ^b, newline)
-    identity: ir_test_text(p, ^m, ^b, "JET_NATIVE_TEST {id}\n")
-    ir_test_append(p, ^m, ^b, path, identity)
-    ir_test_append(p, ^m, ^b, path, wire)
-    ir_test_drop(m, ^b, identity)
-    ir_release_statement_guards(m, ^b, mark)
+    shared3.hold_statement_guard(^b, wire, -1, true)
+    newline: test_text(p, ^m, ^b, "\n")
+    shared3.append(p, ^m, ^b, wire, newline)
+    test_drop(m, ^b, newline)
+    identity: test_text(p, ^m, ^b, "JET_NATIVE_TEST {id}\n")
+    test_append(p, ^m, ^b, path, identity)
+    test_append(p, ^m, ^b, path, wire)
+    test_drop(m, ^b, identity)
+    shared3.release_statement_guards(m, ^b, mark)
 }
 
 // Reporter mode: reads the parent's outcome file `path`, prints the
 // canonical report and exits 1 when a test failed.
-ir_test_report: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, path: Int) {
-    pointer_row: ir_pointer_row(^m)
-    word_row: ir_word_row(^m)
-    string_row: ir_string_row(^m)
-    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-    cells: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.StackAddress, cells, 32, 8, -1, b.line)
-    error_slot: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.Offset, error_slot, cells, 24, -1, b.line)
-    status: ir_runtime(^m, ^b, "jet_rt_test_read", [Int]{path, cells, error_slot}, word_row)
-    ir_test_env_drop(p, ^m, ^b, path)
-    zero: ir_word_const(^m, ^b, 0)
-    failed: ir_bool_op(p, ^m, ^b, IROp.Eq, status, zero)
-    ir_open_if(^b.f, failed, b.line)
-    error: ir_load_at(m, ^b, cells, 24, pointer_row)
-    text: ir_runtime(^m, ^b, "jet_rt_handle_show_io_error_into", [Int]{error}, string_row)
-    ir_hold_statement_guard(^b, text, -1, true)
-    _: ir_runtime(^m, ^b, "jet_rt_handle_drop_io_error", [Int]{error}, -1)
+test_report: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, path: Int) {
+    pointer_row: shared3.pointer_row2(^m)
+    word_row: shared3.word_row2(^m)
+    string_row: shared3.string_row2(^m)
+    bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    cells: shared3.temp2(m, ^b, pointer_row)
+    shared3.emit2(^b.f, shared3.Op2.StackAddress, cells, 32, 8, -1, b.line)
+    error_slot: shared3.temp2(m, ^b, pointer_row)
+    shared3.emit2(^b.f, shared3.Op2.Offset, error_slot, cells, 24, -1, b.line)
+    status: shared3.runtime3(^m, ^b, "jet_rt_test_read", [Int]{path, cells, error_slot}, word_row)
+    test_env_drop(p, ^m, ^b, path)
+    zero: shared3.word_const(^m, ^b, 0)
+    failed: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, status, zero)
+    shared3.open_if(^b.f, failed, b.line)
+    error: shared3.load_at(m, ^b, cells, 24, pointer_row)
+    text: shared3.runtime3(^m, ^b, "jet_rt_handle_show_io_error_into", [Int]{error}, string_row)
+    shared3.hold_statement_guard(^b, text, -1, true)
+    _: shared3.runtime3(^m, ^b, "jet_rt_handle_drop_io_error", [Int]{error}, -1)
     _: b.statement_guards.pop()
-    ir_entry_text_exit(^m, ^b, text)
-    ir_emit(^b.f, IROp.Unreachable, -1, -1, -1, -1, b.line)
-    ir_end(^b.f, b.line)
-    wire: ir_text_at(p, ^m, ^b, cells, 0)
-    ir_hold_statement_guard(^b, wire, -1, true)
-    ok: ir_runtime(^m, ^b, "jet_rt_test_finish_wire", [Int]{wire}, bool_row)
+    shared3.ir_entry_text_exit(^m, ^b, text)
+    shared3.emit2(^b.f, shared3.Op2.Unreachable, -1, -1, -1, -1, b.line)
+    shared3.end2(^b.f, b.line)
+    wire: shared3.text_at2(p, ^m, ^b, cells, 0)
+    shared3.hold_statement_guard(^b, wire, -1, true)
+    ok: shared3.runtime3(^m, ^b, "jet_rt_test_finish_wire", [Int]{wire}, bool_row)
     _: b.statement_guards.pop()
-    ir_test_drop(m, ^b, wire)
-    rejected: ir_temp(m, ^b, bool_row)
-    ir_emit(^b.f, IROp.Not, rejected, ok, -1, -1, b.line)
-    ir_open_if(^b.f, rejected, b.line)
-    ir_test_exit(p, ^m, ^b, 1)
-    ir_end(^b.f, b.line)
+    test_drop(m, ^b, wire)
+    rejected: shared3.temp2(m, ^b, bool_row)
+    shared3.emit2(^b.f, shared3.Op2.Not, rejected, ok, -1, -1, b.line)
+    shared3.open_if(^b.f, rejected, b.line)
+    test_exit(p, ^m, ^b, 1)
+    shared3.end2(^b.f, b.line)
 }
 
 // Calls the package's `test: fn(t: Test)` (`override`) with a fresh suite.
-ir_test_call_override: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, override: Int) {
-    pointer_row: ir_pointer_row(^m)
-    suite: ir_runtime(^m, ^b, "jet_test_suite_new", [Int]{}, pointer_row)
+test_call_override: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, override: Int) {
+    pointer_row: shared3.pointer_row2(^m)
+    suite: shared3.runtime3(^m, ^b, "jet_test_suite_new", [Int]{}, pointer_row)
     row: m.functions[override].result
-    result: if row < 0 || m.types[row].kind == .Unit { -1 } else { ir_temp(m, ^b, row) }
-    operands: ir_args(^b.f, [Int]{suite})
-    ir_emit(^b.f, IROp.Call, result, override, operands, 1, b.line)
-    ir_stop_check(^m, ^b)
-    ir_test_drop(m, ^b, result)
-    _: ir_runtime(^m, ^b, "jet_rt_handle_drop_jet_test_suite", [Int]{suite}, -1)
+    result: if row < 0 || m.types[row].kind == .Unit { -1 } else { shared3.temp2(m, ^b, row) }
+    operands: shared3.args2(^b.f, [Int]{suite})
+    shared3.emit2(^b.f, shared3.Op2.Call, result, override, operands, 1, b.line)
+    shared3.stop_check(^m, ^b)
+    test_drop(m, ^b, result)
+    _: shared3.runtime3(^m, ^b, "jet_rt_handle_drop_jet_test_suite", [Int]{suite}, -1)
 }
 
 // Installs `runner` (test.run) as this thread's suite runner: a named-fn box
 // [refs, code, release] (JetRuntime TestSuite.jet jet_test_suite_install),
 // which the install pins for the process's life, so `release` (the no-op
 // test.release) never runs.
-ir_test_install_runner: fn(m: ^IRModule, b: ^IRBuilder, runner: Int, release_id: Int) {
-    pointer_row: ir_pointer_row(^m)
-    size: ir_word_const(^m, ^b, 24)
-    align: ir_word_const(^m, ^b, 8)
-    box: ir_runtime(^m, ^b, "jet_rt_alloc", [Int]{size, align}, pointer_row)
-    refs: ir_word_const(^m, ^b, 1)
-    ir_emit(^b.f, IROp.Store, -1, box, 0, refs, b.line)
-    code: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.FunctionAddress, code, runner, -1, -1, b.line)
-    ir_emit(^b.f, IROp.Store, -1, box, 8, code, b.line)
-    release: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.FunctionAddress, release, release_id, -1, -1, b.line)
-    ir_emit(^b.f, IROp.Store, -1, box, 16, release, b.line)
-    _: ir_runtime(^m, ^b, "jet_test_suite_install", [Int]{box}, -1)
+test_install_runner: fn(m: ^shared3.Module, b: ^shared3.Builder, runner: Int, release_id: Int) {
+    pointer_row: shared3.pointer_row2(^m)
+    size: shared3.word_const(^m, ^b, 24)
+    align: shared3.word_const(^m, ^b, 8)
+    box: shared3.runtime3(^m, ^b, "jet_rt_alloc", [Int]{size, align}, pointer_row)
+    refs: shared3.word_const(^m, ^b, 1)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, box, 0, refs, b.line)
+    code: shared3.temp2(m, ^b, pointer_row)
+    shared3.emit2(^b.f, shared3.Op2.FunctionAddress, code, runner, -1, -1, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, box, 8, code, b.line)
+    release: shared3.temp2(m, ^b, pointer_row)
+    shared3.emit2(^b.f, shared3.Op2.FunctionAddress, release, release_id, -1, -1, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, box, 16, release, b.line)
+    _: shared3.runtime3(^m, ^b, "jet_test_suite_install", [Int]{box}, -1)
 }
 
 // The generated function that runs the Check Output `check` (function
 // `function`) once: a Result `Err`, Option `None`, or Bool `false` stops the
 // program; any other result is dropped unclassified. It carries the check
 // function's name, which the stop report shows.
-ir_test_check: fn(m: ^IRModule, p: IRProgram, check: IROutputCheck, function: Int, failures: ^[IRBuildFailure]) -> Int {
-    check_name: ir_name(m, m.functions[function].name)
-    ^b: ir_test_builder(^m, check_name, function, "check")
+test_check: fn(m: ^shared3.Module, p: shared3.Program, check: OutputCheck, function: Int, failures: ^[shared3.Failure]) -> Int {
+    check_name: shared3.name2(m, m.functions[function].name)
+    ^b: test_builder(^m, check_name, function, "check")
     b.line = m.functions[function].line
-    span: Span{start: 0, end: 0}
+    span: foundation.Span{start: 0, end: 0}
     if m.functions[function].param_count > 0 {
-        ir_fail(^b, span, "native output check {check.name} requires a checked zero-argument top-level function")
+        shared3.fail(^b, span, "native output check {check.name} requires a checked zero-argument top-level function")
     } else {
         row: m.functions[function].result
-        result: if row < 0 || m.types[row].kind == .Unit { -1 } else { ir_temp(m, ^b, row) }
-        operands: ir_args(^b.f, [Int]{})
-        ir_emit(^b.f, IROp.Call, result, function, operands, 0, b.line)
-        ir_stop_check(^m, ^b)
-        if result >= 0 && !ir_failed(b) {
-            ty: ir_row_ty(m, p, row)
-            if ir_type_view(m, p, ir_untag(m, p, ty)) == {
+        result: if row < 0 || m.types[row].kind == .Unit { -1 } else { shared3.temp2(m, ^b, row) }
+        operands: shared3.args2(^b.f, [Int]{})
+        shared3.emit2(^b.f, shared3.Op2.Call, result, function, operands, 0, b.line)
+        shared3.stop_check(^m, ^b)
+        if result >= 0 && !shared3.failed2(b) {
+            ty: shared3.row_ty2(m, p, row)
+            if shared3.type_view2(m, p, shared3.untag2(m, p, ty)) == {
                 .Result(_, err_ty) -> {
-                    if !ir_never_type(m, p, err_ty) {
-                        pointer_row: ir_pointer_row(^m)
-                        verdict: ir_load_word(p, ^m, ^b, result, 0)
-                        zero: ir_word_const(^m, ^b, 0)
-                        failed: ir_bool_op(p, ^m, ^b, IROp.Eq, verdict, zero)
-                        ir_open_if(^b.f, failed, b.line)
-                        err_row: ir_value_type(^m, p, err_ty) ?? pointer_row
-                        error: ir_load_at(m, ^b, result, 8, err_row)
-                        message: ir_render(^m, p, ^b, err_ty, error, IRRender.Debug, span)
-                        if !ir_failed(b) {
-                            null: ir_word_const(^m, ^b, 0)
-                            location: TPanicLoc{file: ir_name(m, m.functions[function].source_file), source_line: "", line: m.functions[function].line, column: 0, caret: 0, function: ir_name(m, m.functions[function].name), locals: [TPanicLocal]{}}
-                            ir_stop(^m, p, ^b, 2, message, null, null, location)
+                    if !shared3.never_type(m, p, err_ty) {
+                        pointer_row: shared3.pointer_row2(^m)
+                        verdict: shared3.load_word(p, ^m, ^b, result, 0)
+                        zero: shared3.word_const(^m, ^b, 0)
+                        failed: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, verdict, zero)
+                        shared3.open_if(^b.f, failed, b.line)
+                        err_row: shared3.value_type2(^m, p, err_ty) ?? pointer_row
+                        error: shared3.load_at(m, ^b, result, 8, err_row)
+                        message: shared3.render(^m, p, ^b, err_ty, error, shared3.Render.Debug, span)
+                        if !shared3.failed2(b) {
+                            null: shared3.word_const(^m, ^b, 0)
+                            location: foundation.TPanicLoc{file: shared3.name2(m, m.functions[function].source_file), source_line: "", line: m.functions[function].line, column: 0, caret: 0, function: shared3.name2(m, m.functions[function].name), locals: [checked_mod.TPanicLocal]{}}
+                            shared3.stop3(^m, p, ^b, 2, message, null, null, location)
                         }
-                        ir_end(^b.f, b.line)
+                        shared3.end2(^b.f, b.line)
                     }
                 }
                 .Option(_) -> {
-                    if m.types[row].kind == .Pointer || ir_option_inline(m, row) {
-                        absent: ir_is_null(p, ^m, ^b, result)
-                        ir_open_if(^b.f, absent, b.line)
-                        message: ir_test_text(p, ^m, ^b, "output check {check.name} returned no value")
-                        null: ir_word_const(^m, ^b, 0)
-                        location: TPanicLoc{file: ir_name(m, m.functions[function].source_file), source_line: "", line: m.functions[function].line, column: 0, caret: 0, function: ir_name(m, m.functions[function].name), locals: [TPanicLocal]{}}
-                        ir_stop(^m, p, ^b, 2, message, null, null, location)
-                        ir_end(^b.f, b.line)
+                    if m.types[row].kind == .Pointer || shared3.option_inline(m, row) {
+                        absent: shared3.is_null(p, ^m, ^b, result)
+                        shared3.open_if(^b.f, absent, b.line)
+                        message: test_text(p, ^m, ^b, "output check {check.name} returned no value")
+                        null: shared3.word_const(^m, ^b, 0)
+                        location: foundation.TPanicLoc{file: shared3.name2(m, m.functions[function].source_file), source_line: "", line: m.functions[function].line, column: 0, caret: 0, function: shared3.name2(m, m.functions[function].name), locals: [checked_mod.TPanicLocal]{}}
+                        shared3.stop3(^m, p, ^b, 2, message, null, null, location)
+                        shared3.end2(^b.f, b.line)
                     }
                 }
                 .Bool -> {
-                    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-                    rejected: ir_temp(m, ^b, bool_row)
-                    ir_emit(^b.f, IROp.Not, rejected, result, -1, -1, b.line)
-                    ir_open_if(^b.f, rejected, b.line)
-                    message: ir_test_text(p, ^m, ^b, "output check {check.name}")
-                    null: ir_word_const(^m, ^b, 0)
-                    location: TPanicLoc{file: ir_name(m, m.functions[function].source_file), source_line: "", line: m.functions[function].line, column: 0, caret: 0, function: ir_name(m, m.functions[function].name), locals: [TPanicLocal]{}}
-                    ir_stop(^m, p, ^b, 2, message, null, null, location)
-                    ir_end(^b.f, b.line)
+                    bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+                    rejected: shared3.temp2(m, ^b, bool_row)
+                    shared3.emit2(^b.f, shared3.Op2.Not, rejected, result, -1, -1, b.line)
+                    shared3.open_if(^b.f, rejected, b.line)
+                    message: test_text(p, ^m, ^b, "output check {check.name}")
+                    null: shared3.word_const(^m, ^b, 0)
+                    location: foundation.TPanicLoc{file: shared3.name2(m, m.functions[function].source_file), source_line: "", line: m.functions[function].line, column: 0, caret: 0, function: shared3.name2(m, m.functions[function].name), locals: [checked_mod.TPanicLocal]{}}
+                    shared3.stop3(^m, p, ^b, 2, message, null, null, location)
+                    shared3.end2(^b.f, b.line)
                 }
                 .Int | .Float | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
             }
-            ir_test_drop(m, ^b, result)
+            test_drop(m, ^b, result)
         }
     }
-    ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, b.line)
-    ir_test_finish(^m, p, b, ^failures)
+    shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, b.line)
+    test_finish(^m, p, b, ^failures)
 }
 
 // The suite runner `test.run(box, out)` (see the head of this file): the
 // code of the named-fn box ir_test_install_runner installs, which
 // `t.run()` calls with the box and its thread's suite state, and which
 // `main` calls directly when there is no `test: fn`.
-ir_test_runner: fn(m: ^IRModule, p: IRProgram, harness: IRTestHarness, units: [Int], release_id: Int, check_helpers: [Int], reset_id: Int, failures: ^[IRBuildFailure]) -> Int {
-    ^b: ir_test_builder(^m, "test.run", -1, "run")
-    pointer_row: ir_pointer_row(^m)
-    word_row: ir_word_row(^m)
-    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-    box_name: ir_intern_name(^m, "box")
-    _: ir_new_slot(^b, pointer_row, IRSlotKind.Param, box_name)
-    out_name: ir_intern_name(^m, "out")
-    out: ir_new_slot(^b, pointer_row, IRSlotKind.Param, out_name)
+test_runner: fn(m: ^shared3.Module, p: shared3.Program, harness: TestHarness, units: [Int], release_id: Int, check_helpers: [Int], reset_id: Int, failures: ^[shared3.Failure]) -> Int {
+    ^b: test_builder(^m, "test.run", -1, "run")
+    pointer_row: shared3.pointer_row2(^m)
+    word_row: shared3.word_row2(^m)
+    bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    box_name: shared3.intern_name(^m, "box")
+    _: shared3.new_slot(^b, pointer_row, shared3.SlotKind.Param, box_name)
+    out_name: shared3.intern_name(^m, "out")
+    out: shared3.new_slot(^b, pointer_row, shared3.SlotKind.Param, out_name)
     b.f.result = word_row
-    failed: ir_word_const(^m, ^b, 0)
-    records_path: ir_test_env(p, ^m, ^b, ENV_JET_NATIVE_TEST_RECORDS_PATH)
-    present: ir_test_env_present(p, ^m, ^b, records_path)
-    missing: ir_temp(m, ^b, bool_row)
-    ir_emit(^b.f, IROp.Not, missing, present, -1, -1, b.line)
-    ir_open_if(^b.f, missing, b.line)
-    ir_test_exit(p, ^m, ^b, 103)
-    ir_end(^b.f, b.line)
+    failed: shared3.word_const(^m, ^b, 0)
+    records_path: test_env(p, ^m, ^b, environment_names.ENV_JET_NATIVE_TEST_RECORDS_PATH)
+    present: test_env_present(p, ^m, ^b, records_path)
+    missing: shared3.temp2(m, ^b, bool_row)
+    shared3.emit2(^b.f, shared3.Op2.Not, missing, present, -1, -1, b.line)
+    shared3.open_if(^b.f, missing, b.line)
+    test_exit(p, ^m, ^b, 103)
+    shared3.end2(^b.f, b.line)
     // The checked contract clauses append their first hold and first failure
     // to the same records file (BuildContracts.jet ir_contract).
-    _: ir_runtime(^m, ^b, "jet_rt_test_contracts_open", [Int]{records_path}, -1)
-    selected: ir_test_env(p, ^m, ^b, ENV_JET_NATIVE_TEST_ID)
-    filtered: ir_test_env_present(p, ^m, ^b, selected)
-    tasks: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.StackAddress, tasks, 8 * (harness.tests.len() + 1), 8, -1, b.line)
-    release: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.FunctionAddress, release, release_id, -1, -1, b.line)
-    null: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.Const, null, 0, -1, -1, b.line)
+    _: shared3.runtime3(^m, ^b, "jet_rt_test_contracts_open", [Int]{records_path}, -1)
+    selected: test_env(p, ^m, ^b, environment_names.ENV_JET_NATIVE_TEST_ID)
+    filtered: test_env_present(p, ^m, ^b, selected)
+    tasks: shared3.temp2(m, ^b, pointer_row)
+    shared3.emit2(^b.f, shared3.Op2.StackAddress, tasks, 8 * (harness.tests.len() + 1), 8, -1, b.line)
+    release: shared3.temp2(m, ^b, pointer_row)
+    shared3.emit2(^b.f, shared3.Op2.FunctionAddress, release, release_id, -1, -1, b.line)
+    null: shared3.temp2(m, ^b, pointer_row)
+    shared3.emit2(^b.f, shared3.Op2.Const, null, 0, -1, -1, b.line)
     serial: harness.serial || p.checks.checked_alloc
     loop (index, test) in harness.tests {
-        ir_emit(^b.f, IROp.Store, -1, tasks, index * 8, null, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, tasks, index * 8, null, b.line)
         // Unfiltered, every test but an isolated one runs; filtered, only
         // the one named.
-        run: ir_test_bool(p, ^m, ^b, !test.isolated)
-        ir_open_if(^b.f, filtered, b.line)
-        name: ir_test_text(p, ^m, ^b, "{test.id}")
-        equal: ir_runtime(^m, ^b, "jet_rt_string_eq", [Int]{selected, name}, bool_row)
-        ir_test_drop(m, ^b, name)
-        ir_emit(^b.f, IROp.Copy, run, equal, -1, -1, b.line)
-        ir_end(^b.f, b.line)
-        ir_open_if(^b.f, run, b.line)
-        code: ir_temp(m, ^b, pointer_row)
-        ir_emit(^b.f, IROp.FunctionAddress, code, units[index], -1, -1, b.line)
-        handle: ir_runtime(^m, ^b, "jet_rt_test_spawn", [Int]{null, code, release}, pointer_row)
-        reset_args: ir_args(^b.f, [Int]{})
-        ir_emit(^b.f, IROp.Call, -1, reset_id, reset_args, 0, b.line)
+        run: test_bool(p, ^m, ^b, !test.isolated)
+        shared3.open_if(^b.f, filtered, b.line)
+        name: test_text(p, ^m, ^b, "{test.id}")
+        equal: shared3.runtime3(^m, ^b, "jet_rt_string_eq", [Int]{selected, name}, bool_row)
+        test_drop(m, ^b, name)
+        shared3.emit2(^b.f, shared3.Op2.Copy, run, equal, -1, -1, b.line)
+        shared3.end2(^b.f, b.line)
+        shared3.open_if(^b.f, run, b.line)
+        code: shared3.temp2(m, ^b, pointer_row)
+        shared3.emit2(^b.f, shared3.Op2.FunctionAddress, code, units[index], -1, -1, b.line)
+        handle: shared3.runtime3(^m, ^b, "jet_rt_test_spawn", [Int]{null, code, release}, pointer_row)
+        reset_args: shared3.args2(^b.f, [Int]{})
+        shared3.emit2(^b.f, shared3.Op2.Call, -1, reset_id, reset_args, 0, b.line)
         if p.checks.checked_alloc {
-            _: ir_runtime(^m, ^b, "jet_rt_test_checked_sweep", [Int]{handle, records_path, selected}, -1)
+            _: shared3.runtime3(^m, ^b, "jet_rt_test_checked_sweep", [Int]{handle, records_path, selected}, -1)
         }
-        if serial { ir_test_stream(p, ^m, ^b, handle, test.id, records_path, failed) } else {
-            ir_emit(^b.f, IROp.Store, -1, tasks, index * 8, handle, b.line)
+        if serial { test_stream(p, ^m, ^b, handle, test.id, records_path, failed) } else {
+            shared3.emit2(^b.f, shared3.Op2.Store, -1, tasks, index * 8, handle, b.line)
         }
-        ir_end(^b.f, b.line)
+        shared3.end2(^b.f, b.line)
     }
     if !serial {
         loop (index, test) in harness.tests {
-            handle: ir_load_at(m, ^b, tasks, index * 8, pointer_row)
-            exists: ir_test_present(p, ^m, ^b, handle)
-            ir_open_if(^b.f, exists, b.line)
-            ir_test_stream(p, ^m, ^b, handle, test.id, records_path, failed)
-            ir_end(^b.f, b.line)
+            handle: shared3.load_at(m, ^b, tasks, index * 8, pointer_row)
+            exists: test_present(p, ^m, ^b, handle)
+            shared3.open_if(^b.f, exists, b.line)
+            test_stream(p, ^m, ^b, handle, test.id, records_path, failed)
+            shared3.end2(^b.f, b.line)
         }
     }
     // Checks run after the tests with a fresh world. A selected
     // fatal-recovery child runs only its test, never the checks.
     if check_helpers.len() > 0 {
-        unfiltered: ir_temp(m, ^b, bool_row)
-        ir_emit(^b.f, IROp.Not, unfiltered, filtered, -1, -1, b.line)
-        ir_open_if(^b.f, unfiltered, b.line)
+        unfiltered: shared3.temp2(m, ^b, bool_row)
+        shared3.emit2(^b.f, shared3.Op2.Not, unfiltered, filtered, -1, -1, b.line)
+        shared3.open_if(^b.f, unfiltered, b.line)
         loop helper in check_helpers {
-            operands: ir_args(^b.f, [Int]{})
-            ir_emit(^b.f, IROp.Call, -1, helper, operands, 0, b.line)
-            ir_stop_check(^m, ^b)
-            reset_args: ir_args(^b.f, [Int]{})
-            ir_emit(^b.f, IROp.Call, -1, reset_id, reset_args, 0, b.line)
+            operands: shared3.args2(^b.f, [Int]{})
+            shared3.emit2(^b.f, shared3.Op2.Call, -1, helper, operands, 0, b.line)
+            shared3.stop_check(^m, ^b)
+            reset_args: shared3.args2(^b.f, [Int]{})
+            shared3.emit2(^b.f, shared3.Op2.Call, -1, reset_id, reset_args, 0, b.line)
         }
-        ir_end(^b.f, b.line)
+        shared3.end2(^b.f, b.line)
     }
-    ir_test_env_drop(p, ^m, ^b, selected)
-    ir_test_env_drop(p, ^m, ^b, records_path)
+    test_env_drop(p, ^m, ^b, selected)
+    test_env_drop(p, ^m, ^b, records_path)
     // The suite state's next iteration and this run's failure count.
-    iteration: ir_load_word(p, ^m, ^b, out, 0)
-    one: ir_word_const(^m, ^b, 1)
-    next: ir_word_op(p, ^m, ^b, IROp.Add, iteration, one)
-    ir_emit(^b.f, IROp.Store, -1, out, 0, next, b.line)
-    ir_emit(^b.f, IROp.Store, -1, out, 8, failed, b.line)
-    ir_emit(^b.f, IROp.Return, -1, failed, -1, -1, b.line)
-    ir_test_finish(^m, p, b, ^failures)
+    iteration: shared3.load_word(p, ^m, ^b, out, 0)
+    one: shared3.word_const(^m, ^b, 1)
+    next: shared3.word_op(p, ^m, ^b, shared3.Op2.Add, iteration, one)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, out, 0, next, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, out, 8, failed, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Return, -1, failed, -1, -1, b.line)
+    test_finish(^m, p, b, ^failures)
 }
 
 // The harness entry `main` (see the head of this file).
-ir_test_main: fn(m: ^IRModule, p: IRProgram, harness: IRTestHarness, bodies: [Int], check_ids: [Int], override: Int, reset_id: Int, failures: ^[IRBuildFailure]) -> Int {
-    units: [loop (index, test) in harness.tests { ir_test_unit(^m, p, test, bodies[index], ^failures) }]
-    release_id: ir_test_release(^m, p, ^failures)
-    check_helpers: [loop (index, check) in harness.checks { ir_test_check(^m, p, check, check_ids[index], ^failures) }]
-    runner: ir_test_runner(^m, p, harness, units, release_id, check_helpers, reset_id, ^failures)
-    ^b: ir_test_builder(^m, "main", -1, "main")
-    pointer_row: ir_pointer_row(^m)
-    word_row: ir_word_row(^m)
-    ir_sentry_link(^m, p, ^b)
-    ir_checked_alloc_link(^m, p, ^b)
-    report_path: ir_test_env(p, ^m, ^b, ENV_JET_NATIVE_TEST_REPORT_PATH)
-    reporting: ir_test_env_present(p, ^m, ^b, report_path)
-    ir_open_if(^b.f, reporting, b.line)
-    ir_test_report(p, ^m, ^b, report_path)
-    ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, b.line)
-    ir_end(^b.f, b.line)
+test_main: fn(m: ^shared3.Module, p: shared3.Program, harness: TestHarness, bodies: [Int], check_ids: [Int], override: Int, reset_id: Int, failures: ^[shared3.Failure]) -> Int {
+    units: [loop (index, test) in harness.tests { test_unit(^m, p, test, bodies[index], ^failures) }]
+    release_id: test_release(^m, p, ^failures)
+    check_helpers: [loop (index, check) in harness.checks { test_check(^m, p, check, check_ids[index], ^failures) }]
+    runner: test_runner(^m, p, harness, units, release_id, check_helpers, reset_id, ^failures)
+    ^b: test_builder(^m, "main", -1, "main")
+    pointer_row: shared3.pointer_row2(^m)
+    word_row: shared3.word_row2(^m)
+    shared3.sentry_link(^m, p, ^b)
+    shared3.checked_alloc_link(^m, p, ^b)
+    report_path: test_env(p, ^m, ^b, environment_names.ENV_JET_NATIVE_TEST_REPORT_PATH)
+    reporting: test_env_present(p, ^m, ^b, report_path)
+    shared3.open_if(^b.f, reporting, b.line)
+    test_report(p, ^m, ^b, report_path)
+    shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, b.line)
+    shared3.end2(^b.f, b.line)
     if override >= 0 {
-        plan_key: ir_test_text(p, ^m, ^b, TEST_SETTINGS_PLAN_KEY)
-        plan: ir_runtime(^m, ^b, "jet_rt_env_get", [Int]{plan_key}, word_row)
-        ir_test_drop(m, ^b, plan_key)
-        zero: ir_word_const(^m, ^b, 0)
-        planning: ir_bool_op(p, ^m, ^b, IROp.Ne, plan, zero)
-        ir_open_if(^b.f, planning, b.line)
-        _: ir_runtime(^m, ^b, "jet_rt_string_drop", [Int]{plan}, -1)
-        ir_test_call_override(p, ^m, ^b, override)
-        ir_test_exit(p, ^m, ^b, 0)
-        ir_end(^b.f, b.line)
-        ir_test_install_runner(^m, ^b, runner, release_id)
-        ir_test_call_override(p, ^m, ^b, override)
+        plan_key: test_text(p, ^m, ^b, test_settings.PLAN_KEY)
+        plan: shared3.runtime3(^m, ^b, "jet_rt_env_get", [Int]{plan_key}, word_row)
+        test_drop(m, ^b, plan_key)
+        zero: shared3.word_const(^m, ^b, 0)
+        planning: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, plan, zero)
+        shared3.open_if(^b.f, planning, b.line)
+        _: shared3.runtime3(^m, ^b, "jet_rt_string_drop", [Int]{plan}, -1)
+        test_call_override(p, ^m, ^b, override)
+        test_exit(p, ^m, ^b, 0)
+        shared3.end2(^b.f, b.line)
+        test_install_runner(^m, ^b, runner, release_id)
+        test_call_override(p, ^m, ^b, override)
     } else {
-        out: ir_temp(m, ^b, pointer_row)
-        ir_emit(^b.f, IROp.StackAddress, out, 16, 8, -1, b.line)
-        zero: ir_word_const(^m, ^b, 0)
-        ir_emit(^b.f, IROp.Store, -1, out, 0, zero, b.line)
-        ir_emit(^b.f, IROp.Store, -1, out, 8, zero, b.line)
-        null: ir_temp(m, ^b, pointer_row)
-        ir_emit(^b.f, IROp.Const, null, 0, -1, -1, b.line)
-        failed: ir_temp(m, ^b, word_row)
-        operands: ir_args(^b.f, [Int]{null, out})
-        ir_emit(^b.f, IROp.Call, failed, runner, operands, 2, b.line)
-        ir_stop_check(^m, ^b)
+        out: shared3.temp2(m, ^b, pointer_row)
+        shared3.emit2(^b.f, shared3.Op2.StackAddress, out, 16, 8, -1, b.line)
+        zero: shared3.word_const(^m, ^b, 0)
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, out, 0, zero, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, out, 8, zero, b.line)
+        null: shared3.temp2(m, ^b, pointer_row)
+        shared3.emit2(^b.f, shared3.Op2.Const, null, 0, -1, -1, b.line)
+        failed: shared3.temp2(m, ^b, word_row)
+        operands: shared3.args2(^b.f, [Int]{null, out})
+        shared3.emit2(^b.f, shared3.Op2.Call, failed, runner, operands, 2, b.line)
+        shared3.stop_check(^m, ^b)
     }
-    ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, b.line)
-    ir_test_finish(^m, p, b, ^failures)
+    shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, b.line)
+    test_finish(^m, p, b, ^failures)
 }
 
 // Per-test world reset (`test.reset`): runs after each test finishes (and its
@@ -1014,16 +984,16 @@ ir_test_main: fn(m: ^IRModule, p: IRProgram, harness: IRTestHarness, bodies: [In
 // (or resets deferred-start storage), resets registered World sites and module
 // `Shared{X}` holders, and clears every `#Memo` cache. Emitted only in test
 // builds, with zero cost in shipped builds.
-ir_test_reset_body: fn(m: ^IRModule, p: IRProgram, id: Int, failures: ^[IRBuildFailure]) {
-    ^b: ir_builder_new(ir_function_new(^m, "test.reset", "jet_ir_test_reset", "jet_ir_test_reset", "", 0))
-    pointer_row: ir_pointer_row(^m)
-    word_row: ir_word_row(^m)
-    zero: ir_word_const(^m, ^b, 0)
-    one: ir_word_const(^m, ^b, 1)
-    align: ir_word_const(^m, ^b, 8)
-    span: Span{start: 0, end: 0}
+test_reset_body: fn(m: ^shared3.Module, p: shared3.Program, id: Int, failures: ^[shared3.Failure]) {
+    ^b: shared3.builder_new(shared3.function_new(^m, "test.reset", "jet_ir_test_reset", "jet_ir_test_reset", "", 0))
+    pointer_row: shared3.pointer_row2(^m)
+    word_row: shared3.word_row2(^m)
+    zero: shared3.word_const(^m, ^b, 0)
+    one: shared3.word_const(^m, ^b, 1)
+    align: shared3.word_const(^m, ^b, 8)
+    span: foundation.Span{start: 0, end: 0}
     // 1. Reset World Shared sites, module `Shared{X}` holders and event points.
-    _: ir_runtime(^m, ^b, "jet_rt_global_reset_registered", [Int]{}, -1)
+    _: shared3.runtime3(^m, ^b, "jet_rt_global_reset_registered", [Int]{}, -1)
     // 2. Drop and restore every mutable module storage global.
     storage_count: m.test_storage_resets.len()
     loop index in 0..<storage_count {
@@ -1032,38 +1002,38 @@ ir_test_reset_body: fn(m: ^IRModule, p: IRProgram, id: Int, failures: ^[IRBuildF
         site: m.test_storage_resets[index].site
         row: m.test_storage_resets[index].row
         size: m.test_storage_resets[index].size
-        address: ir_temp(m, ^b, pointer_row)
-        ir_emit(^b.f, IROp.DataAddress, address, object, -1, -1, b.line)
-        glue: ir_close_glue(^m, p, ^b, row, false, span)
+        address: shared3.temp2(m, ^b, pointer_row)
+        shared3.emit2(^b.f, shared3.Op2.DataAddress, address, object, -1, -1, b.line)
+        glue: shared3.close_glue2(^m, p, ^b, row, false, span)
         has_drop: m.types[row].drop.id != U32{0}
         if site >= 0 {
-            site_addr: ir_temp(m, ^b, pointer_row)
-            ir_emit(^b.f, IROp.DataAddress, site_addr, site, -1, -1, b.line)
-            state: ir_runtime(^m, ^b, "jet_rt_atomic_i64_load", [Int]{site_addr}, word_row)
-            ready: ir_bool_op(p, ^m, ^b, IROp.Eq, state, one)
-            ir_open_if(^b.f, ready, b.line)
+            site_addr: shared3.temp2(m, ^b, pointer_row)
+            shared3.emit2(^b.f, shared3.Op2.DataAddress, site_addr, site, -1, -1, b.line)
+            state: shared3.runtime3(^m, ^b, "jet_rt_atomic_i64_load", [Int]{site_addr}, word_row)
+            ready: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, state, one)
+            shared3.open_if(^b.f, ready, b.line)
             if glue >= 0 || has_drop {
-                live: ir_load_at(m, ^b, address, 0, row)
-                if glue >= 0 { ir_close_call(^b, glue, live) }
-                if has_drop { ir_emit(^b.f, IROp.Drop, -1, live, -1, -1, b.line) }
+                live: shared3.load_at(m, ^b, address, 0, row)
+                if glue >= 0 { shared3.close_call(^b, glue, live) }
+                if has_drop { shared3.emit2(^b.f, shared3.Op2.Drop, -1, live, -1, -1, b.line) }
             }
             ^offset: 0
             loop offset < size {
-                ir_emit(^b.f, IROp.Store, -1, address, offset, zero, b.line)
+                shared3.emit2(^b.f, shared3.Op2.Store, -1, address, offset, zero, b.line)
                 offset += 8
             }
-            _: ir_runtime(^m, ^b, "jet_rt_atomic_i64_store", [Int]{site_addr, zero}, -1)
-            ir_end(^b.f, b.line)
+            _: shared3.runtime3(^m, ^b, "jet_rt_atomic_i64_store", [Int]{site_addr, zero}, -1)
+            shared3.end2(^b.f, b.line)
         } else if template >= 0 {
             if glue >= 0 || has_drop {
-                live: ir_load_at(m, ^b, address, 0, row)
-                if glue >= 0 { ir_close_call(^b, glue, live) }
-                if has_drop { ir_emit(^b.f, IROp.Drop, -1, live, -1, -1, b.line) }
+                live: shared3.load_at(m, ^b, address, 0, row)
+                if glue >= 0 { shared3.close_call(^b, glue, live) }
+                if has_drop { shared3.emit2(^b.f, shared3.Op2.Drop, -1, live, -1, -1, b.line) }
             }
-            template_addr: ir_temp(m, ^b, pointer_row)
-            ir_emit(^b.f, IROp.DataAddress, template_addr, template, -1, -1, b.line)
-            width: ir_word_const(^m, ^b, size)
-            _: ir_runtime(^m, ^b, "jet_rt_mem_move", [Int]{address, template_addr, width}, -1)
+            template_addr: shared3.temp2(m, ^b, pointer_row)
+            shared3.emit2(^b.f, shared3.Op2.DataAddress, template_addr, template, -1, -1, b.line)
+            width: shared3.word_const(^m, ^b, size)
+            _: shared3.runtime3(^m, ^b, "jet_rt_mem_move", [Int]{address, template_addr, width}, -1)
         }
     }
     // 3. Drain and clear every `#Memo` cache cell so hits/misses and entries
@@ -1076,54 +1046,94 @@ ir_test_reset_body: fn(m: ^IRModule, p: IRProgram, id: Int, failures: ^[IRBuildF
         entry_size: m.test_memo_resets[index].size
         key_start: m.test_memo_resets[index].key_start
         key_count: m.test_memo_resets[index].key_count
-        cell_addr: ir_temp(m, ^b, pointer_row)
-        ir_emit(^b.f, IROp.DataAddress, cell_addr, cell_object, -1, -1, b.line)
+        cell_addr: shared3.temp2(m, ^b, pointer_row)
+        shared3.emit2(^b.f, shared3.Op2.DataAddress, cell_addr, cell_object, -1, -1, b.line)
         stopping: b.stopping
         b.stopping = true
-        _: ir_runtime(^m, ^b, "jet_rt_memo_lock", [Int]{cell_addr}, -1)
-        count: ir_load_at(m, ^b, cell_addr, 8, word_row)
-        entries: ir_load_at(m, ^b, cell_addr, 24, word_row)
-        entry_bytes: ir_word_const(^m, ^b, entry_size)
-        cursor: ir_word_const(^m, ^b, 0)
-        done: ir_open(^b.f, IROp.Block, b.line)
-        _: ir_open(^b.f, IROp.Loop, b.line)
-        more: ir_bool_op(p, ^m, ^b, IROp.Lt, cursor, count)
-        ir_exit_unless(m, ^b, more, done)
-        entry_off: ir_temp(m, ^b, word_row)
-        ir_emit(^b.f, IROp.Mul, entry_off, cursor, align, IR_OVERFLOW_WRAP, b.line)
-        entry_addr: ir_temp(m, ^b, word_row)
-        ir_emit(^b.f, IROp.Add, entry_addr, entries, entry_off, IR_OVERFLOW_WRAP, b.line)
-        slot_ptr: ir_load_word(p, ^m, ^b, entry_addr, 0)
+        _: shared3.runtime3(^m, ^b, "jet_rt_memo_lock", [Int]{cell_addr}, -1)
+        count: shared3.load_at(m, ^b, cell_addr, 8, word_row)
+        entries: shared3.load_at(m, ^b, cell_addr, 24, word_row)
+        entry_bytes: shared3.word_const(^m, ^b, entry_size)
+        cursor: shared3.word_const(^m, ^b, 0)
+        done: shared3.open2(^b.f, shared3.Op2.Block, b.line)
+        _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
+        more: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, cursor, count)
+        shared3.exit_unless(m, ^b, more, done)
+        entry_off: shared3.temp2(m, ^b, word_row)
+        shared3.emit2(^b.f, shared3.Op2.Mul, entry_off, cursor, align, shared3.OVERFLOW_WRAP, b.line)
+        entry_addr: shared3.temp2(m, ^b, word_row)
+        shared3.emit2(^b.f, shared3.Op2.Add, entry_addr, entries, entry_off, shared3.OVERFLOW_WRAP, b.line)
+        slot_ptr: shared3.load_word(p, ^m, ^b, entry_addr, 0)
         loop at in key_start..<(key_start + key_count) {
             row: m.memo_reset_rows[at]
             if m.types[row].drop.id == U32{0} { skip }
-            stored: ir_load_at(m, ^b, slot_ptr, m.memo_reset_offsets[at], row)
-            ir_emit(^b.f, IROp.Drop, -1, stored, -1, -1, b.line)
+            stored: shared3.load_at(m, ^b, slot_ptr, m.memo_reset_offsets[at], row)
+            shared3.emit2(^b.f, shared3.Op2.Drop, -1, stored, -1, -1, b.line)
         }
         if result_row >= 0 && m.types[result_row].drop.id != U32{0} {
-            stored: ir_load_at(m, ^b, slot_ptr, value_offset, result_row)
-            ir_emit(^b.f, IROp.Drop, -1, stored, -1, -1, b.line)
+            stored: shared3.load_at(m, ^b, slot_ptr, value_offset, result_row)
+            shared3.emit2(^b.f, shared3.Op2.Drop, -1, stored, -1, -1, b.line)
         }
-        _: ir_runtime(^m, ^b, "jet_rt_free", [Int]{slot_ptr, entry_bytes, align}, -1)
-        ir_emit(^b.f, IROp.Add, cursor, cursor, one, IR_OVERFLOW_WRAP, b.line)
-        ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
-        ir_end(^b.f, b.line)
-        ir_end(^b.f, b.line)
-        ir_emit(^b.f, IROp.Store, -1, cell_addr, 8, zero, b.line)
-        ir_emit(^b.f, IROp.Store, -1, cell_addr, 16, zero, b.line)
-        ir_emit(^b.f, IROp.Store, -1, cell_addr, 24, zero, b.line)
-        ir_emit(^b.f, IROp.Store, -1, cell_addr, 32, zero, b.line)
-        ir_emit(^b.f, IROp.Store, -1, cell_addr, 40, zero, b.line)
-        _: ir_runtime(^m, ^b, "jet_rt_memo_unlock", [Int]{cell_addr}, -1)
+        _: shared3.runtime3(^m, ^b, "jet_rt_free", [Int]{slot_ptr, entry_bytes, align}, -1)
+        shared3.emit2(^b.f, shared3.Op2.Add, cursor, cursor, one, shared3.OVERFLOW_WRAP, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
+        shared3.end2(^b.f, b.line)
+        shared3.end2(^b.f, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, cell_addr, 8, zero, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, cell_addr, 16, zero, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, cell_addr, 24, zero, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, cell_addr, 32, zero, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, cell_addr, 40, zero, b.line)
+        _: shared3.runtime3(^m, ^b, "jet_rt_memo_unlock", [Int]{cell_addr}, -1)
         b.stopping = stopping
-        if ir_core_role_row(p, "MemoResetFree") == .Val(reset_free_row) {
-            _: ir_call_row_typed_values(^m, p, ^b, reset_free_row, [TypeID]{}, [Int]{entries}, span)
+        if shared3.core_role_row(p, "MemoResetFree") == .Val(reset_free_row) {
+            _: shared3.call_row_typed_values(^m, p, ^b, reset_free_row, [foundation.TypeID]{}, [Int]{entries}, span)
         } else {
-            ir_fail(^b, span, "Core MemoResetFree role absent from the program")
+            shared3.fail(^b, span, "Core MemoResetFree role absent from the program")
         }
     }
-    ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, b.line)
-    ir_test_finish_at(^m, p, b, id, ^failures)
+    shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, b.line)
+    test_finish_at(^m, p, b, id, ^failures)
+}
+
+shared3: module {
+// The source line of each probed function, at its checked function key's
+// id in `keys`.
+Coverage: struct {
+    keys: names.NameTable,
+    lines: [Int],
+}
+
+coverage2: fn() -> Coverage {
+    Coverage{keys: names.name_column_table(), lines: names.name_column()}
+}
+
+// `jet test --coverage`: a probed function's entry hands its line to the
+// runtime (JetRuntime Coverage.jet), which records the first entry of each
+// line in the test process.
+coverage_probe: fn(m: ^Module, p: Program, b: ^Builder, function: foundation.FnBody) {
+    line: names.name_column_get(p.coverage.keys, p.coverage.lines, function.key) ?? return
+    word: word_const(^m, ^b, line)
+    _: runtime3(^m, ^b, "jet_rt_coverage_function", [Int]{word}, -1)
+}
+
+// `grade: generated`: a function IRProgram.branches names numbers the arms
+// of its branches from its probe base, and each arm hands its id to the
+// runtime as it starts (JetRuntime Coverage.jet jet_rt_coverage_branch),
+// which the property engine reads as the case's branch coverage.
+branch_probes_open: fn(p: Program, b: ^Builder, function: foundation.FnBody) {
+    b.branch_probe = -1
+    b.branch_arms = 0
+    base: names.name_column_get(p.branches.keys, p.branches.lines, function.key) ?? return
+    b.branch_probe = base * BRANCH_PROBE_ARMS
+}
+
+// The arm that starts here, in a probed function (ir_branch_probes_open).
+branch_probe: fn(m: ^Module, b: ^Builder) {
+    if b.branch_probe < 0 { return }
+    word: word_const(^m, ^b, b.branch_probe + b.branch_arms)
+    b.branch_arms += 1
+    _: runtime3(^m, ^b, "jet_rt_coverage_branch", [Int]{word}, -1)
 }
 
 // A test's scope members (JetRuntime TestScope.jet), each region scoped by
@@ -1140,74 +1150,75 @@ ir_test_reset_body: fn(m: ^IRModule, p: IRProgram, id: Int, failures: ^[IRBuildF
 //                         timeout_leave: past its limit, timeout_failure;
 //   `.skip { … }`         the body never runs; skip_scope(whole test: the
 //                         member is the body's first statement).
-ir_scope_member: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, kind: BodyScopeMemberKind, body: [Int], span: Span) {
+scope_member: fn(m: ^Module, p: Program, b: ^Builder, statement: Int, kind: foundation.ScopeMemberKind, body: [Int], span: foundation.Span) {
     if kind == {
         .Setup -> {
             loop inner in body {
-                if ir_failed(b) { break }
-                ir_stmt(^m, p, ^b, inner)
+                if failed2(b) { break }
+                stmt2(^m, p, ^b, inner)
             }
         }
-        .Measure -> { ir_measure_scope(^m, p, ^b, body) }
+        .Measure -> { measure_scope(^m, p, ^b, body) }
         .Skip -> {
-            checked: ir_builder_body(p, b.row)[0].body.copy()
+            checked: builder_body(p, b.row)[0].body.copy()
             whole: checked.len() > 0 && checked[0] == statement
-            bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-            flag: ir_temp(m, ^b, bool_row)
-            ir_emit(^b.f, IROp.Const, flag, if whole { 1 } else { 0 }, -1, -1, b.line)
-            _: ir_runtime(^m, ^b, "jet_rt_test_skip_scope", [Int]{flag}, -1)
+            bool_row: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+            flag: temp2(m, ^b, bool_row)
+            emit2(^b.f, Op2.Const, flag, if whole { 1 } else { 0 }, -1, -1, b.line)
+            _: runtime3(^m, ^b, "jet_rt_test_skip_scope", [Int]{flag}, -1)
         }
         .Timeout(duration) -> {
-            word_row: ir_word_row(^m)
-            int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
-            value: ir_expr(^m, p, ^b, duration)
-            if ir_failed(b) || value < 0 {
+            word_row: word_row2(^m)
+            int_row: type_row2(^m, foundation.TYPE_ID_INT) ?? 0
+            value: expr2(^m, p, ^b, duration)
+            if failed2(b) || value < 0 {
                 return
             }
-            ns: ir_runtime(^m, ^b, "jet_rt_record_get_duration_ns", [Int]{value}, int_row)
-            limit: ir_runtime(^m, ^b, "jet_int_owned_to_i64", [Int]{ns}, word_row)
-            ir_release(m, ^b, ns)
-            ir_release(m, ^b, value)
-            scope: ir_out_slot(p, ^m, ^b, 1)
-            _: ir_runtime(^m, ^b, "jet_rt_test_timeout_enter", [Int]{scope, limit}, -1)
-            ir_stmts(^m, p, ^b, body)
-            if ir_failed(b) {
+            ns: runtime3(^m, ^b, "jet_rt_record_get_duration_ns", [Int]{value}, int_row)
+            limit: runtime3(^m, ^b, "jet_int_owned_to_i64", [Int]{ns}, word_row)
+            release3(m, ^b, ns)
+            release3(m, ^b, value)
+            scope: out_slot(p, ^m, ^b, 1)
+            _: runtime3(^m, ^b, "jet_rt_test_timeout_enter", [Int]{scope, limit}, -1)
+            stmts2(^m, p, ^b, body)
+            if failed2(b) {
                 return
             }
-            timer: ir_out_slot(p, ^m, ^b, 2)
-            bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-            timed: ir_runtime(^m, ^b, "jet_rt_test_timeout_leave", [Int]{scope, timer}, bool_row)
-            ir_open_if(^b.f, timed, b.line)
-            elapsed: ir_load_word(p, ^m, ^b, timer, 0)
-            bound: ir_load_word(p, ^m, ^b, timer, 8)
-            late: ir_bool_op(p, ^m, ^b, IROp.Gt, elapsed, bound)
-            ir_open_if(^b.f, late, b.line)
-            _: ir_runtime(^m, ^b, "jet_rt_test_timeout_failure", [Int]{elapsed, bound}, -1)
-            ir_end(^b.f, b.line)
-            ir_end(^b.f, b.line)
+            timer: out_slot(p, ^m, ^b, 2)
+            bool_row: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+            timed: runtime3(^m, ^b, "jet_rt_test_timeout_leave", [Int]{scope, timer}, bool_row)
+            open_if(^b.f, timed, b.line)
+            elapsed: load_word(p, ^m, ^b, timer, 0)
+            bound: load_word(p, ^m, ^b, timer, 8)
+            late: bool_op(p, ^m, ^b, Op2.Gt, elapsed, bound)
+            open_if(^b.f, late, b.line)
+            _: runtime3(^m, ^b, "jet_rt_test_timeout_failure", [Int]{elapsed, bound}, -1)
+            end2(^b.f, b.line)
+            end2(^b.f, b.line)
         }
         .ExpectFail(code, message) -> {
-            word_row: ir_word_row(^m)
-            expected: if code == .Val(text) { ir_dyn_text(p, ^m, ^b, text) } else { ir_word_const(^m, ^b, 0) }
-            expected_message: if message == .Val(text) { ir_dyn_text(p, ^m, ^b, text) } else { ir_word_const(^m, ^b, 0) }
-            scope: ir_out_slot(p, ^m, ^b, 1)
-            _: ir_runtime(^m, ^b, "jet_rt_test_expect_fail_enter_scope", [Int]{scope, expected, expected_message}, -1)
-            exit: ir_open(^b.f, IROp.Block, b.line)
-            b.catches.push(IRCatchFrame{scope: scope, exit: exit, mark: b.bindings.len(), scopes: b.scopes.len(), transactions: b.transactions.len()})
-            ir_stmts(^m, p, ^b, body)
+            word_row: word_row2(^m)
+            expected: if code == .Val(text) { dyn_text(p, ^m, ^b, text) } else { word_const(^m, ^b, 0) }
+            expected_message: if message == .Val(text) { dyn_text(p, ^m, ^b, text) } else { word_const(^m, ^b, 0) }
+            scope: out_slot(p, ^m, ^b, 1)
+            _: runtime3(^m, ^b, "jet_rt_test_expect_fail_enter_scope", [Int]{scope, expected, expected_message}, -1)
+            exit: open2(^b.f, Op2.Block, b.line)
+            b.catches.push(CatchFrame{scope: scope, exit: exit, mark: b.bindings.len(), scopes: b.scopes.len(), transactions: b.transactions.len()})
+            stmts2(^m, p, ^b, body)
             _: b.catches.pop()
-            ir_end(^b.f, b.line)
-            if ir_failed(b) {
+            end2(^b.f, b.line)
+            if failed2(b) {
                 return
             }
-            _: ir_runtime(^m, ^b, "jet_rt_test_catch_boundary", [Int]{scope}, -1)
-            stopped: ir_runtime(^m, ^b, "jet_rt_test_expect_fail_leave_scope", [Int]{scope}, word_row)
-            zero: ir_word_const(^m, ^b, 0)
-            unmet: ir_bool_op(p, ^m, ^b, IROp.Eq, stopped, zero)
-            ir_open_if(^b.f, unmet, b.line)
-            _: ir_runtime(^m, ^b, "jet_rt_test_expect_fail_unmet", [Int]{expected, expected_message}, -1)
-            ir_end(^b.f, b.line)
-            _: ir_runtime(^m, ^b, "jet_rt_string_drop", [Int]{stopped}, -1)
+            _: runtime3(^m, ^b, "jet_rt_test_catch_boundary", [Int]{scope}, -1)
+            stopped: runtime3(^m, ^b, "jet_rt_test_expect_fail_leave_scope", [Int]{scope}, word_row)
+            zero: word_const(^m, ^b, 0)
+            unmet: bool_op(p, ^m, ^b, Op2.Eq, stopped, zero)
+            open_if(^b.f, unmet, b.line)
+            _: runtime3(^m, ^b, "jet_rt_test_expect_fail_unmet", [Int]{expected, expected_message}, -1)
+            end2(^b.f, b.line)
+            _: runtime3(^m, ^b, "jet_rt_string_drop", [Int]{stopped}, -1)
         }
     }
+}
 }

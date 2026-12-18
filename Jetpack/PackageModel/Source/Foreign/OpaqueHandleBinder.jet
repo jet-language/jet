@@ -5,7 +5,8 @@
 // thread-safety, and link-closure facts a later compiler seam lowers into
 // ordinary Jet handle types. It never turns an unknown pointer into an
 // integer and never infers thread safety or transitive libraries.
-use jetpack_foundation.[foundation_generated_type_name]
+use generated_names: jetpack_foundation.generated_names
+use byte_text
 
 OPAQUE_HANDLE_CLOSE_VERBS: [String]{"close", "destroy", "free", "release", "unref", "deinit", "fini", "finalize", "dispose"}
 
@@ -202,7 +203,7 @@ OpaqueHandleDiscovery: struct {
                     candidates.push(prototype.name.copy())
                 }
             }
-            jet_name: pkg_opaque_unique_name(^used_names, foundation_generated_type_name(pkg_opaque_handle_name_seed(typedef_name), "Handle"))
+            jet_name: pkg_opaque_unique_name(^used_names, generated_names.foundation_generated_type_name(pkg_opaque_handle_name_seed(typedef_name), "Handle"))
             ^close: ""
             ^close_source: CloseSource.Conventional
             if overlay.close_for(typedef_name, jet_name, shape.struct_tag) == {
@@ -339,7 +340,7 @@ pkg_opaque_camel_to_snake: fn(raw: String) -> String {
     }
     ^end: out.len()
     loop end > 0 && (Int{out[end - 1]}) == 95 { end -= 1 }
-    pkg_bytes_text(out, 0, end)
+    byte_text.pkg_bytes_text(out, 0, end)
 }
 
 // Whether a C type spells the opaque typedef `alias`: through its struct tag
@@ -367,13 +368,13 @@ pkg_opaque_parameter_type: fn(input: String) -> String {
     raw: input.trim()
     bytes: raw.bytes()
     ^position: bytes.len() - 1
-    loop position >= 0 && pkg_bytes_is_word(Int{bytes[position]}) { position -= 1 }
+    loop position >= 0 && byte_text.pkg_bytes_is_word(Int{bytes[position]}) { position -= 1 }
     if position < 0 { return raw.copy() }
-    tail: pkg_bytes_text(bytes, position + 1, bytes.len())
+    tail: byte_text.pkg_bytes_text(bytes, position + 1, bytes.len())
     separator: Int{bytes[position]}
     separates: separator == 42 || separator == 32 || (separator >= 9 && separator <= 13)
     if pkg_opaque_is_ident(tail) && separates {
-        declared: pkg_bytes_text(bytes, 0, position + 1).trim()
+        declared: byte_text.pkg_bytes_text(bytes, 0, position + 1).trim()
         if declared != "" { return declared }
     }
     raw.copy()
@@ -479,16 +480,16 @@ pkg_opaque_parse_prototype: fn(declaration: String) -> OpaqueCPrototype? {
         if code == 41 { close = index }
     }
     if open < 0 || close < 0 || close < open { return None }
-    if pkg_bytes_text(bytes, close + 1, bytes.len()).trim() != "" { return None }
-    before: pkg_bytes_text(bytes, 0, open).trim()
+    if byte_text.pkg_bytes_text(bytes, close + 1, bytes.len()).trim() != "" { return None }
+    before: byte_text.pkg_bytes_text(bytes, 0, open).trim()
     if before.contains("(") { return None }
     before_bytes: before.bytes()
     ^name_start_value: before_bytes.len()
-    loop name_start_value > 0 && pkg_bytes_is_word(Int{before_bytes[name_start_value - 1]}) { name_start_value -= 1 }
-    name: pkg_bytes_text(before_bytes, name_start_value, before_bytes.len())
+    loop name_start_value > 0 && byte_text.pkg_bytes_is_word(Int{before_bytes[name_start_value - 1]}) { name_start_value -= 1 }
+    name: byte_text.pkg_bytes_text(before_bytes, name_start_value, before_bytes.len())
     if !pkg_opaque_is_ident(name) { return None }
-    if pkg_bytes_text(before_bytes, 0, name_start_value).trim() == "" { return None }
-    params: pkg_opaque_split_params(pkg_bytes_text(bytes, open + 1, close).trim()) ?? return None
+    if byte_text.pkg_bytes_text(before_bytes, 0, name_start_value).trim() == "" { return None }
+    params: pkg_opaque_split_params(byte_text.pkg_bytes_text(bytes, open + 1, close).trim()) ?? return None
     Val(OpaqueCPrototype{name: name, params: params})
 }
 
@@ -510,7 +511,7 @@ pkg_opaque_split_params: fn(text: String) -> [String]? {
             }
             44 -> {
                 if depth == 0 {
-                    param: pkg_bytes_text(bytes, start, index)
+                    param: byte_text.pkg_bytes_text(bytes, start, index)
                     if param.trim() == "" { return None }
                     params.push(param)
                     start = index + 1
@@ -519,7 +520,7 @@ pkg_opaque_split_params: fn(text: String) -> [String]? {
             else -> {}
         }
     }
-    last: pkg_bytes_text(bytes, start, bytes.len())
+    last: byte_text.pkg_bytes_text(bytes, start, bytes.len())
     if depth != 0 || last.trim() == "" { return None }
     params.push(last)
     Val(params)
@@ -556,22 +557,22 @@ pkg_opaque_tokenize: fn(text: String) -> [String] {
     ^start: -1
     loop index in 0..<bytes.len() {
         code: Int{bytes[index]}
-        if pkg_bytes_is_word(code) {
+        if byte_text.pkg_bytes_is_word(code) {
             if start < 0 { start = index }
             skip
         }
         if start >= 0 {
-            tokens.push(pkg_bytes_text(bytes, start, index))
+            tokens.push(byte_text.pkg_bytes_text(bytes, start, index))
             start = -1
         }
         if code == {
             42 | 40 | 41 | 123 | 125 | 91 | 93 -> {
-                tokens.push(pkg_bytes_text(bytes, index, index + 1))
+                tokens.push(byte_text.pkg_bytes_text(bytes, index, index + 1))
             }
             else -> {}
         }
     }
-    if start >= 0 { tokens.push(pkg_bytes_text(bytes, start, bytes.len())) }
+    if start >= 0 { tokens.push(byte_text.pkg_bytes_text(bytes, start, bytes.len())) }
     tokens
 }
 
@@ -589,7 +590,7 @@ pkg_opaque_split_declarations: fn(text: String) -> [String] {
             125 -> depth -= 1
             59 -> {
                 if depth == 0 {
-                    declarations.push(pkg_bytes_text(bytes, start, index))
+                    declarations.push(byte_text.pkg_bytes_text(bytes, start, index))
                     start = index + 1
                 }
             }
@@ -608,7 +609,7 @@ pkg_opaque_strip_comments_and_directives: fn(text: String) -> String {
     ^index: 0
     loop index < bytes.len() {
         code: Int{bytes[index]}
-        next_code: pkg_bytes_code(bytes, index + 1)
+        next_code: byte_text.pkg_bytes_code(bytes, index + 1)
         if {
             code == 47 && next_code == 42 -> {
                 index += 2
@@ -628,7 +629,7 @@ pkg_opaque_strip_comments_and_directives: fn(text: String) -> String {
             }
         }
     }
-    content: pkg_bytes_text(kept, 0, kept.len())
+    content: byte_text.pkg_bytes_text(kept, 0, kept.len())
     segments: content.split("\n").to_list()
     // `str::lines`: a final LF ends the last line, and a CR is dropped only
     // before an LF.
@@ -650,7 +651,7 @@ pkg_opaque_strip_comments_and_directives: fn(text: String) -> String {
 pkg_opaque_without_trailing_cr: fn(line: String) -> String {
     bytes: line.bytes()
     if bytes.len() > 0 && (Int{bytes[bytes.len() - 1]}) == 13 {
-        return pkg_bytes_text(bytes, 0, bytes.len() - 1)
+        return byte_text.pkg_bytes_text(bytes, 0, bytes.len() - 1)
     }
     line.copy()
 }
@@ -679,7 +680,7 @@ pkg_opaque_is_ident: fn(value: String) -> Bool {
     first: Int{bytes[0]}
     if first >= 48 && first <= 57 { return false }
     loop byte in bytes {
-        if !pkg_bytes_is_word(Int{byte}) { return false }
+        if !byte_text.pkg_bytes_is_word(Int{byte}) { return false }
     }
     true
 }

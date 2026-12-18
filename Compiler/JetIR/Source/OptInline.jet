@@ -59,217 +59,34 @@
 //
 // Each site taken is one IROptReport.inlines row with the reason it was
 // taken; `jet inspect choices` lists them as its inlining choices.
-use jet_foundation.[CompilerThreads, Name, Type, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_threads_single, compiler_transfer_rows, name_count, name_empty, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_INT, TYPE_ID_STRING, TYPE_ID_U64, TypeID]
+use threads_mod: jet_foundation.threads
+use {
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+}
 
-IR_OPT_INLINE_CALLEE_O1: 40
+CALLEE_O1: 40
 
-IR_OPT_INLINE_BUDGET_O1: 200
+BUDGET_O1: 200
 
-IR_OPT_INLINE_CALLEE_O2: 60
+CALLEE_O2: 60
 
-IR_OPT_INLINE_BUDGET_O2: 400
+BUDGET_O2: 400
 
 // The real instructions (ir_opt_size) the budgeted inlines may add to one
 // caller, half again the budget: cold arms cost nothing against the budget,
 // but their copies still grow the code.
-IR_OPT_INLINE_GROWTH_O1: 300
+GROWTH_O1: 300
 
-IR_OPT_INLINE_GROWTH_O2: 600
+GROWTH_O2: 600
 
 // A once-called callee (O2), and the caller size past which none is taken.
-IR_OPT_INLINE_ONCE_O2: 1500
+ONCE_O2: 1500
 
-IR_OPT_INLINE_ONCE_CALLER_O2: 3000
+ONCE_CALLER_O2: 3000
 
 // The size limit of a marked callee: none.
-IR_OPT_INLINE_MARKED: 1000000000
-
-// Precomputed per-callee inlining facts for a finalized body stored in
-// `IROptCells.flat`, computed once when the callee finishes optimizing so
-// weighing any call site checks O(param_count) rows with zero callee scans or
-// NameTable lookups.
-IROptCalleeSummary: struct {
-    cost: Int,
-    size: Int,
-    forbidden: Bool,
-    writes_param: Bool,
-    has_located: Bool,
-    timing_marked: Bool,
-    quiet: Bool,
-}
-
-ir_opt_callee_summary_none: fn() -> IROptCalleeSummary {
-    IROptCalleeSummary{cost: 0, size: 0, forbidden: true, writes_param: false, has_located: false, timing_marked: false, quiet: false}
-}
-
-ir_opt_callee_summary: fn(m: IRModule, callee: IRFunction, poll: Int, trap: Int, turn: Int, trace_name: Int) -> IROptCalleeSummary {
-    if callee.asm || callee.host_symbol != name_empty() || (callee.source_file == name_empty() && ir_name(m, callee.name) == IR_LAST_OWNER) {
-        return ir_opt_callee_summary_none()
-    }
-    op_count: callee.op.len()
-    cost_cap: if callee.inline_always { IR_OPT_INLINE_MARKED } else { IR_OPT_INLINE_ONCE_O2 }
-    ^cost: 0
-    ^at: 0
-    loop at < op_count {
-        if callee.op[at] != .Nop && callee.op[at] != .End {
-            cost += 1
-            if cost > cost_cap {
-                return IROptCalleeSummary{cost: cost, size: 0, forbidden: true, writes_param: false, has_located: false, timing_marked: false, quiet: false}
-            }
-        }
-        cold: callee.op[at] == .If && callee.b[at] < 0 && callee.c[at] > at + 1 && (callee.op[callee.c[at] - 1] == .Unreachable || (at > 0 && callee.op[at - 1] == .Call && (callee.a[at - 1] == poll || callee.a[at - 1] == trap || callee.a[at - 1] == turn) && callee.dst[at - 1] >= 0 && callee.a[at] == callee.dst[at - 1]))
-        at = if cold { callee.c[at] + 1 } else { at + 1 }
-    }
-    ^size: 0
-    ^writes_param: false
-    ^has_located: false
-    loop k in 0..<op_count {
-        op: callee.op[k]
-        if op != .Nop && op != .End { size += 1 }
-        if op == .CallRuntime && callee.a[k] == trace_name {
-            return ir_opt_callee_summary_none()
-        }
-        if !writes_param {
-            written: ir_x64_write(callee, k)
-            if written >= 0 && written < callee.param_count { writes_param = true }
-        }
-        if !has_located && ir_opt_located(m, callee, k) {
-            has_located = true
-        }
-    }
-    IROptCalleeSummary{
-        cost: cost,
-        size: size,
-        forbidden: false,
-        writes_param: writes_param,
-        has_located: has_located,
-        timing_marked: ir_timing_marked(callee),
-        quiet: ir_opt_inline_quiet(m, callee),
-    }
-}
-
-// One call site inlining took (IROptReport.inlines): the caller's source file
-// and the call's line, the caller, the callee, and why the site was taken.
-IROptInlined: struct {
-    file: String,
-    line: Int,
-    caller: String,
-    callee: String,
-    reason: String,
-}
-
-// `caller`'s body with its selected call sites inlined, None when it selects
-// none. `bodies` holds each function's final body, read in place in its
-// cell (IROptCells), never copied; the caller's own body and the bodies of
-// recursive functions are never read. `sites[g]` counts the direct calls of
-// g in the module; `once_called` takes the once-called ones (O2). `inline`
-// says which callees are taken: Auto by size, Marked every `#Inline(Always)`
-// one past the size limits and nothing else (ir_opt_inline_marked_module).
-ir_opt_inline_build: fn(m: IRModule, bodies: IROptCells, caller: IRFunction, recursive: [Bool], sites: [Int], once_called: Bool, level: Int, inline: IROptInline, report: ^IROptReport) -> IRFunction? {
-    op_count: caller.op.len()
-    ^has_call: false
-    loop op in caller.op {
-        if op == .Call {
-            has_call = true
-            break
-        }
-    }
-    if !has_call { return None }
-    limit: if level >= 2 { IR_OPT_INLINE_CALLEE_O2 } else { IR_OPT_INLINE_CALLEE_O1 }
-    ^budget: if level >= 2 { IR_OPT_INLINE_BUDGET_O2 } else { IR_OPT_INLINE_BUDGET_O1 }
-    ^growth: if level >= 2 { IR_OPT_INLINE_GROWTH_O2 } else { IR_OPT_INLINE_GROWTH_O1 }
-    ^grown: ir_opt_size(caller)
-    caller_entry_wrapper: if inline == .Marked { false } else { ir_name(m, caller.key).ends_with(IR_ENTRY_WRAPPER_SUFFIX) }
-    ^selected_sites: [Bool]{}
-    selected_sites.try_reserve(op_count) !! ()
-    ^any: false
-    loop at in 0..<op_count {
-        if caller.op[at] != .Call {
-            selected_sites.push(false)
-            skip
-        }
-        ^selected: false
-        ^reason: ""
-        ^name: name_empty()
-        if inline == .Marked {
-            weighed: ir_opt_inline_weigh_with(m, bodies, caller, at, recursive, IR_OPT_INLINE_MARKED, true, false)
-            selected = weighed.cost >= 0
-            name = weighed.name
-            if selected { reason = "marked #Inline(Always)" }
-        } else {
-            callee_id: caller.a[at]
-            once: once_called && callee_id >= 0 && callee_id < sites.len() && sites[callee_id] == 1
-            weighed: ir_opt_inline_weigh_with(m, bodies, caller, at, recursive, if once { IR_OPT_INLINE_ONCE_O2 } else { limit }, false, caller_entry_wrapper)
-            cost: weighed.cost
-            size: weighed.size
-            name = weighed.name
-            if cost >= 0 && once && cost > limit {
-                selected = grown + size <= IR_OPT_INLINE_ONCE_CALLER_O2
-                if selected {
-                    reason = "its only call, size {size} within the once-called limit {IR_OPT_INLINE_ONCE_O2}"
-                }
-            } else if cost >= 0 {
-                selected = cost <= budget && size <= growth
-                if selected {
-                    reason = "cost {cost} within the O{level} limit {limit}, the caller's remaining budget {budget} and its growth {growth}"
-                    budget -= cost
-                    growth -= size
-                }
-            }
-            if selected { grown += size }
-        }
-        // A selected site is spliced below: its row goes to the report now.
-        if selected {
-            any = true
-            report.inlines.push(IROptInlined{file: ir_name(m, caller.source_file), line: ir_code_line_source(caller.code_line[at]), caller: ir_name(m, caller.name), callee: ir_name(m, name), reason: reason.move()})
-        }
-        selected_sites.push(selected)
-    }
-    if !any { return None }
-    ^out: ir_function_named(caller.name, caller.key, caller.symbol, caller.source_file, caller.line)
-    out.inline_always = caller.inline_always
-    out.symbol_hash = caller.symbol_hash
-    out.cold = caller.cold
-    out.host_symbol = caller.host_symbol
-    out.frame_bound = caller.frame_bound
-    out.max_depth = caller.max_depth
-    out.stack_check = caller.stack_check
-    out.inline_sites = caller.inline_sites.copy()
-    // The rows are shared, not copied: no pass writes them.
-    out.call_sites = caller.call_sites.copy()
-    loop slot in 0..<caller.slot_type.len() {
-        ^_: ir_slot(^out, caller.slot_type[slot], caller.slot_kind[slot], caller.slot_name[slot], caller.slot_line[slot])
-        out.slot_site[slot] = caller.slot_site[slot]
-        out.slot_formal[slot] = caller.slot_formal[slot]
-    }
-    out.slot_fixed = caller.slot_fixed.copy()
-    out.result = caller.result
-    loop value in caller.args { out.args.push(value) }
-    loop value in caller.binds { out.binds.push(value) }
-    loop value in caller.scattered { out.scattered.push(value) }
-    poll: ir_keyed_function(m, IR_STOP_POLL_KEY) ?? -2
-    // The stop point after a quiet site goes (its poll through its If's End).
-    ^skip_from: -1
-    ^skip_to: -1
-    loop at in 0..<caller.op.len() {
-        if at >= skip_from && at <= skip_to { skip }
-        if selected_sites[at] {
-            callee: caller.a[at]
-            ^after: at + 1
-            loop after < caller.op.len() && caller.op[after] == .Drop { after += 1 }
-            quiet: ir_opt_inline_spliced(m, bodies, ^out, caller, at, ir_opt_stops_any_poll(caller, poll, poll, after))
-            report.inlined_calls += 1
-            if quiet && !ir_opt_glue_site(m, caller, callee, at) {
-                skip_from = after
-                skip_to = caller.c[after + 1]
-            }
-        } else {
-            ^_: ir_emit(^out, caller.op[at], caller.dst[at], caller.a[at], caller.b[at], caller.c[at], caller.code_line[at])
-        }
-    }
-    ir_opt_compact(^out)
-    Val(out)
-}
+MARKED: 1000000000
 
 // The Call at `at` weighed against callee limit `limit`, from its callee's
 // final body read in place under one read lock: the cost ir_opt_inline_size
@@ -277,57 +94,57 @@ ir_opt_inline_build: fn(m: IRModule, bodies: IROptCells, caller: IRFunction, rec
 // and the callee's name. The cost is -1 when the instruction is no Call, or
 // the callee is recursive, has no body to read or, when `marked`, is not
 // marked `#Inline(Always)`.
-IROptInlineWeighed: struct {
+Weighed: struct {
     cost: Int,
     size: Int,
-    name: Name,
+    name: names_mod.Name,
 }
 
-ir_opt_inline_weigh: fn(m: IRModule, bodies: IROptCells, caller: IRFunction, at: Int, recursive: [Bool], limit: Int, marked: Bool) -> IROptInlineWeighed {
-    entry_wrapper: if marked { false } else { ir_name(m, caller.key).ends_with(IR_ENTRY_WRAPPER_SUFFIX) }
+weigh2: fn(m: shared3.Module, bodies: shared3.Cells, caller: shared3.Function, at: Int, recursive: [Bool], limit: Int, marked: Bool) -> Weighed {
+    entry_wrapper: if marked { false } else { shared3.name2(m, caller.key).ends_with(shared3.ENTRY_WRAPPER_SUFFIX) }
     ir_opt_inline_weigh_with(m, bodies, caller, at, recursive, limit, marked, entry_wrapper)
 }
 
-priv ir_opt_inline_weigh_with: fn(m: IRModule, bodies: IROptCells, caller: IRFunction, at: Int, recursive: [Bool], limit: Int, marked: Bool, caller_entry_wrapper: Bool) -> IROptInlineWeighed {
+priv ir_opt_inline_weigh_with: fn(m: shared3.Module, bodies: shared3.Cells, caller: shared3.Function, at: Int, recursive: [Bool], limit: Int, marked: Bool, caller_entry_wrapper: Bool) -> Weighed {
     callee_id: caller.a[at]
     if caller.op[at] != .Call || callee_id < 0 || callee_id >= bodies.slot.len() || recursive[callee_id] || bodies.slot[callee_id] < 0 {
-        return IROptInlineWeighed{cost: -1, size: 0, name: name_empty()}
+        return Weighed{cost: -1, size: 0, name: names_mod.name_empty()}
     }
     idx: bodies.slot[callee_id]
     if bodies.flat.len() > 0 {
         if marked && !bodies.flat[idx].inline_always {
-            return IROptInlineWeighed{cost: -1, size: 0, name: name_empty()}
+            return Weighed{cost: -1, size: 0, name: names_mod.name_empty()}
         }
         if idx < bodies.summaries.len() {
             cost: ir_opt_inline_size_summary(m, bodies.flat[idx], bodies.summaries[idx], caller, at, limit, caller_entry_wrapper)
-            return IROptInlineWeighed{cost: cost, size: if cost >= 0 { bodies.summaries[idx].size } else { 0 }, name: bodies.flat[idx].name}
+            return Weighed{cost: cost, size: if cost >= 0 { bodies.summaries[idx].size } else { 0 }, name: bodies.flat[idx].name}
         }
-        cost: ir_opt_inline_size(m, bodies.flat[idx], caller, at, limit)
-        return IROptInlineWeighed{cost: cost, size: if cost >= 0 { ir_opt_size(bodies.flat[idx]) } else { 0 }, name: bodies.flat[idx].name}
+        cost: size2(m, bodies.flat[idx], caller, at, limit)
+        return Weighed{cost: cost, size: if cost >= 0 { shared3.size3(bodies.flat[idx]) } else { 0 }, name: bodies.flat[idx].name}
     }
     permit: bodies.cells[idx].guard_read()
     if permit.value.len() == 0 || (marked && !permit.value[0].inline_always) {
-        return IROptInlineWeighed{cost: -1, size: 0, name: name_empty()}
+        return Weighed{cost: -1, size: 0, name: names_mod.name_empty()}
     }
-    cost: ir_opt_inline_size(m, permit.value[0], caller, at, limit)
-    IROptInlineWeighed{cost: cost, size: if cost >= 0 { ir_opt_size(permit.value[0]) } else { 0 }, name: permit.value[0].name}
+    cost: size2(m, permit.value[0], caller, at, limit)
+    Weighed{cost: cost, size: if cost >= 0 { shared3.size3(permit.value[0]) } else { 0 }, name: permit.value[0].name}
 }
 
-priv ir_opt_inline_size_summary: fn(m: IRModule, callee: IRFunction, summary: IROptCalleeSummary, caller: IRFunction, at: Int, limit: Int, caller_entry_wrapper: Bool) -> Int {
+priv ir_opt_inline_size_summary: fn(m: shared3.Module, callee: shared3.Function, summary: shared3.OptCalleeSummary, caller: shared3.Function, at: Int, limit: Int, caller_entry_wrapper: Bool) -> Int {
     if summary.forbidden || summary.cost > limit { return -1 }
     if !callee.inline_always {
         if caller_entry_wrapper || summary.writes_param { return -1 }
         if summary.has_located && callee.source_file != caller.source_file { return -1 }
     }
     if caller.c[at] != callee.param_count { return -1 }
-    if caller.dst[at] >= 0 && (callee.result < 0 || !ir_opt_inline_rows_fit(m, callee, caller.slot_type[caller.dst[at]], callee.result)) {
+    if caller.dst[at] >= 0 && (callee.result < 0 || !rows_fit(m, callee, caller.slot_type[caller.dst[at]], callee.result)) {
         return -1
     }
     if caller.dst[at] >= 0 && !caller.slot_fixed[caller.dst[at]] && summary.timing_marked {
         return -1
     }
     loop slot in 0..<callee.param_count {
-        if !ir_opt_inline_rows_fit(m, callee, caller.slot_type[caller.args[caller.b[at] + slot]], callee.slot_type[slot]) {
+        if !rows_fit(m, callee, caller.slot_type[caller.args[caller.b[at] + slot]], callee.slot_type[slot]) {
             return -1
         }
     }
@@ -338,17 +155,17 @@ priv ir_opt_inline_size_summary: fn(m: IRModule, callee: IRFunction, summary: IR
 // `bodies.flat` is populated, else under one read lock), spliced into `out`
 // (ir_opt_splice); whether, when `polled`, that body is quiet
 // (ir_opt_inline_quiet).
-ir_opt_inline_spliced: fn(m: IRModule, bodies: IROptCells, out: ^IRFunction, caller: IRFunction, at: Int, polled: Bool) -> Bool {
+spliced: fn(m: shared3.Module, bodies: shared3.Cells, out: ^shared3.Function, caller: shared3.Function, at: Int, polled: Bool) -> Bool {
     idx: bodies.slot[caller.a[at]]
     if bodies.flat.len() > 0 {
-        ir_opt_splice(m, ^out, caller, at, bodies.flat[idx])
+        opt_splice(m, ^out, caller, at, bodies.flat[idx])
         if !polled { return false }
         if idx < bodies.summaries.len() { return bodies.summaries[idx].quiet }
-        return ir_opt_inline_quiet(m, bodies.flat[idx])
+        return quiet2(m, bodies.flat[idx])
     }
     permit: bodies.cells[idx].guard_read()
-    ir_opt_splice(m, ^out, caller, at, permit.value[0])
-    polled && ir_opt_inline_quiet(m, permit.value[0])
+    opt_splice(m, ^out, caller, at, permit.value[0])
+    polled && quiet2(m, permit.value[0])
 }
 
 // The cost (ir_opt_inline_cost) of `callee`, the callee of the Call at
@@ -359,40 +176,40 @@ ir_opt_inline_spliced: fn(m: IRModule, bodies: IROptCells, out: ^IRFunction, cal
 // a body that writes a parameter (ir_opt_splice gives it a slot of its
 // own), an argument or result of another type row of the same layout, and
 // a stop in another file (the stop reports at the call's line).
-ir_opt_inline_size: fn(m: IRModule, callee: IRFunction, caller: IRFunction, at: Int, limit: Int) -> Int {
+size2: fn(m: shared3.Module, callee: shared3.Function, caller: shared3.Function, at: Int, limit: Int) -> Int {
     if callee.asm { return -1 }
-    if callee.host_symbol != name_empty() { return -1 }
+    if callee.host_symbol != names_mod.name_empty() { return -1 }
     // A last-owner routine stays one shared copy (BuildOwn.jet IR_LAST_OWNER).
-    if callee.source_file == name_empty() && ir_name(m, callee.name) == IR_LAST_OWNER { return -1 }
+    if callee.source_file == names_mod.name_empty() && shared3.name2(m, callee.name) == shared3.LAST_OWNER { return -1 }
     // A generated entry function (Build.jet ir_entry_function) keeps its call
     // of the entry: a stop's backtrace names the entry's own frame, which the
     // generated function's synthetic `entry` frame would hide.
-    if !callee.inline_always && ir_name(m, caller.key).ends_with(IR_ENTRY_WRAPPER_SUFFIX) { return -1 }
+    if !callee.inline_always && shared3.name2(m, caller.key).ends_with(shared3.ENTRY_WRAPPER_SUFFIX) { return -1 }
     if caller.c[at] != callee.param_count { return -1 }
-    if caller.dst[at] >= 0 && (callee.result < 0 || !ir_opt_inline_rows_fit(m, callee, caller.slot_type[caller.dst[at]], callee.result)) {
+    if caller.dst[at] >= 0 && (callee.result < 0 || !rows_fit(m, callee, caller.slot_type[caller.dst[at]], callee.result)) {
         return -1
     }
     // A callee holding a fixed value (IRFunction.slot_fixed) whose result
     // the call does not hold as fixed reveals it (a `#Scrub` routine):
     // inlined, IR Lint's fixed rule would follow the value on past it.
-    if caller.dst[at] >= 0 && !caller.slot_fixed[caller.dst[at]] && ir_timing_marked(callee) {
+    if caller.dst[at] >= 0 && !caller.slot_fixed[caller.dst[at]] && shared3.marked2(callee) {
         return -1
     }
     // A parameter becomes the call's argument slot: same type rows only,
     // unless the callee is marked.
     loop slot in 0..<callee.param_count {
-        if !ir_opt_inline_rows_fit(m, callee, caller.slot_type[caller.args[caller.b[at] + slot]], callee.slot_type[slot]) {
+        if !rows_fit(m, callee, caller.slot_type[caller.args[caller.b[at] + slot]], callee.slot_type[slot]) {
             return -1
         }
     }
     cost: ir_opt_inline_cost_capped(m, callee, limit)
     if cost > limit { return -1 }
-    trace_name: ir_interned_name(m, "jet_rt_context_trace_into") ?? -2
+    trace_name: shared3.interned_name(m, "jet_rt_context_trace_into") ?? -2
     cross_file: callee.source_file != caller.source_file && !callee.inline_always
     loop k in 0..<callee.op.len() {
-        written: ir_x64_write(callee, k)
+        written: shared3.x64_write(callee, k)
         if written >= 0 && written < callee.param_count && !callee.inline_always { return -1 }
-        if cross_file && ir_opt_located(m, callee, k) {
+        if cross_file && opt_located(m, callee, k) {
             return -1
         }
         if callee.op[k] == .CallRuntime && callee.a[k] == trace_name { return -1 }
@@ -404,7 +221,7 @@ ir_opt_inline_size: fn(m: IRModule, callee: IRFunction, caller: IRFunction, at: 
 // an inlined body of `callee`: the same row, or for a marked callee a row
 // of the same layout (the same kind, and for a word or an aggregate the
 // same size), as a call's argument and result may be.
-ir_opt_inline_rows_fit: fn(m: IRModule, callee: IRFunction, row: Int, wanted: Int) -> Bool {
+rows_fit: fn(m: shared3.Module, callee: shared3.Function, row: Int, wanted: Int) -> Bool {
     if row == wanted { return true }
     if !callee.inline_always || m.types[row].kind != m.types[wanted].kind { return false }
     kind: m.types[row].kind
@@ -420,14 +237,14 @@ ir_opt_inline_rows_fit: fn(m: IRModule, callee: IRFunction, row: Int, wanted: In
 // edge's cleanup and return). Every inlined copy carries these arms, but no
 // pass through the code runs them, so a small checked helper costs what its
 // hot path does. ir_opt_inline_build caps the real growth they add.
-ir_opt_inline_cost: fn(m: IRModule, f: IRFunction) -> Int {
-    ir_opt_inline_cost_capped(m, f, IR_OPT_INLINE_MARKED)
+cost2: fn(m: shared3.Module, f: shared3.Function) -> Int {
+    ir_opt_inline_cost_capped(m, f, MARKED)
 }
 
-priv ir_opt_inline_cost_capped: fn(m: IRModule, f: IRFunction, limit: Int) -> Int {
-    poll: ir_keyed_function(m, IR_STOP_POLL_KEY) ?? -2
-    trap: ir_keyed_function(m, IR_STOP_TRAP_KEY) ?? -2
-    turn: ir_keyed_function(m, IR_STOP_TURN_KEY) ?? -2
+priv ir_opt_inline_cost_capped: fn(m: shared3.Module, f: shared3.Function, limit: Int) -> Int {
+    poll: shared3.keyed_function(m, shared3.STOP_POLL_KEY) ?? -2
+    trap: shared3.keyed_function(m, shared3.STOP_TRAP_KEY) ?? -2
+    turn: shared3.keyed_function(m, shared3.STOP_TURN_KEY) ?? -2
     ^cost: 0
     ^at: 0
     loop at < f.op.len() {
@@ -446,177 +263,70 @@ priv ir_opt_inline_cost_capped: fn(m: IRModule, f: IRFunction, limit: Int) -> In
 // called once (`once_called`, O2), else the level's callee limit. Under
 // `inline` Marked the bottom-up walk inlines none (-1): the marked callees
 // are already in (ir_opt_inline_marked_module).
-ir_opt_inline_reach: fn(sites: [Int], callee: Int, once_called: Bool, level: Int, inline: IROptInline) -> Int {
+reach2: fn(sites: [Int], callee: Int, once_called: Bool, level: Int, inline: shared3.Inline) -> Int {
     if inline == .Marked { return -1 }
     if once_called && callee >= 0 && callee < sites.len() && sites[callee] == 1 {
-        return IR_OPT_INLINE_ONCE_O2
+        return ONCE_O2
     }
-    if level >= 2 { IR_OPT_INLINE_CALLEE_O2 } else { IR_OPT_INLINE_CALLEE_O1 }
+    if level >= 2 { CALLEE_O2 } else { CALLEE_O1 }
 }
 
-// Every direct call of an `#Inline(Always)` callee in `m` replaced by the
-// callee's body (ir_opt_inline_build, `marked`), before every other pass on
-// every tier. A marked callee is done before each function that calls it
-// (a depth-first walk of the marked calls), so the copy it lends holds no
-// marked call of its own; then every unmarked function that calls one. A
-// marked callee its own marked calls reach again is recursive and stays a
-// call (sema refuses such a cycle, E0917). Each site taken is one row of
-// `report`. The module is marked done (IRModule.marked_inlined): a second
-// run leaves it as it is, and IR Lint holds it to no marked call left.
-ir_opt_inline_marked_module: fn(m: ^IRModule, report: ^IROptReport, threads: CompilerThreads{compiler_threads_single()}) {
-    if m.marked_inlined {
-        return
-    }
-    m.marked_inlined = true
-    count: m.functions.len()
-    ^marked: [Bool]{}
-    marked.try_reserve(count) !! ()
-    ^marked_ids: [Int]{}
-    ^weights: [Int]{}
-    weights.try_reserve(count) !! ()
-    ^total: 0
-    loop (id, f) in m.functions {
-        marked.push(f.inline_always)
-        if f.inline_always { marked_ids.push(id) }
-        w: 1 + f.op.len()
-        weights.push(w)
-        total += w
-    }
-    if marked_ids.len() == 0 {
-        return
-    }
-    // The marked bodies the inliner reads, each in a cell of its own: under
-    // IROptInline.Marked it reads no other (slot -1).
-    ^bodies: IROptCells{slot: ([loop _ in 0..<count { -1 }]), cells: [Shared<[IRFunction]>]{}}
-    loop id in marked_ids {
-        bodies.slot[id] = bodies.cells.len()
-        bodies.cells.push(Shared{[IRFunction]{m.functions[id].copy()}})
-    }
-    ^view: ir_opt_lend(^m)
-    ^state: [Int]{}
-    ^recursive: [Bool]{}
-    state.try_reserve(count) !! ()
-    recursive.try_reserve(count) !! ()
-    loop _ in 0..<count {
-        state.push(0)
-        recursive.push(false)
-    }
-    // The walk reads m.functions: a marked function's row there is the body
-    // in its cell until its turn below, which writes both.
-    ^marked_order: [Int]{}
-    loop id in marked_ids {
-        if state[id] == 0 {
-            ir_opt_inline_marked_walk(m.functions, marked, id, ^state, ^recursive, ^marked_order)
-        }
-    }
-    loop id in marked_order {
-        if !ir_opt_inline_marked_calls(m.functions[id], marked) { skip }
-        body: ir_opt_body_take(bodies.cells[bodies.slot[id]])
-        out: ir_opt_inline_build(view, bodies, body, recursive, [Int]{}, false, 0, IROptInline.Marked, ^report) ?? body.move()
-        m.functions[id] = out.copy()
-        ir_opt_body_put(bodies.cells[bodies.slot[id]], out)
-    }
-    // Find unmarked callers that directly call any marked callee, in parallel
-    // when the module admits threads, reading m.functions in place.
-    workers: compiler_threads_admit(threads, count, total, IR_OPT_MIN_INSTRUCTIONS_PER_THREAD, 0, 0)
-    ^callers: [Int]{}
-    if workers <= 1 {
-        loop id in 0..<count {
-            if !marked[id] && ir_opt_inline_marked_calls(m.functions[id], marked) {
-                callers.push(id)
-            }
-        }
-    } else {
-        bounds: compiler_threads_partition(weights, workers)
-        found_parts: ir_opt_marked_find_ranges(m.functions, marked, bounds, 0)
-        loop part in found_parts {
-            loop id in part { callers.push(id) }
-        }
-    }
-    if callers.len() == 0 {
-        ir_opt_lend_into(^m, ^view)
-        return
-    }
-    if workers <= 1 || callers.len() < 32 {
-        loop id in callers {
-            if ir_opt_inline_build(view, bodies, m.functions[id], recursive, [Int]{}, false, 0, IROptInline.Marked, ^report) == .Val(out) {
-                m.functions[id] = out.move()
-            }
-        }
-    } else {
-        ^caller_weights: [Int]{}
-        caller_weights.try_reserve(callers.len()) !! ()
-        loop id in callers { caller_weights.push(weights[id]) }
-        cworkers: if workers > callers.len() { callers.len() } else { workers }
-        cbounds: compiler_threads_partition(caller_weights, cworkers)
-        rebuilt_parts: ir_opt_marked_build_ranges(view, bodies, m.functions, callers, recursive, cbounds, 0)
-        loop part in rebuilt_parts.move() {
-            loop item in part.move() {
-                if item.body == .Val(out) { m.functions[item.id] = out.move() }
-                report.inlined_calls += item.inlined_calls
-                loop row in item.inlines.move() { report.inlines.push(row) }
-            }
-        }
-    }
-    ir_opt_lend_into(^m, ^view)
-}
-
-IROptMarkedRebuilt: struct {
+OptMarkedRebuilt: struct {
     id: Int,
-    body: IRFunction?,
-    inlines: [IROptInlined],
+    body: shared3.Function?,
+    inlines: [shared3.OptInlined],
     inlined_calls: Int,
 }
 
-ir_opt_marked_find_range: fn(functions: [IRFunction], marked: [Bool], start: Int, end: Int) -> [Int] {
+opt_marked_find_range: fn(functions: [shared3.Function], marked: [Bool], start: Int, end: Int) -> [Int] {
     ^found: [Int]{}
     loop id in start..<end {
-        if !marked[id] && ir_opt_inline_marked_calls(functions[id], marked) { found.push(id) }
+        if !marked[id] && marked_calls(functions[id], marked) { found.push(id) }
     }
     found
 }
 
-ir_opt_marked_find_ranges: fn(functions: [IRFunction], marked: [Bool], bounds: [Int], at: Int) -> [[Int]] {
+opt_marked_find_ranges: fn(functions: [shared3.Function], marked: [Bool], bounds: [Int], at: Int) -> [[Int]] {
     ^done: [[Int]]{}
     last: bounds.len() - 2
     if at > last { return done }
     if at == last {
-        done.push(ir_opt_marked_find_range(functions, marked, bounds[at], bounds[at + 1]))
+        done.push(opt_marked_find_range(functions, marked, bounds[at], bounds[at + 1]))
         return done
     }
     ir_opt_marked_find_group: #Task(.Group) {
-        head: #Task ir_opt_marked_find_range(functions, marked, bounds[at], bounds[at + 1])
-        rest: ir_opt_marked_find_ranges(functions, marked, bounds, at + 1)
-        done.push(compiler_threads_joined(head))
+        head: #Task opt_marked_find_range(functions, marked, bounds[at], bounds[at + 1])
+        rest: opt_marked_find_ranges(functions, marked, bounds, at + 1)
+        done.push(threads_mod.compiler_threads_joined(head))
         loop rows in rest.move() { done.push(rows) }
     }
     done
 }
 
-ir_opt_marked_build_range: fn(view: IRModule, bodies: IROptCells, functions: [IRFunction], callers: [Int], recursive: [Bool], start: Int, end: Int) -> [IROptMarkedRebuilt] {
-    ^built: [IROptMarkedRebuilt]{}
+opt_marked_build_range: fn(view: shared3.Module, bodies: shared3.Cells, functions: [shared3.Function], callers: [Int], recursive: [Bool], start: Int, end: Int) -> [OptMarkedRebuilt] {
+    ^built: [OptMarkedRebuilt]{}
     built.try_reserve(end - start) !! ()
     loop at in start..<end {
         id: callers[at]
-        ^local: ir_opt_report(0)
-        out: ir_opt_inline_build(view, bodies, functions[id], recursive, [Int]{}, false, 0, IROptInline.Marked, ^local)
-        built.push(IROptMarkedRebuilt{id: id, body: out, inlines: local.inlines.move(), inlined_calls: local.inlined_calls})
+        ^local: shared3.report2(0)
+        out: shared3.build3(view, bodies, functions[id], recursive, [Int]{}, false, 0, shared3.Inline.Marked, ^local)
+        built.push(OptMarkedRebuilt{id: id, body: out, inlines: local.inlines.move(), inlined_calls: local.inlined_calls})
     }
     built
 }
 
-ir_opt_marked_build_ranges: fn(view: IRModule, bodies: IROptCells, functions: [IRFunction], callers: [Int], recursive: [Bool], bounds: [Int], at: Int) -> [[IROptMarkedRebuilt]] {
-    ^done: [[IROptMarkedRebuilt]]{}
+opt_marked_build_ranges: fn(view: shared3.Module, bodies: shared3.Cells, functions: [shared3.Function], callers: [Int], recursive: [Bool], bounds: [Int], at: Int) -> [[OptMarkedRebuilt]] {
+    ^done: [[OptMarkedRebuilt]]{}
     last: bounds.len() - 2
     if at > last { return done }
     if at == last {
-        done.push(ir_opt_marked_build_range(view, bodies, functions, callers, recursive, bounds[at], bounds[at + 1]))
+        done.push(opt_marked_build_range(view, bodies, functions, callers, recursive, bounds[at], bounds[at + 1]))
         return done
     }
     ir_opt_marked_build_group: #Task(.Group) {
-        head: #Task ir_opt_marked_build_range(view, bodies, functions, callers, recursive, bounds[at], bounds[at + 1])
-        rest: ir_opt_marked_build_ranges(view, bodies, functions, callers, recursive, bounds, at + 1)
-        done.push(compiler_threads_joined(head))
+        head: #Task opt_marked_build_range(view, bodies, functions, callers, recursive, bounds[at], bounds[at + 1])
+        rest: opt_marked_build_ranges(view, bodies, functions, callers, recursive, bounds, at + 1)
+        done.push(threads_mod.compiler_threads_joined(head))
         loop rows in rest.move() { done.push(rows) }
     }
     done
@@ -624,8 +334,8 @@ ir_opt_marked_build_ranges: fn(view: IRModule, bodies: IROptCells, functions: [I
 
 // Per name row of `m`, whether any function calls it via CallRuntime, scanned
 // in parallel over consecutive function ranges.
-ir_opt_runtime_called: fn(m: IRModule, threads: CompilerThreads) -> [Bool] {
-    names: name_count(m.names)
+opt_runtime_called: fn(m: shared3.Module, threads: threads_mod.CompilerThreads) -> [Bool] {
+    names: names_mod.name_count(m.names)
     fn_count: m.functions.len()
     ^weights: [Int]{}
     weights.try_reserve(fn_count) !! ()
@@ -635,10 +345,10 @@ ir_opt_runtime_called: fn(m: IRModule, threads: CompilerThreads) -> [Bool] {
         weights.push(w)
         total += w
     }
-    workers: compiler_threads_admit(threads, fn_count, total, IR_OPT_MIN_INSTRUCTIONS_PER_THREAD, 0, 0)
-    if workers <= 1 { return ir_opt_runtime_called_range(m.functions, 0, fn_count, names) }
-    bounds: compiler_threads_partition(weights, workers)
-    parts: ir_opt_runtime_called_ranges(m.functions, bounds, names, 0)
+    workers: threads_mod.compiler_threads_admit(threads, fn_count, total, shared3.MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    if workers <= 1 { return opt_runtime_called_range(m.functions, 0, fn_count, names) }
+    bounds: threads_mod.compiler_threads_partition(weights, workers)
+    parts: opt_runtime_called_ranges(m.functions, bounds, names, 0)
     ^called: [Bool]{}
     called.try_reserve(names) !! ()
     loop _ in 0..<names { called.push(false) }
@@ -650,7 +360,7 @@ ir_opt_runtime_called: fn(m: IRModule, threads: CompilerThreads) -> [Bool] {
     called
 }
 
-ir_opt_runtime_called_range: fn(functions: [IRFunction], start: Int, end: Int, names: Int) -> [Bool] {
+opt_runtime_called_range: fn(functions: [shared3.Function], start: Int, end: Int, names: Int) -> [Bool] {
     ^called: [Bool]{}
     called.try_reserve(names) !! ()
     loop _ in 0..<names { called.push(false) }
@@ -663,18 +373,18 @@ ir_opt_runtime_called_range: fn(functions: [IRFunction], start: Int, end: Int, n
     called
 }
 
-ir_opt_runtime_called_ranges: fn(functions: [IRFunction], bounds: [Int], names: Int, at: Int) -> [[Bool]] {
+opt_runtime_called_ranges: fn(functions: [shared3.Function], bounds: [Int], names: Int, at: Int) -> [[Bool]] {
     ^done: [[Bool]]{}
     last: bounds.len() - 2
     if at > last { return done }
     if at == last {
-        done.push(ir_opt_runtime_called_range(functions, bounds[at], bounds[at + 1], names))
+        done.push(opt_runtime_called_range(functions, bounds[at], bounds[at + 1], names))
         return done
     }
     ir_opt_runtime_called_group: #Task(.Group) {
-        head: #Task ir_opt_runtime_called_range(functions, bounds[at], bounds[at + 1], names)
-        rest: ir_opt_runtime_called_ranges(functions, bounds, names, at + 1)
-        done.push(compiler_threads_joined(head))
+        head: #Task opt_runtime_called_range(functions, bounds[at], bounds[at + 1], names)
+        rest: opt_runtime_called_ranges(functions, bounds, names, at + 1)
+        done.push(threads_mod.compiler_threads_joined(head))
         loop rows in rest.move() { done.push(rows) }
     }
     done
@@ -685,7 +395,7 @@ ir_opt_runtime_called_ranges: fn(functions: [IRFunction], bounds: [Int], names: 
 // tier (only a cycle of marked calls keeps one, and sema refuses the cycle,
 // E0917); `jet build`, `jet run` and `jet test` trace it as the counter
 // `ir.opt.marked_calls` (JetCLI Host.jet jet_cli_native_program).
-ir_opt_marked_calls: fn(m: IRModule) -> Int {
+opt_marked_calls: fn(m: shared3.Module) -> Int {
     fn_count: m.functions.len()
     ^marked: [Bool]{}
     marked.try_reserve(fn_count) !! ()
@@ -710,7 +420,7 @@ ir_opt_marked_calls: fn(m: IRModule) -> Int {
 // ones it calls, onto `order`. `state[g]` is 0 before g's walk, 1 during it
 // and 2 after; a marked call of a function still being walked closes a
 // cycle, so that callee is `recursive`.
-ir_opt_inline_marked_walk: fn(functions: [IRFunction], marked: [Bool], id: Int, state: ^[Int], recursive: ^[Bool], order: ^[Int]) {
+marked_walk: fn(functions: [shared3.Function], marked: [Bool], id: Int, state: ^[Int], recursive: ^[Bool], order: ^[Int]) {
     state[id] = 1
     loop at in 0..<functions[id].op.len() {
         if functions[id].op[at] != .Call { skip }
@@ -718,7 +428,7 @@ ir_opt_inline_marked_walk: fn(functions: [IRFunction], marked: [Bool], id: Int, 
         if callee < 0 || callee >= marked.len() || !marked[callee] { skip }
         if state[callee] == 1 { recursive[callee] = true }
         if state[callee] == 0 {
-            ir_opt_inline_marked_walk(functions, marked, callee, ^state, ^recursive, ^order)
+            marked_walk(functions, marked, callee, ^state, ^recursive, ^order)
         }
     }
     state[id] = 2
@@ -726,7 +436,7 @@ ir_opt_inline_marked_walk: fn(functions: [IRFunction], marked: [Bool], id: Int, 
 }
 
 // Whether body `f` calls a function `marked` holds.
-ir_opt_inline_marked_calls: fn(f: IRFunction, marked: [Bool]) -> Bool {
+marked_calls: fn(f: shared3.Function, marked: [Bool]) -> Bool {
     loop at in 0..<f.op.len() {
         if f.op[at] == .Call && f.a[at] >= 0 && f.a[at] < marked.len() && marked[f.a[at]] {
             return true
@@ -740,10 +450,10 @@ ir_opt_inline_marked_calls: fn(f: IRFunction, marked: [Bool]) -> Bool {
 // a stop of its own (OptStops.jet ir_opt_stops_quiet). A runtime routine's
 // stop with no poll after it in the body is not reported to the caller
 // either (OptStops.jet ir_opt_stops_starts): the next poll observes it.
-ir_opt_inline_quiet: fn(m: IRModule, f: IRFunction) -> Bool {
+quiet2: fn(m: shared3.Module, f: shared3.Function) -> Bool {
     loop at in 0..<f.op.len() {
         op: f.op[at]
-        if op == .Call || op == .CallIndirect || !ir_opt_stops_quiet(m, f, at) { return false }
+        if op == .Call || op == .CallIndirect || !shared3.quiet3(m, f, at) { return false }
     }
     true
 }
@@ -752,19 +462,19 @@ ir_opt_inline_quiet: fn(m: IRModule, f: IRFunction) -> Bool {
 // own source file and line (X64Select: stop_if, located routes, shift stops).
 // A division by a constant other than 0 and -1 (ir_opt_divisor) reports
 // none: it can neither divide by zero nor overflow.
-ir_opt_located: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
+opt_located: fn(m: shared3.Module, f: shared3.Function, at: Int) -> Bool {
     op: f.op[at]
     if op != .Add && op != .Sub && op != .Mul && op != .Div && op != .Rem && op != .FloorDiv && op != .Mod && op != .Shl && op != .Shr && op != .Neg {
         return false
     }
     division: op == .Div || op == .Rem || op == .FloorDiv || op == .Mod
-    if division && ir_opt_divisor(f, at) == .Val(divisor) && divisor != 0 && divisor != -1 {
+    if division && opt_divisor(f, at) == .Val(divisor) && divisor != 0 && divisor != -1 {
         return false
     }
-    kind: ir_x64_type(m, f, f.a[at]).kind
+    kind: shared3.x64_type(m, f, f.a[at]).kind
     if kind == {
         .Int -> division || op == .Shl || op == .Shr
-        .Word -> division || f.c[at] != IR_OVERFLOW_WRAP
+        .Word -> division || f.c[at] != shared3.OVERFLOW_WRAP
         .Unit | .Bool | .Float | .Float32 | .Char | .Pointer | .Aggregate -> false
     }
 }
@@ -772,14 +482,14 @@ ir_opt_located: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
 // The divisor of the division at `at` when selection knows it as a
 // constant: a temporary whose one write is a Const (X64Alloc.jet
 // ir_x64_allocate's `consts`).
-ir_opt_divisor: fn(f: IRFunction, at: Int) -> Int? {
+opt_divisor: fn(f: shared3.Function, at: Int) -> Int? {
     slot: f.b[at]
     if slot < f.param_count || slot >= f.slot_kind.len() || f.slot_kind[slot] != .Temp {
         return None
     }
     ^found: Int?{None}
     loop k in 0..<f.op.len() {
-        if ir_x64_write(f, k) != slot { skip }
+        if shared3.x64_write(f, k) != slot { skip }
         if found != None || f.op[k] != .Const { return None }
         found = Val(f.a[k])
     }
@@ -795,24 +505,24 @@ ir_opt_divisor: fn(f: IRFunction, at: Int) -> Int? {
 // callee's slots belong to the new inline site (IRFunction.slot_site), and
 // the slots standing for its parameters stay parameters of that site
 // (IRFunction.slot_formal). Only debug information reads either.
-ir_opt_splice: fn(m: IRModule, f: ^IRFunction, caller: IRFunction, at: Int, callee: IRFunction) {
+opt_splice: fn(m: shared3.Module, f: ^shared3.Function, caller: shared3.Function, at: Int, callee: shared3.Function) {
     site_line: caller.code_line[at]
-    f.frame_bound = ir_frame_bound_add(f.frame_bound, callee.frame_bound)
+    f.frame_bound = shared3.frame_bound_add(f.frame_bound, callee.frame_bound)
     same_file: callee.source_file == caller.source_file
     ^written: ([loop _ in 0..<callee.param_count { false }])
     loop k in 0..<callee.op.len() {
-        slot: ir_x64_write(callee, k)
+        slot: shared3.x64_write(callee, k)
         if slot >= 0 && slot < callee.param_count { written[slot] = true }
     }
     // This body is a new inline site in the call's own one; the callee's
     // sites nest in it, renumbered as `f`'s (`sites`: by callee site).
-    ^sites: [Int]{f.inline_sites.len() /% IR_INLINE_SITE_WORDS + 1}
+    ^sites: [Int]{f.inline_sites.len() /% shared3.INLINE_SITE_WORDS + 1}
     f.inline_sites.push(caller.a[at])
-    f.inline_sites.push(ir_code_line_site(site_line))
-    f.inline_sites.push(ir_code_line_source(site_line))
-    loop row in 0..<(callee.inline_sites.len() /% IR_INLINE_SITE_WORDS) {
-        word: IR_INLINE_SITE_WORDS * row
-        sites.push(f.inline_sites.len() /% IR_INLINE_SITE_WORDS + 1)
+    f.inline_sites.push(shared3.code_line_site(site_line))
+    f.inline_sites.push(shared3.code_line_source(site_line))
+    loop row in 0..<(callee.inline_sites.len() /% shared3.INLINE_SITE_WORDS) {
+        word: shared3.INLINE_SITE_WORDS * row
+        sites.push(f.inline_sites.len() /% shared3.INLINE_SITE_WORDS + 1)
         f.inline_sites.push(callee.inline_sites[word])
         f.inline_sites.push(sites[callee.inline_sites[word + 1]])
         f.inline_sites.push(callee.inline_sites[word + 2])
@@ -829,23 +539,23 @@ ir_opt_splice: fn(m: IRModule, f: ^IRFunction, caller: IRFunction, at: Int, call
             if !written[slot] {
                 map.push(argument)
                 if name < 0 { skip }
-                named: ir_slot(^f, callee.slot_type[slot], IRSlotKind.Local, name, line)
+                named: shared3.slot2(^f, callee.slot_type[slot], shared3.SlotKind.Local, name, line)
                 f.slot_site[named] = sites[0]
                 f.slot_formal[named] = true
                 f.binds.push(named)
                 f.binds.push(argument)
                 skip
             }
-            own: ir_slot(^f, callee.slot_type[slot], IRSlotKind.Local, name, line)
+            own: shared3.slot2(^f, callee.slot_type[slot], shared3.SlotKind.Local, name, line)
             f.slot_fixed[own] = callee.slot_fixed[slot]
             f.slot_site[own] = sites[0]
             f.slot_formal[own] = true
-            transfer: if m.types[callee.slot_type[slot]].drop == name_empty() { IROp.Copy } else { IROp.Move }
-            ^_: ir_emit(^f, transfer, own, argument, -1, -1, site_line)
+            transfer: if m.types[callee.slot_type[slot]].drop == names_mod.name_empty() { shared3.Op2.Copy } else { shared3.Op2.Move }
+            ^_: shared3.emit2(^f, transfer, own, argument, -1, -1, site_line)
             map.push(own)
             skip
         }
-        added: ir_slot(^f, callee.slot_type[slot], callee.slot_kind[slot], name, line)
+        added: shared3.slot2(^f, callee.slot_type[slot], callee.slot_kind[slot], name, line)
         f.slot_fixed[added] = callee.slot_fixed[slot]
         f.slot_site[added] = sites[callee.slot_site[slot]]
         f.slot_formal[added] = callee.slot_formal[slot]
@@ -861,135 +571,105 @@ ir_opt_splice: fn(m: IRModule, f: ^IRFunction, caller: IRFunction, at: Int, call
         if slot >= callee.param_count { f.scattered.push(map[slot]) }
     }
     dst: caller.dst[at]
-    callee_facts: ir_opt_facts(callee)
-    ^_: ir_emit(^f, IROp.Block, -1, -1, -1, -1, site_line)
+    callee_facts: shared3.facts3(callee)
+    ^_: shared3.emit2(^f, shared3.Op2.Block, -1, -1, -1, -1, site_line)
     ^depth: 0
     loop k in 0..<callee.op.len() {
         op: callee.op[k]
-        line: ir_code_line_at(if same_file { callee.code_line[k] } else { site_line }, sites[ir_code_line_site(callee.code_line[k])])
+        line: shared3.code_line_at(if same_file { callee.code_line[k] } else { site_line }, sites[shared3.code_line_site(callee.code_line[k])])
         if op == .Return {
             value: callee.a[k]
             if value >= 0 && dst >= 0 {
                 // Frame storage of the inlined body is the caller's now: the
                 // result can be that storage itself, like call-site storage.
                 own: value >= callee.param_count && callee_facts.defs[value] == 1 && callee.op[callee_facts.def_at[value]] == .StackAddress
-                ir_opt_result(m, ^f, dst, map[value], own, line)
+                opt_result(m, ^f, dst, map[value], own, line)
             }
-            ^_: ir_emit(^f, IROp.Br, -1, depth, -1, -1, line)
+            ^_: shared3.emit2(^f, shared3.Op2.Br, -1, depth, -1, -1, line)
             skip
         }
         if op == .End { depth -= 1 }
-        ir_opt_emit_mapped(^f, callee, k, map, line)
+        shared3.opt_emit_mapped(^f, callee, k, map, line)
         if op == .Block || op == .Loop || op == .If { depth += 1 }
     }
-    ^_: ir_emit(^f, IROp.End, -1, -1, -1, -1, site_line)
+    ^_: shared3.emit2(^f, shared3.Op2.End, -1, -1, -1, -1, site_line)
 }
 
 // The call's result slot `dst` takes the returned `value`: a move, or for an
 // aggregate not in the inlined body's own frame storage (`own`) a copy of
 // its bytes into fresh frame storage, as the call's result storage.
-ir_opt_result: fn(m: IRModule, f: ^IRFunction, dst: Int, value: Int, own: Bool, line: Int) {
-    ty: ir_x64_type(m, f, dst)
+opt_result: fn(m: shared3.Module, f: ^shared3.Function, dst: Int, value: Int, own: Bool, line: Int) {
+    ty: shared3.x64_type(m, f, dst)
     if ty.kind == .Aggregate && !own {
-        ^_: ir_emit(^f, IROp.StackAddress, dst, ty.size, ty.align, -1, line)
-        ^_: ir_emit(^f, IROp.CopyBytes, -1, dst, value, ty.size, line)
+        ^_: shared3.emit2(^f, shared3.Op2.StackAddress, dst, ty.size, ty.align, -1, line)
+        ^_: shared3.emit2(^f, shared3.Op2.CopyBytes, -1, dst, value, ty.size, line)
         return
     }
-    ^_: ir_emit(^f, IROp.Move, dst, value, -1, -1, line)
-}
-
-// Callee instruction `k` with its slots through `map` (its argument list
-// copied into `f`'s args pool).
-ir_opt_emit_mapped: fn(f: ^IRFunction, callee: IRFunction, k: Int, map: [Int], line: Int) {
-    op: callee.op[k]
-    dst: if callee.dst[k] >= 0 { map[callee.dst[k]] } else { -1 }
-    ^a: callee.a[k]
-    ^b: callee.b[k]
-    ^c: callee.c[k]
-    if op == {
-        .Copy | .Move | .Drop | .Close | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset | .If | .BrIf | .CallIndirect -> {
-            a = map[a]
-        }
-        .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .CopyBytes -> {
-            a = map[a]
-            b = map[b]
-        }
-        .Store | .StreamStore -> {
-            a = map[a]
-            c = map[c]
-        }
-        .Nop | .Const | .ConstText | .ConstBigInt | .Call | .CallRuntime | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .Else | .End | .Br | .Return | .Unreachable -> {}
-    }
-    if op == .Call || op == .CallRuntime || op == .CallIndirect {
-        start: f.args.len()
-        loop index in b..<(b + c) { f.args.push(map[callee.args[index]]) }
-        b = start
-    }
-    ^_: ir_emit(^f, op, dst, a, b, c, line)
+    ^_: shared3.emit2(^f, shared3.Op2.Move, dst, value, -1, -1, line)
 }
 
 #Test("The inline cost leaves out fail arms and stop edges, not other Ifs") {
-    ^m: ir_module_new()
-    poll: ir_stop_poll(^m, IR_STOP_POLL_KEY)
-    int: ir_scalar_type_row(^m, TYPE_ID_INT)
-    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-    ^f: ir_function_new(^m, "f", "test:cost.jet.f", "", "cost.jet", 1)
-    n: ir_slot(^f, int, IRSlotKind.Param, -1, 1)
+    ^m: shared3.module_new()
+    poll: shared3.stop_poll2(^m, shared3.STOP_POLL_KEY)
+    int: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    ^f: shared3.function_new(^m, "f", "test:cost.jet.f", "", "cost.jet", 1)
+    n: shared3.slot2(^f, int, shared3.SlotKind.Param, -1, 1)
     f.result = int
-    bad: ir_slot(^f, flag, IRSlotKind.Temp, -1, 0)
-    zero: ir_slot(^f, int, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^f, IROp.Lt, bad, n, n, -1, 2)
+    bad: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 0)
+    zero: shared3.slot2(^f, int, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^f, shared3.Op2.Lt, bad, n, n, -1, 2)
     // A fail arm: its four instructions count as its If.
-    ^_: ir_open_if(^f, bad, 2)
-    loop _ in 0..<3 { ^_: ir_emit(^f, IROp.Const, zero, 0, -1, -1, 2) }
-    ^_: ir_emit(^f, IROp.Unreachable, -1, -1, -1, -1, 2)
-    ir_end(^f, 2)
+    ^_: shared3.open_if(^f, bad, 2)
+    loop _ in 0..<3 { ^_: shared3.emit2(^f, shared3.Op2.Const, zero, 0, -1, -1, 2) }
+    ^_: shared3.emit2(^f, shared3.Op2.Unreachable, -1, -1, -1, -1, 2)
+    shared3.end2(^f, 2)
     // A stop edge after the poll: its Return counts as its If.
-    stopped: ir_slot(^f, flag, IRSlotKind.Temp, -1, 0)
-    none: ir_args(^f, [Int]{})
-    ^_: ir_emit(^f, IROp.Call, stopped, poll, none, 0, 3)
-    ^_: ir_open_if(^f, stopped, 3)
-    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 3)
-    ir_end(^f, 3)
+    stopped: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 0)
+    none: shared3.args2(^f, [Int]{})
+    ^_: shared3.emit2(^f, shared3.Op2.Call, stopped, poll, none, 0, 3)
+    ^_: shared3.open_if(^f, stopped, 3)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 3)
+    shared3.end2(^f, 3)
     // An If whose arm falls through counts in full.
-    ^_: ir_open_if(^f, bad, 4)
-    ^_: ir_emit(^f, IROp.Const, zero, 1, -1, -1, 4)
-    ir_end(^f, 4)
-    ^_: ir_emit(^f, IROp.Return, -1, n, -1, -1, 5)
-    assert_eq(ir_opt_size(f), 12)
-    assert_eq(ir_opt_inline_cost(m, f), 7)
+    ^_: shared3.open_if(^f, bad, 4)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, zero, 1, -1, -1, 4)
+    shared3.end2(^f, 4)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, n, -1, -1, 5)
+    assert_eq(shared3.size3(f), 12)
+    assert_eq(cost2(m, f), 7)
 }
 
 // The calls left in a caller of `g` once `g` (whose body is one `op` of its
 // Int parameter with itself, returned) is inlined into it: the call is
 // followed by its stop point. None when `g` was not inlined.
-ir_opt_inline_test_calls_left: fn(op: IROp) -> Int? {
-    ^m: ir_module_new()
-    poll: ir_stop_poll(^m, IR_STOP_POLL_KEY)
-    int: ir_scalar_type_row(^m, TYPE_ID_INT)
-    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-    ^g: ir_function_new(^m, "g", "test:quiet.jet.g", "", "quiet.jet", 1)
-    n: ir_slot(^g, int, IRSlotKind.Param, -1, 1)
+test_calls_left: fn(op: shared3.Op2) -> Int? {
+    ^m: shared3.module_new()
+    poll: shared3.stop_poll2(^m, shared3.STOP_POLL_KEY)
+    int: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    ^g: shared3.function_new(^m, "g", "test:quiet.jet.g", "", "quiet.jet", 1)
+    n: shared3.slot2(^g, int, shared3.SlotKind.Param, -1, 1)
     g.result = int
-    v: ir_slot(^g, int, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^g, op, v, n, n, -1, 2)
-    ^_: ir_emit(^g, IROp.Return, -1, v, -1, -1, 2)
-    ^f: ir_function_new(^m, "f", "test:quiet.jet.f", "", "quiet.jet", 4)
-    x: ir_slot(^f, int, IRSlotKind.Param, -1, 4)
+    v: shared3.slot2(^g, int, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^g, op, v, n, n, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Return, -1, v, -1, -1, 2)
+    ^f: shared3.function_new(^m, "f", "test:quiet.jet.f", "", "quiet.jet", 4)
+    x: shared3.slot2(^f, int, shared3.SlotKind.Param, -1, 4)
     f.result = int
-    r: ir_slot(^f, int, IRSlotKind.Temp, -1, 0)
-    stopped: ir_slot(^f, flag, IRSlotKind.Temp, -1, 0)
-    passed: ir_args(^f, [Int]{x})
-    ^_: ir_emit(^f, IROp.Call, r, poll + 1, passed, 1, 5)
-    none: ir_args(^f, [Int]{})
-    ^_: ir_emit(^f, IROp.Call, stopped, poll, none, 0, 5)
-    ^_: ir_open_if(^f, stopped, 5)
-    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 5)
-    ir_end(^f, 5)
-    ^_: ir_emit(^f, IROp.Return, -1, r, -1, -1, 6)
-    bodies: IROptCells{slot: [Int]{-1, 0, -1}, cells: [Shared<[IRFunction]>]{Shared{[IRFunction]{g.move()}}}}
-    ^report: ir_opt_report(1)
-    out: ir_opt_inline_build(m, bodies, f, [Bool]{false, false, false}, [Int]{0, 1, 0}, false, 1, IROptInline.Auto, ^report) ?? return None
+    r: shared3.slot2(^f, int, shared3.SlotKind.Temp, -1, 0)
+    stopped: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 0)
+    passed: shared3.args2(^f, [Int]{x})
+    ^_: shared3.emit2(^f, shared3.Op2.Call, r, poll + 1, passed, 1, 5)
+    none: shared3.args2(^f, [Int]{})
+    ^_: shared3.emit2(^f, shared3.Op2.Call, stopped, poll, none, 0, 5)
+    ^_: shared3.open_if(^f, stopped, 5)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 5)
+    shared3.end2(^f, 5)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, r, -1, -1, 6)
+    bodies: shared3.Cells{slot: [Int]{-1, 0, -1}, cells: [Shared<[shared3.Function]>]{Shared{[shared3.Function]{g.move()}}}}
+    ^report: shared3.report2(1)
+    out: shared3.build3(m, bodies, f, [Bool]{false, false, false}, [Int]{0, 1, 0}, false, 1, shared3.Inline.Auto, ^report) ?? return None
     ^calls: 0
     loop code in out.op {
         if code == .Call { calls += 1 }
@@ -999,9 +679,9 @@ ir_opt_inline_test_calls_left: fn(op: IROp) -> Int? {
 
 #Test("An inlined quiet body takes the stop point after its call with it") {
     // An Int add publishes no stop: the poll tested only what g reported.
-    assert_eq(ir_opt_inline_test_calls_left(IROp.Add), Val(0))
+    assert_eq(test_calls_left(shared3.Op2.Add), Val(0))
     // An Int shift can stop, and the poll after the body delivers it.
-    assert_eq(ir_opt_inline_test_calls_left(IROp.Shl), Val(1))
+    assert_eq(test_calls_left(shared3.Op2.Shl), Val(1))
 }
 
 // keep(z) calls h, then drops its Zone z (a String) through the glue,
@@ -1010,35 +690,35 @@ ir_opt_inline_test_calls_left: fn(op: IROp) -> Int? {
 // Zone's drop names (as ir_drop_glue binds it), is quiet and is inlined,
 // and the poll that delivers h's stop stays.
 #Test("An inlined glue leaves the stop point after it to the call before the Drop") {
-    ^m: ir_module_new()
-    poll: ir_stop_poll(^m, IR_STOP_POLL_KEY)
-    text: ir_scalar_type_row(^m, TYPE_ID_STRING)
-    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-    zone_tid: ir_module_intern_tid(^m, Type.Named{name: "Zone"})
-    zone_drop: ir_name_of(^m, "#drop<Zone>")
-    zone: ir_intern_type(^m, "Zone", ir_layout(IRTypeKind.Aggregate, zone_tid, 24, 8, IRClass.Memory, false, 0, zone_drop))
-    ^glue: ir_hashed_function(^m, "drop", "#drop<Zone>", "jet_ir_drop_", "", 0)
-    held: ir_slot(^glue, zone, IRSlotKind.Param, ir_intern_name(^m, "value"), 0)
-    name: ir_slot(^glue, text, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^glue, IROp.Offset, name, held, 0, -1, 0)
-    ^_: ir_emit(^glue, IROp.Drop, -1, name, -1, -1, 0)
-    ^_: ir_emit(^glue, IROp.Return, -1, -1, -1, -1, 0)
-    ir_function_bind_name(^m, zone_drop, poll + 2)
-    ^keep: ir_function_new(^m, "keep", "test:glue.jet.keep", "", "glue.jet", 1)
-    z: ir_slot(^keep, zone, IRSlotKind.Param, ir_intern_name(^m, "z"), 1)
-    stopped: ir_slot(^keep, flag, IRSlotKind.Temp, -1, 0)
-    none: ir_args(^keep, [Int]{})
-    ^_: ir_emit(^keep, IROp.Call, -1, poll + 1, none, 0, 2)
-    dropped: ir_args(^keep, [Int]{z})
-    ^_: ir_emit(^keep, IROp.Call, -1, poll + 2, dropped, 1, 2)
-    ^_: ir_emit(^keep, IROp.Call, stopped, poll, none, 0, 2)
-    ^_: ir_open_if(^keep, stopped, 2)
-    ^_: ir_emit(^keep, IROp.Return, -1, -1, -1, -1, 2)
-    ir_end(^keep, 2)
-    ^_: ir_emit(^keep, IROp.Return, -1, -1, -1, -1, 3)
-    bodies: IROptCells{slot: [Int]{-1, -1, 0}, cells: [Shared<[IRFunction]>]{Shared{[IRFunction]{glue.move()}}}}
-    ^report: ir_opt_report(1)
-    out: ir_opt_inline_build(m, bodies, keep, [Bool]{false, false, false}, [Int]{0, 1, 1}, false, 1, IROptInline.Auto, ^report) ?? panic("the glue was not inlined")
+    ^m: shared3.module_new()
+    poll: shared3.stop_poll2(^m, shared3.STOP_POLL_KEY)
+    text: shared3.scalar_type_row(^m, foundation.TYPE_ID_STRING)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    zone_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "Zone"})
+    zone_drop: shared3.name_of(^m, "#drop<Zone>")
+    zone: shared3.intern_type(^m, "Zone", shared3.layout2(shared3.TypeKind2.Aggregate, zone_tid, 24, 8, shared3.Class.Memory, false, 0, zone_drop))
+    ^glue: shared3.hashed_function(^m, "drop", "#drop<Zone>", "jet_ir_drop_", "", 0)
+    held: shared3.slot2(^glue, zone, shared3.SlotKind.Param, shared3.intern_name(^m, "value"), 0)
+    name: shared3.slot2(^glue, text, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^glue, shared3.Op2.Offset, name, held, 0, -1, 0)
+    ^_: shared3.emit2(^glue, shared3.Op2.Drop, -1, name, -1, -1, 0)
+    ^_: shared3.emit2(^glue, shared3.Op2.Return, -1, -1, -1, -1, 0)
+    shared3.function_bind_name(^m, zone_drop, poll + 2)
+    ^keep: shared3.function_new(^m, "keep", "test:glue.jet.keep", "", "glue.jet", 1)
+    z: shared3.slot2(^keep, zone, shared3.SlotKind.Param, shared3.intern_name(^m, "z"), 1)
+    stopped: shared3.slot2(^keep, flag, shared3.SlotKind.Temp, -1, 0)
+    none: shared3.args2(^keep, [Int]{})
+    ^_: shared3.emit2(^keep, shared3.Op2.Call, -1, poll + 1, none, 0, 2)
+    dropped: shared3.args2(^keep, [Int]{z})
+    ^_: shared3.emit2(^keep, shared3.Op2.Call, -1, poll + 2, dropped, 1, 2)
+    ^_: shared3.emit2(^keep, shared3.Op2.Call, stopped, poll, none, 0, 2)
+    ^_: shared3.open_if(^keep, stopped, 2)
+    ^_: shared3.emit2(^keep, shared3.Op2.Return, -1, -1, -1, -1, 2)
+    shared3.end2(^keep, 2)
+    ^_: shared3.emit2(^keep, shared3.Op2.Return, -1, -1, -1, -1, 3)
+    bodies: shared3.Cells{slot: [Int]{-1, -1, 0}, cells: [Shared<[shared3.Function]>]{Shared{[shared3.Function]{glue.move()}}}}
+    ^report: shared3.report2(1)
+    out: shared3.build3(m, bodies, keep, [Bool]{false, false, false}, [Int]{0, 1, 1}, false, 1, shared3.Inline.Auto, ^report) ?? panic("the glue was not inlined")
     assert_eq(report.inlined_calls, 1)
     ^polls: 0
     loop at in 0..<out.op.len() {
@@ -1049,19 +729,19 @@ ir_opt_inline_test_calls_left: fn(op: IROp) -> Int? {
 
 // Function `name` of marked.jet in `m`, marked `#Inline(Always)`: its Int
 // parameter passed to function `callee`, whose result it returns.
-ir_opt_inline_test_caller: fn(m: ^IRModule, name: String, callee: Int, int: Int) -> IRFunction {
-    ^f: ir_function_new(^m, name, "test:marked.jet.{name}", "", "marked.jet", 4)
+test_caller: fn(m: ^shared3.Module, name: String, callee: Int, int: Int) -> shared3.Function {
+    ^f: shared3.function_new(^m, name, "test:marked.jet.{name}", "", "marked.jet", 4)
     f.inline_always = true
-    x: ir_slot(^f, int, IRSlotKind.Param, -1, 4)
+    x: shared3.slot2(^f, int, shared3.SlotKind.Param, -1, 4)
     f.result = int
-    r: ir_slot(^f, int, IRSlotKind.Temp, -1, 0)
-    passed: ir_args(^f, [Int]{x})
-    ^_: ir_emit(^f, IROp.Call, r, callee, passed, 1, 5)
-    ^_: ir_emit(^f, IROp.Return, -1, r, -1, -1, 6)
+    r: shared3.slot2(^f, int, shared3.SlotKind.Temp, -1, 0)
+    passed: shared3.args2(^f, [Int]{x})
+    ^_: shared3.emit2(^f, shared3.Op2.Call, r, callee, passed, 1, 5)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, r, -1, -1, 6)
     f
 }
 
-ir_opt_inline_test_calls: fn(f: IRFunction) -> Int {
+test_calls: fn(f: shared3.Function) -> Int {
     ^calls: 0
     loop code in f.op {
         if code == .Call { calls += 1 }
@@ -1070,44 +750,44 @@ ir_opt_inline_test_calls: fn(f: IRFunction) -> Int {
 }
 
 #Test("Every marked call is inlined, each marked callee first; a cycle of marked calls stays a call") {
-    ^m: ir_module_new()
-    int: ir_scalar_type_row(^m, TYPE_ID_INT)
-    ^g: ir_function_new(^m, "g", "test:marked.jet.g", "", "marked.jet", 1)
+    ^m: shared3.module_new()
+    int: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+    ^g: shared3.function_new(^m, "g", "test:marked.jet.g", "", "marked.jet", 1)
     g.inline_always = true
-    n: ir_slot(^g, int, IRSlotKind.Param, -1, 1)
+    n: shared3.slot2(^g, int, shared3.SlotKind.Param, -1, 1)
     g.result = int
-    v: ir_slot(^g, int, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^g, IROp.Add, v, n, n, -1, 2)
-    ^_: ir_emit(^g, IROp.Return, -1, v, -1, -1, 2)
+    v: shared3.slot2(^g, int, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^g, shared3.Op2.Add, v, n, n, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Return, -1, v, -1, -1, 2)
     m.functions.push(g)
     // Marked h calls marked g, unmarked f calls h, and marked a and b call
     // each other.
-    h: ir_opt_inline_test_caller(^m, "h", 0, int)
+    h: test_caller(^m, "h", 0, int)
     m.functions.push(h)
-    ^f: ir_opt_inline_test_caller(^m, "f", 1, int)
+    ^f: test_caller(^m, "f", 1, int)
     f.inline_always = false
     m.functions.push(f)
-    a: ir_opt_inline_test_caller(^m, "a", 4, int)
+    a: test_caller(^m, "a", 4, int)
     m.functions.push(a)
-    b: ir_opt_inline_test_caller(^m, "b", 3, int)
+    b: test_caller(^m, "b", 3, int)
     m.functions.push(b)
-    ^report: ir_opt_report(0)
+    ^report: shared3.report2(0)
     // h calls g, f calls h, and a and b call each other.
-    assert_eq(ir_opt_marked_calls(m), 4)
-    ir_opt_inline_marked_module(^m, ^report)
+    assert_eq(opt_marked_calls(m), 4)
+    shared3.marked_module(^m, ^report)
     // Only the cycle sema refuses (E0917) keeps its two marked calls.
-    assert_eq(ir_opt_marked_calls(m), 2)
-    assert_eq(ir_opt_inline_test_calls(m.functions[1]), 0)
+    assert_eq(opt_marked_calls(m), 2)
+    assert_eq(test_calls(m.functions[1]), 0)
     // f takes h's copy, which already holds g's body.
-    assert_eq(ir_opt_inline_test_calls(m.functions[2]), 0)
+    assert_eq(test_calls(m.functions[2]), 0)
     // a is the cycle's head: b keeps its call of a, and a takes b's copy.
-    assert_eq(ir_opt_inline_test_calls(m.functions[3]), 1)
-    assert_eq(ir_opt_inline_test_calls(m.functions[4]), 1)
+    assert_eq(test_calls(m.functions[3]), 1)
+    assert_eq(test_calls(m.functions[4]), 1)
     // IR Lint stops a build on each one, naming the call site in source,
     // the inlined copy's too.
     ^marked_rows: 0
-    loop finding in ir_lint_module(^m, "ir.opt", compiler_threads_single()) {
-        if finding.rule == IR_LINT_CALL_MARKED {
+    loop finding in shared3.module2(^m, "ir.opt", threads_mod.compiler_threads_single()) {
+        if finding.rule == shared3.CALL_MARKED {
             marked_rows += 1
             assert(finding.message.contains(" at marked.jet:5 left after the marked calls were inlined"))
         }
@@ -1126,7 +806,7 @@ ir_opt_inline_test_calls: fn(f: IRFunction) -> Int {
 // ir_opt_inline_build: its calls, the Moves out of f's parameter, the
 // instructions that write that parameter, and each instruction's line. None
 // when `m` lacks f or g, or g was not inlined.
-IROptInlineTestSplice: struct {
+TestSplice: struct {
     unmarked: Int,
     marked: Int,
     calls: Int,
@@ -1135,7 +815,7 @@ IROptInlineTestSplice: struct {
     lines: [Int],
 }
 
-ir_opt_inline_test_splice: fn(m: ^IRModule) -> IROptInlineTestSplice? {
+test_splice: fn(m: ^shared3.Module) -> TestSplice? {
     f: m.functions.pop() ?? return None
     ^g: m.functions.pop() ?? return None
     ^at: -1
@@ -1143,49 +823,49 @@ ir_opt_inline_test_splice: fn(m: ^IRModule) -> IROptInlineTestSplice? {
         if f.op[k] == .Call { at = k }
     }
     g.inline_always = false
-    unmarked: ir_opt_inline_size(m, g, f, at, 1000)
+    unmarked: size2(m, g, f, at, 1000)
     g.inline_always = true
-    marked: ir_opt_inline_size(m, g, f, at, 1000)
-    bodies: IROptCells{slot: [Int]{0, -1}, cells: [Shared<[IRFunction]>]{Shared{[IRFunction]{g.move()}}}}
+    marked: size2(m, g, f, at, 1000)
+    bodies: shared3.Cells{slot: [Int]{0, -1}, cells: [Shared<[shared3.Function]>]{Shared{[shared3.Function]{g.move()}}}}
     recursive: [Bool]{false, false}
-    ^report: ir_opt_report(0)
-    out: ir_opt_inline_build(m, bodies, f, recursive, [Int]{}, false, 0, IROptInline.Marked, ^report) ?? return None
+    ^report: shared3.report2(0)
+    out: shared3.build3(m, bodies, f, recursive, [Int]{}, false, 0, shared3.Inline.Marked, ^report) ?? return None
     assert_eq(report.inlined_calls, 1)
     ^param_moves: 0
     ^param_writes: 0
     ^lines: [Int]{}
     loop k in 0..<out.op.len() {
         if out.op[k] == .Move && out.a[k] == 0 { param_moves += 1 }
-        if ir_x64_write(out, k) == 0 { param_writes += 1 }
-        lines.push(ir_code_line_source(out.code_line[k]))
+        if shared3.x64_write(out, k) == 0 { param_writes += 1 }
+        lines.push(shared3.code_line_source(out.code_line[k]))
     }
-    Val(IROptInlineTestSplice{unmarked: unmarked, marked: marked, calls: ir_opt_inline_test_calls(out), param_moves: param_moves, param_writes: param_writes, lines: lines.move()})
+    Val(TestSplice{unmarked: unmarked, marked: marked, calls: test_calls(out), param_moves: param_moves, param_writes: param_writes, lines: lines.move()})
 }
 
 // A module of g, `file`'s function of one parameter of row `param` whose
 // value `body` makes from it, returned, then unmarked f of marked.jet,
 // whose parameter and result have row `arg`, which returns g's result for
 // its parameter. None when `param` or `arg` has no type row.
-ir_opt_inline_test_module: fn(file: String, body: IROp, write_param: Bool, param: TypeID, arg: TypeID) -> IRModule? {
-    ^m: ir_module_new()
-    row: ir_type_row(^m, param) ?? return None
-    passed: ir_type_row(^m, arg) ?? return None
-    ^g: ir_function_new(^m, "g", "test:{file}.g", "", file, 1)
-    n: ir_slot(^g, row, IRSlotKind.Param, -1, 1)
+test_module: fn(file: String, body: shared3.Op2, write_param: Bool, param: foundation.TypeID, arg: foundation.TypeID) -> shared3.Module? {
+    ^m: shared3.module_new()
+    row: shared3.type_row2(^m, param) ?? return None
+    passed: shared3.type_row2(^m, arg) ?? return None
+    ^g: shared3.function_new(^m, "g", "test:{file}.g", "", file, 1)
+    n: shared3.slot2(^g, row, shared3.SlotKind.Param, -1, 1)
     g.result = row
-    v: ir_slot(^g, row, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^g, body, if write_param { n } else { v }, n, n, -1, 2)
-    ^_: ir_emit(^g, IROp.Return, -1, if write_param { n } else { v }, -1, -1, 3)
+    v: shared3.slot2(^g, row, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^g, body, if write_param { n } else { v }, n, n, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Return, -1, if write_param { n } else { v }, -1, -1, 3)
     m.functions.push(g)
-    ^f: ir_opt_inline_test_caller(^m, "f", 0, passed)
+    ^f: test_caller(^m, "f", 0, passed)
     f.inline_always = false
     m.functions.push(f)
     Val(m)
 }
 
 #Test("A marked callee is inlined though it writes its parameter") {
-    ^m: ir_opt_inline_test_module("marked.jet", IROp.Add, true, TYPE_ID_INT, TYPE_ID_INT) ?? panic("no type rows")
-    splice: ir_opt_inline_test_splice(^m) ?? panic("g was not inlined")
+    ^m: test_module("marked.jet", shared3.Op2.Add, true, foundation.TYPE_ID_INT, foundation.TYPE_ID_INT) ?? panic("no type rows")
+    splice: test_splice(^m) ?? panic("g was not inlined")
     // Unmarked, the written parameter refuses it.
     assert_eq(splice.unmarked, -1)
     assert(splice.marked >= 0)
@@ -1198,8 +878,8 @@ ir_opt_inline_test_module: fn(file: String, body: IROp, write_param: Bool, param
 
 #Test("A marked callee is inlined though it can stop in another file") {
     // g of other.jet divides its parameter by itself, a stop located there.
-    ^m: ir_opt_inline_test_module("other.jet", IROp.FloorDiv, false, TYPE_ID_INT, TYPE_ID_INT) ?? panic("no type rows")
-    splice: ir_opt_inline_test_splice(^m) ?? panic("g was not inlined")
+    ^m: test_module("other.jet", shared3.Op2.FloorDiv, false, foundation.TYPE_ID_INT, foundation.TYPE_ID_INT) ?? panic("no type rows")
+    splice: test_splice(^m) ?? panic("g was not inlined")
     // Unmarked, the stop in another file refuses it.
     assert_eq(splice.unmarked, -1)
     assert(splice.marked >= 0)
@@ -1212,8 +892,8 @@ ir_opt_inline_test_module: fn(file: String, body: IROp, write_param: Bool, param
 #Test("A marked callee is inlined though its argument has another type row of the same layout") {
     // g takes and returns an I64; f passes and returns a U64, a word of the
     // same size.
-    ^m: ir_opt_inline_test_module("marked.jet", IROp.BitOr, false, TYPE_ID_I64, TYPE_ID_U64) ?? panic("no type rows")
-    splice: ir_opt_inline_test_splice(^m) ?? panic("g was not inlined")
+    ^m: test_module("marked.jet", shared3.Op2.BitOr, false, foundation.TYPE_ID_I64, foundation.TYPE_ID_U64) ?? panic("no type rows")
+    splice: test_splice(^m) ?? panic("g was not inlined")
     // Unmarked, only the same row may stand for the parameter.
     assert_eq(splice.unmarked, -1)
     assert(splice.marked >= 0)
@@ -1221,27 +901,27 @@ ir_opt_inline_test_module: fn(file: String, body: IROp, write_param: Bool, param
 }
 
 #Test("A last-owner routine is never marked, and a marked caller of it is still inlined") {
-    ^m: ir_module_new()
-    int: ir_scalar_type_row(^m, TYPE_ID_INT)
+    ^m: shared3.module_new()
+    int: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
     // Made as BuildOwn.jet makes every last-owner routine: one shared copy
     // the drop sites call, unmarked.
-    ^last: ir_hashed_function(^m, IR_LAST_OWNER, "#box.last<test>", "jet_ir_last_", "", 0)
+    ^last: shared3.hashed_function(^m, shared3.LAST_OWNER, "#box.last<test>", "jet_ir_last_", "", 0)
     assert(!last.inline_always)
-    n: ir_slot(^last, int, IRSlotKind.Param, -1, 0)
+    n: shared3.slot2(^last, int, shared3.SlotKind.Param, -1, 0)
     last.result = int
-    ^_: ir_emit(^last, IROp.Return, -1, n, -1, -1, 0)
+    ^_: shared3.emit2(^last, shared3.Op2.Return, -1, n, -1, -1, 0)
     m.functions.push(last)
     // Marked h calls the routine, and unmarked f calls h.
-    h: ir_opt_inline_test_caller(^m, "h", 0, int)
+    h: test_caller(^m, "h", 0, int)
     m.functions.push(h)
-    ^f: ir_opt_inline_test_caller(^m, "f", 1, int)
+    ^f: test_caller(^m, "f", 1, int)
     f.inline_always = false
     m.functions.push(f)
-    ^report: ir_opt_report(0)
-    ir_opt_inline_marked_module(^m, ^report)
+    ^report: shared3.report2(0)
+    shared3.marked_module(^m, ^report)
     // f holds h's body, and with it the one call of the shared routine.
     assert_eq(report.inlined_calls, 1)
-    assert_eq(ir_opt_inline_test_calls(m.functions[2]), 1)
+    assert_eq(test_calls(m.functions[2]), 1)
     loop k in 0..<m.functions[2].op.len() {
         if m.functions[2].op[k] == .Call { assert_eq(m.functions[2].a[k], 0) }
     }
@@ -1249,29 +929,29 @@ ir_opt_inline_test_module: fn(file: String, body: IROp, write_param: Bool, param
 
 // Whether the FloorDiv of an Int parameter by `divisor` (a constant, or the
 // parameter itself when None) is located.
-ir_opt_inline_test_located: fn(divisor: Int?) -> Bool {
-    ^m: ir_module_new()
-    int: ir_scalar_type_row(^m, TYPE_ID_INT)
-    ^g: ir_function_new(^m, "g", "test:kernel.jet.g", "", "kernel.jet", 1)
-    n: ir_slot(^g, int, IRSlotKind.Param, -1, 1)
+test_located: fn(divisor: Int?) -> Bool {
+    ^m: shared3.module_new()
+    int: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+    ^g: shared3.function_new(^m, "g", "test:kernel.jet.g", "", "kernel.jet", 1)
+    n: shared3.slot2(^g, int, shared3.SlotKind.Param, -1, 1)
     g.result = int
     ^by: n
     if divisor == .Val(value) {
-        by = ir_slot(^g, int, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Const, by, value, -1, -1, 2)
+        by = shared3.slot2(^g, int, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Const, by, value, -1, -1, 2)
     }
-    v: ir_slot(^g, int, IRSlotKind.Temp, -1, 0)
-    at: ir_emit(^g, IROp.FloorDiv, v, n, by, -1, 2)
-    ^_: ir_emit(^g, IROp.Return, -1, v, -1, -1, 2)
-    ir_opt_located(m, g, at)
+    v: shared3.slot2(^g, int, shared3.SlotKind.Temp, -1, 0)
+    at: shared3.emit2(^g, shared3.Op2.FloorDiv, v, n, by, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Return, -1, v, -1, -1, 2)
+    opt_located(m, g, at)
 }
 
 #Test("A division by a constant other than 0 and -1 reports no stop of its own") {
-    assert_eq(ir_opt_inline_test_located(Val(8)), false)
-    assert_eq(ir_opt_inline_test_located(Val(7)), false)
-    assert_eq(ir_opt_inline_test_located(Val(0)), true)
-    assert_eq(ir_opt_inline_test_located(Val(-1)), true)
-    assert_eq(ir_opt_inline_test_located(None), true)
+    assert_eq(test_located(Val(8)), false)
+    assert_eq(test_located(Val(7)), false)
+    assert_eq(test_located(Val(0)), true)
+    assert_eq(test_located(Val(-1)), true)
+    assert_eq(test_located(None), true)
 }
 
 // bump(by) = total, total := 8 + by, inlined into run(n), whose own `by` is
@@ -1281,42 +961,42 @@ ir_opt_inline_test_located: fn(divisor: Int?) -> Bool {
 // and the inlined two are locals of the inline site, not of run.
 #Test("An inlined body's parameter and folded locals are located in its inline site") {
     loop level in 1..<3 {
-        ^m: ir_module_new()
-        word: ir_scalar_type_row(^m, TYPE_ID_I64)
-        ^g: ir_function_new(^m, "bump", "test:bump.jet.bump", "", "bump.jet", 1)
-        by: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "by"), 1)
+        ^m: shared3.module_new()
+        word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+        ^g: shared3.function_new(^m, "bump", "test:bump.jet.bump", "", "bump.jet", 1)
+        by: shared3.slot2(^g, word, shared3.SlotKind.Param, shared3.intern_name(^m, "by"), 1)
         g.result = word
-        eight: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Const, eight, 8, -1, -1, 2)
-        sum: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Add, sum, eight, by, IR_OVERFLOW_WRAP, 2)
-        total: ir_slot(^g, word, IRSlotKind.Local, ir_intern_name(^m, "total"), 2)
-        ^_: ir_emit(^g, IROp.Move, total, sum, -1, -1, 2)
-        ^_: ir_emit(^g, IROp.Return, -1, total, -1, -1, 3)
-        ^f: ir_function_new(^m, "run", "test:bump.jet.run", "", "bump.jet", 5)
-        n: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 5)
+        eight: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Const, eight, 8, -1, -1, 2)
+        sum: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Add, sum, eight, by, shared3.OVERFLOW_WRAP, 2)
+        total: shared3.slot2(^g, word, shared3.SlotKind.Local, shared3.intern_name(^m, "total"), 2)
+        ^_: shared3.emit2(^g, shared3.Op2.Move, total, sum, -1, -1, 2)
+        ^_: shared3.emit2(^g, shared3.Op2.Return, -1, total, -1, -1, 3)
+        ^f: shared3.function_new(^m, "run", "test:bump.jet.run", "", "bump.jet", 5)
+        n: shared3.slot2(^f, word, shared3.SlotKind.Param, shared3.intern_name(^m, "n"), 5)
         f.result = word
-        one: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^f, IROp.Const, one, 1, -1, -1, 6)
-        more: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^f, IROp.Add, more, n, one, IR_OVERFLOW_WRAP, 6)
-        mine: ir_slot(^f, word, IRSlotKind.Local, ir_intern_name(^m, "by"), 6)
-        ^_: ir_emit(^f, IROp.Move, mine, more, -1, -1, 6)
-        got: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
-        passed: ir_args(^f, [Int]{mine})
-        ^_: ir_emit(^f, IROp.Call, got, 0, passed, 1, 7)
-        ^_: ir_emit(^f, IROp.Return, -1, got, -1, -1, 7)
+        one: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^f, shared3.Op2.Const, one, 1, -1, -1, 6)
+        more: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^f, shared3.Op2.Add, more, n, one, shared3.OVERFLOW_WRAP, 6)
+        mine: shared3.slot2(^f, word, shared3.SlotKind.Local, shared3.intern_name(^m, "by"), 6)
+        ^_: shared3.emit2(^f, shared3.Op2.Move, mine, more, -1, -1, 6)
+        got: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
+        passed: shared3.args2(^f, [Int]{mine})
+        ^_: shared3.emit2(^f, shared3.Op2.Call, got, 0, passed, 1, 7)
+        ^_: shared3.emit2(^f, shared3.Op2.Return, -1, got, -1, -1, 7)
         m.entry = 1
-        ir_function_bind_name(^m, g.key, 0)
-        ir_function_bind_name(^m, f.key, 1)
+        shared3.function_bind_name(^m, g.key, 0)
+        shared3.function_bind_name(^m, f.key, 1)
         m.functions.push(g)
         m.functions.push(f)
-        ^options: ir_opt_options(level)
+        ^options: shared3.options2(level)
         options.verify = true
-        report: ir_optimize_module(^m, options, compiler_threads_single())
+        report: shared3.optimize_module(^m, options, threads_mod.compiler_threads_single())
         assert_eq(report.lint.len(), 0)
         assert_eq(report.inlined_calls, 1)
-        compiled: ir_x64_compile_function(m, ir_x64_tables(m), 1)
+        compiled: shared3.x64_compile_function(m, shared3.x64_tables(m), 1)
         assert(compiled.errors.is_empty())
         names: [String]{"by", "by", "total", "total"}
         loop (row, site) in ([Int]{0, 1, 1, 0}) {
@@ -1337,49 +1017,49 @@ ir_opt_inline_test_located: fn(divisor: Int?) -> Bool {
 // local of sum.
 #Test("An inlined parameter bound to a variable written again is located only in its site") {
     loop level in 1..<3 {
-        ^m: ir_module_new()
-        word: ir_scalar_type_row(^m, TYPE_ID_I64)
-        truth: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-        ^g: ir_function_new(^m, "square", "test:sum.jet.square", "", "sum.jet", 1)
-        i: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "i"), 1)
+        ^m: shared3.module_new()
+        word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+        truth: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+        ^g: shared3.function_new(^m, "square", "test:sum.jet.square", "", "sum.jet", 1)
+        i: shared3.slot2(^g, word, shared3.SlotKind.Param, shared3.intern_name(^m, "i"), 1)
         g.result = word
-        product: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Mul, product, i, i, IR_OVERFLOW_WRAP, 1)
-        ^_: ir_emit(^g, IROp.Return, -1, product, -1, -1, 1)
-        ^f: ir_function_new(^m, "sum", "test:sum.jet.sum", "", "sum.jet", 3)
-        n: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 3)
+        product: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Mul, product, i, i, shared3.OVERFLOW_WRAP, 1)
+        ^_: shared3.emit2(^g, shared3.Op2.Return, -1, product, -1, -1, 1)
+        ^f: shared3.function_new(^m, "sum", "test:sum.jet.sum", "", "sum.jet", 3)
+        n: shared3.slot2(^f, word, shared3.SlotKind.Param, shared3.intern_name(^m, "n"), 3)
         f.result = word
-        total: ir_slot(^f, word, IRSlotKind.Local, ir_intern_name(^m, "total"), 4)
-        counter: ir_slot(^f, word, IRSlotKind.Local, ir_intern_name(^m, "i"), 5)
-        done: ir_slot(^f, truth, IRSlotKind.Temp, -1, 0)
-        got: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
-        one: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^f, IROp.Const, total, 0, -1, -1, 4)
-        ^_: ir_emit(^f, IROp.Const, counter, 0, -1, -1, 5)
-        ^_: ir_emit(^f, IROp.Block, -1, 12, -1, -1, 5)
-        ^_: ir_emit(^f, IROp.Loop, -1, 11, -1, -1, 5)
-        ^_: ir_emit(^f, IROp.Ge, done, counter, n, -1, 5)
-        ^_: ir_emit(^f, IROp.BrIf, -1, done, 1, -1, 5)
-        passed: ir_args(^f, [Int]{counter})
-        ^_: ir_emit(^f, IROp.Call, got, 0, passed, 1, 6)
-        ^_: ir_emit(^f, IROp.Add, total, total, got, IR_OVERFLOW_WRAP, 7)
-        ^_: ir_emit(^f, IROp.Const, one, 1, -1, -1, 5)
-        ^_: ir_emit(^f, IROp.Add, counter, counter, one, IR_OVERFLOW_WRAP, 5)
-        ^_: ir_emit(^f, IROp.Br, -1, 0, -1, -1, 5)
-        ^_: ir_emit(^f, IROp.End, -1, 3, -1, -1, 5)
-        ^_: ir_emit(^f, IROp.End, -1, 2, -1, -1, 5)
-        ^_: ir_emit(^f, IROp.Return, -1, total, -1, -1, 9)
+        total: shared3.slot2(^f, word, shared3.SlotKind.Local, shared3.intern_name(^m, "total"), 4)
+        counter: shared3.slot2(^f, word, shared3.SlotKind.Local, shared3.intern_name(^m, "i"), 5)
+        done: shared3.slot2(^f, truth, shared3.SlotKind.Temp, -1, 0)
+        got: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
+        one: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^f, shared3.Op2.Const, total, 0, -1, -1, 4)
+        ^_: shared3.emit2(^f, shared3.Op2.Const, counter, 0, -1, -1, 5)
+        ^_: shared3.emit2(^f, shared3.Op2.Block, -1, 12, -1, -1, 5)
+        ^_: shared3.emit2(^f, shared3.Op2.Loop, -1, 11, -1, -1, 5)
+        ^_: shared3.emit2(^f, shared3.Op2.Ge, done, counter, n, -1, 5)
+        ^_: shared3.emit2(^f, shared3.Op2.BrIf, -1, done, 1, -1, 5)
+        passed: shared3.args2(^f, [Int]{counter})
+        ^_: shared3.emit2(^f, shared3.Op2.Call, got, 0, passed, 1, 6)
+        ^_: shared3.emit2(^f, shared3.Op2.Add, total, total, got, shared3.OVERFLOW_WRAP, 7)
+        ^_: shared3.emit2(^f, shared3.Op2.Const, one, 1, -1, -1, 5)
+        ^_: shared3.emit2(^f, shared3.Op2.Add, counter, counter, one, shared3.OVERFLOW_WRAP, 5)
+        ^_: shared3.emit2(^f, shared3.Op2.Br, -1, 0, -1, -1, 5)
+        ^_: shared3.emit2(^f, shared3.Op2.End, -1, 3, -1, -1, 5)
+        ^_: shared3.emit2(^f, shared3.Op2.End, -1, 2, -1, -1, 5)
+        ^_: shared3.emit2(^f, shared3.Op2.Return, -1, total, -1, -1, 9)
         m.entry = 1
-        ir_function_bind_name(^m, g.key, 0)
-        ir_function_bind_name(^m, f.key, 1)
+        shared3.function_bind_name(^m, g.key, 0)
+        shared3.function_bind_name(^m, f.key, 1)
         m.functions.push(g)
         m.functions.push(f)
-        ^options: ir_opt_options(level)
+        ^options: shared3.options2(level)
         options.verify = true
-        report: ir_optimize_module(^m, options, compiler_threads_single())
+        report: shared3.optimize_module(^m, options, threads_mod.compiler_threads_single())
         assert_eq(report.lint.len(), 0)
         assert_eq(report.inlined_calls, 1)
-        compiled: ir_x64_compile_function(m, ir_x64_tables(m), 1)
+        compiled: shared3.x64_compile_function(m, shared3.x64_tables(m), 1)
         assert(compiled.errors.is_empty())
         ^formal: false
         ^local: false
@@ -1409,29 +1089,29 @@ ir_opt_inline_test_located: fn(divisor: Int?) -> Bool {
     }
 }
 
-IROptStopFramePatch: struct {
+OptStopFramePatch: struct {
     at: Int,
     desc: Int,
     text: String,
 }
 
-IROptStopFrameFn: struct {
+OptStopFrameFn: struct {
     fi: Int,
-    patches: [IROptStopFramePatch],
+    patches: [OptStopFramePatch],
 }
 
-priv ir_opt_inline_stop_frames_site_text: fn(m: IRModule, fi: Int, site: Int) -> String {
+priv ir_opt_inline_stop_frames_site_text: fn(m: shared3.Module, fi: Int, site: Int) -> String {
     ^cur: site
     ^parts: [String]{}
     loop cur > 0 {
-        base: IR_INLINE_SITE_WORDS * (cur - 1)
+        base: shared3.INLINE_SITE_WORDS * (cur - 1)
         if base + 2 >= m.functions[fi].inline_sites.len() { break }
         parent_site: m.functions[fi].inline_sites[base + 1]
         call_line: m.functions[fi].inline_sites[base + 2]
-        caller_id: if parent_site == 0 { fi } else { m.functions[fi].inline_sites[IR_INLINE_SITE_WORDS * (parent_site - 1)] }
+        caller_id: if parent_site == 0 { fi } else { m.functions[fi].inline_sites[shared3.INLINE_SITE_WORDS * (parent_site - 1)] }
         if caller_id >= 0 && caller_id < m.functions.len() {
-            caller_name: ir_name(m, m.functions[caller_id].name)
-            caller_file: ir_name(m, m.functions[caller_id].source_file)
+            caller_name: shared3.name2(m, m.functions[caller_id].name)
+            caller_file: shared3.name2(m, m.functions[caller_id].source_file)
             if caller_file != "" && !caller_file.starts_with("<corelib>/") && caller_name != "entry" && !caller_name.starts_with("__jet_") && !caller_name.starts_with("test.") && !caller_name.contains(".lambda@") {
                 parts.push("  {caller_name} at {caller_file}:{call_line}\n")
             }
@@ -1443,16 +1123,16 @@ priv ir_opt_inline_stop_frames_site_text: fn(m: IRModule, fi: Int, site: Int) ->
     parts.join("")
 }
 
-priv ir_opt_inline_stop_frames_scan_range: fn(m: IRModule, stop_name: Int, from: Int, to: Int) -> [IROptStopFrameFn] {
-    ^out: [IROptStopFrameFn]{}
+priv ir_opt_inline_stop_frames_scan_range: fn(m: shared3.Module, stop_name: Int, from: Int, to: Int) -> [OptStopFrameFn] {
+    ^out: [OptStopFrameFn]{}
     loop fi in from..<to {
         if m.functions[fi].inline_sites.len() == 0 { skip }
-        ^patches: [IROptStopFramePatch]{}
+        ^patches: [OptStopFramePatch]{}
         ^site_cache: [Int:String]{}
         op_count: m.functions[fi].op.len()
         loop at in 0..<op_count {
             if m.functions[fi].op[at] != .CallRuntime || m.functions[fi].a[at] != stop_name { skip }
-            site: ir_code_line_site(m.functions[fi].code_line[at])
+            site: shared3.code_line_site(m.functions[fi].code_line[at])
             if site <= 0 || m.functions[fi].c[at] < 2 { skip }
             text: if site_cache.get(site) == .Val(cached) {
                 cached.copy()
@@ -1462,17 +1142,17 @@ priv ir_opt_inline_stop_frames_scan_range: fn(m: IRModule, stop_name: Int, from:
                 built
             }
             if text == "" { skip }
-            patches.push(IROptStopFramePatch{at: at, desc: m.functions[fi].args[m.functions[fi].b[at] + 1], text: text.move()})
+            patches.push(OptStopFramePatch{at: at, desc: m.functions[fi].args[m.functions[fi].b[at] + 1], text: text.move()})
         }
         if patches.len() > 0 {
-            out.push(IROptStopFrameFn{fi: fi, patches: patches.move()})
+            out.push(OptStopFrameFn{fi: fi, patches: patches.move()})
         }
     }
     out
 }
 
-priv ir_opt_inline_stop_frames_scan_parts: fn(m: IRModule, stop_name: Int, bounds: [Int], part: Int, workers: Int) -> [[IROptStopFrameFn]] {
-    ^done: [[IROptStopFrameFn]]{}
+priv ir_opt_inline_stop_frames_scan_parts: fn(m: shared3.Module, stop_name: Int, bounds: [Int], part: Int, workers: Int) -> [[OptStopFrameFn]] {
+    ^done: [[OptStopFrameFn]]{}
     if part >= workers { return done }
     from: bounds[part]
     to: bounds[part + 1]
@@ -1483,7 +1163,7 @@ priv ir_opt_inline_stop_frames_scan_parts: fn(m: IRModule, stop_name: Int, bound
     ir_opt_stop_frames_group: #Task(.Group) {
         head: #Task ir_opt_inline_stop_frames_scan_range(m, stop_name, from, to)
         rest: ir_opt_inline_stop_frames_scan_parts(m, stop_name, bounds, part + 1, workers)
-        done.push(compiler_threads_joined(head))
+        done.push(threads_mod.compiler_threads_joined(head))
         loop item in rest.move() { done.push(item) }
     }
     done
@@ -1497,139 +1177,38 @@ priv IROptStopFrameJob: struct {
     patch_len: [Int],
 }
 
-priv ir_opt_inline_stop_frames_rewrite_part: fn(functions: ^^[IRFunction], start_fi: Int, job_of: [Int], jobs: [IROptStopFrameJob], pointer_row: Int, word_row: Int) -> [IRFunction] {
+priv ir_opt_inline_stop_frames_rewrite_part: fn(functions: ^^[shared3.Function], start_fi: Int, job_of: [Int], jobs: [IROptStopFrameJob], pointer_row: Int, word_row: Int) -> [shared3.Function] {
     ^out: functions.move()
     loop row in 0..<out.len() {
         j: job_of[start_fi + row]
         if j < 0 { skip }
-        ir_opt_inline_stop_frames_rewrite(^out[row], pointer_row, word_row, jobs[j].patch_at, jobs[j].patch_desc, jobs[j].patch_data, jobs[j].patch_len)
+        stop_frames_rewrite(^out[row], pointer_row, word_row, jobs[j].patch_at, jobs[j].patch_desc, jobs[j].patch_data, jobs[j].patch_len)
     }
     out
 }
 
-priv ir_opt_inline_stop_frames_rewrite_parts: fn(parts: ^[[IRFunction]], bounds: [Int], job_of: [Int], jobs: [IROptStopFrameJob], pointer_row: Int, word_row: Int, at: Int) -> [[IRFunction]] {
-    ^done: [[IRFunction]]{}
+priv ir_opt_inline_stop_frames_rewrite_parts: fn(parts: ^[[shared3.Function]], bounds: [Int], job_of: [Int], jobs: [IROptStopFrameJob], pointer_row: Int, word_row: Int, at: Int) -> [[shared3.Function]] {
+    ^done: [[shared3.Function]]{}
     if at >= parts.len() { return done }
     if at == parts.len() - 1 {
-        done.push(ir_opt_inline_stop_frames_rewrite_part(compiler_take_rows<IRFunction>(^parts[at]), bounds[at], job_of, jobs, pointer_row, word_row))
+        done.push(ir_opt_inline_stop_frames_rewrite_part(foundation.compiler_take_rows<shared3.Function>(^parts[at]), bounds[at], job_of, jobs, pointer_row, word_row))
         return done
     }
-    head_rows: compiler_take_rows<IRFunction>(^parts[at])
+    head_rows: foundation.compiler_take_rows<shared3.Function>(^parts[at])
     ir_opt_stop_frames_rewrite_group: #Task(.Group) {
         head: #Task ^^head_rows {
             ir_opt_inline_stop_frames_rewrite_part(head_rows, bounds[at], job_of, jobs, pointer_row, word_row)
         }
         rest: ir_opt_inline_stop_frames_rewrite_parts(^parts, bounds, job_of, jobs, pointer_row, word_row, at + 1)
-        done.push(compiler_threads_joined(head))
+        done.push(threads_mod.compiler_threads_joined(head))
         loop item in rest.move() { done.push(item) }
     }
     done
 }
 
-// Fill offsets 72..88 of each inlined `jet_rt_require_stop` descriptor with a
-// static text listing the inlined caller frames (innermost first, matching
-// Trap.jet `  <name> at <file>:<line>\n`). This preserves full O0 backtraces
-// at O1 and O2 without disabling inlining or altering `.debug_jetline`.
-ir_opt_inline_stop_frames: fn(m: ^IRModule, threads: CompilerThreads{compiler_threads_single()}) {
-    stop_name: ir_interned_name(m, "jet_rt_require_stop") ?? return
-    fn_count: m.functions.len()
-    ^weights: [Int]{}
-    weights.try_reserve(fn_count) !! ()
-    ^total_ops: 0
-    loop fi in 0..<fn_count {
-        if m.functions[fi].inline_sites.len() == 0 {
-            weights.push(1)
-        } else {
-            weight: 1 + m.functions[fi].op.len()
-            weights.push(weight)
-            total_ops += weight
-        }
-    }
-    if total_ops == 0 { return }
-    workers: compiler_threads_admit(threads, fn_count, total_ops, IR_OPT_MIN_INSTRUCTIONS_PER_THREAD, 0, 0)
-    chunks: if workers <= 1 {
-        [[IROptStopFrameFn]]{ir_opt_inline_stop_frames_scan_range(m, stop_name, 0, fn_count)}
-    } else {
-        bounds: compiler_threads_partition(weights, workers)
-        ir_opt_inline_stop_frames_scan_parts(m, stop_name, bounds, 0, workers)
-    }
-    ^pointer_row: -1
-    ^word_row: -1
-    ^jobs: [IROptStopFrameJob]{}
-    loop chunk in chunks.move() {
-        loop entry in chunk.move() {
-            n: entry.patches.len()
-            ^patch_at: [Int]{}
-            ^patch_desc: [Int]{}
-            ^patch_data: [Int]{}
-            ^patch_len: [Int]{}
-            patch_at.try_reserve(n) !! ()
-            patch_desc.try_reserve(n) !! ()
-            patch_data.try_reserve(n) !! ()
-            patch_len.try_reserve(n) !! ()
-            loop patch in entry.patches {
-                bytes: patch.text.bytes()
-                patch_at.push(patch.at)
-                patch_desc.push(patch.desc)
-                patch_data.push(ir_intern_bytes(^m, bytes))
-                patch_len.push(bytes.len())
-            }
-            if pointer_row < 0 { pointer_row = ir_pointer_row(^m) }
-            if word_row < 0 { word_row = ir_word_row(^m) }
-            jobs.push(IROptStopFrameJob{fi: entry.fi, patch_at: patch_at.move(), patch_desc: patch_desc.move(), patch_data: patch_data.move(), patch_len: patch_len.move()})
-        }
-    }
-    if jobs.len() == 0 { return }
-    if workers <= 1 || jobs.len() < 32 {
-        loop j in 0..<jobs.len() {
-            ir_opt_inline_stop_frames_rewrite(^m.functions[jobs[j].fi], pointer_row, word_row, jobs[j].patch_at, jobs[j].patch_desc, jobs[j].patch_data, jobs[j].patch_len)
-        }
-        return
-    }
-    ^job_of: ([loop _ in 0..<fn_count { -1 }])
-    ^rw_weights: ([loop _ in 0..<fn_count { 0 }])
-    ^rw_total: 0
-    loop j in 0..<jobs.len() {
-        fi: jobs[j].fi
-        job_of[fi] = j
-        w: 1 + m.functions[fi].op.len() + jobs[j].patch_at.len() * 4
-        rw_weights[fi] = w
-        rw_total += w
-    }
-    rw_workers: compiler_threads_admit(threads, jobs.len(), rw_total, IR_OPT_MIN_INSTRUCTIONS_PER_THREAD, 0, 0)
-    if rw_workers <= 1 {
-        loop j in 0..<jobs.len() {
-            ir_opt_inline_stop_frames_rewrite(^m.functions[jobs[j].fi], pointer_row, word_row, jobs[j].patch_at, jobs[j].patch_desc, jobs[j].patch_data, jobs[j].patch_len)
-        }
-        return
-    }
-    rw_bounds: compiler_threads_partition(rw_weights, rw_workers)
-    ^all_funcs: [IRFunction]{}
-    compiler_transfer_rows<IRFunction>(^all_funcs, ^m.functions)
-    ^parts: [[IRFunction]]{}
-    ^part: rw_workers - 1
-    loop part >= 0 {
-        ^rows: [IRFunction]{}
-        rows.try_reserve(all_funcs.len() - rw_bounds[part]) !! ()
-        loop all_funcs.len() > rw_bounds[part] {
-            row: all_funcs.pop() ?? break
-            rows.push(row)
-        }
-        rows.reverse()
-        parts.push(^^rows)
-        part -= 1
-    }
-    parts.reverse()
-    ^done: ir_opt_inline_stop_frames_rewrite_parts(^parts, rw_bounds, job_of, jobs, pointer_row, word_row, 0)
-    m.functions.try_reserve(fn_count) !! ()
-    loop at in 0..<done.len() {
-        m.functions.extend(compiler_take_rows<IRFunction>(^done[at]))
-    }
-}
-
-ir_opt_inline_stop_frames_rewrite: fn(f: ^IRFunction, pointer_row: Int, word_row: Int, patch_at: [Int], patch_desc: [Int], patch_data: [Int], patch_len: [Int]) {
+stop_frames_rewrite: fn(f: ^shared3.Function, pointer_row: Int, word_row: Int, patch_at: [Int], patch_desc: [Int], patch_data: [Int], patch_len: [Int]) {
     new_len: f.op.len() + patch_at.len() * 4
-    ^ops: [IROp]{}
+    ^ops: [shared3.Op2]{}
     ^dsts: [Int]{}
     ^as: [Int]{}
     ^bs: [Int]{}
@@ -1645,27 +1224,27 @@ ir_opt_inline_stop_frames_rewrite: fn(f: ^IRFunction, pointer_row: Int, word_row
     loop at in 0..<f.op.len() {
         if next_patch < patch_at.len() && patch_at[next_patch] == at {
             line: f.code_line[at]
-            ptr_slot: ir_slot(^f, pointer_row, IRSlotKind.Temp, -1, 0)
-            len_slot: ir_slot(^f, word_row, IRSlotKind.Temp, -1, 0)
-            ops.push(IROp.DataAddress)
+            ptr_slot: shared3.slot2(^f, pointer_row, shared3.SlotKind.Temp, -1, 0)
+            len_slot: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, 0)
+            ops.push(shared3.Op2.DataAddress)
             dsts.push(ptr_slot)
             as.push(patch_data[next_patch])
             bs.push(-1)
             cs.push(-1)
             lines.push(line)
-            ops.push(IROp.Const)
+            ops.push(shared3.Op2.Const)
             dsts.push(len_slot)
             as.push(patch_len[next_patch])
             bs.push(-1)
             cs.push(-1)
             lines.push(line)
-            ops.push(IROp.Store)
+            ops.push(shared3.Op2.Store)
             dsts.push(-1)
             as.push(patch_desc[next_patch])
             bs.push(72)
             cs.push(ptr_slot)
             lines.push(line)
-            ops.push(IROp.Store)
+            ops.push(shared3.Op2.Store)
             dsts.push(-1)
             as.push(patch_desc[next_patch])
             bs.push(80)
@@ -1686,51 +1265,51 @@ ir_opt_inline_stop_frames_rewrite: fn(f: ^IRFunction, pointer_row: Int, word_row
     f.b = bs.move()
     f.c = cs.move()
     f.code_line = lines.move()
-    ir_opt_compact(^f)
+    shared3.compact(^f)
 }
 
 #Test("Inlining a stopping chain bakes all inlined callers into the require_stop descriptor") {
-    ^m: ir_module_new()
-    ptr: ir_pointer_row(^m)
-    word: ir_word_row(^m)
-    stop_name: ir_intern_name(^m, "jet_rt_require_stop")
+    ^m: shared3.module_new()
+    ptr: shared3.pointer_row2(^m)
+    word: shared3.word_row2(^m)
+    stop_name: shared3.intern_name(^m, "jet_rt_require_stop")
     // inner (id 0): calls jet_rt_require_stop at line 4
-    ^inner: ir_function_new(^m, "inner", "test:t06.jet.inner", "", "t06.jet", 1)
-    desc: ir_slot(^inner, ptr, IRSlotKind.Temp, -1, 0)
-    zero: ir_slot(^inner, word, IRSlotKind.Temp, -1, 0)
-    kind: ir_slot(^inner, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^inner, IROp.StackAddress, desc, 88, 8, -1, 4)
-    ^_: ir_emit(^inner, IROp.Const, zero, 0, -1, -1, 4)
-    ^_: ir_emit(^inner, IROp.Const, kind, 2, -1, -1, 4)
-    ^_: ir_emit(^inner, IROp.Store, -1, desc, 72, zero, 4)
-    ^_: ir_emit(^inner, IROp.Store, -1, desc, 80, zero, 4)
-    stop_args: ir_args(^inner, [Int]{kind, desc, zero, zero, zero, zero})
-    ^_: ir_emit(^inner, IROp.CallRuntime, -1, stop_name, stop_args, 6, 4)
-    ^_: ir_emit(^inner, IROp.Unreachable, -1, -1, -1, -1, 4)
+    ^inner: shared3.function_new(^m, "inner", "test:t06.jet.inner", "", "t06.jet", 1)
+    desc: shared3.slot2(^inner, ptr, shared3.SlotKind.Temp, -1, 0)
+    zero: shared3.slot2(^inner, word, shared3.SlotKind.Temp, -1, 0)
+    kind: shared3.slot2(^inner, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^inner, shared3.Op2.StackAddress, desc, 88, 8, -1, 4)
+    ^_: shared3.emit2(^inner, shared3.Op2.Const, zero, 0, -1, -1, 4)
+    ^_: shared3.emit2(^inner, shared3.Op2.Const, kind, 2, -1, -1, 4)
+    ^_: shared3.emit2(^inner, shared3.Op2.Store, -1, desc, 72, zero, 4)
+    ^_: shared3.emit2(^inner, shared3.Op2.Store, -1, desc, 80, zero, 4)
+    stop_args: shared3.args2(^inner, [Int]{kind, desc, zero, zero, zero, zero})
+    ^_: shared3.emit2(^inner, shared3.Op2.CallRuntime, -1, stop_name, stop_args, 6, 4)
+    ^_: shared3.emit2(^inner, shared3.Op2.Unreachable, -1, -1, -1, -1, 4)
     // middle (id 1): calls inner at line 9
-    ^middle: ir_function_new(^m, "middle", "test:t06.jet.middle", "", "t06.jet", 7)
-    ^_: ir_emit(^middle, IROp.Call, -1, 0, 0, 0, 9)
-    ^_: ir_emit(^middle, IROp.Return, -1, -1, -1, -1, 10)
+    ^middle: shared3.function_new(^m, "middle", "test:t06.jet.middle", "", "t06.jet", 7)
+    ^_: shared3.emit2(^middle, shared3.Op2.Call, -1, 0, 0, 0, 9)
+    ^_: shared3.emit2(^middle, shared3.Op2.Return, -1, -1, -1, -1, 10)
     // run (id 2): calls middle at line 13
-    ^run_fn: ir_function_new(^m, "run", "test:t06.jet.run", "", "t06.jet", 12)
-    ^_: ir_emit(^run_fn, IROp.Call, -1, 1, 0, 0, 13)
-    ^_: ir_emit(^run_fn, IROp.Return, -1, -1, -1, -1, 14)
+    ^run_fn: shared3.function_new(^m, "run", "test:t06.jet.run", "", "t06.jet", 12)
+    ^_: shared3.emit2(^run_fn, shared3.Op2.Call, -1, 1, 0, 0, 13)
+    ^_: shared3.emit2(^run_fn, shared3.Op2.Return, -1, -1, -1, -1, 14)
     m.entry = 2
-    ir_function_bind_name(^m, inner.key, 0)
-    ir_function_bind_name(^m, middle.key, 1)
-    ir_function_bind_name(^m, run_fn.key, 2)
+    shared3.function_bind_name(^m, inner.key, 0)
+    shared3.function_bind_name(^m, middle.key, 1)
+    shared3.function_bind_name(^m, run_fn.key, 2)
     m.functions.push(inner)
     m.functions.push(middle)
     m.functions.push(run_fn)
-    ^options: ir_opt_options(2)
+    ^options: shared3.options2(2)
     options.verify = true
-    report: ir_optimize_module(^m, options, compiler_threads_single())
+    report: shared3.optimize_module(^m, options, threads_mod.compiler_threads_single())
     assert_eq(report.lint.len(), 0)
     ^found_text: ""
     loop at in 0..<m.functions[2].op.len() {
         if m.functions[2].op[at] == .DataAddress {
             id: m.functions[2].a[at]
-            text: String.from_bytes_lossy(ir_data_row(m, id))
+            text: String.from_bytes_lossy(shared3.data_row2(m, id))
             if text.contains("middle at t06.jet:9") { found_text = text }
         }
     }
@@ -1738,55 +1317,482 @@ ir_opt_inline_stop_frames_rewrite: fn(f: ^IRFunction, pointer_row: Int, word_row
 }
 
 #Test("Inlined stop frames produce identical IR across thread counts") {
-    ^one: ir_module_new()
-    ^four: ir_module_new()
-    ptr1: ir_pointer_row(^one)
-    word1: ir_word_row(^one)
-    stop1: ir_intern_name(^one, "jet_rt_require_stop")
-    ptr4: ir_pointer_row(^four)
-    word4: ir_word_row(^four)
-    stop4: ir_intern_name(^four, "jet_rt_require_stop")
-    ^in1: ir_function_new(^one, "inner", "test:sf_par.jet.inner", "", "sf_par.jet", 1)
-    ^in4: ir_function_new(^four, "inner", "test:sf_par.jet.inner", "", "sf_par.jet", 1)
-    ^_: ir_emit(^in1, IROp.Return, -1, -1, -1, -1, 1)
-    ^_: ir_emit(^in4, IROp.Return, -1, -1, -1, -1, 1)
+    ^one: shared3.module_new()
+    ^four: shared3.module_new()
+    ptr1: shared3.pointer_row2(^one)
+    word1: shared3.word_row2(^one)
+    stop1: shared3.intern_name(^one, "jet_rt_require_stop")
+    ptr4: shared3.pointer_row2(^four)
+    word4: shared3.word_row2(^four)
+    stop4: shared3.intern_name(^four, "jet_rt_require_stop")
+    ^in1: shared3.function_new(^one, "inner", "test:sf_par.jet.inner", "", "sf_par.jet", 1)
+    ^in4: shared3.function_new(^four, "inner", "test:sf_par.jet.inner", "", "sf_par.jet", 1)
+    ^_: shared3.emit2(^in1, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    ^_: shared3.emit2(^in4, shared3.Op2.Return, -1, -1, -1, -1, 1)
     one.functions.push(in1)
     four.functions.push(in4)
     loop idx in 0..<800 {
-        ^f1: ir_function_new(^one, "caller_{idx}", "test:sf_par.jet.caller_{idx}", "", "sf_par.jet", 10 + idx)
-        ^f4: ir_function_new(^four, "caller_{idx}", "test:sf_par.jet.caller_{idx}", "", "sf_par.jet", 10 + idx)
+        ^f1: shared3.function_new(^one, "caller_{idx}", "test:sf_par.jet.caller_{idx}", "", "sf_par.jet", 10 + idx)
+        ^f4: shared3.function_new(^four, "caller_{idx}", "test:sf_par.jet.caller_{idx}", "", "sf_par.jet", 10 + idx)
         f1.inline_sites = [Int]{0, 0, 20 + idx}
         f4.inline_sites = [Int]{0, 0, 20 + idx}
-        desc1: ir_slot(^f1, ptr1, IRSlotKind.Temp, -1, 0)
-        desc4: ir_slot(^f4, ptr4, IRSlotKind.Temp, -1, 0)
-        zero1: ir_slot(^f1, word1, IRSlotKind.Temp, -1, 0)
-        zero4: ir_slot(^f4, word4, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^f1, IROp.StackAddress, desc1, 88, 8, -1, 10 + idx)
-        ^_: ir_emit(^f4, IROp.StackAddress, desc4, 88, 8, -1, 10 + idx)
-        ^_: ir_emit(^f1, IROp.Const, zero1, 0, -1, -1, 10 + idx)
-        ^_: ir_emit(^f4, IROp.Const, zero4, 0, -1, -1, 10 + idx)
+        desc1: shared3.slot2(^f1, ptr1, shared3.SlotKind.Temp, -1, 0)
+        desc4: shared3.slot2(^f4, ptr4, shared3.SlotKind.Temp, -1, 0)
+        zero1: shared3.slot2(^f1, word1, shared3.SlotKind.Temp, -1, 0)
+        zero4: shared3.slot2(^f4, word4, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^f1, shared3.Op2.StackAddress, desc1, 88, 8, -1, 10 + idx)
+        ^_: shared3.emit2(^f4, shared3.Op2.StackAddress, desc4, 88, 8, -1, 10 + idx)
+        ^_: shared3.emit2(^f1, shared3.Op2.Const, zero1, 0, -1, -1, 10 + idx)
+        ^_: shared3.emit2(^f4, shared3.Op2.Const, zero4, 0, -1, -1, 10 + idx)
         // Emit two stops at the same inline site (site 1) plus padding ops to admit 4 threads.
-        inlined_line: ir_code_line_at(2, 1)
+        inlined_line: shared3.code_line_at(2, 1)
         loop _ in 0..<2 {
-            a1: ir_args(^f1, [Int]{zero1, desc1})
-            a4: ir_args(^f4, [Int]{zero4, desc4})
-            ^_: ir_emit(^f1, IROp.CallRuntime, -1, stop1, a1, 2, inlined_line)
-            ^_: ir_emit(^f4, IROp.CallRuntime, -1, stop4, a4, 2, inlined_line)
+            a1: shared3.args2(^f1, [Int]{zero1, desc1})
+            a4: shared3.args2(^f4, [Int]{zero4, desc4})
+            ^_: shared3.emit2(^f1, shared3.Op2.CallRuntime, -1, stop1, a1, 2, inlined_line)
+            ^_: shared3.emit2(^f4, shared3.Op2.CallRuntime, -1, stop4, a4, 2, inlined_line)
         }
         loop _ in 0..<8 {
-            ^_: ir_emit(^f1, IROp.Const, zero1, 0, -1, -1, 10 + idx)
-            ^_: ir_emit(^f4, IROp.Const, zero4, 0, -1, -1, 10 + idx)
+            ^_: shared3.emit2(^f1, shared3.Op2.Const, zero1, 0, -1, -1, 10 + idx)
+            ^_: shared3.emit2(^f4, shared3.Op2.Const, zero4, 0, -1, -1, 10 + idx)
         }
-        ^_: ir_emit(^f1, IROp.Return, -1, -1, -1, -1, 10 + idx)
-        ^_: ir_emit(^f4, IROp.Return, -1, -1, -1, -1, 10 + idx)
+        ^_: shared3.emit2(^f1, shared3.Op2.Return, -1, -1, -1, -1, 10 + idx)
+        ^_: shared3.emit2(^f4, shared3.Op2.Return, -1, -1, -1, -1, 10 + idx)
         one.functions.push(f1)
         four.functions.push(f4)
     }
-    ir_opt_inline_stop_frames(^one, compiler_threads_single())
-    ir_opt_inline_stop_frames(^four, CompilerThreads{cap: Val(4), cores: 4, memory_available: None})
+    shared3.stop_frames(^one, threads_mod.compiler_threads_single())
+    shared3.stop_frames(^four, threads_mod.CompilerThreads{cap: Val(4), cores: 4, memory_available: None})
     assert_eq(four.functions.len(), one.functions.len())
     assert_eq(four.data_start.len(), one.data_start.len())
     loop fi in 0..<one.functions.len() {
-        assert_eq(ir_function_text(four, four.functions[fi]), ir_function_text(one, one.functions[fi]))
+        assert_eq(shared3.function_text2(four, four.functions[fi]), shared3.function_text2(one, one.functions[fi]))
     }
+}
+
+shared3: module {
+// Precomputed per-callee inlining facts for a finalized body stored in
+// `IROptCells.flat`, computed once when the callee finishes optimizing so
+// weighing any call site checks O(param_count) rows with zero callee scans or
+// NameTable lookups.
+OptCalleeSummary: struct {
+    cost: Int,
+    size: Int,
+    forbidden: Bool,
+    writes_param: Bool,
+    has_located: Bool,
+    timing_marked: Bool,
+    quiet: Bool,
+}
+
+opt_callee_summary_none: fn() -> OptCalleeSummary {
+    OptCalleeSummary{cost: 0, size: 0, forbidden: true, writes_param: false, has_located: false, timing_marked: false, quiet: false}
+}
+
+opt_callee_summary: fn(m: Module, callee: Function, poll: Int, trap: Int, turn: Int, trace_name: Int) -> OptCalleeSummary {
+    if callee.asm || callee.host_symbol != names_mod.name_empty() || (callee.source_file == names_mod.name_empty() && name2(m, callee.name) == LAST_OWNER) {
+        return opt_callee_summary_none()
+    }
+    op_count: callee.op.len()
+    cost_cap: if callee.inline_always { MARKED } else { ONCE_O2 }
+    ^cost: 0
+    ^at: 0
+    loop at < op_count {
+        if callee.op[at] != .Nop && callee.op[at] != .End {
+            cost += 1
+            if cost > cost_cap {
+                return OptCalleeSummary{cost: cost, size: 0, forbidden: true, writes_param: false, has_located: false, timing_marked: false, quiet: false}
+            }
+        }
+        cold: callee.op[at] == .If && callee.b[at] < 0 && callee.c[at] > at + 1 && (callee.op[callee.c[at] - 1] == .Unreachable || (at > 0 && callee.op[at - 1] == .Call && (callee.a[at - 1] == poll || callee.a[at - 1] == trap || callee.a[at - 1] == turn) && callee.dst[at - 1] >= 0 && callee.a[at] == callee.dst[at - 1]))
+        at = if cold { callee.c[at] + 1 } else { at + 1 }
+    }
+    ^size: 0
+    ^writes_param: false
+    ^has_located: false
+    loop k in 0..<op_count {
+        op: callee.op[k]
+        if op != .Nop && op != .End { size += 1 }
+        if op == .CallRuntime && callee.a[k] == trace_name {
+            return opt_callee_summary_none()
+        }
+        if !writes_param {
+            written: x64_write(callee, k)
+            if written >= 0 && written < callee.param_count { writes_param = true }
+        }
+        if !has_located && opt_located(m, callee, k) {
+            has_located = true
+        }
+    }
+    OptCalleeSummary{
+        cost: cost,
+        size: size,
+        forbidden: false,
+        writes_param: writes_param,
+        has_located: has_located,
+        timing_marked: marked2(callee),
+        quiet: quiet2(m, callee),
+    }
+}
+
+// One call site inlining took (IROptReport.inlines): the caller's source file
+// and the call's line, the caller, the callee, and why the site was taken.
+OptInlined: struct {
+    file: String,
+    line: Int,
+    caller: String,
+    callee: String,
+    reason: String,
+}
+
+// `caller`'s body with its selected call sites inlined, None when it selects
+// none. `bodies` holds each function's final body, read in place in its
+// cell (IROptCells), never copied; the caller's own body and the bodies of
+// recursive functions are never read. `sites[g]` counts the direct calls of
+// g in the module; `once_called` takes the once-called ones (O2). `inline`
+// says which callees are taken: Auto by size, Marked every `#Inline(Always)`
+// one past the size limits and nothing else (ir_opt_inline_marked_module).
+build3: fn(m: Module, bodies: Cells, caller: Function, recursive: [Bool], sites: [Int], once_called: Bool, level: Int, inline: Inline, report: ^Report) -> Function? {
+    op_count: caller.op.len()
+    ^has_call: false
+    loop op in caller.op {
+        if op == .Call {
+            has_call = true
+            break
+        }
+    }
+    if !has_call { return None }
+    limit: if level >= 2 { CALLEE_O2 } else { CALLEE_O1 }
+    ^budget: if level >= 2 { BUDGET_O2 } else { BUDGET_O1 }
+    ^growth: if level >= 2 { GROWTH_O2 } else { GROWTH_O1 }
+    ^grown: size3(caller)
+    caller_entry_wrapper: if inline == .Marked { false } else { name2(m, caller.key).ends_with(ENTRY_WRAPPER_SUFFIX) }
+    ^selected_sites: [Bool]{}
+    selected_sites.try_reserve(op_count) !! ()
+    ^any: false
+    loop at in 0..<op_count {
+        if caller.op[at] != .Call {
+            selected_sites.push(false)
+            skip
+        }
+        ^selected: false
+        ^reason: ""
+        ^name: names_mod.name_empty()
+        if inline == .Marked {
+            weighed: ir_opt_inline_weigh_with(m, bodies, caller, at, recursive, MARKED, true, false)
+            selected = weighed.cost >= 0
+            name = weighed.name
+            if selected { reason = "marked #Inline(Always)" }
+        } else {
+            callee_id: caller.a[at]
+            once: once_called && callee_id >= 0 && callee_id < sites.len() && sites[callee_id] == 1
+            weighed: ir_opt_inline_weigh_with(m, bodies, caller, at, recursive, if once { ONCE_O2 } else { limit }, false, caller_entry_wrapper)
+            cost: weighed.cost
+            size: weighed.size
+            name = weighed.name
+            if cost >= 0 && once && cost > limit {
+                selected = grown + size <= ONCE_CALLER_O2
+                if selected {
+                    reason = "its only call, size {size} within the once-called limit {ONCE_O2}"
+                }
+            } else if cost >= 0 {
+                selected = cost <= budget && size <= growth
+                if selected {
+                    reason = "cost {cost} within the O{level} limit {limit}, the caller's remaining budget {budget} and its growth {growth}"
+                    budget -= cost
+                    growth -= size
+                }
+            }
+            if selected { grown += size }
+        }
+        // A selected site is spliced below: its row goes to the report now.
+        if selected {
+            any = true
+            report.inlines.push(OptInlined{file: name2(m, caller.source_file), line: code_line_source(caller.code_line[at]), caller: name2(m, caller.name), callee: name2(m, name), reason: reason.move()})
+        }
+        selected_sites.push(selected)
+    }
+    if !any { return None }
+    ^out: function_named(caller.name, caller.key, caller.symbol, caller.source_file, caller.line)
+    out.inline_always = caller.inline_always
+    out.symbol_hash = caller.symbol_hash
+    out.cold = caller.cold
+    out.host_symbol = caller.host_symbol
+    out.frame_bound = caller.frame_bound
+    out.max_depth = caller.max_depth
+    out.stack_check = caller.stack_check
+    out.inline_sites = caller.inline_sites.copy()
+    // The rows are shared, not copied: no pass writes them.
+    out.call_sites = caller.call_sites.copy()
+    loop slot in 0..<caller.slot_type.len() {
+        ^_: slot2(^out, caller.slot_type[slot], caller.slot_kind[slot], caller.slot_name[slot], caller.slot_line[slot])
+        out.slot_site[slot] = caller.slot_site[slot]
+        out.slot_formal[slot] = caller.slot_formal[slot]
+    }
+    out.slot_fixed = caller.slot_fixed.copy()
+    out.result = caller.result
+    loop value in caller.args { out.args.push(value) }
+    loop value in caller.binds { out.binds.push(value) }
+    loop value in caller.scattered { out.scattered.push(value) }
+    poll: keyed_function(m, STOP_POLL_KEY) ?? -2
+    // The stop point after a quiet site goes (its poll through its If's End).
+    ^skip_from: -1
+    ^skip_to: -1
+    loop at in 0..<caller.op.len() {
+        if at >= skip_from && at <= skip_to { skip }
+        if selected_sites[at] {
+            callee: caller.a[at]
+            ^after: at + 1
+            loop after < caller.op.len() && caller.op[after] == .Drop { after += 1 }
+            quiet: spliced(m, bodies, ^out, caller, at, any_poll(caller, poll, poll, after))
+            report.inlined_calls += 1
+            if quiet && !site3(m, caller, callee, at) {
+                skip_from = after
+                skip_to = caller.c[after + 1]
+            }
+        } else {
+            ^_: emit2(^out, caller.op[at], caller.dst[at], caller.a[at], caller.b[at], caller.c[at], caller.code_line[at])
+        }
+    }
+    compact(^out)
+    Val(out)
+}
+
+// Every direct call of an `#Inline(Always)` callee in `m` replaced by the
+// callee's body (ir_opt_inline_build, `marked`), before every other pass on
+// every tier. A marked callee is done before each function that calls it
+// (a depth-first walk of the marked calls), so the copy it lends holds no
+// marked call of its own; then every unmarked function that calls one. A
+// marked callee its own marked calls reach again is recursive and stays a
+// call (sema refuses such a cycle, E0917). Each site taken is one row of
+// `report`. The module is marked done (IRModule.marked_inlined): a second
+// run leaves it as it is, and IR Lint holds it to no marked call left.
+marked_module: fn(m: ^Module, report: ^Report, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
+    if m.marked_inlined {
+        return
+    }
+    m.marked_inlined = true
+    count: m.functions.len()
+    ^marked: [Bool]{}
+    marked.try_reserve(count) !! ()
+    ^marked_ids: [Int]{}
+    ^weights: [Int]{}
+    weights.try_reserve(count) !! ()
+    ^total: 0
+    loop (id, f) in m.functions {
+        marked.push(f.inline_always)
+        if f.inline_always { marked_ids.push(id) }
+        w: 1 + f.op.len()
+        weights.push(w)
+        total += w
+    }
+    if marked_ids.len() == 0 {
+        return
+    }
+    // The marked bodies the inliner reads, each in a cell of its own: under
+    // IROptInline.Marked it reads no other (slot -1).
+    ^bodies: Cells{slot: ([loop _ in 0..<count { -1 }]), cells: [Shared<[Function]>]{}}
+    loop id in marked_ids {
+        bodies.slot[id] = bodies.cells.len()
+        bodies.cells.push(Shared{[Function]{m.functions[id].copy()}})
+    }
+    ^view: lend2(^m)
+    ^state: [Int]{}
+    ^recursive: [Bool]{}
+    state.try_reserve(count) !! ()
+    recursive.try_reserve(count) !! ()
+    loop _ in 0..<count {
+        state.push(0)
+        recursive.push(false)
+    }
+    // The walk reads m.functions: a marked function's row there is the body
+    // in its cell until its turn below, which writes both.
+    ^marked_order: [Int]{}
+    loop id in marked_ids {
+        if state[id] == 0 {
+            marked_walk(m.functions, marked, id, ^state, ^recursive, ^marked_order)
+        }
+    }
+    loop id in marked_order {
+        if !marked_calls(m.functions[id], marked) { skip }
+        body: body_take(bodies.cells[bodies.slot[id]])
+        out: build3(view, bodies, body, recursive, [Int]{}, false, 0, Inline.Marked, ^report) ?? body.move()
+        m.functions[id] = out.copy()
+        body_put(bodies.cells[bodies.slot[id]], out)
+    }
+    // Find unmarked callers that directly call any marked callee, in parallel
+    // when the module admits threads, reading m.functions in place.
+    workers: threads_mod.compiler_threads_admit(threads, count, total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    ^callers: [Int]{}
+    if workers <= 1 {
+        loop id in 0..<count {
+            if !marked[id] && marked_calls(m.functions[id], marked) {
+                callers.push(id)
+            }
+        }
+    } else {
+        bounds: threads_mod.compiler_threads_partition(weights, workers)
+        found_parts: opt_marked_find_ranges(m.functions, marked, bounds, 0)
+        loop part in found_parts {
+            loop id in part { callers.push(id) }
+        }
+    }
+    if callers.len() == 0 {
+        lend_into(^m, ^view)
+        return
+    }
+    if workers <= 1 || callers.len() < 32 {
+        loop id in callers {
+            if build3(view, bodies, m.functions[id], recursive, [Int]{}, false, 0, Inline.Marked, ^report) == .Val(out) {
+                m.functions[id] = out.move()
+            }
+        }
+    } else {
+        ^caller_weights: [Int]{}
+        caller_weights.try_reserve(callers.len()) !! ()
+        loop id in callers { caller_weights.push(weights[id]) }
+        cworkers: if workers > callers.len() { callers.len() } else { workers }
+        cbounds: threads_mod.compiler_threads_partition(caller_weights, cworkers)
+        rebuilt_parts: opt_marked_build_ranges(view, bodies, m.functions, callers, recursive, cbounds, 0)
+        loop part in rebuilt_parts.move() {
+            loop item in part.move() {
+                if item.body == .Val(out) { m.functions[item.id] = out.move() }
+                report.inlined_calls += item.inlined_calls
+                loop row in item.inlines.move() { report.inlines.push(row) }
+            }
+        }
+    }
+    lend_into(^m, ^view)
+}
+
+// Callee instruction `k` with its slots through `map` (its argument list
+// copied into `f`'s args pool).
+opt_emit_mapped: fn(f: ^Function, callee: Function, k: Int, map: [Int], line: Int) {
+    op: callee.op[k]
+    dst: if callee.dst[k] >= 0 { map[callee.dst[k]] } else { -1 }
+    ^a: callee.a[k]
+    ^b: callee.b[k]
+    ^c: callee.c[k]
+    if op == {
+        .Copy | .Move | .Drop | .Close | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset | .If | .BrIf | .CallIndirect -> {
+            a = map[a]
+        }
+        .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .CopyBytes -> {
+            a = map[a]
+            b = map[b]
+        }
+        .Store | .StreamStore -> {
+            a = map[a]
+            c = map[c]
+        }
+        .Nop | .Const | .ConstText | .ConstBigInt | .Call | .CallRuntime | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .Else | .End | .Br | .Return | .Unreachable -> {}
+    }
+    if op == .Call || op == .CallRuntime || op == .CallIndirect {
+        start: f.args.len()
+        loop index in b..<(b + c) { f.args.push(map[callee.args[index]]) }
+        b = start
+    }
+    ^_: emit2(^f, op, dst, a, b, c, line)
+}
+
+// Fill offsets 72..88 of each inlined `jet_rt_require_stop` descriptor with a
+// static text listing the inlined caller frames (innermost first, matching
+// Trap.jet `  <name> at <file>:<line>\n`). This preserves full O0 backtraces
+// at O1 and O2 without disabling inlining or altering `.debug_jetline`.
+stop_frames: fn(m: ^Module, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
+    stop_name: interned_name(m, "jet_rt_require_stop") ?? return
+    fn_count: m.functions.len()
+    ^weights: [Int]{}
+    weights.try_reserve(fn_count) !! ()
+    ^total_ops: 0
+    loop fi in 0..<fn_count {
+        if m.functions[fi].inline_sites.len() == 0 {
+            weights.push(1)
+        } else {
+            weight: 1 + m.functions[fi].op.len()
+            weights.push(weight)
+            total_ops += weight
+        }
+    }
+    if total_ops == 0 { return }
+    workers: threads_mod.compiler_threads_admit(threads, fn_count, total_ops, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    chunks: if workers <= 1 {
+        [[OptStopFrameFn]]{ir_opt_inline_stop_frames_scan_range(m, stop_name, 0, fn_count)}
+    } else {
+        bounds: threads_mod.compiler_threads_partition(weights, workers)
+        ir_opt_inline_stop_frames_scan_parts(m, stop_name, bounds, 0, workers)
+    }
+    ^pointer_row: -1
+    ^word_row: -1
+    ^jobs: [IROptStopFrameJob]{}
+    loop chunk in chunks.move() {
+        loop entry in chunk.move() {
+            n: entry.patches.len()
+            ^patch_at: [Int]{}
+            ^patch_desc: [Int]{}
+            ^patch_data: [Int]{}
+            ^patch_len: [Int]{}
+            patch_at.try_reserve(n) !! ()
+            patch_desc.try_reserve(n) !! ()
+            patch_data.try_reserve(n) !! ()
+            patch_len.try_reserve(n) !! ()
+            loop patch in entry.patches {
+                bytes: patch.text.bytes()
+                patch_at.push(patch.at)
+                patch_desc.push(patch.desc)
+                patch_data.push(intern_bytes(^m, bytes))
+                patch_len.push(bytes.len())
+            }
+            if pointer_row < 0 { pointer_row = pointer_row2(^m) }
+            if word_row < 0 { word_row = word_row2(^m) }
+            jobs.push(IROptStopFrameJob{fi: entry.fi, patch_at: patch_at.move(), patch_desc: patch_desc.move(), patch_data: patch_data.move(), patch_len: patch_len.move()})
+        }
+    }
+    if jobs.len() == 0 { return }
+    if workers <= 1 || jobs.len() < 32 {
+        loop j in 0..<jobs.len() {
+            stop_frames_rewrite(^m.functions[jobs[j].fi], pointer_row, word_row, jobs[j].patch_at, jobs[j].patch_desc, jobs[j].patch_data, jobs[j].patch_len)
+        }
+        return
+    }
+    ^job_of: ([loop _ in 0..<fn_count { -1 }])
+    ^rw_weights: ([loop _ in 0..<fn_count { 0 }])
+    ^rw_total: 0
+    loop j in 0..<jobs.len() {
+        fi: jobs[j].fi
+        job_of[fi] = j
+        w: 1 + m.functions[fi].op.len() + jobs[j].patch_at.len() * 4
+        rw_weights[fi] = w
+        rw_total += w
+    }
+    rw_workers: threads_mod.compiler_threads_admit(threads, jobs.len(), rw_total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    if rw_workers <= 1 {
+        loop j in 0..<jobs.len() {
+            stop_frames_rewrite(^m.functions[jobs[j].fi], pointer_row, word_row, jobs[j].patch_at, jobs[j].patch_desc, jobs[j].patch_data, jobs[j].patch_len)
+        }
+        return
+    }
+    rw_bounds: threads_mod.compiler_threads_partition(rw_weights, rw_workers)
+    ^all_funcs: [Function]{}
+    foundation.compiler_transfer_rows<Function>(^all_funcs, ^m.functions)
+    ^parts: [[Function]]{}
+    ^part: rw_workers - 1
+    loop part >= 0 {
+        ^rows: [Function]{}
+        rows.try_reserve(all_funcs.len() - rw_bounds[part]) !! ()
+        loop all_funcs.len() > rw_bounds[part] {
+            row: all_funcs.pop() ?? break
+            rows.push(row)
+        }
+        rows.reverse()
+        parts.push(^^rows)
+        part -= 1
+    }
+    parts.reverse()
+    ^done: ir_opt_inline_stop_frames_rewrite_parts(^parts, rw_bounds, job_of, jobs, pointer_row, word_row, 0)
+    m.functions.try_reserve(fn_count) !! ()
+    loop at in 0..<done.len() {
+        m.functions.extend(foundation.compiler_take_rows<Function>(^done[at]))
+    }
+}
 }

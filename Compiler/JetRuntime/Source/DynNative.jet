@@ -1,3 +1,12 @@
+use {
+    alloc
+    dyn
+    int
+    scheduler
+    text
+    trap
+}
+
 // Canonical Dyn bridge for the native compiler's JSON values. Descriptor is
 // JetIR BuildRoutes.jet ir_dyn_schema: [node bytes,row count] then semantic
 // rows [native tag,payload offset,boxed,payload bytes,element stride,key
@@ -12,14 +21,14 @@ compiler_dyn_row: fn(schema: I64, kind: I64) -> I64 { schema + I64{16} + kind * 
 
 // The ZonedDateTime fact `index` (ir_dyn_datetime_facts order) after the rows.
 compiler_dyn_datetime_fact: fn(schema: I64, index: I64) -> I64 {
-    dyn_word(wrapping(compiler_dyn_row(schema, dyn_word(wrapping(schema + I64{8}))) + index * I64{8}))
+    shared3.word4(wrapping(compiler_dyn_row(schema, shared3.word4(wrapping(schema + I64{8}))) + index * I64{8}))
 }
 
 // Whether this program carries Core's ZonedDateTime layout; a program that
 // never loads core.time has facts of -1 and stops here instead of bridging.
 compiler_dyn_datetime_bridged: fn(schema: I64) -> Bool {
     if (compiler_dyn_datetime_fact(schema, I64{0}) >= I64{0}) { return true }
-    compiler_dyn_stop(rt_static_text("Dyn.DateTime needs core.time, which this program does not load"))
+    compiler_dyn_stop(shared3.rt_static_text("Dyn.DateTime needs core.time, which this program does not load"))
     false
 }
 
@@ -28,40 +37,40 @@ compiler_dyn_datetime_bridged: fn(schema: I64) -> Bool {
 // instant, looked up exactly as Core/Time/Time.jet civil_zone_info does.
 compiler_dyn_datetime_from_native: fn(schema: I64, address: I64) -> I64 {
     if !compiler_dyn_datetime_bridged(schema) { return I64{0} }
-    secs_word: dyn_word(wrapping(address + compiler_dyn_datetime_fact(schema, I64{0})))
-    secs: jet_int_owned_to_i64(secs_word)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    nanos: jet_int_owned_to_i64(dyn_word(wrapping(address + compiler_dyn_datetime_fact(schema, I64{1}))))
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    leap: if (rt_text_byte(wrapping(address + compiler_dyn_datetime_fact(schema, I64{2}))) != I64{0}) { I64{1} } else { I64{0} }
+    secs_word: shared3.word4(wrapping(address + compiler_dyn_datetime_fact(schema, I64{0})))
+    secs: int.jet_int_owned_to_i64(secs_word)
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    nanos: int.jet_int_owned_to_i64(shared3.word4(wrapping(address + compiler_dyn_datetime_fact(schema, I64{1}))))
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    leap: if (shared3.rt_text_byte(wrapping(address + compiler_dyn_datetime_fact(schema, I64{2}))) != I64{0}) { I64{1} } else { I64{0} }
     transitions: wrapping(address + compiler_dyn_datetime_fact(schema, I64{4}))
-    transition_data: dyn_word(wrapping(transitions + DATA_SEQUENCE_DATA))
+    transition_data: shared3.word4(wrapping(transitions + shared3.DATA_SEQUENCE_DATA))
     transition_stride: compiler_dyn_datetime_fact(schema, I64{5})
     ^lo: I64{0}
-    ^hi: dyn_word(wrapping(transitions + DATA_SEQUENCE_LENGTH))
+    ^hi: shared3.word4(wrapping(transitions + shared3.DATA_SEQUENCE_LENGTH))
     loop lo < hi {
         mid: (lo + hi) /% I64{2}
-        at: dyn_word(wrapping(wrapping(transition_data + mid * transition_stride) + compiler_dyn_datetime_fact(schema, I64{6})))
-        if (jet_int_compare(at, secs_word) <= I64{0}) { lo = mid + I64{1} } else { hi = mid }
+        at: shared3.word4(wrapping(wrapping(transition_data + mid * transition_stride) + compiler_dyn_datetime_fact(schema, I64{6})))
+        if (int.jet_int_compare(at, secs_word) <= I64{0}) { lo = mid + I64{1} } else { hi = mid }
     }
     ^index: I64{0}
     if (lo > I64{0}) {
-        index = jet_int_owned_to_i64(dyn_word(wrapping(wrapping(transition_data + (lo - I64{1}) * transition_stride) + compiler_dyn_datetime_fact(schema, I64{7}))))
-        if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+        index = int.jet_int_owned_to_i64(shared3.word4(wrapping(wrapping(transition_data + (lo - I64{1}) * transition_stride) + compiler_dyn_datetime_fact(schema, I64{7}))))
+        if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     }
     infos: wrapping(address + compiler_dyn_datetime_fact(schema, I64{8}))
-    if (index < I64{0} || index >= dyn_word(wrapping(infos + DATA_SEQUENCE_LENGTH))) {
-        compiler_dyn_stop(rt_static_text("native ZonedDateTime names a zone info outside its table"))
+    if (index < I64{0} || index >= shared3.word4(wrapping(infos + shared3.DATA_SEQUENCE_LENGTH))) {
+        compiler_dyn_stop(shared3.rt_static_text("native ZonedDateTime names a zone info outside its table"))
         return I64{0}
     }
-    info: wrapping(dyn_word(wrapping(infos + DATA_SEQUENCE_DATA)) + index * compiler_dyn_datetime_fact(schema, I64{9}))
-    offset: jet_int_owned_to_i64(dyn_word(wrapping(info + compiler_dyn_datetime_fact(schema, I64{10}))))
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    glue: jet_rt_alloc(DYN_DATETIME_BYTES, I64{8})
-    dyn_store(wrapping(glue + DYN_DATETIME_SECS), secs)
-    dyn_store(wrapping(glue + DYN_DATETIME_NANOS), nanos)
-    dyn_store(wrapping(glue + DYN_DATETIME_LEAP), leap)
-    dyn_store(wrapping(glue + DYN_DATETIME_OFFSET), offset)
+    info: wrapping(shared3.word4(wrapping(infos + shared3.DATA_SEQUENCE_DATA)) + index * compiler_dyn_datetime_fact(schema, I64{9}))
+    offset: int.jet_int_owned_to_i64(shared3.word4(wrapping(info + compiler_dyn_datetime_fact(schema, I64{10}))))
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    glue: alloc.jet_rt_alloc(dyn.DATETIME_BYTES, I64{8})
+    shared3.store3(wrapping(glue + dyn.DATETIME_SECS), secs)
+    shared3.store3(wrapping(glue + dyn.DATETIME_NANOS), nanos)
+    shared3.store3(wrapping(glue + dyn.DATETIME_LEAP), leap)
+    shared3.store3(wrapping(glue + dyn.DATETIME_OFFSET), offset)
     glue
 }
 
@@ -69,215 +78,215 @@ compiler_dyn_datetime_from_native: fn(schema: I64, address: I64) -> I64 {
 // its instant in the fixed-offset zone Core/Time/Time.jet civil_fixed_zone
 // builds ("UTC" for a zero offset, else "±HH:MM", one info, no transitions).
 compiler_dyn_datetime_to_native: fn(schema: I64, glue: I64, address: I64) {
-    offset: dyn_word(wrapping(glue + DYN_DATETIME_OFFSET))
-    dyn_store(wrapping(address + compiler_dyn_datetime_fact(schema, I64{0})), jet_int_owned_from_i64(dyn_word(wrapping(glue + DYN_DATETIME_SECS))))
-    dyn_store(wrapping(address + compiler_dyn_datetime_fact(schema, I64{1})), jet_int_owned_from_i64(dyn_word(wrapping(glue + DYN_DATETIME_NANOS))))
-    rt_text_put(wrapping(address + compiler_dyn_datetime_fact(schema, I64{2})), if (dyn_word(wrapping(glue + DYN_DATETIME_LEAP)) != I64{0}) { I64{1} } else { I64{0} })
-    name: jet_rt_string_builder_new()
+    offset: shared3.word4(wrapping(glue + dyn.DATETIME_OFFSET))
+    shared3.store3(wrapping(address + compiler_dyn_datetime_fact(schema, I64{0})), int.jet_int_owned_from_i64(shared3.word4(wrapping(glue + dyn.DATETIME_SECS))))
+    shared3.store3(wrapping(address + compiler_dyn_datetime_fact(schema, I64{1})), int.jet_int_owned_from_i64(shared3.word4(wrapping(glue + dyn.DATETIME_NANOS))))
+    shared3.rt_text_put(wrapping(address + compiler_dyn_datetime_fact(schema, I64{2})), if (shared3.word4(wrapping(glue + dyn.DATETIME_LEAP)) != I64{0}) { I64{1} } else { I64{0} })
+    name: text.jet_rt_string_builder_new()
     if (offset == I64{0}) {
-        rt_text_push_scalar(name, I64{85})
-        rt_text_push_scalar(name, I64{84})
-        rt_text_push_scalar(name, I64{67})
+        shared3.rt_text_push_scalar(name, I64{85})
+        shared3.rt_text_push_scalar(name, I64{84})
+        shared3.rt_text_push_scalar(name, I64{67})
     } else {
         magnitude: if (offset < I64{0}) { -offset } else { offset }
-        rt_text_push_scalar(name, if (offset < I64{0}) { I64{45} } else { I64{43} })
-        time_glue_pad(name, magnitude /% I64{3600}, I64{2})
-        rt_text_push_scalar(name, I64{58})
-        time_glue_pad(name, magnitude /% I64{60} %% I64{60}, I64{2})
+        shared3.rt_text_push_scalar(name, if (offset < I64{0}) { I64{45} } else { I64{43} })
+        shared3.glue_pad(name, magnitude /% I64{3600}, I64{2})
+        shared3.rt_text_push_scalar(name, I64{58})
+        shared3.glue_pad(name, magnitude /% I64{60} %% I64{60}, I64{2})
     }
-    rt_text_settle(wrapping(address + compiler_dyn_datetime_fact(schema, I64{3})), name)
-    transitions: data_sequence_new(I64{0}, compiler_dyn_datetime_fact(schema, I64{5}))
-    coll_copy(transitions, wrapping(address + compiler_dyn_datetime_fact(schema, I64{4})), DATA_SEQUENCE_BYTES)
-    jet_rt_free(transitions, DATA_SEQUENCE_BYTES, I64{8})
+    shared3.rt_text_settle(wrapping(address + compiler_dyn_datetime_fact(schema, I64{3})), name)
+    transitions: shared3.data_sequence_new(I64{0}, compiler_dyn_datetime_fact(schema, I64{5}))
+    shared3.coll_copy(transitions, wrapping(address + compiler_dyn_datetime_fact(schema, I64{4})), shared3.DATA_SEQUENCE_BYTES)
+    alloc.jet_rt_free(transitions, shared3.DATA_SEQUENCE_BYTES, I64{8})
     info_stride: compiler_dyn_datetime_fact(schema, I64{9})
-    infos: data_sequence_new(I64{1}, info_stride)
-    info: dyn_word(wrapping(infos + DATA_SEQUENCE_DATA))
-    coll_zero(info, info_stride)
-    dyn_store(wrapping(info + compiler_dyn_datetime_fact(schema, I64{10})), jet_int_owned_from_i64(offset))
-    dyn_store(wrapping(infos + DATA_SEQUENCE_LENGTH), I64{1})
-    coll_copy(infos, wrapping(address + compiler_dyn_datetime_fact(schema, I64{8})), DATA_SEQUENCE_BYTES)
-    jet_rt_free(infos, DATA_SEQUENCE_BYTES, I64{8})
+    infos: shared3.data_sequence_new(I64{1}, info_stride)
+    info: shared3.word4(wrapping(infos + shared3.DATA_SEQUENCE_DATA))
+    shared3.coll_zero(info, info_stride)
+    shared3.store3(wrapping(info + compiler_dyn_datetime_fact(schema, I64{10})), int.jet_int_owned_from_i64(offset))
+    shared3.store3(wrapping(infos + shared3.DATA_SEQUENCE_LENGTH), I64{1})
+    shared3.coll_copy(infos, wrapping(address + compiler_dyn_datetime_fact(schema, I64{8})), shared3.DATA_SEQUENCE_BYTES)
+    alloc.jet_rt_free(infos, shared3.DATA_SEQUENCE_BYTES, I64{8})
 }
 
 // Private cleanup of a native ZonedDateTime this bridge built.
 compiler_dyn_datetime_native_drop: fn(schema: I64, address: I64) {
-    jet_rt_int_drop(dyn_word(wrapping(address + compiler_dyn_datetime_fact(schema, I64{0}))))
-    jet_rt_int_drop(dyn_word(wrapping(address + compiler_dyn_datetime_fact(schema, I64{1}))))
-    jet_rt_string_drop(wrapping(address + compiler_dyn_datetime_fact(schema, I64{3})))
+    int.jet_rt_int_drop(shared3.word4(wrapping(address + compiler_dyn_datetime_fact(schema, I64{0}))))
+    int.jet_rt_int_drop(shared3.word4(wrapping(address + compiler_dyn_datetime_fact(schema, I64{1}))))
+    text.jet_rt_string_drop(wrapping(address + compiler_dyn_datetime_fact(schema, I64{3})))
     transitions: wrapping(address + compiler_dyn_datetime_fact(schema, I64{4}))
-    transition_capacity: dyn_word(wrapping(transitions + DATA_SEQUENCE_CAPACITY))
+    transition_capacity: shared3.word4(wrapping(transitions + shared3.DATA_SEQUENCE_CAPACITY))
     transition_stride: compiler_dyn_datetime_fact(schema, I64{5})
     ^at: I64{0}
-    loop at < dyn_word(wrapping(transitions + DATA_SEQUENCE_LENGTH)) {
-        slot: wrapping(dyn_word(wrapping(transitions + DATA_SEQUENCE_DATA)) + at * transition_stride)
-        jet_rt_int_drop(dyn_word(wrapping(slot + compiler_dyn_datetime_fact(schema, I64{6}))))
-        jet_rt_int_drop(dyn_word(wrapping(slot + compiler_dyn_datetime_fact(schema, I64{7}))))
+    loop at < shared3.word4(wrapping(transitions + shared3.DATA_SEQUENCE_LENGTH)) {
+        slot: wrapping(shared3.word4(wrapping(transitions + shared3.DATA_SEQUENCE_DATA)) + at * transition_stride)
+        int.jet_rt_int_drop(shared3.word4(wrapping(slot + compiler_dyn_datetime_fact(schema, I64{6}))))
+        int.jet_rt_int_drop(shared3.word4(wrapping(slot + compiler_dyn_datetime_fact(schema, I64{7}))))
         at += I64{1}
     }
     if (transition_capacity != I64{0}) {
-        jet_rt_free(dyn_word(wrapping(transitions + DATA_SEQUENCE_DATA)), transition_capacity * transition_stride, I64{8})
+        alloc.jet_rt_free(shared3.word4(wrapping(transitions + shared3.DATA_SEQUENCE_DATA)), transition_capacity * transition_stride, I64{8})
     }
     infos: wrapping(address + compiler_dyn_datetime_fact(schema, I64{8}))
-    info_capacity: dyn_word(wrapping(infos + DATA_SEQUENCE_CAPACITY))
+    info_capacity: shared3.word4(wrapping(infos + shared3.DATA_SEQUENCE_CAPACITY))
     info_stride: compiler_dyn_datetime_fact(schema, I64{9})
     at = I64{0}
-    loop at < dyn_word(wrapping(infos + DATA_SEQUENCE_LENGTH)) {
-        jet_rt_int_drop(dyn_word(wrapping(wrapping(dyn_word(wrapping(infos + DATA_SEQUENCE_DATA)) + at * info_stride) + compiler_dyn_datetime_fact(schema, I64{10}))))
+    loop at < shared3.word4(wrapping(infos + shared3.DATA_SEQUENCE_LENGTH)) {
+        int.jet_rt_int_drop(shared3.word4(wrapping(wrapping(shared3.word4(wrapping(infos + shared3.DATA_SEQUENCE_DATA)) + at * info_stride) + compiler_dyn_datetime_fact(schema, I64{10}))))
         at += I64{1}
     }
     if (info_capacity != I64{0}) {
-        jet_rt_free(dyn_word(wrapping(infos + DATA_SEQUENCE_DATA)), info_capacity * info_stride, I64{8})
+        alloc.jet_rt_free(shared3.word4(wrapping(infos + shared3.DATA_SEQUENCE_DATA)), info_capacity * info_stride, I64{8})
     }
 }
 
 compiler_dyn_native_payload: fn(row: I64, native: I64) -> I64 {
-    address: wrapping(native + dyn_word(wrapping(row + I64{8})))
-    if (dyn_word(wrapping(row + I64{16})) != I64{0}) { return dyn_word(address) }
+    address: wrapping(native + shared3.word4(wrapping(row + I64{8})))
+    if (shared3.word4(wrapping(row + I64{16})) != I64{0}) { return shared3.word4(address) }
     address
 }
 
 // The registered E3001 stop for a native value its checked schema cannot
 // carry; a task body propagates it to the caller.
 compiler_dyn_stop: fn(message: I64) {
-    jet_rt_panic_message(rt_text_data(message), rt_text_len(message))
+    trap.jet_rt_panic_message(shared3.rt_text_data(message), shared3.rt_text_len(message))
 }
 
 // The semantic row of `native`'s tag; -1 after a stop for an absent tag.
 compiler_dyn_semantic_kind: fn(schema: I64, native: I64) -> I64 {
-    native_tag: dyn_word(native)
+    native_tag: shared3.word4(native)
     ^kind: I64{0}
-    loop kind < dyn_word(wrapping(schema + I64{8})) {
-        if (dyn_word(compiler_dyn_row(schema, kind)) == native_tag) { return kind }
+    loop kind < shared3.word4(wrapping(schema + I64{8})) {
+        if (shared3.word4(compiler_dyn_row(schema, kind)) == native_tag) { return kind }
         kind += I64{1}
     }
-    compiler_dyn_stop(rt_static_text("native Dyn tag is absent from its checked schema"))
+    compiler_dyn_stop(shared3.rt_static_text("native Dyn tag is absent from its checked schema"))
     I64{-1}
 }
 
 compiler_dyn_sequence_from_native: fn(schema: I64, row: I64, native: I64, kind: I64) -> I64 {
-    length: dyn_word(wrapping(native + DATA_SEQUENCE_LENGTH))
-    source: dyn_word(wrapping(native + DATA_SEQUENCE_DATA))
-    source_stride: dyn_word(wrapping(row + I64{32}))
-    stride: if (kind == DYN_OBJECT) { DYN_ENTRY_BYTES } else if (kind == DYN_BYTE_LIST) { RT_HOST_U8_STRIDE } else { DYN_ELEMENT_BYTES }
-    result: data_sequence_new(length, stride)
-    data_value: dyn_word(wrapping(result + DATA_SEQUENCE_DATA))
+    length: shared3.word4(wrapping(native + shared3.DATA_SEQUENCE_LENGTH))
+    source: shared3.word4(wrapping(native + shared3.DATA_SEQUENCE_DATA))
+    source_stride: shared3.word4(wrapping(row + I64{32}))
+    stride: if (kind == shared3.OBJECT) { shared3.ENTRY_BYTES } else if (kind == shared3.BYTE_LIST) { shared3.RT_HOST_U8_STRIDE } else { shared3.ELEMENT_BYTES }
+    result: shared3.data_sequence_new(length, stride)
+    data_value: shared3.word4(wrapping(result + shared3.DATA_SEQUENCE_DATA))
     ^at: I64{0}
     loop at < length {
         slot: wrapping(source + at * source_stride)
         target: wrapping(data_value + at * stride)
-        if (kind == DYN_BYTE_LIST) { host_u8_put(data_value, at, rt_text_byte(slot)) } else if (kind == DYN_OBJECT) {
-            key: wrapping(slot + dyn_word(wrapping(row + I64{40})))
-            child: dyn_word(wrapping(slot + dyn_word(wrapping(row + I64{48}))))
-            jet_rt_string_clone_into(wrapping(target + DYN_ENTRY_KEY), key)
-            dyn_store(wrapping(target + DYN_ENTRY_VALUE), jet_rt_dyn_from_native(schema, child))
-        } else { dyn_store(target, jet_rt_dyn_from_native(schema, dyn_word(slot))) }
+        if (kind == shared3.BYTE_LIST) { shared3.host_u8_put(data_value, at, shared3.rt_text_byte(slot)) } else if (kind == shared3.OBJECT) {
+            key: wrapping(slot + shared3.word4(wrapping(row + I64{40})))
+            child: shared3.word4(wrapping(slot + shared3.word4(wrapping(row + I64{48}))))
+            text.jet_rt_string_clone_into(wrapping(target + shared3.ENTRY_KEY), key)
+            shared3.store3(wrapping(target + shared3.ENTRY_VALUE), jet_rt_dyn_from_native(schema, child))
+        } else { shared3.store3(target, jet_rt_dyn_from_native(schema, shared3.word4(slot))) }
         at += I64{1}
-        dyn_store(wrapping(result + DATA_SEQUENCE_LENGTH), at)
-        if (kind != DYN_BYTE_LIST && jet_scheduler_native_propagate() != I64{0}) {
-            data_sequence_drop(result, kind)
+        shared3.store3(wrapping(result + shared3.DATA_SEQUENCE_LENGTH), at)
+        if (kind != shared3.BYTE_LIST && scheduler.jet_scheduler_native_propagate() != I64{0}) {
+            shared3.data_sequence_drop(result, kind)
             return I64{0}
         }
     }
-    dyn_store(wrapping(result + DATA_SEQUENCE_LENGTH), length)
+    shared3.store3(wrapping(result + shared3.DATA_SEQUENCE_LENGTH), length)
     result
 }
 
 #Export(c) jet_rt_dyn_from_native: fn(schema: I64, native: I64) -> I64 {
     kind: compiler_dyn_semantic_kind(schema, native)
     if (kind < I64{0}) { return I64{0} }
-    if (kind == DYN_NULL) { return dyn_new(kind, I64{0}) }
+    if (kind == shared3.NULL) { return shared3.new3(kind, I64{0}) }
     row: compiler_dyn_row(schema, kind)
     address: compiler_dyn_native_payload(row, native)
-    if (kind == DYN_DATETIME) {
+    if (kind == dyn.DATETIME) {
         glue: compiler_dyn_datetime_from_native(schema, address)
-        if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-        return dyn_new(kind, glue)
+        if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+        return shared3.new3(kind, glue)
     }
-    if (kind == DYN_BOOL) {
-        return dyn_new(kind, if (rt_text_byte(address) != I64{0}) { I64{1} } else { I64{0} })
+    if (kind == shared3.BOOL) {
+        return shared3.new3(kind, if (shared3.rt_text_byte(address) != I64{0}) { I64{1} } else { I64{0} })
     }
-    if (kind == DYN_BYTE_LIST || kind >= DYN_ARRAY) {
+    if (kind == shared3.BYTE_LIST || kind >= shared3.ARRAY) {
         sequence: compiler_dyn_sequence_from_native(schema, row, address, kind)
-        if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-        return dyn_new(kind, sequence)
+        if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+        return shared3.new3(kind, sequence)
     }
-    if (kind == DYN_INT) { return dyn_new(kind, jet_rt_int_clone(dyn_word(address))) }
-    if (kind == DYN_FLOAT) { return dyn_new(kind, dyn_word(address)) }
-    tree: dyn_new(kind, I64{0})
-    jet_rt_string_clone_into(wrapping(tree + DYN_PAYLOAD), address)
+    if (kind == shared3.INT) { return shared3.new3(kind, int.jet_rt_int_clone(shared3.word4(address))) }
+    if (kind == shared3.FLOAT) { return shared3.new3(kind, shared3.word4(address)) }
+    tree: shared3.new3(kind, I64{0})
+    text.jet_rt_string_clone_into(wrapping(tree + shared3.PAYLOAD), address)
     tree
 }
 
 compiler_dyn_sequence_to_native: fn(schema: I64, row: I64, sequence: I64, kind: I64) -> I64 {
-    length: dyn_word(wrapping(sequence + DATA_SEQUENCE_LENGTH))
-    source: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
-    stride: dyn_word(wrapping(row + I64{32}))
-    source_stride: if (kind == DYN_OBJECT) { DYN_ENTRY_BYTES } else if (kind == DYN_BYTE_LIST) { RT_HOST_U8_STRIDE } else { DYN_ELEMENT_BYTES }
-    result: data_sequence_new(length, stride)
-    data_value: dyn_word(wrapping(result + DATA_SEQUENCE_DATA))
+    length: shared3.word4(wrapping(sequence + shared3.DATA_SEQUENCE_LENGTH))
+    source: shared3.word4(wrapping(sequence + shared3.DATA_SEQUENCE_DATA))
+    stride: shared3.word4(wrapping(row + I64{32}))
+    source_stride: if (kind == shared3.OBJECT) { shared3.ENTRY_BYTES } else if (kind == shared3.BYTE_LIST) { shared3.RT_HOST_U8_STRIDE } else { shared3.ELEMENT_BYTES }
+    result: shared3.data_sequence_new(length, stride)
+    data_value: shared3.word4(wrapping(result + shared3.DATA_SEQUENCE_DATA))
     ^at: I64{0}
     loop at < length {
         slot: wrapping(source + at * source_stride)
         target: wrapping(data_value + at * stride)
-        if (kind == DYN_BYTE_LIST) { rt_text_put(target, host_u8_get(source, at)) } else if (kind == DYN_OBJECT) {
-            key: wrapping(slot + DYN_ENTRY_KEY)
-            child: dyn_word(wrapping(slot + DYN_ENTRY_VALUE))
-            jet_rt_string_clone_into(wrapping(target + dyn_word(wrapping(row + I64{40}))), key)
-            dyn_store(wrapping(target + dyn_word(wrapping(row + I64{48}))), jet_rt_dyn_to_native(schema, child))
-        } else { dyn_store(target, jet_rt_dyn_to_native(schema, dyn_word(slot))) }
+        if (kind == shared3.BYTE_LIST) { shared3.rt_text_put(target, shared3.host_u8_get(source, at)) } else if (kind == shared3.OBJECT) {
+            key: wrapping(slot + shared3.ENTRY_KEY)
+            child: shared3.word4(wrapping(slot + shared3.ENTRY_VALUE))
+            text.jet_rt_string_clone_into(wrapping(target + shared3.word4(wrapping(row + I64{40}))), key)
+            shared3.store3(wrapping(target + shared3.word4(wrapping(row + I64{48}))), jet_rt_dyn_to_native(schema, child))
+        } else { shared3.store3(target, jet_rt_dyn_to_native(schema, shared3.word4(slot))) }
         at += I64{1}
-        dyn_store(wrapping(result + DATA_SEQUENCE_LENGTH), at)
-        if (kind != DYN_BYTE_LIST && jet_scheduler_native_propagate() != I64{0}) {
+        shared3.store3(wrapping(result + shared3.DATA_SEQUENCE_LENGTH), at)
+        if (kind != shared3.BYTE_LIST && scheduler.jet_scheduler_native_propagate() != I64{0}) {
             compiler_dyn_native_sequence_drop(schema, row, result, kind, true)
             return I64{0}
         }
     }
-    dyn_store(wrapping(result + DATA_SEQUENCE_LENGTH), length)
+    shared3.store3(wrapping(result + shared3.DATA_SEQUENCE_LENGTH), length)
     result
 }
 
 #Export(c) jet_rt_dyn_to_native: fn(schema: I64, tree: I64) -> I64 {
-    kind: dyn_word(wrapping(tree + DYN_TAG))
+    kind: shared3.word4(wrapping(tree + shared3.TAG))
     row: compiler_dyn_row(schema, kind)
-    bytes: dyn_word(schema)
-    native: jet_rt_alloc(bytes, I64{8})
-    coll_zero(native, bytes)
-    dyn_store(native, dyn_word(row))
-    if (kind == DYN_NULL) { return native }
-    ^address: native + dyn_word(wrapping(row + I64{8}))
-    if (dyn_word(wrapping(row + I64{16})) != I64{0}) {
-        wrapper_bytes: dyn_word(wrapping(row + I64{24}))
-        wrapper: jet_rt_alloc(wrapper_bytes, I64{8})
-        coll_zero(wrapper, wrapper_bytes)
-        dyn_store(address, wrapper)
+    bytes: shared3.word4(schema)
+    native: alloc.jet_rt_alloc(bytes, I64{8})
+    shared3.coll_zero(native, bytes)
+    shared3.store3(native, shared3.word4(row))
+    if (kind == shared3.NULL) { return native }
+    ^address: native + shared3.word4(wrapping(row + I64{8}))
+    if (shared3.word4(wrapping(row + I64{16})) != I64{0}) {
+        wrapper_bytes: shared3.word4(wrapping(row + I64{24}))
+        wrapper: alloc.jet_rt_alloc(wrapper_bytes, I64{8})
+        shared3.coll_zero(wrapper, wrapper_bytes)
+        shared3.store3(address, wrapper)
         address = wrapper
     }
-    payload: dyn_value(tree)
-    if (kind == DYN_BOOL) { rt_text_put(address, payload) } else if (kind == DYN_INT) {
-        dyn_store(address, jet_rt_int_clone(payload))
-    } else if (kind == DYN_FLOAT) { dyn_store(address, payload) } else if (kind == DYN_NUMBER || kind == DYN_TEXT) {
-        jet_rt_string_clone_into(address, payload)
-    } else if (kind == DYN_DATETIME) {
+    payload: shared3.value2(tree)
+    if (kind == shared3.BOOL) { shared3.rt_text_put(address, payload) } else if (kind == shared3.INT) {
+        shared3.store3(address, int.jet_rt_int_clone(payload))
+    } else if (kind == shared3.FLOAT) { shared3.store3(address, payload) } else if (kind == shared3.NUMBER || kind == shared3.TEXT) {
+        text.jet_rt_string_clone_into(address, payload)
+    } else if (kind == dyn.DATETIME) {
         if !compiler_dyn_datetime_bridged(schema) {
-            if (dyn_word(wrapping(row + I64{16})) != I64{0}) {
-                jet_rt_free(address, dyn_word(wrapping(row + I64{24})), I64{8})
+            if (shared3.word4(wrapping(row + I64{16})) != I64{0}) {
+                alloc.jet_rt_free(address, shared3.word4(wrapping(row + I64{24})), I64{8})
             }
-            jet_rt_free(native, bytes, I64{8})
+            alloc.jet_rt_free(native, bytes, I64{8})
             return I64{0}
         }
         compiler_dyn_datetime_to_native(schema, payload, address)
     } else {
         converted: compiler_dyn_sequence_to_native(schema, row, payload, kind)
-        if (jet_scheduler_native_propagate() != I64{0}) {
-            if (dyn_word(wrapping(row + I64{16})) != I64{0}) {
-                jet_rt_free(address, dyn_word(wrapping(row + I64{24})), I64{8})
+        if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
+            if (shared3.word4(wrapping(row + I64{16})) != I64{0}) {
+                alloc.jet_rt_free(address, shared3.word4(wrapping(row + I64{24})), I64{8})
             }
-            jet_rt_free(native, bytes, I64{8})
+            alloc.jet_rt_free(native, bytes, I64{8})
             return I64{0}
         }
         // The header moves into the inline payload; its shell is released.
-        coll_copy(converted, address, DATA_SEQUENCE_BYTES)
-        jet_rt_free(converted, DATA_SEQUENCE_BYTES, I64{8})
+        shared3.coll_copy(converted, address, shared3.DATA_SEQUENCE_BYTES)
+        alloc.jet_rt_free(converted, shared3.DATA_SEQUENCE_BYTES, I64{8})
     }
     native
 }
@@ -286,21 +295,21 @@ compiler_dyn_sequence_to_native: fn(schema: I64, row: I64, sequence: I64, kind: 
 // storage. Normal returned native values use the compiler's generated drop glue.
 // `shell` frees a separately allocated header; an inline payload header has none.
 compiler_dyn_native_sequence_drop: fn(schema: I64, row: I64, sequence: I64, kind: I64, shell: Bool) {
-    length: dyn_word(wrapping(sequence + DATA_SEQUENCE_LENGTH))
-    capacity: dyn_word(wrapping(sequence + DATA_SEQUENCE_CAPACITY))
-    data_value: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
-    stride: dyn_word(wrapping(row + I64{32}))
+    length: shared3.word4(wrapping(sequence + shared3.DATA_SEQUENCE_LENGTH))
+    capacity: shared3.word4(wrapping(sequence + shared3.DATA_SEQUENCE_CAPACITY))
+    data_value: shared3.word4(wrapping(sequence + shared3.DATA_SEQUENCE_DATA))
+    stride: shared3.word4(wrapping(row + I64{32}))
     ^at: I64{0}
-    loop kind != DYN_BYTE_LIST && at < length {
+    loop kind != shared3.BYTE_LIST && at < length {
         slot: wrapping(data_value + at * stride)
-        if (kind == DYN_OBJECT) {
-            jet_rt_string_drop(wrapping(slot + dyn_word(wrapping(row + I64{40}))))
-            compiler_dyn_native_drop(schema, dyn_word(wrapping(slot + dyn_word(wrapping(row + I64{48})))))
-        } else { compiler_dyn_native_drop(schema, dyn_word(slot)) }
+        if (kind == shared3.OBJECT) {
+            text.jet_rt_string_drop(wrapping(slot + shared3.word4(wrapping(row + I64{40}))))
+            compiler_dyn_native_drop(schema, shared3.word4(wrapping(slot + shared3.word4(wrapping(row + I64{48})))))
+        } else { compiler_dyn_native_drop(schema, shared3.word4(slot)) }
         at += I64{1}
     }
-    if (capacity != I64{0}) { jet_rt_free(data_value, capacity * stride, I64{8}) }
-    if shell { jet_rt_free(sequence, DATA_SEQUENCE_BYTES, I64{8}) }
+    if (capacity != I64{0}) { alloc.jet_rt_free(data_value, capacity * stride, I64{8}) }
+    if shell { alloc.jet_rt_free(sequence, shared3.DATA_SEQUENCE_BYTES, I64{8}) }
 }
 
 compiler_dyn_native_drop: fn(schema: I64, native: I64) {
@@ -309,16 +318,18 @@ compiler_dyn_native_drop: fn(schema: I64, native: I64) {
     }
     kind: compiler_dyn_semantic_kind(schema, native)
     row: compiler_dyn_row(schema, kind)
-    if (kind > DYN_NULL) {
+    if (kind > shared3.NULL) {
         address: compiler_dyn_native_payload(row, native)
-        if (kind == DYN_INT) { jet_rt_int_drop(dyn_word(address)) } else if (kind == DYN_NUMBER || kind == DYN_TEXT) {
-            jet_rt_string_drop(address)
-        } else if (kind == DYN_DATETIME) { compiler_dyn_datetime_native_drop(schema, address) } else if (kind == DYN_BYTE_LIST || kind >= DYN_ARRAY) {
+        if (kind == shared3.INT) { int.jet_rt_int_drop(shared3.word4(address)) } else if (kind == shared3.NUMBER || kind == shared3.TEXT) {
+            text.jet_rt_string_drop(address)
+        } else if (kind == dyn.DATETIME) { compiler_dyn_datetime_native_drop(schema, address) } else if (kind == shared3.BYTE_LIST || kind >= shared3.ARRAY) {
             compiler_dyn_native_sequence_drop(schema, row, address, kind, false)
         }
-        if (dyn_word(wrapping(row + I64{16})) != I64{0}) {
-            jet_rt_free(address, dyn_word(wrapping(row + I64{24})), I64{8})
+        if (shared3.word4(wrapping(row + I64{16})) != I64{0}) {
+            alloc.jet_rt_free(address, shared3.word4(wrapping(row + I64{24})), I64{8})
         }
     }
-    jet_rt_free(native, dyn_word(schema), I64{8})
+    alloc.jet_rt_free(native, shared3.word4(schema), I64{8})
 }
+
+shared3: module {}

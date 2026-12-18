@@ -1,104 +1,19 @@
 // Statement switches and guards: guard paths and their coverage, subject and
 // type switches, `through`, and unit `if` branches.
-use jet_foundation.[
-    ASTTables,
-    AST_NODE_GENERATED,
-    AccessConvention,
-    BinOp,
-    BindName,
-    Diagnostic,
-    ExprNode,
-    INTERNAL_TABLE_SUBJECT,
-    Interner,
-    InternerDelta,
-    Lambda,
-    NameTable,
-    NamedSpan,
-    NodeKind,
-    OrFallback,
-    Span,
-    StmtNode,
-    SwitchArm,
-    Symbol,
-    SymbolKind,
-    TLetTy,
-    TYPE_ID_BOOL,
-    TYPE_ID_NEVER,
-    TYPE_ID_UNIT,
-    Type,
-    TypeID,
-    TypeView,
-    ast_add_expr_ident,
-    ast_over_expr_binary,
-    ast_over_expr_bool,
-    ast_over_expr_field,
-    ast_over_expr_ident,
-    ast_over_expr_if,
-    ast_over_expr_int,
-    ast_over_expr_kind,
-    ast_over_expr_list_lit,
-    ast_over_expr_paren,
-    ast_over_expr_pattern_test,
-    ast_over_expr_span,
-    ast_over_expr_unary,
-    ast_over_name_text,
-    ast_over_pattern_kind,
-    ast_over_stmt_kind,
-    ast_over_stmt_switch,
-    ast_visit_body,
-    ast_visit_expr,
-    checked_symbol_local,
-    foundation_named_type,
-    interner,
-    name_empty,
-    symbol_key_text,
-    type_carrier_identity,
-    type_is_none,
-    type_none,
-    type_or,
-    type_syntax,
-    types_intern_syntax,
-    types_make,
-    types_syntax,
-    ast_view_owned,
-]
-
-// The case that none of a value block's trailing `if cond { return … }` guards
-// covers.
-sema_stmt_uncovered_guard_path: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, statements: [StmtNode]) -> String? {
-    ^reversed: [ExprNode]{}
-    ^index: statements.len() - 1
-    loop index >= 0 {
-        ^guard_arms: [SwitchArm]?{None}
-        if ast_over_stmt_kind(tables, own, statements[index]) == .Switch {
-            switch_view: ast_over_stmt_switch(tables, own, statements[index])
-            guard_subject: switch_view.subject
-            switch_arms: switch_view.arms
-            guard_else: switch_view.else_body
-            guard_span: switch_view.span
-            if guard_else == None && sema_stmt_refutable_is_subjectless_guard(tables, own, guard_subject, guard_span) && switch_arms.len() > 0 {
-                guard_arms = Val(switch_arms.copy())
-            }
-        }
-        arms: guard_arms ?? break
-        loop arm in arms {
-            if !sema_stmt_block_definitely_returns(type_table, ^type_delta, ast_names, tables, own, arm.body) {
-                return sema_stmt_guard_path(ast_names, tables, own, reversed)
-            }
-        }
-        ^arm_index: arms.len() - 1
-        loop arm_index >= 0 {
-            reversed.push(arms[arm_index].cond)
-            arm_index -= 1
-        }
-        index -= 1
-    }
-    sema_stmt_guard_path(ast_names, tables, own, reversed)
+use foundation: jet_foundation.common
+use {
+    checked_mod: jet_foundation.checked_mod
+    expressions: jet_foundation.expressions
+    key_rows
+    names_mod: jet_foundation.names
+    overlay: jet_foundation.overlay
+    types: jet_foundation.types
+    walk: jet_foundation.walk
 }
 
-sema_stmt_guard_path: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, reversed: [ExprNode]) -> String? {
+stmt_guard_path: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, reversed: [foundation.ExprNode]) -> String? {
     if reversed.len() == 0 { return None }
-    ^conds: [ExprNode]{}
+    ^conds: [foundation.ExprNode]{}
     ^index: reversed.len() - 1
     loop index >= 0 {
         conds.push(reversed[index])
@@ -113,20 +28,20 @@ sema_stmt_guard_path: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables
     ^above: false
     ^single_point: true
     loop cond in conds {
-        ^comparison: SemaGuardComparison?{None}
-        if ast_over_expr_kind(tables, own, cond) == .Binary {
-            binary_view: ast_over_expr_binary(tables, own, cond)
+        ^comparison: GuardComparison?{None}
+        if foundation.ast_over_expr_kind(tables, own, cond) == .Binary {
+            binary_view: foundation.ast_over_expr_binary(tables, own, cond)
             op: binary_view.op
             left: binary_view.left
             right: binary_view.right
-            if ast_over_expr_kind(tables, own, left) == .Ident && ast_over_expr_kind(tables, own, right) == .Int {
-                comparison = Val(SemaGuardComparison{op: op, name: ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, left).name), value: ast_over_expr_int(tables, own, right).value})
+            if foundation.ast_over_expr_kind(tables, own, left) == .Ident && foundation.ast_over_expr_kind(tables, own, right) == .Int {
+                comparison = Val(GuardComparison{op: op, name: foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_ident(tables, own, left).name), value: foundation.ast_over_expr_int(tables, own, right).value})
             }
-            if ast_over_expr_kind(tables, own, left) == .Int && ast_over_expr_kind(tables, own, right) == .Ident {
+            if foundation.ast_over_expr_kind(tables, own, left) == .Int && foundation.ast_over_expr_kind(tables, own, right) == .Ident {
                 ^flipped: op
-                if op == BinOp.Lt { flipped = BinOp.Gt }
-                if op == BinOp.Gt { flipped = BinOp.Lt }
-                comparison = Val(SemaGuardComparison{op: flipped, name: ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, right).name), value: ast_over_expr_int(tables, own, left).value})
+                if op == foundation.BinOp.Lt { flipped = foundation.BinOp.Gt }
+                if op == foundation.BinOp.Gt { flipped = foundation.BinOp.Lt }
+                comparison = Val(GuardComparison{op: flipped, name: foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_ident(tables, own, right).name), value: foundation.ast_over_expr_int(tables, own, left).value})
             }
         }
         found: comparison ?? {
@@ -141,9 +56,9 @@ sema_stmt_guard_path: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables
         point_value = found.value
         has_point = true
         if {
-            found.op == BinOp.Lt -> below = true
-            found.op == BinOp.Gt -> above = true
-            found.op == BinOp.Ne -> {
+            found.op == foundation.BinOp.Lt -> below = true
+            found.op == foundation.BinOp.Gt -> above = true
+            found.op == foundation.BinOp.Ne -> {
                 below = true
                 above = true
             }
@@ -157,57 +72,57 @@ sema_stmt_guard_path: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables
         return Val("`{point_name}` is `{point_value}`")
     }
     texts: [loop cond in conds {
-        text: sema_stmt_guard_text(ast_names, tables, own, cond) ?? return None
+        text: stmt_guard_text(ast_names, tables, own, cond) ?? return None
         "`{text}`"
     }]
     if texts.len() == 1 { return Val("{texts[0]} is false") }
     Val("none of {texts.join(", ")} is true")
 }
 
-SemaGuardComparison: struct {
-    op: BinOp,
+GuardComparison: struct {
+    op: foundation.BinOp,
     name: String,
     value: Int,
 }
 
 // A guard condition as written. The reference quotes the source text; this
 // spells the same simple forms and gives up (the generic E0114) otherwise.
-sema_stmt_guard_text: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> String? {
-    if ast_over_expr_kind(tables, own, expr) == {
+stmt_guard_text: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> String? {
+    if foundation.ast_over_expr_kind(tables, own, expr) == {
         .Ident -> {
-            ident_view: ast_over_expr_ident(tables, own, expr)
+            ident_view: foundation.ast_over_expr_ident(tables, own, expr)
             name: ident_view.name
-            Val(ast_over_name_text(ast_names, own, name))
+            Val(foundation.ast_over_name_text(ast_names, own, name))
         }
         .Int -> {
-            int_view: ast_over_expr_int(tables, own, expr)
+            int_view: foundation.ast_over_expr_int(tables, own, expr)
             value: int_view.value
             raw: int_view.raw
-            Val((if raw != name_empty() { ast_over_name_text(ast_names, own, raw) } else { "{value}" }))
+            Val((if raw != names_mod.name_empty() { foundation.ast_over_name_text(ast_names, own, raw) } else { "{value}" }))
         }
         .Bool -> {
-            bool_view: ast_over_expr_bool(tables, own, expr)
+            bool_view: foundation.ast_over_expr_bool(tables, own, expr)
             value: bool_view.value
             Val(if value { "true" } else { "false" })
         }
         .Field -> {
-            field_view: ast_over_expr_field(tables, own, expr)
+            field_view: foundation.ast_over_expr_field(tables, own, expr)
             base: field_view.base
             member: field_view.member
-            base_text: sema_stmt_guard_text(ast_names, tables, own, base) ?? return None
-            Val("{base_text}.{ast_over_name_text(ast_names, own, member)}")
+            base_text: stmt_guard_text(ast_names, tables, own, base) ?? return None
+            Val("{base_text}.{foundation.ast_over_name_text(ast_names, own, member)}")
         }
         .Paren -> {
-            paren_view: ast_over_expr_paren(tables, own, expr)
+            paren_view: foundation.ast_over_expr_paren(tables, own, expr)
             inner: paren_view.value
-            inner_text: sema_stmt_guard_text(ast_names, tables, own, inner) ?? return None
+            inner_text: stmt_guard_text(ast_names, tables, own, inner) ?? return None
             Val("({inner_text})")
         }
         .Unary -> {
-            unary_view: ast_over_expr_unary(tables, own, expr)
+            unary_view: foundation.ast_over_expr_unary(tables, own, expr)
             op: unary_view.op
             operand: unary_view.operand
-            operand_text: sema_stmt_guard_text(ast_names, tables, own, operand) ?? return None
+            operand_text: stmt_guard_text(ast_names, tables, own, operand) ?? return None
             prefix: if op == {
                 .Neg -> "-"
                 .Not -> "!"
@@ -216,20 +131,20 @@ sema_stmt_guard_text: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables
             Val("{prefix}{operand_text}")
         }
         .Binary -> {
-            binary_view: ast_over_expr_binary(tables, own, expr)
+            binary_view: foundation.ast_over_expr_binary(tables, own, expr)
             op: binary_view.op
             left: binary_view.left
             right: binary_view.right
-            symbol: sema_stmt_guard_operator(op) ?? return None
-            left_text: sema_stmt_guard_text(ast_names, tables, own, left) ?? return None
-            right_text: sema_stmt_guard_text(ast_names, tables, own, right) ?? return None
+            symbol: stmt_guard_operator(op) ?? return None
+            left_text: stmt_guard_text(ast_names, tables, own, left) ?? return None
+            right_text: stmt_guard_text(ast_names, tables, own, right) ?? return None
             Val("{left_text} {symbol} {right_text}")
         }
         .Str | .StrMatchLit | .BinMatchLit | .Float | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
     }
 }
 
-sema_stmt_guard_operator: fn(op: BinOp) -> String? {
+stmt_guard_operator: fn(op: foundation.BinOp) -> String? {
     if op == {
         .Eq -> return Val("==")
         .Ne -> return Val("!=")
@@ -250,25 +165,25 @@ sema_stmt_guard_operator: fn(op: BinOp) -> String? {
 // Each head is a structural pattern test (text and byte patterns can always
 // miss). A guarded head (`.Val(x) && x > 0`) counts: it covers no case, and
 // coverage proves that the other arms cover the subject (E0307).
-sema_stmt_switch_all_patterns: fn(tables: ASTTables, own: ASTTables, arms: [SwitchArm]) -> Bool {
+stmt_switch_all_patterns: fn(tables: foundation.ASTTables, own: foundation.ASTTables, arms: [foundation.SwitchArm]) -> Bool {
     if arms.len() == 0 { return false }
     loop arm in arms {
-        if !sema_stmt_switch_pattern_head(tables, own, arm.cond) { return false }
+        if !stmt_switch_pattern_head(tables, own, arm.cond) { return false }
     }
     true
 }
 
-sema_stmt_switch_pattern_head: fn(tables: ASTTables, own: ASTTables, cond: ExprNode) -> Bool {
-    if ast_over_expr_kind(tables, own, cond) == .Binary {
-        binary_view: ast_over_expr_binary(tables, own, cond)
+stmt_switch_pattern_head: fn(tables: foundation.ASTTables, own: foundation.ASTTables, cond: foundation.ExprNode) -> Bool {
+    if foundation.ast_over_expr_kind(tables, own, cond) == .Binary {
+        binary_view: foundation.ast_over_expr_binary(tables, own, cond)
         op: binary_view.op
         left: binary_view.left
-        return op == BinOp.And && sema_stmt_switch_pattern_head(tables, own, left)
+        return op == foundation.BinOp.And && stmt_switch_pattern_head(tables, own, left)
     }
-    if ast_over_expr_kind(tables, own, cond) == .PatternTest {
-        pattern_test_view: ast_over_expr_pattern_test(tables, own, cond)
+    if foundation.ast_over_expr_kind(tables, own, cond) == .PatternTest {
+        pattern_test_view: foundation.ast_over_expr_pattern_test(tables, own, cond)
         pattern: pattern_test_view.pattern
-        if ast_over_pattern_kind(tables, own, pattern) == {
+        if foundation.ast_over_pattern_kind(tables, own, pattern) == {
             .StrMatch | .BinMatch -> return false
             .Variant | .Present | .Absent | .Ok | .Err | .Range | .Or | .Struct | .List | .Map -> return true
         }
@@ -276,12 +191,12 @@ sema_stmt_switch_pattern_head: fn(tables: ASTTables, own: ASTTables, cond: ExprN
     false
 }
 
-sema_stmt_switch_has_text_or_bytes: fn(tables: ASTTables, own: ASTTables, arms: [SwitchArm]) -> Bool {
+stmt_switch_has_text_or_bytes: fn(tables: foundation.ASTTables, own: foundation.ASTTables, arms: [foundation.SwitchArm]) -> Bool {
     loop arm in arms {
-        if ast_over_expr_kind(tables, own, arm.cond) == .PatternTest {
-            pattern_test_view: ast_over_expr_pattern_test(tables, own, arm.cond)
+        if foundation.ast_over_expr_kind(tables, own, arm.cond) == .PatternTest {
+            pattern_test_view: foundation.ast_over_expr_pattern_test(tables, own, arm.cond)
             pattern: pattern_test_view.pattern
-            if ast_over_pattern_kind(tables, own, pattern) == {
+            if foundation.ast_over_pattern_kind(tables, own, pattern) == {
                 .StrMatch | .BinMatch -> return true
                 .Variant | .Present | .Absent | .Ok | .Err | .Range | .Or | .Struct | .List | .Map -> {}
             }
@@ -294,101 +209,95 @@ sema_stmt_switch_has_text_or_bytes: fn(tables: ASTTables, own: ASTTables, arms: 
 // range heads test the internal subject. A place subject reads the same value
 // in every arm, so the heads read the place itself, as the value form does; any
 // other subject is checked once and bound to INTERNAL_TABLE_SUBJECT.
-sema_stmt_check_subject_switch: fn(type_delta: ^[InternerDelta], environment_tables: ASTTables, subject: ExprNode, arms: [SwitchArm], else_body: [StmtNode]?, span: Span, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int) -> SemaStatementResult {
-    subject_span: ast_over_expr_span(environment_tables, check.tables_own, subject)
-    local: ast_add_expr_ident(^check.tables_own, INTERNAL_TABLE_SUBJECT, subject_span, AST_NODE_GENERATED)
-    if sema_expression_if_subject_is_place(environment_tables, check.tables_own, subject) {
-        place_arms: sema_stmt_rebind_switch_arms(environment_tables, arms, subject_span, subject, ^check)
-        return sema_stmt_check_switch(^type_delta, environment_tables, local, place_arms, else_body, span, return_type, program, environment, ^check, loop_depth)
+stmt_check_subject_switch: fn(type_delta: ^[foundation.InternerDelta], environment_tables: foundation.ASTTables, subject: foundation.ExprNode, arms: [foundation.SwitchArm], else_body: [foundation.StmtNode]?, span: foundation.Span, return_type: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, loop_depth: Int) -> shared3.StatementResult {
+    subject_span: overlay.ast_over_expr_span(environment_tables, check.tables_own, subject)
+    local: foundation.ast_add_expr_ident(^check.tables_own, expressions.INTERNAL_TABLE_SUBJECT, subject_span, foundation.AST_NODE_GENERATED)
+    if shared3.expression_if_subject_is_place(environment_tables, check.tables_own, subject) {
+        place_arms: stmt_rebind_switch_arms(environment_tables, arms, subject_span, subject, ^check)
+        return shared3.stmt_check_switch(^type_delta, environment_tables, local, place_arms, else_body, span, return_type, program, environment, ^check, loop_depth)
     }
-    sema_scope_enter(^check.scopes, ^check.state, "if.subject@{span.start}")
+    shared3.scope_enter(^check.scopes, ^check.state, "if.subject@{span.start}")
     ^carrier: false
     loop arm in arms {
-        if sema_expression_if_condition_tests_carrier(^type_delta, environment_tables, arm.cond, type_none(), program, environment, check) { carrier = true }
+        if shared3.expression_if_condition_tests_carrier(^type_delta, environment_tables, arm.cond, foundation.type_none(), program, environment, check) { carrier = true }
     }
-    ^checked_subject: if carrier { sema_check_expression_carrier(^type_delta, environment_tables, subject, type_none(), program, environment, ^check) } else { sema_check_expression(^type_delta, environment_tables, subject, type_none(), program, environment, ^check) }
-    success: if carrier { sema_expression_carrier_success_enum(^type_delta, environment_tables, subject, checked_subject, program, environment, check) } else { type_none() }
-    if !type_is_none(success) {
+    ^checked_subject: if carrier { shared3.check_expression_carrier(^type_delta, environment_tables, subject, foundation.type_none(), program, environment, ^check) } else { shared3.check_expression(^type_delta, environment_tables, subject, foundation.type_none(), program, environment, ^check) }
+    success: if carrier { shared3.expression_carrier_success_enum(^type_delta, environment_tables, subject, checked_subject, program, environment, check) } else { foundation.type_none() }
+    if !foundation.type_is_none(success) {
         ^names_case: false
         loop arm in arms {
-            if sema_expression_if_condition_tests_carrier(^type_delta, environment_tables, arm.cond, success, program, environment, check) {
+            if shared3.expression_if_condition_tests_carrier(^type_delta, environment_tables, arm.cond, success, program, environment, check) {
                 names_case = true
             }
         }
         if names_case {
-            checked_subject = sema_expression_carrier_case_subject(^type_delta, environment_tables, subject, ^^checked_subject, program, environment, ^check)
+            checked_subject = shared3.expression_carrier_case_subject(^type_delta, environment_tables, subject, ^^checked_subject, program, environment, ^check)
         }
     }
     init: checked_subject ?? {
-        sema_linear_leave_scope(^check)
-        return SemaStatementResult{value: [TStmt]{}, complete: false}
+        shared3.leave_scope(^check)
+        return shared3.StatementResult{value: [shared3.TStmt]{}, complete: false}
     }
-    owner: sema_scope_local_owner_key(check.scopes)
-    local_module: sema_scope_environment_module_text(environment, program)
-    key: symbol_key_text(SymbolKind.Local, local_module, owner, sema_name_text(program, check.context, INTERNAL_TABLE_SUBJECT))
-    id: sema_symbol_id_of(program, ^check.context, key)
-    symbol: Symbol{id: id, kind: SymbolKind.Local, name: sema_name_text(program, check.context, INTERNAL_TABLE_SUBJECT), module_identity: environment.module_identity, owner: Val(owner), span: subject_span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, init.ty)), visibility: 0}
+    owner: shared3.scope_local_owner_key(check.scopes)
+    local_module: shared3.scope_environment_module_text(environment, program)
+    key: types.symbol_key_text(types.SymbolKind.Local, local_module, owner, shared3.name_text2(program, check.context, expressions.INTERNAL_TABLE_SUBJECT))
+    id: shared3.symbol_id_of(program, ^check.context, key)
+    symbol: types.Symbol{id: id, kind: types.SymbolKind.Local, name: shared3.name_text2(program, check.context, expressions.INTERNAL_TABLE_SUBJECT), module_identity: environment.module_identity, owner: Val(owner), span: subject_span, ty: Val(foundation.types_syntax(program.registration_graph.interner, type_delta, init.ty)), visibility: 0}
     // The internal subject lives in the switch's own scope, so nested tables
     // keep their own placeholder without shadowing any user local. A
     // hoisted `.in_place()` write window keeps write access so arm patterns
     // bind writable payload windows into the original place (including list
     // elements and windows of windows).
     it_frame: check.scopes.current
-    bounds: checked_cost_integer_bounds(program.registration_graph.interner, type_delta, init)
-    window: if init.kind == .Borrow(_, borrow_access) { borrow_access == AccessConvention.Write } else { false }
-    subject_has_view: window || sema_stmt_type_may_hold_view(^type_delta, program, environment.module_identity, init.ty)
-    in_place: !window && subject_has_view && sema_expression_source_reads_in_place(program.registration_graph.interner.names, environment_tables, check.tables_own, subject, check.scopes)
-    access: if window { AccessConvention.Write } else { AccessConvention.Read }
-    sema_ownership_declare_binding(^check.state, symbol, false)
-    sema_scope_push_binding(^check.scopes, SemaScopeBinding{frame: it_frame, symbol: symbol, key: key, mutable: window, access: access, integer_bounds: bounds.copy(), string_view: false, compiler_builtin: false})
-    if in_place { sema_scope_mark_place_alias(^check.scopes, sema_name_text(program, check.context, INTERNAL_TABLE_SUBJECT)) }
+    bounds: shared3.checked_cost_integer_bounds(program.registration_graph.interner, type_delta, init)
+    window: if init.kind == .Borrow(_, borrow_access) { borrow_access == foundation.AccessConvention.Write } else { false }
+    subject_has_view: window || shared3.stmt_type_may_hold_view(^type_delta, program, environment.module_identity, init.ty)
+    in_place: !window && subject_has_view && shared3.expression_source_reads_in_place(program.registration_graph.interner.names, environment_tables, check.tables_own, subject, check.scopes)
+    access: if window { foundation.AccessConvention.Write } else { foundation.AccessConvention.Read }
+    shared3.ownership_declare_binding(^check.state, symbol, false)
+    shared3.scope_push_binding(^check.scopes, shared3.ScopeBinding{frame: it_frame, symbol: symbol, key: key, mutable: window, access: access, integer_bounds: bounds.copy(), string_view: false, compiler_builtin: false})
+    if in_place { shared3.scope_mark_place_alias(^check.scopes, shared3.name_text2(program, check.context, expressions.INTERNAL_TABLE_SUBJECT)) }
     // The arms' payload sources are rooted at the internal subject; the
     // subject it holds decides whether a payload moves out of a named place.
-    sema_copy_site_note_subject(^check.state, sema_name_text(program, check.context, INTERNAL_TABLE_SUBJECT), subject_span, subject)
+    shared3.copy_site_note_subject(^check.state, shared3.name_text2(program, check.context, expressions.INTERNAL_TABLE_SUBJECT), subject_span, subject)
     if subject_has_view {
-        ^_: sema_ownership_record_pattern_views(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, environment_tables, ^check, sema_name_text(program, check.context, INTERNAL_TABLE_SUBJECT), subject_span, [ExprNode]{subject}, access)
+        ^_: shared3.ownership_record_pattern_views(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, environment_tables, ^check, shared3.name_text2(program, check.context, expressions.INTERNAL_TABLE_SUBJECT), subject_span, [foundation.ExprNode]{subject}, access)
     }
-    ^it_local: checked_symbol_local(sema_name_text(program, check.context, INTERNAL_TABLE_SUBJECT), subject_span, id, init.ty)
+    ^it_local: checked_mod.symbol_local(shared3.name_text2(program, check.context, expressions.INTERNAL_TABLE_SUBJECT), subject_span, id, init.ty)
     it_local.generated = true
     it_local.integer_bounds = bounds
-    rebound_arms: sema_stmt_rebind_switch_arms(environment_tables, arms, subject_span, local, ^check)
-    checked: sema_stmt_check_switch(^type_delta, environment_tables, local, rebound_arms, else_body, span, return_type, program, environment, ^check, loop_depth)
-    sema_linear_leave_scope(^check)
+    rebound_arms: stmt_rebind_switch_arms(environment_tables, arms, subject_span, local, ^check)
+    checked: shared3.stmt_check_switch(^type_delta, environment_tables, local, rebound_arms, else_body, span, return_type, program, environment, ^check, loop_depth)
+    shared3.leave_scope(^check)
     if !checked.complete { return checked }
-    ^body: [TStmt]{TStmt.Let{local: it_local, let_ty: TLetTy.Inferred, init: init, span: subject_span}}
+    ^body: [shared3.TStmt]{shared3.TStmt.Let{local: it_local, let_ty: foundation.TLetTy.Inferred, init: init, span: subject_span}}
     loop statement in checked.value { body.push(statement) }
-    SemaStatementResult{value: [TStmt]{TStmt.Inline{body: body, span: span}}, complete: true}
+    shared3.StatementResult{value: [shared3.TStmt]{shared3.TStmt.Inline{body: body, span: span}}, complete: true}
 }
 
 // Every arm head that tests the dispatch subject reads `replacement` instead.
-sema_stmt_rebind_switch_arms: fn(tables: ASTTables, arms: [SwitchArm], subject_span: Span, replacement: ExprNode, check: ^SemaBodyCheck) -> [SwitchArm] {
-    rebound: [loop arm in arms { SwitchArm{cond: sema_expression_if_replace_subject(tables, arm.cond, subject_span, replacement, ^check), body: arm.body.copy(), span: arm.span, through: arm.through.copy()} }]
+stmt_rebind_switch_arms: fn(tables: foundation.ASTTables, arms: [foundation.SwitchArm], subject_span: foundation.Span, replacement: foundation.ExprNode, check: ^shared3.BodyCheck) -> [foundation.SwitchArm] {
+    rebound: [loop arm in arms { foundation.SwitchArm{cond: shared3.expression_if_replace_subject(tables, arm.cond, subject_span, replacement, ^check), body: arm.body.copy(), span: arm.span, through: arm.through.copy()} }]
     rebound
 }
 
 // TStmt.If carries statement arms; value-producing if expressions need an
 // InlineBlock consumer and therefore stay incomplete in this Sema slice.
 
-// The type of a checked loop condition; an unchecked one reads as Bool.
-sema_stmt_condition_type: fn(condition: TExpr?) -> TypeID {
-    if condition == .Val(value) { return value.ty }
-    TYPE_ID_BOOL
-}
-
-sema_stmt_check_unit_branch: fn(type_delta: ^[InternerDelta], tables: ASTTables, body: [StmtNode], value_expr: ExprNode, bindings: [SemaConditionBinding], return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, owner: String, loop_depth: Int) -> SemaStatementResult {
-    sema_scope_enter(^check.scopes, ^check.state, owner)
-    sema_expression_declare_condition_bindings(^type_delta, tables, bindings, program, environment, ^check, true)
-    ^result: sema_check_statements_before(^type_delta, tables, body, Val(value_expr), return_type, program, environment, ^check, loop_depth)
+stmt_check_unit_branch: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, body: [foundation.StmtNode], value_expr: foundation.ExprNode, bindings: [shared3.ConditionBinding], return_type: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, owner: String, loop_depth: Int) -> shared3.StatementResult {
+    shared3.scope_enter(^check.scopes, ^check.state, owner)
+    shared3.expression_declare_condition_bindings(^type_delta, tables, bindings, program, environment, ^check, true)
+    ^result: shared3.check_statements_before(^type_delta, tables, body, Val(value_expr), return_type, program, environment, ^check, loop_depth)
     if result.complete {
-        value_span: ast_over_expr_span(tables, check.tables_own, value_expr)
+        value_span: overlay.ast_over_expr_span(tables, check.tables_own, value_expr)
         // The arm's value is discarded like an expression statement's, so an
         // arm may produce a value beside a Unit arm. A form that needs the
         // surrounding type (`()`, a missing `else`, `.Case`, `None`, an
         // inferred literal) still reads Unit.
-        discarded: !sema_stmt_unit_arm_form(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, value_expr)
-        expected: if discarded { None } else { Val(TYPE_ID_UNIT) }
+        discarded: !stmt_unit_arm_form(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, value_expr)
+        expected: if discarded { None } else { Val(foundation.TYPE_ID_UNIT) }
         fact_start: check.context.call_facts.len()
-        checked_value: sema_check_expression(^type_delta, tables, value_expr, expected ?? type_none(), program, environment, ^check)
+        checked_value: shared3.check_expression(^type_delta, tables, value_expr, expected ?? foundation.type_none(), program, environment, ^check)
         if {
             checked_value == None -> result.complete = false
             else -> {
@@ -396,545 +305,58 @@ sema_stmt_check_unit_branch: fn(type_delta: ^[InternerDelta], tables: ASTTables,
                 // A `()` value statement does nothing.
                 unit: if value.kind == .Flat(index) { check.context.arena.tree.nodes[index - check.context.arena.tree.node_base].kind == .Unit } else { false }
                 if {
-                    !discarded || sema_stmt_type_is_unit_success(program.registration_graph.interner, type_delta, value.ty) -> {
+                    !discarded || shared3.stmt_type_is_unit_success(program.registration_graph.interner, type_delta, value.ty) -> {
                         if !unit {
-                            result.value.push(TStmt.ExprStmt{value: value, span: value_span})
+                            result.value.push(shared3.TStmt.ExprStmt{value: value, span: value_span})
                         }
                     }
-                    sema_stmt_type_is_fallible(program.registration_graph.interner, type_delta, value.ty) -> {
-                        check.diagnostics.push(sema_error("E0402", value_span, "this call can fail and nothing checks it", "a fallible result can't be ignored — handle it or say failure is impossible", "use `!`, `!!`, `panic ...`, or `.drop(\"reason\")` to intentionally discard"))
+                    shared3.stmt_type_is_fallible(program.registration_graph.interner, type_delta, value.ty) -> {
+                        check.diagnostics.push(shared3.error2("E0402", value_span, "this call can fail and nothing checks it", "a fallible result can't be ignored — handle it or say failure is impossible", "use `!`, `!!`, `panic ...`, or `.drop(\"reason\")` to intentionally discard"))
                         result.complete = false
                     }
                     else -> {
-                        sema_must_use_check_statement(^type_delta, tables, value_expr, value.ty, value_span, program, environment, ^check)
-                        sema_stmt_mark_discarded_result(type_delta, program, environment, ^check, value, fact_start)
-                        result.value.push(TStmt.ExprStmt{value: value, span: value_span})
+                        shared3.check_statement(^type_delta, tables, value_expr, value.ty, value_span, program, environment, ^check)
+                        shared3.stmt_mark_discarded_result(type_delta, program, environment, ^check, value, fact_start)
+                        result.value.push(shared3.TStmt.ExprStmt{value: value, span: value_span})
                     }
                 }
             }
         }
     }
-    sema_linear_leave_scope(^check)
+    shared3.leave_scope(^check)
     result
 }
 
 // An arm value that reads the arm's Unit type rather than producing a value
 // of its own: `()`, a missing `else`, or a form that needs the surrounding
 // type (sema_expr_wants_expected_form).
-sema_stmt_unit_arm_form: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
-    if ast_over_expr_kind(tables, own, expr) == {
+stmt_unit_arm_form: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> Bool {
+    if foundation.ast_over_expr_kind(tables, own, expr) == {
         .Unit | .NoElse -> true
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> sema_expr_wants_expected_form(type_table, ^type_delta, ast_names, tables, own, expr)
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> shared3.expr_wants_expected_form(type_table, ^type_delta, ast_names, tables, own, expr)
     }
 }
 
-sema_stmt_check_unit_if_parts: fn(type_delta: ^[InternerDelta], tables: ASTTables, condition: ExprNode, then_body: [StmtNode], then_value: ExprNode, else_body: [StmtNode], else_value: ExprNode, span: Span, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int) -> SemaStatementResult {
+stmt_check_unit_if_parts: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, condition: foundation.ExprNode, then_body: [foundation.StmtNode], then_value: foundation.ExprNode, else_body: [foundation.StmtNode], else_value: foundation.ExprNode, span: foundation.Span, return_type: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, loop_depth: Int) -> shared3.StatementResult {
     // E1403: an `if` is one source nesting level, and so is a whole
     // else-if chain: each link is checked at its head's level.
-    if !sema_enter_source_nesting(^check, span) {
-        return SemaStatementResult{value: [TStmt]{}, complete: false}
+    if !shared3.enter_source_nesting(^check, span) {
+        return shared3.StatementResult{value: [shared3.TStmt]{}, complete: false}
     }
     // `if T == Int { … }` is the one-arm type test, checked
     // as a type-table arm: its body reads `T` as the named type.
-    type_param: sema_expression_type_table_param(tables, condition, program, environment, check)
-    ^type_target: type_none()
-    ^condition_check: SemaConditionCheck{checked: None, bindings: [SemaConditionBinding]{}}
+    type_param: shared3.expression_type_table_param(tables, condition, program, environment, check)
+    ^type_target: foundation.type_none()
+    ^condition_check: shared3.ConditionCheck{checked: None, bindings: [shared3.ConditionBinding]{}}
     if type_param == .Val(param) {
-        type_target = sema_stmt_type_switch_target(^type_delta, tables, check.tables_own, param, condition, [TypeID]{}, environment, program, check.scopes, ^check.diagnostics)
-        if !type_is_none(type_target) {
-            condition_check = sema_expression_condition_checked(sema_stmt_type_test_condition(^type_delta, program.registration_graph.interner, param, type_target, ast_over_expr_span(tables, check.tables_own, condition), ^check.context))
+        type_target = shared3.stmt_type_switch_target(^type_delta, tables, check.tables_own, param, condition, [foundation.TypeID]{}, environment, program, check.scopes, ^check.diagnostics)
+        if !foundation.type_is_none(type_target) {
+            condition_check = shared3.expression_condition_checked(shared3.stmt_type_test_condition(^type_delta, program.registration_graph.interner, param, type_target, overlay.ast_over_expr_span(tables, check.tables_own, condition), ^check.context))
         }
-    } else { condition_check = sema_expression_check_condition(^type_delta, tables, condition, program, environment, ^check) }
+    } else { condition_check = shared3.expression_check_condition(^type_delta, tables, condition, program, environment, ^check) }
     // A type test is no fact over values, so it guards no `#Check` rule.
-    guard: if type_param == None { Val(condition) } else { ExprNode?{None} }
-    sema_stmt_check_unit_if_arms(^type_delta, tables, condition_check, guard, type_param, type_target, then_body, then_value, else_body, else_value, span, return_type, program, environment, ^check, loop_depth)
-}
-
-// The arms of an `if` whose condition `condition_check` holds, inside the
-// source nesting level the `if` entered, which this leaves. A one-arm type
-// test (`type_param` at `type_target`) checks its then arm with the
-// parameter read as the named type. `guard`, the condition as written, holds
-// as a fact for `#Check` refinement (Refinement.jet) in the then arm only.
-sema_stmt_check_unit_if_arms: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
-    condition_check: SemaConditionCheck,
-    guard: ExprNode?,
-    type_param: String?,
-    type_target: TypeID,
-    then_body: [StmtNode],
-    then_value: ExprNode,
-    else_body: [StmtNode],
-    else_value: ExprNode,
-    span: Span,
-    return_type: TypeID,
-    program: SemaProgramTables,
-    environment: SemaScopeEnvironment,
-    check: ^SemaBodyCheck,
-    loop_depth: Int,
-) -> SemaStatementResult {
-    checked_condition: condition_check.checked
-    condition_bindings: condition_check.bindings
-    // Both arms check in place on the live ownership state, each rolled back
-    // to the fork (sema_ownership_fork), and their paths join after.
-    fork: sema_ownership_fork(^check.state)
-    then_mark: sema_scope_mark(^check.scopes)
-    ^then_return_substituted: Type?{None}
-    if type_param == .Val(param) && !type_is_none(type_target) {
-        target: TypeID{id: type_target.id}
-        if !type_is_none(return_type) {
-            declared: TypeID{id: return_type.id}
-            names: [String]{param.copy()}
-            actuals: [Type]{types_syntax(program.registration_graph.interner, type_delta, target)}
-            actuals_id: [loop each_type in actuals { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
-            then_return_substituted = Val(types_syntax(program.registration_graph.interner, type_delta, sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, declared, names, actuals_id)))
-        }
-        // After the mark, so the rollback below puts the rebound rows back.
-        sema_stmt_type_switch_rebind(program.registration_graph.interner, ^type_delta, ^check.scopes, param, target)
-    }
-    ^then_result: SemaStatementResult{value: [TStmt]{}, complete: false}
-    guards_before_then: check.context.refinement_guards.len()
-    if guard == .Val(written) { check.context.refinement_guards.push(SemaRefinementGuard{condition: written, within: span}) }
-    if then_return_substituted == .Val(_) {
-        then_return_substituted_id: if then_return_substituted == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
-        then_result = sema_stmt_check_unit_branch(^type_delta, tables, then_body, then_value, condition_bindings, then_return_substituted_id, program, environment, ^check, "if.then@{span.start}", loop_depth)
-    } else {
-        then_result = sema_stmt_check_unit_branch(^type_delta, tables, then_body, then_value, condition_bindings, return_type, program, environment, ^check, "if.then@{span.start}", loop_depth)
-    }
-    loop check.context.refinement_guards.len() > guards_before_then { ^_: check.context.refinement_guards.pop() }
-    then_path: sema_ownership_fork_path(check.state, fork)
-    sema_ownership_fork_rollback(^check.state, fork)
-    sema_scope_rollback(^check.scopes, then_mark)
-    else_mark: sema_scope_mark(^check.scopes)
-    ^else_is_elseif: false
-    ^else_result: SemaStatementResult{value: [TStmt]{}, complete: false}
-    if ast_over_expr_kind(tables, check.tables_own, else_value) == {
-        .If -> {
-            else_is_elseif = true
-            if else_body.len() == 0 {
-                sema_leave_source_nesting(^check.context)
-                else_result = sema_stmt_check_unit_if(^type_delta, tables, else_value, return_type, program, environment, ^check, loop_depth)
-                check.context.source_nesting += 1
-            }
-        }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
-            else_result = sema_stmt_check_unit_branch(^type_delta, tables, else_body, else_value, [SemaConditionBinding]{}, return_type, program, environment, ^check, "if.else@{span.start}", loop_depth)
-        }
-    }
-    else_path: sema_ownership_fork_path(check.state, fork)
-    sema_ownership_fork_rollback(^check.state, fork)
-    sema_leave_source_nesting(^check.context)
-    sema_scope_rollback(^check.scopes, else_mark)
-    // A branch that leaves (`return`, `break`, `skip`) does not reach the
-    // code after the `if`, so its moves are not moves there.
-    then_reaches_merge: sema_stmt_tree_block_can_fall_through(then_result.value)
-    else_reaches_merge: sema_stmt_tree_block_can_fall_through(else_result.value)
-    // The single-use check reads the state before the branch, which the
-    // rollback left live; the join reports nothing, so the order holds.
-    ^linear_moves: [[Bool]]{}
-    if then_reaches_merge {
-        linear_moves.push(sema_linear_path_moves(check.state, then_path))
-    }
-    if else_reaches_merge {
-        linear_moves.push(sema_linear_path_moves(check.state, else_path))
-    }
-    sema_linear_check_paths(^check, linear_moves)
-    joined: sema_ownership_branch_join(check.state, fork, then_path, else_path, then_reaches_merge, else_reaches_merge)
-    sema_ownership_fork_apply(^check.state, joined)
-    sema_ownership_fork_close(^check.state, fork)
-    // Only paths that reach the merge count.
-    if then_reaches_merge && !else_reaches_merge { check.state.uninit = then_path.uninit.copy() }
-    if else_reaches_merge && !then_reaches_merge { check.state.uninit = else_path.uninit.copy() }
-    if checked_condition == None || !then_result.complete || !else_result.complete {
-        return SemaStatementResult{value: [TStmt]{}, complete: false}
-    }
-    condition_tree: checked_condition.copy() ?? return SemaStatementResult{value: [TStmt]{}, complete: false}
-    SemaStatementResult{
-        value: [TStmt]{TStmt.If{condition: condition_tree.condition.copy(), then_body: then_result.value.copy(), else_body: Val(else_result.value.copy()), else_is_elseif: else_is_elseif, span: span}},
-        complete: true,
-    }
-}
-
-sema_stmt_check_unit_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int) -> SemaStatementResult {
-    if ast_over_expr_kind(tables, check.tables_own, expr) == {
-        .If -> {
-            condition: ast_over_expr_if(tables, check.tables_own, expr).cond
-            then_body: ast_view_owned(ast_over_expr_if(tables, check.tables_own, expr).then_body)
-            then_value: ast_over_expr_if(tables, check.tables_own, expr).then_value
-            else_body: ast_view_owned(ast_over_expr_if(tables, check.tables_own, expr).else_body)
-            else_value: ast_over_expr_if(tables, check.tables_own, expr).else_value
-            span: ast_over_expr_if(tables, check.tables_own, expr).span
-            // A dispatch table binds a call subject once before the chain
-            // that tests it, exactly like the value form.
-            if sema_expression_if_dispatch_subject(tables, check.tables_own, condition, else_value) == .Val(subject) {
-                // A value table's internal subject lives in the table's own scope.
-                table_it: sema_expression_if_subject_is_table_it(tables, check.tables_own, subject)
-                if table_it { sema_scope_enter(^check.scopes, ^check.state, "if.it@{span.start}") }
-                bound: sema_expression_if_bind_subject(^type_delta, tables, subject, condition, else_value, program, environment, ^check)
-                ^table: SemaStatementResult{value: [TStmt]{}, complete: false}
-                if bound != None {
-                    condition_local: sema_expression_if_rebound_condition(program.registration_graph.interner.names, tables, subject, condition, ^check)
-                    chain_local: sema_expression_if_rebound_chain(program.registration_graph.interner.names, tables, subject, else_value, ^check)
-                    table = sema_stmt_check_unit_if_parts(^type_delta, tables, condition_local, then_body, then_value, else_body, chain_local, span, return_type, program, environment, ^check, loop_depth)
-                }
-                if table_it { sema_linear_leave_scope(^check) }
-                binding: bound ?? return SemaStatementResult{value: [TStmt]{}, complete: false}
-                if !table.complete { return table }
-                ^statements: [TStmt]{binding}
-                loop statement in table.value { statements.push(statement) }
-                return SemaStatementResult{value: statements, complete: true}
-            }
-            // A stable `x == None` test reads as its presence
-            // test with the branches swapped, as in the value form.
-            if sema_expression_absent_optional_test(program.registration_graph.interner.names, tables, check.tables_own, condition) == .Val(test) {
-                if !type_is_none(sema_expression_flow_optional_payload(program.registration_graph.interner, ^type_delta, check.scopes, sema_name_text(program, check.context, test.name.name))) && sema_expression_if_absent_test_swaps(program.registration_graph.interner.names, tables, check.tables_own, else_value, sema_name_text(program, check.context, test.name.name)) {
-                    presence: sema_expression_presence_test(test.name, test.span, ^check)
-                    return sema_stmt_check_unit_if_parts(^type_delta, tables, presence, then_body: else_body, then_value: else_value, else_body: then_body, else_value: then_value, span: span, return_type: return_type, program: program, environment: environment, check: ^check, loop_depth: loop_depth)
-                }
-            }
-            // `!p` over a binding test reads as `p` with the branches
-            // swapped, as in the value form.
-            if sema_expression_negated_binding_test(program.registration_graph.interner.names, tables, check.tables_own, condition, else_body, else_value) == .Val(tested) {
-                return sema_stmt_check_unit_if_parts(^type_delta, tables, tested, then_body: else_body, then_value: else_value, else_body: then_body, else_value: then_value, span: span, return_type: return_type, program: program, environment: environment, check: ^check, loop_depth: loop_depth)
-            }
-            sema_stmt_check_unit_if_parts(^type_delta, tables, condition, then_body, then_value, else_body, else_value, span, return_type, program, environment, ^check, loop_depth)
-        }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> SemaStatementResult{value: [TStmt]{}, complete: false}
-    }
-}
-
-sema_stmt_check_switch: fn(type_delta: ^[InternerDelta], tables: ASTTables, subject: ExprNode, arms: [SwitchArm], else_body: [StmtNode]?, span: Span, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int) -> SemaStatementResult {
-    subject_is_true: if ast_over_expr_kind(tables, check.tables_own, subject) == {
-        .Bool -> {
-            bool_view: ast_over_expr_bool(tables, check.tables_own, subject)
-            value: bool_view.value
-            value
-        }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
-    }
-    // A folded multi-head function is the same table of self-contained
-    // pattern tests over its synthetic parameter.
-    multi_head: if ast_over_expr_kind(tables, check.tables_own, subject) == {
-        .Ident -> {
-            ident_view: ast_over_expr_ident(tables, check.tables_own, subject)
-            name: ident_view.name
-            sema_name_is(program, check.context, name, "__jet_multi_head_subject")
-        }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
-    }
-    // `if T == { Int -> … else -> … }` over a type parameter
-    // is a type table (sema_stmt_type_switch_param).
-    ^type_param: String?{None}
-    if !(subject_is_true || multi_head) { type_param = sema_stmt_type_switch_param(tables, subject, program, environment, check) }
-    ^type_arms: [TypeID]{}
-    // The arms of `if subject OP { … }` over a plain name test that name
-    // directly; any other subject is read once as the internal subject the
-    // pattern heads test.
-    if !(subject_is_true || multi_head) {
-        if ast_over_expr_kind(tables, check.tables_own, subject) == {
-            .Ident -> {}
-            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return sema_stmt_check_subject_switch(^type_delta, tables, subject, arms, else_body, span, return_type, program, environment, ^check, loop_depth)
-        }
-    }
-    // A table that ends a value block is that block's value, so each arm ends
-    // in a value line or leaves.
-    value_tail: check.context.value_tail_span == (Val(span))
-    // `if x == None { a } else { b }` over a stable Optional reads as
-    // `if x == .Val(x) { b } else { a }`, so `b` holds the payload. The guard is
-    // evaluated once at the same point; only the mutually exclusive bodies
-    // change places.
-    subjectless_guard: sema_stmt_refutable_is_subjectless_guard(tables, check.tables_own, subject, span)
-    if subjectless_guard && arms.len() == 1 && else_body == .Val(present_body) {
-        if sema_expression_absent_optional_test(program.registration_graph.interner.names, tables, check.tables_own, arms[0].cond) == .Val(test) {
-            if !type_is_none(sema_expression_flow_optional_payload(program.registration_graph.interner, ^type_delta, check.scopes, sema_name_text(program, check.context, test.name.name))) {
-                presence: sema_expression_presence_test(test.name, test.span, ^check)
-                present_arm: SwitchArm{cond: presence, body: present_body.copy(), span: arms[0].span}
-                return sema_stmt_check_switch(^type_delta, tables, subject, [SwitchArm]{present_arm}, Val(arms[0].body), span, return_type, program, environment, ^check, loop_depth)
-            }
-        }
-    }
-    // `if !p { a } else { b }` over a test `p` that binds names reads as
-    // `if p { b } else { a }`, so `b` holds the names; an `else if` chain after
-    // the negated arm moves into the swapped branch whole
-    // (sema_stmt_negated_arm_swap).
-    if subjectless_guard && sema_stmt_negated_arm_swap(program.registration_graph.interner.names, tables, ^check.tables_own, subject, arms, else_body, span) == .Val(swapped) {
-        return sema_stmt_check_switch(^type_delta, tables, subject, swapped.arms, swapped.else_body, span, return_type, program, environment, ^check, loop_depth)
-    }
-    // An arm for a failure the subject can no longer fail with is left out
-    // (sema_gone_failure_arms).
-    if !multi_head && sema_gone_failure_arms(^type_delta, tables, arms, else_body, program, environment, ^check) == .Val(kept) {
-        return sema_stmt_check_switch(^type_delta, tables, subject, kept, else_body, span, return_type, program, environment, ^check, loop_depth)
-    }
-    // Arm conditions are checked on the fallthrough path in place; each arm
-    // body and the else body are checked in place and rolled back, on the
-    // scope table and on the ownership state (sema_ownership_fork). A body's
-    // path is taken against the state after its condition, so a chain of arms
-    // holds each condition's rows once, in the fallthrough state, not once
-    // more in the path of every arm after it.
-    fork: sema_ownership_fork(^check.state)
-    fallthrough_mark: sema_scope_mark(^check.scopes)
-    ^conditions: [SemaCheckedCondition?]{}
-    ^branches: [SemaStatementResult]{}
-    // The fallthrough state after the condition of the last arm that reaches
-    // the merge.
-    ^reach: SemaOwnershipFork?{None}
-    ^complete: true
-    // The paths of the arms that reach the merge.
-    ^arm_paths: [SemaOwnershipPath]{}
-    // A subjectless table with a readiness arm waits on channels and timers;
-    // its heads are not Boolean guards.
-    readiness: subjectless_guard && sema_readiness_is_table(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, arms)
-    ^readiness_table: sema_readiness_table_new()
-    // The diagnostics mark of the first `#Through` arm: a run-on body is
-    // checked again in its own arm, and each finding is reported once.
-    ^through_from: Int?{None}
-    ^arm_index: 0
-    loop arm_index < arms.len() {
-        // The arm is read in place (`arms[arm_index]`): binding it copied the
-        // whole arm, its body included.
-        ^arm_bindings: [SemaConditionBinding]{}
-        // A type-table arm checks its body with `T` read as the arm's type
-        // (sema_stmt_type_switch_rebind after the branch mark below).
-        ^has_arm_target: false
-        ^arm_return: Type?{None}
-        ^caught: SemaCatchAllErr?{None}
-        // A guard arm `T == Int` (the one-arm `if T == Int { … }`, or an
-        // `else if` link) is the same type test.
-        guard_param: if subject_is_true && !readiness { sema_expression_type_table_param(tables, arms[arm_index].cond, program, environment, check) } else { None }
-        if readiness {
-            if sema_readiness_check_head(^type_delta, tables, arms[arm_index].cond, ^readiness_table, program, environment, ^check) == .Val(binding) {
-                arm_bindings.push(binding)
-            }
-            if readiness_table.arms[arm_index] == None { complete = false }
-        } else if (if subject_is_true { guard_param } else { type_param }) == .Val(param) {
-            target: sema_stmt_type_switch_target(^type_delta, tables, check.tables_own, param, arms[arm_index].cond, type_arms, environment, program, check.scopes, ^check.diagnostics)
-            if !type_is_none(target) {
-                arm_type: type_or(target, TYPE_ID_UNIT)
-                if !type_is_none(return_type) {
-                    declared: TypeID{id: return_type.id}
-                    arm_return = Val(types_syntax(program.registration_graph.interner, type_delta, sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, declared, [String]{param.copy()}, [TypeID]{arm_type})))
-                }
-                conditions.push(Val(sema_stmt_type_test_condition(^type_delta, program.registration_graph.interner, param, arm_type, ast_over_expr_span(tables, check.tables_own, arms[arm_index].cond), ^check.context)))
-                type_arms.push(arm_type)
-                has_arm_target = true
-            } else {
-                complete = false
-                conditions.push(None)
-            }
-        } else {
-            // A catch-all `.Err(e)` over an open failure union binds `e` as `Err`
-            // (sema_catch_all_err_arm).
-            caught = sema_catch_all_err_arm(^type_delta, tables, arms[arm_index].cond, program, environment, ^check)
-            condition_result: if caught == .Val(found) { sema_expression_check_condition(^type_delta, tables, found.cond, program, environment, ^check) } else { sema_expression_check_condition(^type_delta, tables, arms[arm_index].cond, program, environment, ^check) }
-            if condition_result.checked == None { complete = false }
-            arm_bindings = condition_result.bindings.copy()
-            conditions.push(condition_result.checked.copy())
-        }
-        branch_mark: sema_scope_mark(^check.scopes)
-        // After the mark, so the rollback below puts the rebound rows back.
-        if has_arm_target {
-            if (if subject_is_true && !readiness { guard_param } else { type_param }) == .Val(param) {
-                sema_stmt_type_switch_rebind(program.registration_graph.interner, ^type_delta, ^check.scopes, param, type_arms[type_arms.len() - 1])
-            }
-        }
-        branch_fork: sema_ownership_fork(^check.state)
-        sema_scope_enter(^check.scopes, ^check.state, "if.arm@{arms[arm_index].span.start}")
-        sema_expression_declare_condition_bindings(^type_delta, tables, arm_bindings, program, environment, ^check, true)
-        if arm_bindings.len() == 0 && ast_over_expr_kind(tables, check.tables_own, subject) == .Ident && ast_over_expr_ident(tables, check.tables_own, subject).name == INTERNAL_TABLE_SUBJECT {
-            if sema_scope_resolve(check.scopes, sema_name_text(program, check.context, INTERNAL_TABLE_SUBJECT)) == .Val(subject_symbol) {
-                loop view_index in 0..<check.state.views.len() {
-                    if check.state.views[view_index].carrier_id == subject_symbol.id {
-                        check.state.views[view_index].active = false
-                    }
-                }
-            }
-        }
-        if value_tail {
-            check.context.value_tail_span = sema_stmt_value_tail_marker(tables, check.tables_own, arms[arm_index].body)
-        }
-        // A guard arm's condition holds in its body as a fact for `#Check`
-        // refinement (Refinement.jet); a type test or a readiness head is no
-        // fact over values. The arm's span is its condition's, so the fact
-        // reaches to the end of the arm's last statement.
-        guards_before_arm: check.context.refinement_guards.len()
-        if subject_is_true && !readiness && guard_param == None {
-            ^arm_end: arms[arm_index].span.end
-            loop statement in arms[arm_index].body {
-                statement_end: sema_compiler_index_stmt_span(tables, check.tables_own, statement).end
-                if statement_end > arm_end { arm_end = statement_end }
-            }
-            check.context.refinement_guards.push(SemaRefinementGuard{condition: arms[arm_index].cond, within: Span{start: arms[arm_index].span.start, end: arm_end}})
-        }
-        ^branch: if {
-            caught == .Val(found) -> if arm_return == .Val(each_type) {
-            arm_ret_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type)
-            sema_catch_all_err_check_body(^type_delta, tables, found, arms[arm_index].body, None, arm_ret_id, program, environment, ^check, loop_depth)
-        } else { sema_catch_all_err_check_body(^type_delta, tables, found, arms[arm_index].body, None, return_type, program, environment, ^check, loop_depth) }
-            arm_return == .Val(each_type) -> {
-                arm_ret_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type)
-                sema_check_statements(^type_delta, tables, arms[arm_index].body, arm_ret_id2, program, environment, ^check, loop_depth)
-            }
-            else -> sema_check_statements(^type_delta, tables, arms[arm_index].body, return_type, program, environment, ^check, loop_depth)
-        }
-        loop check.context.refinement_guards.len() > guards_before_arm { ^_: check.context.refinement_guards.pop() }
-        // An arm whose body did not check leaves no complete checked tree for it; the
-        // table must not lower that arm as an empty fall-through.
-        if !branch.complete { complete = false }
-        if value_tail {
-            check.context.value_tail_span = Val(span)
-            arm_return_id: if arm_return == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
-            ends: if arm_return != None { sema_stmt_check_value_block_end(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, arms[arm_index].body, branch.value, arm_return_id, arms[arm_index].span, check.context.function_name, check.scopes, ^check.diagnostics) } else { sema_stmt_check_value_block_end(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, arms[arm_index].body, branch.value, return_type, arms[arm_index].span, check.context.function_name, check.scopes, ^check.diagnostics) }
-            if !ends { complete = false }
-        }
-        sema_linear_leave_scope(^check)
-        // `#Through`: the next arm's body runs after this one.
-        if arms[arm_index].through == .Val(through) {
-            if through_from == None { through_from = Val(check.diagnostics.len()) }
-            arm_return_id2: if arm_return == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
-            ran_on: if arm_return != None { sema_stmt_check_through(^type_delta, tables, arms, arm_index, else_body, through, value_tail, ^branch.value, arm_return_id2, program, environment, ^check, loop_depth) } else { sema_stmt_check_through(^type_delta, tables, arms, arm_index, else_body, through, value_tail, ^branch.value, return_type, program, environment, ^check, loop_depth) }
-            if !ran_on { complete = false }
-        }
-        branch_path: sema_ownership_fork_path(check.state, branch_fork)
-        sema_ownership_fork_rollback(^check.state, branch_fork)
-        sema_ownership_fork_close(^check.state, branch_fork)
-        sema_scope_rollback(^check.scopes, branch_mark)
-        falls_through: sema_stmt_tree_block_can_fall_through(branch.value)
-        branches.push(branch)
-        // An arm that leaves does not reach the merge.
-        if falls_through {
-            reach = Val(sema_ownership_state_fork(check.state))
-            arm_paths.push(branch_path)
-        }
-        arm_index += 1
-    }
-    if subjectless_guard && !readiness {
-        sema_stmt_lint_same_enum_guards(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, arms, conditions, span, ^check.diagnostics)
-        sema_stmt_lint_same_subject_table(tables, arms, else_body, span, program, environment, ^check)
-    }
-    ^else_result: [TStmt]?{None}
-    else_fork: sema_ownership_fork(^check.state)
-    else_mark: sema_scope_mark(^check.scopes)
-    if else_body == .Val(body) {
-        if ast_over_expr_kind(tables, check.tables_own, subject) == .Ident && ast_over_expr_ident(tables, check.tables_own, subject).name == INTERNAL_TABLE_SUBJECT {
-            if sema_scope_resolve(check.scopes, sema_name_text(program, check.context, INTERNAL_TABLE_SUBJECT)) == .Val(subject_symbol) {
-                loop view_index in 0..<check.state.views.len() {
-                    if check.state.views[view_index].carrier_id == subject_symbol.id {
-                        check.state.views[view_index].active = false
-                    }
-                }
-            }
-        }
-        complement: sema_stmt_else_presence_names(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, arms, check.scopes)
-        if value_tail { check.context.value_tail_span = sema_stmt_value_tail_marker(tables, check.tables_own, body) }
-        ^checked_else: if complement.len() == 0 { sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "if.else@{span.start}", loop_depth) } else { sema_stmt_check_else_complement(^type_delta, tables, complement, body, span, return_type, program, environment, ^check, loop_depth) }
-        if !checked_else.complete { complete = false }
-        if value_tail {
-            check.context.value_tail_span = Val(span)
-            if !sema_stmt_check_value_block_end(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body, checked_else.value, return_type, span, check.context.function_name, check.scopes, ^check.diagnostics) {
-                complete = false
-            }
-        }
-        checked_value: checked_else.value.move()
-        checked_else.value = [TStmt]{}
-        else_result = Val(checked_value.move())
-    }
-    if through_from == .Val(from) { sema_stmt_through_dedupe(^check.diagnostics, from) }
-    else_path: sema_ownership_fork_path(check.state, else_fork)
-    sema_ownership_fork_rollback(^check.state, else_fork)
-    sema_ownership_fork_close(^check.state, else_fork)
-    sema_scope_rollback(^check.scopes, else_mark)
-    sema_scope_rollback(^check.scopes, fallthrough_mark)
-    // A blocking readiness wait always selects an arm, so without an `else` no
-    // path skips the table.
-    else_reaches_merge: if else_body == None { !readiness } else { sema_stmt_tree_block_can_fall_through(else_result ?? [TStmt]{}) }
-    // The paths that reach the merge ran the conditions up to the last arm
-    // among them, or all of them when the else path reaches it. The
-    // fallthrough state keeps just those, taken as one path.
-    if !else_reaches_merge {
-        if reach == .Val(mark) { sema_ownership_fork_rollback(^check.state, mark) } else {
-            sema_ownership_fork_rollback(^check.state, fork)
-        }
-    }
-    conditions_path: sema_ownership_fork_path(check.state, fork)
-    // The fallthrough path ends here: the live state is the one before the
-    // table again, which the single-use check reads.
-    sema_ownership_fork_rollback(^check.state, fork)
-    ^linear_moves: [[Bool]]{}
-    loop path in arm_paths { linear_moves.push(sema_linear_path_moves(check.state, path)) }
-    if else_reaches_merge {
-        linear_moves.push(sema_linear_path_moves(check.state, else_path))
-    }
-    sema_linear_check_paths(^check, linear_moves)
-    // The conditions apply ahead of the bodies' paths, which are joined over
-    // the state they started from; the join reports nothing, so the order
-    // holds.
-    sema_ownership_fork_apply(^check.state, conditions_path)
-    has_branch: arm_paths.len() > 0
-    base: sema_ownership_fork_base(fork)
-    arms_path: sema_ownership_paths_join(check.state, fork, ^arm_paths) ?? sema_ownership_fork_base(fork)
-    joined: if {
-        has_branch && else_reaches_merge -> sema_ownership_path_join(check.state, fork, arms_path, else_path, true)
-        has_branch -> sema_ownership_path_join(check.state, fork, arms_path, arms_path, true)
-        else_reaches_merge -> sema_ownership_path_join(check.state, fork, else_path, else_path, true)
-        else -> sema_ownership_path_join(check.state, fork, base, base, false)
-    }
-    sema_ownership_fork_apply(^check.state, joined)
-    sema_ownership_check_unbalanced_gaps(^check.state, check.scopes, ^check.diagnostics)
-    sema_ownership_fork_close(^check.state, fork)
-    // Types are an open set, so a type table ends in `else`.
-    if type_param != None && else_body == None {
-        check.diagnostics.push(sema_error("E0003", span, "a type table needs an `else` arm", "types are an open set, so no list of type arms covers every `{type_param ?? ""}`", "add `else -> {{ ... }}` after the last arm"))
-        return SemaStatementResult{value: [TStmt]{}, complete: false}
-    }
-    if !complete { return SemaStatementResult{value: [TStmt]{}, complete: false} }
-    if readiness {
-        table_tree: sema_readiness_tree(^type_delta, program.registration_graph.interner, readiness_table, branches, else_result, span, ^check.context) ?? return SemaStatementResult{value: [TStmt]{}, complete: false}
-        return SemaStatementResult{value: [TStmt]{table_tree}, complete: true}
-    }
-    // Each all-pattern arm's coverage is noted (E0365/L0301),
-    // with or without an `else`, before the E0307 completeness proof. A type
-    // table noted its repeated arms itself (sema_stmt_type_switch_target).
-    if !subjectless_guard && type_param == None {
-        ^noted_conditions: [TExpr]{}
-        loop condition in conditions {
-            if condition == .Val(noted) { noted_conditions.push(noted.value.copy()) }
-        }
-        if noted_conditions.len() == conditions.len() {
-            sema_coverage_check_unreachable_arms(program.registration_graph.interner, type_delta, noted_conditions, multi_head, ^check.diagnostics)
-            // E0641: a table over a closed set names its cases instead of ending in `else`.
-            if else_body != None && !multi_head {
-                sema_coverage_check_closed_else(^type_delta, sema_coverage_else_switch_heads(noted_conditions), span, program, environment, ^check)
-            }
-        }
-    }
-    // A subjectless guard table proves no coverage: its arms test their own
-    // subjects.
-    if else_body == None && !subjectless_guard {
-        // Only an all-pattern table can prove that one arm always matches; a
-        // text or byte pattern is left to coverage.
-        if !multi_head && !sema_stmt_switch_all_patterns(tables, check.tables_own, arms) && !sema_stmt_switch_has_text_or_bytes(tables, check.tables_own, arms) {
-            // A fallback table (L0513) is the old spelling of one value table;
-            // its miss runs on into the default return after it, so it needs no
-            // `else` arm.
-            if !check.context.fallback_tables.contains(span.start) {
-                check.diagnostics.push(sema_error("E0003", span, "this `if` needs an `else` arm", "mixed condition arms (or non-pattern arms) must always have a fallback", "add `else -> {{ ... }}` after the last arm"))
-                return SemaStatementResult{value: [TStmt]{}, complete: false}
-            }
-        } else {
-            checked_conditions: [loop condition in conditions {
-                checked: condition ?? return SemaStatementResult{value: [TStmt]{}, complete: false}
-                checked.value.copy()
-            }]
-            sema_coverage_check_table(^type_delta, checked_conditions, multi_head, span, program, environment, ^check)
-            // The miss path of a covered else-less table is unreachable (codegen
-            // ends it in an Unreachable terminator), so it never falls through to
-            // the join, exactly as sema_stmt_refutable_switch_exits already
-            // assumes.
-            else_result = Val([TStmt]{TStmt.ExprStmt{value: sema_node(program.registration_graph.interner, ^check.context, TYPE_ID_NEVER, NodeKind.Never{reason: "no else arm", line: 0}, span), span: span}})
-        }
-    }
-    loop condition in conditions {
-        if condition == None { return SemaStatementResult{value: [TStmt]{}, complete: false} }
-    }
-    SemaStatementResult{value: sema_stmt_switch_chain(conditions, branches, arms, else_result, span) ?? [TStmt]{}, complete: true}
+    guard: if type_param == None { Val(condition) } else { foundation.ExprNode?{None} }
+    shared3.stmt_check_unit_if_arms(^type_delta, tables, condition_check, guard, type_param, type_target, then_body, then_value, else_body, else_value, span, return_type, program, environment, ^check, loop_depth)
 }
 
 // `#Through` after arm `index`: the next arm's body (or the `else` body) is
@@ -943,51 +365,51 @@ sema_stmt_check_switch: fn(type_delta: ^[InternerDelta], tables: ASTTables, subj
 // the table gives a value or the arm always leaves (E1128), or the next body
 // reads a name its own arm binds (E1127). The last arm with no `else` is the
 // parser's E1126.
-sema_stmt_check_through: fn(type_delta: ^[InternerDelta], tables: ASTTables, arms: [SwitchArm], index: Int, else_body: [StmtNode]?, through: Span, value_tail: Bool, arm_body: ^[TStmt], return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int) -> Bool {
+stmt_check_through: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, arms: [foundation.SwitchArm], index: Int, else_body: [foundation.StmtNode]?, through: foundation.Span, value_tail: Bool, arm_body: ^[shared3.TStmt], return_type: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, loop_depth: Int) -> Bool {
     if value_tail {
-        check.diagnostics.push(sema_error("E1128", through, "`#Through` has nothing to run on into", "this table gives a value, and each arm's value ends its arm", "remove `#Through`, or move the shared work into a function both arms call"))
+        check.diagnostics.push(shared3.error2("E1128", through, "`#Through` has nothing to run on into", "this table gives a value, and each arm's value ends its arm", "remove `#Through`, or move the shared work into a function both arms call"))
         return false
     }
-    if !sema_stmt_tree_block_can_fall_through(arm_body) {
-        check.diagnostics.push(sema_error("E1128", through, "`#Through` has nothing to run on into", "this arm always leaves before the end of its body", "remove `#Through`, or move the shared work into a function both arms call"))
+    if !shared3.stmt_tree_block_can_fall_through(arm_body) {
+        check.diagnostics.push(shared3.error2("E1128", through, "`#Through` has nothing to run on into", "this arm always leaves before the end of its body", "remove `#Through`, or move the shared work into a function both arms call"))
         return false
     }
     if index + 1 < arms.len() {
-        ^names: [BindName]{}
-        ^visit_exprs_959: [ExprNode]{}
-        ast_visit_expr(tables, check.tables_own, arms[index + 1].cond, fn(^visit_exprs_959, value: ExprNode) { visit_exprs_959.push(value) })
-        loop value in visit_exprs_959 { sema_stmt_through_bound_names(program.registration_graph.interner.names, tables, check.tables_own, value, ^names) }
+        ^names: [foundation.BindName]{}
+        ^visit_exprs_959: [foundation.ExprNode]{}
+        walk.ast_visit_expr(tables, check.tables_own, arms[index + 1].cond, fn(^visit_exprs_959, value: foundation.ExprNode) { visit_exprs_959.push(value) })
+        loop value in visit_exprs_959 { stmt_through_bound_names(program.registration_graph.interner.names, tables, check.tables_own, value, ^names) }
         if names.len() > 0 {
-            ^scan: SemaStmtThroughScan{names: [String]{}, found: None}
-            loop bound in names { scan.names.push(sema_name_text(program, check.context, bound.name)) }
-            ^visit_exprs_963: [ExprNode]{}
-            ast_visit_body(tables, check.tables_own, arms[index + 1].body, fn(^visit_exprs_963, value: ExprNode) { visit_exprs_963.push(value) }, false)
-            loop value in visit_exprs_963 { sema_stmt_through_note_read(program.registration_graph.interner.names, tables, check.tables_own, ^scan, value) }
+            ^scan: StmtThroughScan{names: [String]{}, found: None}
+            loop bound in names { scan.names.push(shared3.name_text2(program, check.context, bound.name)) }
+            ^visit_exprs_963: [foundation.ExprNode]{}
+            walk.ast_visit_body(tables, check.tables_own, arms[index + 1].body, fn(^visit_exprs_963, value: foundation.ExprNode) { visit_exprs_963.push(value) }, false)
+            loop value in visit_exprs_963 { stmt_through_note_read(program.registration_graph.interner.names, tables, check.tables_own, ^scan, value) }
             if scan.found == .Val(read) {
-                check.diagnostics.push(sema_error("E1127", read.span, "`{sema_name_text(program, check.context, read.name)}` is bound by this arm, so an arm before it cannot run on into it", "`#Through` on the arm before runs this body without testing this arm's pattern, so `{sema_name_text(program, check.context, read.name)}` holds no value then", "remove `#Through` from the arm before, or read the value without the pattern binding"))
+                check.diagnostics.push(shared3.error2("E1127", read.span, "`{shared3.name_text2(program, check.context, read.name)}` is bound by this arm, so an arm before it cannot run on into it", "`#Through` on the arm before runs this body without testing this arm's pattern, so `{shared3.name_text2(program, check.context, read.name)}` holds no value then", "remove `#Through` from the arm before, or read the value without the pattern binding"))
                 return false
             }
         }
-        if !sema_stmt_check_through_body(^type_delta, tables, arms[index + 1].body, through, ^arm_body, return_type, program, environment, ^check, loop_depth) {
+        if !stmt_check_through_body(^type_delta, tables, arms[index + 1].body, through, ^arm_body, return_type, program, environment, ^check, loop_depth) {
             return false
         }
         // The ran-on arm's own `#Through` runs on again, so a chain of
         // `#Through` arms runs every body down to the first arm without one.
         if arms[index + 1].through == .Val(chained) {
-            return sema_stmt_check_through(^type_delta, tables, arms, index + 1, else_body, chained, value_tail, ^arm_body, return_type, program, environment, ^check, loop_depth)
+            return stmt_check_through(^type_delta, tables, arms, index + 1, else_body, chained, value_tail, ^arm_body, return_type, program, environment, ^check, loop_depth)
         }
         return true
     }
     if else_body == .Val(body) {
-        return sema_stmt_check_through_body(^type_delta, tables, body, through, ^arm_body, return_type, program, environment, ^check, loop_depth)
+        return stmt_check_through_body(^type_delta, tables, body, through, ^arm_body, return_type, program, environment, ^check, loop_depth)
     }
     false
 }
 
-sema_stmt_check_through_body: fn(type_delta: ^[InternerDelta], tables: ASTTables, body: [StmtNode], through: Span, arm_body: ^[TStmt], return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int) -> Bool {
-    sema_scope_enter(^check.scopes, ^check.state, "if.through@{through.start}")
-    checked: sema_check_statements(^type_delta, tables, body, return_type, program, environment, ^check, loop_depth)
-    sema_linear_leave_scope(^check)
+stmt_check_through_body: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, body: [foundation.StmtNode], through: foundation.Span, arm_body: ^[shared3.TStmt], return_type: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, loop_depth: Int) -> Bool {
+    shared3.scope_enter(^check.scopes, ^check.state, "if.through@{through.start}")
+    checked: shared3.check_statements2(^type_delta, tables, body, return_type, program, environment, ^check, loop_depth)
+    shared3.leave_scope(^check)
     if !checked.complete { return false }
     ran_on: checked.value.move()
     loop statement in ran_on { arm_body.push(statement) }
@@ -995,99 +417,82 @@ sema_stmt_check_through_body: fn(type_delta: ^[InternerDelta], tables: ASTTables
 }
 
 // The names a pattern test in an arm's head binds.
-sema_stmt_through_bound_names: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode, names: ^[BindName]) {
-    if ast_over_expr_kind(tables, own, value) == .PatternTest { sema_pattern_test_binding_names(ast_names, tables, own, ast_over_expr_pattern_test(tables, own, value).pattern, ^names) }
+stmt_through_bound_names: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, value: foundation.ExprNode, names: ^[foundation.BindName]) {
+    if foundation.ast_over_expr_kind(tables, own, value) == .PatternTest { shared3.pattern_test_binding_names(ast_names, tables, own, foundation.ast_over_expr_pattern_test(tables, own, value).pattern, ^names) }
 }
 
-SemaStmtThroughScan: struct {
+StmtThroughScan: struct {
     names: [String],
-    found: NamedSpan?,
+    found: foundation.NamedSpan?,
 }
 
-sema_stmt_through_note_read: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, scan: ^SemaStmtThroughScan, value: ExprNode) {
+stmt_through_note_read: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, scan: ^StmtThroughScan, value: foundation.ExprNode) {
     if scan.found != None {
         return
     }
-    if ast_over_expr_kind(tables, own, value) == .Ident {
-        ident_view: ast_over_expr_ident(tables, own, value)
+    if foundation.ast_over_expr_kind(tables, own, value) == .Ident {
+        ident_view: foundation.ast_over_expr_ident(tables, own, value)
         name: ident_view.name
         span: ident_view.span
-        if scan.names.contains(ast_over_name_text(ast_names, own, name)) { scan.found = Val(NamedSpan{name: name, span: span}) }
+        if scan.names.contains(foundation.ast_over_name_text(ast_names, own, name)) { scan.found = Val(foundation.NamedSpan{name: name, span: span}) }
     }
 }
 
 // A `#Through` run-on body is checked twice, after the arm before it and in
 // its own arm; each finding from `from` on is kept once. The repeats leave in
 // place, from the back, so the kept findings are never copied.
-sema_stmt_through_dedupe: fn(diagnostics: ^[Diagnostic], from: Int) {
-    ^seen: SemaKeyRows{}
+stmt_through_dedupe: fn(diagnostics: ^[foundation.Diagnostic], from: Int) {
+    ^seen: key_rows.KeyRows{}
     ^repeated: [Int]{}
     loop (index, diagnostic) in diagnostics {
         if index < from { skip }
-        if !sema_key_report_first(^seen, diagnostic.code, diagnostic.span, diagnostic.what) {
+        if !key_rows.key_report_first(^seen, diagnostic.code, diagnostic.span, diagnostic.what) {
             repeated.push(index)
         }
     }
     loop repeated.pop() == .Val(index) { ^_: diagnostics.remove(index, .Slot) }
 }
 
-// The subject of `if T == { … }` when it names a type
-// parameter of the function being checked that no value binding shadows.
-sema_stmt_type_switch_param: fn(tables: ASTTables, subject: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String? {
-    if ast_over_expr_kind(tables, check.tables_own, subject) == {
-        .Ident -> {
-            ident_view: ast_over_expr_ident(tables, check.tables_own, subject)
-            name: ident_view.name
-            if sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name)) != None { return None }
-            loop parameter in environment.generic_params {
-                if parameter.name == sema_name_text(program, check.context, name) { return Val(sema_name_text(program, check.context, name)) }
-            }
-        }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
-    }
-    None
-}
-
 // The type an arm head names. `Int -> …` arrives as the value-head test
 // `T == Int`; a head may be a plain name or an alias-qualified one. None for
 // any other head.
-SemaTypeSwitchHead: struct {
+TypeSwitchHead: struct {
     name: String,
-    span: Span,
+    span: foundation.Span,
 }
 
-sema_stmt_type_switch_head: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, param: String, condition: ExprNode) -> SemaTypeSwitchHead? {
-    if ast_over_expr_kind(tables, own, condition) == {
+stmt_type_switch_head: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, param: String, condition: foundation.ExprNode) -> TypeSwitchHead? {
+    if foundation.ast_over_expr_kind(tables, own, condition) == {
         .Binary -> {
-            binary_view: ast_over_expr_binary(tables, own, condition)
+            binary_view: foundation.ast_over_expr_binary(tables, own, condition)
             op: binary_view.op
             left: binary_view.left
             right: binary_view.right
-            if op != BinOp.Eq { return None }
-            if ast_over_expr_kind(tables, own, left) == {
+            if op != foundation.BinOp.Eq { return None }
+            if foundation.ast_over_expr_kind(tables, own, left) == {
                 .Ident -> {
-                    ident_view: ast_over_expr_ident(tables, own, left)
+                    ident_view: foundation.ast_over_expr_ident(tables, own, left)
                     name: ident_view.name
-                    if ast_over_name_text(ast_names, own, name) != param { return None }
+                    if foundation.ast_over_name_text(ast_names, own, name) != param { return None }
                 }
                 .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return None
             }
-            if ast_over_expr_kind(tables, own, right) == {
+            if foundation.ast_over_expr_kind(tables, own, right) == {
                 .Ident -> {
-                    ident_view: ast_over_expr_ident(tables, own, right)
+                    ident_view: foundation.ast_over_expr_ident(tables, own, right)
                     name: ident_view.name
                     span: ident_view.span
-                    return Val(SemaTypeSwitchHead{name: ast_over_name_text(ast_names, own, name), span: span})
+                    return Val(TypeSwitchHead{name: foundation.ast_over_name_text(ast_names, own, name), span: span})
                 }
                 .Field -> {
-                    field_view: ast_over_expr_field(tables, own, right)
+                    field_view: foundation.ast_over_expr_field(tables, own, right)
                     base: field_view.base
                     member: field_view.member
                     span: field_view.span
-                    if ast_over_expr_kind(tables, own, base) == .Ident {
-                        ident_view_2: ast_over_expr_ident(tables, own, base)
+                    if foundation.ast_over_expr_kind(tables, own, base) == .Ident {
+                        ident_view_2: foundation.ast_over_expr_ident(tables, own, base)
                         alias: ident_view_2.name
-                        return Val(SemaTypeSwitchHead{name: "{ast_over_name_text(ast_names, own, alias)}.{ast_over_name_text(ast_names, own, member)}", span: span})
+                        return Val(TypeSwitchHead{name: "{foundation.ast_over_name_text(ast_names, own, alias)}.{foundation.ast_over_name_text(ast_names, own, member)}", span: span})
                     }
                 }
                 .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
@@ -1098,62 +503,17 @@ sema_stmt_type_switch_head: fn(ast_names: NameTable, tables: ASTTables, own: AST
     None
 }
 
-// The type a written arm name means here: a primitive spelling, or a
-// declared or imported type resolved as a signature resolves it, so an
-// alias is its target.
-sema_stmt_type_switch_resolve: fn(type_delta: ^[InternerDelta], name: String, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TypeID {
-    primitive: foundation_named_type(name)
-    if primitive == {
-        .Named(_) | .Never -> {}
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return if Val(primitive) == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
-    }
-    graph: program.registration_graph
-    resolved: sema_type_graph_lookup_symbol(^type_delta, graph, environment.module_identity, name) ?? return type_none()
-    if sema_resolved_kind(graph, resolved) != SymbolKind.Type { return type_none() }
-    named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: name.copy()})
-    sema_type_resolve_declared(^type_delta, graph, named_id, environment.module_identity)
-}
-
-// One arm of a type table: the type it tests, or None after its error. Each
-// arm names one known type (E0119), and no type twice (E0365): matching is
-// exact type identity of the resolved type. A list arm `[U8]` names the list
-// of that element type.
-sema_stmt_type_switch_target: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, param: String, condition: ExprNode, earlier: [TypeID], environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> TypeID {
-    element: sema_stmt_type_switch_list_element(program.registration_graph.interner.names, tables, own, param, condition)
-    is_list: element == .Val(_)
-    head: element ?? (sema_stmt_type_switch_head(program.registration_graph.interner.names, tables, own, param, condition) ?? {
-        diagnostics.push(sema_error("E0119", sema_stmt_type_switch_head_span(tables, own, condition), "a type-table arm must name a type", "`if {param} == {{ … }}` compares the type `{param}`, not a value", "write a type such as `Int`, or `else`"))
-        return type_none()
-    })
-    resolved: sema_stmt_type_switch_resolve(^type_delta, head.name, environment, program)
-    if type_is_none(resolved) {
-        written: if is_list { "[{head.name}]" } else { head.name.copy() }
-        diagnostics.push(sema_error("E0119", head.span, "`{written}` isn't a known type", "a type-table arm names one type: a primitive, a declared type, or an imported one", "check the spelling, or import the type"))
-        return type_none()
-    }
-    target: if is_list { types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: resolved}) } else { resolved }
-    identity: type_carrier_identity(types_syntax(program.registration_graph.interner, type_delta, target))
-    loop seen in earlier {
-        if type_carrier_identity(types_syntax(program.registration_graph.interner, type_delta, seen)) == identity {
-            written: if is_list { "[{head.name}]" } else { head.name.copy() }
-            diagnostics.push(sema_error("E0365", head.span, "arm `{written}` is unreachable — that type is already handled", "an earlier arm already names the same type", "remove this arm or merge it with the one above"))
-            return type_none()
-        }
-    }
-    target
-}
-
 // The element name of a list arm `T == [U8]`, or None for any other head.
-sema_stmt_type_switch_list_element: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, param: String, condition: ExprNode) -> SemaTypeSwitchHead? {
-    if ast_over_expr_kind(tables, own, condition) == .Binary {
-        binary_view: ast_over_expr_binary(tables, own, condition)
+stmt_type_switch_list_element: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, param: String, condition: foundation.ExprNode) -> TypeSwitchHead? {
+    if foundation.ast_over_expr_kind(tables, own, condition) == .Binary {
+        binary_view: foundation.ast_over_expr_binary(tables, own, condition)
         op: binary_view.op
         left: binary_view.left
         right: binary_view.right
-        if op != BinOp.Eq { return None }
-        subject: if ast_over_expr_kind(tables, own, left) == {
+        if op != foundation.BinOp.Eq { return None }
+        subject: if foundation.ast_over_expr_kind(tables, own, left) == {
             .Ident -> {
-                ident_view: ast_over_expr_ident(tables, own, left)
+                ident_view: foundation.ast_over_expr_ident(tables, own, left)
                 name: ident_view.name
                 name
             }
@@ -1161,17 +521,17 @@ sema_stmt_type_switch_list_element: fn(ast_names: NameTable, tables: ASTTables, 
                 return None
             }
         }
-        if ast_over_name_text(ast_names, own, subject) != param { return None }
-        if ast_over_expr_kind(tables, own, right) == .ListLit {
-            list_lit_view: ast_over_expr_list_lit(tables, own, right)
+        if foundation.ast_over_name_text(ast_names, own, subject) != param { return None }
+        if foundation.ast_over_expr_kind(tables, own, right) == .ListLit {
+            list_lit_view: foundation.ast_over_expr_list_lit(tables, own, right)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            elements: ast_view_owned(list_lit_view.elements)
+            elements: foundation.ast_view_owned(list_lit_view.elements)
             if elements.len() != 1 { return None }
-            if ast_over_expr_kind(tables, own, elements[0]) == .Ident {
-                ident_view_2: ast_over_expr_ident(tables, own, elements[0])
+            if foundation.ast_over_expr_kind(tables, own, elements[0]) == .Ident {
+                ident_view_2: foundation.ast_over_expr_ident(tables, own, elements[0])
                 name: ident_view_2.name
                 span: ident_view_2.span
-                return Val(SemaTypeSwitchHead{name: ast_over_name_text(ast_names, own, name), span: span})
+                return Val(TypeSwitchHead{name: foundation.ast_over_name_text(ast_names, own, name), span: span})
             }
         }
     }
@@ -1179,58 +539,35 @@ sema_stmt_type_switch_list_element: fn(ast_names: NameTable, tables: ASTTables, 
 }
 
 // The written head of a type-table arm, `0` in `T == 0`, for its error.
-sema_stmt_type_switch_head_span: fn(tables: ASTTables, own: ASTTables, condition: ExprNode) -> Span {
-    if ast_over_expr_kind(tables, own, condition) == {
+stmt_type_switch_head_span: fn(tables: foundation.ASTTables, own: foundation.ASTTables, condition: foundation.ExprNode) -> foundation.Span {
+    if foundation.ast_over_expr_kind(tables, own, condition) == {
         .Binary -> {
-            binary_view: ast_over_expr_binary(tables, own, condition)
+            binary_view: foundation.ast_over_expr_binary(tables, own, condition)
             right: binary_view.right
-            ast_over_expr_span(tables, own, right)
+            overlay.ast_over_expr_span(tables, own, right)
         }
         .PatternTest -> {
-            pattern_test_view: ast_over_expr_pattern_test(tables, own, condition)
+            pattern_test_view: foundation.ast_over_expr_pattern_test(tables, own, condition)
             pattern: pattern_test_view.pattern
-            sema_pattern_span(tables, own, pattern)
+            shared3.pattern_span2(tables, own, pattern)
         }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> ast_over_expr_span(tables, own, condition)
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> overlay.ast_over_expr_span(tables, own, condition)
     }
 }
 
-// The checked condition of a type-table arm: a TypeTest of `T` against the
-// arm's type, which the IR folds per instance (ir_folded_type_test).
-sema_stmt_type_test_condition: fn(type_delta: ^[InternerDelta], type_table: Interner, param: String, target: TypeID, span: Span, context: ^SemaCheckContext) -> SemaCheckedCondition {
-    subj_ty: types_make(type_table, ^type_delta, TypeView.Named{name: param.copy()})
-    test: sema_node(type_table, ^context, TYPE_ID_BOOL, NodeKind.TypeTest{subject: subj_ty, target: target}, span)
-    SemaCheckedCondition{condition: TIfCond.Plain{value: test.copy()}, value: test, bindings: [SemaConditionBinding]{}}
-}
-
-// Inside a type-table arm `T` reads as the arm's type: each local and
-// parameter whose type names `T` takes the substituted type. The caller's
-// branch rollback puts the rows back.
-sema_stmt_type_switch_rebind: fn(type_table: Interner, type_delta: ^[InternerDelta], scopes: ^SemaScopeTable, param: String, target: TypeID) {
-    names: [String]{param}
-    actuals: [Type]{types_syntax(type_table, type_delta, target)}
-    loop index in 0..<scopes.bindings.len() {
-        actuals_id: [loop each_type in actuals { types_intern_syntax(type_table, ^type_delta, each_type) }]
-        rebound: sema_stmt_type_switch_rebound(type_table, ^type_delta, scopes.bindings[index].symbol, names, actuals_id)
-        if type_is_none(rebound) { skip }
-        sema_scope_note_binding_edit(^scopes, index)
-        scopes.bindings[index].symbol.ty = Val(types_syntax(type_table, type_delta, rebound))
-    }
-}
-
-sema_stmt_type_switch_rebound: fn(type_table: Interner, type_delta: ^[InternerDelta], symbol: Symbol, names: [String], actuals: [TypeID]) -> TypeID {
-    if symbol.kind != SymbolKind.Local && symbol.kind != SymbolKind.Parameter { return type_none() }
-    declared: symbol.ty ?? return type_none()
-    if !sema_checked_type_contains_name(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, declared), names) { return type_none() }
-    declared_id: types_intern_syntax(type_table, ^type_delta, declared)
-    sema_inference_substitute_type(type_table, ^type_delta, declared_id, names, actuals)
+stmt_type_switch_rebound: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], symbol: types.Symbol, names: [String], actuals: [foundation.TypeID]) -> foundation.TypeID {
+    if symbol.kind != types.SymbolKind.Local && symbol.kind != types.SymbolKind.Parameter { return foundation.type_none() }
+    declared: symbol.ty ?? return foundation.type_none()
+    if !shared3.type_contains_name(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, declared), names) { return foundation.type_none() }
+    declared_id: foundation.types_intern_syntax(type_table, ^type_delta, declared)
+    shared3.inference_substitute_type(type_table, ^type_delta, declared_id, names, actuals)
 }
 
 // The checked switch as the else-if chain codegen lowers, built from the
 // last arm back: each level moves its condition and checked body out of the
 // consumed rows and the chain so far into the new level, so no checked body
 // is copied (the old recursion copied every arm's body and the else body).
-sema_stmt_switch_chain: fn(conditions: ^^[SemaCheckedCondition?], branches: ^^[SemaStatementResult], arms: [SwitchArm], else_result: ^^[TStmt]?, span: Span) -> [TStmt]? {
+stmt_switch_chain: fn(conditions: ^^[shared3.CheckedCondition?], branches: ^^[shared3.StatementResult], arms: [foundation.SwitchArm], else_result: ^^[shared3.TStmt]?, span: foundation.Span) -> [shared3.TStmt]? {
     ^owned_conditions: conditions.move()
     ^owned_branches: branches.move()
     ^chain: else_result.move()
@@ -1242,7 +579,620 @@ sema_stmt_switch_chain: fn(conditions: ^^[SemaCheckedCondition?], branches: ^^[S
         branch: owned_branches.pop() ?? return None
         arm_span: if index == 0 { span } else { arms[index].span }
         rest: chain.move()
-        chain = Val([TStmt]{TStmt.If{condition: condition.condition.move(), then_body: branch.value.move(), else_body: rest.move(), else_is_elseif: index + 1 < arms.len(), span: arm_span}})
+        chain = Val([shared3.TStmt]{shared3.TStmt.If{condition: condition.condition.move(), then_body: branch.value.move(), else_body: rest.move(), else_is_elseif: index + 1 < arms.len(), span: arm_span}})
     }
     chain
+}
+
+shared3: module {
+// The case that none of a value block's trailing `if cond { return … }` guards
+// covers.
+stmt_uncovered_guard_path: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, statements: [foundation.StmtNode]) -> String? {
+    ^reversed: [foundation.ExprNode]{}
+    ^index: statements.len() - 1
+    loop index >= 0 {
+        ^guard_arms: [foundation.SwitchArm]?{None}
+        if foundation.ast_over_stmt_kind(tables, own, statements[index]) == .Switch {
+            switch_view: foundation.ast_over_stmt_switch(tables, own, statements[index])
+            guard_subject: switch_view.subject
+            switch_arms: switch_view.arms
+            guard_else: switch_view.else_body
+            guard_span: switch_view.span
+            if guard_else == None && stmt_refutable_is_subjectless_guard(tables, own, guard_subject, guard_span) && switch_arms.len() > 0 {
+                guard_arms = Val(switch_arms.copy())
+            }
+        }
+        arms: guard_arms ?? break
+        loop arm in arms {
+            if !stmt_block_definitely_returns(type_table, ^type_delta, ast_names, tables, own, arm.body) {
+                return stmt_guard_path(ast_names, tables, own, reversed)
+            }
+        }
+        ^arm_index: arms.len() - 1
+        loop arm_index >= 0 {
+            reversed.push(arms[arm_index].cond)
+            arm_index -= 1
+        }
+        index -= 1
+    }
+    stmt_guard_path(ast_names, tables, own, reversed)
+}
+
+// The type of a checked loop condition; an unchecked one reads as Bool.
+stmt_condition_type: fn(condition: TExpr?) -> foundation.TypeID {
+    if condition == .Val(value) { return value.ty }
+    foundation.TYPE_ID_BOOL
+}
+
+// The arms of an `if` whose condition `condition_check` holds, inside the
+// source nesting level the `if` entered, which this leaves. A one-arm type
+// test (`type_param` at `type_target`) checks its then arm with the
+// parameter read as the named type. `guard`, the condition as written, holds
+// as a fact for `#Check` refinement (Refinement.jet) in the then arm only.
+stmt_check_unit_if_arms: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, 
+    condition_check: ConditionCheck,
+    guard: foundation.ExprNode?,
+    type_param: String?,
+    type_target: foundation.TypeID,
+    then_body: [foundation.StmtNode],
+    then_value: foundation.ExprNode,
+    else_body: [foundation.StmtNode],
+    else_value: foundation.ExprNode,
+    span: foundation.Span,
+    return_type: foundation.TypeID,
+    program: ProgramTables,
+    environment: ScopeEnvironment,
+    check: ^BodyCheck,
+    loop_depth: Int,
+) -> StatementResult {
+    checked_condition: condition_check.checked
+    condition_bindings: condition_check.bindings
+    // Both arms check in place on the live ownership state, each rolled back
+    // to the fork (sema_ownership_fork), and their paths join after.
+    fork: ownership_fork2(^check.state)
+    then_mark: scope_mark2(^check.scopes)
+    ^then_return_substituted: foundation.Type?{None}
+    if type_param == .Val(param) && !foundation.type_is_none(type_target) {
+        target: foundation.TypeID{id: type_target.id}
+        if !foundation.type_is_none(return_type) {
+            declared: foundation.TypeID{id: return_type.id}
+            names: [String]{param.copy()}
+            actuals: [foundation.Type]{foundation.types_syntax(program.registration_graph.interner, type_delta, target)}
+            actuals_id: [loop each_type in actuals { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
+            then_return_substituted = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, inference_substitute_type(program.registration_graph.interner, ^type_delta, declared, names, actuals_id)))
+        }
+        // After the mark, so the rollback below puts the rebound rows back.
+        stmt_type_switch_rebind(program.registration_graph.interner, ^type_delta, ^check.scopes, param, target)
+    }
+    ^then_result: StatementResult{value: [TStmt]{}, complete: false}
+    guards_before_then: check.context.refinement_guards.len()
+    if guard == .Val(written) { check.context.refinement_guards.push(Guard{condition: written, within: span}) }
+    if then_return_substituted == .Val(_) {
+        then_return_substituted_id: if then_return_substituted == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
+        then_result = stmt_check_unit_branch(^type_delta, tables, then_body, then_value, condition_bindings, then_return_substituted_id, program, environment, ^check, "if.then@{span.start}", loop_depth)
+    } else {
+        then_result = stmt_check_unit_branch(^type_delta, tables, then_body, then_value, condition_bindings, return_type, program, environment, ^check, "if.then@{span.start}", loop_depth)
+    }
+    loop check.context.refinement_guards.len() > guards_before_then { ^_: check.context.refinement_guards.pop() }
+    then_path: ownership_fork_path(check.state, fork)
+    ownership_fork_rollback(^check.state, fork)
+    scope_rollback(^check.scopes, then_mark)
+    else_mark: scope_mark2(^check.scopes)
+    ^else_is_elseif: false
+    ^else_result: StatementResult{value: [TStmt]{}, complete: false}
+    if foundation.ast_over_expr_kind(tables, check.tables_own, else_value) == {
+        .If -> {
+            else_is_elseif = true
+            if else_body.len() == 0 {
+                leave_source_nesting(^check.context)
+                else_result = stmt_check_unit_if(^type_delta, tables, else_value, return_type, program, environment, ^check, loop_depth)
+                check.context.source_nesting += 1
+            }
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
+            else_result = stmt_check_unit_branch(^type_delta, tables, else_body, else_value, [ConditionBinding]{}, return_type, program, environment, ^check, "if.else@{span.start}", loop_depth)
+        }
+    }
+    else_path: ownership_fork_path(check.state, fork)
+    ownership_fork_rollback(^check.state, fork)
+    leave_source_nesting(^check.context)
+    scope_rollback(^check.scopes, else_mark)
+    // A branch that leaves (`return`, `break`, `skip`) does not reach the
+    // code after the `if`, so its moves are not moves there.
+    then_reaches_merge: stmt_tree_block_can_fall_through(then_result.value)
+    else_reaches_merge: stmt_tree_block_can_fall_through(else_result.value)
+    // The single-use check reads the state before the branch, which the
+    // rollback left live; the join reports nothing, so the order holds.
+    ^linear_moves: [[Bool]]{}
+    if then_reaches_merge {
+        linear_moves.push(path_moves(check.state, then_path))
+    }
+    if else_reaches_merge {
+        linear_moves.push(path_moves(check.state, else_path))
+    }
+    check_paths(^check, linear_moves)
+    joined: ownership_branch_join(check.state, fork, then_path, else_path, then_reaches_merge, else_reaches_merge)
+    ownership_fork_apply(^check.state, joined)
+    ownership_fork_close(^check.state, fork)
+    // Only paths that reach the merge count.
+    if then_reaches_merge && !else_reaches_merge { check.state.uninit = then_path.uninit.copy() }
+    if else_reaches_merge && !then_reaches_merge { check.state.uninit = else_path.uninit.copy() }
+    if checked_condition == None || !then_result.complete || !else_result.complete {
+        return StatementResult{value: [TStmt]{}, complete: false}
+    }
+    condition_tree: checked_condition.copy() ?? return StatementResult{value: [TStmt]{}, complete: false}
+    StatementResult{
+        value: [TStmt]{TStmt.If{condition: condition_tree.condition.copy(), then_body: then_result.value.copy(), else_body: Val(else_result.value.copy()), else_is_elseif: else_is_elseif, span: span}},
+        complete: true,
+    }
+}
+
+stmt_check_unit_if: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, expr: foundation.ExprNode, return_type: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, loop_depth: Int) -> StatementResult {
+    if foundation.ast_over_expr_kind(tables, check.tables_own, expr) == {
+        .If -> {
+            condition: foundation.ast_over_expr_if(tables, check.tables_own, expr).cond
+            then_body: foundation.ast_view_owned(foundation.ast_over_expr_if(tables, check.tables_own, expr).then_body)
+            then_value: foundation.ast_over_expr_if(tables, check.tables_own, expr).then_value
+            else_body: foundation.ast_view_owned(foundation.ast_over_expr_if(tables, check.tables_own, expr).else_body)
+            else_value: foundation.ast_over_expr_if(tables, check.tables_own, expr).else_value
+            span: foundation.ast_over_expr_if(tables, check.tables_own, expr).span
+            // A dispatch table binds a call subject once before the chain
+            // that tests it, exactly like the value form.
+            if expression_if_dispatch_subject(tables, check.tables_own, condition, else_value) == .Val(subject) {
+                // A value table's internal subject lives in the table's own scope.
+                table_it: expression_if_subject_is_table_it(tables, check.tables_own, subject)
+                if table_it { scope_enter(^check.scopes, ^check.state, "if.it@{span.start}") }
+                bound: expression_if_bind_subject(^type_delta, tables, subject, condition, else_value, program, environment, ^check)
+                ^table: StatementResult{value: [TStmt]{}, complete: false}
+                if bound != None {
+                    condition_local: expression_if_rebound_condition(program.registration_graph.interner.names, tables, subject, condition, ^check)
+                    chain_local: expression_if_rebound_chain(program.registration_graph.interner.names, tables, subject, else_value, ^check)
+                    table = stmt_check_unit_if_parts(^type_delta, tables, condition_local, then_body, then_value, else_body, chain_local, span, return_type, program, environment, ^check, loop_depth)
+                }
+                if table_it { leave_scope(^check) }
+                binding: bound ?? return StatementResult{value: [TStmt]{}, complete: false}
+                if !table.complete { return table }
+                ^statements: [TStmt]{binding}
+                loop statement in table.value { statements.push(statement) }
+                return StatementResult{value: statements, complete: true}
+            }
+            // A stable `x == None` test reads as its presence
+            // test with the branches swapped, as in the value form.
+            if expression_absent_optional_test(program.registration_graph.interner.names, tables, check.tables_own, condition) == .Val(test) {
+                if !foundation.type_is_none(expression_flow_optional_payload(program.registration_graph.interner, ^type_delta, check.scopes, name_text2(program, check.context, test.name.name))) && expression_if_absent_test_swaps(program.registration_graph.interner.names, tables, check.tables_own, else_value, name_text2(program, check.context, test.name.name)) {
+                    presence: expression_presence_test(test.name, test.span, ^check)
+                    return stmt_check_unit_if_parts(^type_delta, tables, presence, then_body: else_body, then_value: else_value, else_body: then_body, else_value: then_value, span: span, return_type: return_type, program: program, environment: environment, check: ^check, loop_depth: loop_depth)
+                }
+            }
+            // `!p` over a binding test reads as `p` with the branches
+            // swapped, as in the value form.
+            if expression_negated_binding_test(program.registration_graph.interner.names, tables, check.tables_own, condition, else_body, else_value) == .Val(tested) {
+                return stmt_check_unit_if_parts(^type_delta, tables, tested, then_body: else_body, then_value: else_value, else_body: then_body, else_value: then_value, span: span, return_type: return_type, program: program, environment: environment, check: ^check, loop_depth: loop_depth)
+            }
+            stmt_check_unit_if_parts(^type_delta, tables, condition, then_body, then_value, else_body, else_value, span, return_type, program, environment, ^check, loop_depth)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> StatementResult{value: [TStmt]{}, complete: false}
+    }
+}
+
+stmt_check_switch: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, subject: foundation.ExprNode, arms: [foundation.SwitchArm], else_body: [foundation.StmtNode]?, span: foundation.Span, return_type: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, loop_depth: Int) -> StatementResult {
+    subject_is_true: if foundation.ast_over_expr_kind(tables, check.tables_own, subject) == {
+        .Bool -> {
+            bool_view: foundation.ast_over_expr_bool(tables, check.tables_own, subject)
+            value: bool_view.value
+            value
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
+    }
+    // A folded multi-head function is the same table of self-contained
+    // pattern tests over its synthetic parameter.
+    multi_head: if foundation.ast_over_expr_kind(tables, check.tables_own, subject) == {
+        .Ident -> {
+            ident_view: foundation.ast_over_expr_ident(tables, check.tables_own, subject)
+            name: ident_view.name
+            name_is(program, check.context, name, "__jet_multi_head_subject")
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
+    }
+    // `if T == { Int -> … else -> … }` over a type parameter
+    // is a type table (sema_stmt_type_switch_param).
+    ^type_param: String?{None}
+    if !(subject_is_true || multi_head) { type_param = stmt_type_switch_param(tables, subject, program, environment, check) }
+    ^type_arms: [foundation.TypeID]{}
+    // The arms of `if subject OP { … }` over a plain name test that name
+    // directly; any other subject is read once as the internal subject the
+    // pattern heads test.
+    if !(subject_is_true || multi_head) {
+        if foundation.ast_over_expr_kind(tables, check.tables_own, subject) == {
+            .Ident -> {}
+            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return stmt_check_subject_switch(^type_delta, tables, subject, arms, else_body, span, return_type, program, environment, ^check, loop_depth)
+        }
+    }
+    // A table that ends a value block is that block's value, so each arm ends
+    // in a value line or leaves.
+    value_tail: check.context.value_tail_span == (Val(span))
+    // `if x == None { a } else { b }` over a stable Optional reads as
+    // `if x == .Val(x) { b } else { a }`, so `b` holds the payload. The guard is
+    // evaluated once at the same point; only the mutually exclusive bodies
+    // change places.
+    subjectless_guard: stmt_refutable_is_subjectless_guard(tables, check.tables_own, subject, span)
+    if subjectless_guard && arms.len() == 1 && else_body == .Val(present_body) {
+        if expression_absent_optional_test(program.registration_graph.interner.names, tables, check.tables_own, arms[0].cond) == .Val(test) {
+            if !foundation.type_is_none(expression_flow_optional_payload(program.registration_graph.interner, ^type_delta, check.scopes, name_text2(program, check.context, test.name.name))) {
+                presence: expression_presence_test(test.name, test.span, ^check)
+                present_arm: foundation.SwitchArm{cond: presence, body: present_body.copy(), span: arms[0].span}
+                return stmt_check_switch(^type_delta, tables, subject, [foundation.SwitchArm]{present_arm}, Val(arms[0].body), span, return_type, program, environment, ^check, loop_depth)
+            }
+        }
+    }
+    // `if !p { a } else { b }` over a test `p` that binds names reads as
+    // `if p { b } else { a }`, so `b` holds the names; an `else if` chain after
+    // the negated arm moves into the swapped branch whole
+    // (sema_stmt_negated_arm_swap).
+    if subjectless_guard && stmt_negated_arm_swap(program.registration_graph.interner.names, tables, ^check.tables_own, subject, arms, else_body, span) == .Val(swapped) {
+        return stmt_check_switch(^type_delta, tables, subject, swapped.arms, swapped.else_body, span, return_type, program, environment, ^check, loop_depth)
+    }
+    // An arm for a failure the subject can no longer fail with is left out
+    // (sema_gone_failure_arms).
+    if !multi_head && gone_failure_arms(^type_delta, tables, arms, else_body, program, environment, ^check) == .Val(kept) {
+        return stmt_check_switch(^type_delta, tables, subject, kept, else_body, span, return_type, program, environment, ^check, loop_depth)
+    }
+    // Arm conditions are checked on the fallthrough path in place; each arm
+    // body and the else body are checked in place and rolled back, on the
+    // scope table and on the ownership state (sema_ownership_fork). A body's
+    // path is taken against the state after its condition, so a chain of arms
+    // holds each condition's rows once, in the fallthrough state, not once
+    // more in the path of every arm after it.
+    fork: ownership_fork2(^check.state)
+    fallthrough_mark: scope_mark2(^check.scopes)
+    ^conditions: [CheckedCondition?]{}
+    ^branches: [StatementResult]{}
+    // The fallthrough state after the condition of the last arm that reaches
+    // the merge.
+    ^reach: OwnershipFork?{None}
+    ^complete: true
+    // The paths of the arms that reach the merge.
+    ^arm_paths: [OwnershipPath]{}
+    // A subjectless table with a readiness arm waits on channels and timers;
+    // its heads are not Boolean guards.
+    readiness: subjectless_guard && readiness_is_table(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, arms)
+    ^readiness_table: readiness_table_new()
+    // The diagnostics mark of the first `#Through` arm: a run-on body is
+    // checked again in its own arm, and each finding is reported once.
+    ^through_from: Int?{None}
+    ^arm_index: 0
+    loop arm_index < arms.len() {
+        // The arm is read in place (`arms[arm_index]`): binding it copied the
+        // whole arm, its body included.
+        ^arm_bindings: [ConditionBinding]{}
+        // A type-table arm checks its body with `T` read as the arm's type
+        // (sema_stmt_type_switch_rebind after the branch mark below).
+        ^has_arm_target: false
+        ^arm_return: foundation.Type?{None}
+        ^caught: CatchAllErr?{None}
+        // A guard arm `T == Int` (the one-arm `if T == Int { … }`, or an
+        // `else if` link) is the same type test.
+        guard_param: if subject_is_true && !readiness { expression_type_table_param(tables, arms[arm_index].cond, program, environment, check) } else { None }
+        if readiness {
+            if readiness_check_head(^type_delta, tables, arms[arm_index].cond, ^readiness_table, program, environment, ^check) == .Val(binding) {
+                arm_bindings.push(binding)
+            }
+            if readiness_table.arms[arm_index] == None { complete = false }
+        } else if (if subject_is_true { guard_param } else { type_param }) == .Val(param) {
+            target: stmt_type_switch_target(^type_delta, tables, check.tables_own, param, arms[arm_index].cond, type_arms, environment, program, check.scopes, ^check.diagnostics)
+            if !foundation.type_is_none(target) {
+                arm_type: foundation.type_or(target, foundation.TYPE_ID_UNIT)
+                if !foundation.type_is_none(return_type) {
+                    declared: foundation.TypeID{id: return_type.id}
+                    arm_return = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, inference_substitute_type(program.registration_graph.interner, ^type_delta, declared, [String]{param.copy()}, [foundation.TypeID]{arm_type})))
+                }
+                conditions.push(Val(stmt_type_test_condition(^type_delta, program.registration_graph.interner, param, arm_type, overlay.ast_over_expr_span(tables, check.tables_own, arms[arm_index].cond), ^check.context)))
+                type_arms.push(arm_type)
+                has_arm_target = true
+            } else {
+                complete = false
+                conditions.push(None)
+            }
+        } else {
+            // A catch-all `.Err(e)` over an open failure union binds `e` as `Err`
+            // (sema_catch_all_err_arm).
+            caught = catch_all_err_arm(^type_delta, tables, arms[arm_index].cond, program, environment, ^check)
+            condition_result: if caught == .Val(found) { expression_check_condition(^type_delta, tables, found.cond, program, environment, ^check) } else { expression_check_condition(^type_delta, tables, arms[arm_index].cond, program, environment, ^check) }
+            if condition_result.checked == None { complete = false }
+            arm_bindings = condition_result.bindings.copy()
+            conditions.push(condition_result.checked.copy())
+        }
+        branch_mark: scope_mark2(^check.scopes)
+        // After the mark, so the rollback below puts the rebound rows back.
+        if has_arm_target {
+            if (if subject_is_true && !readiness { guard_param } else { type_param }) == .Val(param) {
+                stmt_type_switch_rebind(program.registration_graph.interner, ^type_delta, ^check.scopes, param, type_arms[type_arms.len() - 1])
+            }
+        }
+        branch_fork: ownership_fork2(^check.state)
+        scope_enter(^check.scopes, ^check.state, "if.arm@{arms[arm_index].span.start}")
+        expression_declare_condition_bindings(^type_delta, tables, arm_bindings, program, environment, ^check, true)
+        if arm_bindings.len() == 0 && foundation.ast_over_expr_kind(tables, check.tables_own, subject) == .Ident && foundation.ast_over_expr_ident(tables, check.tables_own, subject).name == expressions.INTERNAL_TABLE_SUBJECT {
+            if scope_resolve(check.scopes, name_text2(program, check.context, expressions.INTERNAL_TABLE_SUBJECT)) == .Val(subject_symbol) {
+                loop view_index in 0..<check.state.views.len() {
+                    if check.state.views[view_index].carrier_id == subject_symbol.id {
+                        check.state.views[view_index].active = false
+                    }
+                }
+            }
+        }
+        if value_tail {
+            check.context.value_tail_span = stmt_value_tail_marker(tables, check.tables_own, arms[arm_index].body)
+        }
+        // A guard arm's condition holds in its body as a fact for `#Check`
+        // refinement (Refinement.jet); a type test or a readiness head is no
+        // fact over values. The arm's span is its condition's, so the fact
+        // reaches to the end of the arm's last statement.
+        guards_before_arm: check.context.refinement_guards.len()
+        if subject_is_true && !readiness && guard_param == None {
+            ^arm_end: arms[arm_index].span.end
+            loop statement in arms[arm_index].body {
+                statement_end: compiler_index_stmt_span(tables, check.tables_own, statement).end
+                if statement_end > arm_end { arm_end = statement_end }
+            }
+            check.context.refinement_guards.push(Guard{condition: arms[arm_index].cond, within: foundation.Span{start: arms[arm_index].span.start, end: arm_end}})
+        }
+        ^branch: if {
+            caught == .Val(found) -> if arm_return == .Val(each_type) {
+            arm_ret_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type)
+            catch_all_err_check_body(^type_delta, tables, found, arms[arm_index].body, None, arm_ret_id, program, environment, ^check, loop_depth)
+        } else { catch_all_err_check_body(^type_delta, tables, found, arms[arm_index].body, None, return_type, program, environment, ^check, loop_depth) }
+            arm_return == .Val(each_type) -> {
+                arm_ret_id2: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type)
+                check_statements2(^type_delta, tables, arms[arm_index].body, arm_ret_id2, program, environment, ^check, loop_depth)
+            }
+            else -> check_statements2(^type_delta, tables, arms[arm_index].body, return_type, program, environment, ^check, loop_depth)
+        }
+        loop check.context.refinement_guards.len() > guards_before_arm { ^_: check.context.refinement_guards.pop() }
+        // An arm whose body did not check leaves no complete checked tree for it; the
+        // table must not lower that arm as an empty fall-through.
+        if !branch.complete { complete = false }
+        if value_tail {
+            check.context.value_tail_span = Val(span)
+            arm_return_id: if arm_return == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
+            ends: if arm_return != None { stmt_check_value_block_end(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, arms[arm_index].body, branch.value, arm_return_id, arms[arm_index].span, check.context.function_name, check.scopes, ^check.diagnostics) } else { stmt_check_value_block_end(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, arms[arm_index].body, branch.value, return_type, arms[arm_index].span, check.context.function_name, check.scopes, ^check.diagnostics) }
+            if !ends { complete = false }
+        }
+        leave_scope(^check)
+        // `#Through`: the next arm's body runs after this one.
+        if arms[arm_index].through == .Val(through) {
+            if through_from == None { through_from = Val(check.diagnostics.len()) }
+            arm_return_id2: if arm_return == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
+            ran_on: if arm_return != None { stmt_check_through(^type_delta, tables, arms, arm_index, else_body, through, value_tail, ^branch.value, arm_return_id2, program, environment, ^check, loop_depth) } else { stmt_check_through(^type_delta, tables, arms, arm_index, else_body, through, value_tail, ^branch.value, return_type, program, environment, ^check, loop_depth) }
+            if !ran_on { complete = false }
+        }
+        branch_path: ownership_fork_path(check.state, branch_fork)
+        ownership_fork_rollback(^check.state, branch_fork)
+        ownership_fork_close(^check.state, branch_fork)
+        scope_rollback(^check.scopes, branch_mark)
+        falls_through: stmt_tree_block_can_fall_through(branch.value)
+        branches.push(branch)
+        // An arm that leaves does not reach the merge.
+        if falls_through {
+            reach = Val(ownership_state_fork(check.state))
+            arm_paths.push(branch_path)
+        }
+        arm_index += 1
+    }
+    if subjectless_guard && !readiness {
+        stmt_lint_same_enum_guards(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, arms, conditions, span, ^check.diagnostics)
+        stmt_lint_same_subject_table(tables, arms, else_body, span, program, environment, ^check)
+    }
+    ^else_result: [TStmt]?{None}
+    else_fork: ownership_fork2(^check.state)
+    else_mark: scope_mark2(^check.scopes)
+    if else_body == .Val(body) {
+        if foundation.ast_over_expr_kind(tables, check.tables_own, subject) == .Ident && foundation.ast_over_expr_ident(tables, check.tables_own, subject).name == expressions.INTERNAL_TABLE_SUBJECT {
+            if scope_resolve(check.scopes, name_text2(program, check.context, expressions.INTERNAL_TABLE_SUBJECT)) == .Val(subject_symbol) {
+                loop view_index in 0..<check.state.views.len() {
+                    if check.state.views[view_index].carrier_id == subject_symbol.id {
+                        check.state.views[view_index].active = false
+                    }
+                }
+            }
+        }
+        complement: stmt_else_presence_names(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, arms, check.scopes)
+        if value_tail { check.context.value_tail_span = stmt_value_tail_marker(tables, check.tables_own, body) }
+        ^checked_else: if complement.len() == 0 { stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "if.else@{span.start}", loop_depth) } else { stmt_check_else_complement(^type_delta, tables, complement, body, span, return_type, program, environment, ^check, loop_depth) }
+        if !checked_else.complete { complete = false }
+        if value_tail {
+            check.context.value_tail_span = Val(span)
+            if !stmt_check_value_block_end(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body, checked_else.value, return_type, span, check.context.function_name, check.scopes, ^check.diagnostics) {
+                complete = false
+            }
+        }
+        checked_value: checked_else.value.move()
+        checked_else.value = [TStmt]{}
+        else_result = Val(checked_value.move())
+    }
+    if through_from == .Val(from) { stmt_through_dedupe(^check.diagnostics, from) }
+    else_path: ownership_fork_path(check.state, else_fork)
+    ownership_fork_rollback(^check.state, else_fork)
+    ownership_fork_close(^check.state, else_fork)
+    scope_rollback(^check.scopes, else_mark)
+    scope_rollback(^check.scopes, fallthrough_mark)
+    // A blocking readiness wait always selects an arm, so without an `else` no
+    // path skips the table.
+    else_reaches_merge: if else_body == None { !readiness } else { stmt_tree_block_can_fall_through(else_result ?? [TStmt]{}) }
+    // The paths that reach the merge ran the conditions up to the last arm
+    // among them, or all of them when the else path reaches it. The
+    // fallthrough state keeps just those, taken as one path.
+    if !else_reaches_merge {
+        if reach == .Val(mark) { ownership_fork_rollback(^check.state, mark) } else {
+            ownership_fork_rollback(^check.state, fork)
+        }
+    }
+    conditions_path: ownership_fork_path(check.state, fork)
+    // The fallthrough path ends here: the live state is the one before the
+    // table again, which the single-use check reads.
+    ownership_fork_rollback(^check.state, fork)
+    ^linear_moves: [[Bool]]{}
+    loop path in arm_paths { linear_moves.push(path_moves(check.state, path)) }
+    if else_reaches_merge {
+        linear_moves.push(path_moves(check.state, else_path))
+    }
+    check_paths(^check, linear_moves)
+    // The conditions apply ahead of the bodies' paths, which are joined over
+    // the state they started from; the join reports nothing, so the order
+    // holds.
+    ownership_fork_apply(^check.state, conditions_path)
+    has_branch: arm_paths.len() > 0
+    base: ownership_fork_base(fork)
+    arms_path: ownership_paths_join(check.state, fork, ^arm_paths) ?? ownership_fork_base(fork)
+    joined: if {
+        has_branch && else_reaches_merge -> ownership_path_join(check.state, fork, arms_path, else_path, true)
+        has_branch -> ownership_path_join(check.state, fork, arms_path, arms_path, true)
+        else_reaches_merge -> ownership_path_join(check.state, fork, else_path, else_path, true)
+        else -> ownership_path_join(check.state, fork, base, base, false)
+    }
+    ownership_fork_apply(^check.state, joined)
+    ownership_check_unbalanced_gaps(^check.state, check.scopes, ^check.diagnostics)
+    ownership_fork_close(^check.state, fork)
+    // Types are an open set, so a type table ends in `else`.
+    if type_param != None && else_body == None {
+        check.diagnostics.push(error2("E0003", span, "a type table needs an `else` arm", "types are an open set, so no list of type arms covers every `{type_param ?? ""}`", "add `else -> {{ ... }}` after the last arm"))
+        return StatementResult{value: [TStmt]{}, complete: false}
+    }
+    if !complete { return StatementResult{value: [TStmt]{}, complete: false} }
+    if readiness {
+        table_tree: readiness_tree(^type_delta, program.registration_graph.interner, readiness_table, branches, else_result, span, ^check.context) ?? return StatementResult{value: [TStmt]{}, complete: false}
+        return StatementResult{value: [TStmt]{table_tree}, complete: true}
+    }
+    // Each all-pattern arm's coverage is noted (E0365/L0301),
+    // with or without an `else`, before the E0307 completeness proof. A type
+    // table noted its repeated arms itself (sema_stmt_type_switch_target).
+    if !subjectless_guard && type_param == None {
+        ^noted_conditions: [TExpr]{}
+        loop condition in conditions {
+            if condition == .Val(noted) { noted_conditions.push(noted.value.copy()) }
+        }
+        if noted_conditions.len() == conditions.len() {
+            check_unreachable_arms(program.registration_graph.interner, type_delta, noted_conditions, multi_head, ^check.diagnostics)
+            // E0641: a table over a closed set names its cases instead of ending in `else`.
+            if else_body != None && !multi_head {
+                check_closed_else(^type_delta, else_switch_heads(noted_conditions), span, program, environment, ^check)
+            }
+        }
+    }
+    // A subjectless guard table proves no coverage: its arms test their own
+    // subjects.
+    if else_body == None && !subjectless_guard {
+        // Only an all-pattern table can prove that one arm always matches; a
+        // text or byte pattern is left to coverage.
+        if !multi_head && !stmt_switch_all_patterns(tables, check.tables_own, arms) && !stmt_switch_has_text_or_bytes(tables, check.tables_own, arms) {
+            // A fallback table (L0513) is the old spelling of one value table;
+            // its miss runs on into the default return after it, so it needs no
+            // `else` arm.
+            if !check.context.fallback_tables.contains(span.start) {
+                check.diagnostics.push(error2("E0003", span, "this `if` needs an `else` arm", "mixed condition arms (or non-pattern arms) must always have a fallback", "add `else -> {{ ... }}` after the last arm"))
+                return StatementResult{value: [TStmt]{}, complete: false}
+            }
+        } else {
+            checked_conditions: [loop condition in conditions {
+                checked: condition ?? return StatementResult{value: [TStmt]{}, complete: false}
+                checked.value.copy()
+            }]
+            check_table(^type_delta, checked_conditions, multi_head, span, program, environment, ^check)
+            // The miss path of a covered else-less table is unreachable (codegen
+            // ends it in an Unreachable terminator), so it never falls through to
+            // the join, exactly as sema_stmt_refutable_switch_exits already
+            // assumes.
+            else_result = Val([TStmt]{TStmt.ExprStmt{value: node2(program.registration_graph.interner, ^check.context, foundation.TYPE_ID_NEVER, foundation.NodeKind.Never{reason: "no else arm", line: 0}, span), span: span}})
+        }
+    }
+    loop condition in conditions {
+        if condition == None { return StatementResult{value: [TStmt]{}, complete: false} }
+    }
+    StatementResult{value: stmt_switch_chain(conditions, branches, arms, else_result, span) ?? [TStmt]{}, complete: true}
+}
+
+// The subject of `if T == { … }` when it names a type
+// parameter of the function being checked that no value binding shadows.
+stmt_type_switch_param: fn(tables: foundation.ASTTables, subject: foundation.ExprNode, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> String? {
+    if foundation.ast_over_expr_kind(tables, check.tables_own, subject) == {
+        .Ident -> {
+            ident_view: foundation.ast_over_expr_ident(tables, check.tables_own, subject)
+            name: ident_view.name
+            if scope_resolve_index(check.scopes, name_text2(program, check.context, name)) != None { return None }
+            loop parameter in environment.generic_params {
+                if parameter.name == name_text2(program, check.context, name) { return Val(name_text2(program, check.context, name)) }
+            }
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
+    }
+    None
+}
+
+// The type a written arm name means here: a primitive spelling, or a
+// declared or imported type resolved as a signature resolves it, so an
+// alias is its target.
+stmt_type_switch_resolve: fn(type_delta: ^[foundation.InternerDelta], name: String, environment: ScopeEnvironment, program: ProgramTables) -> foundation.TypeID {
+    primitive: types.named_type(name)
+    if primitive == {
+        .Named(_) | .Never -> {}
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return if Val(primitive) == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
+    }
+    graph: program.registration_graph
+    resolved: type_graph_lookup_symbol(^type_delta, graph, environment.module_identity, name) ?? return foundation.type_none()
+    if resolved_kind2(graph, resolved) != types.SymbolKind.Type { return foundation.type_none() }
+    named_id: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: name.copy()})
+    type_resolve_declared(^type_delta, graph, named_id, environment.module_identity)
+}
+
+// One arm of a type table: the type it tests, or None after its error. Each
+// arm names one known type (E0119), and no type twice (E0365): matching is
+// exact type identity of the resolved type. A list arm `[U8]` names the list
+// of that element type.
+stmt_type_switch_target: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, param: String, condition: foundation.ExprNode, earlier: [foundation.TypeID], environment: ScopeEnvironment, program: ProgramTables, scopes: ScopeTable, diagnostics: ^[foundation.Diagnostic]) -> foundation.TypeID {
+    element: stmt_type_switch_list_element(program.registration_graph.interner.names, tables, own, param, condition)
+    is_list: element == .Val(_)
+    head: element ?? (stmt_type_switch_head(program.registration_graph.interner.names, tables, own, param, condition) ?? {
+        diagnostics.push(error2("E0119", stmt_type_switch_head_span(tables, own, condition), "a type-table arm must name a type", "`if {param} == {{ … }}` compares the type `{param}`, not a value", "write a type such as `Int`, or `else`"))
+        return foundation.type_none()
+    })
+    resolved: stmt_type_switch_resolve(^type_delta, head.name, environment, program)
+    if foundation.type_is_none(resolved) {
+        written: if is_list { "[{head.name}]" } else { head.name.copy() }
+        diagnostics.push(error2("E0119", head.span, "`{written}` isn't a known type", "a type-table arm names one type: a primitive, a declared type, or an imported one", "check the spelling, or import the type"))
+        return foundation.type_none()
+    }
+    target: if is_list { foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: resolved}) } else { resolved }
+    identity: foundation.type_carrier_identity(foundation.types_syntax(program.registration_graph.interner, type_delta, target))
+    loop seen in earlier {
+        if foundation.type_carrier_identity(foundation.types_syntax(program.registration_graph.interner, type_delta, seen)) == identity {
+            written: if is_list { "[{head.name}]" } else { head.name.copy() }
+            diagnostics.push(error2("E0365", head.span, "arm `{written}` is unreachable — that type is already handled", "an earlier arm already names the same type", "remove this arm or merge it with the one above"))
+            return foundation.type_none()
+        }
+    }
+    target
+}
+
+// The checked condition of a type-table arm: a TypeTest of `T` against the
+// arm's type, which the IR folds per instance (ir_folded_type_test).
+stmt_type_test_condition: fn(type_delta: ^[foundation.InternerDelta], type_table: foundation.Interner, param: String, target: foundation.TypeID, span: foundation.Span, context: ^CheckContext) -> CheckedCondition {
+    subj_ty: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: param.copy()})
+    test: node2(type_table, ^context, foundation.TYPE_ID_BOOL, foundation.NodeKind.TypeTest{subject: subj_ty, target: target}, span)
+    CheckedCondition{condition: TIfCond.Plain{value: test.copy()}, value: test, bindings: [ConditionBinding]{}}
+}
+
+// Inside a type-table arm `T` reads as the arm's type: each local and
+// parameter whose type names `T` takes the substituted type. The caller's
+// branch rollback puts the rows back.
+stmt_type_switch_rebind: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], scopes: ^ScopeTable, param: String, target: foundation.TypeID) {
+    names: [String]{param}
+    actuals: [foundation.Type]{foundation.types_syntax(type_table, type_delta, target)}
+    loop index in 0..<scopes.bindings.len() {
+        actuals_id: [loop each_type in actuals { foundation.types_intern_syntax(type_table, ^type_delta, each_type) }]
+        rebound: stmt_type_switch_rebound(type_table, ^type_delta, scopes.bindings[index].symbol, names, actuals_id)
+        if foundation.type_is_none(rebound) { skip }
+        scope_note_binding_edit(^scopes, index)
+        scopes.bindings[index].symbol.ty = Val(foundation.types_syntax(type_table, type_delta, rebound))
+    }
+}
 }

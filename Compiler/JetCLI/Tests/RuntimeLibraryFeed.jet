@@ -2,33 +2,34 @@
 // over the real checked front end: its `#Export(c)` rows root the object, so
 // an exported `run: fn` is one more export, never a refused entry.
 use {
-    jet_cli.[jet_cli_driver_request, jet_cli_runtime_library]
-    jet_driver.[JetDriverAuthorizedSourceFile, JetDriverAuthorizedSourceRoot, JetDriverAuthorizedSourceSnapshot, JetDriverCompileMode, JetDriverCoreSource]
+    shared5: jet_cli.shared5
+    shared4: jet_driver.shared4
     cli_files: core.files
 }
+use request_mod: jet_cli.request
 
 #Test("an exported run: fn builds as a library export, not a refused entry") {
     root: cli_files.mkdtemp("jet-cli-library-feed") !! panic("create library feed scratch: {err:Debug}")
     source: "helper: fn() -> Int {{ 1 }}\n#Export(c) run: fn() {{ ^_: helper() }}\n"
-    snapshot: JetDriverAuthorizedSourceSnapshot{
-        roots: [JetDriverAuthorizedSourceRoot]{
-            JetDriverAuthorizedSourceRoot{
+    snapshot: shared4.AuthorizedSourceSnapshot{
+        roots: [shared4.AuthorizedSourceRoot]{
+            shared4.AuthorizedSourceRoot{
                 canonical_path: "/library-feed",
                 identity: "library-feed-root",
                 allow_hardlinks: false,
-                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/library-feed/unit.jet", relative_path: "unit.jet", identity: "library-feed-file", source: source}},
+                files: [shared4.AuthorizedSourceFile]{shared4.AuthorizedSourceFile{path: "/library-feed/unit.jet", relative_path: "unit.jet", identity: "library-feed-file", source: source}},
             },
         },
         entry_root_identity: "library-feed-root",
         entry_path: "/library-feed/unit.jet",
     }
-    request: jet_cli_driver_request(snapshot, [JetDriverCoreSource]{}, Val(1), JetDriverCompileMode.Doc)
+    request: shared5.driver_request(snapshot, [shared4.CoreSource]{}, Val(1), shared4.CompileMode.Doc)
     // copy: a three-field row; the request moves into the front end below.
     threads: request.compiler_threads.copy()
     lifecycle: "{root}/lifecycle.list"
     cli_files.write(lifecycle, "") !! panic("write the lifecycle list: {err:Debug}")
     prefix: "{root}/unit"
-    built: jet_cli_runtime_library(request, prefix, Val(lifecycle), threads, None)!
+    built: request_mod.runtime_library(request, prefix, Val(lifecycle), threads, None)!
     if built.internal_problem == .Val(problem) { panic("the library feed refused: {problem}") }
     if !built.complete {
         panic("the library feed failed: {built.diagnostics.map(fn(diagnostic) { "{diagnostic.code} {diagnostic.what}" })} {cli_files.read("{prefix}.issues") !! ""}")

@@ -9,16 +9,54 @@ use {
     cli_files: core.files
     cli_process: core.process
 }
+use status_read
 
 // The lock file every rooted store keeps for good: `lock` and
 // `transaction_lock` take it, and `list` leaves it out of the store's data.
-JET_CLI_ROOTED_LOCK: ".lock"
+ROOTED_LOCK: ".lock"
 
 // Fresh staging names one publication tries before it refuses.
-JET_CLI_ROOTED_STAGE_ATTEMPTS: 64
+ROOTED_STAGE_ATTEMPTS: 64
 
-JET_CLI_ROOTED_READ_CHUNK: 65536
+ROOTED_READ_CHUNK: 65536
 
+// One listed entry, described without following a link.
+RootedEntry: struct {
+    name: String,
+    is_file: Bool,
+    is_dir: Bool,
+    size: Int,
+}
+
+rooted_fill: fn(writer: ^cli_files.FileWriter, bytes: [U8], mode: Int?, durable: Bool) -[FS, Time.Wait]> IOError! {
+    writer.write_bytes(bytes)!
+    if mode == .Val(bits) { writer.set_mode(bits)! }
+    if durable { writer.fsync()! }
+}
+
+rooted_exists: fn(error: IOError) -> Bool {
+    if error == .AlreadyExists(_) { return true }
+    false
+}
+
+// Hold every root component too: O_NOFOLLOW on only the final root component
+// does not stop a replaced intermediate ancestor from redirecting the store.
+rooted_open_root: fn(root: String) -[FS]> cli_files.Directory status_read.ReadError! {
+    if !root.starts_with("/") {
+        return Err(status_read.read_error("store root must be absolute: {root}"))
+    }
+    ^held: cli_files.open_directory("/") !! return Err(status_read.read_error("could not open store root `/`: {shared5.io_error_text(err)}"))
+    ^path: ""
+    loop part in root.split("/") {
+        if part == "" { skip }
+        shared5.rooted_validate_name(part)!
+        path = "{path}/{part}"
+        held = held.open_directory(part) !! return Err(status_read.read_error("could not open store root `{path}`: {shared5.io_error_text(err)}"))
+    }
+    Ok(held)
+}
+
+shared5: module {
 // One directory held below a canonical store root. `path` is display text;
 // every operation goes through the held handle. `durable` is the store's
 // class: a durable store (`open`) flushes every staged file before its rename
@@ -27,7 +65,7 @@ JET_CLI_ROOTED_READ_CHUNK: 65536
 // evicted disposable artifacts) publishes by the same exclusive stage and one
 // rename but never flushes; its readers treat a torn file as absent and the
 // next writer rebuilds it.
-JetCLIRootedDirectory: struct {
+RootedDirectory: struct {
     path: String,
     handle: cli_files.Directory,
     durable: Bool,
@@ -38,84 +76,84 @@ JetCLIRootedDirectory: struct {
     // non-directory part is an error, never a fallback. Bind the result with
     // `??`: a held handle moved out of a match on the temporary result is not
     // guaranteed to survive.
-    open: fn(root: String, parts: [String], create: Bool) -[FS]> JetCLIRootedDirectory JetCLIReadError! {
+    open: fn(root: String, parts: [String], create: Bool) -[FS]> RootedDirectory status_read.ReadError! {
         if !root.starts_with("/") {
-            return Err(jet_cli_read_error("store root must be absolute: {root}"))
+            return Err(status_read.read_error("store root must be absolute: {root}"))
         }
-        ^handle: jet_cli_rooted_open_root(root)!
+        ^handle: rooted_open_root(root)!
         ^path: root
         loop part in parts {
-            jet_cli_rooted_validate_name(part)!
-            shown: jet_cli_rooted_join(path, part)
+            shared5.rooted_validate_name(part)!
+            shown: shared5.rooted_join(path, part)
             present: if handle.entry_stat(part) == {
                 .Ok(info) -> {
                     if info.is_symlink {
-                        return Err(jet_cli_read_error("store directory is a symlink: {shown}"))
+                        return Err(status_read.read_error("store directory is a symlink: {shown}"))
                     }
                     if !info.is_dir {
-                        return Err(jet_cli_read_error("store directory is not a directory: {shown}"))
+                        return Err(status_read.read_error("store directory is not a directory: {shown}"))
                     }
                     true
                 }
                 .Err(error) -> {
-                    if !jet_cli_rooted_missing(error) {
-                        return Err(jet_cli_read_error("could not inspect store directory `{shown}`: {jet_cli_io_error_text(error)}"))
+                    if !shared5.rooted_missing(error) {
+                        return Err(status_read.read_error("could not inspect store directory `{shown}`: {shared5.io_error_text(error)}"))
                     }
                     false
                 }
             }
             if !present {
                 if !create {
-                    return Err(jet_cli_read_error("store directory does not exist: {shown}"))
+                    return Err(status_read.read_error("store directory does not exist: {shown}"))
                 }
                 // A writer that created it first is checked below exactly like
                 // a directory that was already there.
                 if handle.create_directory(part, mode: Val(0o700)) == .Err(error) {
-                    if !jet_cli_rooted_exists(error) {
-                        return Err(jet_cli_read_error("could not create store directory `{shown}`: {jet_cli_io_error_text(error)}"))
+                    if !rooted_exists(error) {
+                        return Err(status_read.read_error("could not create store directory `{shown}`: {shared5.io_error_text(error)}"))
                     }
                 }
             }
-            handle = handle.open_directory(part) !! return Err(jet_cli_read_error("could not open store directory `{shown}`: {jet_cli_io_error_text(err)}"))
-            held: handle.stat() !! return Err(jet_cli_read_error("could not inspect store directory `{shown}`: {jet_cli_io_error_text(err)}"))
+            handle = handle.open_directory(part) !! return Err(status_read.read_error("could not open store directory `{shown}`: {shared5.io_error_text(err)}"))
+            held: handle.stat() !! return Err(status_read.read_error("could not inspect store directory `{shown}`: {shared5.io_error_text(err)}"))
             if !held.is_dir {
-                return Err(jet_cli_read_error("store directory is not a directory: {shown}"))
+                return Err(status_read.read_error("store directory is not a directory: {shown}"))
             }
             path = shown
         }
-        Ok(JetCLIRootedDirectory{path: path, handle: handle, durable: true})
+        Ok(RootedDirectory{path: path, handle: handle, durable: true})
     }
 
     // `open` for a per-machine cache store: the same held walk, publications
     // without flushes.
-    open_cache: fn(root: String, parts: [String], create: Bool) -[FS]> JetCLIRootedDirectory JetCLIReadError! {
-        ^held: JetCLIRootedDirectory.open(root, parts, create) !! return Err(err)
+    open_cache: fn(root: String, parts: [String], create: Bool) -[FS]> RootedDirectory status_read.ReadError! {
+        ^held: RootedDirectory.open(root, parts, create) !! return Err(err)
         held.durable = false
         Ok(held)
     }
 
     // Whether every part below `root` exists as a real directory; a link or a
     // non-directory part is an error, exactly as `open` reports it.
-    present: fn(root: String, parts: [String]) -[FS]> Bool JetCLIReadError! {
+    present: fn(root: String, parts: [String]) -[FS]> Bool status_read.ReadError! {
         if !root.starts_with("/") {
-            return Err(jet_cli_read_error("store root must be absolute: {root}"))
+            return Err(status_read.read_error("store root must be absolute: {root}"))
         }
-        ^handle: jet_cli_rooted_open_root(root)!
+        ^handle: rooted_open_root(root)!
         ^path: root
         loop part in parts {
-            jet_cli_rooted_validate_name(part)!
-            shown: jet_cli_rooted_join(path, part)
+            shared5.rooted_validate_name(part)!
+            shown: shared5.rooted_join(path, part)
             info: handle.entry_stat(part) !! {
-                if jet_cli_rooted_missing(err) { return Ok(false) }
-                return Err(jet_cli_read_error("could not inspect store directory `{shown}`: {jet_cli_io_error_text(err)}"))
+                if shared5.rooted_missing(err) { return Ok(false) }
+                return Err(status_read.read_error("could not inspect store directory `{shown}`: {shared5.io_error_text(err)}"))
             }
             if info.is_symlink {
-                return Err(jet_cli_read_error("store directory is a symlink: {shown}"))
+                return Err(status_read.read_error("store directory is a symlink: {shown}"))
             }
             if !info.is_dir {
-                return Err(jet_cli_read_error("store directory is not a directory: {shown}"))
+                return Err(status_read.read_error("store directory is not a directory: {shown}"))
             }
-            handle = handle.open_directory(part) !! return Err(jet_cli_read_error("could not open store directory `{shown}`: {jet_cli_io_error_text(err)}"))
+            handle = handle.open_directory(part) !! return Err(status_read.read_error("could not open store directory `{shown}`: {shared5.io_error_text(err)}"))
             path = shown
         }
         Ok(true)
@@ -124,34 +162,34 @@ JetCLIRootedDirectory: struct {
     // The regular file `name` held here, at most `limit` bytes
     // (`read_regular`/`read_bounded`). Absence is None. A link, a non-file, a
     // size over the bound, or a file replaced while it was read is an error.
-    read: fn(self, name: String, limit: Int) -[FS, Time.Wait]> [U8]? JetCLIReadError! {
-        jet_cli_rooted_validate_name(name)!
-        shown: jet_cli_rooted_join(self.path, name)
+    read: fn(self, name: String, limit: Int) -[FS, Time.Wait]> [U8]? status_read.ReadError! {
+        shared5.rooted_validate_name(name)!
+        shown: shared5.rooted_join(self.path, name)
         info: self.handle.entry_stat(name) !! {
             if err == .NotFound(_) { return Ok(None) }
-            return Err(jet_cli_read_error("could not inspect `{shown}`: {jet_cli_io_error_text(err)}"))
+            return Err(status_read.read_error("could not inspect `{shown}`: {shared5.io_error_text(err)}"))
         }
         if info.is_symlink || !info.is_file {
-            return Err(jet_cli_read_error("`{shown}` is not a regular file"))
+            return Err(status_read.read_error("`{shown}` is not a regular file"))
         }
-        if info.size > limit { return Err(jet_cli_read_error("`{shown}` exceeds {limit} bytes")) }
-        ^reader: self.handle.open(name) !! return Err(jet_cli_read_error("could not open `{shown}`: {jet_cli_io_error_text(err)}"))
-        opened: reader.stat() !! return Err(jet_cli_read_error("could not inspect `{shown}`: {jet_cli_io_error_text(err)}"))
+        if info.size > limit { return Err(status_read.read_error("`{shown}` exceeds {limit} bytes")) }
+        ^reader: self.handle.open(name) !! return Err(status_read.read_error("could not open `{shown}`: {shared5.io_error_text(err)}"))
+        opened: reader.stat() !! return Err(status_read.read_error("could not inspect `{shown}`: {shared5.io_error_text(err)}"))
         if !opened.is_file || opened.id != info.id {
-            return Err(jet_cli_read_error("`{shown}` changed while it was read"))
+            return Err(status_read.read_error("`{shown}` changed while it was read"))
         }
         ^bytes: [U8]{}
         loop {
-            chunk: reader.read_bytes(JET_CLI_ROOTED_READ_CHUNK) !! return Err(jet_cli_read_error("could not read `{shown}`: {jet_cli_io_error_text(err)}"))
+            chunk: reader.read_bytes(ROOTED_READ_CHUNK) !! return Err(status_read.read_error("could not read `{shown}`: {shared5.io_error_text(err)}"))
             if chunk.len() == 0 { break }
             loop byte in chunk { bytes.push(byte) }
             if bytes.len() > limit {
-                return Err(jet_cli_read_error("`{shown}` exceeds {limit} bytes"))
+                return Err(status_read.read_error("`{shown}` exceeds {limit} bytes"))
             }
         }
-        after: reader.stat() !! return Err(jet_cli_read_error("could not inspect `{shown}`: {jet_cli_io_error_text(err)}"))
+        after: reader.stat() !! return Err(status_read.read_error("could not inspect `{shown}`: {shared5.io_error_text(err)}"))
         if after.id != info.id || after.size != bytes.len() {
-            return Err(jet_cli_read_error("`{shown}` changed while it was read"))
+            return Err(status_read.read_error("`{shown}` changed while it was read"))
         }
         Ok(Val(bytes))
     }
@@ -159,18 +197,18 @@ JetCLIRootedDirectory: struct {
     // The entries held here whose names are valid UTF-8, in raw-name order,
     // without the store's lock file. A link or a non-file entry is reported
     // as such, never followed.
-    list: fn(self) -[FS]> [JetCLIRootedEntry] JetCLIReadError! {
-        entries: self.handle.list() !! return Err(jet_cli_read_error("could not list `{self.path}`: {jet_cli_io_error_text(err)}"))
-        ^rows: [JetCLIRootedEntry]{}
+    list: fn(self) -[FS]> [RootedEntry] status_read.ReadError! {
+        entries: self.handle.list() !! return Err(status_read.read_error("could not list `{self.path}`: {shared5.io_error_text(err)}"))
+        ^rows: [RootedEntry]{}
         loop entry in entries {
-            if !entry.name_is_unicode || entry.name == JET_CLI_ROOTED_LOCK { skip }
+            if !entry.name_is_unicode || entry.name == ROOTED_LOCK { skip }
             info: self.handle.entry_stat(entry.name) !! {
                 if err == .NotFound(_) { skip }
-                return Err(jet_cli_read_error("could not inspect `{entry.path}`: {jet_cli_io_error_text(err)}"))
+                return Err(status_read.read_error("could not inspect `{entry.path}`: {shared5.io_error_text(err)}"))
             }
-            rows.push(JetCLIRootedEntry{name: entry.name.copy(), is_file: info.is_file && !info.is_symlink, is_dir: info.is_dir && !info.is_symlink, size: info.size})
+            rows.push(RootedEntry{name: entry.name.copy(), is_file: info.is_file && !info.is_symlink, is_dir: info.is_dir && !info.is_symlink, size: info.size})
         }
-        rows.sort_by(fn(left: JetCLIRootedEntry, right: JetCLIRootedEntry) { left.name <=> right.name })
+        rows.sort_by(fn(left: RootedEntry, right: RootedEntry) { left.name <=> right.name })
         Ok(rows)
     }
 
@@ -178,10 +216,10 @@ JetCLIRootedDirectory: struct {
     // releases the lock when its owner closes or the process ends, and the
     // file stays, so no stale lock is ever stolen or removed. Callers bind the
     // owner to a local; it holds the lock until that local leaves scope.
-    lock: fn(self, what: String) -[FS, Env]> cli_files.FileLock JetCLIReadError! {
-        held: self.handle.lock(JET_CLI_ROOTED_LOCK, timeout: Val(10000ms)) !! {
-            if err == .TimedOut(_) { return Err(jet_cli_read_error("timed out waiting for {what} lock")) }
-            return Err(jet_cli_read_error("could not lock {what}: {jet_cli_io_error_text(err)}"))
+    lock: fn(self, what: String) -[FS, Env]> cli_files.FileLock status_read.ReadError! {
+        held: self.handle.lock(ROOTED_LOCK, timeout: Val(10000ms)) !! {
+            if err == .TimedOut(_) { return Err(status_read.read_error("timed out waiting for {what} lock")) }
+            return Err(status_read.read_error("could not lock {what}: {shared5.io_error_text(err)}"))
         }
         Ok(held)
     }
@@ -190,23 +228,23 @@ JetCLIRootedDirectory: struct {
     // (`.{name}.{pid}.{n}`) and set `mode` exactly; a durable store also
     // flushes the bytes. Returns the staged name; the caller publishes or
     // removes it.
-    stage: fn(self, name: String, bytes: [U8], mode: Int?) -[FS, Env, Time.Wait]> String JetCLIReadError! {
-        jet_cli_rooted_validate_name(name)!
+    stage: fn(self, name: String, bytes: [U8], mode: Int?) -[FS, Env, Time.Wait]> String status_read.ReadError! {
+        shared5.rooted_validate_name(name)!
         pid: cli_process.current_pid()
         ^attempt: 0
         loop {
             temp: ".{name}.{pid}.{attempt}"
             ^writer: self.handle.create_new(temp) !! {
-                if err == .AlreadyExists(_) && attempt + 1 < JET_CLI_ROOTED_STAGE_ATTEMPTS {
+                if err == .AlreadyExists(_) && attempt + 1 < ROOTED_STAGE_ATTEMPTS {
                     attempt += 1
                     skip
                 }
-                return Err(jet_cli_read_error("could not stage `{jet_cli_rooted_join(self.path, name)}`: {jet_cli_io_error_text(err)}"))
+                return Err(status_read.read_error("could not stage `{shared5.rooted_join(self.path, name)}`: {shared5.io_error_text(err)}"))
             }
-            if jet_cli_rooted_fill(^writer, bytes, mode, self.durable) == .Err(error) {
+            if rooted_fill(^writer, bytes, mode, self.durable) == .Err(error) {
                 close(writer)
                 self.discard(temp)
-                return Err(jet_cli_read_error("could not write `{jet_cli_rooted_join(self.path, name)}`: {jet_cli_io_error_text(error)}"))
+                return Err(status_read.read_error("could not write `{shared5.rooted_join(self.path, name)}`: {shared5.io_error_text(error)}"))
             }
             close(writer)
             return Ok(temp)
@@ -218,13 +256,13 @@ JetCLIRootedDirectory: struct {
     // store, different existing bytes are an identity collision and nothing
     // ever replaces a published name. In a cache store they are a publication a
     // crash tore, and this one replaces it.
-    publish_immutable: fn(self, name: String, bytes: [U8], mode: Int?, limit: Int) -[FS, Env, Time.Wait]> Bool JetCLIReadError! {
+    publish_immutable: fn(self, name: String, bytes: [U8], mode: Int?, limit: Int) -[FS, Env, Time.Wait]> Bool status_read.ReadError! {
         temp: self.stage(name, bytes, mode)!
-        shown: jet_cli_rooted_join(self.path, name)
+        shown: shared5.rooted_join(self.path, name)
         if self.handle.rename(temp, name, if_exists: .Refuse) == .Err(error) {
-            if !jet_cli_rooted_exists(error) {
+            if !rooted_exists(error) {
                 self.discard(temp)
-                return Err(jet_cli_read_error("could not publish `{shown}`: {jet_cli_io_error_text(error)}"))
+                return Err(status_read.read_error("could not publish `{shown}`: {shared5.io_error_text(error)}"))
             }
             if self.read(name, limit) == {
                 .Ok(existing) -> {
@@ -237,7 +275,7 @@ JetCLIRootedDirectory: struct {
                         }
                         else -> {
                             self.discard(temp)
-                            return Err(jet_cli_read_error("`{shown}` disappeared while it was published"))
+                            return Err(status_read.read_error("`{shown}` disappeared while it was published"))
                         }
                     }
                 }
@@ -248,16 +286,16 @@ JetCLIRootedDirectory: struct {
             }
             if self.durable {
                 self.discard(temp)
-                return Err(jet_cli_read_error("`{shown}` identity collision with different content"))
+                return Err(status_read.read_error("`{shown}` identity collision with different content"))
             }
             if self.handle.rename(temp, name, if_exists: .Replace) == .Err(failure) {
                 self.discard(temp)
-                return Err(jet_cli_read_error("could not publish `{shown}`: {jet_cli_io_error_text(failure)}"))
+                return Err(status_read.read_error("could not publish `{shown}`: {shared5.io_error_text(failure)}"))
             }
             return Ok(true)
         }
         if self.durable {
-            self.handle.fsync() !! return Err(jet_cli_read_error("could not flush `{self.path}`: {jet_cli_io_error_text(err)}"))
+            self.handle.fsync() !! return Err(status_read.read_error("could not flush `{self.path}`: {shared5.io_error_text(err)}"))
         }
         Ok(true)
     }
@@ -266,136 +304,136 @@ JetCLIRootedDirectory: struct {
     // or non-file is refused, the staged bytes become visible by one rename,
     // and a durable store flushes the directory. Callers that read-modify-write
     // hold `lock` first.
-    replace: fn(self, name: String, bytes: [U8], mode: Int?) -[FS, Env, Time.Wait]> JetCLIReadError! {
-        jet_cli_rooted_validate_name(name)!
-        shown: jet_cli_rooted_join(self.path, name)
+    replace: fn(self, name: String, bytes: [U8], mode: Int?) -[FS, Env, Time.Wait]> status_read.ReadError! {
+        shared5.rooted_validate_name(name)!
+        shown: shared5.rooted_join(self.path, name)
         if self.handle.entry_stat(name) == {
             .Ok(info) -> {
                 if info.is_symlink || !info.is_file {
-                    return Err(jet_cli_read_error("`{shown}` is unsafe: not a regular file"))
+                    return Err(status_read.read_error("`{shown}` is unsafe: not a regular file"))
                 }
             }
             .Err(error) -> {
-                if !jet_cli_rooted_missing(error) {
-                    return Err(jet_cli_read_error("could not inspect `{shown}`: {jet_cli_io_error_text(error)}"))
+                if !shared5.rooted_missing(error) {
+                    return Err(status_read.read_error("could not inspect `{shown}`: {shared5.io_error_text(error)}"))
                 }
             }
         }
         temp: self.stage(name, bytes, mode)!
         if self.handle.rename(temp, name, if_exists: .Replace) == .Err(error) {
             self.discard(temp)
-            return Err(jet_cli_read_error("could not publish `{shown}`: {jet_cli_io_error_text(error)}"))
+            return Err(status_read.read_error("could not publish `{shown}`: {shared5.io_error_text(error)}"))
         }
         if self.durable {
-            self.handle.fsync() !! return Err(jet_cli_read_error("could not flush `{self.path}`: {jet_cli_io_error_text(err)}"))
+            self.handle.fsync() !! return Err(status_read.read_error("could not flush `{self.path}`: {shared5.io_error_text(err)}"))
         }
     }
 
     // Permission preservation for a checked source repair, never a link.
-    file_mode: fn(self, name: String) -[FS]> Int JetCLIReadError! {
-        jet_cli_rooted_validate_name(name)!
-        shown: jet_cli_rooted_join(self.path, name)
-        info: self.handle.entry_stat(name) !! return Err(jet_cli_read_error("could not inspect `{shown}`: {jet_cli_io_error_text(err)}"))
+    file_mode: fn(self, name: String) -[FS]> Int status_read.ReadError! {
+        shared5.rooted_validate_name(name)!
+        shown: shared5.rooted_join(self.path, name)
+        info: self.handle.entry_stat(name) !! return Err(status_read.read_error("could not inspect `{shown}`: {shared5.io_error_text(err)}"))
         if info.is_symlink || !info.is_file {
-            return Err(jet_cli_read_error("`{shown}` is not a regular file"))
+            return Err(status_read.read_error("`{shown}` is not a regular file"))
         }
         Ok(info.mode)
     }
 
     // Remove the regular file `name`; absence is not an error. A link or a
     // directory is refused, never followed or removed.
-    remove: fn(self, name: String) -[FS]> Bool JetCLIReadError! {
-        jet_cli_rooted_validate_name(name)!
-        shown: jet_cli_rooted_join(self.path, name)
+    remove: fn(self, name: String) -[FS]> Bool status_read.ReadError! {
+        shared5.rooted_validate_name(name)!
+        shown: shared5.rooted_join(self.path, name)
         info: self.handle.entry_stat(name) !! {
-            if jet_cli_rooted_missing(err) { return Ok(false) }
-            return Err(jet_cli_read_error("could not inspect `{shown}`: {jet_cli_io_error_text(err)}"))
+            if shared5.rooted_missing(err) { return Ok(false) }
+            return Err(status_read.read_error("could not inspect `{shown}`: {shared5.io_error_text(err)}"))
         }
         if info.is_symlink || !info.is_file {
-            return Err(jet_cli_read_error("`{shown}` is not a regular file"))
+            return Err(status_read.read_error("`{shown}` is not a regular file"))
         }
         if self.handle.remove(name) == .Err(error) {
             if error == .NotFound(_) { return Ok(false) }
-            return Err(jet_cli_read_error("could not remove `{shown}`: {jet_cli_io_error_text(error)}"))
+            return Err(status_read.read_error("could not remove `{shown}`: {shared5.io_error_text(error)}"))
         }
         if self.durable {
-            self.handle.fsync() !! return Err(jet_cli_read_error("could not flush `{self.path}`: {jet_cli_io_error_text(err)}"))
+            self.handle.fsync() !! return Err(status_read.read_error("could not flush `{self.path}`: {shared5.io_error_text(err)}"))
         }
         Ok(true)
     }
 
     // Transaction members must have exactly one link. Retain the identity for
     // the final pre-rename and recovery comparisons.
-    transaction_stat: fn(self, name: String) -[FS]> cli_files.Stat JetCLIReadError! {
-        jet_cli_rooted_validate_name(name)!
-        info: self.handle.entry_stat(name) !! return Err(jet_cli_read_error("could not inspect `{jet_cli_rooted_join(self.path, name)}`: {jet_cli_io_error_text(err)}"))
+    transaction_stat: fn(self, name: String) -[FS]> cli_files.Stat status_read.ReadError! {
+        shared5.rooted_validate_name(name)!
+        info: self.handle.entry_stat(name) !! return Err(status_read.read_error("could not inspect `{shared5.rooted_join(self.path, name)}`: {shared5.io_error_text(err)}"))
         if info.is_symlink || !info.is_file || info.links != 1 {
-            return Err(jet_cli_read_error("transaction member is not a regular single-link file: {jet_cli_rooted_join(self.path, name)}"))
+            return Err(status_read.read_error("transaction member is not a regular single-link file: {shared5.rooted_join(self.path, name)}"))
         }
         Ok(info)
     }
 
-    member_present: fn(self, name: String) -[FS]> Bool JetCLIReadError! {
-        jet_cli_rooted_validate_name(name)!
+    member_present: fn(self, name: String) -[FS]> Bool status_read.ReadError! {
+        shared5.rooted_validate_name(name)!
         _: self.handle.entry_stat(name) !! {
-            if jet_cli_rooted_missing(err) { return Ok(false) }
-            return Err(jet_cli_read_error("could not inspect member: {jet_cli_io_error_text(err)}"))
+            if shared5.rooted_missing(err) { return Ok(false) }
+            return Err(status_read.read_error("could not inspect member: {shared5.io_error_text(err)}"))
         }
         Ok(true)
     }
 
-    transaction_lock: fn(self) -[FS, Env]> cli_files.FileLock JetCLIReadError! {
-        attempt: self.handle.try_lock(JET_CLI_ROOTED_LOCK) !! return Err(jet_cli_read_error("could not lock `{self.path}`: {jet_cli_io_error_text(err)}"))
-        held: attempt ?? return Err(jet_cli_read_error("another codemod holds `{self.path}`"))
+    transaction_lock: fn(self) -[FS, Env]> cli_files.FileLock status_read.ReadError! {
+        attempt: self.handle.try_lock(ROOTED_LOCK) !! return Err(status_read.read_error("could not lock `{self.path}`: {shared5.io_error_text(err)}"))
+        held: attempt ?? return Err(status_read.read_error("another codemod holds `{self.path}`"))
         Ok(held)
     }
 
-    publish_staged: fn(self, temp: String, name: String, destination_id: cli_files.FileID, temp_id: cli_files.FileID) -[FS]> JetCLIReadError! {
+    publish_staged: fn(self, temp: String, name: String, destination_id: cli_files.FileID, temp_id: cli_files.FileID) -[FS]> status_read.ReadError! {
         destination: self.transaction_stat(name)!
         staged: self.transaction_stat(temp)!
         if destination.id != destination_id || staged.id != temp_id {
-            return Err(jet_cli_read_error("transaction member identity changed before publication: {jet_cli_rooted_join(self.path, name)}"))
+            return Err(status_read.read_error("transaction member identity changed before publication: {shared5.rooted_join(self.path, name)}"))
         }
-        self.handle.rename(temp, name, if_exists: .Replace) !! return Err(jet_cli_read_error("could not publish transaction member: {jet_cli_io_error_text(err)}"))
-        self.handle.fsync() !! return Err(jet_cli_read_error("could not flush transaction directory: {jet_cli_io_error_text(err)}"))
+        self.handle.rename(temp, name, if_exists: .Replace) !! return Err(status_read.read_error("could not publish transaction member: {shared5.io_error_text(err)}"))
+        self.handle.fsync() !! return Err(status_read.read_error("could not flush transaction directory: {shared5.io_error_text(err)}"))
     }
 
     // Open descendants from this retained root, never by reopening display
     // text. An empty path means the caller should borrow this root itself.
-    descendant: fn(self, parts: [String], create: Bool) -[FS]> JetCLIRootedDirectory JetCLIReadError! {
+    descendant: fn(self, parts: [String], create: Bool) -[FS]> RootedDirectory status_read.ReadError! {
         if parts.len() == 0 {
-            return Err(jet_cli_read_error("descendant requires at least one directory part"))
+            return Err(status_read.read_error("descendant requires at least one directory part"))
         }
-        loop part in parts { jet_cli_rooted_validate_name(part)! }
+        loop part in parts { shared5.rooted_validate_name(part)! }
         first: parts[0]
         if create && self.handle.entry_stat(first) == .Err(error) {
-            if !jet_cli_rooted_missing(error) {
-                return Err(jet_cli_read_error("could not inspect directory: {jet_cli_io_error_text(error)}"))
+            if !shared5.rooted_missing(error) {
+                return Err(status_read.read_error("could not inspect directory: {shared5.io_error_text(error)}"))
             }
             if self.handle.create_directory(first, mode: Val(0o700)) == .Err(failure) {
-                if !jet_cli_rooted_exists(failure) {
-                    return Err(jet_cli_read_error("could not create directory: {jet_cli_io_error_text(failure)}"))
+                if !rooted_exists(failure) {
+                    return Err(status_read.read_error("could not create directory: {shared5.io_error_text(failure)}"))
                 }
             }
         }
-        ^held: self.handle.open_directory(first) !! return Err(jet_cli_read_error("could not hold directory: {jet_cli_io_error_text(err)}"))
-        ^path: jet_cli_rooted_join(self.path, first)
+        ^held: self.handle.open_directory(first) !! return Err(status_read.read_error("could not hold directory: {shared5.io_error_text(err)}"))
+        ^path: shared5.rooted_join(self.path, first)
         loop index in 1..<parts.len() {
             part: parts[index]
             if create && held.entry_stat(part) == .Err(error) {
-                if !jet_cli_rooted_missing(error) {
-                    return Err(jet_cli_read_error("could not inspect directory: {jet_cli_io_error_text(error)}"))
+                if !shared5.rooted_missing(error) {
+                    return Err(status_read.read_error("could not inspect directory: {shared5.io_error_text(error)}"))
                 }
                 if held.create_directory(part, mode: Val(0o700)) == .Err(failure) {
-                    if !jet_cli_rooted_exists(failure) {
-                        return Err(jet_cli_read_error("could not create directory: {jet_cli_io_error_text(failure)}"))
+                    if !rooted_exists(failure) {
+                        return Err(status_read.read_error("could not create directory: {shared5.io_error_text(failure)}"))
                     }
                 }
             }
-            held = held.open_directory(part) !! return Err(jet_cli_read_error("could not hold directory: {jet_cli_io_error_text(err)}"))
-            path = jet_cli_rooted_join(path, part)
+            held = held.open_directory(part) !! return Err(status_read.read_error("could not hold directory: {shared5.io_error_text(err)}"))
+            path = shared5.rooted_join(path, part)
         }
-        Ok(JetCLIRootedDirectory{path: path, handle: held, durable: self.durable})
+        Ok(RootedDirectory{path: path, handle: held, durable: self.durable})
     }
 
     // Best-effort removal of a staged name after a failed publication; the
@@ -403,55 +441,19 @@ JetCLIRootedDirectory: struct {
     discard: fn(self, temp: String) -[FS]> { _: self.handle.remove(temp) !! return }
 }
 
-// One listed entry, described without following a link.
-JetCLIRootedEntry: struct {
-    name: String,
-    is_file: Bool,
-    is_dir: Bool,
-    size: Int,
-}
-
-jet_cli_rooted_fill: fn(writer: ^cli_files.FileWriter, bytes: [U8], mode: Int?, durable: Bool) -[FS, Time.Wait]> IOError! {
-    writer.write_bytes(bytes)!
-    if mode == .Val(bits) { writer.set_mode(bits)! }
-    if durable { writer.fsync()! }
-}
-
-jet_cli_rooted_missing: fn(error: IOError) -> Bool {
+rooted_missing: fn(error: IOError) -> Bool {
     if error == .NotFound(_) { return true }
     false
 }
 
-jet_cli_rooted_exists: fn(error: IOError) -> Bool {
-    if error == .AlreadyExists(_) { return true }
-    false
-}
-
 // A store part is one plain name: never empty, `.`, `..`, or a path.
-jet_cli_rooted_validate_name: fn(name: String) JetCLIReadError! {
+rooted_validate_name: fn(name: String) status_read.ReadError! {
     if name.len() == 0 || name == "." || name == ".." || name.contains("/") || name.contains("\\") || name.bytes().contains(U8{0}) {
-        return Err(jet_cli_read_error("store name `{name}` is not one plain part"))
+        return Err(status_read.read_error("store name `{name}` is not one plain part"))
     }
 }
 
-// Hold every root component too: O_NOFOLLOW on only the final root component
-// does not stop a replaced intermediate ancestor from redirecting the store.
-jet_cli_rooted_open_root: fn(root: String) -[FS]> cli_files.Directory JetCLIReadError! {
-    if !root.starts_with("/") {
-        return Err(jet_cli_read_error("store root must be absolute: {root}"))
-    }
-    ^held: cli_files.open_directory("/") !! return Err(jet_cli_read_error("could not open store root `/`: {jet_cli_io_error_text(err)}"))
-    ^path: ""
-    loop part in root.split("/") {
-        if part == "" { skip }
-        jet_cli_rooted_validate_name(part)!
-        path = "{path}/{part}"
-        held = held.open_directory(part) !! return Err(jet_cli_read_error("could not open store root `{path}`: {jet_cli_io_error_text(err)}"))
-    }
-    Ok(held)
-}
-
-jet_cli_rooted_join: fn(base: String, name: String) -> String {
+rooted_join: fn(base: String, name: String) -> String {
     if base.ends_with("/") { return "{base}{name}" }
     "{base}/{name}"
 }
@@ -459,12 +461,13 @@ jet_cli_rooted_join: fn(base: String, name: String) -> String {
 // The program `jet inspect explain-build` names: the invocation's selected
 // entry, made absolute/canonical when possible and root-relative only on a
 // complete path-component prefix.
-jet_cli_build_program_at: fn(file: String, workspace_root: String, cwd: String) -[FS, Env]> String {
-    joined: if cli_files.is_absolute(file) { file.copy() } else { jet_cli_entry_join(cwd, file) }
+build_program_at: fn(file: String, workspace_root: String, cwd: String) -[FS, Env]> String {
+    joined: if cli_files.is_absolute(file) { file.copy() } else { join(cwd, file) }
     input: (cli_files.realpath(joined) !! joined).replace("\\", "/")
     root: (cli_files.realpath(workspace_root) !! workspace_root).replace("\\", "/")
     if input == root { return "" }
     prefix: if root.ends_with("/") { root } else { "{root}/" }
     if input.starts_with(prefix) { return input.removeprefix(prefix) }
     input
+}
 }

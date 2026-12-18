@@ -8,8 +8,13 @@
 // from RAM but loads from flash fills both. A section with no bytes in the
 // file (`.bss`) fills only the memory it runs from.
 
+use {
+    target_facts
+    target_machine
+}
+
 // One allocated section of a board image.
-FlashImageSection: struct {
+ImageSection: struct {
     name: String,
     // Where the section runs.
     address: Int,
@@ -21,19 +26,19 @@ FlashImageSection: struct {
 }
 
 // A board image's ELF machine number and its allocated sections.
-FlashImage: struct {
+Image: struct {
     machine: Int,
-    sections: [FlashImageSection],
+    sections: [ImageSection],
 }
 
 // Why bytes are not a board image `jet flash` can program.
 #Error
-FlashImageError: struct {
+ImageError: struct {
     reason: String,
 }
 
 // One section's place in one flash or RAM region.
-FlashBudgetUse: struct {
+BudgetUse: struct {
     section: String,
     region: String,
     address: Int,
@@ -41,9 +46,9 @@ FlashBudgetUse: struct {
 }
 
 // One flash or RAM region of the machine and the bytes the image fills in it.
-FlashBudgetRegion: struct {
+BudgetRegion: struct {
     name: String,
-    kind: MemoryKind,
+    kind: target_facts.MemoryKind,
     origin: Int,
     capacity: Int,
     used: Int,
@@ -51,9 +56,9 @@ FlashBudgetRegion: struct {
 
 // Where an image's sections fall in the machine's flash and RAM, and each
 // section placement that starts in no flash or RAM region.
-FlashBudget: struct {
-    uses: [FlashBudgetUse],
-    regions: [FlashBudgetRegion],
+Budget: struct {
+    uses: [BudgetUse],
+    regions: [BudgetRegion],
     outside: [String],
 }
 
@@ -97,13 +102,13 @@ priv jet_flash_name: fn(bytes: [U8], at: Int) -> String {
     String.from_bytes(name) !! ""
 }
 
-priv jet_flash_refuse: fn(reason: String) -> FlashImageError {
-    FlashImageError{reason: reason.copy()}
+priv jet_flash_refuse: fn(reason: String) -> ImageError {
+    ImageError{reason: reason.copy()}
 }
 
 // The board image `bytes` hold: its machine and allocated sections, each
 // with its load address from the load segment that holds it.
-jet_flash_image_read: fn(bytes: [U8]) -> FlashImage FlashImageError! {
+jet_flash_image_read: fn(bytes: [U8]) -> Image ImageError! {
     if bytes.len() < 52 || Int{bytes[0]} != 0x7F || Int{bytes[1]} != 69 || Int{bytes[2]} != 76 || Int{bytes[3]} != 70 {
         return Err(jet_flash_refuse("it is not an ELF file"))
     }
@@ -149,7 +154,7 @@ jet_flash_image_read: fn(bytes: [U8]) -> FlashImage FlashImageError! {
     if names < 0 {
         return Err(jet_flash_refuse("its section name table runs past the end of the file"))
     }
-    ^sections: [FlashImageSection]{}
+    ^sections: [ImageSection]{}
     loop index in 0..<shnum {
         header: shoff + index * shentsize
         kind: jet_flash_le(bytes, header + 4, 4)
@@ -179,17 +184,17 @@ jet_flash_image_read: fn(bytes: [U8]) -> FlashImage FlashImageError! {
                 }
             }
         }
-        sections.push(FlashImageSection{name: if name == "" { "section {index}" } else { name }, address: address, load: load, size: size, stored: stored})
+        sections.push(ImageSection{name: if name == "" { "section {index}" } else { name }, address: address, load: load, size: size, stored: stored})
     }
-    Ok(FlashImage{machine: machine, sections: sections})
+    Ok(Image{machine: machine, sections: sections})
 }
 
 // Where `image`'s sections fall in the flash and RAM regions of `memory`: a
 // section counts in the region its address starts in, and a stored section
 // loaded elsewhere counts again where it loads.
-jet_flash_budget: fn(image: FlashImage, memory: [MemoryRegion]) -> FlashBudget {
-    ^regions: [loop region in memory if region.kind == .Flash || region.kind == .Ram { FlashBudgetRegion{name: region.name.copy(), kind: region.kind, origin: region.origin, capacity: region.size.bytes, used: 0} }]
-    ^uses: [FlashBudgetUse]{}
+jet_flash_budget: fn(image: Image, memory: [target_facts.MemoryRegion]) -> Budget {
+    ^regions: [loop region in memory if region.kind == .Flash || region.kind == .Ram { BudgetRegion{name: region.name.copy(), kind: region.kind, origin: region.origin, capacity: region.size.bytes, used: 0} }]
+    ^uses: [BudgetUse]{}
     ^outside: [String]{}
     loop section in image.sections {
         jet_flash_budget_place(section.name, section.address, section.size, ^regions, ^uses, ^outside)
@@ -197,41 +202,41 @@ jet_flash_budget: fn(image: FlashImage, memory: [MemoryRegion]) -> FlashBudget {
             jet_flash_budget_place(section.name, section.load, section.size, ^regions, ^uses, ^outside)
         }
     }
-    FlashBudget{uses: uses, regions: regions, outside: outside}
+    Budget{uses: uses, regions: regions, outside: outside}
 }
 
-priv jet_flash_budget_place: fn(section: String, address: Int, size: Int, regions: ^[FlashBudgetRegion], uses: ^[FlashBudgetUse], outside: ^[String]) {
+priv jet_flash_budget_place: fn(section: String, address: Int, size: Int, regions: ^[BudgetRegion], uses: ^[BudgetUse], outside: ^[String]) {
     loop at in 0..<regions.len() {
         if address >= regions[at].origin && address < regions[at].origin + regions[at].capacity {
             regions[at].used += size
-            uses.push(FlashBudgetUse{section: section.copy(), region: regions[at].name.copy(), address: address, size: size})
+            uses.push(BudgetUse{section: section.copy(), region: regions[at].name.copy(), address: address, size: size})
             return
         }
     }
-    outside.push("`{section}` ({size} bytes at {jet_target_address_hex(address)})")
+    outside.push("`{section}` ({size} bytes at {target_machine.jet_target_address_hex(address)})")
 }
 
 // Each way `budget` does not fit its machine: a region filled past its size,
 // and a section placed in no flash or RAM region. Empty when the image fits.
-jet_flash_budget_overruns: fn(budget: FlashBudget) -> [String] {
-    ^overruns: [loop region in budget.regions if region.used > region.capacity { "{jet_target_memory_kind_label(region.kind)} region `{region.name}` needs {region.used} bytes of its {region.capacity}" }]
+jet_flash_budget_overruns: fn(budget: Budget) -> [String] {
+    ^overruns: [loop region in budget.regions if region.used > region.capacity { "{target_machine.jet_target_memory_kind_label(region.kind)} region `{region.name}` needs {region.used} bytes of its {region.capacity}" }]
     loop placed in budget.outside { overruns.push("section {placed} is in no flash or RAM region") }
     overruns
 }
 
 // The budget as `jet flash` prints it: each section's place, then each
 // region's use against its size.
-jet_flash_budget_render: fn(machine: String, budget: FlashBudget) -> String {
+jet_flash_budget_render: fn(machine: String, budget: Budget) -> String {
     ^out: "Memory budget of {machine}\n"
     loop placed in budget.uses {
-        out = "{out}  {placed.section}: {placed.size} bytes in {placed.region} at {jet_target_address_hex(placed.address)}\n"
+        out = "{out}  {placed.section}: {placed.size} bytes in {placed.region} at {target_machine.jet_target_address_hex(placed.address)}\n"
     }
     loop placed in budget.outside {
         out = "{out}  {placed}: in no flash or RAM region\n"
     }
     loop region in budget.regions {
         over: if region.used > region.capacity { ", over by {region.used - region.capacity} bytes" } else { "" }
-        out = "{out}  {region.name} ({jet_target_memory_kind_label(region.kind)}): {region.used} of {region.capacity} bytes, {region.used * 100 /% region.capacity}%{over}\n"
+        out = "{out}  {region.name} ({target_machine.jet_target_memory_kind_label(region.kind)}): {region.used} of {region.capacity} bytes, {region.used * 100 /% region.capacity}%{over}\n"
     }
     out
 }
@@ -239,7 +244,7 @@ jet_flash_budget_render: fn(machine: String, budget: FlashBudget) -> String {
 // The commands that program `image` through `programmer`, built from its
 // facts alone. Its config entries are the adapter's own: OpenOCD's `-f`
 // scripts, and extra arguments for the emulator and probe-rs.
-jet_flash_programmer_invocations: fn(programmer: TargetProgrammerFacts, image: String) -> [[String]] {
+jet_flash_programmer_invocations: fn(programmer: target_facts.TargetProgrammerFacts, image: String) -> [[String]] {
     ^argv: [String]{programmer.executable.copy()}
     if programmer.adapter == {
         .Emulator -> {

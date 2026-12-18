@@ -12,67 +12,74 @@
 // Expand.jet) prints and writes it, and a `jet build` image places the
 // functions a marker made at their labels there (jet_driver_expand_companions).
 use {
-    jet_foundation.[ASTTables, ExprNode, FnBody, Func, Item, Marker, NameTable, Span, StmtNode, TraitImplBlock]
-    jet_foundation.[ast_expr_call_value, ast_expr_kind, ast_expr_lambda, ast_expr_method_call, ast_expr_struct_lit, ast_module_is_code, ast_name_text, ast_program, ast_stmt_expr, ast_stmt_kind, ast_visit_body, diagnostic_column_at, diagnostic_line_at, foundation_byte_text, name_empty]
-    jet_lexer.[Token]
-    jet_parser.[jfmt_fmt_func, jfmt_fmt_item, jfmt_fmt_trait_impl_block, jfmt_new, jfmt_out_text]
-    jet_sema.[SemaRegistrationModule, SemaSourceOrigin]
+    foundation: jet_foundation.common
+    items_mod: jet_foundation.items
+    lexer: jet_lexer.shared
+    items_2: jet_parser.items
+    shared3: jet_sema.shared3
+}
+use {
+    declarations
+    names_mod: jet_foundation.names
+    parser: jet_parser.shared
+    render: jet_foundation.render
+    walk: jet_foundation.walk
 }
 
 // A marker declaration or use of one module, by the span its output points
 // into. `declaration` is true for a marker declaration, which never owns
 // itself; a marker use may share its exact span with an item it generated.
-JetDriverExpandMarker: struct {
+ExpandMarker: struct {
     name: String,
-    span: Span,
+    span: foundation.Span,
     declaration: Bool,
 }
 
-jet_driver_expand_markers: fn(names: NameTable, items: [Item], markers: ^[JetDriverExpandMarker]) {
+expand_markers: fn(names: names_mod.NameTable, items: [foundation.Item], markers: ^[ExpandMarker]) {
     loop item in items {
         if item == {
-            .Func(function) -> jet_driver_expand_marker_uses(names, function.markers, ^markers)
+            .Func(function) -> expand_marker_uses(names, function.markers, ^markers)
             .Struct(structure) -> {
                 // A marker type: its template generates what lies in it.
-                if structure.marker != None { markers.push(JetDriverExpandMarker{name: ast_name_text(names, structure.name), span: structure.span, declaration: true}) }
-                jet_driver_expand_marker_uses(names, structure.type_markers, ^markers)
-                loop field in structure.fields { jet_driver_expand_marker_uses(names, field.serde_markers, ^markers) }
-                loop method in structure.methods { jet_driver_expand_marker_uses(names, method.markers, ^markers) }
+                if structure.marker != None { markers.push(ExpandMarker{name: names_mod.ast_name_text(names, structure.name), span: structure.span, declaration: true}) }
+                expand_marker_uses(names, structure.type_markers, ^markers)
+                loop field in structure.fields { expand_marker_uses(names, field.serde_markers, ^markers) }
+                loop method in structure.methods { expand_marker_uses(names, method.markers, ^markers) }
                 loop block in structure.trait_impls {
-                    jet_driver_expand_marker_uses(names, block.markers, ^markers)
-                    loop method in block.methods { jet_driver_expand_marker_uses(names, method.markers, ^markers) }
+                    expand_marker_uses(names, block.markers, ^markers)
+                    loop method in block.methods { expand_marker_uses(names, method.markers, ^markers) }
                 }
             }
             .Enum(enumeration) -> {
-                jet_driver_expand_marker_uses(names, enumeration.type_markers, ^markers)
-                loop field in enumeration.fields { jet_driver_expand_marker_uses(names, field.serde_markers, ^markers) }
-                loop variant in enumeration.variants { jet_driver_expand_marker_uses(names, variant.serde_markers, ^markers) }
-                loop method in enumeration.methods { jet_driver_expand_marker_uses(names, method.markers, ^markers) }
+                expand_marker_uses(names, enumeration.type_markers, ^markers)
+                loop field in enumeration.fields { expand_marker_uses(names, field.serde_markers, ^markers) }
+                loop variant in enumeration.variants { expand_marker_uses(names, variant.serde_markers, ^markers) }
+                loop method in enumeration.methods { expand_marker_uses(names, method.markers, ^markers) }
                 loop block in enumeration.trait_impls {
-                    jet_driver_expand_marker_uses(names, block.markers, ^markers)
-                    loop method in block.methods { jet_driver_expand_marker_uses(names, method.markers, ^markers) }
+                    expand_marker_uses(names, block.markers, ^markers)
+                    loop method in block.methods { expand_marker_uses(names, method.markers, ^markers) }
                 }
             }
             .Impl(implementation) -> {
                 if implementation.derive == .Val(declaration) {
-                    markers.push(JetDriverExpandMarker{name: ast_name_text(names, declaration.name), span: declaration.span, declaration: true})
+                    markers.push(ExpandMarker{name: names_mod.ast_name_text(names, declaration.name), span: declaration.span, declaration: true})
                 }
-                jet_driver_expand_marker_uses(names, implementation.markers, ^markers)
-                loop method in implementation.methods { jet_driver_expand_marker_uses(names, method.markers, ^markers) }
+                expand_marker_uses(names, implementation.markers, ^markers)
+                loop method in implementation.methods { expand_marker_uses(names, method.markers, ^markers) }
             }
-            .Distinct(definition) -> jet_driver_expand_marker_uses(names, definition.type_markers, ^markers)
-            .Const(constant) -> jet_driver_expand_marker_uses(names, constant.markers, ^markers)
+            .Distinct(definition) -> expand_marker_uses(names, definition.type_markers, ^markers)
+            .Const(constant) -> expand_marker_uses(names, constant.markers, ^markers)
             .Module(code) -> {
-                if ast_module_is_code(code) && code.body == .Val(body) { jet_driver_expand_markers(names, body, ^markers) }
+                if items_mod.ast_module_is_code(code) && code.body == .Val(body) { expand_markers(names, body, ^markers) }
             }
             .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Test(_) | .Comptime(_) -> {}
         }
     }
 }
 
-jet_driver_expand_marker_uses: fn(names: NameTable, uses: [Marker], markers: ^[JetDriverExpandMarker]) {
+expand_marker_uses: fn(names: names_mod.NameTable, uses: [foundation.Marker], markers: ^[ExpandMarker]) {
     loop marker in uses {
-        markers.push(JetDriverExpandMarker{name: ast_name_text(names, marker.name), span: marker.span, declaration: false})
+        markers.push(ExpandMarker{name: names_mod.ast_name_text(names, marker.name), span: marker.span, declaration: false})
     }
 }
 
@@ -80,7 +87,7 @@ jet_driver_expand_marker_uses: fn(names: NameTable, uses: [Marker], markers: ^[J
 // one that generated an item spanning there, or -1. The innermost holder
 // wins; a marker declaration never holds itself, and a marked item's own span
 // runs past its markers.
-jet_driver_expand_owner: fn(markers: [JetDriverExpandMarker], span: Span) -> Int {
+expand_owner: fn(markers: [ExpandMarker], span: foundation.Span) -> Int {
     ^owner: -1
     ^width: -1
     loop (index, marker) in markers {
@@ -96,7 +103,7 @@ jet_driver_expand_owner: fn(markers: [JetDriverExpandMarker], span: Span) -> Int
 
 // The DSL head written at `span` (`Protocol{…}` -> `"Protocol"`), or "" when
 // `span` does not start at a typed DSL literal.
-jet_driver_expand_dsl_head: fn(source: String, span: Span) -> String {
+expand_dsl_head: fn(source: String, span: foundation.Span) -> String {
     bytes: source.bytes()
     if span.start < 0 || span.start >= bytes.len() || span.end > bytes.len() || span.end <= span.start { return "" }
     first: bytes[span.start]
@@ -112,7 +119,7 @@ jet_driver_expand_dsl_head: fn(source: String, span: Span) -> String {
     head_end: at
     loop at < span.end && (bytes[at] == U8{32} || bytes[at] == U8{9}) { at += 1 }
     if at >= span.end || bytes[at] != U8{123} { return "" }
-    foundation_byte_text(bytes, span.start, head_end)
+    foundation.byte_text(bytes, span.start, head_end)
 }
 
 // One wrap a marker lowered: a generated `Name{…}.wrap(fn() { … })` call
@@ -120,69 +127,69 @@ jet_driver_expand_dsl_head: fn(source: String, span: Span) -> String {
 // wrapped block, whose thunk calls the block in place as a sealed closure
 // (LambdaMeta.value_block); otherwise the thunk holds the wrapped
 // expression or, outermost in a function, the function's body.
-JetDriverExpandWrap: struct {
+ExpandWrap: struct {
     marker: String,
-    span: Span,
+    span: foundation.Span,
     block: Bool,
 }
 
-jet_driver_expand_wrap_at: fn(tables: ASTTables, names: NameTable, expression: ExprNode) -> JetDriverExpandWrap? {
-    if ast_expr_kind(tables, expression) != .MethodCall { return None }
-    call: ast_expr_method_call(tables, expression)
-    if ast_name_text(names, call.method) != "wrap" || call.args.len() != 1 { return None }
-    if ast_expr_kind(tables, call.receiver) != .StructLit || ast_expr_kind(tables, call.args[0].expr) != .Lambda { return None }
-    value: ast_expr_struct_lit(tables, call.receiver)
+expand_wrap_at: fn(tables: foundation.ASTTables, names: names_mod.NameTable, expression: foundation.ExprNode) -> ExpandWrap? {
+    if foundation.ast_expr_kind(tables, expression) != .MethodCall { return None }
+    call: foundation.ast_expr_method_call(tables, expression)
+    if names_mod.ast_name_text(names, call.method) != "wrap" || call.args.len() != 1 { return None }
+    if foundation.ast_expr_kind(tables, call.receiver) != .StructLit || foundation.ast_expr_kind(tables, call.args[0].expr) != .Lambda { return None }
+    value: foundation.ast_expr_struct_lit(tables, call.receiver)
     if value.span != call.method_span { return None }
-    thunk: ast_expr_lambda(tables, call.args[0].expr).lambda
+    thunk: foundation.ast_expr_lambda(tables, call.args[0].expr).lambda
     if thunk.params.len() != 0 { return None }
-    marker: if value.import_ns != name_empty() { "{ast_name_text(names, value.import_ns)}.{ast_name_text(names, value.type_name)}" } else { ast_name_text(names, value.type_name) }
+    marker: if value.import_ns != names_mod.name_empty() { "{names_mod.ast_name_text(names, value.import_ns)}.{names_mod.ast_name_text(names, value.type_name)}" } else { names_mod.ast_name_text(names, value.type_name) }
     ^block: false
     if thunk.body == .Block(statements) {
-        if statements.len() == 1 && ast_stmt_kind(tables, statements[0]) == .Expr {
-            inner: ast_stmt_expr(tables, statements[0]).expr
-            if ast_expr_kind(tables, inner) == .CallValue {
-                callee: ast_expr_call_value(tables, inner).callee
-                block = ast_expr_kind(tables, callee) == .Lambda && ast_expr_lambda(tables, callee).lambda.meta.value_block != None
+        if statements.len() == 1 && foundation.ast_stmt_kind(tables, statements[0]) == .Expr {
+            inner: foundation.ast_stmt_expr(tables, statements[0]).expr
+            if foundation.ast_expr_kind(tables, inner) == .CallValue {
+                callee: foundation.ast_expr_call_value(tables, inner).callee
+                block = foundation.ast_expr_kind(tables, callee) == .Lambda && foundation.ast_expr_lambda(tables, callee).lambda.meta.value_block != None
             }
         }
     }
-    Val(JetDriverExpandWrap{marker: marker, span: Span{start: value.span.start, end: value.span.end}, block: block})
+    Val(ExpandWrap{marker: marker, span: foundation.Span{start: value.span.start, end: value.span.end}, block: block})
 }
 
 // The wraps lowered around a whole function `body`, outermost first: the
 // body is one wrap call, nested once per wrap.
-jet_driver_expand_wraps: fn(tables: ASTTables, names: NameTable, body: [StmtNode]) -> [JetDriverExpandWrap] {
-    ^wraps: [JetDriverExpandWrap]{}
-    jet_driver_expand_wraps_into(tables, names, body, ^wraps)
+expand_wraps: fn(tables: foundation.ASTTables, names: names_mod.NameTable, body: [foundation.StmtNode]) -> [ExpandWrap] {
+    ^wraps: [ExpandWrap]{}
+    expand_wraps_into(tables, names, body, ^wraps)
     wraps
 }
 
-jet_driver_expand_wraps_into: fn(tables: ASTTables, names: NameTable, body: [StmtNode], wraps: ^[JetDriverExpandWrap]) {
-    if body.len() != 1 || ast_stmt_kind(tables, body[0]) != .Expr { return }
-    expression: ast_stmt_expr(tables, body[0]).expr
-    found: jet_driver_expand_wrap_at(tables, names, expression) ?? return
+expand_wraps_into: fn(tables: foundation.ASTTables, names: names_mod.NameTable, body: [foundation.StmtNode], wraps: ^[ExpandWrap]) {
+    if body.len() != 1 || foundation.ast_stmt_kind(tables, body[0]) != .Expr { return }
+    expression: foundation.ast_stmt_expr(tables, body[0]).expr
+    found: expand_wrap_at(tables, names, expression) ?? return
     wraps.push(found)
-    call: ast_expr_method_call(tables, expression)
-    thunk: ast_expr_lambda(tables, call.args[0].expr).lambda
-    if thunk.body == .Block(statements) { jet_driver_expand_wraps_into(tables, names, statements, ^wraps) }
+    call: foundation.ast_expr_method_call(tables, expression)
+    thunk: foundation.ast_expr_lambda(tables, call.args[0].expr).lambda
+    if thunk.body == .Block(statements) { expand_wraps_into(tables, names, statements, ^wraps) }
 }
 
-jet_driver_expand_text: fn(tables: ASTTables, names: NameTable, item: Item) -> String {
-    ^formatter: jfmt_new(names, ast_program(), "", [Token]{}, false)
-    jfmt_fmt_item(tables, tables, ^formatter, item)
-    jfmt_out_text(formatter)
+expand_text: fn(tables: foundation.ASTTables, names: names_mod.NameTable, item: foundation.Item) -> String {
+    ^formatter: parser.jfmt_new(names, items_mod.ast_program(), "", [lexer.Token]{}, false)
+    parser.jfmt_fmt_item(tables, tables, ^formatter, item)
+    parser.jfmt_out_text(formatter)
 }
 
-jet_driver_expand_function_text: fn(tables: ASTTables, names: NameTable, function: Func) -> String {
-    ^formatter: jfmt_new(names, ast_program(), "", [Token]{}, false)
-    jfmt_fmt_func(tables, tables, ^formatter, function, false)
-    jfmt_out_text(formatter)
+expand_function_text: fn(tables: foundation.ASTTables, names: names_mod.NameTable, function: foundation.Func) -> String {
+    ^formatter: parser.jfmt_new(names, items_mod.ast_program(), "", [lexer.Token]{}, false)
+    items_2.jfmt_fmt_func(tables, tables, ^formatter, function, false)
+    parser.jfmt_out_text(formatter)
 }
 
-jet_driver_expand_block_text: fn(tables: ASTTables, names: NameTable, block: TraitImplBlock) -> String {
-    ^formatter: jfmt_new(names, ast_program(), "", [Token]{}, false)
-    jfmt_fmt_trait_impl_block(tables, tables, ^formatter, block)
-    jfmt_out_text(formatter)
+expand_block_text: fn(tables: foundation.ASTTables, names: names_mod.NameTable, block: foundation.TraitImplBlock) -> String {
+    ^formatter: parser.jfmt_new(names, items_mod.ast_program(), "", [lexer.Token]{}, false)
+    items_2.jfmt_fmt_trait_impl_block(tables, tables, ^formatter, block)
+    parser.jfmt_out_text(formatter)
 }
 
 // One labeled piece of a file's expansion: what `marker` (empty for a
@@ -194,41 +201,41 @@ jet_driver_expand_block_text: fn(tables: ASTTables, names: NameTable, block: Tra
 // marker made whole: the function a wrap chain lowered, or the item a
 // template generated; None for a label of code inside a written function
 // and for a derive's block.
-JetDriverExpandPiece: struct {
+ExpandPiece: struct {
     kind: String,
     marker: String,
     role: String,
     name: String,
-    span: Span,
+    span: foundation.Span,
     heading: String,
     text: String,
-    lowered: Span?{None},
+    lowered: foundation.Span?{None},
 }
 
 // The comment line that labels a piece of the file `path`, whose text is
 // `source`.
-jet_driver_expand_label: fn(path: String, source: String, span: Span, heading: String) -> String {
-    "// {path}:{diagnostic_line_at(source, span.start)}:{diagnostic_column_at(source, span.start)}: {heading}"
+expand_label: fn(path: String, source: String, span: foundation.Span, heading: String) -> String {
+    "// {path}:{render.diagnostic_line_at(source, span.start)}:{render.diagnostic_column_at(source, span.start)}: {heading}"
 }
 
 // The wraps lowered into `function`: the chain around its whole body,
 // outermost first, then each wrapped expression or block in its body, in
 // source order.
-jet_driver_expand_function: fn(tables: ASTTables, names: NameTable, function: Func, owner: String?, pieces: ^[JetDriverExpandPiece]) {
-    name: if owner == .Val(value) { "{value}.{ast_name_text(names, function.name)}" } else { ast_name_text(names, function.name) }
-    chain: jet_driver_expand_wraps(tables, names, function.body)
+expand_function: fn(tables: foundation.ASTTables, names: names_mod.NameTable, function: foundation.Func, owner: String?, pieces: ^[ExpandPiece]) {
+    name: if owner == .Val(value) { "{value}.{names_mod.ast_name_text(names, function.name)}" } else { names_mod.ast_name_text(names, function.name) }
+    chain: expand_wraps(tables, names, function.body)
     if chain.len() > 0 {
         shown: [loop link in chain { "`#{link.marker}`" }]
         written: [loop link in chain { "{link.marker}" }]
-        pieces.push(JetDriverExpandPiece{kind: "wrap", marker: written.join(","), role: "Meta.Wrap", name: "{name}", span: Span{start: function.name_span.start, end: function.name_span.end}, heading: "{shown.join(" then ")} wrap `{name}` (Meta.Wrap), outermost first", text: jet_driver_expand_function_text(tables, names, function), lowered: Val(Span{start: function.span.start, end: function.span.end})})
+        pieces.push(ExpandPiece{kind: "wrap", marker: written.join(","), role: "Meta.Wrap", name: "{name}", span: foundation.Span{start: function.name_span.start, end: function.name_span.end}, heading: "{shown.join(" then ")} wrap `{name}` (Meta.Wrap), outermost first", text: expand_function_text(tables, names, function), lowered: Val(foundation.Span{start: function.span.start, end: function.span.end})})
     }
-    ^exprs: [ExprNode]{}
-    ast_visit_body(tables, tables, function.body, fn(^exprs, expression: ExprNode) { exprs.push(expression) }, true)
-    ^inner: [JetDriverExpandWrap]{}
+    ^exprs: [foundation.ExprNode]{}
+    walk.ast_visit_body(tables, tables, function.body, fn(^exprs, expression: foundation.ExprNode) { exprs.push(expression) }, true)
+    ^inner: [ExpandWrap]{}
     loop expression in exprs {
-        if jet_driver_expand_wrap_at(tables, names, expression) == .Val(found) { inner.push(found) }
+        if expand_wrap_at(tables, names, expression) == .Val(found) { inner.push(found) }
     }
-    inner.sort_by(fn(left: JetDriverExpandWrap, right: JetDriverExpandWrap) { left.span.start <=> right.span.start })
+    inner.sort_by(fn(left: ExpandWrap, right: ExpandWrap) { left.span.start <=> right.span.start })
     loop wrap in inner {
         ^in_chain: false
         loop link in chain {
@@ -236,35 +243,35 @@ jet_driver_expand_function: fn(tables: ASTTables, names: NameTable, function: Fu
         }
         if in_chain { skip }
         what: if wrap.block { "a block" } else { "an expression" }
-        pieces.push(JetDriverExpandPiece{kind: "wrap", marker: "{wrap.marker}", role: "Meta.Wrap", name: "{name}", span: Span{start: wrap.span.start, end: wrap.span.end}, heading: "`#{wrap.marker}` wraps {what} in `{name}` (Meta.Wrap)", text: ""})
+        pieces.push(ExpandPiece{kind: "wrap", marker: "{wrap.marker}", role: "Meta.Wrap", name: "{name}", span: foundation.Span{start: wrap.span.start, end: wrap.span.end}, heading: "`#{wrap.marker}` wraps {what} in `{name}` (Meta.Wrap)", text: ""})
     }
 }
 
 // Whether a marker generated `item`, whose `span` and `definition_module`
 // are given; if so `pieces` gains it, its whole printed text.
-jet_driver_expand_generated: fn(tables: ASTTables, names: NameTable, source: String, markers: [JetDriverExpandMarker], item: Item, name: String, span: Span, definition_module: String, pieces: ^[JetDriverExpandPiece]) -> Bool {
-    at: jet_driver_expand_owner(markers, span)
+expand_generated: fn(tables: foundation.ASTTables, names: names_mod.NameTable, source: String, markers: [ExpandMarker], item: foundation.Item, name: String, span: foundation.Span, definition_module: String, pieces: ^[ExpandPiece]) -> Bool {
+    at: expand_owner(markers, span)
     if at < 0 && definition_module == "" { return false }
-    owner: if at >= 0 { "{markers[at].name}" } else { jet_driver_expand_dsl_head(source, span) }
+    owner: if at >= 0 { "{markers[at].name}" } else { expand_dsl_head(source, span) }
     shown: if {
         owner == "" -> "a marker of {definition_module}"
         at >= 0 && definition_module != "" -> "`#{owner}` of {definition_module}"
         at >= 0 -> "`#{owner}`"
         else -> "`{owner}` of {definition_module}"
     }
-    pieces.push(JetDriverExpandPiece{kind: "generated", marker: owner, role: "Meta.Generate", name: "{name}", span: Span{start: span.start, end: span.end}, heading: "generated by {shown} (Meta.Generate)", text: jet_driver_expand_text(tables, names, item), lowered: Val(Span{start: span.start, end: span.end})})
+    pieces.push(ExpandPiece{kind: "generated", marker: owner, role: "Meta.Generate", name: "{name}", span: foundation.Span{start: span.start, end: span.end}, heading: "generated by {shown} (Meta.Generate)", text: expand_text(tables, names, item), lowered: Val(foundation.Span{start: span.start, end: span.end})})
     true
 }
 
 // Whether a template generated the member `impl` whose methods lie in a marker
 // declaration or carry another module's `definition_module` while the impl's
 // own span is the marked type's name. If so `pieces` gains the whole impl.
-jet_driver_expand_generated_impl_methods: fn(tables: ASTTables, names: NameTable, markers: [JetDriverExpandMarker], item: Item, owner: String, span: Span, methods: [Func], pieces: ^[JetDriverExpandPiece]) -> Bool {
+expand_generated_impl_methods: fn(tables: foundation.ASTTables, names: names_mod.NameTable, markers: [ExpandMarker], item: foundation.Item, owner: String, span: foundation.Span, methods: [foundation.Func], pieces: ^[ExpandPiece]) -> Bool {
     ^found: false
     ^marker_name: ""
     ^definition_module: ""
     loop method in methods {
-        at: jet_driver_expand_owner(markers, method.span)
+        at: expand_owner(markers, method.span)
         if at >= 0 {
             found = true
             marker_name = "{markers[at].name}"
@@ -283,14 +290,14 @@ jet_driver_expand_generated_impl_methods: fn(tables: ASTTables, names: NameTable
         definition_module != "" -> "`#{marker_name}` of {definition_module}"
         else -> "`#{marker_name}`"
     }
-    pieces.push(JetDriverExpandPiece{kind: "generated", marker: marker_name, role: "Meta.Generate", name: "{owner}", span: Span{start: span.start, end: span.end}, heading: "generated by {shown} (Meta.Generate)", text: jet_driver_expand_text(tables, names, item), lowered: Val(Span{start: span.start, end: span.end})})
+    pieces.push(ExpandPiece{kind: "generated", marker: marker_name, role: "Meta.Generate", name: "{owner}", span: foundation.Span{start: span.start, end: span.end}, heading: "generated by {shown} (Meta.Generate)", text: expand_text(tables, names, item), lowered: Val(foundation.Span{start: span.start, end: span.end})})
     true
 }
 
 // Whether any method in `methods` was generated by a marker template.
-jet_driver_expand_methods_generated: fn(markers: [JetDriverExpandMarker], methods: [Func]) -> Bool {
+expand_methods_generated: fn(markers: [ExpandMarker], methods: [foundation.Func]) -> Bool {
     loop method in methods {
-        if method.definition_module != "" || jet_driver_expand_owner(markers, method.span) >= 0 { return true }
+        if method.definition_module != "" || expand_owner(markers, method.span) >= 0 { return true }
     }
     false
 }
@@ -298,84 +305,84 @@ jet_driver_expand_methods_generated: fn(markers: [JetDriverExpandMarker], method
 // The blocks a derive attached to `owner`. A struct's printed text leaves
 // them out, so each carries its own text; an enum's prints them in its body
 // (`printed_inside`), so each is a label.
-jet_driver_expand_blocks: fn(tables: ASTTables, names: NameTable, owner: String, blocks: [TraitImplBlock], span: Span, printed_inside: Bool, pieces: ^[JetDriverExpandPiece]) {
+expand_blocks: fn(tables: foundation.ASTTables, names: names_mod.NameTable, owner: String, blocks: [foundation.TraitImplBlock], span: foundation.Span, printed_inside: Bool, pieces: ^[ExpandPiece]) {
     loop block in blocks {
         if !block.compiler_generated { skip }
-        trait_name: ast_name_text(names, block.trait_name)
-        at: if block.span == .Val(block_span) { Span{start: block_span.start, end: block_span.end} } else { Span{start: span.start, end: span.end} }
+        trait_name: names_mod.ast_name_text(names, block.trait_name)
+        at: if block.span == .Val(block_span) { foundation.Span{start: block_span.start, end: block_span.end} } else { foundation.Span{start: span.start, end: span.end} }
         heading: if printed_inside { "`{trait_name}` derived on `{owner}` (Meta.Generate), printed in its body" } else { "`{trait_name}` derived on `{owner}` (Meta.Generate)" }
-        text: if printed_inside { "" } else { jet_driver_expand_block_text(tables, names, block) }
-        pieces.push(JetDriverExpandPiece{kind: "derived", marker: "{trait_name}", role: "Meta.Generate", name: "{owner}.{trait_name}", span: at, heading: heading, text: text})
+        text: if printed_inside { "" } else { expand_block_text(tables, names, block) }
+        pieces.push(ExpandPiece{kind: "derived", marker: "{trait_name}", role: "Meta.Generate", name: "{owner}.{trait_name}", span: at, heading: heading, text: text})
     }
 }
 
 // The pieces markers made in or as `item`, in source order, and whether the
 // item's own text prints after their labels (false when a marker made the
 // item itself, whose piece carries the text).
-jet_driver_expand_item: fn(tables: ASTTables, names: NameTable, source: String, markers: [JetDriverExpandMarker], item: Item, pieces: ^[JetDriverExpandPiece]) -> Bool {
+expand_item: fn(tables: foundation.ASTTables, names: names_mod.NameTable, source: String, markers: [ExpandMarker], item: foundation.Item, pieces: ^[ExpandPiece]) -> Bool {
     if item == {
         .Func(function) -> {
-            if jet_driver_expand_generated(tables, names, source, markers, item, ast_name_text(names, function.name), function.span, function.definition_module, ^pieces) { return false }
-            jet_driver_expand_function(tables, names, function, None, ^pieces)
+            if expand_generated(tables, names, source, markers, item, names_mod.ast_name_text(names, function.name), function.span, function.definition_module, ^pieces) { return false }
+            expand_function(tables, names, function, None, ^pieces)
         }
         .Struct(structure) -> {
-            owner: ast_name_text(names, structure.name)
-            if jet_driver_expand_generated(tables, names, source, markers, item, owner, structure.span, structure.definition_module, ^pieces) {
-                jet_driver_expand_blocks(tables, names, owner, structure.trait_impls, structure.name_span, false, ^pieces)
+            owner: names_mod.ast_name_text(names, structure.name)
+            if expand_generated(tables, names, source, markers, item, owner, structure.span, structure.definition_module, ^pieces) {
+                expand_blocks(tables, names, owner, structure.trait_impls, structure.name_span, false, ^pieces)
                 return false
             }
-            loop method in structure.methods { jet_driver_expand_function(tables, names, method, Val("{owner}"), ^pieces) }
+            loop method in structure.methods { expand_function(tables, names, method, Val("{owner}"), ^pieces) }
             loop block in structure.trait_impls {
                 if block.compiler_generated { skip }
-                loop method in block.methods { jet_driver_expand_function(tables, names, method, Val("{owner}"), ^pieces) }
+                loop method in block.methods { expand_function(tables, names, method, Val("{owner}"), ^pieces) }
             }
-            jet_driver_expand_blocks(tables, names, owner, structure.trait_impls, structure.name_span, false, ^pieces)
+            expand_blocks(tables, names, owner, structure.trait_impls, structure.name_span, false, ^pieces)
         }
         .Enum(enumeration) -> {
-            owner: ast_name_text(names, enumeration.name)
-            if enumeration.definition_module != "" || jet_driver_expand_owner(markers, enumeration.span) >= 0 {
-                jet_driver_expand_blocks(tables, names, owner, enumeration.trait_impls, enumeration.name_span, true, ^pieces)
-                if jet_driver_expand_generated(tables, names, source, markers, item, owner, enumeration.span, enumeration.definition_module, ^pieces) { return false }
+            owner: names_mod.ast_name_text(names, enumeration.name)
+            if enumeration.definition_module != "" || expand_owner(markers, enumeration.span) >= 0 {
+                expand_blocks(tables, names, owner, enumeration.trait_impls, enumeration.name_span, true, ^pieces)
+                if expand_generated(tables, names, source, markers, item, owner, enumeration.span, enumeration.definition_module, ^pieces) { return false }
             }
-            loop method in enumeration.methods { jet_driver_expand_function(tables, names, method, Val("{owner}"), ^pieces) }
+            loop method in enumeration.methods { expand_function(tables, names, method, Val("{owner}"), ^pieces) }
             loop block in enumeration.trait_impls {
                 if block.compiler_generated { skip }
-                loop method in block.methods { jet_driver_expand_function(tables, names, method, Val("{owner}"), ^pieces) }
+                loop method in block.methods { expand_function(tables, names, method, Val("{owner}"), ^pieces) }
             }
-            jet_driver_expand_blocks(tables, names, owner, enumeration.trait_impls, enumeration.name_span, true, ^pieces)
+            expand_blocks(tables, names, owner, enumeration.trait_impls, enumeration.name_span, true, ^pieces)
         }
         .Impl(implementation) -> {
-            owner: ast_name_text(names, implementation.type_name)
+            owner: names_mod.ast_name_text(names, implementation.type_name)
             if implementation.is_lazy_derive {
                 // A derived codec's bodies are generated only where a call
                 // demands them (sema_codec_set_body); until one does, the
                 // checked block is a header with nothing to show.
-                trait_name: ast_name_text(names, implementation.trait_name)
+                trait_name: names_mod.ast_name_text(names, implementation.trait_name)
                 ^made: false
                 loop method in implementation.methods {
                     if method.body.len() > 0 { made = true }
                 }
                 heading: if made { "`{trait_name}` derived on `{owner}` (Meta.Generate)" } else { "`{trait_name}` derived on `{owner}` (Meta.Generate); its body is generated where a call demands it, and none in this program does" }
-                text: if made { jet_driver_expand_text(tables, names, item) } else { "" }
-                pieces.push(JetDriverExpandPiece{kind: "derived", marker: "{trait_name}", role: "Meta.Generate", name: "{owner}.{trait_name}", span: Span{start: implementation.span.start, end: implementation.span.end}, heading: heading, text: text})
+                text: if made { expand_text(tables, names, item) } else { "" }
+                pieces.push(ExpandPiece{kind: "derived", marker: "{trait_name}", role: "Meta.Generate", name: "{owner}.{trait_name}", span: foundation.Span{start: implementation.span.start, end: implementation.span.end}, heading: heading, text: text})
                 return false
             }
-            if jet_driver_expand_generated(tables, names, source, markers, item, owner, implementation.span, implementation.definition_module, ^pieces) { return false }
-            if jet_driver_expand_generated_impl_methods(tables, names, markers, item, owner, implementation.span, implementation.methods, ^pieces) { return false }
-            loop method in implementation.methods { jet_driver_expand_function(tables, names, method, Val("{owner}"), ^pieces) }
+            if expand_generated(tables, names, source, markers, item, owner, implementation.span, implementation.definition_module, ^pieces) { return false }
+            if expand_generated_impl_methods(tables, names, markers, item, owner, implementation.span, implementation.methods, ^pieces) { return false }
+            loop method in implementation.methods { expand_function(tables, names, method, Val("{owner}"), ^pieces) }
         }
         .Const(constant) -> {
-            if jet_driver_expand_generated(tables, names, source, markers, item, ast_name_text(names, constant.name), constant.span, constant.definition_module, ^pieces) { return false }
+            if expand_generated(tables, names, source, markers, item, names_mod.ast_name_text(names, constant.name), constant.span, constant.definition_module, ^pieces) { return false }
         }
         .Module(code) -> {
             // The module's printed text holds its items, so what markers
             // made inside it is labeled before it.
-            if ast_module_is_code(code) && code.body == .Val(body) {
+            if items_mod.ast_module_is_code(code) && code.body == .Val(body) {
                 loop inner in body {
-                    ^inside: [JetDriverExpandPiece]{}
-                    ^_: jet_driver_expand_item(tables, names, source, markers, inner, ^inside)
+                    ^inside: [ExpandPiece]{}
+                    ^_: expand_item(tables, names, source, markers, inner, ^inside)
                     loop piece in inside {
-                        pieces.push(JetDriverExpandPiece{kind: piece.kind.copy(), marker: piece.marker.copy(), role: piece.role.copy(), name: piece.name.copy(), span: piece.span.copy(), heading: piece.heading.copy(), text: "", lowered: piece.lowered.copy()})
+                        pieces.push(ExpandPiece{kind: piece.kind.copy(), marker: piece.marker.copy(), role: piece.role.copy(), name: piece.name.copy(), span: piece.span.copy(), heading: piece.heading.copy(), text: "", lowered: piece.lowered.copy()})
                     }
                 }
             }
@@ -389,8 +396,8 @@ jet_driver_expand_item: fn(tables: ASTTables, names: NameTable, source: String, 
 // (from 1) of the label of code a marker made whole (JetDriverExpandPiece
 // `lowered`). `within` is a generated item's, whose every function is the
 // marker's; otherwise it is the one function a wrap chain lowered.
-JetDriverExpandPlace: struct {
-    span: Span,
+ExpandPlace: struct {
+    span: foundation.Span,
     within: Bool,
     line: Int,
 }
@@ -398,15 +405,15 @@ JetDriverExpandPlace: struct {
 // One checked file: `text` is the file as the compiler checks it (its
 // companion's content), `pieces` what markers made in it, in source order,
 // and `places` where the code they made whole is labeled in `text`.
-JetDriverExpandFile: struct {
+ExpandFile: struct {
     path: String,
     text: String,
-    pieces: [JetDriverExpandPiece],
-    places: [JetDriverExpandPlace],
+    pieces: [ExpandPiece],
+    places: [ExpandPlace],
 }
 
 // The lines `text` ends, its "\n" count.
-jet_driver_expand_line_count: fn(text: String) -> Int {
+expand_line_count: fn(text: String) -> Int {
     ^count: 0
     loop byte in text.bytes() {
         if byte == 10 { count += 1 }
@@ -417,8 +424,8 @@ jet_driver_expand_line_count: fn(text: String) -> Int {
 // A label's place among one item's lines while its text is assembled: in
 // the labels before the item's text (`after` false) or after it, `offset`
 // lines into those.
-JetDriverExpandMark: struct {
-    lowered: Span,
+ExpandMark: struct {
+    lowered: foundation.Span,
     within: Bool,
     after: Bool,
     offset: Int,
@@ -426,115 +433,115 @@ JetDriverExpandMark: struct {
 
 // The file `path`, whose text is `source`, as the compiler checks its
 // `items` (names in `tables` and `names`).
-jet_driver_expand_file: fn(path: String, source: String, items: [Item], tables: ASTTables, names: NameTable) -> JetDriverExpandFile {
-    ^markers: [JetDriverExpandMarker]{}
-    jet_driver_expand_markers(names, items, ^markers)
+expand_file: fn(path: String, source: String, items: [foundation.Item], tables: foundation.ASTTables, names: names_mod.NameTable) -> ExpandFile {
+    ^markers: [ExpandMarker]{}
+    expand_markers(names, items, ^markers)
     ^blocks: [String]{}
-    ^pieces: [JetDriverExpandPiece]{}
-    ^places: [JetDriverExpandPlace]{}
+    ^pieces: [ExpandPiece]{}
+    ^places: [ExpandPlace]{}
     // The header's two lines and a blank line come before the first block.
     ^line: 4
     loop item in items {
-        ^own: [JetDriverExpandPiece]{}
-        printed: jet_driver_expand_item(tables, names, source, markers, item, ^own)
-        shown: if printed { jet_driver_expand_text(tables, names, item).trim_end() } else { "" }
+        ^own: [ExpandPiece]{}
+        printed: expand_item(tables, names, source, markers, item, ^own)
+        shown: if printed { expand_text(tables, names, item).trim_end() } else { "" }
         ^before: ""
         ^before_lines: 0
         ^before_has_text: false
         ^after: ""
         ^after_lines: 0
-        ^marks: [JetDriverExpandMark]{}
+        ^marks: [ExpandMark]{}
         loop piece in own {
-            label: jet_driver_expand_label(path, source, piece.span, piece.heading)
+            label: expand_label(path, source, piece.span, piece.heading)
             if {
                 piece.text == "" || piece.kind == "wrap" -> {
-                    if piece.lowered == .Val(lowered) { marks.push(JetDriverExpandMark{lowered: Span{start: lowered.start, end: lowered.end}, within: piece.kind == "generated", after: false, offset: before_lines}) }
+                    if piece.lowered == .Val(lowered) { marks.push(ExpandMark{lowered: foundation.Span{start: lowered.start, end: lowered.end}, within: piece.kind == "generated", after: false, offset: before_lines}) }
                     before = "{before}{label}\n"
                     before_lines += 1
                 }
                 printed -> {
-                    if piece.lowered == .Val(lowered) { marks.push(JetDriverExpandMark{lowered: Span{start: lowered.start, end: lowered.end}, within: piece.kind == "generated", after: true, offset: after_lines + 2}) }
+                    if piece.lowered == .Val(lowered) { marks.push(ExpandMark{lowered: foundation.Span{start: lowered.start, end: lowered.end}, within: piece.kind == "generated", after: true, offset: after_lines + 2}) }
                     chunk: "\n\n{label}\n{piece.text.trim_end()}"
-                    after_lines += jet_driver_expand_line_count(chunk)
+                    after_lines += expand_line_count(chunk)
                     after = "{after}{chunk}"
                 }
                 else -> {
                     sep: if before_has_text { "\n" } else { "" }
                     sep_lines: if before_has_text { 1 } else { 0 }
-                    if piece.lowered == .Val(lowered) { marks.push(JetDriverExpandMark{lowered: Span{start: lowered.start, end: lowered.end}, within: piece.kind == "generated", after: false, offset: before_lines + sep_lines}) }
+                    if piece.lowered == .Val(lowered) { marks.push(ExpandMark{lowered: foundation.Span{start: lowered.start, end: lowered.end}, within: piece.kind == "generated", after: false, offset: before_lines + sep_lines}) }
                     chunk: "{sep}{label}\n{piece.text.trim_end()}\n"
-                    before_lines += jet_driver_expand_line_count(chunk)
+                    before_lines += expand_line_count(chunk)
                     before = "{before}{chunk}"
                     before_has_text = true
                 }
             }
         }
         block: if printed { "{before}{shown}{after}" } else { "{before.trim_end()}" }
-        shown_end: line + before_lines + jet_driver_expand_line_count(shown)
+        shown_end: line + before_lines + expand_line_count(shown)
         loop mark in marks {
             at: if mark.after { shown_end + mark.offset } else { line + mark.offset }
-            places.push(JetDriverExpandPlace{span: mark.lowered.copy(), within: mark.within, line: at})
+            places.push(ExpandPlace{span: mark.lowered.copy(), within: mark.within, line: at})
         }
         // Blocks are joined by a blank line.
-        line += jet_driver_expand_line_count(block) + 2
+        line += expand_line_count(block) + 2
         blocks.push(block)
         loop piece in own { pieces.push(piece) }
     }
     header: "// {path} as the compiler checks it: what each marker made is inlined\n// under a comment naming the marker, its Meta role and where it was written.\n"
-    JetDriverExpandFile{path: "{path}", text: "{header}\n{blocks.join("\n\n")}\n", pieces: pieces, places: places}
+    ExpandFile{path: "{path}", text: "{header}\n{blocks.join("\n\n")}\n", pieces: pieces, places: places}
 }
 
 // Where the checked file `path` (relative to the entry's folder) keeps its
 // expanded companion, relative to that folder.
-jet_driver_expand_companion: fn(path: String) -> String {
-    "{BUILD_SESSION_EXPANDED_DIR}/{path}.expanded.jet"
+expand_companion: fn(path: String) -> String {
+    "{declarations.BUILD_SESSION_EXPANDED_DIR}/{path}.expanded.jet"
 }
 
 // Whether a marker made code whole among `items`: a function whose body a
 // wrap chain is, or an item a template generated (jet_driver_expand_item's
 // `lowered` pieces), without printing anything.
-jet_driver_expand_lowers: fn(tables: ASTTables, names: NameTable, markers: [JetDriverExpandMarker], items: [Item]) -> Bool {
+expand_lowers: fn(tables: foundation.ASTTables, names: names_mod.NameTable, markers: [ExpandMarker], items: [foundation.Item]) -> Bool {
     loop item in items {
         if item == {
             .Func(function) -> {
-                if function.definition_module != "" || jet_driver_expand_owner(markers, function.span) >= 0 || jet_driver_expand_wrapped(tables, names, function) { return true }
+                if function.definition_module != "" || expand_owner(markers, function.span) >= 0 || expand_wrapped(tables, names, function) { return true }
             }
             .Struct(structure) -> {
-                if structure.definition_module != "" || jet_driver_expand_owner(markers, structure.span) >= 0 { return true }
+                if structure.definition_module != "" || expand_owner(markers, structure.span) >= 0 { return true }
                 loop method in structure.methods {
-                    if jet_driver_expand_wrapped(tables, names, method) { return true }
+                    if expand_wrapped(tables, names, method) { return true }
                 }
                 loop block in structure.trait_impls {
                     if block.compiler_generated { skip }
                     loop method in block.methods {
-                        if jet_driver_expand_wrapped(tables, names, method) { return true }
+                        if expand_wrapped(tables, names, method) { return true }
                     }
                 }
             }
             .Enum(enumeration) -> {
-                if enumeration.definition_module != "" || jet_driver_expand_owner(markers, enumeration.span) >= 0 { return true }
+                if enumeration.definition_module != "" || expand_owner(markers, enumeration.span) >= 0 { return true }
                 loop method in enumeration.methods {
-                    if jet_driver_expand_wrapped(tables, names, method) { return true }
+                    if expand_wrapped(tables, names, method) { return true }
                 }
                 loop block in enumeration.trait_impls {
                     if block.compiler_generated { skip }
                     loop method in block.methods {
-                        if jet_driver_expand_wrapped(tables, names, method) { return true }
+                        if expand_wrapped(tables, names, method) { return true }
                     }
                 }
             }
             .Impl(implementation) -> {
                 if implementation.is_lazy_derive { skip }
-                if implementation.definition_module != "" || jet_driver_expand_owner(markers, implementation.span) >= 0 || jet_driver_expand_methods_generated(markers, implementation.methods) { return true }
+                if implementation.definition_module != "" || expand_owner(markers, implementation.span) >= 0 || expand_methods_generated(markers, implementation.methods) { return true }
                 loop method in implementation.methods {
-                    if jet_driver_expand_wrapped(tables, names, method) { return true }
+                    if expand_wrapped(tables, names, method) { return true }
                 }
             }
             .Const(constant) -> {
-                if constant.definition_module != "" || jet_driver_expand_owner(markers, constant.span) >= 0 { return true }
+                if constant.definition_module != "" || expand_owner(markers, constant.span) >= 0 { return true }
             }
             .Module(code) -> {
-                if ast_module_is_code(code) && code.body == .Val(body) && jet_driver_expand_lowers(tables, names, markers, body) { return true }
+                if items_mod.ast_module_is_code(code) && code.body == .Val(body) && expand_lowers(tables, names, markers, body) { return true }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Test(_) | .Comptime(_) -> {}
         }
@@ -543,14 +550,14 @@ jet_driver_expand_lowers: fn(tables: ASTTables, names: NameTable, markers: [JetD
 }
 
 // Whether `function`'s body is a wrap chain.
-jet_driver_expand_wrapped: fn(tables: ASTTables, names: NameTable, function: Func) -> Bool {
-    if function.body.len() != 1 || ast_stmt_kind(tables, function.body[0]) != .Expr { return false }
-    jet_driver_expand_wrap_at(tables, names, ast_stmt_expr(tables, function.body[0]).expr) != None
+expand_wrapped: fn(tables: foundation.ASTTables, names: names_mod.NameTable, function: foundation.Func) -> Bool {
+    if function.body.len() != 1 || foundation.ast_stmt_kind(tables, function.body[0]) != .Expr { return false }
+    expand_wrap_at(tables, names, foundation.ast_stmt_expr(tables, function.body[0]).expr) != None
 }
 
 // A checked function a `jet build` image places in an expanded companion:
 // the function `key`, all of whose code is at companion line `line`.
-JetDriverCompanionFunction: struct {
+CompanionFunction: struct {
     key: String,
     line: Int,
 }
@@ -558,11 +565,11 @@ JetDriverCompanionFunction: struct {
 // The expanded companion of the checked file `source_file`, as a `jet
 // build` image names it: its path from the entry's folder, its text, and
 // the functions a marker made whole there.
-JetDriverCompanion: struct {
+Companion: struct {
     source_file: String,
     path: String,
     text: String,
-    functions: [JetDriverCompanionFunction],
+    functions: [CompanionFunction],
 }
 
 // The companions a `jet build` image's line rows name: user code keeps its
@@ -575,26 +582,26 @@ JetDriverCompanion: struct {
 // files of the snapshot with such a function have one; each module's
 // checked program is the registration graph's (`modules`), whose names
 // are `names`, and `functions` the checked functions the image lowers.
-jet_driver_expand_companions: fn(modules: [SemaRegistrationModule], names: NameTable, functions: [FnBody]) -> [JetDriverCompanion] {
-    ^companions: [JetDriverCompanion]{}
+expand_companions: fn(modules: [shared3.RegistrationModule], names: names_mod.NameTable, functions: [foundation.FnBody]) -> [Companion] {
+    ^companions: [Companion]{}
     loop unit in modules {
-        if unit.source_origin != SemaSourceOrigin.Snapshot || unit.source_file == "" || unit.source_file.starts_with("/") { skip }
-        ^markers: [JetDriverExpandMarker]{}
-        jet_driver_expand_markers(names, unit.program.items, ^markers)
-        if !jet_driver_expand_lowers(unit.program.tables, names, markers, unit.program.items) { skip }
-        file: jet_driver_expand_file(unit.source_file, unit.source, unit.program.items, unit.program.tables, names)
-        ^placed: [JetDriverCompanionFunction]{}
+        if unit.source_origin != shared3.SourceOrigin.Snapshot || unit.source_file == "" || unit.source_file.starts_with("/") { skip }
+        ^markers: [ExpandMarker]{}
+        expand_markers(names, unit.program.items, ^markers)
+        if !expand_lowers(unit.program.tables, names, markers, unit.program.items) { skip }
+        file: expand_file(unit.source_file, unit.source, unit.program.items, unit.program.tables, names)
+        ^placed: [CompanionFunction]{}
         loop function in functions {
             if function.source_file != unit.source_file { skip }
             loop place in file.places {
                 held: if place.within { place.span.start <= function.source_span.start && function.source_span.end <= place.span.end } else { place.span == function.source_span }
                 if !held { skip }
-                placed.push(JetDriverCompanionFunction{key: function.key.copy(), line: place.line})  // copy: the companion row outlives the checked function's lowering.
+                placed.push(CompanionFunction{key: function.key.copy(), line: place.line})  // copy: the companion row outlives the checked function's lowering.
                 break
             }
         }
         if placed.len() == 0 { skip }
-        companions.push(JetDriverCompanion{source_file: unit.source_file.copy(), path: jet_driver_expand_companion(unit.source_file), text: file.text.move(), functions: placed.move()})  // copy: the registration graph keeps its module rows.
+        companions.push(Companion{source_file: unit.source_file.copy(), path: expand_companion(unit.source_file), text: file.text.move(), functions: placed.move()})  // copy: the registration graph keeps its module rows.
     }
     companions
 }

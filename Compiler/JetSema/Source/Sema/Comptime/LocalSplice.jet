@@ -68,64 +68,46 @@
 // comptime functions may name any, since the driver gives them the next
 // round (`demand_round`, sema_core_demand_waves), after the landing, as the
 // full recheck does.
-use jet_foundation.[
-    symbol_is_local,
-    symbol_table_key,
-    CompilerThreads,
-    CompilerTraceSink,
-    DIAGNOSTIC_ERROR,
-    Diagnostic,
-    FnBody,
-    Interner,
-    Name,
-    NameTable,
-    name_count,
-    name_find,
-    name_index,
-    name_intern,
-    name_pair_find_slot,
-    name_table_sized,
-    name_text,
-    TTestFact,
-    Type,
-    compiler_take_rows,
-    compiler_threads_admit,
-    compiler_threads_heaviest_first,
-    compiler_threads_joined,
-    compiler_threads_limit,
-    compiler_threads_partition,
-    compiler_transfer_rows,
-    TYPE_ID_NEVER,
-    InternerDelta,
-    delta_has_rows,
-    fn_body_remap_types,
-    interner_merge_delta,
-    type_is_none,
-    types_view,
-    ast_expr_equal,
-]
+use types: jet_foundation.types
+use {
+    body_remap: jet_foundation.body_remap
+    body_requests
+    comptime_functions_mod: comptime_functions
+    core_demand
+    diagnostic_mod: jet_foundation.diagnostic
+    finalize
+    foundation: jet_foundation.common
+    lazy_derives
+    lazy_derives.[thread_demand]
+    names_mod: jet_foundation.names
+    test_artifacts: jet_foundation.test_artifacts
+    threads_mod: jet_foundation.threads
+    trace: jet_foundation.trace
+    type_id_ops: jet_foundation.type_id_ops
+    views: jet_foundation.views
+}
 
 // The rows of one module result that its function checks fill, moved out so
 // a check can fill them afresh (sema_module_body_rows_take), with the
 // module's place in the results.
-SemaModuleBodyRows: struct {
+ModuleBodyRows: struct {
     module_index: Int,
-    functions: [FnBody],
-    call_facts: [SemaCallSiteFact],
-    name_references: [SemaNameReferenceFact],
-    comptime_requests: [SemaComptimeRequest],
-    comptime_body_sources: [SemaComptimeBodySource],
-    generic_crossing_facts: [SemaGenericCrossingFacts],
+    functions: [foundation.FnBody],
+    call_facts: [shared3.CallSiteFact],
+    name_references: [shared3.NameReferenceFact],
+    comptime_requests: [shared3.ComptimeRequest],
+    comptime_body_sources: [shared3.ComptimeBodySource],
+    generic_crossing_facts: [shared3.GenericCrossingFacts],
     exact_int_reachable: Bool,
-    copy_events: [SemaCopyEvent],
-    eval_answers: [SemaEvalProbeAnswer],
-    diagnostics: [Diagnostic],
+    copy_events: [shared3.Event],
+    eval_answers: [shared3.Answer],
+    diagnostics: [foundation.Diagnostic],
     complete: Bool,
-    failure_facts: [SemaFunctionFailureFacts],
-    recorded_calls: [SemaRecordedCall],
+    failure_facts: [shared3.FunctionFailureFacts],
+    recorded_calls: [shared3.RecordedCall],
     incomplete_reasons: [String],
     injected_function_keys: [String],
-    tests: [TTestFact],
+    tests: [test_artifacts.TTestFact],
 }
 
 // Where sema_local_splice_owners lands the owner bodies: in a finalized
@@ -134,7 +116,7 @@ SemaModuleBodyRows: struct {
 // (sema_finalize_demand), whose whole-program half has not run and stamps
 // them afresh; or in those of its body half (sema_finalize_bodies), before
 // that demand too.
-SemaLocalSpliceInto: enum {
+Into: enum {
     Finalized,
     Unstamped,
     Undemanded,
@@ -146,7 +128,7 @@ SemaLocalSpliceInto: enum {
 // initializer; unstamped bodies land as checked, with any initializer,
 // since sema_finalize_program stamps them and solves the effects from them
 // after the splice.
-sema_local_splice_stamped: fn(into: SemaLocalSpliceInto) -> Bool {
+stamped2: fn(into: Into) -> Bool {
     if into == {
         .Finalized -> true
         .Unstamped | .Undemanded -> false
@@ -157,7 +139,7 @@ sema_local_splice_stamped: fn(into: SemaLocalSpliceInto) -> Bool {
 // splice lands in (`into`). Only then must the owner bodies name the Core
 // bodies they named before (sema_local_splice_named_core); before them, the
 // waves read the spliced bodies, the full recheck's way.
-sema_local_splice_demanded: fn(into: SemaLocalSpliceInto) -> Bool {
+demanded2: fn(into: Into) -> Bool {
     if into == {
         .Finalized | .Unstamped -> true
         .Undemanded -> false
@@ -166,62 +148,62 @@ sema_local_splice_demanded: fn(into: SemaLocalSpliceInto) -> Bool {
 
 // The codec demand (graph.codec_demand) and the derive demand
 // (graph.derive_demand) a run of checks records into.
-SemaLocalSpliceDemand: struct {
-    codecs: SemaCodecDemand,
-    derived: SemaDeriveDemand,
+Demand: struct {
+    codecs: shared3.CodecDemand,
+    derived: shared3.DeriveDemand,
 }
 
-sema_local_splice_demand_empty: fn() -> SemaLocalSpliceDemand {
-    SemaLocalSpliceDemand{codecs: sema_codec_demand_new(), derived: sema_derive_demand_new()}
+demand_empty: fn() -> Demand {
+    Demand{codecs: shared3.codec_demand_new(), derived: shared3.derive_demand_new()}
 }
 
 // A demand that starts as `graph`'s holds now and is recorded apart from
 // it: what a finalization of `graph` starts from, for a later finalization
 // to start from too (the driver's JET_RECHECK_VERIFY of landed values).
-sema_local_splice_demand_snapshot: fn(graph: ^SemaRegistrationGraph) -> SemaLocalSpliceDemand {
-    sema_codec_demand_flush(^graph.codec_demand[0])
-    sema_derive_demand_flush(^graph.derive_demand[0])
+demand_snapshot: fn(graph: ^shared3.RegistrationGraph) -> Demand {
+    lazy_derives.codec_demand_flush(^graph.codec_demand[0])
+    lazy_derives.derive_demand_flush(^graph.derive_demand[0])
     // copy: the snapshot is recorded into apart from the graph's demand.
     ^codec_keys: graph.codec_demand[0].copy()
-    { sender: codec_tx, receiver: codec_rx }: channel<SemaCodecWant>()
+    { sender: codec_tx, receiver: codec_rx }: channel<shared3.CodecWant>()
     codec_keys.tx = codec_tx
     codec_keys.rx = codec_rx
     { sender: derive_tx, receiver: derive_rx }: channel<String>()
-    SemaLocalSpliceDemand{
+    Demand{
         codecs: codec_keys.move(),
-        derived: SemaDeriveDemand{tx: derive_tx, rx: derive_rx, keys: graph.derive_demand[0].keys.copy()},
+        derived: shared3.DeriveDemand{tx: derive_tx, rx: derive_rx, keys: graph.derive_demand[0].keys.copy()},
     }
 }
 
 // Makes `next` the demand the graph's checks record into and returns the
 // one they recorded into before, so an owner check records all it demands,
 // the demand the finalization already met included.
-sema_local_splice_demand_swap: fn(graph: ^SemaRegistrationGraph, next: ^^SemaLocalSpliceDemand) -> SemaLocalSpliceDemand {
+demand_swap: fn(graph: ^shared3.RegistrationGraph, next: ^^Demand) -> Demand {
     incoming: next.move()
-    held_codecs: graph.codec_demand.pop() ?? sema_codec_demand_new()
-    held_derived: graph.derive_demand.pop() ?? sema_derive_demand_new()
+    held_codecs: graph.codec_demand.pop() ?? shared3.codec_demand_new()
+    held_derived: graph.derive_demand.pop() ?? shared3.derive_demand_new()
     graph.codec_demand.push(incoming.codecs.move())
     graph.derive_demand.push(incoming.derived.move())
-    SemaLocalSpliceDemand{codecs: held_codecs.move(), derived: held_derived.move()}
+    Demand{codecs: held_codecs.move(), derived: held_derived.move()}
 }
 
 // Whether two owner checks demanded the same codecs and derived methods.
-sema_local_splice_same_demand: fn(before: ^SemaLocalSpliceDemand, after: ^SemaLocalSpliceDemand) -> Bool {
-    sema_codec_demand_flush(^before.codecs)
-    sema_codec_demand_flush(^after.codecs)
-    if !sema_local_splice_same_codecs(before.codecs, after.codecs) { return false }
-    sema_derive_demand_flush(^before.derived)
-    sema_derive_demand_flush(^after.derived)
-    sema_local_splice_same_names(before.derived.keys, after.derived.keys)
+same_demand2: fn(before: ^Demand, after: ^Demand) -> Bool {
+    lazy_derives.codec_demand_flush(^before.codecs)
+    lazy_derives.codec_demand_flush(^after.codecs)
+    if !same_codecs(before.codecs, after.codecs) { return false }
+    lazy_derives.derive_demand_flush(^before.derived)
+    lazy_derives.derive_demand_flush(^after.derived)
+    same_names(before.derived.keys, after.derived.keys)
 }
 
 // Whether two codec demands stand for the same requirements.
-sema_local_splice_same_codecs: fn(before: SemaCodecDemand, after: SemaCodecDemand) -> Bool {
+same_codecs: fn(before: shared3.CodecDemand, after: shared3.CodecDemand) -> Bool {
     ^count: 0
     loop (slot, present) in before.present {
         if !present { skip }
         count += 1
-        found: name_pair_find_slot(after.names, before.names.texts[slot >> 32], before.names.texts[slot & 0xffffffff]) ?? return false
+        found: names_mod.name_pair_find_slot(after.names, before.names.texts[slot >> 32], before.names.texts[slot & 0xffffffff]) ?? return false
         if !(after.present.get(found) ?? false) { return false }
     }
     loop (_, present) in after.present {
@@ -230,11 +212,11 @@ sema_local_splice_same_codecs: fn(before: SemaCodecDemand, after: SemaCodecDeman
     count == 0
 }
 
-sema_local_splice_same_names: fn(before: NameTable, after: NameTable) -> Bool {
-    count: name_count(before)
-    if count != name_count(after) { return false }
+same_names: fn(before: names_mod.NameTable, after: names_mod.NameTable) -> Bool {
+    count: names_mod.name_count(before)
+    if count != names_mod.name_count(after) { return false }
     loop id in 1..<count {
-        if name_find(after, name_text(before, Name{id: U32{id}})) == None { return false }
+        if names_mod.name_find(after, names_mod.name_text(before, names_mod.Name{id: U32{id}})) == None { return false }
     }
     true
 }
@@ -244,10 +226,10 @@ sema_local_splice_same_names: fn(before: NameTable, after: NameTable) -> Bool {
 // The modules from the first index on move out of the list and back in once,
 // whatever the count of indexes, so no row is copied and no module moves
 // twice.
-sema_module_body_rows_take: fn(modules: ^[SemaGraphModuleResult], indexes: [Int]) -> [SemaModuleBodyRows] {
-    ^taken: [SemaModuleBodyRows]{}
+module_body_rows_take: fn(modules: ^[shared3.GraphModuleResult], indexes: [Int]) -> [ModuleBodyRows] {
+    ^taken: [ModuleBodyRows]{}
     if indexes.len() == 0 { return taken }
-    ^later: [SemaGraphModuleResult]{}
+    ^later: [shared3.GraphModuleResult]{}
     loop modules.len() > indexes[0] {
         moved: modules.pop() ?? break
         later.push(moved)
@@ -257,7 +239,7 @@ sema_module_body_rows_take: fn(modules: ^[SemaGraphModuleResult], indexes: [Int]
         ^result: later.pop() ?? break
         if next_index < indexes.len() && indexes[next_index] == modules.len() {
             taken.push(
-                SemaModuleBodyRows{
+                ModuleBodyRows{
                     module_index: modules.len(),
                     functions: result.functions.move(),
                     call_facts: result.call_facts.move(),
@@ -277,22 +259,22 @@ sema_module_body_rows_take: fn(modules: ^[SemaGraphModuleResult], indexes: [Int]
                     tests: result.tests.move(),
                 },
             )
-            result.functions = [FnBody]{}
-            result.call_facts = [SemaCallSiteFact]{}
-            result.name_references = [SemaNameReferenceFact]{}
-            result.comptime_requests = [SemaComptimeRequest]{}
-            result.comptime_body_sources = [SemaComptimeBodySource]{}
-            result.generic_crossing_facts = [SemaGenericCrossingFacts]{}
+            result.functions = [foundation.FnBody]{}
+            result.call_facts = [shared3.CallSiteFact]{}
+            result.name_references = [shared3.NameReferenceFact]{}
+            result.comptime_requests = [shared3.ComptimeRequest]{}
+            result.comptime_body_sources = [shared3.ComptimeBodySource]{}
+            result.generic_crossing_facts = [shared3.GenericCrossingFacts]{}
             result.exact_int_reachable = false
-            result.copy_events = [SemaCopyEvent]{}
-            result.eval_answers = [SemaEvalProbeAnswer]{}
-            result.diagnostics = [Diagnostic]{}
+            result.copy_events = [shared3.Event]{}
+            result.eval_answers = [shared3.Answer]{}
+            result.diagnostics = [foundation.Diagnostic]{}
             result.complete = true
-            result.failure_facts = [SemaFunctionFailureFacts]{}
-            result.recorded_calls = [SemaRecordedCall]{}
+            result.failure_facts = [shared3.FunctionFailureFacts]{}
+            result.recorded_calls = [shared3.RecordedCall]{}
             result.incomplete_reasons = [String]{}
             result.injected_function_keys = [String]{}
-            result.tests = [TTestFact]{}
+            result.tests = [test_artifacts.TTestFact]{}
             next_index += 1
         }
         modules.push(result)
@@ -304,14 +286,14 @@ sema_module_body_rows_take: fn(modules: ^[SemaGraphModuleResult], indexes: [Int]
 // Moves `rows` (ascending by module, as sema_module_body_rows_take returned
 // them) back into their modules, as sema_module_body_rows_take moved them
 // out.
-sema_module_body_rows_put: fn(modules: ^[SemaGraphModuleResult], rows: ^^[SemaModuleBodyRows]) {
+module_body_rows_put: fn(modules: ^[shared3.GraphModuleResult], rows: ^^[ModuleBodyRows]) {
     ^owned: rows.move()
     if owned.len() == 0 {
         return
     }
     first: owned[0].module_index
     owned.reverse()
-    ^later: [SemaGraphModuleResult]{}
+    ^later: [shared3.GraphModuleResult]{}
     loop modules.len() > first {
         moved: modules.pop() ?? break
         later.push(moved)
@@ -345,21 +327,21 @@ sema_module_body_rows_put: fn(modules: ^[SemaGraphModuleResult], rows: ^^[SemaMo
 // functions that are no owners, the finalized owner bodies the pass's
 // replace, and the landed sources. Their trees are large, so they drop on a
 // detached task while the compile goes on (sema_local_splice_release).
-SemaLocalSpliceAside: struct {
-    rows: [SemaModuleBodyRows],
-    functions: [FnBody],
-    sources: [SemaComptimeBodySource],
+Aside: struct {
+    rows: [ModuleBodyRows],
+    functions: [foundation.FnBody],
+    sources: [shared3.ComptimeBodySource],
 }
 
-sema_local_splice_aside: fn() -> SemaLocalSpliceAside {
-    SemaLocalSpliceAside{rows: [SemaModuleBodyRows]{}, functions: [FnBody]{}, sources: [SemaComptimeBodySource]{}}
+aside2: fn() -> Aside {
+    Aside{rows: [ModuleBodyRows]{}, functions: [foundation.FnBody]{}, sources: [shared3.ComptimeBodySource]{}}
 }
 
 // Drops `aside` on a detached task when the compiler may use a second
 // thread, else here. The task owns the rows alone, and nothing reads them.
-sema_local_splice_release: fn(aside: ^^SemaLocalSpliceAside, threads: CompilerThreads) {
+release: fn(aside: ^^Aside, threads: threads_mod.CompilerThreads) {
     held: aside.move()
-    if compiler_threads_admit(threads, 2, 2, 1, 0, 0) < 2 {
+    if threads_mod.compiler_threads_admit(threads, 2, 2, 1, 0, 0) < 2 {
         return
     }
     released: #Task ^^held { held.rows.len() + held.functions.len() + held.sources.len() }
@@ -373,12 +355,12 @@ sema_local_splice_release: fn(aside: ^^SemaLocalSpliceAside, threads: CompilerTh
 // sema_local_splice_holds compares itself. Rows compare by value, in
 // place: formatting both sides of every owner module's rows to compare
 // their texts cost seconds on the compiler's own pass.
-sema_dsl_evaluation_equal: fn(left: SemaDSLEvaluation, right: SemaDSLEvaluation) -> Bool {
+dsl_evaluation_equal: fn(left: shared3.DSLEvaluation, right: shared3.DSLEvaluation) -> Bool {
     left.module_identity == right.module_identity &&
         left.key == right.key &&
         left.type_name == right.type_name &&
         left.source_file == right.source_file &&
-        ast_expr_equal(left.source_tables, left.source_expression, right.source_tables, right.source_expression) &&
+        views.ast_expr_equal(left.source_tables, left.source_expression, right.source_tables, right.source_expression) &&
         left.expression == right.expression &&
         left.ty == right.ty &&
         left.reachable_function_keys == right.reachable_function_keys &&
@@ -389,25 +371,25 @@ sema_dsl_evaluation_equal: fn(left: SemaDSLEvaluation, right: SemaDSLEvaluation)
         left.fix == right.fix
 }
 
-sema_comptime_request_equal: fn(left: SemaComptimeRequest, right: SemaComptimeRequest) -> Bool {
+comptime_request_equal: fn(left: shared3.ComptimeRequest, right: shared3.ComptimeRequest) -> Bool {
     if left.callee_key != right.callee_key || left.module_identity != right.module_identity || left.args != right.args || left.span != right.span {
         return false
     }
     if left.dsl == {
         .None -> right.dsl == None
-        .Val(ld) -> if right.dsl == .Val(rd) { sema_dsl_evaluation_equal(ld, rd) } else { false }
+        .Val(ld) -> if right.dsl == .Val(rd) { dsl_evaluation_equal(ld, rd) } else { false }
     }
 }
 
-sema_comptime_requests_equal: fn(left: [SemaComptimeRequest], right: [SemaComptimeRequest]) -> Bool {
+comptime_requests_equal: fn(left: [shared3.ComptimeRequest], right: [shared3.ComptimeRequest]) -> Bool {
     if left.len() != right.len() { return false }
     loop i in 0..<left.len() {
-        if !sema_comptime_request_equal(left[i], right[i]) { return false }
+        if !comptime_request_equal(left[i], right[i]) { return false }
     }
     true
 }
 
-sema_comptime_body_source_equal: fn(left: SemaComptimeBodySource, right: SemaComptimeBodySource) -> Bool {
+comptime_body_source_equal: fn(left: shared3.ComptimeBodySource, right: shared3.ComptimeBodySource) -> Bool {
     left.module_identity == right.module_identity &&
         left.function_key == right.function_key &&
         left.site_owner == right.site_owner &&
@@ -415,7 +397,7 @@ sema_comptime_body_source_equal: fn(left: SemaComptimeBodySource, right: SemaCom
         left.key == right.key &&
         left.destination_key == right.destination_key &&
         left.name == right.name &&
-        ast_expr_equal(left.tables, left.expression, right.tables, right.expression) &&
+        views.ast_expr_equal(left.tables, left.expression, right.tables, right.expression) &&
         left.expected_type == right.expected_type &&
         left.span == right.span &&
         left.site_span == right.site_span &&
@@ -428,10 +410,10 @@ sema_comptime_body_source_equal: fn(left: SemaComptimeBodySource, right: SemaCom
         left.rule_held == right.rule_held
 }
 
-sema_module_body_rows_difference: fn(old: SemaModuleBodyRows, new: SemaModuleBodyRows) -> String? {
+module_body_rows_difference: fn(old: ModuleBodyRows, new: ModuleBodyRows) -> String? {
     if old.call_facts != new.call_facts { return Val("rows_calls") }
     if old.name_references != new.name_references { return Val("rows_names") }
-    if !sema_comptime_requests_equal(old.comptime_requests, new.comptime_requests) { return Val("rows_requests") }
+    if !comptime_requests_equal(old.comptime_requests, new.comptime_requests) { return Val("rows_requests") }
     if old.generic_crossing_facts != new.generic_crossing_facts { return Val("rows_compute") }
     if old.exact_int_reachable != new.exact_int_reachable { return Val("rows_exact") }
     if old.copy_events != new.copy_events { return Val("rows_copies") }
@@ -445,7 +427,7 @@ sema_module_body_rows_difference: fn(old: SemaModuleBodyRows, new: SemaModuleBod
 }
 
 // The texts of `diagnostics` (their Debug form), sorted.
-sema_local_splice_diagnostic_texts: fn(diagnostics: [Diagnostic]) -> [String] {
+diagnostic_texts: fn(diagnostics: [foundation.Diagnostic]) -> [String] {
     ^texts: [String]{}
     loop diagnostic in diagnostics { texts.push("{diagnostic:Debug}") }
     texts.sort()
@@ -454,7 +436,7 @@ sema_local_splice_diagnostic_texts: fn(diagnostics: [Diagnostic]) -> [String] {
 
 // Sorted `texts` less one of each text of sorted `taken`; None when `taken`
 // holds a text more often than `texts` does.
-sema_local_splice_texts_without: fn(texts: ^^[String], taken: [String]) -> [String]? {
+texts_without: fn(texts: ^^[String], taken: [String]) -> [String]? {
     ^rest: [String]{}
     ^at: 0
     loop text in texts.move() {
@@ -471,13 +453,13 @@ sema_local_splice_texts_without: fn(texts: ^^[String], taken: [String]) -> [Stri
 
 // Drops from `diagnostics` one diagnostic of each text of `dropped`
 // (sema_local_splice_diagnostic_texts), keeping the order of the rest.
-sema_local_splice_drop_diagnostics: fn(diagnostics: ^[Diagnostic], dropped: [String]) {
+drop_diagnostics: fn(diagnostics: ^[foundation.Diagnostic], dropped: [String]) {
     if dropped.len() == 0 {
         return
     }
     ^taken: [Bool]{}
     loop _ in dropped { taken.push(false) }
-    held: compiler_take_rows<Diagnostic>(^diagnostics)
+    held: foundation.compiler_take_rows<foundation.Diagnostic>(^diagnostics)
     loop diagnostic in held {
         text: "{diagnostic:Debug}"
         ^found: false
@@ -494,10 +476,10 @@ sema_local_splice_drop_diagnostics: fn(diagnostics: ^[Diagnostic], dropped: [Str
 
 // The position of the one function of each key of `functions`, -1 for a key
 // more than one function has (sema_comptime_key_row reads it).
-sema_local_splice_slots: fn(functions: [FnBody]) -> SemaComptimeKeyRows {
-    ^slots: SemaComptimeKeyRows{keys: name_table_sized(functions.len() + 1), rows: [Int]{-1}}
+slots3: fn(functions: [foundation.FnBody]) -> shared3.ComptimeKeyRows {
+    ^slots: shared3.ComptimeKeyRows{keys: names_mod.name_table_sized(functions.len() + 1), rows: [Int]{-1}}
     loop index in 0..<functions.len() {
-        id: name_index(name_intern(^slots.keys, functions[index].key))
+        id: names_mod.name_index(names_mod.name_intern(^slots.keys, functions[index].key))
         if id == slots.rows.len() { slots.rows.push(index) } else { slots.rows[id] = -1 }
     }
     slots
@@ -505,9 +487,9 @@ sema_local_splice_slots: fn(functions: [FnBody]) -> SemaComptimeKeyRows {
 
 // A module's finalized body and, when the splice checked it again, the
 // owner body that takes its place.
-SemaLocalSpliceSlot: struct {
-    finalized: FnBody,
-    owner: FnBody?,
+Slot: struct {
+    finalized: foundation.FnBody,
+    owner: foundation.FnBody?,
 }
 
 // Puts on a freshly checked `body` what the whole-program passes after the
@@ -518,29 +500,29 @@ SemaLocalSpliceSlot: struct {
 // (sema_web_partition_check). The fresh body's types are its finalized
 // check's, less those of the replaced initializers, so it carries a fixed tag
 // only when the finalized body did.
-sema_local_splice_settle: fn(type_delta: ^[InternerDelta], interner: Interner, body: ^FnBody, finalized: FnBody) {
-    if (!type_is_none(finalized.ret) && types_view(interner, type_delta, finalized.ret) == .Result(_, err)) {
-        never: TYPE_ID_NEVER
-        if err == never && body.ret != finalized.ret { sema_failure_reconcile_function(interner, ^type_delta, ^body) }
+settle: fn(type_delta: ^[foundation.InternerDelta], interner: foundation.Interner, body: ^foundation.FnBody, finalized: foundation.FnBody) {
+    if (!foundation.type_is_none(finalized.ret) && foundation.types_view(interner, type_delta, finalized.ret) == .Result(_, err)) {
+        never: foundation.TYPE_ID_NEVER
+        if err == never && body.ret != finalized.ret { shared3.failure_reconcile_function(interner, ^type_delta, ^body) }
     }
     body.effects = finalized.effects.copy()
     body.effect_scope = finalized.effect_scope.copy()
     body.masked = finalized.masked.copy()
     body.web_bucket = finalized.web_bucket.copy()
     body.web_reason = finalized.web_reason.copy()
-    if finalized.fixed_tags.len() > 0 && sema_fixed_types(interner, body, finalized.fixed_tags) {
+    if finalized.fixed_tags.len() > 0 && finalize.fixed_types(interner, body, finalized.fixed_tags) {
         body.fixed_tags = finalized.fixed_tags.copy()
     }
 }
 
 // Drops the landed sources from `sources` (`landed` holds their module and
 // key) into `aside`.
-sema_local_splice_unlanded: fn(sources: ^[SemaComptimeBodySource], landed: SemaComptimeKeySet, aside: ^[SemaComptimeBodySource]) {
-    ^held: compiler_take_rows<SemaComptimeBodySource>(^sources)
+unlanded: fn(sources: ^[shared3.ComptimeBodySource], landed: shared3.ComptimeKeySet, aside: ^[shared3.ComptimeBodySource]) {
+    ^held: foundation.compiler_take_rows<shared3.ComptimeBodySource>(^sources)
     held.reverse()
     loop held.len() > 0 {
         source: held.pop() ?? break
-        if !sema_comptime_key_set_has(landed, source.module_identity, source.key) {
+        if !shared3.comptime_key_set_has(landed, source.module_identity, source.key) {
             sources.push(^^source)
         } else { aside.push(^^source) }
     }
@@ -548,11 +530,11 @@ sema_local_splice_unlanded: fn(sources: ^[SemaComptimeBodySource], landed: SemaC
 
 // Whether `sources` less the landed ones (`landed` holds their module and
 // key) are `kept`, in order, compared in place.
-sema_local_splice_same_unlanded: fn(sources: [SemaComptimeBodySource], kept: [SemaComptimeBodySource], landed: SemaComptimeKeySet) -> Bool {
+same_unlanded: fn(sources: [shared3.ComptimeBodySource], kept: [shared3.ComptimeBodySource], landed: shared3.ComptimeKeySet) -> Bool {
     ^at: 0
     loop source in sources {
-        if sema_comptime_key_set_has(landed, source.module_identity, source.key) { skip }
-        if at >= kept.len() || !sema_comptime_body_source_equal(source, kept[at]) { return false }
+        if shared3.comptime_key_set_has(landed, source.module_identity, source.key) { skip }
+        if at >= kept.len() || !comptime_body_source_equal(source, kept[at]) { return false }
         at += 1
     }
     at == kept.len()
@@ -560,19 +542,19 @@ sema_local_splice_same_unlanded: fn(sources: [SemaComptimeBodySource], kept: [Se
 
 // The sites of `landed` that leave the source rows of the pass's check of
 // the owner modules (`after`): the ones that got values.
-sema_local_splice_valued: fn(landed: SemaComptimeKeySet, after: [SemaModuleBodyRows]) -> SemaComptimeKeySet {
-    ^remaining: SemaComptimeKeySet{}
+valued3: fn(landed: shared3.ComptimeKeySet, after: [ModuleBodyRows]) -> shared3.ComptimeKeySet {
+    ^remaining: shared3.ComptimeKeySet{}
     loop rows in after {
         loop source in rows.comptime_body_sources {
-            ^_: sema_comptime_key_set_add(^remaining, source.module_identity, source.key)
+            ^_: shared3.comptime_key_set_add(^remaining, source.module_identity, source.key)
         }
     }
-    ^valued: SemaComptimeKeySet{}
-    loop pair in 0..<sema_comptime_key_set_len(landed) {
-        module_identity: sema_comptime_key_set_module(landed, pair)
-        key: sema_comptime_key_set_key(landed, pair)
-        if !sema_comptime_key_set_has(remaining, module_identity, key) {
-            ^_: sema_comptime_key_set_add(^valued, module_identity, key)
+    ^valued: shared3.ComptimeKeySet{}
+    loop pair in 0..<body_requests.comptime_key_set_len(landed) {
+        module_identity: body_requests.comptime_key_set_module(landed, pair)
+        key: body_requests.comptime_key_set_key(landed, pair)
+        if !shared3.comptime_key_set_has(remaining, module_identity, key) {
+            ^_: shared3.comptime_key_set_add(^valued, module_identity, key)
         }
     }
     valued
@@ -582,10 +564,10 @@ sema_local_splice_valued: fn(landed: SemaComptimeKeySet, after: [SemaModuleBodyR
 // holds the owner function keys, `valued` the module and key of each landed
 // site that got a value (sema_local_splice_valued), and `computed` those of
 // them whose value is not a failure (sema_local_splice_computed).
-SemaLocalSpliceSites: struct {
-    owners: NameTable,
-    valued: SemaComptimeKeySet,
-    computed: SemaComptimeKeySet,
+Sites: struct {
+    owners: names_mod.NameTable,
+    valued: shared3.ComptimeKeySet,
+    computed: shared3.ComptimeKeySet,
 }
 
 // Why the two checks of the owner modules (`earlier` against the finalized
@@ -601,8 +583,8 @@ SemaLocalSpliceSites: struct {
 // rows compare on up to `threads` threads (sema_local_splice_hold); the
 // reasons are then taken here, owner modules last first, as one thread
 // would.
-sema_local_splice_holds: fn(type_delta: ^[InternerDelta], interner: Interner, modules: [SemaGraphModuleResult], owner_modules: [Int], sites: SemaLocalSpliceSites, replayed: ^^[String], earlier: ^^[SemaModuleBodyRows], after: [SemaModuleBodyRows], into: SemaLocalSpliceInto, dropped: ^[[String]], owner_slots: ^[SemaComptimeKeyRows], aside: ^[SemaModuleBodyRows], threads: CompilerThreads) -> String? {
-    ^holds: sema_local_splice_hold_all(^type_delta, interner, modules, owner_modules, sites, ^^earlier, after, into, threads)
+holds2: fn(type_delta: ^[foundation.InternerDelta], interner: foundation.Interner, modules: [shared3.GraphModuleResult], owner_modules: [Int], sites: Sites, replayed: ^^[String], earlier: ^^[ModuleBodyRows], after: [ModuleBodyRows], into: Into, dropped: ^[[String]], owner_slots: ^[shared3.ComptimeKeyRows], aside: ^[ModuleBodyRows], threads: threads_mod.CompilerThreads) -> String? {
+    ^holds: hold_all(^type_delta, interner, modules, owner_modules, sites, ^^earlier, after, into, threads)
     ^unclaimed: replayed.move()
     ^settled_owners: 0
     loop holds.len() > 0 {
@@ -614,9 +596,9 @@ sema_local_splice_holds: fn(type_delta: ^[InternerDelta], interner: Interner, mo
             // does not; `diagnostics_unclaimed`: the first reports one no
             // comptime result brings; `diagnostics_module`: one the owner
             // module's rows do not hold.
-            extra: sema_local_splice_texts_without(hold.old_texts.move(), hold.new_texts) ?? return Val("diagnostics_added")
-            unclaimed = sema_local_splice_texts_without(^^unclaimed, extra) ?? return Val("diagnostics_unclaimed")
-            if sema_local_splice_texts_without(hold.module_texts.move(), extra) == None {
+            extra: texts_without(hold.old_texts.move(), hold.new_texts) ?? return Val("diagnostics_added")
+            unclaimed = texts_without(^^unclaimed, extra) ?? return Val("diagnostics_unclaimed")
+            if texts_without(hold.module_texts.move(), extra) == None {
                 return Val("diagnostics_module")
             }
             dropped[position] = extra
@@ -626,7 +608,7 @@ sema_local_splice_holds: fn(type_delta: ^[InternerDelta], interner: Interner, mo
         owner_slots[position] = hold.slots.move()
         aside.push(hold.rows.move())
     }
-    if settled_owners != name_count(sites.owners) - 1 { return Val("owners") }
+    if settled_owners != names_mod.name_count(sites.owners) - 1 { return Val("owners") }
     None
 }
 
@@ -638,36 +620,36 @@ sema_local_splice_holds: fn(type_delta: ^[InternerDelta], interner: Interner, mo
 // sites and bodies give (`refusal`), the function slot index built for the
 // owner module (`slots`, reused during splicing), and the owner bodies that
 // stand (`settled`).
-SemaLocalSpliceHold: struct {
-    rows: SemaModuleBodyRows,
+Hold: struct {
+    rows: ModuleBodyRows,
     difference: String?,
     diagnostics_differ: Bool,
     old_texts: [String],
     new_texts: [String],
     module_texts: [String],
     refusal: String?,
-    slots: SemaComptimeKeyRows,
+    slots: shared3.ComptimeKeyRows,
     settled: Int,
 }
 
 // A thread's owner modules (sema_local_splice_hold_part): the earlier
 // check's rows of positions `first` on, last first, and their comparisons,
 // in position order.
-SemaLocalSpliceHoldPart: struct {
+HoldPart: struct {
     first: Int,
-    rows: [SemaModuleBodyRows],
-    holds: [SemaLocalSpliceHold],
+    rows: [ModuleBodyRows],
+    holds: [Hold],
 }
 
 // The fewest weighted body/fact units of the earlier check's rows a thread
 // compares before admitting another thread.
-SEMA_LOCAL_SPLICE_HOLD_NODES_PER_THREAD: 4096
+HOLD_NODES_PER_THREAD: 4096
 
 // The comparisons of the owner modules' rows, `before` (the earlier
 // check's, which move in) against `after`, in owner module order: in
 // consecutive parts, one per admitted thread, weighed by the earlier rows'
 // body nodes, fact counts, and finalized module function counts.
-sema_local_splice_hold_all: fn(type_delta: ^[InternerDelta], interner: Interner, modules: [SemaGraphModuleResult], owner_modules: [Int], sites: SemaLocalSpliceSites, before: ^^[SemaModuleBodyRows], after: [SemaModuleBodyRows], into: SemaLocalSpliceInto, threads: CompilerThreads) -> [SemaLocalSpliceHold] {
+hold_all: fn(type_delta: ^[foundation.InternerDelta], interner: foundation.Interner, modules: [shared3.GraphModuleResult], owner_modules: [Int], sites: Sites, before: ^^[ModuleBodyRows], after: [ModuleBodyRows], into: Into, threads: threads_mod.CompilerThreads) -> [Hold] {
     ^rows: before.move()
     ^weights: [Int]{}
     ^work: 0
@@ -677,11 +659,11 @@ sema_local_splice_hold_all: fn(type_delta: ^[InternerDelta], interner: Interner,
         weights.push(nodes)
         work += nodes
     }
-    workers: compiler_threads_admit(threads, rows.len(), work, SEMA_LOCAL_SPLICE_HOLD_NODES_PER_THREAD, 0, 0)
-    bounds: compiler_threads_partition(weights, workers)
-    ^parts: [SemaLocalSpliceHoldPart]{}
+    workers: threads_mod.compiler_threads_admit(threads, rows.len(), work, HOLD_NODES_PER_THREAD, 0, 0)
+    bounds: threads_mod.compiler_threads_partition(weights, workers)
+    ^parts: [HoldPart]{}
     loop part_index in 0..<workers {
-        parts.push(SemaLocalSpliceHoldPart{first: bounds[part_index], rows: [SemaModuleBodyRows]{}, holds: [SemaLocalSpliceHold]{}})
+        parts.push(HoldPart{first: bounds[part_index], rows: [ModuleBodyRows]{}, holds: [Hold]{}})
     }
     // Each part's rows, moved out of `rows` from its end, so a part holds
     // them last first.
@@ -690,10 +672,10 @@ sema_local_splice_hold_all: fn(type_delta: ^[InternerDelta], interner: Interner,
         loop rows.len() <= bounds[part_index] { part_index -= 1 }
         parts[part_index].rows.push(rows.pop() ?? break)
     }
-    ^done: sema_local_splice_hold_parts(^type_delta, interner, modules, owner_modules, sites, after, into, parts)
-    ^holds: [SemaLocalSpliceHold]{}
+    ^done: hold_parts(^type_delta, interner, modules, owner_modules, sites, after, into, parts)
+    ^holds: [Hold]{}
     loop done_index in 0..<done.len() {
-        compiler_transfer_rows<SemaLocalSpliceHold>(^holds, ^done[done_index].holds)
+        foundation.compiler_transfer_rows<Hold>(^holds, ^done[done_index].holds)
     }
     holds
 }
@@ -701,31 +683,31 @@ sema_local_splice_hold_all: fn(type_delta: ^[InternerDelta], interner: Interner,
 // Compares `parts` (sema_local_splice_hold_part), in part order: the last
 // part on its own thread, the ones before it the same way, and the first on
 // this one.
-sema_local_splice_hold_parts: fn(type_delta: ^[InternerDelta], interner: Interner, modules: [SemaGraphModuleResult], owner_modules: [Int], sites: SemaLocalSpliceSites, after: [SemaModuleBodyRows], into: SemaLocalSpliceInto, parts: ^^[SemaLocalSpliceHoldPart]) -> [SemaLocalSpliceHoldPart] {
+hold_parts: fn(type_delta: ^[foundation.InternerDelta], interner: foundation.Interner, modules: [shared3.GraphModuleResult], owner_modules: [Int], sites: Sites, after: [ModuleBodyRows], into: Into, parts: ^^[HoldPart]) -> [HoldPart] {
     ^rest: parts.move()
     last: rest.pop() ?? return rest
     if rest.len() == 0 {
-        rest.push(sema_local_splice_hold_part(interner, modules, owner_modules, sites, after, into, ^^last))
+        rest.push(hold_part(interner, modules, owner_modules, sites, after, into, ^^last))
         return rest
     }
-    ^done: [SemaLocalSpliceHoldPart]{}
+    ^done: [HoldPart]{}
     sema_local_splice_hold_threads: #Task(.Group) {
-        head: #Task sema_local_splice_hold_part(interner, modules, owner_modules, sites, after, into, ^^last)
-        done = sema_local_splice_hold_parts(^type_delta, interner, modules, owner_modules, sites, after, into, ^^rest)
-        done.push(compiler_threads_joined(head))
+        head: #Task hold_part(interner, modules, owner_modules, sites, after, into, ^^last)
+        done = hold_parts(^type_delta, interner, modules, owner_modules, sites, after, into, ^^rest)
+        done.push(threads_mod.compiler_threads_joined(head))
     }
     done
 }
 
 // One part's comparisons, its rows taken from the last (its first owner
 // module) on.
-sema_local_splice_hold_part: fn(interner: Interner, modules: [SemaGraphModuleResult], owner_modules: [Int], sites: SemaLocalSpliceSites, after: [SemaModuleBodyRows], into: SemaLocalSpliceInto, part: ^^SemaLocalSpliceHoldPart) -> SemaLocalSpliceHoldPart {
-    ^type_delta: [InternerDelta]{}
+hold_part: fn(interner: foundation.Interner, modules: [shared3.GraphModuleResult], owner_modules: [Int], sites: Sites, after: [ModuleBodyRows], into: Into, part: ^^HoldPart) -> HoldPart {
+    ^type_delta: [foundation.InternerDelta]{}
     ^pending: part.move()
     ^position: pending.first
     loop {
         old: pending.rows.pop() ?? break
-        pending.holds.push(sema_local_splice_hold(^type_delta, interner, modules[owner_modules[position]], sites, ^^old, after[position], into))
+        pending.holds.push(hold3(^type_delta, interner, modules[owner_modules[position]], sites, ^^old, after[position], into))
         position += 1
     }
     pending
@@ -738,49 +720,49 @@ sema_local_splice_hold_part: fn(interner: Interner, modules: [SemaGraphModuleRes
 // weighs, then in order a call inside a computed site's initializer
 // (`inner_call`), the sites left (`sources`), and the bodies (`bodies`,
 // `finalized_bodies`).
-sema_local_splice_hold: fn(type_delta: ^[InternerDelta], interner: Interner, owner: SemaGraphModuleResult, sites: SemaLocalSpliceSites, old: ^^SemaModuleBodyRows, new: SemaModuleBodyRows, into: SemaLocalSpliceInto) -> SemaLocalSpliceHold {
+hold3: fn(type_delta: ^[foundation.InternerDelta], interner: foundation.Interner, owner: shared3.GraphModuleResult, sites: Sites, old: ^^ModuleBodyRows, new: ModuleBodyRows, into: Into) -> Hold {
     ^rows: old.move()
-    difference: sema_module_body_rows_difference(rows, new)
+    difference: module_body_rows_difference(rows, new)
     differ: rows.diagnostics != new.diagnostics
     ^old_texts: [String]{}
     ^new_texts: [String]{}
     ^module_texts: [String]{}
     if differ {
-        old_texts = sema_local_splice_diagnostic_texts(rows.diagnostics)
-        new_texts = sema_local_splice_diagnostic_texts(new.diagnostics)
-        module_texts = sema_local_splice_diagnostic_texts(owner.diagnostics)
+        old_texts = diagnostic_texts(rows.diagnostics)
+        new_texts = diagnostic_texts(new.diagnostics)
+        module_texts = diagnostic_texts(owner.diagnostics)
     }
     ^settled: 0
-    ^slots: SemaComptimeKeyRows{keys: name_table_sized(1), rows: [Int]{-1}}
-    refusal: sema_local_splice_hold_bodies(^type_delta, interner, owner.functions, sites, ^rows, new, into, ^slots, ^settled)
-    SemaLocalSpliceHold{rows: rows.move(), difference: difference, diagnostics_differ: differ, old_texts: old_texts.move(), new_texts: new_texts.move(), module_texts: module_texts.move(), refusal: refusal, slots: slots.move(), settled: settled}
+    ^slots: shared3.ComptimeKeyRows{keys: names_mod.name_table_sized(1), rows: [Int]{-1}}
+    refusal: hold_bodies(^type_delta, interner, owner.functions, sites, ^rows, new, into, ^slots, ^settled)
+    Hold{rows: rows.move(), difference: difference, diagnostics_differ: differ, old_texts: old_texts.move(), new_texts: new_texts.move(), module_texts: module_texts.move(), refusal: refusal, slots: slots.move(), settled: settled}
 }
 
 // The first refusal the sites and bodies of owner rows `rows` give against
 // the pass check's `new` and the module's finalized bodies `finalized`
 // (sema_local_splice_hold), counting in `settled` the owner bodies that
 // stand and storing the built function slot table in `slots_out`.
-sema_local_splice_hold_bodies: fn(type_delta: ^[InternerDelta], interner: Interner, finalized: [FnBody], sites: SemaLocalSpliceSites, rows: ^SemaModuleBodyRows, new: SemaModuleBodyRows, into: SemaLocalSpliceInto, slots_out: ^SemaComptimeKeyRows, settled: ^Int) -> String? {
-    stamped: sema_local_splice_stamped(into)
+hold_bodies: fn(type_delta: ^[foundation.InternerDelta], interner: foundation.Interner, finalized: [foundation.FnBody], sites: Sites, rows: ^ModuleBodyRows, new: ModuleBodyRows, into: Into, slots_out: ^shared3.ComptimeKeyRows, settled: ^Int) -> String? {
+    stamped: stamped2(into)
     // A value keeps only the effects of the call at its own span. A
     // failure keeps the initializer as run-time code, calls and all.
-    if stamped && sema_local_splice_inner_call(rows, sites.computed) { return Val("inner_call") }
-    if !sema_local_splice_same_unlanded(rows.comptime_body_sources, new.comptime_body_sources, sites.valued) {
+    if stamped && inner_call(rows, sites.computed) { return Val("inner_call") }
+    if !same_unlanded(rows.comptime_body_sources, new.comptime_body_sources, sites.valued) {
         return Val("sources")
     }
     if rows.functions.len() != new.functions.len() { return Val("bodies") }
-    slots: sema_local_splice_slots(finalized)
+    slots: slots3(finalized)
     ^index: rows.functions.len()
     loop index > 0 {
         index -= 1
         if new.functions[index].key != rows.functions[index].key { return Val("bodies") }
-        if name_find(sites.owners, rows.functions[index].key) == None {
+        if names_mod.name_find(sites.owners, rows.functions[index].key) == None {
             if rows.functions[index] != new.functions[index] { return Val("bodies") }
             skip
         }
-        slot: sema_comptime_key_row(slots, rows.functions[index].key) ?? -1
+        slot: body_requests.comptime_key_row(slots, rows.functions[index].key) ?? -1
         if slot < 0 { return Val("bodies") }
-        if stamped { sema_local_splice_settle(^type_delta, interner, ^rows.functions[index], finalized[slot]) }
+        if stamped { settle(^type_delta, interner, ^rows.functions[index], finalized[slot]) }
         if rows.functions[index] != finalized[slot] { return Val("finalized_bodies") }
         settled += 1
     }
@@ -791,11 +773,11 @@ sema_local_splice_hold_bodies: fn(type_delta: ^[InternerDelta], interner: Intern
 // The sites of `landed` whose value in `values` is not a failure
 // (sema_comptime_local_value_reason): the ones whose value replaces the
 // initializer.
-sema_local_splice_computed: fn(landed: SemaComptimeKeySet, values: [SemaComptimeItemValue]) -> SemaComptimeKeySet {
-    ^computed: SemaComptimeKeySet{}
+computed2: fn(landed: shared3.ComptimeKeySet, values: [shared3.ComptimeItemValue]) -> shared3.ComptimeKeySet {
+    ^computed: shared3.ComptimeKeySet{}
     loop value in values {
-        if sema_comptime_key_set_has(landed, value.module_identity, value.key) && sema_comptime_local_value_reason(value.value) == None {
-            ^_: sema_comptime_key_set_add(^computed, value.module_identity, value.key)
+        if shared3.comptime_key_set_has(landed, value.module_identity, value.key) && shared3.comptime_local_value_reason(value.value) == None {
+            ^_: shared3.comptime_key_set_add(^computed, value.module_identity, value.key)
         }
     }
     computed
@@ -803,9 +785,9 @@ sema_local_splice_computed: fn(landed: SemaComptimeKeySet, values: [SemaComptime
 
 // Whether a site of `rows` in `sites` holds a call fact of its owner whose
 // span is strictly inside the site's.
-sema_local_splice_inner_call: fn(rows: SemaModuleBodyRows, sites: SemaComptimeKeySet) -> Bool {
+inner_call: fn(rows: ModuleBodyRows, sites: shared3.ComptimeKeySet) -> Bool {
     loop source in rows.comptime_body_sources {
-        if !sema_comptime_key_set_has(sites, source.module_identity, source.key) { skip }
+        if !shared3.comptime_key_set_has(sites, source.module_identity, source.key) { skip }
         loop fact in rows.call_facts {
             if fact.caller_key != source.function_key { skip }
             if fact.span.start < source.span.start || fact.span.end > source.span.end { skip }
@@ -823,21 +805,21 @@ sema_local_splice_inner_call: fn(rows: SemaModuleBodyRows, sites: SemaComptimeKe
 // the full recheck checks it as their demand and solves its failure facts
 // again, which may restamp it and the bodies that call it; any compile
 // refuses a splice into a finalized result then.
-sema_local_splice_demands_core: fn(graph: SemaRegistrationGraph, functions: [SemaComptimeFunctionResult]) -> Bool {
-    if !sema_core_demand_any(graph.core_demand) { return false }
-    ^names: sema_core_demand_names_new()
+demands_core: fn(graph: shared3.RegistrationGraph, functions: [shared3.ComptimeFunctionResult]) -> Bool {
+    if !core_demand.any2(graph.core_demand) { return false }
+    ^names: core_demand.names_new()
     loop result in functions {
         if result.function == .Val(function) {
-            sema_core_demand_body_keys(function, graph.decls, graph.symbols, ^names)
+            core_demand.body_keys2(function, graph.decls, graph.symbols, ^names)
         }
         loop fact in result.call_facts {
             if fact.callee == .Val(callee) {
-                sema_core_demand_symbol_key(graph.symbols, callee, ^names)
+                core_demand.symbol_key2(graph.symbols, callee, ^names)
             }
         }
     }
     loop key in names.keys {
-        if sema_core_demand_row(graph.core_demand, key) != None || sema_core_demand_row(graph.core_demand, sema_core_demand_template_key(key)) != None {
+        if core_demand.row2(graph.core_demand, key) != None || core_demand.row2(graph.core_demand, core_demand.template_key(key)) != None {
             return true
         }
     }
@@ -852,37 +834,37 @@ sema_local_splice_demands_core: fn(graph: SemaRegistrationGraph, functions: [Sem
 // its initializer, so its owner body no longer names what the initializer
 // named outside its calls, such as the template items of a call at type
 // arguments.
-sema_local_splice_named_core: fn(graph: SemaRegistrationGraph, rows: [SemaModuleBodyRows], owners: NameTable) -> NameTable {
-    ^named: name_table_sized(16)
-    if !sema_core_demand_any(graph.core_demand) { return named }
-    ^names: sema_core_demand_names_new()
+named_core: fn(graph: shared3.RegistrationGraph, rows: [ModuleBodyRows], owners: names_mod.NameTable) -> names_mod.NameTable {
+    ^named: names_mod.name_table_sized(16)
+    if !core_demand.any2(graph.core_demand) { return named }
+    ^names: core_demand.names_new()
     loop module_rows in rows {
         loop function in module_rows.functions {
-            if name_find(owners, function.key) != None {
-                sema_core_demand_body_keys(function, graph.decls, graph.symbols, ^names)
+            if names_mod.name_find(owners, function.key) != None {
+                core_demand.body_keys2(function, graph.decls, graph.symbols, ^names)
             }
         }
     }
     if names.keys.len() == 0 { return named }
-    ^called: name_table_sized(32)
+    ^called: names_mod.name_table_sized(32)
     ^seen_callees: [U32:Bool]{}
     loop module_rows in rows {
         loop fact in module_rows.call_facts {
-            if fact.callee == .Val(callee) && !symbol_is_local(callee) {
+            if fact.callee == .Val(callee) && !types.symbol_is_local(callee) {
                 if seen_callees.has_key(callee.id) { skip }
                 seen_callees[callee.id] = true
-                ^_: name_intern(^called, sema_core_demand_template_key(symbol_table_key(graph.symbols, callee)))
+                ^_: names_mod.name_intern(^called, core_demand.template_key(types.symbol_table_key(graph.symbols, callee)))
             }
         }
     }
     ^keys: names.keys.move()
     loop keys.len() > 0 {
         key: keys.pop() ?? break
-        template: sema_core_demand_template_key(key)
-        if name_find(called, template) != None { skip }
-        if sema_core_demand_row(graph.core_demand, key) != None { ^_: name_intern(^named, key) }
-        if sema_core_demand_row(graph.core_demand, template) != None {
-            ^_: name_intern(^named, template)
+        template: core_demand.template_key(key)
+        if names_mod.name_find(called, template) != None { skip }
+        if core_demand.row2(graph.core_demand, key) != None { ^_: names_mod.name_intern(^named, key) }
+        if core_demand.row2(graph.core_demand, template) != None {
+            ^_: names_mod.name_intern(^named, template)
         }
     }
     named
@@ -890,41 +872,41 @@ sema_local_splice_named_core: fn(graph: SemaRegistrationGraph, rows: [SemaModule
 
 // Compares the named waiting Core bodies of `before` and `after`, running
 // both sides concurrently when `threads` admits more than one thread.
-priv sema_local_splice_same_named_core: fn(graph: SemaRegistrationGraph, before: [SemaModuleBodyRows], after: [SemaModuleBodyRows], owners: NameTable, threads: CompilerThreads) -> Bool {
-    if !sema_core_demand_any(graph.core_demand) { return true }
-    if compiler_threads_limit(threads) <= 1 {
-        return sema_local_splice_same_names(sema_local_splice_named_core(graph, before, owners), sema_local_splice_named_core(graph, after, owners))
+priv sema_local_splice_same_named_core: fn(graph: shared3.RegistrationGraph, before: [ModuleBodyRows], after: [ModuleBodyRows], owners: names_mod.NameTable, threads: threads_mod.CompilerThreads) -> Bool {
+    if !core_demand.any2(graph.core_demand) { return true }
+    if threads_mod.compiler_threads_limit(threads) <= 1 {
+        return same_names(named_core(graph, before, owners), named_core(graph, after, owners))
     }
-    ^named_before: name_table_sized(1)
-    ^named_after: name_table_sized(1)
+    ^named_before: names_mod.name_table_sized(1)
+    ^named_after: names_mod.name_table_sized(1)
     sema_local_splice_named_core_threads: #Task(.Group) {
-        head: #Task sema_local_splice_named_core(graph, before, owners)
-        named_after = sema_local_splice_named_core(graph, after, owners)
-        named_before = compiler_threads_joined(head)
+        head: #Task named_core(graph, before, owners)
+        named_after = named_core(graph, after, owners)
+        named_before = threads_mod.compiler_threads_joined(head)
     }
-    sema_local_splice_same_names(named_before, named_after)
+    same_names(named_before, named_after)
 }
 
 // What a local value splice hands back: the graph, whether the pass's values
 // landed, and the module and key of each landed site that got a value.
-SemaLocalValueSplice: struct {
-    graph: SemaRegistrationGraph,
+LocalValueSplice: struct {
+    graph: shared3.RegistrationGraph,
     spliced: Bool,
-    valued: SemaComptimeKeySet,
+    valued: shared3.ComptimeKeySet,
 }
 
 // A splice that does not land: the graph comes back, no site valued.
-sema_local_splice_none: fn(graph: ^^SemaRegistrationGraph) -> SemaLocalValueSplice {
-    SemaLocalValueSplice{graph: graph.move(), spliced: false, valued: SemaComptimeKeySet{}}
+none3: fn(graph: ^^shared3.RegistrationGraph) -> LocalValueSplice {
+    LocalValueSplice{graph: graph.move(), spliced: false, valued: shared3.ComptimeKeySet{}}
 }
 
 // The module and key of every site of `landed`; None when one is neither a
 // local value nor an explicit `name: #run value` local (local_binding).
-sema_local_splice_landed_keys: fn(landed: [SemaComptimeItemSource]) -> SemaComptimeKeySet? {
-    ^keys: SemaComptimeKeySet{}
+landed_keys2: fn(landed: [shared3.ComptimeItemSource]) -> shared3.ComptimeKeySet? {
+    ^keys: shared3.ComptimeKeySet{}
     loop source in landed {
         if !source.local_value && !source.local_binding { return None }
-        ^_: sema_comptime_key_set_add(^keys, source.module_identity, source.key)
+        ^_: shared3.comptime_key_set_add(^keys, source.module_identity, source.key)
     }
     Val(keys)
 }
@@ -932,16 +914,16 @@ sema_local_splice_landed_keys: fn(landed: [SemaComptimeItemSource]) -> SemaCompt
 // Whether an explicit `name: #run value` local of `landed` got a failure in
 // `values`. Its report stops the compile, and only a local value's failure
 // keeps its initializer as run-time code, so its pass finalizes again.
-sema_local_splice_binding_failed: fn(landed: [SemaComptimeItemSource], values: [SemaComptimeItemValue]) -> Bool {
-    ^bindings: SemaComptimeKeySet{}
+binding_failed: fn(landed: [shared3.ComptimeItemSource], values: [shared3.ComptimeItemValue]) -> Bool {
+    ^bindings: shared3.ComptimeKeySet{}
     loop source in landed {
         if source.local_binding {
-            ^_: sema_comptime_key_set_add(^bindings, source.module_identity, source.key)
+            ^_: shared3.comptime_key_set_add(^bindings, source.module_identity, source.key)
         }
     }
-    if sema_comptime_key_set_len(bindings) == 0 { return false }
+    if body_requests.comptime_key_set_len(bindings) == 0 { return false }
     loop value in values {
-        if sema_comptime_key_set_has(bindings, value.module_identity, value.key) && sema_comptime_local_value_reason(value.value) != None {
+        if shared3.comptime_key_set_has(bindings, value.module_identity, value.key) && shared3.comptime_local_value_reason(value.value) != None {
             return true
         }
     }
@@ -952,9 +934,9 @@ sema_local_splice_binding_failed: fn(landed: [SemaComptimeItemSource], values: [
 // (sema_compiler_host_value_held). The compiler that made it answers it,
 // and a landed value would leave that compiler behind, so its pass
 // finalizes again.
-sema_local_splice_holds_host_value: fn(type_table: Interner, type_delta: [InternerDelta], values: [SemaComptimeItemValue], landed: SemaComptimeKeySet) -> Bool {
+holds_host_value: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], values: [shared3.ComptimeItemValue], landed: shared3.ComptimeKeySet) -> Bool {
     loop value in values {
-        if sema_comptime_key_set_has(landed, value.module_identity, value.key) && sema_compiler_host_value_held(type_table, type_delta, value.ty) != None {
+        if shared3.comptime_key_set_has(landed, value.module_identity, value.key) && shared3.compiler_host_value_held(type_table, type_delta, value.ty) != None {
             return true
         }
     }
@@ -966,42 +948,42 @@ sema_local_splice_holds_host_value: fn(type_table: Interner, type_delta: [Intern
 // the file comment's conditions hold. The graph moves in and comes back with
 // its edits on `trail`, as sema_finalize_graph's do. `landed` are the pass's
 // sites; `values` and `comptime_functions` the pass's results.
-sema_local_value_splice: fn(type_delta: ^[InternerDelta],
-    resolved: ^^SemaRegistrationGraph,
-    trail: ^SemaGraphTrail,
-    finalized: ^SemaGraphResult,
-    landed: [SemaComptimeItemSource],
-    earlier_values: [SemaComptimeItemValue],
-    earlier_functions: [SemaComptimeFunctionResult],
-    values: [SemaComptimeItemValue],
-    comptime_functions: [SemaComptimeFunctionResult],
-    host_hooks: SemaRegistrationHostHooks,
-    core_cache: ^SemaCoreBodiesCache,
-    threads: CompilerThreads,
-    trace_sink: CompilerTraceSink?,
-) -> SemaLocalValueSplice Err! {
+local_value_splice: fn(type_delta: ^[foundation.InternerDelta],
+    resolved: ^^shared3.RegistrationGraph,
+    trail: ^shared3.GraphTrail,
+    finalized: ^shared3.GraphResult,
+    landed: [shared3.ComptimeItemSource],
+    earlier_values: [shared3.ComptimeItemValue],
+    earlier_functions: [shared3.ComptimeFunctionResult],
+    values: [shared3.ComptimeItemValue],
+    comptime_functions: [shared3.ComptimeFunctionResult],
+    host_hooks: shared3.RegistrationHostHooks,
+    core_cache: ^shared3.CoreBodiesCache,
+    threads: threads_mod.CompilerThreads,
+    trace_sink: trace.CompilerTraceSink?,
+) -> LocalValueSplice Err! {
     graph: resolved.move()
-    if !finalized.complete || landed.len() == 0 { return sema_local_splice_none(graph) }
-    landed_keys: sema_local_splice_landed_keys(landed) ?? return sema_local_splice_none(graph)
+    if !finalized.complete || landed.len() == 0 { return none3(graph) }
+    landed_keys: landed_keys2(landed) ?? return none3(graph)
     // The comptime function results bring the finalization's diagnostics. A
     // lint on Core source only rides the list until sema_finalize_graph
     // drops it, so the functions a pass adds may bring those.
-    ^earlier_diagnostics: [Diagnostic]{}
-    earlier_complete: sema_comptime_function_diagnostics(earlier_functions, ^earlier_diagnostics)
-    ^pass_diagnostics: [Diagnostic]{}
-    pass_complete: sema_comptime_function_diagnostics(comptime_functions, ^pass_diagnostics)
-    if earlier_complete != pass_complete || sema_local_splice_kept_diagnostics(earlier_diagnostics, own_check: graph.core_own_check) != sema_local_splice_kept_diagnostics(pass_diagnostics, own_check: graph.core_own_check) {
-        return sema_local_splice_none(graph)
+    ^earlier_diagnostics: [foundation.Diagnostic]{}
+    earlier_complete: shared3.comptime_function_diagnostics(earlier_functions, ^earlier_diagnostics)
+    ^pass_diagnostics: [foundation.Diagnostic]{}
+    pass_complete: shared3.comptime_function_diagnostics(comptime_functions, ^pass_diagnostics)
+    if earlier_complete != pass_complete || kept_diagnostics(earlier_diagnostics, own_check: graph.core_own_check) != kept_diagnostics(pass_diagnostics, own_check: graph.core_own_check) {
+        return none3(graph)
     }
-    if sema_local_splice_demands_core(graph, comptime_functions) || sema_local_splice_holds_host_value(graph.interner, type_delta, values, landed_keys) || sema_local_splice_binding_failed(landed, values) {
-        return sema_local_splice_none(graph)
+    if demands_core(graph, comptime_functions) || holds_host_value(graph.interner, type_delta, values, landed_keys) || binding_failed(landed, values) {
+        return none3(graph)
     }
-    ^facts: [SemaPassFacts]{}
-    splice: sema_local_splice_owners(^type_delta, graph, ^trail, ^finalized.modules, landed_keys, SemaLocalSpliceInto.Finalized, earlier_values, earlier_functions, values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, ^facts)!
+    ^facts: [shared3.PassFacts]{}
+    splice: owners2(^type_delta, graph, ^trail, ^finalized.modules, landed_keys, Into.Finalized, earlier_values, earlier_functions, values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, ^facts)!
     if splice.spliced {
-        ^aside: sema_local_splice_aside()
-        sema_local_splice_unlanded(^finalized.comptime_body_sources, splice.valued, ^aside.sources)
-        sema_local_splice_release(aside, threads)
+        ^aside: aside2()
+        unlanded(^finalized.comptime_body_sources, splice.valued, ^aside.sources)
+        release(aside, threads)
     }
     splice
 }
@@ -1012,12 +994,12 @@ sema_local_value_splice: fn(type_delta: ^[InternerDelta],
 // that half's failure solve to be discharged or emitted either way, and a
 // report the union solve replaces (sema_failure_union_pending_mark), whose
 // body that half checks again, against every landed value.
-sema_local_values_blocked: fn(diagnostics: [Diagnostic]) -> Bool {
-    mark: sema_failure_obligation_mark()
-    stale_mark: sema_failure_marks_stale_mark()
-    union_mark: sema_failure_union_pending_mark()
+local_values_blocked: fn(diagnostics: [foundation.Diagnostic]) -> Bool {
+    mark: shared3.failure_obligation_mark()
+    stale_mark: shared3.stale_mark2()
+    union_mark: shared3.failure_union_pending_mark()
     loop diagnostic in diagnostics {
-        if diagnostic.severity != DIAGNOSTIC_ERROR { skip }
+        if diagnostic.severity != diagnostic_mod.ERROR { skip }
         detail: diagnostic.detail.copy() ?? ""
         if !detail.starts_with(mark) && !detail.starts_with(stale_mark) && !detail.starts_with(union_mark) { return true }
     }
@@ -1041,45 +1023,45 @@ sema_local_values_blocked: fn(diagnostics: [Diagnostic]) -> Bool {
 // describe the graph and both owner checks take them; when `carried` is
 // empty, the first check computes them. The graph moves in and comes back
 // with its edits on `trail`; `landed` are the pass's sites.
-sema_local_value_land: fn(type_delta: ^[InternerDelta],
-    resolved: ^^SemaRegistrationGraph,
-    trail: ^SemaGraphTrail,
-    modules: ^[SemaGraphModuleResult],
-    into: SemaLocalSpliceInto,
-    landed: [SemaComptimeItemSource],
-    earlier_values: [SemaComptimeItemValue],
-    earlier_functions: [SemaComptimeFunctionResult],
-    values: [SemaComptimeItemValue],
-    comptime_functions: [SemaComptimeFunctionResult],
-    host_hooks: SemaRegistrationHostHooks,
-    core_cache: ^SemaCoreBodiesCache,
-    threads: CompilerThreads,
-    trace_sink: CompilerTraceSink?,
-    carried: ^[SemaPassFacts],
-) -> SemaLocalValueSplice Err! {
+local_value_land: fn(type_delta: ^[foundation.InternerDelta],
+    resolved: ^^shared3.RegistrationGraph,
+    trail: ^shared3.GraphTrail,
+    modules: ^[shared3.GraphModuleResult],
+    into: Into,
+    landed: [shared3.ComptimeItemSource],
+    earlier_values: [shared3.ComptimeItemValue],
+    earlier_functions: [shared3.ComptimeFunctionResult],
+    values: [shared3.ComptimeItemValue],
+    comptime_functions: [shared3.ComptimeFunctionResult],
+    host_hooks: shared3.RegistrationHostHooks,
+    core_cache: ^shared3.CoreBodiesCache,
+    threads: threads_mod.CompilerThreads,
+    trace_sink: trace.CompilerTraceSink?,
+    carried: ^[shared3.PassFacts],
+) -> LocalValueSplice Err! {
     graph: resolved.move()
-    if landed.len() == 0 { return sema_local_splice_none(graph) }
-    landed_keys: sema_local_splice_landed_keys(landed) ?? return sema_local_splice_none(graph)
-    if sema_local_splice_holds_host_value(graph.interner, type_delta, values, landed_keys) {
-        sema_local_splice_refused(trace_sink, "host_value", sema_comptime_key_set_len(landed_keys))
-        return sema_local_splice_none(graph)
+    if landed.len() == 0 { return none3(graph) }
+    landed_keys: landed_keys2(landed) ?? return none3(graph)
+    if holds_host_value(graph.interner, type_delta, values, landed_keys) {
+        refused2(trace_sink, "host_value", body_requests.comptime_key_set_len(landed_keys))
+        return none3(graph)
     }
-    if sema_local_splice_binding_failed(landed, values) {
-        sema_local_splice_refused(trace_sink, "binding_failed", sema_comptime_key_set_len(landed_keys))
-        return sema_local_splice_none(graph)
+    if binding_failed(landed, values) {
+        refused2(trace_sink, "binding_failed", body_requests.comptime_key_set_len(landed_keys))
+        return none3(graph)
     }
-    sema_local_splice_owners(^type_delta, graph, ^trail, ^modules, landed_keys, into, earlier_values, earlier_functions, values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, ^carried)!
+    owners2(^type_delta, graph, ^trail, ^modules, landed_keys, into, earlier_values, earlier_functions, values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, ^carried)!
 }
 
 priv SemaLocalSpliceModuleJob: struct {
     module_index: Int,
-    result: SemaGraphModuleResult,
+    result: shared3.GraphModuleResult,
 }
 
 priv SemaLocalSpliceWorkerOut: struct {
     jobs: [SemaLocalSpliceModuleJob],
     checked_functions: Int,
-    codec_demand: [SemaCodecWant],
+    codec_demand: [shared3.CodecWant],
     derive_demand: [String],
 }
 
@@ -1087,26 +1069,26 @@ priv SemaLocalSpliceWorkerOut: struct {
 // thread-local demand context (`sema_thread_demand`), draining its codec and
 // derive demands back to the lead thread for deterministic replay.
 priv sema_local_splice_check_worker: fn(
-    base_env: SemaScopeEnvironment,
-    program: SemaProgramTables,
-    memory_plan: SemaFunctionMemoryPlan,
-    comptime_functions: [SemaComptimeFunctionResult],
-    comptime_rows: SemaComptimeFunctionRows,
-    services: SemaHostServices,
+    base_env: shared3.ScopeEnvironment,
+    program: shared3.ProgramTables,
+    memory_plan: shared3.Plan,
+    comptime_functions: [shared3.ComptimeFunctionResult],
+    comptime_rows: shared3.ComptimeFunctionRows,
+    services: shared3.HostServices,
     jobs: ^^[SemaLocalSpliceModuleJob],
 ) -> SemaLocalSpliceWorkerOut {
     ^out: SemaLocalSpliceWorkerOut{
         jobs: [SemaLocalSpliceModuleJob]{},
         checked_functions: 0,
-        codec_demand: [SemaCodecWant]{},
+        codec_demand: [shared3.CodecWant]{},
         derive_demand: [String]{},
     }
-    #Context(sema_thread_demand: Val(sema_thread_demand_new())) {
-        ^type_delta: [InternerDelta]{}
+    #Context(thread_demand: Val(shared3.thread_demand_new())) {
+        ^type_delta: [foundation.InternerDelta]{}
         // copy: each worker enters its assigned modules in an environment copy of its own.
         ^env: base_env.copy()
-        worker_hooks: SemaRegistrationHostHooks{unit_conversion: services.unit_conversion}
-        ^worker_cache: SemaCoreBodiesCache{}
+        worker_hooks: shared3.RegistrationHostHooks{unit_conversion: services.unit_conversion}
+        ^worker_cache: shared3.CoreBodiesCache{}
         ^pending: jobs.move()
         pending.reverse()
         ^done_jobs: [SemaLocalSpliceModuleJob]{}
@@ -1114,28 +1096,28 @@ priv sema_local_splice_check_worker: fn(
         loop pending.len() > 0 {
             ^job: pending.pop() ?? break
             ^summary_checked: 0
-            scopes: sema_check_module_summary_scopes(^type_delta, ^env, program, services, memory_plan, job.module_index, comptime_functions, comptime_rows, None, "", None, ^summary_checked)
-            checked += sema_check_demand_module_lent(^type_delta, program.registration_graph.modules[env.module_row].program.tables, ^env, program, worker_hooks, ^worker_cache, memory_plan, job.module_index, SemaWaveKind.Core, ^^scopes, sema_check_prepared_none(), comptime_functions, comptime_rows, true, None, ^job.result)
+            scopes: shared3.check_module_summary_scopes(^type_delta, ^env, program, services, memory_plan, job.module_index, comptime_functions, comptime_rows, None, "", None, ^summary_checked)
+            checked += shared3.check_demand_module_lent(^type_delta, program.registration_graph.modules[env.module_row].program.tables, ^env, program, worker_hooks, ^worker_cache, memory_plan, job.module_index, shared3.WaveKind.Core, ^^scopes, shared3.check_prepared_none(), comptime_functions, comptime_rows, true, None, ^job.result)
             done_jobs.push(^^job)
         }
-        ^demand: sema_demand_drain(program.registration_graph)
+        ^demand: shared3.demand_drain(program.registration_graph)
         out = SemaLocalSpliceWorkerOut{
             jobs: done_jobs.move(),
             checked_functions: checked,
-            codec_demand: compiler_take_rows<SemaCodecWant>(^demand.codecs),
-            derive_demand: compiler_take_rows<String>(^demand.derived),
+            codec_demand: foundation.compiler_take_rows<shared3.CodecWant>(^demand.codecs),
+            derive_demand: foundation.compiler_take_rows<String>(^demand.derived),
         }
     }
     out
 }
 
 priv sema_local_splice_check_parts: fn(
-    base_env: SemaScopeEnvironment,
-    program: SemaProgramTables,
-    memory_plan: SemaFunctionMemoryPlan,
-    comptime_functions: [SemaComptimeFunctionResult],
-    comptime_rows: SemaComptimeFunctionRows,
-    services: SemaHostServices,
+    base_env: shared3.ScopeEnvironment,
+    program: shared3.ProgramTables,
+    memory_plan: shared3.Plan,
+    comptime_functions: [shared3.ComptimeFunctionResult],
+    comptime_rows: shared3.ComptimeFunctionRows,
+    services: shared3.HostServices,
     parts: ^[[SemaLocalSpliceModuleJob]],
     done: ^[SemaLocalSpliceWorkerOut],
 ) {
@@ -1148,7 +1130,7 @@ priv sema_local_splice_check_parts: fn(
     sema_local_splice_check_threads: #Task(.Group) {
         head: #Task sema_local_splice_check_worker(base_env, program, memory_plan, comptime_functions, comptime_rows, services, ^^part)
         sema_local_splice_check_parts(base_env, program, memory_plan, comptime_functions, comptime_rows, services, ^parts, ^done)
-        done.push(compiler_threads_joined(head))
+        done.push(threads_mod.compiler_threads_joined(head))
     }
 }
 
@@ -1158,33 +1140,33 @@ priv sema_local_splice_check_parts: fn(
 // parallel off the lead thread while preserving exact deterministic module
 // delta merge order and demand replay.
 priv sema_local_splice_check_pass: fn(
-    type_delta: ^[InternerDelta],
-    graph: ^^SemaRegistrationGraph,
-    values: [SemaComptimeItemValue],
-    comptime_functions: [SemaComptimeFunctionResult],
-    checked_types: [TTypeDef],
+    type_delta: ^[foundation.InternerDelta],
+    graph: ^^shared3.RegistrationGraph,
+    values: [shared3.ComptimeItemValue],
+    comptime_functions: [shared3.ComptimeFunctionResult],
+    checked_types: [foundation.TTypeDef],
     owner_modules: [Int],
-    host_hooks: SemaRegistrationHostHooks,
-    core_cache: ^SemaCoreBodiesCache,
-    threads: CompilerThreads,
+    host_hooks: shared3.RegistrationHostHooks,
+    core_cache: ^shared3.CoreBodiesCache,
+    threads: threads_mod.CompilerThreads,
     phase: String,
-    trace_sink: CompilerTraceSink?,
-    facts: ^[SemaPassFacts],
-    modules: ^[SemaGraphModuleResult],
-) -> SemaRegistrationGraph Err! {
+    trace_sink: trace.CompilerTraceSink?,
+    facts: ^[shared3.PassFacts],
+    modules: ^[shared3.GraphModuleResult],
+) -> shared3.RegistrationGraph Err! {
     trace_functions: if trace_sink == .Val(sink) { sink.functions() } else { false }
-    if trace_functions || compiler_threads_limit(threads) <= 1 || owner_modules.len() < 2 {
-        return sema_finalize_check_modules(^type_delta, ^^graph, values, comptime_functions, checked_types, owner_modules, true, host_hooks, ^core_cache, threads, phase, trace_sink, ^facts, ^modules)!
+    if trace_functions || threads_mod.compiler_threads_limit(threads) <= 1 || owner_modules.len() < 2 {
+        return finalize.check_modules(^type_delta, ^^graph, values, comptime_functions, checked_types, owner_modules, true, host_hooks, ^core_cache, threads, phase, trace_sink, ^facts, ^modules)!
     }
     if trace_sink == .Val(sink) { sink.begin(phase, "", -1, -1) }
-    ^pass: sema_finalize_pass_open(^type_delta, ^^graph, values, checked_types, threads, trace_sink, ^facts)
-    comptime_rows: sema_comptime_landed_function_rows(comptime_functions, values)
+    ^pass: shared3.pass_open(^type_delta, ^^graph, values, checked_types, threads, trace_sink, ^facts)
+    comptime_rows: shared3.comptime_landed_function_rows(comptime_functions, values)
     ^parallel_indices: [Int]{}
     ^parallel_weights: [Int]{}
     ^lead_indices: [Int]{}
     ^total_weight: 0
     loop mod_idx in owner_modules {
-        if sema_core_bodies_held(pass.program.registration_graph, pass.program.registration_graph.modules[mod_idx]) || sema_inc_bodies_held(pass.program.registration_graph, pass.program.registration_graph.modules[mod_idx]) {
+        if shared3.held5(pass.program.registration_graph, pass.program.registration_graph.modules[mod_idx]) || shared3.inc_bodies_held(pass.program.registration_graph, pass.program.registration_graph.modules[mod_idx]) {
             lead_indices.push(mod_idx)
             skip
         }
@@ -1193,13 +1175,13 @@ priv sema_local_splice_check_pass: fn(
         parallel_weights.push(weight)
         total_weight += weight
     }
-    workers: if parallel_indices.len() >= 2 { compiler_threads_admit(threads, parallel_indices.len(), total_weight, 1, 0, 0) } else { 1 }
+    workers: if parallel_indices.len() >= 2 { threads_mod.compiler_threads_admit(threads, parallel_indices.len(), total_weight, 1, 0, 0) } else { 1 }
     ^checked_functions: 0
     if workers <= 1 {
-        checked_functions = sema_finalize_pass_modules(^type_delta, ^pass, values, comptime_functions, comptime_rows, owner_modules, SemaWaveKind.Core, true, host_hooks, ^core_cache, threads, phase, trace_sink, ^modules)!
+        checked_functions = shared3.pass_modules(^type_delta, ^pass, values, comptime_functions, comptime_rows, owner_modules, shared3.WaveKind.Core, true, host_hooks, ^core_cache, threads, phase, trace_sink, ^modules)!
     } else {
         count: modules.len()
-        order: compiler_threads_heaviest_first(parallel_weights)
+        order: threads_mod.compiler_threads_heaviest_first(parallel_weights)
         ^bucket_loads: [loop _ in 0..<workers { 0 }]
         ^bucket_of: [loop _ in 0..<count { -1 }]
         loop pos in order {
@@ -1213,7 +1195,7 @@ priv sema_local_splice_check_pass: fn(
         ^buckets: [[SemaLocalSpliceModuleJob]]{}
         loop _ in 0..<workers { buckets.push([SemaLocalSpliceModuleJob]{}) }
         ^unchanged: [SemaLocalSpliceModuleJob]{}
-        ^taken_modules: compiler_take_rows<SemaGraphModuleResult>(^modules)
+        ^taken_modules: foundation.compiler_take_rows<shared3.GraphModuleResult>(^modules)
         taken_modules.reverse()
         loop i in 0..<count {
             mod_row: taken_modules.pop() ?? break
@@ -1231,8 +1213,8 @@ priv sema_local_splice_check_pass: fn(
             if bucket.len() > 0 { non_empty.push(^^bucket) }
         }
         ^done_parts: [SemaLocalSpliceWorkerOut]{}
-        sema_local_splice_check_parts(pass.environment, pass.program, pass.memory_plan, comptime_functions, comptime_rows, sema_host_services(host_hooks), ^non_empty, ^done_parts)
-        ^slots: [SemaGraphModuleResult?]{}
+        sema_local_splice_check_parts(pass.environment, pass.program, pass.memory_plan, comptime_functions, comptime_rows, shared3.host_services(host_hooks), ^non_empty, ^done_parts)
+        ^slots: [shared3.GraphModuleResult?]{}
         loop _ in 0..<count { slots.push(None) }
         loop unchanged.len() > 0 {
             row: unchanged.pop() ?? break
@@ -1243,7 +1225,7 @@ priv sema_local_splice_check_pass: fn(
             ^part: done_parts.pop() ?? break
             checked_functions += part.checked_functions
             if part.codec_demand.len() > 0 || part.derive_demand.len() > 0 {
-                sema_demand_capture_replay(pass.program.registration_graph, part.codec_demand, part.derive_demand)
+                shared3.demand_capture_replay(pass.program.registration_graph, part.codec_demand, part.derive_demand)
             }
             loop part.jobs.len() > 0 {
                 row: part.jobs.pop() ?? break
@@ -1259,12 +1241,12 @@ priv sema_local_splice_check_pass: fn(
             }
         }
         loop mod_idx in lead_indices {
-            checked_functions += sema_check_demand_module_in_pass(^type_delta, ^pass, host_hooks, ^core_cache, mod_idx, SemaWaveKind.Core, comptime_functions, comptime_rows, true, phase, trace_sink, ^modules[mod_idx])
+            checked_functions += shared3.check_demand_module_in_pass(^type_delta, ^pass, host_hooks, ^core_cache, mod_idx, shared3.WaveKind.Core, comptime_functions, comptime_rows, true, phase, trace_sink, ^modules[mod_idx])
         }
     }
     if trace_sink == .Val(sink) { sink.end(phase, checked_functions) }
-    ^out_graph: sema_finalize_pass_close(pass, phase, trace_sink, ^facts)
-    sema_merge_module_type_deltas(^out_graph, ^modules, threads)
+    ^out_graph: shared3.pass_close(pass, phase, trace_sink, ^facts)
+    shared3.merge_module_type_deltas(^out_graph, ^modules, threads)
     if type_delta.len() > 0 { ^_: type_delta.pop() }
     out_graph.move()
 }
@@ -1276,48 +1258,48 @@ priv sema_local_splice_check_pass: fn(
 // the pass facts of `facts`, its one row, and leave them there; an empty
 // `facts` gets the ones the first check computes. The graph moves in and
 // comes back with its edits on `trail`.
-sema_local_splice_owners: fn(type_delta: ^[InternerDelta],
-    resolved: ^^SemaRegistrationGraph,
-    trail: ^SemaGraphTrail,
-    modules: ^[SemaGraphModuleResult],
-    landed: SemaComptimeKeySet,
-    into: SemaLocalSpliceInto,
-    earlier_values: [SemaComptimeItemValue],
-    earlier_functions: [SemaComptimeFunctionResult],
-    values: [SemaComptimeItemValue],
-    comptime_functions: [SemaComptimeFunctionResult],
-    host_hooks: SemaRegistrationHostHooks,
-    core_cache: ^SemaCoreBodiesCache,
-    threads: CompilerThreads,
-    trace_sink: CompilerTraceSink?,
-    facts: ^[SemaPassFacts],
-) -> SemaLocalValueSplice Err! {
+owners2: fn(type_delta: ^[foundation.InternerDelta],
+    resolved: ^^shared3.RegistrationGraph,
+    trail: ^shared3.GraphTrail,
+    modules: ^[shared3.GraphModuleResult],
+    landed: shared3.ComptimeKeySet,
+    into: Into,
+    earlier_values: [shared3.ComptimeItemValue],
+    earlier_functions: [shared3.ComptimeFunctionResult],
+    values: [shared3.ComptimeItemValue],
+    comptime_functions: [shared3.ComptimeFunctionResult],
+    host_hooks: shared3.RegistrationHostHooks,
+    core_cache: ^shared3.CoreBodiesCache,
+    threads: threads_mod.CompilerThreads,
+    trace_sink: trace.CompilerTraceSink?,
+    facts: ^[shared3.PassFacts],
+) -> LocalValueSplice Err! {
     ^graph: resolved.move()
-    ^owners: name_table_sized(16)
+    ^owners: names_mod.name_table_sized(16)
     ^owner_module: [loop _ in modules { false }]
-    ^found: SemaComptimeKeySet{}
+    ^found: shared3.ComptimeKeySet{}
     loop module_index in 0..<modules.len() {
         loop source in modules[module_index].comptime_body_sources {
-            if !sema_comptime_key_set_has(landed, source.module_identity, source.key) { skip }
-            if source.function_key == "" { return sema_local_splice_none(graph) }
-            ^_: sema_comptime_key_set_add(^found, source.module_identity, source.key)
-            ^_: name_intern(^owners, source.function_key)
+            if !shared3.comptime_key_set_has(landed, source.module_identity, source.key) { skip }
+            if source.function_key == "" { return none3(graph) }
+            ^_: shared3.comptime_key_set_add(^found, source.module_identity, source.key)
+            ^_: names_mod.name_intern(^owners, source.function_key)
             owner_module[module_index] = true
         }
     }
-    if sema_comptime_key_set_len(found) != sema_comptime_key_set_len(landed) {
-        return sema_local_splice_none(graph)
+    if body_requests.comptime_key_set_len(found) != body_requests.comptime_key_set_len(landed) {
+        return none3(graph)
     }
     // The module rows of each module identity, and the function slots
     // (sema_local_splice_slots) of a module once a result names it.
     ^identity_rows: [U32:[Int]]{}
-    ^module_slots: [SemaComptimeKeyRows]{}
+    ^module_slots: [shared3.ComptimeKeyRows]{}
     ^slots_built: [Bool]{}
     loop module_index in 0..<modules.len() {
         identity: modules[module_index].module_identity.id
         if !identity_rows.has_key(identity) { identity_rows[identity] = [Int]{} }
         identity_rows[identity].push(module_index)
-        module_slots.push(SemaComptimeKeyRows{keys: name_table_sized(4), rows: [Int]{-1}})
+        module_slots.push(shared3.ComptimeKeyRows{keys: names_mod.name_table_sized(4), rows: [Int]{-1}})
         slots_built.push(false)
     }
     // A function the pass checked to run while compiling is not checked as a
@@ -1331,122 +1313,122 @@ sema_local_splice_owners: fn(type_delta: ^[InternerDelta],
     // the finalization checked as a stand-in (FnBody.stand_in) is none: its
     // body is the Core image's, so neither check takes it and its slot
     // stays as the demand left it.
-    earlier_rows: sema_comptime_checked_function_rows(earlier_functions)
+    earlier_rows: comptime_functions_mod.comptime_checked_function_rows(earlier_functions)
     loop result in comptime_functions {
-        if sema_comptime_function_row(earlier_rows, result.module_identity, result.function_key) != None || name_find(owners, result.function_key) != None {
+        if shared3.comptime_function_row(earlier_rows, result.module_identity, result.function_key) != None || names_mod.name_find(owners, result.function_key) != None {
             skip
         }
         named_rows: identity_rows.get(result.module_identity.id) ?? skip
         loop module_index in named_rows {
             if !slots_built[module_index] {
-                module_slots[module_index] = sema_local_splice_slots(modules[module_index].functions)
+                module_slots[module_index] = slots3(modules[module_index].functions)
                 slots_built[module_index] = true
             }
-            slot: sema_comptime_key_row(module_slots[module_index], result.function_key) ?? -1
+            slot: body_requests.comptime_key_row(module_slots[module_index], result.function_key) ?? -1
             if slot < 0 || modules[module_index].functions[slot].stand_in { skip }
-            ^_: name_intern(^owners, result.function_key)
+            ^_: names_mod.name_intern(^owners, result.function_key)
             owner_module[module_index] = true
         }
     }
     owner_modules: [loop (module_index, owned) in owner_module if owned { module_index }]
     // As sema_finalize_graph: no lookup counting across the body threads.
-    trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.Counting, flag: graph.counting})
+    trail.entries.push(shared3.GraphUndo{kind: shared3.GraphUndoKind.Counting, flag: graph.counting})
     graph.counting = false
     // The owners are the wave both checks check; they come back after it.
     graph.core_wave_rows = owners.move()
-    checked_types: sema_stage_checked_types(modules)
-    held: sema_module_body_rows_take(^modules, owner_modules)
+    checked_types: shared3.stage_checked_types(modules)
+    held: module_body_rows_take(^modules, owner_modules)
     // Each check records the codecs and derived methods it demands afresh:
     // a generated body stands only on demand, so the two checks must demand
     // the same ones, or the full recheck generates other bodies than the
     // finalization did (the earlier check's demand includes what an owner
     // the pass's result replaces demanded as a body).
-    earlier_start: sema_local_splice_demand_empty()
-    finalized_demand: sema_local_splice_demand_swap(^graph, earlier_start)
+    earlier_start: demand_empty()
+    finalized_demand: demand_swap(^graph, earlier_start)
     // Both checks run over the same graph rows, so the pass facts the first
     // one takes (sema_finalize_pass_open) carry to the second.
     earlier_graph: sema_local_splice_check_pass(^type_delta, graph, earlier_values, earlier_functions, checked_types, owner_modules, host_hooks, ^core_cache, threads, "sema.local_values", trace_sink, ^facts, ^modules)!
     graph = earlier_graph.move()
-    before: sema_module_body_rows_take(^modules, owner_modules)
-    pass_start: sema_local_splice_demand_empty()
-    ^earlier_demand: sema_local_splice_demand_swap(^graph, pass_start)
+    before: module_body_rows_take(^modules, owner_modules)
+    pass_start: demand_empty()
+    ^earlier_demand: demand_swap(^graph, pass_start)
     pass_graph: sema_local_splice_check_pass(^type_delta, graph, values, comptime_functions, checked_types, owner_modules, host_hooks, ^core_cache, threads, "sema.local_values", trace_sink, ^facts, ^modules)!
     graph = pass_graph.move()
-    ^pass_demand: sema_local_splice_demand_swap(^graph, finalized_demand)
-    ^after: sema_module_body_rows_take(^modules, owner_modules)
+    ^pass_demand: demand_swap(^graph, finalized_demand)
+    ^after: module_body_rows_take(^modules, owner_modules)
     if trace_sink == .Val(sink) { sink.begin("sema.local_values.compare", "", -1, -1) }
     owners = graph.core_wave_rows.move()
-    graph.core_wave_rows = name_table_sized(4)
-    sema_module_body_rows_put(^modules, held)
+    graph.core_wave_rows = names_mod.name_table_sized(4)
+    module_body_rows_put(^modules, held)
     // A landed local whose outcome is a run-time reason stays run-time code,
     // so it is still a site of the pass's check, as of the full recheck's;
     // only the sites that got values leave the source rows.
-    valued: sema_local_splice_valued(landed, after)
-    computed: sema_local_splice_computed(valued, values)
-    sites: SemaLocalSpliceSites{owners: owners.move(), valued: valued.move(), computed: computed.move()}
+    valued: valued3(landed, after)
+    computed: computed2(valued, values)
+    sites: Sites{owners: owners.move(), valued: valued.move(), computed: computed.move()}
     // Before the Core demand, the demand waves read the spliced bodies.
-    same_named: !sema_local_splice_demanded(into) || sema_local_splice_same_named_core(graph, before, after, sites.owners, threads)
-    same_demand: sema_local_splice_same_demand(^earlier_demand, ^pass_demand)
+    same_named: !demanded2(into) || sema_local_splice_same_named_core(graph, before, after, sites.owners, threads)
+    same_demand: same_demand2(^earlier_demand, ^pass_demand)
     // The diagnostics the whole-program half reports from the pass's
     // comptime results.
-    ^replayed_diagnostics: [Diagnostic]{}
-    _: sema_comptime_function_diagnostics(comptime_functions, ^replayed_diagnostics)
+    ^replayed_diagnostics: [foundation.Diagnostic]{}
+    _: shared3.comptime_function_diagnostics(comptime_functions, ^replayed_diagnostics)
     ^dropped: [[String]]{}
-    ^owner_slots: [SemaComptimeKeyRows]{}
+    ^owner_slots: [shared3.ComptimeKeyRows]{}
     loop _ in owner_modules {
         dropped.push([String]{})
-        owner_slots.push(SemaComptimeKeyRows{keys: name_table_sized(1), rows: [Int]{-1}})
+        owner_slots.push(shared3.ComptimeKeyRows{keys: names_mod.name_table_sized(1), rows: [Int]{-1}})
     }
-    ^aside: sema_local_splice_aside()
+    ^aside: aside2()
     refusal: if {
         !same_named -> Val("named_core")
         !same_demand -> Val("demand")
-        else -> sema_local_splice_holds(^type_delta, graph.interner, modules, owner_modules, sites, sema_local_splice_diagnostic_texts(replayed_diagnostics), before, after, into, ^dropped, ^owner_slots, ^aside.rows, threads)
+        else -> holds2(^type_delta, graph.interner, modules, owner_modules, sites, diagnostic_texts(replayed_diagnostics), before, after, into, ^dropped, ^owner_slots, ^aside.rows, threads)
     }
     if trace_sink == .Val(sink) {
-        sink.end("sema.local_values.compare", name_count(sites.owners) - 1)
+        sink.end("sema.local_values.compare", names_mod.name_count(sites.owners) - 1)
     }
     if refusal == .Val(reason) {
-        sema_local_splice_refused(trace_sink, reason, name_count(sites.owners) - 1)
-        return sema_local_splice_none(graph)
+        refused2(trace_sink, reason, names_mod.name_count(sites.owners) - 1)
+        return none3(graph)
     }
     if trace_sink == .Val(sink) {
-        sink.progress("counters.sema.local_values_spliced", name_count(sites.owners) - 1, -1)
+        sink.progress("counters.sema.local_values_spliced", names_mod.name_count(sites.owners) - 1, -1)
     }
     if trace_sink == .Val(sink) { sink.begin("sema.local_values.splice", "", -1, -1) }
-    stamped: sema_local_splice_stamped(into)
+    stamped: stamped2(into)
     ^row: owner_modules.len()
     loop after.len() > 0 {
         row -= 1
         ^rows: after.pop() ?? break
         module_index: owner_modules[row]
         ^checked: rows.functions.move()
-        rows.functions = [FnBody]{}
-        slots_row: owner_slots.pop() ?? SemaComptimeKeyRows{keys: name_table_sized(1), rows: [Int]{-1}}
-        slots: if slots_row.rows.len() > 1 { slots_row } else { sema_local_splice_slots(modules[module_index].functions) }
+        rows.functions = [foundation.FnBody]{}
+        slots_row: owner_slots.pop() ?? shared3.ComptimeKeyRows{keys: names_mod.name_table_sized(1), rows: [Int]{-1}}
+        slots: if slots_row.rows.len() > 1 { slots_row } else { slots3(modules[module_index].functions) }
         // The module's finalized bodies by slot, each with the pass's owner
         // body that takes its place while the finalized body goes aside.
-        ^finalized: compiler_take_rows<FnBody>(^modules[module_index].functions)
-        ^spliced: [SemaLocalSpliceSlot]{}
+        ^finalized: foundation.compiler_take_rows<foundation.FnBody>(^modules[module_index].functions)
+        ^spliced: [Slot]{}
         loop finalized.len() > 0 {
             body: finalized.pop() ?? break
-            spliced.push(SemaLocalSpliceSlot{finalized: body.move(), owner: None})
+            spliced.push(Slot{finalized: body.move(), owner: None})
         }
         spliced.reverse()
         loop checked.len() > 0 {
             ^function: checked.pop() ?? break
-            if name_find(sites.owners, function.key) == None {
+            if names_mod.name_find(sites.owners, function.key) == None {
                 aside.functions.push(^^function)
                 skip
             }
-            slot: sema_comptime_key_row(slots, function.key) ?? -1
+            slot: body_requests.comptime_key_row(slots, function.key) ?? -1
             if slot < 0 { panic("a spliced local value lost its owner function") }
             if stamped {
-                sema_local_splice_settle(^type_delta, graph.interner, ^function, spliced[slot].finalized)
+                settle(^type_delta, graph.interner, ^function, spliced[slot].finalized)
             }
             spliced[slot].owner = Val(function.move())
         }
-        ^kept: [FnBody]{}
+        ^kept: [foundation.FnBody]{}
         loop spliced.len() > 0 {
             entry: spliced.pop() ?? break
             if entry.owner.move() == .Val(owner) {
@@ -1459,40 +1441,42 @@ sema_local_splice_owners: fn(type_delta: ^[InternerDelta],
         kept.reverse()
         modules[module_index].functions = kept.move()
         aside.rows.push(^^rows)
-        sema_local_splice_drop_diagnostics(^modules[module_index].diagnostics, dropped[row])
-        sema_local_splice_unlanded(^modules[module_index].comptime_body_sources, sites.valued, ^aside.sources)
+        drop_diagnostics(^modules[module_index].diagnostics, dropped[row])
+        unlanded(^modules[module_index].comptime_body_sources, sites.valued, ^aside.sources)
     }
     if type_delta.pop() == .Val(d) {
         ^mut_d: d
-        if delta_has_rows(mut_d) {
-            remap: interner_merge_delta(^graph.interner, ^mut_d)
+        if type_id_ops.delta_has_rows(mut_d) {
+            remap: foundation.interner_merge_delta(^graph.interner, ^mut_d)
             loop owner_index in owner_modules {
                 loop fi in 0..<modules[owner_index].functions.len() {
-                    fn_body_remap_types(^modules[owner_index].functions[fi], remap)
+                    body_remap.fn_body_remap_types(^modules[owner_index].functions[fi], remap)
                 }
             }
         }
     }
-    sema_local_splice_release(aside, threads)
+    release(aside, threads)
     if trace_sink == .Val(sink) {
-        sink.end("sema.local_values.splice", name_count(sites.owners) - 1)
+        sink.end("sema.local_values.splice", names_mod.name_count(sites.owners) - 1)
     }
-    SemaLocalValueSplice{graph: graph.move(), spliced: true, valued: sites.valued.move()}
+    LocalValueSplice{graph: graph.move(), spliced: true, valued: sites.valued.move()}
 }
 
 // `diagnostics` but for its lints on Core source, which sema_finalize_graph
 // drops (sema_core_lint_dropped), as one string to compare.
-sema_local_splice_kept_diagnostics: fn(diagnostics: [Diagnostic], own_check: Bool{false}) -> String {
-    kept: [loop diagnostic in diagnostics if !sema_core_lint_dropped(diagnostic, own_check: own_check) { "{diagnostic:Debug}" }]
+kept_diagnostics: fn(diagnostics: [foundation.Diagnostic], own_check: Bool{false}) -> String {
+    kept: [loop diagnostic in diagnostics if !finalize.core_lint_dropped(diagnostic, own_check: own_check) { "{diagnostic:Debug}" }]
     kept.join("\n")
 }
 
 // Traces a refused splice: `local_values_refused` and the reason's own
 // counter (`local_values_refused_<reason>`), each by `count`, the owner
 // functions or, before they are known, the landed sites.
-sema_local_splice_refused: fn(trace_sink: CompilerTraceSink?, reason: String, count: Int) {
+refused2: fn(trace_sink: trace.CompilerTraceSink?, reason: String, count: Int) {
     if trace_sink == .Val(sink) {
         sink.progress("counters.sema.local_values_refused", count, -1)
         sink.progress("counters.sema.local_values_refused_{reason}", count, -1)
     }
 }
+
+shared3: module {}

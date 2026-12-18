@@ -5,91 +5,124 @@
 // and a Constraint its constraint shell; every producer borrows its inputs and
 // returns an owned shell, except a strength, which consumes the constraint and
 // hands back the same shell.
-use jet_foundation.[Span, BodyHandleOp, BinOp, TLocal, Type, TYPE_ID_FLOAT, TypeID, TypeView]
+use foundation: jet_foundation.common
+use core_heads
 
-ir_layout_value_type: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool {
-    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Named(name) {
+// `layout.conflict()`: the runtime hands over the [String] buffer and its
+// length (jet_rt_layout_conflict_into), which the List header here owns.
+layout_conflict: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, call_args: [Int], span: foundation.Span) -> Int {
+    row: shared3.value_type2(^m, p, ty) ?? return shared3.type_fail(m, p, ^b, span, ty)
+    out: shared3.out_slot(p, ^m, ^b, 1)
+    ^args: call_args
+    args.push(out)
+    word_row: shared3.word_row2(^m)
+    length: shared3.runtime3(^m, ^b, "jet_rt_layout_conflict_into", args, word_row)
+    storage: shared3.fresh_temp(m, ^b, row)
+    shared3.emit2(^b.f, shared3.Op2.StackAddress, storage, 24, 8, -1, b.line)
+    data: shared3.load_word(p, ^m, ^b, out, 0)
+    shared3.route_list_header(m, ^b, storage, 0, data, length)
+    storage
+}
+
+// `.required()` / `.strong()` / `.medium()` / `.weak()`: the runtime takes
+// the constraint and returns the same shell, so a kept one is cloned first.
+layout_strength: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, receiver: Int, strength: Int, span: foundation.Span) -> Int {
+    row: shared3.value_type2(^m, p, ty) ?? return shared3.type_fail(m, p, ^b, span, ty)
+    ^constraint: shared3.expr2(^m, p, ^b, receiver)
+    if shared3.failed2(b) || constraint < 0 { return -1 }
+    if b.fresh[constraint] { b.fresh[constraint] = false } else {
+        constraint = shared3.runtime3(^m, ^b, "jet_rt_handle_clone_constraint", [Int]{constraint}, row)
+    }
+    level: shared3.word_const(^m, ^b, strength)
+    result: shared3.runtime3(^m, ^b, "jet_rt_layout_strength", [Int]{constraint, level}, row)
+    b.fresh[result] = true
+    result
+}
+
+shared3: module {
+layout_value_type: fn(m: Module, p: Program, ty: foundation.TypeID) -> Bool {
+    if type_view2(m, p, untag2(m, p, ty)) == .Named(name) {
         return name == "HVar" || name == "VVar" || name == "LengthVar"
     }
     false
 }
 
 // The statement: the handle, named after the binding, then the body.
-ir_layout_statement: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, handle: TLocal, label: String, body: [Int], span: Span) {
-    layout_ty: ir_type_make(^m, p, TypeView.Named{name: IR_CORE_LAYOUT})
-    row: ir_value_type(^m, p, layout_ty) ?? {
-        _: ir_type_fail(m, p, ^b, span, layout_ty)
+layout_statement: fn(m: ^Module, p: Program, b: ^Builder, handle: foundation.TLocal, label: String, body: [Int], span: foundation.Span) {
+    layout_ty: type_make2(^m, p, foundation.TypeView.Named{name: core_heads.CORE_LAYOUT})
+    row: value_type2(^m, p, layout_ty) ?? {
+        _: type_fail(m, p, ^b, span, layout_ty)
         return
     }
-    string_row: ir_string_row(^m)
-    name: ir_temp(m, ^b, string_row)
-    text: ir_intern_text(^m, label)
-    ir_emit(^b.f, IROp.ConstText, name, text, -1, -1, b.line)
-    layout: ir_runtime(^m, ^b, "jet_rt_layout_new", [Int]{name}, row)
+    string_row: string_row2(^m)
+    name: temp2(m, ^b, string_row)
+    text: intern_text(^m, label)
+    emit2(^b.f, Op2.ConstText, name, text, -1, -1, b.line)
+    layout: runtime3(^m, ^b, "jet_rt_layout_new", [Int]{name}, row)
     b.fresh[layout] = true
-    ir_bind_local(^m, p, ^b, handle, layout, span)
-    ir_stmts(^m, p, ^b, body)
+    bind_local(^m, p, ^b, handle, layout, span)
+    stmts2(^m, p, ^b, body)
 }
 
 // A plain number in a layout expression: a constant LinExpr.
-ir_layout_literal: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, value: Int, span: Span) -> Int {
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    ^number: ir_expr(^m, p, ^b, value)
-    if ir_failed(b) || number < 0 { return -1 }
-    if ir_type_view(m, p, ir_untag(m, p, ir_ty(^m, p, b, value))) == .Int {
-        float_row: ir_value_type(^m, p, TYPE_ID_FLOAT) ?? return ir_type_fail(m, p, ^b, span, TYPE_ID_FLOAT)
-        converted: ir_runtime(^m, ^b, "jet_int_owned_to_f64", [Int]{number}, float_row)
-        ir_release(m, ^b, number)
+layout_literal: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, value: Int, span: foundation.Span) -> Int {
+    row: value_type2(^m, p, ty) ?? return type_fail(m, p, ^b, span, ty)
+    ^number: expr2(^m, p, ^b, value)
+    if failed2(b) || number < 0 { return -1 }
+    if type_view2(m, p, untag2(m, p, ty2(^m, p, b, value))) == .Int {
+        float_row: value_type2(^m, p, foundation.TYPE_ID_FLOAT) ?? return type_fail(m, p, ^b, span, foundation.TYPE_ID_FLOAT)
+        converted: runtime3(^m, ^b, "jet_int_owned_to_f64", [Int]{number}, float_row)
+        release3(m, ^b, number)
         number = converted
     }
-    result: ir_runtime(^m, ^b, "jet_rt_layout_constant", [Int]{number}, row)
+    result: runtime3(^m, ^b, "jet_rt_layout_constant", [Int]{number}, row)
     b.fresh[result] = true
     result
 }
 
 // `a + b` / `a - b` over layout values.
-ir_layout_binary: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, op: BinOp, lhs: Int, rhs: Int, span: Span) -> Int {
+layout_binary: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, op: foundation.BinOp, lhs: Int, rhs: Int, span: foundation.Span) -> Int {
     ^export: ""
     if op == {
         .Add -> export = "jet_rt_layout_add"
         .Sub -> export = "jet_rt_layout_sub"
-        .Mul | .Div | .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Gt | .Le | .Ge | .Compare | .And | .Or -> return ir_fail_slot(^b, span, "layout operator other than + and -")
+        .Mul | .Div | .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Gt | .Le | .Ge | .Compare | .And | .Or -> return fail_slot(^b, span, "layout operator other than + and -")
     }
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    left: ir_expr(^m, p, ^b, lhs)
-    right: ir_expr(^m, p, ^b, rhs)
-    if ir_failed(b) || left < 0 || right < 0 { return -1 }
-    result: ir_runtime(^m, ^b, export, [Int]{left, right}, row)
+    row: value_type2(^m, p, ty) ?? return type_fail(m, p, ^b, span, ty)
+    left: expr2(^m, p, ^b, lhs)
+    right: expr2(^m, p, ^b, rhs)
+    if failed2(b) || left < 0 || right < 0 { return -1 }
+    result: runtime3(^m, ^b, export, [Int]{left, right}, row)
     b.fresh[result] = true
-    ir_release(m, ^b, left)
-    ir_release(m, ^b, right)
+    release3(m, ^b, left)
+    release3(m, ^b, right)
     result
 }
 
 // `a <= b` / `a >= b` / `a == b`: the Constraint (Le0/Ge1/Eq2), registered
 // with the layout its variables belong to.
-ir_layout_compare: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, op: BinOp, lhs: Int, rhs: Int, span: Span) -> Int {
+layout_compare: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, op: foundation.BinOp, lhs: Int, rhs: Int, span: foundation.Span) -> Int {
     ^code: 0
     if op == {
         .Le -> code = 0
         .Ge -> code = 1
         .Eq -> code = 2
-        .Add | .Sub | .Mul | .Div | .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Ne | .Lt | .Gt | .Compare | .And | .Or -> return ir_fail_slot(^b, span, "layout comparison other than <=, >= and ==")
+        .Add | .Sub | .Mul | .Div | .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Ne | .Lt | .Gt | .Compare | .And | .Or -> return fail_slot(^b, span, "layout comparison other than <=, >= and ==")
     }
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    left: ir_expr(^m, p, ^b, lhs)
-    right: ir_expr(^m, p, ^b, rhs)
-    if ir_failed(b) || left < 0 || right < 0 { return -1 }
-    opcode: ir_word_const(^m, ^b, code)
-    result: ir_runtime(^m, ^b, "jet_rt_layout_compare", [Int]{left, right, opcode}, row)
+    row: value_type2(^m, p, ty) ?? return type_fail(m, p, ^b, span, ty)
+    left: expr2(^m, p, ^b, lhs)
+    right: expr2(^m, p, ^b, rhs)
+    if failed2(b) || left < 0 || right < 0 { return -1 }
+    opcode: word_const(^m, ^b, code)
+    result: runtime3(^m, ^b, "jet_rt_layout_compare", [Int]{left, right, opcode}, row)
     b.fresh[result] = true
-    ir_release(m, ^b, left)
-    ir_release(m, ^b, right)
+    release3(m, ^b, left)
+    release3(m, ^b, right)
     result
 }
 
 // The Layout and Constraint methods (Handle / Constraint).
-ir_layout_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, operation: BodyHandleOp, args: [Int], span: Span) -> Int? {
+layout_method: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, receiver: Int, operation: foundation.HandleOp, args: [Int], span: foundation.Span) -> Int? {
     ^method: ""
     if operation == {
         .LayoutMethod(name) -> method = name.copy()
@@ -102,7 +135,7 @@ ir_layout_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, rece
         "weak" -> 3
         else -> -1
     }
-    if strength >= 0 { return Val(ir_layout_strength(^m, p, ^b, ty, receiver, strength, span)) }
+    if strength >= 0 { return Val(layout_strength(^m, p, ^b, ty, receiver, strength, span)) }
     ^export: ""
     if method == {
         "h" | "v" -> export = "jet_rt_layout_variable"
@@ -110,55 +143,25 @@ ir_layout_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, rece
         "suggest" -> export = "jet_rt_layout_suggest"
         "is_feasible" -> export = "jet_rt_layout_is_feasible"
         "conflict" -> export = "jet_rt_layout_conflict_into"
-        else -> return Val(ir_fail_slot(^b, span, "Layout.{method}"))
+        else -> return Val(fail_slot(^b, span, "Layout.{method}"))
     }
-    handle: ir_expr(^m, p, ^b, receiver)
-    if ir_failed(b) || handle < 0 { return Val(-1) }
+    handle: expr2(^m, p, ^b, receiver)
+    if failed2(b) || handle < 0 { return Val(-1) }
     ^call_args: [Int]{handle}
     loop argument in args {
-        value: ir_expr(^m, p, ^b, argument)
-        if ir_failed(b) || value < 0 { return Val(-1) }
+        value: expr2(^m, p, ^b, argument)
+        if failed2(b) || value < 0 { return Val(-1) }
         call_args.push(value)
     }
     ^result: -1
-    if method == "suggest" { _: ir_runtime(^m, ^b, export, call_args, -1) } else {
-        if method == "conflict" { result = ir_layout_conflict(^m, p, ^b, ty, call_args, span) } else {
-            row: ir_value_type(^m, p, ty) ?? return Val(ir_type_fail(m, p, ^b, span, ty))
-            result = ir_runtime(^m, ^b, export, call_args, row)
+    if method == "suggest" { _: runtime3(^m, ^b, export, call_args, -1) } else {
+        if method == "conflict" { result = layout_conflict(^m, p, ^b, ty, call_args, span) } else {
+            row: value_type2(^m, p, ty) ?? return Val(type_fail(m, p, ^b, span, ty))
+            result = runtime3(^m, ^b, export, call_args, row)
             b.fresh[result] = m.types[row].drop.id != U32{0}
         }
     }
-    loop value in call_args { ir_release(m, ^b, value) }
+    loop value in call_args { release3(m, ^b, value) }
     Val(result)
 }
-
-// `layout.conflict()`: the runtime hands over the [String] buffer and its
-// length (jet_rt_layout_conflict_into), which the List header here owns.
-ir_layout_conflict: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, call_args: [Int], span: Span) -> Int {
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    out: ir_out_slot(p, ^m, ^b, 1)
-    ^args: call_args
-    args.push(out)
-    word_row: ir_word_row(^m)
-    length: ir_runtime(^m, ^b, "jet_rt_layout_conflict_into", args, word_row)
-    storage: ir_fresh_temp(m, ^b, row)
-    ir_emit(^b.f, IROp.StackAddress, storage, 24, 8, -1, b.line)
-    data: ir_load_word(p, ^m, ^b, out, 0)
-    ir_route_list_header(m, ^b, storage, 0, data, length)
-    storage
-}
-
-// `.required()` / `.strong()` / `.medium()` / `.weak()`: the runtime takes
-// the constraint and returns the same shell, so a kept one is cloned first.
-ir_layout_strength: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, strength: Int, span: Span) -> Int {
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    ^constraint: ir_expr(^m, p, ^b, receiver)
-    if ir_failed(b) || constraint < 0 { return -1 }
-    if b.fresh[constraint] { b.fresh[constraint] = false } else {
-        constraint = ir_runtime(^m, ^b, "jet_rt_handle_clone_constraint", [Int]{constraint}, row)
-    }
-    level: ir_word_const(^m, ^b, strength)
-    result: ir_runtime(^m, ^b, "jet_rt_layout_strength", [Int]{constraint, level}, row)
-    b.fresh[result] = true
-    result
 }

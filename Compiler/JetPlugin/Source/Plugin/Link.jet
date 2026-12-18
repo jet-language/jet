@@ -13,19 +13,28 @@
 // the host refuses a host import outside it at load.
 use {
     plug_files: core.files
-    jet_foundation.[foundation_byte_text]
-    jet_ir.[IRModule, IROp, IRSlotKind, IR_PLUGIN_GUEST_PREFIX, ir_end, ir_function_bind_name, ir_function_new, ir_intern_bytes, ir_intern_name, ir_name, ir_open_if, ir_slot, ir_word_row]
-    jet_wasm.[WasmError, WasmFuncType, WASM_EXTERN_FUNC, WASM_FUNCREF, WASM_OP_REF_FUNC, wasm_load_component]
+    foundation: jet_foundation.common
+    shared3: jet_ir.shared3
+    bytes_mod: jet_wasm.bytes
+}
+use {
+    build_routes: jet_ir.build_routes
+    component
+    descriptor
+    module_mod: jet_wasm.module_mod
+    opcodes: jet_wasm.opcodes
+    text: jet_wasm.text
+    translate
 }
 
 // Native linking must not reopen a component after verifying it. For paths
 // that failed to read, keep the load failure even if a file later appears.
-jet_plugin_link: fn(m: ^IRModule, root: String, needs: [String], verified: [String:[U8]]?{None}) -[FS]> {
+link: fn(m: ^shared3.Module, root: String, needs: [String], verified: [String:[U8]]?{None}) -[FS]> {
     count: m.functions.len()
     loop id in 0..<count {
-        key: ir_name(m, m.functions[id].key)
-        if !key.starts_with(IR_PLUGIN_GUEST_PREFIX) { skip }
-        artifact: key.slice(IR_PLUGIN_GUEST_PREFIX.len(), key.len() - 1)
+        key: shared3.name2(m, m.functions[id].key)
+        if !key.starts_with(build_routes.PLUGIN_GUEST_PREFIX) { skip }
+        artifact: key.slice(build_routes.PLUGIN_GUEST_PREFIX.len(), key.len() - 1)
         ^detail: ""
         path: if root == "" || artifact.starts_with("/") { artifact.copy() } else { plug_files.join(root, artifact) }
         bytes: if verified == .Val(inputs) {
@@ -51,7 +60,7 @@ jet_plugin_link: fn(m: ^IRModule, root: String, needs: [String], verified: [Stri
             }
         }
         if detail != "" {
-            desc: ir_intern_bytes(^m, plug_failure_descriptor(name, bytes, detail))
+            desc: shared3.intern_bytes(^m, descriptor.plug_failure_descriptor(name, bytes, detail))
             plug_guest_entry(^m, id, desc, -1, [Int]{}, -1, [Int]{})
         }
     }
@@ -68,11 +77,11 @@ plug_stem: fn(path: String) -> String {
     loop k in start..<raw.len() {
         if (Int{raw[k]}) == 46 { end = k }
     }
-    foundation_byte_text(raw, start, end)
+    foundation.byte_text(raw, start, end)
 }
 
 // The signature class of `ty`, made on first sight.
-plug_sig: fn(keys: ^[String:Int], types: ^[WasmFuncType], ty: WasmFuncType) -> Int {
+plug_sig: fn(keys: ^[String:Int], types: ^[module_mod.FuncType], ty: module_mod.FuncType) -> Int {
     key: ty.render()
     if keys.get(key) == .Val(known) { return known }
     class: types.len()
@@ -89,18 +98,18 @@ plug_thunk_add: fn(thunks: ^[Int:Int], fids: ^[Int], fid: Int) {
     fids.push(fid)
 }
 
-plug_link_component: fn(m: ^IRModule, id: Int, artifact: String, name: String, bytes: [U8], needs: [String]) WasmError! {
-    flat: plug_flatten(wasm_load_component(bytes.copy())!)!
+plug_link_component: fn(m: ^shared3.Module, id: Int, artifact: String, name: String, bytes: [U8], needs: [String]) bytes_mod.Error! {
+    flat: component.plug_flatten(text.load_component(bytes.copy())!)!
     ^sig_keys: [String:Int]{}
-    ^sig_types: [WasmFuncType]{}
+    ^sig_types: [module_mod.FuncType]{}
     ^sigs: [Int]{}
     loop func in flat.funcs {
         class: plug_sig(^sig_keys, ^sig_types, func.ty)
         sigs.push(class)
     }
-    ^scopes: [PlugScope]{}
+    ^scopes: [translate.PlugScope]{}
     loop inst in flat.instances {
-        ^types: [WasmFuncType]{}
+        ^types: [module_mod.FuncType]{}
         ^type_sigs: [Int]{}
         if inst.source >= 0 {
             loop ty in flat.c.modules[inst.source].types {
@@ -109,12 +118,12 @@ plug_link_component: fn(m: ^IRModule, id: Int, artifact: String, name: String, b
                 types.push(ty)
             }
         }
-        ^callee_types: [WasmFuncType]{}
+        ^callee_types: [module_mod.FuncType]{}
         loop fid in inst.funcs { callee_types.push(flat.funcs[fid].ty.copy()) }
         ^global_types: [Int]{}
         loop global in inst.globals { global_types.push(flat.globals[global].value) }
         scopes.push(
-            PlugScope{
+            translate.PlugScope{
                 types: types,
                 type_sigs: type_sigs,
                 funcs: inst.funcs.copy(),
@@ -141,14 +150,14 @@ plug_link_component: fn(m: ^IRModule, id: Int, artifact: String, name: String, b
         }
     }
     loop global in flat.globals {
-        if global.value == WASM_FUNCREF && global.init > 0 { referenced.push(global.init - 1) }
+        if global.value == module_mod.FUNCREF && global.init > 0 { referenced.push(global.init - 1) }
     }
     loop func in flat.funcs {
         if func.source < 0 { skip }
         wm: flat.c.modules[func.source]
-        code: wm.codes[func.index - wm.imported(WASM_EXTERN_FUNC)]
+        code: wm.codes[func.index - wm.imported(module_mod.EXTERN_FUNC)]
         loop (k, op) in code.op {
-            if op == WASM_OP_REF_FUNC { referenced.push(scopes[func.instance].funcs[code.a[k]]) }
+            if op == opcodes.OP_REF_FUNC { referenced.push(scopes[func.instance].funcs[code.a[k]]) }
         }
     }
     loop fid in referenced {
@@ -166,10 +175,10 @@ plug_link_component: fn(m: ^IRModule, id: Int, artifact: String, name: String, b
     loop entry in flat.imports { plug_thunk_add(^thunks, ^thunk_fids, entry.realloc) }
     base: m.functions.len()
     ^names: [String:Int]{}
-    loop runtime in PLUG_RUNTIME_NAMES { names[runtime] = ir_intern_name(^m, runtime) }
-    kit: PlugKit{
+    loop runtime in translate.PLUG_RUNTIME_NAMES { names[runtime] = shared3.intern_name(^m, runtime) }
+    kit: translate.PlugKit{
         artifact: artifact.copy(),
-        rows: plug_rows(^m),
+        rows: translate.plug_rows(^m),
         names: names,
         base: base,
         thunk_base: base + flat.funcs.len(),
@@ -177,77 +186,77 @@ plug_link_component: fn(m: ^IRModule, id: Int, artifact: String, name: String, b
     }
     loop (fid, func) in flat.funcs {
         if func.source < 0 {
-            stub: plug_import_stub(^m, kit, fid, func.import, func.ty)
+            stub: translate.plug_import_stub(^m, kit, fid, func.import, func.ty)
             m.functions.push(stub)
             skip
         }
         wm: flat.c.modules[func.source]
-        code: wm.codes[func.index - wm.imported(WASM_EXTERN_FUNC)]
-        translated: plug_translate(^m, kit, scopes[func.instance], fid, func.ty, code) !! {
+        code: wm.codes[func.index - wm.imported(module_mod.EXTERN_FUNC)]
+        translated: translate.plug_translate(^m, kit, scopes[func.instance], fid, func.ty, code) !! {
             loop m.functions.len() > base { _: m.functions.pop() }
             return Err(err)
         }
         m.functions.push(translated)
     }
     loop fid in thunk_fids {
-        thunk: plug_thunk(^m, kit, fid, flat.funcs[fid].ty)
+        thunk: translate.plug_thunk(^m, kit, fid, flat.funcs[fid].ty)
         m.functions.push(thunk)
     }
     loop (class, ty) in sig_types {
-        dispatcher: plug_dispatcher(^m, kit, class, ty, targets[class])
+        dispatcher: translate.plug_dispatcher(^m, kit, class, ty, targets[class])
         m.functions.push(dispatcher)
     }
     loop made in base..<m.functions.len() {
         key: m.functions[made].key
-        ir_function_bind_name(^m, key, made)
+        shared3.function_bind_name(^m, key, made)
     }
-    desc: ir_intern_bytes(^m, plug_descriptor(flat, name, bytes, thunks, sigs, needs))
+    desc: shared3.intern_bytes(^m, descriptor.plug_descriptor(flat, name, bytes, thunks, sigs, needs))
     plug_guest_entry(^m, id, desc, kit.thunk_base, thunk_fids, base, flat.starts)
 }
 
 // Gives guest entry `id` its body: op -1 answers descriptor data row `desc`,
 // op -2 runs the start functions (`base` + each of `starts`), op k calls
 // entry thunk `thunk_base` + k (one per function of `thunk_fids`).
-plug_guest_entry: fn(m: ^IRModule, id: Int, desc: Int, thunk_base: Int, thunk_fids: [Int], base: Int, starts: [Int]) {
-    word: ir_word_row(^m)
-    ^f: ir_function_new(^m, "", "", "", "", 0)
+plug_guest_entry: fn(m: ^shared3.Module, id: Int, desc: Int, thunk_base: Int, thunk_fids: [Int], base: Int, starts: [Int]) {
+    word: shared3.word_row2(^m)
+    ^f: shared3.function_new(^m, "", "", "", "", 0)
     f.name = m.functions[id].name
     f.key = m.functions[id].key
     f.symbol = m.functions[id].symbol
     f.symbol_hash = m.functions[id].symbol_hash
     f.result = word
-    rows: plug_rows(^m)
-    kit: PlugKit{artifact: "", rows: rows, names: [String:Int]{}, base: base, thunk_base: thunk_base, dispatch_base: -1}
-    ^cx: plug_cx(kit, f, -1)
-    op: ir_slot(^cx.f, word, IRSlotKind.Param, ir_intern_name(^m, "op"), 0)
-    cx.inst = ir_slot(^cx.f, word, IRSlotKind.Param, ir_intern_name(^m, "instance"), 0)
-    area: ir_slot(^cx.f, word, IRSlotKind.Param, ir_intern_name(^m, "area"), 0)
+    rows: translate.plug_rows(^m)
+    kit: translate.PlugKit{artifact: "", rows: rows, names: [String:Int]{}, base: base, thunk_base: thunk_base, dispatch_base: -1}
+    ^cx: translate.plug_cx(kit, f, -1)
+    op: shared3.slot2(^cx.f, word, shared3.SlotKind.Param, shared3.intern_name(^m, "op"), 0)
+    cx.inst = shared3.slot2(^cx.f, word, shared3.SlotKind.Param, shared3.intern_name(^m, "instance"), 0)
+    area: shared3.slot2(^cx.f, word, shared3.SlotKind.Param, shared3.intern_name(^m, "area"), 0)
     cx.dummy = cx.word(0)
     blob: cx.temp(word)
-    cx.emit(IROp.DataAddress, blob, desc, -1, -1)
+    cx.emit(shared3.Op2.DataAddress, blob, desc, -1, -1)
     describe: cx.word(-1)
-    asked: cx.cmp(IROp.Eq, op, describe)
-    _: ir_open_if(^cx.f, asked, 0)
-    cx.emit(IROp.Return, -1, blob, -1, -1)
-    ir_end(^cx.f, 0)
+    asked: cx.cmp(shared3.Op2.Eq, op, describe)
+    _: shared3.open_if(^cx.f, asked, 0)
+    cx.emit(shared3.Op2.Return, -1, blob, -1, -1)
+    shared3.end2(^cx.f, 0)
     if starts.len() > 0 {
         start: cx.word(-2)
-        starting: cx.cmp(IROp.Eq, op, start)
-        _: ir_open_if(^cx.f, starting, 0)
+        starting: cx.cmp(shared3.Op2.Eq, op, start)
+        _: shared3.open_if(^cx.f, starting, 0)
         loop fid in starts {
             _: cx.call(base + fid, [Int]{cx.inst}, -1)
             cx.check(false)
         }
         cx.ret_dummy()
-        ir_end(^cx.f, 0)
+        shared3.end2(^cx.f, 0)
     }
     loop k in 0..<thunk_fids.len() {
         known: cx.word(k)
-        hit: cx.cmp(IROp.Eq, op, known)
-        _: ir_open_if(^cx.f, hit, 0)
+        hit: cx.cmp(shared3.Op2.Eq, op, known)
+        _: shared3.open_if(^cx.f, hit, 0)
         result: cx.call(thunk_base + k, [Int]{cx.inst, area}, word)
-        cx.emit(IROp.Return, -1, result, -1, -1)
-        ir_end(^cx.f, 0)
+        cx.emit(shared3.Op2.Return, -1, result, -1, -1)
+        shared3.end2(^cx.f, 0)
     }
     cx.ret_dummy()
     m.functions[id] = cx.f.move()

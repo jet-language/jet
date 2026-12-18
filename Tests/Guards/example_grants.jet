@@ -5,6 +5,12 @@ use {
     ex_grants_files: core.files
     ex_grants_process: core.process
 }
+use {
+    corpus_policy
+    machine_doors_unchanged_by_case_law
+    repo_root
+    truthfulness
+}
 
 // Examples that intentionally keep an extra grant in `allow:` to demonstrate
 // upper-bound authority or `build: fn(b: Build)` build-time rights (which
@@ -46,14 +52,14 @@ ex_grants_strip_comments: fn(text: String) -> String {
 ex_grants_parse_allow: fn(text: String) -> [String] {
     cleaned: ex_grants_strip_comments(text)
     raw: cleaned.bytes()
-    if s3_truth_find_bytes(raw, "authority:".bytes(), 0) < 0 { return [String]{} }
-    allow_pos: s3_truth_find_bytes(raw, "allow:".bytes(), 0)
+    if truthfulness.s3_truth_find_bytes(raw, "authority:".bytes(), 0) < 0 { return [String]{} }
+    allow_pos: truthfulness.s3_truth_find_bytes(raw, "allow:".bytes(), 0)
     if allow_pos < 0 { return [String]{} }
-    open_pos: s3_truth_find_bytes(raw, "[".bytes(), allow_pos)
+    open_pos: truthfulness.s3_truth_find_bytes(raw, "[".bytes(), allow_pos)
     if open_pos < 0 { return [String]{} }
-    close_pos: s3_truth_find_bytes(raw, "]".bytes(), open_pos + 1)
+    close_pos: truthfulness.s3_truth_find_bytes(raw, "]".bytes(), open_pos + 1)
     if close_pos < 0 { return [String]{} }
-    inner: policy_slice_raw(raw, open_pos + 1, close_pos)
+    inner: corpus_policy.policy_slice_raw(raw, open_pos + 1, close_pos)
     ^items: [String]{}
     loop part in inner.split(",") {
         trimmed: part.trim()
@@ -64,13 +70,13 @@ ex_grants_parse_allow: fn(text: String) -> [String] {
 
 ex_grants_extract_reaches: fn(json_text: String) -> [String] {
     raw: json_text.bytes()
-    start: s3_truth_find_bytes(raw, `"reaches":[`.bytes(), 0)
+    start: truthfulness.s3_truth_find_bytes(raw, `"reaches":[`.bytes(), 0)
     if start < 0 { return [String]{} }
     needle: `"effect":"`.bytes()
     ^effects: [String]{}
     ^at: start
     loop {
-        pos: s3_truth_find_bytes(raw, needle, at)
+        pos: truthfulness.s3_truth_find_bytes(raw, needle, at)
         if pos < 0 { break }
         val_start: pos + needle.len()
         ^end: val_start
@@ -91,7 +97,7 @@ ex_grants_extract_reaches: fn(json_text: String) -> [String] {
             end += 1
         }
         if end > val_start {
-            effects.push(policy_slice_raw(raw, val_start, end).replace("\\\"", "\""))
+            effects.push(corpus_policy.policy_slice_raw(raw, val_start, end).replace("\\\"", "\""))
         }
         at = end + 1
     }
@@ -226,8 +232,8 @@ ex_grants_check_targets: fn(jet: String, targets: [ExGrantTarget]) -> [String] {
 }
 
 #Test("example_grants") {
-    guards_enter_root()
-    jet: md_jet()
+    repo_root.guards_enter_root()
+    jet: machine_doors_unchanged_by_case_law.md_jet()
     ^targets: [ExGrantTarget]{}
     ex_grants_collect_targets("Examples", ^targets)
     assert(targets.len() > 0, "no Examples targets with authority.allow found")
@@ -248,8 +254,8 @@ ex_grants_check_targets: fn(jet: String, targets: [ExGrantTarget]) -> [String] {
 }
 
 #Test("example_grants_skips_incomplete_package") {
-    guards_enter_root()
-    jet: md_jet()
+    repo_root.guards_enter_root()
+    jet: machine_doors_unchanged_by_case_law.md_jet()
     dir: ex_grants_files.temp_dir("ex-grants-incomplete-") !! panic("temp dir")
     ex_grants_files.write(ex_grants_files.join(dir.path, "package.jet"), "name: \"incomplete_pkg\"\nversion: \"0.1.0\"\nauthority: {{\n    allow: [IO, FFI]\n}}\n") !! panic("write package.jet")
     ex_grants_files.write(ex_grants_files.join(dir.path, "run.jet"), "use missing_dep\nrun: fn() {{\n    missing_dep.go()\n}}\n") !! panic("write run.jet")

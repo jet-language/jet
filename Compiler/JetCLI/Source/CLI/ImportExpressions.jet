@@ -1,17 +1,12 @@
 // Pure foreign body conversion and the shared scalar expression engine. no
 // filesystem, source execution, or guessed adapters.
 #Error
-JetCLIImportBodyError: struct {
+ImportBodyError: struct {
     line: Int,
     message: String,
 }
 
-// Shared byte slicing: byte search offsets must not reach String.slice.
-jet_cli_import_byte_slice: fn(bytes: [U8], start: Int, end: Int) -> String {
-    String.from_bytes(bytes[start..<end]) !! panic("import text slice is not UTF-8")
-}
-
-jet_cli_import_byte_match: fn(bytes: [U8], at: Int, needle: [U8]) -> Bool {
+import_byte_match: fn(bytes: [U8], at: Int, needle: [U8]) -> Bool {
     if at + needle.len() > bytes.len() { return false }
     loop index in 0..<needle.len() {
         if bytes[at + index] != needle[index] { return false }
@@ -19,34 +14,7 @@ jet_cli_import_byte_match: fn(bytes: [U8], at: Int, needle: [U8]) -> Bool {
     true
 }
 
-jet_cli_import_find_bytes: fn(bytes: [U8], needle: String, last: Bool) -> Int? {
-    wanted: needle.bytes()
-    ^found: Int?{None}
-    loop at in 0..<bytes.len() + 1 {
-        if jet_cli_import_byte_match(bytes, at, wanted) {
-            if !last { return Val(at) }
-            found = Val(at)
-        }
-    }
-    found
-}
-
-jet_cli_import_before: fn(text: String, needle: String) -> String {
-    at: jet_cli_import_find_bytes(text.bytes(), needle, false) ?? return text.copy()
-    jet_cli_import_byte_slice(text.bytes(), 0, at)
-}
-
-jet_cli_import_trim_suffix: fn(text: String, suffix: String) -> String {
-    bytes: text.bytes()
-    wanted: suffix.bytes()
-    ^end: bytes.len()
-    loop end >= wanted.len() && jet_cli_import_byte_match(bytes, end - wanted.len(), wanted) {
-        end -= wanted.len()
-    }
-    jet_cli_import_byte_slice(bytes, 0, end)
-}
-
-jet_cli_import_utf8_width: fn(byte: U8) -> Int {
+import_utf8_width: fn(byte: U8) -> Int {
     if byte < (U8{128}) { return 1 }
     if byte < (U8{224}) { return 2 }
     if byte < (U8{240}) { return 3 }
@@ -54,81 +22,32 @@ jet_cli_import_utf8_width: fn(byte: U8) -> Int {
 }
 
 // Unicode White_Space (as split_whitespace reads it). No allocation per scalar.
-jet_cli_import_space_at: fn(bytes: [U8], at: Int, width: Int) -> Bool {
+import_space_at: fn(bytes: [U8], at: Int, width: Int) -> Bool {
     lead: Int{bytes[at]}
     ^point: if width == 1 { lead } else { lead & (1 << (7 - width)) - 1 }
     loop index in 1..<width { point = point * 64 + (Int{bytes[at + index]}) % 64 }
     point == 32 || (point >= 9 && point <= 13) || point == 133 || point == 160 || point == 5760 || (point >= 8192 && point <= 8202) || point == 8232 || point == 8233 || point == 8239 || point == 8287 || point == 12288
 }
 
-// Slice `[start..<end]` of `bytes` with leading and trailing Unicode whitespace
-// trimmed before materializing one owned String (no intermediate slice+copy).
-jet_cli_import_trimmed_slice: fn(bytes: [U8], start: Int, end: Int) -> String {
-    ^lo: start
-    loop lo < end {
-        width: jet_cli_import_utf8_width(bytes[lo])
-        if lo + width > end || !jet_cli_import_space_at(bytes, lo, width) { break }
-        lo += width
-    }
-    ^hi: lo
-    ^at: lo
-    loop at < end {
-        width: jet_cli_import_utf8_width(bytes[at])
-        if at + width > end { break }
-        if !jet_cli_import_space_at(bytes, at, width) { hi = at + width }
-        at += width
-    }
-    jet_cli_import_byte_slice(bytes, lo, hi)
-}
-
-jet_cli_import_trimmed_start: fn(text: String) -> String {
+import_trimmed_start: fn(text: String) -> String {
     bytes: text.bytes()
     ^lo: 0
     loop lo < bytes.len() {
-        width: jet_cli_import_utf8_width(bytes[lo])
-        if lo + width > bytes.len() || !jet_cli_import_space_at(bytes, lo, width) { break }
+        width: import_utf8_width(bytes[lo])
+        if lo + width > bytes.len() || !import_space_at(bytes, lo, width) { break }
         lo += width
     }
-    jet_cli_import_byte_slice(bytes, lo, bytes.len())
+    shared4.import_byte_slice(bytes, lo, bytes.len())
 }
 
-// Unicode whitespace, scanned once without character-index slicing.
-jet_cli_import_words: fn(text: String) -> [String] {
-    bytes: text.bytes()
-    ^out: [String]{}
-    ^start: 0
-    ^at: 0
-    loop at < bytes.len() {
-        width: jet_cli_import_utf8_width(bytes[at])
-        if jet_cli_import_space_at(bytes, at, width) {
-            if start < at { out.push(jet_cli_import_byte_slice(bytes, start, at)) }
-            start = at + width
-        }
-        at += width
-    }
-    if start < at { out.push(jet_cli_import_byte_slice(bytes, start, at)) }
-    out
-}
-
-jet_cli_import_alpha: fn(byte: U8) -> Bool {
+import_alpha: fn(byte: U8) -> Bool {
     (byte >= (U8{65}) && byte <= (U8{90})) || (byte >= (U8{97}) && byte <= (U8{122}))
 }
 
-jet_cli_import_digit: fn(byte: U8) -> Bool { byte >= (U8{48}) && byte <= (U8{57}) }
-
-jet_cli_import_identifier: fn(value: String) -> Bool {
-    bytes: value.bytes()
-    if bytes.is_empty() || (!jet_cli_import_alpha(bytes[0]) && bytes[0] != (U8{95})) { return false }
-    loop byte in bytes {
-        if !jet_cli_import_alpha(byte) && !jet_cli_import_digit(byte) && byte != (U8{95}) {
-            return false
-        }
-    }
-    true
-}
+import_digit: fn(byte: U8) -> Bool { byte >= (U8{48}) && byte <= (U8{57}) }
 
 // The canonical identifier. ASCII boundaries; non-ASCII is retained byte-exact.
-jet_cli_import_canonical_identifier: fn(value: String) -> String {
+import_canonical_identifier: fn(value: String) -> String {
     bytes: value.bytes()
     ^output: [U8]{}
     loop at in 0..<bytes.len() {
@@ -140,7 +59,7 @@ jet_cli_import_canonical_identifier: fn(value: String) -> String {
                     previous: bytes[at - 1]
                     lower: previous >= (U8{97}) && previous <= (U8{122})
                     next_lower: at + 1 < bytes.len() && bytes[at + 1] >= (U8{97}) && bytes[at + 1] <= (U8{122})
-                    boundary = lower || jet_cli_import_digit(previous) || (previous >= (U8{65}) && previous <= (U8{90}) && next_lower)
+                    boundary = lower || import_digit(previous) || (previous >= (U8{65}) && previous <= (U8{90}) && next_lower)
                 }
                 if boundary && (output.is_empty() || output[output.len() - 1] != (U8{95})) {
                     output.push(U8{95})
@@ -153,27 +72,8 @@ jet_cli_import_canonical_identifier: fn(value: String) -> String {
     String.from_bytes(output) !! panic("canonical identifier UTF-8")
 }
 
-// Split on commas, deliberately not quote-aware.
-jet_cli_import_split_commas: fn(raw: String) -> [String] {
-    bytes: raw.bytes()
-    ^out: [String]{}
-    ^start: 0
-    ^depth: 0
-    loop at in 0..<bytes.len() {
-        byte: bytes[at]
-        if byte == (U8{40}) || byte == (U8{91}) { depth += 1 }
-        if byte == (U8{41}) || byte == (U8{93}) { depth -= 1 }
-        if byte == (U8{44}) && depth == 0 {
-            out.push(jet_cli_import_trimmed_slice(bytes, start, at))
-            start = at + 1
-        }
-    }
-    out.push(jet_cli_import_trimmed_slice(bytes, start, bytes.len()))
-    out
-}
-
 // Split at top level; unlike foreign quote scanners, no backtick quote.
-jet_cli_import_split_top: fn(raw: String, needle: String) -> {left: String, right: String}? {
+import_split_top: fn(raw: String, needle: String) -> {left: String, right: String}? {
     bytes: raw.bytes()
     wanted: needle.bytes()
     ^depth: 0
@@ -191,31 +91,31 @@ jet_cli_import_split_top: fn(raw: String, needle: String) -> {left: String, righ
         if byte == (U8{39}) || byte == (U8{34}) { quote = byte }
         if byte == (U8{40}) || byte == (U8{91}) { depth += 1 }
         if byte == (U8{41}) || byte == (U8{93}) { depth -= 1 }
-        if depth == 0 && jet_cli_import_byte_match(bytes, at, wanted) {
-            return Val({left: jet_cli_import_byte_slice(bytes, 0, at), right: jet_cli_import_byte_slice(bytes, at + wanted.len(), bytes.len())})
+        if depth == 0 && import_byte_match(bytes, at, wanted) {
+            return Val({left: shared4.import_byte_slice(bytes, 0, at), right: shared4.import_byte_slice(bytes, at + wanted.len(), bytes.len())})
         }
         at += 1
     }
     None
 }
 
-jet_cli_import_translate_foreign_body: fn(language: String, function: JetCLIImportFunction, float_literals: Bool, expression_body: Bool) -> [String] JetCLIImportBodyError! {
+import_translate_foreign_body: fn(language: String, function: shared4.ImportFunction, float_literals: Bool, expression_body: Bool) -> [String] ImportBodyError! {
     if function.body.is_empty() {
         if function.result == "()" { return Ok([]) }
-        return Err(JetCLIImportBodyError{line: 1, message: "a value-returning function has an empty body"})
+        return Err(ImportBodyError{line: 1, message: "a value-returning function has an empty body"})
     }
     // #4366: Set.add has no Bool result. Membership only, never iterated.
     ^bindings: [String:Bool]{}
     ^output: [String]{}
     ^returned: false
     loop row in function.body {
-        loop statement in jet_cli_import_split_foreign_statements(row.text) {
-            raw_uncommented: jet_cli_import_strip_foreign_line_comment(statement)
-            raw_line: jet_cli_import_trim_suffix(jet_cli_import_trimmed_slice(raw_uncommented.bytes(), 0, raw_uncommented.bytes().len()), ";")
-            line: jet_cli_import_trimmed_slice(raw_line.bytes(), 0, raw_line.bytes().len())
+        loop statement in import_split_foreign_statements(row.text) {
+            raw_uncommented: import_strip_foreign_line_comment(statement)
+            raw_line: shared4.import_trim_suffix(shared4.import_trimmed_slice(raw_uncommented.bytes(), 0, raw_uncommented.bytes().len()), ";")
+            line: shared4.import_trimmed_slice(raw_line.bytes(), 0, raw_line.bytes().len())
             if line.is_empty() { skip }
-            if jet_cli_import_foreign_control_statement(line) {
-                return Err(JetCLIImportBodyError{line: row.line, message: "control flow, exceptions, and foreign runtime operations have no proven mapping in this importer"})
+            if import_foreign_control_statement(line) {
+                return Err(ImportBodyError{line: row.line, message: "control flow, exceptions, and foreign runtime operations have no proven mapping in this importer"})
             }
             if line == "return" {
                 returned = true
@@ -223,67 +123,67 @@ jet_cli_import_translate_foreign_body: fn(language: String, function: JetCLIImpo
                     output.push("return")
                     skip
                 }
-                return Err(JetCLIImportBodyError{line: row.line, message: "value-returning function has no return value"})
+                return Err(ImportBodyError{line: row.line, message: "value-returning function has no return value"})
             }
             if line.starts_with("return ") {
                 returned = true
                 if function.result == "()" {
-                    return Err(JetCLIImportBodyError{line: row.line, message: "unit function cannot return a value"})
+                    return Err(ImportBodyError{line: row.line, message: "unit function cannot return a value"})
                 }
-                value: jet_cli_import_byte_slice(line.bytes(), 7, line.bytes().len())
-                converted: jet_cli_import_foreign_expression(language, value, float_literals) !! return Err(JetCLIImportBodyError{line: row.line, message: err.message.move()})
-                materialized: jet_cli_import_materialize_borrowed_string(function, value, converted)
+                value: shared4.import_byte_slice(line.bytes(), 7, line.bytes().len())
+                converted: import_foreign_expression(language, value, float_literals) !! return Err(ImportBodyError{line: row.line, message: err.message.move()})
+                materialized: import_materialize_borrowed_string(function, value, converted)
                 output.push("return {materialized}")
                 skip
             }
             if line.starts_with("assert ") {
-                value: jet_cli_import_byte_slice(line.bytes(), 7, line.bytes().len())
-                pair: jet_cli_import_split_top(value, "==") ?? return Err(JetCLIImportBodyError{line: row.line, message: "only equality assertions have a proven Jet mapping"})
-                left: jet_cli_import_foreign_expression(language, pair.left, float_literals) !! return Err(JetCLIImportBodyError{line: row.line, message: err.message.move()})
-                right: jet_cli_import_foreign_expression(language, pair.right, float_literals) !! return Err(JetCLIImportBodyError{line: row.line, message: err.message.move()})
+                value: shared4.import_byte_slice(line.bytes(), 7, line.bytes().len())
+                pair: import_split_top(value, "==") ?? return Err(ImportBodyError{line: row.line, message: "only equality assertions have a proven Jet mapping"})
+                left: import_foreign_expression(language, pair.left, float_literals) !! return Err(ImportBodyError{line: row.line, message: err.message.move()})
+                right: import_foreign_expression(language, pair.right, float_literals) !! return Err(ImportBodyError{line: row.line, message: err.message.move()})
                 output.push("assert_eq({left}, {right})")
                 skip
             }
-            short: jet_cli_import_split_top(line, ":=")
-            assignment: if short == .Val(pair) { Val(pair) } else { jet_cli_import_split_top(line, "=") }
+            short: import_split_top(line, ":=")
+            assignment: if short == .Val(pair) { Val(pair) } else { import_split_top(line, "=") }
             if assignment == .Val(pair) {
                 left: pair.left.trim()
                 ^name: ""
                 if {
                     short != None -> {
-                        name = jet_cli_import_canonical_identifier(left)
-                        if !jet_cli_import_identifier(name) || name == "_" {
-                            return Err(JetCLIImportBodyError{line: row.line, message: "binding target is not a safe Jet identifier"})
+                        name = import_canonical_identifier(left)
+                        if !shared4.import_identifier(name) || name == "_" {
+                            return Err(ImportBodyError{line: row.line, message: "binding target is not a safe Jet identifier"})
                         }
                     }
                     else -> {
-                        local: jet_cli_import_foreign_local_name(language, left)
+                        local: import_foreign_local_name(language, left)
                         name = local ?? {
-                            if !jet_cli_import_identifier(left) {
-                                return Err(JetCLIImportBodyError{line: row.line, message: "assignment or declaration has no safe scalar mapping"})
+                            if !shared4.import_identifier(left) {
+                                return Err(ImportBodyError{line: row.line, message: "assignment or declaration has no safe scalar mapping"})
                             }
                             left.copy()
                         }
                     }
                 }
-                converted: jet_cli_import_foreign_expression(language, pair.right, float_literals) !! return Err(JetCLIImportBodyError{line: row.line, message: err.message.move()})
-                value: jet_cli_import_materialize_borrowed_string(function, pair.right, converted)
+                converted: import_foreign_expression(language, pair.right, float_literals) !! return Err(ImportBodyError{line: row.line, message: err.message.move()})
+                value: import_materialize_borrowed_string(function, pair.right, converted)
                 target: if bindings.has_key(name) { "{name} =" } else { "^{name}:" }
                 bindings.add(^^name, true).drop("only membership matters for binding operators")
                 output.push("{target} {value}")
                 skip
             }
-            converted: jet_cli_import_foreign_expression(language, line, float_literals) !! return Err(JetCLIImportBodyError{line: row.line, message: err.message.move()})
+            converted: import_foreign_expression(language, line, float_literals) !! return Err(ImportBodyError{line: row.line, message: err.message.move()})
             output.push(converted)
         }
     }
     if function.result != "()" && !expression_body && !returned {
-        return Err(JetCLIImportBodyError{line: function.body[function.body.len() - 1].line, message: "value-returning function has no return statement"})
+        return Err(ImportBodyError{line: function.body[function.body.len() - 1].line, message: "value-returning function has no return statement"})
     }
     Ok(output)
 }
 
-jet_cli_import_split_foreign_statements: fn(raw: String) -> [String] {
+import_split_foreign_statements: fn(raw: String) -> [String] {
     bytes: raw.bytes()
     ^statements: [String]{}
     ^start: 0
@@ -300,20 +200,20 @@ jet_cli_import_split_foreign_statements: fn(raw: String) -> [String] {
             }
             skip
         }
-        if jet_cli_import_quote(byte) { quote = byte } else {
+        if import_quote(byte) { quote = byte } else {
             if byte == (U8{40}) || byte == (U8{91}) { depth += 1 }
             if byte == (U8{41}) || byte == (U8{93}) { depth -= 1 }
             if byte == (U8{59}) && depth == 0 {
-                statements.push(jet_cli_import_byte_slice(bytes, start, at))
+                statements.push(shared4.import_byte_slice(bytes, start, at))
                 start = at + 1
             }
         }
     }
-    if start < bytes.len() { statements.push(jet_cli_import_byte_slice(bytes, start, bytes.len())) }
+    if start < bytes.len() { statements.push(shared4.import_byte_slice(bytes, start, bytes.len())) }
     statements
 }
 
-jet_cli_import_foreign_control_statement: fn(line: String) -> Bool {
+import_foreign_control_statement: fn(line: String) -> Bool {
     prefixes: [String]{"if ", "if(", "for ", "for(", "while ", "while(", "switch ", "switch(", "try", "catch", "finally", "throw ", "defer ", "go ", "select", "else", "case ", "default:"}
     loop prefix in prefixes {
         if line.starts_with(prefix) { return true }
@@ -321,15 +221,15 @@ jet_cli_import_foreign_control_statement: fn(line: String) -> Bool {
     line.contains("++") || line.contains("--")
 }
 
-jet_cli_import_foreign_local_name: fn(language: String, left: String) -> String? {
-    tokens: jet_cli_import_words(left)
+import_foreign_local_name: fn(language: String, left: String) -> String? {
+    tokens: shared4.import_words(left)
     ^name: ""
     if {
         language == "ts" || language == "js" -> {
             if tokens.len() < 2 || (tokens[0] != "const" && tokens[0] != "let" && tokens[0] != "var") {
                 return None
             }
-            name = jet_cli_import_trim_suffix(tokens[1], ":")
+            name = shared4.import_trim_suffix(tokens[1], ":")
         }
         else -> {
             if {
@@ -346,7 +246,7 @@ jet_cli_import_foreign_local_name: fn(language: String, left: String) -> String?
                         if tokens[at] == "var" { has_var = true }
                     }
                     if !has_var {
-                        if jet_cli_import_map_foreign_type(language, tokens[tokens.len() - 2]) == .Err(_) {
+                        if shared4.import_map_foreign_type(language, tokens[tokens.len() - 2]) == .Err(_) {
                             return None
                         }
                     }
@@ -355,22 +255,22 @@ jet_cli_import_foreign_local_name: fn(language: String, left: String) -> String?
             }
         }
     }
-    if !jet_cli_import_identifier(name) { return None }
-    Val(jet_cli_import_canonical_identifier(name))
+    if !shared4.import_identifier(name) { return None }
+    Val(import_canonical_identifier(name))
 }
 
-jet_cli_import_foreign_expression: fn(language: String, raw: String, float_literals: Bool) -> String JetCLIImportTextError! {
-    no_semi: jet_cli_import_trim_suffix(raw.trim(), ";")
+import_foreign_expression: fn(language: String, raw: String, float_literals: Bool) -> String shared4.ImportTextError! {
+    no_semi: shared4.import_trim_suffix(raw.trim(), ";")
     ^expression: no_semi.trim().copy()
     if expression.contains("`") {
-        return Err(jet_cli_import_text_error("raw/template strings need an explicit migration adapter"))
+        return Err(shared4.import_text_error("raw/template strings need an explicit migration adapter"))
     }
     scalar_language: language == "java" || language == "csharp" || language == "ts" || language == "js" || language == "go"
-    if scalar_language && (jet_cli_import_has_unquoted_char(expression, "/") || jet_cli_import_has_unquoted_char(expression, "%")) {
-        return Err(jet_cli_import_text_error("foreign division or remainder semantics need an explicit migration adapter"))
+    if scalar_language && (import_has_unquoted_char(expression, "/") || import_has_unquoted_char(expression, "%")) {
+        return Err(shared4.import_text_error("foreign division or remainder semantics need an explicit migration adapter"))
     }
-    if (language == "java" || language == "csharp" || language == "go") && jet_cli_import_has_unquoted_single_quote(expression) {
-        return Err(jet_cli_import_text_error("foreign character literals need an explicit migration adapter"))
+    if (language == "java" || language == "csharp" || language == "go") && import_has_unquoted_single_quote(expression) {
+        return Err(shared4.import_text_error("foreign character literals need an explicit migration adapter"))
     }
     if language == "ts" || language == "js" {
         expression = expression.replace("!==", "!=").replace("===", "==")
@@ -384,18 +284,18 @@ jet_cli_import_foreign_expression: fn(language: String, raw: String, float_liter
         {foreign: "console.log(", jet: "print("},
     }
     loop pair in replacements {
-        expression = jet_cli_import_replace_unquoted(expression, pair.foreign, pair.jet)
+        expression = import_replace_unquoted(expression, pair.foreign, pair.jet)
     }
-    Ok(jet_cli_import_parse_expression_with_float(expression, float_literals)!)
+    Ok(import_parse_expression_with_float(expression, float_literals)!)
 }
 
 // A borrowed String parameter returned by value is copied, in the current
 // explicit-copy spelling.
-jet_cli_import_materialize_borrowed_string: fn(function: JetCLIImportFunction, source: String, expression: String) -> String {
-    no_semi: jet_cli_import_trim_suffix(source.trim(), ";")
-    canonical: jet_cli_import_canonical_identifier(no_semi.trim())
+import_materialize_borrowed_string: fn(function: shared4.ImportFunction, source: String, expression: String) -> String {
+    no_semi: shared4.import_trim_suffix(source.trim(), ";")
+    canonical: import_canonical_identifier(no_semi.trim())
     loop param in function.params {
-        if param.ty == "String" && jet_cli_import_canonical_identifier(param.name) == canonical {
+        if param.ty == "String" && import_canonical_identifier(param.name) == canonical {
             if !expression.ends_with(".move()") && !expression.ends_with(".copy()") {
                 return "{expression}.copy()"
             }
@@ -405,11 +305,11 @@ jet_cli_import_materialize_borrowed_string: fn(function: JetCLIImportFunction, s
     expression.copy()
 }
 
-jet_cli_import_quote: fn(byte: U8) -> Bool {
+import_quote: fn(byte: U8) -> Bool {
     byte == (U8{39}) || byte == (U8{34}) || byte == (U8{96})
 }
 
-jet_cli_import_strip_foreign_line_comment: fn(raw: String) -> String {
+import_strip_foreign_line_comment: fn(raw: String) -> String {
     bytes: raw.bytes()
     ^quote: U8{0}
     ^escaped: false
@@ -424,9 +324,9 @@ jet_cli_import_strip_foreign_line_comment: fn(raw: String) -> String {
                 }
             }
             else -> {
-                if jet_cli_import_quote(byte) { quote = byte } else {
+                if import_quote(byte) { quote = byte } else {
                     if byte == (U8{47}) && at + 1 < bytes.len() && bytes[at + 1] == (U8{47}) {
-                        return jet_cli_import_byte_slice(bytes, 0, at)
+                        return shared4.import_byte_slice(bytes, 0, at)
                     }
                 }
             }
@@ -436,7 +336,7 @@ jet_cli_import_strip_foreign_line_comment: fn(raw: String) -> String {
 }
 
 // Replace unquoted text. Byte buffer: linear, no repeated tail-string copies.
-jet_cli_import_replace_unquoted: fn(text: String, needle: String, replacement: String) -> String {
+import_replace_unquoted: fn(text: String, needle: String, replacement: String) -> String {
     bytes: text.bytes()
     wanted: needle.bytes()
     inserted: replacement.bytes()
@@ -458,14 +358,14 @@ jet_cli_import_replace_unquoted: fn(text: String, needle: String, replacement: S
             }
             else -> {
                 if {
-                    jet_cli_import_quote(byte) -> {
+                    import_quote(byte) -> {
                         quote = byte
                         output.push(byte)
                         at += 1
                     }
                     else -> {
                         if {
-                            jet_cli_import_byte_match(bytes, at, wanted) -> {
+                            import_byte_match(bytes, at, wanted) -> {
                                 loop item in inserted { output.push(item) }
                                 at += wanted.len()
                             }
@@ -482,11 +382,11 @@ jet_cli_import_replace_unquoted: fn(text: String, needle: String, replacement: S
     String.from_bytes(output) !! panic("unquoted replacement UTF-8")
 }
 
-jet_cli_import_has_unquoted_char: fn(text: String, needle: String) -> Bool {
-    jet_cli_import_find_unquoted(text, needle) != None
+import_has_unquoted_char: fn(text: String, needle: String) -> Bool {
+    import_find_unquoted(text, needle) != None
 }
 
-jet_cli_import_has_unquoted_single_quote: fn(text: String) -> Bool {
+import_has_unquoted_single_quote: fn(text: String) -> Bool {
     ^quote: U8{0}
     ^escaped: false
     loop byte in text.bytes() {
@@ -508,7 +408,7 @@ jet_cli_import_has_unquoted_single_quote: fn(text: String) -> Bool {
 }
 
 // Find unquoted text. Returns a BYTE offset; wanted is one scalar.
-jet_cli_import_find_unquoted: fn(line: String, wanted: String) -> Int? {
+import_find_unquoted: fn(line: String, wanted: String) -> Int? {
     bytes: line.bytes()
     target: wanted.bytes()
     ^quote: U8{0}
@@ -525,17 +425,17 @@ jet_cli_import_find_unquoted: fn(line: String, wanted: String) -> Int? {
                 }
             }
             else -> {
-                if jet_cli_import_quote(byte) { quote = byte } else {
-                    if jet_cli_import_byte_match(bytes, at, target) { return Val(at) }
+                if import_quote(byte) { quote = byte } else {
+                    if import_byte_match(bytes, at, target) { return Val(at) }
                 }
             }
         }
-        at += jet_cli_import_utf8_width(byte)
+        at += import_utf8_width(byte)
     }
     None
 }
 
-jet_cli_import_brace_delta: fn(line: String) -> Int {
+import_brace_delta: fn(line: String) -> Int {
     ^quote: U8{0}
     ^escaped: false
     ^delta: 0
@@ -549,7 +449,7 @@ jet_cli_import_brace_delta: fn(line: String) -> Int {
                 }
             }
             else -> {
-                if jet_cli_import_quote(byte) { quote = byte } else {
+                if import_quote(byte) { quote = byte } else {
                     if byte == (U8{123}) { delta += 1 }
                     if byte == (U8{125}) { delta -= 1 }
                 }
@@ -559,7 +459,7 @@ jet_cli_import_brace_delta: fn(line: String) -> Int {
     delta
 }
 
-jet_cli_import_strip_unquoted_braces: fn(line: String) -> String {
+import_strip_unquoted_braces: fn(line: String) -> String {
     ^output: [U8]{}
     ^quote: U8{0}
     ^escaped: false
@@ -575,7 +475,7 @@ jet_cli_import_strip_unquoted_braces: fn(line: String) -> String {
             }
             else -> {
                 if {
-                    jet_cli_import_quote(byte) -> {
+                    import_quote(byte) -> {
                         quote = byte
                         output.push(byte)
                     }
@@ -589,7 +489,7 @@ jet_cli_import_strip_unquoted_braces: fn(line: String) -> String {
     String.from_bytes(output) !! panic("brace stripping UTF-8")
 }
 
-JetCLIImportToken: enum {
+ImportToken: enum {
     Word(String),
     Number(String),
     Text(String),
@@ -599,13 +499,13 @@ JetCLIImportToken: enum {
     Comma,
 }
 
-jet_cli_import_parse_expression: fn(raw: String) -> String JetCLIImportTextError! {
-    Ok(jet_cli_import_parse_expression_with_float(raw, false)!)
+import_parse_expression: fn(raw: String) -> String shared4.ImportTextError! {
+    Ok(import_parse_expression_with_float(raw, false)!)
 }
 
-jet_cli_import_parse_expression_with_float: fn(raw: String, float_literals: Bool) -> String JetCLIImportTextError! {
-    tokens: jet_cli_import_lex(raw)!
-    if tokens.is_empty() { return Err(jet_cli_import_text_error("empty expression")) }
+import_parse_expression_with_float: fn(raw: String, float_literals: Bool) -> String shared4.ImportTextError! {
+    tokens: import_lex(raw)!
+    if tokens.is_empty() { return Err(shared4.import_text_error("empty expression")) }
     ^depth: 0
     ^expect_value: true
     ^output: [U8]{}
@@ -613,45 +513,45 @@ jet_cli_import_parse_expression_with_float: fn(raw: String, float_literals: Bool
         if token == {
             .Word(word) -> {
                 if !expect_value && word != "and" && word != "or" {
-                    return Err(jet_cli_import_text_error("unsupported expression near {word}"))
+                    return Err(shared4.import_text_error("unsupported expression near {word}"))
                 }
                 if word == "None" {
-                    return Err(jet_cli_import_text_error("None needs an explicit Option mapping"))
+                    return Err(shared4.import_text_error("None needs an explicit Option mapping"))
                 }
                 dynamic_values: [String]{"null", "nil", "undefined", "new", "this"}
                 if dynamic_values.contains(word) {
-                    return Err(jet_cli_import_text_error("dynamic or reference value has no proven scalar mapping"))
+                    return Err(shared4.import_text_error("dynamic or reference value has no proven scalar mapping"))
                 }
                 mapped: if word == {
                     "True" | "true" -> "true"
                     "False" | "false" -> "false"
                     "and" -> "&&"
                     "or" -> "||"
-                    else -> jet_cli_import_canonical_identifier(word)
+                    else -> import_canonical_identifier(word)
                 }
-                jet_cli_import_push_piece(^output, mapped)
+                import_push_piece(^output, mapped)
                 expect_value = mapped == "&&" || mapped == "||"
             }
             .Number(value) -> {
                 if !expect_value {
-                    return Err(jet_cli_import_text_error("two adjacent expression values"))
+                    return Err(shared4.import_text_error("two adjacent expression values"))
                 }
                 mapped: if float_literals && !value.contains(".") { "{value}.0" } else { value.copy() }
-                jet_cli_import_push_piece(^output, mapped)
+                import_push_piece(^output, mapped)
                 expect_value = false
             }
             .Text(value) -> {
                 if !expect_value {
-                    return Err(jet_cli_import_text_error("two adjacent expression values"))
+                    return Err(shared4.import_text_error("two adjacent expression values"))
                 }
-                jet_cli_import_push_piece(^output, value)
+                import_push_piece(^output, value)
                 expect_value = false
             }
             .Op(op) -> {
                 if expect_value && op != "-" && op != "!" {
-                    return Err(jet_cli_import_text_error("operator {op} needs a left operand"))
+                    return Err(shared4.import_text_error("operator {op} needs a left operand"))
                 }
-                jet_cli_import_push_piece(^output, op)
+                import_push_piece(^output, op)
                 expect_value = true
             }
             .Open -> {
@@ -661,7 +561,7 @@ jet_cli_import_parse_expression_with_float: fn(raw: String, float_literals: Bool
             }
             .Close -> {
                 if depth == 0 || expect_value {
-                    return Err(jet_cli_import_text_error("unbalanced expression parentheses"))
+                    return Err(shared4.import_text_error("unbalanced expression parentheses"))
                 }
                 output.push(U8{41})
                 depth -= 1
@@ -669,7 +569,7 @@ jet_cli_import_parse_expression_with_float: fn(raw: String, float_literals: Bool
             }
             .Comma -> {
                 if depth == 0 || expect_value {
-                    return Err(jet_cli_import_text_error("comma outside a call"))
+                    return Err(shared4.import_text_error("comma outside a call"))
                 }
                 output.push(U8{44})
                 output.push(U8{32})
@@ -677,14 +577,14 @@ jet_cli_import_parse_expression_with_float: fn(raw: String, float_literals: Bool
             }
         }
     }
-    if depth != 0 || expect_value { return Err(jet_cli_import_text_error("incomplete expression")) }
+    if depth != 0 || expect_value { return Err(shared4.import_text_error("incomplete expression")) }
     Ok(String.from_bytes(output) !! panic("expression output UTF-8"))
 }
 
 // The foreign lexer; even non-ASCII token failures display each byte as a char.
-jet_cli_import_lex: fn(raw: String) -> [JetCLIImportToken] JetCLIImportTextError! {
+import_lex: fn(raw: String) -> [ImportToken] shared4.ImportTextError! {
     bytes: raw.bytes()
-    ^out: [JetCLIImportToken]{}
+    ^out: [ImportToken]{}
     ^at: 0
     loop at < bytes.len() {
         byte: bytes[at]
@@ -694,27 +594,27 @@ jet_cli_import_lex: fn(raw: String) -> [JetCLIImportToken] JetCLIImportTextError
         }
         start: at
         if {
-            jet_cli_import_alpha(byte) || byte == (U8{95}) -> {
+            import_alpha(byte) || byte == (U8{95}) -> {
                 at += 1
-                loop at < bytes.len() && (jet_cli_import_alpha(bytes[at]) || jet_cli_import_digit(bytes[at]) || bytes[at] == (U8{95})) {
+                loop at < bytes.len() && (import_alpha(bytes[at]) || import_digit(bytes[at]) || bytes[at] == (U8{95})) {
                     at += 1
                 }
-                out.push(JetCLIImportToken.Word(jet_cli_import_byte_slice(bytes, start, at)))
+                out.push(ImportToken.Word(shared4.import_byte_slice(bytes, start, at)))
             }
             else -> {
                 if {
-                    jet_cli_import_digit(byte) -> {
+                    import_digit(byte) -> {
                         at += 1
                         ^dots: 0
-                        loop at < bytes.len() && (jet_cli_import_digit(bytes[at]) || bytes[at] == (U8{46})) {
+                        loop at < bytes.len() && (import_digit(bytes[at]) || bytes[at] == (U8{46})) {
                             if bytes[at] == (U8{46}) { dots += 1 }
                             at += 1
                         }
-                        value: jet_cli_import_byte_slice(bytes, start, at)
+                        value: shared4.import_byte_slice(bytes, start, at)
                         if dots > 1 || value.ends_with(".") {
-                            return Err(jet_cli_import_text_error("malformed numeric literal"))
+                            return Err(shared4.import_text_error("malformed numeric literal"))
                         }
-                        out.push(JetCLIImportToken.Number(value))
+                        out.push(ImportToken.Number(value))
                     }
                     else -> {
                         if {
@@ -727,35 +627,35 @@ jet_cli_import_lex: fn(raw: String) -> [JetCLIImportToken] JetCLIImportTextError
                                     at += 1
                                 }
                                 if at >= bytes.len() {
-                                    return Err(jet_cli_import_text_error("unterminated Python string"))
+                                    return Err(shared4.import_text_error("unterminated Python string"))
                                 }
-                                value: jet_cli_import_byte_slice(bytes, content, at).replace("\"", "\\\"")
+                                value: shared4.import_byte_slice(bytes, content, at).replace("\"", "\\\"")
                                 at += 1
-                                out.push(JetCLIImportToken.Text("\"{value}\""))
+                                out.push(ImportToken.Text("\"{value}\""))
                             }
                             else -> {
                                 ^matched: false
                                 operators: [String]{"==", "!=", "<=", ">=", "&&", "||"}
                                 loop op in operators {
-                                    if jet_cli_import_byte_match(bytes, at, op.bytes()) {
-                                        out.push(JetCLIImportToken.Op(op.copy()))
+                                    if import_byte_match(bytes, at, op.bytes()) {
+                                        out.push(ImportToken.Op(op.copy()))
                                         at += 2
                                         matched = true
                                         break
                                     }
                                 }
                                 if matched { skip }
-                                if byte == (U8{40}) { out.push(JetCLIImportToken.Open) } else {
-                                    if byte == (U8{41}) { out.push(JetCLIImportToken.Close) } else {
-                                        if byte == (U8{44}) { out.push(JetCLIImportToken.Comma) } else {
-                                            other: jet_cli_import_latin1_byte(byte)
+                                if byte == (U8{40}) { out.push(ImportToken.Open) } else {
+                                    if byte == (U8{41}) { out.push(ImportToken.Close) } else {
+                                        if byte == (U8{44}) { out.push(ImportToken.Comma) } else {
+                                            other: import_latin1_byte(byte)
                                             singles: [String]{"+", "-", "*", "/", "%", "<", ">", "!"}
                                             if {
                                                 singles.contains(other) -> {
-                                                    out.push(JetCLIImportToken.Op(other))
+                                                    out.push(ImportToken.Op(other))
                                                 }
                                                 else -> {
-                                                    return Err(jet_cli_import_text_error("unsupported Python expression token {other}"))
+                                                    return Err(shared4.import_text_error("unsupported Python expression token {other}"))
                                                 }
                                             }
                                         }
@@ -772,21 +672,21 @@ jet_cli_import_lex: fn(raw: String) -> [JetCLIImportToken] JetCLIImportTextError
     Ok(out)
 }
 
-jet_cli_import_latin1_byte: fn(byte: U8) -> String {
+import_latin1_byte: fn(byte: U8) -> String {
     if byte < (U8{128}) { return String.from_bytes([U8]{byte}) !! panic("ASCII token") }
     value: Int{byte}
     String.from_bytes([U8]{checked(U8{192 + value /% 64}) ?? panic("Latin-1 lead"), checked(U8{128 + value % 64}) ?? panic("Latin-1 trail")}) !! panic("Latin-1 token")
 }
 
-jet_cli_import_push_piece: fn(output: ^[U8], piece: String) {
+import_push_piece: fn(output: ^[U8], piece: String) {
     if !output.is_empty() && output[output.len() - 1] != (U8{40}) && output[output.len() - 1] != (U8{32}) {
         output.push(U8{32})
     }
     loop byte in piece.bytes() { output.push(byte) }
 }
 
-jet_cli_import_assignment: fn(line: String) -> {left: String, right: String}? {
-    pair: jet_cli_import_split_top(line, "=") ?? return None
+import_assignment: fn(line: String) -> {left: String, right: String}? {
+    pair: import_split_top(line, "=") ?? return None
     if pair.right.starts_with("=") || pair.left.ends_with("!") || pair.left.ends_with("<") || pair.left.ends_with(">") {
         return None
     }
@@ -794,9 +694,111 @@ jet_cli_import_assignment: fn(line: String) -> {left: String, right: String}? {
 }
 
 // The indentation, spaces/tabs only, measured in bytes.
-jet_cli_import_indentation: fn(line: String) -> Int {
+import_indentation: fn(line: String) -> Int {
     ^at: 0
     bytes: line.bytes()
     loop at < bytes.len() && (bytes[at] == (U8{32}) || bytes[at] == (U8{9})) { at += 1 }
     at
+}
+
+shared4: module {
+// Shared byte slicing: byte search offsets must not reach String.slice.
+import_byte_slice: fn(bytes: [U8], start: Int, end: Int) -> String {
+    String.from_bytes(bytes[start..<end]) !! panic("import text slice is not UTF-8")
+}
+
+import_find_bytes: fn(bytes: [U8], needle: String, last: Bool) -> Int? {
+    wanted: needle.bytes()
+    ^found: Int?{None}
+    loop at in 0..<bytes.len() + 1 {
+        if import_byte_match(bytes, at, wanted) {
+            if !last { return Val(at) }
+            found = Val(at)
+        }
+    }
+    found
+}
+
+import_before: fn(text: String, needle: String) -> String {
+    at: import_find_bytes(text.bytes(), needle, false) ?? return text.copy()
+    import_byte_slice(text.bytes(), 0, at)
+}
+
+import_trim_suffix: fn(text: String, suffix: String) -> String {
+    bytes: text.bytes()
+    wanted: suffix.bytes()
+    ^end: bytes.len()
+    loop end >= wanted.len() && import_byte_match(bytes, end - wanted.len(), wanted) {
+        end -= wanted.len()
+    }
+    import_byte_slice(bytes, 0, end)
+}
+
+// Slice `[start..<end]` of `bytes` with leading and trailing Unicode whitespace
+// trimmed before materializing one owned String (no intermediate slice+copy).
+import_trimmed_slice: fn(bytes: [U8], start: Int, end: Int) -> String {
+    ^lo: start
+    loop lo < end {
+        width: import_utf8_width(bytes[lo])
+        if lo + width > end || !import_space_at(bytes, lo, width) { break }
+        lo += width
+    }
+    ^hi: lo
+    ^at: lo
+    loop at < end {
+        width: import_utf8_width(bytes[at])
+        if at + width > end { break }
+        if !import_space_at(bytes, at, width) { hi = at + width }
+        at += width
+    }
+    import_byte_slice(bytes, lo, hi)
+}
+
+// Unicode whitespace, scanned once without character-index slicing.
+import_words: fn(text: String) -> [String] {
+    bytes: text.bytes()
+    ^out: [String]{}
+    ^start: 0
+    ^at: 0
+    loop at < bytes.len() {
+        width: import_utf8_width(bytes[at])
+        if import_space_at(bytes, at, width) {
+            if start < at { out.push(import_byte_slice(bytes, start, at)) }
+            start = at + width
+        }
+        at += width
+    }
+    if start < at { out.push(import_byte_slice(bytes, start, at)) }
+    out
+}
+
+import_identifier: fn(value: String) -> Bool {
+    bytes: value.bytes()
+    if bytes.is_empty() || (!import_alpha(bytes[0]) && bytes[0] != (U8{95})) { return false }
+    loop byte in bytes {
+        if !import_alpha(byte) && !import_digit(byte) && byte != (U8{95}) {
+            return false
+        }
+    }
+    true
+}
+
+// Split on commas, deliberately not quote-aware.
+import_split_commas: fn(raw: String) -> [String] {
+    bytes: raw.bytes()
+    ^out: [String]{}
+    ^start: 0
+    ^depth: 0
+    loop at in 0..<bytes.len() {
+        byte: bytes[at]
+        if byte == (U8{40}) || byte == (U8{91}) { depth += 1 }
+        if byte == (U8{41}) || byte == (U8{93}) { depth -= 1 }
+        if byte == (U8{44}) && depth == 0 {
+            out.push(import_trimmed_slice(bytes, start, at))
+            start = at + 1
+        }
+    }
+    out.push(import_trimmed_slice(bytes, start, bytes.len()))
+    out
+}
 }

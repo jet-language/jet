@@ -1,30 +1,35 @@
 use {
-    jet_pkg_model.[pkg_sha256_hex]
+    digest_mod: jet_pkg_model.digest
     files: core.files
     sys: core.sys
+}
+use {
+    env_model: jet_env_model.shared
+    file_sync: "../Source/ManagedFiles/FileSync.jet"
+    managed_files: jet_env_model.managed_files
 }
 
 env_files_test_project: fn(prefix: String) -> String {
     files.tmpdir(prefix) !! panic("claim project dir")
 }
 
-env_files_test_declaration: fn(destination: String, sensitive: Bool) -> ManagedFile {
-    ManagedFile{destination: destination.copy(), content: Val("same bytes".bytes()), mode: FileMode.Symlink, sensitive: sensitive, conflict: FileConflict.Refuse}
+env_files_test_declaration: fn(destination: String, sensitive: Bool) -> env_model.ManagedFile {
+    env_model.ManagedFile{destination: destination.copy(), content: Val("same bytes".bytes()), mode: managed_files.FileMode.Symlink, sensitive: sensitive, conflict: managed_files.FileConflict.Refuse}
 }
 
 env_files_test_mode: fn(path: String) -> Int {
     ((files.stat(path) !! panic("stat {path}")).mode) & 0o7777
 }
 
-env_files_test_plan: fn(root: String, declarations: [ManagedFile]) -> FilePlan {
-    env_files_plan(root, declarations) !! panic("plan managed files")
+env_files_test_plan: fn(root: String, declarations: [env_model.ManagedFile]) -> file_sync.FilePlan {
+    file_sync.env_files_plan(root, declarations) !! panic("plan managed files")
 }
 
-env_files_test_apply: fn(plan: FilePlan) -> FileSyncReport {
+env_files_test_apply: fn(plan: file_sync.FilePlan) -> file_sync.Report {
     plan.apply() !! panic("apply managed files")
 }
 
-env_files_test_action: fn(plan: FilePlan, destination: String) -> FileActionKind {
+env_files_test_action: fn(plan: file_sync.FilePlan, destination: String) -> file_sync.FileActionKind {
     loop action in plan.actions {
         if action.destination == destination { return action.kind }
     }
@@ -42,7 +47,7 @@ env_files_test_action: fn(plan: FilePlan, destination: String) -> FileActionKind
     assert(public_debug.contains("[115, 97, 109, 101, 32, 98, 121, 116, 101, 115]"))
 
     root: env_files_test_project("jet-env-files-debug-")
-    plan: env_files_test_plan(root, [ManagedFile]{private})
+    plan: env_files_test_plan(root, [env_model.ManagedFile]{private})
     plan_debug: "{plan:Debug}"
     assert(!plan_debug.contains("managed-hostile-secret"))
     assert(plan_debug.contains("<redacted>"))
@@ -57,7 +62,7 @@ env_files_test_action: fn(plan: FilePlan, destination: String) -> FileActionKind
     temp: files.join(root, "secret.tmp")
     ^declaration: env_files_test_declaration("private", true)
     declaration.permissions = Val(0o644)
-    output: env_files_create_new_file(temp, env_files_destination_permissions(declaration)) !! panic("create sensitive temp")
+    output: file_sync.env_files_create_new_file(temp, file_sync.env_files_destination_permissions(declaration)) !! panic("create sensitive temp")
     info: output.stat() !! panic("stat sensitive temp")
     assert_eq((info.mode) & 0o7777, 0o600)
     files.remove_all(root).drop("temp project cleanup")
@@ -69,13 +74,13 @@ env_files_test_action: fn(plan: FilePlan, destination: String) -> FileActionKind
     }
     root: env_files_test_project("jet-env-files-sensitive-permissions-")
     ^file: env_files_test_declaration("private", true)
-    file.mode = FileMode.Copy
+    file.mode = managed_files.FileMode.Copy
     file.permissions = Val(0o644)
-    digest: pkg_sha256_hex("same bytes".bytes())
-    plan: env_files_test_plan(root, [ManagedFile]{file.copy()})
+    digest: digest_mod.pkg_sha256_hex("same bytes".bytes())
+    plan: env_files_test_plan(root, [env_model.ManagedFile]{file.copy()})
     assert_eq(env_files_test_apply(plan).applied, 1)
     assert_eq(env_files_test_mode(files.join(root, "private")), 0o600)
-    object: env_files_object_path(files.join(root, ".jet/files/objects"), file, digest)
+    object: file_sync.env_files_object_path(files.join(root, ".jet/files/objects"), file, digest)
     assert_eq(env_files_test_mode(object), 0o600)
     files.remove_all(root).drop("temp project cleanup")
 }
@@ -86,14 +91,14 @@ env_files_test_action: fn(plan: FilePlan, destination: String) -> FileActionKind
     }
     root: env_files_test_project("jet-env-files-copy-mode-")
     ^file: env_files_test_declaration("private", true)
-    file.mode = FileMode.Copy
+    file.mode = managed_files.FileMode.Copy
     file.permissions = Val(0o644)
-    assert_eq(env_files_test_apply(env_files_test_plan(root, [ManagedFile]{file.copy()})).applied, 1)
+    assert_eq(env_files_test_apply(env_files_test_plan(root, [env_model.ManagedFile]{file.copy()})).applied, 1)
 
     destination: files.join(root, "private")
     files.set_mode(destination, 0o644) !! panic("relax permissions")
-    repaired: env_files_test_plan(root, [ManagedFile]{file})
-    assert_eq(repaired.actions[0].kind, FileActionKind.ReplaceOwned)
+    repaired: env_files_test_plan(root, [env_model.ManagedFile]{file})
+    assert_eq(repaired.actions[0].kind, file_sync.FileActionKind.ReplaceOwned)
     env_files_test_apply(repaired)
     assert_eq(env_files_test_mode(destination), 0o600)
     files.remove_all(root).drop("temp project cleanup")
@@ -104,7 +109,7 @@ env_files_test_action: fn(plan: FilePlan, destination: String) -> FileActionKind
         return
     }
     root: env_files_test_project("jet-env-files-")
-    declarations: [ManagedFile]{env_files_test_declaration("public", false), env_files_test_declaration("private", true)}
+    declarations: [env_model.ManagedFile]{env_files_test_declaration("public", false), env_files_test_declaration("private", true)}
     first: env_files_test_plan(root, declarations)
     assert_eq(env_files_test_apply(first).applied, 2)
 
@@ -116,7 +121,7 @@ env_files_test_action: fn(plan: FilePlan, destination: String) -> FileActionKind
 
     files.set_mode(private_target, 0o644) !! panic("relax object permissions")
     repaired: env_files_test_plan(root, declarations)
-    assert_eq(env_files_test_action(repaired, "private"), FileActionKind.ReplaceOwned)
+    assert_eq(env_files_test_action(repaired, "private"), file_sync.FileActionKind.ReplaceOwned)
     env_files_test_apply(repaired)
     assert_eq(env_files_test_mode(private_target), 0o400)
     files.remove_all(root).drop("temp project cleanup")
@@ -134,11 +139,11 @@ env_files_test_action: fn(plan: FilePlan, destination: String) -> FileActionKind
     files.write_bytes(outside, "same bytes".bytes()) !! panic("write outside target")
 
     file: env_files_test_declaration("config", false)
-    digest: pkg_sha256_hex("same bytes".bytes())
-    object: env_files_object_path(objects, file, digest)
+    digest: digest_mod.pkg_sha256_hex("same bytes".bytes())
+    object: file_sync.env_files_object_path(objects, file, digest)
     files.symlink(outside, object) !! panic("plant object symlink")
 
-    plan: env_files_test_plan(root, [ManagedFile]{file})
+    plan: env_files_test_plan(root, [env_model.ManagedFile]{file})
     if plan.apply() == {
         .Ok(_) -> { panic("a symlinked object must be refused") }
         .Err(error) -> {
@@ -156,7 +161,7 @@ env_files_test_action: fn(plan: FilePlan, destination: String) -> FileActionKind
         return
     }
     root: env_files_test_project("jet-env-files-sensitive-platform-")
-    if env_files_plan(root, [ManagedFile]{env_files_test_declaration("private", true)}) == {
+    if file_sync.env_files_plan(root, [env_model.ManagedFile]{env_files_test_declaration("private", true)}) == {
         .Ok(_) -> { panic("sensitive files must be refused without private pre-write permissions") }
         .Err(error) -> {
             message: error.message()

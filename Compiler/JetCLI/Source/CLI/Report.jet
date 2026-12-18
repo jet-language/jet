@@ -7,37 +7,299 @@
 // them is Status.jet.
 use {
     cli_files: core.files
-    jet_foundation.[
-        Diagnostic,
-        DiagnosticBuildError,
-        DiagnosticCryptoMisuseReason,
-        DiagnosticOrigin,
-        DiagnosticRecord,
-        DiagnosticRecordOrigin,
-        DiagnosticRecordSpan,
-        DiagnosticSourceTexts,
-        diagnostic_cause_matches,
-        diagnostic_from_registry,
-        diagnostic_display_name,
-        diagnostic_no_fix_kind_word,
-        diagnostic_record,
-        diagnostic_repair_paths,
-        diagnostic_source_column,
-        diagnostic_source_line,
-        diagnostic_source_position,
-        diagnostic_source_texts,
-        diagnostic_tier_word,
-        sha256_hex,
-    ]
-    jet_eval.[jet_eval_compiler_services_record_origin, jet_eval_compiler_services_record_span, jet_eval_compiler_services_record_value]
-    jet_pkg_model.[WorkspaceDeclarationCache]
+    foundation: jet_foundation.common
+    compiler_services: jet_eval.compiler_services
+    shared5_mod: jet_pkg_model.shared5
+}
+use {
+    diagnostic_mod: jet_foundation.diagnostic
+    diagnostics_mod: jet_foundation.diagnostics
+    project_root
+    project_root.[find_package_root_checked, find_workspace_root_checked]
+    record_mod: jet_foundation.record_mod
+    render: jet_foundation.render
+    sha256: jet_foundation.sha256
+    status
 }
 
-JET_CLI_REPORT_SCHEMA: "jet.report/v4"
+// The report path of `value` under `base`: relative to the folder jet
+// ran in when the file is under it, with a `../` step for each folder up to
+// another file of the project that folder belongs to, and absolute for a file
+// outside that project or when the working directory is unknown.
+file2: fn(base: shared5.Base?, value: String) -> String {
+    known: base.copy() ?? return shared5.path2(None, value)
+    absolute: shared5.path2(known.cwd, value)
+    if !absolute.starts_with("/") { return absolute }
+    folder: known.cwd ?? return absolute
+    here: shared5.path2(None, folder)
+    if under(here, absolute) == .Val(relative) { return relative }
+    project: known.root ?? return absolute
+    top: shared5.path2(None, project)
+    if !within2(top, absolute) || !within2(top, here) { return absolute }
+    relative3(here, absolute)
+}
+
+// `absolute` relative to the directory `root`, or None outside it.
+under: fn(root: String, absolute: String) -> String? {
+    prefix: if root.ends_with("/") { root.copy() } else { "{root}/" }
+    if absolute.starts_with(prefix) && absolute.len() > prefix.len() {
+        return Val(absolute.removeprefix(prefix))
+    }
+    None
+}
+
+// Whether the normalized absolute `path` is the directory `root` or under it.
+within2: fn(root: String, path: String) -> Bool {
+    path == root || under(root, path) != None
+}
+
+// The normalized absolute `path` named from the directory `from`: a `..` for
+// each of `from`'s folders past their shared prefix, then the rest of `path`.
+relative3: fn(from: String, path: String) -> String {
+    ^left: [String]{}
+    loop part in from.split("/") {
+        if part != "" { left.push(part) }
+    }
+    ^right: [String]{}
+    loop part in path.split("/") {
+        if part != "" { right.push(part) }
+    }
+    ^shared: 0
+    loop shared < left.len() && shared < right.len() && left[shared] == right[shared] { shared += 1 }
+    ^steps: [String]{}
+    loop _ in shared..<left.len() { steps.push("..") }
+    loop index in shared..<right.len() { steps.push(right[index].copy()) }
+    if steps.len() == 0 { return "." }
+    steps.join("/")
+}
+
+crypto_reason: fn(reason: diagnostic_mod.CryptoMisuseReason) -> String {
+    if reason == {
+        .InvalidLength -> "invalid_length"
+        .NonceLength -> "nonce_length"
+        .OutputLength -> "output_length"
+        .SaltLength -> "salt_length"
+        .MemoryCost -> "memory_cost"
+        .IterationCount -> "iteration_count"
+        .LaneCount -> "lane_count"
+        .MemoryTimeCost -> "memory_time_cost"
+        .RawNonce -> "raw_nonce"
+        .RawAlgorithm -> "raw_algorithm"
+        .DeterministicEntropy -> "deterministic_entropy"
+    }
+}
+
+optional_string: fn(value: String?) -> String {
+    text: value.copy() ?? return "null"
+    status.json_string(text)
+}
+
+strings2: fn(values: [String]) -> String {
+    rendered: [loop value in values { status.json_string(value) }]
+    "[{rendered.join(",")}]"
+}
+
+span3: fn(start: Int, end: Int) -> String {
+    "{{\"start\":{start},\"end\":{end}}}"
+}
+
+// `JetErrorReport.to_json`: the `jet.err/v1` object a build error carries. A
+// Jet error frame records no column and the report no separate origin frame
+// (the host codec's projection), so `column` is 0 and `origin` is absent.
+build_error_json: fn(report: diagnostic_mod.BuildFault) -> String {
+    ^fields: [String]{
+        "\"schema\":\"jet.err/v1\"",
+        "\"message\":{shared5.json_control_quote(report.message)}",
+    }
+    code: if report.code == {
+        .Val(text) -> shared5.json_control_quote(text)
+        .None -> "null"
+    }
+    fields.push("\"code\":{code}")
+    cause: if report.causes.len() == {
+        0 -> "null"
+        1 -> build_error_json(report.causes[0])
+        else -> {
+            causes: [loop item in report.causes { build_error_json(item) }]
+            "[{causes.join(",")}]"
+        }
+    }
+    fields.push("\"cause\":{cause}")
+    if report.typed_identity == .Val(identity) {
+        fields.push("\"typed_identity\":{shared5.json_control_quote(identity)}")
+    }
+    if report.context_frames.len() > 0 {
+        frames: [loop frame in report.context_frames { "{{\"text\":{shared5.json_control_quote(frame.text)},\"file\":{shared5.json_control_quote(frame.file)},\"line\":{frame.line}}}" }]
+        fields.push("\"context_frames\":[{frames.join(",")}]")
+    }
+    if report.source_journey.len() > 0 {
+        frames: [loop frame in report.source_journey { "{{\"fn_name\":{shared5.json_control_quote(frame.fn_name)},\"file\":{shared5.json_control_quote(frame.file)},\"line\":{frame.line},\"column\":0,\"note\":{shared5.json_control_quote(frame.note)},\"hops\":{frame.hops}}}" }]
+        fields.push("\"source_journey\":[{frames.join(",")}]")
+    }
+    if report.conversion_history.len() > 0 {
+        conversions: [loop conversion in report.conversion_history { "{{\"source\":{shared5.json_control_quote(conversion.source)},\"target\":{shared5.json_control_quote(conversion.target)}}}" }]
+        fields.push("\"conversion_history\":[{conversions.join(",")}]")
+    }
+    if report.details == .Val(details) {
+        // JetErrorDetails.to_json: field values are already JSON text.
+        members: [loop field in details.fields { "{shared5.json_control_quote(field.name)}:{field.value}" }]
+        source_span: if details.source_span == {
+            .Val(span) -> span3(span.start, span.end)
+            .None -> "null"
+        }
+        fields.push("\"details\":{{\"variant\":{shared5.json_control_quote(details.variant)},\"fields\":{{{members.join(",")}}},\"source_span\":{source_span}}}")
+    }
+    "{{{fields.join(",")}}}"
+}
+
+// `report_clear_counts`: for each report, how many other reports in the batch
+// name it in their cause chain.
+clear_counts: fn(diagnostics: [foundation.Diagnostic]) -> [Int] {
+    any_cause: loop diagnostic in diagnostics {
+        if diagnostic.cause.len() > 0 {
+            break true
+        }
+    } ?? false
+    ^counts: [Int]{}
+    loop (index, diagnostic) in diagnostics {
+        ^count: 0
+        if any_cause {
+            loop (dependent_index, dependent) in diagnostics {
+                if dependent_index == index { skip }
+                named: loop cause in dependent.cause {
+                    if diagnostic_mod.cause_matches(cause, diagnostic) {
+                        break true
+                    }
+                } ?? false
+                if named { count += 1 }
+            }
+        }
+        counts.push(count)
+    }
+    counts
+}
+
+// Whether a span of `diagnostic` or of its causes indexes the batch text: one
+// with no origin of its own.
+names_batch: fn(diagnostic: foundation.Diagnostic) -> Bool {
+    if diagnostic.span != None && diagnostic.origin == None { return true }
+    loop cause in diagnostic.cause {
+        if cause.span != None && cause.origin == None { return true }
+    }
+    false
+}
+
+// The SHA-256 of a batch's `source` when a report names it
+// (jet_cli_report_names_batch), else "": the batch text is hashed once.
+batch_digest: fn(diagnostics: [foundation.Diagnostic], source: String) -> String {
+    loop diagnostic in diagnostics {
+        if names_batch(diagnostic) { return sha256.hex2(source) }
+    }
+    ""
+}
+
+// The file and origin a span names: `origin`'s file under `base`, else the
+// batch's (`file`, the batch text's `digest`); handed text ("") names no path.
+origin2: fn(origin: foundation.Origin?, base: shared5.Base?, file: String, digest: String) -> record_mod.DiagnosticRecordOrigin {
+    if origin == .Val(placed) {
+        named: file2(base, placed.path)
+        return record_mod.DiagnosticRecordOrigin{path: if named.len() > 0 { String?{Val(named)} } else { String?{None} }, source_digest: "{placed.revision}"}
+    }
+    record_mod.DiagnosticRecordOrigin{path: if file.len() > 0 { String?{Val("{file}")} } else { String?{None} }, source_digest: "{digest}"}
+}
+
+// The record members of a report (CompilerDiagnostic version 3, the one
+// writer jet_eval_compiler_services_record_value), as JSON members.
+record_members: fn(record: record_mod.DiagnosticRecord) -> String {
+    if shared5.compiler_checked_value(compiler_services.record_value(record)) == .Object(fields) {
+        return status.fields_json(fields)
+    }
+    panic("internal compiler error: a CompilerDiagnostic value printed as no object")
+}
+
+// jet_cli_report_json over a batch's indexed sources (`sources`, Render.jet):
+// each source a line or column reads is indexed once per batch. `digest` is
+// the batch text's (jet_cli_report_batch_digest). A jet.report/v4 report is
+// `schema`, the record, then the report extension.
+json_with: fn(diagnostic: foundation.Diagnostic, base: shared5.Base?, file: String, source: String, digest: String, clears: Int, sources: ^render.DiagnosticSourceTexts) -> String {
+    origin: origin2(diagnostic.origin, base, file, digest)
+    named: "{origin.path ?? ""}"
+    paths: record_mod.diagnostic_repair_paths(diagnostic)
+    names: [loop path in paths { file2(base, path) }]
+    record: record_mod.diagnostic_record(diagnostic, named, origin, paths, names)
+    if record.fix_edits.len() > 0 && diagnostic.no_fix_reason != None {
+        panic("internal compiler error: a report cannot carry fix_edits and no_fix_reason (diagnostic `{diagnostic.code}`)")
+    }
+    ^out: "{{\"schema\":{status.json_string(shared5.SCHEMA2)},{record_members(record)},\"moment\":{status.json_string(shared5.moment2(diagnostic.moment))},\"name\":{status.json_string(foundation.diagnostic_display_name(diagnostic.code))}"
+    if record_mod.diagnostic_tier_word(diagnostic) == .Val(tier) {
+        out = "{out},\"tier\":{status.json_string(tier)}"
+    }
+    if diagnostic.applicability == .Val(applicability) {
+        grade: if applicability == {
+            .Safe -> "safe"
+            .Suggested -> "suggested"
+        }
+        out = "{out},\"applicability\":{status.json_string(grade)}"
+    }
+    out = "{out},\"detail\":{optional_string(diagnostic.detail)},\"denial_kind\":{optional_string(diagnostic.denial_kind)},\"call_chain\":{strings2(diagnostic.call_chain)},\"scope_chain\":{strings2(diagnostic.scope_chain)},\"nearest_granting_scope\":{optional_string(diagnostic.nearest_granting_scope)}"
+    if {
+        diagnostic.span == .Val(span) -> {
+            position: render.diagnostic_source_position(^sources, diagnostic.origin, source)
+            out = "{out},\"line\":{render.diagnostic_source_line(sources.texts[position], span.start)},\"col\":{render.diagnostic_source_column(sources.texts[position], span.start)}"
+        }
+        else -> { out = "{out},\"line\":null,\"col\":null" }
+    }
+    if diagnostic.no_fix_reason == .Val(reason) {
+        out = "{out},\"no_fix_reason\":{{\"kind\":{status.json_string(record_mod.diagnostic_no_fix_kind_word(reason.kind))},\"next\":{status.json_string(reason.next ?? record.fix)}}}"
+    }
+    // A cause names its own file and text, as the record does: its origin,
+    // else the batch's when it has a span; one with no location names none.
+    causes: [loop cause in diagnostic.cause {
+        ^cause_span: "null"
+        ^cause_origin: "null"
+        ^cause_line: "null"
+        ^cause_col: "null"
+        if cause.span == .Val(found) {
+            placed: origin2(cause.origin, base, file, digest)
+            cause_span = status.json9(shared5.compiler_checked_value(compiler_services.record_span(record_mod.DiagnosticRecordSpan{file: "{placed.path ?? ""}", start: found.start, end: found.end})))
+            cause_origin = status.json9(shared5.compiler_checked_value(compiler_services.record_origin(placed)))
+            position: render.diagnostic_source_position(^sources, cause.origin, source)
+            cause_line = "{render.diagnostic_source_line(sources.texts[position], found.start)}"
+            cause_col = "{render.diagnostic_source_column(sources.texts[position], found.start)}"
+        }
+        "{{\"code\":{status.json_string(cause.code)},\"span\":{cause_span},\"origin\":{cause_origin},\"line\":{cause_line},\"col\":{cause_col}}}"
+    }]
+    out = "{out},\"cause\":[{causes.join(",")}]"
+    if diagnostic.labels.len() > 0 {
+        position: render.diagnostic_source_position(^sources, diagnostic.origin, source)
+        labels: [loop label in diagnostic.labels { "{{\"line\":{render.diagnostic_source_line(sources.texts[position], label.span.start)},\"col\":{render.diagnostic_source_column(sources.texts[position], label.span.start)},\"span\":{span3(label.span.start, label.span.end)},\"message\":{status.json_string(label.message)}}}" }]
+        out = "{out},\"labels\":[{labels.join(",")}]"
+    }
+    out = "{out},\"clears\":{clears}"
+    if diagnostic.structured == .Val(structured) {
+        if structured == {
+            .CryptoMisuse(reason, operation, expected, actual) -> {
+                out = "{out},\"reason\":{status.json_string(crypto_reason(reason))},\"operation\":{status.json_string(operation)}"
+                if expected == .Val(expected_text) {
+                    out = "{out},\"expected\":{status.json_string(expected_text)}"
+                }
+                if actual == .Val(actual_value) { out = "{out},\"actual\":{actual_value}" }
+            }
+            .BuildError(error_report) -> {
+                out = "{out},\"build_error\":{build_error_json(error_report)}"
+            }
+            .SuggestedEdits(_) | .RuntimeHostFault(_) -> {}
+        }
+    }
+    "{out}}}"
+}
+
+shared5: module {
+SCHEMA2: "jet.report/v4"
 
 // `std.env.current_dir`: the base that makes a relative report path
 // absolute. `None` when the process has no readable working directory.
-jet_cli_report_cwd: fn() -[FS, Env]> String? {
+cwd2: fn() -[FS, Env]> String? {
     directory: cli_files.cwd() !! return None
     Val(directory)
 }
@@ -46,7 +308,7 @@ jet_cli_report_cwd: fn() -[FS, Env]> String? {
 // written; a disk path becomes absolute against `cwd` and lexically normalized
 // (`.` dropped, `..` pops a component, never above the root). No filesystem
 // lookup is involved, so the path need not exist.
-jet_cli_report_path: fn(cwd: String?, value: String) -> String {
+path2: fn(cwd: String?, value: String) -> String {
     // copy: `value` stays with the caller (`value` is a read parameter: no move out of it, E0201)
     // and the new value owns its own.
     if value.len() == 0 || value.starts_with("<") { return value.copy() }
@@ -76,7 +338,7 @@ jet_cli_report_path: fn(cwd: String?, value: String) -> String {
 // relative path absolute (jet_cli_report_path) and is the folder report paths
 // are named from; `root` is the project the batch's input belongs to (its
 // workspace, repository or package root).
-JetCLIReportBase: struct {
+Base: struct {
     cwd: String?,
     root: String?,
 }
@@ -84,81 +346,30 @@ JetCLIReportBase: struct {
 // The report base of a batch checked under `file` ("" for a command-level
 // report): the working directory, and the project root that encloses
 // `file`, else the working directory's.
-jet_cli_report_base: fn(file: String) -[FS, Env]> JetCLIReportBase? {
-    cwd: jet_cli_report_cwd()
-    absolute: jet_cli_report_path(cwd, file)
+base2: fn(file: String) -[FS, Env]> Base? {
+    cwd: cwd2()
+    absolute: path2(cwd, file)
     ^start: cwd ?? ""
     if absolute.starts_with("/") {
-        start = if cli_files.is_dir(absolute) { absolute.move() } else { jet_cli_parent(absolute) ?? absolute.move() }
+        start = if cli_files.is_dir(absolute) { absolute.move() } else { parent2(absolute) ?? absolute.move() }
     }
-    if start.len() == 0 { return Val(JetCLIReportBase{cwd: cwd, root: None}) }
-    Val(JetCLIReportBase{cwd: cwd, root: jet_cli_report_root(start)})
+    if start.len() == 0 { return Val(Base{cwd: cwd, root: None}) }
+    Val(Base{cwd: cwd, root: root6(start)})
 }
 
 // The project root that encloses `start`, in jet_cli_selected_project_root
 // order (workspace, repository, package), or None for a standalone source.
-jet_cli_report_root: fn(start: String) -[FS, Env]> String? {
-    ^cache: WorkspaceDeclarationCache.new()
-    if jet_cli_find_workspace_root_checked(^cache, start) == .Ok(found) {
+root6: fn(start: String) -[FS, Env]> String? {
+    ^cache: shared5_mod.WorkspaceDeclarationCache.new()
+    if find_workspace_root_checked(^cache, start) == .Ok(found) {
         if found != None { return found }
     }
-    if jet_cli_find_repository_root(start) == .Val(root) { return Val(root) }
-    if jet_cli_find_package_root_checked(^cache, start) == .Ok(found) { return found }
+    if project_root.find_repository_root(start) == .Val(root) { return Val(root) }
+    if find_package_root_checked(^cache, start) == .Ok(found) { return found }
     None
 }
 
-// The report path of `value` under `base`: relative to the folder jet
-// ran in when the file is under it, with a `../` step for each folder up to
-// another file of the project that folder belongs to, and absolute for a file
-// outside that project or when the working directory is unknown.
-jet_cli_report_file: fn(base: JetCLIReportBase?, value: String) -> String {
-    known: base.copy() ?? return jet_cli_report_path(None, value)
-    absolute: jet_cli_report_path(known.cwd, value)
-    if !absolute.starts_with("/") { return absolute }
-    folder: known.cwd ?? return absolute
-    here: jet_cli_report_path(None, folder)
-    if jet_cli_report_under(here, absolute) == .Val(relative) { return relative }
-    project: known.root ?? return absolute
-    top: jet_cli_report_path(None, project)
-    if !jet_cli_report_within(top, absolute) || !jet_cli_report_within(top, here) { return absolute }
-    jet_cli_report_relative(here, absolute)
-}
-
-// `absolute` relative to the directory `root`, or None outside it.
-jet_cli_report_under: fn(root: String, absolute: String) -> String? {
-    prefix: if root.ends_with("/") { root.copy() } else { "{root}/" }
-    if absolute.starts_with(prefix) && absolute.len() > prefix.len() {
-        return Val(absolute.removeprefix(prefix))
-    }
-    None
-}
-
-// Whether the normalized absolute `path` is the directory `root` or under it.
-jet_cli_report_within: fn(root: String, path: String) -> Bool {
-    path == root || jet_cli_report_under(root, path) != None
-}
-
-// The normalized absolute `path` named from the directory `from`: a `..` for
-// each of `from`'s folders past their shared prefix, then the rest of `path`.
-jet_cli_report_relative: fn(from: String, path: String) -> String {
-    ^left: [String]{}
-    loop part in from.split("/") {
-        if part != "" { left.push(part) }
-    }
-    ^right: [String]{}
-    loop part in path.split("/") {
-        if part != "" { right.push(part) }
-    }
-    ^shared: 0
-    loop shared < left.len() && shared < right.len() && left[shared] == right[shared] { shared += 1 }
-    ^steps: [String]{}
-    loop _ in shared..<left.len() { steps.push("..") }
-    loop index in shared..<right.len() { steps.push(right[index].copy()) }
-    if steps.len() == 0 { return "." }
-    steps.join("/")
-}
-
-jet_cli_report_moment: fn(moment: DiagnosticMoment) -> String {
+moment2: fn(moment: DiagnosticMoment) -> String {
     if moment == {
         .Compile -> "compile"
         .Run -> "run"
@@ -167,23 +378,7 @@ jet_cli_report_moment: fn(moment: DiagnosticMoment) -> String {
     }
 }
 
-jet_cli_report_crypto_reason: fn(reason: DiagnosticCryptoMisuseReason) -> String {
-    if reason == {
-        .InvalidLength -> "invalid_length"
-        .NonceLength -> "nonce_length"
-        .OutputLength -> "output_length"
-        .SaltLength -> "salt_length"
-        .MemoryCost -> "memory_cost"
-        .IterationCount -> "iteration_count"
-        .LaneCount -> "lane_count"
-        .MemoryTimeCost -> "memory_time_cost"
-        .RawNonce -> "raw_nonce"
-        .RawAlgorithm -> "raw_algorithm"
-        .DeterministicEntropy -> "deterministic_entropy"
-    }
-}
-
-jet_cli_report_hex_digit: fn(value: Int) -> String {
+hex_digit: fn(value: Int) -> String {
     if value < 10 { return String.from_bytes([U8{48 + value}]) !! "0" }
     String.from_bytes([U8{87 + value}]) !! "0"
 }
@@ -193,7 +388,7 @@ jet_cli_report_hex_digit: fn(value: Int) -> String {
 // other than `\n`, `\r`, `\t` becomes `\u00xx`, and backspace and form feed
 // take that form too. The C1 scalars are the UTF-8 pairs `C2 80`.`C2 9F`; every
 // other byte run is copied verbatim.
-jet_cli_json_control_quote: fn(value: String) -> String {
+json_control_quote: fn(value: String) -> String {
     bytes: value.bytes()
     ^out: [U8]{U8{34}}
     ^index: 0
@@ -210,12 +405,12 @@ jet_cli_json_control_quote: fn(value: String) -> String {
         ^width: 1
         if escape.len() == 0 {
             if byte < 32 || byte == 127 {
-                escape = "\\u00{jet_cli_report_hex_digit((byte >> 4) & 15)}{jet_cli_report_hex_digit(byte & 15)}"
+                escape = "\\u00{hex_digit((byte >> 4) & 15)}{hex_digit(byte & 15)}"
             }
             if byte == 194 && index + 1 < bytes.len() {
                 next_byte: Int{bytes[index + 1]}
                 if next_byte >= 128 && next_byte <= 159 {
-                    escape = "\\u00{jet_cli_report_hex_digit((next_byte >> 4) & 15)}{jet_cli_report_hex_digit(next_byte & 15)}"
+                    escape = "\\u00{hex_digit((next_byte >> 4) & 15)}{hex_digit(next_byte & 15)}"
                     width = 2
                 }
             }
@@ -232,237 +427,32 @@ jet_cli_json_control_quote: fn(value: String) -> String {
     String.from_bytes(out) !! panic("jet_cli_json_control_quote: whole characters of UTF-8 text are UTF-8")
 }
 
-jet_cli_report_optional_string: fn(value: String?) -> String {
-    text: value.copy() ?? return "null"
-    jet_cli_json_string(text)
-}
-
-jet_cli_report_strings: fn(values: [String]) -> String {
-    rendered: [loop value in values { jet_cli_json_string(value) }]
-    "[{rendered.join(",")}]"
-}
-
-jet_cli_report_span: fn(start: Int, end: Int) -> String {
-    "{{\"start\":{start},\"end\":{end}}}"
-}
-
-// `JetErrorReport.to_json`: the `jet.err/v1` object a build error carries. A
-// Jet error frame records no column and the report no separate origin frame
-// (the host codec's projection), so `column` is 0 and `origin` is absent.
-jet_cli_build_error_json: fn(report: DiagnosticBuildError) -> String {
-    ^fields: [String]{
-        "\"schema\":\"jet.err/v1\"",
-        "\"message\":{jet_cli_json_control_quote(report.message)}",
-    }
-    code: if report.code == {
-        .Val(text) -> jet_cli_json_control_quote(text)
-        .None -> "null"
-    }
-    fields.push("\"code\":{code}")
-    cause: if report.causes.len() == {
-        0 -> "null"
-        1 -> jet_cli_build_error_json(report.causes[0])
-        else -> {
-            causes: [loop item in report.causes { jet_cli_build_error_json(item) }]
-            "[{causes.join(",")}]"
-        }
-    }
-    fields.push("\"cause\":{cause}")
-    if report.typed_identity == .Val(identity) {
-        fields.push("\"typed_identity\":{jet_cli_json_control_quote(identity)}")
-    }
-    if report.context_frames.len() > 0 {
-        frames: [loop frame in report.context_frames { "{{\"text\":{jet_cli_json_control_quote(frame.text)},\"file\":{jet_cli_json_control_quote(frame.file)},\"line\":{frame.line}}}" }]
-        fields.push("\"context_frames\":[{frames.join(",")}]")
-    }
-    if report.source_journey.len() > 0 {
-        frames: [loop frame in report.source_journey { "{{\"fn_name\":{jet_cli_json_control_quote(frame.fn_name)},\"file\":{jet_cli_json_control_quote(frame.file)},\"line\":{frame.line},\"column\":0,\"note\":{jet_cli_json_control_quote(frame.note)},\"hops\":{frame.hops}}}" }]
-        fields.push("\"source_journey\":[{frames.join(",")}]")
-    }
-    if report.conversion_history.len() > 0 {
-        conversions: [loop conversion in report.conversion_history { "{{\"source\":{jet_cli_json_control_quote(conversion.source)},\"target\":{jet_cli_json_control_quote(conversion.target)}}}" }]
-        fields.push("\"conversion_history\":[{conversions.join(",")}]")
-    }
-    if report.details == .Val(details) {
-        // JetErrorDetails.to_json: field values are already JSON text.
-        members: [loop field in details.fields { "{jet_cli_json_control_quote(field.name)}:{field.value}" }]
-        source_span: if details.source_span == {
-            .Val(span) -> jet_cli_report_span(span.start, span.end)
-            .None -> "null"
-        }
-        fields.push("\"details\":{{\"variant\":{jet_cli_json_control_quote(details.variant)},\"fields\":{{{members.join(",")}}},\"source_span\":{source_span}}}")
-    }
-    "{{{fields.join(",")}}}"
-}
-
-// `report_clear_counts`: for each report, how many other reports in the batch
-// name it in their cause chain.
-jet_cli_report_clear_counts: fn(diagnostics: [Diagnostic]) -> [Int] {
-    any_cause: loop diagnostic in diagnostics {
-        if diagnostic.cause.len() > 0 {
-            break true
-        }
-    } ?? false
-    ^counts: [Int]{}
-    loop (index, diagnostic) in diagnostics {
-        ^count: 0
-        if any_cause {
-            loop (dependent_index, dependent) in diagnostics {
-                if dependent_index == index { skip }
-                named: loop cause in dependent.cause {
-                    if diagnostic_cause_matches(cause, diagnostic) {
-                        break true
-                    }
-                } ?? false
-                if named { count += 1 }
-            }
-        }
-        counts.push(count)
-    }
-    counts
-}
-
 // `to_report_with_clears` + `ReportEnvelope.json`: one report object. `file`
 // is the batch's report path (`jet_cli_report_file`) and `source` its bytes; a
 // diagnostic's own origin replaces both, and origin paths are named under
 // `base` the same way.
-jet_cli_report_json: fn(diagnostic: Diagnostic, base: JetCLIReportBase?, file: String, source: String, clears: Int) -> String {
-    ^sources: diagnostic_source_texts()
-    digest: if jet_cli_report_names_batch(diagnostic) { sha256_hex(source) } else { "" }
-    jet_cli_report_json_with(diagnostic, base, file, source, digest, clears, ^sources)
-}
-
-// Whether a span of `diagnostic` or of its causes indexes the batch text: one
-// with no origin of its own.
-jet_cli_report_names_batch: fn(diagnostic: Diagnostic) -> Bool {
-    if diagnostic.span != None && diagnostic.origin == None { return true }
-    loop cause in diagnostic.cause {
-        if cause.span != None && cause.origin == None { return true }
-    }
-    false
-}
-
-// The SHA-256 of a batch's `source` when a report names it
-// (jet_cli_report_names_batch), else "": the batch text is hashed once.
-jet_cli_report_batch_digest: fn(diagnostics: [Diagnostic], source: String) -> String {
-    loop diagnostic in diagnostics {
-        if jet_cli_report_names_batch(diagnostic) { return sha256_hex(source) }
-    }
-    ""
-}
-
-// The file and origin a span names: `origin`'s file under `base`, else the
-// batch's (`file`, the batch text's `digest`); handed text ("") names no path.
-jet_cli_report_origin: fn(origin: DiagnosticOrigin?, base: JetCLIReportBase?, file: String, digest: String) -> DiagnosticRecordOrigin {
-    if origin == .Val(placed) {
-        named: jet_cli_report_file(base, placed.path)
-        return DiagnosticRecordOrigin{path: if named.len() > 0 { String?{Val(named)} } else { String?{None} }, source_digest: "{placed.revision}"}
-    }
-    DiagnosticRecordOrigin{path: if file.len() > 0 { String?{Val("{file}")} } else { String?{None} }, source_digest: "{digest}"}
-}
-
-// The record members of a report (CompilerDiagnostic version 3, the one
-// writer jet_eval_compiler_services_record_value), as JSON members.
-jet_cli_report_record_members: fn(record: DiagnosticRecord) -> String {
-    if jet_cli_compiler_checked_value(jet_eval_compiler_services_record_value(record)) == .Object(fields) {
-        return jet_cli_status_fields_json(fields)
-    }
-    panic("internal compiler error: a CompilerDiagnostic value printed as no object")
-}
-
-// jet_cli_report_json over a batch's indexed sources (`sources`, Render.jet):
-// each source a line or column reads is indexed once per batch. `digest` is
-// the batch text's (jet_cli_report_batch_digest). A jet.report/v4 report is
-// `schema`, the record, then the report extension.
-jet_cli_report_json_with: fn(diagnostic: Diagnostic, base: JetCLIReportBase?, file: String, source: String, digest: String, clears: Int, sources: ^DiagnosticSourceTexts) -> String {
-    origin: jet_cli_report_origin(diagnostic.origin, base, file, digest)
-    named: "{origin.path ?? ""}"
-    paths: diagnostic_repair_paths(diagnostic)
-    names: [loop path in paths { jet_cli_report_file(base, path) }]
-    record: diagnostic_record(diagnostic, named, origin, paths, names)
-    if record.fix_edits.len() > 0 && diagnostic.no_fix_reason != None {
-        panic("internal compiler error: a report cannot carry fix_edits and no_fix_reason (diagnostic `{diagnostic.code}`)")
-    }
-    ^out: "{{\"schema\":{jet_cli_json_string(JET_CLI_REPORT_SCHEMA)},{jet_cli_report_record_members(record)},\"moment\":{jet_cli_json_string(jet_cli_report_moment(diagnostic.moment))},\"name\":{jet_cli_json_string(diagnostic_display_name(diagnostic.code))}"
-    if diagnostic_tier_word(diagnostic) == .Val(tier) {
-        out = "{out},\"tier\":{jet_cli_json_string(tier)}"
-    }
-    if diagnostic.applicability == .Val(applicability) {
-        grade: if applicability == {
-            .Safe -> "safe"
-            .Suggested -> "suggested"
-        }
-        out = "{out},\"applicability\":{jet_cli_json_string(grade)}"
-    }
-    out = "{out},\"detail\":{jet_cli_report_optional_string(diagnostic.detail)},\"denial_kind\":{jet_cli_report_optional_string(diagnostic.denial_kind)},\"call_chain\":{jet_cli_report_strings(diagnostic.call_chain)},\"scope_chain\":{jet_cli_report_strings(diagnostic.scope_chain)},\"nearest_granting_scope\":{jet_cli_report_optional_string(diagnostic.nearest_granting_scope)}"
-    if {
-        diagnostic.span == .Val(span) -> {
-            position: diagnostic_source_position(^sources, diagnostic.origin, source)
-            out = "{out},\"line\":{diagnostic_source_line(sources.texts[position], span.start)},\"col\":{diagnostic_source_column(sources.texts[position], span.start)}"
-        }
-        else -> { out = "{out},\"line\":null,\"col\":null" }
-    }
-    if diagnostic.no_fix_reason == .Val(reason) {
-        out = "{out},\"no_fix_reason\":{{\"kind\":{jet_cli_json_string(diagnostic_no_fix_kind_word(reason.kind))},\"next\":{jet_cli_json_string(reason.next ?? record.fix)}}}"
-    }
-    // A cause names its own file and text, as the record does: its origin,
-    // else the batch's when it has a span; one with no location names none.
-    causes: [loop cause in diagnostic.cause {
-        ^cause_span: "null"
-        ^cause_origin: "null"
-        ^cause_line: "null"
-        ^cause_col: "null"
-        if cause.span == .Val(found) {
-            placed: jet_cli_report_origin(cause.origin, base, file, digest)
-            cause_span = jet_cli_status_json(jet_cli_compiler_checked_value(jet_eval_compiler_services_record_span(DiagnosticRecordSpan{file: "{placed.path ?? ""}", start: found.start, end: found.end})))
-            cause_origin = jet_cli_status_json(jet_cli_compiler_checked_value(jet_eval_compiler_services_record_origin(placed)))
-            position: diagnostic_source_position(^sources, cause.origin, source)
-            cause_line = "{diagnostic_source_line(sources.texts[position], found.start)}"
-            cause_col = "{diagnostic_source_column(sources.texts[position], found.start)}"
-        }
-        "{{\"code\":{jet_cli_json_string(cause.code)},\"span\":{cause_span},\"origin\":{cause_origin},\"line\":{cause_line},\"col\":{cause_col}}}"
-    }]
-    out = "{out},\"cause\":[{causes.join(",")}]"
-    if diagnostic.labels.len() > 0 {
-        position: diagnostic_source_position(^sources, diagnostic.origin, source)
-        labels: [loop label in diagnostic.labels { "{{\"line\":{diagnostic_source_line(sources.texts[position], label.span.start)},\"col\":{diagnostic_source_column(sources.texts[position], label.span.start)},\"span\":{jet_cli_report_span(label.span.start, label.span.end)},\"message\":{jet_cli_json_string(label.message)}}}" }]
-        out = "{out},\"labels\":[{labels.join(",")}]"
-    }
-    out = "{out},\"clears\":{clears}"
-    if diagnostic.structured == .Val(structured) {
-        if structured == {
-            .CryptoMisuse(reason, operation, expected, actual) -> {
-                out = "{out},\"reason\":{jet_cli_json_string(jet_cli_report_crypto_reason(reason))},\"operation\":{jet_cli_json_string(operation)}"
-                if expected == .Val(expected_text) {
-                    out = "{out},\"expected\":{jet_cli_json_string(expected_text)}"
-                }
-                if actual == .Val(actual_value) { out = "{out},\"actual\":{actual_value}" }
-            }
-            .BuildError(error_report) -> {
-                out = "{out},\"build_error\":{jet_cli_build_error_json(error_report)}"
-            }
-            .SuggestedEdits(_) | .RuntimeHostFault(_) -> {}
-        }
-    }
-    "{out}}}"
+json7: fn(diagnostic: foundation.Diagnostic, base: Base?, file: String, source: String, clears: Int) -> String {
+    ^sources: render.diagnostic_source_texts()
+    digest: if names_batch(diagnostic) { sha256.hex2(source) } else { "" }
+    json_with(diagnostic, base, file, source, digest, clears, ^sources)
 }
 
 // One report object per diagnostic, each with its batch clear count. `file`
 // is the process label the diagnostics were checked under, and `base` the
 // batch's report base (jet_cli_report_base).
-jet_cli_reports_json: fn(base: JetCLIReportBase?, file: String, source: String, diagnostics: [Diagnostic]) -> [String] {
-    report_file: jet_cli_report_file(base, file)
-    clears: jet_cli_report_clear_counts(diagnostics)
-    digest: jet_cli_report_batch_digest(diagnostics, source)
-    ^sources: diagnostic_source_texts()
-    reports: [loop (index, diagnostic) in diagnostics { jet_cli_report_json_with(diagnostic, base, report_file, source, digest, clears[index], ^sources) }]
+reports_json: fn(base: Base?, file: String, source: String, diagnostics: [foundation.Diagnostic]) -> [String] {
+    report_file: file2(base, file)
+    clears: clear_counts(diagnostics)
+    digest: batch_digest(diagnostics, source)
+    ^sources: render.diagnostic_source_texts()
+    reports: [loop (index, diagnostic) in diagnostics { json_with(diagnostic, base, report_file, source, digest, clears[index], ^sources) }]
     reports
 }
 
 // `render_all_json`: JSON Lines, one report per line; an empty batch is no
 // bytes.
-jet_cli_render_all_json: fn(base: JetCLIReportBase?, file: String, source: String, diagnostics: [Diagnostic]) -> String {
-    reports: jet_cli_reports_json(base, file, source, diagnostics)
+render_all_json: fn(base: Base?, file: String, source: String, diagnostics: [foundation.Diagnostic]) -> String {
+    reports: reports_json(base, file, source, diagnostics)
     if reports.len() == 0 { return "" }
     "{reports.join("\n")}\n"
 }
@@ -470,18 +460,19 @@ jet_cli_render_all_json: fn(base: JetCLIReportBase?, file: String, source: Strin
 // The one status line around a batch of reports (`report_problems`,
 // `render_check_failure`): `action` names the producer and `ok` matches the
 // exit status.
-jet_cli_reports_status_json: fn(action: String, ok: Bool, base: JetCLIReportBase?, file: String, source: String, diagnostics: [Diagnostic]) -> String {
-    "{jet_cli_status_render_with_reports(action, ok, jet_cli_reports_json(base, file, source, diagnostics), [JetCLIStatusField]{})}\n"
+reports_status_json: fn(action: String, ok: Bool, base: Base?, file: String, source: String, diagnostics: [foundation.Diagnostic]) -> String {
+    "{status.render_with_reports(action, ok, reports_json(base, file, source, diagnostics), [status.Field2]{})}\n"
 }
 
 // `emit_cli_report`: one spanless command diagnostic in the `cli` status
 // envelope, with no file.
-jet_cli_report_status_json: fn(diagnostic: Diagnostic) -> String {
-    "{jet_cli_status_render_with_reports("cli", false, [String]{jet_cli_report_json(diagnostic, None, "", "", 0)}, [JetCLIStatusField]{})}\n"
+status_json: fn(diagnostic: foundation.Diagnostic) -> String {
+    "{status.render_with_reports("cli", false, [String]{json7(diagnostic, None, "", "", 0)}, [status.Field2]{})}\n"
 }
 
 // The `--json` form of a spanless CLI error (`cli_error!` in machine mode): one
 // failed `cli` status line on stdout.
-jet_cli_fail_json: fn(code: String, what: String, why: String, fix: String) -> String {
-    jet_cli_report_status_json(diagnostic_from_registry(code, None, what, why, fix))
+fail_json: fn(code: String, what: String, why: String, fix: String) -> String {
+    status_json(diagnostics_mod.diagnostic_from_registry(code, None, what, why, fix))
+}
 }

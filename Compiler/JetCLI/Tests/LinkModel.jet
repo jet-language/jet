@@ -4,49 +4,39 @@ use {
     cli_files: core.files
     cli_process: core.process
     cli_sys: core.sys
-    jet_cli.[
-        JetCLIChoice,
-        JetCLIForeignSources,
-        JetCLILinkPart,
-        jet_cli_choices_report,
-        jet_cli_closure_libraries,
-        jet_cli_dynamic_link,
-        jet_cli_elf_loader,
-        jet_cli_execute,
-        jet_cli_foreign_canonical_nix_attr,
-        jet_cli_foreign_canonical_pkg_config,
-        jet_cli_front,
-        jet_cli_link_part_mode,
-        jet_cli_link_plan,
-        jet_cli_native_c_sources,
-        jet_cli_native_executable,
-        jet_cli_prepare_overlays,
-        jet_cli_toolchain_root,
-        jet_cli_lowering_inputs,
-    ]
-    jet_driver.[JetDriverCDependency, JetDriverCompileMode, JetDriverForeignDeclaration, JetDriverForeignLinkFacts, JetDriverIceRow, JetDriverInlineC, JetDriverSourceDocument]
-    jet_foundation.[BuildOptionChoice, BuildOptionLayer, build_option_flags, build_options_resolve, build_options_stock, build_options_with_code]
-    jet_pkg_model.[JET_VERSION, WorkspaceDeclarationCache]
-    jet_backend.[LINK_BASE, X64DebugSource, x64_executable_bytes]
+    shared5: jet_cli.shared5
+    foreign_deps: jet_driver.foreign_deps
+    build_options: jet_foundation.build_options
+    shared4_mod: jet_pkg_model.shared4
+    backend: jet_backend.common
+}
+use {
+    audit_foreign: jet_cli.audit_foreign
+    emission: jet_backend.emission
+    host_mod: jet_cli.host_mod
+    inspect_choices: jet_cli.inspect_choices
+    shared4: jet_driver.shared4
+    shared5_mod: jet_pkg_model.shared5
+    source_documents: jet_driver.source_documents
 }
 
-link_model_test_root: fn() -> String {
-    if jet_cli_toolchain_root(cli_files.cwd() !! ".") == {
+model_test_root: fn() -> String {
+    if shared5.toolchain_root(cli_files.cwd() !! ".") == {
         .Found(found) -> found
         .Missing(what, fix) -> panic("{what}; {fix}")
     }
 }
 
-link_model_cli_out: fn(args: [String]) -> String Err! {
-    ^discovery: WorkspaceDeclarationCache.new()
-    plan: jet_cli_front(args, ^discovery)
-    out: jet_cli_execute(plan)!
+cli_out: fn(args: [String]) -> String Err! {
+    ^discovery: shared5_mod.WorkspaceDeclarationCache.new()
+    plan: shared5.front2(args, ^discovery)
+    out: shared5.execute(plan)!
     assert(out.exit_code == 0, "args={args.join(" ")} exit={out.exit_code} stderr={out.stderr}")
     out.stdout.copy()
 }
 
 #Test("CLI help, man, and completion snapshots match --linkage and --link-parts") {
-    root: link_model_test_root()
+    root: model_test_root()
     checks: [{args: [String], file: String}]{
         {args: [String]{"--help"}, file: "Tests/CLI/help_frequency.txt"},
         {args: [String]{"--help"}, file: "Tests/Cases/CLIPartsRuntime/help_frequency.txt"},
@@ -67,65 +57,65 @@ link_model_cli_out: fn(args: [String]) -> String Err! {
     }
     loop check in checks {
         expected: cli_files.read("{root}/{check.file}") !! panic("read {check.file}: {err:Debug}")
-        actual: link_model_cli_out(check.args)!.replace("{JET_VERSION}-dev", "VERSION").replace(JET_VERSION, "VERSION")
+        actual: cli_out(check.args)!.replace("{shared4_mod.JET_VERSION}-dev", "VERSION").replace(shared4_mod.JET_VERSION, "VERSION")
         assert(actual == expected, "snapshot mismatch on {check.file}")
     }
 }
 
 #Test("LinkModel choices report renders text and JSON with linkage parts and fn build source") {
-    facts: JetDriverForeignLinkFacts{
+    facts: shared4.ForeignLinkFacts{
         libraries: [String]{"helper"},
         direct_links: [String]{"helper"},
         transitive_links: [String]{},
         c_rows: true,
-        inline_c: [JetDriverInlineC]{},
-        declarations: [JetDriverForeignDeclaration]{},
+        inline_c: [foreign_deps.InlineC]{},
+        declarations: [foreign_deps.ForeignDeclaration]{},
     }
-    sources: JetCLIForeignSources{
+    sources: shared5.ForeignSources{
         root: "/proj",
-        declarations: [JetDriverCDependency]{JetDriverCDependency{library: "helper", root: "/proj", target: "c"}},
+        declarations: [foreign_deps.CDependency]{foreign_deps.CDependency{library: "helper", root: "/proj", target: "c"}},
         libs: [String]{},
         link_args: [String]{},
     }
-    code: [BuildOptionChoice]{
-        BuildOptionChoice{
+    code: [build_options.BuildOptionChoice]{
+        build_options.BuildOptionChoice{
             name: "link_parts",
             value: "helper=dynamic",
-            layer: BuildOptionLayer.Code,
+            layer: build_options.BuildOptionLayer.Code,
             written: "b.link_parts([\"helper=dynamic\"])",
             site: "at build.jet:2",
             pinned: false,
         },
     }
-    merged: if build_options_with_code(build_options_stock("build"), code) == {
+    merged: if build_options.with_code(build_options.options_stock("build"), code) == {
         .Resolved(options, _) -> options
         .Refused(_, what, _) -> panic(what)
     }
-    parts: if jet_cli_link_plan(facts, sources, merged) == {
+    parts: if shared5.link_plan(facts, sources, merged) == {
         .Planned(planned, dynamic) -> {
             assert(dynamic)
-            assert_eq(jet_cli_link_part_mode(planned, "helper"), "dynamic")
-            assert_eq(jet_cli_link_part_mode(planned, "libc"), "dynamic")
+            assert_eq(shared5.link_part_mode(planned, "helper"), "dynamic")
+            assert_eq(shared5.link_part_mode(planned, "libc"), "dynamic")
             planned
         }
         .Refused(_, what, _) -> panic(what)
     }
-    ^choices: [JetCLIChoice]{}
+    ^choices: [shared5.Choice]{}
     loop part in parts {
-        choices.push(JetCLIChoice{kind: "linkage", file: "", line: 0, function: "{part.part}", choice: "{part.part} = {part.linkage} ({part.source})"})
+        choices.push(shared5.Choice{kind: "linkage", file: "", line: 0, function: "{part.part}", choice: "{part.part} = {part.linkage} ({part.source})"})
     }
-    text: jet_cli_choices_report(choices, "target", "main.jet", "debug", false, parts)
+    text: inspect_choices.choices_report(choices, "target", "main.jet", "debug", false, parts)
     assert(text.contains("Linkage: jet.program = static (default: pure Jet)"))
     assert(text.contains("Linkage: helper = dynamic (`b.link_parts([\"helper=dynamic\"])` at build.jet:2)"))
     assert(text.contains("Linkage: libc = dynamic (implied by dynamic part `helper`)"))
-    json_out: jet_cli_choices_report(choices, "target", "main.jet", "debug", true, parts)
+    json_out: inspect_choices.choices_report(choices, "target", "main.jet", "debug", true, parts)
     assert(json_out.contains("\"linkage\":["))
     assert(json_out.contains("\"part\":\"helper\""))
     assert(json_out.contains("\"linkage\":\"dynamic\""))
 }
 
 #Test("LinkModel end-to-end static, dynamic, fn build override, and canonical z closure across O0/O1/O2") {
-    root: link_model_test_root()
+    root: model_test_root()
     jet_bin: cli_sys.get("JET") ?? return
     ^parts_path: jet_bin.split("/").to_list()
     ^_: parts_path.pop()
@@ -139,34 +129,34 @@ link_model_cli_out: fn(args: [String]) -> String Err! {
 
     // Helper: compile & link one entry under options, returning built path or error message.
     build_one: fn(entry: String, flag_words: [String], out_name: String) -> {ok: Bool, path: String, err: String} {
-        prepared: jet_cli_prepare_overlays(entry, entry, [JetDriverSourceDocument]{}, false, None, JetDriverCompileMode.Program)
+        prepared: shared5.prepare_overlays(entry, entry, [source_documents.SourceDocument]{}, false, None, shared4.CompileMode.Program)
         if prepared == .Refused(refusal) { return {ok: false, path: "", err: refusal.stderr.copy()} }
         req_and_snap: if prepared == {
             .Prepared(req, snap) -> {req: req, snap: snap}
             .Refused(_) -> panic("unreachable")
         }
-        written: if build_option_flags(flag_words) == {
+        written: if build_options.build_option_flags(flag_words) == {
             .Resolved(given, _) -> given.written
             .Refused(_, what, _) -> {
                 return {ok: false, path: "", err: what}
             }
         }
-        options: if build_options_resolve("build", "", written) == {
+        options: if build_options.options_resolve("build", "", written) == {
             .Resolved(opt, _) -> opt
             .Refused(_, what, _) -> {
                 return {ok: false, path: "", err: what}
             }
         }
-        sources: jet_cli_native_c_sources(req_and_snap.snap, options) !! return {ok: false, path: "", err: err.message.copy()}
-        front: jet_cli_lowering_inputs(req_and_snap.req, None)!
+        sources: shared5.native_c_sources(req_and_snap.snap, options) !! return {ok: false, path: "", err: err.message.copy()}
+        front: shared5.lowering_inputs2(req_and_snap.req, None)!
         inputs: front.inputs.move() ?? return {ok: false, path: "", err: "no lowering inputs"}
-        ^census: [JetDriverIceRow]{}
+        ^census: [shared4.Row]{}
         out_path: "{work}/{out_name}"
-        linked: jet_cli_native_executable(front.compile, inputs, None, sources, options, runtime_dir, out_path, LINK_BASE, ^census, entry, req_and_snap.snap.roots[0].canonical_path, [String]{}, None, [X64DebugSource]{})
+        linked: host_mod.native_executable(front.compile, inputs, None, sources, options, runtime_dir, out_path, backend.LINK_BASE, ^census, entry, req_and_snap.snap.roots[0].canonical_path, [String]{}, None, [emission.X64DebugSource]{})
         if census.len() > 0 { return {ok: false, path: "", err: "ICE ({census.len()} rows)"} }
         if linked == {
             .Image(exe) -> {
-                bytes: x64_executable_bytes(exe)
+                bytes: backend.x64_executable_bytes(exe)
                 cli_files.write_bytes(out_path, bytes) !! panic("write binary: {err:Debug}")
                 cli_files.set_mode(out_path, 0o755) !! panic("chmod binary: {err:Debug}")
                 return {ok: true, path: out_path, err: ""}
@@ -191,7 +181,7 @@ link_model_cli_out: fn(args: [String]) -> String Err! {
     pure_entry: "{root}/Tests/Cases/LinkModel/DefaultsAndOverride.fixture/pure/main.jet"
     pure_static: build_one(pure_entry, [String]{}, "pure_static")!
     assert(pure_static.ok, "pure static failed: {pure_static.err}")
-    pure_static_elf: jet_cli_elf_loader(cli_files.read_bytes(pure_static.path) !! panic("read")) !! panic("elf")
+    pure_static_elf: audit_foreign.elf_loader(cli_files.read_bytes(pure_static.path) !! panic("read")) !! panic("elf")
     assert(!pure_static_elf.dynamic)
     assert(pure_static_elf.interpreter == None)
     r1: cli_process.cmd([String]{pure_static.path.copy()}).run() !! panic("run")
@@ -200,7 +190,7 @@ link_model_cli_out: fn(args: [String]) -> String Err! {
 
     pure_dyn: build_one(pure_entry, [String]{"--linkage", "dynamic"}, "pure_dyn")!
     assert(pure_dyn.ok, "pure dynamic failed: {pure_dyn.err}")
-    pure_dyn_elf: jet_cli_elf_loader(cli_files.read_bytes(pure_dyn.path) !! panic("read")) !! panic("elf")
+    pure_dyn_elf: audit_foreign.elf_loader(cli_files.read_bytes(pure_dyn.path) !! panic("read")) !! panic("elf")
     assert(pure_dyn_elf.dynamic)
     assert(pure_dyn_elf.interpreter == Val("/lib64/ld-linux-x86-64.so.2"))
     assert(pure_dyn_elf.needed.contains("libc.so.6"))
@@ -212,7 +202,7 @@ link_model_cli_out: fn(args: [String]) -> String Err! {
     bundled_entry: "{root}/Tests/Cases/LinkModel/DefaultsAndOverride.fixture/bundled/main.jet"
     b_static: build_one(bundled_entry, [String]{}, "bundled_static")!
     assert(b_static.ok, "bundled static failed: {b_static.err}")
-    b_static_elf: jet_cli_elf_loader(cli_files.read_bytes(b_static.path) !! panic("read")) !! panic("elf")
+    b_static_elf: audit_foreign.elf_loader(cli_files.read_bytes(b_static.path) !! panic("read")) !! panic("elf")
     assert(!b_static_elf.dynamic)
     r3: cli_process.cmd([String]{b_static.path.copy()}).run() !! panic("run")
     assert(r3.success)
@@ -220,7 +210,7 @@ link_model_cli_out: fn(args: [String]) -> String Err! {
 
     b_dyn: build_one(bundled_entry, [String]{"--link-parts", "helper=dynamic"}, "bundled_dyn")!
     assert(b_dyn.ok, "bundled dynamic failed: {b_dyn.err}")
-    b_dyn_elf: jet_cli_elf_loader(cli_files.read_bytes(b_dyn.path) !! panic("read")) !! panic("elf")
+    b_dyn_elf: audit_foreign.elf_loader(cli_files.read_bytes(b_dyn.path) !! panic("read")) !! panic("elf")
     assert(b_dyn_elf.dynamic)
     assert(b_dyn_elf.needed.contains("libhelper.so"))
     assert(b_dyn_elf.needed.contains("libc.so.6"))
@@ -241,7 +231,7 @@ link_model_cli_out: fn(args: [String]) -> String Err! {
 
         res_dyn: build_one(app_entry, [String]{level.copy(), "--link-parts", "z=dynamic"}, "z_app_dyn_{level}")!
         assert(res_dyn.ok, "z closure dyn {level} failed: {res_dyn.err}")
-        dyn_elf: jet_cli_elf_loader(cli_files.read_bytes(res_dyn.path) !! panic("read")) !! panic("elf")
+        dyn_elf: audit_foreign.elf_loader(cli_files.read_bytes(res_dyn.path) !! panic("read")) !! panic("elf")
         assert(dyn_elf.dynamic)
         assert(dyn_elf.needed.contains("libz.so"))
         run_d: cli_process.cmd([String]{res_dyn.path.copy()}).run() !! panic("run")

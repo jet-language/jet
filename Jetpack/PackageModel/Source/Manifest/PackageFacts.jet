@@ -4,42 +4,198 @@
 // (PackageParse.jet), composition deterministic (Compose.jet), and filesystem
 // resolution goes through the authority resolver (PackageLoad.jet).
 use {
-    jetpack_foundation.[OUTPUT_FIELD_BINDINGS, OUTPUT_FIELD_LOADABLE, OUTPUT_FIELD_NATIVE]
-    jet_foundation.[
-        EvidenceFacet,
-        EvidenceKind,
-        EvidenceOutcome,
-        EvidenceRecord,
-        AllocatorPolicy,
-        ModuleLayer,
-        OutputKind,
-        RuntimeLayer,
-        PolicyDeclaration,
-        PolicyKey,
-        PolicyScope,
-        PolicyValue,
-        Span,
-        evidence_outcome_is_failure,
-        evidence_record_is_expected_failure,
-        evidence_record_is_unexpected_pass,
-    ]
+    syntax_registry: jetpack_foundation.syntax_registry
+    evidence: jet_foundation.evidence
+}
+use {
+    byte_text
+    digest
+    foundation: jet_foundation.common
+    items: jet_foundation.items
+    module_layers: jet_foundation.module_layers
+    statements: jet_foundation.statements
+    target_facts: jet_foundation.target_facts
 }
 
 // The output kind `package.jet` spells after the dot (`.Executable`).
-pkg_output_kind_parse: fn(value: String) -> OutputKind PackageParseError! {
-    name: pkg_trim_start_matches(value.trim(), ".")
+pkg_output_kind_parse: fn(value: String) -> items.OutputKind shared4.PackageParseError! {
+    name: shared4.pkg_trim_start_matches(value.trim(), ".")
     if name == {
-        "Library" -> Ok(OutputKind.Library)
-        "Executable" -> Ok(OutputKind.Executable)
-        "Service" -> Ok(OutputKind.Service)
-        "Check" -> Ok(OutputKind.Check)
-        "Environment" -> Ok(OutputKind.Environment)
-        "Image" -> Ok(OutputKind.Image)
-        "Bundle" -> Ok(OutputKind.Bundle)
-        else -> Err(PackageParseError.UnknownOutputKind(name))
+        "Library" -> Ok(items.OutputKind.Library)
+        "Executable" -> Ok(items.OutputKind.Executable)
+        "Service" -> Ok(items.OutputKind.Service)
+        "Check" -> Ok(items.OutputKind.Check)
+        "Environment" -> Ok(items.OutputKind.Environment)
+        "Image" -> Ok(items.OutputKind.Image)
+        "Bundle" -> Ok(items.OutputKind.Bundle)
+        else -> Err(shared4.PackageParseError.UnknownOutputKind(name))
     }
 }
 
+// A typed projection of the evidence ledger for claims inspection. Failed
+// records never raise the grade or satisfy a floor.
+ClaimsProjection: struct {
+    grade: shared4.ClaimsGrade,
+    generated_attempts: Int,
+    generated_successes: Int,
+    examples_successes: Int,
+    failed: Bool,
+
+    from_records: fn(records: [evidence.Record2]) -> ClaimsProjection {
+        ^generated_attempts: 0
+        ^generated_successes: 0
+        ^examples_successes: 0
+        ^failed: false
+        ^solver_proved: false
+        ^checked: false
+        loop record in records {
+            expected_failure: evidence.record_is_expected_failure(record)
+            if (evidence.outcome_is_failure(record.outcome) && !expected_failure) || evidence.record_is_unexpected_pass(record) {
+                failed = true
+            }
+            if record.kind == evidence.Kind2.Property && record.count > 0 {
+                if record.outcome == {
+                    .Generated | .Passed | .Failed -> generated_attempts += record.count
+                    .Proved | .Checked | .Unchecked | .Unavailable | .Incomplete | .NotObserved | .Skipped | .Error -> {}
+                }
+                if record.outcome == {
+                    .Generated | .Passed -> {
+                        if !evidence.record_is_unexpected_pass(record) {
+                            generated_successes += record.count
+                        }
+                    }
+                    .Proved | .Failed | .Checked | .Unchecked | .Unavailable | .Incomplete | .NotObserved | .Skipped | .Error -> {}
+                }
+            }
+            if record.kind == {
+                .Unit | .Runtime | .Doctest -> {
+                    if record.outcome == evidence.Outcome.Passed && !evidence.record_is_unexpected_pass(record) {
+                        examples_successes += 1
+                    }
+                }
+                .Contract | .Property -> {}
+            }
+            if record.facet == evidence.Facet.Solver && record.outcome == evidence.Outcome.Proved {
+                solver_proved = true
+            }
+            if record.outcome == evidence.Outcome.Checked { checked = true }
+        }
+        grade: if {
+            solver_proved -> shared4.ClaimsGrade.Proved
+            generated_successes > 0 -> shared4.ClaimsGrade.Generated(generated_successes)
+            examples_successes > 0 -> shared4.ClaimsGrade.Examples(examples_successes)
+            checked -> shared4.ClaimsGrade.Checked
+            else -> shared4.ClaimsGrade.Unchecked
+        }
+        ClaimsProjection{grade: grade, generated_attempts: generated_attempts, generated_successes: generated_successes, examples_successes: examples_successes, failed: failed}
+    }
+
+    floor_met: fn(self, floor: shared4.ClaimsGrade?) -> Bool {
+        if self.failed { return false }
+        if floor == .Val(required) { return self.grade.meets(required) }
+        true
+    }
+}
+
+// Why a package guarantee policy would widen.
+#Error
+PolicyTightenError: struct {
+    message: String,
+}
+
+ConfigFacts: struct {
+    name: String?,
+    version: String?,
+    source: String?,
+    deps: [String:shared4.DepSource],
+    dep_settings: [String:[shared4.ManifestEntry]],
+    services: [String:shared4.ServiceFact],
+    outputs: [String:shared4.OutputFact],
+    environments: [String:shared4.EnvironmentFact],
+    defaults: [String:String],
+    origin: String,
+}
+
+// Package strictness dial: four fixed bundles over existing policy keys,
+// driven by `pkg_strictness_table()`.
+PackageStrictness: struct {
+    spelling: String,
+
+    script: fn() -> PackageStrictness { PackageStrictness{spelling: ".Script"} }
+
+    app: fn() -> PackageStrictness { PackageStrictness{spelling: ".App"} }
+
+    library: fn() -> PackageStrictness { PackageStrictness{spelling: ".Library"} }
+
+    hardened_level: fn() -> PackageStrictness { PackageStrictness{spelling: ".Hardened"} }
+
+    parse: fn(raw: String) -> PackageStrictness? {
+        trimmed: raw.trim()
+        loop row in pkg_strictness_table() {
+            if row.spelling == trimmed.copy() { return Val(PackageStrictness{spelling: row.spelling.copy()}) }
+        }
+        None
+    }
+
+    render: fn(self) -> String { self.spelling.copy() }
+
+    name: fn(self) -> String { self.spelling.removeprefix(".") }
+
+    requires_authority_allow: fn(self) -> Bool { self.spelling != ".Script" }
+
+    requires_stable_surface: fn(self) -> Bool {
+        self.spelling == ".Library" || self.spelling == ".Hardened"
+    }
+
+    hardened: fn(self) -> Bool { self.spelling == ".Hardened" }
+}
+
+// One row in the single strictness table.
+PackageStrictnessRow: struct {
+    level: PackageStrictness,
+    spelling: String,
+    keys: [String],
+    summary: String,
+}
+
+// The single manifest line `jet new` writes for a template that sets a
+// strictness level.
+pkg_strictness_manifest_line: fn(level: PackageStrictness) -> String {
+    "strictness: {level.render()}\n"
+}
+
+// The single source-of-truth table mapping each strictness level to its bundled
+// policy keys.
+pkg_strictness_table: fn() -> [PackageStrictnessRow] {
+    [PackageStrictnessRow]{
+        PackageStrictnessRow{
+            level: PackageStrictness.script(),
+            spelling: ".Script",
+            keys: [String]{"effects: inferred", "authority.allow: optional"},
+            summary: "Default script behavior: effects are inferred and no authority allow list is required.",
+        },
+        PackageStrictnessRow{
+            level: PackageStrictness.app(),
+            spelling: ".App",
+            keys: [String]{"authority.allow: required"},
+            summary: "Application floor: requires an explicit `authority: {{ allow: [...] }}` list.",
+        },
+        PackageStrictnessRow{
+            level: PackageStrictness.library(),
+            spelling: ".Library",
+            keys: [String]{"authority.allow: required", "public_surface: locked"},
+            summary: "Library floor: adds stable public API checking for types, effects, and errors.",
+        },
+        PackageStrictnessRow{
+            level: PackageStrictness.hardened_level(),
+            spelling: ".Hardened",
+            keys: [String]{"authority.allow: required", "public_surface: locked", "policy.harden: true", "policy.raw: .GateOnly", "test.profile: hardened"},
+            summary: "Hardened floor: adds memory hardening, gated raw access, and the hardened test profile.",
+        },
+    }
+}
+
+shared4: module {
 // The checked structured payload of an output; arrays, objects, booleans,
 // and numbers keep their shape.
 OutputPayload: enum {
@@ -52,7 +208,7 @@ OutputPayload: enum {
 }
 
 OutputFact: struct {
-    kind: OutputKind,
+    kind: items.OutputKind,
     name: String,
     entry: String?,
     fields: [String:String],
@@ -60,12 +216,12 @@ OutputFact: struct {
 
     // `Library{ loadable: true }` requests a `.jetlib`.
     is_loadable: fn(self) -> Bool {
-        self.kind == OutputKind.Library && self.payload_bool(OUTPUT_FIELD_LOADABLE)
+        self.kind == items.OutputKind.Library && self.payload_bool(syntax_registry.OUTPUT_FIELD_LOADABLE)
     }
 
     // A native Library output.
     is_native: fn(self) -> Bool {
-        self.kind == OutputKind.Library && self.payload_bool(OUTPUT_FIELD_NATIVE)
+        self.kind == items.OutputKind.Library && self.payload_bool(syntax_registry.OUTPUT_FIELD_NATIVE)
     }
 
     // The checked binding language names of this output.
@@ -77,7 +233,7 @@ OutputFact: struct {
                 return out
             }
         }
-        bindings: fields.get(OUTPUT_FIELD_BINDINGS) ?? return out
+        bindings: fields.get(syntax_registry.OUTPUT_FIELD_BINDINGS) ?? return out
         values: if bindings == {
             .Array(values) -> values
             .Null | .Bool(_) | .Number(_) | .String(_) | .Object(_) -> {
@@ -172,13 +328,13 @@ ClaimsGrade: enum {
     }
 
     parse: fn(value: String) -> ClaimsGrade? {
-        lowercase: pkg_ascii_lower(pkg_trim_start_matches(value.trim(), "."))
-        if pkg_strip_wrapped(lowercase, "generated(", ")") == .Val(count) {
-            parsed: pkg_parse_u64(count) ?? return None
+        lowercase: byte_text.pkg_ascii_lower(shared4.pkg_trim_start_matches(value.trim(), "."))
+        if shared4.pkg_strip_wrapped(lowercase, "generated(", ")") == .Val(count) {
+            parsed: shared4.pkg_parse_u64(count) ?? return None
             return Val(ClaimsGrade.Generated(parsed))
         }
-        if pkg_strip_wrapped(lowercase, "examples(", ")") == .Val(count) {
-            parsed: pkg_parse_u64(count) ?? return None
+        if shared4.pkg_strip_wrapped(lowercase, "examples(", ")") == .Val(count) {
+            parsed: shared4.pkg_parse_u64(count) ?? return None
             return Val(ClaimsGrade.Examples(parsed))
         }
         if lowercase == {
@@ -209,71 +365,6 @@ ClaimsGrade: enum {
     }
 }
 
-// A typed projection of the evidence ledger for claims inspection. Failed
-// records never raise the grade or satisfy a floor.
-ClaimsProjection: struct {
-    grade: ClaimsGrade,
-    generated_attempts: Int,
-    generated_successes: Int,
-    examples_successes: Int,
-    failed: Bool,
-
-    from_records: fn(records: [EvidenceRecord]) -> ClaimsProjection {
-        ^generated_attempts: 0
-        ^generated_successes: 0
-        ^examples_successes: 0
-        ^failed: false
-        ^solver_proved: false
-        ^checked: false
-        loop record in records {
-            expected_failure: evidence_record_is_expected_failure(record)
-            if (evidence_outcome_is_failure(record.outcome) && !expected_failure) || evidence_record_is_unexpected_pass(record) {
-                failed = true
-            }
-            if record.kind == EvidenceKind.Property && record.count > 0 {
-                if record.outcome == {
-                    .Generated | .Passed | .Failed -> generated_attempts += record.count
-                    .Proved | .Checked | .Unchecked | .Unavailable | .Incomplete | .NotObserved | .Skipped | .Error -> {}
-                }
-                if record.outcome == {
-                    .Generated | .Passed -> {
-                        if !evidence_record_is_unexpected_pass(record) {
-                            generated_successes += record.count
-                        }
-                    }
-                    .Proved | .Failed | .Checked | .Unchecked | .Unavailable | .Incomplete | .NotObserved | .Skipped | .Error -> {}
-                }
-            }
-            if record.kind == {
-                .Unit | .Runtime | .Doctest -> {
-                    if record.outcome == EvidenceOutcome.Passed && !evidence_record_is_unexpected_pass(record) {
-                        examples_successes += 1
-                    }
-                }
-                .Contract | .Property -> {}
-            }
-            if record.facet == EvidenceFacet.Solver && record.outcome == EvidenceOutcome.Proved {
-                solver_proved = true
-            }
-            if record.outcome == EvidenceOutcome.Checked { checked = true }
-        }
-        grade: if {
-            solver_proved -> ClaimsGrade.Proved
-            generated_successes > 0 -> ClaimsGrade.Generated(generated_successes)
-            examples_successes > 0 -> ClaimsGrade.Examples(examples_successes)
-            checked -> ClaimsGrade.Checked
-            else -> ClaimsGrade.Unchecked
-        }
-        ClaimsProjection{grade: grade, generated_attempts: generated_attempts, generated_successes: generated_successes, examples_successes: examples_successes, failed: failed}
-    }
-
-    floor_met: fn(self, floor: ClaimsGrade?) -> Bool {
-        if self.failed { return false }
-        if floor == .Val(required) { return self.grade.meets(required) }
-        true
-    }
-}
-
 // One source-owned package policy exception scoped to an exact
 // `package#version` identity.
 PackagePolicyException: struct {
@@ -294,7 +385,7 @@ PackagePolicyException: struct {
 // The package's non-memory governance
 // namespace. Memory denials live in `authority.deny`.
 PackagePolicy: struct {
-    declarations: [PolicyDeclaration],
+    declarations: [foundation.PolicyDeclaration],
     // `None` means no `lints:` block at all.
     lints_deny: [String]?,
     // `None`: no unsafe rule; empty: `.Deny`; otherwise `.Paths([...])`.
@@ -311,12 +402,12 @@ PackagePolicy: struct {
     contain: [String],
     harden: Bool,
     licenses: [String]?,
-    source_maps: [PolicySourceMap],
+    source_maps: [SourceMap],
     exceptions: [PackagePolicyException],
 
     default: fn() -> PackagePolicy {
         PackagePolicy{
-            declarations: [PolicyDeclaration]{},
+            declarations: [foundation.PolicyDeclaration]{},
             lints_deny: None,
             unsafe_paths: None,
             expert: None,
@@ -325,7 +416,7 @@ PackagePolicy: struct {
             contain: [String]{},
             harden: false,
             licenses: None,
-            source_maps: [PolicySourceMap]{},
+            source_maps: [SourceMap]{},
             exceptions: [PackagePolicyException]{},
         }
     }
@@ -372,14 +463,8 @@ PackagePolicy: struct {
         loop dependency in dependencies {
             if !out.contains(dependency) { out.push(dependency.copy()) }
         }
-        pkg_manifest_sorted(out)
+        shared4.pkg_manifest_sorted(out)
     }
-}
-
-// Why a package guarantee policy would widen.
-#Error
-PolicyTightenError: struct {
-    message: String,
 }
 
 // Package-scope authority facts.
@@ -404,19 +489,6 @@ SettingDecl: struct {
     default: String,
 }
 
-ConfigFacts: struct {
-    name: String?,
-    version: String?,
-    source: String?,
-    deps: [String:DepSource],
-    dep_settings: [String:[ManifestEntry]],
-    services: [String:ServiceFact],
-    outputs: [String:OutputFact],
-    environments: [String:EnvironmentFact],
-    defaults: [String:String],
-    origin: String,
-}
-
 PackageFacts: struct {
     name: String,
     version: String?,
@@ -430,13 +502,13 @@ PackageFacts: struct {
     license: String?,
     repository: String?,
     // The hosted whole-program allocator.
-    allocator: AllocatorPolicy,
+    allocator: target_facts.AllocatorPolicy,
     // The `log:` core.log level filter: comma-separated `level` and
     // `module=level` pairs.
     log: String?{None},
     targets: PackageTargets,
     // Optional runtime ceiling.
-    layer: RuntimeLayer?,
+    layer: target_facts.RuntimeLayer?,
     deps: [String:DepSource],
     // The settings a record entry gives each dependency
     // (`tool: { path: ../tool, settings: { loud: true } }`), by dependency
@@ -472,7 +544,7 @@ PackageFacts: struct {
     // `layers: [ui, app, domain, storage]` (or grouped entries such as
     // `layers: [services: ["core.http"], prelude: ["core.mem"]]`): the module
     // layer table, top layer first (jet_foundation ModuleLayers.jet).
-    layers: [ModuleLayer]{[ModuleLayer]{}},
+    layers: [module_layers.ModuleLayer]{[module_layers.ModuleLayer]{}},
     // `purposes: { camera: "Attach photos to tasks." }`: why the app uses
     // each device permission it asks for, keyed by permission, in
     // declaration order (pkg_parse_purposes).
@@ -502,7 +574,7 @@ PackageFacts: struct {
             description: None,
             license: None,
             repository: None,
-            allocator: AllocatorPolicy.HostedDefault,
+            allocator: target_facts.AllocatorPolicy.HostedDefault,
             targets: PackageTargets.empty(),
             layer: None,
             deps: [String:DepSource]{},
@@ -565,10 +637,10 @@ PackageFacts: struct {
             self.policy.harden = true
             ^has_unsafe: false
             loop declaration in self.policy.declarations {
-                if declaration.key == PolicyKey.Unsafe { has_unsafe = true }
+                if declaration.key == statements.PolicyKey.Unsafe { has_unsafe = true }
             }
             if !has_unsafe {
-                self.policy.declarations.push(PolicyDeclaration{key: PolicyKey.Unsafe, value: PolicyValue.GateOnly, scope: PolicyScope.Package, span: Span{start: 0, end: 0}, target: None, source: self.origin.copy()})
+                self.policy.declarations.push(foundation.PolicyDeclaration{key: statements.PolicyKey.Unsafe, value: statements.PolicyValue.GateOnly, scope: statements.PolicyScope.Package, span: foundation.Span{start: 0, end: 0}, target: None, source: self.origin.copy()})
             }
         }
     }
@@ -587,7 +659,7 @@ PackageFacts: struct {
             }
             if level.hardened() {
                 loop declaration in self.policy.declarations {
-                    if declaration.key == PolicyKey.Unsafe && (declaration.value == PolicyValue.Default || declaration.value == PolicyValue.Allow) {
+                    if declaration.key == statements.PolicyKey.Unsafe && (declaration.value == statements.PolicyValue.Default || declaration.value == statements.PolicyValue.Allow) {
                         return Err(PackageParseError.BadGuaranteePolicy{detail: "`strictness: .Hardened` sets `policy.raw: .GateOnly` and strictness levels only tighten; pick a lower level and add keys individually"})
                     }
                 }
@@ -598,85 +670,7 @@ PackageFacts: struct {
     // Stable, checkout-portable digest of the composed typed facts used by
     // workspace locks; origins and provenance never enter it.
     semantic_digest: fn(self) -> String {
-        pkg_sha256_hex(pkg_facts_semantic_text(self).bytes())
+        digest.pkg_sha256_hex(shared4.pkg_facts_semantic_text(self).bytes())
     }
 }
-
-// Package strictness dial: four fixed bundles over existing policy keys,
-// driven by `pkg_strictness_table()`.
-PackageStrictness: struct {
-    spelling: String,
-
-    script: fn() -> PackageStrictness { PackageStrictness{spelling: ".Script"} }
-
-    app: fn() -> PackageStrictness { PackageStrictness{spelling: ".App"} }
-
-    library: fn() -> PackageStrictness { PackageStrictness{spelling: ".Library"} }
-
-    hardened_level: fn() -> PackageStrictness { PackageStrictness{spelling: ".Hardened"} }
-
-    parse: fn(raw: String) -> PackageStrictness? {
-        trimmed: raw.trim()
-        loop row in pkg_strictness_table() {
-            if row.spelling == trimmed.copy() { return Val(PackageStrictness{spelling: row.spelling.copy()}) }
-        }
-        None
-    }
-
-    render: fn(self) -> String { self.spelling.copy() }
-
-    name: fn(self) -> String { self.spelling.removeprefix(".") }
-
-    requires_authority_allow: fn(self) -> Bool { self.spelling != ".Script" }
-
-    requires_stable_surface: fn(self) -> Bool {
-        self.spelling == ".Library" || self.spelling == ".Hardened"
-    }
-
-    hardened: fn(self) -> Bool { self.spelling == ".Hardened" }
-}
-
-// One row in the single strictness table.
-PackageStrictnessRow: struct {
-    level: PackageStrictness,
-    spelling: String,
-    keys: [String],
-    summary: String,
-}
-
-// The single manifest line `jet new` writes for a template that sets a
-// strictness level.
-pkg_strictness_manifest_line: fn(level: PackageStrictness) -> String {
-    "strictness: {level.render()}\n"
-}
-
-// The single source-of-truth table mapping each strictness level to its bundled
-// policy keys.
-pkg_strictness_table: fn() -> [PackageStrictnessRow] {
-    [PackageStrictnessRow]{
-        PackageStrictnessRow{
-            level: PackageStrictness.script(),
-            spelling: ".Script",
-            keys: [String]{"effects: inferred", "authority.allow: optional"},
-            summary: "Default script behavior: effects are inferred and no authority allow list is required.",
-        },
-        PackageStrictnessRow{
-            level: PackageStrictness.app(),
-            spelling: ".App",
-            keys: [String]{"authority.allow: required"},
-            summary: "Application floor: requires an explicit `authority: {{ allow: [...] }}` list.",
-        },
-        PackageStrictnessRow{
-            level: PackageStrictness.library(),
-            spelling: ".Library",
-            keys: [String]{"authority.allow: required", "public_surface: locked"},
-            summary: "Library floor: adds stable public API checking for types, effects, and errors.",
-        },
-        PackageStrictnessRow{
-            level: PackageStrictness.hardened_level(),
-            spelling: ".Hardened",
-            keys: [String]{"authority.allow: required", "public_surface: locked", "policy.harden: true", "policy.raw: .GateOnly", "test.profile: hardened"},
-            summary: "Hardened floor: adds memory hardening, gated raw access, and the hardened test profile.",
-        },
-    }
 }

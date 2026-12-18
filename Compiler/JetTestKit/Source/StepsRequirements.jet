@@ -3,6 +3,26 @@ use {
     process: core.process
 }
 
+// The names a host requirement (`requires: os:unix`) or condition (`when os
+// unix`) chooses from, each after its kind: `os` names a family, `os-name` an
+// OS and `arch` an architecture, as kit_steps_host_name and
+// kit_steps_host_arch normalize them. A name off this list matches no host,
+// so a case naming one would skip on every host; the kit refuses it instead.
+KIT_HOST_NAMES: [String]{"os unix", "os windows", "os-name linux", "os-name macos", "os-name windows", "os-name android", "os-name ios", "os-name freebsd", "os-name openbsd", "os-name netbsd", "arch x86_64", "arch aarch64", "arch x86"}
+
+// The names `kind` may choose from.
+kit_steps_host_known: fn(kind: String) -> [String] {
+    prefix: "{kind} "
+    ^known: [String]{}
+    loop row in KIT_HOST_NAMES {
+        if row.starts_with(prefix) {
+            known.push(common.kit_steps_byte_slice(row, prefix.count_bytes(), row.count_bytes()))
+        }
+    }
+    known
+}
+
+common: module {
 kit_steps_host_name: fn() -> String {
     name: sys.name()
     if name == "darwin" || name == "osx" { return "macos" }
@@ -20,13 +40,6 @@ kit_steps_host_arch: fn() -> String {
     arch
 }
 
-// The names a host requirement (`requires: os:unix`) or condition (`when os
-// unix`) chooses from, each after its kind: `os` names a family, `os-name` an
-// OS and `arch` an architecture, as kit_steps_host_name and
-// kit_steps_host_arch normalize them. A name off this list matches no host,
-// so a case naming one would skip on every host; the kit refuses it instead.
-KIT_HOST_NAMES: [String]{"os unix", "os windows", "os-name linux", "os-name macos", "os-name windows", "os-name android", "os-name ios", "os-name freebsd", "os-name openbsd", "os-name netbsd", "arch x86_64", "arch aarch64", "arch x86"}
-
 // The host's name of `kind` (`os`, `os-name` or `arch`).
 kit_steps_host_value: fn(kind: String) -> String {
     if kind == {
@@ -35,18 +48,6 @@ kit_steps_host_value: fn(kind: String) -> String {
         else -> {}
     }
     kit_steps_host_arch()
-}
-
-// The names `kind` may choose from.
-kit_steps_host_known: fn(kind: String) -> [String] {
-    prefix: "{kind} "
-    ^known: [String]{}
-    loop row in KIT_HOST_NAMES {
-        if row.starts_with(prefix) {
-            known.push(kit_steps_byte_slice(row, prefix.count_bytes(), row.count_bytes()))
-        }
-    }
-    known
 }
 
 // Why `choices` (`a|b` or `!a|b`) can't be chosen for `kind`: the first name
@@ -83,7 +84,7 @@ kit_steps_tools_all: fn(text: String) -> Bool {
 
 // `text` may end in the requirement's `# reason`, which only its stdout
 // assertion reads.
-kit_steps_probe: fn(text: String, env: KitEnv, work: String, scratch: String) -> Bool {
+kit_steps_probe: fn(text: String, env: Env2, work: String, scratch: String) -> Bool {
     body: kit_steps_byte_slice(text, 0, kit_steps_comment(text))
     tokens: kit_steps_tokens(body) ?? return false
     if tokens.len() == 0 { return false }
@@ -108,15 +109,15 @@ kit_steps_probe: fn(text: String, env: KitEnv, work: String, scratch: String) ->
         return kit_steps_json_test(result.stdout, "doc", tokens[boundary + 1].text, "=", literal) == None
     }
     assertion: kit_steps_stream_assertion("stdout", kit_steps_byte_slice(text, tokens[boundary].end, text.count_bytes())) ?? return false
-    state: KitStepState{last: result, built: "", built_once: false}
+    state: StepState{last: result, built: "", built_once: false}
     plan: kit_steps_parse("")
-    bless: KitBless{ids: [], all: false, reason: "", allow_shrink: [], first_tier: true}
+    bless: Bless{ids: [], all: false, reason: "", allow_shrink: [], first_tier: true}
     context: kit_steps_context(plan, "probe", env, work, scratch, work, bless)
     verdict: kit_steps_check_assertion(assertion, context, state, "", false) !! return false
     verdict.status == "PASS"
 }
 
-kit_steps_probes_all: fn(text: String, env: KitEnv, work: String, scratch: String) -> Bool {
+kit_steps_probes_all: fn(text: String, env: Env2, work: String, scratch: String) -> Bool {
     // Separators must be unquoted standalone tokens; quoted shell source is opaque.
     tokens: kit_steps_tokens(text) ?? return false
     ^start: 0
@@ -131,7 +132,7 @@ kit_steps_probes_all: fn(text: String, env: KitEnv, work: String, scratch: Strin
     kit_steps_probe(kit_steps_byte_slice(text, start, text.count_bytes()).trim(), env, work, scratch)
 }
 
-kit_steps_capability_any: fn(text: String, probes: Bool, env: KitEnv, work: String, scratch: String) -> Bool {
+kit_steps_capability_any: fn(text: String, probes: Bool, env: Env2, work: String, scratch: String) -> Bool {
     tokens: kit_steps_tokens(text) ?? return false
     ^start: 0
     loop token in tokens {
@@ -144,4 +145,5 @@ kit_steps_capability_any: fn(text: String, probes: Bool, env: KitEnv, work: Stri
     }
     alternative: kit_steps_byte_slice(text, start, text.count_bytes()).trim()
     if probes { kit_steps_probes_all(alternative, env, work, scratch) } else { kit_steps_tools_all(alternative) }
+}
 }

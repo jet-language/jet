@@ -1,17 +1,10 @@
 use {
     devserver_http: core.http
-    jet_devserver.[
-        MAX_REQUEST_BODY_BYTES,
-        MAX_REQUEST_HEADER_COUNT,
-        MAX_REQUEST_LINE_BYTES,
-        devserver_query_param,
-        devserver_query_param_raw_value,
-        devserver_request_headers,
-    ]
+    request_mod: jet_devserver.request
 }
 
-devserver_test_request: fn(raw: String) -> DevserverRequest {
-    if DevserverRequest.read(raw.bytes()) == {
+devserver_test_request: fn(raw: String) -> request_mod.Request {
+    if request_mod.Request.read(raw.bytes()) == {
         .Ok(value) -> if value == {
             .Val(request) -> request
             .None -> {
@@ -25,14 +18,14 @@ devserver_test_request: fn(raw: String) -> DevserverRequest {
 }
 
 devserver_test_request_fails: fn(raw: String) -> Bool {
-    if DevserverRequest.read(raw.bytes()) == {
+    if request_mod.Request.read(raw.bytes()) == {
         .Err(_) -> true
         .Ok(_) -> false
     }
 }
 
 devserver_test_header_error: fn(lines: [String]) -> String {
-    if devserver_request_headers(devserver_http.headers_parse(lines)) == {
+    if request_mod.headers2(devserver_http.headers_parse(lines)) == {
         .Err(.InvalidData(message)) -> message
         .Ok(_) | .Err(_) -> {
             panic("missing devserver header refusal")
@@ -48,8 +41,8 @@ devserver_test_header_error: fn(lines: [String]) -> String {
     assert_eq(r.target, "/x?q=a%20b")
     assert_eq(r.body, "ok".bytes())
     assert_eq(r.headers.get("content-length"), Val("2"))
-    assert_eq(devserver_query_param_raw_value(r.target, "q"), Val("a%20b"))
-    assert_eq(devserver_query_param(r.target, "q"), Val("a b"))
+    assert_eq(request_mod.query_param_raw_value(r.target, "q"), Val("a%20b"))
+    assert_eq(request_mod.query_param(r.target, "q"), Val("a b"))
 }
 
 // Preserving the hostile metadata with a valid Host.
@@ -57,7 +50,7 @@ devserver_test_header_error: fn(lines: [String]) -> String {
     cr: "\r"
     assert(devserver_test_request_fails("POST /x HTTP/1.1{cr}\nHost: localhost{cr}\nContent-Length: nope{cr}\n{cr}\n"))
     assert(devserver_test_request_fails("GET /x{cr}\nHost: localhost{cr}\n{cr}\n"))
-    assert(devserver_test_request_fails("POST /x HTTP/1.1{cr}\nHost: localhost{cr}\nContent-Length: {MAX_REQUEST_BODY_BYTES + 1}{cr}\n{cr}\n"))
+    assert(devserver_test_request_fails("POST /x HTTP/1.1{cr}\nHost: localhost{cr}\nContent-Length: {request_mod.MAX_REQUEST_BODY_BYTES + 1}{cr}\n{cr}\n"))
     assert(devserver_test_request_fails("POST /x HTTP/1.1{cr}\nHost: localhost{cr}\nContent-Length: 2{cr}\n{cr}\nx"))
 }
 
@@ -65,8 +58,8 @@ devserver_test_header_error: fn(lines: [String]) -> String {
 // #4431 and DC1/DC2/DC5 gate before-proportional-allocation integration proof.
 #Test("request_lines_and_headers_are_bounded_before_allocation") {
     cr: "\r"
-    assert(devserver_test_request_fails("GET /{"x".repeat(MAX_REQUEST_LINE_BYTES)} HTTP/1.1{cr}\nHost: localhost{cr}\n{cr}\n"))
-    assert(devserver_test_request_fails("GET / HTTP/1.1{cr}\nHost: localhost{cr}\nX-Hostile: {"x".repeat(MAX_REQUEST_LINE_BYTES)}{cr}\n{cr}\n"))
+    assert(devserver_test_request_fails("GET /{"x".repeat(request_mod.MAX_REQUEST_LINE_BYTES)} HTTP/1.1{cr}\nHost: localhost{cr}\n{cr}\n"))
+    assert(devserver_test_request_fails("GET / HTTP/1.1{cr}\nHost: localhost{cr}\nX-Hostile: {"x".repeat(request_mod.MAX_REQUEST_LINE_BYTES)}{cr}\n{cr}\n"))
 }
 
 #Test("aggregate_request_headers_are_bounded_before_parse") {
@@ -80,7 +73,7 @@ devserver_test_header_error: fn(lines: [String]) -> String {
 #Test("request_header_count_is_bounded_before_parse") {
     cr: "\r"
     ^lines: [String]{"GET / HTTP/1.1{cr}\nHost: localhost{cr}\n"}
-    loop index in 0..<(MAX_REQUEST_HEADER_COUNT + 1) { lines.push("X-Count-{index}: y{cr}\n") }
+    loop index in 0..<(request_mod.MAX_REQUEST_HEADER_COUNT + 1) { lines.push("X-Count-{index}: y{cr}\n") }
     lines.push("{cr}\n")
     assert(devserver_test_request_fails(lines.join("")))
 }
@@ -88,7 +81,7 @@ devserver_test_header_error: fn(lines: [String]) -> String {
 #Test("request_uses_canonical_strict_core_framing") {
     cr: "\r"
     assert(
-        if DevserverRequest.read([U8]{}) == {
+        if request_mod.Request.read([U8]{}) == {
             .Ok(value) -> if value == {
                 .None -> true
                 .Val(_) -> false
@@ -114,7 +107,7 @@ devserver_test_header_error: fn(lines: [String]) -> String {
     assert_eq(devserver_test_header_error([String]{"Transfer-Encoding: chunked"}), "devserver does not accept transfer-encoded requests")
     // Transfer-Encoding's first occurrence is already refused; no dead
     // duplicate-only branch or replacement message is manufactured.
-    headers: devserver_request_headers(devserver_http.headers_parse([String]{"X-Trace: first", "x-trace: last"})) !! panic("ordinary duplicate")
+    headers: request_mod.headers2(devserver_http.headers_parse([String]{"X-Trace: first", "x-trace: last"})) !! panic("ordinary duplicate")
     assert_eq(headers.get("x-trace"), Val("last"))
 }
 
@@ -124,7 +117,7 @@ devserver_test_header_error: fn(lines: [String]) -> String {
     loop name in names {
         raw: "GET / HTTP/1.1{cr}\nHost: localhost{cr}\n{name}: x{cr}\n{name}: y{cr}\n{cr}\n"
         assert(
-            if DevserverRequest.read(raw.bytes()) == {
+            if request_mod.Request.read(raw.bytes()) == {
                 .Err(.InvalidData(message)) -> message == "duplicate devserver security header"
                 .Val(_) | .None | .Err(_) -> false
             },
@@ -141,7 +134,7 @@ devserver_test_header_error: fn(lines: [String]) -> String {
     }
     loop raw in messages {
         assert(
-            if DevserverRequest.read(raw.bytes()) == {
+            if request_mod.Request.read(raw.bytes()) == {
                 .Err(.CoreHTTP(_)) -> true
                 .Val(_) | .None | .Err(_) -> false
             },
@@ -150,31 +143,31 @@ devserver_test_header_error: fn(lines: [String]) -> String {
 }
 
 #Test("query_selection_uses_raw_names_first_match_and_no_query_budget") {
-    assert_eq(devserver_query_param_raw_value("/x", "q"), None)
-    assert_eq(devserver_query_param_raw_value("/x?%71=wrong&q=a+b&q=later", "q"), Val("a+b"))
-    assert_eq(devserver_query_param_raw_value("/x?q&q=later", "q"), Val(""))
-    assert_eq(devserver_query_param_raw_value("/x?qq=no&q=a=b?c#d", "q"), Val("a=b?c#d"))
-    assert_eq(devserver_query_param_raw_value("/x?q=%G0%2%", "q"), Val("%G0%2%"))
-    value: "x".repeat(MAX_REQUEST_LINE_BYTES + 1)
-    assert_eq(devserver_query_param_raw_value("/x?q={value}", "q"), Val(value))
+    assert_eq(request_mod.query_param_raw_value("/x", "q"), None)
+    assert_eq(request_mod.query_param_raw_value("/x?%71=wrong&q=a+b&q=later", "q"), Val("a+b"))
+    assert_eq(request_mod.query_param_raw_value("/x?q&q=later", "q"), Val(""))
+    assert_eq(request_mod.query_param_raw_value("/x?qq=no&q=a=b?c#d", "q"), Val("a=b?c#d"))
+    assert_eq(request_mod.query_param_raw_value("/x?q=%G0%2%", "q"), Val("%G0%2%"))
+    value: "x".repeat(request_mod.MAX_REQUEST_LINE_BYTES + 1)
+    assert_eq(request_mod.query_param_raw_value("/x?q={value}", "q"), Val(value))
 }
 
 // The #4428 query values through Core's tolerant form decoder, and a binary
 // body through Core's parser.
 #Test("query_values_decode_tolerantly_and_binary_bodies_stay_bytes") {
     r: String.from_bytes([U8]{239, 191, 189}) !! panic("U+FFFD")
-    assert_eq(devserver_query_param("/x?q=a+b", "q"), Val("a b"))
-    assert_eq(devserver_query_param("/x?q=%G0%2%", "q"), Val("%G0%2%"))
-    assert_eq(devserver_query_param("/x?q=%FF", "q"), Val(r))
-    assert_eq(devserver_query_param("/x?q=%C3%28", "q"), Val("{r}("))
-    assert_eq(devserver_query_param("/x?q=%E2%82%AC", "q"), Val("€"))
-    assert_eq(devserver_query_param("/x?%71=x", "q"), None)
+    assert_eq(request_mod.query_param("/x?q=a+b", "q"), Val("a b"))
+    assert_eq(request_mod.query_param("/x?q=%G0%2%", "q"), Val("%G0%2%"))
+    assert_eq(request_mod.query_param("/x?q=%FF", "q"), Val(r))
+    assert_eq(request_mod.query_param("/x?q=%C3%28", "q"), Val("{r}("))
+    assert_eq(request_mod.query_param("/x?q=%E2%82%AC", "q"), Val("€"))
+    assert_eq(request_mod.query_param("/x?%71=x", "q"), None)
     cr: "\r"
     ^raw: "POST /x HTTP/1.1{cr}\nHost: localhost{cr}\nContent-Length: 3{cr}\n{cr}\n".bytes()
     raw.push(U8{0})
     raw.push(U8{255})
     raw.push(U8{128})
-    parsed: DevserverRequest.read(raw) !! panic("binary upload rejected")
+    parsed: request_mod.Request.read(raw) !! panic("binary upload rejected")
     request: parsed ?? panic("binary upload incomplete")
     assert_eq(request.body, [U8]{0, 255, 128})
 }

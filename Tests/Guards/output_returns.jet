@@ -6,17 +6,18 @@
 use {
     output_returns_files: core.files
 }
+use repo_root
 
-OUTPUT_RETURNS_ROOTS: [String]{"Jetpack", "Compiler", "Tools"}
+RETURNS_ROOTS: [String]{"Jetpack", "Compiler", "Tools"}
 
-OUTPUT_RETURNS_SKIPPED_DIRS: [String]{"Tests", ".jet", "target", "node_modules", "Snapshots", "Fixtures"}
+SKIPPED_DIRS: [String]{"Tests", ".jet", "target", "node_modules", "Snapshots", "Fixtures"}
 
-OutputReturnsPassTarget: struct {
+PassTarget: struct {
     callee: String,
     arg_index: Int,
 }
 
-OutputReturnsParamRecord: struct {
+ParamRecord: struct {
     file: String,
     line: Int,
     fn_name: String,
@@ -25,10 +26,10 @@ OutputReturnsParamRecord: struct {
     param_type: String,
     has_whole_assign: Bool,
     has_read_or_edit: Bool,
-    pass_targets: [OutputReturnsPassTarget],
+    pass_targets: [PassTarget],
 }
 
-OutputReturnsFinding: struct {
+Finding: struct {
     file: String,
     line: Int,
     fn_name: String,
@@ -407,7 +408,7 @@ priv output_returns_split_top_level: fn(text: String, sep: Int) -> [String] {
 }
 
 // Find the enclosing call `callee(..., ^param, ...)` for a `^param` argument at `caret_pos`.
-priv output_returns_find_pass_target: fn(code: [U8], caret_pos: Int) -> OutputReturnsPassTarget? {
+priv output_returns_find_pass_target: fn(code: [U8], caret_pos: Int) -> PassTarget? {
     ^j: caret_pos - 1
     ^parens: 0
     ^brackets: 0
@@ -443,7 +444,7 @@ priv output_returns_find_pass_target: fn(code: [U8], caret_pos: Int) -> OutputRe
                 name_start: k + 1
                 if name_start < name_end {
                     callee: output_returns_slice(code, name_start, name_end)
-                    return Val(OutputReturnsPassTarget{callee: callee, arg_index: arg_index})
+                    return Val(PassTarget{callee: callee, arg_index: arg_index})
                 }
                 return None
             }
@@ -475,11 +476,11 @@ priv output_returns_is_compound_op: fn(b1: Int, b2: Int) -> Bool {
 }
 
 // Analyze how write-access parameter `param_name` is used inside extracted body `code`.
-priv output_returns_analyze_param: fn(file: String, line: Int, fn_name: String, param_name: String, param_index: Int, param_type: String, code: [U8]) -> OutputReturnsParamRecord {
+priv output_returns_analyze_param: fn(file: String, line: Int, fn_name: String, param_name: String, param_index: Int, param_type: String, code: [U8]) -> ParamRecord {
     word: param_name.bytes()
     ^has_whole_assign: false
     ^has_read_or_edit: false
-    ^pass_targets: [OutputReturnsPassTarget]{}
+    ^pass_targets: [PassTarget]{}
     ^i: 0
     loop i < code.len() {
         if !output_returns_word_at(code, i, word) {
@@ -539,7 +540,7 @@ priv output_returns_analyze_param: fn(file: String, line: Int, fn_name: String, 
         }
         i = end
     }
-    OutputReturnsParamRecord{
+    ParamRecord{
         file: file.copy(),
         line: line,
         fn_name: fn_name.copy(),
@@ -570,7 +571,7 @@ priv output_returns_marker_is_test: fn(marker_name: String, raw_attr: String) ->
 
 // Scope kind for brace stack:
 // 0 = public container (module, struct, enum), 1 = public impl, 2 = skipped (priv / test).
-priv output_returns_scan_source: fn(file: String, source: String, only_impl_blocks: Bool, records: ^[OutputReturnsParamRecord]) {
+priv output_returns_scan_source: fn(file: String, source: String, only_impl_blocks: Bool, records: ^[ParamRecord]) {
     raw: source.bytes()
     ^line: 1
     ^i: 0
@@ -861,7 +862,7 @@ priv output_returns_record_key: fn(fn_name: String, param_index: Int) -> String 
 
 // Classify all collected public `^` parameters with fixed-point transitive propagation
 // so wrappers that only forward `^out` to an output-only callee are also flagged.
-priv output_returns_classify: fn(records: [OutputReturnsParamRecord]) -> [OutputReturnsFinding] {
+priv output_returns_classify: fn(records: [ParamRecord]) -> [Finding] {
     ^is_output_only: [Bool]{}
     ^out_keys: [String:Bool]{}
     ^all_keys: [String:Bool]{}
@@ -897,7 +898,7 @@ priv output_returns_classify: fn(records: [OutputReturnsParamRecord]) -> [Output
             }
         }
     }
-    ^findings: [OutputReturnsFinding]{}
+    ^findings: [Finding]{}
     loop idx in 0..<records.len() {
         if !is_output_only[idx] { skip }
         rec: records[idx]
@@ -906,7 +907,7 @@ priv output_returns_classify: fn(records: [OutputReturnsParamRecord]) -> [Output
         } else {
             "parameter `{rec.param_name}: {rec.param_type}` is only forwarded to an output-only parameter"
         }
-        findings.push(OutputReturnsFinding{
+        findings.push(Finding{
             file: rec.file.copy(),
             line: rec.line,
             fn_name: rec.fn_name.copy(),
@@ -918,8 +919,8 @@ priv output_returns_classify: fn(records: [OutputReturnsParamRecord]) -> [Output
     findings
 }
 
-priv output_returns_scan_one: fn(file: String, source: String) -> [OutputReturnsFinding] {
-    ^records: [OutputReturnsParamRecord]{}
+priv output_returns_scan_one: fn(file: String, source: String) -> [Finding] {
+    ^records: [ParamRecord]{}
     output_returns_scan_source(file, source, false, ^records)
     output_returns_classify(records)
 }
@@ -964,7 +965,7 @@ priv output_returns_walk: fn(path: String, out: ^[String]) {
     }
     loop child in (output_returns_files.list_dir(path) !! panic("list {path}: {err}")) {
         ^skipped: false
-        loop name in OUTPUT_RETURNS_SKIPPED_DIRS {
+        loop name in SKIPPED_DIRS {
             if child.name == name { skipped = true }
         }
         if !skipped { output_returns_walk(child.path, ^out) }
@@ -1069,8 +1070,8 @@ c_exported_fill: fn(out: ^Int) {{
 }
 
 #Test("output_returns reports zero output-only public write parameters across Core, Jetpack, Compiler, and Tools") {
-    guards_enter_root()
-    ^records: [OutputReturnsParamRecord]{}
+    repo_root.guards_enter_root()
+    ^records: [ParamRecord]{}
 
     core_files: output_returns_public_core_files()
     assert(core_files.len() > 100, "expected over 100 public Core source modules from Core.rows, got {core_files.len()}")
@@ -1086,7 +1087,7 @@ c_exported_fill: fn(out: ^Int) {{
     }
 
     ^repo_files: [String]{}
-    loop root in OUTPUT_RETURNS_ROOTS {
+    loop root in RETURNS_ROOTS {
         output_returns_walk(root, ^repo_files)
     }
     repo_files.sort()

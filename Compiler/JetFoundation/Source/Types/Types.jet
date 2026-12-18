@@ -2,7 +2,1831 @@
 // phase. Keep this separate from target layout and backend representations.
 use core.collections.[Rows, Row]
 use textparse: core.text.parse
+use {
+    build_time
+    names_mod: "../AST/Names.jet"
+    spellings
+}
 
+// Shared primitive spelling authority for parsed types and Core call
+// contracts. A size name (`U8`, `F64`) is the type its Core alias names
+// (FOUNDATION_SIZE_ALIASES).
+named_type: fn(name: String) -> common.Type {
+    if name == {
+        "Int" -> common.Type.Int
+        "Float" -> common.Type.Float
+        "Bool" -> common.Type.Bool
+        "String" -> common.Type.String
+        "Char" -> common.Type.Char
+        "Never" -> common.Type.Never
+        else -> size_alias(name) ?? common.Type.Named{name: name.copy()}
+    }
+}
+
+// Core declares each number family once
+// (Core/Prelude/Prelude.jet): `Signed<bits>` and `Unsigned<bits>` over
+// `builtin.Word<bits>`, `IEEE<exponent, fraction>` over
+// `builtin.FloatWord<exponent, fraction>`. Only standard sizes exist. A
+// written size is the compiler's own type for it, so `Unsigned<8>` and its
+// alias `U8` are one type and every report shows `U8`. The family names are
+// read from the Prelude while the compiler builds, so no list of them is
+// written here.
+NUMBER_FAMILIES: #run number_family_rows(embed_file("toolchain:Core/Prelude/Prelude.jet"))!
+
+number_family: fn(name: String) -> Bool {
+    NUMBER_FAMILIES.contains(name)
+}
+
+// The number families `text` declares: each top-level `Name: struct<…> {`
+// whose first line holds its storage, `raw: builtin.Word<…>` or
+// `raw: builtin.FloatWord<…>`, in source order. A text with none stops the
+// build.
+number_family_rows: fn(text: String) -> [String] {
+    ^families: [String]{}
+    lines: text.split("\n").to_list()
+    loop index in 0..<lines.len() - 1 {
+        line: lines[index]
+        colon: textparse.find(line, ": struct<") ?? skip
+        if colon == 0 || line.starts_with(" ") || !line.ends_with("{{") { skip }
+        storage: lines[index + 1].trim()
+        if storage.starts_with("raw: builtin.Word<") || storage.starts_with("raw: builtin.FloatWord<") {
+            families.push(line.slice(0..<colon))
+        }
+    }
+    if families.len() == 0 {
+        build_time.time_refused("the text declares no number family `Name: struct<…> {{ raw: builtin.Word<…> }}`")
+    }
+    families
+}
+
+// The written sizes of a family application, when every argument is a
+// number literal (`Unsigned<8>`, `IEEE<11, 52>`). None when one is a name,
+// as inside the family's own declaration (`Unsigned<bits>`).
+family_sizes: fn(args: [common.Type]) -> [Int]? {
+    ^sizes: [Int]{}
+    loop arg in args {
+        if {
+            arg == .Measure(measure) && measure == .Literal(_, value) -> { sizes.push(value) }
+            else -> { return None }
+        }
+    }
+    Val(sizes)
+}
+
+// The sizes a whole-number family has, in bits.
+FAMILY_WORD_BITS: [Int]{8, 16, 32, 64}
+
+// The sizes `name`'s family has, as a report lists them.
+family_size_list: fn(name: String) -> String {
+    if name == "IEEE" { "`IEEE<8, 23>` (F32) and `IEEE<11, 52>` (F64)" } else { "`{name}<8>`, `{name}<16>`, `{name}<32>` and `{name}<64>`" }
+}
+
+// A size name: the alias `name: family<sizes>` Core/Prelude/Prelude.jet
+// declares at its top level (`U8: Unsigned<8>`, `F64: IEEE<11, 52>`).
+SizeAlias: struct {
+    name: String,
+    family: String,
+    sizes: [Int],
+}
+
+// The size names, read from the Prelude while the compiler builds, so the
+// parser's and Sema's spellings are the aliases Core declares and no list
+// of them is written here.
+SIZE_ALIASES: #run common.size_alias_rows(embed_file("toolchain:Core/Prelude/Prelude.jet"))!
+
+// The type the size name `name` spells, or None when it is not one.
+size_alias: fn(name: String) -> common.Type? {
+    loop row in SIZE_ALIASES {
+        if row.name == name { return common.family_type(row.family, row.sizes) }
+    }
+    None
+}
+
+#Test("the size aliases are the Prelude's, one per family size") {
+    text: "Signed: struct<bits: Int> {{\n    raw: builtin.Word<bits>,\n}}\n\nIEEE: struct<exponent: Int, fraction: Int> {{\n    raw: builtin.FloatWord<exponent, fraction>,\n}}\n\nI8: Signed<8>\nF32: IEEE<8, 23>\nBox: Pair<Int>\nU16: Unsigned<16>\n    U8: Unsigned<8>\n"
+    assert_eq(number_family_rows(text), [String]{"Signed", "IEEE"})
+    assert_eq(NUMBER_FAMILIES, [String]{"Signed", "Unsigned", "IEEE"})
+    rows: common.size_alias_rows(text)
+    assert_eq(rows.len(), 2)
+    assert_eq(rows[0].name, "I8")
+    assert_eq(rows[1].sizes, [Int]{8, 23})
+    ^sized: [common.Type]{}
+    loop row in SIZE_ALIASES {
+        ty: common.family_type(row.family, row.sizes) ?? panic("`{row.name}` names no size")
+        assert(!sized.contains(ty))
+        sized.push(ty)
+    }
+    loop bits in FAMILY_WORD_BITS {
+        assert(sized.contains(common.Type.IntN{signed: true, bits: bits}) && sized.contains(common.Type.IntN{signed: false, bits: bits}))
+    }
+    assert(sized.contains(common.Type.Float32) && sized.contains(common.Type.Float))
+    assert_eq(named_type("U8"), common.Type.IntN{signed: false, bits: 8})
+    assert_eq(named_type("F64"), common.Type.Float)
+}
+
+// The signature mark of a parameter's access (`^` writes, `^^` takes).
+access_sigil: fn(access: common.AccessConvention) -> String {
+    if access == {
+        .Write -> "^"
+        .Move -> "^^"
+        .Read -> ""
+    }
+}
+
+measure_signed_value: fn(measure: common.Measure) -> Int? {
+    if measure == {
+        .SignedLiteral(_, value) -> Val(value)
+        .Literal(_, value) -> Val(value)
+        .Combined(_, rule, left, right) -> if rule == {
+            .Add -> {
+                l: measure_signed_value(left) ?? return None
+                r: measure_signed_value(right) ?? return None
+                Val(l + r)
+            }
+            .Mul -> {
+                l: measure_signed_value(left) ?? return None
+                r: measure_signed_value(right) ?? return None
+                Val(l * r)
+            }
+            .Match -> None
+        }
+        .Symbol(_, _) -> None
+    }
+}
+
+measure_key: fn(measure: common.Measure) -> String {
+    "{common.measure_kind(measure)}:{common.measure_expression(measure)}"
+}
+
+// A `Slots<T>` store type's element and, for a bounded `Slots<T, N>`, its
+// limit `N`: the most values the store holds at once, a whole comptime
+// number.
+SlotsParts: struct {
+    element: common.Type,
+    limit: Int?,
+}
+
+// The parts of store type `ty`: None for any other type, and for a second
+// argument that is not a whole number (`Slots.new` reports that one).
+slots_parts: fn(ty: common.Type) -> SlotsParts? {
+    if ty == .Apply(name, args) && (name == "Slots" || name == "core.collections.lineage.Slots" || name.ends_with(".core.collections.lineage.Slots") || name.ends_with("/core.collections.lineage.Slots") || name.ends_with(":core.collections.lineage.Slots")) {
+        if args.len() == 1 { return Val(SlotsParts{element: args[0].copy(), limit: None}) }
+        if args.len() == 2 && args[1] == .Measure(measure) {
+            limit: common.measure_literal_value(measure) ?? return None
+            if limit < 0 { return None }
+            return Val(SlotsParts{element: args[0].copy(), limit: Val(limit)})
+        }
+    }
+    None
+}
+
+// The unsigned index bits a store limit admits: the narrowest of 8, 16 and
+// 32 that numbers every position below `limit`, else 64.
+slots_index_bits: fn(limit: Int) -> Int {
+    if limit <= 256 { return 8 }
+    if limit <= 65536 { return 16 }
+    if limit <= 4294967296 { return 32 }
+    64
+}
+
+dimension_multiply: fn(left: common.Dimension, right: common.Dimension) -> common.Dimension? {
+    dimension_combine(left, right, false)
+}
+
+dimension_divide: fn(left: common.Dimension, right: common.Dimension) -> common.Dimension? {
+    dimension_combine(left, right, true)
+}
+
+dimension_combine: fn(left: common.Dimension, right: common.Dimension, subtract: Bool) -> common.Dimension? {
+    ^axes: left.axes.copy()
+    loop axis in right.axes {
+        exponent: measure_signed_value(axis.exponent) ?? return None
+        delta: if subtract { -exponent } else { exponent }
+        ^found: false
+        ^index: 0
+        loop index < axes.len() {
+            if axes[index].name == axis.name {
+                found = true
+                break
+            }
+            index += 1
+        }
+        ^current: 0
+        if found { current = measure_signed_value(axes[index].exponent) ?? return None }
+        next: current + delta
+        if next < -2147483648 || next > 2147483647 { return None }
+        if {
+            found -> {
+                if next == 0 { ^_: axes.remove(index, .Slot) } else {
+                    axes[index].exponent = common.Measure.SignedLiteral{kind: "dimension", value: next}
+                }
+            }
+            else -> {
+                if next != 0 {
+                    axes.push(common.DimensionAxis{name: axis.name.copy(), exponent: common.Measure.SignedLiteral{kind: "dimension", value: next}})
+                }
+            }
+        }
+    }
+    axes = [loop fresh_item in axes { fresh_item }]
+    axes.sort_by(fn(a: common.DimensionAxis, b: common.DimensionAxis) { a.name <=> b.name })
+    Val(common.Dimension{axes: axes})
+}
+
+escape_dimension_axis: fn(axis: String) -> String {
+    axis.replace("%", "%25").replace(";", "%3B").replace(":", "%3A")
+}
+
+// The dimension `identity` names (dimension_identity's inverse): `;`
+// separates the axes and the last `:` of each splits its escaped name from
+// its whole exponent. Every `%` an escaped name holds starts one of the three
+// escapes, so undoing them in the reverse order restores the name byte for
+// byte, a non-ASCII axis name included. None when a part is not `name:exponent`
+// or its exponent is not a whole number in i32.
+dimension_from_identity: fn(identity: String) -> common.Dimension? {
+    ^axes: [common.DimensionAxis]{}
+    if identity == "" { return Val(common.Dimension{axes: axes}) }
+    loop part in identity.split(";") {
+        cut: part.cut_last(":") ?? return None
+        exponent: Int.parse(cut.after) !! return None
+        if exponent == 0 || exponent < -2147483648 || exponent > 2147483647 { return None }
+        name: cut.before.replace("%3A", ":").replace("%3B", ";").replace("%25", "%")
+        axes.push(common.DimensionAxis{name: name, exponent: common.Measure.SignedLiteral{kind: "dimension", value: exponent}})
+    }
+    Val(common.Dimension{axes: axes})
+}
+
+ExactnessKindTag: enum {
+    Exact,
+    Approximate,
+    Measured,
+}
+
+Exactness: struct {
+    kind: ExactnessKindTag,
+    precision: Int{0},
+}
+
+KnowledgeFact: enum {
+    Interval(lo: Int, hi: Int),
+    Layout(bytes: Int),
+    Measure(value: common.Measure),
+    Exactness(value: Exactness),
+    Dimension(value: common.Dimension),
+    Classification(name: String),
+    Nominal(name: String),
+    Obligation(value: FunctionObligations),
+}
+
+KnowledgeEntry: struct {
+    path: [String],
+    plane: String,
+    fact: KnowledgeFact,
+}
+
+KnowledgeVector: struct {
+    entries: [KnowledgeEntry],
+}
+
+TypeIdentity: struct {
+    carrier: String,
+    knowledge: KnowledgeVector,
+}
+
+FunctionObligations: struct {
+    effect_bound: [String]?,
+    param_contract: [common.CallContractRow]?,
+    variadic: [Bool]?,
+    return_view_provenance: common.ViewProvenanceMap?,
+}
+
+SymbolKind: enum {
+    Module,
+    Function,
+    Type,
+    Trait,
+    Impl,
+    Constant,
+    Field,
+    Variant,
+    Parameter,
+    Local,
+    Import,
+    Foreign,
+    Label,
+}
+
+SYMBOL_LOCAL_BIT: U32{0x80000000}
+
+SYMBOL_LOCAL_BASE: 2147483648
+
+SYMBOL_LOCAL_BOUND: 2147483647
+
+// One id range: the key of id `base + n` is row `n` of `keys` (row 0, the
+// empty key, is never handed out above base 0). A registration module's
+// range is reserved before its rows are prepared, so a thread interns into
+// its own range and every id is the same for any thread count.
+// `module_identity` is the module whose keys the range holds; the serial
+// range has none.
+SymbolKeys: struct {
+    base: Int,
+    bound: Int,
+    keys: SymbolKeyRows,
+    module_identity: names_mod.ModuleID{names_mod.module_none()},
+}
+
+// A range's keys, each held once, as its String: a probe compares a key's
+// `name_text_hash` and then the String, so a lookup copies no bytes and the
+// range keeps no second copy of its keys' bytes.
+SymbolKeyRows: struct {
+    texts: [String],
+    hashes: [Int],
+    // Open-addressing slots: 0 is empty, otherwise the row plus one.
+    slots: [Int],
+    mask: Int,
+}
+
+// The run's symbols: ranges in ascending base, and a hash index of the keys
+// the closed ranges hold. The last range is open: its one writer interns
+// there, and a lookup the closed keys miss reads its own keys.
+SymbolTable: struct {
+    ranges: [SymbolKeys],
+    // Open-addressing slots over each closed key's `name_text_hash`: 0 is
+    // empty, otherwise the key's id plus one. A probe compares the String
+    // the id's range holds, so the index stores no key text.
+    slots: [Int]{[Int]{0}},
+    mask: Int{0},
+}
+
+symbol_is_none: fn(id: common.SymbolID) -> Bool { id.id == U32{0} }
+
+symbol_is_local: fn(id: common.SymbolID) -> Bool { id.id & SYMBOL_LOCAL_BIT != U32{0} }
+
+// The key text of a declaration: its kind, then its module identity, owner
+// key and name joined by `.`, an empty module or owner adding no segment
+// (`function:<corelib>/core.files.exists`, `function:Display.display`,
+// `type:Int`). The kind is a namespace of its own: `type:m.Point` and
+// `function:m.Point` are two keys.
+symbol_key_text: fn(kind: SymbolKind, module_name: String, owner: String, name: String) -> String {
+    kind_name: symbol_kind_name(kind)
+    if module_name == "" && owner == "" { return "{kind_name}:{name}" }
+    if module_name == "" { return "{kind_name}:{owner}.{name}" }
+    if owner == "" { return "{kind_name}:{module_name}.{name}" }
+    "{kind_name}:{module_name}.{owner}.{name}"
+}
+
+// Where the declared name in symbol key `key` starts: after its last `.` or
+// `:` (symbol_key_text). A name holds neither.
+symbol_key_leaf_start: fn(key: String) -> Int {
+    bytes: key.bytes()
+    ^at: bytes.len()
+    loop at > 0 {
+        if bytes[at - 1] == (U8{46}) || bytes[at - 1] == (U8{58}) { return at }
+        at -= 1
+    }
+    0
+}
+
+// A declaration's key read back into what symbol_key_text joined: its kind
+// word, its module identity, its owner segment and its own name. A member's
+// owner segment is its owner's own key (`type:m.Point`, `function:m.helper`)
+// and `owner_name` that owner's declared name; both are "" for a free
+// declaration, as the module is for a key with no `.` (`type:Int`).
+SymbolKeyParts: struct {
+    kind: String,
+    module_identity: String,
+    owner: String,
+    owner_name: String,
+    name: String,
+}
+
+// `key` cut into its parts (SymbolKeyParts). A module identity holds `.`
+// and `:` of its own, so the module is the longest prefix of the text before
+// the name, cut at a `.`, that `is_module` accepts; None when `key` has no
+// kind word or no prefix is a module.
+symbol_key_parts: fn(key: String, is_module: fn(String) -[Mem.Alloc, Mem.Rc, Time.Wait]> Bool) -> SymbolKeyParts? {
+    split: key.split_once(":") ?? return None
+    bytes: split.after.bytes()
+    name_start_value: symbol_key_leaf_start(split.after)
+    name: common.byte_text(bytes, name_start_value, bytes.len())
+    if name_start_value == 0 {
+        return Val(SymbolKeyParts{kind: split.before.copy(), module_identity: "", owner: "", owner_name: "", name: name.copy()})
+    }
+    head_end: name_start_value - 1
+    ^at: head_end
+    loop at > 0 {
+        if at == head_end || bytes[at] == (U8{46}) {
+            module_identity: common.byte_text(bytes, 0, at)
+            if is_module(module_identity) {
+                owner: if at == head_end { "" } else { common.byte_text(bytes, at + 1, head_end) }
+                owner_name: if owner.contains(":") { common.symbol_key_leaf(owner) } else { owner.copy() }
+                return Val(SymbolKeyParts{kind: split.before.copy(), module_identity: module_identity, owner: owner, owner_name: owner_name, name: name.copy()})
+            }
+        }
+        at -= 1
+    }
+    None
+}
+
+#Test("symbol keys join kind, module, owner and name with `.`, and read their name back") {
+    core: "<corelib>/core.files"
+    user: "module:3:app:src/main.jet"
+    keys: [String]{
+        symbol_key_text(SymbolKind.Function, core, "", "exists"),
+        symbol_key_text(SymbolKind.Function, user, "", "Point"),
+        symbol_key_text(SymbolKind.Type, user, "", "Point"),
+        symbol_key_text(SymbolKind.Function, user, "Point", "area"),
+        symbol_key_text(SymbolKind.Parameter, user, symbol_key_text(SymbolKind.Function, user, "", "helper"), "x"),
+        symbol_key_text(SymbolKind.Function, "", "Display", "display"),
+        symbol_key_text(SymbolKind.Type, "", "", "Int"),
+    }
+    assert_eq(keys[0], "function:<corelib>/core.files.exists")
+    assert_eq(keys[3], "function:module:3:app:src/main.jet.Point.area")
+    assert_eq(keys[4], "parameter:module:3:app:src/main.jet.function:module:3:app:src/main.jet.helper.x")
+    assert_eq(keys[5], "function:Display.display")
+    assert_eq(keys[6], "type:Int")
+    loop (index, key) in keys {
+        assert(!key.contains("::"), "`{key}` holds `::`")
+        loop other in index + 1..<keys.len() {
+            assert(key != keys[other], "two declarations share `{key}`")
+        }
+    }
+    names: [String]{"exists", "Point", "Point", "area", "x", "display", "Int"}
+    loop (index, key) in keys {
+        assert_eq(common.symbol_key_leaf(key), names[index])
+        assert(common.symbol_key_names(key, names[index]), "`{key}` names `{names[index]}`")
+    }
+    assert(!common.symbol_key_names(keys[3], "rea"), "a name is matched whole")
+    assert(!common.symbol_key_names("type:Int", "type:Int"), "the kind is no name")
+    assert_eq(common.symbol_key_leaf("plain"), "plain")
+    assert_eq(symbol_key_leaf_start("plain"), 0)
+}
+
+#Test("a key reads back its module, its owner by its declared name, and its name") {
+    user: "module:3:app:src/main.jet"
+    is_user: fn(text: String) -> Bool { text == "module:3:app:src/main.jet" }
+    method: symbol_key_text(SymbolKind.Function, user, symbol_key_text(SymbolKind.Type, user, "", "Point"), "area")
+    assert_eq(method, "function:module:3:app:src/main.jet.type:module:3:app:src/main.jet.Point.area")
+    read: symbol_key_parts(method, is_user) ?? panic("`{method}` has no module")
+    assert(read.kind == "function" && read.module_identity == user && read.owner == "type:module:3:app:src/main.jet.Point" && read.owner_name == "Point" && read.name == "area", "{read:Debug}")
+    free: symbol_key_parts(symbol_key_text(SymbolKind.Function, user, "", "helper"), is_user) ?? panic("a free function has no module")
+    assert(free.module_identity == user && free.owner == "" && free.owner_name == "" && free.name == "helper", "{free:Debug}")
+    bare: symbol_key_parts(symbol_key_text(SymbolKind.Function, user, "Point", "area"), is_user) ?? panic("a bare owner has no module")
+    assert(bare.owner == "Point" && bare.owner_name == "Point", "{bare:Debug}")
+    builtin: symbol_key_parts("type:Int", is_user) ?? panic("`type:Int` reads no name")
+    assert(builtin.kind == "type" && builtin.module_identity == "" && builtin.name == "Int", "{builtin:Debug}")
+    assert(symbol_key_parts("function:module:4:lib:src/x.jet.run", is_user) == None, "an unknown module reads as none")
+    assert(symbol_key_parts("plain", is_user) == None, "a text with no kind is no key")
+}
+
+symbol_keys: fn(base: Int, bound: Int) -> SymbolKeys {
+    SymbolKeys{base: base, bound: bound, keys: symbol_key_rows(names_mod.NAME_TABLE_INITIAL_SLOTS)}
+}
+
+// No range: what a registration row holds once the run's table took its
+// range.
+symbol_keys_empty: fn() -> SymbolKeys {
+    SymbolKeys{base: 0, bound: 0, keys: symbol_key_rows(2)}
+}
+
+SYMBOL_LOCAL_INITIAL_SLOTS: 16
+
+// A body's keys: few, so slots are built lazily on the first non-empty key.
+symbol_local_keys: fn() -> common.SymbolLocalKeys {
+    common.SymbolLocalKeys{bytes: [U8]{}, ends: [Int]{0}, hashes: [Int]{names_mod.NAME_EMPTY_HASH}, slots: [Int]{}, mask: 0}
+}
+
+// How many rows `keys` holds, the empty key's included.
+symbol_local_keys_count: fn(keys: common.SymbolLocalKeys) -> Int { keys.ends.len() }
+
+symbol_local_id: fn(row: Int) -> common.SymbolID {
+    common.SymbolID{id: checked(U32{SYMBOL_LOCAL_BASE + row}) ?? panic("local symbol row {row} is out of range")}
+}
+
+// The row of local `id` in its body's keys.
+symbol_local_row: fn(id: common.SymbolID) -> Int { Int{id.id} - SYMBOL_LOCAL_BASE }
+
+symbol_local_keys_start: fn(keys: common.SymbolLocalKeys, row: Int) -> Int {
+    if row == 0 { 0 } else { keys.ends[row - 1] }
+}
+
+// Whether row `row` of `keys` spells `bytes`.
+symbol_local_keys_spells: fn(keys: common.SymbolLocalKeys, row: Int, bytes: [U8]) -> Bool {
+    first: symbol_local_keys_start(keys, row)
+    if keys.ends[row] - first != bytes.len() { return false }
+    loop offset in 0..<bytes.len() {
+        if keys.bytes[first + offset] != bytes[offset] { return false }
+    }
+    true
+}
+
+// The row of `key`, whose `name_text_hash` is `hash`, when `keys` holds it.
+// Sealed keys (symbol_local_keys_seal) have no slots, so their rows are
+// scanned.
+symbol_local_keys_row: fn(keys: common.SymbolLocalKeys, key: String, hash: Int) -> Int? {
+    if keys.slots.len() == 0 {
+        if keys.hashes.len() == keys.ends.len() {
+            loop row in 0..<keys.hashes.len() {
+                if keys.hashes[row] == hash && symbol_local_keys_spells(keys, row, key.bytes()) {
+                    return Val(row)
+                }
+            }
+            return None
+        }
+        loop row in 0..<keys.ends.len() {
+            if symbol_local_keys_spells(keys, row, key.bytes()) { return Val(row) }
+        }
+        return None
+    }
+    ^slot: hash & keys.mask
+    loop {
+        entry: keys.slots[slot]
+        if entry == 0 { break }
+        if (entry >> 32) == hash {
+            row: (entry & 0xffffffff) - 1
+            if symbol_local_keys_spells(keys, row, key.bytes()) { return Val(row) }
+        }
+        slot = (slot + 1) & keys.mask
+    }
+    None
+}
+
+// The key text of local `id`, which `keys` holds.
+symbol_local_keys_text: fn(keys: common.SymbolLocalKeys, id: common.SymbolID) -> String {
+    symbol_local_keys_text_at(keys, id) ?? panic("local symbol row {symbol_local_row(id)} is outside its body's {keys.ends.len()} keys")
+}
+
+// The key text of local `id` when `keys` holds its row, else None: a reader
+// that can't prove `id` came from `keys` refuses it instead of reading past
+// the keys.
+symbol_local_keys_text_at: fn(keys: common.SymbolLocalKeys, id: common.SymbolID) -> String? {
+    row: symbol_local_row(id)
+    if row < 0 || row >= keys.ends.len() { return None }
+    Val(String.from_bytes(keys.bytes.slice(symbol_local_keys_start(keys, row), keys.ends[row])) !! panic("symbol_local_keys_text_at: a symbol key cut from UTF-8 names is UTF-8"))
+}
+
+// Rows whose row 0 is the empty key, with at least `slots` slots to start
+// (rounded up to a power of two, so a probe visits every slot); they grow
+// as keys arrive.
+symbol_key_rows: fn(slots: Int) -> SymbolKeyRows {
+    ^capacity: 2
+    loop capacity < slots { capacity *= 2 }
+    ^rows: SymbolKeyRows{texts: [String]{}, hashes: [Int]{}, slots: ([loop _ in 0..<capacity { 0 }]), mask: capacity - 1}
+    ^_: symbol_key_rows_intern(^rows, "")
+    rows
+}
+
+// The row of `key`, whose `name_text_hash` is `hash`, when `rows` holds it.
+symbol_key_rows_find: fn(rows: SymbolKeyRows, key: String, hash: Int) -> Int? {
+    ^slot: hash & rows.mask
+    loop {
+        entry: rows.slots[slot]
+        if entry == 0 { break }
+        if (entry >> 32) == hash {
+            row: (entry & 0xffffffff) - 1
+            if rows.texts[row] == key { return Val(row) }
+        }
+        slot = (slot + 1) & rows.mask
+    }
+    None
+}
+
+// The row of `key`, added when it is new.
+symbol_key_rows_intern: fn(rows: ^SymbolKeyRows, key: String) -> Int {
+    hash: names_mod.name_text_hash(key)
+    if symbol_key_rows_find(rows, key, hash) == .Val(found) { return found }
+    row: rows.texts.len()
+    // copy: the rows keep their own key; `key` stays with the caller.
+    rows.texts.push(key.copy())
+    rows.hashes.push(hash)
+    if (row + 1) * 2 > rows.mask {
+        capacity: (rows.mask + 1) * 2
+        mask: capacity - 1
+        ^slots: ([loop _ in 0..<capacity { 0 }])
+        loop index in 0..<rows.texts.len() {
+            item_hash: rows.hashes[index]
+            ^slot: item_hash & mask
+            loop slots[slot] != 0 { slot = (slot + 1) & mask }
+            slots[slot] = (item_hash << 32) | (index + 1)
+        }
+        rows.slots = slots.move()
+        rows.mask = mask
+        return row
+    }
+    ^slot: hash & rows.mask
+    loop rows.slots[slot] != 0 { slot = (slot + 1) & rows.mask }
+    rows.slots[slot] = (hash << 32) | (row + 1)
+    row
+}
+
+// The core builtin types no module declares, like the owned traits: the task
+// and channel handles (`Task`, `Receiver`, `Sender`). A bare spelling of one is
+// that type, whatever loaded module declares a type of its name. A subset view
+// of the built-in type catalog (TYPE_NAMES), which SYMBOL_BUILTIN_TYPES_CHECKED
+// holds it to.
+SYMBOL_BUILTIN_TYPES: [String]{"Task", "Receiver", "Sender"}
+
+SYMBOL_BUILTIN_TYPES_CHECKED: #run common.list_view_count("Types/Types.jet", SYMBOL_BUILTIN_TYPES, "SYMBOL_BUILTIN_TYPES", spellings.TYPE_NAMES, "the built-in type catalog TYPE_NAMES", [String]{})!
+
+// The compiler-owned declarations no module declares: every owned trait
+// (OWNED_TRAITS, which a bound may name bare), the builtin owner types, then
+// each owned trait's declared methods. They are rows 1.. of the first range
+// of every table, in this order, so a builtin's id is one constant in every
+// run and a reader with no table names it (symbol_builtin,
+// symbol_builtin_method). An owned trait a Core module declares
+// (OwnedTrait.declared_in) is keyed by that module's name, and that
+// declaration takes this id (sema_registration_trait_symbol).
+symbol_builtin_keys_build: fn() -> SymbolKeys {
+    ^keys: symbol_keys(0, SYMBOL_LOCAL_BOUND)
+    loop index in 0..<common.OWNED_TRAITS.len() {
+        ^_: symbol_keys_intern(^keys, symbol_key_text(SymbolKind.Trait, common.OWNED_TRAITS[index].declared_in, "", common.OWNED_TRAITS[index].name))
+    }
+    loop name in SYMBOL_BUILTIN_TYPES {
+        ^_: symbol_keys_intern(^keys, symbol_key_text(SymbolKind.Type, "", "", name))
+    }
+    loop index in 0..<common.OWNED_TRAITS.len() {
+        if common.OWNED_TRAITS[index].contract == .Methods(methods, _, _) {
+            loop declared in methods {
+                ^_: symbol_keys_intern(^keys, symbol_key_text(SymbolKind.Function, "", common.OWNED_TRAITS[index].name, declared.name))
+            }
+        }
+    }
+    loop index in 0..<common.OWNED_TRAITS.len() {
+        if common.OWNED_TRAITS[index].contract == .Operator(hook, _) {
+            ^_: symbol_keys_intern(^keys, symbol_key_text(SymbolKind.Function, "", common.OWNED_TRAITS[index].name, hook))
+        }
+    }
+    keys.bound = keys.keys.texts.len()
+    keys
+}
+
+SYMBOL_BUILTIN_KEYS: #run symbol_builtin_keys_build()
+
+symbol_builtin_keys: fn() -> SymbolKeys { SYMBOL_BUILTIN_KEYS }
+
+// The id of the owned trait or builtin owner type `name`
+// (symbol_builtin_keys).
+symbol_builtin: fn(kind: SymbolKind, name: String) -> common.SymbolID? {
+    if kind == SymbolKind.Trait {
+        loop index in 0..<common.OWNED_TRAITS.len() {
+            if common.OWNED_TRAITS[index].name == name {
+                return Val(common.SymbolID{id: checked(U32{1 + index}) ?? return None})
+            }
+        }
+        return None
+    }
+    if kind != SymbolKind.Type { return None }
+    loop (index, builtin) in SYMBOL_BUILTIN_TYPES {
+        if builtin == name {
+            return Val(common.SymbolID{id: checked(U32{1 + common.OWNED_TRAITS.len() + index}) ?? return None})
+        }
+    }
+    None
+}
+
+// The id a declaration of `name` in the module named `module_name` takes when
+// it is an owned trait that module declares (OwnedTrait.declared_in): the
+// builtin's, keyed by that module name.
+symbol_builtin_declared: fn(kind: SymbolKind, module_name: String, name: String) -> common.SymbolID? {
+    if kind != SymbolKind.Trait || module_name == "" { return None }
+    loop index in 0..<common.OWNED_TRAITS.len() {
+        if common.OWNED_TRAITS[index].name == name && common.OWNED_TRAITS[index].declared_in == module_name {
+            return Val(common.SymbolID{id: checked(U32{1 + index}) ?? return None})
+        }
+    }
+    None
+}
+
+// The id of owned trait `trait_name`'s declared method `method`
+// (symbol_builtin_keys).
+symbol_builtin_method: fn(trait_name: String, method: String) -> common.SymbolID? {
+    ^row: 1 + common.OWNED_TRAITS.len() + SYMBOL_BUILTIN_TYPES.len()
+    loop index in 0..<common.OWNED_TRAITS.len() {
+        if common.OWNED_TRAITS[index].contract == .Methods(methods, _, _) {
+            loop declared in methods {
+                if common.OWNED_TRAITS[index].name == trait_name && declared.name == method {
+                    return Val(common.SymbolID{id: checked(U32{row}) ?? return None})
+                }
+                row += 1
+            }
+        }
+    }
+    loop index in 0..<common.OWNED_TRAITS.len() {
+        if common.OWNED_TRAITS[index].contract == .Operator(hook, _) {
+            if common.OWNED_TRAITS[index].name == trait_name && hook == method {
+                return Val(common.SymbolID{id: checked(U32{row}) ?? return None})
+            }
+            row += 1
+        }
+    }
+    None
+}
+
+// The id of `key` in `keys`, interned when it is new.
+symbol_keys_intern: fn(keys: ^SymbolKeys, key: String) -> common.SymbolID {
+    row: symbol_key_rows_intern(^keys.keys, key)
+    if row >= keys.bound { panic("symbol range at {keys.base} is full ({keys.bound} keys)") }
+    common.SymbolID{id: checked(U32{keys.base + row}) ?? panic("symbol id out of range")}
+}
+
+// The key of `id`, which `keys` holds.
+symbol_keys_text: fn(keys: SymbolKeys, id: common.SymbolID) -> String {
+    keys.keys.texts[Int{id.id} - keys.base].copy()
+}
+
+// A table of the builtin range (symbol_builtin_keys) and one open range
+// after it.
+symbol_table: fn() -> SymbolTable { symbol_table_of([SymbolKeys]{symbol_builtin_keys()}) }
+
+// A table whose one range, open, is `keys`: a registration module's while
+// a thread prepares it.
+symbol_table_open: fn(keys: ^^SymbolKeys) -> SymbolTable {
+    SymbolTable{ranges: [SymbolKeys]{keys.move()}}
+}
+
+// The table of `ranges`, ordered by base, then an open range after the
+// last. Overlapping ranges, or a key held by two ranges, are an internal
+// error, since equal keys must be equal ids.
+symbol_table_of: fn(ranges: ^^[SymbolKeys]) -> SymbolTable {
+    ^owned: ranges.move()
+    owned.sort_by(fn(left: SymbolKeys, right: SymbolKeys) { left.base <=> right.base })
+    ^end: 0
+    loop range in owned {
+        if range.base < end {
+            panic("symbol range at {range.base} overlaps the range before it, which ends at {end}")
+        }
+        end = range.base + range.bound
+    }
+    ^count: 0
+    loop range in owned { count += range.keys.texts.len() }
+    ^capacity: 16
+    loop capacity < count * 2 { capacity *= 2 }
+    ^table: SymbolTable{ranges: owned.move(), slots: ([loop _ in 0..<capacity { 0 }]), mask: capacity - 1}
+    loop index in 0..<table.ranges.len() {
+        loop row in 1..<table.ranges[index].keys.texts.len() {
+            hash: table.ranges[index].keys.hashes[row]
+            ^slot: hash & table.mask
+            loop table.slots[slot] != 0 {
+                if symbol_table_holds(table, table.slots[slot] - 1, hash, table.ranges[index].keys.texts[row]) {
+                    panic("symbol key `{table.ranges[index].keys.texts[row]}` is held by two ranges")
+                }
+                slot = (slot + 1) & table.mask
+            }
+            table.slots[slot] = table.ranges[index].base + row + 1
+        }
+    }
+    table.ranges.push(symbol_keys(end, SYMBOL_LOCAL_BOUND - end))
+    table
+}
+
+// Whether the key of closed id `id` is `key`, whose `name_text_hash` is
+// `hash`.
+symbol_table_holds: fn(table: SymbolTable, id: Int, hash: Int, key: String) -> Bool {
+    at: symbol_table_range_of(table, id)
+    row: id - table.ranges[at].base
+    table.ranges[at].keys.hashes[row] == hash && table.ranges[at].keys.texts[row] == key
+}
+
+// The range `table` holds for the keys of module `identity`.
+symbol_table_module_range: fn(table: SymbolTable, identity: names_mod.ModuleID) -> Int? {
+    loop (index, range) in table.ranges {
+        if range.module_identity == identity { return Val(index) }
+    }
+    None
+}
+
+// The id of `key`, if a range holds it.
+symbol_find: fn(table: SymbolTable, key: String) -> common.SymbolID? {
+    if key == "" { return Val(common.symbol_none()) }
+    hash: names_mod.name_text_hash(key)
+    ^slot: hash & table.mask
+    loop table.slots[slot] != 0 {
+        id: table.slots[slot] - 1
+        if symbol_table_holds(table, id, hash, key) {
+            return Val(common.SymbolID{id: checked(U32{id}) ?? return None})
+        }
+        slot = (slot + 1) & table.mask
+    }
+    open: table.ranges.len() - 1
+    row: symbol_key_rows_find(table.ranges[open].keys, key, hash) ?? return None
+    Val(common.SymbolID{id: checked(U32{table.ranges[open].base + row}) ?? return None})
+}
+
+// The id of `key`, interned in the open range when no range holds it. Only
+// the table's one writer (a serial phase, or the thread preparing a
+// module's range) calls this.
+symbol_intern: fn(table: ^SymbolTable, key: String) -> common.SymbolID {
+    if symbol_find(table, key) == .Val(found) { return found }
+    symbol_keys_intern(^table.ranges[table.ranges.len() - 1], key)
+}
+
+// The id of the declaration with this kind, module, owner and name,
+// interned as `symbol_intern` does.
+symbol_mint: fn(table: ^SymbolTable, kind: SymbolKind, module_name: String, owner: String, name: String) -> common.SymbolID {
+    symbol_intern(^table, symbol_key_text(kind, module_name, owner, name))
+}
+
+#Test("symbol keys intern once, grow past their slots, and resolve across closed and open ranges") {
+    ^module_keys: SymbolKeys{base: 1000, bound: 100, keys: symbol_key_rows(2)}
+    loop index in 0..<40 {
+        assert_eq(Int{symbol_keys_intern(^module_keys, "local:m:f:v{index}").id}, 1001 + index)
+    }
+    assert_eq(Int{symbol_keys_intern(^module_keys, "local:m:f:v7").id}, 1008)
+    assert_eq(module_keys.keys.texts.len(), 41)
+    assert(symbol_key_rows_find(module_keys.keys, "local:m:f:v40", names_mod.name_text_hash("local:m:f:v40")) == None)
+    ^table: symbol_table_of([SymbolKeys]{symbol_builtin_keys(), module_keys})
+    assert_eq(Int{(symbol_find(table, "local:m:f:v39") ?? common.symbol_none()).id}, 1040)
+    assert(symbol_find(table, "") != None)
+    fresh: symbol_mint(^table, SymbolKind.Function, "m", "", "g")
+    assert_eq(Int{fresh.id}, 1101)
+    assert(symbol_intern(^table, "function:m.g") == fresh)
+    assert_eq(symbol_table_key(table, fresh), "function:m.g")
+    assert_eq(symbol_table_key(table, common.SymbolID{id: U32{1001}}), "local:m:f:v0")
+}
+
+#Test("a body's symbol keys intern once, grow past their slots, and spell each key back") {
+    ^keys: symbol_local_keys()
+    loop index in 0..<40 {
+        assert_eq(Int{common.symbol_local_keys_intern(^keys, "local:m:f:v{index}").id}, SYMBOL_LOCAL_BASE + 1 + index)
+    }
+    assert_eq(Int{common.symbol_local_keys_intern(^keys, "local:m:f:v7").id}, SYMBOL_LOCAL_BASE + 8)
+    assert_eq(symbol_local_keys_count(keys), 41)
+    assert(common.symbol_local_keys_find(keys, "local:m:f:v40") == None)
+    assert_eq(Int{(common.symbol_local_keys_find(keys, "local:m:f:v39") ?? common.symbol_none()).id}, SYMBOL_LOCAL_BASE + 40)
+    assert_eq(symbol_local_keys_text(keys, symbol_local_id(1)), "local:m:f:v0")
+    assert_eq(symbol_local_keys_text(keys, symbol_local_id(40)), "local:m:f:v39")
+    assert(symbol_local_keys_text_at(keys, symbol_local_id(41)) == None)
+}
+
+#Test("sealed symbol keys still find each key, and an intern rebuilds their slots") {
+    ^keys: symbol_local_keys()
+    loop index in 0..<40 { ^_: common.symbol_local_keys_intern(^keys, "local:m:f:v{index}") }
+    common.symbol_local_keys_seal(^keys)
+    assert_eq(keys.slots.len(), 0)
+    assert_eq(Int{(common.symbol_local_keys_find(keys, "local:m:f:v39") ?? common.symbol_none()).id}, SYMBOL_LOCAL_BASE + 40)
+    assert(common.symbol_local_keys_find(keys, "local:m:f:v40") == None)
+    assert_eq(Int{common.symbol_local_keys_intern(^keys, "local:m:f:v7").id}, SYMBOL_LOCAL_BASE + 8)
+    assert_eq(keys.slots.len(), 0)
+    assert_eq(Int{common.symbol_local_keys_intern(^keys, "local:m:f:v40").id}, SYMBOL_LOCAL_BASE + 41)
+    assert_eq(keys.slots.len(), 128)
+    assert_eq(Int{(common.symbol_local_keys_find(keys, "local:m:f:v0") ?? common.symbol_none()).id}, SYMBOL_LOCAL_BASE + 1)
+    assert_eq(Int{(common.symbol_local_keys_find(keys, "local:m:f:v40") ?? common.symbol_none()).id}, SYMBOL_LOCAL_BASE + 41)
+}
+
+// The range of `id`: the last one whose base is at most `id`.
+symbol_table_range: fn(table: SymbolTable, id: common.SymbolID) -> Int {
+    symbol_table_range_of(table, Int{id.id})
+}
+
+// The range of id `value`: the last one whose base is at most `value`.
+symbol_table_range_of: fn(table: SymbolTable, value: Int) -> Int {
+    count: table.ranges.len()
+    if count <= 1 || value < table.ranges[1].base { return 0 }
+    ^low: I64{1}
+    ^high: I64{count - 1}
+    loop low < high {
+        middle: wrapping(low + high + I64{1}) >> I64{1}
+        if table.ranges[Int{middle}].base <= value { low = middle } else {
+            high = wrapping(middle - I64{1})
+        }
+    }
+    Int{low}
+}
+
+// The key of `id`; `locals` holds a local one.
+symbol_key: fn(table: SymbolTable, locals: common.SymbolLocalKeys, id: common.SymbolID) -> String {
+    if symbol_is_local(id) { return symbol_local_keys_text(locals, id) }
+    symbol_table_key(table, id)
+}
+
+// The key of a run-wide `id`.
+symbol_table_key: fn(table: SymbolTable, id: common.SymbolID) -> String {
+    symbol_keys_text(table.ranges[symbol_table_range(table, id)], id)
+}
+
+// How many keys `table` holds (each range's empty row included). A run's
+// table only grows, so two of its states with one count are the same.
+symbol_table_count: fn(table: SymbolTable) -> Int {
+    ^count: 0
+    loop range in table.ranges { count += range.keys.texts.len() }
+    count
+}
+
+Symbol: struct {
+    id: common.SymbolID,
+    kind: SymbolKind,
+    name: String,
+    module_identity: names_mod.ModuleID,
+    owner: String?,
+    span: common.Span,
+    ty: common.Type?,
+    visibility: Int,
+}
+
+// One registered declaration: its run-wide symbol (its key text is the
+// symbol table's, read with `decl_table_key`) and kind.
+DeclRow: struct {
+    symbol: common.SymbolID,
+    kind: SymbolKind,
+}
+
+// Rows in registration order (module order, then each module's callables in
+// row order). `by_symbol` maps each symbol to the position in `ids` of its
+// first row once `decl_table_index` ran; a later row of a symbol (a
+// redeclaration) is kept but never found.
+DeclTable: struct {
+    rows: Rows<DeclRow>{Rows<DeclRow>{}},
+    by_symbol: [U32:Int]{[U32:Int]{}},
+    ids: [common.DeclID]{[common.DeclID]{}},
+    // Rows added since the last `decl_table_index`.
+    pending: [common.DeclID]{[common.DeclID]{}},
+}
+
+// Appends `symbol`'s row, a run-wide one; `decl_table_index` keys it.
+decl_table_add: fn(table: ^DeclTable, symbol: Symbol) -> common.DeclID {
+    row: table.rows.add(DeclRow{symbol: symbol.id, kind: symbol.kind})
+    table.pending.push(common.DeclID{row: row})
+    common.DeclID{row: row}
+}
+
+// Keys the pending rows. They are in row order, so the first row of each
+// symbol is the first one met, and a symbol an earlier index keyed keeps its
+// row.
+decl_table_index: fn(table: ^DeclTable) {
+    loop id in common.compiler_take_rows<common.DeclID>(^table.pending) {
+        symbol: table.rows[id.row].symbol.id
+        if table.by_symbol.get(symbol) != None { skip }
+        table.by_symbol[symbol] = table.ids.len()
+        table.ids.push(id)
+    }
+}
+
+// The declaration registered under key text `key` of `symbols`, the table
+// the declarations' symbols are rows of.
+decl_table_find: fn(table: DeclTable, symbols: SymbolTable, key: String) -> common.DeclID? {
+    decl_table_find_symbol(table, symbol_find(symbols, key) ?? return None)
+}
+
+// The declaration registered as `symbol`.
+decl_table_find_symbol: fn(table: DeclTable, symbol: common.SymbolID) -> common.DeclID? {
+    position: table.by_symbol.get(symbol.id) ?? return None
+    Val(table.ids[position])
+}
+
+// The key text of declaration `id` in `symbols`, the table its symbol is a
+// row of.
+decl_table_key: fn(table: DeclTable, symbols: SymbolTable, id: common.DeclID) -> String {
+    symbol_table_key(symbols, table.rows[id.row].symbol)
+}
+
+decl_id_index: fn(id: common.DeclID) -> Int { id.row.index() }
+
+symbol_kind_name: fn(kind: SymbolKind) -> String {
+    if kind == {
+        .Module -> "module"
+        .Function -> "function"
+        .Type -> "type"
+        .Trait -> "trait"
+        .Impl -> "impl"
+        .Constant -> "constant"
+        .Field -> "field"
+        .Variant -> "variant"
+        .Parameter -> "parameter"
+        .Local -> "local"
+        .Import -> "import"
+        .Foreign -> "foreign"
+        .Label -> "label"
+    }
+}
+
+// A member's identity inside an Option, Result or union: a function, Result
+// or union is grouped, since its identity has no end of its own
+// (a Result whose success is an optional function keeps an identity apart
+// from an optional fallible function's).
+type_carrier_identity_grouped: fn(ty: common.Type) -> String {
+    if ty == {
+        .Fn(_, _, _, _, _, _) | .Result(_, _) | .Union(_) -> "({common.type_carrier_identity(ty)})"
+        .Tagged(_, inner) -> type_carrier_identity_grouped(inner)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) | .Case(_, _) -> common.type_carrier_identity(ty)
+    }
+}
+
+// A generic function instance's identity for type argument `ty`: its
+// carrier identity, then its written form when a range type lies inside it.
+// A range type lays out as its Int, but a body can read its range (a decode
+// refuses a value outside it), so each range has an instance of its own.
+type_instance_identity: fn(ty: common.Type) -> String {
+    carrier: common.type_carrier_identity(ty)
+    if !type_holds_inline_range(ty) { return carrier }
+    "{carrier} as {common.type_name(ty)}"
+}
+
+// Whether a range type `Int(lo..hi)` lies anywhere inside `ty`.
+type_holds_inline_range: fn(ty: common.Type) -> Bool {
+    if ty == {
+        .InlineRange(_, _, _) -> true
+        .List(inner) | .Shared(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) | .Quantity(inner, _) -> type_holds_inline_range(inner)
+        .Map(key, _, value) -> type_holds_inline_range(key) || type_holds_inline_range(value)
+        .Result(ok, err) -> type_holds_inline_range(ok) || type_holds_inline_range(err)
+        .Fn(params, ret, _, _, _, _) -> {
+            loop param in params {
+                if type_holds_inline_range(param) { return true }
+            }
+            if ret == .Val(value) { return type_holds_inline_range(value) }
+            false
+        }
+        .Apply(_, args) -> {
+            loop arg in args {
+                if type_holds_inline_range(arg) { return true }
+            }
+            false
+        }
+        .Union(members) -> {
+            loop member in members {
+                if type_holds_inline_range(member) { return true }
+            }
+            false
+        }
+        .Tuple(fields) -> {
+            loop field in fields {
+                if type_holds_inline_range(field.ty) { return true }
+            }
+            false
+        }
+        .Int | .Float | .Bool | .String | .Char | .Never | .Named(_) | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> false
+    }
+}
+
+// The shape family of a list, fixed array, optional or map, which every
+// instance of that shape shares with the structural impl head written for it
+// (`impl [T].Trait`, `impl [T#N].Trait`, `impl T?.Trait`, `impl [K: V].Trait`):
+// the key such an impl is filed under and a receiver of the shape finds it by.
+// None for any other type.
+type_structural_family: fn(ty: common.Type) -> String? {
+    if ty == .List(_) { return Val("[]") }
+    if ty == .FixedList(_, _) { return Val("[#]") }
+    if ty == .Option(_) { return Val("?") }
+    if ty == .Map(_, _, _) { return Val("[:]") }
+    None
+}
+
+// The parameter names of structural impl head `head`, in its family's order:
+// `T` of `[T]` and `T?`, `T` then `N` of `[T#N]`, `K` then `V` of `[K: V]`.
+// None when `head` is not one of those shapes over plain names.
+type_structural_head_names: fn(head: common.Type) -> [String]? {
+    if head == .List(element) {
+        if element == .Named(name) { return Val([String]{name.copy()}) }
+    }
+    if head == .FixedList(element, length) {
+        if element == .Named(name) {
+            if length == .Symbol(_, extent) { return Val([String]{name.copy(), extent.copy()}) }
+        }
+    }
+    if head == .Option(inner) {
+        if inner == .Named(name) { return Val([String]{name.copy()}) }
+    }
+    if head == .Map(key, _, value) {
+        if key == .Named(key_name) {
+            if value == .Named(value_name) { return Val([String]{key_name.copy(), value_name.copy()}) }
+        }
+    }
+    None
+}
+
+// The arguments list, fixed array, optional or map `ty` binds to the
+// parameters of its structural impl head (type_structural_head_names), in the
+// same order; a fixed array's length is a number argument. None for any other
+// type.
+type_structural_args: fn(ty: common.Type) -> [common.Type]? {
+    if ty == .List(element) { return Val([common.Type]{element.copy()}) }
+    if ty == .FixedList(element, length) {
+        return Val([common.Type]{element.copy(), common.Type.Measure{measure: length.copy()}})
+    }
+    if ty == .Option(inner) { return Val([common.Type]{inner.copy()}) }
+    if ty == .Map(key, _, value) { return Val([common.Type]{key.copy(), value.copy()}) }
+    None
+}
+
+// The tag a union pattern arm names for member `ty` of the union `members`:
+// its own tag (type_union_member_tag), unless two different members share
+// that tag, as two types of one name from different modules do
+// (`geo.Point | map.Point`). Each such member is then tagged by its full
+// identity (type_union_member_identity_tag), so no two members of one union
+// share a tag. Every site that names a union member's variant (layout,
+// boxing, arms, coverage) reads its tag here.
+type_union_member_tag_in: fn(members: [common.Type], ty: common.Type) -> String {
+    own: common.type_union_member_tag(ty)
+    ^first: -1
+    loop (index, member) in members {
+        if common.type_union_member_tag(member) != own { skip }
+        if first < 0 { first = index }
+        if !common.type_identity_equal(members[first], member) { return type_union_member_identity_tag(ty) }
+    }
+    own
+}
+
+// `ty`'s full spelling, module identities included, as an identifier after
+// `I_`: letters and digits stay, and every other byte is `_` and its two hex
+// digits, so two spellings never give one tag.
+type_union_member_identity_tag: fn(ty: common.Type) -> String {
+    hex_here: "0123456789abcdef".bytes()
+    ^bytes: [U8]{73, 95}
+    loop byte in common.type_name(ty).bytes() {
+        value: Int{byte}
+        if {
+            (value >= 48 && value <= 57) || (value >= 65 && value <= 90) || (value >= 97 && value <= 122) -> {
+                bytes.push(byte)
+            }
+            else -> {
+                bytes.push(U8{95})
+                bytes.push(hex_here[value /% 16])
+                bytes.push(hex_here[value % 16])
+            }
+        }
+    }
+    String.from_bytes(bytes) !! "I_"
+}
+
+// The value a union member's variant carries: a named case carries its
+// payload, and a type member carries the member itself.
+type_union_member_payload: fn(ty: common.Type) -> common.Type {
+    if ty == .Case(_, payload) { return payload.copy() }
+    ty.copy()
+}
+
+// Puts a union's members in the canonical order every union carries: the parser
+// writes each union so, and a union a binding rebuilds is put back in it
+// (jet_sema sema_failure_union_canonical), so two spellings of one union are
+// one Type. Members sort by their spelling read without module qualifiers, the
+// full spelling breaking ties: resolving a member to its declaration key
+// (`net.NetError` to `<corelib>/core.net.NetError`) never reorders the union.
+// Each member's key is built once per sort, not once per comparison.
+type_union_sort: fn(members: ^[common.Type]) -[]> {
+    if members.len() < 2 {
+        return
+    }
+    ^keys: [String]{}
+    loop member in members { keys.push(type_union_order_key(member)) }
+    ^index: 1
+    loop index < members.len() {
+        current: members[index]
+        current_key: keys[index]
+        ^insertion: index - 1
+        loop insertion >= 0 && type_union_member_after(keys[insertion], members[insertion], current_key, current) {
+            members[insertion + 1] = members[insertion].copy()
+            keys[insertion + 1] = keys[insertion].copy()
+            insertion -= 1
+        }
+        members[insertion + 1] = current.copy()
+        keys[insertion + 1] = current_key.copy()
+        index += 1
+    }
+}
+
+type_union_member_after: fn(left_key: String, left: common.Type, right_key: String, right: common.Type) -[]> Bool {
+    if left_key != right_key { return left_key > right_key }
+    common.type_name(left) > common.type_name(right)
+}
+
+type_union_order_key: fn(ty: common.Type) -[]> String {
+    if ty == {
+        .Never -> return common.type_union_unqualified("Never")
+        .Named(name) -> return common.type_union_unqualified(name)
+        .Apply(name, _) -> {
+            full: common.type_name(ty)
+            if full.starts_with(name) {
+                return "{common.type_union_unqualified(name)}{full.slice(name.len(), full.len())}"
+            }
+            return full
+        }
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+    }
+    common.type_name(ty)
+}
+
+// `ty` with each nominal head read without its `module.` qualifier.
+type_unqualified_nominals: fn(ty: common.Type) -> common.Type { type_nominals_unqualified(ty, false) }
+
+// `ty` with each nominal head unqualified: by any `module.` qualifier, or
+// with `identities_only` by a module identity alone (type_unqualified_text).
+type_nominals_unqualified: fn(ty: common.Type, identities_only: Bool) -> common.Type {
+    if ty == {
+        .Never -> common.Type.Never
+        .Named(name) -> common.Type.Named{name: common.type_unqualified_text(name, identities_only)}
+        .Apply(name, args) -> common.Type.Apply{name: common.type_unqualified_text(name, identities_only), args: [loop arg in args { type_nominals_unqualified(arg, identities_only) }]}
+        .List(inner) -> common.Type.List{element: type_nominals_unqualified(inner, identities_only)}
+        .Shared(inner) -> common.Type.Shared{inner: type_nominals_unqualified(inner, identities_only)}
+        .Option(inner) -> common.Type.Option{inner: type_nominals_unqualified(inner, identities_only)}
+        .Map(key, key_span, value) -> common.Type.Map{key: type_nominals_unqualified(key, identities_only), key_span: key_span.copy(), value: type_nominals_unqualified(value, identities_only)}
+        .Result(ok, err) -> common.Type.Result{ok: type_nominals_unqualified(ok, identities_only), err: type_nominals_unqualified(err, identities_only)}
+        .FixedList(elem, len) -> common.Type.FixedList{elem: type_nominals_unqualified(elem, identities_only), len: len.copy()}
+        .Tagged(marker, inner) -> common.Type.Tagged{marker: marker.copy(), inner: type_nominals_unqualified(inner, identities_only)}
+        .Union(members) -> common.Type.Union{members: [loop member in members { type_nominals_unqualified(member, identities_only) }]}
+        .Case(name, payload) -> common.Type.Case{name: name.copy(), payload: type_nominals_unqualified(payload, identities_only)}
+        .Tuple(fields) -> common.Type.Tuple{fields: [loop field in fields { common.TypeTupleField{name: field.name.copy(), ty: type_nominals_unqualified(field.ty, identities_only)} }]}
+        .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> ty.copy()
+    }
+}
+
+type_unqualified_name: fn(name: String) -> String { common.type_unqualified_text(name, false) }
+
+#Test("a type as a module writes it keeps a written module path and drops a module identity") {
+    written: common.Type.List{element: common.Type.Named{name: "geo.Point"}}
+    assert_eq(common.type_name(common.type_identity_unqualified_nominals(written)), "[geo.Point]")
+    assert_eq(common.type_name(type_unqualified_nominals(written)), "[Point]")
+    assert_eq(common.type_name(common.type_identity_unqualified_nominals(common.Type.Named{name: "<corelib>/core.prelude.SourceLocation"})), "SourceLocation")
+    assert_eq(common.type_name(common.type_identity_unqualified_nominals(common.Type.Named{name: "module:3:app:src/geo.jet.Point"})), "Point")
+}
+
+// A function type's parameter list as written: each parameter keeps its
+// access mark (`fn(^[Int])`, `fn(^^Map)`), its label and its zone markers.
+function_parameter_names: fn(params: [common.Type], param_contract: [common.CallContractRow]?, call_metadata: common.FunctionCallMetadata?) -> String {
+    ^names: [String]{}
+    contracts: param_contract.copy() ?? [common.CallContractRow]{}
+    ^star_done: false
+    loop (i, param) in params {
+        zone: if i < contracts.len() { contracts[i].zone } else { common.ParamZone.Either }
+        if zone == common.ParamZone.LabelOnly && !star_done {
+            names.push("*")
+            star_done = true
+        }
+        label: if i < contracts.len() { contracts[i].label.copy() } else { "" }
+        mark: if call_metadata == .Val(metadata) && i < metadata.conventions.len() { access_sigil(metadata.conventions[i]) } else { "" }
+        if label == "" { names.push("{mark}{common.type_name(param)}") } else {
+            names.push("{label}: {mark}{common.type_name(param)}")
+        }
+        next_zone: if i + 1 < contracts.len() { contracts[i + 1].zone } else { common.ParamZone.Either }
+        if zone == common.ParamZone.PositionalOnly && next_zone != common.ParamZone.PositionalOnly {
+            names.push("/")
+        }
+    }
+    names.join(", ")
+}
+
+type_application_name: fn(name: String, args: [common.Type]) -> String {
+    ^names: [String]{}
+    loop arg in args { names.push(common.type_name(arg)) }
+    "{name}<{names.join(", ")}>"
+}
+
+// Both type marks follow the type they mark: `T?`,
+// `Int ParseError!`, `(A | B)!`, and unit-fallible `SaveError!`. A result
+// that permits no errors writes no contract (`Int`), and one whose errors
+// the compiler infers shows the `Err!` it was written with.
+result_surface_name: fn(ok: common.Type, failure: common.Type) -> String {
+    unit_success: ok == common.Type.Named{name: "Unit"}
+    if failure == common.Type.Never { return common.type_name(ok) }
+    if common.type_is_failure_inferred_mark(failure) { return if unit_success { "Err!" } else { "{common.type_marked_name(ok)} Err!" } }
+    if unit_success { return "{common.type_marked_name(failure)}!" }
+    "{common.type_marked_name(ok)} {common.type_marked_name(failure)}!"
+}
+
+type_is_unit_callable_return: fn(ty: common.Type) -> Bool {
+    if ty == {
+        .Never -> false
+        .Named(name) -> name == "Unit"
+        .Result(ok, err) -> ok == common.Type.Named{name: "Unit"} && err == common.Type.Never
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+type_identity: fn(ty: common.Type) -> TypeIdentity {
+    TypeIdentity{carrier: common.type_carrier_identity(ty), knowledge: type_identity_knowledge(ty)}
+}
+
+type_internal_tag_name: fn(internal_tag: common.InternalTag) -> String {
+    if internal_tag == {
+        .CoreCryptoNominal -> "core.crypto"
+        .ExpiringSecretLoan -> "expiring_secret.loan"
+        .SharedGuardRead -> "shared_guard.read"
+        .SharedGuardEdit -> "shared_guard.edit"
+        .TerminalFactSet -> "terminal.fact_set"
+        .CppCallbackABI -> "cpp.callback_abi"
+        .AllocatorView -> "allocator.view"
+    }
+}
+
+// The compiler-internal type of a zero-copy string binding (`x: s.trim()`) is
+// a `View` over this element, a name no source can spell. The IR carries it as
+// a plain String.
+TYPE_STRING_VIEW_ELEMENT: "<string-view>"
+
+type_string_view: fn() -> common.Type {
+    common.Type.Apply{name: "View", args: [common.Type]{common.Type.Named{name: TYPE_STRING_VIEW_ELEMENT}}}
+}
+
+type_is_string_view_element: fn(ty: common.Type) -> Bool {
+    ty == (common.Type.Named{name: TYPE_STRING_VIEW_ELEMENT})
+}
+
+// Whether two different Core declaration keys share their canonical bare
+// head: the same leaf, which each key's module exports as the declaration
+// the bare leaf names (`<corelib>/core.data.DataStream` and its re-export
+// `<corelib>/core.data.stream.DataStream`).
+core_identities_name_one_declaration: fn(left: String, right: String) -> Bool {
+    left_bytes: left.bytes()
+    right_bytes: right.bytes()
+    ^at: 1
+    loop {
+        if at > left_bytes.len() || at > right_bytes.len() { return false }
+        byte: left_bytes[left_bytes.len() - at]
+        if byte != right_bytes[right_bytes.len() - at] { return false }
+        if byte == (U8{46}) { break }
+        at += 1
+    }
+    if at == 1 { return false }
+    leaf: left.slice(left.len() - at + 1, left.len())
+    common.core_identity_names_bare_export(left, leaf) && common.core_identity_names_bare_export(right, leaf)
+}
+
+#Test("a Core declaration spelled by its module identity and by its bare export is one nominal") {
+    assert(common.type_identity_equal(common.Type.Named{name: "Complex"}, common.Type.Named{name: "<corelib>/core.math.Complex"}))
+    assert(common.type_identity_equal(common.Type.Named{name: "<corelib>/core.math.Decimal"}, common.Type.Named{name: "Decimal"}))
+    assert(common.type_identity_equal(common.Type.List{element: common.Type.Named{name: "<corelib>/core.compute.Tensor"}}, common.Type.List{element: common.Type.Named{name: "Tensor"}}))
+    assert(is_compute_tensor_family(common.Type.Named{name: "<corelib>/core.compute.Tensor"}))
+    assert(!common.type_identity_equal(common.Type.Named{name: "<corelib>/core.math.Complex"}, common.Type.Named{name: "Decimal"}))
+    assert(!common.type_identity_equal(common.Type.Named{name: "<corelib>/core.math.Complex"}, common.Type.Named{name: "module:3:app:src/geo.jet.Complex"}))
+    assert(!common.type_identity_equal(common.Type.Named{name: "<corelib>/core.math.Complex"}, common.Type.Named{name: "<corelib>/core.time.Complex"}))
+    assert(!common.type_identity_equal(common.Type.Named{name: "<corelib>/core.math.NotAnExport"}, common.Type.Named{name: "NotAnExport"}))
+}
+
+#Test("a re-export is its declaration's nominal and same-leaf Core declarations stay apart") {
+    data: common.Type.Named{name: "<corelib>/core.data.DataStream"}
+    stream: common.Type.Named{name: "<corelib>/core.data.stream.DataStream"}
+    assert(common.type_identity_equal(data, stream) && common.type_identity_equal(stream, common.Type.Named{name: "DataStream"}))
+    json: common.Type.Named{name: "<corelib>/core.encoding.json.Codec"}
+    csv: common.Type.Named{name: "<corelib>/core.encoding.csv.Codec"}
+    assert(!common.type_identity_equal(json, csv))
+    assert(!common.type_identity_equal(json, common.Type.Named{name: "Codec"}) && !common.type_identity_equal(common.Type.Named{name: "Codec"}, csv))
+    core_regex: common.Type.Named{name: "<corelib>/core.regex.Regex"}
+    assert(common.type_identity_equal(core_regex, common.Type.Named{name: "Regex"}))
+    assert(!common.type_identity_equal(common.Type.Named{name: "<corelib>/core.encoding.bson.Regex"}, common.Type.Named{name: "Regex"}))
+    assert(!common.type_identity_equal(common.Type.Named{name: "<corelib>/core.encoding.bson.Regex"}, core_regex))
+}
+
+type_array_identity_equal: fn(left: [common.Type], right: [common.Type]) -> Bool {
+    if left.len() != right.len() { return false }
+    loop (i, value) in left {
+        if !common.type_identity_equal(value, right[i]) { return false }
+    }
+    true
+}
+
+type_optional_identity_equal: fn(left: common.Type?, right: common.Type?) -> Bool {
+    if left == .Val(left_type) {
+        if right == .Val(right_type) { return common.type_identity_equal(left_type, right_type) }
+        return false
+    }
+    right == None
+}
+
+call_contract_identity_equal: fn(left: [common.CallContractRow]?, right: [common.CallContractRow]?) -> Bool {
+    left == right
+}
+
+call_variadic_identity_equal: fn(left: common.FunctionCallMetadata?, right: common.FunctionCallMetadata?) -> Bool {
+    common.function_variadic_obligation(left) == common.function_variadic_obligation(right)
+}
+
+call_once_identity_equal: fn(left: common.FunctionCallMetadata?, right: common.FunctionCallMetadata?) -> Bool {
+    common.function_metadata_is_once(left) == common.function_metadata_is_once(right)
+}
+
+call_unique_identity_equal: fn(left: common.FunctionCallMetadata?, right: common.FunctionCallMetadata?) -> Bool {
+    common.function_metadata_is_unique(left) == common.function_metadata_is_unique(right)
+}
+
+type_is_once_fn: fn(ty: common.Type) -> Bool {
+    if ty == {
+        .Fn(_, _, _, _, metadata, _) -> common.function_metadata_is_once(metadata)
+        .Tagged(_, inner) -> type_is_once_fn(inner)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+type_is_unique_fn: fn(ty: common.Type) -> Bool {
+    if ty == {
+        .Fn(_, _, _, _, metadata, _) -> common.function_metadata_is_unique(metadata)
+        .Tagged(_, inner) -> type_is_unique_fn(inner)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+// Whether a function type's call metadata marks parameter `index` written
+// (`fn(^[Int])`); a type with no metadata reads every parameter.
+function_param_writes: fn(metadata: common.FunctionCallMetadata?, index: Int) -> Bool {
+    row: metadata.copy() ?? return false
+    index >= 0 && index < row.conventions.len() && row.conventions[index] == common.AccessConvention.Write
+}
+
+string_array_identity_equal: fn(left: [String], right: [String]) -> Bool {
+    if left.len() != right.len() { return false }
+    loop (i, value) in left {
+        if value != right[i] { return false }
+    }
+    true
+}
+
+tuple_fields_identity_equal: fn(left: [common.TypeTupleField], right: [common.TypeTupleField]) -> Bool {
+    if left.len() != right.len() { return false }
+    loop (i, field) in left {
+        if field.name != right[i].name || !common.type_identity_equal(field.ty, right[i].ty) {
+            return false
+        }
+    }
+    true
+}
+
+dimension_identity_equal: fn(left: common.Dimension, right: common.Dimension) -> Bool {
+    if left.axes.len() != right.axes.len() { return false }
+    loop (i, axis) in left.axes {
+        if axis.name != right.axes[i].name || axis.exponent != right.axes[i].exponent {
+            return false
+        }
+    }
+    true
+}
+
+type_with_effective_fn_returns: fn(ty: common.Type) -> common.Type {
+    if ty == {
+        .List(inner) -> common.Type.List{element: type_with_effective_fn_returns(inner)}
+        .Map(key, key_span, value) -> common.Type.Map{key: type_with_effective_fn_returns(key), key_span: key_span.copy(), value: type_with_effective_fn_returns(value)}
+        .Shared(inner) -> common.Type.Shared{inner: type_with_effective_fn_returns(inner)}
+        .Option(inner) -> common.Type.Option{inner: type_with_effective_fn_returns(inner)}
+        .Result(ok, err) -> common.Type.Result{ok: type_with_effective_fn_returns(ok), err: type_with_effective_fn_returns(err)}
+        .Fn(params, ret, effect_bound, param_contract, call_metadata, return_view_provenance) -> {
+            normalized_params: [loop param in params { type_with_effective_fn_returns(param) }]
+            normalized_ret: ret.map(fn(value) { effective_callable_return(type_with_effective_fn_returns(value)) })
+            common.Type.Fn{params: normalized_params, ret: normalized_ret, effect_bound: effect_bound.copy(), param_contract: param_contract.copy(), call_metadata: call_metadata.copy(), return_view_provenance: return_view_provenance.copy()}
+        }
+        .Apply(name, args) -> {
+            normalized_args: [loop arg in args { type_with_effective_fn_returns(arg) }]
+            common.Type.Apply{name: name.copy(), args: normalized_args}
+        }
+        .Tuple(fields) -> {
+            normalized_fields: [loop field in fields { common.TypeTupleField{name: field.name.copy(), ty: type_with_effective_fn_returns(field.ty)} }]
+            common.Type.Tuple{fields: normalized_fields}
+        }
+        .FixedList(element, length) -> common.Type.FixedList{elem: type_with_effective_fn_returns(element), len: length.copy()}
+        .InlineRange(base, lo, hi) -> common.Type.InlineRange{base: type_with_effective_fn_returns(base), lo: lo, hi: hi}
+        .Tagged(marker, inner) -> if marker == (common.TagMarker.Internal{internal_tag: common.InternalTag.CppCallbackABI}) { ty.copy() } else { common.Type.Tagged{marker: marker.copy(), inner: type_with_effective_fn_returns(inner)} }
+        .Union(members) -> {
+            normalized_members: [loop member in members { type_with_effective_fn_returns(member) }]
+            common.Type.Union{members: normalized_members}
+        }
+        .Case(name, payload) -> common.Type.Case{name: name.copy(), payload: type_with_effective_fn_returns(payload)}
+        .Quantity(base, dimension) -> common.Type.Quantity{base: type_with_effective_fn_returns(base), dimension: dimension.copy()}
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> ty.copy()
+    }
+}
+
+// A parameter's written type as its callee holds it. A function-typed
+// parameter (`f: fn(Int) -> Int`), and each function-typed parameter of that
+// type, carries its effective callable return (effective_callable_return), so
+// a declared function and a written function type agree on how they fail. A
+// function type inside a container (`[fn(Int) -> Int]`, `(fn(Int) -> Int)?`)
+// or returned by one keeps its written return, as the same type does on a
+// binding or a typed literal. The fn-value adapter converts one function
+// value between its failing and non-failing forms; the functions a
+// collection already holds keep their box, and a call through a failing
+// slot reads which form each was made with (#6281 c123).
+type_with_effective_parameter_fn_return: fn(ty: common.Type) -> common.Type {
+    if ty == {
+        .Fn(params, ret, effect_bound, param_contract, call_metadata, return_view_provenance) -> {
+            normalized_params: [loop param in params { type_with_effective_parameter_fn_return(param) }]
+            normalized_ret: ret.map(fn(value) { effective_callable_return(value) })
+            common.Type.Fn{params: normalized_params, ret: normalized_ret, effect_bound: effect_bound.copy(), param_contract: param_contract.copy(), call_metadata: call_metadata.copy(), return_view_provenance: return_view_provenance.copy()}
+        }
+        .Tagged(marker, inner) -> if marker == (common.TagMarker.Internal{internal_tag: common.InternalTag.CppCallbackABI}) { ty.copy() } else { common.Type.Tagged{marker: marker.copy(), inner: type_with_effective_parameter_fn_return(inner)} }
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ty.copy()
+    }
+}
+
+// A callable's return as its callers get it. A return that writes no
+// contract permits no errors: `fn(Int) -> Int` is `fn(Int) -> Int Never!`.
+effective_callable_return: fn(ty: common.Type) -> common.Type {
+    if ty == {
+        .Never -> ty.copy()
+        .Option(_) -> ty.copy()
+        .Result(_, _) -> ty.copy()
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> common.Type.Result{ok: ty.copy(), err: common.Type.Never}
+    }
+}
+
+// The number a `<N: Int>` argument holds: a literal length
+// measure (`Packet<4>`, or a constant sema folded to one).
+number_argument_value: fn(ty: common.Type) -> Int? {
+    if ty == .Measure(value) { return common.measure_literal_value(value) }
+    None
+}
+
+compute_shape_type: fn(name: String, dimensions: [Int]) -> common.Type {
+    args: [loop dimension in dimensions { common.compute_dimension_type(dimension) }]
+    common.Type.Apply{name: name.copy(), args: args}
+}
+
+compute_shape_measures: fn(ty: common.Type) -> [common.Measure]? {
+    if ty == {
+        .Apply(name, args) -> compute_shape_measures_apply(name, args)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+    }
+}
+
+compute_shape_measures_apply: fn(name: String, args: [common.Type]) -> [common.Measure]? {
+    expected: if name == {
+        "Vec" -> 1
+        "Matrix" -> 2
+        else -> 0
+    }
+    if expected == 0 || args.len() != expected { return None }
+    ^measures: [common.Measure]{}
+    loop arg in args {
+        if arg == {
+            .Measure(measure) -> {
+                if common.measure_kind(measure) != "shape" { return None }
+                measures.push(measure.copy())
+            }
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) -> return None
+        }
+    }
+    Val(measures)
+}
+
+compute_shape_dimensions: fn(ty: common.Type) -> [Int]? {
+    measures: compute_shape_measures(ty) ?? return None
+    ^dimensions: [Int]{}
+    loop measure in measures {
+        value: common.measure_literal_value(measure) ?? return None
+        dimensions.push(value)
+    }
+    Val(dimensions)
+}
+
+// Core's Tensor head, checked while the compiler builds (core_type_head).
+COMPUTE_TENSOR_HEAD: #run common.core_type_head("Tensor")
+
+// The source-owned `core.compute` declaration is the one
+// Tensor owner, so its canonical nominal is the same family as `Tensor`.
+is_compute_tensor_family: fn(ty: common.Type) -> Bool {
+    if ty == {
+        .Tagged(_, inner) -> is_compute_tensor_family(inner)
+        .Never -> common.type_nominal_heads_equal("Never", COMPUTE_TENSOR_HEAD)
+        .Named(name) -> common.type_nominal_heads_equal(name, COMPUTE_TENSOR_HEAD)
+        .Apply(name, args) -> is_compute_tensor_application(name, args)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+// An applied Tensor (by its Core identity, as the bare `Tensor` and
+// `<corelib>/core.compute.Tensor` are one declaration) or a compute shape.
+is_compute_tensor_application: fn(name: String, args: [common.Type]) -> Bool {
+    if common.type_nominal_heads_equal(name, COMPUTE_TENSOR_HEAD) { return args.len() <= 1 }
+    expected: if name == {
+        "Vec" -> 1
+        "Matrix" -> 2
+        else -> 0
+    }
+    if expected == 0 || args.len() != expected { return false }
+    if compute_shape_dimensions(common.Type.Apply{name: name.copy(), args: args.copy()}) != None { return true }
+    loop arg in args {
+        if arg != common.Type.Int { return false }
+    }
+    true
+}
+
+is_measure_type: fn(ty: common.Type) -> Bool {
+    if ty == {
+        .Measure(_) -> true
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) -> false
+    }
+}
+
+is_compute_shape_type: fn(name: String, args: [common.Type]) -> Bool {
+    expected: if name == {
+        "Vec" -> 1
+        "Matrix" -> 2
+        else -> 0
+    }
+    if expected == 0 || args.len() != expected { return false }
+    loop arg in args {
+        if arg == {
+            .Measure(value) -> {
+                if common.measure_kind(value) != "shape" { return false }
+            }
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) -> return false
+        }
+    }
+    true
+}
+
+type_simd_lane_arity: fn(name: String) -> Int? {
+    if name == {
+        "F32x4" | "F64x4" | "I32x4" | "U32x4" | "I64x4" | "U64x4" -> Val(4)
+        "F64x2" | "I64x2" | "U64x2" -> Val(2)
+        "F32x8" | "I16x8" | "U16x8" | "I32x8" | "U32x8" -> Val(8)
+        "I8x16" | "U8x16" | "I16x16" | "U16x16" -> Val(16)
+        "I8x32" | "U8x32" -> Val(32)
+        else -> None
+    }
+}
+
+identity_key: fn(identity: TypeIdentity) -> String {
+    ^facts: [String]{}
+    loop entry in identity.knowledge.entries {
+        path: if entry.path.len() == 0 { "self" } else { entry.path.join(".") }
+        facts.push("{path}:{entry.plane}={knowledge_fact_key(entry.fact)}")
+    }
+    if facts.len() == 0 { return identity.carrier.copy() }
+    "{identity.carrier}|{facts.join("|")}"
+}
+
+knowledge_fact_key: fn(fact: KnowledgeFact) -> String {
+    if fact == {
+        .Interval(lo, hi) -> "interval:{lo}..{hi}"
+        .Layout(bytes) -> "layout:{bytes}"
+        .Measure(value) -> "measure:{measure_key(value)}"
+        .Exactness(value) -> if value.kind == {
+            .Exact -> "exactness:exact"
+            .Approximate -> "exactness:approximate:{value.precision}"
+            .Measured -> "exactness:measured"
+        }
+        .Dimension(value) -> "dimension:{common.dimension_identity(value)}"
+        .Classification(name) -> "classification:{name}"
+        .Nominal(name) -> "nominal:{name}"
+        .Obligation(value) -> "obligation:{function_obligations_key(value)}"
+    }
+}
+
+function_obligations_key: fn(value: FunctionObligations) -> String {
+    ^contract: [String]{}
+    contract_rows: value.param_contract.copy() ?? [common.CallContractRow]{}
+    loop row in contract_rows { contract.push("{row.label}:{param_zone_name(row.zone)}") }
+    ^variadic: [String]{}
+    variadic_values: value.variadic.copy() ?? [Bool]{}
+    loop is_variadic in variadic_values { variadic.push("{is_variadic}") }
+    "contract=[{contract.join(",")}];variadic=[{variadic.join(",")}]"
+}
+
+param_zone_name: fn(zone: common.ParamZone) -> String {
+    if zone == {
+        .PositionalOnly -> "positional-only"
+        .Either -> "either"
+        .LabelOnly -> "label-only"
+    }
+}
+
+type_identity_knowledge: fn(ty: common.Type) -> KnowledgeVector {
+    ^entries: [KnowledgeEntry]{}
+    if ty == {
+        .Int -> {
+            entries.push(KnowledgeEntry{path: [String]{}, plane: "Exactness", fact: KnowledgeFact.Exactness{value: Exactness{kind: ExactnessKindTag.Exact}}})
+        }
+        .Float -> {
+            entries.push(KnowledgeEntry{path: [String]{}, plane: "Exactness", fact: KnowledgeFact.Exactness{value: Exactness{kind: ExactnessKindTag.Approximate, precision: 53}}})
+        }
+        .Float32 -> {
+            entries.push(KnowledgeEntry{path: [String]{}, plane: "Exactness", fact: KnowledgeFact.Exactness{value: Exactness{kind: ExactnessKindTag.Approximate, precision: 24}}})
+        }
+        .IntN(signed, bits) -> {
+            ^lower: 0
+            ^upper: ((2).pow(bits)) - 1
+            if signed {
+                lower = -((2).pow((bits - 1)))
+                upper = ((2).pow((bits - 1))) - 1
+            }
+            entries.push(KnowledgeEntry{path: [String]{}, plane: "Interval", fact: KnowledgeFact.Interval{lo: lower, hi: upper}})
+            entries.push(KnowledgeEntry{path: [String]{}, plane: "Layout", fact: KnowledgeFact.Layout{bytes: (bits + 7) /% 8}})
+            entries.push(KnowledgeEntry{path: [String]{}, plane: "Exactness", fact: KnowledgeFact.Exactness{value: Exactness{kind: ExactnessKindTag.Exact}}})
+        }
+        .InlineRange(base, lo, hi) -> {
+            entries = merge_type_knowledge(entries, type_identity_knowledge(base), [String]{})
+            entries.push(KnowledgeEntry{path: [String]{}, plane: "Interval", fact: KnowledgeFact.Interval{lo: lo, hi: hi}})
+        }
+        .FixedList(elem, len) -> {
+            entries = merge_type_knowledge(entries, type_identity_knowledge(elem), [String]{"element"})
+            entries.push(KnowledgeEntry{path: [String]{}, plane: "Measure", fact: KnowledgeFact.Measure{value: len.copy()}})
+        }
+        // copy: `value` is a payload of read parameter `ty`, which keeps the original; field `value` of the new KnowledgeFact.Measure owns this one
+        .Measure(value) -> {
+            entries.push(KnowledgeEntry{path: [String]{}, plane: "Measure", fact: KnowledgeFact.Measure{value: value.copy()}})
+        }
+        .Quantity(base, dimension) -> {
+            entries = merge_type_knowledge(entries, type_identity_knowledge(base), [String]{"base"})
+            entries.push(KnowledgeEntry{path: [String]{}, plane: "Dimension", fact: KnowledgeFact.Dimension{value: dimension.copy()}})
+        }
+        .Fn(params, ret, _, param_contract, call_metadata, _) -> {
+            loop (i, param) in params {
+                entries = merge_type_knowledge(entries, type_identity_knowledge(param), [String]{"param", "{i}"})
+            }
+            if ret == .Val(ret_type) {
+                entries = merge_type_knowledge(entries, type_identity_knowledge(ret_type), [String]{"return"})
+            }
+            variadic: common.function_variadic_obligation(call_metadata)
+            if param_contract != None || variadic != None {
+                obligations: FunctionObligations{effect_bound: None, param_contract: param_contract.copy(), variadic: variadic, return_view_provenance: None}
+                entries.push(KnowledgeEntry{path: [String]{}, plane: "Obligation", fact: KnowledgeFact.Obligation{value: obligations}})
+            }
+        }
+        .List(inner) -> {
+            entries = merge_type_knowledge(entries, type_identity_knowledge(inner), [String]{"element"})
+        }
+        .Shared(inner) -> {
+            entries = merge_type_knowledge(entries, type_identity_knowledge(inner), [String]{"inner"})
+        }
+        .Option(inner) -> {
+            entries = merge_type_knowledge(entries, type_identity_knowledge(inner), [String]{"some"})
+        }
+        .Map(key, _, value) -> {
+            entries = merge_type_knowledge(entries, type_identity_knowledge(key), [String]{"key"})
+            entries = merge_type_knowledge(entries, type_identity_knowledge(value), [String]{"value"})
+        }
+        .Result(ok, err) -> {
+            entries = merge_type_knowledge(entries, type_identity_knowledge(ok), [String]{"ok"})
+            entries = merge_type_knowledge(entries, type_identity_knowledge(err), [String]{"err"})
+        }
+        .Tuple(fields) -> {
+            loop field in fields {
+                entries = merge_type_knowledge(entries, type_identity_knowledge(field.ty), [String]{"field", field.name.copy()})
+            }
+        }
+        .Union(members) -> {
+            loop (i, member) in members {
+                entries = merge_type_knowledge(entries, type_identity_knowledge(member), [String]{"member", "{i}"})
+            }
+        }
+        .Case(name, payload) -> {
+            entries = merge_type_knowledge(entries, type_identity_knowledge(payload), [String]{"case", name.copy()})
+        }
+        .Tagged(marker, inner) -> {
+            if {
+                common.tag_is_identity_bearing(marker) -> {
+                    entries = merge_type_knowledge(entries, type_identity_knowledge(inner), [String]{"inner"})
+                    entries.push(KnowledgeEntry{path: [String]{}, plane: "Nominal", fact: KnowledgeFact.Nominal{name: "core.crypto"}})
+                }
+                // A user tag is a transparent flow classification: the inner
+                // facts stay at the tagged path, and the tag is its own fact.
+                else -> {
+                    entries = merge_type_knowledge(entries, type_identity_knowledge(inner), [String]{})
+                    classification: if marker == {
+                        .User(name) -> name
+                        .Internal(internal_tag) -> type_internal_tag_name(internal_tag)
+                    }
+                    entries.push(KnowledgeEntry{path: [String]{}, plane: "Classification", fact: KnowledgeFact.Classification{name: classification}})
+                }
+            }
+        }
+        .Apply(name, args) -> {
+            if {
+                name == "Measurement" && args.len() == 1 -> {
+                    entries = merge_type_knowledge(entries, type_identity_knowledge(args[0]), [String]{"value"})
+                    entries.push(KnowledgeEntry{path: [String]{}, plane: "Exactness", fact: KnowledgeFact.Exactness{value: Exactness{kind: ExactnessKindTag.Measured}}})
+                }
+                else -> {
+                    loop (i, arg) in args {
+                        if !(name == "Vec" || name == "Matrix") || !is_measure_type(arg) {
+                            entries = merge_type_knowledge(entries, type_identity_knowledge(arg), [String]{"argument", "{i}"})
+                        }
+                    }
+                    if is_compute_shape_type(name, args) {
+                        loop (i, arg) in args {
+                            if arg == {
+                                .Measure(value) -> {
+                                    entries.push(KnowledgeEntry{path: [String]{"shape", "{i}"}, plane: "Measure", fact: KnowledgeFact.Measure{value: value.copy()}})
+                                }
+                                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) -> {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .Named(_) | .Never -> {
+            name: common.type_written_head(ty)
+            if common.core_exact_number(name) {
+                entries.push(KnowledgeEntry{path: [String]{}, plane: "Exactness", fact: KnowledgeFact.Exactness{value: Exactness{kind: ExactnessKindTag.Exact}}})
+            }
+            lanes: type_simd_lane_arity(name)
+            if lanes != None {
+                entries.push(KnowledgeEntry{path: [String]{}, plane: "Measure", fact: KnowledgeFact.Measure{value: common.Measure.Literal{kind: "lane", value: lanes}}})
+            }
+        }
+        .Bool | .String | .Char | .TraitObject(_) -> {}
+    }
+    KnowledgeVector{entries: entries}
+}
+
+merge_type_knowledge: fn(target: [KnowledgeEntry], nested: KnowledgeVector, prefix: [String]) -> [KnowledgeEntry] {
+    ^out: target
+    loop entry in nested.entries {
+        ^path: [String]{}
+        loop part in prefix { path.push(part.copy()) }
+        loop part in entry.path { path.push(part.copy()) }
+        out.push(KnowledgeEntry{path: path, plane: entry.plane.copy(), fact: entry.fact.copy()})
+    }
+    out
+}
+
+common: module {
 #Equatable
 Type: enum {
     Int,
@@ -46,76 +1870,11 @@ Type: enum {
 // as inside an enum. Two named cases are one type when their names and
 // payloads are; a named case is only ever a union's member.
 
-// Shared primitive spelling authority for parsed types and Core call
-// contracts. A size name (`U8`, `F64`) is the type its Core alias names
-// (FOUNDATION_SIZE_ALIASES).
-foundation_named_type: fn(name: String) -> Type {
-    if name == {
-        "Int" -> Type.Int
-        "Float" -> Type.Float
-        "Bool" -> Type.Bool
-        "String" -> Type.String
-        "Char" -> Type.Char
-        "Never" -> Type.Never
-        else -> foundation_size_alias(name) ?? Type.Named{name: name.copy()}
-    }
-}
-
-// Core declares each number family once
-// (Core/Prelude/Prelude.jet): `Signed<bits>` and `Unsigned<bits>` over
-// `builtin.Word<bits>`, `IEEE<exponent, fraction>` over
-// `builtin.FloatWord<exponent, fraction>`. Only standard sizes exist. A
-// written size is the compiler's own type for it, so `Unsigned<8>` and its
-// alias `U8` are one type and every report shows `U8`. The family names are
-// read from the Prelude while the compiler builds, so no list of them is
-// written here.
-FOUNDATION_NUMBER_FAMILIES: #run foundation_number_family_rows(embed_file("toolchain:Core/Prelude/Prelude.jet"))!
-
-foundation_number_family: fn(name: String) -> Bool {
-    FOUNDATION_NUMBER_FAMILIES.contains(name)
-}
-
-// The number families `text` declares: each top-level `Name: struct<…> {`
-// whose first line holds its storage, `raw: builtin.Word<…>` or
-// `raw: builtin.FloatWord<…>`, in source order. A text with none stops the
-// build.
-foundation_number_family_rows: fn(text: String) -> [String] {
-    ^families: [String]{}
-    lines: text.split("\n").to_list()
-    loop index in 0..<lines.len() - 1 {
-        line: lines[index]
-        colon: textparse.find(line, ": struct<") ?? skip
-        if colon == 0 || line.starts_with(" ") || !line.ends_with("{{") { skip }
-        storage: lines[index + 1].trim()
-        if storage.starts_with("raw: builtin.Word<") || storage.starts_with("raw: builtin.FloatWord<") {
-            families.push(line.slice(0..<colon))
-        }
-    }
-    if families.len() == 0 {
-        build_time_refused("the text declares no number family `Name: struct<…> {{ raw: builtin.Word<…> }}`")
-    }
-    families
-}
-
-// The written sizes of a family application, when every argument is a
-// number literal (`Unsigned<8>`, `IEEE<11, 52>`). None when one is a name,
-// as inside the family's own declaration (`Unsigned<bits>`).
-foundation_family_sizes: fn(args: [Type]) -> [Int]? {
-    ^sizes: [Int]{}
-    loop arg in args {
-        if {
-            arg == .Measure(measure) && measure == .Literal(_, value) -> { sizes.push(value) }
-            else -> { return None }
-        }
-    }
-    Val(sizes)
-}
-
 // The type a family names at `sizes`: `Signed<8|16|32|64>` and
 // `Unsigned<8|16|32|64>` are IntN, `IEEE<8, 23>` is F32 and `IEEE<11, 52>`
 // is F64. None for any other size, which no family has.
-foundation_family_type: fn(name: String, sizes: [Int]) -> Type? {
-    if (name == "Signed" || name == "Unsigned") && sizes.len() == 1 && FOUNDATION_FAMILY_WORD_BITS.contains(sizes[0]) {
+family_type: fn(name: String, sizes: [Int]) -> Type? {
+    if (name == "Signed" || name == "Unsigned") && sizes.len() == 1 && FAMILY_WORD_BITS.contains(sizes[0]) {
         return Val(Type.IntN{signed: name == "Signed", bits: sizes[0]})
     }
     if name == "IEEE" && sizes.len() == 2 {
@@ -125,33 +1884,12 @@ foundation_family_type: fn(name: String, sizes: [Int]) -> Type? {
     None
 }
 
-// The sizes a whole-number family has, in bits.
-FOUNDATION_FAMILY_WORD_BITS: [Int]{8, 16, 32, 64}
-
-// The sizes `name`'s family has, as a report lists them.
-foundation_family_size_list: fn(name: String) -> String {
-    if name == "IEEE" { "`IEEE<8, 23>` (F32) and `IEEE<11, 52>` (F64)" } else { "`{name}<8>`, `{name}<16>`, `{name}<32>` and `{name}<64>`" }
-}
-
-// A size name: the alias `name: family<sizes>` Core/Prelude/Prelude.jet
-// declares at its top level (`U8: Unsigned<8>`, `F64: IEEE<11, 52>`).
-FoundationSizeAlias: struct {
-    name: String,
-    family: String,
-    sizes: [Int],
-}
-
-// The size names, read from the Prelude while the compiler builds, so the
-// parser's and Sema's spellings are the aliases Core declares and no list
-// of them is written here.
-FOUNDATION_SIZE_ALIASES: #run foundation_size_alias_rows(embed_file("toolchain:Core/Prelude/Prelude.jet"))!
-
 // Each top-level line `NAME: Family<sizes>` of `text` whose family is a
 // number family `text` declares, in source order. An alias of a size no
 // family has, a name declared twice, or a text with none stops the build.
-foundation_size_alias_rows: fn(text: String) -> [FoundationSizeAlias] {
-    families: foundation_number_family_rows(text)
-    ^rows: [FoundationSizeAlias]{}
+size_alias_rows: fn(text: String) -> [SizeAlias] {
+    families: number_family_rows(text)
+    ^rows: [SizeAlias]{}
     loop line in text.split("\n").to_list() {
         colon: textparse.find(line, ": ") ?? skip
         if colon == 0 || line.starts_with(" ") || !line.ends_with(">") { skip }
@@ -163,50 +1901,20 @@ foundation_size_alias_rows: fn(text: String) -> [FoundationSizeAlias] {
         if !families.contains(family) { skip }
         ^sizes: [Int]{}
         loop part in written.slice(open + 1..<written.len()).split(", ").to_list() {
-            sizes.push(Int.parse(part) !! build_time_refused("`{line}`: a size alias names its family at number sizes"))
+            sizes.push(Int.parse(part) !! build_time.time_refused("`{line}`: a size alias names its family at number sizes"))
         }
-        if foundation_family_type(family, sizes) == None {
-            build_time_refused("`{line}`: no family has that size")
+        if family_type(family, sizes) == None {
+            build_time.time_refused("`{line}`: no family has that size")
         }
         loop row in rows {
-            if row.name == name { build_time_refused("`{name}` is declared as a size alias twice") }
+            if row.name == name { build_time.time_refused("`{name}` is declared as a size alias twice") }
         }
-        rows.push(FoundationSizeAlias{name: name, family: family, sizes: sizes})
+        rows.push(SizeAlias{name: name, family: family, sizes: sizes})
     }
     if rows.len() == 0 {
-        build_time_refused("the text declares no size alias `NAME: Family<sizes>`")
+        build_time.time_refused("the text declares no size alias `NAME: Family<sizes>`")
     }
     rows
-}
-
-// The type the size name `name` spells, or None when it is not one.
-foundation_size_alias: fn(name: String) -> Type? {
-    loop row in FOUNDATION_SIZE_ALIASES {
-        if row.name == name { return foundation_family_type(row.family, row.sizes) }
-    }
-    None
-}
-
-#Test("the size aliases are the Prelude's, one per family size") {
-    text: "Signed: struct<bits: Int> {{\n    raw: builtin.Word<bits>,\n}}\n\nIEEE: struct<exponent: Int, fraction: Int> {{\n    raw: builtin.FloatWord<exponent, fraction>,\n}}\n\nI8: Signed<8>\nF32: IEEE<8, 23>\nBox: Pair<Int>\nU16: Unsigned<16>\n    U8: Unsigned<8>\n"
-    assert_eq(foundation_number_family_rows(text), [String]{"Signed", "IEEE"})
-    assert_eq(FOUNDATION_NUMBER_FAMILIES, [String]{"Signed", "Unsigned", "IEEE"})
-    rows: foundation_size_alias_rows(text)
-    assert_eq(rows.len(), 2)
-    assert_eq(rows[0].name, "I8")
-    assert_eq(rows[1].sizes, [Int]{8, 23})
-    ^sized: [Type]{}
-    loop row in FOUNDATION_SIZE_ALIASES {
-        ty: foundation_family_type(row.family, row.sizes) ?? panic("`{row.name}` names no size")
-        assert(!sized.contains(ty))
-        sized.push(ty)
-    }
-    loop bits in FOUNDATION_FAMILY_WORD_BITS {
-        assert(sized.contains(Type.IntN{signed: true, bits: bits}) && sized.contains(Type.IntN{signed: false, bits: bits}))
-    }
-    assert(sized.contains(Type.Float32) && sized.contains(Type.Float))
-    assert_eq(foundation_named_type("U8"), Type.IntN{signed: false, bits: 8})
-    assert_eq(foundation_named_type("F64"), Type.Float)
 }
 
 TypeTupleField: struct {
@@ -221,15 +1929,6 @@ AccessConvention: enum {
     Read = 0,
     Write = 1,
     Move = 2,
-}
-
-// The signature mark of a parameter's access (`^` writes, `^^` takes).
-access_sigil: fn(access: AccessConvention) -> String {
-    if access == {
-        .Write -> "^"
-        .Move -> "^^"
-        .Read -> ""
-    }
 }
 
 TagMarker: enum {
@@ -289,27 +1988,6 @@ measure_literal_value: fn(measure: Measure) -> Int? {
     }
 }
 
-measure_signed_value: fn(measure: Measure) -> Int? {
-    if measure == {
-        .SignedLiteral(_, value) -> Val(value)
-        .Literal(_, value) -> Val(value)
-        .Combined(_, rule, left, right) -> if rule == {
-            .Add -> {
-                l: measure_signed_value(left) ?? return None
-                r: measure_signed_value(right) ?? return None
-                Val(l + r)
-            }
-            .Mul -> {
-                l: measure_signed_value(left) ?? return None
-                r: measure_signed_value(right) ?? return None
-                Val(l * r)
-            }
-            .Match -> None
-        }
-        .Symbol(_, _) -> None
-    }
-}
-
 measure_expression: fn(measure: Measure) -> String {
     if measure == {
         .Literal(_, value) -> "{value}"
@@ -327,41 +2005,6 @@ measure_expression: fn(measure: Measure) -> String {
     }
 }
 
-measure_key: fn(measure: Measure) -> String {
-    "{measure_kind(measure)}:{measure_expression(measure)}"
-}
-
-// A `Slots<T>` store type's element and, for a bounded `Slots<T, N>`, its
-// limit `N`: the most values the store holds at once, a whole comptime
-// number.
-SlotsParts: struct {
-    element: Type,
-    limit: Int?,
-}
-
-// The parts of store type `ty`: None for any other type, and for a second
-// argument that is not a whole number (`Slots.new` reports that one).
-slots_parts: fn(ty: Type) -> SlotsParts? {
-    if ty == .Apply(name, args) && (name == "Slots" || name == "core.collections.lineage.Slots" || name.ends_with(".core.collections.lineage.Slots") || name.ends_with("/core.collections.lineage.Slots") || name.ends_with(":core.collections.lineage.Slots")) {
-        if args.len() == 1 { return Val(SlotsParts{element: args[0].copy(), limit: None}) }
-        if args.len() == 2 && args[1] == .Measure(measure) {
-            limit: measure_literal_value(measure) ?? return None
-            if limit < 0 { return None }
-            return Val(SlotsParts{element: args[0].copy(), limit: Val(limit)})
-        }
-    }
-    None
-}
-
-// The unsigned index bits a store limit admits: the narrowest of 8, 16 and
-// 32 that numbers every position below `limit`, else 64.
-slots_index_bits: fn(limit: Int) -> Int {
-    if limit <= 256 { return 8 }
-    if limit <= 65536 { return 16 }
-    if limit <= 4294967296 { return 32 }
-    64
-}
-
 DimensionAxis: struct {
     name: String,
     exponent: Measure,
@@ -375,50 +2018,6 @@ Dimension: struct {
 // stable; an exponent outside i32 makes the combination unrepresentable.
 dimension_base: fn(identity: String) -> Dimension {
     Dimension{axes: [DimensionAxis]{DimensionAxis{name: identity.copy(), exponent: Measure.SignedLiteral{kind: "dimension", value: 1}}}}
-}
-
-dimension_multiply: fn(left: Dimension, right: Dimension) -> Dimension? {
-    dimension_combine(left, right, false)
-}
-
-dimension_divide: fn(left: Dimension, right: Dimension) -> Dimension? {
-    dimension_combine(left, right, true)
-}
-
-dimension_combine: fn(left: Dimension, right: Dimension, subtract: Bool) -> Dimension? {
-    ^axes: left.axes.copy()
-    loop axis in right.axes {
-        exponent: measure_signed_value(axis.exponent) ?? return None
-        delta: if subtract { -exponent } else { exponent }
-        ^found: false
-        ^index: 0
-        loop index < axes.len() {
-            if axes[index].name == axis.name {
-                found = true
-                break
-            }
-            index += 1
-        }
-        ^current: 0
-        if found { current = measure_signed_value(axes[index].exponent) ?? return None }
-        next: current + delta
-        if next < -2147483648 || next > 2147483647 { return None }
-        if {
-            found -> {
-                if next == 0 { ^_: axes.remove(index, .Slot) } else {
-                    axes[index].exponent = Measure.SignedLiteral{kind: "dimension", value: next}
-                }
-            }
-            else -> {
-                if next != 0 {
-                    axes.push(DimensionAxis{name: axis.name.copy(), exponent: Measure.SignedLiteral{kind: "dimension", value: next}})
-                }
-            }
-        }
-    }
-    axes = [loop fresh_item in axes { fresh_item }]
-    axes.sort_by(fn(a: DimensionAxis, b: DimensionAxis) { a.name <=> b.name })
-    Val(Dimension{axes: axes})
 }
 
 dimension_identity: fn(dimension: Dimension) -> String {
@@ -447,40 +2046,6 @@ dimension_display_name: fn(dimension: Dimension) -> String {
     }
     if parts.len() == 0 { return "Scalar" }
     parts.join(" * ")
-}
-
-escape_dimension_axis: fn(axis: String) -> String {
-    axis.replace("%", "%25").replace(";", "%3B").replace(":", "%3A")
-}
-
-// The dimension `identity` names (dimension_identity's inverse): `;`
-// separates the axes and the last `:` of each splits its escaped name from
-// its whole exponent. Every `%` an escaped name holds starts one of the three
-// escapes, so undoing them in the reverse order restores the name byte for
-// byte, a non-ASCII axis name included. None when a part is not `name:exponent`
-// or its exponent is not a whole number in i32.
-dimension_from_identity: fn(identity: String) -> Dimension? {
-    ^axes: [DimensionAxis]{}
-    if identity == "" { return Val(Dimension{axes: axes}) }
-    loop part in identity.split(";") {
-        cut: part.cut_last(":") ?? return None
-        exponent: Int.parse(cut.after) !! return None
-        if exponent == 0 || exponent < -2147483648 || exponent > 2147483647 { return None }
-        name: cut.before.replace("%3A", ":").replace("%3B", ";").replace("%25", "%")
-        axes.push(DimensionAxis{name: name, exponent: Measure.SignedLiteral{kind: "dimension", value: exponent}})
-    }
-    Val(Dimension{axes: axes})
-}
-
-ExactnessKindTag: enum {
-    Exact,
-    Approximate,
-    Measured,
-}
-
-Exactness: struct {
-    kind: ExactnessKindTag,
-    precision: Int{0},
 }
 
 #Equatable
@@ -514,32 +2079,6 @@ TypeView: enum {
     Never,
 }
 
-KnowledgeFact: enum {
-    Interval(lo: Int, hi: Int),
-    Layout(bytes: Int),
-    Measure(value: Measure),
-    Exactness(value: Exactness),
-    Dimension(value: Dimension),
-    Classification(name: String),
-    Nominal(name: String),
-    Obligation(value: FunctionObligations),
-}
-
-KnowledgeEntry: struct {
-    path: [String],
-    plane: String,
-    fact: KnowledgeFact,
-}
-
-KnowledgeVector: struct {
-    entries: [KnowledgeEntry],
-}
-
-TypeIdentity: struct {
-    carrier: String,
-    knowledge: KnowledgeVector,
-}
-
 ParamZone: enum {
     PositionalOnly,
     Either,
@@ -554,13 +2093,6 @@ CallContractRow: struct {
 EffectRowEntry: struct {
     name: String,
     span: Span,
-}
-
-FunctionObligations: struct {
-    effect_bound: [String]?,
-    param_contract: [CallContractRow]?,
-    variadic: [Bool]?,
-    return_view_provenance: ViewProvenanceMap?,
 }
 
 // Callable defaults refer back to their owning declaration instead of copying
@@ -616,22 +2148,6 @@ ViewProvenanceMap: struct {
     entries: [ViewProvenanceEntry],
 }
 
-SymbolKind: enum {
-    Module,
-    Function,
-    Type,
-    Trait,
-    Impl,
-    Constant,
-    Field,
-    Variant,
-    Parameter,
-    Local,
-    Import,
-    Foreign,
-    Label,
-}
-
 // A declaration's identity (#6793 S2, Docs/Spec/compiler-data.md): a U32 row
 // of the run's `SymbolTable`, or, with SYMBOL_LOCAL_BIT, a row of the
 // checking body's own `SymbolLocalKeys` (its locals and the keys it minted
@@ -642,83 +2158,12 @@ SymbolID: struct {
     id: U32,
 }
 
-SYMBOL_LOCAL_BIT: U32{0x80000000}
-
-SYMBOL_LOCAL_BASE: 2147483648
-
-SYMBOL_LOCAL_BOUND: 2147483647
-
-// One id range: the key of id `base + n` is row `n` of `keys` (row 0, the
-// empty key, is never handed out above base 0). A registration module's
-// range is reserved before its rows are prepared, so a thread interns into
-// its own range and every id is the same for any thread count.
-// `module_identity` is the module whose keys the range holds; the serial
-// range has none.
-SymbolKeys: struct {
-    base: Int,
-    bound: Int,
-    keys: SymbolKeyRows,
-    module_identity: ModuleID{module_none()},
-}
-
-// A range's keys, each held once, as its String: a probe compares a key's
-// `name_text_hash` and then the String, so a lookup copies no bytes and the
-// range keeps no second copy of its keys' bytes.
-SymbolKeyRows: struct {
-    texts: [String],
-    hashes: [Int],
-    // Open-addressing slots: 0 is empty, otherwise the row plus one.
-    slots: [Int],
-    mask: Int,
-}
-
-// The run's symbols: ranges in ascending base, and a hash index of the keys
-// the closed ranges hold. The last range is open: its one writer interns
-// there, and a lookup the closed keys miss reads its own keys.
-SymbolTable: struct {
-    ranges: [SymbolKeys],
-    // Open-addressing slots over each closed key's `name_text_hash`: 0 is
-    // empty, otherwise the key's id plus one. A probe compares the String
-    // the id's range holds, so the index stores no key text.
-    slots: [Int]{[Int]{0}},
-    mask: Int{0},
-}
-
 symbol_none: fn() -> SymbolID { SymbolID{id: U32{0}} }
-
-symbol_is_none: fn(id: SymbolID) -> Bool { id.id == U32{0} }
-
-symbol_is_local: fn(id: SymbolID) -> Bool { id.id & SYMBOL_LOCAL_BIT != U32{0} }
-
-// The key text of a declaration: its kind, then its module identity, owner
-// key and name joined by `.`, an empty module or owner adding no segment
-// (`function:<corelib>/core.files.exists`, `function:Display.display`,
-// `type:Int`). The kind is a namespace of its own: `type:m.Point` and
-// `function:m.Point` are two keys.
-symbol_key_text: fn(kind: SymbolKind, module_name: String, owner: String, name: String) -> String {
-    kind_name: symbol_kind_name(kind)
-    if module_name == "" && owner == "" { return "{kind_name}:{name}" }
-    if module_name == "" { return "{kind_name}:{owner}.{name}" }
-    if owner == "" { return "{kind_name}:{module_name}.{name}" }
-    "{kind_name}:{module_name}.{owner}.{name}"
-}
-
-// Where the declared name in symbol key `key` starts: after its last `.` or
-// `:` (symbol_key_text). A name holds neither.
-symbol_key_leaf_start: fn(key: String) -> Int {
-    bytes: key.bytes()
-    ^at: bytes.len()
-    loop at > 0 {
-        if bytes[at - 1] == (U8{46}) || bytes[at - 1] == (U8{58}) { return at }
-        at -= 1
-    }
-    0
-}
 
 // The declared name symbol key `key` ends with: `exists` for
 // `function:<corelib>/core.files.exists`.
 symbol_key_leaf: fn(key: String) -> String {
-    foundation_byte_text(key.bytes(), symbol_key_leaf_start(key), key.count_bytes())
+    byte_text(key.bytes(), symbol_key_leaf_start(key), key.count_bytes())
 }
 
 // Whether symbol key `key` ends with the declared name `name`: `name` after
@@ -732,110 +2177,6 @@ symbol_key_names: fn(key: String, name: String) -> Bool {
     before: key_bytes[key_bytes.len() - name_bytes.len() - 1]
     before == (U8{46}) || before == (U8{58})
 }
-
-// A declaration's key read back into what symbol_key_text joined: its kind
-// word, its module identity, its owner segment and its own name. A member's
-// owner segment is its owner's own key (`type:m.Point`, `function:m.helper`)
-// and `owner_name` that owner's declared name; both are "" for a free
-// declaration, as the module is for a key with no `.` (`type:Int`).
-SymbolKeyParts: struct {
-    kind: String,
-    module_identity: String,
-    owner: String,
-    owner_name: String,
-    name: String,
-}
-
-// `key` cut into its parts (SymbolKeyParts). A module identity holds `.`
-// and `:` of its own, so the module is the longest prefix of the text before
-// the name, cut at a `.`, that `is_module` accepts; None when `key` has no
-// kind word or no prefix is a module.
-symbol_key_parts: fn(key: String, is_module: fn(String) -[Mem.Alloc, Mem.Rc, Time.Wait]> Bool) -> SymbolKeyParts? {
-    split: key.split_once(":") ?? return None
-    bytes: split.after.bytes()
-    name_start_value: symbol_key_leaf_start(split.after)
-    name: foundation_byte_text(bytes, name_start_value, bytes.len())
-    if name_start_value == 0 {
-        return Val(SymbolKeyParts{kind: split.before.copy(), module_identity: "", owner: "", owner_name: "", name: name.copy()})
-    }
-    head_end: name_start_value - 1
-    ^at: head_end
-    loop at > 0 {
-        if at == head_end || bytes[at] == (U8{46}) {
-            module_identity: foundation_byte_text(bytes, 0, at)
-            if is_module(module_identity) {
-                owner: if at == head_end { "" } else { foundation_byte_text(bytes, at + 1, head_end) }
-                owner_name: if owner.contains(":") { symbol_key_leaf(owner) } else { owner.copy() }
-                return Val(SymbolKeyParts{kind: split.before.copy(), module_identity: module_identity, owner: owner, owner_name: owner_name, name: name.copy()})
-            }
-        }
-        at -= 1
-    }
-    None
-}
-
-#Test("symbol keys join kind, module, owner and name with `.`, and read their name back") {
-    core: "<corelib>/core.files"
-    user: "module:3:app:src/main.jet"
-    keys: [String]{
-        symbol_key_text(SymbolKind.Function, core, "", "exists"),
-        symbol_key_text(SymbolKind.Function, user, "", "Point"),
-        symbol_key_text(SymbolKind.Type, user, "", "Point"),
-        symbol_key_text(SymbolKind.Function, user, "Point", "area"),
-        symbol_key_text(SymbolKind.Parameter, user, symbol_key_text(SymbolKind.Function, user, "", "helper"), "x"),
-        symbol_key_text(SymbolKind.Function, "", "Display", "display"),
-        symbol_key_text(SymbolKind.Type, "", "", "Int"),
-    }
-    assert_eq(keys[0], "function:<corelib>/core.files.exists")
-    assert_eq(keys[3], "function:module:3:app:src/main.jet.Point.area")
-    assert_eq(keys[4], "parameter:module:3:app:src/main.jet.function:module:3:app:src/main.jet.helper.x")
-    assert_eq(keys[5], "function:Display.display")
-    assert_eq(keys[6], "type:Int")
-    loop (index, key) in keys {
-        assert(!key.contains("::"), "`{key}` holds `::`")
-        loop other in index + 1..<keys.len() {
-            assert(key != keys[other], "two declarations share `{key}`")
-        }
-    }
-    names: [String]{"exists", "Point", "Point", "area", "x", "display", "Int"}
-    loop (index, key) in keys {
-        assert_eq(symbol_key_leaf(key), names[index])
-        assert(symbol_key_names(key, names[index]), "`{key}` names `{names[index]}`")
-    }
-    assert(!symbol_key_names(keys[3], "rea"), "a name is matched whole")
-    assert(!symbol_key_names("type:Int", "type:Int"), "the kind is no name")
-    assert_eq(symbol_key_leaf("plain"), "plain")
-    assert_eq(symbol_key_leaf_start("plain"), 0)
-}
-
-#Test("a key reads back its module, its owner by its declared name, and its name") {
-    user: "module:3:app:src/main.jet"
-    is_user: fn(text: String) -> Bool { text == "module:3:app:src/main.jet" }
-    method: symbol_key_text(SymbolKind.Function, user, symbol_key_text(SymbolKind.Type, user, "", "Point"), "area")
-    assert_eq(method, "function:module:3:app:src/main.jet.type:module:3:app:src/main.jet.Point.area")
-    read: symbol_key_parts(method, is_user) ?? panic("`{method}` has no module")
-    assert(read.kind == "function" && read.module_identity == user && read.owner == "type:module:3:app:src/main.jet.Point" && read.owner_name == "Point" && read.name == "area", "{read:Debug}")
-    free: symbol_key_parts(symbol_key_text(SymbolKind.Function, user, "", "helper"), is_user) ?? panic("a free function has no module")
-    assert(free.module_identity == user && free.owner == "" && free.owner_name == "" && free.name == "helper", "{free:Debug}")
-    bare: symbol_key_parts(symbol_key_text(SymbolKind.Function, user, "Point", "area"), is_user) ?? panic("a bare owner has no module")
-    assert(bare.owner == "Point" && bare.owner_name == "Point", "{bare:Debug}")
-    builtin: symbol_key_parts("type:Int", is_user) ?? panic("`type:Int` reads no name")
-    assert(builtin.kind == "type" && builtin.module_identity == "" && builtin.name == "Int", "{builtin:Debug}")
-    assert(symbol_key_parts("function:module:4:lib:src/x.jet.run", is_user) == None, "an unknown module reads as none")
-    assert(symbol_key_parts("plain", is_user) == None, "a text with no kind is no key")
-}
-
-symbol_keys: fn(base: Int, bound: Int) -> SymbolKeys {
-    SymbolKeys{base: base, bound: bound, keys: symbol_key_rows(NAME_TABLE_INITIAL_SLOTS)}
-}
-
-// No range: what a registration row holds once the run's table took its
-// range.
-symbol_keys_empty: fn() -> SymbolKeys {
-    SymbolKeys{base: 0, bound: 0, keys: symbol_key_rows(2)}
-}
-
-SYMBOL_LOCAL_INITIAL_SLOTS: 16
 
 // A checking body's own keys (BodyTree.symbols): local id
 // `SYMBOL_LOCAL_BASE + n` is row `n`, and row 0 is the empty key. A body
@@ -856,69 +2197,9 @@ SymbolLocalKeys: struct {
     mask: Int,
 }
 
-// A body's keys: few, so slots are built lazily on the first non-empty key.
-symbol_local_keys: fn() -> SymbolLocalKeys {
-    SymbolLocalKeys{bytes: [U8]{}, ends: [Int]{0}, hashes: [Int]{NAME_EMPTY_HASH}, slots: [Int]{}, mask: 0}
-}
-
-// How many rows `keys` holds, the empty key's included.
-symbol_local_keys_count: fn(keys: SymbolLocalKeys) -> Int { keys.ends.len() }
-
-symbol_local_id: fn(row: Int) -> SymbolID {
-    SymbolID{id: checked(U32{SYMBOL_LOCAL_BASE + row}) ?? panic("local symbol row {row} is out of range")}
-}
-
-// The row of local `id` in its body's keys.
-symbol_local_row: fn(id: SymbolID) -> Int { Int{id.id} - SYMBOL_LOCAL_BASE }
-
-symbol_local_keys_start: fn(keys: SymbolLocalKeys, row: Int) -> Int {
-    if row == 0 { 0 } else { keys.ends[row - 1] }
-}
-
-// Whether row `row` of `keys` spells `bytes`.
-symbol_local_keys_spells: fn(keys: SymbolLocalKeys, row: Int, bytes: [U8]) -> Bool {
-    first: symbol_local_keys_start(keys, row)
-    if keys.ends[row] - first != bytes.len() { return false }
-    loop offset in 0..<bytes.len() {
-        if keys.bytes[first + offset] != bytes[offset] { return false }
-    }
-    true
-}
-
-// The row of `key`, whose `name_text_hash` is `hash`, when `keys` holds it.
-// Sealed keys (symbol_local_keys_seal) have no slots, so their rows are
-// scanned.
-symbol_local_keys_row: fn(keys: SymbolLocalKeys, key: String, hash: Int) -> Int? {
-    if keys.slots.len() == 0 {
-        if keys.hashes.len() == keys.ends.len() {
-            loop row in 0..<keys.hashes.len() {
-                if keys.hashes[row] == hash && symbol_local_keys_spells(keys, row, key.bytes()) {
-                    return Val(row)
-                }
-            }
-            return None
-        }
-        loop row in 0..<keys.ends.len() {
-            if symbol_local_keys_spells(keys, row, key.bytes()) { return Val(row) }
-        }
-        return None
-    }
-    ^slot: hash & keys.mask
-    loop {
-        entry: keys.slots[slot]
-        if entry == 0 { break }
-        if (entry >> 32) == hash {
-            row: (entry & 0xffffffff) - 1
-            if symbol_local_keys_spells(keys, row, key.bytes()) { return Val(row) }
-        }
-        slot = (slot + 1) & keys.mask
-    }
-    None
-}
-
 // The id of `key` in `keys`, added when it is new.
 symbol_local_keys_intern: fn(keys: ^SymbolLocalKeys, key: String) -> SymbolID {
-    hash: name_text_hash(key)
+    hash: names_mod.name_text_hash(key)
     if symbol_local_keys_row(keys, key, hash) == .Val(found) { return symbol_local_id(found) }
     row: keys.ends.len()
     if row >= SYMBOL_LOCAL_BOUND {
@@ -926,7 +2207,7 @@ symbol_local_keys_intern: fn(keys: ^SymbolLocalKeys, key: String) -> SymbolID {
     }
     if keys.hashes.len() < row {
         loop index in keys.hashes.len()..<row {
-            keys.hashes.push(name_text_hash(String.from_bytes(keys.bytes.slice(symbol_local_keys_start(keys, index), keys.ends[index])) !! panic("symbol_local_keys_intern: a symbol key cut from UTF-8 names is UTF-8")))
+            keys.hashes.push(names_mod.name_text_hash(String.from_bytes(keys.bytes.slice(symbol_local_keys_start(keys, index), keys.ends[index])) !! panic("symbol_local_keys_intern: a symbol key cut from UTF-8 names is UTF-8")))
         }
     }
     keys.bytes.extend(key.bytes())
@@ -965,380 +2246,8 @@ symbol_local_keys_seal: fn(keys: ^SymbolLocalKeys) {
 
 // The id of `key` when `keys` holds it; never interns.
 symbol_local_keys_find: fn(keys: SymbolLocalKeys, key: String) -> SymbolID? {
-    row: symbol_local_keys_row(keys, key, name_text_hash(key)) ?? return None
+    row: symbol_local_keys_row(keys, key, names_mod.name_text_hash(key)) ?? return None
     Val(symbol_local_id(row))
-}
-
-// The key text of local `id`, which `keys` holds.
-symbol_local_keys_text: fn(keys: SymbolLocalKeys, id: SymbolID) -> String {
-    symbol_local_keys_text_at(keys, id) ?? panic("local symbol row {symbol_local_row(id)} is outside its body's {keys.ends.len()} keys")
-}
-
-// The key text of local `id` when `keys` holds its row, else None: a reader
-// that can't prove `id` came from `keys` refuses it instead of reading past
-// the keys.
-symbol_local_keys_text_at: fn(keys: SymbolLocalKeys, id: SymbolID) -> String? {
-    row: symbol_local_row(id)
-    if row < 0 || row >= keys.ends.len() { return None }
-    Val(String.from_bytes(keys.bytes.slice(symbol_local_keys_start(keys, row), keys.ends[row])) !! panic("symbol_local_keys_text_at: a symbol key cut from UTF-8 names is UTF-8"))
-}
-
-// Rows whose row 0 is the empty key, with at least `slots` slots to start
-// (rounded up to a power of two, so a probe visits every slot); they grow
-// as keys arrive.
-symbol_key_rows: fn(slots: Int) -> SymbolKeyRows {
-    ^capacity: 2
-    loop capacity < slots { capacity *= 2 }
-    ^rows: SymbolKeyRows{texts: [String]{}, hashes: [Int]{}, slots: ([loop _ in 0..<capacity { 0 }]), mask: capacity - 1}
-    ^_: symbol_key_rows_intern(^rows, "")
-    rows
-}
-
-// The row of `key`, whose `name_text_hash` is `hash`, when `rows` holds it.
-symbol_key_rows_find: fn(rows: SymbolKeyRows, key: String, hash: Int) -> Int? {
-    ^slot: hash & rows.mask
-    loop {
-        entry: rows.slots[slot]
-        if entry == 0 { break }
-        if (entry >> 32) == hash {
-            row: (entry & 0xffffffff) - 1
-            if rows.texts[row] == key { return Val(row) }
-        }
-        slot = (slot + 1) & rows.mask
-    }
-    None
-}
-
-// The row of `key`, added when it is new.
-symbol_key_rows_intern: fn(rows: ^SymbolKeyRows, key: String) -> Int {
-    hash: name_text_hash(key)
-    if symbol_key_rows_find(rows, key, hash) == .Val(found) { return found }
-    row: rows.texts.len()
-    // copy: the rows keep their own key; `key` stays with the caller.
-    rows.texts.push(key.copy())
-    rows.hashes.push(hash)
-    if (row + 1) * 2 > rows.mask {
-        capacity: (rows.mask + 1) * 2
-        mask: capacity - 1
-        ^slots: ([loop _ in 0..<capacity { 0 }])
-        loop index in 0..<rows.texts.len() {
-            item_hash: rows.hashes[index]
-            ^slot: item_hash & mask
-            loop slots[slot] != 0 { slot = (slot + 1) & mask }
-            slots[slot] = (item_hash << 32) | (index + 1)
-        }
-        rows.slots = slots.move()
-        rows.mask = mask
-        return row
-    }
-    ^slot: hash & rows.mask
-    loop rows.slots[slot] != 0 { slot = (slot + 1) & rows.mask }
-    rows.slots[slot] = (hash << 32) | (row + 1)
-    row
-}
-
-// The core builtin types no module declares, like the owned traits: the task
-// and channel handles (`Task`, `Receiver`, `Sender`). A bare spelling of one is
-// that type, whatever loaded module declares a type of its name. A subset view
-// of the built-in type catalog (TYPE_NAMES), which SYMBOL_BUILTIN_TYPES_CHECKED
-// holds it to.
-SYMBOL_BUILTIN_TYPES: [String]{"Task", "Receiver", "Sender"}
-
-SYMBOL_BUILTIN_TYPES_CHECKED: #run effect_vocabulary_list_view_count("Types/Types.jet", SYMBOL_BUILTIN_TYPES, "SYMBOL_BUILTIN_TYPES", TYPE_NAMES, "the built-in type catalog TYPE_NAMES", [String]{})!
-
-// The compiler-owned declarations no module declares: every owned trait
-// (OWNED_TRAITS, which a bound may name bare), the builtin owner types, then
-// each owned trait's declared methods. They are rows 1.. of the first range
-// of every table, in this order, so a builtin's id is one constant in every
-// run and a reader with no table names it (symbol_builtin,
-// symbol_builtin_method). An owned trait a Core module declares
-// (OwnedTrait.declared_in) is keyed by that module's name, and that
-// declaration takes this id (sema_registration_trait_symbol).
-symbol_builtin_keys_build: fn() -> SymbolKeys {
-    ^keys: symbol_keys(0, SYMBOL_LOCAL_BOUND)
-    loop index in 0..<OWNED_TRAITS.len() {
-        ^_: symbol_keys_intern(^keys, symbol_key_text(SymbolKind.Trait, OWNED_TRAITS[index].declared_in, "", OWNED_TRAITS[index].name))
-    }
-    loop name in SYMBOL_BUILTIN_TYPES {
-        ^_: symbol_keys_intern(^keys, symbol_key_text(SymbolKind.Type, "", "", name))
-    }
-    loop index in 0..<OWNED_TRAITS.len() {
-        if OWNED_TRAITS[index].contract == .Methods(methods, _, _) {
-            loop declared in methods {
-                ^_: symbol_keys_intern(^keys, symbol_key_text(SymbolKind.Function, "", OWNED_TRAITS[index].name, declared.name))
-            }
-        }
-    }
-    loop index in 0..<OWNED_TRAITS.len() {
-        if OWNED_TRAITS[index].contract == .Operator(hook, _) {
-            ^_: symbol_keys_intern(^keys, symbol_key_text(SymbolKind.Function, "", OWNED_TRAITS[index].name, hook))
-        }
-    }
-    keys.bound = keys.keys.texts.len()
-    keys
-}
-
-SYMBOL_BUILTIN_KEYS: #run symbol_builtin_keys_build()
-
-symbol_builtin_keys: fn() -> SymbolKeys { SYMBOL_BUILTIN_KEYS }
-
-// The id of the owned trait or builtin owner type `name`
-// (symbol_builtin_keys).
-symbol_builtin: fn(kind: SymbolKind, name: String) -> SymbolID? {
-    if kind == SymbolKind.Trait {
-        loop index in 0..<OWNED_TRAITS.len() {
-            if OWNED_TRAITS[index].name == name {
-                return Val(SymbolID{id: checked(U32{1 + index}) ?? return None})
-            }
-        }
-        return None
-    }
-    if kind != SymbolKind.Type { return None }
-    loop (index, builtin) in SYMBOL_BUILTIN_TYPES {
-        if builtin == name {
-            return Val(SymbolID{id: checked(U32{1 + OWNED_TRAITS.len() + index}) ?? return None})
-        }
-    }
-    None
-}
-
-// The id a declaration of `name` in the module named `module_name` takes when
-// it is an owned trait that module declares (OwnedTrait.declared_in): the
-// builtin's, keyed by that module name.
-symbol_builtin_declared: fn(kind: SymbolKind, module_name: String, name: String) -> SymbolID? {
-    if kind != SymbolKind.Trait || module_name == "" { return None }
-    loop index in 0..<OWNED_TRAITS.len() {
-        if OWNED_TRAITS[index].name == name && OWNED_TRAITS[index].declared_in == module_name {
-            return Val(SymbolID{id: checked(U32{1 + index}) ?? return None})
-        }
-    }
-    None
-}
-
-// The id of owned trait `trait_name`'s declared method `method`
-// (symbol_builtin_keys).
-symbol_builtin_method: fn(trait_name: String, method: String) -> SymbolID? {
-    ^row: 1 + OWNED_TRAITS.len() + SYMBOL_BUILTIN_TYPES.len()
-    loop index in 0..<OWNED_TRAITS.len() {
-        if OWNED_TRAITS[index].contract == .Methods(methods, _, _) {
-            loop declared in methods {
-                if OWNED_TRAITS[index].name == trait_name && declared.name == method {
-                    return Val(SymbolID{id: checked(U32{row}) ?? return None})
-                }
-                row += 1
-            }
-        }
-    }
-    loop index in 0..<OWNED_TRAITS.len() {
-        if OWNED_TRAITS[index].contract == .Operator(hook, _) {
-            if OWNED_TRAITS[index].name == trait_name && hook == method {
-                return Val(SymbolID{id: checked(U32{row}) ?? return None})
-            }
-            row += 1
-        }
-    }
-    None
-}
-
-// The id of `key` in `keys`, interned when it is new.
-symbol_keys_intern: fn(keys: ^SymbolKeys, key: String) -> SymbolID {
-    row: symbol_key_rows_intern(^keys.keys, key)
-    if row >= keys.bound { panic("symbol range at {keys.base} is full ({keys.bound} keys)") }
-    SymbolID{id: checked(U32{keys.base + row}) ?? panic("symbol id out of range")}
-}
-
-// The key of `id`, which `keys` holds.
-symbol_keys_text: fn(keys: SymbolKeys, id: SymbolID) -> String {
-    keys.keys.texts[Int{id.id} - keys.base].copy()
-}
-
-// A table of the builtin range (symbol_builtin_keys) and one open range
-// after it.
-symbol_table: fn() -> SymbolTable { symbol_table_of([SymbolKeys]{symbol_builtin_keys()}) }
-
-// A table whose one range, open, is `keys`: a registration module's while
-// a thread prepares it.
-symbol_table_open: fn(keys: ^^SymbolKeys) -> SymbolTable {
-    SymbolTable{ranges: [SymbolKeys]{keys.move()}}
-}
-
-// The table of `ranges`, ordered by base, then an open range after the
-// last. Overlapping ranges, or a key held by two ranges, are an internal
-// error, since equal keys must be equal ids.
-symbol_table_of: fn(ranges: ^^[SymbolKeys]) -> SymbolTable {
-    ^owned: ranges.move()
-    owned.sort_by(fn(left: SymbolKeys, right: SymbolKeys) { left.base <=> right.base })
-    ^end: 0
-    loop range in owned {
-        if range.base < end {
-            panic("symbol range at {range.base} overlaps the range before it, which ends at {end}")
-        }
-        end = range.base + range.bound
-    }
-    ^count: 0
-    loop range in owned { count += range.keys.texts.len() }
-    ^capacity: 16
-    loop capacity < count * 2 { capacity *= 2 }
-    ^table: SymbolTable{ranges: owned.move(), slots: ([loop _ in 0..<capacity { 0 }]), mask: capacity - 1}
-    loop index in 0..<table.ranges.len() {
-        loop row in 1..<table.ranges[index].keys.texts.len() {
-            hash: table.ranges[index].keys.hashes[row]
-            ^slot: hash & table.mask
-            loop table.slots[slot] != 0 {
-                if symbol_table_holds(table, table.slots[slot] - 1, hash, table.ranges[index].keys.texts[row]) {
-                    panic("symbol key `{table.ranges[index].keys.texts[row]}` is held by two ranges")
-                }
-                slot = (slot + 1) & table.mask
-            }
-            table.slots[slot] = table.ranges[index].base + row + 1
-        }
-    }
-    table.ranges.push(symbol_keys(end, SYMBOL_LOCAL_BOUND - end))
-    table
-}
-
-// Whether the key of closed id `id` is `key`, whose `name_text_hash` is
-// `hash`.
-symbol_table_holds: fn(table: SymbolTable, id: Int, hash: Int, key: String) -> Bool {
-    at: symbol_table_range_of(table, id)
-    row: id - table.ranges[at].base
-    table.ranges[at].keys.hashes[row] == hash && table.ranges[at].keys.texts[row] == key
-}
-
-// The range `table` holds for the keys of module `identity`.
-symbol_table_module_range: fn(table: SymbolTable, identity: ModuleID) -> Int? {
-    loop (index, range) in table.ranges {
-        if range.module_identity == identity { return Val(index) }
-    }
-    None
-}
-
-// The id of `key`, if a range holds it.
-symbol_find: fn(table: SymbolTable, key: String) -> SymbolID? {
-    if key == "" { return Val(symbol_none()) }
-    hash: name_text_hash(key)
-    ^slot: hash & table.mask
-    loop table.slots[slot] != 0 {
-        id: table.slots[slot] - 1
-        if symbol_table_holds(table, id, hash, key) {
-            return Val(SymbolID{id: checked(U32{id}) ?? return None})
-        }
-        slot = (slot + 1) & table.mask
-    }
-    open: table.ranges.len() - 1
-    row: symbol_key_rows_find(table.ranges[open].keys, key, hash) ?? return None
-    Val(SymbolID{id: checked(U32{table.ranges[open].base + row}) ?? return None})
-}
-
-// The id of `key`, interned in the open range when no range holds it. Only
-// the table's one writer (a serial phase, or the thread preparing a
-// module's range) calls this.
-symbol_intern: fn(table: ^SymbolTable, key: String) -> SymbolID {
-    if symbol_find(table, key) == .Val(found) { return found }
-    symbol_keys_intern(^table.ranges[table.ranges.len() - 1], key)
-}
-
-// The id of the declaration with this kind, module, owner and name,
-// interned as `symbol_intern` does.
-symbol_mint: fn(table: ^SymbolTable, kind: SymbolKind, module_name: String, owner: String, name: String) -> SymbolID {
-    symbol_intern(^table, symbol_key_text(kind, module_name, owner, name))
-}
-
-#Test("symbol keys intern once, grow past their slots, and resolve across closed and open ranges") {
-    ^module_keys: SymbolKeys{base: 1000, bound: 100, keys: symbol_key_rows(2)}
-    loop index in 0..<40 {
-        assert_eq(Int{symbol_keys_intern(^module_keys, "local:m:f:v{index}").id}, 1001 + index)
-    }
-    assert_eq(Int{symbol_keys_intern(^module_keys, "local:m:f:v7").id}, 1008)
-    assert_eq(module_keys.keys.texts.len(), 41)
-    assert(symbol_key_rows_find(module_keys.keys, "local:m:f:v40", name_text_hash("local:m:f:v40")) == None)
-    ^table: symbol_table_of([SymbolKeys]{symbol_builtin_keys(), module_keys})
-    assert_eq(Int{(symbol_find(table, "local:m:f:v39") ?? symbol_none()).id}, 1040)
-    assert(symbol_find(table, "") != None)
-    fresh: symbol_mint(^table, SymbolKind.Function, "m", "", "g")
-    assert_eq(Int{fresh.id}, 1101)
-    assert(symbol_intern(^table, "function:m.g") == fresh)
-    assert_eq(symbol_table_key(table, fresh), "function:m.g")
-    assert_eq(symbol_table_key(table, SymbolID{id: U32{1001}}), "local:m:f:v0")
-}
-
-#Test("a body's symbol keys intern once, grow past their slots, and spell each key back") {
-    ^keys: symbol_local_keys()
-    loop index in 0..<40 {
-        assert_eq(Int{symbol_local_keys_intern(^keys, "local:m:f:v{index}").id}, SYMBOL_LOCAL_BASE + 1 + index)
-    }
-    assert_eq(Int{symbol_local_keys_intern(^keys, "local:m:f:v7").id}, SYMBOL_LOCAL_BASE + 8)
-    assert_eq(symbol_local_keys_count(keys), 41)
-    assert(symbol_local_keys_find(keys, "local:m:f:v40") == None)
-    assert_eq(Int{(symbol_local_keys_find(keys, "local:m:f:v39") ?? symbol_none()).id}, SYMBOL_LOCAL_BASE + 40)
-    assert_eq(symbol_local_keys_text(keys, symbol_local_id(1)), "local:m:f:v0")
-    assert_eq(symbol_local_keys_text(keys, symbol_local_id(40)), "local:m:f:v39")
-    assert(symbol_local_keys_text_at(keys, symbol_local_id(41)) == None)
-}
-
-#Test("sealed symbol keys still find each key, and an intern rebuilds their slots") {
-    ^keys: symbol_local_keys()
-    loop index in 0..<40 { ^_: symbol_local_keys_intern(^keys, "local:m:f:v{index}") }
-    symbol_local_keys_seal(^keys)
-    assert_eq(keys.slots.len(), 0)
-    assert_eq(Int{(symbol_local_keys_find(keys, "local:m:f:v39") ?? symbol_none()).id}, SYMBOL_LOCAL_BASE + 40)
-    assert(symbol_local_keys_find(keys, "local:m:f:v40") == None)
-    assert_eq(Int{symbol_local_keys_intern(^keys, "local:m:f:v7").id}, SYMBOL_LOCAL_BASE + 8)
-    assert_eq(keys.slots.len(), 0)
-    assert_eq(Int{symbol_local_keys_intern(^keys, "local:m:f:v40").id}, SYMBOL_LOCAL_BASE + 41)
-    assert_eq(keys.slots.len(), 128)
-    assert_eq(Int{(symbol_local_keys_find(keys, "local:m:f:v0") ?? symbol_none()).id}, SYMBOL_LOCAL_BASE + 1)
-    assert_eq(Int{(symbol_local_keys_find(keys, "local:m:f:v40") ?? symbol_none()).id}, SYMBOL_LOCAL_BASE + 41)
-}
-
-// The range of `id`: the last one whose base is at most `id`.
-symbol_table_range: fn(table: SymbolTable, id: SymbolID) -> Int {
-    symbol_table_range_of(table, Int{id.id})
-}
-
-// The range of id `value`: the last one whose base is at most `value`.
-symbol_table_range_of: fn(table: SymbolTable, value: Int) -> Int {
-    count: table.ranges.len()
-    if count <= 1 || value < table.ranges[1].base { return 0 }
-    ^low: I64{1}
-    ^high: I64{count - 1}
-    loop low < high {
-        middle: wrapping(low + high + I64{1}) >> I64{1}
-        if table.ranges[Int{middle}].base <= value { low = middle } else {
-            high = wrapping(middle - I64{1})
-        }
-    }
-    Int{low}
-}
-
-// The key of `id`; `locals` holds a local one.
-symbol_key: fn(table: SymbolTable, locals: SymbolLocalKeys, id: SymbolID) -> String {
-    if symbol_is_local(id) { return symbol_local_keys_text(locals, id) }
-    symbol_table_key(table, id)
-}
-
-// The key of a run-wide `id`.
-symbol_table_key: fn(table: SymbolTable, id: SymbolID) -> String {
-    symbol_keys_text(table.ranges[symbol_table_range(table, id)], id)
-}
-
-// How many keys `table` holds (each range's empty row included). A run's
-// table only grows, so two of its states with one count are the same.
-symbol_table_count: fn(table: SymbolTable) -> Int {
-    ^count: 0
-    loop range in table.ranges { count += range.keys.texts.len() }
-    count
-}
-
-Symbol: struct {
-    id: SymbolID,
-    kind: SymbolKind,
-    name: String,
-    module_identity: ModuleID,
-    owner: String?,
-    span: Span,
-    ty: Type?,
-    visibility: Int,
 }
 
 // A registered declaration in the run-wide table the registration freeze
@@ -1348,82 +2257,6 @@ Symbol: struct {
 // each one a FnFacts row.
 DeclID: struct {
     row: Row<DeclRow>,
-}
-
-// One registered declaration: its run-wide symbol (its key text is the
-// symbol table's, read with `decl_table_key`) and kind.
-DeclRow: struct {
-    symbol: SymbolID,
-    kind: SymbolKind,
-}
-
-// Rows in registration order (module order, then each module's callables in
-// row order). `by_symbol` maps each symbol to the position in `ids` of its
-// first row once `decl_table_index` ran; a later row of a symbol (a
-// redeclaration) is kept but never found.
-DeclTable: struct {
-    rows: Rows<DeclRow>{Rows<DeclRow>{}},
-    by_symbol: [U32:Int]{[U32:Int]{}},
-    ids: [DeclID]{[DeclID]{}},
-    // Rows added since the last `decl_table_index`.
-    pending: [DeclID]{[DeclID]{}},
-}
-
-// Appends `symbol`'s row, a run-wide one; `decl_table_index` keys it.
-decl_table_add: fn(table: ^DeclTable, symbol: Symbol) -> DeclID {
-    row: table.rows.add(DeclRow{symbol: symbol.id, kind: symbol.kind})
-    table.pending.push(DeclID{row: row})
-    DeclID{row: row}
-}
-
-// Keys the pending rows. They are in row order, so the first row of each
-// symbol is the first one met, and a symbol an earlier index keyed keeps its
-// row.
-decl_table_index: fn(table: ^DeclTable) {
-    loop id in compiler_take_rows<DeclID>(^table.pending) {
-        symbol: table.rows[id.row].symbol.id
-        if table.by_symbol.get(symbol) != None { skip }
-        table.by_symbol[symbol] = table.ids.len()
-        table.ids.push(id)
-    }
-}
-
-// The declaration registered under key text `key` of `symbols`, the table
-// the declarations' symbols are rows of.
-decl_table_find: fn(table: DeclTable, symbols: SymbolTable, key: String) -> DeclID? {
-    decl_table_find_symbol(table, symbol_find(symbols, key) ?? return None)
-}
-
-// The declaration registered as `symbol`.
-decl_table_find_symbol: fn(table: DeclTable, symbol: SymbolID) -> DeclID? {
-    position: table.by_symbol.get(symbol.id) ?? return None
-    Val(table.ids[position])
-}
-
-// The key text of declaration `id` in `symbols`, the table its symbol is a
-// row of.
-decl_table_key: fn(table: DeclTable, symbols: SymbolTable, id: DeclID) -> String {
-    symbol_table_key(symbols, table.rows[id.row].symbol)
-}
-
-decl_id_index: fn(id: DeclID) -> Int { id.row.index() }
-
-symbol_kind_name: fn(kind: SymbolKind) -> String {
-    if kind == {
-        .Module -> "module"
-        .Function -> "function"
-        .Type -> "type"
-        .Trait -> "trait"
-        .Impl -> "impl"
-        .Constant -> "constant"
-        .Field -> "field"
-        .Variant -> "variant"
-        .Parameter -> "parameter"
-        .Local -> "local"
-        .Import -> "import"
-        .Foreign -> "foreign"
-        .Label -> "label"
-    }
 }
 
 // The spelling of a shared cell of a type spelled `inner`.
@@ -1494,64 +2327,6 @@ type_carrier_identity: fn(ty: Type) -> String {
 type_fixed_length_identity: fn(len: Measure) -> String {
     if measure_literal_value(len) == .Val(count) { return "{count}" }
     measure_expression(len)
-}
-
-// A member's identity inside an Option, Result or union: a function, Result
-// or union is grouped, since its identity has no end of its own
-// (a Result whose success is an optional function keeps an identity apart
-// from an optional fallible function's).
-type_carrier_identity_grouped: fn(ty: Type) -> String {
-    if ty == {
-        .Fn(_, _, _, _, _, _) | .Result(_, _) | .Union(_) -> "({type_carrier_identity(ty)})"
-        .Tagged(_, inner) -> type_carrier_identity_grouped(inner)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) | .Case(_, _) -> type_carrier_identity(ty)
-    }
-}
-
-// A generic function instance's identity for type argument `ty`: its
-// carrier identity, then its written form when a range type lies inside it.
-// A range type lays out as its Int, but a body can read its range (a decode
-// refuses a value outside it), so each range has an instance of its own.
-type_instance_identity: fn(ty: Type) -> String {
-    carrier: type_carrier_identity(ty)
-    if !type_holds_inline_range(ty) { return carrier }
-    "{carrier} as {type_name(ty)}"
-}
-
-// Whether a range type `Int(lo..hi)` lies anywhere inside `ty`.
-type_holds_inline_range: fn(ty: Type) -> Bool {
-    if ty == {
-        .InlineRange(_, _, _) -> true
-        .List(inner) | .Shared(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) | .Quantity(inner, _) -> type_holds_inline_range(inner)
-        .Map(key, _, value) -> type_holds_inline_range(key) || type_holds_inline_range(value)
-        .Result(ok, err) -> type_holds_inline_range(ok) || type_holds_inline_range(err)
-        .Fn(params, ret, _, _, _, _) -> {
-            loop param in params {
-                if type_holds_inline_range(param) { return true }
-            }
-            if ret == .Val(value) { return type_holds_inline_range(value) }
-            false
-        }
-        .Apply(_, args) -> {
-            loop arg in args {
-                if type_holds_inline_range(arg) { return true }
-            }
-            false
-        }
-        .Union(members) -> {
-            loop member in members {
-                if type_holds_inline_range(member) { return true }
-            }
-            false
-        }
-        .Tuple(fields) -> {
-            loop field in fields {
-                if type_holds_inline_range(field.ty) { return true }
-            }
-            false
-        }
-        .Int | .Float | .Bool | .String | .Char | .Never | .Named(_) | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> false
-    }
 }
 
 // The name a nominal type is written with: a named or applied type's head,
@@ -1641,56 +2416,6 @@ type_name: fn(ty: Type) -> String {
     }
 }
 
-// The shape family of a list, fixed array, optional or map, which every
-// instance of that shape shares with the structural impl head written for it
-// (`impl [T].Trait`, `impl [T#N].Trait`, `impl T?.Trait`, `impl [K: V].Trait`):
-// the key such an impl is filed under and a receiver of the shape finds it by.
-// None for any other type.
-type_structural_family: fn(ty: Type) -> String? {
-    if ty == .List(_) { return Val("[]") }
-    if ty == .FixedList(_, _) { return Val("[#]") }
-    if ty == .Option(_) { return Val("?") }
-    if ty == .Map(_, _, _) { return Val("[:]") }
-    None
-}
-
-// The parameter names of structural impl head `head`, in its family's order:
-// `T` of `[T]` and `T?`, `T` then `N` of `[T#N]`, `K` then `V` of `[K: V]`.
-// None when `head` is not one of those shapes over plain names.
-type_structural_head_names: fn(head: Type) -> [String]? {
-    if head == .List(element) {
-        if element == .Named(name) { return Val([String]{name.copy()}) }
-    }
-    if head == .FixedList(element, length) {
-        if element == .Named(name) {
-            if length == .Symbol(_, extent) { return Val([String]{name.copy(), extent.copy()}) }
-        }
-    }
-    if head == .Option(inner) {
-        if inner == .Named(name) { return Val([String]{name.copy()}) }
-    }
-    if head == .Map(key, _, value) {
-        if key == .Named(key_name) {
-            if value == .Named(value_name) { return Val([String]{key_name.copy(), value_name.copy()}) }
-        }
-    }
-    None
-}
-
-// The arguments list, fixed array, optional or map `ty` binds to the
-// parameters of its structural impl head (type_structural_head_names), in the
-// same order; a fixed array's length is a number argument. None for any other
-// type.
-type_structural_args: fn(ty: Type) -> [Type]? {
-    if ty == .List(element) { return Val([Type]{element.copy()}) }
-    if ty == .FixedList(element, length) {
-        return Val([Type]{element.copy(), Type.Measure{measure: length.copy()}})
-    }
-    if ty == .Option(inner) { return Val([Type]{inner.copy()}) }
-    if ty == .Map(key, _, value) { return Val([Type]{key.copy(), value.copy()}) }
-    None
-}
-
 // A union member's own tag. A declared member is spelled by its own name, so
 // every nominal reads without its module qualifier (`module.LocalDate` is
 // `LocalDate`); a compound spelling is sanitized into an identifier
@@ -1699,103 +2424,6 @@ type_structural_args: fn(ty: Type) -> [Type]? {
 type_union_member_tag: fn(ty: Type) -> String {
     if ty == .Case(name, _) { return name.copy() }
     type_union_member_tag_name(type_name(type_unqualified_nominals(ty)))
-}
-
-// The tag a union pattern arm names for member `ty` of the union `members`:
-// its own tag (type_union_member_tag), unless two different members share
-// that tag, as two types of one name from different modules do
-// (`geo.Point | map.Point`). Each such member is then tagged by its full
-// identity (type_union_member_identity_tag), so no two members of one union
-// share a tag. Every site that names a union member's variant (layout,
-// boxing, arms, coverage) reads its tag here.
-type_union_member_tag_in: fn(members: [Type], ty: Type) -> String {
-    own: type_union_member_tag(ty)
-    ^first: -1
-    loop (index, member) in members {
-        if type_union_member_tag(member) != own { skip }
-        if first < 0 { first = index }
-        if !type_identity_equal(members[first], member) { return type_union_member_identity_tag(ty) }
-    }
-    own
-}
-
-// `ty`'s full spelling, module identities included, as an identifier after
-// `I_`: letters and digits stay, and every other byte is `_` and its two hex
-// digits, so two spellings never give one tag.
-type_union_member_identity_tag: fn(ty: Type) -> String {
-    hex_here: "0123456789abcdef".bytes()
-    ^bytes: [U8]{73, 95}
-    loop byte in type_name(ty).bytes() {
-        value: Int{byte}
-        if {
-            (value >= 48 && value <= 57) || (value >= 65 && value <= 90) || (value >= 97 && value <= 122) -> {
-                bytes.push(byte)
-            }
-            else -> {
-                bytes.push(U8{95})
-                bytes.push(hex_here[value /% 16])
-                bytes.push(hex_here[value % 16])
-            }
-        }
-    }
-    String.from_bytes(bytes) !! "I_"
-}
-
-// The value a union member's variant carries: a named case carries its
-// payload, and a type member carries the member itself.
-type_union_member_payload: fn(ty: Type) -> Type {
-    if ty == .Case(_, payload) { return payload.copy() }
-    ty.copy()
-}
-
-// Puts a union's members in the canonical order every union carries: the parser
-// writes each union so, and a union a binding rebuilds is put back in it
-// (jet_sema sema_failure_union_canonical), so two spellings of one union are
-// one Type. Members sort by their spelling read without module qualifiers, the
-// full spelling breaking ties: resolving a member to its declaration key
-// (`net.NetError` to `<corelib>/core.net.NetError`) never reorders the union.
-// Each member's key is built once per sort, not once per comparison.
-type_union_sort: fn(members: ^[Type]) -[]> {
-    if members.len() < 2 {
-        return
-    }
-    ^keys: [String]{}
-    loop member in members { keys.push(type_union_order_key(member)) }
-    ^index: 1
-    loop index < members.len() {
-        current: members[index]
-        current_key: keys[index]
-        ^insertion: index - 1
-        loop insertion >= 0 && type_union_member_after(keys[insertion], members[insertion], current_key, current) {
-            members[insertion + 1] = members[insertion].copy()
-            keys[insertion + 1] = keys[insertion].copy()
-            insertion -= 1
-        }
-        members[insertion + 1] = current.copy()
-        keys[insertion + 1] = current_key.copy()
-        index += 1
-    }
-}
-
-type_union_member_after: fn(left_key: String, left: Type, right_key: String, right: Type) -[]> Bool {
-    if left_key != right_key { return left_key > right_key }
-    type_name(left) > type_name(right)
-}
-
-type_union_order_key: fn(ty: Type) -[]> String {
-    if ty == {
-        .Never -> return type_union_unqualified("Never")
-        .Named(name) -> return type_union_unqualified(name)
-        .Apply(name, _) -> {
-            full: type_name(ty)
-            if full.starts_with(name) {
-                return "{type_union_unqualified(name)}{full.slice(name.len(), full.len())}"
-            }
-            return full
-        }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
-    }
-    type_name(ty)
 }
 
 // A nominal name's leaf: what follows its last `.` (a declaration key's
@@ -1834,38 +2462,12 @@ type_union_member_tag_name: fn(raw: ^^String) -> String {
     String.from_bytes(bytes) !! "M_"
 }
 
-// `ty` with each nominal head read without its `module.` qualifier.
-type_unqualified_nominals: fn(ty: Type) -> Type { type_nominals_unqualified(ty, false) }
-
 // `ty` as a module writes it: each nominal head read without the module
 // identity a checker key qualifies it by (`<corelib>/core.prelude.Span` is
 // `Span`), and a module path the source writes kept (`geo.Point` stays).
 type_identity_unqualified_nominals: fn(ty: Type) -> Type {
     type_nominals_unqualified(ty, true)
 }
-
-// `ty` with each nominal head unqualified: by any `module.` qualifier, or
-// with `identities_only` by a module identity alone (type_unqualified_text).
-type_nominals_unqualified: fn(ty: Type, identities_only: Bool) -> Type {
-    if ty == {
-        .Never -> Type.Never
-        .Named(name) -> Type.Named{name: type_unqualified_text(name, identities_only)}
-        .Apply(name, args) -> Type.Apply{name: type_unqualified_text(name, identities_only), args: [loop arg in args { type_nominals_unqualified(arg, identities_only) }]}
-        .List(inner) -> Type.List{element: type_nominals_unqualified(inner, identities_only)}
-        .Shared(inner) -> Type.Shared{inner: type_nominals_unqualified(inner, identities_only)}
-        .Option(inner) -> Type.Option{inner: type_nominals_unqualified(inner, identities_only)}
-        .Map(key, key_span, value) -> Type.Map{key: type_nominals_unqualified(key, identities_only), key_span: key_span.copy(), value: type_nominals_unqualified(value, identities_only)}
-        .Result(ok, err) -> Type.Result{ok: type_nominals_unqualified(ok, identities_only), err: type_nominals_unqualified(err, identities_only)}
-        .FixedList(elem, len) -> Type.FixedList{elem: type_nominals_unqualified(elem, identities_only), len: len.copy()}
-        .Tagged(marker, inner) -> Type.Tagged{marker: marker.copy(), inner: type_nominals_unqualified(inner, identities_only)}
-        .Union(members) -> Type.Union{members: [loop member in members { type_nominals_unqualified(member, identities_only) }]}
-        .Case(name, payload) -> Type.Case{name: name.copy(), payload: type_nominals_unqualified(payload, identities_only)}
-        .Tuple(fields) -> Type.Tuple{fields: [loop field in fields { TypeTupleField{name: field.name.copy(), ty: type_nominals_unqualified(field.ty, identities_only)} }]}
-        .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> ty.copy()
-    }
-}
-
-type_unqualified_name: fn(name: String) -> String { type_unqualified_text(name, false) }
 
 // `name` without its `module.` qualifier; with `identities_only`, only a
 // module identity (`module:…`, `<corelib>/…`, which hold `:` or start with
@@ -1876,57 +2478,6 @@ type_unqualified_text: fn(name: String, identities_only: Bool) -> String {
         loop part in name.split(".") { leaf = part }
     }
     leaf
-}
-
-#Test("a type as a module writes it keeps a written module path and drops a module identity") {
-    written: Type.List{element: Type.Named{name: "geo.Point"}}
-    assert_eq(type_name(type_identity_unqualified_nominals(written)), "[geo.Point]")
-    assert_eq(type_name(type_unqualified_nominals(written)), "[Point]")
-    assert_eq(type_name(type_identity_unqualified_nominals(Type.Named{name: "<corelib>/core.prelude.SourceLocation"})), "SourceLocation")
-    assert_eq(type_name(type_identity_unqualified_nominals(Type.Named{name: "module:3:app:src/geo.jet.Point"})), "Point")
-}
-
-// A function type's parameter list as written: each parameter keeps its
-// access mark (`fn(^[Int])`, `fn(^^Map)`), its label and its zone markers.
-function_parameter_names: fn(params: [Type], param_contract: [CallContractRow]?, call_metadata: FunctionCallMetadata?) -> String {
-    ^names: [String]{}
-    contracts: param_contract.copy() ?? [CallContractRow]{}
-    ^star_done: false
-    loop (i, param) in params {
-        zone: if i < contracts.len() { contracts[i].zone } else { ParamZone.Either }
-        if zone == ParamZone.LabelOnly && !star_done {
-            names.push("*")
-            star_done = true
-        }
-        label: if i < contracts.len() { contracts[i].label.copy() } else { "" }
-        mark: if call_metadata == .Val(metadata) && i < metadata.conventions.len() { access_sigil(metadata.conventions[i]) } else { "" }
-        if label == "" { names.push("{mark}{type_name(param)}") } else {
-            names.push("{label}: {mark}{type_name(param)}")
-        }
-        next_zone: if i + 1 < contracts.len() { contracts[i + 1].zone } else { ParamZone.Either }
-        if zone == ParamZone.PositionalOnly && next_zone != ParamZone.PositionalOnly {
-            names.push("/")
-        }
-    }
-    names.join(", ")
-}
-
-type_application_name: fn(name: String, args: [Type]) -> String {
-    ^names: [String]{}
-    loop arg in args { names.push(type_name(arg)) }
-    "{name}<{names.join(", ")}>"
-}
-
-// Both type marks follow the type they mark: `T?`,
-// `Int ParseError!`, `(A | B)!`, and unit-fallible `SaveError!`. A result
-// that permits no errors writes no contract (`Int`), and one whose errors
-// the compiler infers shows the `Err!` it was written with.
-result_surface_name: fn(ok: Type, failure: Type) -> String {
-    unit_success: ok == Type.Named{name: "Unit"}
-    if failure == Type.Never { return type_name(ok) }
-    if type_is_failure_inferred_mark(failure) { return if unit_success { "Err!" } else { "{type_marked_name(ok)} Err!" } }
-    if unit_success { return "{type_marked_name(failure)}!" }
-    "{type_marked_name(ok)} {type_marked_name(failure)}!"
 }
 
 // `ty` as type_name spells it, but with the error always spelled: a
@@ -1953,45 +2504,7 @@ type_marked_name: fn(ty: Type) -> String {
     }
 }
 
-type_is_unit_callable_return: fn(ty: Type) -> Bool {
-    if ty == {
-        .Never -> false
-        .Named(name) -> name == "Unit"
-        .Result(ok, err) -> ok == Type.Named{name: "Unit"} && err == Type.Never
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
-}
-
-type_identity: fn(ty: Type) -> TypeIdentity {
-    TypeIdentity{carrier: type_carrier_identity(ty), knowledge: type_identity_knowledge(ty)}
-}
-
 type_identity_key: fn(ty: Type) -> String { identity_key(type_identity(ty)) }
-
-type_internal_tag_name: fn(internal_tag: InternalTag) -> String {
-    if internal_tag == {
-        .CoreCryptoNominal -> "core.crypto"
-        .ExpiringSecretLoan -> "expiring_secret.loan"
-        .SharedGuardRead -> "shared_guard.read"
-        .SharedGuardEdit -> "shared_guard.edit"
-        .TerminalFactSet -> "terminal.fact_set"
-        .CppCallbackABI -> "cpp.callback_abi"
-        .AllocatorView -> "allocator.view"
-    }
-}
-
-// The compiler-internal type of a zero-copy string binding (`x: s.trim()`) is
-// a `View` over this element, a name no source can spell. The IR carries it as
-// a plain String.
-TYPE_STRING_VIEW_ELEMENT: "<string-view>"
-
-type_string_view: fn() -> Type {
-    Type.Apply{name: "View", args: [Type]{Type.Named{name: TYPE_STRING_VIEW_ELEMENT}}}
-}
-
-type_is_string_view_element: fn(ty: Type) -> Bool {
-    ty == (Type.Named{name: TYPE_STRING_VIEW_ELEMENT})
-}
 
 // Compare declaration identity without allocating a serialized key. Compile-
 // time facts and directional callable obligations remain separate judgments.
@@ -2117,32 +2630,12 @@ type_identity_equal: fn(left: Type, right: Type) -> Bool {
 // the common path stays allocation-free.
 type_nominal_heads_equal: fn(left: String, right: String) -> Bool {
     if left == right { return true }
-    left_core: left.starts_with(MODULE_CORE_PREFIX)
-    right_core: right.starts_with(MODULE_CORE_PREFIX)
+    left_core: left.starts_with(names_mod.MODULE_CORE_PREFIX)
+    right_core: right.starts_with(names_mod.MODULE_CORE_PREFIX)
     if left_core && right_core { return core_identities_name_one_declaration(left, right) }
     if left_core { return core_identity_names_bare_export(left, right) }
     if right_core { return core_identity_names_bare_export(right, left) }
     false
-}
-
-// Whether two different Core declaration keys share their canonical bare
-// head: the same leaf, which each key's module exports as the declaration
-// the bare leaf names (`<corelib>/core.data.DataStream` and its re-export
-// `<corelib>/core.data.stream.DataStream`).
-core_identities_name_one_declaration: fn(left: String, right: String) -> Bool {
-    left_bytes: left.bytes()
-    right_bytes: right.bytes()
-    ^at: 1
-    loop {
-        if at > left_bytes.len() || at > right_bytes.len() { return false }
-        byte: left_bytes[left_bytes.len() - at]
-        if byte != right_bytes[right_bytes.len() - at] { return false }
-        if byte == (U8{46}) { break }
-        at += 1
-    }
-    if at == 1 { return false }
-    leaf: left.slice(left.len() - at + 1, left.len())
-    core_identity_names_bare_export(left, leaf) && core_identity_names_bare_export(right, leaf)
 }
 
 // Whether Core declaration key `identity` (`<corelib>/core.math.Complex`) and
@@ -2151,7 +2644,7 @@ core_identities_name_one_declaration: fn(left: String, right: String) -> Bool {
 // names (core_export_is_bare_declaration).
 core_identity_names_bare_export: fn(identity: String, bare: String) -> Bool {
     if bare.len() == 0 || bare.contains(".") || bare.contains(":") || bare.starts_with("<") { return false }
-    prefix: MODULE_CORE_PREFIX.len()
+    prefix: names_mod.MODULE_CORE_PREFIX.len()
     if identity.len() < prefix + bare.len() + 2 || !identity.ends_with(bare) { return false }
     dot: identity.len() - bare.len() - 1
     if identity.bytes()[dot] != (U8{46}) { return false }
@@ -2159,57 +2652,8 @@ core_identity_names_bare_export: fn(identity: String, bare: String) -> Bool {
     core_export_is_bare_declaration(module_name, bare)
 }
 
-#Test("a Core declaration spelled by its module identity and by its bare export is one nominal") {
-    assert(type_identity_equal(Type.Named{name: "Complex"}, Type.Named{name: "<corelib>/core.math.Complex"}))
-    assert(type_identity_equal(Type.Named{name: "<corelib>/core.math.Decimal"}, Type.Named{name: "Decimal"}))
-    assert(type_identity_equal(Type.List{element: Type.Named{name: "<corelib>/core.compute.Tensor"}}, Type.List{element: Type.Named{name: "Tensor"}}))
-    assert(is_compute_tensor_family(Type.Named{name: "<corelib>/core.compute.Tensor"}))
-    assert(!type_identity_equal(Type.Named{name: "<corelib>/core.math.Complex"}, Type.Named{name: "Decimal"}))
-    assert(!type_identity_equal(Type.Named{name: "<corelib>/core.math.Complex"}, Type.Named{name: "module:3:app:src/geo.jet.Complex"}))
-    assert(!type_identity_equal(Type.Named{name: "<corelib>/core.math.Complex"}, Type.Named{name: "<corelib>/core.time.Complex"}))
-    assert(!type_identity_equal(Type.Named{name: "<corelib>/core.math.NotAnExport"}, Type.Named{name: "NotAnExport"}))
-}
-
-#Test("a re-export is its declaration's nominal and same-leaf Core declarations stay apart") {
-    data: Type.Named{name: "<corelib>/core.data.DataStream"}
-    stream: Type.Named{name: "<corelib>/core.data.stream.DataStream"}
-    assert(type_identity_equal(data, stream) && type_identity_equal(stream, Type.Named{name: "DataStream"}))
-    json: Type.Named{name: "<corelib>/core.encoding.json.Codec"}
-    csv: Type.Named{name: "<corelib>/core.encoding.csv.Codec"}
-    assert(!type_identity_equal(json, csv))
-    assert(!type_identity_equal(json, Type.Named{name: "Codec"}) && !type_identity_equal(Type.Named{name: "Codec"}, csv))
-    core_regex: Type.Named{name: "<corelib>/core.regex.Regex"}
-    assert(type_identity_equal(core_regex, Type.Named{name: "Regex"}))
-    assert(!type_identity_equal(Type.Named{name: "<corelib>/core.encoding.bson.Regex"}, Type.Named{name: "Regex"}))
-    assert(!type_identity_equal(Type.Named{name: "<corelib>/core.encoding.bson.Regex"}, core_regex))
-}
-
 tag_is_identity_bearing: fn(marker: TagMarker) -> Bool {
     marker == TagMarker.Internal{internal_tag: InternalTag.CoreCryptoNominal}
-}
-
-type_array_identity_equal: fn(left: [Type], right: [Type]) -> Bool {
-    if left.len() != right.len() { return false }
-    loop (i, value) in left {
-        if !type_identity_equal(value, right[i]) { return false }
-    }
-    true
-}
-
-type_optional_identity_equal: fn(left: Type?, right: Type?) -> Bool {
-    if left == .Val(left_type) {
-        if right == .Val(right_type) { return type_identity_equal(left_type, right_type) }
-        return false
-    }
-    right == None
-}
-
-call_contract_identity_equal: fn(left: [CallContractRow]?, right: [CallContractRow]?) -> Bool {
-    left == right
-}
-
-call_variadic_identity_equal: fn(left: FunctionCallMetadata?, right: FunctionCallMetadata?) -> Bool {
-    function_variadic_obligation(left) == function_variadic_obligation(right)
 }
 
 function_metadata_is_once: fn(metadata: FunctionCallMetadata?) -> Bool {
@@ -2218,131 +2662,6 @@ function_metadata_is_once: fn(metadata: FunctionCallMetadata?) -> Bool {
 
 function_metadata_is_unique: fn(metadata: FunctionCallMetadata?) -> Bool {
     if metadata == .Val(row) { row.unique && !row.once } else { false }
-}
-
-call_once_identity_equal: fn(left: FunctionCallMetadata?, right: FunctionCallMetadata?) -> Bool {
-    function_metadata_is_once(left) == function_metadata_is_once(right)
-}
-
-call_unique_identity_equal: fn(left: FunctionCallMetadata?, right: FunctionCallMetadata?) -> Bool {
-    function_metadata_is_unique(left) == function_metadata_is_unique(right)
-}
-
-type_is_once_fn: fn(ty: Type) -> Bool {
-    if ty == {
-        .Fn(_, _, _, _, metadata, _) -> function_metadata_is_once(metadata)
-        .Tagged(_, inner) -> type_is_once_fn(inner)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
-}
-
-type_is_unique_fn: fn(ty: Type) -> Bool {
-    if ty == {
-        .Fn(_, _, _, _, metadata, _) -> function_metadata_is_unique(metadata)
-        .Tagged(_, inner) -> type_is_unique_fn(inner)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
-}
-
-// Whether a function type's call metadata marks parameter `index` written
-// (`fn(^[Int])`); a type with no metadata reads every parameter.
-function_param_writes: fn(metadata: FunctionCallMetadata?, index: Int) -> Bool {
-    row: metadata.copy() ?? return false
-    index >= 0 && index < row.conventions.len() && row.conventions[index] == AccessConvention.Write
-}
-
-string_array_identity_equal: fn(left: [String], right: [String]) -> Bool {
-    if left.len() != right.len() { return false }
-    loop (i, value) in left {
-        if value != right[i] { return false }
-    }
-    true
-}
-
-tuple_fields_identity_equal: fn(left: [TypeTupleField], right: [TypeTupleField]) -> Bool {
-    if left.len() != right.len() { return false }
-    loop (i, field) in left {
-        if field.name != right[i].name || !type_identity_equal(field.ty, right[i].ty) {
-            return false
-        }
-    }
-    true
-}
-
-dimension_identity_equal: fn(left: Dimension, right: Dimension) -> Bool {
-    if left.axes.len() != right.axes.len() { return false }
-    loop (i, axis) in left.axes {
-        if axis.name != right.axes[i].name || axis.exponent != right.axes[i].exponent {
-            return false
-        }
-    }
-    true
-}
-
-type_with_effective_fn_returns: fn(ty: Type) -> Type {
-    if ty == {
-        .List(inner) -> Type.List{element: type_with_effective_fn_returns(inner)}
-        .Map(key, key_span, value) -> Type.Map{key: type_with_effective_fn_returns(key), key_span: key_span.copy(), value: type_with_effective_fn_returns(value)}
-        .Shared(inner) -> Type.Shared{inner: type_with_effective_fn_returns(inner)}
-        .Option(inner) -> Type.Option{inner: type_with_effective_fn_returns(inner)}
-        .Result(ok, err) -> Type.Result{ok: type_with_effective_fn_returns(ok), err: type_with_effective_fn_returns(err)}
-        .Fn(params, ret, effect_bound, param_contract, call_metadata, return_view_provenance) -> {
-            normalized_params: [loop param in params { type_with_effective_fn_returns(param) }]
-            normalized_ret: ret.map(fn(value) { effective_callable_return(type_with_effective_fn_returns(value)) })
-            Type.Fn{params: normalized_params, ret: normalized_ret, effect_bound: effect_bound.copy(), param_contract: param_contract.copy(), call_metadata: call_metadata.copy(), return_view_provenance: return_view_provenance.copy()}
-        }
-        .Apply(name, args) -> {
-            normalized_args: [loop arg in args { type_with_effective_fn_returns(arg) }]
-            Type.Apply{name: name.copy(), args: normalized_args}
-        }
-        .Tuple(fields) -> {
-            normalized_fields: [loop field in fields { TypeTupleField{name: field.name.copy(), ty: type_with_effective_fn_returns(field.ty)} }]
-            Type.Tuple{fields: normalized_fields}
-        }
-        .FixedList(element, length) -> Type.FixedList{elem: type_with_effective_fn_returns(element), len: length.copy()}
-        .InlineRange(base, lo, hi) -> Type.InlineRange{base: type_with_effective_fn_returns(base), lo: lo, hi: hi}
-        .Tagged(marker, inner) -> if marker == (TagMarker.Internal{internal_tag: InternalTag.CppCallbackABI}) { ty.copy() } else { Type.Tagged{marker: marker.copy(), inner: type_with_effective_fn_returns(inner)} }
-        .Union(members) -> {
-            normalized_members: [loop member in members { type_with_effective_fn_returns(member) }]
-            Type.Union{members: normalized_members}
-        }
-        .Case(name, payload) -> Type.Case{name: name.copy(), payload: type_with_effective_fn_returns(payload)}
-        .Quantity(base, dimension) -> Type.Quantity{base: type_with_effective_fn_returns(base), dimension: dimension.copy()}
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> ty.copy()
-    }
-}
-
-// A parameter's written type as its callee holds it. A function-typed
-// parameter (`f: fn(Int) -> Int`), and each function-typed parameter of that
-// type, carries its effective callable return (effective_callable_return), so
-// a declared function and a written function type agree on how they fail. A
-// function type inside a container (`[fn(Int) -> Int]`, `(fn(Int) -> Int)?`)
-// or returned by one keeps its written return, as the same type does on a
-// binding or a typed literal. The fn-value adapter converts one function
-// value between its failing and non-failing forms; the functions a
-// collection already holds keep their box, and a call through a failing
-// slot reads which form each was made with (#6281 c123).
-type_with_effective_parameter_fn_return: fn(ty: Type) -> Type {
-    if ty == {
-        .Fn(params, ret, effect_bound, param_contract, call_metadata, return_view_provenance) -> {
-            normalized_params: [loop param in params { type_with_effective_parameter_fn_return(param) }]
-            normalized_ret: ret.map(fn(value) { effective_callable_return(value) })
-            Type.Fn{params: normalized_params, ret: normalized_ret, effect_bound: effect_bound.copy(), param_contract: param_contract.copy(), call_metadata: call_metadata.copy(), return_view_provenance: return_view_provenance.copy()}
-        }
-        .Tagged(marker, inner) -> if marker == (TagMarker.Internal{internal_tag: InternalTag.CppCallbackABI}) { ty.copy() } else { Type.Tagged{marker: marker.copy(), inner: type_with_effective_parameter_fn_return(inner)} }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ty.copy()
-    }
-}
-
-// A callable's return as its callers get it. A return that writes no
-// contract permits no errors: `fn(Int) -> Int` is `fn(Int) -> Int Never!`.
-effective_callable_return: fn(ty: Type) -> Type {
-    if ty == {
-        .Never -> ty.copy()
-        .Option(_) -> ty.copy()
-        .Result(_, _) -> ty.copy()
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> Type.Result{ok: ty.copy(), err: Type.Never}
-    }
 }
 
 // A written `Err!` on a function with a Jet body asks the checker to infer
@@ -2354,308 +2673,6 @@ type_is_failure_inferred_mark: fn(ty: Type) -> Bool { ty == Type.Named{name: "!"
 
 compute_dimension_type: fn(value: Int) -> Type {
     Type.Measure{measure: Measure.Literal{kind: "shape", value: value}}
-}
-
-// The number a `<N: Int>` argument holds: a literal length
-// measure (`Packet<4>`, or a constant sema folded to one).
-number_argument_value: fn(ty: Type) -> Int? {
-    if ty == .Measure(value) { return measure_literal_value(value) }
-    None
-}
-
-compute_shape_type: fn(name: String, dimensions: [Int]) -> Type {
-    args: [loop dimension in dimensions { compute_dimension_type(dimension) }]
-    Type.Apply{name: name.copy(), args: args}
-}
-
-compute_shape_measures: fn(ty: Type) -> [Measure]? {
-    if ty == {
-        .Apply(name, args) -> compute_shape_measures_apply(name, args)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
-    }
-}
-
-compute_shape_measures_apply: fn(name: String, args: [Type]) -> [Measure]? {
-    expected: if name == {
-        "Vec" -> 1
-        "Matrix" -> 2
-        else -> 0
-    }
-    if expected == 0 || args.len() != expected { return None }
-    ^measures: [Measure]{}
-    loop arg in args {
-        if arg == {
-            .Measure(measure) -> {
-                if measure_kind(measure) != "shape" { return None }
-                measures.push(measure.copy())
-            }
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) -> return None
-        }
-    }
-    Val(measures)
-}
-
-compute_shape_dimensions: fn(ty: Type) -> [Int]? {
-    measures: compute_shape_measures(ty) ?? return None
-    ^dimensions: [Int]{}
-    loop measure in measures {
-        value: measure_literal_value(measure) ?? return None
-        dimensions.push(value)
-    }
-    Val(dimensions)
-}
-
-// Core's Tensor head, checked while the compiler builds (core_type_head).
-COMPUTE_TENSOR_HEAD: #run core_type_head("Tensor")
-
-// The source-owned `core.compute` declaration is the one
-// Tensor owner, so its canonical nominal is the same family as `Tensor`.
-is_compute_tensor_family: fn(ty: Type) -> Bool {
-    if ty == {
-        .Tagged(_, inner) -> is_compute_tensor_family(inner)
-        .Never -> type_nominal_heads_equal("Never", COMPUTE_TENSOR_HEAD)
-        .Named(name) -> type_nominal_heads_equal(name, COMPUTE_TENSOR_HEAD)
-        .Apply(name, args) -> is_compute_tensor_application(name, args)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
-}
-
-// An applied Tensor (by its Core identity, as the bare `Tensor` and
-// `<corelib>/core.compute.Tensor` are one declaration) or a compute shape.
-is_compute_tensor_application: fn(name: String, args: [Type]) -> Bool {
-    if type_nominal_heads_equal(name, COMPUTE_TENSOR_HEAD) { return args.len() <= 1 }
-    expected: if name == {
-        "Vec" -> 1
-        "Matrix" -> 2
-        else -> 0
-    }
-    if expected == 0 || args.len() != expected { return false }
-    if compute_shape_dimensions(Type.Apply{name: name.copy(), args: args.copy()}) != None { return true }
-    loop arg in args {
-        if arg != Type.Int { return false }
-    }
-    true
-}
-
-is_measure_type: fn(ty: Type) -> Bool {
-    if ty == {
-        .Measure(_) -> true
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) -> false
-    }
-}
-
-is_compute_shape_type: fn(name: String, args: [Type]) -> Bool {
-    expected: if name == {
-        "Vec" -> 1
-        "Matrix" -> 2
-        else -> 0
-    }
-    if expected == 0 || args.len() != expected { return false }
-    loop arg in args {
-        if arg == {
-            .Measure(value) -> {
-                if measure_kind(value) != "shape" { return false }
-            }
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) -> return false
-        }
-    }
-    true
-}
-
-type_simd_lane_arity: fn(name: String) -> Int? {
-    if name == {
-        "F32x4" | "F64x4" | "I32x4" | "U32x4" | "I64x4" | "U64x4" -> Val(4)
-        "F64x2" | "I64x2" | "U64x2" -> Val(2)
-        "F32x8" | "I16x8" | "U16x8" | "I32x8" | "U32x8" -> Val(8)
-        "I8x16" | "U8x16" | "I16x16" | "U16x16" -> Val(16)
-        "I8x32" | "U8x32" -> Val(32)
-        else -> None
-    }
-}
-
-identity_key: fn(identity: TypeIdentity) -> String {
-    ^facts: [String]{}
-    loop entry in identity.knowledge.entries {
-        path: if entry.path.len() == 0 { "self" } else { entry.path.join(".") }
-        facts.push("{path}:{entry.plane}={knowledge_fact_key(entry.fact)}")
-    }
-    if facts.len() == 0 { return identity.carrier.copy() }
-    "{identity.carrier}|{facts.join("|")}"
-}
-
-knowledge_fact_key: fn(fact: KnowledgeFact) -> String {
-    if fact == {
-        .Interval(lo, hi) -> "interval:{lo}..{hi}"
-        .Layout(bytes) -> "layout:{bytes}"
-        .Measure(value) -> "measure:{measure_key(value)}"
-        .Exactness(value) -> if value.kind == {
-            .Exact -> "exactness:exact"
-            .Approximate -> "exactness:approximate:{value.precision}"
-            .Measured -> "exactness:measured"
-        }
-        .Dimension(value) -> "dimension:{dimension_identity(value)}"
-        .Classification(name) -> "classification:{name}"
-        .Nominal(name) -> "nominal:{name}"
-        .Obligation(value) -> "obligation:{function_obligations_key(value)}"
-    }
-}
-
-function_obligations_key: fn(value: FunctionObligations) -> String {
-    ^contract: [String]{}
-    contract_rows: value.param_contract.copy() ?? [CallContractRow]{}
-    loop row in contract_rows { contract.push("{row.label}:{param_zone_name(row.zone)}") }
-    ^variadic: [String]{}
-    variadic_values: value.variadic.copy() ?? [Bool]{}
-    loop is_variadic in variadic_values { variadic.push("{is_variadic}") }
-    "contract=[{contract.join(",")}];variadic=[{variadic.join(",")}]"
-}
-
-param_zone_name: fn(zone: ParamZone) -> String {
-    if zone == {
-        .PositionalOnly -> "positional-only"
-        .Either -> "either"
-        .LabelOnly -> "label-only"
-    }
-}
-
-type_identity_knowledge: fn(ty: Type) -> KnowledgeVector {
-    ^entries: [KnowledgeEntry]{}
-    if ty == {
-        .Int -> {
-            entries.push(KnowledgeEntry{path: [String]{}, plane: "Exactness", fact: KnowledgeFact.Exactness{value: Exactness{kind: ExactnessKindTag.Exact}}})
-        }
-        .Float -> {
-            entries.push(KnowledgeEntry{path: [String]{}, plane: "Exactness", fact: KnowledgeFact.Exactness{value: Exactness{kind: ExactnessKindTag.Approximate, precision: 53}}})
-        }
-        .Float32 -> {
-            entries.push(KnowledgeEntry{path: [String]{}, plane: "Exactness", fact: KnowledgeFact.Exactness{value: Exactness{kind: ExactnessKindTag.Approximate, precision: 24}}})
-        }
-        .IntN(signed, bits) -> {
-            ^lower: 0
-            ^upper: ((2).pow(bits)) - 1
-            if signed {
-                lower = -((2).pow((bits - 1)))
-                upper = ((2).pow((bits - 1))) - 1
-            }
-            entries.push(KnowledgeEntry{path: [String]{}, plane: "Interval", fact: KnowledgeFact.Interval{lo: lower, hi: upper}})
-            entries.push(KnowledgeEntry{path: [String]{}, plane: "Layout", fact: KnowledgeFact.Layout{bytes: (bits + 7) /% 8}})
-            entries.push(KnowledgeEntry{path: [String]{}, plane: "Exactness", fact: KnowledgeFact.Exactness{value: Exactness{kind: ExactnessKindTag.Exact}}})
-        }
-        .InlineRange(base, lo, hi) -> {
-            entries = merge_type_knowledge(entries, type_identity_knowledge(base), [String]{})
-            entries.push(KnowledgeEntry{path: [String]{}, plane: "Interval", fact: KnowledgeFact.Interval{lo: lo, hi: hi}})
-        }
-        .FixedList(elem, len) -> {
-            entries = merge_type_knowledge(entries, type_identity_knowledge(elem), [String]{"element"})
-            entries.push(KnowledgeEntry{path: [String]{}, plane: "Measure", fact: KnowledgeFact.Measure{value: len.copy()}})
-        }
-        // copy: `value` is a payload of read parameter `ty`, which keeps the original; field `value` of the new KnowledgeFact.Measure owns this one
-        .Measure(value) -> {
-            entries.push(KnowledgeEntry{path: [String]{}, plane: "Measure", fact: KnowledgeFact.Measure{value: value.copy()}})
-        }
-        .Quantity(base, dimension) -> {
-            entries = merge_type_knowledge(entries, type_identity_knowledge(base), [String]{"base"})
-            entries.push(KnowledgeEntry{path: [String]{}, plane: "Dimension", fact: KnowledgeFact.Dimension{value: dimension.copy()}})
-        }
-        .Fn(params, ret, _, param_contract, call_metadata, _) -> {
-            loop (i, param) in params {
-                entries = merge_type_knowledge(entries, type_identity_knowledge(param), [String]{"param", "{i}"})
-            }
-            if ret == .Val(ret_type) {
-                entries = merge_type_knowledge(entries, type_identity_knowledge(ret_type), [String]{"return"})
-            }
-            variadic: function_variadic_obligation(call_metadata)
-            if param_contract != None || variadic != None {
-                obligations: FunctionObligations{effect_bound: None, param_contract: param_contract.copy(), variadic: variadic, return_view_provenance: None}
-                entries.push(KnowledgeEntry{path: [String]{}, plane: "Obligation", fact: KnowledgeFact.Obligation{value: obligations}})
-            }
-        }
-        .List(inner) -> {
-            entries = merge_type_knowledge(entries, type_identity_knowledge(inner), [String]{"element"})
-        }
-        .Shared(inner) -> {
-            entries = merge_type_knowledge(entries, type_identity_knowledge(inner), [String]{"inner"})
-        }
-        .Option(inner) -> {
-            entries = merge_type_knowledge(entries, type_identity_knowledge(inner), [String]{"some"})
-        }
-        .Map(key, _, value) -> {
-            entries = merge_type_knowledge(entries, type_identity_knowledge(key), [String]{"key"})
-            entries = merge_type_knowledge(entries, type_identity_knowledge(value), [String]{"value"})
-        }
-        .Result(ok, err) -> {
-            entries = merge_type_knowledge(entries, type_identity_knowledge(ok), [String]{"ok"})
-            entries = merge_type_knowledge(entries, type_identity_knowledge(err), [String]{"err"})
-        }
-        .Tuple(fields) -> {
-            loop field in fields {
-                entries = merge_type_knowledge(entries, type_identity_knowledge(field.ty), [String]{"field", field.name.copy()})
-            }
-        }
-        .Union(members) -> {
-            loop (i, member) in members {
-                entries = merge_type_knowledge(entries, type_identity_knowledge(member), [String]{"member", "{i}"})
-            }
-        }
-        .Case(name, payload) -> {
-            entries = merge_type_knowledge(entries, type_identity_knowledge(payload), [String]{"case", name.copy()})
-        }
-        .Tagged(marker, inner) -> {
-            if {
-                tag_is_identity_bearing(marker) -> {
-                    entries = merge_type_knowledge(entries, type_identity_knowledge(inner), [String]{"inner"})
-                    entries.push(KnowledgeEntry{path: [String]{}, plane: "Nominal", fact: KnowledgeFact.Nominal{name: "core.crypto"}})
-                }
-                // A user tag is a transparent flow classification: the inner
-                // facts stay at the tagged path, and the tag is its own fact.
-                else -> {
-                    entries = merge_type_knowledge(entries, type_identity_knowledge(inner), [String]{})
-                    classification: if marker == {
-                        .User(name) -> name
-                        .Internal(internal_tag) -> type_internal_tag_name(internal_tag)
-                    }
-                    entries.push(KnowledgeEntry{path: [String]{}, plane: "Classification", fact: KnowledgeFact.Classification{name: classification}})
-                }
-            }
-        }
-        .Apply(name, args) -> {
-            if {
-                name == "Measurement" && args.len() == 1 -> {
-                    entries = merge_type_knowledge(entries, type_identity_knowledge(args[0]), [String]{"value"})
-                    entries.push(KnowledgeEntry{path: [String]{}, plane: "Exactness", fact: KnowledgeFact.Exactness{value: Exactness{kind: ExactnessKindTag.Measured}}})
-                }
-                else -> {
-                    loop (i, arg) in args {
-                        if !(name == "Vec" || name == "Matrix") || !is_measure_type(arg) {
-                            entries = merge_type_knowledge(entries, type_identity_knowledge(arg), [String]{"argument", "{i}"})
-                        }
-                    }
-                    if is_compute_shape_type(name, args) {
-                        loop (i, arg) in args {
-                            if arg == {
-                                .Measure(value) -> {
-                                    entries.push(KnowledgeEntry{path: [String]{"shape", "{i}"}, plane: "Measure", fact: KnowledgeFact.Measure{value: value.copy()}})
-                                }
-                                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) -> {}
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .Named(_) | .Never -> {
-            name: type_written_head(ty)
-            if core_exact_number(name) {
-                entries.push(KnowledgeEntry{path: [String]{}, plane: "Exactness", fact: KnowledgeFact.Exactness{value: Exactness{kind: ExactnessKindTag.Exact}}})
-            }
-            lanes: type_simd_lane_arity(name)
-            if lanes != None {
-                entries.push(KnowledgeEntry{path: [String]{}, plane: "Measure", fact: KnowledgeFact.Measure{value: Measure.Literal{kind: "lane", value: lanes}}})
-            }
-        }
-        .Bool | .String | .Char | .TraitObject(_) -> {}
-    }
-    KnowledgeVector{entries: entries}
 }
 
 function_variadic_obligation: fn(metadata: FunctionCallMetadata?) -> [Bool]? {
@@ -2670,14 +2687,4 @@ function_variadic_obligation: fn(metadata: FunctionCallMetadata?) -> [Bool]? {
     if has_variadic { return Val(value.variadic.copy()) }
     None
 }
-
-merge_type_knowledge: fn(target: [KnowledgeEntry], nested: KnowledgeVector, prefix: [String]) -> [KnowledgeEntry] {
-    ^out: target
-    loop entry in nested.entries {
-        ^path: [String]{}
-        loop part in prefix { path.push(part.copy()) }
-        loop part in entry.path { path.push(part.copy()) }
-        out.push(KnowledgeEntry{path: path, plane: entry.plane.copy(), fact: entry.fact.copy()})
-    }
-    out
 }

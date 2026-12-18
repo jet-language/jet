@@ -3,6 +3,10 @@ use {
     s3_truth_text: core.text
     s3_truth_parse: core.text.parse
 }
+use {
+    corpus_policy
+    repo_root
+}
 
 // Reuse corpus_policy.jet's checked UTF-8 byte slicers rather than a second one.
 // The Docs scans index one byte array per text: slicing the remaining text at
@@ -67,16 +71,16 @@ s3_truth_example_paths: fn(text: String) -> [String] {
             if end + width > raw.len() { break }
             if width == 1 {
                 b: raw[end]
-                if !s3_truth_ascii_word_byte(b) && b != (U8{46}) && b != (U8{45}) && b != (U8{47}) {
+                if !common.s3_truth_ascii_word_byte(b) && b != (U8{46}) && b != (U8{45}) && b != (U8{47}) {
                     break
                 }
             } else {
-                ch: policy_slice_raw(raw, end, end + width)
+                ch: corpus_policy.policy_slice_raw(raw, end, end + width)
                 if !s3_truth_text.is_alphabetic(ch) && !s3_truth_text.is_numeric(ch) { break }
             }
             end += width
         }
-        tail: policy_slice_raw(raw, start, end)
+        tail: corpus_policy.policy_slice_raw(raw, start, end)
         if tail.ends_with(".jet") { result.push("{prefix}{tail}") }
         at = start
     }
@@ -94,7 +98,7 @@ s3_guard_docs_examples: fn() {
         if s3_truth_files.is_dir(path) {
             // Rust excluded the top-level historical directories; dated
             // evidence is the shared definition in retirement_ratchet.jet.
-            if guards_dated_evidence("{path}/") { skip }
+            if common.guards_dated_evidence("{path}/") { skip }
             nested: s3_truth_md_paths(path)
             loop item in nested {
                 body: s3_truth_files.read(item) !! skip
@@ -114,12 +118,8 @@ s3_guard_docs_examples: fn() {
 }
 
 #Test("docs_referenced_examples_exist") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     s3_guard_docs_examples()
-}
-
-s3_truth_ascii_word_byte: fn(b: U8) -> Bool {
-    (b >= (U8{65}) && b <= (U8{90})) || (b >= (U8{97}) && b <= (U8{122})) || (b >= (U8{48}) && b <= (U8{57})) || b == (U8{95})
 }
 
 s3_truth_contains_word: fn(text: String, needle: String) -> Bool {
@@ -133,8 +133,8 @@ s3_truth_contains_word: fn(text: String, needle: String) -> Bool {
         end: start + wanted.len()
         ^before: false
         ^after: false
-        if start > 0 { before = s3_truth_ascii_word_byte(raw[start - 1]) }
-        if end < raw.len() { after = s3_truth_ascii_word_byte(raw[end]) }
+        if start > 0 { before = common.s3_truth_ascii_word_byte(raw[start - 1]) }
+        if end < raw.len() { after = common.s3_truth_ascii_word_byte(raw[end]) }
         if !before && !after { return true }
         offset = end
     }
@@ -176,9 +176,9 @@ s3_truth_link_targets: fn(text: String) -> [String] {
         if start < 0 { break }
         end: s3_truth_find_bytes(raw, close, start + 2)
         if end < 0 { break }
-        body: policy_slice_raw(raw, start + 2, end)
+        body: corpus_policy.policy_slice_raw(raw, start + 2, end)
         ^first: ""
-        loop word in policy_split_whitespace(body) {
+        loop word in corpus_policy.policy_split_whitespace(body) {
             first = word.copy()
             break
         }
@@ -197,13 +197,13 @@ s3_truth_link_path: fn(raw: String) -> String {
     loop end > start && bytes[end - 1] == (U8{60}) { end -= 1 }
     loop start < end && bytes[start] == (U8{62}) { start += 1 }
     loop end > start && bytes[end - 1] == (U8{62}) { end -= 1 }
-    trimmed: policy_slice_bytes(raw, start, end)
+    trimmed: corpus_policy.policy_slice_bytes(raw, start, end)
     ^bound: trimmed.bytes().len()
     if s3_truth_parse.find(trimmed, "#") == .Val(hash) { bound = hash }
     if s3_truth_parse.find(trimmed, "?") == .Val(question) {
         if question < bound { bound = question }
     }
-    policy_slice_bytes(trimmed, 0, bound)
+    corpus_policy.policy_slice_bytes(trimmed, 0, bound)
 }
 
 // Port of and all helpers1930-1992
@@ -232,7 +232,7 @@ s3_guard_vocabulary_senses: fn() {
             if candidate != docs_root && !candidate.starts_with("{docs_root}/") { skip }
             if !candidate.ends_with(".md") || candidate.ends_with("/.md") { skip }
             // Dated evidence keeps its words as recorded (retirement_ratchet.jet).
-            if guards_dated_evidence("Docs{policy_slice_bytes(candidate, docs_root.count_bytes(), candidate.count_bytes())}") {
+            if common.guards_dated_evidence("Docs{corpus_policy.policy_slice_bytes(candidate, docs_root.count_bytes(), candidate.count_bytes())}") {
                 skip
             }
             if seen.get(candidate) ?? false { skip }
@@ -260,12 +260,12 @@ s3_guard_vocabulary_senses: fn() {
 }
 
 #Test("vocabulary_page_has_one_definition_and_no_banned_senses") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     s3_guard_vocabulary_senses()
 }
 
 // Port , including the Tower-record fallback
-s3_truth_decision_id_byte: fn(b: U8) -> Bool { s3_truth_ascii_word_byte(b) || b == (U8{45}) }
+s3_truth_decision_id_byte: fn(b: U8) -> Bool { common.s3_truth_ascii_word_byte(b) || b == (U8{45}) }
 
 s3_truth_exact_decision_token: fn(text: String, authority: String) -> Bool {
     raw: text.bytes()
@@ -293,30 +293,30 @@ s3_truth_exact_decision_token: fn(text: String, authority: String) -> Bool {
 s3_truth_ratified_section: fn(docs: String) -> String {
     marker: "## Ratified"
     from: s3_truth_parse.find(docs, marker) ?? panic("Docs/Spec/syntax-decisions.md missing ## Ratified")
-    rest: policy_slice_bytes(docs, from + marker.bytes().len(), docs.bytes().len())
+    rest: corpus_policy.policy_slice_bytes(docs, from + marker.bytes().len(), docs.bytes().len())
     to: s3_truth_parse.find(rest, "\n## ") ?? return rest
-    policy_slice_bytes(rest, 0, to)
+    corpus_policy.policy_slice_bytes(rest, 0, to)
 }
 
 s3_truth_ratified_decision_exists: fn(docs: String, tower: String, authority: String) -> Bool {
     loop raw in s3_truth_ratified_section(docs).lines() {
         ^line: raw.trim_start()
-        if line.starts_with("- ") { line = policy_slice_bytes(line, 2, line.bytes().len()) }
+        if line.starts_with("- ") { line = corpus_policy.policy_slice_bytes(line, 2, line.bytes().len()) }
         if !line.starts_with("**") { skip }
-        rest: policy_slice_bytes(line, 2, line.bytes().len())
+        rest: corpus_policy.policy_slice_bytes(line, 2, line.bytes().len())
         end: s3_truth_parse.find(rest, "**") ?? skip
-        heading: policy_slice_bytes(rest, 0, end)
+        heading: corpus_policy.policy_slice_bytes(rest, 0, end)
         if s3_truth_exact_decision_token(heading, authority) { return true }
     }
     split: s3_truth_parse.rfind(authority, "=")
-    id: if split == .Val(cut) { policy_slice_bytes(authority, 0, cut) } else { authority.copy() }
+    id: if split == .Val(cut) { corpus_policy.policy_slice_bytes(authority, 0, cut) } else { authority.copy() }
     marker: "\"id\": \"{id}\""
     found: s3_truth_parse.find(tower, marker) ?? return false
-    tail: policy_slice_bytes(tower, found + marker.bytes().len(), tower.bytes().len())
-    record: if s3_truth_parse.find(tail, "\n      \"id\": \"") == .Val(record_end) { policy_slice_bytes(tail, 0, record_end) } else { tail }
+    tail: corpus_policy.policy_slice_bytes(tower, found + marker.bytes().len(), tower.bytes().len())
+    record: if s3_truth_parse.find(tail, "\n      \"id\": \"") == .Val(record_end) { corpus_policy.policy_slice_bytes(tail, 0, record_end) } else { tail }
     if !record.contains("\"status\": \"ratified\"") { return false }
     at: split ?? return true
-    outcome: policy_slice_bytes(authority, at + 1, authority.bytes().len())
+    outcome: corpus_policy.policy_slice_bytes(authority, at + 1, authority.bytes().len())
     record.contains("\"outcome\": \"{outcome}\"")
 }
 
@@ -330,6 +330,12 @@ s3_guard_exact_ratified_lookup: fn() {
 }
 
 #Test("ratified_decision_lookup_requires_exact_id_and_ratified_status") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     s3_guard_exact_ratified_lookup()
+}
+
+common: module {
+s3_truth_ascii_word_byte: fn(b: U8) -> Bool {
+    (b >= (U8{65}) && b <= (U8{90})) || (b >= (U8{97}) && b <= (U8{122})) || (b >= (U8{48}) && b <= (U8{57})) || b == (U8{95})
+}
 }

@@ -9,7 +9,11 @@
 // (RUNTIME_ONLY_READS), which sema never computes while compiling. So a new
 // empty row, or a reviewed binding that gained a row, fails here until the
 // list says why.
-use jet_foundation.[RUNTIME_INTERFACE_ROWS, RUNTIME_ONLY_READS, RuntimeInterfaceRow, runtime_c_export, runtime_only_read]
+use runtime_interface: jet_foundation.runtime_interface
+use {
+    runtime_c_exports: jet_foundation.runtime_c_exports
+    runtime_only_reads: jet_foundation.runtime_only_reads
+}
 
 // A group of bindings with no effect row, `module.member` each, and why none
 // of them reads the running program's state.
@@ -227,7 +231,7 @@ RuntimeReadRow: struct {
 }
 
 // `module.member` of `row`, without the `jet.runtime.` root.
-runtime_binding_name: fn(row: RuntimeInterfaceRow) -> String {
+runtime_binding_name: fn(row: runtime_interface.InterfaceRow) -> String {
     "{row.module_name.remove_prefix("jet.runtime.")}.{row.member}"
 }
 
@@ -241,11 +245,11 @@ runtime_binding_name: fn(row: RuntimeInterfaceRow) -> String {
         }
     }
     ^bound: [String]{}
-    loop row in RUNTIME_INTERFACE_ROWS {
+    loop row in runtime_interface.INTERFACE_ROWS {
         name: runtime_binding_name(row)
         bound.push(name.copy())
         listed: reviewed.contains(name)
-        runtime_only: runtime_only_read(row.symbol) != None
+        runtime_only: runtime_only_reads.runtime_only_read(row.symbol) != None
         if listed && runtime_only {
             violations.push("`{name}` is run-time only, so it leaves the reviewed pure list")
         } else if runtime_declaration_has_row(row.declaration) {
@@ -265,8 +269,8 @@ runtime_binding_name: fn(row: RuntimeInterfaceRow) -> String {
 }
 
 #Test("every run-time-only read names a runtime export, and the running task, process, terminal, World store, device store, UI provider and platform are among them") {
-    loop row in RUNTIME_ONLY_READS {
-        assert(runtime_c_export(row.symbol), "RUNTIME_ONLY_READS names `{row.symbol}`, which no runtime export defines")
+    loop row in runtime_only_reads.RUNTIME_ONLY_READS {
+        assert(runtime_c_exports.runtime_c_export(row.symbol), "RUNTIME_ONLY_READS names `{row.symbol}`, which no runtime export defines")
     }
     running: [String]{
         "tasks.task_identity",
@@ -291,10 +295,10 @@ runtime_binding_name: fn(row: RuntimeInterfaceRow) -> String {
     }
     loop name in running {
         ^found: false
-        loop row in RUNTIME_INTERFACE_ROWS {
+        loop row in runtime_interface.INTERFACE_ROWS {
             if runtime_binding_name(row) != name { skip }
             found = true
-            assert(runtime_only_read(row.symbol) != None, "`{name}` ({row.symbol}) reads what only the running program has, but isn't run-time only")
+            assert(runtime_only_reads.runtime_only_read(row.symbol) != None, "`{name}` ({row.symbol}) reads what only the running program has, but isn't run-time only")
         }
         assert(found, "no jet.runtime binding is named `{name}`")
     }
@@ -309,7 +313,7 @@ runtime_binding_name: fn(row: RuntimeInterfaceRow) -> String {
     }
     loop want in expected {
         ^found: false
-        loop row in RUNTIME_INTERFACE_ROWS {
+        loop row in runtime_interface.INTERFACE_ROWS {
             if runtime_binding_name(row) != want.name { skip }
             found = true
             assert(row.declaration.contains(") {want.row}"), "`{want.name}` declares {row.declaration}, not {want.row}")

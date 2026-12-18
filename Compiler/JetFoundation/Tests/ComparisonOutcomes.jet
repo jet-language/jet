@@ -5,36 +5,18 @@
 // canonical typed comparison of the parsed values, never the text.
 use {
     json: core.encoding.json
-    jet_foundation.[
-        ComparisonIdentity,
-        ComparisonObservation,
-        ComparisonRecord,
-        ComparisonSample,
-        ComparisonStatus,
-        ObservationRelation,
-        comparison_assertion_error_text,
-        comparison_observation_failure,
-        comparison_observation_value,
-        comparison_observation_with_effects,
-        comparison_record_assert_equal,
-        comparison_record_terminal,
-        comparison_record_validate,
-        comparison_status_as_str,
-        comparison_status_is_success,
-        testing_compare_samples,
-        testing_compare_samples_with_discarded,
-        testing_reduce_mismatch,
-    ]
+    testing_comparison: jet_foundation.testing_comparison
 }
+use comparison_verdict: jet_foundation.comparison_verdict
 
-outcome_value: fn(observation: ComparisonObservation) -> Dyn {
+outcome_value: fn(observation: testing_comparison.ComparisonObservation) -> Dyn {
     json.parse(observation.raw) !! panic("comparison outcome observation `{observation.raw}` is not JSON")
 }
 
-outcome_sample: fn(case_id: String, reference: ComparisonObservation, candidate: ComparisonObservation) -> ComparisonSample {
+outcome_sample: fn(case_id: String, reference: testing_comparison.ComparisonObservation, candidate: testing_comparison.ComparisonObservation) -> testing_comparison.ComparisonSample {
     equal: outcome_value(reference).equal_unordered(outcome_value(candidate))
-    ComparisonSample{
-        identity: ComparisonIdentity{case_id: case_id.copy(), input_id: "input-{case_id}", seed: None, source: "fixture", tool: "test", target: "host"},
+    testing_comparison.ComparisonSample{
+        identity: testing_comparison.ComparisonIdentity{case_id: case_id.copy(), input_id: "input-{case_id}", seed: None, source: "fixture", tool: "test", target: "host"},
         reference: reference.copy(),
         candidate: candidate.copy(),
         reference_replay: None,
@@ -43,73 +25,73 @@ outcome_sample: fn(case_id: String, reference: ComparisonObservation, candidate:
     }
 }
 
-outcome_value_sample: fn(case_id: String, reference: String, candidate: String) -> ComparisonSample {
-    outcome_sample(case_id, comparison_observation_value(reference), comparison_observation_value(candidate))
+outcome_value_sample: fn(case_id: String, reference: String, candidate: String) -> testing_comparison.ComparisonSample {
+    outcome_sample(case_id, testing_comparison.comparison_observation_value(reference), testing_comparison.comparison_observation_value(candidate))
 }
 
-outcome_with_replays: fn(sample: ComparisonSample, reference: String, candidate: String) -> ComparisonSample {
+outcome_with_replays: fn(sample: testing_comparison.ComparisonSample, reference: String, candidate: String) -> testing_comparison.ComparisonSample {
     ^result: sample
-    result.reference_replay = Val(comparison_observation_value(reference))
-    result.candidate_replay = Val(comparison_observation_value(candidate))
+    result.reference_replay = Val(testing_comparison.comparison_observation_value(reference))
+    result.candidate_replay = Val(testing_comparison.comparison_observation_value(candidate))
     result
 }
 
 // The text of the assertion failure, or "" when the record passes.
-outcome_failure: fn(record: ComparisonRecord) -> String {
-    if comparison_record_assert_equal(record) == {
+outcome_failure: fn(record: testing_comparison.ComparisonRecord) -> String {
+    if testing_comparison.comparison_record_assert_equal(record) == {
         .Ok(_) -> ""
-        .Err(error) -> comparison_assertion_error_text(error)
+        .Err(error) -> testing_comparison.comparison_assertion_error_text(error)
     }
 }
 
-outcome_invalid: fn(record: ComparisonRecord) -> String {
-    if comparison_record_validate(record) == {
+outcome_invalid: fn(record: testing_comparison.ComparisonRecord) -> String {
+    if testing_comparison.comparison_record_validate(record) == {
         .Ok(_) -> ""
         .Err(error) -> error.message
     }
 }
 
-outcome_case: fn(sample: ComparisonSample?) -> String {
+outcome_case: fn(sample: testing_comparison.ComparisonSample?) -> String {
     found: sample.copy() ?? return "none"
     found.identity.case_id.copy()
 }
 
 #Test("comparison outcome: every outcome but matched fails, including timed-out and canceled runs") {
-    statuses: [ComparisonStatus]{.Mismatch, .Empty, .Unsupported, .Unavailable, .Timeout, .Canceled, .InvalidOracle, .Contaminated}
+    statuses: [testing_comparison.ComparisonStatus]{.Mismatch, .Empty, .Unsupported, .Unavailable, .Timeout, .Canceled, .InvalidOracle, .Contaminated}
     loop status in statuses {
-        record: comparison_record_terminal(ObservationRelation.TypedEquality, status, "runner reported it")
-        assert(!comparison_status_is_success(status), "{comparison_status_as_str(status)} counts as success")
-        assert_eq(outcome_failure(record), "comparison {comparison_status_as_str(status)}: runner reported it")
+        record: testing_comparison.comparison_record_terminal(testing_comparison.ObservationRelation.TypedEquality, status, "runner reported it")
+        assert(!testing_comparison.comparison_status_is_success(status), "{testing_comparison.comparison_status_as_str(status)} counts as success")
+        assert_eq(outcome_failure(record), "comparison {testing_comparison.comparison_status_as_str(status)}: runner reported it")
     }
-    assert_eq(comparison_status_as_str(ComparisonStatus.Timeout), "timeout")
-    assert_eq(comparison_status_as_str(ComparisonStatus.Canceled), "canceled")
+    assert_eq(testing_comparison.comparison_status_as_str(testing_comparison.ComparisonStatus.Timeout), "timeout")
+    assert_eq(testing_comparison.comparison_status_as_str(testing_comparison.ComparisonStatus.Canceled), "canceled")
     // A run whose cases all matched still fails when the runner timed out or was canceled.
-    stopped: [ComparisonStatus]{ComparisonStatus.Timeout, ComparisonStatus.Canceled}
+    stopped: [testing_comparison.ComparisonStatus]{testing_comparison.ComparisonStatus.Timeout, testing_comparison.ComparisonStatus.Canceled}
     loop status in stopped {
-        ^record: testing_compare_samples(ObservationRelation.TypedEquality, [ComparisonSample]{outcome_value_sample("a", "1", "1")})
-        assert(record.status == ComparisonStatus.Matched, "the observed case matched")
+        ^record: comparison_verdict.testing_compare_samples(testing_comparison.ObservationRelation.TypedEquality, [testing_comparison.ComparisonSample]{outcome_value_sample("a", "1", "1")})
+        assert(record.status == testing_comparison.ComparisonStatus.Matched, "the observed case matched")
         record.status = status
-        assert(outcome_failure(record).starts_with("comparison {comparison_status_as_str(status)}:"), "a recorded {comparison_status_as_str(status)} passed")
+        assert(outcome_failure(record).starts_with("comparison {testing_comparison.comparison_status_as_str(status)}:"), "a recorded {testing_comparison.comparison_status_as_str(status)} passed")
     }
 }
 
 #Test("comparison outcome: empty and entirely discarded runs are empty, and any discard blocks matched") {
-    empty: testing_compare_samples_with_discarded(ObservationRelation.TypedEquality, [ComparisonSample]{}, 0)
-    assert(empty.status == ComparisonStatus.Empty, "no cases is empty")
+    empty: comparison_verdict.testing_compare_samples_with_discarded(testing_comparison.ObservationRelation.TypedEquality, [testing_comparison.ComparisonSample]{}, 0)
+    assert(empty.status == testing_comparison.ComparisonStatus.Empty, "no cases is empty")
     assert_eq(outcome_failure(empty), "comparison empty: comparison corpus is empty")
-    discarded: testing_compare_samples_with_discarded(ObservationRelation.TypedEquality, [ComparisonSample]{}, 3)
-    assert(discarded.status == ComparisonStatus.Empty, "all discarded is empty")
+    discarded: comparison_verdict.testing_compare_samples_with_discarded(testing_comparison.ObservationRelation.TypedEquality, [testing_comparison.ComparisonSample]{}, 3)
+    assert(discarded.status == testing_comparison.ComparisonStatus.Empty, "all discarded is empty")
     assert_eq(outcome_failure(discarded), "comparison empty: all comparison cases were discarded")
-    partial: testing_compare_samples_with_discarded(ObservationRelation.TypedEquality, [ComparisonSample]{outcome_value_sample("a", "1", "1")}, 1)
-    assert(partial.status == ComparisonStatus.InvalidOracle, "a discard with matching cases is an invalid oracle")
+    partial: comparison_verdict.testing_compare_samples_with_discarded(testing_comparison.ObservationRelation.TypedEquality, [testing_comparison.ComparisonSample]{outcome_value_sample("a", "1", "1")}, 1)
+    assert(partial.status == testing_comparison.ComparisonStatus.InvalidOracle, "a discard with matching cases is an invalid oracle")
     assert_eq(outcome_failure(partial), "comparison invalid_oracle: comparison discarded cases and cannot claim equality")
     ^missing: outcome_value_sample("a", "1", "1")
     missing.declared_equal = None
-    assert(testing_compare_samples(ObservationRelation.TypedEquality, [ComparisonSample]{missing}).status == ComparisonStatus.InvalidOracle, "an undeclared equality cannot match")
+    assert(comparison_verdict.testing_compare_samples(testing_comparison.ObservationRelation.TypedEquality, [testing_comparison.ComparisonSample]{missing}).status == testing_comparison.ComparisonStatus.InvalidOracle, "an undeclared equality cannot match")
 }
 
 #Test("comparison outcome: no record claims universal proof, and a matched record needs cases and no discards") {
-    matched: testing_compare_samples(ObservationRelation.TypedEquality, [ComparisonSample]{outcome_value_sample("a", "1", "1")})
+    matched: comparison_verdict.testing_compare_samples(testing_comparison.ObservationRelation.TypedEquality, [testing_comparison.ComparisonSample]{outcome_value_sample("a", "1", "1")})
     assert(!matched.universal_proof, "equal samples are not a universal proof")
     assert_eq(outcome_invalid(matched), "")
     assert_eq(outcome_failure(matched), "")
@@ -117,7 +99,7 @@ outcome_case: fn(sample: ComparisonSample?) -> String {
     claimed.universal_proof = true
     assert_eq(outcome_invalid(claimed), "comparison records cannot claim universal proof")
     ^hollow: matched.copy()
-    hollow.samples = [ComparisonSample]{}
+    hollow.samples = [testing_comparison.ComparisonSample]{}
     assert_eq(outcome_invalid(hollow), "matched comparison records require non-empty samples and no discarded cases")
     assert(outcome_failure(hollow) != "", "a matched record without cases passed")
     ^skipped: matched
@@ -128,53 +110,53 @@ outcome_case: fn(sample: ComparisonSample?) -> String {
 
 #Test("comparison outcome: an observation that changes on replay is contamination, ahead of any mismatch") {
     steady: outcome_with_replays(outcome_value_sample("a", "1", "1"), "1", "1")
-    assert(testing_compare_samples(ObservationRelation.TypedEquality, [ComparisonSample]{steady.copy()}).status == ComparisonStatus.Matched, "stable replays match")
+    assert(comparison_verdict.testing_compare_samples(testing_comparison.ObservationRelation.TypedEquality, [testing_comparison.ComparisonSample]{steady.copy()}).status == testing_comparison.ComparisonStatus.Matched, "stable replays match")
     drifting: outcome_with_replays(outcome_value_sample("b", "1", "1"), "2", "1")
-    reference: testing_compare_samples(ObservationRelation.TypedEquality, [ComparisonSample]{steady, drifting})
-    assert(reference.status == ComparisonStatus.Contaminated, "a changed reference replay is contamination")
+    reference: comparison_verdict.testing_compare_samples(testing_comparison.ObservationRelation.TypedEquality, [testing_comparison.ComparisonSample]{steady, drifting})
+    assert(reference.status == testing_comparison.ComparisonStatus.Contaminated, "a changed reference replay is contamination")
     assert_eq(reference.contamination ?? "", "reference observation changed on replay for case `b`")
     assert_eq(outcome_failure(reference), "comparison contaminated: reference observation changed on replay for case `b`")
-    candidate: testing_compare_samples(ObservationRelation.TypedEquality, [ComparisonSample]{outcome_with_replays(outcome_value_sample("c", "1", "1"), "1", "3")})
-    assert(candidate.status == ComparisonStatus.Contaminated, "a changed candidate replay is contamination")
+    candidate: comparison_verdict.testing_compare_samples(testing_comparison.ObservationRelation.TypedEquality, [testing_comparison.ComparisonSample]{outcome_with_replays(outcome_value_sample("c", "1", "1"), "1", "3")})
+    assert(candidate.status == testing_comparison.ComparisonStatus.Contaminated, "a changed candidate replay is contamination")
     assert_eq(candidate.contamination ?? "", "candidate observation changed on replay for case `c`")
     // The case also mismatches; contamination wins, so it can't be reported as a counterexample.
-    both: testing_compare_samples(ObservationRelation.TypedEquality, [ComparisonSample]{outcome_with_replays(outcome_value_sample("d", "1", "2"), "1", "5")})
-    assert(both.status == ComparisonStatus.Contaminated, "a contaminated mismatch is contamination")
+    both: comparison_verdict.testing_compare_samples(testing_comparison.ObservationRelation.TypedEquality, [testing_comparison.ComparisonSample]{outcome_with_replays(outcome_value_sample("d", "1", "2"), "1", "5")})
+    assert(both.status == testing_comparison.ComparisonStatus.Contaminated, "a contaminated mismatch is contamination")
     assert(both.reduced_counterexample == None, "a contaminated case became a counterexample")
 }
 
 #Test("comparison outcome: reduction keeps only a case that still mismatches under the same relation") {
-    original: testing_compare_samples(ObservationRelation.TypedEquality, [ComparisonSample]{outcome_value_sample("long", "[1,2,7]", "[1,2,8]")})
-    assert(original.status == ComparisonStatus.Mismatch, "the original mismatches")
-    passing: [ComparisonSample]{outcome_value_sample("passing", "[1]", "[1]")}
-    drifting: [ComparisonSample]{outcome_with_replays(outcome_value_sample("drifting", "[7]", "[8]"), "[9]", "[8]")}
-    short: [ComparisonSample]{outcome_value_sample("short", "[7]", "[8]")}
-    assert_eq(outcome_case(testing_reduce_mismatch(original, [[ComparisonSample]]{passing.copy(), drifting.copy(), short.copy()})), "short")
-    assert_eq(outcome_case(testing_reduce_mismatch(original, [[ComparisonSample]]{passing.copy(), drifting})), "long")
-    assert_eq(outcome_case(testing_reduce_mismatch(original, [[ComparisonSample]]{})), "long")
-    matched: testing_compare_samples(ObservationRelation.TypedEquality, passing)
-    assert_eq(outcome_case(testing_reduce_mismatch(matched, [[ComparisonSample]]{short})), "none")
+    original: comparison_verdict.testing_compare_samples(testing_comparison.ObservationRelation.TypedEquality, [testing_comparison.ComparisonSample]{outcome_value_sample("long", "[1,2,7]", "[1,2,8]")})
+    assert(original.status == testing_comparison.ComparisonStatus.Mismatch, "the original mismatches")
+    passing: [testing_comparison.ComparisonSample]{outcome_value_sample("passing", "[1]", "[1]")}
+    drifting: [testing_comparison.ComparisonSample]{outcome_with_replays(outcome_value_sample("drifting", "[7]", "[8]"), "[9]", "[8]")}
+    short: [testing_comparison.ComparisonSample]{outcome_value_sample("short", "[7]", "[8]")}
+    assert_eq(outcome_case(comparison_verdict.testing_reduce_mismatch(original, [[testing_comparison.ComparisonSample]]{passing.copy(), drifting.copy(), short.copy()})), "short")
+    assert_eq(outcome_case(comparison_verdict.testing_reduce_mismatch(original, [[testing_comparison.ComparisonSample]]{passing.copy(), drifting})), "long")
+    assert_eq(outcome_case(comparison_verdict.testing_reduce_mismatch(original, [[testing_comparison.ComparisonSample]]{})), "long")
+    matched: comparison_verdict.testing_compare_samples(testing_comparison.ObservationRelation.TypedEquality, passing)
+    assert_eq(outcome_case(comparison_verdict.testing_reduce_mismatch(matched, [[testing_comparison.ComparisonSample]]{short})), "none")
 }
 
 #Test("comparison outcome: reduction under ordered effects and typed failure compares what each relation declares") {
-    reference: comparison_observation_with_effects(comparison_observation_value("\"ok\""), [String]{"open", "write", "close"})
-    swapped: comparison_observation_with_effects(comparison_observation_value("\"ok\""), [String]{"open", "close", "write"})
-    original: testing_compare_samples(ObservationRelation.OrderedEffects, [ComparisonSample]{outcome_sample("long", reference, swapped)})
-    assert(original.status == ComparisonStatus.Mismatch, "a reordered effect mismatches under ordered effects")
+    reference: testing_comparison.comparison_observation_with_effects(testing_comparison.comparison_observation_value("\"ok\""), [String]{"open", "write", "close"})
+    swapped: testing_comparison.comparison_observation_with_effects(testing_comparison.comparison_observation_value("\"ok\""), [String]{"open", "close", "write"})
+    original: comparison_verdict.testing_compare_samples(testing_comparison.ObservationRelation.OrderedEffects, [testing_comparison.ComparisonSample]{outcome_sample("long", reference, swapped)})
+    assert(original.status == testing_comparison.ComparisonStatus.Mismatch, "a reordered effect mismatches under ordered effects")
     // Equal values with equal effects no longer mismatch, so that reduction is refused.
-    same: [ComparisonSample]{outcome_sample("same", reference, reference)}
+    same: [testing_comparison.ComparisonSample]{outcome_sample("same", reference, reference)}
     // Equal values whose effects are still out of order keep the mismatch.
-    kept: [ComparisonSample]{outcome_sample("kept", reference, swapped)}
-    assert_eq(outcome_case(testing_reduce_mismatch(original, [[ComparisonSample]]{same, kept.copy()})), "kept")
+    kept: [testing_comparison.ComparisonSample]{outcome_sample("kept", reference, swapped)}
+    assert_eq(outcome_case(comparison_verdict.testing_reduce_mismatch(original, [[testing_comparison.ComparisonSample]]{same, kept.copy()})), "kept")
     // Under typed equality the same pair would match: the relation is what decides.
-    assert(testing_compare_samples(ObservationRelation.TypedEquality, kept).status == ComparisonStatus.Matched, "typed equality ignores effects")
+    assert(comparison_verdict.testing_compare_samples(testing_comparison.ObservationRelation.TypedEquality, kept).status == testing_comparison.ComparisonStatus.Matched, "typed equality ignores effects")
 
-    refused: comparison_observation_failure("\"err\"", "NotFound")
-    denied: comparison_observation_failure("\"err\"", "Denied")
-    failing: testing_compare_samples(ObservationRelation.TypedFailure, [ComparisonSample]{outcome_sample("long", refused, denied)})
-    assert(failing.status == ComparisonStatus.Mismatch, "a different typed failure mismatches")
-    agree: [ComparisonSample]{outcome_sample("agree", refused, refused)}
-    differ: [ComparisonSample]{outcome_sample("differ", refused, denied)}
-    assert_eq(outcome_case(testing_reduce_mismatch(failing, [[ComparisonSample]]{agree.copy(), differ})), "differ")
-    assert_eq(outcome_case(testing_reduce_mismatch(failing, [[ComparisonSample]]{agree})), "long")
+    refused: testing_comparison.comparison_observation_failure("\"err\"", "NotFound")
+    denied: testing_comparison.comparison_observation_failure("\"err\"", "Denied")
+    failing: comparison_verdict.testing_compare_samples(testing_comparison.ObservationRelation.TypedFailure, [testing_comparison.ComparisonSample]{outcome_sample("long", refused, denied)})
+    assert(failing.status == testing_comparison.ComparisonStatus.Mismatch, "a different typed failure mismatches")
+    agree: [testing_comparison.ComparisonSample]{outcome_sample("agree", refused, refused)}
+    differ: [testing_comparison.ComparisonSample]{outcome_sample("differ", refused, denied)}
+    assert_eq(outcome_case(comparison_verdict.testing_reduce_mismatch(failing, [[testing_comparison.ComparisonSample]]{agree.copy(), differ})), "differ")
+    assert_eq(outcome_case(comparison_verdict.testing_reduce_mismatch(failing, [[testing_comparison.ComparisonSample]]{agree})), "long")
 }

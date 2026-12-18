@@ -5,18 +5,17 @@
 // `@build.*` spelling. Git credentials and URL query/fragment text are redacted
 // before they cross the projection.
 use {
-    jetpack_foundation.[
-        BUILD_FIELD_OPTIMIZE,
-        ENV_FILE,
-        PACKAGE_FILE,
-        TARGET_EXAMPLE,
-        TARGET_EXECUTABLE,
-        TARGET_LIBRARY,
-        TARGET_SANDBOX,
-        TARGET_TEST,
-        UNIFIED_LOCK_FILE,
-    ]
-    jet_foundation.[OutputKind, RuntimeLayer, build_option_row, jet_ring_layer_name]
+    syntax: jetpack_foundation.syntax
+    items: jet_foundation.items
+}
+use {
+    build_profiles
+    byte_text
+    dependencies_mod: dependencies
+    ring_layer: jet_foundation.ring_layer
+    shared4_mod: jet_foundation.shared4
+    syntax_registry: jetpack_foundation.syntax_registry
+    target_facts: jet_foundation.target_facts
 }
 
 // Version of the public package-model field matrix.
@@ -150,15 +149,15 @@ ProfileSetView: struct {
 
     // A schema-versioned profile set that keeps profile order.
     from_profiles: fn(profiles: [ProfileView]) -> ProfileSetView {
-        ProfileSetView{schema_version: PACKAGE_MODEL_SCHEMA_VERSION, file: ENV_FILE, profiles: profiles.copy()}
+        ProfileSetView{schema_version: PACKAGE_MODEL_SCHEMA_VERSION, file: syntax_registry.ENV_FILE, profiles: profiles.copy()}
     }
 }
 
 // Project one uncomposed package declaration into the public manifest view.
-pkg_manifest_view_from_facts: fn(facts: PackageFacts) -> ManifestView {
+pkg_manifest_view_from_facts: fn(facts: shared4.PackageFacts) -> ManifestView {
     ManifestView{
         schema_version: PACKAGE_MODEL_SCHEMA_VERSION,
-        file: PACKAGE_FILE,
+        file: syntax_registry.PACKAGE_FILE,
         jet: facts.jet.copy(),
         edition: facts.edition.copy(),
         description: facts.description.copy(),
@@ -174,10 +173,10 @@ pkg_manifest_view_from_facts: fn(facts: PackageFacts) -> ManifestView {
 }
 
 // Project composed package facts into the public package view.
-pkg_package_view_from_facts: fn(facts: PackageFacts) -> PackageView {
+pkg_package_view_from_facts: fn(facts: shared4.PackageFacts) -> PackageView {
     PackageView{
         schema_version: PACKAGE_MODEL_SCHEMA_VERSION,
-        file: PACKAGE_FILE,
+        file: syntax_registry.PACKAGE_FILE,
         jet: facts.jet.copy(),
         edition: facts.edition.copy(),
         description: facts.description.copy(),
@@ -193,7 +192,7 @@ pkg_package_view_from_facts: fn(facts: PackageFacts) -> PackageView {
 }
 
 // Project the lock model without authority or secret-bearing source fields.
-pkg_lock_view_from_lock: fn(lock: LockFile) -> LockView {
+pkg_lock_view_from_lock: fn(lock: shared5.LockFile) -> LockView {
     ^packages: [LockedPackageView]{}
     loop package in lock.packages {
         revision: if package.locked == {
@@ -217,16 +216,16 @@ pkg_lock_view_from_lock: fn(lock: LockFile) -> LockView {
     }
     LockView{
         schema_version: PACKAGE_MODEL_SCHEMA_VERSION,
-        file: UNIFIED_LOCK_FILE,
+        file: syntax_registry.UNIFIED_LOCK_FILE,
         version: lock.version,
         root_dependencies: lock.root_dependencies.copy(),
         packages: packages,
     }
 }
 
-pkg_view_layer: fn(layer: RuntimeLayer?) -> String? {
+pkg_view_layer: fn(layer: target_facts.RuntimeLayer?) -> String? {
     value: layer.copy() ?? return None
-    Val(jet_ring_layer_name(value))
+    Val(ring_layer.jet_ring_layer_name(value))
 }
 
 pkg_view_redacted_repository: fn(repository: String?) -> String? {
@@ -235,28 +234,28 @@ pkg_view_redacted_repository: fn(repository: String?) -> String? {
 }
 
 // Dependencies in name order.
-pkg_dependency_views: fn(dependencies: [String:DepSource]) -> [DependencyView] {
+pkg_dependency_views: fn(dependencies: [String:shared4.DepSource]) -> [DependencyView] {
     ^names: dependencies.keys().to_list()
     names.sort()
     ^out: [DependencyView]{}
     loop name in names {
-        out.push(DependencyView{name: name.copy(), source: pkg_dep_display_redacted(dependencies[name])})
+        out.push(DependencyView{name: name.copy(), source: dependencies_mod.pkg_dep_display_redacted(dependencies[name])})
     }
     out
 }
 
 // A target's manifest spelling: the registry word `pkg_parse_target` reads.
-pkg_package_target_name: fn(target: PackageTarget) -> String {
+pkg_package_target_name: fn(target: shared4.PackageTarget) -> String {
     if target == {
-        .Library -> TARGET_LIBRARY
-        .Executable -> TARGET_EXECUTABLE
-        .Test -> TARGET_TEST
-        .Example -> TARGET_EXAMPLE
-        .Sandbox(_) -> TARGET_SANDBOX
+        .Library -> syntax_registry.TARGET_LIBRARY
+        .Executable -> syntax_registry.TARGET_EXECUTABLE
+        .Test -> syntax_registry.TARGET_TEST
+        .Example -> syntax_registry.TARGET_EXAMPLE
+        .Sandbox(_) -> syntax_registry.TARGET_SANDBOX
     }
 }
 
-pkg_package_target_views: fn(packages: [PackageEntry]) -> [PackageTargetView] {
+pkg_package_target_views: fn(packages: [shared4.PackageEntry]) -> [PackageTargetView] {
     ^out: [PackageTargetView]{}
     loop package in packages {
         ^targets: [String]{}
@@ -266,7 +265,7 @@ pkg_package_target_views: fn(packages: [PackageEntry]) -> [PackageTargetView] {
     out
 }
 
-pkg_target_profile_views: fn(targets: PackageTargets) -> [TargetProfileView] {
+pkg_target_profile_views: fn(targets: shared4.PackageTargets) -> [TargetProfileView] {
     ^out: [TargetProfileView]{}
     loop selection in targets.iter() {
         out.push(TargetProfileView{name: selection.name.copy(), profile: selection.profile.as_str()})
@@ -274,7 +273,7 @@ pkg_target_profile_views: fn(targets: PackageTargets) -> [TargetProfileView] {
     out
 }
 
-pkg_output_kind_name: fn(kind: OutputKind) -> String {
+pkg_output_kind_name: fn(kind: items.OutputKind) -> String {
     if kind == {
         .Library -> "library"
         .Executable -> "executable"
@@ -287,7 +286,7 @@ pkg_output_kind_name: fn(kind: OutputKind) -> String {
 }
 
 // Outputs in output-name order.
-pkg_output_views: fn(outputs: [String:OutputFact]) -> [OutputView] {
+pkg_output_views: fn(outputs: [String:shared4.OutputFact]) -> [OutputView] {
     ^names: outputs.keys().to_list()
     names.sort()
     ^out: [OutputView]{}
@@ -298,7 +297,7 @@ pkg_output_views: fn(outputs: [String:OutputFact]) -> [OutputView] {
     out
 }
 
-pkg_build_panic_name: fn(panic_mode: BuildPanic?) -> String? {
+pkg_build_panic_name: fn(panic_mode: build_profiles.BuildPanic?) -> String? {
     mode: panic_mode.copy() ?? return None
     if mode == {
         .Unwind -> Val("unwind")
@@ -308,11 +307,11 @@ pkg_build_panic_name: fn(panic_mode: BuildPanic?) -> String? {
 
 // The `optimize` build-option row's `jet build` stock.
 pkg_build_stock_optimize: fn() -> String {
-    if build_option_row(BUILD_FIELD_OPTIMIZE) == .Val(row) { return row.stock_build.copy() }
+    if shared4_mod.build_option_row(syntax.BUILD_FIELD_OPTIMIZE) == .Val(row) { return row.stock_build.copy() }
     panic("the build-option table has no `optimize` row")
 }
 
-pkg_build_profile_views: fn(profiles: [BuildProfileDef]) -> [BuildProfileView] {
+pkg_build_profile_views: fn(profiles: [shared4.BuildProfileDef]) -> [BuildProfileView] {
     ^out: [BuildProfileView]{}
     loop profile in profiles {
         optimize: if profile.optimize == {
@@ -334,7 +333,7 @@ pkg_build_profile_views: fn(profiles: [BuildProfileDef]) -> [BuildProfileView] {
     out
 }
 
-pkg_lock_source_kind: fn(source: LockSource) -> String {
+pkg_lock_source_kind: fn(source: shared5.LockSource) -> String {
     if source == {
         .Root -> "root"
         .Path(_) -> "path"
@@ -347,7 +346,7 @@ pkg_lock_source_kind: fn(source: LockSource) -> String {
     }
 }
 
-pkg_lock_source_reference: fn(source: LockSource) -> String? {
+pkg_lock_source_reference: fn(source: shared5.LockSource) -> String? {
     if source == {
         .Root -> None
         .Path(_) -> None
@@ -372,11 +371,11 @@ pkg_redact_repository_url: fn(value: String) -> String {
             break
         }
     }
-    base: pkg_bytes_text(raw, 0, end)
+    base: byte_text.pkg_bytes_text(raw, 0, end)
     bytes: base.bytes()
     ^separator: -1
     loop index in 0..<bytes.len() {
-        if pkg_bytes_starts_with(bytes, index, "://".bytes()) {
+        if byte_text.pkg_bytes_starts_with(bytes, index, "://".bytes()) {
             separator = index
             break
         }
@@ -396,5 +395,9 @@ pkg_redact_repository_url: fn(value: String) -> String {
         if (Int{bytes[index]}) == 64 { at = index }
     }
     if at < 0 { return base }
-    "{pkg_bytes_text(bytes, 0, authority_start)}{pkg_bytes_text(bytes, at + 1, authority_end)}{pkg_bytes_text(bytes, authority_end, bytes.len())}"
+    "{byte_text.pkg_bytes_text(bytes, 0, authority_start)}{byte_text.pkg_bytes_text(bytes, at + 1, authority_end)}{byte_text.pkg_bytes_text(bytes, authority_end, bytes.len())}"
 }
+
+shared4: module {}
+
+shared5: module {}

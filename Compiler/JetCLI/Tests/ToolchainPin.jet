@@ -1,9 +1,9 @@
 // Real existing pin/lock writer; no transport or pin resolution mock.
 use {
-    jet_driver.[JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR]
-    jetpack_trust.[trust_pin_locked_toolchain]
+    verbs: jet_driver.verbs
+    pin_read: jetpack_trust.pin_read
     cli_files: core.files
-    jet_cli.[jet_cli_update_jet_pin]
+    toolchain_pin: jet_cli.toolchain_pin
 }
 
 JetCLIPinFixtureRoot: struct {
@@ -18,11 +18,11 @@ JetCLIPinFixtureRoot: struct {
     root: cli_files.tmpdir("jet-cli-pin-") !! panic("temporary pin project")
     owner: JetCLIPinFixtureRoot{path: root.copy()}
     #Defer { close(owner) }
-    output: jet_cli_update_jet_pin(root, Val("a0.4"), "a0.4.2", false, false, false)
+    output: toolchain_pin.update_jet_pin(root, Val("a0.4"), "a0.4.2", false, false, false)
     assert_eq(output.stdout, "")
     assert_eq(output.stderr, "jet: pinned toolchain a0.4 → a0.4.0 (locked in .jet/lock)\n")
-    assert_eq(output.exit_code, JET_DRIVER_EXIT_OK)
-    locked: trust_pin_locked_toolchain(root) ?? panic("real locked toolchain")
+    assert_eq(output.exit_code, verbs.EXIT_OK2)
+    locked: pin_read.trust_pin_locked_toolchain(root) ?? panic("real locked toolchain")
     assert_eq(locked.channel, "a0.4")
     assert_eq(locked.version, "a0.4.0")
 }
@@ -33,11 +33,11 @@ JetCLIPinFixtureRoot: struct {
     #Defer { close(owner) }
     modes: [{json: Bool, quiet: Bool}]{{json: true, quiet: false}, {json: false, quiet: true}, {json: true, quiet: true}}
     loop mode in modes {
-        output: jet_cli_update_jet_pin(root, Val("a0.4.2"), "a0.4.2", false, mode.json, mode.quiet)
+        output: toolchain_pin.update_jet_pin(root, Val("a0.4.2"), "a0.4.2", false, mode.json, mode.quiet)
         assert_eq(output.stdout, "")
         assert_eq(output.stderr, "")
-        assert_eq(output.exit_code, JET_DRIVER_EXIT_OK)
-        locked: trust_pin_locked_toolchain(root) ?? panic("real locked toolchain")
+        assert_eq(output.exit_code, verbs.EXIT_OK2)
+        locked: pin_read.trust_pin_locked_toolchain(root) ?? panic("real locked toolchain")
         assert_eq(locked.channel, "a0.4.2")
         assert_eq(locked.version, "a0.4.2")
     }
@@ -47,9 +47,9 @@ JetCLIPinFixtureRoot: struct {
     root: cli_files.tmpdir("jet-cli-pin-invalid-") !! panic("temporary pin project")
     owner: JetCLIPinFixtureRoot{path: root.copy()}
     #Defer { close(owner) }
-    output: jet_cli_update_jet_pin(root, Val("1"), "a0.4.2", false, true, true)
+    output: toolchain_pin.update_jet_pin(root, Val("1"), "a0.4.2", false, true, true)
     assert_eq(output.stdout, "")
     assert_eq(output.stderr, "Error: Jet.InvalidToolchainPin: `1` is not a valid toolchain pin\n Why: The `jet:` field pins which Jet toolchain builds this project — its value is a channel ref, not a version range.\n Fix: Write a channel: `jet: \"a0.0\"` (track the a0.0 series), `jet: \"a0.0.43\"` (exact), or a named channel like `jet: main`.\nMore: jet-lang.dev/e/Jet.InvalidToolchainPin\n")
-    assert_eq(output.exit_code, JET_DRIVER_EXIT_USER_ERROR)
+    assert_eq(output.exit_code, verbs.EXIT_USER_ERROR2)
     assert(!cli_files.exists(cli_files.join(root, ".jet/lock")))
 }

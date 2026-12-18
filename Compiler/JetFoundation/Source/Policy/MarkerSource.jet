@@ -4,37 +4,44 @@
 // malformed row is a bug in a file that ships with the compiler, so it panics
 // with the offending declaration.
 
+use {
+    applied_rules
+    build_time
+    names_mod: "../AST/Names.jet"
+    syntax_registry
+}
+
 // The cases of `Site` in Core/Prelude/Prelude.jet, by name and in order.
-MARKER_SOURCE_SITES: #run effect_vocabulary_enum_names("Core/Prelude/Prelude.jet", embed_file("toolchain:Core/Prelude/Prelude.jet"), "Site")
+SITES: #run common.enum_names("Core/Prelude/Prelude.jet", embed_file("toolchain:Core/Prelude/Prelude.jet"), "Site")
 
 // The cases of `MarkerScope` in Core/Prelude/Prelude.jet (the type of
 // `Marker.scopes`), by name and in order.
-MARKER_SOURCE_SCOPES: #run effect_vocabulary_enum_names("Core/Prelude/Prelude.jet", embed_file("toolchain:Core/Prelude/Prelude.jet"), "MarkerScope")
+SCOPES: #run common.enum_names("Core/Prelude/Prelude.jet", embed_file("toolchain:Core/Prelude/Prelude.jet"), "MarkerScope")
 
 // The cases of `MarkerResolution` in Core/Prelude/Prelude.jet (the type of
 // `Marker.resolution`), by name and in order.
-MARKER_SOURCE_RESOLUTIONS: #run effect_vocabulary_enum_names("Core/Prelude/Prelude.jet", embed_file("toolchain:Core/Prelude/Prelude.jet"), "MarkerResolution")
+RESOLUTIONS: #run common.enum_names("Core/Prelude/Prelude.jet", embed_file("toolchain:Core/Prelude/Prelude.jet"), "MarkerResolution")
 
 // The cases of `MarkerJumps` in Core/Prelude/Prelude.jet (the type of
 // `Marker.jumps`), by name and in order.
-MARKER_SOURCE_JUMPS: #run effect_vocabulary_enum_names("Core/Prelude/Prelude.jet", embed_file("toolchain:Core/Prelude/Prelude.jet"), "MarkerJumps")
+JUMPS: #run common.enum_names("Core/Prelude/Prelude.jet", embed_file("toolchain:Core/Prelude/Prelude.jet"), "MarkerJumps")
 
 // Tracks bracket depth and string literals so a separator inside either is
 // never mistaken for a top-level one.
-MarkerSourceScan: struct {
+Scan: struct {
     depth: Int,
     in_string: Bool,
     escaped: Bool,
 }
 
 // `Type{default}` split on its outer braces.
-MarkerSourceDefault: struct {
+Default: struct {
     type_text: String,
     default: String,
 }
 
 // True when this byte sits at top level and outside a string.
-marker_source_scan_step: fn(scan: ^MarkerSourceScan, byte: Int) -> Bool {
+scan_step: fn(scan: ^Scan, byte: Int) -> Bool {
     if scan.in_string {
         if {
             scan.escaped -> scan.escaped = false
@@ -63,40 +70,40 @@ marker_source_scan_step: fn(scan: ^MarkerSourceScan, byte: Int) -> Bool {
 }
 
 // Comma-separated entries at nesting depth zero, outside string literals.
-marker_source_split_top_level: fn(text: String) -> [String] {
+split_top_level: fn(text: String) -> [String] {
     ^entries: [String]{}
     ^start: 0
-    ^scan: MarkerSourceScan{depth: 0, in_string: false, escaped: false}
+    ^scan: Scan{depth: 0, in_string: false, escaped: false}
     bytes: text.bytes()
     loop (index, byte) in bytes {
         value: Int{byte}
-        if marker_source_scan_step(^scan, value) && value == 44 {
-            entries.push(foundation_byte_text(bytes, start, index).trim())
+        if scan_step(^scan, value) && value == 44 {
+            entries.push(common.byte_text(bytes, start, index).trim())
             start = index + 1
         }
     }
-    last: foundation_byte_text(bytes, start, bytes.len()).trim()
+    last: common.byte_text(bytes, start, bytes.len()).trim()
     if last.len() > 0 { entries.push(last) }
     entries
 }
 
 // Split `Type{default}` on its outer braces. Braces inside the default belong
 // to the value, as do commas and braces inside strings.
-marker_source_split_default: fn(value: String) -> MarkerSourceDefault? {
+split_default: fn(value: String) -> Default? {
     bytes: value.bytes()
-    ^scan: MarkerSourceScan{depth: 0, in_string: false, escaped: false}
+    ^scan: Scan{depth: 0, in_string: false, escaped: false}
     loop (index, byte) in bytes {
         current: Int{byte}
         if scan.depth == 0 && !scan.in_string && current == 123 {
-            ^default_scan: MarkerSourceScan{depth: 0, in_string: false, escaped: false}
+            ^default_scan: Scan{depth: 0, in_string: false, escaped: false}
             loop end in index..<bytes.len() {
                 inner: Int{bytes[end]}
-                marker_source_scan_step(^default_scan, inner)
+                scan_step(^default_scan, inner)
                 if inner == 125 && default_scan.depth == 0 && !default_scan.in_string {
-                    if foundation_byte_text(bytes, end + 1, bytes.len()).trim().len() == 0 {
-                        return Val(MarkerSourceDefault{
-                            type_text: foundation_byte_text(bytes, 0, index).trim(),
-                            default: foundation_byte_text(bytes, index + 1, end).trim(),
+                    if common.byte_text(bytes, end + 1, bytes.len()).trim().len() == 0 {
+                        return Val(Default{
+                            type_text: common.byte_text(bytes, 0, index).trim(),
+                            default: common.byte_text(bytes, index + 1, end).trim(),
                         })
                     }
                     break
@@ -104,62 +111,46 @@ marker_source_split_default: fn(value: String) -> MarkerSourceDefault? {
             }
             break
         }
-        marker_source_scan_step(^scan, current)
+        scan_step(^scan, current)
     }
     None
 }
 
-// The entries of a `[…]` value.
-marker_source_list: fn(value: String) -> [String] {
-    if !value.starts_with("[") || !value.ends_with("]") || value.len() < 2 {
-        build_time_refused("expected a `[…]` list, found `{value}`")
-    }
-    marker_source_split_top_level(foundation_byte_text(value.bytes(), 1, value.count_bytes() - 1))
-}
-
-marker_source_flag: fn(value: String, line: String) -> Bool {
-    if value == {
-        "true" -> true
-        "false" -> false
-        else -> build_time_refused("a marker fact reads `true` or `false`, found `{value}` in {line}")
-    }
-}
-
-marker_source_unprefixed: fn(written: String) -> String {
+unprefixed: fn(written: String) -> String {
     if written.starts_with(".") {
-        return foundation_byte_text(written.bytes(), 1, written.count_bytes())
+        return common.byte_text(written.bytes(), 1, written.count_bytes())
     }
     written.copy()
 }
 
-marker_source_site: fn(written: String, line: String) -> String {
-    name: marker_source_unprefixed(written)
-    if !MARKER_SOURCE_SITES.contains(name) {
-        build_time_refused("`{written}` is not a marker site, in {line}")
+source_site: fn(written: String, line: String) -> String {
+    name: unprefixed(written)
+    if !SITES.contains(name) {
+        build_time.time_refused("`{written}` is not a marker site, in {line}")
     }
     name
 }
 
-marker_source_scope: fn(written: String, line: String) -> String {
-    name: marker_source_unprefixed(written)
-    if !MARKER_SOURCE_SCOPES.contains(name) {
-        build_time_refused("`{name}` is not a policy scope, in {line}")
+source_scope: fn(written: String, line: String) -> String {
+    name: unprefixed(written)
+    if !SCOPES.contains(name) {
+        build_time.time_refused("`{name}` is not a policy scope, in {line}")
     }
     name
 }
 
-marker_source_resolution: fn(written: String, line: String) -> String {
-    name: marker_source_unprefixed(written)
-    if !MARKER_SOURCE_RESOLUTIONS.contains(name) {
-        build_time_refused("`{name}` is not a resolution, in {line}")
+source_resolution: fn(written: String, line: String) -> String {
+    name: unprefixed(written)
+    if !RESOLUTIONS.contains(name) {
+        build_time.time_refused("`{name}` is not a resolution, in {line}")
     }
     name
 }
 
-marker_source_jumps: fn(written: String, line: String) -> String {
-    name: marker_source_unprefixed(written)
-    if !MARKER_SOURCE_JUMPS.contains(name) {
-        build_time_refused("`{name}` is not a jump class, in {line}")
+source_jumps: fn(written: String, line: String) -> String {
+    name: unprefixed(written)
+    if !JUMPS.contains(name) {
+        build_time.time_refused("`{name}` is not a jump class, in {line}")
     }
     name
 }
@@ -168,30 +159,30 @@ marker_source_jumps: fn(written: String, line: String) -> String {
 // or a closed `core.compiler.lang` menu, read as an identifier from it.
 // `NamingCase | String` is a string or a word of that menu.
 // `PolicySetting` entries are `key = value`, so it binds as a free value.
-marker_source_arg_type: fn(source_type: String) -> TAppliedRuleArgKind {
+arg_type: fn(source_type: String) -> applied_rules.TAppliedRuleArgKind {
     if source_type == {
-        "Value" | "PolicySetting" | "[Ident]" -> TAppliedRuleArgKind.Any
-        "String" -> TAppliedRuleArgKind.String
-        "Path" -> TAppliedRuleArgKind.Path
-        "Ident" -> TAppliedRuleArgKind.Ident
-        "Bool" -> TAppliedRuleArgKind.Bool
-        "Int" -> TAppliedRuleArgKind.Int
-        "Duration | String" -> TAppliedRuleArgKind.DurationOrString
-        "Duration | Instant" -> TAppliedRuleArgKind.DurationOrInstant
-        "NamingCase | String" -> TAppliedRuleArgKind.StringOrMenu
-        "[Effect]" -> TAppliedRuleArgKind.EffectRoots
-        else -> TAppliedRuleArgKind.Ident
+        "Value" | "PolicySetting" | "[Ident]" -> applied_rules.TAppliedRuleArgKind.Any
+        "String" -> applied_rules.TAppliedRuleArgKind.String
+        "Path" -> applied_rules.TAppliedRuleArgKind.Path
+        "Ident" -> applied_rules.TAppliedRuleArgKind.Ident
+        "Bool" -> applied_rules.TAppliedRuleArgKind.Bool
+        "Int" -> applied_rules.TAppliedRuleArgKind.Int
+        "Duration | String" -> applied_rules.TAppliedRuleArgKind.DurationOrString
+        "Duration | Instant" -> applied_rules.TAppliedRuleArgKind.DurationOrInstant
+        "NamingCase | String" -> applied_rules.TAppliedRuleArgKind.StringOrMenu
+        "[Effect]" -> applied_rules.TAppliedRuleArgKind.EffectRoots
+        else -> applied_rules.TAppliedRuleArgKind.Ident
     }
 }
 
-marker_source_byte_index: fn(text: String, byte: Int) -> Int? {
+source_byte_index: fn(text: String, byte: Int) -> Int? {
     loop (index, value) in text.bytes() {
         if (Int{value}) == byte { return Val(index) }
     }
     None
 }
 
-marker_source_last_byte_index: fn(text: String, byte: Int) -> Int? {
+last_byte_index: fn(text: String, byte: Int) -> Int? {
     ^found: Int?{None}
     loop (index, value) in text.bytes() {
         if (Int{value}) == byte { found = Val(index) }
@@ -199,124 +190,41 @@ marker_source_last_byte_index: fn(text: String, byte: Int) -> Int? {
     found
 }
 
-MARKER_SOURCE_LINE_COMMENT_FIRST: #run { Int{COMMENT_PREFIX.bytes()[0]} }
+SOURCE_LINE_COMMENT_FIRST: #run { Int{syntax_registry.COMMENT_PREFIX.bytes()[0]} }
 
-MARKER_SOURCE_LINE_COMMENT_SECOND: #run { Int{COMMENT_PREFIX.bytes()[1]} }
+SOURCE_LINE_COMMENT_SECOND: #run { Int{syntax_registry.COMMENT_PREFIX.bytes()[1]} }
 
-MARKER_SOURCE_BLOCK_OPEN_FIRST: #run { Int{BLOCK_COMMENT_OPEN.bytes()[0]} }
+BLOCK_OPEN_FIRST: #run { Int{syntax_registry.BLOCK_COMMENT_OPEN.bytes()[0]} }
 
-MARKER_SOURCE_BLOCK_OPEN_SECOND: #run { Int{BLOCK_COMMENT_OPEN.bytes()[1]} }
+BLOCK_OPEN_SECOND: #run { Int{syntax_registry.BLOCK_COMMENT_OPEN.bytes()[1]} }
 
-MARKER_SOURCE_BLOCK_CLOSE_FIRST: #run { Int{BLOCK_COMMENT_CLOSE.bytes()[0]} }
+BLOCK_CLOSE_FIRST: #run { Int{syntax_registry.BLOCK_COMMENT_CLOSE.bytes()[0]} }
 
-MARKER_SOURCE_BLOCK_CLOSE_SECOND: #run { Int{BLOCK_COMMENT_CLOSE.bytes()[1]} }
-
-// `source` without its `//` and `/* … */` comments; a comment opener inside
-// a string literal is text.
-marker_source_strip_comments: fn(source: String) -> String {
-    bytes: source.bytes()
-    ^out: [U8]{}
-    ^in_string: false
-    ^escaped: false
-    ^index: 0
-    loop index < bytes.len() {
-        byte: Int{bytes[index]}
-        following: if index + 1 < bytes.len() { (Int{bytes[index + 1]}) } else { 0 }
-        if in_string {
-            if {
-                escaped -> escaped = false
-                byte == 92 -> escaped = true
-                byte == 34 -> in_string = false
-                else -> {}
-            }
-            out.push(bytes[index])
-            index += 1
-            skip
-        }
-        if byte == MARKER_SOURCE_LINE_COMMENT_FIRST && following == MARKER_SOURCE_LINE_COMMENT_SECOND {
-            loop index < bytes.len() && (Int{bytes[index]}) != 10 { index += 1 }
-            skip
-        }
-        if byte == MARKER_SOURCE_BLOCK_OPEN_FIRST && following == MARKER_SOURCE_BLOCK_OPEN_SECOND {
-            index += 2
-            loop index + 1 < bytes.len() && !(Int{bytes[index]} == MARKER_SOURCE_BLOCK_CLOSE_FIRST && Int{bytes[index + 1]} == MARKER_SOURCE_BLOCK_CLOSE_SECOND) {
-                index += 1
-            }
-            index += 2
-            skip
-        }
-        if byte == 34 { in_string = true }
-        out.push(bytes[index])
-        index += 1
-    }
-    // Valid UTF-8: `source`'s own bytes in order, less each comment cut between its ASCII delimiters, so the lossy decode keeps every byte.
-    String.from_bytes_lossy(out)
-}
-
-// The members of a declaration body: entries at nesting depth zero, outside
-// string literals, separated by line ends, commas or semicolons.
-marker_source_members: fn(text: String) -> [String] {
-    ^entries: [String]{}
-    ^start: 0
-    ^scan: MarkerSourceScan{depth: 0, in_string: false, escaped: false}
-    bytes: text.bytes()
-    loop (index, byte) in bytes {
-        value: Int{byte}
-        if marker_source_scan_step(^scan, value) && (value == 10 || value == 44 || value == 59) {
-            entry: foundation_byte_text(bytes, start, index).trim()
-            if entry.len() > 0 { entries.push(entry) }
-            start = index + 1
-        }
-    }
-    last: foundation_byte_text(bytes, start, bytes.len()).trim()
-    if last.len() > 0 { entries.push(last) }
-    entries
-}
-
-// The text between the first `{` and the last `}` of a member.
-marker_source_block: fn(member: String, what: String) -> String {
-    open: marker_source_byte_index(member, 123) ?? build_time_refused("{what} without a `{{` body: {member}")
-    close: marker_source_last_byte_index(member, 125) ?? build_time_refused("{what} without a closing `}}`: {member}")
-    foundation_byte_text(member.bytes(), open + 1, close)
-}
-
-// The offset of the first `:` in `text`.
-marker_source_setting_separator: fn(text: String) -> Int? {
-    marker_source_byte_index(text, 58)
-}
+BLOCK_CLOSE_SECOND: #run { Int{syntax_registry.BLOCK_COMMENT_CLOSE.bytes()[1]} }
 
 // The text after a member's first `:`, or None for a member with none.
-marker_source_declared_value: fn(member: String) -> String? {
-    colon: marker_source_byte_index(member, 58) ?? return None
-    Val(foundation_byte_text(member.bytes(), colon + 1, member.count_bytes()).trim())
+declared_value: fn(member: String) -> String? {
+    colon: source_byte_index(member, 58) ?? return None
+    Val(common.byte_text(member.bytes(), colon + 1, member.count_bytes()).trim())
 }
 
 // Whether a member declares a function, `name: fn(…)`.
-marker_source_is_function: fn(member: String) -> Bool {
-    value: marker_source_declared_value(member) ?? return false
+is_function: fn(member: String) -> Bool {
+    value: declared_value(member) ?? return false
     value.starts_with("fn(") || value.starts_with("fn<") || value.starts_with("fn ")
-}
-
-// The name a member `Name: struct { … }` declares, or None for any other
-// member.
-marker_source_struct_name: fn(member: String) -> String? {
-    value: marker_source_declared_value(member) ?? return None
-    if !value.starts_with("struct ") && !value.starts_with("struct{{") { return None }
-    colon: marker_source_byte_index(member, 58) ?? return None
-    Val(foundation_byte_text(member.bytes(), 0, colon).trim())
 }
 
 // One marker type: the fields are the rule's parameters and the
 // `impl Marker` settings are its facts. None for a struct that is not a
 // marker or a marker that is a group rather than a rule.
-marker_source_declaration: fn(name: String, body: String) -> TAppliedRule? {
+source_declaration: fn(name: String, body: String) -> applied_rules.TAppliedRule? {
     context: "{name}: struct"
     ^fields: [String]{}
     ^settings: String?{None}
-    loop member in marker_source_members(body) {
-        if marker_source_is_function(member) { skip }
+    loop member in common.source_members(body) {
+        if is_function(member) { skip }
         if member.starts_with("impl Marker") {
-            settings = Val(marker_source_block(member, "`impl Marker` in {context}"))
+            settings = Val(common.source_block(member, "`impl Marker` in {context}"))
             skip
         }
         fields.push(member)
@@ -330,79 +238,79 @@ marker_source_declaration: fn(name: String, body: String) -> TAppliedRule? {
     ^resolution: "SiteBound"
     ^jumps: String?{None}
     ^groupable: true
-    ^companion_site: TAppliedRuleCompanionSite?{None}
+    ^companion_site: applied_rules.TAppliedRuleCompanionSite?{None}
     ^group: false
-    loop entry in marker_source_members(block) {
-        if marker_source_is_function(entry) { skip }
-        separator: marker_source_setting_separator(entry) ?? build_time_refused("a marker setting reads `name: value`, found `{entry}` in {context}")
-        key: foundation_byte_text(entry.bytes(), 0, separator).trim()
-        value: foundation_byte_text(entry.bytes(), separator + 1, entry.count_bytes()).trim()
+    loop entry in common.source_members(block) {
+        if is_function(entry) { skip }
+        separator: common.setting_separator(entry) ?? build_time.time_refused("a marker setting reads `name: value`, found `{entry}` in {context}")
+        key: common.byte_text(entry.bytes(), 0, separator).trim()
+        value: common.byte_text(entry.bytes(), separator + 1, entry.count_bytes()).trim()
         if key == {
             "sites" -> {
-                sites = [loop item in marker_source_list(value) { marker_source_site(item, context) }]
+                sites = [loop item in common.source_list(value) { source_site(item, context) }]
             }
             "scopes" -> {
-                scopes = [loop item in marker_source_list(value) { marker_source_scope(item, context) }]
+                scopes = [loop item in common.source_list(value) { source_scope(item, context) }]
             }
-            "repeatable" -> repeatable = marker_source_flag(value, context)
-            "owns_menu" -> owns_menu = marker_source_flag(value, context)
-            "inherits" -> inherits = marker_source_flag(value, context)
-            "resolution" -> resolution = marker_source_resolution(value, context)
-            "jumps" -> jumps = Val(marker_source_jumps(value, context))
-            "groupable" -> groupable = marker_source_flag(value, context)
+            "repeatable" -> repeatable = common.source_flag(value, context)
+            "owns_menu" -> owns_menu = common.source_flag(value, context)
+            "inherits" -> inherits = common.source_flag(value, context)
+            "resolution" -> resolution = source_resolution(value, context)
+            "jumps" -> jumps = Val(source_jumps(value, context))
+            "groupable" -> groupable = common.source_flag(value, context)
             "companion" -> {
-                parts: marker_source_list(value)
+                parts: common.source_list(value)
                 if parts.len() != 2 {
-                    build_time_refused("`companion` reads `[Rule, .Site]` in {context}")
+                    build_time.time_refused("`companion` reads `[Rule, .Site]` in {context}")
                 }
-                companion_site = Val(TAppliedRuleCompanionSite{rule: parts[0].copy(), site: marker_source_site(parts[1], context)})
+                companion_site = Val(applied_rules.TAppliedRuleCompanionSite{rule: parts[0].copy(), site: source_site(parts[1], context)})
             }
             "group" -> group = true
             "from" | "timing" | "protects" -> {}
-            else -> build_time_refused("unknown marker setting `{key}` in {context}")
+            else -> build_time.time_refused("unknown marker setting `{key}` in {context}")
         }
     }
     if group { return None }
     // A body marker's jump class is part of its row, so a new block or
     // statement marker can't be added without choosing one.
     if jumps == None && (sites.contains("Block") || sites.contains("Statement")) {
-        build_time_refused("`{name}` has a block or statement site, so its `impl Marker` must give `jumps: .Sealed`, `.Unwinding` or `.Transparent`")
+        build_time.time_refused("`{name}` has a block or statement site, so its `impl Marker` must give `jumps: .Sealed`, `.Unwinding` or `.Transparent`")
     }
-    ^params: [TAppliedRuleParameter]{}
-    ^variadic: TAppliedRuleArgKind?{None}
+    ^params: [applied_rules.TAppliedRuleParameter]{}
+    ^variadic: applied_rules.TAppliedRuleArgKind?{None}
     ^variadic_source_type: String?{None}
     ^variadic_name: String?{None}
     loop index in 0..<fields.len() {
         entry: fields[index]
-        colon: marker_source_byte_index(entry, 58) ?? build_time_refused("marker field without `:` in {context}: {entry}")
-        label: foundation_byte_text(entry.bytes(), 0, colon).trim()
-        value: foundation_byte_text(entry.bytes(), colon + 1, entry.count_bytes()).trim()
+        colon: source_byte_index(entry, 58) ?? build_time.time_refused("marker field without `:` in {context}: {entry}")
+        label: common.byte_text(entry.bytes(), 0, colon).trim()
+        value: common.byte_text(entry.bytes(), colon + 1, entry.count_bytes()).trim()
         ^type_text: value.copy()
         ^default: String?{None}
-        if marker_source_split_default(value) == .Val(split) {
+        if split_default(value) == .Val(split) {
             type_text = split.type_text.copy()
             default = Val(split.default.copy())
         }
         // A last list field with no default takes the remaining arguments.
         if index == fields.len() - 1 && default == None && type_text.starts_with("[") && type_text.ends_with("]") {
-            element: foundation_byte_text(type_text.bytes(), 1, type_text.count_bytes() - 1).trim()
-            variadic = Val(marker_source_arg_type(element))
+            element: common.byte_text(type_text.bytes(), 1, type_text.count_bytes() - 1).trim()
+            variadic = Val(arg_type(element))
             variadic_source_type = Val(element)
             variadic_name = Val(label)
             skip
         }
         params.push(
-            TAppliedRuleParameter{
+            applied_rules.TAppliedRuleParameter{
                 name: label,
-                kind: marker_source_arg_type(type_text),
+                kind: arg_type(type_text),
                 source_type: type_text,
                 default_source: default,
             },
         )
     }
-    Val(TAppliedRule{
+    Val(applied_rules.TAppliedRule{
         name: name.copy(),
-        signature: TAppliedRuleSignature{params: params, variadic: variadic, variadic_source_type: variadic_source_type, variadic_name: variadic_name},
+        signature: applied_rules.TAppliedRuleSignature{params: params, variadic: variadic, variadic_source_type: variadic_source_type, variadic_name: variadic_name},
         policy_scopes: scopes,
         sites: sites,
         repeatable: repeatable,
@@ -415,30 +323,11 @@ marker_source_declaration: fn(name: String, body: String) -> TAppliedRule? {
     })
 }
 
-// Every marker type in `source`, the text of Prelude/Markers.jet, in source
-// order. Read once, while the compiler builds, into the registration table
-// (RegistrationFacts.jet REGISTRATION_TABLE), so a compile never scans the
-// marker text.
-marker_source_read: fn(source: String) -> [TAppliedRule] {
-    ^rows: [TAppliedRule]{}
-    bytes: source.bytes()
-    loop member in marker_source_members(marker_source_strip_comments(source)) {
-        name: marker_source_struct_name(member) ?? skip
-        if marker_source_declaration(name, marker_source_block(member, "{name}: struct")) == .Val(row) {
-            ^documented: row
-            declared: source.partition("\n{name}: struct ")
-            if declared.sep != "" { documented.purpose = marker_source_doc_at(bytes, declared.head.count_bytes() + 1) }
-            rows.push(documented)
-        }
-    }
-    rows
-}
-
 // The `///` doc above the declaration line holding `def_start` in `bytes`,
 // over the marker lines (`#…`) between them: its lines joined into
 // paragraphs, a blank `///` line between two. It is the marker's purpose as
 // hover, `jet explain` and the primer show it.
-marker_source_doc_at: fn(bytes: [U8], def_start: Int) -> String {
+doc_at: fn(bytes: [U8], def_start: Int) -> String {
     ^end: if def_start < bytes.len() { def_start } else { bytes.len() }
     loop end > 0 && bytes[end - 1] != (U8{10}) { end -= 1 }
     ^lines: [String]{}
@@ -451,8 +340,8 @@ marker_source_doc_at: fn(bytes: [U8], def_start: Int) -> String {
             end = start
             skip
         }
-        if !text.starts_with(DOC_COMMENT_PREFIX) { break }
-        lines.push(text.removeprefix(DOC_COMMENT_PREFIX).trim())
+        if !text.starts_with(syntax_registry.DOC_COMMENT_PREFIX) { break }
+        lines.push(text.removeprefix(syntax_registry.DOC_COMMENT_PREFIX).trim())
         end = start
     }
     ^paragraphs: [String]{}
@@ -476,7 +365,7 @@ marker_source_doc_at: fn(bytes: [U8], def_start: Int) -> String {
 // One registered rule as its marker type on one line: fields, then the
 // `impl Marker` settings. The primer, `jet inspect digest`, `jet explain` and
 // hover show it.
-applied_rule_declaration_render: fn(rule: TAppliedRule) -> String {
+applied_rule_declaration_render: fn(rule: applied_rules.TAppliedRule) -> String {
     ^fields: [String]{}
     loop param in rule.signature.params {
         default: if param.default_source == .Val(value) { "{{{value}}}" } else { "" }
@@ -506,7 +395,7 @@ applied_rule_declaration_render: fn(rule: TAppliedRule) -> String {
 }
 
 // `RuleSignature.render`: `(name: Type{default}, …, Variadic...)`.
-applied_rule_signature_render: fn(signature: TAppliedRuleSignature) -> String {
+applied_rule_signature_render: fn(signature: applied_rules.TAppliedRuleSignature) -> String {
     ^parts: [String]{}
     loop param in signature.params {
         default: if param.default_source == .Val(value) { "{{{value}}}" } else { "" }
@@ -519,30 +408,30 @@ applied_rule_signature_render: fn(signature: TAppliedRuleSignature) -> String {
 // A marker type on one line, as hover and symbol signatures show it: its
 // fields, then the `impl Marker` settings. `source` is the declaring file,
 // which spells the defaults and setting values.
-marker_decl_signature: fn(names: NameTable, tables: ASTTables, declaration: RoleImpl, source: String) -> String {
+marker_decl_signature: fn(names: names_mod.NameTable, tables: common.ASTTables, declaration: common.RoleImpl, source: String) -> String {
     ^parts: [String]{}
     ^settings: [String]{}
     loop parameter in declaration.params {
-        param_name: ast_name_text(names, parameter.name)
-        value: if parameter.value == .Val(expression) { marker_decl_signature_source(source, ast_expr_span(tables, expression)) } else { "…" }
+        param_name: names_mod.ast_name_text(names, parameter.name)
+        value: if parameter.value == .Val(expression) { marker_decl_signature_source(source, common.ast_expr_span(tables, expression)) } else { "…" }
         if {
             parameter.ty == .Val(ty) -> {
-                shown: if parameter.variadic { "[{type_name(ty)}]" } else { type_name(ty) }
+                shown: if parameter.variadic { "[{common.type_name(ty)}]" } else { common.type_name(ty) }
                 default: if parameter.value != None { "{{{value}}}" } else { "" }
                 parts.push("{param_name}: {shown}{default}")
             }
             else -> {
-                key: if param_name.starts_with("$") { foundation_byte_text(param_name.bytes(), 1, param_name.count_bytes()) } else { param_name.move() }
+                key: if param_name.starts_with("$") { common.byte_text(param_name.bytes(), 1, param_name.count_bytes()) } else { param_name.move() }
                 settings.push("{key}: {value}")
             }
         }
     }
     block: if settings.len() == 0 { "impl Marker {{}}" } else { "impl Marker {{ {settings.join(", ")} }}" }
     parts.push(block)
-    "{ast_name_text(names, declaration.name)}: struct {{ {parts.join(", ")} }}"
+    "{names_mod.ast_name_text(names, declaration.name)}: struct {{ {parts.join(", ")} }}"
 }
 
-marker_decl_signature_source: fn(source: String, span: Span) -> String {
+marker_decl_signature_source: fn(source: String, span: common.Span) -> String {
     bytes: source.bytes()
     if span.start < 0 || span.end < span.start || span.end > bytes.len() { return "…" }
     text: (String.from_bytes(bytes[span.start..<span.end]) !! return "…").trim()
@@ -553,18 +442,18 @@ marker_decl_signature_source: fn(source: String, span: Span) -> String {
 // The registered signature `marker_argument_shape_error` names: the rule row's
 // rendered signature, `()` when no row has that name.
 marker_registered_signature: fn(name: String) -> String {
-    rule: registration_marker_rule(name) ?? return "()"
+    rule: common.registration_marker_rule(name) ?? return "()"
     applied_rule_signature_render(rule.signature)
 }
 
 // Whether the shared registry has an applied rule row named `name`. Marker
 // declarations in scope are not visible here; sema resolves those.
-marker_registered: fn(name: String) -> Bool { registration_marker_rule(name) != None }
+marker_registered: fn(name: String) -> Bool { common.registration_marker_rule(name) != None }
 
 // Whether `name` is a registered applied rule that stays at its own site: it
 // takes no part in lexical policy inheritance, so no policy scope can hold it.
 marker_registered_site_bound: fn(name: String) -> Bool {
-    rule: registration_marker_rule(name) ?? return false
+    rule: common.registration_marker_rule(name) ?? return false
     !rule.inherits
 }
 
@@ -572,6 +461,126 @@ marker_registered_site_bound: fn(name: String) -> Bool {
 // rule `name` may be written with parentheses at all. A row with no parameter
 // and no variadic list never takes arguments.
 marker_registered_accepts_arguments: fn(name: String) -> Bool {
-    rule: registration_marker_rule(name) ?? return false
+    rule: common.registration_marker_rule(name) ?? return false
     rule.signature.params.len() > 0 || rule.signature.variadic != None
+}
+
+common: module {
+// The entries of a `[…]` value.
+source_list: fn(value: String) -> [String] {
+    if !value.starts_with("[") || !value.ends_with("]") || value.len() < 2 {
+        build_time.time_refused("expected a `[…]` list, found `{value}`")
+    }
+    split_top_level(byte_text(value.bytes(), 1, value.count_bytes() - 1))
+}
+
+source_flag: fn(value: String, line: String) -> Bool {
+    if value == {
+        "true" -> true
+        "false" -> false
+        else -> build_time.time_refused("a marker fact reads `true` or `false`, found `{value}` in {line}")
+    }
+}
+
+// `source` without its `//` and `/* … */` comments; a comment opener inside
+// a string literal is text.
+strip_comments: fn(source: String) -> String {
+    bytes: source.bytes()
+    ^out: [U8]{}
+    ^in_string: false
+    ^escaped: false
+    ^index: 0
+    loop index < bytes.len() {
+        byte: Int{bytes[index]}
+        following: if index + 1 < bytes.len() { (Int{bytes[index + 1]}) } else { 0 }
+        if in_string {
+            if {
+                escaped -> escaped = false
+                byte == 92 -> escaped = true
+                byte == 34 -> in_string = false
+                else -> {}
+            }
+            out.push(bytes[index])
+            index += 1
+            skip
+        }
+        if byte == SOURCE_LINE_COMMENT_FIRST && following == SOURCE_LINE_COMMENT_SECOND {
+            loop index < bytes.len() && (Int{bytes[index]}) != 10 { index += 1 }
+            skip
+        }
+        if byte == BLOCK_OPEN_FIRST && following == BLOCK_OPEN_SECOND {
+            index += 2
+            loop index + 1 < bytes.len() && !(Int{bytes[index]} == BLOCK_CLOSE_FIRST && Int{bytes[index + 1]} == BLOCK_CLOSE_SECOND) {
+                index += 1
+            }
+            index += 2
+            skip
+        }
+        if byte == 34 { in_string = true }
+        out.push(bytes[index])
+        index += 1
+    }
+    // Valid UTF-8: `source`'s own bytes in order, less each comment cut between its ASCII delimiters, so the lossy decode keeps every byte.
+    String.from_bytes_lossy(out)
+}
+
+// The members of a declaration body: entries at nesting depth zero, outside
+// string literals, separated by line ends, commas or semicolons.
+source_members: fn(text: String) -> [String] {
+    ^entries: [String]{}
+    ^start: 0
+    ^scan: Scan{depth: 0, in_string: false, escaped: false}
+    bytes: text.bytes()
+    loop (index, byte) in bytes {
+        value: Int{byte}
+        if scan_step(^scan, value) && (value == 10 || value == 44 || value == 59) {
+            entry: byte_text(bytes, start, index).trim()
+            if entry.len() > 0 { entries.push(entry) }
+            start = index + 1
+        }
+    }
+    last: byte_text(bytes, start, bytes.len()).trim()
+    if last.len() > 0 { entries.push(last) }
+    entries
+}
+
+// The text between the first `{` and the last `}` of a member.
+source_block: fn(member: String, what: String) -> String {
+    open: source_byte_index(member, 123) ?? build_time.time_refused("{what} without a `{{` body: {member}")
+    close: last_byte_index(member, 125) ?? build_time.time_refused("{what} without a closing `}}`: {member}")
+    byte_text(member.bytes(), open + 1, close)
+}
+
+// The offset of the first `:` in `text`.
+setting_separator: fn(text: String) -> Int? {
+    source_byte_index(text, 58)
+}
+
+// The name a member `Name: struct { … }` declares, or None for any other
+// member.
+source_struct_name: fn(member: String) -> String? {
+    value: declared_value(member) ?? return None
+    if !value.starts_with("struct ") && !value.starts_with("struct{{") { return None }
+    colon: source_byte_index(member, 58) ?? return None
+    Val(byte_text(member.bytes(), 0, colon).trim())
+}
+
+// Every marker type in `source`, the text of Prelude/Markers.jet, in source
+// order. Read once, while the compiler builds, into the registration table
+// (RegistrationFacts.jet REGISTRATION_TABLE), so a compile never scans the
+// marker text.
+source_read: fn(source: String) -> [applied_rules.TAppliedRule] {
+    ^rows: [applied_rules.TAppliedRule]{}
+    bytes: source.bytes()
+    loop member in source_members(strip_comments(source)) {
+        name: source_struct_name(member) ?? skip
+        if source_declaration(name, source_block(member, "{name}: struct")) == .Val(row) {
+            ^documented: row
+            declared: source.partition("\n{name}: struct ")
+            if declared.sep != "" { documented.purpose = doc_at(bytes, declared.head.count_bytes() + 1) }
+            rows.push(documented)
+        }
+    }
+    rows
+}
 }

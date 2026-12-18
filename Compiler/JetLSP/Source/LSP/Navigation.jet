@@ -2,31 +2,20 @@
 // answers from the checked index of the document's current text.
 use {
     core.encoding.[Dyn]
-    jet_driver.[jet_driver_layout_line, jet_driver_layout_summary]
-    jet_foundation.[Span, Type, body_type_id, derivation_record_line, derivation_record_notable, derivation_store_subject, foundation_byte_text, foundation_json_quote, type_identity_unqualified_nominals, type_name, type_syntax]
-    jet_lexer.[Lexed, Token, TOKEN_DOT, TOKEN_IDENT, TOKEN_LPAREN, TOKEN_RPAREN, TOKEN_LBRACKET, TOKEN_RBRACKET, TOKEN_LBRACE, TOKEN_RBRACE, TOKEN_COMMA, TOKEN_COLON, lex, token_text]
-    jet_semindex.[SemDeclared, SemDef, SemIndex, SemSymbolKind, semindex_ambient_print, semindex_import_binding, semindex_renamed_identity]
+    layout_summary: jet_driver.layout_summary
+    foundation: jet_foundation.common
+    lexer: jet_lexer.shared
+    declared_mod: jet_semindex.declared
 }
-
-// The view, the byte offset a positional request names, and its 0-based line.
-LSPAt: struct {
-    view: LSPView,
-    offset: Int,
-    line: Int,
-}
-
-lsp_at: fn(server: LSPServer, params: Dyn?) -> LSPAt? {
-    position: lsp_params_position(params) ?? return None
-    view: lsp_view(server, params) ?? return None
-    bytes: view.doc.text.bytes()
-    host_offset: lsp_checked_offset_bytes(lsp_line_table_bytes(bytes), bytes, position) ?? return None
-    offset: lsp_doc_to_jet_offset(view.doc, host_offset) ?? return None
-    Val(LSPAt{view: view, offset: offset, line: position.line})
-}
-
-lsp_hover_markdown: fn(signature: String, summary: String) -> String {
-    if summary == "" { return "```jet\n{signature}\n```" }
-    "```jet\n{signature}\n```\n\n{summary}"
+use {
+    body: jet_foundation.body
+    check
+    derivation_store: jet_foundation.derivation_store
+    json_mod: jet_foundation.json
+    symbols: jet_semindex.symbols
+    terminators: jet_lexer.terminators
+    types: jet_semindex.types
+    uri_mod: uri
 }
 
 // The declaration a call's name at `offset` reaches that the checked index
@@ -34,48 +23,39 @@ lsp_hover_markdown: fn(signature: String, summary: String) -> String {
 // its module (`term.print` under `use core.term`) or by name (`print` under
 // `use core.term.[print]`), is the Core module's own declaration. A free
 // `print` call the source resolves to nothing else is the ambient print.
-lsp_declared_at: fn(view: LSPView, offset: Int) -> SemDeclared? {
+declared_at: fn(view: shared.View2, offset: Int) -> declared_mod.SemDeclared? {
     tokens: view.lexed.tokens
-    at: lsp_ident_position(tokens, offset)
+    at: shared.ident_position(tokens, offset)
     if at < 0 { return None }
-    name: token_text(view.lexed.tables, tokens[at])
-    dotted: at >= 1 && tokens[at - 1].kind == TOKEN_DOT
+    name: lexer.token_text(view.lexed.tables, tokens[at])
+    dotted: at >= 1 && tokens[at - 1].kind == lexer.TOKEN_DOT
     ^qualified: String?{None}
-    if dotted && at >= 2 && tokens[at - 2].kind == TOKEN_IDENT {
-        if lsp_import_binding(view, token_text(view.lexed.tables, tokens[at - 2])) == .Val(module_name) {
+    if dotted && at >= 2 && tokens[at - 2].kind == lexer.TOKEN_IDENT {
+        if import_binding(view, lexer.token_text(view.lexed.tables, tokens[at - 2])) == .Val(module_name) {
             qualified = Val("{module_name}.{name}")
         }
     }
-    if !dotted { qualified = lsp_import_binding(view, name) }
+    if !dotted { qualified = import_binding(view, name) }
     if qualified == .Val(wanted) {
         loop declared in view.checked.declared {
             if declared.def.qualified_name == wanted { return Val(declared.copy()) }
         }
         return None
     }
-    if dotted || at + 1 >= tokens.len() || tokens[at + 1].kind != TOKEN_LPAREN { return None }
+    if dotted || at + 1 >= tokens.len() || tokens[at + 1].kind != lexer.TOKEN_LPAREN { return None }
     // A `print` the source declares is that declaration.
-    if lsp_target_at(view, offset) != None { return None }
-    ambient: semindex_ambient_print()
+    if shared.target_at(view, offset) != None { return None }
+    ambient: declared_mod.ambient_print()
     if name != ambient.def.name { return None }
     Val(ambient)
 }
 
-// The position in `tokens` of the identifier at `offset`, or -1.
-lsp_ident_position: fn(tokens: [Token], offset: Int) -> Int {
-    loop (position, token) in tokens {
-        if token.span.start > offset { return -1 }
-        if token.kind == TOKEN_IDENT && lsp_span_holds(token.span, offset) { return position }
-    }
-    -1
-}
-
 // The position in `tokens` of the member name at `offset`, or -1. A member
 // name lexes as `TOKEN_IDENT` (`in` too, after `.`).
-lsp_method_position: fn(tokens: [Token], offset: Int) -> Int {
+method_position: fn(tokens: [lexer.Token], offset: Int) -> Int {
     loop (position, token) in tokens {
         if token.span.start > offset { return -1 }
-        if token.kind == TOKEN_IDENT && lsp_span_holds(token.span, offset) {
+        if token.kind == lexer.TOKEN_IDENT && shared.span_holds(token.span, offset) {
             return position
         }
     }
@@ -84,18 +64,18 @@ lsp_method_position: fn(tokens: [Token], offset: Int) -> Int {
 
 // The Core name an import of the document binds to `local`
 // (JetSemIndex semindex_import_binding).
-lsp_import_binding: fn(view: LSPView, local: String) -> String? {
+import_binding: fn(view: shared.View2, local: String) -> String? {
     module_path: view.module_path ?? return None
-    module_ref: view.checked.modules[lsp_module_index(view.checked, module_path) ?? return None]
-    bound: semindex_import_binding(module_ref.ast_names, module_ref.imports, local) ?? return None
+    module_ref: view.checked.modules[shared.module_index2(view.checked, module_path) ?? return None]
+    bound: declared_mod.import_binding(module_ref.ast_names, module_ref.imports, local) ?? return None
     if !bound.starts_with("core.") { return None }
     Val(bound)
 }
 
 // A declaration's hover: its signature and summary, then the module that
 // declares it and the name it is declared as.
-lsp_declared_markdown: fn(declared: SemDeclared) -> String {
-    "{lsp_hover_markdown(declared.symbol.signature, declared.symbol.summary)}\n\nDeclared in `{declared.def.module_path}` as `{declared.def.qualified_name}`."
+declared_markdown: fn(declared: declared_mod.SemDeclared) -> String {
+    "{shared.hover_markdown2(declared.symbol.signature, declared.symbol.summary)}\n\nDeclared in `{declared.def.module_path}` as `{declared.def.qualified_name}`."
 }
 
 // A method call's name at `offset`, which the index resolves to no
@@ -106,31 +86,31 @@ lsp_declared_markdown: fn(declared: SemDeclared) -> String {
 // type the check loaded by its bare name (`FieldChecks.over(v).check(...)`).
 // Its hover is its signature and documentation, the receiver's type spelled
 // for `copy` and `move`.
-lsp_method_markdown: fn(view: LSPView, offset: Int) -> String? {
+method_markdown: fn(view: shared.View2, offset: Int) -> String? {
     tokens: view.lexed.tokens
-    at: lsp_method_position(tokens, offset)
-    if at < 2 || tokens[at - 1].kind != TOKEN_DOT || at + 1 >= tokens.len() || tokens[at + 1].kind != TOKEN_LPAREN {
+    at: method_position(tokens, offset)
+    if at < 2 || tokens[at - 1].kind != lexer.TOKEN_DOT || at + 1 >= tokens.len() || tokens[at + 1].kind != lexer.TOKEN_LPAREN {
         return None
     }
-    shown: lsp_method_receiver_shown(view, tokens[at - 2], tokens[at].span) ?? return None
-    name: token_text(view.lexed.tables, tokens[at])
+    shown: method_receiver_shown(view, tokens[at - 2], tokens[at].span) ?? return None
+    name: lexer.token_text(view.lexed.tables, tokens[at])
     if name == "copy" || name == "move" {
         summary: if name == "copy" { "A new value equal to the receiver, which keeps its own." } else { "Takes the value out of the named place it is read from." }
-        return Val(lsp_hover_markdown("{shown}.{name}() -> {shown}", summary))
+        return Val(shared.hover_markdown2("{shown}.{name}() -> {shown}", summary))
     }
-    owner: lsp_type_owner(shown)
+    owner: shared.type_owner(shown)
     ^fallback: String?{None}
     loop symbol in view.checked.symbols {
         if symbol.name != name { skip }
         symbol_owner: symbol.owner ?? skip
         if symbol_owner == owner {
-            return Val(lsp_hover_markdown(symbol.signature, symbol.summary))
+            return Val(shared.hover_markdown2(symbol.signature, symbol.summary))
         }
-        if lsp_type_owner(symbol_owner) == owner {
+        if shared.type_owner(symbol_owner) == owner {
             if view.module_path == .Val(module_path) && symbol.module_path == module_path {
-                return Val(lsp_hover_markdown(symbol.signature, symbol.summary))
+                return Val(shared.hover_markdown2(symbol.signature, symbol.summary))
             }
-            if fallback == None { fallback = Val(lsp_hover_markdown(symbol.signature, symbol.summary)) }
+            if fallback == None { fallback = Val(shared.hover_markdown2(symbol.signature, symbol.summary)) }
         }
     }
     if fallback != None { return fallback }
@@ -140,8 +120,8 @@ lsp_method_markdown: fn(view: LSPView, offset: Int) -> String? {
     loop declared in view.checked.declared {
         if declared.symbol.name != name { skip }
         declared_owner: declared.symbol.owner ?? skip
-        if lsp_type_owner(declared_owner) == owner {
-            return Val(lsp_hover_markdown(declared.symbol.signature, declared.symbol.summary))
+        if shared.type_owner(declared_owner) == owner {
+            return Val(shared.hover_markdown2(declared.symbol.signature, declared.symbol.summary))
         }
     }
     None
@@ -152,19 +132,19 @@ lsp_method_markdown: fn(view: LSPView, offset: Int) -> String? {
 // checked definition's type; any other receiver (a call, a chain) has the
 // type the check gave the receiver of the innermost checked method call in
 // the document's module that holds the name.
-lsp_method_receiver_shown: fn(view: LSPView, receiver_token: Token, method_span: Span) -> String? {
+method_receiver_shown: fn(view: shared.View2, receiver_token: lexer.Token, method_span: foundation.Span) -> String? {
     index: view.checked.index ?? return None
-    if receiver_token.kind == TOKEN_IDENT {
-        if lsp_target_at(view, receiver_token.span.start) == .Val(receiver) {
-            if lsp_definition_at(index, receiver) == .Val(def) {
-                if lsp_checked_type(def) == .Val(ty) {
-                    return Val(type_name(type_identity_unqualified_nominals(ty)))
+    if receiver_token.kind == lexer.TOKEN_IDENT {
+        if shared.target_at(view, receiver_token.span.start) == .Val(receiver) {
+            if shared.definition_at(index, receiver) == .Val(def) {
+                if shared.checked_type(def) == .Val(ty) {
+                    return Val(foundation.type_name(foundation.type_identity_unqualified_nominals(ty)))
                 }
             }
         }
     }
     module_path: view.module_path ?? return None
-    module_index: lsp_module_index(view.checked, module_path) ?? return None
+    module_index: shared.module_index2(view.checked, module_path) ?? return None
     ^found: String?{None}
     ^width: -1
     loop function in view.checked.modules[module_index].functions {
@@ -172,112 +152,23 @@ lsp_method_receiver_shown: fn(view: LSPView, receiver_token: Token, method_span:
             if node.kind == .MethodCall(receiver, _, _, _) && node.span.start <= method_span.start && method_span.end <= node.span.end {
                 if width >= 0 && node.span.end - node.span.start >= width { skip }
                 width = node.span.end - node.span.start
-                found = Val(type_name(type_identity_unqualified_nominals(type_syntax(view.checked.interner, body_type_id(function.tree, receiver)))))
+                found = Val(foundation.type_name(foundation.type_identity_unqualified_nominals(foundation.type_syntax(view.checked.interner, body.type_id(function.tree, receiver)))))
             }
         }
     }
     found
 }
 
-lsp_hover_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
-    at: lsp_at(server, params) ?? return lsp_response(id, "null")
-    // A compiler-declared marker hovers with its registered row and purpose.
-    ^markdown: lsp_marker_markdown(at.view, at.offset)
-    ^symbol_hover: markdown != None
-    if markdown == None && at.view.checked.index == .Val(index) {
-        ^hovered: SemDef?{None}
-        if lsp_target_at(at.view, at.offset) == .Val(target) {
-            if lsp_definition_at(index, target) == .Val(def) {
-                markdown = Val(lsp_hover_markdown(def.qualified_name, ""))
-                if lsp_symbol_for(at.view.checked.symbols, def) == .Val(symbol) {
-                    markdown = Val(lsp_hover_markdown(symbol.signature, symbol.summary))
-                }
-                // A struct or enum also shows its layout on the checked target.
-                if lsp_layout_markdown(at.view.checked, def) == .Val(layout) {
-                    markdown = if markdown == .Val(shown) { Val("{shown}\n\n{layout}") } else { Val(layout) }
-                }
-                // A foreign or generated declaration says where it comes from
-                // and what the check can't know about it.
-                if lsp_origin_markdown(at.view.checked, def) == .Val(origin) {
-                    markdown = if markdown == .Val(shown) { Val("{shown}\n\n{origin}") } else { Val(origin) }
-                }
-                hovered = Val(def)
-                symbol_hover = true
-            }
-        }
-        if markdown == None && lsp_declared_at(at.view, at.offset) == .Val(declared) {
-            markdown = Val(lsp_declared_markdown(declared))
-            symbol_hover = true
-        }
-        if markdown == None {
-            markdown = lsp_method_markdown(at.view, at.offset)
-            if markdown != None { symbol_hover = true }
-        }
-        if markdown == None { markdown = lsp_keyword_hover(at.view, at.offset) }
-        // How the check knows what is hovered, when its derivation says more
-        // than that the definition checked.
-        if lsp_derivation_markdown(at, index, hovered) == .Val(known) {
-            markdown = if markdown == .Val(shown) { Val("{shown}\n\n{known}") } else { Val(known) }
-        }
-        // A state in a `States{…}` list also shows its place in the owner's
-        // checked state graph.
-        if lsp_state_markdown(at, index) == .Val(state) {
-            markdown = if markdown == .Val(shown) { Val("{shown}\n\n{state}") } else { Val(state) }
-        }
-    }
-    if markdown == None { markdown = lsp_keyword_hover(at.view, at.offset) }
-    if markdown == None { markdown = lsp_discovery_hover(server, at.view, at.offset) }
-    // Anywhere in a generated module, the hover names what made it.
-    if at.view.checked.producer == .Val(producer) {
-        note: lsp_producer_markdown(producer)
-        markdown = if markdown == .Val(shown) { Val("{shown}\n\n{note}") } else { Val(note) }
-    }
-    // On a `#Todo`, the hover lists the goal's ranked in-scope candidates.
-    if lsp_goal_markdown(at) == .Val(goal) {
-        markdown = if markdown == .Val(shown) { Val("{shown}\n\n{goal}") } else { Val(goal) }
-    }
-    // On a `#CatchAll` arm, the hover lists the unlisted cases it covers.
-    if lsp_catch_all_markdown(at) == .Val(catch_all) {
-        markdown = if markdown == .Val(shown) { Val("{shown}\n\n{catch_all}") } else { Val(catch_all) }
-    }
-    // On a line the compiler made automatic choices for, the hover lists
-    // them with their reasons.
-    if lsp_choices_markdown(at) == .Val(choices) {
-        markdown = if markdown == .Val(shown) { Val("{shown}\n\n{choices}") } else { Val(choices) }
-    }
-    // On a selected range or compound block header (when not hovering a
-    // specific symbol or method call), show the block's inferred
-    // read/write/take footprint.
-    if lsp_param(params, "range") != None || !symbol_hover {
-        if lsp_footprint_hover_markdown(at, params) == .Val(footprint_note) {
-            markdown = if markdown == .Val(shown) { Val("{shown}\n\n{footprint_note}") } else { Val(footprint_note) }
-        }
-    }
-    if at.view.doc.host_doc != None { return lsp_host_hover_response(at, markdown, id) }
-    text: markdown ?? return lsp_response(id, "null")
-    ^range: ""
-    if lsp_ident_token_at(at.view.lexed, at.offset) == .Val(name) {
-        range = ",\"range\":{lsp_range_json(lsp_byte_span_to_range(at.view.doc.text, name.span))}"
-    }
-    if range == "" {
-        method_at: lsp_method_position(at.view.lexed.tokens, at.offset)
-        if method_at >= 1 && at.view.lexed.tokens[method_at - 1].kind == TOKEN_DOT {
-            range = ",\"range\":{lsp_range_json(lsp_byte_span_to_range(at.view.doc.text, at.view.lexed.tokens[method_at].span))}"
-        }
-    }
-    lsp_response(id, "{{\"contents\":{{\"kind\":\"markdown\",\"value\":{foundation_json_quote(text)}}}{range}}}")
-}
-
 // The state written at the hover in a `States{…}` list, with what the
 // checked state graph says of it (JetSema sema_state_graph_facts): whether
 // it is terminal, leaving by no transition, and whether a constructor or a
 // transition reaches it. None anywhere else.
-lsp_state_markdown: fn(at: LSPAt, index: SemIndex) -> String? {
+state_markdown: fn(at: shared.At, index: types.SemIndex) -> String? {
     module_path: at.view.module_path ?? return None
     loop graph in index.state_graphs {
         if graph.module_path != module_path { skip }
         loop node in graph.states {
-            if node.span.end <= node.span.start || !lsp_span_holds(node.span, at.offset) { skip }
+            if node.span.end <= node.span.start || !shared.span_holds(node.span, at.offset) { skip }
             terminal: if node.terminal { "terminal" } else { "nonterminal" }
             reached: if node.reachable == {
                 .Val(reachable) -> if reachable { "reachable" } else { "unreachable" }
@@ -293,24 +184,24 @@ lsp_state_markdown: fn(at: LSPAt, index: SemIndex) -> String? {
 // definition checked (derivation_record_notable): the hovered definition's,
 // and the frame schedule of each `on_frame` callback the hover sits in, as
 // the relation holds them. One `Known by …` line each; None when none.
-lsp_derivation_markdown: fn(at: LSPAt, index: SemIndex, hovered: SemDef?) -> String? {
+derivation_markdown: fn(at: shared.At, index: types.SemIndex, hovered: types.SemDef?) -> String? {
     ^lines: [String]{}
     if hovered == .Val(def) {
         loop fact in index.definition_facts {
             if fact.human_identity != def.identity || fact.module_path != def.module_path { skip }
-            loop record in derivation_store_subject(index.derivations, fact.stable_id) {
-                if derivation_record_notable(record) {
-                    lines.push("Known by {derivation_record_line(record)}: {record.claim}")
+            loop record in derivation_store.store_subject(index.derivations, fact.stable_id) {
+                if derivation_store.derivation_record_notable(record) {
+                    lines.push("Known by {derivation_store.derivation_record_line(record)}: {record.claim}")
                 }
             }
         }
     }
-    if at.view.module_path == .Val(module_path) && lsp_module_index(at.view.checked, module_path) == .Val(module_index) {
+    if at.view.module_path == .Val(module_path) && shared.module_index2(at.view.checked, module_path) == .Val(module_index) {
         loop function in at.view.checked.modules[module_index].functions {
             loop node in function.tree.nodes {
-                if node.kind == .Lambda(lambda) && lambda.frame_schedule_derivation == .Val(scheduled) && lsp_span_holds(lambda.source_span, at.offset) {
-                    loop record in derivation_store_subject(index.derivations, scheduled.subject) {
-                        lines.push("Known by {derivation_record_line(record)}: {record.claim}")
+                if node.kind == .Lambda(lambda) && lambda.frame_schedule_derivation == .Val(scheduled) && shared.span_holds(lambda.source_span, at.offset) {
+                    loop record in derivation_store.store_subject(index.derivations, scheduled.subject) {
+                        lines.push("Known by {derivation_store.derivation_record_line(record)}: {record.claim}")
                     }
                 }
             }
@@ -323,12 +214,12 @@ lsp_derivation_markdown: fn(at: LSPAt, index: SemIndex, hovered: SemDef?) -> Str
 // The hovered type's layout as one line, read from the record the check made
 // for it (JetDriver LayoutSummary.jet): no layout is computed here. None
 // when the definition is no struct or enum, or a byte fact is unknown.
-lsp_layout_markdown: fn(checked: LSPChecked, def: SemDef) -> String? {
-    module_ref: checked.modules[lsp_module_index(checked, def.module_path) ?? return None]
+layout_markdown: fn(checked: check.Checked, def: types.SemDef) -> String? {
+    module_ref: checked.modules[shared.module_index2(checked, def.module_path) ?? return None]
     loop row in module_ref.layout_facts {
-        if row.name != def.name || !lsp_span_holds(def.def_span, row.span.start) { skip }
-        summary: jet_driver_layout_summary(row.value) ?? return None
-        return Val("Layout on `{summary.target}`: {jet_driver_layout_line(summary)} (not promised)")
+        if row.name != def.name || !shared.span_holds(def.def_span, row.span.start) { skip }
+        summary: layout_summary.layout_summary(row.value) ?? return None
+        return Val("Layout on `{summary.target}`: {layout_summary.layout_line(summary)} (not promised)")
     }
     None
 }
@@ -339,7 +230,7 @@ lsp_layout_markdown: fn(checked: LSPChecked, def: SemDef) -> String? {
 // `.jet/generated/` was written by the package's build. Each fact the index
 // marks unavailable is named with its reason. None for a handwritten
 // declaration whose facts are all known.
-lsp_origin_markdown: fn(checked: LSPChecked, def: SemDef) -> String? {
+origin_markdown: fn(checked: check.Checked, def: types.SemDef) -> String? {
     ^lines: [String]{}
     if def.kind == .Function(callable) {
         if callable.foreign_boundary {
@@ -354,9 +245,9 @@ lsp_origin_markdown: fn(checked: LSPChecked, def: SemDef) -> String? {
         }
         if unknown.len() > 0 { lines.push("Unknown to the check: {unknown.join("; ")}.") }
     }
-    if lsp_module_index(checked, def.module_path) == .Val(module_index) {
+    if shared.module_index2(checked, def.module_path) == .Val(module_index) {
         module_ref: checked.modules[module_index]
-        if lsp_generated_module(module_ref.path) || lsp_generated_module(module_ref.physical_path) {
+        if generated_module(module_ref.path) || generated_module(module_ref.physical_path) {
             lines.push("Origin: generated module `{module_ref.path}`, written by the package's build, not by hand.")
         }
     }
@@ -365,7 +256,7 @@ lsp_origin_markdown: fn(checked: LSPChecked, def: SemDef) -> String? {
 }
 
 // Whether `path` names a module under a package's `.jet/generated/`.
-lsp_generated_module: fn(path: String) -> Bool {
+generated_module: fn(path: String) -> Bool {
     path.starts_with(".jet/generated/") || path.contains("/.jet/generated/")
 }
 
@@ -373,13 +264,13 @@ lsp_generated_module: fn(path: String) -> Bool {
 // expected type and the ranked in-scope names that fit it, read from the goal
 // row the check made (TTypedGoal), the list `jet check` prints. The last row
 // holding the cursor is the innermost goal.
-lsp_goal_markdown: fn(at: LSPAt) -> String? {
+goal_markdown: fn(at: shared.At) -> String? {
     module_path: at.view.module_path ?? return None
-    module_index: lsp_module_index(at.view.checked, module_path) ?? return None
+    module_index: shared.module_index2(at.view.checked, module_path) ?? return None
     ^found: String?{None}
     loop function in at.view.checked.modules[module_index].functions {
         loop goal in function.typed_goals {
-            if !lsp_span_holds(goal.span, at.offset) { skip }
+            if !shared.span_holds(goal.span, at.offset) { skip }
             shown: if goal.candidates.len() == 0 { "none in scope" } else { "`{goal.candidates.join("`, `")}`" }
             found = Val("Goal: `{goal.expected}`\n\nCandidates: {shown}")
         }
@@ -389,14 +280,14 @@ lsp_goal_markdown: fn(at: LSPAt) -> String? {
 
 // The unlisted cases absorbed by a `#CatchAll` arm under the cursor (either on
 // `#CatchAll` itself or on its `else` keyword).
-lsp_catch_all_markdown: fn(at: LSPAt) -> String? {
+catch_all_markdown: fn(at: shared.At) -> String? {
     module_path: at.view.module_path ?? return None
-    module_index: lsp_module_index(at.view.checked, module_path) ?? return None
+    module_index: shared.module_index2(at.view.checked, module_path) ?? return None
     ^found: String?{None}
     loop function in at.view.checked.modules[module_index].functions {
         loop fact in function.catch_alls {
-            else_span: Span{start: fact.arm_span.start, end: fact.arm_span.start + 4}
-            if !lsp_span_holds(fact.marker_span, at.offset) && !lsp_span_holds(else_span, at.offset) { skip }
+            else_span: foundation.Span{start: fact.arm_span.start, end: fact.arm_span.start + 4}
+            if !shared.span_holds(fact.marker_span, at.offset) && !shared.span_holds(else_span, at.offset) { skip }
             shown: if fact.cases.len() == 0 { "none" } else { "`{fact.cases.join("`, `")}`" }
             found = Val("`#CatchAll` on `{fact.subject}`\n\nCovers unlisted cases: {shown}")
         }
@@ -406,7 +297,7 @@ lsp_catch_all_markdown: fn(at: LSPAt) -> String? {
 
 // The automatic choices the check records on the hovered line of the
 // document's checked module, one `- kind: choice` line each.
-lsp_choices_markdown: fn(at: LSPAt) -> String? {
+choices_markdown: fn(at: shared.At) -> String? {
     module_path: at.view.module_path ?? return None
     ^lines: [String]{}
     loop choice in at.view.checked.choices {
@@ -422,7 +313,7 @@ lsp_choices_markdown: fn(at: LSPAt) -> String? {
 // that made it, each handoff of the `Compiler` value that led there (root
 // first), the `Meta` effect it was made under, the dependency consent it
 // used, and its stable identity.
-lsp_producer_markdown: fn(producer: LSPProducer) -> String {
+producer_markdown: fn(producer: check.Producer) -> String {
     ^text: "Generated module `{producer.name}`, made by {producer.made_by}"
     if producer.handoffs.len() > 0 { text = "{text}, after {producer.handoffs.join(", then ")}" }
     text = "{text}."
@@ -434,24 +325,235 @@ lsp_producer_markdown: fn(producer: LSPProducer) -> String {
 }
 
 // A keyword under the cursor hovers with the language's own description.
-lsp_keyword_hover: fn(view: LSPView, offset: Int) -> String? {
-    slot: lsp_keyword_symbol_at(view, offset) ?? return None
+keyword_hover: fn(view: shared.View2, offset: Int) -> String? {
+    slot: keyword_symbol_at(view, offset) ?? return None
     symbol: view.checked.symbols[slot]
-    Val(lsp_hover_markdown(symbol.signature, symbol.summary))
+    Val(shared.hover_markdown2(symbol.signature, symbol.summary))
 }
 
 // The slot in the checked symbols of the language word under the cursor.
-lsp_keyword_symbol_at: fn(view: LSPView, offset: Int) -> Int? {
+keyword_symbol_at: fn(view: shared.View2, offset: Int) -> Int? {
     loop token in view.lexed.tokens {
         if token.span.start > offset { break }
-        if !lsp_span_holds(token.span, offset) || token.kind == TOKEN_IDENT { skip }
-        text: token_text(view.lexed.tables, token)
+        if !shared.span_holds(token.span, offset) || token.kind == lexer.TOKEN_IDENT { skip }
+        text: lexer.token_text(view.lexed.tables, token)
         loop slot in 0..<view.checked.symbols.len() {
             symbol: view.checked.symbols[slot]
-            if symbol.kind == SemSymbolKind.Keyword && symbol.name == text { return Val(slot) }
+            if symbol.kind == symbols.SemSymbolKind.Keyword && symbol.name == text { return Val(slot) }
         }
     }
     None
+}
+
+// What a rename may change: a declaration in an open document, so every file
+// the rename edits is one the editor holds.
+RenameTarget: struct {
+    def: types.SemDef,
+    // The name's span under the cursor.
+    span: foundation.Span,
+}
+
+// No declaration is under the cursor; a language word there says so by name.
+rename_nothing: fn(at: shared.At) -> shared.LSPRPCError {
+    if keyword_symbol_at(at.view, at.offset) == .Val(slot) {
+        return shared.LSPRPCError{code: -32803, message: "`{at.view.checked.symbols[slot].name}` is Jet syntax, not a name you can rename"}
+    }
+    shared.LSPRPCError{code: -32803, message: "no declaration is under the cursor"}
+}
+
+rename_target: fn(server: shared.Server, at: shared.At) -> RenameTarget shared.LSPRPCError! {
+    index: at.view.checked.index ?? return Err(shared.LSPRPCError{code: -32803, message: "the document has not been checked"})
+    target: shared.target_at(at.view, at.offset) ?? return Err(rename_nothing(at))
+    def: shared.definition_at(index, target) ?? return Err(shared.LSPRPCError{code: -32803, message: "only a declaration in Jet source can be renamed"})
+    module_index: shared.module_index2(at.view.checked, def.module_path) ?? return Err(shared.LSPRPCError{code: -32803, message: "`{def.name}` is declared outside the checked modules"})
+    if !shared.path_is_open(server, at.view.checked.modules[module_index].physical_path) {
+        return Err(shared.LSPRPCError{code: -32803, message: "open the file that declares `{def.name}` to rename it"})
+    }
+    token: shared.ident_token_at(at.view.lexed, at.offset) ?? return Err(shared.LSPRPCError{code: -32803, message: "no name is under the cursor"})
+    if lexer.token_text(at.view.lexed.tables, token) != def.name {
+        return Err(shared.LSPRPCError{code: -32803, message: "no name is under the cursor"})
+    }
+    Ok(RenameTarget{def: def, span: token.span.copy()})
+}
+
+// The rename as a semantic operation, the shape `jet codemod` receipts record:
+// the checked definition it renames, before and after. A local has no
+// definition fact, so its operation names no target.
+rename_semantic_op: fn(index: types.SemIndex, def: types.SemDef, to: String) -> String {
+    ^targets: [String]{}
+    loop fact in index.definition_facts {
+        if fact.human_identity != def.identity { skip }
+        targets.push("{{\"stable_id\":{json_mod.quote2(fact.stable_id)},\"before\":{json_mod.quote2(fact.human_identity)},\"after\":{json_mod.quote2(types.renamed_identity(fact, to))},\"kind\":{json_mod.quote2(fact.kind)},\"module_path\":{json_mod.quote2(fact.module_path)}}}")
+    }
+    "{{\"kind\":\"rename\",\"rule_id\":\"lsp.rename\",\"from\":{json_mod.quote2(def.name)},\"to\":{json_mod.quote2(to)},\"targets\":[{targets.join(",")}],\"files\":[]}}"
+}
+
+// The call whose argument list holds the cursor: the callee's name token and
+// which argument the cursor is in. Brackets nest; strings and comments are
+// single tokens, so their commas never count.
+ActiveCall: struct {
+    callee: lexer.Token,
+    argument: Int,
+    // The label the active argument spells (`name: value`), if any.
+    label: String?,
+}
+
+active_call: fn(lexed: lexer.Lexed, offset: Int) -> ActiveCall? {
+    tokens: lexed.tokens
+    ^end: 0
+    loop end < tokens.len() && tokens[end].span.end <= offset { end += 1 }
+    ^depth: 0
+    ^argument: 0
+    ^argument_start: end
+    ^cursor: end
+    loop cursor > 0 {
+        cursor -= 1
+        kind: tokens[cursor].kind
+        if kind == lexer.TOKEN_RPAREN || kind == lexer.TOKEN_RBRACKET || kind == lexer.TOKEN_RBRACE {
+            depth += 1
+            skip
+        }
+        if kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_LBRACE || kind == lexer.TOKEN_LPAREN {
+            if depth > 0 {
+                depth -= 1
+                skip
+            }
+            if kind != lexer.TOKEN_LPAREN || cursor == 0 || tokens[cursor - 1].kind != lexer.TOKEN_IDENT {
+                return None
+            }
+            if argument == 0 { argument_start = cursor + 1 }
+            ^label: String?{None}
+            if argument_start + 1 < end && tokens[argument_start].kind == lexer.TOKEN_IDENT && tokens[argument_start + 1].kind == lexer.TOKEN_COLON {
+                label = Val(lexer.token_text(lexed.tables, tokens[argument_start]))
+            }
+            return Val(ActiveCall{callee: tokens[cursor - 1], argument: argument, label: label})
+        }
+        if kind == lexer.TOKEN_COMMA && depth == 0 {
+            if argument == 0 { argument_start = cursor + 1 }
+            argument += 1
+        }
+    }
+    None
+}
+
+shared: module {
+// The view, the byte offset a positional request names, and its 0-based line.
+At: struct {
+    view: View2,
+    offset: Int,
+    line: Int,
+}
+
+at2: fn(server: Server, params: Dyn?) -> At? {
+    position: params_position(params) ?? return None
+    view: view2(server, params) ?? return None
+    bytes: view.doc.text.bytes()
+    host_offset: checked_offset_bytes(line_table_bytes(bytes), bytes, position) ?? return None
+    offset: doc_to_jet_offset(view.doc, host_offset) ?? return None
+    Val(At{view: view, offset: offset, line: position.line})
+}
+
+hover_markdown2: fn(signature: String, summary: String) -> String {
+    if summary == "" { return "```jet\n{signature}\n```" }
+    "```jet\n{signature}\n```\n\n{summary}"
+}
+
+// The position in `tokens` of the identifier at `offset`, or -1.
+ident_position: fn(tokens: [lexer.Token], offset: Int) -> Int {
+    loop (position, token) in tokens {
+        if token.span.start > offset { return -1 }
+        if token.kind == lexer.TOKEN_IDENT && span_holds(token.span, offset) { return position }
+    }
+    -1
+}
+
+hover_response: fn(server: Server, params: Dyn?, id: Dyn) -> String {
+    at: at2(server, params) ?? return response4(id, "null")
+    // A compiler-declared marker hovers with its registered row and purpose.
+    ^markdown: marker_markdown(at.view, at.offset)
+    ^symbol_hover: markdown != None
+    if markdown == None && at.view.checked.index == .Val(index) {
+        ^hovered: types.SemDef?{None}
+        if target_at(at.view, at.offset) == .Val(target) {
+            if definition_at(index, target) == .Val(def) {
+                markdown = Val(hover_markdown2(def.qualified_name, ""))
+                if symbol_for(at.view.checked.symbols, def) == .Val(symbol) {
+                    markdown = Val(hover_markdown2(symbol.signature, symbol.summary))
+                }
+                // A struct or enum also shows its layout on the checked target.
+                if layout_markdown(at.view.checked, def) == .Val(layout) {
+                    markdown = if markdown == .Val(shown) { Val("{shown}\n\n{layout}") } else { Val(layout) }
+                }
+                // A foreign or generated declaration says where it comes from
+                // and what the check can't know about it.
+                if origin_markdown(at.view.checked, def) == .Val(origin) {
+                    markdown = if markdown == .Val(shown) { Val("{shown}\n\n{origin}") } else { Val(origin) }
+                }
+                hovered = Val(def)
+                symbol_hover = true
+            }
+        }
+        if markdown == None && declared_at(at.view, at.offset) == .Val(declared) {
+            markdown = Val(declared_markdown(declared))
+            symbol_hover = true
+        }
+        if markdown == None {
+            markdown = method_markdown(at.view, at.offset)
+            if markdown != None { symbol_hover = true }
+        }
+        if markdown == None { markdown = keyword_hover(at.view, at.offset) }
+        // How the check knows what is hovered, when its derivation says more
+        // than that the definition checked.
+        if derivation_markdown(at, index, hovered) == .Val(known) {
+            markdown = if markdown == .Val(shown) { Val("{shown}\n\n{known}") } else { Val(known) }
+        }
+        // A state in a `States{…}` list also shows its place in the owner's
+        // checked state graph.
+        if state_markdown(at, index) == .Val(state) {
+            markdown = if markdown == .Val(shown) { Val("{shown}\n\n{state}") } else { Val(state) }
+        }
+    }
+    if markdown == None { markdown = keyword_hover(at.view, at.offset) }
+    if markdown == None { markdown = hover(server, at.view, at.offset) }
+    // Anywhere in a generated module, the hover names what made it.
+    if at.view.checked.producer == .Val(producer) {
+        note: producer_markdown(producer)
+        markdown = if markdown == .Val(shown) { Val("{shown}\n\n{note}") } else { Val(note) }
+    }
+    // On a `#Todo`, the hover lists the goal's ranked in-scope candidates.
+    if goal_markdown(at) == .Val(goal) {
+        markdown = if markdown == .Val(shown) { Val("{shown}\n\n{goal}") } else { Val(goal) }
+    }
+    // On a `#CatchAll` arm, the hover lists the unlisted cases it covers.
+    if catch_all_markdown(at) == .Val(catch_all) {
+        markdown = if markdown == .Val(shown) { Val("{shown}\n\n{catch_all}") } else { Val(catch_all) }
+    }
+    // On a line the compiler made automatic choices for, the hover lists
+    // them with their reasons.
+    if choices_markdown(at) == .Val(choices) {
+        markdown = if markdown == .Val(shown) { Val("{shown}\n\n{choices}") } else { Val(choices) }
+    }
+    // On a selected range or compound block header (when not hovering a
+    // specific symbol or method call), show the block's inferred
+    // read/write/take footprint.
+    if param2(params, "range") != None || !symbol_hover {
+        if hover_markdown(at, params) == .Val(footprint_note) {
+            markdown = if markdown == .Val(shown) { Val("{shown}\n\n{footprint_note}") } else { Val(footprint_note) }
+        }
+    }
+    if at.view.doc.host_doc != None { return host_hover_response(at, markdown, id) }
+    text: markdown ?? return response4(id, "null")
+    ^range: ""
+    if ident_token_at(at.view.lexed, at.offset) == .Val(name) {
+        range = ",\"range\":{range_json3(byte_span_to_range(at.view.doc.text, name.span))}"
+    }
+    if range == "" {
+        method_at: method_position(at.view.lexed.tokens, at.offset)
+        if method_at >= 1 && at.view.lexed.tokens[method_at - 1].kind == lexer.TOKEN_DOT {
+            range = ",\"range\":{range_json3(byte_span_to_range(at.view.doc.text, at.view.lexed.tokens[method_at].span))}"
+        }
+    }
+    response4(id, "{{\"contents\":{{\"kind\":\"markdown\",\"value\":{json_mod.quote2(text)}}}{range}}}")
 }
 
 // The declaration under the cursor. A Core function the document calls has
@@ -459,151 +561,120 @@ lsp_keyword_symbol_at: fn(view: LSPView, offset: Int) -> Int? {
 // compiler-declared marker its declaration in the toolchain's Markers.jet;
 // the Core built into jet and the ambient `print` have no file, so no
 // location.
-lsp_definition_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
-    at: lsp_at(server, params) ?? return lsp_response(id, "null")
-    if lsp_marker_definition_json(at.view, at.offset) == .Val(json) { return lsp_response(id, json) }
-    if lsp_target_at(at.view, at.offset) == .Val(target) {
-        if lsp_module_index(at.view.checked, target.module_path) == .Val(module_index) {
+definition_response: fn(server: Server, params: Dyn?, id: Dyn) -> String {
+    at: at2(server, params) ?? return response4(id, "null")
+    if marker_definition_json(at.view, at.offset) == .Val(json) { return response4(id, json) }
+    if target_at(at.view, at.offset) == .Val(target) {
+        if module_index2(at.view.checked, target.module_path) == .Val(module_index) {
             module_ref: at.view.checked.modules[module_index]
             if module_ref.physical_path != "" {
-                if lsp_host_location_json(server, module_ref.physical_path, module_ref.source, target.span) == .Val(json) {
-                    return lsp_response(id, json)
+                if host_location_json(server, module_ref.physical_path, module_ref.source, target.span) == .Val(json) {
+                    return response4(id, json)
                 }
             }
         }
     }
-    declared: lsp_declared_at(at.view, at.offset) ?? return lsp_response(id, "null")
+    declared: declared_at(at.view, at.offset) ?? return response4(id, "null")
     loop file in at.view.checked.declared_files {
         if file.module_name == declared.def.module_path {
-            return lsp_response(id, lsp_source_location_json(lsp_path_to_uri(file.path), file.source, declared.def.def_span))
+            return response4(id, source_location_json(uri_mod.path_to_uri(file.path), file.source, declared.def.def_span))
         }
     }
-    lsp_response(id, "null")
+    response4(id, "null")
 }
 
 // Every use of the declaration, in this document's check and in each other
 // open document's check that read the declaring module's text.
-lsp_references_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
-    at: lsp_at(server, params) ?? return lsp_response(id, "null")
-    if at.view.checked.index == None { return lsp_response(id, "null") }
-    target: lsp_target_at(at.view, at.offset) ?? return lsp_response(id, "[]")
-    declaration: lsp_bool_member(lsp_param(params, "context") ?? Dyn.Null, "includeDeclaration")
+references_response: fn(server: Server, params: Dyn?, id: Dyn) -> String {
+    at: at2(server, params) ?? return response4(id, "null")
+    if at.view.checked.index == None { return response4(id, "null") }
+    target: target_at(at.view, at.offset) ?? return response4(id, "[]")
+    declaration: bool_member(param2(params, "context") ?? Dyn.Null, "includeDeclaration")
     ^rows: [String]{}
-    loop placed in lsp_open_occurrences(server, at.view, target, declaration: declaration).placed {
-        if lsp_host_location_json(server, placed.path, placed.source, placed.span) == .Val(json) {
+    loop placed in open_occurrences(server, at.view, target, declaration: declaration).placed {
+        if host_location_json(server, placed.path, placed.source, placed.span) == .Val(json) {
             rows.push(json)
         }
     }
-    lsp_response(id, "[{rows.join(",")}]")
+    response4(id, "[{rows.join(",")}]")
 }
 
 // Highlights in this document: the declaration writes, each reference reads.
-lsp_document_highlight_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
-    at: lsp_at(server, params) ?? return lsp_response(id, "null")
-    index: at.view.checked.index ?? return lsp_response(id, "null")
-    module_path: at.view.module_path ?? return lsp_response(id, "null")
-    target: lsp_target_at(at.view, at.offset) ?? return lsp_response(id, "[]")
+document_highlight_response: fn(server: Server, params: Dyn?, id: Dyn) -> String {
+    at: at2(server, params) ?? return response4(id, "null")
+    index: at.view.checked.index ?? return response4(id, "null")
+    module_path: at.view.module_path ?? return response4(id, "null")
+    target: target_at(at.view, at.offset) ?? return response4(id, "[]")
     ^rows: [String]{}
-    loop occurrence in lsp_occurrences(index, target, declaration: true) {
-        if lsp_occurrence_module_path(index, target, occurrence) != module_path { skip }
+    loop occurrence in occurrences2(index, target, declaration: true) {
+        if occurrence_module_path(index, target, occurrence) != module_path { skip }
         kind: if occurrence.is_declaration { 3 } else { 2 }
-        mapped: lsp_doc_to_host_span(at.view.doc, occurrence.span) ?? skip
-        rows.push("{{\"range\":{lsp_range_json(lsp_byte_span_to_range(at.view.doc.text, mapped))},\"kind\":{kind}}}")
+        mapped: doc_to_host_span(at.view.doc, occurrence.span) ?? skip
+        rows.push("{{\"range\":{range_json3(byte_span_to_range(at.view.doc.text, mapped))},\"kind\":{kind}}}")
     }
-    lsp_response(id, "[{rows.join(",")}]")
+    response4(id, "[{rows.join(",")}]")
 }
 
 // Linked editing: a local binding's or a parameter's declaration and each use
 // of it, all in this document, edited as one. Any other name may be used in
 // files the editor's linked ranges cannot reach, so it answers null; rename
 // covers it.
-lsp_linked_editing_range_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
-    at: lsp_at(server, params) ?? return lsp_response(id, "null")
-    index: at.view.checked.index ?? return lsp_response(id, "null")
-    module_path: at.view.module_path ?? return lsp_response(id, "null")
-    target: lsp_target_at(at.view, at.offset) ?? return lsp_response(id, "null")
-    def: lsp_definition_at(index, target) ?? return lsp_response(id, "null")
+linked_editing_range_response: fn(server: Server, params: Dyn?, id: Dyn) -> String {
+    at: at2(server, params) ?? return response4(id, "null")
+    index: at.view.checked.index ?? return response4(id, "null")
+    module_path: at.view.module_path ?? return response4(id, "null")
+    target: target_at(at.view, at.offset) ?? return response4(id, "null")
+    def: definition_at(index, target) ?? return response4(id, "null")
     if def.kind == {
         .Local(_, _) | .Param(_) -> {}
         .Module | .Function(_) | .Struct(_, _) | .Enum(_, _) | .Trait | .Tag | .Type(_) | .Const | .EnumVariant(_) | .Field(_, _) -> {
-            return lsp_response(id, "null")
+            return response4(id, "null")
         }
     }
-    if def.module_path != module_path { return lsp_response(id, "null") }
-    text: lsp_doc_jet_text(at.view.doc)
+    if def.module_path != module_path { return response4(id, "null") }
+    text: doc_jet_text(at.view.doc)
     ^rows: [String]{}
-    loop occurrence in lsp_occurrences(index, target, declaration: true) {
-        if lsp_occurrence_module_path(index, target, occurrence) != module_path { return lsp_response(id, "null") }
-        span: lsp_name_span(text, occurrence.span, def.name)
+    loop occurrence in occurrences2(index, target, declaration: true) {
+        if occurrence_module_path(index, target, occurrence) != module_path { return response4(id, "null") }
+        span: name_span2(text, occurrence.span, def.name)
         // A use not spelled as the name, such as one a template wrote, is
         // no range the editor can mirror.
-        if span.end > text.count_bytes() || foundation_byte_text(text.bytes(), span.start, span.end) != def.name {
-            return lsp_response(id, "null")
+        if span.end > text.count_bytes() || foundation.byte_text(text.bytes(), span.start, span.end) != def.name {
+            return response4(id, "null")
         }
-        mapped: lsp_doc_to_host_span(at.view.doc, span) ?? return lsp_response(id, "null")
-        rows.push(lsp_range_json(lsp_byte_span_to_range(at.view.doc.text, mapped)))
+        mapped: doc_to_host_span(at.view.doc, span) ?? return response4(id, "null")
+        rows.push(range_json3(byte_span_to_range(at.view.doc.text, mapped)))
     }
-    lsp_response(id, "{{\"ranges\":[{rows.join(",")}]}}")
+    response4(id, "{{\"ranges\":[{rows.join(",")}]}}")
 }
 
-// What a rename may change: a declaration in an open document, so every file
-// the rename edits is one the editor holds.
-LSPRenameTarget: struct {
-    def: SemDef,
-    // The name's span under the cursor.
-    span: Span,
-}
-
-// No declaration is under the cursor; a language word there says so by name.
-lsp_rename_nothing: fn(at: LSPAt) -> LSPRPCError {
-    if lsp_keyword_symbol_at(at.view, at.offset) == .Val(slot) {
-        return LSPRPCError{code: -32803, message: "`{at.view.checked.symbols[slot].name}` is Jet syntax, not a name you can rename"}
-    }
-    LSPRPCError{code: -32803, message: "no declaration is under the cursor"}
-}
-
-lsp_rename_target: fn(server: LSPServer, at: LSPAt) -> LSPRenameTarget LSPRPCError! {
-    index: at.view.checked.index ?? return Err(LSPRPCError{code: -32803, message: "the document has not been checked"})
-    target: lsp_target_at(at.view, at.offset) ?? return Err(lsp_rename_nothing(at))
-    def: lsp_definition_at(index, target) ?? return Err(LSPRPCError{code: -32803, message: "only a declaration in Jet source can be renamed"})
-    module_index: lsp_module_index(at.view.checked, def.module_path) ?? return Err(LSPRPCError{code: -32803, message: "`{def.name}` is declared outside the checked modules"})
-    if !lsp_path_is_open(server, at.view.checked.modules[module_index].physical_path) {
-        return Err(LSPRPCError{code: -32803, message: "open the file that declares `{def.name}` to rename it"})
-    }
-    token: lsp_ident_token_at(at.view.lexed, at.offset) ?? return Err(LSPRPCError{code: -32803, message: "no name is under the cursor"})
-    if token_text(at.view.lexed.tables, token) != def.name {
-        return Err(LSPRPCError{code: -32803, message: "no name is under the cursor"})
-    }
-    Ok(LSPRenameTarget{def: def, span: token.span.copy()})
-}
-
-lsp_path_is_open: fn(server: LSPServer, path: String) -> Bool {
+path_is_open: fn(server: Server, path: String) -> Bool {
     if path == "" { return false }
     loop (_, doc) in server.diagnostic_state.docs {
-        if lsp_source_paths_equal(doc.path, path) || lsp_source_paths_equal(lsp_doc_check_path(doc), path) {
+        if source_paths_equal(doc.path, path) || source_paths_equal(doc_check_path(doc), path) {
             return true
         }
     }
     false
 }
 
-lsp_prepare_rename_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
-    at: lsp_at(server, params) ?? return lsp_response(id, "null")
-    if lsp_rename_target(server, at) == {
+prepare_rename_response: fn(server: Server, params: Dyn?, id: Dyn) -> String {
+    at: at2(server, params) ?? return response4(id, "null")
+    if rename_target(server, at) == {
         .Ok(target) -> {
-            mapped: lsp_doc_to_host_span(at.view.doc, target.span) ?? return lsp_error_response(id, -32803, "rename target lies in generated text outside the host document")
-            lsp_response(id, "{{\"range\":{lsp_range_json(lsp_byte_span_to_range(at.view.doc.text, mapped))},\"placeholder\":{foundation_json_quote(target.def.name)}}}")
+            mapped: doc_to_host_span(at.view.doc, target.span) ?? return error_response(id, -32803, "rename target lies in generated text outside the host document")
+            response4(id, "{{\"range\":{range_json3(byte_span_to_range(at.view.doc.text, mapped))},\"placeholder\":{json_mod.quote2(target.def.name)}}}")
         }
-        .Err(problem) -> lsp_error_response(id, problem.code, problem.message)
+        .Err(problem) -> error_response(id, problem.code, problem.message)
     }
 }
 
 // A new name must lex as exactly one identifier, so no keyword passes.
-lsp_valid_identifier: fn(name: String) -> Bool {
-    lexed: lex(name.bytes())
+valid_identifier: fn(name: String) -> Bool {
+    lexed: terminators.lex(name.bytes())
     if lexed.diagnostics.len() != 0 || lexed.tokens.len() == 0 { return false }
     first: lexed.tokens[0]
-    if first.kind != TOKEN_IDENT || first.span.start != 0 || first.span.end != name.count_bytes() {
+    if first.kind != lexer.TOKEN_IDENT || first.span.start != 0 || first.span.end != name.count_bytes() {
         return false
     }
     lexed.tokens.len() == 1 || lexed.tokens[1].span.start >= name.count_bytes()
@@ -611,26 +682,26 @@ lsp_valid_identifier: fn(name: String) -> Bool {
 
 // The rename's edits, one file each, bound to the document versions the check
 // read, and its semantic operation: the checked identity it renames.
-lsp_rename_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
-    at: lsp_at(server, params) ?? return lsp_response(id, "null")
-    new_name: lsp_text_member(params ?? return lsp_response(id, "null"), "newName") ?? return lsp_error_response(id, -32602, "rename needs a string newName")
-    if !lsp_valid_identifier(new_name) {
-        return lsp_error_response(id, -32602, "`{new_name}` is not an identifier")
+rename_response: fn(server: Server, params: Dyn?, id: Dyn) -> String {
+    at: at2(server, params) ?? return response4(id, "null")
+    new_name: text_member(params ?? return response4(id, "null"), "newName") ?? return error_response(id, -32602, "rename needs a string newName")
+    if !valid_identifier(new_name) {
+        return error_response(id, -32602, "`{new_name}` is not an identifier")
     }
-    target: if lsp_rename_target(server, at) == {
+    target: if rename_target(server, at) == {
         .Ok(found) -> found
         .Err(problem) -> {
-            return lsp_error_response(id, problem.code, problem.message)
+            return error_response(id, problem.code, problem.message)
         }
     }
-    index: at.view.checked.index ?? return lsp_response(id, "null")
-    edit: if lsp_rename_edit(server, at.view, target.def, new_name) == {
+    index: at.view.checked.index ?? return response4(id, "null")
+    edit: if rename_edit(server, at.view, target.def, new_name) == {
         .Ok(members) -> members
         .Err(problem) -> {
-            return lsp_error_response(id, problem.code, problem.message)
+            return error_response(id, problem.code, problem.message)
         }
     }
-    lsp_response(id, "{{{edit},\"semantic_ops\":[{lsp_rename_semantic_op(index, target.def, new_name)}]}}")
+    response4(id, "{{{edit},\"semantic_ops\":[{rename_semantic_op(index, target.def, new_name)}]}}")
 }
 
 // The members of the workspace edit that renames `def` to `new_name` at every
@@ -639,11 +710,11 @@ lsp_rename_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
 // check could not resolve, so the rename is refused rather than offered as
 // complete; `tolerated` names a code whose errors resolve every name as
 // written (a casing error never changes what a name means).
-lsp_rename_edit: fn(server: LSPServer, view: LSPView, def: SemDef, new_name: String, tolerated: String{""}) -> String LSPRPCError! {
-    occurrences: lsp_open_occurrences(server, view, LSPTarget{module_path: def.module_path.copy(), span: def.def_span}, declaration: true, tolerated: tolerated)
+rename_edit: fn(server: Server, view: View2, def: types.SemDef, new_name: String, tolerated: String{""}) -> String LSPRPCError! {
+    occurrences: open_occurrences(server, view, Target{module_path: def.module_path.copy(), span: def.def_span}, declaration: true, tolerated: tolerated)
     ^errors: occurrences.errors
     loop diagnostic in view.checked.diagnostics {
-        if diagnostic.code != tolerated && !lsp_record_is_warning(lsp_diagnostic_record(diagnostic), diagnostic) {
+        if diagnostic.code != tolerated && !record_is_warning(diagnostic_record2(diagnostic), diagnostic) {
             errors += 1
         }
     }
@@ -656,22 +727,22 @@ lsp_rename_edit: fn(server: LSPServer, view: LSPView, def: SemDef, new_name: Str
     ^order: [String]{}
     loop placed in occurrences.placed {
         source: placed.source
-        span: lsp_name_span(source, placed.span, def.name)
-        if span.end > source.count_bytes() || foundation_byte_text(source.bytes(), span.start, span.end) != def.name {
+        span: name_span2(source, placed.span, def.name)
+        if span.end > source.count_bytes() || foundation.byte_text(source.bytes(), span.start, span.end) != def.name {
             skip
         }
-        ^uri: lsp_path_to_uri(placed.path)
-        ^range_json: lsp_range_json(lsp_byte_span_to_range(source, span))
+        ^uri: uri_mod.path_to_uri(placed.path)
+        ^range_json: range_json3(byte_span_to_range(source, span))
         ^version: "null"
-        if lsp_open_doc_for_check_path(server, placed.path) == .Val(open_uri) {
+        if open_doc_for_check_path(server, placed.path) == .Val(open_uri) {
             if server.diagnostic_state.docs.get(open_uri) == .Val(doc) {
-                if !lsp_checked_source_matches(source, lsp_doc_jet_text(doc)) {
+                if !checked_source_matches(source, doc_jet_text(doc)) {
                     return Err(LSPRPCError{code: -32801, message: "`{placed.path}` changed after the check; rename again"})
                 }
                 if doc.host_doc != None {
-                    host_span: lsp_doc_to_host_span(doc, span) ?? return Err(LSPRPCError{code: -32803, message: "rename touches generated text outside the host document"})
+                    host_span: doc_to_host_span(doc, span) ?? return Err(LSPRPCError{code: -32803, message: "rename touches generated text outside the host document"})
                     uri = open_uri
-                    range_json = lsp_range_json(lsp_byte_span_to_range(doc.text, host_span))
+                    range_json = range_json3(byte_span_to_range(doc.text, host_span))
                 }
                 version = "{doc.version}"
             }
@@ -681,89 +752,29 @@ lsp_rename_edit: fn(server: LSPServer, view: LSPView, def: SemDef, new_name: Str
             by_uri[uri] = [String]{}
             versions[uri] = version
         }
-        by_uri[uri].push("{{\"range\":{range_json},\"newText\":{foundation_json_quote(new_name)}}}")
+        by_uri[uri].push("{{\"range\":{range_json},\"newText\":{json_mod.quote2(new_name)}}}")
         if fresh { order.push(uri) }
     }
     order.sort()
     ^files: [String]{}
     loop uri in order {
         edits: by_uri[uri].join(",")
-        files.push(if server.document_changes { "{{\"textDocument\":{{\"uri\":{foundation_json_quote(uri)},\"version\":{versions[uri]}}},\"edits\":[{edits}]}}" } else { "{foundation_json_quote(uri)}:[{edits}]" })
+        files.push(if server.document_changes { "{{\"textDocument\":{{\"uri\":{json_mod.quote2(uri)},\"version\":{versions[uri]}}},\"edits\":[{edits}]}}" } else { "{json_mod.quote2(uri)}:[{edits}]" })
     }
     Ok(if server.document_changes { "\"documentChanges\":[{files.join(",")}]" } else { "\"changes\":{{{files.join(",")}}}" })
 }
 
-// The rename as a semantic operation, the shape `jet codemod` receipts record:
-// the checked definition it renames, before and after. A local has no
-// definition fact, so its operation names no target.
-lsp_rename_semantic_op: fn(index: SemIndex, def: SemDef, to: String) -> String {
-    ^targets: [String]{}
-    loop fact in index.definition_facts {
-        if fact.human_identity != def.identity { skip }
-        targets.push("{{\"stable_id\":{foundation_json_quote(fact.stable_id)},\"before\":{foundation_json_quote(fact.human_identity)},\"after\":{foundation_json_quote(semindex_renamed_identity(fact, to))},\"kind\":{foundation_json_quote(fact.kind)},\"module_path\":{foundation_json_quote(fact.module_path)}}}")
-    }
-    "{{\"kind\":\"rename\",\"rule_id\":\"lsp.rename\",\"from\":{foundation_json_quote(def.name)},\"to\":{foundation_json_quote(to)},\"targets\":[{targets.join(",")}],\"files\":[]}}"
-}
-
-// The call whose argument list holds the cursor: the callee's name token and
-// which argument the cursor is in. Brackets nest; strings and comments are
-// single tokens, so their commas never count.
-LSPActiveCall: struct {
-    callee: Token,
-    argument: Int,
-    // The label the active argument spells (`name: value`), if any.
-    label: String?,
-}
-
-lsp_active_call: fn(lexed: Lexed, offset: Int) -> LSPActiveCall? {
-    tokens: lexed.tokens
-    ^end: 0
-    loop end < tokens.len() && tokens[end].span.end <= offset { end += 1 }
-    ^depth: 0
-    ^argument: 0
-    ^argument_start: end
-    ^cursor: end
-    loop cursor > 0 {
-        cursor -= 1
-        kind: tokens[cursor].kind
-        if kind == TOKEN_RPAREN || kind == TOKEN_RBRACKET || kind == TOKEN_RBRACE {
-            depth += 1
-            skip
-        }
-        if kind == TOKEN_LBRACKET || kind == TOKEN_LBRACE || kind == TOKEN_LPAREN {
-            if depth > 0 {
-                depth -= 1
-                skip
-            }
-            if kind != TOKEN_LPAREN || cursor == 0 || tokens[cursor - 1].kind != TOKEN_IDENT {
-                return None
-            }
-            if argument == 0 { argument_start = cursor + 1 }
-            ^label: String?{None}
-            if argument_start + 1 < end && tokens[argument_start].kind == TOKEN_IDENT && tokens[argument_start + 1].kind == TOKEN_COLON {
-                label = Val(token_text(lexed.tables, tokens[argument_start]))
-            }
-            return Val(LSPActiveCall{callee: tokens[cursor - 1], argument: argument, label: label})
-        }
-        if kind == TOKEN_COMMA && depth == 0 {
-            if argument == 0 { argument_start = cursor + 1 }
-            argument += 1
-        }
-    }
-    None
-}
-
-lsp_signature_help_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
-    at: lsp_at(server, params) ?? return lsp_response(id, "null")
-    call: lsp_active_call(at.view.lexed, at.offset) ?? return lsp_response(id, "null")
-    index: at.view.checked.index ?? return lsp_response(id, "null")
-    ^def: SemDef?{None}
+signature_help_response: fn(server: Server, params: Dyn?, id: Dyn) -> String {
+    at: at2(server, params) ?? return response4(id, "null")
+    call: active_call(at.view.lexed, at.offset) ?? return response4(id, "null")
+    index: at.view.checked.index ?? return response4(id, "null")
+    ^def: types.SemDef?{None}
     ^label: ""
     ^documentation: ""
-    if lsp_target_at(at.view, call.callee.span.start) == .Val(target) {
-        found: lsp_definition_at(index, target) ?? return lsp_response(id, "null")
+    if target_at(at.view, call.callee.span.start) == .Val(target) {
+        found: definition_at(index, target) ?? return response4(id, "null")
         label = found.qualified_name.copy()
-        if lsp_symbol_for(at.view.checked.symbols, found) == .Val(symbol) {
+        if symbol_for(at.view.checked.symbols, found) == .Val(symbol) {
             label = symbol.signature.copy()
             documentation = symbol.summary.copy()
         }
@@ -771,30 +782,31 @@ lsp_signature_help_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> Str
     }
     // A call the index holds no definition for answers from its declaration.
     if def == None {
-        declared: lsp_declared_at(at.view, call.callee.span.start) ?? return lsp_response(id, "null")
+        declared: declared_at(at.view, call.callee.span.start) ?? return response4(id, "null")
         label = declared.symbol.signature.copy()
         documentation = declared.symbol.summary.copy()
         def = Val(declared.def.copy())
     }
-    shown: def ?? return lsp_response(id, "null")
+    shown: def ?? return response4(id, "null")
     callable: if shown.kind == {
         .Function(callable) -> callable
         .Module | .Struct(_, _) | .Enum(_, _) | .Trait | .Tag | .Type(_) | .Const | .EnumVariant(_) | .Field(_, _) | .Local(_, _) | .Param(_) -> {
-            return lsp_response(id, "null")
+            return response4(id, "null")
         }
     }
     ^rows: [String]{}
     ^active: call.argument
     loop (position, param) in callable.params {
         rest: if param.variadic { "..." } else { "" }
-        param_label: "{param.name}: {rest}{type_name(param.ty)}"
-        rows.push("{{\"label\":{foundation_json_quote(param_label)}}}")
+        param_label: "{param.name}: {rest}{foundation.type_name(param.ty)}"
+        rows.push("{{\"label\":{json_mod.quote2(param_label)}}}")
         if call.label == .Val(name) {
             if param.label == name || param.name == name { active = position }
         }
         // Every argument from a variadic parameter on is that parameter's.
         if param.variadic && active > position { active = position }
     }
-    docs: if documentation == "" { "" } else { ",\"documentation\":{{\"kind\":\"markdown\",\"value\":{foundation_json_quote(documentation)}}}" }
-    lsp_response(id, "{{\"signatures\":[{{\"label\":{foundation_json_quote(label)}{docs},\"parameters\":[{rows.join(",")}]}}],\"activeSignature\":0,\"activeParameter\":{active}}}")
+    docs: if documentation == "" { "" } else { ",\"documentation\":{{\"kind\":\"markdown\",\"value\":{json_mod.quote2(documentation)}}}" }
+    response4(id, "{{\"signatures\":[{{\"label\":{json_mod.quote2(label)}{docs},\"parameters\":[{rows.join(",")}]}}],\"activeSignature\":0,\"activeParameter\":{active}}}")
+}
 }

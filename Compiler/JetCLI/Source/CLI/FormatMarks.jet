@@ -3,84 +3,68 @@
 // stale-mark deletion (L0537) through one checked compile per package root
 // rather than multiple compiles per file.
 use {
-    jet_driver.[
-        JetDriverCompileMode,
-        JetDriverSourceDocument,
-        jet_driver_present_diagnostics,
-    ]
-    jet_foundation.[
-        Diagnostic,
-        DiagnosticFixApplicability,
-        diagnostic_registry_row,
-        foundation_byte_text,
-    ]
+    shared4: jet_driver.shared4
+    foundation: jet_foundation.common
+}
+use {
+    source_documents: jet_driver.source_documents
+    verbs: jet_driver.verbs
 }
 
 // One cached package-level checked compile shared across every file in the same
 // package root during a single `jet fmt` invocation.
-JetCLIFmtPackageCheck: struct {
+FmtPackageCheck: struct {
     refusal: String?,
-    diagnostics: [Diagnostic],
+    diagnostics: [foundation.Diagnostic],
     sources: [String:String],
-}
-
-// Memo passed across files in one `jet fmt` invocation so each package compiles
-// at most once per active checked-insertion pass.
-JetCLIFmtCheckMemo: struct {
-    packages: [String:JetCLIFmtPackageCheck],
-    compiles: Int{0},
-}
-
-jet_cli_fmt_check_memo: fn() -> JetCLIFmtCheckMemo {
-    JetCLIFmtCheckMemo{packages: [String:JetCLIFmtPackageCheck]{}, compiles: 0}
 }
 
 // Package root cache key for `origin`: canonical package root when `origin`
 // belongs to a `package.jet` package, else `origin`'s own canonical path.
-jet_cli_fmt_package_key: fn(origin: String) -[FS, Env]> String {
-    canonical: jet_cli_overlay_path(origin)
-    parent: jet_cli_parent(canonical) ?? "."
-    if jet_cli_manifest_root(parent) == .Val(root) {
-        return jet_cli_overlay_path(root)
+fmt_package_key: fn(origin: String) -[FS, Env]> String {
+    canonical: shared5.overlay_path(origin)
+    parent: shared5.parent2(canonical) ?? "."
+    if shared5.manifest_root(parent) == .Val(root) {
+        return shared5.overlay_path(root)
     }
     canonical
 }
 
 // Compile the package of `origin` at most once per package key and store its
 // presented diagnostics and the sources it checked in `memo`.
-jet_cli_fmt_package_compile: fn(origin: String, source: String, color: Bool, memo: ^JetCLIFmtCheckMemo) -> String Err! {
-    cache_key: jet_cli_fmt_package_key(origin)
-    canonical: jet_cli_overlay_path(origin)
+fmt_package_compile: fn(origin: String, source: String, color: Bool, memo: ^shared5.FmtCheckMemo) -> String Err! {
+    cache_key: fmt_package_key(origin)
+    canonical: shared5.overlay_path(origin)
     if memo.packages.get(cache_key) == .Val(existing) {
         if existing.refusal != None { return cache_key }
         if existing.sources.get(canonical) == .Val(cached) && cached == source { return cache_key }
     }
     ^sources: [String:String]{}
-    prepared: jet_cli_prepare_overlays(origin, origin, [JetDriverSourceDocument]{JetDriverSourceDocument{path: canonical, source: source.copy()}}, color, None, JetDriverCompileMode.Check)
+    prepared: shared5.prepare_overlays(origin, origin, [source_documents.SourceDocument]{source_documents.SourceDocument{path: canonical, source: source.copy()}}, color, None, shared4.CompileMode.Check)
     compiled: if prepared == {
         .Refused(refusal) -> {
-            memo.packages[cache_key] = JetCLIFmtPackageCheck{refusal: Val(refusal.stderr.copy()), diagnostics: [Diagnostic]{}, sources: sources}
+            memo.packages[cache_key] = FmtPackageCheck{refusal: Val(refusal.stderr.copy()), diagnostics: [foundation.Diagnostic]{}, sources: sources}
             return cache_key
         }
         .Prepared(request, snapshot) -> {
             loop root in snapshot.roots {
                 if root.identity != snapshot.entry_root_identity { skip }
                 loop file in root.files {
-                    if !file.path.ends_with(".jet") || jet_cli_fmt_is_package_manifest_file(file.path) { skip }
+                    if !file.path.ends_with(".jet") || shared5.fmt_is_package_manifest_file(file.path) { skip }
                     sources[file.path] = file.source.copy()
                 }
             }
             memo.compiles += 1
-            jet_cli_compile_prepared(JetCLIPrepared.Prepared{request: request.move(), snapshot: snapshot.move()}, None)!
+            shared5.compile_prepared(shared5.Prepared.Prepared{request: request.move(), snapshot: snapshot.move()}, None)!
         }
     }
     if compiled == {
         .Refused(refusal) -> {
-            memo.packages[cache_key] = JetCLIFmtPackageCheck{refusal: Val(refusal.stderr.copy()), diagnostics: [Diagnostic]{}, sources: sources}
+            memo.packages[cache_key] = FmtPackageCheck{refusal: Val(refusal.stderr.copy()), diagnostics: [foundation.Diagnostic]{}, sources: sources}
         }
         .Compiled(result, snapshot) -> {
-            presented: jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
-            memo.packages[cache_key] = JetCLIFmtPackageCheck{refusal: None, diagnostics: presented, sources: sources}
+            presented: verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
+            memo.packages[cache_key] = FmtPackageCheck{refusal: None, diagnostics: presented, sources: sources}
         }
     }
     cache_key
@@ -88,21 +72,21 @@ jet_cli_fmt_package_compile: fn(origin: String, source: String, color: Bool, mem
 
 // Whether `diagnostic` is a requested Safe mark insertion rather than a
 // blocking check error.
-jet_cli_fmt_is_mark_diagnostic: fn(diagnostic: Diagnostic, codes: [String]) -> Bool {
+fmt_is_mark_diagnostic: fn(diagnostic: foundation.Diagnostic, codes: [String]) -> Bool {
     codes.contains(diagnostic.code)
 }
 
 // Whether `diagnostic` is a parse diagnostic whose registry row states
 // `fmt_applies_fix`: the formatter makes that rewrite itself (Formatter.jet
 // jfmt_is_teaching_parse_diag), so it never refuses the format.
-jet_cli_fmt_is_formatter_fix: fn(diagnostic: Diagnostic) -> Bool {
-    row: diagnostic_registry_row(diagnostic.code) ?? return false
+fmt_is_formatter_fix: fn(diagnostic: foundation.Diagnostic) -> Bool {
+    row: foundation.diagnostic_registry_row(diagnostic.code) ?? return false
     row.fmt_applies_fix
 }
 
 // Whether `diagnostic` is a receiver-mark E0228 (receivers are never marked in
 // Jet, so `jet fmt` never inserts a mark before a method receiver).
-jet_cli_fmt_is_receiver_call_mark: fn(diagnostic: Diagnostic) -> Bool {
+fmt_is_receiver_call_mark: fn(diagnostic: foundation.Diagnostic) -> Bool {
     diagnostic.code == "E0228" && diagnostic.what.starts_with("`.")
 }
 
@@ -110,7 +94,7 @@ jet_cli_fmt_is_receiver_call_mark: fn(diagnostic: Diagnostic) -> Bool {
 // compile in `memo`. Inserts requested Safe zero-width marks and applies Safe
 // deletions for `delete_codes` (such as stale `!` marks from L0537).
 // A refusal or blocking check error leaves `origin` untouched and reports why.
-jet_cli_fmt_checked_marks: fn(
+fmt_checked_marks: fn(
     source: String,
     origin: String,
     color: Bool,
@@ -118,47 +102,47 @@ jet_cli_fmt_checked_marks: fn(
     delete_codes: [String],
     texts: [String],
     skip_receivers: Bool,
-    memo: ^JetCLIFmtCheckMemo,
-) -> JetCLIFmtSource Err! {
-    cache_key: jet_cli_fmt_package_compile(origin, source, color, ^memo)!
+    memo: ^shared5.FmtCheckMemo,
+) -> shared5.FmtSource Err! {
+    cache_key: fmt_package_compile(origin, source, color, ^memo)!
     pkg: memo.packages.get(cache_key) ?? {
-        problem: jet_cli_ice("`jet fmt` lost the checked package for `{origin}`")
-        return JetCLIFmtSource{text: "", diagnostics: [Diagnostic]{}, report: Val(problem.stderr.copy())}
+        problem: shared5.ice2("`jet fmt` lost the checked package for `{origin}`")
+        return shared5.FmtSource{text: "", diagnostics: [foundation.Diagnostic]{}, report: Val(problem.stderr.copy())}
     }
     if pkg.refusal == .Val(refusal) {
-        return JetCLIFmtSource{text: "", diagnostics: [Diagnostic]{}, report: Val(refusal)}
+        return shared5.FmtSource{text: "", diagnostics: [foundation.Diagnostic]{}, report: Val(refusal)}
     }
-    canonical: jet_cli_overlay_path(origin)
-    ^blocking: [Diagnostic]{}
-    loop diagnostic in jet_cli_errors(pkg.diagnostics) {
-        if !jet_cli_fmt_is_mark_diagnostic(diagnostic, codes) && !jet_cli_fmt_is_formatter_fix(diagnostic) {
+    canonical: shared5.overlay_path(origin)
+    ^blocking: [foundation.Diagnostic]{}
+    loop diagnostic in shared5.errors2(pkg.diagnostics) {
+        if !fmt_is_mark_diagnostic(diagnostic, codes) && !fmt_is_formatter_fix(diagnostic) {
             blocking.push(diagnostic)
         }
     }
-    if blocking.len() > 0 { return jet_cli_fmt_rejected(blocking) }
+    if blocking.len() > 0 { return shared5.fmt_rejected(blocking) }
     bytes: source.bytes()
     length: bytes.len()
-    ^marks: [JetCLIFmtMark]{}
+    ^marks: [shared5.FmtMark]{}
     loop diagnostic in pkg.diagnostics {
         owner: diagnostic.origin ?? skip
         if owner.path != canonical { skip }
         is_delete: delete_codes.contains(diagnostic.code)
         is_code: codes.contains(diagnostic.code)
         if !is_code && !is_delete { skip }
-        if skip_receivers && jet_cli_fmt_is_receiver_call_mark(diagnostic) { skip }
-        if (diagnostic.code == "E0228" || diagnostic.code == "E0434" || is_delete) && diagnostic.applicability != Val(DiagnosticFixApplicability.Safe) { skip }
+        if skip_receivers && fmt_is_receiver_call_mark(diagnostic) { skip }
+        if (diagnostic.code == "E0228" || diagnostic.code == "E0434" || is_delete) && diagnostic.applicability != Val(foundation.FixApplicability.Safe) { skip }
         first: diagnostic.edit ?? skip
         // A failure mark's receiver chain can open multiple `(` at one byte,
         // each keyed by its call's span start; call marks (`^`) and deletions
         // deduplicate per `(start, end, text)`.
         report: if diagnostic.code == "E0434" && diagnostic.span == .Val(at) { at.start } else { 0 }
-        jet_cli_fmt_add_mark(^marks, first, texts, is_delete, length, report)
+        shared5.fmt_add_mark(^marks, first, texts, is_delete, length, report)
         loop edit in diagnostic.fix_edits {
-            jet_cli_fmt_add_mark(^marks, edit, texts, is_delete, length, report)
+            shared5.fmt_add_mark(^marks, edit, texts, is_delete, length, report)
         }
     }
-    if marks.len() == 0 { return jet_cli_fmt_formatted(source) }
-    marks.sort_by(fn(left: JetCLIFmtMark, right: JetCLIFmtMark) {
+    if marks.len() == 0 { return shared5.fmt_formatted(source) }
+    marks.sort_by(fn(left: shared5.FmtMark, right: shared5.FmtMark) {
         if left.start != right.start { return left.start <=> right.start }
         left.end <=> right.end
     })
@@ -166,18 +150,30 @@ jet_cli_fmt_checked_marks: fn(
     ^cursor: 0
     loop mark in marks {
         if mark.start < cursor { skip }
-        marked = "{marked}{foundation_byte_text(bytes, cursor, mark.start)}{mark.text}"
+        marked = "{marked}{foundation.byte_text(bytes, cursor, mark.start)}{mark.text}"
         cursor = mark.end
     }
-    jet_cli_fmt_formatted("{marked}{foundation_byte_text(bytes, cursor, length)}")
+    shared5.fmt_formatted("{marked}{foundation.byte_text(bytes, cursor, length)}")
+}
+
+shared5: module {
+// Memo passed across files in one `jet fmt` invocation so each package compiles
+// at most once per active checked-insertion pass.
+FmtCheckMemo: struct {
+    packages: [String:FmtPackageCheck],
+    compiles: Int{0},
+}
+
+fmt_check_memo: fn() -> FmtCheckMemo {
+    FmtCheckMemo{packages: [String:FmtPackageCheck]{}, compiles: 0}
 }
 
 // Default checked-mark pass: one plain checked compile per package, inserting
 // Safe `^` marks (E0228, excluding receivers), inserting Safe `!` / `(` / `!)`
 // failure marks and the loop header's `!` (E0434), and removing Safe stale
 // `!` marks (L0537).
-jet_cli_fmt_default_marks: fn(source: String, origin: String, color: Bool, memo: ^JetCLIFmtCheckMemo) -> JetCLIFmtSource Err! {
-    jet_cli_fmt_checked_marks(
+fmt_default_marks: fn(source: String, origin: String, color: Bool, memo: ^FmtCheckMemo) -> FmtSource Err! {
+    fmt_checked_marks(
         source,
         origin,
         color,
@@ -187,4 +183,5 @@ jet_cli_fmt_default_marks: fn(source: String, origin: String, color: Bool, memo:
         skip_receivers: true,
         memo: ^memo,
     )!
+}
 }

@@ -38,9 +38,16 @@
 // side debug file. A stop's `-->` line at its caller is written the same way
 // in a release image (trace_release_callers).
 
+use {
+    alloc
+    exit_codes
+    text_mod: text
+    trap
+}
+
 // Checked FunctionAddress intrinsic in the canonical RuntimeLibrary table.
 rt_fault_signal_address: fn() -> I64 {
-    loop { jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 // The fault report intrinsic (JetIR BuildLibrary.jet ir_fault_report_call):
@@ -48,50 +55,25 @@ rt_fault_signal_address: fn() -> I64 {
 // backtrace mode, the image mapping (0: none) and its load bias. It writes
 // the report to fd 2 and returns 70 after an E3012 stop, else 0.
 rt_fault_print: fn(_signal: I64, _info: I64, _context: I64, _backtrace: I64, _image: I64, _bias: I64) -> I64 {
-    loop { jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 // The main thread's alternate stack (fault_stack_start); its word 24 is the
 // claim of the one report a process prints.
-^fault_main_stack: I64{0}
+^main_stack: I64{0}
 
 // The `backtrace` build option of the running image (0 full, 1 brief, 2 off;
 // JetIR IRBacktrace): what a report prints after its first line. Full lists
 // the frames; brief only the faulting frame (a stack overflow names its
 // innermost Jet function either way); off no frame.
-^fault_backtrace: I64{0}
+^backtrace: I64{0}
 
 // The image's entry passes a `brief` or `off` backtrace before it runs
 // anything else (JetIR ir_entry_function).
 #Export(c) jet_rt_fault_backtrace: fn(mode: I64) {
     #Raw("the image's entry calls this before it starts any other thread") {
-        fault_backtrace = mode
+        backtrace = mode
     }
-}
-
-// `backtrace: off`: a stop's report (Trap.jet trap_context) is its first
-// line, message and footer, with no location, source line or locals, as a
-// fault report is its stop line alone.
-fault_frames_off: fn() -> Bool { fault_backtrace == I64{2} }
-
-// `backtrace: full` (the stock mode 0): a stop prints caller frames after its
-// own location, source line and locals.
-fault_frames_full: fn() -> Bool { fault_backtrace == I64{0} }
-
-// The handler for the four fatal signals, and the calling thread's
-// alternate stack. jet_rt_main calls it once per entry; a loaded-image host
-// running another entry on the same thread keeps the first stack.
-fault_start: fn() {
-    if (fault_main_stack == I64{0}) {
-        #Raw("jet_rt_main calls this on the main thread before the entry runs") {
-            fault_main_stack = fault_stack_start()
-        }
-    }
-    handler: rt_fault_signal_address()
-    fault_action(I64{11}, handler)
-    fault_action(I64{7}, handler)
-    fault_action(I64{4}, handler)
-    fault_action(I64{8}, handler)
 }
 
 // sa_flags SA_SIGINFO | SA_RESTORER | SA_ONSTACK | SA_NODEFER. x86-64
@@ -105,58 +87,17 @@ fault_start: fn() {
 // at a second thread's fault before the first's report is written.
 // The handler is this runtime's C-ABI export with the (signal, info,
 // context) signature.
-fault_action: fn(signal: I64, handler: I64) {
-    ^_: os_rt_sigaction_i64(signal, handler, I64{1275068420}, rt_process_signal_restore_address(), I64{0}, I64{0})
-}
-
-// Map a fresh 256 KiB alternate signal stack before thread spawn, or 0 on
-// OOM so a refused carrier never enters a thread with no alt stack.
-fault_stack_map: fn() -> I64 {
-    alloc_map_try(I64{262144})
-}
-
-// Register a previously mapped 256 KiB alternate signal stack on the current
-// thread; unmaps and returns 0 if sigaltstack refuses it.
-priv fault_stack_register: fn(stack: I64) -> I64 {
-    if (stack == I64{0}) { return I64{0} }
-    ^status: I64{0}
-    #Raw("stack is a fresh private mapping; sigaltstack copies its first three words (ss_sp, ss_flags, ss_size)") {
-        os_store_i64(stack, stack)
-        os_store_i64(wrapping(stack + I64{8}), I64{0})
-        os_store_i64(wrapping(stack + I64{16}), I64{262144})
-        os_store_i64(wrapping(stack + I64{24}), I64{0})
-        status = host_sys_sigaltstack(stack, I64{0})
-    }
-    if (status < I64{0}) {
-        alloc_unmap(stack, I64{262144})
-        return I64{0}
-    }
-    stack
+action2: fn(signal: I64, handler: I64) {
+    ^_: os_rt_sigaction_i64(signal, handler, I64{1275068420}, shared3.rt_process_signal_restore_address(), I64{0}, I64{0})
 }
 
 // Map and register this thread's 256 KiB alternate signal stack; its lowest
 // words hold the stack_t that sigaltstack copies. 0 when either call fails.
 // Untracked: the mapping is made where allocating is not allowed, and only
 // the fault handler's frames run on it.
-fault_stack_start: fn() -> I64 {
-    fault_stack_register(fault_stack_map())
+stack_start: fn() -> I64 {
+    shared3.fault_stack_register(shared3.stack_map())
 }
-
-// Unregister (SS_DISABLE) and unmap a thread's alternate stack before the
-// thread ends; the thread is not on it.
-priv fault_stack_end: fn(stack: I64) {
-    if (stack == I64{0}) {
-        return
-    }
-    #Raw("stack is this thread's registered alternate stack, unused outside a handler; sigaltstack copies its first three words") {
-        os_store_i64(wrapping(stack + I64{8}), I64{2})
-        ^_: host_sys_sigaltstack(stack, I64{0})
-    }
-    alloc_unmap(stack, I64{262144})
-}
-
-// ---------------------------------------------------------------------------
-// The handler.
 
 // signal, siginfo_t (si_addr at 16) and ucontext_t (mcontext gregs at 40:
 // rbp 120, rsp 160, rip 168), as the kernel passes them to an SA_SIGINFO
@@ -165,31 +106,31 @@ priv fault_stack_end: fn(stack: I64) {
 #Export(c) jet_rt_fault_signal: fn(signal: I64, info: I64, context: I64) -> I64 {
     // Before the report's claim: a guard fault in a plugin call is the
     // call's trap, not the process's end.
-    if pg_fault_land(signal, info, context) { return I64{0} }
+    if shared3.pg_fault_land(signal, info, context) { return I64{0} }
     // One report per process, claimed by the reporting thread's id: another
     // faulting thread waits for the end, and the reporting thread faulting
     // again, inside its report or observe step, ends the process now.
-    if (fault_main_stack != I64{0}) {
-        me: host_sys_gettid()
-        holder: sync_cas(wrapping(fault_main_stack + I64{24}), I64{0}, me)
-        if (holder == me) { fault_raise(signal) }
+    if (main_stack != I64{0}) {
+        me: shared3.host_sys_gettid()
+        holder: shared3.sync_cas(wrapping(main_stack + I64{24}), I64{0}, me)
+        if (holder == me) { raise(signal) }
         if (holder != I64{0}) {
-            loop { ^_: host_sys_pause() }
+            loop { ^_: shared3.host_sys_pause() }
         }
     }
     // No Secret outlives the process in its memory or its core (#5478),
     // even if the report itself faults.
-    secret_scrub()
-    host_stdout_flush_fault()
-    image: alloc_check_image()
-    status: rt_fault_print(signal, info, context, fault_backtrace, image, alloc_check_bias(image))
+    shared3.scrub2()
+    shared3.stdout_flush_fault()
+    image: shared3.check_image()
+    status: rt_fault_print(signal, info, context, backtrace, image, shared3.alloc_check_bias(image))
     // The observe step, installed by a program with a task, a recording or
     // an observer (Main.jet main_observe_exit_code), takes the fault's
     // context in place of a stop's 1.
-    observe: main_observe_exit_code
-    if (observe != I64{0}) { ^_: coll_call1(observe, context) }
-    if (status == EXIT_RUNTIME_PANIC) { trap_defect_exit(EXIT_RUNTIME_PANIC) }
-    fault_raise(signal)
+    observe: shared3.observe_exit_code
+    if (observe != I64{0}) { ^_: shared3.coll_call1(observe, context) }
+    if (status == exit_codes.EXIT_RUNTIME_PANIC) { shared3.defect_exit(exit_codes.EXIT_RUNTIME_PANIC) }
+    raise(signal)
     I64{0}
 }
 
@@ -198,12 +139,12 @@ priv fault_stack_end: fn(stack: I64) {
 // returns; exit_group(128 + signal) only if it is not. Raw, not through
 // HostProcess.jet's gate: only the fault handler runs this, and a handler's
 // own calls are not counted.
-fault_raise: fn(signal: I64) {
+raise: fn(signal: I64) {
     ^_: os_rt_sigaction_i64(signal, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
     process_value: os_getpid_i64()
     thread: os_gettid_i64()
     ^_: os_tgkill_i64(process_value, thread, signal)
-    trap_defect_exit(wrapping(I64{128} + signal))
+    shared3.defect_exit(wrapping(I64{128} + signal))
 }
 
 // ---------------------------------------------------------------------------
@@ -222,41 +163,13 @@ fault_raise: fn(signal: I64) {
 // after 4096 frames or at a link that doesn't ascend by less than 16 MiB, and
 // crosses a stack segment's bridge frame (StackSegment.jet
 // stack_frame_caller).
-#Export(c) jet_rt_context_trace_into: fn(out: I64) { jet_rt_string_builder_finish_into(out, trace_text()) }
-
-// The calling chain's frame lines, innermost first, as
-// jet_rt_context_trace_into writes them. Its own frame and every runtime frame
-// on the way add no line, because the table doesn't hold them.
-trace_text: fn() -> I64 {
-    lines: trace_lines_new()
-    ^_: trace_walk(lines, false)
-    trace_lines_text(lines)
-}
-
-// Walk the calling chain. With `lines` (trace_lines_new), each Jet frame
-// adds its line there. With none (0), the walk stops at the innermost frame
-// whose file is not Core's and writes that frame's `-->` line (Trap.jet
-// trap_user_frame, with its function when `with_function`); it returns
-// whether one was written. A release image writes its callers for `jet
-// crash` in its place (trace_release_callers). Neither form allocates: the
-// lines go on pages the trace maps, and trace_lines_text copies them into a
-// text after the walk. So a stop raised in Core (Trap.jet
-// trap_user_location) links no allocator into an image that never
-// allocates. A host that reports the chain itself (trace_host) answers
-// first.
-trace_walk: fn(lines: I64, with_function: Bool) -> Bool {
-    hosted: trace_host(lines, with_function)
-    if (hosted >= I64{0}) { return hosted == I64{1} }
-    frame: trace_read_rbp()
-    if (frame == I64{0}) { return false }
-    trace_image(lines, frame, I64{0}, with_function)
-}
+#Export(c) jet_rt_context_trace_into: fn(out: I64) { text_mod.jet_rt_string_builder_finish_into(out, shared3.trace_text()) }
 
 // Read the caller's frame pointer via a four-byte `mov rax, rbp; ret` stub on
 // an untracked page. Because this is a helper function, its rbp points to its
 // own frame, and stack_frame_caller(frame) steps to the caller's frame.
 trace_read_rbp: fn() -> I64 {
-    stub: alloc_map_try(I64{4096})
+    stub: shared3.map_try(I64{4096})
     if (stub == I64{0}) { return I64{0} }
     ^frame: I64{0}
     #Raw("stub is a fresh private page that holds `mov rax, rbp; ret` and becomes read+execute before the call") {
@@ -280,44 +193,9 @@ priv trace_frame_return: fn(frame: I64) -> I64 {
 priv trace_frame_next: fn(frame: I64) -> I64 {
     ^caller: I64{0}
     #Raw("each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame, so frame stays on this thread's chain") {
-        caller = stack_frame_caller(frame)
+        caller = shared3.stack_frame_caller(frame)
     }
     caller
-}
-
-// Capture up to `limit` return addresses from the live frame-pointer chain into
-// `out` (8 bytes each), innermost first, without reading `.debug_jetline` or
-// allocating. Used by ComptimeServe.jet to send the stopped call chain to the
-// compiler.
-trace_capture_addresses: fn(out: I64, limit: I64) -> I64 {
-    if (out == I64{0} || limit <= I64{0}) { return I64{0} }
-    ^frame: trace_read_rbp()
-    ^count: I64{0}
-    ^steps: I64{0}
-    loop frame != (I64{0}) && frame & (I64{7}) == (I64{0}) && count < limit && steps < (I64{4096}) {
-        address: trace_frame_return(frame)
-        if (address != I64{0}) {
-            trap_store(wrapping(out + count * I64{8}), address)
-            count = wrapping(count + I64{1})
-        }
-        frame = trace_frame_next(frame)
-        steps = wrapping(steps + I64{1})
-    }
-    count
-}
-
-// Print caller frames for a stop under `backtrace: full`: any inlined callers
-// baked into the stop's descriptor come first, followed by outer Jet stack
-// frames from `.debug_jetline` (or the Web host), skipping the first user frame
-// already reported by trap_context (or already listed at the end of `inlined`).
-trace_backtrace_walk: fn(inlined: I64, inlined_len: I64) {
-    ^mode: I64{-1}
-    if (inlined != I64{0} && inlined_len > I64{0}) {
-        trap_write_static(rt_static_text("Backtrace:\n"))
-        trap_write(inlined, inlined_len)
-        mode = I64{-3}
-    }
-    ^_: trace_walk(mode, true)
 }
 
 // Read the image's location table as trace_frames does: the chain from
@@ -325,19 +203,19 @@ trace_backtrace_walk: fn(inlined: I64, inlined_len: I64) {
 // address `address`. The image is the loader's mapping under `jet run`
 // (HOST_AT_IMAGE), else /proc/self/exe mapped read-only for the call.
 trace_image: fn(lines: I64, frame: I64, address: I64, with_function: Bool) -> Bool {
-    loaded: host_getauxval(HOST_AT_IMAGE)
+    loaded: shared3.host_getauxval(shared3.HOST_AT_IMAGE)
     ^image: loaded
     ^length: I64{0}
     if (image == I64{0}) {
-        path: alloc_map_try(I64{4096})
+        path: shared3.map_try(I64{4096})
         if (path == I64{0}) { return false }
         #Raw("path is a fresh private page; the executable is mapped read-only and only read") {
             // "/proc/self/exe\0", little-endian.
             os_store_i64(path, I64{7310238724270485551})
             os_store_i64(wrapping(path + I64{8}), I64{111567768086124})
-            fd: host_sys_openat(I64{-100}, path, I64{524288}, I64{0})
+            fd: shared3.host_sys_openat(I64{-100}, path, I64{524288}, I64{0})
             if (fd >= I64{0}) {
-                size: host_sys_lseek(fd, I64{0}, I64{2})
+                size: shared3.host_sys_lseek(fd, I64{0}, I64{2})
                 if (size > I64{64}) {
                     mapped: os_map_untracked_i64(I64{0}, size, I64{1}, I64{2}, fd, I64{0})
                     if (mapped > I64{0}) {
@@ -345,13 +223,13 @@ trace_image: fn(lines: I64, frame: I64, address: I64, with_function: Bool) -> Bo
                         length = size
                     }
                 }
-                ^_: host_sys_close(fd)
+                ^_: shared3.host_sys_close(fd)
             }
         }
         trace_unmap(path, I64{4096})
     }
     if (image == I64{0}) { return false }
-    found: trace_frames(lines, image, alloc_check_bias(image), frame, address, with_function)
+    found: trace_frames(lines, image, shared3.alloc_check_bias(image), frame, address, with_function)
     if (length > I64{0}) { trace_unmap(image, length) }
     found
 }
@@ -369,21 +247,21 @@ trace_address_text: fn(address: I64) -> I64 {
 // lines' mapping (0 before the first line), how many bytes they hold and
 // the mapping's size. The walk adds to the mapping and never allocates.
 trace_lines_new: fn() -> I64 {
-    lines: jet_rt_alloc(I64{24}, I64{8})
-    thread_zero(lines, I64{24})
+    lines: alloc.jet_rt_alloc(I64{24}, I64{8})
+    shared3.zero3(lines, I64{24})
     lines
 }
 
 // The lines as a new text, and the record and its mapping released. 0 when
 // no text could be made.
 trace_lines_text: fn(lines: I64) -> I64 {
-    data_value: trap_word(lines)
-    used: trap_word(wrapping(lines + I64{8}))
-    size: trap_word(wrapping(lines + I64{16}))
-    text: rt_text_builder_with_capacity(used)
-    if (text != I64{0} && used > I64{0}) { rt_text_append(text, data_value, used) }
+    data_value: shared3.word8(lines)
+    used: shared3.word8(wrapping(lines + I64{8}))
+    size: shared3.word8(wrapping(lines + I64{16}))
+    text: shared3.rt_text_builder_with_capacity(used)
+    if (text != I64{0} && used > I64{0}) { shared3.rt_text_append(text, data_value, used) }
     if (size > I64{0}) { trace_unmap(data_value, size) }
-    jet_rt_free(lines, I64{24}, I64{8})
+    alloc.jet_rt_free(lines, I64{24}, I64{8})
     text
 }
 
@@ -391,24 +269,24 @@ trace_lines_text: fn(lines: I64) -> I64 {
 // trace_lines_commit then counts, or 0 when no bigger mapping could be made.
 // A full mapping moves to one twice its size.
 trace_lines_reserve: fn(lines: I64, length: I64) -> I64 {
-    data_value: trap_word(lines)
-    used: trap_word(wrapping(lines + I64{8}))
-    size: trap_word(wrapping(lines + I64{16}))
+    data_value: shared3.word8(lines)
+    used: shared3.word8(wrapping(lines + I64{8}))
+    size: shared3.word8(wrapping(lines + I64{16}))
     if (length <= wrapping(size - used)) { return wrapping(data_value + used) }
     ^grown: if (size == I64{0}) { I64{4096} } else { size }
     loop grown > (I64{0}) && wrapping(grown - used) < length { grown = wrapping(grown * I64{2}) }
     if (grown <= I64{0}) { return I64{0} }
-    bigger: alloc_map_try(grown)
+    bigger: shared3.map_try(grown)
     if (bigger == I64{0}) { return I64{0} }
-    coll_copy(data_value, bigger, used)
+    shared3.coll_copy(data_value, bigger, used)
     if (size > I64{0}) { trace_unmap(data_value, size) }
-    trap_store(lines, bigger)
-    trap_store(wrapping(lines + I64{16}), grown)
+    shared3.store7(lines, bigger)
+    shared3.store7(wrapping(lines + I64{16}), grown)
     wrapping(bigger + used)
 }
 
 trace_lines_commit: fn(lines: I64, length: I64) {
-    trap_store(wrapping(lines + I64{8}), wrapping(trap_word(wrapping(lines + I64{8})) + length))
+    shared3.store7(wrapping(lines + I64{8}), wrapping(shared3.word8(wrapping(lines + I64{8})) + length))
 }
 
 // The `length` bytes at `at` added to the lines. They are dropped when no
@@ -418,7 +296,7 @@ trace_lines_append: fn(lines: I64, at: I64, length: I64) {
     if (target == I64{0}) {
         return
     }
-    coll_copy(at, target, length)
+    shared3.coll_copy(at, target, length)
     trace_lines_commit(lines, length)
 }
 
@@ -427,7 +305,7 @@ trace_lines_byte: fn(lines: I64, byte: I64) {
     if (target == I64{0}) {
         return
     }
-    trap_put(target, byte)
+    shared3.put3(target, byte)
     trace_lines_commit(lines, I64{1})
 }
 
@@ -449,7 +327,7 @@ trace_lines_number: fn(lines: I64, value: I64) {
     rest = number
     loop at > (I64{0}) {
         at = wrapping(at - I64{1})
-        trap_put(wrapping(target + at), wrapping(I64{48} + rest % I64{10}))
+        shared3.put3(wrapping(target + at), wrapping(I64{48} + rest % I64{10}))
         rest = rest /% I64{10}
     }
     trace_lines_commit(lines, digits)
@@ -479,8 +357,8 @@ trace_host: fn(lines: I64, with_function: Bool) -> I64 {
     length: jet_rt_host_frames(I64{0}, I64{0})
     if (length < I64{0}) { return I64{-1} }
     if (length == I64{0}) { return I64{0} }
-    bytes: alloc_align(length, I64{4096})
-    page: alloc_map_try(bytes)
+    bytes: shared3.align2(length, I64{4096})
+    page: shared3.map_try(bytes)
     if (page == I64{0}) { return I64{0} }
     written: jet_rt_host_frames(page, bytes)
     kept: if (written > bytes) { bytes } else { written }
@@ -507,7 +385,7 @@ trace_host_backtrace: fn(at: I64, length: I64, initial_mode: I64) {
         file_len: trace_field_len(file, end, I64{9})
         line: wrapping(wrapping(file + file_len) + I64{1})
         line_len: trace_field_len(line, end, I64{10})
-        state = trap_backtrace_frame(cursor, name_len, file, file_len, trace_decimal(line, line_len), state)
+        state = shared3.backtrace_frame(cursor, name_len, file, file_len, trace_decimal(line, line_len), state)
         cursor = wrapping(wrapping(line + line_len) + I64{1})
     }
 }
@@ -523,7 +401,7 @@ trace_host_user: fn(at: I64, length: I64, with_function: Bool) -> Bool {
         file_len: trace_field_len(file, end, I64{9})
         line: wrapping(wrapping(file + file_len) + I64{1})
         line_len: trace_field_len(line, end, I64{10})
-        if trap_user_frame(cursor, name_len, file, file_len, trace_decimal(line, line_len), with_function) {
+        if shared3.user_frame(cursor, name_len, file, file_len, trace_decimal(line, line_len), with_function) {
             return true
         }
         cursor = wrapping(wrapping(line + line_len) + I64{1})
@@ -567,16 +445,16 @@ priv trace_frames: fn(lines: I64, image: I64, bias: I64, start: I64, target: I64
     ^table_end: I64{0}
     #Raw("image is a read-only mapping of this executable's ELF64 file; every offset read comes from its own header and section table") {
         offset: os_load_i64(wrapping(image + I64{40}))
-        entry: trace_u16(wrapping(image + I64{58}))
-        count: trace_u16(wrapping(image + I64{60}))
-        names_index: trace_u16(wrapping(image + I64{62}))
+        entry: shared3.trace_u16(wrapping(image + I64{58}))
+        count: shared3.trace_u16(wrapping(image + I64{60}))
+        names_index: shared3.trace_u16(wrapping(image + I64{62}))
         if (offset > I64{0} && names_index < count) {
             sections: wrapping(image + offset)
             names: wrapping(image + os_load_i64(wrapping(wrapping(sections + wrapping(names_index * entry)) + I64{24})))
             ^index: I64{0}
             loop index < count {
                 section: wrapping(sections + wrapping(index * entry))
-                name: wrapping(names + trace_u32(section))
+                name: wrapping(names + shared3.trace_u32(section))
                 // ".debug_jetline\0", little-endian.
                 if (os_load_i64(name) == I64{7664958844667520046} && os_load_i64(wrapping(name + I64{8})) & I64{72057594037927935} == I64{111524889523301}) {
                     table = wrapping(image + os_load_i64(wrapping(section + I64{24})))
@@ -590,7 +468,7 @@ priv trace_frames: fn(lines: I64, image: I64, bias: I64, start: I64, target: I64
     if (table == I64{0}) {
         if (start != I64{0}) {
             if (lines == I64{0}) {
-                label: if with_function { rt_static_text("Callers with function:\n") } else { rt_static_text("Callers:\n") }
+                label: if with_function { shared3.rt_static_text("Callers with function:\n") } else { shared3.rt_static_text("Callers:\n") }
                 trace_release_callers(image, bias, start, label)
             }
             // A `backtrace: full` walk (trace_backtrace_walk): its callers
@@ -598,7 +476,7 @@ priv trace_frames: fn(lines: I64, image: I64, bias: I64, start: I64, target: I64
             // `Backtrace:` header is already written (by inlined callers).
             if (lines < I64{0}) {
                 written: wrapping(wrapping(I64{0} - lines) - I64{1}) & I64{2} != I64{0}
-                label: if written { rt_static_text("Backtrace callers, continued:\n") } else { rt_static_text("Backtrace callers:\n") }
+                label: if written { shared3.rt_static_text("Backtrace callers, continued:\n") } else { shared3.rt_static_text("Backtrace callers:\n") }
                 trace_release_callers(image, bias, start, label)
             }
         }
@@ -639,14 +517,14 @@ priv trace_release_callers: fn(image: I64, bias: I64, start: I64, label: I64) {
     if (id == I64{0}) {
         return
     }
-    trap_write_static(rt_static_text("Build "))
+    shared3.write_static(shared3.rt_static_text("Build "))
     ^at: I64{0}
     loop at < (I64{20}) {
         trace_hex(trace_u32_big(wrapping(id + at)), I64{8})
         at = wrapping(at + I64{4})
     }
-    trap_write_static(rt_static_text(" (names and lines: jet crash)\n"))
-    trap_write_static(label)
+    shared3.write_static(shared3.rt_static_text(" (names and lines: jet crash)\n"))
+    shared3.write_static(label)
     ^frame: start
     ^steps: I64{0}
     loop frame != (I64{0}) && frame & (I64{7}) == (I64{0}) && steps < (I64{64}) {
@@ -656,16 +534,16 @@ priv trace_release_callers: fn(image: I64, bias: I64, start: I64, label: I64) {
         }
         if (address != I64{0}) {
             linked: wrapping(address - bias)
-            trap_write_static(rt_static_text("  0x"))
+            shared3.write_static(shared3.rt_static_text("  0x"))
             ^digits: I64{1}
             loop digits < (I64{16}) && (linked >> wrapping(digits * I64{4})) != (I64{0}) {
                 digits = wrapping(digits + I64{1})
             }
             trace_hex(linked, digits)
-            trap_msg_newline()
+            shared3.trap_msg_newline()
         }
         #Raw("each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame, so frame stays on this thread's chain") {
-            frame = stack_frame_caller(frame)
+            frame = shared3.stack_frame_caller(frame)
         }
         steps = wrapping(steps + I64{1})
     }
@@ -676,20 +554,20 @@ priv trace_release_callers: fn(image: I64, bias: I64, start: I64, label: I64) {
 // header holds, as addresses.S finds it. 0 when it holds none.
 trace_build_id: fn(image: I64) -> I64 {
     headers: wrapping(image + trace_u64(wrapping(image + I64{32})))
-    entry: trace_u16(wrapping(image + I64{54}))
-    count: trace_u16(wrapping(image + I64{56}))
+    entry: shared3.trace_u16(wrapping(image + I64{54}))
+    count: shared3.trace_u16(wrapping(image + I64{56}))
     ^index: I64{0}
     loop index < count {
         header: wrapping(headers + wrapping(index * entry))
-        if (trace_u32(header) == I64{4}) {
+        if (shared3.trace_u32(header) == I64{4}) {
             ^note: wrapping(image + trace_u64(wrapping(header + I64{8})))
             end: wrapping(note + trace_u64(wrapping(header + I64{32})))
             loop wrapping(note + I64{12}) <= end {
-                name_size: trace_u32(note)
-                desc_size: trace_u32(wrapping(note + I64{4}))
+                name_size: shared3.trace_u32(note)
+                desc_size: shared3.trace_u32(wrapping(note + I64{4}))
                 desc: wrapping(wrapping(note + I64{12}) + (wrapping(name_size + I64{3}) & I64{-4}))
                 // Type 3 (NT_GNU_BUILD_ID) under the name "GNU\0".
-                if (trace_u32(wrapping(note + I64{8})) == I64{3} && name_size == I64{4} && trace_u32(wrapping(note + I64{12})) == I64{5590599} && desc_size == I64{20}) {
+                if (shared3.trace_u32(wrapping(note + I64{8})) == I64{3} && name_size == I64{4} && shared3.trace_u32(wrapping(note + I64{12})) == I64{5590599} && desc_size == I64{20}) {
                     return desc
                 }
                 note = wrapping(desc + (wrapping(desc_size + I64{3}) & I64{-4}))
@@ -715,7 +593,7 @@ trace_hex: fn(value: I64, digits: I64) {
             word |= glyph << (wrapping(k * I64{8}) & I64{63})
             k = wrapping(k + I64{1})
         }
-        trap_write_word(word, count)
+        shared3.write_word3(word, count)
         left = wrapping(left - count)
     }
 }
@@ -730,10 +608,10 @@ trace_hex: fn(value: I64, digits: I64) {
 priv trace_frame: fn(lines: I64, table: I64, table_end: I64, pc: I64, with_function: Bool) -> I64 {
     ^block: table
     loop wrapping(block + I64{20}) <= table_end {
-        end: wrapping(wrapping(block + I64{4}) + trace_u32(block))
+        end: wrapping(wrapping(block + I64{4}) + shared3.trace_u32(block))
         if (end < wrapping(block + I64{20}) || end > table_end) { return if (lines < I64{0}) { lines } else { I64{0} } }
-        count: trace_u32(wrapping(block + I64{4}))
-        strings: wrapping(block + trace_u32(wrapping(block + I64{8})))
+        count: shared3.trace_u32(wrapping(block + I64{4}))
+        strings: wrapping(block + shared3.trace_u32(wrapping(block + I64{8})))
         if trace_runtime_block(strings, end) {
             block = end
             skip
@@ -745,16 +623,16 @@ priv trace_frame: fn(lines: I64, table: I64, table_end: I64, pc: I64, with_funct
         ^cursor: wrapping(block + I64{20})
         ^left: count
         loop left > (I64{0}) && cursor < end {
-            low = wrapping(low + trace_sleb(cursor))
-            cursor = trace_leb_end(cursor)
-            high: wrapping(low + trace_uleb(cursor))
-            cursor = trace_leb_end(cursor)
-            name: trace_uleb(cursor)
-            cursor = trace_leb_end(cursor)
-            file: trace_uleb(cursor)
-            cursor = trace_leb_end(trace_leb_end(cursor))
-            rows_length: trace_uleb(cursor)
-            cursor = trace_leb_end(cursor)
+            low = wrapping(low + shared3.trace_sleb(cursor))
+            cursor = shared3.trace_leb_end(cursor)
+            high: wrapping(low + shared3.trace_uleb(cursor))
+            cursor = shared3.trace_leb_end(cursor)
+            name: shared3.trace_uleb(cursor)
+            cursor = shared3.trace_leb_end(cursor)
+            file: shared3.trace_uleb(cursor)
+            cursor = shared3.trace_leb_end(shared3.trace_leb_end(cursor))
+            rows_length: shared3.trace_uleb(cursor)
+            cursor = shared3.trace_leb_end(cursor)
             rows_end: wrapping(cursor + rows_length)
             if (rows_end > end) { return if (lines < I64{0}) { lines } else { I64{0} } }
             if (pc >= low && pc < high) {
@@ -763,11 +641,11 @@ priv trace_frame: fn(lines: I64, table: I64, table_end: I64, pc: I64, with_funct
                 line: trace_line(cursor, rows_end, low, high, pc)
                 if (lines < I64{0}) {
                     state: wrapping(wrapping(I64{0} - lines) - I64{1})
-                    updated: trap_backtrace_frame(name_at, trace_cstr_len(name_at, end), file_at, trace_cstr_len(file_at, end), line, state)
+                    updated: shared3.backtrace_frame(name_at, trace_cstr_len(name_at, end), file_at, trace_cstr_len(file_at, end), line, state)
                     return wrapping(I64{0} - wrapping(updated + I64{1}))
                 }
                 if (lines == I64{0}) {
-                    return if trap_user_frame(name_at, trace_cstr_len(name_at, end), file_at, trace_cstr_len(file_at, end), line, with_function) { I64{1} } else { I64{0} }
+                    return if shared3.user_frame(name_at, trace_cstr_len(name_at, end), file_at, trace_cstr_len(file_at, end), line, with_function) { I64{1} } else { I64{0} }
                 }
                 trace_lines_append(lines, name_at, trace_cstr_len(name_at, end))
                 trace_lines_byte(lines, I64{9})
@@ -790,9 +668,9 @@ priv trace_frame: fn(lines: I64, table: I64, table_end: I64, pc: I64, with_funct
 // the runtime library's: its compilation directory, the first string, is
 // JetBackend Jetline.jet X64_JETLINE_RUNTIME_DIRECTORY.
 priv trace_runtime_block: fn(strings: I64, end: I64) -> Bool {
-    marker: rt_static_text("<runtime>")
-    length: rt_text_len(marker)
-    trace_cstr_len(strings, end) == length && rt_text_equal_bytes(strings, rt_text_data(marker), length)
+    marker: shared3.rt_static_text("<runtime>")
+    length: shared3.rt_text_len(marker)
+    trace_cstr_len(strings, end) == length && shared3.rt_text_equal_bytes(strings, shared3.rt_text_data(marker), length)
 }
 
 // The line of `pc` in the function [low, high) whose rows are [rows,
@@ -805,11 +683,6 @@ trace_line: fn(rows: I64, rows_end: I64, low: I64, high: I64, pc: I64) -> I64 {
     trace_rows_line(rows, rows_end, low, high, pc, true)
 }
 
-// trace_line without the call rows: the line of the statement `pc` is in.
-trace_statement_line: fn(rows: I64, rows_end: I64, low: I64, high: I64, pc: I64) -> I64 {
-    trace_rows_line(rows, rows_end, low, high, pc, false)
-}
-
 // trace_line, its call rows only with `calls`.
 priv trace_rows_line: fn(rows: I64, rows_end: I64, low: I64, high: I64, pc: I64, calls: Bool) -> I64 {
     ^at: rows
@@ -818,13 +691,13 @@ priv trace_rows_line: fn(rows: I64, rows_end: I64, low: I64, high: I64, pc: I64,
     ^previous: I64{-1}
     ^previous_line: I64{0}
     loop at < rows_end {
-        advance: trace_uleb(at)
+        advance: shared3.trace_uleb(at)
         address = wrapping(address + (advance >> I64{1}))
-        at = trace_leb_end(at)
+        at = shared3.trace_leb_end(at)
         call: advance & I64{1} != I64{0}
-        if (call) { at = trace_leb_end(at) }
-        line = wrapping(line + trace_sleb(at))
-        at = trace_leb_end(at)
+        if (call) { at = shared3.trace_leb_end(at) }
+        line = wrapping(line + shared3.trace_sleb(at))
+        at = shared3.trace_leb_end(at)
         if (call && !calls) { skip }
         if (previous >= I64{0} && pc >= previous && pc < address) { return previous_line }
         previous = address
@@ -852,17 +725,152 @@ priv trace_u8: fn(at: I64) -> I64 {
     byte
 }
 
-trace_u16: fn(at: I64) -> I64 { trace_u8(at) | trace_u8(wrapping(at + I64{1})) << I64{8} }
-
-trace_u32: fn(at: I64) -> I64 { trace_u16(at) | trace_u16(wrapping(at + I64{2})) << I64{16} }
-
-trace_u64: fn(at: I64) -> I64 { trace_u32(at) | trace_u32(wrapping(at + I64{4})) << I64{32} }
+trace_u64: fn(at: I64) -> I64 { shared3.trace_u32(at) | shared3.trace_u32(wrapping(at + I64{4})) << I64{32} }
 
 // The four bytes at `at` as one number, the first the most significant, so
 // trace_hex writes them in order.
 trace_u32_big: fn(at: I64) -> I64 {
     trace_u8(at) << I64{24} | trace_u8(wrapping(at + I64{1})) << I64{16} | trace_u8(wrapping(at + I64{2})) << I64{8} | trace_u8(wrapping(at + I64{3}))
 }
+
+shared3: module {
+// `backtrace: off`: a stop's report (Trap.jet trap_context) is its first
+// line, message and footer, with no location, source line or locals, as a
+// fault report is its stop line alone.
+frames_off: fn() -> Bool { backtrace == I64{2} }
+
+// `backtrace: full` (the stock mode 0): a stop prints caller frames after its
+// own location, source line and locals.
+frames_full: fn() -> Bool { backtrace == I64{0} }
+
+// The handler for the four fatal signals, and the calling thread's
+// alternate stack. jet_rt_main calls it once per entry; a loaded-image host
+// running another entry on the same thread keeps the first stack.
+start2: fn() {
+    if (main_stack == I64{0}) {
+        #Raw("jet_rt_main calls this on the main thread before the entry runs") {
+            main_stack = stack_start()
+        }
+    }
+    handler: rt_fault_signal_address()
+    action2(I64{11}, handler)
+    action2(I64{7}, handler)
+    action2(I64{4}, handler)
+    action2(I64{8}, handler)
+}
+
+// Map a fresh 256 KiB alternate signal stack before thread spawn, or 0 on
+// OOM so a refused carrier never enters a thread with no alt stack.
+stack_map: fn() -> I64 {
+    map_try(I64{262144})
+}
+
+// Register a previously mapped 256 KiB alternate signal stack on the current
+// thread; unmaps and returns 0 if sigaltstack refuses it.
+priv(package) fault_stack_register: fn(stack: I64) -> I64 {
+    if (stack == I64{0}) { return I64{0} }
+    ^status: I64{0}
+    #Raw("stack is a fresh private mapping; sigaltstack copies its first three words (ss_sp, ss_flags, ss_size)") {
+        os_store_i64(stack, stack)
+        os_store_i64(wrapping(stack + I64{8}), I64{0})
+        os_store_i64(wrapping(stack + I64{16}), I64{262144})
+        os_store_i64(wrapping(stack + I64{24}), I64{0})
+        status = host_sys_sigaltstack(stack, I64{0})
+    }
+    if (status < I64{0}) {
+        unmap(stack, I64{262144})
+        return I64{0}
+    }
+    stack
+}
+
+// Unregister (SS_DISABLE) and unmap a thread's alternate stack before the
+// thread ends; the thread is not on it.
+priv(package) fault_stack_end: fn(stack: I64) {
+    if (stack == I64{0}) {
+        return
+    }
+    #Raw("stack is this thread's registered alternate stack, unused outside a handler; sigaltstack copies its first three words") {
+        os_store_i64(wrapping(stack + I64{8}), I64{2})
+        ^_: host_sys_sigaltstack(stack, I64{0})
+    }
+    unmap(stack, I64{262144})
+}
+
+// ---------------------------------------------------------------------------
+// The handler.
+
+// The calling chain's frame lines, innermost first, as
+// jet_rt_context_trace_into writes them. Its own frame and every runtime frame
+// on the way add no line, because the table doesn't hold them.
+trace_text: fn() -> I64 {
+    lines: trace_lines_new()
+    ^_: trace_walk(lines, false)
+    trace_lines_text(lines)
+}
+
+// Walk the calling chain. With `lines` (trace_lines_new), each Jet frame
+// adds its line there. With none (0), the walk stops at the innermost frame
+// whose file is not Core's and writes that frame's `-->` line (Trap.jet
+// trap_user_frame, with its function when `with_function`); it returns
+// whether one was written. A release image writes its callers for `jet
+// crash` in its place (trace_release_callers). Neither form allocates: the
+// lines go on pages the trace maps, and trace_lines_text copies them into a
+// text after the walk. So a stop raised in Core (Trap.jet
+// trap_user_location) links no allocator into an image that never
+// allocates. A host that reports the chain itself (trace_host) answers
+// first.
+trace_walk: fn(lines: I64, with_function: Bool) -> Bool {
+    hosted: trace_host(lines, with_function)
+    if (hosted >= I64{0}) { return hosted == I64{1} }
+    frame: trace_read_rbp()
+    if (frame == I64{0}) { return false }
+    trace_image(lines, frame, I64{0}, with_function)
+}
+
+// Capture up to `limit` return addresses from the live frame-pointer chain into
+// `out` (8 bytes each), innermost first, without reading `.debug_jetline` or
+// allocating. Used by ComptimeServe.jet to send the stopped call chain to the
+// compiler.
+trace_capture_addresses: fn(out: I64, limit: I64) -> I64 {
+    if (out == I64{0} || limit <= I64{0}) { return I64{0} }
+    ^frame: trace_read_rbp()
+    ^count: I64{0}
+    ^steps: I64{0}
+    loop frame != (I64{0}) && frame & (I64{7}) == (I64{0}) && count < limit && steps < (I64{4096}) {
+        address: trace_frame_return(frame)
+        if (address != I64{0}) {
+            store7(wrapping(out + count * I64{8}), address)
+            count = wrapping(count + I64{1})
+        }
+        frame = trace_frame_next(frame)
+        steps = wrapping(steps + I64{1})
+    }
+    count
+}
+
+// Print caller frames for a stop under `backtrace: full`: any inlined callers
+// baked into the stop's descriptor come first, followed by outer Jet stack
+// frames from `.debug_jetline` (or the Web host), skipping the first user frame
+// already reported by trap_context (or already listed at the end of `inlined`).
+trace_backtrace_walk: fn(inlined: I64, inlined_len: I64) {
+    ^mode: I64{-1}
+    if (inlined != I64{0} && inlined_len > I64{0}) {
+        write_static(rt_static_text("Backtrace:\n"))
+        write3(inlined, inlined_len)
+        mode = I64{-3}
+    }
+    ^_: trace_walk(mode, true)
+}
+
+// trace_line without the call rows: the line of the statement `pc` is in.
+trace_statement_line: fn(rows: I64, rows_end: I64, low: I64, high: I64, pc: I64) -> I64 {
+    trace_rows_line(rows, rows_end, low, high, pc, false)
+}
+
+trace_u16: fn(at: I64) -> I64 { trace_u8(at) | trace_u8(wrapping(at + I64{1})) << I64{8} }
+
+trace_u32: fn(at: I64) -> I64 { trace_u16(at) | trace_u16(wrapping(at + I64{2})) << I64{16} }
 
 // The unsigned LEB128 at `at`.
 trace_uleb: fn(at: I64) -> I64 {
@@ -904,4 +912,5 @@ trace_leb_end: fn(at: I64) -> I64 {
     ^cursor: at
     loop trace_u8(cursor) >= (I64{128}) { cursor = wrapping(cursor + I64{1}) }
     wrapping(cursor + I64{1})
+}
 }

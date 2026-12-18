@@ -4,84 +4,39 @@
 // manifest, source catalog, import, namespace, Core demand, and parse stages
 // it runs live in their own files under `Loader/`.
 use {
-    jet_foundation.[core_prelude_file_member, ast_module_is_instance, ast_module_is_code, InternerDelta, interner,
-        ast_name_text, name_empty, name_intern,
-        CORE_BARE_SOURCE_MODULES,
-        CORE_BARE_MARKERS,
-        CORE_RECORD_SOURCE_DEMANDS,
-        DIAGNOSTIC_ERROR,
-        Diagnostic,
-        ImportDecl,
-        ImportKind,
-        SourceFile,
-        Name,
-        NameTable,
-        PolicyDeclaration,
-        Program,
-        Span,
-        StructureFact,
-        core_bare_source_module,
-        core_bare_marker_module,
-        core_input_method_module,
-        core_module_dependencies,
-        C_MODULE_ROOT,
-        FIRST_PARTY_RESERVED,
-        diagnostic_with_source_path,
-        source_file_id,
-        name_column_get,
-        name_table,
-        name_table_compilation,
-        ModuleTable,
-        module_intern,
-        module_none,
-        module_table,
-    ]
-    jet_sema.[
-        SemaRegistrationImportEdge,
-        SemaSourceOrigin,
-        sema_eval_entry_show,
-        sema_script_entry,
-        sema_unknown_module_alias,
-    ]
+    core_modules: jet_foundation.core_modules
+    shared3: jet_sema.shared3
 }
-
-// The one language edition (greenfield: one meaning, no edition-gated behavior).
-JET_DRIVER_EDITION: "2026"
+use {
+    core_enum_rows: jet_foundation.core_enum_rows
+    diagnostic_mod: jet_foundation.diagnostic
+    direct_mod: jet_sema.direct
+    foundation: jet_foundation.common
+    items_mod: jet_foundation.items
+    name_facts: jet_foundation.name_facts
+    names: jet_foundation.names
+    script_entries: jet_sema.script_entries
+    source_file: jet_foundation.source_file
+    syntax_registry: jet_foundation.syntax_registry
+}
 
 // Every root no local module may take as its alias or root: the S51
 // first-party names (FIRST_PARTY_RESERVED), then the C ABI root
 // (C_MODULE_ROOT).
-JET_DRIVER_RESERVED_ROOTS: #run FIRST_PARTY_RESERVED.concat([String]{C_MODULE_ROOT})
-
-JetDriverFilePath: struct {
-    path: String,
-    valid: Bool,
-}
-
-jet_driver_set_failed_stage: fn(current: JetDriverStage?, next: JetDriverStage) -> JetDriverStage? {
-    if current == None { return Val(next) }
-    current
-}
-
-jet_driver_has_errors: fn(diagnostics: [Diagnostic]) -> Bool {
-    loop diagnostic in diagnostics {
-        if diagnostic.severity == DIAGNOSTIC_ERROR { return true }
-    }
-    false
-}
+RESERVED_ROOTS: #run syntax_registry.FIRST_PARTY_RESERVED.concat([String]{syntax_registry.C_MODULE_ROOT})
 
 // An inline module, or a generic-module alias that semantic preparation
 // expands into one.
-jet_driver_program_has_inline_module: fn(ast_names: NameTable, program: Program, name: String) -> Bool {
+program_has_inline_module: fn(ast_names: names.NameTable, program: foundation.Program, name: String) -> Bool {
     loop item in program.items {
         if item == {
             .Module(definition) -> {
                 if {
-                    ast_module_is_instance(definition) -> {
-                        if ast_name_text(ast_names, definition.name) == name { return true }
+                    items_mod.ast_module_is_instance(definition) -> {
+                        if names.ast_name_text(ast_names, definition.name) == name { return true }
                     }
-                    ast_module_is_code(definition) -> {
-                        if ast_name_text(ast_names, definition.name) == name && definition.body != None { return true }
+                    items_mod.ast_module_is_code(definition) -> {
+                        if names.ast_name_text(ast_names, definition.name) == name && definition.body != None { return true }
                     }
                     else -> {}
                 }
@@ -92,9 +47,917 @@ jet_driver_program_has_inline_module: fn(ast_names: NameTable, program: Program,
     false
 }
 
-jet_driver_file_import_path: fn(importing_relative_path: String, import_path: String) -> JetDriverFilePath {
+// The policy chain each authority root's units load under
+// (jet_driver_load_policy), by root index, then one more row for a unit of
+// no root: the organization floor, then the entry package's policy, which
+// is the one row when the load has one root. In a workspace check
+// (JetDriverSourceCatalogResult.co_root_packages) a root takes the policy
+// of each root package whose dependency closure holds it, in root order,
+// and the entry package's when none does.
+root_policies2: fn(request: shared4.CompileRequest, catalog: shared4.SourceCatalogResult) -> [[foundation.PolicyDeclaration]] {
+    ^entry_policy: request.organization_policy.copy()
+    loop package in catalog.packages {
+        if package.identity == catalog.entry_package_identity {
+            entry_policy.extend(package.policy_declarations.copy())
+            break
+        }
+    }
+    // One root: every unit takes the one row.
+    if catalog.co_root_packages.len() == 0 { return [[foundation.PolicyDeclaration]]{entry_policy.move()} }
+    ^roots: [String]{catalog.entry_package_identity.copy()}
+    loop co_package in catalog.co_root_packages {
+        // copy: the catalog keeps its root list; this one holds each root once.
+        if co_package != "" && !roots.contains(co_package) { roots.push(co_package.copy()) }
+    }
+    if roots.len() == 1 { return [[foundation.PolicyDeclaration]]{entry_policy.move()} }
+    // From here on a workspace check has two roots or more, and each row of
+    // `policies` is a chain of its own.
+    ^policies: [loop _ in 0..<catalog.packages.len() + 1 { [foundation.PolicyDeclaration]{} }]
+    ^held: [loop _ in catalog.packages { false }]
+    loop root_identity in roots {
+        loop (start, package) in catalog.packages {
+            if package.identity != root_identity { skip }
+            reached: shared4.package_closure(catalog.packages, start)
+            loop index in 0..<reached.len() {
+                if !reached[index] { skip }
+                if !held[index] {
+                    held[index] = true
+                    // copy: the request keeps the organization floor; each held row starts from it.
+                    policies[index] = request.organization_policy.copy()
+                }
+                // copy: the catalog keeps the package's declarations; each row it reaches adds them.
+                policies[index].extend(package.policy_declarations.copy())
+            }
+            break
+        }
+    }
+    loop index in 0..<held.len() {
+        // copy: the last row takes the entry package's chain; any other row no root holds keeps its own.
+        if !held[index] { policies[index] = entry_policy.copy() }
+    }
+    policies[catalog.packages.len()] = entry_policy.move()
+    policies
+}
+
+// The load's walk (jet_driver_load_reach): takes each queued unit, in
+// `pending` order, as its parse comes in (JetDriverParseStream), loads it and
+// queues the units it reaches, until no unit is left to load; returns whether
+// a user unit spells `program` or `compiler` (JetDriverLoadResult.
+// spells_program). The parse threads start in the load's `group`, take the
+// units from `claims` and send their parses back to `finished`.
+load_walk: fn(
+    group: Group,
+    jobs: Sender<shared4.ParseStreamJob>,
+    claims: Receiver<shared4.ParseStreamJob>,
+    done: Sender<shared4.ParseStreamed>,
+    finished: Receiver<shared4.ParseStreamed>,
+    request: shared4.CompileRequest,
+    packages: [shared4.PackageInfo],
+    source_index_result: shared4.SourceIndexResult,
+    entry_index: Int?,
+    co_entry_indices: [Int],
+    entry_module: String,
+    root_policies: [[foundation.PolicyDeclaration]],
+    table: ^names.ModuleTable,
+    compilation_names: ^names.NameTable,
+    diagnostics: ^[foundation.Diagnostic],
+    failed_stage: ^shared4.Stage?,
+    source_units: ^[shared4.SourceUnit],
+    pending: ^[Int],
+    queued: ^[Bool],
+    modules: ^[shared4.LoadedModule],
+    package_discovered: ^[Bool],
+    resolved_imports: ^[shared3.RegistrationImportEdge],
+    declared_modules: ^[Int:String],
+    module_edges: ^shared4.ModuleEdges,
+    generated_records: ^[source_file.SourceFile],
+    bare_modules: ^[String],
+    unit_receivers: ^names.NameTable,
+    reach: ^shared4.Reach,
+    held_modules: ^[shared4.ReachHeldModule],
+    lazy_modules: ^[shared4.CoreLazyModule],
+    interface: ^shared4.Index2,
+) -> Bool Err! {
+    ^pending_index: 0
+    ^meta_decided: false
+    // Whether a user unit spells `program` or `compiler`
+    // (JetDriverLoadResult.spells_program).
+    ^spells_program: false
+    ^stream: shared4.parse_stream()
+    walk_interner: foundation.interner()
+    loop {
+        if pending_index == pending.len() {
+            // Every queued unit is loaded: when a module carries a Module
+            // record, its core.meta loads once, even when no source imports
+            // core.meta.
+            if !meta_decided {
+                meta_decided = true
+                if shared4.module_meta_needed(compilation_names, request, source_units, modules) {
+                    if !bare_modules.contains("core.meta") { bare_modules.push("core.meta") }
+                    shared4.reach_open(^reach, "core.meta")
+                    meta_index: shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.meta", false, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
+                    if meta_index == .Val(index) {
+                        if !queued[index] {
+                            queued[index] = true
+                            pending.push(index)
+                        }
+                    }
+                    if pending_index < pending.len() { skip }
+                }
+            }
+            // Then follow each deferred Core import whose alias reached code
+            // now spells as a path head; the load ends when none is left to
+            // follow.
+            if !reach.enabled { break }
+            ^followed: false
+            loop edge_index in 0..<reach.edges.len() {
+                if !shared4.reach_wants(reach, edge_index) { skip }
+                reach.edges[edge_index].followed = true
+                followed = true
+                scoped: reach.edges[edge_index].scoped
+                source_module: reach.units[reach.edges[edge_index].unit].loaded
+                ^target_index: Int?{None}
+                if scoped.declaration.kind == .Module(name, span) {
+                    if shared4.core_import_module(compilation_names, scoped.declaration) == .Val(core_name) {
+                        target_index = shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, core_name, true, entry_module, entry_index ?? 0, span, ^diagnostics)
+                    } else {
+                        target_index = shared4.core_part_unit(^source_units, ^queued, ^generated_records, request.core_sources, names.ast_name_text(compilation_names, name))
+                    }
+                }
+                target_unit_index: target_index ?? {
+                    failed_stage = shared4.set_failed_stage(failed_stage, shared4.Stage.Load)
+                    skip
+                }
+                target_unit: source_units[target_unit_index]
+                edge: shared3.RegistrationImportEdge{
+                    source_module_identity: modules[source_module].module_identity,
+                    source_scope: scoped.scope.copy(),
+                    source_scope_exported: scoped.exported,
+                    target_module_identity: names.module_intern(^table, shared4.unit_module_identity(target_unit)),
+                    target_package_identity: target_unit.package_identity.copy(),
+                    declaration: scoped.declaration.copy(),
+                    foreign_binding: None,
+                }
+                shared4.module_edges_add(^module_edges, edge)
+                resolved_imports.push(edge)
+                if !queued[target_unit_index] {
+                    queued[target_unit_index] = true
+                    pending.push(target_unit_index)
+                }
+            }
+            // And load the module of each Core demand reached code now makes.
+            if shared4.follow_core_demands(^reach, ^source_units, ^queued, ^pending, ^generated_records, request.core_sources, entry_module, entry_index ?? 0, ^bare_modules, ^diagnostics) {
+                followed = true
+            }
+            if !followed { break }
+            skip
+        }
+        // The units queued since the last turn start lexing, and this unit's
+        // merged and swept parse comes in.
+        shared4.parse_stream_send(group, ^stream, jobs, claims, done, request, source_units, pending, if entry_module != "" { entry_index ?? 0 } else { -1 }, if request.prelude_entry { entry_index ?? 0 } else { -1 }, ^interface)!
+        source_unit_index: pending[pending_index]
+        parsed_unit: shared4.parse_stream_take(^stream, jobs, finished, request, source_units[source_unit_index], pending_index, pending.len(), ^compilation_names)!
+        pending_index += 1
+        // copy: `unit` must stay readable while loading a Core import appends to `source_units`. A
+        // view into the list would dangle when the list grows, so the unit row and this snapshot
+        // are independent.
+        unit: source_units[source_unit_index].copy()
+        embedded: shared4.unit_is_embedded(unit)
+        is_runtime_entry: entry_module != "" && source_unit_index == (entry_index ?? 0)
+        // A Core root (JetDriverCompileRequest.core_entry) imports as Core does.
+        embedded_entry: request.core_entry && source_unit_index == (entry_index ?? -1)
+        importer_core: embedded || is_runtime_entry || embedded_entry
+        ^deferred: [shared4.ScopedImport]{}
+        shared4.take_line_starts(^source_units[source_unit_index].source_segments, parsed_unit.line_starts.move())
+        // The runtime builds the image on which Core initializers run. Keep
+        // explicit imports and paths, but do not speculate about receivers
+        // from spellings, including in deferred bodies of its dependencies.
+        demand: if request.runtime_library {
+            ^explicit: shared4.empty_core_identifier_demand()
+            explicit.core_paths = parsed_unit.demand.core_paths.move()
+            explicit.move()
+        } else {
+            parsed_unit.demand.move()
+        }
+        ^words: parsed_unit.words.move()
+        lazy_bodies: parsed_unit.lazy.move()
+        lazy_item_ends: parsed_unit.item_ends.move()
+        lazy_holds: parsed_unit.holds
+        lazy_ready: parsed_unit.ready_regions.move()
+        held_ready: parsed_unit.ready_held.move()
+        unit_mentions: parsed_unit.mentions.move()
+        // Discover package sources for tests, entry selection and coherence.
+        // Discovery grants no names; only imports create dependency edges.
+        // The build plan's staging compile (build_entry_reach) loads the
+        // entry package's members its build file reaches by name.
+        if shared4.unit_is_namespace_member(unit) && !package_discovered[unit.root_index] {
+            package_discovered[unit.root_index] = true
+            reached: if request.build_entry_reach && source_unit_index == (entry_index ?? -1) { shared4.build_entry_members(request, source_units, source_unit_index, words) } else { None }
+            loop (member_index, member) in source_units {
+                if member.root_index == unit.root_index && !queued[member_index] && shared4.unit_is_namespace_member(member) {
+                    if reached == .Val(members) && !members[member_index] { skip }
+                    queued[member_index] = true
+                    pending.push(member_index)
+                }
+            }
+        }
+
+        // A Core module (public module, private part or runtime unit) defers
+        // its private imports until reached code spells their aliases.
+        defers: reach.enabled && embedded && !is_runtime_entry
+        if !embedded && !spells_program {
+            spells_program = if words == {
+                .Val(found) -> found.words.contains("program") || found.words.contains("compiler")
+                .None -> true
+            }
+        }
+        ^parse_result: parsed_unit.parsed.move()
+        // Runtime member imports consult shared rows only on the load thread.
+        if importer_core {
+            shared4.core_runtime_member_imports(^compilation_names, ^parse_result.program, request.core_sources)
+        } else {
+            shared4.member_imports(^compilation_names, ^parse_result.program, request, source_units, unit, packages, source_index_result.index)
+        }
+        parse_diagnostic_start: diagnostics.len()
+        loop diagnostic in parse_result.diagnostics { diagnostics.push(diagnostic) }
+        loop parse_diagnostic_index in parse_diagnostic_start..<diagnostics.len() {
+            diagnostics[parse_diagnostic_index] = diagnostic_mod.with_source_path(diagnostics[parse_diagnostic_index].copy(), unit.path, 0)
+        }
+        if shared4.has_errors2(parse_result.diagnostics) {
+            failed_stage = shared4.set_failed_stage(failed_stage, shared4.Stage.Parse)
+        }
+        // Moved out, then the field reset: a plain `.move()` out of the field
+        // would copy the whole program.
+        ^program: parse_result.program.move()
+        policy_ok: if importer_core || shared4.has_errors2(parse_result.diagnostics) { true } else { shared4.load_policy(^program, root_policies[shared4.unit_policy_row(root_policies, unit.root_index)], unit.path, ^diagnostics) }
+        if !policy_ok {
+            failed_stage = shared4.set_failed_stage(failed_stage, shared4.Stage.Parse)
+        }
+        if embedded { shared4.underive_builtin_carriers(^program, unit.module_name) }
+        module_identity: names.module_intern(^table, shared4.unit_module_identity(unit))
+        if shared4.has_errors2(parse_result.diagnostics) && program.items.len() == 0 && program.imports.len() == 0 && program.script_body.len() == 0 {
+            modules.push(shared4.loaded_module2(source_unit_index, unit, module_identity, program, declared_modules.get(source_unit_index) ?? ""))
+            skip
+        }
+        if !embedded && (source_unit_index == (entry_index ?? -1) || co_entry_indices.contains(source_unit_index)) {
+            ^td: [foundation.InternerDelta]{}
+            script_entries.script_entry(walk_interner, ^td, compilation_names, ^program)
+            if request.eval_entry { direct_mod.eval_entry_show(^compilation_names, ^program) }
+            bound_providers: shared4.bind_target_providers(^compilation_names, ^program, shared4.machine_profile2(packages, unit.root_index))
+            if bound_providers.len() > 0 && words != None {
+                ^spelled: words.move() ?? shared4.unit_no_words()
+                shared4.target_provider_spell(^spelled, bound_providers)
+                words = Val(spelled.move())
+            }
+        }
+        if !embedded && !request.runtime_library {
+            fault_providers: shared4.bind_test_fault_providers(^compilation_names, ^program, unit.module_name)
+            if fault_providers.len() > 0 {
+                if unit.module_name != "core.effects" {
+                    if !bare_modules.contains("core.effects") { bare_modules.push("core.effects") }
+                    shared4.reach_open(^reach, "core.effects")
+                    effects_index: shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.effects", false, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
+                    if effects_index == .Val(index) {
+                        if !queued[index] {
+                            queued[index] = true
+                            pending.push(index)
+                        }
+                    }
+                }
+                if words != None {
+                    ^spelled: words.move() ?? shared4.unit_no_words()
+                    shared4.test_fault_provider_spell(^spelled, ^^fault_providers)
+                    words = Val(spelled.move())
+                }
+            }
+        }
+        // Established bare names use the same declaring-owner table. The
+        // lowercase URL typed head remains supported without adding a lowercase
+        // nominal alias.
+        if !request.runtime_library {
+            if !embedded {
+                loop bare in core_modules.CORE_BARE_SOURCE_MODULES {
+                    if !demand.bare_names.contains(bare.name) { skip }
+                    module_name: foundation.core_bare_source_module(bare.name) ?? skip
+                    owner_index: shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, module_name, false, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
+                    if !bare_modules.contains(module_name) { bare_modules.push(^^module_name) }
+                    // A prelude file function is spelled by its prelude
+                    // name, so the `core.files` member it calls is reached
+                    // under that member's name.
+                    if core_modules.core_prelude_file_member(bare.name) == .Val(member) {
+                        word: shared4.reach_word(^reach, member)
+                        shared4.reach_global(^reach, word)
+                    }
+                    if owner_index == .Val(index) {
+                        if !queued[index] {
+                            queued[index] = true
+                            pending.push(index)
+                        }
+                    }
+                }
+            }
+            loop bare in core_modules.CORE_BARE_MARKERS {
+                if !demand.bare_markers.contains(bare.name) { skip }
+                module_name: foundation.core_bare_marker_module(bare.name) ?? skip
+                if embedded && module_name == unit.module_name { skip }
+                owner_index: shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, module_name, embedded, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
+                if !bare_modules.contains(module_name) { bare_modules.push(^^module_name) }
+                if owner_index == .Val(index) {
+                    if !queued[index] {
+                        queued[index] = true
+                        pending.push(index)
+                    }
+                }
+            }
+        }
+        // A builtin record is laid out from the declaration of each Core
+        // struct its fields hold (CORE_RECORD_SOURCE_DEMANDS), so that
+        // struct's module loads with the record's owner, and the struct stays
+        // reached: the compiler's own records (TypeInfo's `location` is a
+        // SourceLocation) with every program, a Core module's records with
+        // that module.
+        loop record_demand in core_enum_rows.CORE_RECORD_SOURCE_DEMANDS {
+            if (embedded && record_demand.owner_module != unit.module_name) || (!embedded && record_demand.owner_module != "") { skip }
+            record_word: shared4.reach_word(^reach, record_demand.type_name)
+            shared4.reach_global(^reach, record_word)
+            if !bare_modules.contains(record_demand.module_name) {
+                bare_modules.push(record_demand.module_name.copy())
+            }
+            record_index: shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, record_demand.module_name, importer_core, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
+            if record_index == .Val(index) {
+                if !queued[index] {
+                    queued[index] = true
+                    pending.push(index)
+                }
+            }
+        }
+        // A Core module's demands that one word spells wait for reached code
+        // of it to spell that word (CoreReach.jet JetDriverReachDemand).
+        if demand.unit_family || demand.rounded_conversion || (demand.math_receiver && !defers) || shared4.unit_conversion2(demand.conversion_receivers, ^unit_receivers) {
+            if !bare_modules.contains("core.math") { bare_modules.push("core.math") }
+            owner_index: shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.math", importer_core, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
+            if owner_index == .Val(index) {
+                if !queued[index] {
+                    queued[index] = true
+                    pending.push(index)
+                }
+            }
+        }
+        if demand.rounded_conversion {
+            if !bare_modules.contains("core.units") { bare_modules.push("core.units") }
+            shared4.reach_open(^reach, "core.units")
+            units_index: shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.units", importer_core, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
+            if units_index == .Val(index) {
+                if !queued[index] {
+                    queued[index] = true
+                    pending.push(index)
+                }
+            }
+        }
+        // `input.csv<Row>()`: the module an ambient `input` method names
+        // declares the function filling its role (core_input_method_module).
+        if !embedded && !request.runtime_library {
+            loop method in demand.input_methods {
+                module_name: core_modules.core_input_method_module(method) ?? skip
+                ^sourced: false
+                loop row in request.core_sources {
+                    if row.owner == "" && row.module_name == module_name && !row.runtime {
+                        sourced = true
+                    }
+                }
+                if !sourced { skip }
+                input_index: shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, module_name, false, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
+                if input_index == .Val(index) {
+                    if !queued[index] {
+                        queued[index] = true
+                        pending.push(index)
+                    }
+                }
+            }
+        }
+        // A checked `Regex{…}` literal is produced by the `core.regex.compile`
+        // source and a CoreSource String method runs its source helper, even
+        // when the caller has no explicit import of the helper's module.
+        if !defers {
+            loop module_name in demand.source_modules {
+                if !bare_modules.contains(module_name) { bare_modules.push(module_name.copy()) }
+                shared4.reach_open(^reach, module_name)
+                source_index: shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, module_name, importer_core, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
+                if source_index == .Val(index) {
+                    if !queued[index] {
+                        queued[index] = true
+                        pending.push(index)
+                    }
+                }
+            }
+        }
+        // Core modules whose Core.rows `depends_on` includes the syntax-backed
+        // `core.collections.map` or `core.collections.set` modules need those
+        // modules loaded and open even when Core reach defers explicit imports.
+        if embedded && !request.runtime_library {
+            loop dependency in core_modules.core_module_dependencies(unit.module_name) {
+                if (dependency != "core.collections.map" && dependency != "core.collections.set") || dependency == unit.module_name {
+                    skip
+                }
+                if !bare_modules.contains(dependency) { bare_modules.push(dependency.copy()) }
+                shared4.reach_open(^reach, dependency)
+                dep_index: shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, dependency, true, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
+                if dep_index == .Val(index) {
+                    if !queued[index] {
+                        queued[index] = true
+                        pending.push(index)
+                    }
+                }
+            }
+        }
+        // A boundary typed literal (`DateTime{…}`) is parsed by its owner
+        // module's `DSL` impl, even when the caller has no import of
+        // that module.
+        if !embedded && !request.runtime_library {
+            loop module_name in demand.typed_head_modules {
+                if !bare_modules.contains(module_name) { bare_modules.push(module_name.copy()) }
+                shared4.reach_open_typed_head(^reach, module_name)
+                head_index: shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, module_name, false, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
+                if head_index == .Val(index) {
+                    if !queued[index] {
+                        queued[index] = true
+                        pending.push(index)
+                    }
+                }
+            }
+        }
+        // `t.suite(…)` on a `Test` and `expect(value).snapshot()` run `core.testing`
+        // source bodies, even when the caller has no explicit core.testing
+        // import.
+        if demand.test_suite && !defers && !request.runtime_library {
+            if !bare_modules.contains("core.testing") { bare_modules.push("core.testing") }
+            shared4.reach_open(^reach, "core.testing")
+            testing_index: shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.testing", importer_core, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
+            if testing_index == .Val(index) {
+                if !queued[index] {
+                    queued[index] = true
+                    pending.push(index)
+                }
+            }
+        }
+        // `stream.with_event_time(…)` and its `.key_by`/`.window` stages run
+        // their core.data source stages, even when the caller has no explicit
+        // core.data import.
+        if demand.stream_event_time && !defers && !request.runtime_library {
+            if !bare_modules.contains("core.data") { bare_modules.push("core.data") }
+            shared4.reach_open(^reach, "core.data")
+            data_index: shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.data", importer_core, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
+            if data_index == .Val(index) {
+                if !queued[index] {
+                    queued[index] = true
+                    pending.push(index)
+                }
+            }
+        }
+        // An interpolation selector lowers to its `Core/Text/Fmt.jet`
+        // formatter, even when the caller has no explicit core.text.fmt import.
+        if demand.format_selector {
+            if !bare_modules.contains("core.text.fmt") { bare_modules.push("core.text.fmt") }
+            shared4.reach_open(^reach, "core.text.fmt")
+            fmt_index: shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.text.fmt", importer_core, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
+            if fmt_index == .Val(index) {
+                if !queued[index] {
+                    queued[index] = true
+                    pending.push(index)
+                }
+            }
+        }
+        if demand.codec_core && !defers && !request.runtime_library {
+            shared4.reach_open(^reach, "core.encoding")
+            encoding_index: shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.encoding", importer_core, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
+            if encoding_index == .Val(index) {
+                if !queued[index] {
+                    queued[index] = true
+                    pending.push(index)
+                }
+            }
+        }
+        // The optional-to-failure view calls the ordinary Core source body,
+        // even when the caller has no explicit core.prelude import.
+        if demand.option_or_err && !defers {
+            shared4.reach_open(^reach, "core.prelude")
+            prelude_index: shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.prelude", importer_core, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
+            if prelude_index == .Val(index) {
+                if !queued[index] {
+                    queued[index] = true
+                    pending.push(index)
+                }
+            }
+        }
+        // `tx.send(v)` fails with core.prelude's `SendError<T>`, and
+        // `Int.parse(text)` with its `ParseError`, each laid out from its
+        // declaration, even when the caller names neither.
+        if demand.prelude_failure && !defers {
+            prelude_failure_index: shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.prelude", importer_core, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
+            if prelude_failure_index == .Val(index) {
+                if !queued[index] {
+                    queued[index] = true
+                    pending.push(index)
+                }
+            }
+        }
+        import_diagnostic_start: diagnostics.len()
+
+        ^scoped_imports: [shared4.ScopedImport]{}
+        shared4.scoped_imports2(compilation_names, program.imports, program.items, "", true, ^scoped_imports)
+        ^aliases: shared4.ScopedAliases{}
+        loop scoped in scoped_imports {
+            if shared4.is_foreign_provider_import(compilation_names, scoped.declaration) { skip }
+            if !shared4.check_reserved_import(compilation_names, scoped.declaration, RESERVED_ROOTS, packages, unit.root_index, ^diagnostics) {
+                failed_stage = shared4.set_failed_stage(failed_stage, shared4.Stage.Load)
+                skip
+            }
+            if defers && shared4.reach_deferrable(compilation_names, scoped, scoped_imports, request.core_sources) {
+                deferred.push(scoped)
+                skip
+            }
+            ^target_index: Int?{None}
+            if scoped.declaration.kind == {
+                .File(path, span) -> {
+                    path_text: names.ast_name_text(compilation_names, path)
+                    diagnostics_before: diagnostics.len()
+                    target_index = shared4.lookup_file_target(source_units, unit, path_text, span, ^diagnostics)
+                    if target_index == None && diagnostics.len() == diagnostics_before {
+                        diagnostics.push(shared4.missing_file_import(unit, path_text, span))
+                    }
+                }
+                .Module(name, span) -> {
+                    name_text: names.ast_name_text(compilation_names, name)
+                    core_module: shared4.core_import_module(compilation_names, scoped.declaration)
+                    if core_module == .Val(core_name) {
+                        target_index = shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, core_name, importer_core, entry_module, entry_index ?? 0, span, ^diagnostics)
+                    } else if embedded {
+                        target_index = shared4.core_part_unit(^source_units, ^queued, ^generated_records, request.core_sources, name_text)
+                        if target_index == None {
+                            // A name no cataloged part has and no module
+                            // beside the importer holds is E1001, so `jet
+                            // check` and `jet run` stop on it alike (#6530).
+                            diagnostics_before: diagnostics.len()
+                            target_index = shared4.find_module_import_target(compilation_names, unit, name_text, scoped.declaration.inline_version, packages, source_units, source_index_result.index, span, ^diagnostics)
+                            if target_index == None && diagnostics.len() == diagnostics_before {
+                                diagnostics.push(shared4.unknown_core_module(request.core_sources, name_text, span, "use"))
+                            }
+                        }
+                    } else if name_text.starts_with("project.") {
+                        target_index = shared4.find_project_module(request, source_units, unit, name_text, span, ^diagnostics)
+                    } else {
+                        target_index = shared4.find_module_import_target(
+                            compilation_names,
+                            unit,
+                            name_text,
+                            scoped.declaration.inline_version,
+                            packages,
+                            source_units,
+                            source_index_result.index,
+                            span,
+                            ^diagnostics,
+                        )
+                    }
+                }
+                .Unqualified(_, _, _, _, _) -> skip
+            }
+            if target_index == None {
+                failed_stage = shared4.set_failed_stage(failed_stage, shared4.Stage.Load)
+                skip
+            }
+            decl_alias_text: names.ast_name_text(compilation_names, scoped.declaration.alias)
+            if !shared4.validate_alias(decl_alias_text, scoped.declaration.alias_span, ^diagnostics) {
+                failed_stage = shared4.set_failed_stage(failed_stage, shared4.Stage.Load)
+                skip
+            }
+            target_unit_index: target_index ?? 0
+            alias_key: if scoped.scope == "" { decl_alias_text } else { "{scoped.scope}.{decl_alias_text}" }
+            aliases.bind(alias_key, target_unit_index)
+            target_unit: source_units[target_unit_index]
+            target_identity: names.module_intern(^table, shared4.unit_module_identity(target_unit))
+            // Core library modules import one another as a transitive Core
+            // closure; only user module edges must be acyclic.
+            if !shared4.unit_is_embedded(target_unit) && shared4.module_reaches(module_edges, target_identity, module_identity) {
+                diagnostics.push(shared4.import_cycle(resolved_imports, source_units, table, names.module_intern(^table, shared4.unit_module_identity(source_units[entry_index ?? 0])), target_identity, module_identity))
+                failed_stage = shared4.set_failed_stage(failed_stage, shared4.Stage.Load)
+            }
+            edge: shared3.RegistrationImportEdge{
+                source_module_identity: module_identity,
+                source_scope: scoped.scope.copy(),
+                source_scope_exported: scoped.exported,
+                target_module_identity: target_identity,
+                target_package_identity: target_unit.package_identity.copy(),
+                declaration: scoped.declaration.copy(),
+                foreign_binding: None,
+            }
+            shared4.module_edges_add(^module_edges, edge)
+            resolved_imports.push(edge)
+            if !queued[target_unit_index] {
+                queued[target_unit_index] = true
+                pending.push(target_unit_index)
+            }
+        }
+        // The qualified-path demand (JetDriverCoreIdentifierDemand.core_paths):
+        // a chain whose head is a root `core` alias of this unit names the
+        // Core source module that owns the called member; a chain whose head
+        // aliases a Core module (`use core.encoding`, then
+        // `encoding.json.parse`) names that module's submodule.
+        // A Core module's path waits for reached code of it to spell the
+        // path's last segment after a `.`.
+        ^path_words: [String]{}
+        ^path_modules: [String]{}
+        if demand.core_paths.len() > 0 {
+            ^root_aliases: [String]{}
+            ^module_aliases: [String]{}
+            ^module_paths: [String]{}
+            loop scoped in scoped_imports {
+                if scoped.declaration.kind == {
+                    .Module(imported, _) -> {
+                        imported_text: names.ast_name_text(compilation_names, imported)
+                        decl_alias_text: names.ast_name_text(compilation_names, scoped.declaration.alias)
+                        if imported_text == "core" { root_aliases.push(decl_alias_text) } else if imported_text.starts_with("core.") {
+                            module_aliases.push(decl_alias_text)
+                            module_paths.push(imported_text)
+                        }
+                    }
+                    // `use core.encoding` and `use core.[encoding]` bind the
+                    // Core module `core.encoding` by its leaf name.
+                    .Unqualified(module_alias, _, items, _, _) -> {
+                        if names.ast_name_text(compilation_names, module_alias) == "core" {
+                            loop item in items {
+                                orig_text: names.ast_name_text(compilation_names, item.original)
+                                module_aliases.push(if item.alias != names.name_empty() { names.ast_name_text(compilation_names, item.alias) } else { names.ast_name_text(compilation_names, item.original) })
+                                module_paths.push("core.{orig_text}")
+                            }
+                        }
+                    }
+                    .File(_, _) -> {}
+                }
+            }
+            loop path in demand.core_paths {
+                ^parts: path.split(".").to_list()
+                rest: parts[1..<parts.len()].join(".")
+                ^module_name: ""
+                if root_aliases.contains(parts[0]) { module_name = "core.{rest}" } else {
+                    loop at in 0..<module_aliases.len() {
+                        if module_aliases[at] == parts[0] {
+                            module_name = "{module_paths[at]}.{rest}"
+                        }
+                    }
+                }
+                if module_name == "" { skip }
+                ^sourced: false
+                loop row in request.core_sources {
+                    if row.owner == "" && row.module_name == module_name && (importer_core || shared4.core_private_unit(request.core_sources, module_name, foundation.Span{start: 0, end: 0}) == None) {
+                        sourced = true
+                    }
+                }
+                if !sourced { skip }
+                if defers {
+                    path_words.push(parts.pop() ?? "")
+                    path_modules.push(module_name)
+                    skip
+                }
+                path_index: shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, module_name, importer_core, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
+                if path_index == .Val(index) {
+                    if !queued[index] {
+                        queued[index] = true
+                        pending.push(index)
+                    }
+                }
+            }
+        }
+        // A body-less `name: module` loads the file it declares and binds it as
+        // a synthetic file import aliased `name`, after the file's own imports.
+        // Body-less modules of Core sources name sibling Core files the catalog
+        // already holds as modules. Keep synthetic imports beside the program
+        // until every lookup on its own items and imports has finished, then
+        // append them to it.
+        ^synthetic_imports: [foundation.ImportDecl]{}
+        if !embedded {
+            loop item in program.items {
+                if item == .Module(definition) && items_mod.ast_module_is_code(definition) {
+                    if definition.body != None { skip }
+                    def_name_text: names.ast_name_text(compilation_names, definition.name)
+                    target_unit_index: shared4.code_module_file(source_units, unit, def_name_text, definition.name_span, ^diagnostics) ?? {
+                        failed_stage = shared4.set_failed_stage(failed_stage, shared4.Stage.Load)
+                        skip
+                    }
+                    target_unit: source_units[target_unit_index]
+                    target_identity: names.module_intern(^table, shared4.unit_module_identity(target_unit))
+                    if shared4.module_reaches(module_edges, target_identity, module_identity) {
+                        diagnostics.push(shared4.import_cycle(resolved_imports, source_units, table, names.module_intern(^table, shared4.unit_module_identity(source_units[entry_index ?? 0])), target_identity, module_identity))
+                        failed_stage = shared4.set_failed_stage(failed_stage, shared4.Stage.Load)
+                    }
+                    direct: shared4.file_import_path(unit.relative_path, def_name_text)
+                    prefix: direct.path.removesuffix("{def_name_text}.jet")
+                    import_path: names.name_intern(^compilation_names, target_unit.relative_path.removeprefix(prefix).removesuffix(".jet"))
+                    synthetic_imports.push(foundation.ImportDecl{kind: foundation.ImportKind.File{path: names.Name{id: import_path.id}, span: definition.name_span.copy()}, alias: names.Name{id: definition.name.id}, alias_span: definition.name_span.copy(), span: definition.span.copy(), item_spans: [foundation.Span]{}, local_spans: [foundation.Span]{}, is_pub: definition.is_pub, is_package_pub: definition.is_package_pub, inline_version: None})
+                    if declared_modules.get(target_unit_index) == None {
+                        outer: declared_modules.get(source_unit_index) ?? ""
+                        declared_modules[target_unit_index] = if outer == "" { names.ast_name_text(compilation_names, definition.name) } else { "{outer}.{def_name_text}" }
+                    }
+                    aliases.bind_first(def_name_text, target_unit_index)
+                    edge: shared3.RegistrationImportEdge{
+                        source_module_identity: module_identity,
+                        target_module_identity: target_identity,
+                        target_package_identity: target_unit.package_identity.copy(),
+                        declaration: foundation.ImportDecl{kind: foundation.ImportKind.File{path: names.Name{id: import_path.id}, span: definition.name_span.copy()}, alias: names.Name{id: definition.name.id}, alias_span: definition.name_span.copy(), span: definition.span.copy(), item_spans: [foundation.Span]{}, local_spans: [foundation.Span]{}, is_pub: definition.is_pub, is_package_pub: definition.is_package_pub, inline_version: None},
+                        foreign_binding: None,
+                    }
+                    shared4.module_edges_add(^module_edges, edge)
+                    resolved_imports.push(edge)
+                    if !queued[target_unit_index] {
+                        queued[target_unit_index] = true
+                        pending.push(target_unit_index)
+                    }
+                }
+            }
+        }
+        loop scoped in scoped_imports {
+            if shared4.is_foreign_provider_import(compilation_names, scoped.declaration) { skip }
+            if scoped.declaration.kind == {
+                .File(_, _) | .Module(_, _) -> { skip }
+                .Unqualified(module_alias, module_alias_span, selected_items, _, _) -> {
+                    module_alias_text: names.ast_name_text(compilation_names, module_alias)
+                    // An inline `x: module { ... }` of this file binds its own
+                    // members; semantic preparation resolves `use x.[f]`.
+                    if program_has_inline_module(compilation_names, program, module_alias_text) { skip }
+                    ^target_index: shared4.scoped_alias(aliases, module_alias_text, scoped.scope)
+                    if target_index == None && embedded {
+                        target_index = shared4.core_part_unit(^source_units, ^queued, ^generated_records, request.core_sources, module_alias_text)
+                        if target_index == .Val(core_index) && !queued[core_index] {
+                            queued[core_index] = true
+                            pending.push(core_index)
+                        }
+                    }
+                    // `use core.perf.[PerfError]` selects from the Core module itself.
+                    core_module: shared4.core_import_module(compilation_names, scoped.declaration)
+                    if target_index == None {
+                        if core_module == .Val(core_name) {
+                            // Report an unknown selective Core path per
+                            // member, naming `core.x.member`, at the module path.
+                            ^unknown: [foundation.Diagnostic]{}
+                            target_index = shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, core_name, importer_core, entry_module, entry_index ?? 0, module_alias_span, ^unknown)
+                            if unknown.len() > 0 {
+                                loop selected in selected_items {
+                                    diagnostics.push(shared4.unknown_core_module(request.core_sources, "{core_name}.{names.ast_name_text(compilation_names, selected.original)}", module_alias_span, "import"))
+                                }
+                            }
+                            if target_index == .Val(core_index) {
+                                if !queued[core_index] {
+                                    queued[core_index] = true
+                                    pending.push(core_index)
+                                }
+                            }
+                        }
+                    }
+                    // `use core.files` and `use core.[data, files]` select Core
+                    // submodules by name. A selected submodule with a source
+                    // row loads that source, as `use files: core.files`
+                    // does, so its source-owned members, types and impls
+                    // (`files.open`, `data.csv<T>`, the DateTime methods)
+                    // resolve against it.
+                    if core_module == .Val(selecting_module) {
+                        loop selected in selected_items {
+                            submodule: "{selecting_module}.{names.ast_name_text(compilation_names, selected.original)}"
+                            ^sourced: false
+                            loop row in request.core_sources {
+                                if row.owner == "" && row.module_name == submodule && (importer_core || shared4.core_private_unit(request.core_sources, submodule, foundation.Span{start: 0, end: 0}) == None) {
+                                    sourced = true
+                                }
+                            }
+                            if !sourced { skip }
+                            if !bare_modules.contains(submodule) {
+                                bare_modules.push(submodule.copy())
+                            }
+                            submodule_index: shared4.core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, submodule, importer_core, entry_module, entry_index ?? 0, module_alias_span, ^diagnostics) ?? skip
+                            if !queued[submodule_index] {
+                                queued[submodule_index] = true
+                                pending.push(submodule_index)
+                            }
+                        }
+                    }
+                    // Selective imports may themselves introduce a dependency
+                    // on a file. Resolve the package head before its children.
+                    if target_index == None && core_module == None {
+                        source_package: shared4.find_package_by_root(packages, unit.root_index)
+                        head: module_alias_text.split(".").to_list()[0].copy()
+                        dependency: if source_package == .Val(package_index) { shared4.find_dependency(packages[package_index], head) != None } else { false }
+                        if dependency || (!embedded && head == module_alias_text && shared4.path_names_module(compilation_names, scoped.declaration, head, source_units, unit, packages, source_index_result.index)) {
+                            target_index = shared4.find_module_import_target(compilation_names, unit, head, scoped.declaration.inline_version, packages, source_units, source_index_result.index, module_alias_span, ^diagnostics)
+                            if target_index == .Val(dependency_index) && !queued[dependency_index] {
+                                queued[dependency_index] = true
+                                pending.push(dependency_index)
+                            }
+                        }
+                    }
+                    selected_index: target_index ?? {
+                        if core_module == None {
+                            root: module_alias_text.split(".").to_list()[0].copy()
+                            if RESERVED_ROOTS.contains(root) {
+                                diagnostics.push(shared4.diagnostic2("E1002", module_alias_span, "`{root}` is reserved for first-party or foreign packages", "`core`, `jet`, first-party ring names, and foreign-language roots can't be used for local modules", "choose a different module name"))
+                            } else {
+                                diagnostics.push(shared3.unknown_module_alias(module_alias_text, module_alias_span))
+                            }
+                        }
+                        failed_stage = shared4.set_failed_stage(failed_stage, shared4.Stage.Load)
+                        skip
+                    }
+                    target_unit: source_units[selected_index]
+                    edge: shared3.RegistrationImportEdge{
+                        source_module_identity: module_identity,
+                        source_scope: scoped.scope.copy(),
+                        source_scope_exported: scoped.exported,
+                        target_module_identity: names.module_intern(^table, shared4.unit_module_identity(target_unit)),
+                        target_package_identity: target_unit.package_identity.copy(),
+                        declaration: scoped.declaration.copy(),
+                        foreign_binding: None,
+                    }
+                    if core_module == None && shared4.scoped_alias(aliases, module_alias_text, scoped.scope) == None {
+                        if shared4.module_reaches(module_edges, edge.target_module_identity, module_identity) {
+                            diagnostics.push(shared4.import_cycle(resolved_imports, source_units, table, names.module_intern(^table, shared4.unit_module_identity(source_units[entry_index ?? 0])), edge.target_module_identity, module_identity))
+                            failed_stage = shared4.set_failed_stage(failed_stage, shared4.Stage.Load)
+                        }
+                        shared4.module_edges_add(^module_edges, edge)
+                    }
+                    resolved_imports.push(edge)
+                }
+            }
+        }
+        if embedded {
+            shared4.owned_parts(compilation_names, ^source_units, ^queued, ^pending, ^generated_records, request.core_sources, unit.module_name, scoped_imports)
+        }
+        loop synthetic in synthetic_imports { program.imports.push(synthetic) }
+        unit_words: words ?? shared4.unit_no_words()
+        // copy: reach admits the same rows from unit_words below.
+        if unit_words.held.len() > 0 {
+            held_modules.push(shared4.ReachHeldModule{loaded: modules.len(), declarations: unit_words.held.copy(), ready: held_ready.move()})
+        }
+        if lazy_bodies.len() > 0 {
+            lazy_modules.push(
+                shared4.CoreLazyModule{
+                    loaded: modules.len(),
+                    bodies: lazy_bodies.move(),
+                    item_ends: lazy_item_ends.move(),
+                    holds: lazy_holds,
+                    block_spans: program.block_spans.len(),
+                    else_arms: program.else_arms.len(),
+                    debug_sites: program.debug_sites.len(),
+                    call_closes: program.tables.call_closes.len(),
+                    fenced_statements: program.fenced_statements.len(),
+                    policy_declarations: program.policy_declarations.len(),
+                    applied_rules: program.applied_rules.len(),
+                    rule_facts: program.rule_facts.len(),
+                    ready: lazy_ready.move(),
+                },
+            )
+        }
+
+        if reach.enabled {
+            reach_unit: shared4.reach_admit(compilation_names, ^reach, modules.len(), unit.module_name, unit_words, program.imports, !embedded || is_runtime_entry)
+            loop scoped in deferred { shared4.reach_defer(compilation_names, ^reach, reach_unit, scoped) }
+            if defers {
+                shared4.reach_core_demands(^reach, reach_unit, demand, path_words, path_modules)
+                ^_: shared4.follow_core_demands(^reach, ^source_units, ^queued, ^pending, ^generated_records, request.core_sources, entry_module, entry_index ?? 0, ^bare_modules, ^diagnostics)
+            }
+        }
+        // Pushed last, so the loop reads its own program instead of a copy of
+        // the module row's.
+        modules.push(shared4.loaded_module2(source_unit_index, unit, module_identity, program, declared_modules.get(source_unit_index) ?? ""))
+        modules[modules.len() - 1].units_mentions = unit_mentions.move()
+        loop import_diagnostic_index in import_diagnostic_start..<diagnostics.len() {
+            diagnostics[import_diagnostic_index] = diagnostic_mod.with_source_path(diagnostics[import_diagnostic_index].copy(), unit.path, 0)
+        }
+    }
+    shared4.parse_volume_emit(request, stream.volume)
+    spells_program
+}
+
+shared4: module {
+// The one language edition (greenfield: one meaning, no edition-gated behavior).
+EDITION: "2026"
+
+FilePath: struct {
+    path: String,
+    valid: Bool,
+}
+
+set_failed_stage: fn(current: Stage?, next: Stage) -> Stage? {
+    if current == None { return Val(next) }
+    current
+}
+
+has_errors2: fn(diagnostics: [foundation.Diagnostic]) -> Bool {
+    loop diagnostic in diagnostics {
+        if diagnostic.severity == diagnostic_mod.ERROR { return true }
+    }
+    false
+}
+
+file_import_path: fn(importing_relative_path: String, import_path: String) -> FilePath {
     if import_path.len() == 0 || import_path.starts_with("/") || import_path.contains("\\") {
-        return JetDriverFilePath{path: "", valid: false}
+        return FilePath{path: "", valid: false}
     }
     importing_parts: importing_relative_path.split("/").to_list()
     ^target_parts: [String]{}
@@ -102,14 +965,14 @@ jet_driver_file_import_path: fn(importing_relative_path: String, import_path: St
         if importing_parts[index].len() > 0 { target_parts.push(importing_parts[index].copy()) }
     }
     imported_parts: import_path.split("/").to_list()
-    if imported_parts.len() == 0 { return JetDriverFilePath{path: "", valid: false} }
+    if imported_parts.len() == 0 { return FilePath{path: "", valid: false} }
     leaf: imported_parts[imported_parts.len() - 1]
-    if leaf == "" || leaf == "." || leaf == ".." { return JetDriverFilePath{path: "", valid: false} }
+    if leaf == "" || leaf == "." || leaf == ".." { return FilePath{path: "", valid: false} }
     loop part in imported_parts {
         if part == {
             "" | "." -> skip
             ".." -> {
-                if target_parts.len() == 0 { return JetDriverFilePath{path: "", valid: false} }
+                if target_parts.len() == 0 { return FilePath{path: "", valid: false} }
                 ^_: target_parts.pop()
                 skip
             }
@@ -118,68 +981,68 @@ jet_driver_file_import_path: fn(importing_relative_path: String, import_path: St
         target_parts.push(part)
     }
     if target_parts.len() == 0 {
-        return JetDriverFilePath{path: "", valid: false}
+        return FilePath{path: "", valid: false}
     }
-    file_name: target_parts.pop() ?? return JetDriverFilePath{path: "", valid: false}
+    file_name: target_parts.pop() ?? return FilePath{path: "", valid: false}
     ^name_parts: file_name.split(".").to_list()
     if name_parts.len() > 1 { ^_: name_parts.pop() }
     target_parts.push("{name_parts.join(".")}.jet")
-    JetDriverFilePath{path: target_parts.join("/"), valid: true}
+    FilePath{path: target_parts.join("/"), valid: true}
 }
 
-jet_driver_load: fn(request: JetDriverCompileRequest) -> JetDriverLoadResult Err! {
-    jet_driver_load_reach(request, true)!
+load2: fn(request: CompileRequest) -> LoadResult Err! {
+    load_reach(request, true)!
 }
 
 // The load. `use_driven` loads Core declarations and private Core imports as
 // the program reaches them (CoreReach.jet); without it every declaration and
 // import of each loaded Core module loads, as a whole-library view
 // (jet_driver_load_with_names), keep-going and `jet check Core` need.
-jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) -> JetDriverLoadResult Err! {
-    ^diagnostics: [Diagnostic]{}
+load_reach: fn(request: CompileRequest, use_driven: Bool) -> LoadResult Err! {
+    ^diagnostics: [foundation.Diagnostic]{}
     // Module ids, interned as the load meets each module.
-    ^table: module_table()
-    ^failed_stage: JetDriverStage?{None}
-    ^catalog: jet_driver_build_source_catalog(request)
-    jet_driver_mark_toolchain_packages(request, ^catalog.packages)
-    jet_driver_mark_native_providers(request, ^catalog.packages)
+    ^table: names.module_table()
+    ^failed_stage: Stage?{None}
+    ^catalog: build_source_catalog(request)
+    mark_toolchain_packages(request, ^catalog.packages)
+    mark_native_providers(request, ^catalog.packages)
     loop diagnostic in catalog.diagnostics { diagnostics.push(diagnostic) }
     if !catalog.complete {
-        failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Collect)
+        failed_stage = set_failed_stage(failed_stage, Stage.Collect)
     }
     // Fix the selected callable before module loading, semantic registration,
     // Job metadata and authority checking; never rename or synthesize `run`.
     if request.selected_entry == .Val(name) {
         loop package_index in 0..<catalog.packages.len() {
             if catalog.packages[package_index].identity == catalog.entry_package_identity {
-                catalog.packages[package_index].entry = Val(JetDriverPackageEntry{module_alias: None, function_name: name.copy(), source_path: request.authorized_sources.entry_path.copy(), span: None})
+                catalog.packages[package_index].entry = Val(PackageEntry{module_alias: None, function_name: name.copy(), source_path: request.authorized_sources.entry_path.copy(), span: None})
             }
         }
     }
-    source_index_result: jet_driver_build_source_index(catalog.source_units)
+    source_index_result: build_source_index(catalog.source_units)
     loop diagnostic in source_index_result.diagnostics { diagnostics.push(diagnostic) }
     if !source_index_result.complete {
-        failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Collect)
+        failed_stage = set_failed_stage(failed_stage, Stage.Collect)
     }
-    entry_index: name_column_get(source_index_result.index.paths, source_index_result.index.path_rows, jet_driver_display_path(jet_driver_entry_root_path(request.authorized_sources), request.authorized_sources.entry_path))
+    entry_index: names.name_column_get(source_index_result.index.paths, source_index_result.index.path_rows, display_path(entry_root_path(request.authorized_sources), request.authorized_sources.entry_path))
     if entry_index == None {
-        diagnostics.push(jet_driver_diagnostic_without_span("E0603", "the entry source unit is not in the selected package source snapshot", "compilation begins from one exact source file beneath the selected authority root", "select the entry source from the authorized package snapshot"))
-        failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Collect)
+        diagnostics.push(diagnostic_without_span("E0603", "the entry source unit is not in the selected package source snapshot", "compilation begins from one exact source file beneath the selected authority root", "select the entry source from the authorized package snapshot"))
+        failed_stage = set_failed_stage(failed_stage, Stage.Collect)
     }
-    if jet_driver_has_errors(diagnostics) {
-        jet_driver_fill_line_starts(request, ^catalog.source_units)
-        return JetDriverLoadResult{
+    if has_errors2(diagnostics) {
+        fill_line_starts(request, ^catalog.source_units)
+        return LoadResult{
             package_identity: catalog.entry_package_identity.copy(),
             packages: catalog.packages.copy(),
             source_units: catalog.source_units.copy(),
             entry_source_identity: "",
-            entry_module_identity: module_none(),
+            entry_module_identity: names.module_none(),
             deferred_entries: catalog.deferred_entries.copy(),
             module_table: table.copy(),
-            modules: [JetDriverLoadedModule]{},
-            imports: [SemaRegistrationImportEdge]{},
-            source_files: [SourceFile]{},
-            generated_source_files: [SourceFile]{},
+            modules: [LoadedModule]{},
+            imports: [shared3.RegistrationImportEdge]{},
+            source_files: [source_file.SourceFile]{},
+            generated_source_files: [source_file.SourceFile]{},
             diagnostics: diagnostics.copy(),
             failed_stage: failed_stage.copy(),
             complete: false,
@@ -192,7 +1055,7 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
     // entire user-source closure, including imports, not each dependency's
     // own floor. In a workspace check each root's policy applies to its own
     // closure (jet_driver_root_policies).
-    root_policies: jet_driver_root_policies(request, catalog)
+    root_policies: root_policies2(request, catalog)
     // The source unit, package, and entry path of each other root of a
     // workspace check this compile checks (a deferred one's catalog package
     // is "").
@@ -201,17 +1064,17 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
     ^co_entry_paths: [String]{}
     loop (at, co_entry) in request.authorized_sources.co_entries {
         if catalog.co_root_packages[at] == "" { skip }
-        co_index: name_column_get(source_index_result.index.paths, source_index_result.index.path_rows, jet_driver_display_path(jet_driver_entry_root_path(request.authorized_sources), co_entry.entry_path)) ?? skip
+        co_index: names.name_column_get(source_index_result.index.paths, source_index_result.index.path_rows, display_path(entry_root_path(request.authorized_sources), co_entry.entry_path)) ?? skip
         co_entry_indices.push(co_index)
         co_entry_packages.push(catalog.co_root_packages[at].copy())
         co_entry_paths.push(co_entry.entry_path.copy())
     }
-    entry_source_identity: jet_driver_source_identity(selected_entry.package_identity, selected_entry.path)
-    entry_module_identity: module_intern(^table, jet_driver_module_identity(selected_entry.package_identity, selected_entry.path))
+    entry_source_identity: source_identity2(selected_entry.package_identity, selected_entry.path)
+    entry_module_identity: names.module_intern(^table, module_identity2(selected_entry.package_identity, selected_entry.path))
     // Only the installed runtime unit's exact source/path earns Core privileges.
     ^entry_module: ""
-    if jet_driver_source_unit_text(request, selected_entry) == .Val(entry_text) {
-        if jet_driver_runtime_entry_row(request.core_sources, selected_entry, entry_text) == .Val(entry_row) {
+    if source_unit_text(request, selected_entry) == .Val(entry_text) {
+        if runtime_entry_row(request.core_sources, selected_entry, entry_text) == .Val(entry_row) {
             entry_module = request.core_sources[entry_row].module_name.copy()
         }
     }
@@ -226,35 +1089,35 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
     // The build plan selected these exact modules. Check every selected output,
     // including loose-file outputs not named by an import.
     loop (unit_index, unit) in source_units {
-        if unit.source_origin == SemaSourceOrigin.CompilerGenerated && !queued[unit_index] {
+        if unit.source_origin == shared3.SourceOrigin.CompilerGenerated && !queued[unit_index] {
             queued[unit_index] = true
             pending.push(unit_index)
         }
     }
-    ^modules: [JetDriverLoadedModule]{}
+    ^modules: [LoadedModule]{}
     ^package_discovered: [loop _ in 0..<request.authorized_sources.roots.len() { false }]
-    ^resolved_imports: [SemaRegistrationImportEdge]{}
+    ^resolved_imports: [shared3.RegistrationImportEdge]{}
     // Unit index -> the dotted `name: module` path that declared it
     // (JetDriverLoadedModule.declared_module); the first declaration wins.
     ^declared_modules: [Int:String]{}
-    ^module_edges: jet_driver_module_edges()
+    ^module_edges: module_edges2()
     // Exact virtual text records; these are never added to disk authorities:
     // the embedded Core modules as they load, and every module `build: fn`
     // generated (jet_driver_build_source_catalog gave each a unit at this path).
-    ^generated_records: [SourceFile]{}
+    ^generated_records: [source_file.SourceFile]{}
     loop generated in request.generated_modules {
-        path: jet_driver_generated_module_path(generated.package_identity, generated.relative_path)
-        generated_records.push(SourceFile{id: source_file_id(path), path: path, source: generated.source.copy()})
+        path: generated_module_path(generated.package_identity, generated.relative_path)
+        generated_records.push(source_file.SourceFile{id: source_file.file_id(path), path: path, source: generated.source.copy()})
     }
     ^bare_modules: [String]{}
     // jet_driver_unit_conversion's catalog unit names.
-    ^unit_receivers: name_table()
-    ^reach: jet_driver_reach(use_driven)
+    ^unit_receivers: names.name_table()
+    ^reach: reach2(use_driven)
     if request.settled_projection == .Val(proj) {
-        jet_driver_reach_open(^reach, proj.module_name)
-        ^proj_unit: jet_driver_core_part_unit(^source_units, ^queued, ^generated_records, request.core_sources, proj.module_name)
+        reach_open(^reach, proj.module_name)
+        ^proj_unit: core_part_unit(^source_units, ^queued, ^generated_records, request.core_sources, proj.module_name)
         if proj_unit == None {
-            proj_unit = jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, proj.module_name, true, entry_module, entry_index ?? 0, Span{start: 0, end: 0}, ^diagnostics)
+            proj_unit = core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, proj.module_name, true, entry_module, entry_index ?? 0, foundation.Span{start: 0, end: 0}, ^diagnostics)
         }
         if proj_unit == .Val(proj_index) && !queued[proj_index] {
             queued[proj_index] = true
@@ -263,20 +1126,20 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
     }
     // The Core modules whose parse held declarations back, for
     // jet_driver_reach_parse_held once the load has reached them.
-    ^held_modules: [JetDriverReachHeldModule]{}
+    ^held_modules: [ReachHeldModule]{}
     // The Core modules parsed from their declaration heads, for
     // jet_driver_core_restore_bodies once reach has stripped them; the host's
     // Core interface, read once a Core unit asks, only when reach is on.
-    ^lazy_modules: [JetDriverCoreLazyModule]{}
-    ^interface: jet_driver_core_interface_index(reach.enabled)
-    ^compilation_names: name_table_compilation()
+    ^lazy_modules: [CoreLazyModule]{}
+    ^interface: index2(reach.enabled)
+    ^compilation_names: names.name_table_compilation()
     ^spells_program: false
     // The load's parse stream (JetDriverParseStream): the units go to the
     // worker threads on `jobs`, and their lex/parse results come back on `finished`.
-    { sender: jobs, receiver: claims }: channel<JetDriverParseStreamJob>()
-    { sender: done, receiver: finished }: channel<JetDriverParseStreamed>()
+    { sender: jobs, receiver: claims }: channel<ParseStreamJob>()
+    { sender: done, receiver: finished }: channel<ParseStreamed>()
     load_parse_threads: #Task(.Group) {
-        spells_program = jet_driver_load_walk(load_parse_threads, jobs, claims, done, finished, request, catalog.packages, source_index_result, entry_index, co_entry_indices, entry_module, root_policies, ^table, ^compilation_names, ^diagnostics, ^failed_stage, ^source_units, ^pending, ^queued, ^modules, ^package_discovered, ^resolved_imports, ^declared_modules, ^module_edges, ^generated_records, ^bare_modules, ^unit_receivers, ^reach, ^held_modules, ^lazy_modules, ^interface)!
+        spells_program = load_walk(load_parse_threads, jobs, claims, done, finished, request, catalog.packages, source_index_result, entry_index, co_entry_indices, entry_module, root_policies, ^table, ^compilation_names, ^diagnostics, ^failed_stage, ^source_units, ^pending, ^queued, ^modules, ^package_discovered, ^resolved_imports, ^declared_modules, ^module_edges, ^generated_records, ^bare_modules, ^unit_receivers, ^reach, ^held_modules, ^lazy_modules, ^interface)!
         // Every unit is in: the parse threads stop.
         jobs.close()
     }
@@ -285,11 +1148,11 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
     // the bodies a lazy module keeps come back (CoreInterface.jet). A ready
     // parse of the Core interface missing or unreadable is an internal
     // problem: the interface is part of the compiler.
-    reached: jet_driver_reach_reached_items(reach, modules.len())
-    ^core_window: jet_driver_core_interface_window()
-    held_parsed: jet_driver_reach_parse_held(request, reach, reached, held_modules, ^modules, source_units, ^compilation_names, ^diagnostics, ^core_window)!
+    reached: reach_reached_items(reach, modules.len())
+    ^core_window: window2()
+    held_parsed: reach_parse_held(request, reach, reached, held_modules, ^modules, source_units, ^compilation_names, ^diagnostics, ^core_window)!
     if held_parsed.count < 0 || held_parsed.problem != None {
-        failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Parse)
+        failed_stage = set_failed_stage(failed_stage, Stage.Parse)
     }
     ^internal_problem: held_parsed.problem.move()
     ^fragments: held_parsed.fragments
@@ -301,14 +1164,14 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
         loop held in held_modules { held_total += held.declarations.len() }
         sink.progress("counters.load.core_held", held_total, -1)
         sink.progress("counters.load.core_held_parsed", held_parsed.count, -1)
-        bodies_parsed = jet_driver_reach_core_bodies(modules, source_units)
+        bodies_parsed = reach_core_bodies(modules, source_units)
     }
     if reach.enabled && internal_problem == None {
-        jet_driver_reach_strip(compilation_names, reach, ^modules)
-        restore: jet_driver_core_restore_bodies(compilation_names, request, lazy_modules, ^modules, ^core_window)!
+        reach_strip(compilation_names, reach, ^modules)
+        restore: core_restore_bodies(compilation_names, request, lazy_modules, ^modules, ^core_window)!
         restored: restore.bodies
         if restore.problem == .Val(_) {
-            failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Parse)
+            failed_stage = set_failed_stage(failed_stage, Stage.Parse)
         }
         internal_problem = restore.problem.move()
         fragments += restore.fragments
@@ -327,7 +1190,7 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
             loop row in reach.demands {
                 if !row.followed { waiting += 1 }
             }
-            sink.progress("counters.load.core_items_reached", jet_driver_reach_items_reached(reach), -1)
+            sink.progress("counters.load.core_items_reached", reach_items_reached(reach), -1)
             sink.progress("counters.load.core_items", reach.items.len(), -1)
             sink.progress("counters.load.core_demands", reach.demands.len(), -1)
             sink.progress("counters.load.core_demands_waiting", waiting, -1)
@@ -337,52 +1200,52 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
             }
             sink.progress("counters.load.core_impls", reach.impls.len(), -1)
             sink.progress("counters.load.core_impls_reached", impls_reached, -1)
-            sink.progress("counters.load.core_bodies", jet_driver_reach_core_bodies(modules, source_units), -1)
+            sink.progress("counters.load.core_bodies", reach_core_bodies(modules, source_units), -1)
         }
     }
     if request.trace_sink == .Val(sink) {
         sink.progress("counters.load.core_bodies_parsed", bodies_parsed, -1)
     }
-    if !jet_driver_resolve_exported_children(compilation_names, ^modules, ^resolved_imports, ^diagnostics) {
-        failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Load)
+    if !resolve_exported_children(compilation_names, ^modules, ^resolved_imports, ^diagnostics) {
+        failed_stage = set_failed_stage(failed_stage, Stage.Load)
     }
     // Each package's denied edges (E0619), unused rules (L0619), and upward
     // layer imports (E0646), plus the import-edge facts those policies decided.
-    ^boundary_facts: [StructureFact]{}
-    jet_driver_check_import_boundaries(catalog.packages, source_units, modules, resolved_imports, ^diagnostics, ^boundary_facts)
-    jet_driver_check_package_layers(catalog.packages, source_units, modules, resolved_imports, ^diagnostics, ^boundary_facts)
-    if modules.len() > 0 && !jet_driver_record_package_members(compilation_names, ^modules, source_units, catalog.packages, request, ^diagnostics) {
-        failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Load)
+    ^boundary_facts: [name_facts.StructureFact]{}
+    check_import_boundaries(catalog.packages, source_units, modules, resolved_imports, ^diagnostics, ^boundary_facts)
+    check_package_layers(catalog.packages, source_units, modules, resolved_imports, ^diagnostics, ^boundary_facts)
+    if modules.len() > 0 && !record_package_members(compilation_names, ^modules, source_units, catalog.packages, request, ^diagnostics) {
+        failed_stage = set_failed_stage(failed_stage, Stage.Load)
     }
-    ^co_roots: [JetDriverLoadRoot]{}
+    ^co_roots: [LoadRoot]{}
     loop (at, co_index) in co_entry_indices {
-        co_module: module_intern(^table, jet_driver_unit_module_identity(source_units[co_index]))
-        co_roots.push(JetDriverLoadRoot{package_identity: co_entry_packages[at].copy(), entry_module_identity: co_module, entry_path: co_entry_paths[at].copy()})
+        co_module: names.module_intern(^table, unit_module_identity(source_units[co_index]))
+        co_roots.push(LoadRoot{package_identity: co_entry_packages[at].copy(), entry_module_identity: co_module, entry_path: co_entry_paths[at].copy()})
     }
-    modules = jet_driver_order_core_modules(compilation_names, modules, source_units, request.core_sources, bare_modules)
-    jet_driver_attach_app_missing_assets(compilation_names, ^modules, source_units, request)
-    jet_driver_fill_line_starts(request, ^source_units)
-    provenance: jet_driver_collect_source_files(request.authorized_sources, source_units, modules, generated_records)
+    modules = order_core_modules(compilation_names, modules, source_units, request.core_sources, bare_modules)
+    attach_app_missing_assets(compilation_names, ^modules, source_units, request)
+    fill_line_starts(request, ^source_units)
+    provenance: collect_source_files(request.authorized_sources, source_units, modules, generated_records)
     loop diagnostic in provenance.diagnostics { diagnostics.push(diagnostic) }
     if !provenance.complete {
-        failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Collect)
+        failed_stage = set_failed_stage(failed_stage, Stage.Collect)
     }
     core_policy_exemption: if entry_module != "" { entry_index ?? 0 } else if request.core_entry { entry_index ?? -1 } else { -1 }
-    if modules.len() > 0 && failed_stage != Val(JetDriverStage.Collect) && !jet_driver_expand_imported_marker_groups(^compilation_names, ^modules, ^resolved_imports, source_units, provenance.files, root_policies, core_policy_exemption, ^diagnostics, request.trace_sink) {
-        failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Parse)
+    if modules.len() > 0 && failed_stage != Val(Stage.Collect) && !expand_imported_marker_groups(^compilation_names, ^modules, ^resolved_imports, source_units, provenance.files, root_policies, core_policy_exemption, ^diagnostics, request.trace_sink) {
+        failed_stage = set_failed_stage(failed_stage, Stage.Parse)
     }
-    if modules.len() > 0 && !jet_driver_expand_asset_dirs(^compilation_names, ^modules, source_units, request, ^diagnostics) {
-        failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Load)
+    if modules.len() > 0 && !expand_asset_dirs(^compilation_names, ^modules, source_units, request, ^diagnostics) {
+        failed_stage = set_failed_stage(failed_stage, Stage.Load)
     }
-    jet_driver_replaced_import_uses(request, ^modules, source_units)
-    complete: failed_stage == None && !jet_driver_has_errors(diagnostics)
-    run_member_paths: jet_driver_run_member_paths(compilation_names, modules, source_units, catalog.entry_package_identity)
+    replaced_import_uses(request, ^modules, source_units)
+    complete: failed_stage == None && !has_errors2(diagnostics)
+    run_member_paths: run_member_paths2(compilation_names, modules, source_units, catalog.entry_package_identity)
     loop at in 0..<co_roots.len() {
-        co_roots[at].run_member_paths = jet_driver_run_member_paths(compilation_names, modules, source_units, co_roots[at].package_identity)
+        co_roots[at].run_member_paths = run_member_paths2(compilation_names, modules, source_units, co_roots[at].package_identity)
     }
-    entry_run_module: jet_driver_entry_run_module(compilation_names, request, modules, source_units, entry_module_identity)
-    jet_driver_join_package_marker_names(^compilation_names, ^catalog.packages)
-    JetDriverLoadResult{
+    entry_run_module: entry_run_module2(compilation_names, request, modules, source_units, entry_module_identity)
+    join_package_marker_names(^compilation_names, ^catalog.packages)
+    LoadResult{
         package_identity: catalog.entry_package_identity.copy(),
         packages: catalog.packages.copy(),
         source_units: source_units,
@@ -407,895 +1270,9 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
     }
 }
 
-// The policy chain each authority root's units load under
-// (jet_driver_load_policy), by root index, then one more row for a unit of
-// no root: the organization floor, then the entry package's policy, which
-// is the one row when the load has one root. In a workspace check
-// (JetDriverSourceCatalogResult.co_root_packages) a root takes the policy
-// of each root package whose dependency closure holds it, in root order,
-// and the entry package's when none does.
-jet_driver_root_policies: fn(request: JetDriverCompileRequest, catalog: JetDriverSourceCatalogResult) -> [[PolicyDeclaration]] {
-    ^entry_policy: request.organization_policy.copy()
-    loop package in catalog.packages {
-        if package.identity == catalog.entry_package_identity {
-            entry_policy.extend(package.policy_declarations.copy())
-            break
-        }
-    }
-    // One root: every unit takes the one row.
-    if catalog.co_root_packages.len() == 0 { return [[PolicyDeclaration]]{entry_policy.move()} }
-    ^roots: [String]{catalog.entry_package_identity.copy()}
-    loop co_package in catalog.co_root_packages {
-        // copy: the catalog keeps its root list; this one holds each root once.
-        if co_package != "" && !roots.contains(co_package) { roots.push(co_package.copy()) }
-    }
-    if roots.len() == 1 { return [[PolicyDeclaration]]{entry_policy.move()} }
-    // From here on a workspace check has two roots or more, and each row of
-    // `policies` is a chain of its own.
-    ^policies: [loop _ in 0..<catalog.packages.len() + 1 { [PolicyDeclaration]{} }]
-    ^held: [loop _ in catalog.packages { false }]
-    loop root_identity in roots {
-        loop (start, package) in catalog.packages {
-            if package.identity != root_identity { skip }
-            reached: jet_driver_package_closure(catalog.packages, start)
-            loop index in 0..<reached.len() {
-                if !reached[index] { skip }
-                if !held[index] {
-                    held[index] = true
-                    // copy: the request keeps the organization floor; each held row starts from it.
-                    policies[index] = request.organization_policy.copy()
-                }
-                // copy: the catalog keeps the package's declarations; each row it reaches adds them.
-                policies[index].extend(package.policy_declarations.copy())
-            }
-            break
-        }
-    }
-    loop index in 0..<held.len() {
-        // copy: the last row takes the entry package's chain; any other row no root holds keeps its own.
-        if !held[index] { policies[index] = entry_policy.copy() }
-    }
-    policies[catalog.packages.len()] = entry_policy.move()
-    policies
-}
-
 // The row of `policies` (jet_driver_root_policies) a unit of authority root
 // `root_index` loads under.
-jet_driver_unit_policy_row: fn(policies: [[PolicyDeclaration]], root_index: Int) -> Int {
+unit_policy_row: fn(policies: [[foundation.PolicyDeclaration]], root_index: Int) -> Int {
     if root_index >= 0 && root_index < policies.len() - 1 { root_index } else { policies.len() - 1 }
 }
-
-// The load's walk (jet_driver_load_reach): takes each queued unit, in
-// `pending` order, as its parse comes in (JetDriverParseStream), loads it and
-// queues the units it reaches, until no unit is left to load; returns whether
-// a user unit spells `program` or `compiler` (JetDriverLoadResult.
-// spells_program). The parse threads start in the load's `group`, take the
-// units from `claims` and send their parses back to `finished`.
-jet_driver_load_walk: fn(
-    group: Group,
-    jobs: Sender<JetDriverParseStreamJob>,
-    claims: Receiver<JetDriverParseStreamJob>,
-    done: Sender<JetDriverParseStreamed>,
-    finished: Receiver<JetDriverParseStreamed>,
-    request: JetDriverCompileRequest,
-    packages: [JetDriverPackageInfo],
-    source_index_result: JetDriverSourceIndexResult,
-    entry_index: Int?,
-    co_entry_indices: [Int],
-    entry_module: String,
-    root_policies: [[PolicyDeclaration]],
-    table: ^ModuleTable,
-    compilation_names: ^NameTable,
-    diagnostics: ^[Diagnostic],
-    failed_stage: ^JetDriverStage?,
-    source_units: ^[JetDriverSourceUnit],
-    pending: ^[Int],
-    queued: ^[Bool],
-    modules: ^[JetDriverLoadedModule],
-    package_discovered: ^[Bool],
-    resolved_imports: ^[SemaRegistrationImportEdge],
-    declared_modules: ^[Int:String],
-    module_edges: ^JetDriverModuleEdges,
-    generated_records: ^[SourceFile],
-    bare_modules: ^[String],
-    unit_receivers: ^NameTable,
-    reach: ^JetDriverReach,
-    held_modules: ^[JetDriverReachHeldModule],
-    lazy_modules: ^[JetDriverCoreLazyModule],
-    interface: ^JetDriverCoreInterfaceIndex,
-) -> Bool Err! {
-    ^pending_index: 0
-    ^meta_decided: false
-    // Whether a user unit spells `program` or `compiler`
-    // (JetDriverLoadResult.spells_program).
-    ^spells_program: false
-    ^stream: jet_driver_parse_stream()
-    walk_interner: interner()
-    loop {
-        if pending_index == pending.len() {
-            // Every queued unit is loaded: when a module carries a Module
-            // record, its core.meta loads once, even when no source imports
-            // core.meta.
-            if !meta_decided {
-                meta_decided = true
-                if jet_driver_module_meta_needed(compilation_names, request, source_units, modules) {
-                    if !bare_modules.contains("core.meta") { bare_modules.push("core.meta") }
-                    jet_driver_reach_open(^reach, "core.meta")
-                    meta_index: jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.meta", false, entry_module, entry_index ?? 0, Span{start: 0, end: 0}, ^diagnostics)
-                    if meta_index == .Val(index) {
-                        if !queued[index] {
-                            queued[index] = true
-                            pending.push(index)
-                        }
-                    }
-                    if pending_index < pending.len() { skip }
-                }
-            }
-            // Then follow each deferred Core import whose alias reached code
-            // now spells as a path head; the load ends when none is left to
-            // follow.
-            if !reach.enabled { break }
-            ^followed: false
-            loop edge_index in 0..<reach.edges.len() {
-                if !jet_driver_reach_wants(reach, edge_index) { skip }
-                reach.edges[edge_index].followed = true
-                followed = true
-                scoped: reach.edges[edge_index].scoped
-                source_module: reach.units[reach.edges[edge_index].unit].loaded
-                ^target_index: Int?{None}
-                if scoped.declaration.kind == .Module(name, span) {
-                    if jet_driver_core_import_module(compilation_names, scoped.declaration) == .Val(core_name) {
-                        target_index = jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, core_name, true, entry_module, entry_index ?? 0, span, ^diagnostics)
-                    } else {
-                        target_index = jet_driver_core_part_unit(^source_units, ^queued, ^generated_records, request.core_sources, ast_name_text(compilation_names, name))
-                    }
-                }
-                target_unit_index: target_index ?? {
-                    failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Load)
-                    skip
-                }
-                target_unit: source_units[target_unit_index]
-                edge: SemaRegistrationImportEdge{
-                    source_module_identity: modules[source_module].module_identity,
-                    source_scope: scoped.scope.copy(),
-                    source_scope_exported: scoped.exported,
-                    target_module_identity: module_intern(^table, jet_driver_unit_module_identity(target_unit)),
-                    target_package_identity: target_unit.package_identity.copy(),
-                    declaration: scoped.declaration.copy(),
-                    foreign_binding: None,
-                }
-                jet_driver_module_edges_add(^module_edges, edge)
-                resolved_imports.push(edge)
-                if !queued[target_unit_index] {
-                    queued[target_unit_index] = true
-                    pending.push(target_unit_index)
-                }
-            }
-            // And load the module of each Core demand reached code now makes.
-            if jet_driver_follow_core_demands(^reach, ^source_units, ^queued, ^pending, ^generated_records, request.core_sources, entry_module, entry_index ?? 0, ^bare_modules, ^diagnostics) {
-                followed = true
-            }
-            if !followed { break }
-            skip
-        }
-        // The units queued since the last turn start lexing, and this unit's
-        // merged and swept parse comes in.
-        jet_driver_parse_stream_send(group, ^stream, jobs, claims, done, request, source_units, pending, if entry_module != "" { entry_index ?? 0 } else { -1 }, if request.prelude_entry { entry_index ?? 0 } else { -1 }, ^interface)!
-        source_unit_index: pending[pending_index]
-        parsed_unit: jet_driver_parse_stream_take(^stream, jobs, finished, request, source_units[source_unit_index], pending_index, pending.len(), ^compilation_names)!
-        pending_index += 1
-        // copy: `unit` must stay readable while loading a Core import appends to `source_units`. A
-        // view into the list would dangle when the list grows, so the unit row and this snapshot
-        // are independent.
-        unit: source_units[source_unit_index].copy()
-        embedded: jet_driver_unit_is_embedded(unit)
-        is_runtime_entry: entry_module != "" && source_unit_index == (entry_index ?? 0)
-        // A Core root (JetDriverCompileRequest.core_entry) imports as Core does.
-        embedded_entry: request.core_entry && source_unit_index == (entry_index ?? -1)
-        importer_core: embedded || is_runtime_entry || embedded_entry
-        ^deferred: [JetDriverScopedImport]{}
-        jet_driver_take_line_starts(^source_units[source_unit_index].source_segments, parsed_unit.line_starts.move())
-        // The runtime builds the image on which Core initializers run. Keep
-        // explicit imports and paths, but do not speculate about receivers
-        // from spellings, including in deferred bodies of its dependencies.
-        demand: if request.runtime_library {
-            ^explicit: jet_driver_empty_core_identifier_demand()
-            explicit.core_paths = parsed_unit.demand.core_paths.move()
-            explicit.move()
-        } else {
-            parsed_unit.demand.move()
-        }
-        ^words: parsed_unit.words.move()
-        lazy_bodies: parsed_unit.lazy.move()
-        lazy_item_ends: parsed_unit.item_ends.move()
-        lazy_holds: parsed_unit.holds
-        lazy_ready: parsed_unit.ready_regions.move()
-        held_ready: parsed_unit.ready_held.move()
-        unit_mentions: parsed_unit.mentions.move()
-        // Discover package sources for tests, entry selection and coherence.
-        // Discovery grants no names; only imports create dependency edges.
-        // The build plan's staging compile (build_entry_reach) loads the
-        // entry package's members its build file reaches by name.
-        if jet_driver_unit_is_namespace_member(unit) && !package_discovered[unit.root_index] {
-            package_discovered[unit.root_index] = true
-            reached: if request.build_entry_reach && source_unit_index == (entry_index ?? -1) { jet_driver_build_entry_members(request, source_units, source_unit_index, words) } else { None }
-            loop (member_index, member) in source_units {
-                if member.root_index == unit.root_index && !queued[member_index] && jet_driver_unit_is_namespace_member(member) {
-                    if reached == .Val(members) && !members[member_index] { skip }
-                    queued[member_index] = true
-                    pending.push(member_index)
-                }
-            }
-        }
-
-        // A Core module (public module, private part or runtime unit) defers
-        // its private imports until reached code spells their aliases.
-        defers: reach.enabled && embedded && !is_runtime_entry
-        if !embedded && !spells_program {
-            spells_program = if words == {
-                .Val(found) -> found.words.contains("program") || found.words.contains("compiler")
-                .None -> true
-            }
-        }
-        ^parse_result: parsed_unit.parsed.move()
-        // Runtime member imports consult shared rows only on the load thread.
-        if importer_core {
-            jet_driver_core_runtime_member_imports(^compilation_names, ^parse_result.program, request.core_sources)
-        } else {
-            jet_driver_member_imports(^compilation_names, ^parse_result.program, request, source_units, unit, packages, source_index_result.index)
-        }
-        parse_diagnostic_start: diagnostics.len()
-        loop diagnostic in parse_result.diagnostics { diagnostics.push(diagnostic) }
-        loop parse_diagnostic_index in parse_diagnostic_start..<diagnostics.len() {
-            diagnostics[parse_diagnostic_index] = diagnostic_with_source_path(diagnostics[parse_diagnostic_index].copy(), unit.path, 0)
-        }
-        if jet_driver_has_errors(parse_result.diagnostics) {
-            failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Parse)
-        }
-        // Moved out, then the field reset: a plain `.move()` out of the field
-        // would copy the whole program.
-        ^program: parse_result.program.move()
-        policy_ok: if importer_core || jet_driver_has_errors(parse_result.diagnostics) { true } else { jet_driver_load_policy(^program, root_policies[jet_driver_unit_policy_row(root_policies, unit.root_index)], unit.path, ^diagnostics) }
-        if !policy_ok {
-            failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Parse)
-        }
-        if embedded { jet_driver_underive_builtin_carriers(^program, unit.module_name) }
-        module_identity: module_intern(^table, jet_driver_unit_module_identity(unit))
-        if jet_driver_has_errors(parse_result.diagnostics) && program.items.len() == 0 && program.imports.len() == 0 && program.script_body.len() == 0 {
-            modules.push(jet_driver_loaded_module(source_unit_index, unit, module_identity, program, declared_modules.get(source_unit_index) ?? ""))
-            skip
-        }
-        if !embedded && (source_unit_index == (entry_index ?? -1) || co_entry_indices.contains(source_unit_index)) {
-            ^td: [InternerDelta]{}
-            sema_script_entry(walk_interner, ^td, compilation_names, ^program)
-            if request.eval_entry { sema_eval_entry_show(^compilation_names, ^program) }
-            bound_providers: jet_driver_bind_target_providers(^compilation_names, ^program, jet_driver_machine_profile(packages, unit.root_index))
-            if bound_providers.len() > 0 && words != None {
-                ^spelled: words.move() ?? jet_driver_unit_no_words()
-                jet_driver_target_provider_spell(^spelled, bound_providers)
-                words = Val(spelled.move())
-            }
-        }
-        if !embedded && !request.runtime_library {
-            fault_providers: jet_driver_bind_test_fault_providers(^compilation_names, ^program, unit.module_name)
-            if fault_providers.len() > 0 {
-                if unit.module_name != "core.effects" {
-                    if !bare_modules.contains("core.effects") { bare_modules.push("core.effects") }
-                    jet_driver_reach_open(^reach, "core.effects")
-                    effects_index: jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.effects", false, entry_module, entry_index ?? 0, Span{start: 0, end: 0}, ^diagnostics)
-                    if effects_index == .Val(index) {
-                        if !queued[index] {
-                            queued[index] = true
-                            pending.push(index)
-                        }
-                    }
-                }
-                if words != None {
-                    ^spelled: words.move() ?? jet_driver_unit_no_words()
-                    jet_driver_test_fault_provider_spell(^spelled, ^^fault_providers)
-                    words = Val(spelled.move())
-                }
-            }
-        }
-        // Established bare names use the same declaring-owner table. The
-        // lowercase URL typed head remains supported without adding a lowercase
-        // nominal alias.
-        if !request.runtime_library {
-            if !embedded {
-                loop bare in CORE_BARE_SOURCE_MODULES {
-                    if !demand.bare_names.contains(bare.name) { skip }
-                    module_name: core_bare_source_module(bare.name) ?? skip
-                    owner_index: jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, module_name, false, entry_module, entry_index ?? 0, Span{start: 0, end: 0}, ^diagnostics)
-                    if !bare_modules.contains(module_name) { bare_modules.push(^^module_name) }
-                    // A prelude file function is spelled by its prelude
-                    // name, so the `core.files` member it calls is reached
-                    // under that member's name.
-                    if core_prelude_file_member(bare.name) == .Val(member) {
-                        word: jet_driver_reach_word(^reach, member)
-                        jet_driver_reach_global(^reach, word)
-                    }
-                    if owner_index == .Val(index) {
-                        if !queued[index] {
-                            queued[index] = true
-                            pending.push(index)
-                        }
-                    }
-                }
-            }
-            loop bare in CORE_BARE_MARKERS {
-                if !demand.bare_markers.contains(bare.name) { skip }
-                module_name: core_bare_marker_module(bare.name) ?? skip
-                if embedded && module_name == unit.module_name { skip }
-                owner_index: jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, module_name, embedded, entry_module, entry_index ?? 0, Span{start: 0, end: 0}, ^diagnostics)
-                if !bare_modules.contains(module_name) { bare_modules.push(^^module_name) }
-                if owner_index == .Val(index) {
-                    if !queued[index] {
-                        queued[index] = true
-                        pending.push(index)
-                    }
-                }
-            }
-        }
-        // A builtin record is laid out from the declaration of each Core
-        // struct its fields hold (CORE_RECORD_SOURCE_DEMANDS), so that
-        // struct's module loads with the record's owner, and the struct stays
-        // reached: the compiler's own records (TypeInfo's `location` is a
-        // SourceLocation) with every program, a Core module's records with
-        // that module.
-        loop record_demand in CORE_RECORD_SOURCE_DEMANDS {
-            if (embedded && record_demand.owner_module != unit.module_name) || (!embedded && record_demand.owner_module != "") { skip }
-            record_word: jet_driver_reach_word(^reach, record_demand.type_name)
-            jet_driver_reach_global(^reach, record_word)
-            if !bare_modules.contains(record_demand.module_name) {
-                bare_modules.push(record_demand.module_name.copy())
-            }
-            record_index: jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, record_demand.module_name, importer_core, entry_module, entry_index ?? 0, Span{start: 0, end: 0}, ^diagnostics)
-            if record_index == .Val(index) {
-                if !queued[index] {
-                    queued[index] = true
-                    pending.push(index)
-                }
-            }
-        }
-        // A Core module's demands that one word spells wait for reached code
-        // of it to spell that word (CoreReach.jet JetDriverReachDemand).
-        if demand.unit_family || demand.rounded_conversion || (demand.math_receiver && !defers) || jet_driver_unit_conversion(demand.conversion_receivers, ^unit_receivers) {
-            if !bare_modules.contains("core.math") { bare_modules.push("core.math") }
-            owner_index: jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.math", importer_core, entry_module, entry_index ?? 0, Span{start: 0, end: 0}, ^diagnostics)
-            if owner_index == .Val(index) {
-                if !queued[index] {
-                    queued[index] = true
-                    pending.push(index)
-                }
-            }
-        }
-        if demand.rounded_conversion {
-            if !bare_modules.contains("core.units") { bare_modules.push("core.units") }
-            jet_driver_reach_open(^reach, "core.units")
-            units_index: jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.units", importer_core, entry_module, entry_index ?? 0, Span{start: 0, end: 0}, ^diagnostics)
-            if units_index == .Val(index) {
-                if !queued[index] {
-                    queued[index] = true
-                    pending.push(index)
-                }
-            }
-        }
-        // `input.csv<Row>()`: the module an ambient `input` method names
-        // declares the function filling its role (core_input_method_module).
-        if !embedded && !request.runtime_library {
-            loop method in demand.input_methods {
-                module_name: core_input_method_module(method) ?? skip
-                ^sourced: false
-                loop row in request.core_sources {
-                    if row.owner == "" && row.module_name == module_name && !row.runtime {
-                        sourced = true
-                    }
-                }
-                if !sourced { skip }
-                input_index: jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, module_name, false, entry_module, entry_index ?? 0, Span{start: 0, end: 0}, ^diagnostics)
-                if input_index == .Val(index) {
-                    if !queued[index] {
-                        queued[index] = true
-                        pending.push(index)
-                    }
-                }
-            }
-        }
-        // A checked `Regex{…}` literal is produced by the `core.regex.compile`
-        // source and a CoreSource String method runs its source helper, even
-        // when the caller has no explicit import of the helper's module.
-        if !defers {
-            loop module_name in demand.source_modules {
-                if !bare_modules.contains(module_name) { bare_modules.push(module_name.copy()) }
-                jet_driver_reach_open(^reach, module_name)
-                source_index: jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, module_name, importer_core, entry_module, entry_index ?? 0, Span{start: 0, end: 0}, ^diagnostics)
-                if source_index == .Val(index) {
-                    if !queued[index] {
-                        queued[index] = true
-                        pending.push(index)
-                    }
-                }
-            }
-        }
-        // Core modules whose Core.rows `depends_on` includes the syntax-backed
-        // `core.collections.map` or `core.collections.set` modules need those
-        // modules loaded and open even when Core reach defers explicit imports.
-        if embedded && !request.runtime_library {
-            loop dependency in core_module_dependencies(unit.module_name) {
-                if (dependency != "core.collections.map" && dependency != "core.collections.set") || dependency == unit.module_name {
-                    skip
-                }
-                if !bare_modules.contains(dependency) { bare_modules.push(dependency.copy()) }
-                jet_driver_reach_open(^reach, dependency)
-                dep_index: jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, dependency, true, entry_module, entry_index ?? 0, Span{start: 0, end: 0}, ^diagnostics)
-                if dep_index == .Val(index) {
-                    if !queued[index] {
-                        queued[index] = true
-                        pending.push(index)
-                    }
-                }
-            }
-        }
-        // A boundary typed literal (`DateTime{…}`) is parsed by its owner
-        // module's `DSL` impl, even when the caller has no import of
-        // that module.
-        if !embedded && !request.runtime_library {
-            loop module_name in demand.typed_head_modules {
-                if !bare_modules.contains(module_name) { bare_modules.push(module_name.copy()) }
-                jet_driver_reach_open_typed_head(^reach, module_name)
-                head_index: jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, module_name, false, entry_module, entry_index ?? 0, Span{start: 0, end: 0}, ^diagnostics)
-                if head_index == .Val(index) {
-                    if !queued[index] {
-                        queued[index] = true
-                        pending.push(index)
-                    }
-                }
-            }
-        }
-        // `t.suite(…)` on a `Test` and `expect(value).snapshot()` run `core.testing`
-        // source bodies, even when the caller has no explicit core.testing
-        // import.
-        if demand.test_suite && !defers && !request.runtime_library {
-            if !bare_modules.contains("core.testing") { bare_modules.push("core.testing") }
-            jet_driver_reach_open(^reach, "core.testing")
-            testing_index: jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.testing", importer_core, entry_module, entry_index ?? 0, Span{start: 0, end: 0}, ^diagnostics)
-            if testing_index == .Val(index) {
-                if !queued[index] {
-                    queued[index] = true
-                    pending.push(index)
-                }
-            }
-        }
-        // `stream.with_event_time(…)` and its `.key_by`/`.window` stages run
-        // their core.data source stages, even when the caller has no explicit
-        // core.data import.
-        if demand.stream_event_time && !defers && !request.runtime_library {
-            if !bare_modules.contains("core.data") { bare_modules.push("core.data") }
-            jet_driver_reach_open(^reach, "core.data")
-            data_index: jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.data", importer_core, entry_module, entry_index ?? 0, Span{start: 0, end: 0}, ^diagnostics)
-            if data_index == .Val(index) {
-                if !queued[index] {
-                    queued[index] = true
-                    pending.push(index)
-                }
-            }
-        }
-        // An interpolation selector lowers to its `Core/Text/Fmt.jet`
-        // formatter, even when the caller has no explicit core.text.fmt import.
-        if demand.format_selector {
-            if !bare_modules.contains("core.text.fmt") { bare_modules.push("core.text.fmt") }
-            jet_driver_reach_open(^reach, "core.text.fmt")
-            fmt_index: jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.text.fmt", importer_core, entry_module, entry_index ?? 0, Span{start: 0, end: 0}, ^diagnostics)
-            if fmt_index == .Val(index) {
-                if !queued[index] {
-                    queued[index] = true
-                    pending.push(index)
-                }
-            }
-        }
-        if demand.codec_core && !defers && !request.runtime_library {
-            jet_driver_reach_open(^reach, "core.encoding")
-            encoding_index: jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.encoding", importer_core, entry_module, entry_index ?? 0, Span{start: 0, end: 0}, ^diagnostics)
-            if encoding_index == .Val(index) {
-                if !queued[index] {
-                    queued[index] = true
-                    pending.push(index)
-                }
-            }
-        }
-        // The optional-to-failure view calls the ordinary Core source body,
-        // even when the caller has no explicit core.prelude import.
-        if demand.option_or_err && !defers {
-            jet_driver_reach_open(^reach, "core.prelude")
-            prelude_index: jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.prelude", importer_core, entry_module, entry_index ?? 0, Span{start: 0, end: 0}, ^diagnostics)
-            if prelude_index == .Val(index) {
-                if !queued[index] {
-                    queued[index] = true
-                    pending.push(index)
-                }
-            }
-        }
-        // `tx.send(v)` fails with core.prelude's `SendError<T>`, and
-        // `Int.parse(text)` with its `ParseError`, each laid out from its
-        // declaration, even when the caller names neither.
-        if demand.prelude_failure && !defers {
-            prelude_failure_index: jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.prelude", importer_core, entry_module, entry_index ?? 0, Span{start: 0, end: 0}, ^diagnostics)
-            if prelude_failure_index == .Val(index) {
-                if !queued[index] {
-                    queued[index] = true
-                    pending.push(index)
-                }
-            }
-        }
-        import_diagnostic_start: diagnostics.len()
-
-        ^scoped_imports: [JetDriverScopedImport]{}
-        jet_driver_scoped_imports(compilation_names, program.imports, program.items, "", true, ^scoped_imports)
-        ^aliases: JetDriverScopedAliases{}
-        loop scoped in scoped_imports {
-            if jet_driver_is_foreign_provider_import(compilation_names, scoped.declaration) { skip }
-            if !jet_driver_check_reserved_import(compilation_names, scoped.declaration, JET_DRIVER_RESERVED_ROOTS, packages, unit.root_index, ^diagnostics) {
-                failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Load)
-                skip
-            }
-            if defers && jet_driver_reach_deferrable(compilation_names, scoped, scoped_imports, request.core_sources) {
-                deferred.push(scoped)
-                skip
-            }
-            ^target_index: Int?{None}
-            if scoped.declaration.kind == {
-                .File(path, span) -> {
-                    path_text: ast_name_text(compilation_names, path)
-                    diagnostics_before: diagnostics.len()
-                    target_index = jet_driver_lookup_file_target(source_units, unit, path_text, span, ^diagnostics)
-                    if target_index == None && diagnostics.len() == diagnostics_before {
-                        diagnostics.push(jet_driver_missing_file_import(unit, path_text, span))
-                    }
-                }
-                .Module(name, span) -> {
-                    name_text: ast_name_text(compilation_names, name)
-                    core_module: jet_driver_core_import_module(compilation_names, scoped.declaration)
-                    if core_module == .Val(core_name) {
-                        target_index = jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, core_name, importer_core, entry_module, entry_index ?? 0, span, ^diagnostics)
-                    } else if embedded {
-                        target_index = jet_driver_core_part_unit(^source_units, ^queued, ^generated_records, request.core_sources, name_text)
-                        if target_index == None {
-                            // A name no cataloged part has and no module
-                            // beside the importer holds is E1001, so `jet
-                            // check` and `jet run` stop on it alike (#6530).
-                            diagnostics_before: diagnostics.len()
-                            target_index = jet_driver_find_module_import_target(compilation_names, unit, name_text, scoped.declaration.inline_version, packages, source_units, source_index_result.index, span, ^diagnostics)
-                            if target_index == None && diagnostics.len() == diagnostics_before {
-                                diagnostics.push(jet_driver_unknown_core_module(request.core_sources, name_text, span, "use"))
-                            }
-                        }
-                    } else if name_text.starts_with("project.") {
-                        target_index = jet_driver_find_project_module(request, source_units, unit, name_text, span, ^diagnostics)
-                    } else {
-                        target_index = jet_driver_find_module_import_target(
-                            compilation_names,
-                            unit,
-                            name_text,
-                            scoped.declaration.inline_version,
-                            packages,
-                            source_units,
-                            source_index_result.index,
-                            span,
-                            ^diagnostics,
-                        )
-                    }
-                }
-                .Unqualified(_, _, _, _, _) -> skip
-            }
-            if target_index == None {
-                failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Load)
-                skip
-            }
-            decl_alias_text: ast_name_text(compilation_names, scoped.declaration.alias)
-            if !jet_driver_validate_alias(decl_alias_text, scoped.declaration.alias_span, ^diagnostics) {
-                failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Load)
-                skip
-            }
-            target_unit_index: target_index ?? 0
-            alias_key: if scoped.scope == "" { decl_alias_text } else { "{scoped.scope}.{decl_alias_text}" }
-            aliases.bind(alias_key, target_unit_index)
-            target_unit: source_units[target_unit_index]
-            target_identity: module_intern(^table, jet_driver_unit_module_identity(target_unit))
-            // Core library modules import one another as a transitive Core
-            // closure; only user module edges must be acyclic.
-            if !jet_driver_unit_is_embedded(target_unit) && jet_driver_module_reaches(module_edges, target_identity, module_identity) {
-                diagnostics.push(jet_driver_import_cycle(resolved_imports, source_units, table, module_intern(^table, jet_driver_unit_module_identity(source_units[entry_index ?? 0])), target_identity, module_identity))
-                failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Load)
-            }
-            edge: SemaRegistrationImportEdge{
-                source_module_identity: module_identity,
-                source_scope: scoped.scope.copy(),
-                source_scope_exported: scoped.exported,
-                target_module_identity: target_identity,
-                target_package_identity: target_unit.package_identity.copy(),
-                declaration: scoped.declaration.copy(),
-                foreign_binding: None,
-            }
-            jet_driver_module_edges_add(^module_edges, edge)
-            resolved_imports.push(edge)
-            if !queued[target_unit_index] {
-                queued[target_unit_index] = true
-                pending.push(target_unit_index)
-            }
-        }
-        // The qualified-path demand (JetDriverCoreIdentifierDemand.core_paths):
-        // a chain whose head is a root `core` alias of this unit names the
-        // Core source module that owns the called member; a chain whose head
-        // aliases a Core module (`use core.encoding`, then
-        // `encoding.json.parse`) names that module's submodule.
-        // A Core module's path waits for reached code of it to spell the
-        // path's last segment after a `.`.
-        ^path_words: [String]{}
-        ^path_modules: [String]{}
-        if demand.core_paths.len() > 0 {
-            ^root_aliases: [String]{}
-            ^module_aliases: [String]{}
-            ^module_paths: [String]{}
-            loop scoped in scoped_imports {
-                if scoped.declaration.kind == {
-                    .Module(imported, _) -> {
-                        imported_text: ast_name_text(compilation_names, imported)
-                        decl_alias_text: ast_name_text(compilation_names, scoped.declaration.alias)
-                        if imported_text == "core" { root_aliases.push(decl_alias_text) } else if imported_text.starts_with("core.") {
-                            module_aliases.push(decl_alias_text)
-                            module_paths.push(imported_text)
-                        }
-                    }
-                    // `use core.encoding` and `use core.[encoding]` bind the
-                    // Core module `core.encoding` by its leaf name.
-                    .Unqualified(module_alias, _, items, _, _) -> {
-                        if ast_name_text(compilation_names, module_alias) == "core" {
-                            loop item in items {
-                                orig_text: ast_name_text(compilation_names, item.original)
-                                module_aliases.push(if item.alias != name_empty() { ast_name_text(compilation_names, item.alias) } else { ast_name_text(compilation_names, item.original) })
-                                module_paths.push("core.{orig_text}")
-                            }
-                        }
-                    }
-                    .File(_, _) -> {}
-                }
-            }
-            loop path in demand.core_paths {
-                ^parts: path.split(".").to_list()
-                rest: parts[1..<parts.len()].join(".")
-                ^module_name: ""
-                if root_aliases.contains(parts[0]) { module_name = "core.{rest}" } else {
-                    loop at in 0..<module_aliases.len() {
-                        if module_aliases[at] == parts[0] {
-                            module_name = "{module_paths[at]}.{rest}"
-                        }
-                    }
-                }
-                if module_name == "" { skip }
-                ^sourced: false
-                loop row in request.core_sources {
-                    if row.owner == "" && row.module_name == module_name && (importer_core || jet_driver_core_private_unit(request.core_sources, module_name, Span{start: 0, end: 0}) == None) {
-                        sourced = true
-                    }
-                }
-                if !sourced { skip }
-                if defers {
-                    path_words.push(parts.pop() ?? "")
-                    path_modules.push(module_name)
-                    skip
-                }
-                path_index: jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, module_name, importer_core, entry_module, entry_index ?? 0, Span{start: 0, end: 0}, ^diagnostics)
-                if path_index == .Val(index) {
-                    if !queued[index] {
-                        queued[index] = true
-                        pending.push(index)
-                    }
-                }
-            }
-        }
-        // A body-less `name: module` loads the file it declares and binds it as
-        // a synthetic file import aliased `name`, after the file's own imports.
-        // Body-less modules of Core sources name sibling Core files the catalog
-        // already holds as modules. Keep synthetic imports beside the program
-        // until every lookup on its own items and imports has finished, then
-        // append them to it.
-        ^synthetic_imports: [ImportDecl]{}
-        if !embedded {
-            loop item in program.items {
-                if item == .Module(definition) && ast_module_is_code(definition) {
-                    if definition.body != None { skip }
-                    def_name_text: ast_name_text(compilation_names, definition.name)
-                    target_unit_index: jet_driver_code_module_file(source_units, unit, def_name_text, definition.name_span, ^diagnostics) ?? {
-                        failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Load)
-                        skip
-                    }
-                    target_unit: source_units[target_unit_index]
-                    target_identity: module_intern(^table, jet_driver_unit_module_identity(target_unit))
-                    if jet_driver_module_reaches(module_edges, target_identity, module_identity) {
-                        diagnostics.push(jet_driver_import_cycle(resolved_imports, source_units, table, module_intern(^table, jet_driver_unit_module_identity(source_units[entry_index ?? 0])), target_identity, module_identity))
-                        failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Load)
-                    }
-                    direct: jet_driver_file_import_path(unit.relative_path, def_name_text)
-                    prefix: direct.path.removesuffix("{def_name_text}.jet")
-                    import_path: name_intern(^compilation_names, target_unit.relative_path.removeprefix(prefix).removesuffix(".jet"))
-                    synthetic_imports.push(ImportDecl{kind: ImportKind.File{path: Name{id: import_path.id}, span: definition.name_span.copy()}, alias: Name{id: definition.name.id}, alias_span: definition.name_span.copy(), span: definition.span.copy(), item_spans: [Span]{}, local_spans: [Span]{}, is_pub: definition.is_pub, is_package_pub: definition.is_package_pub, inline_version: None})
-                    if declared_modules.get(target_unit_index) == None {
-                        outer: declared_modules.get(source_unit_index) ?? ""
-                        declared_modules[target_unit_index] = if outer == "" { ast_name_text(compilation_names, definition.name) } else { "{outer}.{def_name_text}" }
-                    }
-                    aliases.bind_first(def_name_text, target_unit_index)
-                    edge: SemaRegistrationImportEdge{
-                        source_module_identity: module_identity,
-                        target_module_identity: target_identity,
-                        target_package_identity: target_unit.package_identity.copy(),
-                        declaration: ImportDecl{kind: ImportKind.File{path: Name{id: import_path.id}, span: definition.name_span.copy()}, alias: Name{id: definition.name.id}, alias_span: definition.name_span.copy(), span: definition.span.copy(), item_spans: [Span]{}, local_spans: [Span]{}, is_pub: definition.is_pub, is_package_pub: definition.is_package_pub, inline_version: None},
-                        foreign_binding: None,
-                    }
-                    jet_driver_module_edges_add(^module_edges, edge)
-                    resolved_imports.push(edge)
-                    if !queued[target_unit_index] {
-                        queued[target_unit_index] = true
-                        pending.push(target_unit_index)
-                    }
-                }
-            }
-        }
-        loop scoped in scoped_imports {
-            if jet_driver_is_foreign_provider_import(compilation_names, scoped.declaration) { skip }
-            if scoped.declaration.kind == {
-                .File(_, _) | .Module(_, _) -> { skip }
-                .Unqualified(module_alias, module_alias_span, selected_items, _, _) -> {
-                    module_alias_text: ast_name_text(compilation_names, module_alias)
-                    // An inline `x: module { ... }` of this file binds its own
-                    // members; semantic preparation resolves `use x.[f]`.
-                    if jet_driver_program_has_inline_module(compilation_names, program, module_alias_text) { skip }
-                    ^target_index: jet_driver_scoped_alias(aliases, module_alias_text, scoped.scope)
-                    if target_index == None && embedded {
-                        target_index = jet_driver_core_part_unit(^source_units, ^queued, ^generated_records, request.core_sources, module_alias_text)
-                        if target_index == .Val(core_index) && !queued[core_index] {
-                            queued[core_index] = true
-                            pending.push(core_index)
-                        }
-                    }
-                    // `use core.perf.[PerfError]` selects from the Core module itself.
-                    core_module: jet_driver_core_import_module(compilation_names, scoped.declaration)
-                    if target_index == None {
-                        if core_module == .Val(core_name) {
-                            // Report an unknown selective Core path per
-                            // member, naming `core.x.member`, at the module path.
-                            ^unknown: [Diagnostic]{}
-                            target_index = jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, core_name, importer_core, entry_module, entry_index ?? 0, module_alias_span, ^unknown)
-                            if unknown.len() > 0 {
-                                loop selected in selected_items {
-                                    diagnostics.push(jet_driver_unknown_core_module(request.core_sources, "{core_name}.{ast_name_text(compilation_names, selected.original)}", module_alias_span, "import"))
-                                }
-                            }
-                            if target_index == .Val(core_index) {
-                                if !queued[core_index] {
-                                    queued[core_index] = true
-                                    pending.push(core_index)
-                                }
-                            }
-                        }
-                    }
-                    // `use core.files` and `use core.[data, files]` select Core
-                    // submodules by name. A selected submodule with a source
-                    // row loads that source, as `use files: core.files`
-                    // does, so its source-owned members, types and impls
-                    // (`files.open`, `data.csv<T>`, the DateTime methods)
-                    // resolve against it.
-                    if core_module == .Val(selecting_module) {
-                        loop selected in selected_items {
-                            submodule: "{selecting_module}.{ast_name_text(compilation_names, selected.original)}"
-                            ^sourced: false
-                            loop row in request.core_sources {
-                                if row.owner == "" && row.module_name == submodule && (importer_core || jet_driver_core_private_unit(request.core_sources, submodule, Span{start: 0, end: 0}) == None) {
-                                    sourced = true
-                                }
-                            }
-                            if !sourced { skip }
-                            if !bare_modules.contains(submodule) {
-                                bare_modules.push(submodule.copy())
-                            }
-                            submodule_index: jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, submodule, importer_core, entry_module, entry_index ?? 0, module_alias_span, ^diagnostics) ?? skip
-                            if !queued[submodule_index] {
-                                queued[submodule_index] = true
-                                pending.push(submodule_index)
-                            }
-                        }
-                    }
-                    // Selective imports may themselves introduce a dependency
-                    // on a file. Resolve the package head before its children.
-                    if target_index == None && core_module == None {
-                        source_package: jet_driver_find_package_by_root(packages, unit.root_index)
-                        head: module_alias_text.split(".").to_list()[0].copy()
-                        dependency: if source_package == .Val(package_index) { jet_driver_find_dependency(packages[package_index], head) != None } else { false }
-                        if dependency || (!embedded && head == module_alias_text && jet_driver_path_names_module(compilation_names, scoped.declaration, head, source_units, unit, packages, source_index_result.index)) {
-                            target_index = jet_driver_find_module_import_target(compilation_names, unit, head, scoped.declaration.inline_version, packages, source_units, source_index_result.index, module_alias_span, ^diagnostics)
-                            if target_index == .Val(dependency_index) && !queued[dependency_index] {
-                                queued[dependency_index] = true
-                                pending.push(dependency_index)
-                            }
-                        }
-                    }
-                    selected_index: target_index ?? {
-                        if core_module == None {
-                            root: module_alias_text.split(".").to_list()[0].copy()
-                            if JET_DRIVER_RESERVED_ROOTS.contains(root) {
-                                diagnostics.push(jet_driver_diagnostic("E1002", module_alias_span, "`{root}` is reserved for first-party or foreign packages", "`core`, `jet`, first-party ring names, and foreign-language roots can't be used for local modules", "choose a different module name"))
-                            } else {
-                                diagnostics.push(sema_unknown_module_alias(module_alias_text, module_alias_span))
-                            }
-                        }
-                        failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Load)
-                        skip
-                    }
-                    target_unit: source_units[selected_index]
-                    edge: SemaRegistrationImportEdge{
-                        source_module_identity: module_identity,
-                        source_scope: scoped.scope.copy(),
-                        source_scope_exported: scoped.exported,
-                        target_module_identity: module_intern(^table, jet_driver_unit_module_identity(target_unit)),
-                        target_package_identity: target_unit.package_identity.copy(),
-                        declaration: scoped.declaration.copy(),
-                        foreign_binding: None,
-                    }
-                    if core_module == None && jet_driver_scoped_alias(aliases, module_alias_text, scoped.scope) == None {
-                        if jet_driver_module_reaches(module_edges, edge.target_module_identity, module_identity) {
-                            diagnostics.push(jet_driver_import_cycle(resolved_imports, source_units, table, module_intern(^table, jet_driver_unit_module_identity(source_units[entry_index ?? 0])), edge.target_module_identity, module_identity))
-                            failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Load)
-                        }
-                        jet_driver_module_edges_add(^module_edges, edge)
-                    }
-                    resolved_imports.push(edge)
-                }
-            }
-        }
-        if embedded {
-            jet_driver_owned_parts(compilation_names, ^source_units, ^queued, ^pending, ^generated_records, request.core_sources, unit.module_name, scoped_imports)
-        }
-        loop synthetic in synthetic_imports { program.imports.push(synthetic) }
-        unit_words: words ?? jet_driver_unit_no_words()
-        // copy: reach admits the same rows from unit_words below.
-        if unit_words.held.len() > 0 {
-            held_modules.push(JetDriverReachHeldModule{loaded: modules.len(), declarations: unit_words.held.copy(), ready: held_ready.move()})
-        }
-        if lazy_bodies.len() > 0 {
-            lazy_modules.push(
-                JetDriverCoreLazyModule{
-                    loaded: modules.len(),
-                    bodies: lazy_bodies.move(),
-                    item_ends: lazy_item_ends.move(),
-                    holds: lazy_holds,
-                    block_spans: program.block_spans.len(),
-                    else_arms: program.else_arms.len(),
-                    debug_sites: program.debug_sites.len(),
-                    call_closes: program.tables.call_closes.len(),
-                    fenced_statements: program.fenced_statements.len(),
-                    policy_declarations: program.policy_declarations.len(),
-                    applied_rules: program.applied_rules.len(),
-                    rule_facts: program.rule_facts.len(),
-                    ready: lazy_ready.move(),
-                },
-            )
-        }
-
-        if reach.enabled {
-            reach_unit: jet_driver_reach_admit(compilation_names, ^reach, modules.len(), unit.module_name, unit_words, program.imports, !embedded || is_runtime_entry)
-            loop scoped in deferred { jet_driver_reach_defer(compilation_names, ^reach, reach_unit, scoped) }
-            if defers {
-                jet_driver_reach_core_demands(^reach, reach_unit, demand, path_words, path_modules)
-                ^_: jet_driver_follow_core_demands(^reach, ^source_units, ^queued, ^pending, ^generated_records, request.core_sources, entry_module, entry_index ?? 0, ^bare_modules, ^diagnostics)
-            }
-        }
-        // Pushed last, so the loop reads its own program instead of a copy of
-        // the module row's.
-        modules.push(jet_driver_loaded_module(source_unit_index, unit, module_identity, program, declared_modules.get(source_unit_index) ?? ""))
-        modules[modules.len() - 1].units_mentions = unit_mentions.move()
-        loop import_diagnostic_index in import_diagnostic_start..<diagnostics.len() {
-            diagnostics[import_diagnostic_index] = diagnostic_with_source_path(diagnostics[import_diagnostic_index].copy(), unit.path, 0)
-        }
-    }
-    jet_driver_parse_volume_emit(request, stream.volume)
-    spells_program
 }

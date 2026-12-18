@@ -4,29 +4,94 @@
 // the declaration. A literal or call that takes the default in another module
 // checks the same expression in the declaring module's names to produce the
 // value it lowers.
-use jet_foundation.[
-    name_empty,
-    NameTable,
-    NAME_KW_NONE,
-    DiagnosticLabel,
-    Diagnostic,
-    Span,
-    ModuleID,
-    module_is_none,
-    module_none,
-    diagnostic_without_fix,
-    ASTTables,
-    ExprNode,
-    ast_over_expr_enum_lit,
-    ast_over_expr_ident,
-    ast_over_expr_kind,
-    ast_over_expr_list_lit,
-    ast_over_expr_map_lit,
-    ast_over_expr_paren,
-    ast_over_expr_str,
-    ast_over_expr_unary,
-]
+use names: jet_foundation.names
+use {
+    diagnostic_mod: jet_foundation.diagnostic
+    foundation: jet_foundation.common
+}
 
+// How many declaring modules one body check keeps a table for: each is a whole
+// module scope, its package's names included. A default from any other module
+// builds its table each time.
+DEFAULT_OWNER_SLOTS: 4
+
+// The declaring module's names as a scope table: the one the check keeps for
+// that module (SemaDefaultOwnerTable), else one built from the graph. None when
+// the module's names do not apply.
+default_owner_table_take: fn(check: ^shared3.BodyCheck, graph: shared3.RegistrationGraph, owner_module: names.ModuleID) -> shared3.ScopeTable? {
+    // Indexed reads: a loop name would copy each slot, table and all.
+    loop index in 0..<check.default_owners.len() {
+        if check.default_owners[index].module_identity != owner_module { skip }
+        if !check.default_owners[index].applied { return None }
+        if check.default_owners[index].out { break }
+        check.default_owners[index].out = true
+        return Val(replace(^check.default_owners[index].table, shared3.scope_init(names.module_none())))
+    }
+    ^table: shared3.scope_init(owner_module)
+    ^registration_diagnostics: [foundation.Diagnostic]{}
+    if !shared3.registration_apply_graph_module(graph, owner_module, ^table, ^registration_diagnostics) {
+        // The graph does not change while the record checks, so the module
+        // fails the same way for its next default.
+        if check.default_owners.len() < DEFAULT_OWNER_SLOTS {
+            check.default_owners.push(shared3.DefaultOwnerTable{module_identity: owner_module, applied: false, out: false, table: shared3.scope_init(names.module_none())})
+        }
+        return None
+    }
+    Val(table.move())
+}
+
+// A literal default (`0`, `""`, `false`, `[]`, `None`, `.Variant`) resolves no
+// name, so it checks the same in any module. A unit literal (`0ms`) is not
+// one: its suffix names a unit of the declaring module, whose own family may
+// differ from the caller's (sema_expression_unit_literal_fact).
+default_names_nothing: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, value: foundation.ExprNode) -> Bool {
+    if foundation.ast_over_expr_kind(tables, own, value) == {
+        .Int | .Float | .Bool | .Unit | .Char | .Absent -> true
+        .UnitLit -> false
+        .Str -> {
+            str_view: foundation.ast_over_expr_str(tables, own, value)
+            parts: str_view.parts
+            loop part in parts {
+                if part == .Interp(_, _) { return false }
+            }
+            true
+        }
+        .ListLit -> {
+            list_lit_view: foundation.ast_over_expr_list_lit(tables, own, value)
+            elements: list_lit_view.elements
+            elements.len() == 0
+        }
+        .MapLit -> {
+            map_lit_view: foundation.ast_over_expr_map_lit(tables, own, value)
+            entries: map_lit_view.entries
+            entries.len() == 0
+        }
+        .Ident -> {
+            ident_view: foundation.ast_over_expr_ident(tables, own, value)
+            name: ident_view.name
+            name == names.NAME_KW_NONE
+        }
+        .EnumLit -> {
+            enum_lit_view: foundation.ast_over_expr_enum_lit(tables, own, value)
+            type_name: enum_lit_view.type_name
+            args: enum_lit_view.args
+            type_name == names.name_empty() && args.len() == 0
+        }
+        .Unary -> {
+            unary_view: foundation.ast_over_expr_unary(tables, own, value)
+            operand: unary_view.operand
+            default_names_nothing(ast_names, tables, own, operand)
+        }
+        .Paren -> {
+            paren_view: foundation.ast_over_expr_paren(tables, own, value)
+            inner: paren_view.value
+            default_names_nothing(ast_names, tables, own, inner)
+        }
+        .StrMatchLit | .BinMatchLit | .MemberSpread | .Spread | .Index | .Slice | .Range | .Call | .Binary | .CompareChain | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
+    }
+}
+
+shared3: module {
 // The declaring module's scope for one default: its environment facts and a
 // scope table holding its declarations, imports and package names
 // (sema_registration_apply_graph_module), with one frame above them owned by
@@ -35,11 +100,11 @@ use jet_foundation.[
 // value, so nothing it records concerns the caller's bindings. `mark` is the
 // table as it holds the module's names alone, before that frame
 // (sema_default_owner_scope_release).
-SemaDefaultOwnerScope: struct {
-    environment: SemaScopeEnvironment,
-    scopes: SemaScopeTable,
-    state: SemaOwnershipState,
-    mark: SemaScopeMark,
+DefaultOwnerScope: struct {
+    environment: ScopeEnvironment,
+    scopes: ScopeTable,
+    state: OwnershipState,
+    mark: ScopeMark,
 }
 
 // A declaring module's scope table as one body check keeps it between the
@@ -50,82 +115,52 @@ SemaDefaultOwnerScope: struct {
 // none of its defaults gets an owner scope. `out` is true while a default
 // holds the table; a default from the same module that checks inside it
 // builds a table of its own.
-SemaDefaultOwnerTable: struct {
-    module_identity: ModuleID,
+DefaultOwnerTable: struct {
+    module_identity: names.ModuleID,
     applied: Bool,
     out: Bool,
-    table: SemaScopeTable,
+    table: ScopeTable,
 }
-
-// How many declaring modules one body check keeps a table for: each is a whole
-// module scope, its package's names included. A default from any other module
-// builds its table each time.
-SEMA_DEFAULT_OWNER_SLOTS: 4
 
 // None when the default is written in the module being checked, or when it is
 // a literal that names nothing, so the caller's scope checks it unchanged. The
 // caller hands the scope back with sema_default_owner_scope_release once the
 // default is checked.
-sema_default_owner_scope: fn(tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, owner_module: ModuleID, default_value: ExprNode) -> SemaDefaultOwnerScope? {
-    if module_is_none(owner_module) || owner_module == environment.module_identity {
+default_owner_scope: fn(tables: foundation.ASTTables, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, owner_module: names.ModuleID, default_value: foundation.ExprNode) -> DefaultOwnerScope? {
+    if names.module_is_none(owner_module) || owner_module == environment.module_identity {
         return None
     }
     graph: program.registration_graph
-    module_index: sema_registration_module_index(graph, owner_module) ?? return None
+    module_index: registration_module_index2(graph, owner_module) ?? return None
     // The default has been materialized into the caller's overlay over `tables`.
-    if sema_default_names_nothing(program.registration_graph.interner.names, tables, check.tables_own, default_value) { return None }
-    ^table: sema_default_owner_table_take(^check, graph, owner_module) ?? return None
-    ^owner_environment: sema_scope_environment_init(
+    if default_names_nothing(program.registration_graph.interner.names, tables, check.tables_own, default_value) { return None }
+    ^table: default_owner_table_take(^check, graph, owner_module) ?? return None
+    ^owner_environment: scope_environment_init(
         graph.modules[module_index].module_identity,
         graph.modules[module_index].package_identity,
         graph.modules[module_index].module_name,
         graph.modules[module_index].source_file,
         graph.modules[module_index].source_origin,
         graph.modules[module_index].source_segments,
-        [SemaScopeDeclaration]{},
+        [ScopeDeclaration]{},
     )
     // copy: handle copies of the shared comptime publication the caller reads.
     if environment.comptime_body_publication.length > 0 { owner_environment.comptime_body_publication = environment.comptime_body_publication.copy() }
-    owner_environment.comptime_body_values = sema_comptime_body_values_view(environment.comptime_body_values)
+    owner_environment.comptime_body_values = comptime_body_values_view(environment.comptime_body_values)
     owner_environment.function_name = check.scopes.location_function.copy() ?? environment.function_name.copy()
     owner_environment.module_row = module_index
-    mark: sema_scope_mark(^table)
-    ^state: sema_ownership_state_init()
-    ^_: sema_scope_enter(^table, ^state, sema_scope_function_owner_key(check.scopes))
-    Val(SemaDefaultOwnerScope{environment: owner_environment.move(), scopes: table.move(), state: state.move(), mark: mark.move()})
-}
-
-// The declaring module's names as a scope table: the one the check keeps for
-// that module (SemaDefaultOwnerTable), else one built from the graph. None when
-// the module's names do not apply.
-sema_default_owner_table_take: fn(check: ^SemaBodyCheck, graph: SemaRegistrationGraph, owner_module: ModuleID) -> SemaScopeTable? {
-    // Indexed reads: a loop name would copy each slot, table and all.
-    loop index in 0..<check.default_owners.len() {
-        if check.default_owners[index].module_identity != owner_module { skip }
-        if !check.default_owners[index].applied { return None }
-        if check.default_owners[index].out { break }
-        check.default_owners[index].out = true
-        return Val(replace(^check.default_owners[index].table, sema_scope_init(module_none())))
-    }
-    ^table: sema_scope_init(owner_module)
-    ^registration_diagnostics: [Diagnostic]{}
-    if !sema_registration_apply_graph_module(graph, owner_module, ^table, ^registration_diagnostics) {
-        // The graph does not change while the record checks, so the module
-        // fails the same way for its next default.
-        if check.default_owners.len() < SEMA_DEFAULT_OWNER_SLOTS {
-            check.default_owners.push(SemaDefaultOwnerTable{module_identity: owner_module, applied: false, out: false, table: sema_scope_init(module_none())})
-        }
-        return None
-    }
-    Val(table.move())
+    mark: scope_mark2(^table)
+    ^state: ownership_state_init()
+    ^_: scope_enter(^table, ^state, scope_function_owner_key(check.scopes))
+    Val(DefaultOwnerScope{environment: owner_environment.move(), scopes: table.move(), state: state.move(), mark: mark.move()})
 }
 
 // Ends a default's owner scope: its table rolls back to the module's names
 // (the scope's mark) and the check keeps it for its next default from that
 // module. A scope dropped without a release costs that module one rebuild.
-sema_default_owner_scope_release: fn(check: ^SemaBodyCheck, scope: ^SemaDefaultOwnerScope) {
-    ^table: replace(^scope.scopes, sema_scope_init(module_none()))
-    sema_scope_rollback(^table, scope.mark)
+default_owner_scope_release: fn(check: ^BodyCheck, scope: ^DefaultOwnerScope) {
+    ^table: replace(^scope.scopes, scope_init(names.module_none()))
+    scope_rollback(^table, scope.mark)
     // A rollback only drops rows: a table left with fewer rows than its mark
     // no longer holds the module's names alone.
     if table.frames.len() != scope.mark.frames || table.bindings.len() != scope.mark.bindings || table.binding_undo.len() != scope.mark.undo {
@@ -140,71 +175,21 @@ sema_default_owner_scope_release: fn(check: ^SemaBodyCheck, scope: ^SemaDefaultO
         }
         return
     }
-    if check.default_owners.len() < SEMA_DEFAULT_OWNER_SLOTS {
-        check.default_owners.push(SemaDefaultOwnerTable{module_identity: owner_module, applied: true, out: false, table: table.move()})
-    }
-}
-
-// A literal default (`0`, `""`, `false`, `[]`, `None`, `.Variant`) resolves no
-// name, so it checks the same in any module. A unit literal (`0ms`) is not
-// one: its suffix names a unit of the declaring module, whose own family may
-// differ from the caller's (sema_expression_unit_literal_fact).
-sema_default_names_nothing: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode) -> Bool {
-    if ast_over_expr_kind(tables, own, value) == {
-        .Int | .Float | .Bool | .Unit | .Char | .Absent -> true
-        .UnitLit -> false
-        .Str -> {
-            str_view: ast_over_expr_str(tables, own, value)
-            parts: str_view.parts
-            loop part in parts {
-                if part == .Interp(_, _) { return false }
-            }
-            true
-        }
-        .ListLit -> {
-            list_lit_view: ast_over_expr_list_lit(tables, own, value)
-            elements: list_lit_view.elements
-            elements.len() == 0
-        }
-        .MapLit -> {
-            map_lit_view: ast_over_expr_map_lit(tables, own, value)
-            entries: map_lit_view.entries
-            entries.len() == 0
-        }
-        .Ident -> {
-            ident_view: ast_over_expr_ident(tables, own, value)
-            name: ident_view.name
-            name == NAME_KW_NONE
-        }
-        .EnumLit -> {
-            enum_lit_view: ast_over_expr_enum_lit(tables, own, value)
-            type_name: enum_lit_view.type_name
-            args: enum_lit_view.args
-            type_name == name_empty() && args.len() == 0
-        }
-        .Unary -> {
-            unary_view: ast_over_expr_unary(tables, own, value)
-            operand: unary_view.operand
-            sema_default_names_nothing(ast_names, tables, own, operand)
-        }
-        .Paren -> {
-            paren_view: ast_over_expr_paren(tables, own, value)
-            inner: paren_view.value
-            sema_default_names_nothing(ast_names, tables, own, inner)
-        }
-        .StrMatchLit | .BinMatchLit | .MemberSpread | .Spread | .Index | .Slice | .Range | .Call | .Binary | .CompareChain | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
+    if check.default_owners.len() < DEFAULT_OWNER_SLOTS {
+        check.default_owners.push(DefaultOwnerTable{module_identity: owner_module, applied: true, out: false, table: table.move()})
     }
 }
 
 // A problem the default reports in its declaring module, anchored at the use
 // that takes the default: its declaration-site edit and labels belong to the
 // other module's text.
-sema_default_use_site_diagnostic: fn(diagnostic: ^^Diagnostic, use_span: Span) -> Diagnostic {
-    ^updated: diagnostic_without_fix(diagnostic)
+default_use_site_diagnostic: fn(diagnostic: ^^foundation.Diagnostic, use_span: foundation.Span) -> foundation.Diagnostic {
+    ^updated: diagnostic_mod.without_fix(diagnostic)
     updated.span = Val(use_span)
     updated.source_path = None
     updated.source_offset = None
     updated.source_start = None
-    updated.labels = [DiagnosticLabel]{}
+    updated.labels = [diagnostic_mod.Label]{}
     updated
+}
 }

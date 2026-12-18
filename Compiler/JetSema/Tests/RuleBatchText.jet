@@ -5,24 +5,25 @@
 // equal what the reader gives when it runs now, byte for byte in CBOR.
 use {
     cbor: core.encoding.cbor
-    jet_foundation.[Span, ast_expr_kind, module_none]
-    jet_sema.[SemaCallRuleBatch, SemaCallRuleBatchSite, sema_call_rule_batch_expression, sema_call_rule_batch_read, sema_call_rule_batch_read_tables, sema_call_rule_batch_tables]
+    foundation: jet_foundation.common
+    check_rules: jet_sema.check_rules
 }
+use names: jet_foundation.names
 
-rule_batch_text_batch: fn(paired: Bool) -> SemaCallRuleBatch {
-    SemaCallRuleBatch{module_identity: module_none(), marker: "Rule", span: Span{start: 0, end: 0}, key: "rules", paired: paired, sites: [SemaCallRuleBatchSite]{}, rows: [Int]{}}
+text_batch: fn(paired: Bool) -> check_rules.CallRuleBatch {
+    check_rules.CallRuleBatch{module_identity: names.module_none(), marker: "Rule", span: foundation.Span{start: 0, end: 0}, key: "rules", paired: paired, sites: [check_rules.CallRuleBatchSite]{}, rows: [Int]{}}
 }
 
 // The loop read now parses with no error, and the build-time row a batch
 // uses is that same loop: its root node and the tables it reads through.
-rule_batch_text_same: fn(paired: Bool) {
-    read: sema_call_rule_batch_read(paired: paired) !! panic("{err.file}: {err.message}")
-    read_tables: sema_call_rule_batch_read_tables(paired: paired) !! panic("{err.file}: {err.message}")
-    if ast_expr_kind(read_tables, read) == .Unit { panic("the batch expression is empty") }
-    batch: rule_batch_text_batch(paired: paired)
-    built_bytes: cbor.to_bytes(sema_call_rule_batch_expression(batch)) !! panic("the build-time batch loop does not encode: {err:Debug}")
+same: fn(paired: Bool) {
+    read: check_rules.call_rule_batch_read(paired: paired) !! panic("{err.file}: {err.message}")
+    read_tables: check_rules.call_rule_batch_read_tables(paired: paired) !! panic("{err.file}: {err.message}")
+    if foundation.ast_expr_kind(read_tables, read) == .Unit { panic("the batch expression is empty") }
+    batch: text_batch(paired: paired)
+    built_bytes: cbor.to_bytes(check_rules.call_rule_batch_expression(batch)) !! panic("the build-time batch loop does not encode: {err:Debug}")
     read_bytes: cbor.to_bytes(read) !! panic("the batch loop read now does not encode: {err:Debug}")
-    built_table_bytes: cbor.to_bytes(sema_call_rule_batch_tables(batch)) !! panic("the build-time batch loop's tables do not encode: {err:Debug}")
+    built_table_bytes: cbor.to_bytes(check_rules.call_rule_batch_tables(batch)) !! panic("the build-time batch loop's tables do not encode: {err:Debug}")
     read_table_bytes: cbor.to_bytes(read_tables) !! panic("the batch loop's tables read now do not encode: {err:Debug}")
     if built_bytes != read_bytes || built_table_bytes != read_table_bytes {
         panic("the build-time batch loop ({built_bytes.len()} CBOR bytes, tables {built_table_bytes.len()}) differs from the loop read now ({read_bytes.len()} bytes, tables {read_table_bytes.len()}); from the checkout root, run jet Compiler/Toolchain/PreludeRows/Main.jet --write")
@@ -30,9 +31,9 @@ rule_batch_text_same: fn(paired: Bool) {
 }
 
 #Test("a heard call's rule batch text parses with no error, and its build-time row is that parse") {
-    rule_batch_text_same(paired: false)
+    same(paired: false)
 }
 
 #Test("a paired rule's batch text parses with no error, and its build-time row is that parse") {
-    rule_batch_text_same(paired: true)
+    same(paired: true)
 }

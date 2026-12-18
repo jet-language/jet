@@ -11,311 +11,302 @@
 // that builds such a node links its kernels; iter_pull_kernel and
 // jet_rt_native_iter_drop name none of them.
 
-ITER_NODE_BYTES: I64{152}
+use {
+    alloc
+    exit_codes
+    iter_charge
+    refcount
+}
+
+NODE_BYTES: I64{152}
 
 // The high kind-word bit of an Option descriptor (kind 7) whose value is an
 // inline word, not a box (JetIR IR_LAZY_INLINE_OPTION): an Int?'s Int or a
 // scalar's zero-extended word, INT_OPTION_NONE when absent.
-ITER_INLINE_OPTION: I64{4294967296}
+INLINE_OPTION: I64{4294967296}
 
-iter_meta: fn(iter: I64) -> I64 { trap_word(wrapping(iter + I64{8})) }
+meta2: fn(iter: I64) -> I64 { shared3.word8(wrapping(iter + I64{8})) }
 
-iter_new: fn(kind: I64, meta: I64) -> I64 {
-    node: jet_rt_alloc_8(ITER_NODE_BYTES)
-    coll_zero(node, ITER_NODE_BYTES)
-    trap_store(node, kind)
-    trap_store(wrapping(node + I64{8}), coll_meta_copy(meta))
-    node
-}
+hooked: fn(kind: I64) -> Bool { kind == I64{27} || kind == I64{28} || kind == I64{30} }
 
-// The channel layer supplies its descriptor before the first blocking pull.
-// This node owns the receiver, not another iterator or a per-item holder.
-iter_channel_new: fn(receiver: I64, meta: I64) -> I64 {
-    node: iter_new(I64{28}, meta)
-    iter_hook(node, receiver, rt_iter_channel_pull_address(), rt_iter_channel_release_address())
-    node
-}
-
-iter_hooked: fn(kind: I64) -> Bool { kind == I64{27} || kind == I64{28} || kind == I64{30} }
-
-iter_hook: fn(node: I64, state: I64, pull: I64, release: I64) {
-    trap_store(wrapping(node + I64{48}), state)
-    trap_store(wrapping(node + I64{56}), pull)
-    trap_store(wrapping(node + I64{64}), release)
+hook: fn(node: I64, state: I64, pull: I64, release: I64) {
+    shared3.store7(wrapping(node + I64{48}), state)
+    shared3.store7(wrapping(node + I64{56}), pull)
+    shared3.store7(wrapping(node + I64{64}), release)
 }
 
 #Export(c) jet_rt_native_iter_channel_pull: fn(node: I64, output: I64) -> I64 {
-    if channel_iter_pull(trap_word(wrapping(node + I64{48})), output) { I64{1} } else { I64{0} }
+    if shared3.iter_pull2(shared3.word8(wrapping(node + I64{48})), output) { I64{1} } else { I64{0} }
 }
 
 #Export(c) jet_rt_native_iter_channel_release: fn(receiver: I64) -> I64 {
-    jet_rt_native_receiver_drop(receiver)
+    shared3.via_jet_rt_native_receiver_drop(receiver)
     I64{0}
 }
 
 // RuntimeLower resolves these checked addresses through its sole intrinsic table.
 rt_iter_channel_pull_address: fn() -> I64 {
-    loop { jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { shared3.via_jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 rt_iter_channel_release_address: fn() -> I64 {
-    loop { jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { shared3.via_jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 rt_iter_progress_pull_address: fn() -> I64 {
-    loop { jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { shared3.via_jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 rt_iter_progress_release_address: fn() -> I64 {
-    loop { jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { shared3.via_jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
-iter_wrap: fn(kind: I64, source: I64, meta: I64) -> I64 {
-    node: iter_new(kind, meta)
-    trap_store(wrapping(node + I64{16}), source)
-    trap_store(wrapping(node + I64{80}), coll_slot_new(iter_meta(source)))
+wrap: fn(kind: I64, source: I64, meta: I64) -> I64 {
+    node: shared3.new7(kind, meta)
+    shared3.store7(wrapping(node + I64{16}), source)
+    shared3.store7(wrapping(node + I64{80}), shared3.coll_slot_new(meta2(source)))
     node
 }
 
-iter_callback: fn(kind: I64, source: I64, env: I64, invoke: I64, release: I64, callback_meta: I64, output_meta: I64) -> I64 {
-    node: iter_wrap(kind, source, output_meta)
-    trap_store(wrapping(node + I64{48}), env)
-    trap_store(wrapping(node + I64{56}), invoke)
-    trap_store(wrapping(node + I64{64}), release)
-    trap_store(wrapping(node + I64{72}), coll_meta_copy(callback_meta))
-    trap_store(wrapping(node + I64{88}), coll_slot_new(callback_meta))
-    trap_store(wrapping(node + I64{136}), coll_size(callback_meta))
+callback2: fn(kind: I64, source: I64, env: I64, invoke: I64, release: I64, callback_meta: I64, output_meta: I64) -> I64 {
+    node: wrap(kind, source, output_meta)
+    shared3.store7(wrapping(node + I64{48}), env)
+    shared3.store7(wrapping(node + I64{56}), invoke)
+    shared3.store7(wrapping(node + I64{64}), release)
+    shared3.store7(wrapping(node + I64{72}), shared3.coll_meta_copy(callback_meta))
+    shared3.store7(wrapping(node + I64{88}), shared3.coll_slot_new(callback_meta))
+    shared3.store7(wrapping(node + I64{136}), shared3.coll_size(callback_meta))
     node
 }
 
-iter_unary: fn(node: I64, input: I64, output: I64) -> Bool {
-    ^_: coll_call3(trap_word(wrapping(node + I64{56})), trap_word(wrapping(node + I64{48})), input, output)
-    jet_rt_session_propagate() == I64{0}
+unary: fn(node: I64, input: I64, output: I64) -> Bool {
+    ^_: shared3.coll_call3(shared3.word8(wrapping(node + I64{56})), shared3.word8(wrapping(node + I64{48})), input, output)
+    shared3.via_jet_rt_session_propagate() == I64{0}
 }
 
 // A factory callback (`intersperse_with`): `invoke(env, out)` makes one item.
-iter_make: fn(node: I64, output: I64) -> Bool {
-    ^_: coll_call2(trap_word(wrapping(node + I64{56})), trap_word(wrapping(node + I64{48})), output)
-    jet_rt_session_propagate() == I64{0}
+make: fn(node: I64, output: I64) -> Bool {
+    ^_: shared3.coll_call2(shared3.word8(wrapping(node + I64{56})), shared3.word8(wrapping(node + I64{48})), output)
+    shared3.via_jet_rt_session_propagate() == I64{0}
 }
 
-iter_binary: fn(node: I64, a: I64, b: I64, output: I64) -> I64 {
-    coll_call4(trap_word(wrapping(node + I64{56})), trap_word(wrapping(node + I64{48})), a, b, output)
+binary3: fn(node: I64, a: I64, b: I64, output: I64) -> I64 {
+    shared3.coll_call4(shared3.word8(wrapping(node + I64{56})), shared3.word8(wrapping(node + I64{48})), a, b, output)
 }
 
-iter_equal: fn(meta: I64, a: I64, b: I64) -> Bool {
-    coll_call2(trap_word(wrapping(meta + I64{32})), a, b) != I64{0}
+equal2: fn(meta: I64, a: I64, b: I64) -> Bool {
+    shared3.coll_call2(shared3.word8(wrapping(meta + I64{32})), a, b) != I64{0}
 }
 
-iter_order: fn(meta: I64, a: I64, b: I64) -> I64 {
-    coll_call2(trap_word(wrapping(meta + I64{40})), a, b)
+order3: fn(meta: I64, a: I64, b: I64) -> I64 {
+    shared3.coll_call2(shared3.word8(wrapping(meta + I64{40})), a, b)
 }
 
-iter_drain: fn(source: I64, header: I64) {
-    coll_zero(header, I64{24})
-    meta: iter_meta(source)
-    slot: coll_slot_new(meta)
-    loop iter_pull(source, slot) { coll_list_push(header, slot, meta) }
-    jet_rt_free_8(slot, coll_size(meta))
-    if (jet_rt_session_propagate() != I64{0}) { coll_list_drop(header, meta, I64{0}) }
+drain: fn(source: I64, header: I64) {
+    shared3.coll_zero(header, I64{24})
+    meta: meta2(source)
+    slot: shared3.coll_slot_new(meta)
+    loop pull2(source, slot) { shared3.coll_list_push(header, slot, meta) }
+    alloc.jet_rt_free_8(slot, shared3.coll_size(meta))
+    if (shared3.via_jet_rt_session_propagate() != I64{0}) { shared3.coll_list_drop(header, meta, I64{0}) }
 }
 
-iter_saved_clear: fn(node: I64) {
-    saved: trap_word(wrapping(node + I64{96}))
-    if (saved != I64{0}) { coll_slot_free(saved, trap_word(wrapping(node + I64{104}))) }
-    trap_store(wrapping(node + I64{96}), I64{0})
+saved_clear: fn(node: I64) {
+    saved: shared3.word8(wrapping(node + I64{96}))
+    if (saved != I64{0}) { shared3.coll_slot_free(saved, shared3.word8(wrapping(node + I64{104}))) }
+    shared3.store7(wrapping(node + I64{96}), I64{0})
 }
 
-iter_save: fn(node: I64, slot: I64, meta: I64) {
-    iter_saved_clear(node)
-    held: coll_slot_new(meta)
-    coll_slot_clone(slot, held, meta)
-    trap_store(wrapping(node + I64{96}), held)
-    if (trap_word(wrapping(node + I64{104})) == I64{0}) {
-        trap_store(wrapping(node + I64{104}), coll_meta_copy(meta))
+save3: fn(node: I64, slot: I64, meta: I64) {
+    saved_clear(node)
+    held: shared3.coll_slot_new(meta)
+    shared3.coll_slot_clone(slot, held, meta)
+    shared3.store7(wrapping(node + I64{96}), held)
+    if (shared3.word8(wrapping(node + I64{104})) == I64{0}) {
+        shared3.store7(wrapping(node + I64{104}), shared3.coll_meta_copy(meta))
     }
 }
 
-iter_pull_kernel: fn(node: I64, output: I64) -> Bool {
-    if (trap_word(wrapping(node + I64{144})) != I64{0}) { return false }
-    kind: trap_word(node)
+pull_kernel: fn(node: I64, output: I64) -> Bool {
+    if (shared3.word8(wrapping(node + I64{144})) != I64{0}) { return false }
+    kind: shared3.word8(node)
     // Sources, hooked kinds and list cursors read nothing else of the node
     // here, so they dispatch before the other node words are loaded.
-    if (kind == I64{29}) { return iter_source_pull(node, output) }
-    if iter_hooked(kind) {
-        return coll_call2(trap_word(wrapping(node + I64{56})), node, output) != I64{0}
+    if (kind == I64{29}) { return shared3.iter_source_pull(node, output) }
+    if hooked(kind) {
+        return shared3.coll_call2(shared3.word8(wrapping(node + I64{56})), node, output) != I64{0}
     }
     if (kind == I64{0}) {
-        header: trap_word(wrapping(node + I64{112}))
-        index: trap_word(wrapping(node + I64{40}))
-        if (index >= trap_word(header)) { return false }
-        meta: iter_meta(node)
+        header: shared3.word8(wrapping(node + I64{112}))
+        index: shared3.word8(wrapping(node + I64{40}))
+        if (index >= shared3.word8(header)) { return false }
+        meta: meta2(node)
         // A List a `cycle()` replays (+120 is 2) keeps its items for the
         // next pass; any other hands each item over.
-        element: wrapping(trap_word(wrapping(header + I64{16})) + index * trap_word(meta))
-        if (trap_word(wrapping(node + I64{120})) == I64{2}) { coll_slot_clone(element, output, meta) } else { coll_copy(element, output, coll_payload(meta)) }
-        trap_store(wrapping(node + I64{40}), index + I64{1})
+        element: wrapping(shared3.word8(wrapping(header + I64{16})) + index * shared3.word8(meta))
+        if (shared3.word8(wrapping(node + I64{120})) == I64{2}) { shared3.coll_slot_clone(element, output, meta) } else { shared3.coll_copy(element, output, shared3.coll_payload(meta)) }
+        shared3.store7(wrapping(node + I64{40}), index + I64{1})
         return true
     }
-    meta: iter_meta(node)
-    source: trap_word(wrapping(node + I64{16}))
-    scratch: trap_word(wrapping(node + I64{80}))
-    second: trap_word(wrapping(node + I64{88}))
-    index: trap_word(wrapping(node + I64{40}))
-    count: trap_word(wrapping(node + I64{32}))
+    meta: meta2(node)
+    source: shared3.word8(wrapping(node + I64{16}))
+    scratch: shared3.word8(wrapping(node + I64{80}))
+    second: shared3.word8(wrapping(node + I64{88}))
+    index: shared3.word8(wrapping(node + I64{40}))
+    count: shared3.word8(wrapping(node + I64{32}))
     if (kind == I64{1}) { return false }
     if (kind == I64{2}) {
         if (index >= count) { return false }
-        trap_store(output, jet_int_owned_from_i64(index))
-        trap_store(wrapping(node + I64{40}), index + I64{1})
+        shared3.store7(output, shared3.via_jet_int_owned_from_i64(index))
+        shared3.store7(wrapping(node + I64{40}), index + I64{1})
         return true
     }
-    if (kind == I64{25}) { return text_iter_pull(source, output) }
+    if (kind == I64{25}) { return shared3.iter_pull3(source, output) }
     if (kind == I64{6}) {
-        if !iter_pull(source, scratch) { return false }
-        ready: iter_unary(node, scratch, output)
-        coll_slot_drop(scratch, iter_meta(source))
+        if !pull2(source, scratch) { return false }
+        ready: unary(node, scratch, output)
+        shared3.coll_slot_drop(scratch, meta2(source))
         return ready
     }
     if (kind == I64{7} || kind == I64{8} || kind == I64{9}) {
-        loop iter_pull(source, scratch) {
+        loop pull2(source, scratch) {
             if (kind == I64{9} && index != I64{0}) {
-                coll_copy(scratch, output, coll_payload(meta))
+                shared3.coll_copy(scratch, output, shared3.coll_payload(meta))
                 return true
             }
-            if !iter_unary(node, scratch, second) {
-                coll_slot_drop(scratch, iter_meta(source))
+            if !unary(node, scratch, second) {
+                shared3.coll_slot_drop(scratch, meta2(source))
                 return false
             }
-            keep_value: trap_byte(second) != I64{0}
-            coll_slot_drop(second, trap_word(wrapping(node + I64{72})))
+            keep_value: shared3.byte4(second) != I64{0}
+            shared3.coll_slot_drop(second, shared3.word8(wrapping(node + I64{72})))
             if ((kind != I64{9} && keep_value) || (kind == I64{9} && !keep_value)) {
-                trap_store(wrapping(node + I64{40}), I64{1})
-                coll_copy(scratch, output, coll_payload(meta))
+                shared3.store7(wrapping(node + I64{40}), I64{1})
+                shared3.coll_copy(scratch, output, shared3.coll_payload(meta))
                 return true
             }
-            coll_slot_drop(scratch, iter_meta(source))
+            shared3.coll_slot_drop(scratch, meta2(source))
             if (kind == I64{8}) {
-                trap_store(wrapping(node + I64{144}), I64{1})
+                shared3.store7(wrapping(node + I64{144}), I64{1})
                 return false
             }
         }
         return false
     }
     if (kind == I64{10}) {
-        loop iter_pull(source, scratch) {
-            previous: trap_word(wrapping(node + I64{96}))
-            if (previous == I64{0} || !iter_equal(meta, previous, scratch)) {
-                iter_save(node, scratch, meta)
-                coll_copy(scratch, output, coll_payload(meta))
+        loop pull2(source, scratch) {
+            previous: shared3.word8(wrapping(node + I64{96}))
+            if (previous == I64{0} || !equal2(meta, previous, scratch)) {
+                save3(node, scratch, meta)
+                shared3.coll_copy(scratch, output, shared3.coll_payload(meta))
                 return true
             }
-            coll_slot_drop(scratch, iter_meta(source))
+            shared3.coll_slot_drop(scratch, meta2(source))
         }
         return false
     }
     if (kind == I64{11}) {
         if (index == I64{0}) {
-            trap_store(wrapping(node + I64{40}), I64{1})
-            return iter_pull(source, output)
+            shared3.store7(wrapping(node + I64{40}), I64{1})
+            return pull2(source, output)
         }
-        if (trap_word(wrapping(node + I64{128})) != I64{0}) {
-            trap_store(wrapping(node + I64{128}), I64{0})
-            coll_copy(scratch, output, coll_payload(meta))
+        if (shared3.word8(wrapping(node + I64{128})) != I64{0}) {
+            shared3.store7(wrapping(node + I64{128}), I64{0})
+            shared3.coll_copy(scratch, output, shared3.coll_payload(meta))
             return true
         }
-        if !iter_pull(source, scratch) { return false }
-        trap_store(wrapping(node + I64{128}), I64{1})
+        if !pull2(source, scratch) { return false }
+        shared3.store7(wrapping(node + I64{128}), I64{1})
         // `intersperse_with` makes each separator now, when the next item
         // proves one is needed; `intersperse` clones its one separator.
-        if (trap_word(wrapping(node + I64{56})) != I64{0}) { return iter_make(node, output) }
-        coll_slot_clone(trap_word(wrapping(node + I64{96})), output, meta)
+        if (shared3.word8(wrapping(node + I64{56})) != I64{0}) { return make(node, output) }
+        shared3.coll_slot_clone(shared3.word8(wrapping(node + I64{96})), output, meta)
         return true
     }
-    if (kind == I64{12} || kind == I64{13}) { return iter_pull_nested(node, output) }
-    if (kind == I64{33}) { return iter_pull_chunk_while(node, output) }
+    if (kind == I64{12} || kind == I64{13}) { return pull_nested(node, output) }
+    if (kind == I64{33}) { return pull_chunk_while(node, output) }
     if (kind == I64{14}) {
         loop {
-            inner: trap_word(wrapping(node + I64{24}))
+            inner: shared3.word8(wrapping(node + I64{24}))
             if (inner != I64{0}) {
-                if iter_pull(inner, output) { return true }
+                if pull2(inner, output) { return true }
                 // A child that stopped stops the flatten; it stays at +24,
                 // so the flatten's drop releases it. One that ended gives
                 // way to the next.
-                if (jet_rt_session_propagate() != I64{0}) { return false }
+                if (shared3.via_jet_rt_session_propagate() != I64{0}) { return false }
                 jet_rt_native_iter_drop(inner)
-                trap_store(wrapping(node + I64{24}), I64{0})
+                shared3.store7(wrapping(node + I64{24}), I64{0})
             }
-            if !iter_pull(source, scratch) { return false }
-            trap_store(wrapping(node + I64{24}), iter_flatten_child(node, source, scratch))
+            if !pull2(source, scratch) { return false }
+            shared3.store7(wrapping(node + I64{24}), flatten_child(node, source, scratch))
         }
     }
     if (kind == I64{16}) {
-        if !iter_pull(source, scratch) { return false }
-        old: trap_word(wrapping(node + I64{96}))
-        ^_: iter_binary(node, old, scratch, second)
-        coll_slot_drop(scratch, iter_meta(source))
-        if (jet_rt_session_propagate() != I64{0}) { return false }
-        coll_slot_drop(old, meta)
-        coll_copy(second, old, coll_payload(meta))
-        coll_slot_clone(old, output, meta)
+        if !pull2(source, scratch) { return false }
+        old: shared3.word8(wrapping(node + I64{96}))
+        ^_: binary3(node, old, scratch, second)
+        shared3.coll_slot_drop(scratch, meta2(source))
+        if (shared3.via_jet_rt_session_propagate() != I64{0}) { return false }
+        shared3.coll_slot_drop(old, meta)
+        shared3.coll_copy(second, old, shared3.coll_payload(meta))
+        shared3.coll_slot_clone(old, output, meta)
         return true
     }
-    if (kind == I64{21}) { return iter_pull_repeat(node, output) }
-    if (kind == I64{34}) { return iter_pull_replay(node, output) }
+    if (kind == I64{21}) { return pull_repeat(node, output) }
+    if (kind == I64{34}) { return pull_replay(node, output) }
     if (kind == I64{31}) {
         // The `count` items read ahead sit in a ring at the list; each newer
         // item takes the place of the oldest, which is handed out.
-        header: trap_word(wrapping(node + I64{112}))
-        loop trap_word(header) < count {
-            if !iter_pull(source, scratch) { return false }
-            coll_list_push(header, scratch, meta)
+        header: shared3.word8(wrapping(node + I64{112}))
+        loop shared3.word8(header) < count {
+            if !pull2(source, scratch) { return false }
+            shared3.coll_list_push(header, scratch, meta)
         }
-        if !iter_pull(source, scratch) { return false }
+        if !pull2(source, scratch) { return false }
         if (count == I64{0}) {
-            coll_copy(scratch, output, coll_payload(meta))
+            shared3.coll_copy(scratch, output, shared3.coll_payload(meta))
             return true
         }
-        oldest: wrapping(trap_word(wrapping(header + I64{16})) + index * trap_word(meta))
-        coll_copy(oldest, output, coll_payload(meta))
-        coll_copy(scratch, oldest, coll_payload(meta))
-        trap_store(wrapping(node + I64{40}), (index + I64{1}) % count)
+        oldest: wrapping(shared3.word8(wrapping(header + I64{16})) + index * shared3.word8(meta))
+        shared3.coll_copy(oldest, output, shared3.coll_payload(meta))
+        shared3.coll_copy(scratch, oldest, shared3.coll_payload(meta))
+        shared3.store7(wrapping(node + I64{40}), (index + I64{1}) % count)
         return true
     }
     if (kind == I64{32}) {
         // An item stays when its key differs from the last kept item's key,
         // the one key held between pulls.
-        key_meta: trap_word(wrapping(node + I64{72}))
-        element: iter_meta(source)
-        loop iter_pull(source, scratch) {
+        key_meta: shared3.word8(wrapping(node + I64{72}))
+        element: meta2(source)
+        loop pull2(source, scratch) {
             // A stopped callback has not written the key.
-            if !iter_unary(node, scratch, second) {
-                coll_slot_drop(scratch, element)
+            if !unary(node, scratch, second) {
+                shared3.coll_slot_drop(scratch, element)
                 return false
             }
-            previous: trap_word(wrapping(node + I64{96}))
-            same: previous != I64{0} && iter_equal(key_meta, previous, second)
+            previous: shared3.word8(wrapping(node + I64{96}))
+            same: previous != I64{0} && equal2(key_meta, previous, second)
             if !same {
                 if (previous == I64{0}) {
-                    trap_store(wrapping(node + I64{96}), coll_slot_new(key_meta))
-                    trap_store(wrapping(node + I64{104}), coll_meta_copy(key_meta))
+                    shared3.store7(wrapping(node + I64{96}), shared3.coll_slot_new(key_meta))
+                    shared3.store7(wrapping(node + I64{104}), shared3.coll_meta_copy(key_meta))
                 }
-                if (previous != I64{0}) { coll_slot_drop(previous, key_meta) }
-                coll_copy(second, trap_word(wrapping(node + I64{96})), coll_payload(key_meta))
-                coll_copy(scratch, output, coll_payload(meta))
+                if (previous != I64{0}) { shared3.coll_slot_drop(previous, key_meta) }
+                shared3.coll_copy(second, shared3.word8(wrapping(node + I64{96})), shared3.coll_payload(key_meta))
+                shared3.coll_copy(scratch, output, shared3.coll_payload(meta))
                 return true
             }
-            coll_slot_drop(second, key_meta)
-            coll_slot_drop(scratch, element)
+            shared3.coll_slot_drop(second, key_meta)
+            shared3.coll_slot_drop(scratch, element)
         }
         return false
     }
-    if (kind == I64{26}) { return iter_pull_filter_map(node, output) }
-    reason: trap_msg_unreachable_text()
-    trap_stop(I64{1}, rt_text_data(reason), rt_text_len(reason), I64{0}, I64{0})
-    trap_defect_prepare()
-    trap_msg_unreachable()
-    trap_defect_exit(EXIT_ICE)
+    if (kind == I64{26}) { return pull_filter_map(node, output) }
+    reason: shared3.trap_msg_unreachable_text()
+    shared3.stop4(I64{1}, shared3.rt_text_data(reason), shared3.rt_text_len(reason), I64{0}, I64{0})
+    shared3.defect_prepare()
+    shared3.trap_msg_unreachable()
+    shared3.defect_exit(exit_codes.EXIT_ICE)
     return false
 }
 
@@ -323,38 +314,38 @@ iter_pull_kernel: fn(node: I64, output: I64) -> Bool {
 // first `count` items of the source repeated. The first pass pulls the
 // source, keeping a copy of each item only while a later round can replay
 // it; once the source ends it is dropped and the copies replay.
-iter_pull_repeat: fn(node: I64, output: I64) -> Bool {
-    meta: iter_meta(node)
-    source: trap_word(wrapping(node + I64{16}))
-    header: trap_word(wrapping(node + I64{112}))
-    count: trap_word(wrapping(node + I64{32}))
-    index: trap_word(wrapping(node + I64{40}))
-    loops: trap_word(wrapping(node + I64{128})) != I64{0}
+pull_repeat: fn(node: I64, output: I64) -> Bool {
+    meta: meta2(node)
+    source: shared3.word8(wrapping(node + I64{16}))
+    header: shared3.word8(wrapping(node + I64{112}))
+    count: shared3.word8(wrapping(node + I64{32}))
+    index: shared3.word8(wrapping(node + I64{40}))
+    loops: shared3.word8(wrapping(node + I64{128})) != I64{0}
     if (source != I64{0}) {
         if ((loops && count == I64{0}) || (!loops && index >= count)) { return false }
-        scratch: trap_word(wrapping(node + I64{80}))
-        if iter_pull(source, scratch) {
-            trap_store(wrapping(node + I64{40}), index + I64{1})
+        scratch: shared3.word8(wrapping(node + I64{80}))
+        if pull2(source, scratch) {
+            shared3.store7(wrapping(node + I64{40}), index + I64{1})
             replayed: if loops { count > I64{1} } else { index + I64{1} < count }
             if !replayed {
-                coll_copy(scratch, output, coll_payload(meta))
+                shared3.coll_copy(scratch, output, shared3.coll_payload(meta))
                 return true
             }
-            coll_list_push(header, scratch, meta)
-            coll_slot_clone(wrapping(trap_word(wrapping(header + I64{16})) + index * trap_word(meta)), output, meta)
+            shared3.coll_list_push(header, scratch, meta)
+            shared3.coll_slot_clone(wrapping(shared3.word8(wrapping(header + I64{16})) + index * shared3.word8(meta)), output, meta)
             return true
         }
-        if (jet_rt_session_propagate() != I64{0}) { return false }
-        jet_rt_free(scratch, coll_size(meta), I64{8})
-        trap_store(wrapping(node + I64{80}), I64{0})
+        if (shared3.via_jet_rt_session_propagate() != I64{0}) { return false }
+        alloc.jet_rt_free(scratch, shared3.coll_size(meta), I64{8})
+        shared3.store7(wrapping(node + I64{80}), I64{0})
         jet_rt_native_iter_drop(source)
-        trap_store(wrapping(node + I64{16}), I64{0})
+        shared3.store7(wrapping(node + I64{16}), I64{0})
     }
-    length: trap_word(header)
+    length: shared3.word8(header)
     total: if loops { length * count } else { count }
     if (length == I64{0} || index >= total) { return false }
-    coll_slot_clone(wrapping(trap_word(wrapping(header + I64{16})) + (index % length) * trap_word(meta)), output, meta)
-    trap_store(wrapping(node + I64{40}), index + I64{1})
+    shared3.coll_slot_clone(wrapping(shared3.word8(wrapping(header + I64{16})) + (index % length) * shared3.word8(meta)), output, meta)
+    shared3.store7(wrapping(node + I64{40}), index + I64{1})
     true
 }
 
@@ -364,19 +355,19 @@ iter_pull_repeat: fn(node: I64, output: I64) -> Bool {
 // +128 records whether the current pass gave an item: a pass that gives none
 // (an empty source, a filter that keeps nothing) ends the cycle, as does a
 // failed pull.
-iter_pull_replay: fn(node: I64, output: I64) -> Bool {
-    source: trap_word(wrapping(node + I64{16}))
+pull_replay: fn(node: I64, output: I64) -> Bool {
+    source: shared3.word8(wrapping(node + I64{16}))
     loop {
-        if iter_pull(source, output) {
-            trap_store(wrapping(node + I64{128}), I64{1})
+        if pull2(source, output) {
+            shared3.store7(wrapping(node + I64{128}), I64{1})
             return true
         }
-        if (jet_rt_session_propagate() != I64{0} || trap_word(wrapping(node + I64{128})) == I64{0}) {
-            trap_store(wrapping(node + I64{144}), I64{1})
+        if (shared3.via_jet_rt_session_propagate() != I64{0} || shared3.word8(wrapping(node + I64{128})) == I64{0}) {
+            shared3.store7(wrapping(node + I64{144}), I64{1})
             return false
         }
-        trap_store(wrapping(node + I64{128}), I64{0})
-        iter_replay_restart(source)
+        shared3.store7(wrapping(node + I64{128}), I64{0})
+        replay_restart(source)
     }
 }
 
@@ -386,19 +377,19 @@ iter_pull_replay: fn(node: I64, output: I64) -> Bool {
 // adapters that keep no item from one pass to the next. Any other source
 // (a generator, a user Iterator, lines, a channel, a collected or nested
 // Iter) hands out its items once.
-iter_replayable: fn(node: I64) -> Bool {
-    kind: trap_word(node)
+replayable: fn(node: I64) -> Bool {
+    kind: shared3.word8(node)
     if (kind == I64{1}) { return true }
     if (kind == I64{0}) {
-        return trap_word(wrapping(node + I64{120})) == I64{1} && trap_word(wrapping(node + I64{40})) == I64{0} && trap_word(wrapping(iter_meta(node) + I64{8})) != I64{0}
+        return shared3.word8(wrapping(node + I64{120})) == I64{1} && shared3.word8(wrapping(node + I64{40})) == I64{0} && shared3.word8(wrapping(meta2(node) + I64{8})) != I64{0}
     }
-    if (kind == I64{2}) { return trap_word(wrapping(node + I64{40})) == I64{0} }
+    if (kind == I64{2}) { return shared3.word8(wrapping(node + I64{40})) == I64{0} }
     if (kind == I64{29}) {
-        upstream: trap_word(wrapping(node + I64{120}))
-        return upstream != I64{0} && iter_replayable(upstream)
+        upstream: shared3.word8(wrapping(node + I64{120}))
+        return upstream != I64{0} && replayable(upstream)
     }
     if (kind >= I64{6} && kind <= I64{11}) {
-        return iter_replayable(trap_word(wrapping(node + I64{16})))
+        return replayable(shared3.word8(wrapping(node + I64{16})))
     }
     false
 }
@@ -406,125 +397,125 @@ iter_replayable: fn(node: I64) -> Bool {
 // Readies a replayable pipeline (iter_replayable) for its passes: its List
 // keeps its items (+120 becomes 2). A Core cursor owns its upstream handle
 // in the payload, lending it at +120 instead of transferring it to +16.
-iter_replay_prepare: fn(node: I64) {
-    kind: trap_word(node)
-    if (kind == I64{0}) { trap_store(wrapping(node + I64{120}), I64{2}) }
-    if (kind == I64{29}) { return iter_replay_prepare(trap_word(wrapping(node + I64{120}))) }
-    if (kind > I64{2}) { iter_replay_prepare(trap_word(wrapping(node + I64{16}))) }
+replay_prepare: fn(node: I64) {
+    kind: shared3.word8(node)
+    if (kind == I64{0}) { shared3.store7(wrapping(node + I64{120}), I64{2}) }
+    if (kind == I64{29}) { return replay_prepare(shared3.word8(wrapping(node + I64{120}))) }
+    if (kind > I64{2}) { replay_prepare(shared3.word8(wrapping(node + I64{16}))) }
 }
 
 // Returns each node of a prepared pipeline to its start: cursors and flags
 // to zero, dedup to no last item.
-iter_replay_restart: fn(node: I64) {
-    kind: trap_word(node)
-    trap_store(wrapping(node + I64{144}), I64{0})
+replay_restart: fn(node: I64) {
+    kind: shared3.word8(node)
+    shared3.store7(wrapping(node + I64{144}), I64{0})
     if (kind == I64{29}) {
-        trap_store(trap_word(wrapping(node + I64{40})), I64{0})
-        return iter_replay_restart(trap_word(wrapping(node + I64{120})))
+        shared3.store7(shared3.word8(wrapping(node + I64{40})), I64{0})
+        return replay_restart(shared3.word8(wrapping(node + I64{120})))
     }
-    trap_store(wrapping(node + I64{40}), I64{0})
+    shared3.store7(wrapping(node + I64{40}), I64{0})
     if (kind <= I64{2}) { return }
-    if (kind == I64{10}) { iter_saved_clear(node) }
-    iter_replay_restart(trap_word(wrapping(node + I64{16})))
+    if (kind == I64{10}) { saved_clear(node) }
+    replay_restart(shared3.word8(wrapping(node + I64{16})))
 }
 
 // Chunk_while holds one chunk: the items of the open chunk in the list. An
 // item the predicate parts from the chunk's last item closes the chunk, which
 // is handed out, and opens the next.
-iter_pull_chunk_while: fn(node: I64, output: I64) -> Bool {
-    source: trap_word(wrapping(node + I64{16}))
-    scratch: trap_word(wrapping(node + I64{80}))
-    second: trap_word(wrapping(node + I64{88}))
-    header: trap_word(wrapping(node + I64{112}))
-    flag_meta: trap_word(wrapping(node + I64{72}))
-    element: iter_meta(source)
+pull_chunk_while: fn(node: I64, output: I64) -> Bool {
+    source: shared3.word8(wrapping(node + I64{16}))
+    scratch: shared3.word8(wrapping(node + I64{80}))
+    second: shared3.word8(wrapping(node + I64{88}))
+    header: shared3.word8(wrapping(node + I64{112}))
+    flag_meta: shared3.word8(wrapping(node + I64{72}))
+    element: meta2(source)
     loop {
-        if !iter_pull(source, scratch) {
-            if (jet_rt_session_propagate() != I64{0} || trap_word(header) == I64{0}) { return false }
-            trap_store(wrapping(node + I64{144}), I64{1})
-            coll_copy(header, output, I64{24})
-            coll_zero(header, I64{24})
+        if !pull2(source, scratch) {
+            if (shared3.via_jet_rt_session_propagate() != I64{0} || shared3.word8(header) == I64{0}) { return false }
+            shared3.store7(wrapping(node + I64{144}), I64{1})
+            shared3.coll_copy(header, output, I64{24})
+            shared3.coll_zero(header, I64{24})
             return true
         }
-        length: trap_word(header)
+        length: shared3.word8(header)
         if (length != I64{0}) {
-            last: wrapping(trap_word(wrapping(header + I64{16})) + (length - I64{1}) * trap_word(element))
-            ^_: iter_binary(node, last, scratch, second)
-            if (jet_rt_session_propagate() != I64{0}) {
-                coll_slot_drop(scratch, element)
+            last: wrapping(shared3.word8(wrapping(header + I64{16})) + (length - I64{1}) * shared3.word8(element))
+            ^_: binary3(node, last, scratch, second)
+            if (shared3.via_jet_rt_session_propagate() != I64{0}) {
+                shared3.coll_slot_drop(scratch, element)
                 return false
             }
-            joined: trap_byte(second) != I64{0}
-            coll_slot_drop(second, flag_meta)
+            joined: shared3.byte4(second) != I64{0}
+            shared3.coll_slot_drop(second, flag_meta)
             if !joined {
-                coll_copy(header, output, I64{24})
-                coll_zero(header, I64{24})
-                coll_list_push(header, scratch, element)
+                shared3.coll_copy(header, output, I64{24})
+                shared3.coll_zero(header, I64{24})
+                shared3.coll_list_push(header, scratch, element)
                 return true
             }
         }
-        coll_list_push(header, scratch, element)
+        shared3.coll_list_push(header, scratch, element)
     }
 }
 
-iter_pull: fn(node: I64, output: I64) -> Bool {
+pull2: fn(node: I64, output: I64) -> Bool {
     // A text split (kind 25) never sets the done word at +144, so its whole
     // kernel is text_iter_pull; the general kernel is skipped for it.
-    pulled: if (trap_word(node) == I64{25}) { text_iter_pull(trap_word(wrapping(node + I64{16})), output) } else { iter_pull_kernel(node, output) }
+    pulled: if (shared3.word8(node) == I64{25}) { shared3.iter_pull3(shared3.word8(wrapping(node + I64{16})), output) } else { pull_kernel(node, output) }
     if !pulled { return false }
     // Internal map/list nodes implement one public flat-map/flatten adapter;
     // they are not additional inspected handles in the reference runtime.
-    if ((trap_word(node) == I64{0} || trap_word(node) == I64{6}) && trap_word(wrapping(node + I64{128})) != I64{0}) {
+    if ((shared3.word8(node) == I64{0} || shared3.word8(node) == I64{6}) && shared3.word8(wrapping(node + I64{128})) != I64{0}) {
         return true
     }
     // Fuel is charged only inside a compile-time request; outside one a pull
     // reads the active word and makes no call.
-    if (sync_load(wrapping(comptime_root + I64{8})) != I64{0} && jet_rt_iter_charge() != I64{0}) {
-        coll_slot_drop(output, iter_meta(node))
+    if (shared3.sync_load(wrapping(shared3.root4 + I64{8})) != I64{0} && iter_charge.jet_rt_iter_charge() != I64{0}) {
+        shared3.coll_slot_drop(output, meta2(node))
         return false
     }
     true
 }
 
-iter_pull_nested: fn(node: I64, output: I64) -> Bool {
-    source: trap_word(wrapping(node + I64{16}))
-    scratch: trap_word(wrapping(node + I64{80}))
-    element: iter_meta(source)
-    count: trap_word(wrapping(node + I64{32}))
-    header: trap_word(wrapping(node + I64{112}))
-    windows: trap_word(node) == I64{13}
-    if !windows { coll_zero(header, I64{24}) }
-    loop trap_word(header) < count {
-        if !iter_pull(source, scratch) { break }
-        coll_list_push(header, scratch, element)
+pull_nested: fn(node: I64, output: I64) -> Bool {
+    source: shared3.word8(wrapping(node + I64{16}))
+    scratch: shared3.word8(wrapping(node + I64{80}))
+    element: meta2(source)
+    count: shared3.word8(wrapping(node + I64{32}))
+    header: shared3.word8(wrapping(node + I64{112}))
+    windows: shared3.word8(node) == I64{13}
+    if !windows { shared3.coll_zero(header, I64{24}) }
+    loop shared3.word8(header) < count {
+        if !pull2(source, scratch) { break }
+        shared3.coll_list_push(header, scratch, element)
     }
-    if (jet_rt_session_propagate() != I64{0}) {
-        coll_list_drop(header, element, I64{0})
+    if (shared3.via_jet_rt_session_propagate() != I64{0}) {
+        shared3.coll_list_drop(header, element, I64{0})
         return false
     }
-    length: trap_word(header)
+    length: shared3.word8(header)
     if (length == I64{0} || (windows && length != count)) { return false }
     if !windows {
-        coll_copy(header, output, I64{24})
-        coll_zero(header, I64{24})
+        shared3.coll_copy(header, output, I64{24})
+        shared3.coll_zero(header, I64{24})
         return true
     }
-    coll_zero(output, I64{24})
+    shared3.coll_zero(output, I64{24})
     ^at: I64{0}
-    data_value: trap_word(wrapping(header + I64{16}))
-    stride: trap_word(element)
+    data_value: shared3.word8(wrapping(header + I64{16}))
+    stride: shared3.word8(element)
     loop at < length {
-        coll_slot_clone(data_value + at * stride, scratch, element)
-        coll_list_push(output, scratch, element)
+        shared3.coll_slot_clone(data_value + at * stride, scratch, element)
+        shared3.coll_list_push(output, scratch, element)
         at += I64{1}
     }
-    coll_slot_drop(data_value, element)
+    shared3.coll_slot_drop(data_value, element)
     at = I64{1}
     loop at < length {
-        coll_copy(wrapping(data_value + at * stride), wrapping(data_value + (at - I64{1}) * stride), coll_payload(element))
+        shared3.coll_copy(wrapping(data_value + at * stride), wrapping(data_value + (at - I64{1}) * stride), shared3.coll_payload(element))
         at += I64{1}
     }
-    trap_store(header, length - I64{1})
+    shared3.store7(header, length - I64{1})
     true
 }
 
@@ -534,97 +525,97 @@ iter_pull_nested: fn(node: I64, output: I64) -> Bool {
 // elements for static readers; the Iter pulls clones and the header is zeroed,
 // as by_value 0 leaves the source untouched.
 #Export(c) jet_rt_native_iter_from_list: fn(source: I64, meta: I64, by_value: I64) -> I64 {
-    node: iter_new(I64{0}, meta)
-    header: coll_list_new()
-    trap_store(wrapping(node + I64{112}), header)
+    node: shared3.new7(I64{0}, meta)
+    header: shared3.coll_list_new()
+    shared3.store7(wrapping(node + I64{112}), header)
     // A `cycle()` may replay this List (iter_replayable).
-    trap_store(wrapping(node + I64{120}), I64{1})
-    if (by_value != I64{0} && iter_list_sole(source)) {
-        coll_copy(source, header, I64{24})
-        coll_zero(source, I64{24})
+    shared3.store7(wrapping(node + I64{120}), I64{1})
+    if (by_value != I64{0} && list_sole(source)) {
+        shared3.coll_copy(source, header, I64{24})
+        shared3.coll_zero(source, I64{24})
         return node
     }
-    scratch: coll_slot_new(meta)
+    scratch: shared3.coll_slot_new(meta)
     ^at: I64{0}
-    loop at < trap_word(source) {
-        coll_slot_clone(trap_word(wrapping(source + I64{16})) + at * trap_word(meta), scratch, meta)
-        coll_list_push(header, scratch, meta)
+    loop at < shared3.word8(source) {
+        shared3.coll_slot_clone(shared3.word8(wrapping(source + I64{16})) + at * shared3.word8(meta), scratch, meta)
+        shared3.coll_list_push(header, scratch, meta)
         at += I64{1}
     }
-    jet_rt_free(scratch, coll_size(meta), I64{8})
-    if (by_value != I64{0}) { iter_list_release(source, meta) }
+    alloc.jet_rt_free(scratch, shared3.coll_size(meta), I64{8})
+    if (by_value != I64{0}) { list_release(source, meta) }
     node
 }
 
 // Whether the List header at `source` may give its elements away: it owns a
 // heap buffer (capacity != 0) or holds nothing (an empty frozen header).
-iter_list_sole: fn(source: I64) -> Bool {
-    trap_word(wrapping(source + I64{8})) > I64{0} || trap_word(source) == I64{0}
+list_sole: fn(source: I64) -> Bool {
+    shared3.word8(wrapping(source + I64{8})) > I64{0} || shared3.word8(source) == I64{0}
 }
 
 // A non-empty frozen header (capacity 0) owns no heap buffer to release; zero
 // the moved source header.
-iter_list_release: fn(source: I64, _meta: I64) { coll_zero(source, I64{24}) }
+list_release: fn(source: I64, _meta: I64) { shared3.coll_zero(source, I64{24}) }
 
 #Export(c) jet_rt_native_iter_drop: fn(node: I64) {
     if (node == I64{0}) {
         return
     }
-    kind: trap_word(node)
-    meta: iter_meta(node)
-    source: trap_word(wrapping(node + I64{16}))
+    kind: shared3.word8(node)
+    meta: meta2(node)
+    source: shared3.word8(wrapping(node + I64{16}))
     // A hooked kind's state is released here, where its kernel ran before,
     // under Shield (a generator's producer is canceled and joined).
-    if iter_hooked(kind) { iter_release_callback(node) }
-    if (kind == I64{26} && trap_word(wrapping(node + I64{120})) != I64{0}) {
-        jet_rt_free(trap_word(wrapping(node + I64{120})), coll_size(trap_word(wrapping(trap_word(wrapping(node + I64{72})) + I64{64}))), I64{8})
+    if hooked(kind) { release_callback(node) }
+    if (kind == I64{26} && shared3.word8(wrapping(node + I64{120})) != I64{0}) {
+        alloc.jet_rt_free(shared3.word8(wrapping(node + I64{120})), shared3.coll_size(shared3.word8(wrapping(shared3.word8(wrapping(node + I64{72})) + I64{64}))), I64{8})
     }
-    if (kind == I64{25}) { text_iter_drop(source) } else if (source != I64{0}) {
-        scratch: trap_word(wrapping(node + I64{80}))
+    if (kind == I64{25}) { shared3.iter_drop(source) } else if (source != I64{0}) {
+        scratch: shared3.word8(wrapping(node + I64{80}))
         if (scratch != I64{0}) {
-            if (kind == I64{11} && trap_word(wrapping(node + I64{128})) != I64{0}) {
-                coll_slot_drop(scratch, iter_meta(source))
+            if (kind == I64{11} && shared3.word8(wrapping(node + I64{128})) != I64{0}) {
+                shared3.coll_slot_drop(scratch, meta2(source))
             }
-            jet_rt_free(scratch, coll_size(iter_meta(source)), I64{8})
+            alloc.jet_rt_free(scratch, shared3.coll_size(meta2(source)), I64{8})
         }
         jet_rt_native_iter_drop(source)
     }
-    other: trap_word(wrapping(node + I64{24}))
+    other: shared3.word8(wrapping(node + I64{24}))
     if (other != I64{0}) { jet_rt_native_iter_drop(other) }
-    second: trap_word(wrapping(node + I64{88}))
-    callback_meta: trap_word(wrapping(node + I64{72}))
-    if (second != I64{0}) { jet_rt_free(second, trap_word(wrapping(node + I64{136})), I64{8}) }
-    iter_saved_clear(node)
-    coll_meta_drop(trap_word(wrapping(node + I64{104})))
-    header: trap_word(wrapping(node + I64{112}))
+    second: shared3.word8(wrapping(node + I64{88}))
+    callback_meta: shared3.word8(wrapping(node + I64{72}))
+    if (second != I64{0}) { alloc.jet_rt_free(second, shared3.word8(wrapping(node + I64{136})), I64{8}) }
+    saved_clear(node)
+    shared3.coll_meta_drop(shared3.word8(wrapping(node + I64{104})))
+    header: shared3.word8(wrapping(node + I64{112}))
     if (header != I64{0}) {
-        element: if (kind == I64{12} || kind == I64{13} || kind == I64{33}) { trap_word(wrapping(meta + I64{56})) } else { meta }
+        element: if (kind == I64{12} || kind == I64{13} || kind == I64{33}) { shared3.word8(wrapping(meta + I64{56})) } else { meta }
         // A replayed List (+120 is 2) still holds every item.
-        unread: if (kind == I64{0} && trap_word(wrapping(node + I64{120})) != I64{2}) { trap_word(wrapping(node + I64{40})) } else { I64{0} }
-        coll_list_drop(header, element, unread)
-        jet_rt_free(header, I64{24}, I64{8})
+        unread: if (kind == I64{0} && shared3.word8(wrapping(node + I64{120})) != I64{2}) { shared3.word8(wrapping(node + I64{40})) } else { I64{0} }
+        shared3.coll_list_drop(header, element, unread)
+        alloc.jet_rt_free(header, I64{24}, I64{8})
     }
-    release: trap_word(wrapping(node + I64{64}))
+    release: shared3.word8(wrapping(node + I64{64}))
     if (release != I64{0}) {
-        jet_rt_session_shield_enter()
-        coll_call1_unit(release, trap_word(wrapping(node + I64{48})))
-        jet_rt_session_shield_leave()
+        shared3.via_jet_rt_session_shield_enter()
+        shared3.coll_call1_unit(release, shared3.word8(wrapping(node + I64{48})))
+        shared3.via_jet_rt_session_shield_leave()
     }
-    coll_meta_drop(callback_meta)
-    coll_meta_drop(meta)
-    jet_rt_free_8(node, ITER_NODE_BYTES)
+    shared3.coll_meta_drop(callback_meta)
+    shared3.coll_meta_drop(meta)
+    alloc.jet_rt_free_8(node, NODE_BYTES)
 }
 
 #Export(c) jet_rt_native_iter_to_list: fn(iter: I64, target: I64) {
-    iter_drain(iter, target)
+    drain(iter, target)
     jet_rt_native_iter_drop(iter)
 }
 
 #Export(c) jet_rt_native_iter_next: fn(iter: I64) -> I64 {
-    meta: iter_meta(iter)
-    slot: coll_slot_new(meta)
-    if iter_pull(iter, slot) { return slot }
-    jet_rt_free(slot, coll_size(meta), I64{8})
+    meta: meta2(iter)
+    slot: shared3.coll_slot_new(meta)
+    if pull2(iter, slot) { return slot }
+    alloc.jet_rt_free(slot, shared3.coll_size(meta), I64{8})
     I64{0}
 }
 
@@ -635,105 +626,96 @@ iter_list_release: fn(source: I64, _meta: I64) { coll_zero(source, I64{24}) }
 }
 
 #Export(c) jet_rt_native_iter_len: fn(iter: I64) -> I64 {
-    meta: iter_meta(iter)
-    slot: coll_slot_new(meta)
+    meta: meta2(iter)
+    slot: shared3.coll_slot_new(meta)
     ^count: I64{0}
-    loop iter_pull(iter, slot) {
-        coll_slot_drop(slot, meta)
+    loop pull2(iter, slot) {
+        shared3.coll_slot_drop(slot, meta)
         count += I64{1}
     }
-    jet_rt_free(slot, coll_size(meta), I64{8})
+    alloc.jet_rt_free(slot, shared3.coll_size(meta), I64{8})
     jet_rt_native_iter_drop(iter)
     count
 }
 
 #Export(c) jet_rt_native_iter_is_empty: fn(iter: I64) -> I64 {
     // The reference consumes the iterator, but probes just its first item.
-    meta: iter_meta(iter)
-    slot: coll_slot_new(meta)
-    present: iter_pull(iter, slot)
-    if present { coll_slot_drop(slot, meta) }
-    jet_rt_free(slot, coll_size(meta), I64{8})
+    meta: meta2(iter)
+    slot: shared3.coll_slot_new(meta)
+    present: pull2(iter, slot)
+    if present { shared3.coll_slot_drop(slot, meta) }
+    alloc.jet_rt_free(slot, shared3.coll_size(meta), I64{8})
     jet_rt_native_iter_drop(iter)
     if present { I64{0} } else { I64{1} }
 }
 
-#Export(c) jet_rt_native_iter_empty: fn(meta: I64) -> I64 { iter_new(I64{1}, meta) }
+#Export(c) jet_rt_native_iter_empty: fn(meta: I64) -> I64 { shared3.new7(I64{1}, meta) }
 
 #Export(c) jet_rt_native_iter_indexes: fn(count: I64, meta: I64) -> I64 {
-    node: iter_new(I64{2}, meta)
-    trap_store(wrapping(node + I64{32}), count)
+    node: shared3.new7(I64{2}, meta)
+    shared3.store7(wrapping(node + I64{32}), count)
     node
 }
 
-// Owning constructors discard their adopted source on a returned Root stop.
-// Its release callbacks execute in the actual stopped cleanup, not the
-// constructor's normal body or a constructor-static Task context.
-iter_discard_stopped_source: fn(source: I64) {
-    saved: jet_rt_session_cleanup_enter(jet_rt_session_status())
-    jet_rt_native_iter_drop(source)
-    jet_rt_session_cleanup_leave(saved)
-}
-
 #Export(c) jet_rt_native_iter_map: fn(source: I64, env: I64, invoke: I64, release: I64, meta: I64) -> I64 {
-    iter_callback(I64{6}, source, env, invoke, release, meta, meta)
+    callback2(I64{6}, source, env, invoke, release, meta, meta)
 }
 
 #Export(c) jet_rt_native_iter_map_mut: fn(source: I64, env: I64, invoke: I64, release: I64, meta: I64) -> I64 {
-    iter_callback(I64{6}, source, env, invoke, release, meta, meta)
+    callback2(I64{6}, source, env, invoke, release, meta, meta)
 }
 
 #Export(c) jet_rt_native_iter_filter: fn(source: I64, env: I64, invoke: I64, release: I64, meta: I64) -> I64 {
-    iter_callback(I64{7}, source, env, invoke, release, meta, iter_meta(source))
+    callback2(I64{7}, source, env, invoke, release, meta, meta2(source))
 }
 
 #Export(c) jet_rt_native_iter_take_while: fn(source: I64, env: I64, invoke: I64, release: I64, meta: I64) -> I64 {
-    iter_callback(I64{8}, source, env, invoke, release, meta, iter_meta(source))
+    callback2(I64{8}, source, env, invoke, release, meta, meta2(source))
 }
 
 #Export(c) jet_rt_native_iter_skip_while: fn(source: I64, env: I64, invoke: I64, release: I64, meta: I64) -> I64 {
-    iter_callback(I64{9}, source, env, invoke, release, meta, iter_meta(source))
+    callback2(I64{9}, source, env, invoke, release, meta, meta2(source))
 }
 
 #Export(c) jet_rt_native_iter_dedup: fn(source: I64, meta: I64) -> I64 {
-    iter_wrap(I64{10}, source, meta)
+    wrap(I64{10}, source, meta)
 }
 
 #Export(c) jet_rt_native_iter_intersperse: fn(source: I64, separator: I64, meta: I64, by_value: I64) -> I64 {
-    node: iter_wrap(I64{11}, source, meta)
-    saved: coll_slot_new(meta)
-    if (by_value != I64{0}) { coll_copy(separator, saved, coll_payload(meta)) } else {
-        coll_slot_clone(separator, saved, meta)
+    node: wrap(I64{11}, source, meta)
+    saved: shared3.coll_slot_new(meta)
+    if (by_value != I64{0}) { shared3.coll_copy(separator, saved, shared3.coll_payload(meta)) } else {
+        shared3.coll_slot_clone(separator, saved, meta)
     }
-    trap_store(wrapping(node + I64{96}), saved)
-    trap_store(wrapping(node + I64{104}), coll_meta_copy(meta))
+    shared3.store7(wrapping(node + I64{96}), saved)
+    shared3.store7(wrapping(node + I64{104}), shared3.coll_meta_copy(meta))
     node
 }
 
 // `intersperse_with(factory)`: the intersperse node, its separator made by
 // the factory each time one is yielded instead of cloned from a saved one.
 #Export(c) jet_rt_native_iter_intersperse_with: fn(source: I64, env: I64, invoke: I64, release: I64, meta: I64) -> I64 {
-    iter_callback(I64{11}, source, env, invoke, release, meta, meta)
+    callback2(I64{11}, source, env, invoke, release, meta, meta)
 }
 
-iter_nested: fn(kind: I64, source: I64, count: I64, meta: I64) -> I64 {
+nested2: fn(kind: I64, source: I64, count: I64, meta: I64) -> I64 {
     if (count <= I64{0}) {
-        iter_argument_stop(if (kind == I64{12}) { I64{2} } else { I64{3} })
-        iter_discard_stopped_source(source)
+        shared3.argument_stop(if (kind == I64{12}) { I64{2} } else { I64{3} })
+        shared3.discard_stopped_source(source)
         return I64{0}
     }
-    node: iter_wrap(kind, source, meta)
-    trap_store(wrapping(node + I64{32}), count)
-    trap_store(wrapping(node + I64{112}), coll_list_new())
+    node: wrap(kind, source, meta)
+    shared3.store7(wrapping(node + I64{32}), count)
+    shared3.store7(wrapping(node + I64{112}), shared3.coll_list_new())
     node
 }
 
 #Export(c) jet_rt_native_iter_chunks: fn(source: I64, count: I64, meta: I64) -> I64 {
-    iter_nested(I64{12}, source, count, meta)
+    nested2(I64{12}, source, count, meta)
 }
 
 #Export(c) jet_rt_native_iter_windows: fn(source: I64, count: I64, meta: I64) -> I64 {
-    iter_nested(I64{13}, source, count, meta)
+    nested2(I64{13}, source, count, meta)
 }
 
 // A flatten (kind 14) keeps its current child at +24 and how it reaches a
@@ -741,101 +723,101 @@ iter_nested: fn(kind: I64, source: I64, count: I64, meta: I64) -> I64 {
 // takes its header over; 1 an Iter item, the child itself; 2 an Iterator
 // item, which the convert callback at +120 moves into its own source.
 #Export(c) jet_rt_native_iter_flatten: fn(source: I64, meta: I64) -> I64 {
-    iter_wrap(I64{14}, source, meta)
+    wrap(I64{14}, source, meta)
 }
 
 #Export(c) jet_rt_native_iter_flatten_iters: fn(source: I64, meta: I64) -> I64 {
-    node: iter_wrap(I64{14}, source, meta)
-    trap_store(wrapping(node + I64{32}), I64{1})
+    node: wrap(I64{14}, source, meta)
+    shared3.store7(wrapping(node + I64{32}), I64{1})
     node
 }
 
 // `convert(item) -> Iter` moves the Iterator value out of the item slot; the
 // slot is reused for the next item and never dropped.
 #Export(c) jet_rt_native_iter_flatten_with: fn(source: I64, convert: I64, meta: I64) -> I64 {
-    node: iter_wrap(I64{14}, source, meta)
-    trap_store(wrapping(node + I64{32}), I64{2})
-    trap_store(wrapping(node + I64{120}), convert)
+    node: wrap(I64{14}, source, meta)
+    shared3.store7(wrapping(node + I64{32}), I64{2})
+    shared3.store7(wrapping(node + I64{120}), convert)
     node
 }
 
 // The child Iter of the item a flatten just pulled into `scratch`, which no
 // longer owns what it held.
-iter_flatten_child: fn(node: I64, source: I64, scratch: I64) -> I64 {
-    mode: trap_word(wrapping(node + I64{32}))
+flatten_child: fn(node: I64, source: I64, scratch: I64) -> I64 {
+    mode: shared3.word8(wrapping(node + I64{32}))
     if (mode == I64{1}) {
-        child: trap_word(scratch)
-        trap_store(scratch, I64{0})
+        child: shared3.word8(scratch)
+        shared3.store7(scratch, I64{0})
         return child
     }
-    if (mode == I64{2}) { return coll_call1(trap_word(wrapping(node + I64{120})), scratch) }
-    nested: jet_rt_native_iter_from_list(scratch, trap_word(wrapping(iter_meta(source) + I64{56})), I64{1})
-    trap_store(wrapping(nested + I64{128}), I64{1})
+    if (mode == I64{2}) { return shared3.coll_call1(shared3.word8(wrapping(node + I64{120})), scratch) }
+    nested: jet_rt_native_iter_from_list(scratch, shared3.word8(wrapping(meta2(source) + I64{56})), I64{1})
+    shared3.store7(wrapping(nested + I64{128}), I64{1})
     nested
 }
 
 #Export(c) jet_rt_native_iter_scan: fn(source: I64, seed: I64, seed_meta: I64, seed_by_value: I64, env: I64, invoke: I64, release: I64, meta: I64) -> I64 {
-    node: iter_callback(I64{16}, source, env, invoke, release, meta, meta)
-    saved: coll_slot_new(seed_meta)
-    if (seed_by_value != I64{0}) { coll_copy(seed, saved, coll_payload(seed_meta)) } else {
-        coll_slot_clone(seed, saved, seed_meta)
+    node: callback2(I64{16}, source, env, invoke, release, meta, meta)
+    saved: shared3.coll_slot_new(seed_meta)
+    if (seed_by_value != I64{0}) { shared3.coll_copy(seed, saved, shared3.coll_payload(seed_meta)) } else {
+        shared3.coll_slot_clone(seed, saved, seed_meta)
     }
-    trap_store(wrapping(node + I64{96}), saved)
-    trap_store(wrapping(node + I64{104}), coll_meta_copy(seed_meta))
+    shared3.store7(wrapping(node + I64{96}), saved)
+    shared3.store7(wrapping(node + I64{104}), shared3.coll_meta_copy(seed_meta))
     node
 }
 
-iter_repeat: fn(source: I64, count: I64, loops: Bool) -> I64 {
-    node: iter_wrap(I64{21}, source, iter_meta(source))
-    trap_store(wrapping(node + I64{32}), if (count < I64{0}) { I64{0} } else { count })
-    trap_store(wrapping(node + I64{112}), coll_list_new())
-    trap_store(wrapping(node + I64{128}), if loops { I64{1} } else { I64{0} })
+repeat: fn(source: I64, count: I64, loops: Bool) -> I64 {
+    node: wrap(I64{21}, source, meta2(source))
+    shared3.store7(wrapping(node + I64{32}), if (count < I64{0}) { I64{0} } else { count })
+    shared3.store7(wrapping(node + I64{112}), shared3.coll_list_new())
+    shared3.store7(wrapping(node + I64{128}), if loops { I64{1} } else { I64{0} })
     node
 }
 
 #Export(c) jet_rt_native_iter_repeat: fn(source: I64, count: I64) -> I64 {
-    iter_repeat(source, count, true)
+    repeat(source, count, true)
 }
 
 #Export(c) jet_rt_native_iter_cycle: fn(source: I64, count: I64) -> I64 {
-    iter_repeat(source, count, false)
+    repeat(source, count, false)
 }
 
 // `cycle()`: the source's whole pipeline once more on each pass, endlessly;
 // a source that cannot run again (iter_replayable) is a stop, never a
 // buffered or silent replay.
 #Export(c) jet_rt_native_iter_cycle_replay: fn(source: I64) -> I64 {
-    if !iter_replayable(source) {
-        iter_argument_stop(I64{6})
-        iter_discard_stopped_source(source)
+    if !replayable(source) {
+        shared3.argument_stop(I64{6})
+        shared3.discard_stopped_source(source)
         return I64{0}
     }
-    iter_replay_prepare(source)
-    iter_wrap(I64{34}, source, iter_meta(source))
+    replay_prepare(source)
+    wrap(I64{34}, source, meta2(source))
 }
 
 #Export(c) jet_rt_native_iter_drop_last: fn(source: I64, count: I64) -> I64 {
-    node: iter_wrap(I64{31}, source, iter_meta(source))
-    trap_store(wrapping(node + I64{32}), if (count < I64{0}) { I64{0} } else { count })
-    trap_store(wrapping(node + I64{112}), coll_list_new())
+    node: wrap(I64{31}, source, meta2(source))
+    shared3.store7(wrapping(node + I64{32}), if (count < I64{0}) { I64{0} } else { count })
+    shared3.store7(wrapping(node + I64{112}), shared3.coll_list_new())
     node
 }
 
 #Export(c) jet_rt_native_iter_split_at: fn(source: I64, count: I64, target: I64, left: I64, right: I64) {
-    meta: iter_meta(source)
-    slot: coll_slot_new(meta)
-    coll_zero(wrapping(target + left), I64{24})
-    coll_zero(wrapping(target + right), I64{24})
+    meta: meta2(source)
+    slot: shared3.coll_slot_new(meta)
+    shared3.coll_zero(wrapping(target + left), I64{24})
+    shared3.coll_zero(wrapping(target + right), I64{24})
     ^at: I64{0}
-    loop iter_pull(source, slot) {
-        coll_list_push(if at < count { target + left } else { target + right }, slot, meta)
+    loop pull2(source, slot) {
+        shared3.coll_list_push(if at < count { target + left } else { target + right }, slot, meta)
         at += I64{1}
     }
-    if (jet_rt_session_propagate() != I64{0}) {
-        coll_list_drop(wrapping(target + left), meta, I64{0})
-        coll_list_drop(wrapping(target + right), meta, I64{0})
+    if (shared3.via_jet_rt_session_propagate() != I64{0}) {
+        shared3.coll_list_drop(wrapping(target + left), meta, I64{0})
+        shared3.coll_list_drop(wrapping(target + right), meta, I64{0})
     }
-    jet_rt_free(slot, coll_size(meta), I64{8})
+    alloc.jet_rt_free(slot, shared3.coll_size(meta), I64{8})
     jet_rt_native_iter_drop(source)
 }
 
@@ -843,61 +825,61 @@ iter_repeat: fn(source: I64, count: I64, loops: Bool) -> I64 {
 // element's text is the String value its show writes to `text`; a stopped
 // show leaves `text` unwritten.
 #Export(c) jet_rt_native_iter_join_into: fn(out: I64, source: I64, separator: I64, meta: I64) {
-    builder: jet_rt_string_builder_new()
-    slot: coll_slot_new(iter_meta(source))
-    text: jet_rt_alloc(I64{24}, I64{8})
+    builder: shared3.via_jet_rt_string_builder_new()
+    slot: shared3.coll_slot_new(meta2(source))
+    text: alloc.jet_rt_alloc(I64{24}, I64{8})
     ^at: I64{0}
-    loop iter_pull(source, slot) {
-        if (at != I64{0}) { jet_rt_string_builder_push(builder, separator) }
-        ^_: coll_call2(trap_word(wrapping(meta + I64{24})), slot, text)
-        if (jet_rt_session_propagate() != I64{0}) {
-            coll_slot_drop(slot, iter_meta(source))
+    loop pull2(source, slot) {
+        if (at != I64{0}) { shared3.via_jet_rt_string_builder_push(builder, separator) }
+        ^_: shared3.coll_call2(shared3.word8(wrapping(meta + I64{24})), slot, text)
+        if (shared3.via_jet_rt_session_propagate() != I64{0}) {
+            shared3.coll_slot_drop(slot, meta2(source))
             break
         }
-        jet_rt_string_builder_push(builder, text)
-        jet_rt_string_drop(text)
-        coll_slot_drop(slot, iter_meta(source))
+        shared3.via_jet_rt_string_builder_push(builder, text)
+        shared3.via_jet_rt_string_drop(text)
+        shared3.coll_slot_drop(slot, meta2(source))
         at += I64{1}
     }
-    jet_rt_free(text, I64{24}, I64{8})
-    jet_rt_free(slot, coll_size(iter_meta(source)), I64{8})
+    alloc.jet_rt_free(text, I64{24}, I64{8})
+    alloc.jet_rt_free(slot, shared3.coll_size(meta2(source)), I64{8})
     jet_rt_native_iter_drop(source)
-    if (jet_rt_session_propagate() != I64{0}) {
-        jet_rt_string_drop(builder)
-        rt_text_put_inline(out, I64{0}, I64{0})
+    if (shared3.via_jet_rt_session_propagate() != I64{0}) {
+        shared3.via_jet_rt_string_drop(builder)
+        shared3.rt_text_put_inline(out, I64{0}, I64{0})
         return
     }
-    jet_rt_string_builder_finish_into(out, builder)
+    shared3.via_jet_rt_string_builder_finish_into(out, builder)
 }
 
 #Export(c) jet_rt_native_iter_compare: fn(source: I64, other: I64, meta: I64, by_value: I64) -> I64 {
     // The reference snapshots the second list before comparing lazily.
     b: jet_rt_native_iter_from_list(other, meta, by_value)
-    a_slot: coll_slot_new(iter_meta(source))
-    b_slot: coll_slot_new(meta)
+    a_slot: shared3.coll_slot_new(meta2(source))
+    b_slot: shared3.coll_slot_new(meta)
     ^order: I64{0}
     loop {
-        a_present: iter_pull(source, a_slot)
-        b_present: iter_pull(b, b_slot)
+        a_present: pull2(source, a_slot)
+        b_present: pull2(b, b_slot)
         if (a_present && b_present) {
-            order = iter_order(meta, a_slot, b_slot)
-            coll_slot_drop(a_slot, iter_meta(source))
-            coll_slot_drop(b_slot, meta)
+            order = order3(meta, a_slot, b_slot)
+            shared3.coll_slot_drop(a_slot, meta2(source))
+            shared3.coll_slot_drop(b_slot, meta)
             if (order != I64{0}) { break }
         } else {
             if a_present {
-                coll_slot_drop(a_slot, iter_meta(source))
+                shared3.coll_slot_drop(a_slot, meta2(source))
                 order = I64{1}
             }
             if b_present {
-                coll_slot_drop(b_slot, meta)
+                shared3.coll_slot_drop(b_slot, meta)
                 order = I64{-1}
             }
             break
         }
     }
-    jet_rt_free(a_slot, coll_size(iter_meta(source)), I64{8})
-    jet_rt_free(b_slot, coll_size(meta), I64{8})
+    alloc.jet_rt_free(a_slot, shared3.coll_size(meta2(source)), I64{8})
+    alloc.jet_rt_free(b_slot, shared3.coll_size(meta), I64{8})
     jet_rt_native_iter_drop(source)
     jet_rt_native_iter_drop(b)
     if (order < I64{0}) { I64{-1} } else if (order > I64{0}) { I64{1} } else { I64{0} }
@@ -906,56 +888,56 @@ iter_repeat: fn(source: I64, count: I64, loops: Bool) -> I64 {
 // Pulls every item once and keeps only the index of the last match: no list
 // of the source is built.
 #Export(c) jet_rt_native_iter_last_index_of: fn(source: I64, needle: I64, meta: I64, by_value: I64) -> I64 {
-    element: iter_meta(source)
-    wanted: coll_slot_new(meta)
-    if (by_value != I64{0}) { coll_copy(needle, wanted, coll_payload(meta)) } else {
-        coll_slot_clone(needle, wanted, meta)
+    element: meta2(source)
+    wanted: shared3.coll_slot_new(meta)
+    if (by_value != I64{0}) { shared3.coll_copy(needle, wanted, shared3.coll_payload(meta)) } else {
+        shared3.coll_slot_clone(needle, wanted, meta)
     }
-    current: coll_slot_new(element)
+    current: shared3.coll_slot_new(element)
     ^at: I64{0}
     ^found: I64{-1}
-    loop iter_pull(source, current) {
-        if iter_equal(meta, current, wanted) { found = at }
-        coll_slot_drop(current, element)
+    loop pull2(source, current) {
+        if equal2(meta, current, wanted) { found = at }
+        shared3.coll_slot_drop(current, element)
         at += I64{1}
     }
-    jet_rt_free(current, coll_size(element), I64{8})
-    coll_slot_free(wanted, meta)
+    alloc.jet_rt_free(current, shared3.coll_size(element), I64{8})
+    shared3.coll_slot_free(wanted, meta)
     jet_rt_native_iter_drop(source)
-    if (found < I64{0} || jet_rt_session_propagate() != I64{0}) { return I64{0} }
-    result: jet_rt_alloc(I64{8}, I64{8})
-    trap_store(result, jet_int_owned_from_i64(found))
+    if (found < I64{0} || shared3.via_jet_rt_session_propagate() != I64{0}) { return I64{0} }
+    result: alloc.jet_rt_alloc(I64{8}, I64{8})
+    shared3.store7(result, shared3.via_jet_int_owned_from_i64(found))
     result
 }
 
 // Pulls item by item and keeps only the previous item: the first descent
 // decides, and nothing after it is pulled.
 #Export(c) jet_rt_native_iter_is_sorted: fn(source: I64, meta: I64) -> I64 {
-    element: iter_meta(source)
-    previous: coll_slot_new(element)
-    current: coll_slot_new(element)
+    element: meta2(source)
+    previous: shared3.coll_slot_new(element)
+    current: shared3.coll_slot_new(element)
     ^sorted: I64{1}
-    if iter_pull(source, previous) {
-        loop iter_pull(source, current) {
-            descent: iter_order(meta, previous, current) > I64{0}
-            coll_slot_drop(previous, element)
-            coll_copy(current, previous, coll_payload(element))
+    if pull2(source, previous) {
+        loop pull2(source, current) {
+            descent: order3(meta, previous, current) > I64{0}
+            shared3.coll_slot_drop(previous, element)
+            shared3.coll_copy(current, previous, shared3.coll_payload(element))
             if descent {
                 sorted = I64{0}
                 break
             }
         }
-        coll_slot_drop(previous, element)
+        shared3.coll_slot_drop(previous, element)
     }
-    jet_rt_free(previous, coll_size(element), I64{8})
-    jet_rt_free(current, coll_size(element), I64{8})
+    alloc.jet_rt_free(previous, shared3.coll_size(element), I64{8})
+    alloc.jet_rt_free(current, shared3.coll_size(element), I64{8})
     jet_rt_native_iter_drop(source)
-    if (jet_rt_session_propagate() != I64{0}) { return I64{0} }
+    if (shared3.via_jet_rt_session_propagate() != I64{0}) { return I64{0} }
     sorted
 }
 
 #Export(c) jet_rt_native_iter_dedup_by: fn(source: I64, env: I64, invoke: I64, release: I64, meta: I64) -> I64 {
-    iter_callback(I64{32}, source, env, invoke, release, meta, iter_meta(source))
+    callback2(I64{32}, source, env, invoke, release, meta, meta2(source))
 }
 
 // The keys of the items in order, each computed once: the first descent
@@ -964,26 +946,26 @@ iter_repeat: fn(source: I64, count: I64, loops: Bool) -> I64 {
     jet_rt_native_iter_is_sorted(jet_rt_native_iter_map(source, env, invoke, release, meta), meta)
 }
 
-iter_release_callback: fn(node: I64) {
-    release: trap_word(wrapping(node + I64{64}))
+release_callback: fn(node: I64) {
+    release: shared3.word8(wrapping(node + I64{64}))
     if (release != I64{0}) {
-        jet_rt_session_shield_enter()
-        coll_call1_unit(release, trap_word(wrapping(node + I64{48})))
-        jet_rt_session_shield_leave()
-        trap_store(wrapping(node + I64{64}), I64{0})
+        shared3.via_jet_rt_session_shield_enter()
+        shared3.coll_call1_unit(release, shared3.word8(wrapping(node + I64{48})))
+        shared3.via_jet_rt_session_shield_leave()
+        shared3.store7(wrapping(node + I64{64}), I64{0})
     }
 }
 
 #Export(c) jet_rt_native_iter_flat_map: fn(source: I64, env: I64, invoke: I64, release: I64, meta: I64) -> I64 {
     mapped: jet_rt_native_iter_map(source, env, invoke, release, meta)
-    trap_store(wrapping(mapped + I64{128}), I64{1})
-    jet_rt_native_iter_flatten(mapped, trap_word(wrapping(meta + I64{56})))
+    shared3.store7(wrapping(mapped + I64{128}), I64{1})
+    jet_rt_native_iter_flatten(mapped, shared3.word8(wrapping(meta + I64{56})))
 }
 
 #Export(c) jet_rt_native_iter_filter_map: fn(source: I64, env: I64, invoke: I64, release: I64, meta: I64) -> I64 {
-    node: iter_callback(I64{26}, source, env, invoke, release, meta, trap_word(wrapping(meta + I64{56})))
-    if ((trap_word(wrapping(meta + I64{48})) & I64{4294967295}) != I64{7}) {
-        trap_store(wrapping(node + I64{120}), coll_slot_new(trap_word(wrapping(meta + I64{64}))))
+    node: callback2(I64{26}, source, env, invoke, release, meta, shared3.word8(wrapping(meta + I64{56})))
+    if ((shared3.word8(wrapping(meta + I64{48})) & I64{4294967295}) != I64{7}) {
+        shared3.store7(wrapping(node + I64{120}), shared3.coll_slot_new(shared3.word8(wrapping(meta + I64{64}))))
     }
     node
 }
@@ -992,24 +974,24 @@ iter_release_callback: fn(node: I64) {
 // or error (an Err payload). Returns 1=success, 0=failure. An Option whose
 // kind word carries ITER_INLINE_OPTION is one inline word (JetIR
 // ir_lazy_meta): the word is the payload's, INT_OPTION_NONE its None.
-iter_unbox: fn(carrier_slot: I64, carrier: I64, target: I64, error: I64) -> Bool {
-    raw: trap_word(carrier_slot)
-    kind: trap_word(wrapping(carrier + I64{48}))
+unbox: fn(carrier_slot: I64, carrier: I64, target: I64, error: I64) -> Bool {
+    raw: shared3.word8(carrier_slot)
+    kind: shared3.word8(wrapping(carrier + I64{48}))
     optional: kind & I64{4294967295} == I64{7}
-    ok: trap_word(wrapping(carrier + I64{56}))
+    ok: shared3.word8(wrapping(carrier + I64{56}))
     if optional {
-        if (kind & ITER_INLINE_OPTION != I64{0}) {
-            if (raw == INT_OPTION_NONE) { return false }
-            trap_store(target, raw)
+        if (kind & INLINE_OPTION != I64{0}) {
+            if (raw == shared3.OPTION_NONE) { return false }
+            shared3.store7(target, raw)
             return true
         }
         if (raw == I64{0}) { return false }
-        iter_box_take(raw, I64{0}, coll_size(ok), target, ok)
+        box_take(raw, I64{0}, shared3.coll_size(ok), target, ok)
         return true
     }
-    failure: trap_word(wrapping(carrier + I64{64}))
-    success: trap_word(raw) != I64{0}
-    iter_box_take(raw, I64{8}, coll_result_size(ok, failure), if success { target } else { error }, if success { ok } else { failure })
+    failure: shared3.word8(wrapping(carrier + I64{64}))
+    success: shared3.word8(raw) != I64{0}
+    box_take(raw, I64{8}, shared3.coll_result_size(ok, failure), if success { target } else { error }, if success { ok } else { failure })
     success
 }
 
@@ -1017,146 +999,146 @@ iter_unbox: fn(carrier_slot: I64, carrier: I64, target: I64, error: I64) -> Bool
 // of `size` bytes into `target`, consuming the carrier's ownership.
 // A heap box gives its payload up and is freed without dropping it; a static
 // box keeps its payload, so target gets a clone and the static box is left alone.
-iter_box_take: fn(raw: I64, offset: I64, size: I64, target: I64, meta: I64) {
-    if jet_rt_block_unique(raw) {
-        coll_copy(wrapping(raw + offset), target, coll_payload(meta))
-        jet_rt_free(raw, size, I64{8})
+box_take: fn(raw: I64, offset: I64, size: I64, target: I64, meta: I64) {
+    if refcount.jet_rt_block_unique(raw) {
+        shared3.coll_copy(wrapping(raw + offset), target, shared3.coll_payload(meta))
+        alloc.jet_rt_free(raw, size, I64{8})
         return
     }
-    coll_slot_clone(raw + offset, target, meta)
+    shared3.coll_slot_clone(raw + offset, target, meta)
 }
 
-iter_pull_filter_map: fn(node: I64, output: I64) -> Bool {
-    source: trap_word(wrapping(node + I64{16}))
-    input: trap_word(wrapping(node + I64{80}))
-    result: trap_word(wrapping(node + I64{88}))
-    carrier: trap_word(wrapping(node + I64{72}))
-    optional: (trap_word(wrapping(carrier + I64{48})) & I64{4294967295}) == I64{7}
-    error_meta: trap_word(wrapping(carrier + I64{64}))
-    error: trap_word(wrapping(node + I64{120}))
-    loop iter_pull(source, input) {
-        ready: iter_unary(node, input, result)
-        coll_slot_drop(input, iter_meta(source))
+pull_filter_map: fn(node: I64, output: I64) -> Bool {
+    source: shared3.word8(wrapping(node + I64{16}))
+    input: shared3.word8(wrapping(node + I64{80}))
+    result: shared3.word8(wrapping(node + I64{88}))
+    carrier: shared3.word8(wrapping(node + I64{72}))
+    optional: (shared3.word8(wrapping(carrier + I64{48})) & I64{4294967295}) == I64{7}
+    error_meta: shared3.word8(wrapping(carrier + I64{64}))
+    error: shared3.word8(wrapping(node + I64{120}))
+    loop pull2(source, input) {
+        ready: unary(node, input, result)
+        shared3.coll_slot_drop(input, meta2(source))
         if !ready { break }
-        if iter_unbox(result, carrier, output, error) { return true }
-        if !optional { coll_slot_drop(error, error_meta) }
+        if unbox(result, carrier, output, error) { return true }
+        if !optional { shared3.coll_slot_drop(error, error_meta) }
     }
     false
 }
 
-iter_try_callback: fn(source: I64, env: I64, invoke: I64, release: I64, carrier: I64, filter: Bool) -> I64 {
-    node: iter_callback(I64{6}, source, env, invoke, release, carrier, carrier)
-    input_meta: iter_meta(source)
-    output_meta: if filter { input_meta } else { trap_word(wrapping(carrier + I64{56})) }
-    optional: (trap_word(wrapping(carrier + I64{48})) & I64{4294967295}) == I64{7}
-    error_meta: trap_word(wrapping(carrier + I64{64}))
-    input: trap_word(wrapping(node + I64{80}))
-    raw_result: trap_word(wrapping(node + I64{88}))
-    value: coll_slot_new(trap_word(wrapping(carrier + I64{56})))
-    error: if optional { I64{0} } else { coll_slot_new(error_meta) }
-    header: coll_list_new()
+try_callback: fn(source: I64, env: I64, invoke: I64, release: I64, carrier: I64, filter: Bool) -> I64 {
+    node: callback2(I64{6}, source, env, invoke, release, carrier, carrier)
+    input_meta: meta2(source)
+    output_meta: if filter { input_meta } else { shared3.word8(wrapping(carrier + I64{56})) }
+    optional: (shared3.word8(wrapping(carrier + I64{48})) & I64{4294967295}) == I64{7}
+    error_meta: shared3.word8(wrapping(carrier + I64{64}))
+    input: shared3.word8(wrapping(node + I64{80}))
+    raw_result: shared3.word8(wrapping(node + I64{88}))
+    value: shared3.coll_slot_new(shared3.word8(wrapping(carrier + I64{56})))
+    error: if optional { I64{0} } else { shared3.coll_slot_new(error_meta) }
+    header: shared3.coll_list_new()
     ^success: true
     ^stopped: false
-    loop iter_pull(source, input) {
-        if !iter_unary(node, input, raw_result) {
-            coll_slot_drop(input, input_meta)
+    loop pull2(source, input) {
+        if !unary(node, input, raw_result) {
+            shared3.coll_slot_drop(input, input_meta)
             stopped = true
             break
         }
-        if !iter_unbox(raw_result, carrier, value, error) {
-            coll_slot_drop(input, input_meta)
+        if !unbox(raw_result, carrier, value, error) {
+            shared3.coll_slot_drop(input, input_meta)
             success = false
             break
         }
         if filter {
-            if (trap_byte(value) != I64{0}) { coll_list_push(header, input, input_meta) } else {
-                coll_slot_drop(input, input_meta)
+            if (shared3.byte4(value) != I64{0}) { shared3.coll_list_push(header, input, input_meta) } else {
+                shared3.coll_slot_drop(input, input_meta)
             }
-            coll_slot_drop(value, trap_word(wrapping(carrier + I64{56})))
+            shared3.coll_slot_drop(value, shared3.word8(wrapping(carrier + I64{56})))
         } else {
-            coll_slot_drop(input, input_meta)
-            coll_list_push(header, value, output_meta)
+            shared3.coll_slot_drop(input, input_meta)
+            shared3.coll_list_push(header, value, output_meta)
         }
     }
-    stopped = stopped || jet_rt_session_propagate() != I64{0}
-    jet_rt_free(value, coll_size(trap_word(wrapping(carrier + I64{56}))), I64{8})
+    stopped = stopped || shared3.via_jet_rt_session_propagate() != I64{0}
+    alloc.jet_rt_free(value, shared3.coll_size(shared3.word8(wrapping(carrier + I64{56}))), I64{8})
     ^result: I64{0}
     if (success && !stopped) {
         result_iter: jet_rt_native_iter_from_list(header, output_meta, I64{1})
         if optional {
-            result = jet_rt_alloc(I64{8}, I64{8})
-            trap_store(result, result_iter)
+            result = alloc.jet_rt_alloc(I64{8}, I64{8})
+            shared3.store7(result, result_iter)
         } else {
-            result = jet_rt_alloc(coll_result_size(trap_word(wrapping(carrier + I64{56})), error_meta), I64{8})
-            trap_store(result, I64{1})
-            trap_store(wrapping(result + I64{8}), result_iter)
+            result = alloc.jet_rt_alloc(shared3.coll_result_size(shared3.word8(wrapping(carrier + I64{56})), error_meta), I64{8})
+            shared3.store7(result, I64{1})
+            shared3.store7(wrapping(result + I64{8}), result_iter)
         }
     } else {
-        coll_list_drop(header, output_meta, I64{0})
+        shared3.coll_list_drop(header, output_meta, I64{0})
         if (!optional && !stopped) {
-            result = jet_rt_alloc(coll_result_size(trap_word(wrapping(carrier + I64{56})), error_meta), I64{8})
-            trap_store(result, I64{0})
-            coll_copy(error, wrapping(result + I64{8}), coll_payload(error_meta))
+            result = alloc.jet_rt_alloc(shared3.coll_result_size(shared3.word8(wrapping(carrier + I64{56})), error_meta), I64{8})
+            shared3.store7(result, I64{0})
+            shared3.coll_copy(error, wrapping(result + I64{8}), shared3.coll_payload(error_meta))
         }
-        if (!optional && !success && stopped) { coll_slot_drop(error, error_meta) }
+        if (!optional && !success && stopped) { shared3.coll_slot_drop(error, error_meta) }
     }
-    jet_rt_free(header, I64{24}, I64{8})
-    if !optional { jet_rt_free(error, coll_size(error_meta), I64{8}) }
+    alloc.jet_rt_free(header, I64{24}, I64{8})
+    if !optional { alloc.jet_rt_free(error, shared3.coll_size(error_meta), I64{8}) }
     jet_rt_native_iter_drop(node)
     result
 }
 
 #Export(c) jet_rt_native_iter_try_map: fn(source: I64, env: I64, invoke: I64, release: I64, meta: I64) -> I64 {
-    iter_try_callback(source, env, invoke, release, meta, false)
+    try_callback(source, env, invoke, release, meta, false)
 }
 
 #Export(c) jet_rt_native_iter_try_filter: fn(source: I64, env: I64, invoke: I64, release: I64, meta: I64) -> I64 {
-    iter_try_callback(source, env, invoke, release, meta, true)
+    try_callback(source, env, invoke, release, meta, true)
 }
 
 #Export(c) jet_rt_native_iter_try_collect: fn(source: I64, list_meta: I64, error_meta: I64) -> I64 {
-    carrier: iter_meta(source)
-    element: trap_word(wrapping(list_meta + I64{56}))
-    slot: coll_slot_new(carrier)
-    value: coll_slot_new(element)
+    carrier: meta2(source)
+    element: shared3.word8(wrapping(list_meta + I64{56}))
+    slot: shared3.coll_slot_new(carrier)
+    value: shared3.coll_slot_new(element)
     optional: error_meta == I64{0}
-    error: if optional { I64{0} } else { coll_slot_new(error_meta) }
-    header: coll_list_new()
+    error: if optional { I64{0} } else { shared3.coll_slot_new(error_meta) }
+    header: shared3.coll_list_new()
     ^success: true
-    loop iter_pull(source, slot) {
-        if !iter_unbox(slot, carrier, value, error) {
+    loop pull2(source, slot) {
+        if !unbox(slot, carrier, value, error) {
             success = false
             break
         }
-        coll_list_push(header, value, element)
+        shared3.coll_list_push(header, value, element)
     }
     ^result: I64{0}
-    stopped: jet_rt_session_propagate() != I64{0}
+    stopped: shared3.via_jet_rt_session_propagate() != I64{0}
     if !stopped {
         if optional {
             if success {
-                result = coll_slot_new(list_meta)
-                coll_copy(header, result, I64{24})
+                result = shared3.coll_slot_new(list_meta)
+                shared3.coll_copy(header, result, I64{24})
             }
         } else {
-            result = jet_rt_alloc(coll_result_size(list_meta, error_meta), I64{8})
-            trap_store(result, if success { I64{1} } else { I64{0} })
-            coll_copy(if success { header } else { error }, wrapping(result + I64{8}), coll_payload(if success { list_meta } else { error_meta }))
+            result = alloc.jet_rt_alloc(shared3.coll_result_size(list_meta, error_meta), I64{8})
+            shared3.store7(result, if success { I64{1} } else { I64{0} })
+            shared3.coll_copy(if success { header } else { error }, wrapping(result + I64{8}), shared3.coll_payload(if success { list_meta } else { error_meta }))
         }
     }
-    if (!optional && !success && stopped) { coll_slot_drop(error, error_meta) }
-    if (!success || stopped) { coll_list_drop(header, element, I64{0}) }
-    jet_rt_free(header, I64{24}, I64{8})
-    jet_rt_free(value, coll_size(element), I64{8})
-    jet_rt_free(slot, coll_size(carrier), I64{8})
-    if !optional { jet_rt_free(error, coll_size(error_meta), I64{8}) }
+    if (!optional && !success && stopped) { shared3.coll_slot_drop(error, error_meta) }
+    if (!success || stopped) { shared3.coll_list_drop(header, element, I64{0}) }
+    alloc.jet_rt_free(header, I64{24}, I64{8})
+    alloc.jet_rt_free(value, shared3.coll_size(element), I64{8})
+    alloc.jet_rt_free(slot, shared3.coll_size(carrier), I64{8})
+    if !optional { alloc.jet_rt_free(error, shared3.coll_size(error_meta), I64{8}) }
     jet_rt_native_iter_drop(source)
     result
 }
 
 #Export(c) jet_rt_native_iter_chunk_while: fn(source: I64, env: I64, invoke: I64, release: I64, meta: I64, list_meta: I64) -> I64 {
-    node: iter_callback(I64{33}, source, env, invoke, release, meta, list_meta)
-    trap_store(wrapping(node + I64{112}), coll_list_new())
+    node: callback2(I64{33}, source, env, invoke, release, meta, list_meta)
+    shared3.store7(wrapping(node + I64{112}), shared3.coll_list_new())
     node
 }
 
@@ -1166,19 +1148,19 @@ iter_try_callback: fn(source: I64, env: I64, invoke: I64, release: I64, carrier:
 #Export(c) jet_rt_native_iter_cursor_init: fn(source: I64, step: I64, has_step: I64) -> I64 {
     stride: if (has_step == I64{0}) { I64{1} } else { step }
     if (stride <= I64{0}) {
-        iter_argument_stop(I64{4})
-        iter_discard_stopped_source(source)
+        shared3.argument_stop(I64{4})
+        shared3.discard_stopped_source(source)
         return I64{0}
     }
-    cursor: jet_rt_alloc(I64{40}, I64{8})
-    slot: coll_slot_new(iter_meta(source))
-    trap_store(cursor, source)
-    trap_store(wrapping(cursor + I64{8}), slot)
-    trap_store(wrapping(cursor + I64{16}), stride)
-    present: iter_pull(source, slot)
-    trap_store(wrapping(cursor + I64{24}), if present { I64{1} } else { I64{0} })
-    trap_store(wrapping(cursor + I64{32}), if present { I64{0} } else { I64{1} })
-    if (jet_rt_session_propagate() != I64{0}) {
+    cursor: alloc.jet_rt_alloc(I64{40}, I64{8})
+    slot: shared3.coll_slot_new(meta2(source))
+    shared3.store7(cursor, source)
+    shared3.store7(wrapping(cursor + I64{8}), slot)
+    shared3.store7(wrapping(cursor + I64{16}), stride)
+    present: pull2(source, slot)
+    shared3.store7(wrapping(cursor + I64{24}), if present { I64{1} } else { I64{0} })
+    shared3.store7(wrapping(cursor + I64{32}), if present { I64{0} } else { I64{1} })
+    if (shared3.via_jet_rt_session_propagate() != I64{0}) {
         jet_rt_native_iter_cursor_drop(cursor)
         return I64{0}
     }
@@ -1186,56 +1168,107 @@ iter_try_callback: fn(source: I64, env: I64, invoke: I64, release: I64, carrier:
 }
 
 #Export(c) jet_rt_native_iter_cursor_test: fn(cursor: I64) -> I64 {
-    trap_word(wrapping(cursor + I64{24}))
+    shared3.word8(wrapping(cursor + I64{24}))
 }
 
 #Export(c) jet_rt_native_iter_cursor_value: fn(cursor: I64, target: I64, by_value: I64) {
-    if (trap_word(wrapping(cursor + I64{24})) == I64{0}) {
-        iter_argument_stop(I64{5})
+    if (shared3.word8(wrapping(cursor + I64{24})) == I64{0}) {
+        shared3.argument_stop(I64{5})
         return
     }
-    source: trap_word(cursor)
-    coll_copy(trap_word(wrapping(cursor + I64{8})), target, coll_payload(iter_meta(source)))
-    if (by_value != I64{0}) { trap_store(wrapping(cursor + I64{24}), I64{0}) }
+    source: shared3.word8(cursor)
+    shared3.coll_copy(shared3.word8(wrapping(cursor + I64{8})), target, shared3.coll_payload(meta2(source)))
+    if (by_value != I64{0}) { shared3.store7(wrapping(cursor + I64{24}), I64{0}) }
 }
 
 #Export(c) jet_rt_native_iter_cursor_advance: fn(cursor: I64) {
-    if (trap_word(wrapping(cursor + I64{32})) != I64{0}) {
+    if (shared3.word8(wrapping(cursor + I64{32})) != I64{0}) {
         return
     }
-    source: trap_word(cursor)
-    slot: trap_word(wrapping(cursor + I64{8}))
-    meta: iter_meta(source)
-    if (trap_word(wrapping(cursor + I64{24})) != I64{0}) { coll_slot_drop(slot, meta) }
-    trap_store(wrapping(cursor + I64{24}), I64{0})
-    ^skip: trap_word(wrapping(cursor + I64{16})) - I64{1}
+    source: shared3.word8(cursor)
+    slot: shared3.word8(wrapping(cursor + I64{8}))
+    meta: meta2(source)
+    if (shared3.word8(wrapping(cursor + I64{24})) != I64{0}) { shared3.coll_slot_drop(slot, meta) }
+    shared3.store7(wrapping(cursor + I64{24}), I64{0})
+    ^skip: shared3.word8(wrapping(cursor + I64{16})) - I64{1}
     loop skip > (I64{0}) {
-        if !iter_pull(source, slot) {
-            trap_store(wrapping(cursor + I64{32}), I64{1})
+        if !pull2(source, slot) {
+            shared3.store7(wrapping(cursor + I64{32}), I64{1})
             return
         }
-        coll_slot_drop(slot, meta)
+        shared3.coll_slot_drop(slot, meta)
         skip -= I64{1}
     }
-    present: iter_pull(source, slot)
-    trap_store(wrapping(cursor + I64{24}), if present { I64{1} } else { I64{0} })
-    trap_store(wrapping(cursor + I64{32}), if present { I64{0} } else { I64{1} })
+    present: pull2(source, slot)
+    shared3.store7(wrapping(cursor + I64{24}), if present { I64{1} } else { I64{0} })
+    shared3.store7(wrapping(cursor + I64{32}), if present { I64{0} } else { I64{1} })
 }
 
 #Export(c) jet_rt_native_iter_cursor_drop: fn(cursor: I64) {
     if (cursor == I64{0}) {
         return
     }
-    source: trap_word(cursor)
-    meta: iter_meta(source)
-    slot: trap_word(wrapping(cursor + I64{8}))
-    if (trap_word(wrapping(cursor + I64{24})) != I64{0}) { coll_slot_drop(slot, meta) }
-    jet_rt_free(slot, coll_size(meta), I64{8})
+    source: shared3.word8(cursor)
+    meta: meta2(source)
+    slot: shared3.word8(wrapping(cursor + I64{8}))
+    if (shared3.word8(wrapping(cursor + I64{24})) != I64{0}) { shared3.coll_slot_drop(slot, meta) }
+    alloc.jet_rt_free(slot, shared3.coll_size(meta), I64{8})
     jet_rt_native_iter_drop(source)
-    jet_rt_free(cursor, I64{40}, I64{8})
+    alloc.jet_rt_free(cursor, I64{40}, I64{8})
 }
 
-iter_argument_stop: fn(kind: I64) {
+#Export(c) jet_rt_native_iter_progress: fn(source: I64, description: I64, format: I64) -> I64 {
+    node: wrap(I64{27}, source, meta2(source))
+    hook(node, shared3.via_jet_rt_progress_state_new(description, format, shared3.exact_length(source)), rt_iter_progress_pull_address(), rt_iter_progress_release_address())
+    node
+}
+
+#Export(c) jet_rt_native_iter_progress_pull: fn(node: I64, output: I64) -> I64 {
+    state: shared3.word8(wrapping(node + I64{48}))
+    if !pull2(shared3.word8(wrapping(node + I64{16})), output) {
+        shared3.via_jet_rt_progress_state_finish(state)
+        return I64{0}
+    }
+    shared3.via_jet_rt_progress_state_advance(state)
+    if (shared3.via_jet_rt_session_propagate() != I64{0}) {
+        shared3.coll_slot_drop(output, meta2(node))
+        return I64{0}
+    }
+    I64{1}
+}
+
+#Export(c) jet_rt_native_iter_progress_release: fn(state: I64) -> I64 {
+    shared3.via_jet_rt_progress_state_drop(state)
+    I64{0}
+}
+
+shared3: module {
+new7: fn(kind: I64, meta: I64) -> I64 {
+    node: alloc.jet_rt_alloc_8(NODE_BYTES)
+    coll_zero(node, NODE_BYTES)
+    store7(node, kind)
+    store7(wrapping(node + I64{8}), coll_meta_copy(meta))
+    node
+}
+
+// The channel layer supplies its descriptor before the first blocking pull.
+// This node owns the receiver, not another iterator or a per-item holder.
+channel_new2: fn(receiver: I64, meta: I64) -> I64 {
+    node: new7(I64{28}, meta)
+    hook(node, receiver, rt_iter_channel_pull_address(), rt_iter_channel_release_address())
+    node
+}
+
+// Owning constructors discard their adopted source on a returned Root stop.
+// Its release callbacks execute in the actual stopped cleanup, not the
+// constructor's normal body or a constructor-static Task context.
+discard_stopped_source: fn(source: I64) {
+    saved: via_jet_rt_session_cleanup_enter(via_jet_rt_session_status())
+    jet_rt_native_iter_drop(source)
+    via_jet_rt_session_cleanup_leave(saved)
+}
+
+argument_stop: fn(kind: I64) {
     reason: if {
         (kind == I64{0}) -> trap_msg_sequence_count_text()
         (kind == I64{1}) -> trap_msg_sequence_step_text()
@@ -1245,69 +1278,46 @@ iter_argument_stop: fn(kind: I64) {
         (kind == I64{5}) -> trap_msg_cursor_exhausted_text()
         else -> trap_msg_sequence_cycle_text()
     }
-    trap_stop(I64{1}, rt_text_data(reason), rt_text_len(reason), I64{0}, I64{0})
-    trap_header(I64{0})
-    trap_write_static(reason)
+    stop4(I64{1}, rt_text_data(reason), rt_text_len(reason), I64{0}, I64{0})
+    header3(I64{0})
+    write_static(reason)
     if (kind < I64{4} || kind == I64{6}) { trap_msg_collections_end() } else { trap_msg_prelude_end() }
-    trap_footer(I64{0})
+    footer2(I64{0})
 }
 
 // Only sources whose size hint bounds agree supply a progress total.
 // Custom chunks/windows/dedup/split iterators intentionally have no hint.
-iter_exact_length: fn(node: I64) -> I64 {
-    kind: trap_word(node)
-    index: trap_word(wrapping(node + I64{40}))
-    count: trap_word(wrapping(node + I64{32}))
+exact_length: fn(node: I64) -> I64 {
+    kind: word8(node)
+    index: word8(wrapping(node + I64{40}))
+    count: word8(wrapping(node + I64{32}))
     if (kind == I64{29}) { return iter_source_length(node) }
-    if (kind == I64{0}) { return trap_word(trap_word(wrapping(node + I64{112}))) - index }
+    if (kind == I64{0}) { return word8(word8(wrapping(node + I64{112}))) - index }
     if (kind == I64{1}) { return I64{0} }
     if (kind == I64{2}) { return if count > index { count - index } else { I64{0} } }
     if (kind == I64{21}) {
         // A repeat's total waits on its source's length; a cycle yields its
         // count unless its source turns out empty.
-        if (trap_word(wrapping(node + I64{128})) != I64{0}) { return if (count == I64{0}) { I64{0} } else { I64{-1} } }
+        if (word8(wrapping(node + I64{128})) != I64{0}) { return if (count == I64{0}) { I64{0} } else { I64{-1} } }
         if (index >= count) { return I64{0} }
-        if (trap_word(trap_word(wrapping(node + I64{112}))) != I64{0}) { return count - index }
-        source: trap_word(wrapping(node + I64{16}))
+        if (word8(word8(wrapping(node + I64{112}))) != I64{0}) { return count - index }
+        source: word8(wrapping(node + I64{16}))
         if (source == I64{0}) { return I64{0} }
-        ahead: iter_exact_length(source)
+        ahead: exact_length(source)
         if (ahead < I64{0}) { return I64{-1} }
         return if (ahead == I64{0}) { I64{0} } else { count - index }
     }
     if (kind != I64{6} && kind != I64{16} && kind != I64{27} && kind != I64{31}) {
         return I64{-1}
     }
-    length: iter_exact_length(trap_word(wrapping(node + I64{16})))
+    length: exact_length(word8(wrapping(node + I64{16})))
     if (length < I64{0}) { return I64{-1} }
     if (kind == I64{31}) {
         // The source's rest and the items held back, less the count.
-        ahead: length + trap_word(trap_word(wrapping(node + I64{112})))
+        ahead: length + word8(word8(wrapping(node + I64{112})))
         return if ahead > count { ahead - count } else { I64{0} }
     }
     length
 }
-
-#Export(c) jet_rt_native_iter_progress: fn(source: I64, description: I64, format: I64) -> I64 {
-    node: iter_wrap(I64{27}, source, iter_meta(source))
-    iter_hook(node, jet_rt_progress_state_new(description, format, iter_exact_length(source)), rt_iter_progress_pull_address(), rt_iter_progress_release_address())
-    node
-}
-
-#Export(c) jet_rt_native_iter_progress_pull: fn(node: I64, output: I64) -> I64 {
-    state: trap_word(wrapping(node + I64{48}))
-    if !iter_pull(trap_word(wrapping(node + I64{16})), output) {
-        jet_rt_progress_state_finish(state)
-        return I64{0}
-    }
-    jet_rt_progress_state_advance(state)
-    if (jet_rt_session_propagate() != I64{0}) {
-        coll_slot_drop(output, iter_meta(node))
-        return I64{0}
-    }
-    I64{1}
-}
-
-#Export(c) jet_rt_native_iter_progress_release: fn(state: I64) -> I64 {
-    jet_rt_progress_state_drop(state)
-    I64{0}
+via_jet_rt_native_iter_from_list: fn(source: I64, meta: I64, by_value: I64) -> I64 { jet_rt_native_iter_from_list(source, meta, by_value) }
 }

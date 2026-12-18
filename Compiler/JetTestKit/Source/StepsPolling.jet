@@ -1,5 +1,6 @@
 use time: core.time
 
+common: module {
 // Split only unquoted conjunctions: quoted JSON/string contents stay intact.
 kit_steps_predicates: fn(text: String) -> [String]? {
     body: kit_steps_body(text)
@@ -19,7 +20,7 @@ kit_steps_predicates: fn(text: String) -> [String]? {
     Val(result)
 }
 
-kit_steps_poll_step: fn(label: String, original: String) -> KitStep? {
+kit_steps_poll_step: fn(label: String, original: String) -> Step? {
     if label == "" || label.contains(" ") || label.contains("\t") { return None }
     body: kit_steps_body(original)
     tokens: kit_steps_tokens(body) ?? return None
@@ -38,7 +39,7 @@ kit_steps_poll_step: fn(label: String, original: String) -> KitStep? {
     timeout: kit_steps_duration_ns(tokens[boundary + 1].text) ?? return None
     interval: kit_steps_duration_ns(tokens[boundary + 3].text) ?? return None
     predicates: kit_steps_predicates(kit_steps_byte_slice(body, tokens[until + 1].start, tokens[boundary - 1].end)) ?? return None
-    ^assertions: [KitAssertion]{}
+    ^assertions: [Assertion]{}
     ^exit: "0"
     reason: kit_steps_byte_slice(original, kit_steps_comment(original), original.count_bytes())
     loop predicate in predicates {
@@ -49,7 +50,7 @@ kit_steps_poll_step: fn(label: String, original: String) -> KitStep? {
             if kit_steps_integer(form) == None { return None }
             // Every explicit status is checked below; "any" must not exempt exit 101 from process failure classification.
             exit = "any"
-            KitAssertion{stream: "exit", path: "", mode: "in", value: "", alternatives: [form]}
+            Assertion{stream: "exit", path: "", mode: "in", value: "", alternatives: [form]}
         } else if subject == "json" {
             kit_steps_json_assertion("{form} {reason}") ?? return None
         } else {
@@ -59,10 +60,10 @@ kit_steps_poll_step: fn(label: String, original: String) -> KitStep? {
     }
     ^argv: [String]{}
     loop token in tokens.slice(0, until) { argv.push(token.text.copy()) }
-    Val(KitStep{argv: argv, stdin: "", exit: exit, assertions: assertions, label: label.copy(), action: "poll", duration: timeout, instruction: "{interval}"})
+    Val(Step{argv: argv, stdin: "", exit: exit, assertions: assertions, label: label.copy(), action: "poll", duration: timeout, instruction: "{interval}"})
 }
 
-kit_steps_poll: fn(step: KitStep, index: Int, context: KitStepCtx, previous: KitStepState, hooks: KitStepHooks) -> KitStepResult {
+kit_steps_poll: fn(step: Step, index: Int, context: StepCtx, previous: StepState, hooks: StepHooks) -> StepResult {
     ^state: previous
     ^attempt: step
     attempt.action = ""
@@ -85,7 +86,7 @@ kit_steps_poll: fn(step: KitStep, index: Int, context: KitStepCtx, previous: Kit
         used_before: attempts_cpu + kit_steps_watch_sample(^watched)
         overrun_before: kit_steps_deadline_exceeded("poll", limits, used_before, waited_before)
         if overrun_before != "" {
-            return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", overrun_before)}
+            return StepResult{state: state, verdict: kit_expect_verdict("FAIL", overrun_before)}
         }
         remaining_wall: limits.wall - waited_before
         attempt_context.env.timeout = time.duration_ns(if remaining_wall < run_wall_ns { remaining_wall } else { run_wall_ns })
@@ -98,7 +99,7 @@ kit_steps_poll: fn(step: KitStep, index: Int, context: KitStepCtx, previous: Kit
         } else { None }
         state.json_stdout = None
         state.json_stderr = None
-        invoked: kit_steps_hook_invoke(hooks, attempt, index, attempt_context, state)
+        invoked: steps_hook_invoke(hooks, attempt, index, attempt_context, state)
         state = invoked.state.copy()
         if invoked.verdict.status != "PASS" { return invoked }
         attempts_cpu += state.last.cpu_ns
@@ -107,17 +108,17 @@ kit_steps_poll: fn(step: KitStep, index: Int, context: KitStepCtx, previous: Kit
         if state.last.timed_out {
             if state.last.limit_hit != "cpu" && (remaining_wall <= run_wall_ns || waited_after >= limits.wall) {
                 detail: "used {used_after /% 1000000} ms CPU in {waited_after /% 1000000} ms wall"
-                return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", "poll deadline exceeded: wall-clock guard {limits.wall /% 1000000} ms: {detail}")}
+                return StepResult{state: state, verdict: kit_expect_verdict("FAIL", "poll deadline exceeded: wall-clock guard {limits.wall /% 1000000} ms: {detail}")}
             }
             if state.last.limit_hit == "cpu" && (tightened_cpu || (limits.cpu > 0 && used_after >= limits.cpu)) {
                 detail: "used {used_after /% 1000000} ms CPU in {waited_after /% 1000000} ms wall"
-                return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", "poll deadline exceeded: cpu limit {limits.cpu /% 1000000} ms: {detail}")}
+                return StepResult{state: state, verdict: kit_expect_verdict("FAIL", "poll deadline exceeded: cpu limit {limits.cpu /% 1000000} ms: {detail}")}
             }
         }
         failure: kit_steps_failure(attempt, state.last)
         if failure == {
             .Val(verdict) -> {
-                if verdict.status != "FAIL" { return KitStepResult{state: state, verdict: verdict} }
+                if verdict.status != "FAIL" { return StepResult{state: state, verdict: verdict} }
             }
             .None -> {}
         }
@@ -125,21 +126,22 @@ kit_steps_poll: fn(step: KitStep, index: Int, context: KitStepCtx, previous: Kit
             output: kit_steps_json_normalize(state.last.stdout, "stdout", rules)
             errors: kit_steps_json_normalize(state.last.stderr, "stderr", rules)
             if output.error != "" || errors.error != "" {
-                return KitStepResult{state: state.copy(), verdict: kit_expect_verdict("FAIL", if output.error != "" { output.error } else { errors.error })}
+                return StepResult{state: state.copy(), verdict: kit_expect_verdict("FAIL", if output.error != "" { output.error } else { errors.error })}
             }
             state.json_stdout = Val(output.text.copy())
             state.json_stderr = Val(errors.text.copy())
         }
-        verdict: kit_steps_hook_check(hooks, attempt, index, attempt_context, state)
+        verdict: steps_hook_check(hooks, attempt, index, attempt_context, state)
         if verdict.status != "FAIL" {
             state.last.elapsed_ns = started.elapsed().ns
-            return KitStepResult{state: state, verdict: verdict}
+            return StepResult{state: state, verdict: verdict}
         }
         overrun: kit_steps_deadline_exceeded("poll", limits, used_after, waited_after)
         if overrun != "" {
-            return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", "{overrun}: {verdict.detail}")}
+            return StepResult{state: state, verdict: kit_expect_verdict("FAIL", "{overrun}: {verdict.detail}")}
         }
         remaining: limits.wall - waited_after
         time.sleep(time.duration_ns(if interval < remaining { interval } else { remaining }))
     }
+}
 }

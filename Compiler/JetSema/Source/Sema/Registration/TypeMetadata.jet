@@ -1,52 +1,32 @@
 // Structural type capabilities selected from the declaration's signed markers.
 // The caller must pass items from this declaration's module only.
-use jet_foundation.[
-    ASTTables,
-    ast_name_text,
-    ast_struct_is_data,
-    ast_struct_role_impl,
-    EnumDef,
-    Item,
-    Marker,
-    NAME_EFFECT,
-    NAME_MARKER,
-    NameTable,
-    StructDef,
-    TraitImplBlock,
-    Type,
-    VariantPayload,
-    name_pair_find_slot,
-    name_pair_slot,
-    name_table_sized,
-    owned_trait_requested,
-    type_name,
-    TypeID,
-    Interner,
-    InternerDelta,
-    types_intern_syntax,
-    types_view,
-]
+use foundation: jet_foundation.common
+use {
+    items: jet_foundation.items
+    names: jet_foundation.names
+    owned_traits: jet_foundation.owned_traits
+}
 
-SemaTypeMetadataAutoDerives: struct {
+AutoDerives: struct {
     display: Bool,
     debug: Bool,
     equatable: Bool,
 }
 
-sema_type_metadata_field_auto_ok: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == {
+field_auto_ok: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    if foundation.types_view(type_table, type_delta, ty) == {
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 | .Measure(_) -> true
-        .List(inner) | .Option(inner) | .Tagged(_, inner) | .Case(_, inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Quantity(inner, _) -> sema_type_metadata_field_auto_ok(type_table, type_delta, inner)
-        .Map(key, _, value) | .Result(key, value) -> sema_type_metadata_field_auto_ok(type_table, type_delta, key) && sema_type_metadata_field_auto_ok(type_table, type_delta, value)
+        .List(inner) | .Option(inner) | .Tagged(_, inner) | .Case(_, inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Quantity(inner, _) -> field_auto_ok(type_table, type_delta, inner)
+        .Map(key, _, value) | .Result(key, value) -> field_auto_ok(type_table, type_delta, key) && field_auto_ok(type_table, type_delta, value)
         .Tuple(fields) -> {
             loop field in fields {
-                if !sema_type_metadata_field_auto_ok(type_table, type_delta, field.ty) { return false }
+                if !field_auto_ok(type_table, type_delta, field.ty) { return false }
             }
             true
         }
         .Union(members) -> {
             loop member in members {
-                if !sema_type_metadata_field_auto_ok(type_table, type_delta, member) { return false }
+                if !field_auto_ok(type_table, type_delta, member) { return false }
             }
             true
         }
@@ -56,34 +36,34 @@ sema_type_metadata_field_auto_ok: fn(type_table: Interner, type_delta: [Interner
     }
 }
 
-sema_type_metadata_struct_auto_ok: fn(type_table: Interner, type_delta: ^[InternerDelta], definition: StructDef) -> Bool {
+struct_auto_ok: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], definition: foundation.StructDef) -> Bool {
     if definition.is_linear { return false }
-    if !ast_struct_is_data(definition) { return false }
-    if ast_struct_role_impl(definition, NAME_MARKER) != None || ast_struct_role_impl(definition, NAME_EFFECT) != None { return false }
+    if !foundation.ast_struct_is_data(definition) { return false }
+    if items.ast_struct_role_impl(definition, names.NAME_MARKER) != None || items.ast_struct_role_impl(definition, names.NAME_EFFECT) != None { return false }
     loop field_index in 0..<definition.fields.len() {
         if definition.fields[field_index].computed != None { skip }
-        if !sema_type_metadata_field_auto_ok(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, definition.fields[field_index].ty)) { return false }
+        if !field_auto_ok(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, definition.fields[field_index].ty)) { return false }
     }
     true
 }
 
-sema_type_metadata_variant_auto_ok: fn(type_table: Interner, type_delta: ^[InternerDelta], payload: VariantPayload) -> Bool {
+variant_auto_ok: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], payload: foundation.VariantPayload) -> Bool {
     if payload == {
         .Unit -> true
-        .Single(ty, _) -> sema_type_metadata_field_auto_ok(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, ty))
+        .Single(ty, _) -> field_auto_ok(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, ty))
         .Named(fields) -> {
             loop field in fields {
-                if !sema_type_metadata_field_auto_ok(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, field.ty)) { return false }
+                if !field_auto_ok(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, field.ty)) { return false }
             }
             true
         }
     }
 }
 
-sema_type_metadata_enum_auto_ok: fn(type_table: Interner, type_delta: ^[InternerDelta], definition: EnumDef) -> Bool {
+enum_auto_ok: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], definition: foundation.EnumDef) -> Bool {
     if definition.is_linear { return false }
     loop variant_index in 0..<definition.variants.len() {
-        if !sema_type_metadata_variant_auto_ok(type_table, ^type_delta, definition.variants[variant_index].payload) {
+        if !variant_auto_ok(type_table, ^type_delta, definition.variants[variant_index].payload) {
             return false
         }
     }
@@ -92,37 +72,37 @@ sema_type_metadata_enum_auto_ok: fn(type_table: Interner, type_delta: ^[Interner
 
 // Only an authored block suppresses a structural selection; a
 // compiler-generated block is that selection's own expansion.
-sema_type_metadata_has_trait_block: fn(ast_names: NameTable, blocks: [TraitImplBlock], trait_name: String) -> Bool {
+has_trait_block: fn(ast_names: names.NameTable, blocks: [foundation.TraitImplBlock], trait_name: String) -> Bool {
     loop block in blocks {
-        if ast_name_text(ast_names, block.trait_name) == trait_name && !block.compiler_generated { return true }
+        if names.ast_name_text(ast_names, block.trait_name) == trait_name && !block.compiler_generated { return true }
     }
     false
 }
 
 // One module's top-level trait impl declarations: each (type, trait) pair's
 // name_pair_slot over `names`.
-SemaDeclaredTraitImpls: struct {
-    names: NameTable,
+DeclaredTraitImpls: struct {
+    names: names.NameTable,
     pairs: [Int:Bool],
 }
 
-sema_type_metadata_declared_new: fn() -> SemaDeclaredTraitImpls {
-    SemaDeclaredTraitImpls{names: name_table_sized(4), pairs: [Int:Bool]{}}
+declared_new: fn() -> DeclaredTraitImpls {
+    DeclaredTraitImpls{names: names.name_table_sized(4), pairs: [Int:Bool]{}}
 }
 
-sema_type_metadata_declare_impl: fn(declared: ^SemaDeclaredTraitImpls, type_name_value: String, trait_name: String) {
-    slot: name_pair_slot(^declared.names, type_name_value, trait_name)
+declare_impl: fn(declared: ^DeclaredTraitImpls, type_name_value: String, trait_name: String) {
+    slot: names.name_pair_slot(^declared.names, type_name_value, trait_name)
     declared.pairs[slot] = true
 }
 
-sema_type_metadata_has_explicit_impl: fn(declared_trait_impls: SemaDeclaredTraitImpls, type_name_value: String, trait_name: String) -> Bool {
+has_explicit_impl: fn(declared_trait_impls: DeclaredTraitImpls, type_name_value: String, trait_name: String) -> Bool {
     if declared_trait_impls.pairs.len() == 0 { return false }
-    slot: name_pair_find_slot(declared_trait_impls.names, type_name_value, trait_name) ?? return false
+    slot: names.name_pair_find_slot(declared_trait_impls.names, type_name_value, trait_name) ?? return false
     declared_trait_impls.pairs.get(slot) != None
 }
 
-sema_type_metadata_select_trait: fn(ast_names: NameTable, tables: ASTTables, markers: [Marker], package_default: Bool, structurally_eligible: Bool, explicit_block: Bool, explicit_impl: Bool, trait_name: String) -> Bool {
-    structurally_eligible && !explicit_block && !explicit_impl && (owned_trait_requested(ast_names, tables, tables, markers, trait_name) ?? package_default)
+select_trait: fn(ast_names: names.NameTable, tables: foundation.ASTTables, markers: [foundation.Marker], package_default: Bool, structurally_eligible: Bool, explicit_block: Bool, explicit_impl: Bool, trait_name: String) -> Bool {
+    structurally_eligible && !explicit_block && !explicit_impl && (owned_traits.owned_trait_requested(ast_names, tables, tables, markers, trait_name) ?? package_default)
 }
 
 // `definition` supplies the complete type-marker sequence, package default,
@@ -130,27 +110,27 @@ sema_type_metadata_select_trait: fn(ast_names: NameTable, tables: ASTTables, mar
 // that same module's top-level trait impl declarations (see
 // `sema_registration_push_declaration`), so unrelated modules cannot suppress
 // this type's selection.
-sema_type_metadata_auto_derives: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, definition: Item, declared_trait_impls: SemaDeclaredTraitImpls) -> SemaTypeMetadataAutoDerives {
+auto_derives2: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, definition: foundation.Item, declared_trait_impls: DeclaredTraitImpls) -> AutoDerives {
     if definition == {
         .Struct(value) -> {
             if value.fact != None || value.tag != None {
-                return SemaTypeMetadataAutoDerives{display: false, debug: false, equatable: false}
+                return AutoDerives{display: false, debug: false, equatable: false}
             }
-            eligible: sema_type_metadata_struct_auto_ok(type_table, ^type_delta, value)
-            SemaTypeMetadataAutoDerives{
-                display: sema_type_metadata_select_trait(ast_names, tables, value.type_markers, value.auto_derive_default, eligible, sema_type_metadata_has_trait_block(ast_names, value.trait_impls, "Display"), sema_type_metadata_has_explicit_impl(declared_trait_impls, ast_name_text(ast_names, value.name), "Display"), "Display"),
-                debug: sema_type_metadata_select_trait(ast_names, tables, value.type_markers, value.auto_derive_default, eligible, sema_type_metadata_has_trait_block(ast_names, value.trait_impls, "Debug"), sema_type_metadata_has_explicit_impl(declared_trait_impls, ast_name_text(ast_names, value.name), "Debug"), "Debug"),
-                equatable: sema_type_metadata_select_trait(ast_names, tables, value.type_markers, value.auto_derive_default, eligible, sema_type_metadata_has_trait_block(ast_names, value.trait_impls, "Equatable"), sema_type_metadata_has_explicit_impl(declared_trait_impls, ast_name_text(ast_names, value.name), "Equatable"), "Equatable"),
+            eligible: struct_auto_ok(type_table, ^type_delta, value)
+            AutoDerives{
+                display: select_trait(ast_names, tables, value.type_markers, value.auto_derive_default, eligible, has_trait_block(ast_names, value.trait_impls, "Display"), has_explicit_impl(declared_trait_impls, names.ast_name_text(ast_names, value.name), "Display"), "Display"),
+                debug: select_trait(ast_names, tables, value.type_markers, value.auto_derive_default, eligible, has_trait_block(ast_names, value.trait_impls, "Debug"), has_explicit_impl(declared_trait_impls, names.ast_name_text(ast_names, value.name), "Debug"), "Debug"),
+                equatable: select_trait(ast_names, tables, value.type_markers, value.auto_derive_default, eligible, has_trait_block(ast_names, value.trait_impls, "Equatable"), has_explicit_impl(declared_trait_impls, names.ast_name_text(ast_names, value.name), "Equatable"), "Equatable"),
             }
         }
         .Enum(value) -> {
-            eligible: sema_type_metadata_enum_auto_ok(type_table, ^type_delta, value)
-            SemaTypeMetadataAutoDerives{
-                display: sema_type_metadata_select_trait(ast_names, tables, value.type_markers, value.auto_derive_default, eligible, sema_type_metadata_has_trait_block(ast_names, value.trait_impls, "Display"), sema_type_metadata_has_explicit_impl(declared_trait_impls, ast_name_text(ast_names, value.name), "Display"), "Display"),
-                debug: sema_type_metadata_select_trait(ast_names, tables, value.type_markers, value.auto_derive_default, eligible, sema_type_metadata_has_trait_block(ast_names, value.trait_impls, "Debug"), sema_type_metadata_has_explicit_impl(declared_trait_impls, ast_name_text(ast_names, value.name), "Debug"), "Debug"),
-                equatable: sema_type_metadata_select_trait(ast_names, tables, value.type_markers, value.auto_derive_default, eligible, sema_type_metadata_has_trait_block(ast_names, value.trait_impls, "Equatable"), sema_type_metadata_has_explicit_impl(declared_trait_impls, ast_name_text(ast_names, value.name), "Equatable"), "Equatable"),
+            eligible: enum_auto_ok(type_table, ^type_delta, value)
+            AutoDerives{
+                display: select_trait(ast_names, tables, value.type_markers, value.auto_derive_default, eligible, has_trait_block(ast_names, value.trait_impls, "Display"), has_explicit_impl(declared_trait_impls, names.ast_name_text(ast_names, value.name), "Display"), "Display"),
+                debug: select_trait(ast_names, tables, value.type_markers, value.auto_derive_default, eligible, has_trait_block(ast_names, value.trait_impls, "Debug"), has_explicit_impl(declared_trait_impls, names.ast_name_text(ast_names, value.name), "Debug"), "Debug"),
+                equatable: select_trait(ast_names, tables, value.type_markers, value.auto_derive_default, eligible, has_trait_block(ast_names, value.trait_impls, "Equatable"), has_explicit_impl(declared_trait_impls, names.ast_name_text(ast_names, value.name), "Equatable"), "Equatable"),
             }
         }
-        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> SemaTypeMetadataAutoDerives{display: false, debug: false, equatable: false}
+        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> AutoDerives{display: false, debug: false, equatable: false}
     }
 }

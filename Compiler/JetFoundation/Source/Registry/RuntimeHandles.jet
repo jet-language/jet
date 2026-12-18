@@ -4,26 +4,6 @@
 // has one owner and a handle without eq has no `==` (#6581). Authored source:
 // keep the table sorted by hand.
 
-// Each row table here and in the IR's RuntimeRoutes.jet is read in place, and
-// its lookup is keyed: the table's distinct keys in ascending byte order with
-// each key's first row, frozen at build time, searched by halving instead of
-// a scan of every row.
-ir_key_row: fn(keys: [String], rows: [Int], key: String) -> Int? {
-    ^low: I64{0}
-    ^high: I64{keys.len()}
-    loop low < high {
-        middle: (low + high) >> I64{1}
-        mid: Int{middle}
-        order: keys[mid] <=> key
-        if order == {
-            .Equal -> return Val(rows[mid])
-            .Less -> low = wrapping(middle + I64{1})
-            .Greater -> high = middle
-        }
-    }
-    None
-}
-
 // The rows of `keys` ordered by key (ascending bytes; stable merge sort,
 // preserving duplicate keys in table order).
 ir_key_order: fn(keys: [String]) -> [Int] {
@@ -70,24 +50,6 @@ ir_key_first_at: fn(keys: [String], key: String) -> Int {
     if at < keys.len() && keys[at] == key { at } else { -1 }
 }
 
-// The rows of the index ir_key_row searches, computed at build time from a
-// table's per-row `keys`: the rows ordered by key (ascending bytes; a stable
-// merge sort, so equal keys keep table order), keeping each key's first row.
-ir_key_index: fn(keys: [String]) -> [Int] {
-    order: ir_key_order(keys)
-    ^rows: [Int]{}
-    loop row in order {
-        if rows.len() > 0 && keys[rows[rows.len() - 1]] == keys[row] { skip }
-        rows.push(row)
-    }
-    rows
-}
-
-// The keys of an ir_key_index, in its order.
-ir_key_index_keys: fn(keys: [String], rows: [Int]) -> [String] {
-    [loop row in rows { keys[row].copy() }]  // copy: the index owns its keys; `keys` stays the caller's
-}
-
 // The runtime handle type a Jet type crosses the boundary as, keyed by the Jet
 // name the checker spells it with: a table name (`LocalDate`), or a
 // declaration's key (`<corelib>/core.net.TCPStream`) whose own Jet shape the
@@ -106,6 +68,158 @@ IRRuntimeHandle: struct {
     show: Bool,
     debug: Bool,
     eq: Bool,
+}
+
+ir_runtime_handle_keys: fn(handles: [IRRuntimeHandle]) -> [String] {
+    [loop handle in handles { handle.jet_name.copy() }]  // copy: the global handle tables can't be moved from
+}
+
+IR_RUNTIME_HANDLE_KEY_ROWS: #run common.ir_key_index(ir_runtime_handle_keys(common.IR_RUNTIME_HANDLES))
+
+IR_RUNTIME_HANDLE_KEYS: #run common.ir_key_index_keys(ir_runtime_handle_keys(common.IR_RUNTIME_HANDLES), IR_RUNTIME_HANDLE_KEY_ROWS)
+
+// The row of IR_RUNTIME_HANDLES that `name` keys, if any.
+ir_runtime_handle_row: fn(name: String) -> Int? {
+    common.ir_key_row(IR_RUNTIME_HANDLE_KEYS, IR_RUNTIME_HANDLE_KEY_ROWS, name)
+}
+
+// Opaque native providers: physical ownership ABI only. A Core-declared shape
+// here crosses a route as a heap shell of its declared bytes (IR
+// ir_route_shell): `KeyRef<T>` from jet_vault_current_impl. The IR consults
+// these rows after IR_RUNTIME_HANDLES (ir_runtime_handle), and a jet.runtime
+// binding may carry them as handles.
+IR_NATIVE_PROVIDER_HANDLES: #run { [IRRuntimeHandle]{
+    IRRuntimeHandle{jet_name: "<corelib>/core.crypto.vault.KeyRef", runtime: "JetVaultKeyRef", clone: false, display: false, show: false, debug: false, eq: false},
+    IRRuntimeHandle{jet_name: "<corelib>/core.process.ProcessStdoutStream", runtime: "ProcessStdoutStream", clone: true, display: false, show: false, debug: false, eq: false},
+    IRRuntimeHandle{jet_name: "ProcessStdoutStream", runtime: "ProcessStdoutStream", clone: true, display: false, show: false, debug: false, eq: false},
+    IRRuntimeHandle{jet_name: "<corelib>/core.process.ProcessStdin", runtime: "ProcessStdin", clone: true, display: false, show: false, debug: false, eq: false},
+    IRRuntimeHandle{jet_name: "ProcessStdin", runtime: "ProcessStdin", clone: true, display: false, show: false, debug: false, eq: false},
+    IRRuntimeHandle{jet_name: "<corelib>/core.process.ProcessStderrStream", runtime: "ProcessStderrStream", clone: true, display: false, show: false, debug: false, eq: false},
+    IRRuntimeHandle{jet_name: "ProcessStderrStream", runtime: "ProcessStderrStream", clone: true, display: false, show: false, debug: false, eq: false},
+} }
+
+IR_NATIVE_PROVIDER_HANDLE_KEY_ROWS: #run common.ir_key_index(ir_runtime_handle_keys(IR_NATIVE_PROVIDER_HANDLES))
+
+IR_NATIVE_PROVIDER_HANDLE_KEYS: #run common.ir_key_index_keys(ir_runtime_handle_keys(IR_NATIVE_PROVIDER_HANDLES), IR_NATIVE_PROVIDER_HANDLE_KEY_ROWS)
+
+// The row of IR_NATIVE_PROVIDER_HANDLES that `name` keys, if any.
+ir_native_provider_handle_row: fn(name: String) -> Int? {
+    common.ir_key_row(IR_NATIVE_PROVIDER_HANDLE_KEYS, IR_NATIVE_PROVIDER_HANDLE_KEY_ROWS, name)
+}
+
+// The generic Core families a runtime export answers as one handle word,
+// whatever their element: channel endpoints (`Receiver<T>`, `Sender<T>`).
+RUNTIME_GENERIC_HANDLES: #run { [String]{"Receiver", "Sender"} }
+
+// The generic Core families whose live handles the runtime's endpoint ledgers
+// (JetRuntime Channel.jet) count per task, so a receive or full-send whose
+// every peer holder is parked reports a deadlock, and the exports that keep
+// the ledgers exact (JetIR BuildLedger.jet): IR_LEDGER_PASS /
+// IR_LEDGER_RECEIVER_PASS give up a handle a task body owns as the task is
+// spawned, IR_LEDGER_TAKE / IR_LEDGER_RECEIVER_TAKE claim it as the body
+// starts, IR_LEDGER_LEAK stops the ledgers following the running task's
+// handles when a value that may hold one leaves it another way, and
+// IR_LEDGER_ESCAPE stops them following any task's once a Shared cell that
+// any task reaches may hold one.
+IR_LEDGERED_FAMILY: "Sender"
+
+IR_LEDGERED_RECEIVER_FAMILY: "Receiver"
+
+IR_LEDGER_PASS: "jet_rt_native_sender_pass"
+
+IR_LEDGER_TAKE: "jet_rt_native_sender_take"
+
+IR_LEDGER_RECEIVER_PASS: "jet_rt_native_receiver_pass"
+
+IR_LEDGER_RECEIVER_TAKE: "jet_rt_native_receiver_take"
+
+IR_LEDGER_LEAK: "jet_rt_native_sender_leak"
+
+IR_LEDGER_ESCAPE: "jet_rt_native_sender_escape"
+
+// The IR type of `MarkerArgInfo.value`, a written marker argument's value: a
+// host word in compile-time code (JetIR ir_compiler_owned_core_fields), which
+// `info.marker(T)` reads its `T` from. No program can name it.
+IR_MARKER_ARG_VALUE: "MarkerArgValue"
+
+// The type of a Prelude marker's record (Compiler/Prelude/Markers.jet), which
+// `info.marker(T)` returns for a `T` the program does not declare: a host word
+// in compile-time code, whose fields the evaluator answers. No program can
+// name it.
+IR_PRELUDE_MARKER_RECORD: "PreludeMarkerRecord"
+
+// A compiler value with no declaration that build and comptime code hold
+// (a build's `Compiler` value, `BuildError`, `Dev`, the ProgramInfo snapshot and
+// its reflection records, the `core.compiler` query results and their
+// records): a word naming the value in the evaluator's host table, whose
+// methods and fields the evaluator answers (JetIR ir_host_method). The IR lays
+// it out as that word and the checker copies it as that word.
+ir_host_value_name: fn(name: String) -> Bool {
+    if name == {
+        "BuildError" | "Code" | "Compiler" | "Dev" -> true
+        "ProgramInfo" | "TypeInfo" | "FunctionInfo" | "PackageInfo" | "ModuleInfo" | "SettingInfo" | "ContributionInfo" | "CommentInfo" | "ForeignInfo" | "ForeignEvidence" | "CompilerDefinition" | "CompilerReference" | "CompilerField" | "CompilerStructuralNode" -> true
+        "CompilerSymbolKind" | "CompilerParam" | "CompilerDefinitionAnchor" | "CompilerViewProvenance" | "CompilerViewSourcePath" | "CompilerViewSource" | "CompilerViewProjection" -> true
+        "CompilerEffect" | "CompilerEffectProvenance" | "CompilerOutput" | "CompilerOutputEntry" -> true
+        "CompilerStateGraph" | "CompilerStateNode" | "CompilerStateTransition" | "CompilerFactDeclaration" -> true
+        "CompilerDerivationRecord" | "CompilerDerivationIdentity" | "CompilerDerivationObservation" | "CompilerDerivationPayload" | "CompilerLocalObligation" -> true
+        "LayoutInfo" | "FieldInfo" | "CaseInfo" | "DefaultInfo" | "ParamInfo" | "MethodInfo" | "CallableSignature" | "ClosureInfo" | "CaptureInfo" | "TypeParamInfo" | "MarkerInfo" | "BindingInfo" | "StateInfo" | "TransitionInfo" | "FactInfo" | "DimensionInfo" | "DimensionAxis" | "EffectInfo" -> true
+        "TraitInfo" | "AssociatedTypeInfo" | "ConstantInfo" | "GenericBindingInfo" | "PreparedCase" | "PreparedStruct" | "PreparedField" -> true
+        "CompilerError" | "CompilerDiagnostic" | "CompilerDiagnosticOrigin" | "CompilerFixEdit" | "CompilerLexed" | "CompilerToken" | "CompilerSyntaxTree" | "CompilerNode" | "CompilerChecked" | "CompilerSemanticIndex" | "CompilerSourceMap" | "CompilerGeneratedLine" -> true
+        "CompilerManifest" | "CompilerPackage" | "CompilerPackageError" | "CompilerDependency" | "CompilerPackageTarget" | "CompilerPackageOutput" | "CompilerBuildProfile" -> true
+        "CompilerLock" | "CompilerLockedPackage" | "CompilerProfileSet" | "CompilerProfile" | "CompilerKeyValue" -> true
+        "MarkerArgValue" | "PreludeMarkerRecord" -> true
+        else -> false
+    }
+}
+
+// The compiler value (ir_host_value_name) type `name` spells, if any: the
+// bare name, or the key of its `core.compiler` declaration, whose leaf names
+// it. Core declares such a record so its fields are written once; the
+// evaluator still answers it as a host word. A bare name is its own leaf.
+ir_host_value_leaf: fn(name: String) -> String? {
+    if !ir_host_value_name(name) && !common.core_identity_in_module(name, "core.compiler") { return None }
+    leaf: common.symbol_key_leaf(name)
+    if ir_host_value_name(leaf) { return Val(leaf) }
+    None
+}
+
+common: module {
+// Each row table here and in the IR's RuntimeRoutes.jet is read in place, and
+// its lookup is keyed: the table's distinct keys in ascending byte order with
+// each key's first row, frozen at build time, searched by halving instead of
+// a scan of every row.
+ir_key_row: fn(keys: [String], rows: [Int], key: String) -> Int? {
+    ^low: I64{0}
+    ^high: I64{keys.len()}
+    loop low < high {
+        middle: (low + high) >> I64{1}
+        mid: Int{middle}
+        order: keys[mid] <=> key
+        if order == {
+            .Equal -> return Val(rows[mid])
+            .Less -> low = wrapping(middle + I64{1})
+            .Greater -> high = middle
+        }
+    }
+    None
+}
+
+// The rows of the index ir_key_row searches, computed at build time from a
+// table's per-row `keys`: the rows ordered by key (ascending bytes; a stable
+// merge sort, so equal keys keep table order), keeping each key's first row.
+ir_key_index: fn(keys: [String]) -> [Int] {
+    order: ir_key_order(keys)
+    ^rows: [Int]{}
+    loop row in order {
+        if rows.len() > 0 && keys[rows[rows.len() - 1]] == keys[row] { skip }
+        rows.push(row)
+    }
+    rows
+}
+
+// The keys of an ir_key_index, in its order.
+ir_key_index_keys: fn(keys: [String], rows: [Int]) -> [String] {
+    [loop row in rows { keys[row].copy() }]  // copy: the index owns its keys; `keys` stays the caller's
 }
 
 IR_RUNTIME_HANDLES: #run { [IRRuntimeHandle]{
@@ -347,116 +461,4 @@ IR_RUNTIME_HANDLES: #run { [IRRuntimeHandle]{
     IRRuntimeHandle{jet_name: "UDPSocket", runtime: "JetUDPSocket", clone: true, display: false, show: false, debug: false, eq: false},
     IRRuntimeHandle{jet_name: "Condition", runtime: "JetCondition", clone: true, display: false, show: false, debug: false, eq: false},
 } }
-
-ir_runtime_handle_keys: fn(handles: [IRRuntimeHandle]) -> [String] {
-    [loop handle in handles { handle.jet_name.copy() }]  // copy: the global handle tables can't be moved from
-}
-
-IR_RUNTIME_HANDLE_KEY_ROWS: #run ir_key_index(ir_runtime_handle_keys(IR_RUNTIME_HANDLES))
-
-IR_RUNTIME_HANDLE_KEYS: #run ir_key_index_keys(ir_runtime_handle_keys(IR_RUNTIME_HANDLES), IR_RUNTIME_HANDLE_KEY_ROWS)
-
-// The row of IR_RUNTIME_HANDLES that `name` keys, if any.
-ir_runtime_handle_row: fn(name: String) -> Int? {
-    ir_key_row(IR_RUNTIME_HANDLE_KEYS, IR_RUNTIME_HANDLE_KEY_ROWS, name)
-}
-
-// Opaque native providers: physical ownership ABI only. A Core-declared shape
-// here crosses a route as a heap shell of its declared bytes (IR
-// ir_route_shell): `KeyRef<T>` from jet_vault_current_impl. The IR consults
-// these rows after IR_RUNTIME_HANDLES (ir_runtime_handle), and a jet.runtime
-// binding may carry them as handles.
-IR_NATIVE_PROVIDER_HANDLES: #run { [IRRuntimeHandle]{
-    IRRuntimeHandle{jet_name: "<corelib>/core.crypto.vault.KeyRef", runtime: "JetVaultKeyRef", clone: false, display: false, show: false, debug: false, eq: false},
-    IRRuntimeHandle{jet_name: "<corelib>/core.process.ProcessStdoutStream", runtime: "ProcessStdoutStream", clone: true, display: false, show: false, debug: false, eq: false},
-    IRRuntimeHandle{jet_name: "ProcessStdoutStream", runtime: "ProcessStdoutStream", clone: true, display: false, show: false, debug: false, eq: false},
-    IRRuntimeHandle{jet_name: "<corelib>/core.process.ProcessStdin", runtime: "ProcessStdin", clone: true, display: false, show: false, debug: false, eq: false},
-    IRRuntimeHandle{jet_name: "ProcessStdin", runtime: "ProcessStdin", clone: true, display: false, show: false, debug: false, eq: false},
-    IRRuntimeHandle{jet_name: "<corelib>/core.process.ProcessStderrStream", runtime: "ProcessStderrStream", clone: true, display: false, show: false, debug: false, eq: false},
-    IRRuntimeHandle{jet_name: "ProcessStderrStream", runtime: "ProcessStderrStream", clone: true, display: false, show: false, debug: false, eq: false},
-} }
-
-IR_NATIVE_PROVIDER_HANDLE_KEY_ROWS: #run ir_key_index(ir_runtime_handle_keys(IR_NATIVE_PROVIDER_HANDLES))
-
-IR_NATIVE_PROVIDER_HANDLE_KEYS: #run ir_key_index_keys(ir_runtime_handle_keys(IR_NATIVE_PROVIDER_HANDLES), IR_NATIVE_PROVIDER_HANDLE_KEY_ROWS)
-
-// The row of IR_NATIVE_PROVIDER_HANDLES that `name` keys, if any.
-ir_native_provider_handle_row: fn(name: String) -> Int? {
-    ir_key_row(IR_NATIVE_PROVIDER_HANDLE_KEYS, IR_NATIVE_PROVIDER_HANDLE_KEY_ROWS, name)
-}
-
-// The generic Core families a runtime export answers as one handle word,
-// whatever their element: channel endpoints (`Receiver<T>`, `Sender<T>`).
-RUNTIME_GENERIC_HANDLES: #run { [String]{"Receiver", "Sender"} }
-
-// The generic Core families whose live handles the runtime's endpoint ledgers
-// (JetRuntime Channel.jet) count per task, so a receive or full-send whose
-// every peer holder is parked reports a deadlock, and the exports that keep
-// the ledgers exact (JetIR BuildLedger.jet): IR_LEDGER_PASS /
-// IR_LEDGER_RECEIVER_PASS give up a handle a task body owns as the task is
-// spawned, IR_LEDGER_TAKE / IR_LEDGER_RECEIVER_TAKE claim it as the body
-// starts, IR_LEDGER_LEAK stops the ledgers following the running task's
-// handles when a value that may hold one leaves it another way, and
-// IR_LEDGER_ESCAPE stops them following any task's once a Shared cell that
-// any task reaches may hold one.
-IR_LEDGERED_FAMILY: "Sender"
-
-IR_LEDGERED_RECEIVER_FAMILY: "Receiver"
-
-IR_LEDGER_PASS: "jet_rt_native_sender_pass"
-
-IR_LEDGER_TAKE: "jet_rt_native_sender_take"
-
-IR_LEDGER_RECEIVER_PASS: "jet_rt_native_receiver_pass"
-
-IR_LEDGER_RECEIVER_TAKE: "jet_rt_native_receiver_take"
-
-IR_LEDGER_LEAK: "jet_rt_native_sender_leak"
-
-IR_LEDGER_ESCAPE: "jet_rt_native_sender_escape"
-
-// The IR type of `MarkerArgInfo.value`, a written marker argument's value: a
-// host word in compile-time code (JetIR ir_compiler_owned_core_fields), which
-// `info.marker(T)` reads its `T` from. No program can name it.
-IR_MARKER_ARG_VALUE: "MarkerArgValue"
-
-// The type of a Prelude marker's record (Compiler/Prelude/Markers.jet), which
-// `info.marker(T)` returns for a `T` the program does not declare: a host word
-// in compile-time code, whose fields the evaluator answers. No program can
-// name it.
-IR_PRELUDE_MARKER_RECORD: "PreludeMarkerRecord"
-
-// A compiler value with no declaration that build and comptime code hold
-// (a build's `Compiler` value, `BuildError`, `Dev`, the ProgramInfo snapshot and
-// its reflection records, the `core.compiler` query results and their
-// records): a word naming the value in the evaluator's host table, whose
-// methods and fields the evaluator answers (JetIR ir_host_method). The IR lays
-// it out as that word and the checker copies it as that word.
-ir_host_value_name: fn(name: String) -> Bool {
-    if name == {
-        "BuildError" | "Code" | "Compiler" | "Dev" -> true
-        "ProgramInfo" | "TypeInfo" | "FunctionInfo" | "PackageInfo" | "ModuleInfo" | "SettingInfo" | "ContributionInfo" | "CommentInfo" | "ForeignInfo" | "ForeignEvidence" | "CompilerDefinition" | "CompilerReference" | "CompilerField" | "CompilerStructuralNode" -> true
-        "CompilerSymbolKind" | "CompilerParam" | "CompilerDefinitionAnchor" | "CompilerViewProvenance" | "CompilerViewSourcePath" | "CompilerViewSource" | "CompilerViewProjection" -> true
-        "CompilerEffect" | "CompilerEffectProvenance" | "CompilerOutput" | "CompilerOutputEntry" -> true
-        "CompilerStateGraph" | "CompilerStateNode" | "CompilerStateTransition" | "CompilerFactDeclaration" -> true
-        "CompilerDerivationRecord" | "CompilerDerivationIdentity" | "CompilerDerivationObservation" | "CompilerDerivationPayload" | "CompilerLocalObligation" -> true
-        "LayoutInfo" | "FieldInfo" | "CaseInfo" | "DefaultInfo" | "ParamInfo" | "MethodInfo" | "CallableSignature" | "ClosureInfo" | "CaptureInfo" | "TypeParamInfo" | "MarkerInfo" | "BindingInfo" | "StateInfo" | "TransitionInfo" | "FactInfo" | "DimensionInfo" | "DimensionAxis" | "EffectInfo" -> true
-        "TraitInfo" | "AssociatedTypeInfo" | "ConstantInfo" | "GenericBindingInfo" | "PreparedCase" | "PreparedStruct" | "PreparedField" -> true
-        "CompilerError" | "CompilerDiagnostic" | "CompilerDiagnosticOrigin" | "CompilerFixEdit" | "CompilerLexed" | "CompilerToken" | "CompilerSyntaxTree" | "CompilerNode" | "CompilerChecked" | "CompilerSemanticIndex" | "CompilerSourceMap" | "CompilerGeneratedLine" -> true
-        "CompilerManifest" | "CompilerPackage" | "CompilerPackageError" | "CompilerDependency" | "CompilerPackageTarget" | "CompilerPackageOutput" | "CompilerBuildProfile" -> true
-        "CompilerLock" | "CompilerLockedPackage" | "CompilerProfileSet" | "CompilerProfile" | "CompilerKeyValue" -> true
-        "MarkerArgValue" | "PreludeMarkerRecord" -> true
-        else -> false
-    }
-}
-
-// The compiler value (ir_host_value_name) type `name` spells, if any: the
-// bare name, or the key of its `core.compiler` declaration, whose leaf names
-// it. Core declares such a record so its fields are written once; the
-// evaluator still answers it as a host word. A bare name is its own leaf.
-ir_host_value_leaf: fn(name: String) -> String? {
-    if !ir_host_value_name(name) && !core_identity_in_module(name, "core.compiler") { return None }
-    leaf: symbol_key_leaf(name)
-    if ir_host_value_name(leaf) { return Val(leaf) }
-    None
 }

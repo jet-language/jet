@@ -1,99 +1,72 @@
-// Raw host facts only. Core owns clock selection, civil arithmetic and clamps.
-// One native process-relative monotonic epoch mirrors TimeMonotonic.EPOCH;
-// scheduler deadlines/Sync still use their existing absolute clocks.
-// Root56: SyncOnce0, epoch seconds8, epoch nanoseconds16, provider TLS key24,
-// and the wall-clock override of jet_std_time_now (Deadline.jet): SyncOnce32,
-// present40, milliseconds48.
-^time_host_root: I64{0}
+use {
+    alloc
+    int
+    scheduler
+    text
+    thread
+}
 
-#[Export(c), Startup(4, if_linked: [time_host_root])]
+#[Export(c), Startup(4, if_linked: [shared3.time_host_root])]
 priv jet_rt_time_host_init: fn() {
-    if (time_host_root != I64{0}) {
+    if (shared3.time_host_root != I64{0}) {
         return
     }
-    root: jet_rt_alloc(I64{56}, I64{8})
-    thread_zero(root, I64{56})
+    root: alloc.jet_rt_alloc(I64{56}, I64{8})
+    shared3.zero3(root, I64{56})
     // Registry creation is a startup fact; do not sample the host epoch until
     // the first host-monotonic call (provider setup must not move that origin).
-    sync_store(wrapping(root + I64{24}), jet_rt_tls_key_new(I64{0}))
-    time_host_root = root
-}
-
-// The process epoch time_host_monotonic_sample_at takes on the time root
-// `root` (time_host_root, or a copy of it: PerfSamples.jet perf_zone_clock),
-// on the raw monotonic clock in nanoseconds, or 0 until its first read sets
-// it or with no root: only loads of the root's published words, so a signal
-// handler may call it.
-time_host_epoch_ns: fn(root: I64) -> I64 {
-    if (root == I64{0} || sync_load(root) != I64{2}) { return I64{0} }
-    wrapping(wrapping(sync_load(wrapping(root + I64{8})) * I64{1000000000}) + sync_load(wrapping(root + I64{16})))
-}
-
-rt_time_monotonic_provider_get: fn() -> I64 {
-    jet_rt_tls_get(sync_load(wrapping(time_host_root + I64{24})))
-}
-
-rt_time_monotonic_provider_set: fn(provider: I64) -> I64 {
-    key: sync_load(wrapping(time_host_root + I64{24}))
-    previous: jet_rt_tls_get(key)
-    jet_rt_tls_set(key, provider)
-    previous
-}
-
-time_clock_read: fn(clock: I64) -> I64 {
-    scratch: wrapping(thread_base() + I64{232})
-    sync_clock_read(clock, scratch)
-    scratch
+    shared3.sync_store(wrapping(root + I64{24}), thread.jet_rt_tls_key_new(I64{0}))
+    shared3.time_host_root = root
 }
 
 time_seconds_magnitude: fn(seconds: I64) -> I64 {
-    word: jet_int_owned_from_i64(seconds)
+    word: int.jet_int_owned_from_i64(seconds)
     if (seconds >= I64{0}) { return word }
-    magnitude: jet_int_sub(I64{0}, word)
-    jet_rt_int_drop(word)
+    magnitude: int.jet_int_sub(I64{0}, word)
+    int.jet_rt_int_drop(word)
     magnitude
 }
 
 // A recording logs each wall and monotonic read; a replay reads the recorded
 // one (RecordReplay.jet).
 #Export(c) jet_time_raw_wall_sample: fn(seconds_out: I64, nanos_out: I64, before_out: I64) {
-    scratch: time_clock_read(I64{0})
-    replay_words(REPLAY_CLOCK, scratch)
-    seconds: sync_load(scratch)
-    nanos: sync_load(wrapping(scratch + I64{8}))
+    scratch: shared3.time_clock_read(I64{0})
+    shared3.replay_words(shared3.REPLAY_CLOCK, scratch)
+    seconds: shared3.sync_load(scratch)
+    nanos: shared3.sync_load(wrapping(scratch + I64{8}))
     before: seconds < I64{0}
     ^magnitude: I64{0}
     ^part: nanos
     if before {
         if (nanos == I64{0}) { magnitude = time_seconds_magnitude(seconds) } else {
             // POSIX (-1s,+250ms) is 750ms before the epoch, not 1.25s.
-            magnitude = jet_int_owned_from_i64(-(seconds + I64{1}))
+            magnitude = int.jet_int_owned_from_i64(-(seconds + I64{1}))
             part = I64{1000000000} - nanos
         }
-    } else { magnitude = jet_int_owned_from_i64(seconds) }
-    sync_store(seconds_out, magnitude)
-    sync_store(nanos_out, jet_int_owned_from_i64(part))
+    } else { magnitude = int.jet_int_owned_from_i64(seconds) }
+    shared3.sync_store(seconds_out, magnitude)
+    shared3.sync_store(nanos_out, int.jet_int_owned_from_i64(part))
     // `before_out` lends the tuple's one writable Bool byte.
-    rt_text_put(before_out, if before { I64{1} } else { I64{0} })
+    shared3.rt_text_put(before_out, if before { I64{1} } else { I64{0} })
 }
 
 // Both exact-Int Core samples and bounded Realtime samples borrow this one
 // process epoch. The returned TCB words hold elapsed seconds/nanoseconds.
-time_host_monotonic_sample: fn() -> I64 { time_host_monotonic_sample_at(time_host_root) }
+time_host_monotonic_sample: fn() -> I64 { time_host_monotonic_sample_at(shared3.time_host_root) }
 
 // time_host_monotonic_sample on the time root `root`: time_host_root, or a
 // copy of it taken by a reader that must not keep jet_rt_time_host_init
 // itself (PerfSamples.jet perf_zone_clock).
 time_host_monotonic_sample_at: fn(root: I64) -> I64 {
-    if sync_once_enter(root) {
-        sample: time_clock_read(I64{1})
-        sync_store(wrapping(root + I64{8}), sync_load(sample))
-        sync_store(wrapping(root + I64{16}), sync_load(wrapping(sample + I64{8})))
-        sync_once_complete(root)
+    if shared3.once_enter(root) {
+        sample: shared3.time_clock_read(I64{1})
+        shared3.sync_store(wrapping(root + I64{8}), shared3.sync_load(sample))
+        shared3.sync_store(wrapping(root + I64{16}), shared3.sync_load(wrapping(sample + I64{8})))
+        shared3.once_complete(root)
     }
-    sample: time_clock_read(I64{1})
-    ^seconds: sync_load(sample) - sync_load(wrapping(root + I64{8}))
-    ^nanos: sync_load(wrapping(sample + I64{8})) - sync_load(wrapping(root + I64{16}))
+    sample: shared3.time_clock_read(I64{1})
+    ^seconds: shared3.sync_load(sample) - shared3.sync_load(wrapping(root + I64{8}))
+    ^nanos: shared3.sync_load(wrapping(sample + I64{8})) - shared3.sync_load(wrapping(root + I64{16}))
     if (nanos < I64{0}) {
         seconds -= I64{1}
         nanos += I64{1000000000}
@@ -103,24 +76,16 @@ time_host_monotonic_sample_at: fn(root: I64) -> I64 {
         seconds = I64{0}
         nanos = I64{0}
     }
-    sync_store(sample, seconds)
-    sync_store(wrapping(sample + I64{8}), nanos)
+    shared3.sync_store(sample, seconds)
+    shared3.sync_store(wrapping(sample + I64{8}), nanos)
     sample
-}
-
-time_host_monotonic_i64: fn() -> I64 { time_host_monotonic_i64_at(time_host_root) }
-
-// time_host_monotonic_i64 on the time root `root`
-// (time_host_monotonic_sample_at).
-time_host_monotonic_i64_at: fn(root: I64) -> I64 {
-    time_host_sample_i64(time_host_monotonic_sample_at(root))
 }
 
 // The nanoseconds of a monotonic `sample` as a native word, saturated at
 // I64.MAX.
 time_host_sample_i64: fn(sample: I64) -> I64 {
-    seconds: sync_load(sample)
-    nanos: sync_load(wrapping(sample + I64{8}))
+    seconds: shared3.sync_load(sample)
+    nanos: shared3.sync_load(wrapping(sample + I64{8}))
     if (seconds > I64{9223372036} || (seconds == I64{9223372036} && nanos > I64{854775807})) {
         return I64{9223372036854775807}
     }
@@ -131,7 +96,7 @@ time_host_sample_i64: fn(sample: I64) -> I64 {
 // (or replayed) as REPLAY_CLOCK words.
 time_raw_host_monotonic_sample: fn() -> I64 {
     sample: time_host_monotonic_sample()
-    replay_words(REPLAY_CLOCK, sample)
+    shared3.replay_words(shared3.REPLAY_CLOCK, sample)
     sample
 }
 
@@ -141,13 +106,13 @@ time_raw_host_monotonic_i64: fn() -> I64 { time_host_sample_i64(time_raw_host_mo
 
 #Export(c) jet_time_raw_host_monotonic_ns: fn() -> I64 {
     sample: time_raw_host_monotonic_sample()
-    seconds: sync_load(sample)
-    nanos: sync_load(wrapping(sample + I64{8}))
-    seconds_word: jet_int_owned_from_i64(seconds)
-    whole: jet_int_mul(seconds_word, I64{1000000000})
-    jet_rt_int_drop(seconds_word)
-    result: jet_int_add(whole, nanos)
-    jet_rt_int_drop(whole)
+    seconds: shared3.sync_load(sample)
+    nanos: shared3.sync_load(wrapping(sample + I64{8}))
+    seconds_word: int.jet_int_owned_from_i64(seconds)
+    whole: int.jet_int_mul(seconds_word, I64{1000000000})
+    int.jet_rt_int_drop(seconds_word)
+    result: int.jet_int_add(whole, nanos)
+    int.jet_rt_int_drop(whole)
     result
 }
 
@@ -155,31 +120,31 @@ time_optional_i64: fn(present: Bool, output: I64) -> I64 {
     if !present { return I64{0} }
     // Provider callbacks expose raw i64 facts. Core Int? owns its
     // canonical L4 word, including spills for i64 extrema.
-    value: jet_int_owned_from_i64(sync_load(output))
-    sync_store(output, value)
+    value: int.jet_int_owned_from_i64(shared3.sync_load(output))
+    shared3.sync_store(output, value)
     I64{1}
 }
 
 #Export(c) jet_time_raw_controlled_monotonic_ns: fn(output: I64) -> I64 {
-    time_optional_i64(controlled_monotonic_ns(output), output)
+    time_optional_i64(shared3.controlled_monotonic_ns(output), output)
 }
 
 #Export(c) jet_time_raw_wall_override_ms: fn(output: I64) -> I64 {
-    replay_name: scheduler_msg_replay()
-    replay: rt_handoff_get(replay_name)
-    jet_rt_string_drop(replay_name)
-    scratch: wrapping(thread_base() + I64{248})
-    ^parsed: deadline_parse_i64(replay, scratch)
-    jet_rt_string_drop(replay)
+    replay_name: shared3.scheduler_msg_replay()
+    replay: shared3.rt_handoff_get(replay_name)
+    text.jet_rt_string_drop(replay_name)
+    scratch: wrapping(shared3.base2() + I64{248})
+    ^parsed: shared3.parse_i64(replay, scratch)
+    text.jet_rt_string_drop(replay)
     if !parsed {
-        epoch_name: scheduler_msg_epoch()
-        epoch: rt_env_get(epoch_name)
-        jet_rt_string_drop(epoch_name)
-        parsed = deadline_parse_i64(epoch, scratch)
-        jet_rt_string_drop(epoch)
+        epoch_name: shared3.scheduler_msg_epoch()
+        epoch: shared3.rt_env_get(epoch_name)
+        text.jet_rt_string_drop(epoch_name)
+        parsed = shared3.parse_i64(epoch, scratch)
+        text.jet_rt_string_drop(epoch)
     }
     if !parsed { return I64{0} }
-    sync_store(output, jet_int_owned_from_i64(sync_load(scratch)))
+    shared3.sync_store(output, int.jet_int_owned_from_i64(shared3.sync_load(scratch)))
     I64{1}
 }
 
@@ -188,62 +153,62 @@ time_optional_i64: fn(present: Bool, output: I64) -> I64 {
 // (`rt_env_get_lossy`) so invalid UTF-8 TZDIR values remain observable when no
 // context override is active.
 #Export(c) jet_time_raw_zone_env: fn(name: I64, output: I64) -> I64 {
-    world: world_current()
+    world: shared3.current4()
     if (world != I64{0}) {
-        root: world_environment(world)
-        shared_acquire(root, false)
-        entry: logical_environment_find(root, rt_text_data(name), rt_text_len(name))
+        root: shared3.environment3(world)
+        shared3.acquire(root, false)
+        entry: shared3.environment_find(root, shared3.rt_text_data(name), shared3.rt_text_len(name))
         ^value: I64{0}
         if (entry != I64{0}) {
-            value = rt_text_lossy(rt_text_word(wrapping(entry + I64{24})), rt_text_word(wrapping(entry + I64{32})))
+            value = shared3.rt_text_lossy(shared3.rt_text_word(wrapping(entry + I64{24})), shared3.rt_text_word(wrapping(entry + I64{32})))
         }
-        shared_release(root, false)
+        shared3.release5(root, false)
         if (value == I64{0}) { return I64{0} }
-        rt_text_settle(output, value)
+        shared3.rt_text_settle(output, value)
         return I64{1}
     }
-    hit: context_env_lookup(rt_text_data(name), rt_text_len(name))
-    if (hit == CONTEXT_ENV_UNSET) { return I64{0} }
+    hit: shared3.env_lookup(shared3.rt_text_data(name), shared3.rt_text_len(name))
+    if (hit == shared3.ENV_UNSET) { return I64{0} }
     if (hit != I64{0}) {
-        jet_rt_string_clone_into(output, hit)
+        text.jet_rt_string_clone_into(output, hit)
         return I64{1}
     }
-    value: rt_env_get_lossy(name)
+    value: shared3.rt_env_get_lossy(name)
     if (value == I64{0}) { return I64{0} }
-    rt_text_settle(output, value)
+    shared3.rt_text_settle(output, value)
     I64{1}
 }
 
 #Export(c) jet_time_raw_zone_file_bytes: fn(path: I64, data_out: I64, length_out: I64) -> I64 {
-    length: rt_text_len(path)
-    source: rt_text_data(path)
+    length: shared3.rt_text_len(path)
+    source: shared3.rt_text_data(path)
     ^at: I64{0}
     // `path` lends `length` bytes; std file open rejects embedded NUL.
     loop at < length {
-        if (rt_text_byte(wrapping(source + at)) == I64{0}) { return I64{0} }
+        if (shared3.rt_text_byte(wrapping(source + at)) == I64{0}) { return I64{0} }
         at += I64{1}
     }
-    name: jet_rt_alloc(length + I64{1}, I64{1})
-    rt_text_bytes_copy(name, source, length)
+    name: alloc.jet_rt_alloc(length + I64{1}, I64{1})
+    shared3.rt_text_bytes_copy(name, source, length)
     // `name` owns its trailing NUL byte.
-    rt_text_put(wrapping(name + length), I64{0})
-    fd: host_sys_open(name, I64{524288}, I64{0})
-    jet_rt_free(name, length + I64{1}, I64{1})
+    shared3.rt_text_put(wrapping(name + length), I64{0})
+    fd: shared3.host_sys_open(name, I64{524288}, I64{0})
+    alloc.jet_rt_free(name, length + I64{1}, I64{1})
     if (fd < I64{0}) { return I64{0} }
     ^capacity: I64{8192}
-    ^bytes: jet_rt_alloc(capacity, I64{8})
+    ^bytes: alloc.jet_rt_alloc(capacity, I64{8})
     ^used: I64{0}
     ^failed: false
     loop {
         if (used == capacity) {
             grown: capacity * I64{2}
-            next_bytes: jet_rt_alloc(grown, I64{8})
-            rt_text_bytes_copy(next_bytes, bytes, used)
-            jet_rt_free(bytes, capacity, I64{8})
+            next_bytes: alloc.jet_rt_alloc(grown, I64{8})
+            shared3.rt_text_bytes_copy(next_bytes, bytes, used)
+            alloc.jet_rt_free(bytes, capacity, I64{8})
             bytes = next_bytes
             capacity = grown
         }
-        count: host_sys_read(fd, wrapping(bytes + used), capacity - used)
+        count: shared3.host_sys_read(fd, wrapping(bytes + used), capacity - used)
         if (count == I64{-4}) { skip }
         if (count < I64{0}) {
             failed = true
@@ -252,27 +217,27 @@ time_optional_i64: fn(present: Bool, output: I64) -> I64 {
         if (count == I64{0}) { break }
         used += count
     }
-    ^_: host_sys_close(fd)
+    ^_: shared3.host_sys_close(fd)
     if failed {
-        jet_rt_free(bytes, capacity, I64{8})
+        alloc.jet_rt_free(bytes, capacity, I64{8})
         return I64{0}
     }
     ^data_value: I64{0}
     if (used != I64{0}) {
-        if (RT_HOST_U8_STRIDE == I64{1} && used == capacity) { data_value = bytes } else {
-            data_value = jet_rt_alloc(used * RT_HOST_U8_STRIDE, I64{8})
+        if (shared3.RT_HOST_U8_STRIDE == I64{1} && used == capacity) { data_value = bytes } else {
+            data_value = alloc.jet_rt_alloc(used * shared3.RT_HOST_U8_STRIDE, I64{8})
             at = I64{0}
             // `bytes` lends `used` initialized bytes; `data` owns `used` native
             // U8 elements.
             loop at < used {
-                host_u8_put(data_value, at, rt_text_byte(wrapping(bytes + at)))
+                shared3.host_u8_put(data_value, at, shared3.rt_text_byte(wrapping(bytes + at)))
                 at += I64{1}
             }
         }
     }
-    if (data_value != bytes) { jet_rt_free(bytes, capacity, I64{8}) }
-    sync_store(data_out, data_value)
-    sync_store(length_out, used)
+    if (data_value != bytes) { alloc.jet_rt_free(bytes, capacity, I64{8}) }
+    shared3.sync_store(data_out, data_value)
+    shared3.sync_store(length_out, used)
     I64{1}
 }
 
@@ -286,11 +251,11 @@ time_optional_i64: fn(present: Bool, output: I64) -> I64 {
 // checks, clamping, cancellation). Duration.ns is an exact Int word; a Duration
 // always fits i64, so the conversion never stops.
 #Export(c) jet_std_time_sleep_duration_ns: fn(nanos: I64) {
-    native: host_native_int(nanos)
-    if (jet_scheduler_native_propagate() != I64{0}) {
+    native: shared3.host_native_int(nanos)
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    jet_task_sleep_duration_ns_defaulted(native)
+    scheduler.jet_task_sleep_duration_ns_defaulted(native)
 }
 
 // jet_services_workflow_sleep_wait: a workflow sleep
@@ -301,8 +266,53 @@ time_optional_i64: fn(present: Bool, output: I64) -> I64 {
 // the caller's propagate.
 #Export(c) jet_services_workflow_sleep_wait: fn(nanos: I64) -> I64 {
     jet_std_time_sleep_duration_ns(nanos)
-    status: jet_scheduler_native_propagate()
+    status: scheduler.jet_scheduler_native_propagate()
     if (status != I64{1} && status != I64{2}) { return I64{0} }
-    scheduler_control_discard_stop(scheduler_control_current())
-    jet_int_owned_from_i64(status)
+    shared3.control_discard_stop(shared3.control_current())
+    int.jet_int_owned_from_i64(status)
+}
+
+shared3: module {
+// Raw host facts only. Core owns clock selection, civil arithmetic and clamps.
+// One native process-relative monotonic epoch mirrors TimeMonotonic.EPOCH;
+// scheduler deadlines/Sync still use their existing absolute clocks.
+// Root56: SyncOnce0, epoch seconds8, epoch nanoseconds16, provider TLS key24,
+// and the wall-clock override of jet_std_time_now (Deadline.jet): SyncOnce32,
+// present40, milliseconds48.
+^time_host_root: I64{0}
+
+// The process epoch time_host_monotonic_sample_at takes on the time root
+// `root` (time_host_root, or a copy of it: PerfSamples.jet perf_zone_clock),
+// on the raw monotonic clock in nanoseconds, or 0 until its first read sets
+// it or with no root: only loads of the root's published words, so a signal
+// handler may call it.
+time_host_epoch_ns: fn(root: I64) -> I64 {
+    if (root == I64{0} || sync_load(root) != I64{2}) { return I64{0} }
+    wrapping(wrapping(sync_load(wrapping(root + I64{8})) * I64{1000000000}) + sync_load(wrapping(root + I64{16})))
+}
+
+rt_time_monotonic_provider_get: fn() -> I64 {
+    thread.jet_rt_tls_get(sync_load(wrapping(time_host_root + I64{24})))
+}
+
+rt_time_monotonic_provider_set: fn(provider: I64) -> I64 {
+    key: sync_load(wrapping(time_host_root + I64{24}))
+    previous: thread.jet_rt_tls_get(key)
+    thread.jet_rt_tls_set(key, provider)
+    previous
+}
+
+time_clock_read: fn(clock: I64) -> I64 {
+    scratch: wrapping(base2() + I64{232})
+    clock_read(clock, scratch)
+    scratch
+}
+
+time_host_monotonic_i64: fn() -> I64 { time_host_monotonic_i64_at(time_host_root) }
+
+// time_host_monotonic_i64 on the time root `root`
+// (time_host_monotonic_sample_at).
+time_host_monotonic_i64_at: fn(root: I64) -> I64 {
+    time_host_sample_i64(time_host_monotonic_sample_at(root))
+}
 }

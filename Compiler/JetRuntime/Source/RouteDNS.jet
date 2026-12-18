@@ -3,29 +3,48 @@
 // checking the task's cancellation flag and the lookup deadline between
 // slices.
 
+use {
+    alloc
+    data_sequences
+    deadline_mod: deadline
+    host_files
+    host_net
+    host_net_address
+    host_net_lookup
+    host_net_resolver
+    host_sockets
+    int
+    net_errors
+    net_routes
+    route_testing
+    scheduler
+    text_mod: text
+    world
+}
+
 // Record40: owned owner text@0, type@8, class@16, rdata start@24, length@32.
 DNS_RECORD_BYTES: I64{40}
 
 dns_fail: fn(error: I64, text: I64) -> I64 {
-    trap_store(error, text)
+    shared3.store7(error, text)
     I64{0}
 }
 
 // prefix + `name` + suffix
 dns_named: fn(prefix: I64, name: I64, suffix: I64) -> I64 {
-    text: jet_rt_string_builder_new()
-    jet_rt_string_builder_push(text, prefix)
-    jet_rt_string_builder_push(text, name)
-    jet_rt_string_builder_push(text, suffix)
+    text: text_mod.jet_rt_string_builder_new()
+    text_mod.jet_rt_string_builder_push(text, prefix)
+    text_mod.jet_rt_string_builder_push(text, name)
+    text_mod.jet_rt_string_builder_push(text, suffix)
     text
 }
 
 dns_cause: fn(prefix: I64, code: I64) -> I64 {
-    text: jet_rt_string_builder_new()
-    jet_rt_string_builder_push(text, prefix)
-    cause: host_errno_cause(code)
-    jet_rt_string_builder_push(text, cause)
-    jet_rt_string_drop(cause)
+    text: text_mod.jet_rt_string_builder_new()
+    text_mod.jet_rt_string_builder_push(text, prefix)
+    cause: shared3.host_errno_cause(code)
+    text_mod.jet_rt_string_builder_push(text, cause)
+    text_mod.jet_rt_string_drop(cause)
     text
 }
 
@@ -33,23 +52,23 @@ dns_cause: fn(prefix: I64, code: I64) -> I64 {
 // attention bit (matching net_route_wait_stop) so the caller observes the
 // typed cancellation instead of unwinding at the post-call stop check.
 dns_canceled: fn(name: I64, error: I64) -> I64 {
-    control: scheduler_control_current()
-    if (control != I64{0}) { scheduler_attention_set(control, SCHEDULER_ATTEND_CANCEL, false) }
-    dns_fail(error, dns_named(rt_static_text("network operation canceled during DNS lookup for `"), name, rt_static_text("`")))
+    control: shared3.control_current()
+    if (control != I64{0}) { shared3.attention_set(control, scheduler.ATTEND_CANCEL, false) }
+    dns_fail(error, dns_named(shared3.rt_static_text("network operation canceled during DNS lookup for `"), name, shared3.rt_static_text("`")))
 }
 
 // A lookup's typed timeout, which delivers the deadline in force when that
 // deadline ended it (scheduler_deadline_reported).
 dns_timed_out: fn(name: I64, error: I64) -> I64 {
-    scheduler_deadline_reported()
-    dns_fail(error, dns_named(rt_static_text("network timeout during DNS lookup for `"), name, rt_static_text("`")))
+    shared3.deadline_reported()
+    dns_fail(error, dns_named(shared3.rt_static_text("network timeout during DNS lookup for `"), name, shared3.rt_static_text("`")))
 }
 
 // jet_net_dns_remaining: the remaining nanoseconds, or 0 with the canceled
 // or timed-out message.
 dns_remaining: fn(deadline: I64, name: I64, error: I64) -> I64 {
-    if (scheduler_task_canceled() && !scheduler_shielded()) { return dns_canceled(name, error) }
-    remaining: deadline - sync_now_ns()
+    if (shared3.task_canceled2() && !shared3.shielded2()) { return dns_canceled(name, error) }
+    remaining: deadline - shared3.now_ns3()
     if (remaining <= I64{0}) { return dns_timed_out(name, error) }
     remaining
 }
@@ -65,9 +84,9 @@ dns_slice_ms: fn(deadline: I64, name: I64, error: I64) -> I64 {
 // Instant.now() + timeout (ms); "network timeout exceeds platform range" on
 // overflow. Returns the deadline or 0 with the message.
 dns_deadline_after: fn(milliseconds: I64, error: I64) -> I64 {
-    now: sync_now_ns()
+    now: shared3.now_ns3()
     if (milliseconds > (I64{9223372036854775807} - now) /% I64{1000000}) {
-        return dns_fail(error, rt_static_text("network timeout exceeds platform range"))
+        return dns_fail(error, shared3.rt_static_text("network timeout exceeds platform range"))
     }
     now + milliseconds * I64{1000000}
 }
@@ -75,11 +94,11 @@ dns_deadline_after: fn(milliseconds: I64, error: I64) -> I64 {
 // jet_net_timeout(ms) bounded by the ambient task deadline (query/system).
 dns_lookup_deadline: fn(milliseconds: I64, name: I64, error: I64) -> I64 {
     if (milliseconds < I64{0}) {
-        return dns_fail(error, rt_static_text("network timeout must be non-negative"))
+        return dns_fail(error, shared3.rt_static_text("network timeout must be non-negative"))
     }
     ^timeout: milliseconds
-    if jet_ctx_deadline_present() {
-        remaining: jet_deadline_remaining_ms()
+    if deadline_mod.jet_ctx_deadline_present() {
+        remaining: shared3.jet_deadline_remaining_ms()
         if (remaining <= I64{0}) { return dns_timed_out(name, error) }
         if (remaining < timeout) { timeout = remaining }
     }
@@ -90,19 +109,19 @@ dns_lookup_deadline: fn(milliseconds: I64, name: I64, error: I64) -> I64 {
 // on this task, as poll(2) reports it: >0 ready, 0 timeout, -errno. The
 // lookup reports its own cancel and deadline.
 dns_poll: fn(state: I64, events: I64, milliseconds: I64) -> I64 {
-    scratch: jet_rt_alloc(I64{32}, I64{8})
-    thread_zero(scratch, I64{32})
-    jet_scheduler_shield_enter()
-    ready: host_net_ready(state, events, milliseconds * I64{1000000}, I64{0}, scratch)
-    scheduler_shield_leave_finished()
-    result: if (ready < I64{0}) { I64{0} - net_word(scratch, I64{8}) } else { ready }
-    jet_rt_free(scratch, I64{32}, I64{8})
+    scratch: alloc.jet_rt_alloc(I64{32}, I64{8})
+    shared3.zero3(scratch, I64{32})
+    scheduler.jet_scheduler_shield_enter()
+    ready: shared3.host_net_ready(state, events, milliseconds * I64{1000000}, I64{0}, scratch)
+    shared3.shield_leave_finished()
+    result: if (ready < I64{0}) { I64{0} - shared3.net_word(scratch, I64{8}) } else { ready }
+    alloc.jet_rt_free(scratch, I64{32}, I64{8})
     result
 }
 
 dns_trim_dots_length: fn(name: I64) -> I64 {
-    ^length: rt_text_len(name)
-    loop length > (I64{0}) && rt_text_byte(wrapping(wrapping(rt_text_data(name) + length) - I64{1})) == (I64{46}) {
+    ^length: shared3.rt_text_len(name)
+    loop length > (I64{0}) && shared3.rt_text_byte(wrapping(wrapping(shared3.rt_text_data(name) + length) - I64{1})) == (I64{46}) {
         length -= I64{1}
     }
     length
@@ -113,8 +132,8 @@ dns_caseless_equal: fn(left: I64, left_length: I64, right: I64, right_length: I6
     if (left_length != right_length) { return false }
     ^at: I64{0}
     loop at < left_length {
-        ^a: rt_text_byte(wrapping(left + at))
-        ^b: rt_text_byte(wrapping(right + at))
+        ^a: shared3.rt_text_byte(wrapping(left + at))
+        ^b: shared3.rt_text_byte(wrapping(right + at))
         if (a >= I64{65} && a <= I64{90}) { a += I64{32} }
         if (b >= I64{65} && b <= I64{90}) { b += I64{32} }
         if a != b { return false }
@@ -126,291 +145,291 @@ dns_caseless_equal: fn(left: I64, left_length: I64, right: I64, right_length: I6
 // jet_net_dns_encode_name into the request (`out` already holds the header).
 dns_encode_name: fn(out: I64, name: I64, error: I64) -> Bool {
     length: dns_trim_dots_length(name)
-    data_value: rt_text_data(name)
-    zero: jet_rt_alloc(I64{8}, I64{8})
-    trap_store(zero, I64{0})
+    data_value: shared3.rt_text_data(name)
+    zero: alloc.jet_rt_alloc(I64{8}, I64{8})
+    shared3.store7(zero, I64{0})
     if (length == I64{0}) {
-        rt_text_append(out, zero, I64{1})
-        jet_rt_free(zero, I64{8}, I64{8})
+        shared3.rt_text_append(out, zero, I64{1})
+        alloc.jet_rt_free(zero, I64{8}, I64{8})
         return true
     }
     ^start: I64{0}
     ^at: I64{0}
     loop at <= length {
-        if (at == length || rt_text_byte(wrapping(data_value + at)) == I64{46}) {
+        if (at == length || shared3.rt_text_byte(wrapping(data_value + at)) == I64{46}) {
             label: at - start
             ^ascii: true
             ^scan: start
             loop scan < at {
-                if (rt_text_byte(wrapping(data_value + scan)) >= I64{128}) { ascii = false }
+                if (shared3.rt_text_byte(wrapping(data_value + scan)) >= I64{128}) { ascii = false }
                 scan += I64{1}
             }
             if (label == I64{0} || label > I64{63} || !ascii) {
-                jet_rt_free(zero, I64{8}, I64{8})
-                ^_: dns_fail(error, dns_named(rt_static_text("invalid DNS name `"), name, rt_static_text("`")))
+                alloc.jet_rt_free(zero, I64{8}, I64{8})
+                ^_: dns_fail(error, dns_named(shared3.rt_static_text("invalid DNS name `"), name, shared3.rt_static_text("`")))
                 return false
             }
-            trap_store(zero, label)
-            rt_text_append(out, zero, I64{1})
-            rt_text_append(out, data_value + start, label)
+            shared3.store7(zero, label)
+            shared3.rt_text_append(out, zero, I64{1})
+            shared3.rt_text_append(out, data_value + start, label)
             start = at + I64{1}
         }
         at += I64{1}
     }
-    trap_store(zero, I64{0})
-    rt_text_append(out, zero, I64{1})
-    jet_rt_free(zero, I64{8}, I64{8})
-    if (rt_text_len(out) > I64{255}) {
-        ^_: dns_fail(error, dns_named(rt_static_text("invalid DNS name `"), name, rt_static_text("`: encoded name exceeds 255 bytes")))
+    shared3.store7(zero, I64{0})
+    shared3.rt_text_append(out, zero, I64{1})
+    alloc.jet_rt_free(zero, I64{8}, I64{8})
+    if (shared3.rt_text_len(out) > I64{255}) {
+        ^_: dns_fail(error, dns_named(shared3.rt_static_text("invalid DNS name `"), name, shared3.rt_static_text("`: encoded name exceeds 255 bytes")))
         return false
     }
     true
 }
 
-dns_u8: fn(packet: I64, at: I64) -> I64 { rt_text_byte(wrapping(rt_text_data(packet) + at)) }
+dns_u8: fn(packet: I64, at: I64) -> I64 { shared3.rt_text_byte(wrapping(shared3.rt_text_data(packet) + at)) }
 
 // jet_net_dns_read_u16: -1 with "truncated DNS {what}".
 dns_u16: fn(packet: I64, at: I64, what: I64, error: I64) -> I64 {
-    if (at + I64{2} > rt_text_len(packet)) {
-        ^_: dns_fail(error, dns_named(rt_static_text("network protocol error: truncated DNS "), what, rt_static_text("")))
+    if (at + I64{2} > shared3.rt_text_len(packet)) {
+        ^_: dns_fail(error, dns_named(shared3.rt_static_text("network protocol error: truncated DNS "), what, shared3.rt_static_text("")))
         return I64{-1}
     }
     (dns_u8(packet, at) << I64{8}) | dns_u8(packet, at + I64{1})
 }
 
 dns_protocol: fn(error: I64, message: I64) -> I64 {
-    text: jet_rt_string_builder_new()
-    jet_rt_string_builder_push(text, rt_static_text("network protocol error: "))
-    jet_rt_string_builder_push(text, message)
+    text: text_mod.jet_rt_string_builder_new()
+    text_mod.jet_rt_string_builder_push(text, shared3.rt_static_text("network protocol error: "))
+    text_mod.jet_rt_string_builder_push(text, message)
     dns_fail(error, text)
 }
 
 // jet_net_dns_read_name: the dotted name ("." when empty) or 0 with the
 // error; `position` (one word) advances past the in-place encoding.
 dns_read_name: fn(packet: I64, position: I64, error: I64) -> I64 {
-    size: rt_text_len(packet)
-    seen: jet_rt_alloc(size + I64{8}, I64{8})
-    thread_zero(seen, size + I64{8})
-    labels: jet_rt_string_builder_new()
+    size: shared3.rt_text_len(packet)
+    seen: alloc.jet_rt_alloc(size + I64{8}, I64{8})
+    shared3.zero3(seen, size + I64{8})
+    labels: text_mod.jet_rt_string_builder_new()
     ^count: I64{0}
-    ^p: trap_word(position)
+    ^p: shared3.word8(position)
     ^jumped: false
     ^wire: I64{1}
     ^failure: I64{0}
     loop {
         if (p >= size) {
-            failure = dns_protocol(error, rt_static_text("truncated DNS name")) + I64{1}
+            failure = dns_protocol(error, shared3.rt_static_text("truncated DNS name")) + I64{1}
             break
         }
-        if (rt_text_byte(wrapping(seen + p)) != I64{0}) {
-            failure = dns_protocol(error, rt_static_text("cyclic DNS compression pointer")) + I64{1}
+        if (shared3.rt_text_byte(wrapping(seen + p)) != I64{0}) {
+            failure = dns_protocol(error, shared3.rt_static_text("cyclic DNS compression pointer")) + I64{1}
             break
         }
-        rt_text_put(wrapping(seen + p), I64{1})
+        shared3.rt_text_put(wrapping(seen + p), I64{1})
         length: dns_u8(packet, p)
         if (length & I64{192} == I64{192}) {
             if (p + I64{1} >= size) {
-                failure = dns_protocol(error, rt_static_text("truncated DNS compression pointer")) + I64{1}
+                failure = dns_protocol(error, shared3.rt_static_text("truncated DNS compression pointer")) + I64{1}
                 break
             }
             pointer: ((length & I64{63}) << I64{8}) | dns_u8(packet, p + I64{1})
             if (pointer >= size) {
-                failure = dns_protocol(error, rt_static_text("DNS compression pointer is out of bounds")) + I64{1}
+                failure = dns_protocol(error, shared3.rt_static_text("DNS compression pointer is out of bounds")) + I64{1}
                 break
             }
             if (pointer >= p) {
-                failure = dns_protocol(error, rt_static_text("DNS compression pointer does not point backward")) + I64{1}
+                failure = dns_protocol(error, shared3.rt_static_text("DNS compression pointer does not point backward")) + I64{1}
                 break
             }
-            if !jumped { trap_store(position, p + I64{2}) }
+            if !jumped { shared3.store7(position, p + I64{2}) }
             p = pointer
             jumped = true
             skip
         }
         if (length & I64{192} != I64{0}) {
-            failure = dns_protocol(error, rt_static_text("reserved DNS label encoding")) + I64{1}
+            failure = dns_protocol(error, shared3.rt_static_text("reserved DNS label encoding")) + I64{1}
             break
         }
         p += I64{1}
         if (length == I64{0}) {
-            if !jumped { trap_store(position, p) }
+            if !jumped { shared3.store7(position, p) }
             break
         }
         if (length > I64{63}) {
-            failure = dns_protocol(error, rt_static_text("DNS label exceeds 63 bytes")) + I64{1}
+            failure = dns_protocol(error, shared3.rt_static_text("DNS label exceeds 63 bytes")) + I64{1}
             break
         }
         end: p + length
         if (end > size) {
-            failure = dns_protocol(error, rt_static_text("truncated DNS label")) + I64{1}
+            failure = dns_protocol(error, shared3.rt_static_text("truncated DNS label")) + I64{1}
             break
         }
         wire += length + I64{1}
         if (wire > I64{255}) {
-            failure = dns_protocol(error, rt_static_text("DNS name exceeds 255 bytes")) + I64{1}
+            failure = dns_protocol(error, shared3.rt_static_text("DNS name exceeds 255 bytes")) + I64{1}
             break
         }
-        if !env_utf8(wrapping(rt_text_data(packet) + p), length) {
-            failure = dns_protocol(error, rt_static_text("DNS label is not valid UTF-8")) + I64{1}
+        if !shared3.env_utf8(wrapping(shared3.rt_text_data(packet) + p), length) {
+            failure = dns_protocol(error, shared3.rt_static_text("DNS label is not valid UTF-8")) + I64{1}
             break
         }
-        if (count > I64{0}) { rt_text_append(labels, rt_text_data(rt_static_text(".")), I64{1}) }
-        rt_text_append(labels, rt_text_data(packet) + p, length)
+        if (count > I64{0}) { shared3.rt_text_append(labels, shared3.rt_text_data(shared3.rt_static_text(".")), I64{1}) }
+        shared3.rt_text_append(labels, shared3.rt_text_data(packet) + p, length)
         count += I64{1}
         p = end
-        if !jumped { trap_store(position, p) }
+        if !jumped { shared3.store7(position, p) }
     }
-    jet_rt_free(seen, size + I64{8}, I64{8})
+    alloc.jet_rt_free(seen, size + I64{8}, I64{8})
     if (failure != I64{0}) {
-        jet_rt_string_drop(labels)
+        text_mod.jet_rt_string_drop(labels)
         return I64{0}
     }
-    if (count == I64{0}) { rt_text_append(labels, rt_text_data(rt_static_text(".")), I64{1}) }
+    if (count == I64{0}) { shared3.rt_text_append(labels, shared3.rt_text_data(shared3.rt_static_text(".")), I64{1}) }
     labels
 }
 
 dns_records_drop: fn(records: I64, count: I64) {
     ^at: I64{0}
     loop at < count {
-        jet_rt_string_drop(trap_word(wrapping(records + at * DNS_RECORD_BYTES)))
+        text_mod.jet_rt_string_drop(shared3.word8(wrapping(records + at * DNS_RECORD_BYTES)))
         at += I64{1}
     }
-    if (count != I64{0}) { jet_rt_free(records, count * DNS_RECORD_BYTES, I64{8}) }
+    if (count != I64{0}) { alloc.jet_rt_free(records, count * DNS_RECORD_BYTES, I64{8}) }
 }
 
 // jet_net_dns_parse_response: 1 with records/count, -1 when TC is set (no
 // records), 0 with the message.
 dns_parse_response: fn(packet: I64, txid: I64, name: I64, qtype: I64, records_out: I64, count_out: I64, error: I64) -> I64 {
-    trap_store(records_out, I64{0})
-    trap_store(count_out, I64{0})
-    size: rt_text_len(packet)
-    if (size < I64{12}) { return dns_protocol(error, rt_static_text("truncated DNS header")) }
-    if (dns_u16(packet, I64{0}, rt_static_text("transaction ID"), error) != txid) {
-        return dns_protocol(error, rt_static_text("DNS transaction ID mismatch"))
+    shared3.store7(records_out, I64{0})
+    shared3.store7(count_out, I64{0})
+    size: shared3.rt_text_len(packet)
+    if (size < I64{12}) { return dns_protocol(error, shared3.rt_static_text("truncated DNS header")) }
+    if (dns_u16(packet, I64{0}, shared3.rt_static_text("transaction ID"), error) != txid) {
+        return dns_protocol(error, shared3.rt_static_text("DNS transaction ID mismatch"))
     }
-    flags: dns_u16(packet, I64{2}, rt_static_text("flags"), error)
+    flags: dns_u16(packet, I64{2}, shared3.rt_static_text("flags"), error)
     if (flags & I64{32768} == I64{0}) {
-        return dns_protocol(error, rt_static_text("DNS packet is not a response"))
+        return dns_protocol(error, shared3.rt_static_text("DNS packet is not a response"))
     }
     if (flags & I64{30720} != I64{0}) {
-        return dns_protocol(error, rt_static_text("unsupported DNS opcode"))
+        return dns_protocol(error, shared3.rt_static_text("unsupported DNS opcode"))
     }
     if (flags & I64{64} != I64{0}) {
-        return dns_protocol(error, rt_static_text("reserved DNS header bit is set"))
+        return dns_protocol(error, shared3.rt_static_text("reserved DNS header bit is set"))
     }
     rcode: flags & I64{15}
     if (rcode == I64{3}) {
-        return dns_fail(error, dns_named(rt_static_text("DNS name not found: `"), name, rt_static_text("`")))
+        return dns_fail(error, dns_named(shared3.rt_static_text("DNS name not found: `"), name, shared3.rt_static_text("`")))
     }
     if (rcode != I64{0}) {
-        text: dns_named(rt_static_text("DNS server failure for `"), name, rt_static_text("`: RCODE "))
-        rt_text_push_number(text, rcode)
+        text: dns_named(shared3.rt_static_text("DNS server failure for `"), name, shared3.rt_static_text("`: RCODE "))
+        shared3.rt_text_push_number(text, rcode)
         return dns_fail(error, text)
     }
-    if (dns_u16(packet, I64{4}, rt_static_text("question count"), error) != I64{1}) {
-        return dns_protocol(error, rt_static_text("DNS response must echo one question"))
+    if (dns_u16(packet, I64{4}, shared3.rt_static_text("question count"), error) != I64{1}) {
+        return dns_protocol(error, shared3.rt_static_text("DNS response must echo one question"))
     }
-    total: dns_u16(packet, I64{6}, rt_static_text("answer count"), error) + dns_u16(packet, I64{8}, rt_static_text("authority count"), error) + dns_u16(packet, I64{10}, rt_static_text("additional count"), error)
-    position: jet_rt_alloc(I64{8}, I64{8})
-    trap_store(position, I64{12})
+    total: dns_u16(packet, I64{6}, shared3.rt_static_text("answer count"), error) + dns_u16(packet, I64{8}, shared3.rt_static_text("authority count"), error) + dns_u16(packet, I64{10}, shared3.rt_static_text("additional count"), error)
+    position: alloc.jet_rt_alloc(I64{8}, I64{8})
+    shared3.store7(position, I64{12})
     echoed: dns_read_name(packet, position, error)
     if (echoed == I64{0}) {
-        jet_rt_free(position, I64{8}, I64{8})
+        alloc.jet_rt_free(position, I64{8}, I64{8})
         return I64{0}
     }
-    ^at: trap_word(position)
-    echoed_type: dns_u16(packet, at, rt_static_text("question type"), error)
+    ^at: shared3.word8(position)
+    echoed_type: dns_u16(packet, at, shared3.rt_static_text("question type"), error)
     if (echoed_type < I64{0}) {
-        jet_rt_string_drop(echoed)
-        jet_rt_free(position, I64{8}, I64{8})
+        text_mod.jet_rt_string_drop(echoed)
+        alloc.jet_rt_free(position, I64{8}, I64{8})
         return I64{0}
     }
-    echoed_class: dns_u16(packet, at + I64{2}, rt_static_text("question class"), error)
+    echoed_class: dns_u16(packet, at + I64{2}, shared3.rt_static_text("question class"), error)
     if (echoed_class < I64{0}) {
-        jet_rt_string_drop(echoed)
-        jet_rt_free(position, I64{8}, I64{8})
+        text_mod.jet_rt_string_drop(echoed)
+        alloc.jet_rt_free(position, I64{8}, I64{8})
         return I64{0}
     }
     at += I64{4}
-    same: dns_caseless_equal(rt_text_data(echoed), dns_trim_dots_length(echoed), rt_text_data(name), dns_trim_dots_length(name))
-    jet_rt_string_drop(echoed)
+    same: dns_caseless_equal(shared3.rt_text_data(echoed), dns_trim_dots_length(echoed), shared3.rt_text_data(name), dns_trim_dots_length(name))
+    text_mod.jet_rt_string_drop(echoed)
     if (!same || echoed_type != qtype || echoed_class != I64{1}) {
-        jet_rt_free(position, I64{8}, I64{8})
-        return dns_protocol(error, rt_static_text("DNS question echo mismatch"))
+        alloc.jet_rt_free(position, I64{8}, I64{8})
+        return dns_protocol(error, shared3.rt_static_text("DNS question echo mismatch"))
     }
     if (flags & I64{512} != I64{0}) {
-        jet_rt_free(position, I64{8}, I64{8})
+        alloc.jet_rt_free(position, I64{8}, I64{8})
         return I64{-1}
     }
     if (total * I64{11} > size - at) {
-        jet_rt_free(position, I64{8}, I64{8})
-        return dns_protocol(error, rt_static_text("DNS record counts exceed packet bounds"))
+        alloc.jet_rt_free(position, I64{8}, I64{8})
+        return dns_protocol(error, shared3.rt_static_text("DNS record counts exceed packet bounds"))
     }
-    records: if (total == I64{0}) { I64{0} } else { jet_rt_alloc(total * DNS_RECORD_BYTES, I64{8}) }
+    records: if (total == I64{0}) { I64{0} } else { alloc.jet_rt_alloc(total * DNS_RECORD_BYTES, I64{8}) }
     ^parsed: I64{0}
     ^failed: false
     loop parsed < total {
-        trap_store(position, at)
+        shared3.store7(position, at)
         owner: dns_read_name(packet, position, error)
         if (owner == I64{0}) {
             failed = true
             break
         }
-        at = trap_word(position)
-        kind: dns_u16(packet, at, rt_static_text("record type"), error)
-        class: if (kind < I64{0}) { I64{-1} } else { dns_u16(packet, at + I64{2}, rt_static_text("record class"), error) }
-        length: if (class < I64{0}) { I64{-1} } else { dns_u16(packet, at + I64{8}, rt_static_text("record length"), error) }
+        at = shared3.word8(position)
+        kind: dns_u16(packet, at, shared3.rt_static_text("record type"), error)
+        class: if (kind < I64{0}) { I64{-1} } else { dns_u16(packet, at + I64{2}, shared3.rt_static_text("record class"), error) }
+        length: if (class < I64{0}) { I64{-1} } else { dns_u16(packet, at + I64{8}, shared3.rt_static_text("record length"), error) }
         if (length < I64{0}) {
-            jet_rt_string_drop(owner)
+            text_mod.jet_rt_string_drop(owner)
             failed = true
             break
         }
         at += I64{10}
         if (at + length > size) {
-            jet_rt_string_drop(owner)
-            ^_: dns_protocol(error, rt_static_text("truncated DNS record data"))
+            text_mod.jet_rt_string_drop(owner)
+            ^_: dns_protocol(error, shared3.rt_static_text("truncated DNS record data"))
             failed = true
             break
         }
         row: wrapping(records + parsed * DNS_RECORD_BYTES)
-        trap_store(row, owner)
-        trap_store(wrapping(row + I64{8}), kind)
-        trap_store(wrapping(row + I64{16}), class)
-        trap_store(wrapping(row + I64{24}), at)
-        trap_store(wrapping(row + I64{32}), length)
+        shared3.store7(row, owner)
+        shared3.store7(wrapping(row + I64{8}), kind)
+        shared3.store7(wrapping(row + I64{16}), class)
+        shared3.store7(wrapping(row + I64{24}), at)
+        shared3.store7(wrapping(row + I64{32}), length)
         parsed += I64{1}
         at += length
     }
-    jet_rt_free(position, I64{8}, I64{8})
+    alloc.jet_rt_free(position, I64{8}, I64{8})
     if (!failed && at != size) {
-        ^_: dns_protocol(error, rt_static_text("trailing bytes after DNS records"))
+        ^_: dns_protocol(error, shared3.rt_static_text("trailing bytes after DNS records"))
         failed = true
     }
     if failed {
         at = I64{0}
         loop at < parsed {
-            jet_rt_string_drop(trap_word(wrapping(records + at * DNS_RECORD_BYTES)))
+            text_mod.jet_rt_string_drop(shared3.word8(wrapping(records + at * DNS_RECORD_BYTES)))
             at += I64{1}
         }
-        if (total != I64{0}) { jet_rt_free(records, total * DNS_RECORD_BYTES, I64{8}) }
+        if (total != I64{0}) { alloc.jet_rt_free(records, total * DNS_RECORD_BYTES, I64{8}) }
         return I64{0}
     }
     // The buffer keeps total rows; parsed == total here.
-    trap_store(records_out, records)
-    trap_store(count_out, total)
+    shared3.store7(records_out, records)
+    shared3.store7(count_out, total)
     I64{1}
 }
 
 // A SocketAddr literal "a.b.c.d:port" or "[v6]:port" (std's parser: no
 // sign, no scope, decimal u16) as a Socket56, or 0.
 dns_parse_socket: fn(text: I64) -> I64 {
-    size: rt_text_len(text)
-    data_value: rt_text_data(text)
+    size: shared3.rt_text_len(text)
+    data_value: shared3.rt_text_data(text)
     ^split: size
     ^at: size
     loop at > (I64{0}) {
         at -= I64{1}
-        if (rt_text_byte(wrapping(data_value + at)) == I64{58}) {
+        if (shared3.rt_text_byte(wrapping(data_value + at)) == I64{58}) {
             split = at
             break
         }
@@ -421,27 +440,27 @@ dns_parse_socket: fn(text: I64) -> I64 {
     ^port: I64{0}
     at = split + I64{1}
     loop at < size {
-        byte: rt_text_byte(wrapping(data_value + at))
+        byte: shared3.rt_text_byte(wrapping(data_value + at))
         if (byte < I64{48} || byte > I64{57}) { return I64{0} }
         port = port * I64{10} + byte - I64{48}
         if (port > I64{65535}) { return I64{0} }
         at += I64{1}
     }
-    bracketed: split >= I64{2} && rt_text_byte(data_value) == I64{91} && rt_text_byte(wrapping(wrapping(data_value + split) - I64{1})) == I64{93}
-    host: if bracketed { rt_text_copy(wrapping(data_value + I64{1}), split - I64{2}) } else { rt_text_copy(data_value, split) }
+    bracketed: split >= I64{2} && shared3.rt_text_byte(data_value) == I64{91} && shared3.rt_text_byte(wrapping(wrapping(data_value + split) - I64{1})) == I64{93}
+    host: if bracketed { shared3.rt_text_copy(wrapping(data_value + I64{1}), split - I64{2}) } else { shared3.rt_text_copy(data_value, split) }
     family: if bracketed { I64{10} } else { I64{2} }
-    name: fd_c_path(host)
-    address: jet_rt_alloc(I64{56}, I64{8})
-    thread_zero(address, I64{56})
-    parsed: !testing_has_nul(host) && net_i32(net_route_inet_pton(family, name, address + I64{8})) == I64{1}
-    fd_c_path_drop(name, host)
-    jet_rt_string_drop(host)
+    name: shared3.fd_c_path(host)
+    address: alloc.jet_rt_alloc(I64{56}, I64{8})
+    shared3.zero3(address, I64{56})
+    parsed: !route_testing.testing_has_nul(host) && shared3.net_i32(shared3.net_route_inet_pton(family, name, address + I64{8})) == I64{1}
+    shared3.fd_c_path_drop(name, host)
+    text_mod.jet_rt_string_drop(host)
     if !parsed {
-        jet_rt_free(address, I64{56}, I64{8})
+        alloc.jet_rt_free(address, I64{56}, I64{8})
         return I64{0}
     }
-    net_put(address, I64{0}, if bracketed { I64{6} } else { I64{4} })
-    net_put(address, I64{24}, port)
+    shared3.net_put(address, I64{0}, if bracketed { I64{6} } else { I64{4} })
+    shared3.net_put(address, I64{24}, port)
     address
 }
 
@@ -450,96 +469,96 @@ dns_parse_socket: fn(text: I64) -> I64 {
 dns_tcp_exchange: fn(server: I64, request: I64, deadline: I64, name: I64, error: I64) -> I64 {
     remaining: dns_remaining(deadline, name, error)
     if (remaining == I64{0}) { return I64{0} }
-    scratch: jet_rt_alloc(I64{32}, I64{8})
-    thread_zero(scratch, I64{32})
-    shown: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
-    net_route_socket_text_into(shown, server)
-    state: jet_socket_create_raw(net_word(server, I64{0}), I64{1}, I64{0}, scratch)
+    scratch: alloc.jet_rt_alloc(I64{32}, I64{8})
+    shared3.zero3(scratch, I64{32})
+    shown: alloc.jet_rt_alloc(shared3.RT_TEXT_VALUE_BYTES, I64{8})
+    shared3.net_route_socket_text_into(shown, server)
+    state: host_sockets.jet_socket_create_raw(shared3.net_word(server, I64{0}), I64{1}, I64{0}, scratch)
     ^failure: I64{0}
     if (state == I64{0}) {
-        failure = dns_cause(dns_named(rt_static_text("DNS TCP connect to `"), shown, rt_static_text("` failed: ")), net_word(scratch, I64{8}))
-    } else if (jet_socket_connect_raw(state, server, scratch) < I64{0} && net_word(scratch, I64{8}) != I64{115}) {
-        failure = dns_cause(dns_named(rt_static_text("DNS TCP connect to `"), shown, rt_static_text("` failed: ")), net_word(scratch, I64{8}))
+        failure = dns_cause(dns_named(shared3.rt_static_text("DNS TCP connect to `"), shown, shared3.rt_static_text("` failed: ")), shared3.net_word(scratch, I64{8}))
+    } else if (host_sockets.jet_socket_connect_raw(state, server, scratch) < I64{0} && shared3.net_word(scratch, I64{8}) != I64{115}) {
+        failure = dns_cause(dns_named(shared3.rt_static_text("DNS TCP connect to `"), shown, shared3.rt_static_text("` failed: ")), shared3.net_word(scratch, I64{8}))
     } else {
         // connect_timeout: one poll for writability over the whole remaining
         // budget (EINTR resumes), then SO_ERROR.
         ^connected: false
         loop {
-            left: deadline - sync_now_ns()
+            left: deadline - shared3.now_ns3()
             if (left <= I64{0}) { break }
             ready: dns_poll(state, I64{4}, (left + I64{999999}) /% I64{1000000})
             if (ready == I64{-4}) { skip }
             if (ready < I64{0}) {
-                failure = dns_cause(dns_named(rt_static_text("DNS TCP connect to `"), shown, rt_static_text("` failed: ")), -ready)
+                failure = dns_cause(dns_named(shared3.rt_static_text("DNS TCP connect to `"), shown, shared3.rt_static_text("` failed: ")), -ready)
                 break
             }
             if (ready > I64{0}) {
-                code: jet_rt_alloc(I64{8}, I64{8})
-                trap_store(code, I64{0})
-                ^_: jet_socket_option_get_raw(state, I64{1}, I64{4}, code, scratch)
-                status: trap_word(code)
-                jet_rt_free(code, I64{8}, I64{8})
+                code: alloc.jet_rt_alloc(I64{8}, I64{8})
+                shared3.store7(code, I64{0})
+                ^_: host_sockets.jet_socket_option_get_raw(state, I64{1}, I64{4}, code, scratch)
+                status: shared3.word8(code)
+                alloc.jet_rt_free(code, I64{8}, I64{8})
                 if (status != I64{0}) {
-                    failure = dns_cause(dns_named(rt_static_text("DNS TCP connect to `"), shown, rt_static_text("` failed: ")), status)
+                    failure = dns_cause(dns_named(shared3.rt_static_text("DNS TCP connect to `"), shown, shared3.rt_static_text("` failed: ")), status)
                 } else { connected = true }
                 break
             }
         }
         if (!connected && failure == I64{0}) {
-            text: dns_named(rt_static_text("DNS TCP connect to `"), shown, rt_static_text("` failed: connection timed out"))
+            text: dns_named(shared3.rt_static_text("DNS TCP connect to `"), shown, shared3.rt_static_text("` failed: connection timed out"))
             failure = text
         }
     }
-    jet_rt_string_drop(shown)
-    jet_rt_free(shown, RT_TEXT_VALUE_BYTES, I64{8})
+    text_mod.jet_rt_string_drop(shown)
+    alloc.jet_rt_free(shown, shared3.RT_TEXT_VALUE_BYTES, I64{8})
     if (failure != I64{0}) {
-        jet_fd_drop_raw(state)
-        jet_rt_free(scratch, I64{32}, I64{8})
+        host_files.jet_fd_drop_raw(state)
+        alloc.jet_rt_free(scratch, I64{32}, I64{8})
         return dns_fail(error, failure)
     }
-    length: rt_text_len(request)
+    length: shared3.rt_text_len(request)
     if (length > I64{65535}) {
-        jet_fd_drop_raw(state)
-        jet_rt_free(scratch, I64{32}, I64{8})
-        return dns_protocol(error, rt_static_text("DNS request exceeds TCP frame"))
+        host_files.jet_fd_drop_raw(state)
+        alloc.jet_rt_free(scratch, I64{32}, I64{8})
+        return dns_protocol(error, shared3.rt_static_text("DNS request exceeds TCP frame"))
     }
-    framed: jet_rt_string_builder_new()
-    prefix: jet_rt_alloc(I64{8}, I64{8})
-    rt_text_put(prefix, length >> I64{8})
-    rt_text_put(wrapping(prefix + I64{1}), length & I64{255})
-    rt_text_append(framed, prefix, I64{2})
-    rt_text_append(framed, rt_text_data(request), length)
+    framed: text_mod.jet_rt_string_builder_new()
+    prefix: alloc.jet_rt_alloc(I64{8}, I64{8})
+    shared3.rt_text_put(prefix, length >> I64{8})
+    shared3.rt_text_put(wrapping(prefix + I64{1}), length & I64{255})
+    shared3.rt_text_append(framed, prefix, I64{2})
+    shared3.rt_text_append(framed, shared3.rt_text_data(request), length)
     ^written: I64{0}
     ^result: I64{0}
-    loop written < rt_text_len(framed) {
+    loop written < shared3.rt_text_len(framed) {
         slice: dns_slice_ms(deadline, name, error)
         if (slice == I64{0}) { break }
         ready: dns_poll(state, I64{4}, slice)
         if (ready <= I64{0} && ready != I64{-4} && ready != I64{0}) {
-            ^_: dns_fail(error, dns_cause(rt_static_text("DNS TCP query send failed: "), -ready))
+            ^_: dns_fail(error, dns_cause(shared3.rt_static_text("DNS TCP query send failed: "), -ready))
             break
         }
         if (ready <= I64{0}) { skip }
-        sent: jet_socket_write_raw(state, wrapping(rt_text_data(framed) + written), rt_text_len(framed) - written, scratch)
+        sent: host_sockets.jet_socket_write_raw(state, wrapping(shared3.rt_text_data(framed) + written), shared3.rt_text_len(framed) - written, scratch)
         if (sent == I64{0}) {
-            ^_: dns_protocol(error, rt_static_text("DNS TCP connection closed while sending query"))
+            ^_: dns_protocol(error, shared3.rt_static_text("DNS TCP connection closed while sending query"))
             break
         }
         if (sent < I64{0}) {
-            code: net_word(scratch, I64{8})
+            code: shared3.net_word(scratch, I64{8})
             if (code == I64{11} || code == I64{4} || code == I64{110}) { skip }
-            ^_: dns_fail(error, dns_cause(rt_static_text("DNS TCP query send failed: "), code))
+            ^_: dns_fail(error, dns_cause(shared3.rt_static_text("DNS TCP query send failed: "), code))
             break
         }
         written += sent
     }
-    jet_rt_string_drop(framed)
+    text_mod.jet_rt_string_drop(framed)
     if (written == length + I64{2}) {
         result = dns_tcp_read(state, deadline, name, prefix, scratch, error)
     }
-    jet_rt_free(prefix, I64{8}, I64{8})
-    jet_fd_drop_raw(state)
-    jet_rt_free(scratch, I64{32}, I64{8})
+    alloc.jet_rt_free(prefix, I64{8}, I64{8})
+    host_files.jet_fd_drop_raw(state)
+    alloc.jet_rt_free(scratch, I64{32}, I64{8})
     result
 }
 
@@ -555,13 +574,13 @@ dns_tcp_fill: fn(state: I64, target: I64, length: I64, deadline: I64, name: I64,
             return false
         }
         if (ready <= I64{0}) { skip }
-        got: jet_socket_read_raw(state, wrapping(target + have), length - have, scratch)
+        got: host_sockets.jet_socket_read_raw(state, wrapping(target + have), length - have, scratch)
         if (got == I64{0}) {
             ^_: dns_protocol(error, closed)
             return false
         }
         if (got < I64{0}) {
-            code: net_word(scratch, I64{8})
+            code: shared3.net_word(scratch, I64{8})
             if (code == I64{11} || code == I64{4} || code == I64{110}) { skip }
             ^_: dns_fail(error, dns_cause(failed, code))
             return false
@@ -572,154 +591,154 @@ dns_tcp_fill: fn(state: I64, target: I64, length: I64, deadline: I64, name: I64,
 }
 
 dns_tcp_read: fn(state: I64, deadline: I64, name: I64, prefix: I64, scratch: I64, error: I64) -> I64 {
-    if !dns_tcp_fill(state, prefix, I64{2}, deadline, name, scratch, rt_static_text("DNS TCP connection closed before response length"), rt_static_text("DNS TCP response length failed: "), error) {
+    if !dns_tcp_fill(state, prefix, I64{2}, deadline, name, scratch, shared3.rt_static_text("DNS TCP connection closed before response length"), shared3.rt_static_text("DNS TCP response length failed: "), error) {
         return I64{0}
     }
-    length: (rt_text_byte(prefix) << I64{8}) | rt_text_byte(wrapping(prefix + I64{1}))
+    length: (shared3.rt_text_byte(prefix) << I64{8}) | shared3.rt_text_byte(wrapping(prefix + I64{1}))
     if (length < I64{12}) {
-        return dns_protocol(error, rt_static_text("invalid DNS TCP response length"))
+        return dns_protocol(error, shared3.rt_static_text("invalid DNS TCP response length"))
     }
-    buffer: jet_rt_alloc(length, I64{8})
-    if !dns_tcp_fill(state, buffer, length, deadline, name, scratch, rt_static_text("DNS TCP response is truncated"), rt_static_text("DNS TCP response truncated: "), error) {
-        jet_rt_free(buffer, length, I64{8})
+    buffer: alloc.jet_rt_alloc(length, I64{8})
+    if !dns_tcp_fill(state, buffer, length, deadline, name, scratch, shared3.rt_static_text("DNS TCP response is truncated"), shared3.rt_static_text("DNS TCP response truncated: "), error) {
+        alloc.jet_rt_free(buffer, length, I64{8})
         return I64{0}
     }
-    packet: rt_text_copy(buffer, length)
-    jet_rt_free(buffer, length, I64{8})
+    packet: shared3.rt_text_copy(buffer, length)
+    alloc.jet_rt_free(buffer, length, I64{8})
     packet
 }
 
 // jet_net_dns_query: one UDP question to `server`, TCP when truncated.
 // Returns 1 with the packet text and its records, or 0 with the message.
 dns_query: fn(server: I64, name: I64, qtype: I64, milliseconds: I64, packet_out: I64, records_out: I64, count_out: I64, error: I64) -> I64 {
-    jet_rt_world_reject_uncontrolled(I64{1})
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    world.jet_rt_world_reject_uncontrolled(I64{1})
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     deadline: dns_lookup_deadline(milliseconds, name, error)
     if (deadline == I64{0}) { return I64{0} }
     if (dns_remaining(deadline, name, error) == I64{0}) { return I64{0} }
     address: dns_parse_socket(server)
     if (address == I64{0}) {
-        return dns_fail(error, dns_named(rt_static_text("invalid DNS server `"), server, rt_static_text("`: invalid socket address syntax")))
+        return dns_fail(error, dns_named(shared3.rt_static_text("invalid DNS server `"), server, shared3.rt_static_text("`: invalid socket address syntax")))
     }
-    scratch: jet_rt_alloc(I64{32}, I64{8})
-    thread_zero(scratch, I64{32})
-    bind: jet_rt_alloc(I64{56}, I64{8})
-    thread_zero(bind, I64{56})
-    net_put(bind, I64{0}, net_word(address, I64{0}))
-    state: jet_socket_create_raw(net_word(address, I64{0}), I64{2}, I64{0}, scratch)
+    scratch: alloc.jet_rt_alloc(I64{32}, I64{8})
+    shared3.zero3(scratch, I64{32})
+    bind: alloc.jet_rt_alloc(I64{56}, I64{8})
+    shared3.zero3(bind, I64{56})
+    shared3.net_put(bind, I64{0}, shared3.net_word(address, I64{0}))
+    state: host_sockets.jet_socket_create_raw(shared3.net_word(address, I64{0}), I64{2}, I64{0}, scratch)
     ^failure: I64{0}
-    if (state == I64{0} || jet_socket_bind_raw(state, bind, scratch) < I64{0}) {
-        failure = dns_cause(rt_static_text("dns socket bind failed: "), net_word(scratch, I64{8}))
-    } else if (jet_socket_connect_raw(state, address, scratch) < I64{0}) {
-        failure = dns_cause(dns_named(rt_static_text("DNS server `"), server, rt_static_text("` is unreachable: ")), net_word(scratch, I64{8}))
+    if (state == I64{0} || host_sockets.jet_socket_bind_raw(state, bind, scratch) < I64{0}) {
+        failure = dns_cause(shared3.rt_static_text("dns socket bind failed: "), shared3.net_word(scratch, I64{8}))
+    } else if (host_sockets.jet_socket_connect_raw(state, address, scratch) < I64{0}) {
+        failure = dns_cause(dns_named(shared3.rt_static_text("DNS server `"), server, shared3.rt_static_text("` is unreachable: ")), shared3.net_word(scratch, I64{8}))
     }
-    jet_rt_free(bind, I64{56}, I64{8})
-    request: jet_rt_string_builder_new()
+    alloc.jet_rt_free(bind, I64{56}, I64{8})
+    request: text_mod.jet_rt_string_builder_new()
     ^txid: I64{0}
     if (failure == I64{0}) {
-        rand_buf: jet_rt_alloc(I64{8}, I64{8})
-        if (rt_crypto_entropy_fill(rand_buf, I64{2}) != I64{0}) {
-            failure = rt_static_text("DNS transaction ID needs operating-system cryptographic randomness")
+        rand_buf: alloc.jet_rt_alloc(I64{8}, I64{8})
+        if (shared3.rt_crypto_entropy_fill(rand_buf, I64{2}) != I64{0}) {
+            failure = shared3.rt_static_text("DNS transaction ID needs operating-system cryptographic randomness")
         } else {
-            txid = (rt_text_byte(rand_buf) << I64{8}) | rt_text_byte(wrapping(rand_buf + I64{1}))
-            header: jet_rt_alloc(I64{16}, I64{8})
-            thread_zero(header, I64{16})
-            rt_text_put(header, txid >> I64{8})
-            rt_text_put(wrapping(header + I64{1}), txid & I64{255})
-            rt_text_put(wrapping(header + I64{2}), I64{1})
-            rt_text_put(wrapping(header + I64{5}), I64{1})
-            rt_text_append(request, header, I64{12})
-            jet_rt_free(header, I64{16}, I64{8})
+            txid = (shared3.rt_text_byte(rand_buf) << I64{8}) | shared3.rt_text_byte(wrapping(rand_buf + I64{1}))
+            header: alloc.jet_rt_alloc(I64{16}, I64{8})
+            shared3.zero3(header, I64{16})
+            shared3.rt_text_put(header, txid >> I64{8})
+            shared3.rt_text_put(wrapping(header + I64{1}), txid & I64{255})
+            shared3.rt_text_put(wrapping(header + I64{2}), I64{1})
+            shared3.rt_text_put(wrapping(header + I64{5}), I64{1})
+            shared3.rt_text_append(request, header, I64{12})
+            alloc.jet_rt_free(header, I64{16}, I64{8})
         }
-        jet_rt_free(rand_buf, I64{8}, I64{8})
+        alloc.jet_rt_free(rand_buf, I64{8}, I64{8})
     }
     if (failure != I64{0}) {
-        jet_rt_string_drop(request)
-        jet_fd_drop_raw(state)
-        jet_rt_free(address, I64{56}, I64{8})
-        jet_rt_free(scratch, I64{32}, I64{8})
+        text_mod.jet_rt_string_drop(request)
+        host_files.jet_fd_drop_raw(state)
+        alloc.jet_rt_free(address, I64{56}, I64{8})
+        alloc.jet_rt_free(scratch, I64{32}, I64{8})
         return dns_fail(error, failure)
     }
     if !dns_encode_name(request, name, error) {
-        jet_rt_string_drop(request)
-        jet_fd_drop_raw(state)
-        jet_rt_free(address, I64{56}, I64{8})
-        jet_rt_free(scratch, I64{32}, I64{8})
+        text_mod.jet_rt_string_drop(request)
+        host_files.jet_fd_drop_raw(state)
+        alloc.jet_rt_free(address, I64{56}, I64{8})
+        alloc.jet_rt_free(scratch, I64{32}, I64{8})
         return I64{0}
     }
-    tail: jet_rt_alloc(I64{8}, I64{8})
-    thread_zero(tail, I64{8})
-    rt_text_put(tail, qtype >> I64{8})
-    rt_text_put(wrapping(tail + I64{1}), qtype & I64{255})
-    rt_text_put(wrapping(tail + I64{3}), I64{1})
-    rt_text_append(request, tail, I64{4})
-    jet_rt_free(tail, I64{8}, I64{8})
+    tail: alloc.jet_rt_alloc(I64{8}, I64{8})
+    shared3.zero3(tail, I64{8})
+    shared3.rt_text_put(tail, qtype >> I64{8})
+    shared3.rt_text_put(wrapping(tail + I64{1}), qtype & I64{255})
+    shared3.rt_text_put(wrapping(tail + I64{3}), I64{1})
+    shared3.rt_text_append(request, tail, I64{4})
+    alloc.jet_rt_free(tail, I64{8}, I64{8})
     ^status: I64{0}
-    sent: jet_socket_write_raw(state, rt_text_data(request), rt_text_len(request), scratch)
+    sent: host_sockets.jet_socket_write_raw(state, shared3.rt_text_data(request), shared3.rt_text_len(request), scratch)
     ^packet: I64{0}
     if (sent < I64{0}) {
-        ^_: dns_fail(error, dns_cause(rt_static_text("dns query send failed: "), net_word(scratch, I64{8})))
+        ^_: dns_fail(error, dns_cause(shared3.rt_static_text("dns query send failed: "), shared3.net_word(scratch, I64{8})))
     } else {
-        buffer: jet_rt_alloc(I64{65536}, I64{8})
+        buffer: alloc.jet_rt_alloc(I64{65536}, I64{8})
         loop {
             slice: dns_slice_ms(deadline, name, error)
             if (slice == I64{0}) { break }
             ready: dns_poll(state, I64{1}, slice)
             if (ready < I64{0} && ready != I64{-4}) {
-                ^_: dns_fail(error, dns_cause(dns_named(rt_static_text("dns query for `"), name, rt_static_text("` failed: ")), -ready))
+                ^_: dns_fail(error, dns_cause(dns_named(shared3.rt_static_text("dns query for `"), name, shared3.rt_static_text("` failed: ")), -ready))
                 break
             }
             if (ready <= I64{0}) { skip }
-            got: jet_socket_read_raw(state, buffer, I64{65535}, scratch)
+            got: host_sockets.jet_socket_read_raw(state, buffer, I64{65535}, scratch)
             if (got >= I64{0}) {
-                packet = rt_text_copy(buffer, got)
+                packet = shared3.rt_text_copy(buffer, got)
                 break
             }
-            code: net_word(scratch, I64{8})
+            code: shared3.net_word(scratch, I64{8})
             if (code == I64{11} || code == I64{4} || code == I64{110}) { skip }
-            ^_: dns_fail(error, dns_cause(dns_named(rt_static_text("dns query for `"), name, rt_static_text("` failed: ")), code))
+            ^_: dns_fail(error, dns_cause(dns_named(shared3.rt_static_text("dns query for `"), name, shared3.rt_static_text("` failed: ")), code))
             break
         }
-        jet_rt_free(buffer, I64{65536}, I64{8})
+        alloc.jet_rt_free(buffer, I64{65536}, I64{8})
     }
-    jet_fd_drop_raw(state)
+    host_files.jet_fd_drop_raw(state)
     if (packet != I64{0}) {
         status = dns_parse_response(packet, txid, name, qtype, records_out, count_out, error)
         if (status < I64{0}) {
-            jet_rt_string_drop(packet)
+            text_mod.jet_rt_string_drop(packet)
             packet = dns_tcp_exchange(address, request, deadline, name, error)
             status = I64{0}
             if (packet != I64{0}) {
                 status = dns_parse_response(packet, txid, name, qtype, records_out, count_out, error)
                 if (status < I64{0}) {
-                    status = dns_protocol(error, rt_static_text("DNS TCP response is truncated"))
+                    status = dns_protocol(error, shared3.rt_static_text("DNS TCP response is truncated"))
                 }
             }
         }
         if (status == I64{0} && packet != I64{0}) {
-            jet_rt_string_drop(packet)
+            text_mod.jet_rt_string_drop(packet)
             packet = I64{0}
         }
     }
-    jet_rt_string_drop(request)
-    jet_rt_free(address, I64{56}, I64{8})
-    jet_rt_free(scratch, I64{32}, I64{8})
+    text_mod.jet_rt_string_drop(request)
+    alloc.jet_rt_free(address, I64{56}, I64{8})
+    alloc.jet_rt_free(scratch, I64{32}, I64{8})
     if (status != I64{1}) { return I64{0} }
-    trap_store(packet_out, packet)
+    shared3.store7(packet_out, packet)
     I64{1}
 }
 
 // jet_net_dns_record_name: the rdata name, which must fill the rdata.
 dns_record_name: fn(packet: I64, record: I64, error: I64) -> I64 {
-    position: jet_rt_alloc(I64{8}, I64{8})
-    trap_store(position, trap_word(wrapping(record + I64{24})))
+    position: alloc.jet_rt_alloc(I64{8}, I64{8})
+    shared3.store7(position, shared3.word8(wrapping(record + I64{24})))
     name: dns_read_name(packet, position, error)
-    end: trap_word(position)
-    jet_rt_free(position, I64{8}, I64{8})
+    end: shared3.word8(position)
+    alloc.jet_rt_free(position, I64{8}, I64{8})
     if (name == I64{0}) { return I64{0} }
-    if (end != trap_word(wrapping(record + I64{24})) + trap_word(wrapping(record + I64{32}))) {
-        jet_rt_string_drop(name)
-        return dns_protocol(error, rt_static_text("DNS name record length mismatch"))
+    if (end != shared3.word8(wrapping(record + I64{24})) + shared3.word8(wrapping(record + I64{32}))) {
+        text_mod.jet_rt_string_drop(name)
+        return dns_protocol(error, shared3.rt_static_text("DNS name record length mismatch"))
     }
     name
 }
@@ -728,54 +747,54 @@ dns_record_name: fn(packet: I64, record: I64, error: I64) -> I64 {
 // name, following at most 16 CNAME hops. Writes a buffer of record indices
 // (count in `count_out`); false with the message.
 dns_matching: fn(packet: I64, records: I64, count: I64, name: I64, qtype: I64, indices_out: I64, count_out: I64, error: I64) -> Bool {
-    ^current: rt_text_copy(rt_text_data(name), dns_trim_dots_length(name))
-    visited: jet_rt_alloc(I64{17} * RT_TEXT_VALUE_BYTES, I64{8})
+    ^current: shared3.rt_text_copy(shared3.rt_text_data(name), dns_trim_dots_length(name))
+    visited: alloc.jet_rt_alloc(I64{17} * shared3.RT_TEXT_VALUE_BYTES, I64{8})
     ^visits: I64{0}
     ^hops: I64{0}
     ^result: false
-    trap_store(indices_out, I64{0})
-    trap_store(count_out, I64{0})
+    shared3.store7(indices_out, I64{0})
+    shared3.store7(count_out, I64{0})
     loop hops < (I64{16}) {
         ^seen: false
         ^at: I64{0}
         loop at < visits {
-            prior: wrapping(visited + at * RT_TEXT_VALUE_BYTES)
-            if dns_caseless_equal(rt_text_data(prior), rt_text_len(prior), rt_text_data(current), rt_text_len(current)) {
+            prior: wrapping(visited + at * shared3.RT_TEXT_VALUE_BYTES)
+            if dns_caseless_equal(shared3.rt_text_data(prior), shared3.rt_text_len(prior), shared3.rt_text_data(current), shared3.rt_text_len(current)) {
                 seen = true
             }
             at += I64{1}
         }
         if seen {
-            ^_: dns_protocol(error, rt_static_text("cyclic DNS CNAME chain"))
+            ^_: dns_protocol(error, shared3.rt_static_text("cyclic DNS CNAME chain"))
             break
         }
-        rt_text_settle(wrapping(visited + visits * RT_TEXT_VALUE_BYTES), rt_text_owner_copy(current))
+        shared3.rt_text_settle(wrapping(visited + visits * shared3.RT_TEXT_VALUE_BYTES), shared3.rt_text_owner_copy(current))
         visits += I64{1}
         ^found: I64{0}
         at = I64{0}
         loop at < count {
             row: records + at * DNS_RECORD_BYTES
-            owner: trap_word(row)
-            if (trap_word(wrapping(row + I64{16})) == I64{1} && trap_word(wrapping(row + I64{8})) == qtype && dns_caseless_equal(rt_text_data(owner), rt_text_len(owner), rt_text_data(current), rt_text_len(current))) {
+            owner: shared3.word8(row)
+            if (shared3.word8(wrapping(row + I64{16})) == I64{1} && shared3.word8(wrapping(row + I64{8})) == qtype && dns_caseless_equal(shared3.rt_text_data(owner), shared3.rt_text_len(owner), shared3.rt_text_data(current), shared3.rt_text_len(current))) {
                 found += I64{1}
             }
             at += I64{1}
         }
         if (found > I64{0}) {
-            indices: jet_rt_alloc(found * I64{8}, I64{8})
+            indices: alloc.jet_rt_alloc(found * I64{8}, I64{8})
             ^kept: I64{0}
             at = I64{0}
             loop at < count {
                 row: records + at * DNS_RECORD_BYTES
-                owner: trap_word(row)
-                if (trap_word(wrapping(row + I64{16})) == I64{1} && trap_word(wrapping(row + I64{8})) == qtype && dns_caseless_equal(rt_text_data(owner), rt_text_len(owner), rt_text_data(current), rt_text_len(current))) {
-                    trap_store(wrapping(indices + kept * I64{8}), at)
+                owner: shared3.word8(row)
+                if (shared3.word8(wrapping(row + I64{16})) == I64{1} && shared3.word8(wrapping(row + I64{8})) == qtype && dns_caseless_equal(shared3.rt_text_data(owner), shared3.rt_text_len(owner), shared3.rt_text_data(current), shared3.rt_text_len(current))) {
+                    shared3.store7(wrapping(indices + kept * I64{8}), at)
                     kept += I64{1}
                 }
                 at += I64{1}
             }
-            trap_store(indices_out, indices)
-            trap_store(count_out, found)
+            shared3.store7(indices_out, indices)
+            shared3.store7(count_out, found)
             result = true
             break
         }
@@ -783,8 +802,8 @@ dns_matching: fn(packet: I64, records: I64, count: I64, name: I64, qtype: I64, i
         at = I64{0}
         loop at < count {
             row: records + at * DNS_RECORD_BYTES
-            owner: trap_word(row)
-            if (alias < I64{0} && trap_word(wrapping(row + I64{16})) == I64{1} && trap_word(wrapping(row + I64{8})) == I64{5} && dns_caseless_equal(rt_text_data(owner), rt_text_len(owner), rt_text_data(current), rt_text_len(current))) {
+            owner: shared3.word8(row)
+            if (alias < I64{0} && shared3.word8(wrapping(row + I64{16})) == I64{1} && shared3.word8(wrapping(row + I64{8})) == I64{5} && dns_caseless_equal(shared3.rt_text_data(owner), shared3.rt_text_len(owner), shared3.rt_text_data(current), shared3.rt_text_len(current))) {
                 alias = at
             }
             at += I64{1}
@@ -795,20 +814,20 @@ dns_matching: fn(packet: I64, records: I64, count: I64, name: I64, qtype: I64, i
         }
         target: dns_record_name(packet, wrapping(records + alias * DNS_RECORD_BYTES), error)
         if (target == I64{0}) { break }
-        jet_rt_string_drop(current)
-        current = rt_text_copy(rt_text_data(target), dns_trim_dots_length(target))
-        jet_rt_string_drop(target)
+        text_mod.jet_rt_string_drop(current)
+        current = shared3.rt_text_copy(shared3.rt_text_data(target), dns_trim_dots_length(target))
+        text_mod.jet_rt_string_drop(target)
         hops += I64{1}
     }
     if (hops == I64{16} && !result) {
-        ^_: dns_protocol(error, rt_static_text("DNS CNAME chain exceeds 16 records"))
+        ^_: dns_protocol(error, shared3.rt_static_text("DNS CNAME chain exceeds 16 records"))
     }
     loop visits > (I64{0}) {
         visits -= I64{1}
-        jet_rt_string_drop(wrapping(visited + visits * RT_TEXT_VALUE_BYTES))
+        text_mod.jet_rt_string_drop(wrapping(visited + visits * shared3.RT_TEXT_VALUE_BYTES))
     }
-    jet_rt_free(visited, I64{17} * RT_TEXT_VALUE_BYTES, I64{8})
-    jet_rt_string_drop(current)
+    alloc.jet_rt_free(visited, I64{17} * shared3.RT_TEXT_VALUE_BYTES, I64{8})
+    text_mod.jet_rt_string_drop(current)
     result
 }
 
@@ -825,67 +844,67 @@ DNSAnswer: struct {
 
 dns_answer: fn(server: I64, name: I64, qtype: I64, milliseconds: I64, error: I64) -> DNSAnswer {
     missing: DNSAnswer{found: false, packet: I64{0}, records: I64{0}, count: I64{0}, indices: I64{0}, matches: I64{0}}
-    out: jet_rt_alloc(I64{40}, I64{8})
-    thread_zero(out, I64{40})
+    out: alloc.jet_rt_alloc(I64{40}, I64{8})
+    shared3.zero3(out, I64{40})
     if (dns_query(server, name, qtype, milliseconds, out, wrapping(out + I64{8}), wrapping(out + I64{16}), error) == I64{0}) {
-        jet_rt_free(out, I64{40}, I64{8})
+        alloc.jet_rt_free(out, I64{40}, I64{8})
         return missing
     }
-    if !dns_matching(trap_word(out), trap_word(wrapping(out + I64{8})), trap_word(wrapping(out + I64{16})), name, qtype, wrapping(out + I64{24}), wrapping(out + I64{32}), error) {
-        dns_records_drop(trap_word(wrapping(out + I64{8})), trap_word(wrapping(out + I64{16})))
-        jet_rt_string_drop(trap_word(out))
-        jet_rt_free(out, I64{40}, I64{8})
+    if !dns_matching(shared3.word8(out), shared3.word8(wrapping(out + I64{8})), shared3.word8(wrapping(out + I64{16})), name, qtype, wrapping(out + I64{24}), wrapping(out + I64{32}), error) {
+        dns_records_drop(shared3.word8(wrapping(out + I64{8})), shared3.word8(wrapping(out + I64{16})))
+        text_mod.jet_rt_string_drop(shared3.word8(out))
+        alloc.jet_rt_free(out, I64{40}, I64{8})
         return missing
     }
-    answer: DNSAnswer{found: true, packet: trap_word(out), records: trap_word(wrapping(out + I64{8})), count: trap_word(wrapping(out + I64{16})), indices: trap_word(wrapping(out + I64{24})), matches: trap_word(wrapping(out + I64{32}))}
-    jet_rt_free(out, I64{40}, I64{8})
+    answer: DNSAnswer{found: true, packet: shared3.word8(out), records: shared3.word8(wrapping(out + I64{8})), count: shared3.word8(wrapping(out + I64{16})), indices: shared3.word8(wrapping(out + I64{24})), matches: shared3.word8(wrapping(out + I64{32}))}
+    alloc.jet_rt_free(out, I64{40}, I64{8})
     answer
 }
 
 dns_answer_drop: fn(answer: DNSAnswer) {
-    if (answer.matches != I64{0}) { jet_rt_free(answer.indices, answer.matches * I64{8}, I64{8}) }
+    if (answer.matches != I64{0}) { alloc.jet_rt_free(answer.indices, answer.matches * I64{8}, I64{8}) }
     dns_records_drop(answer.records, answer.count)
-    jet_rt_string_drop(answer.packet)
+    text_mod.jet_rt_string_drop(answer.packet)
 }
 
 dns_row: fn(answer: DNSAnswer, at: I64) -> I64 {
-    answer.records + trap_word(wrapping(answer.indices + at * I64{8})) * DNS_RECORD_BYTES
+    answer.records + shared3.word8(wrapping(answer.indices + at * I64{8})) * DNS_RECORD_BYTES
 }
 
 // The Result<List, Text> carrier: ok writes (data, length), error writes the
 // message into the shared payload slot.
 dns_ok_list: fn(data_out: I64, length_out: I64, data_value: I64, length: I64) -> I64 {
-    trap_store(data_out, data_value)
-    trap_store(length_out, length)
+    shared3.store7(data_out, data_value)
+    shared3.store7(length_out, length)
     I64{1}
 }
 
-dns_milliseconds: fn(word: I64) -> I64 { jet_int_owned_to_i64(word) }
+dns_milliseconds: fn(word: I64) -> I64 { int.jet_int_owned_to_i64(word) }
 
 // A/AAAA rdata of `width` bytes as JetIpAddr handles (family 4 or 6).
 dns_ip_lookup: fn(server: I64, name: I64, milliseconds: I64, qtype: I64, width: I64, data_out: I64, length_out: I64, error: I64) -> I64 {
     native: dns_milliseconds(milliseconds)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     answer: dns_answer(server, name, qtype, native, error)
     if !answer.found { return I64{0} }
-    handles: if (answer.matches == I64{0}) { I64{0} } else { jet_rt_alloc(answer.matches * I64{8}, I64{8}) }
+    handles: if (answer.matches == I64{0}) { I64{0} } else { alloc.jet_rt_alloc(answer.matches * I64{8}, I64{8}) }
     ^at: I64{0}
     loop at < answer.matches {
         row: dns_row(answer, at)
-        if (trap_word(wrapping(row + I64{32})) != width) {
+        if (shared3.word8(wrapping(row + I64{32})) != width) {
             loop at > (I64{0}) {
                 at -= I64{1}
-                jet_rt_handle_drop_jet_ip_addr(trap_word(wrapping(handles + at * I64{8})))
+                host_net_address.jet_rt_handle_drop_jet_ip_addr(shared3.word8(wrapping(handles + at * I64{8})))
             }
-            if (handles != I64{0}) { jet_rt_free(handles, answer.matches * I64{8}, I64{8}) }
+            if (handles != I64{0}) { alloc.jet_rt_free(handles, answer.matches * I64{8}, I64{8}) }
             dns_answer_drop(answer)
-            return if (width == I64{4}) { dns_protocol(error, rt_static_text("DNS A record is not 4 bytes")) } else { dns_protocol(error, rt_static_text("DNS AAAA record is not 16 bytes")) }
+            return if (width == I64{4}) { dns_protocol(error, shared3.rt_static_text("DNS A record is not 4 bytes")) } else { dns_protocol(error, shared3.rt_static_text("DNS AAAA record is not 16 bytes")) }
         }
-        address: jet_rt_alloc(I64{24}, I64{8})
-        thread_zero(address, I64{24})
-        net_put(address, I64{0}, if (width == I64{4}) { I64{4} } else { I64{6} })
-        rt_text_bytes_copy(wrapping(address + I64{8}), wrapping(rt_text_data(answer.packet) + trap_word(wrapping(row + I64{24}))), width)
-        trap_store(wrapping(handles + at * I64{8}), address)
+        address: alloc.jet_rt_alloc(I64{24}, I64{8})
+        shared3.zero3(address, I64{24})
+        shared3.net_put(address, I64{0}, if (width == I64{4}) { I64{4} } else { I64{6} })
+        shared3.rt_text_bytes_copy(wrapping(address + I64{8}), wrapping(shared3.rt_text_data(answer.packet) + shared3.word8(wrapping(row + I64{24}))), width)
+        shared3.store7(wrapping(handles + at * I64{8}), address)
         at += I64{1}
     }
     count: answer.matches
@@ -894,44 +913,44 @@ dns_ip_lookup: fn(server: I64, name: I64, milliseconds: I64, qtype: I64, width: 
 }
 
 #Export(c) jet_net_dns_a_at_lookup: fn(server: I64, name: I64, milliseconds: I64, data_out: I64, length_out: I64, error: I64) -> I64 {
-    rt_text_settle_failure(dns_ip_lookup(server, name, milliseconds, I64{1}, I64{4}, data_out, length_out, error), error)
+    shared3.rt_text_settle_failure(dns_ip_lookup(server, name, milliseconds, I64{1}, I64{4}, data_out, length_out, error), error)
 }
 
 #Export(c) jet_net_dns_aaaa_at_lookup: fn(server: I64, name: I64, milliseconds: I64, data_out: I64, length_out: I64, error: I64) -> I64 {
-    rt_text_settle_failure(dns_ip_lookup(server, name, milliseconds, I64{28}, I64{16}, data_out, length_out, error), error)
+    shared3.rt_text_settle_failure(dns_ip_lookup(server, name, milliseconds, I64{28}, I64{16}, data_out, length_out, error), error)
 }
 
 // TXT: each record's character-strings concatenated (UTF-8 required).
 dns_txt_at: fn(server: I64, name: I64, milliseconds: I64, data_out: I64, length_out: I64, error: I64) -> I64 {
     answer: dns_answer(server, name, I64{16}, milliseconds, error)
     if !answer.found { return I64{0} }
-    texts: if (answer.matches == I64{0}) { I64{0} } else { jet_rt_alloc(answer.matches * I64{8}, I64{8}) }
+    texts: if (answer.matches == I64{0}) { I64{0} } else { alloc.jet_rt_alloc(answer.matches * I64{8}, I64{8}) }
     ^built: I64{0}
     ^failed: false
     loop built < answer.matches && !failed {
         row: dns_row(answer, built)
-        start: wrapping(rt_text_data(answer.packet) + trap_word(wrapping(row + I64{24})))
-        length: trap_word(wrapping(row + I64{32}))
-        text: jet_rt_string_builder_new()
+        start: wrapping(shared3.rt_text_data(answer.packet) + shared3.word8(wrapping(row + I64{24})))
+        length: shared3.word8(wrapping(row + I64{32}))
+        text: text_mod.jet_rt_string_builder_new()
         ^p: I64{0}
         loop p < length {
-            part: rt_text_byte(wrapping(start + p))
+            part: shared3.rt_text_byte(wrapping(start + p))
             p += I64{1}
             if (p + part > length) {
-                ^_: dns_protocol(error, rt_static_text("truncated DNS TXT record"))
+                ^_: dns_protocol(error, shared3.rt_static_text("truncated DNS TXT record"))
                 failed = true
                 break
             }
-            if !env_utf8(wrapping(start + p), part) {
-                ^_: dns_protocol(error, rt_static_text("DNS TXT record is not valid UTF-8"))
+            if !shared3.env_utf8(wrapping(start + p), part) {
+                ^_: dns_protocol(error, shared3.rt_static_text("DNS TXT record is not valid UTF-8"))
                 failed = true
                 break
             }
-            rt_text_append(text, start + p, part)
+            shared3.rt_text_append(text, start + p, part)
             p += part
         }
-        if failed { jet_rt_string_drop(text) } else {
-            trap_store(wrapping(texts + built * I64{8}), text)
+        if failed { text_mod.jet_rt_string_drop(text) } else {
+            shared3.store7(wrapping(texts + built * I64{8}), text)
             built += I64{1}
         }
     }
@@ -940,9 +959,9 @@ dns_txt_at: fn(server: I64, name: I64, milliseconds: I64, data_out: I64, length_
     if failed {
         loop built > (I64{0}) {
             built -= I64{1}
-            jet_rt_string_drop(trap_word(wrapping(texts + built * I64{8})))
+            text_mod.jet_rt_string_drop(shared3.word8(wrapping(texts + built * I64{8})))
         }
-        if (texts != I64{0}) { jet_rt_free(texts, count * I64{8}, I64{8}) }
+        if (texts != I64{0}) { alloc.jet_rt_free(texts, count * I64{8}, I64{8}) }
         return I64{0}
     }
     dns_ok_list(data_out, length_out, texts, count)
@@ -952,26 +971,26 @@ dns_txt_at: fn(server: I64, name: I64, milliseconds: I64, data_out: I64, length_
 // success, status 1) moved into the column of String values its List holds
 // (Text.jet rt_text_column_values).
 dns_text_column: fn(status: I64, data_out: I64, length_out: I64) -> I64 {
-    if (status == I64{1}) { rt_text_column_values(data_out, trap_word(length_out)) }
+    if (status == I64{1}) { text_mod.rt_text_column_values(data_out, shared3.word8(length_out)) }
     status
 }
 
 #Export(c) jet_net_dns_txt_at_lookup: fn(server: I64, name: I64, milliseconds: I64, data_out: I64, length_out: I64, error: I64) -> I64 {
     native: dns_milliseconds(milliseconds)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    rt_text_settle_failure(dns_text_column(dns_txt_at(server, name, native, data_out, length_out, error), data_out, length_out), error)
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    shared3.rt_text_settle_failure(dns_text_column(dns_txt_at(server, name, native, data_out, length_out, error), data_out, length_out), error)
 }
 
 // PTR: each record's rdata name.
 dns_ptr_at: fn(server: I64, name: I64, milliseconds: I64, data_out: I64, length_out: I64, error: I64) -> I64 {
     answer: dns_answer(server, name, I64{12}, milliseconds, error)
     if !answer.found { return I64{0} }
-    texts: if (answer.matches == I64{0}) { I64{0} } else { jet_rt_alloc(answer.matches * I64{8}, I64{8}) }
+    texts: if (answer.matches == I64{0}) { I64{0} } else { alloc.jet_rt_alloc(answer.matches * I64{8}, I64{8}) }
     ^built: I64{0}
     loop built < answer.matches {
         target: dns_record_name(answer.packet, dns_row(answer, built), error)
         if (target == I64{0}) { break }
-        trap_store(wrapping(texts + built * I64{8}), target)
+        shared3.store7(wrapping(texts + built * I64{8}), target)
         built += I64{1}
     }
     count: answer.matches
@@ -979,9 +998,9 @@ dns_ptr_at: fn(server: I64, name: I64, milliseconds: I64, data_out: I64, length_
     if (built < count) {
         loop built > (I64{0}) {
             built -= I64{1}
-            jet_rt_string_drop(trap_word(wrapping(texts + built * I64{8})))
+            text_mod.jet_rt_string_drop(shared3.word8(wrapping(texts + built * I64{8})))
         }
-        if (texts != I64{0}) { jet_rt_free(texts, count * I64{8}, I64{8}) }
+        if (texts != I64{0}) { alloc.jet_rt_free(texts, count * I64{8}, I64{8}) }
         return I64{0}
     }
     dns_ok_list(data_out, length_out, texts, count)
@@ -993,38 +1012,38 @@ DNS_SRV_BYTES: I64{48}
 DNS_SRV_TARGET: I64{24}
 
 dns_srv_new: fn(priority: I64, weight: I64, port: I64) -> I64 {
-    value: jet_rt_alloc(DNS_SRV_BYTES, I64{8})
-    trap_store(value, priority)
-    trap_store(wrapping(value + I64{8}), weight)
-    trap_store(wrapping(value + I64{16}), port)
+    value: alloc.jet_rt_alloc(DNS_SRV_BYTES, I64{8})
+    shared3.store7(value, priority)
+    shared3.store7(wrapping(value + I64{8}), weight)
+    shared3.store7(wrapping(value + I64{16}), port)
     value
 }
 
 #Export(c) jet_rt_record_new_jet_dns_srv: fn(priority: I64, weight: I64, port: I64, target: I64) -> I64 {
-    value: dns_srv_new(jet_int_owned_to_i64(priority), jet_int_owned_to_i64(weight), jet_int_owned_to_i64(port))
-    jet_rt_string_clone_into(wrapping(value + DNS_SRV_TARGET), target)
+    value: dns_srv_new(int.jet_int_owned_to_i64(priority), int.jet_int_owned_to_i64(weight), int.jet_int_owned_to_i64(port))
+    text_mod.jet_rt_string_clone_into(wrapping(value + DNS_SRV_TARGET), target)
     value
 }
 
 #Export(c) jet_rt_record_get_jet_dns_srv_priority: fn(value: I64) -> I64 {
-    jet_int_owned_from_i64(trap_word(value))
+    int.jet_int_owned_from_i64(shared3.word8(value))
 }
 
 #Export(c) jet_rt_record_get_jet_dns_srv_weight: fn(value: I64) -> I64 {
-    jet_int_owned_from_i64(trap_word(wrapping(value + I64{8})))
+    int.jet_int_owned_from_i64(shared3.word8(wrapping(value + I64{8})))
 }
 
 #Export(c) jet_rt_record_get_jet_dns_srv_port: fn(value: I64) -> I64 {
-    jet_int_owned_from_i64(trap_word(wrapping(value + I64{16})))
+    int.jet_int_owned_from_i64(shared3.word8(wrapping(value + I64{16})))
 }
 
 #Export(c) jet_rt_record_get_jet_dns_srv_target_into: fn(out: I64, value: I64) {
-    jet_rt_string_clone_into(out, wrapping(value + DNS_SRV_TARGET))
+    text_mod.jet_rt_string_clone_into(out, wrapping(value + DNS_SRV_TARGET))
 }
 
 #Export(c) jet_rt_handle_clone_jet_dns_srv: fn(value: I64) -> I64 {
-    result: dns_srv_new(trap_word(value), trap_word(wrapping(value + I64{8})), trap_word(wrapping(value + I64{16})))
-    jet_rt_string_clone_into(wrapping(result + DNS_SRV_TARGET), wrapping(value + DNS_SRV_TARGET))
+    result: dns_srv_new(shared3.word8(value), shared3.word8(wrapping(value + I64{8})), shared3.word8(wrapping(value + I64{16})))
+    text_mod.jet_rt_string_clone_into(wrapping(result + DNS_SRV_TARGET), wrapping(value + DNS_SRV_TARGET))
     result
 }
 
@@ -1032,65 +1051,65 @@ dns_srv_new: fn(priority: I64, weight: I64, port: I64) -> I64 {
     if (value == I64{0}) {
         return
     }
-    jet_rt_string_drop(wrapping(value + DNS_SRV_TARGET))
-    jet_rt_free(value, DNS_SRV_BYTES, I64{8})
+    text_mod.jet_rt_string_drop(wrapping(value + DNS_SRV_TARGET))
+    alloc.jet_rt_free(value, DNS_SRV_BYTES, I64{8})
 }
 
 // "DNSSRV(priority=, weight=, port=, target=)".
 #Export(c) jet_rt_handle_show_jet_dns_srv_into: fn(out: I64, value: I64) {
-    text: jet_rt_string_builder_new()
-    jet_rt_string_builder_push(text, rt_static_text("DNSSRV(priority="))
-    rt_text_push_number(text, trap_word(value))
-    jet_rt_string_builder_push(text, rt_static_text(", weight="))
-    rt_text_push_number(text, trap_word(wrapping(value + I64{8})))
-    jet_rt_string_builder_push(text, rt_static_text(", port="))
-    rt_text_push_number(text, trap_word(wrapping(value + I64{16})))
-    jet_rt_string_builder_push(text, rt_static_text(", target="))
-    jet_rt_string_builder_push(text, wrapping(value + DNS_SRV_TARGET))
-    jet_rt_string_builder_push(text, rt_static_text(")"))
-    jet_rt_string_builder_finish_into(out, text)
+    text: text_mod.jet_rt_string_builder_new()
+    text_mod.jet_rt_string_builder_push(text, shared3.rt_static_text("DNSSRV(priority="))
+    shared3.rt_text_push_number(text, shared3.word8(value))
+    text_mod.jet_rt_string_builder_push(text, shared3.rt_static_text(", weight="))
+    shared3.rt_text_push_number(text, shared3.word8(wrapping(value + I64{8})))
+    text_mod.jet_rt_string_builder_push(text, shared3.rt_static_text(", port="))
+    shared3.rt_text_push_number(text, shared3.word8(wrapping(value + I64{16})))
+    text_mod.jet_rt_string_builder_push(text, shared3.rt_static_text(", target="))
+    text_mod.jet_rt_string_builder_push(text, wrapping(value + DNS_SRV_TARGET))
+    text_mod.jet_rt_string_builder_push(text, shared3.rt_static_text(")"))
+    text_mod.jet_rt_string_builder_finish_into(out, text)
 }
 
 // SRV: priority, weight, port then a target name filling the rdata.
 dns_srv_at: fn(server: I64, name: I64, milliseconds: I64, data_out: I64, length_out: I64, error: I64) -> I64 {
     answer: dns_answer(server, name, I64{33}, milliseconds, error)
     if !answer.found { return I64{0} }
-    handles: if (answer.matches == I64{0}) { I64{0} } else { jet_rt_alloc(answer.matches * I64{8}, I64{8}) }
+    handles: if (answer.matches == I64{0}) { I64{0} } else { alloc.jet_rt_alloc(answer.matches * I64{8}, I64{8}) }
     ^built: I64{0}
-    position: jet_rt_alloc(I64{8}, I64{8})
+    position: alloc.jet_rt_alloc(I64{8}, I64{8})
     loop built < answer.matches {
         row: dns_row(answer, built)
-        start: trap_word(wrapping(row + I64{24}))
-        length: trap_word(wrapping(row + I64{32}))
+        start: shared3.word8(wrapping(row + I64{24}))
+        length: shared3.word8(wrapping(row + I64{32}))
         if (length < I64{7}) {
-            ^_: dns_protocol(error, rt_static_text("truncated DNS SRV record"))
+            ^_: dns_protocol(error, shared3.rt_static_text("truncated DNS SRV record"))
             break
         }
         priority: (dns_u8(answer.packet, start) << I64{8}) | dns_u8(answer.packet, start + I64{1})
         weight: (dns_u8(answer.packet, start + I64{2}) << I64{8}) | dns_u8(answer.packet, start + I64{3})
         port: (dns_u8(answer.packet, start + I64{4}) << I64{8}) | dns_u8(answer.packet, start + I64{5})
-        trap_store(position, start + I64{6})
+        shared3.store7(position, start + I64{6})
         target: dns_read_name(answer.packet, position, error)
         if (target == I64{0}) { break }
-        if (trap_word(position) != start + length) {
-            jet_rt_string_drop(target)
-            ^_: dns_protocol(error, rt_static_text("DNS SRV record length mismatch"))
+        if (shared3.word8(position) != start + length) {
+            text_mod.jet_rt_string_drop(target)
+            ^_: dns_protocol(error, shared3.rt_static_text("DNS SRV record length mismatch"))
             break
         }
         record: dns_srv_new(priority, weight, port)
-        rt_text_settle(wrapping(record + DNS_SRV_TARGET), target)
-        trap_store(wrapping(handles + built * I64{8}), record)
+        shared3.rt_text_settle(wrapping(record + DNS_SRV_TARGET), target)
+        shared3.store7(wrapping(handles + built * I64{8}), record)
         built += I64{1}
     }
-    jet_rt_free(position, I64{8}, I64{8})
+    alloc.jet_rt_free(position, I64{8}, I64{8})
     count: answer.matches
     dns_answer_drop(answer)
     if (built < count) {
         loop built > (I64{0}) {
             built -= I64{1}
-            jet_rt_handle_drop_jet_dns_srv(trap_word(wrapping(handles + built * I64{8})))
+            jet_rt_handle_drop_jet_dns_srv(shared3.word8(wrapping(handles + built * I64{8})))
         }
-        if (handles != I64{0}) { jet_rt_free(handles, count * I64{8}, I64{8}) }
+        if (handles != I64{0}) { alloc.jet_rt_free(handles, count * I64{8}, I64{8}) }
         return I64{0}
     }
     dns_ok_list(data_out, length_out, handles, count)
@@ -1098,8 +1117,8 @@ dns_srv_at: fn(server: I64, name: I64, milliseconds: I64, data_out: I64, length_
 
 #Export(c) jet_net_dns_srv_at_lookup: fn(server: I64, name: I64, milliseconds: I64, data_out: I64, length_out: I64, error: I64) -> I64 {
     native: dns_milliseconds(milliseconds)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    rt_text_settle_failure(dns_srv_at(server, name, native, data_out, length_out, error), error)
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    shared3.rt_text_settle_failure(dns_srv_at(server, name, native, data_out, length_out, error), error)
 }
 
 // Pure resolv.conf parser: every "nameserver <ip>" (text before '#' or ';',
@@ -1108,17 +1127,17 @@ dns_srv_at: fn(server: I64, name: I64, milliseconds: I64, data_out: I64, length_
 // deduplicated. Returns the count; `servers_out` owns the buffer of String
 // values and its capacity.
 dns_parse_resolv_conf: fn(text: I64, servers_out: I64) -> I64 {
-    data_value: rt_text_data(text)
-    size: rt_text_len(text)
+    data_value: shared3.rt_text_data(text)
+    size: shared3.rt_text_len(text)
     ^capacity: I64{8}
-    ^servers: jet_rt_alloc(capacity * RT_TEXT_VALUE_BYTES, I64{8})
+    ^servers: alloc.jet_rt_alloc(capacity * shared3.RT_TEXT_VALUE_BYTES, I64{8})
     ^count: I64{0}
     ^start: I64{0}
     loop start < size {
         ^end: start
-        loop end < size && rt_text_byte(wrapping(data_value + end)) != (I64{10}) { end += I64{1} }
+        loop end < size && shared3.rt_text_byte(wrapping(data_value + end)) != (I64{10}) { end += I64{1} }
         ^line_end: start
-        loop line_end < end && rt_text_byte(wrapping(data_value + line_end)) != (I64{35}) && rt_text_byte(wrapping(data_value + line_end)) != (I64{59}) {
+        loop line_end < end && shared3.rt_text_byte(wrapping(data_value + line_end)) != (I64{35}) && shared3.rt_text_byte(wrapping(data_value + line_end)) != (I64{59}) {
             line_end += I64{1}
         }
         // Reject lines with trailing tokens: scan up to three fields so only
@@ -1130,12 +1149,12 @@ dns_parse_resolv_conf: fn(text: I64, servers_out: I64) -> I64 {
         ^second_end: I64{0}
         ^at: start
         loop at < line_end && fields < (I64{3}) {
-            loop at < line_end && dns_resolv_space(rt_text_byte(wrapping(data_value + at))) {
+            loop at < line_end && dns_resolv_space(shared3.rt_text_byte(wrapping(data_value + at))) {
                 at += I64{1}
             }
             if (at == line_end) { break }
             field: at
-            loop at < line_end && !dns_resolv_space(rt_text_byte(wrapping(data_value + at))) {
+            loop at < line_end && !dns_resolv_space(shared3.rt_text_byte(wrapping(data_value + at))) {
                 at += I64{1}
             }
             if (fields == I64{0}) {
@@ -1147,13 +1166,13 @@ dns_parse_resolv_conf: fn(text: I64, servers_out: I64) -> I64 {
             }
             fields += I64{1}
         }
-        if (fields == I64{2} && first_end - first_start == I64{10} && rt_text_equal_bytes(wrapping(data_value + first_start), rt_text_data(rt_static_text("nameserver")), I64{10})) {
+        if (fields == I64{2} && first_end - first_start == I64{10} && shared3.rt_text_equal_bytes(wrapping(data_value + first_start), shared3.rt_text_data(shared3.rt_static_text("nameserver")), I64{10})) {
             ^host_start: second_start
             ^host_end: second_end
             ^valid_brackets: true
             if (host_start < host_end) {
-                first_byte: rt_text_byte(wrapping(data_value + host_start))
-                last_byte: rt_text_byte(wrapping(wrapping(data_value + host_end) - I64{1}))
+                first_byte: shared3.rt_text_byte(wrapping(data_value + host_start))
+                last_byte: shared3.rt_text_byte(wrapping(wrapping(data_value + host_end) - I64{1}))
                 if (first_byte == I64{91} || last_byte == I64{93}) {
                     if (first_byte == I64{91} && last_byte == I64{93} && host_end - host_start >= I64{2}) {
                         host_start += I64{1}
@@ -1161,7 +1180,7 @@ dns_parse_resolv_conf: fn(text: I64, servers_out: I64) -> I64 {
                         ^scan: host_start
                         ^has_colon: false
                         loop scan < host_end {
-                            byte: rt_text_byte(wrapping(data_value + scan))
+                            byte: shared3.rt_text_byte(wrapping(data_value + scan))
                             if (byte == I64{91} || byte == I64{93}) { valid_brackets = false }
                             if (byte == I64{58}) { has_colon = true }
                             scan += I64{1}
@@ -1171,19 +1190,19 @@ dns_parse_resolv_conf: fn(text: I64, servers_out: I64) -> I64 {
                 }
             }
             if valid_brackets {
-                host: rt_text_copy(wrapping(data_value + host_start), host_end - host_start)
+                host: shared3.rt_text_copy(wrapping(data_value + host_start), host_end - host_start)
                 address: dns_server_address(host)
-                jet_rt_string_drop(host)
+                text_mod.jet_rt_string_drop(host)
                 if (address != I64{0}) {
                     if (count == capacity) {
-                        grown: jet_rt_alloc(capacity * I64{2} * RT_TEXT_VALUE_BYTES, I64{8})
-                        coll_copy(servers, grown, capacity * RT_TEXT_VALUE_BYTES)
-                        jet_rt_free(servers, capacity * RT_TEXT_VALUE_BYTES, I64{8})
+                        grown: alloc.jet_rt_alloc(capacity * I64{2} * shared3.RT_TEXT_VALUE_BYTES, I64{8})
+                        shared3.coll_copy(servers, grown, capacity * shared3.RT_TEXT_VALUE_BYTES)
+                        alloc.jet_rt_free(servers, capacity * shared3.RT_TEXT_VALUE_BYTES, I64{8})
                         servers = grown
                         capacity *= I64{2}
                     }
-                    net_route_socket_text_into(wrapping(servers + count * RT_TEXT_VALUE_BYTES), address)
-                    jet_rt_free(address, I64{56}, I64{8})
+                    shared3.net_route_socket_text_into(wrapping(servers + count * shared3.RT_TEXT_VALUE_BYTES), address)
+                    alloc.jet_rt_free(address, I64{56}, I64{8})
                     count += I64{1}
                 }
             }
@@ -1195,8 +1214,8 @@ dns_parse_resolv_conf: fn(text: I64, servers_out: I64) -> I64 {
     ^i: I64{1}
     loop i < count {
         ^j: i
-        loop j > (I64{0}) && jet_rt_string_compare(wrapping(servers + (j - I64{1}) * RT_TEXT_VALUE_BYTES), wrapping(servers + j * RT_TEXT_VALUE_BYTES)) > (I64{0}) {
-            dns_value_swap(wrapping(servers + (j - I64{1}) * RT_TEXT_VALUE_BYTES), wrapping(servers + j * RT_TEXT_VALUE_BYTES))
+        loop j > (I64{0}) && text_mod.jet_rt_string_compare(wrapping(servers + (j - I64{1}) * shared3.RT_TEXT_VALUE_BYTES), wrapping(servers + j * shared3.RT_TEXT_VALUE_BYTES)) > (I64{0}) {
+            dns_value_swap(wrapping(servers + (j - I64{1}) * shared3.RT_TEXT_VALUE_BYTES), wrapping(servers + j * shared3.RT_TEXT_VALUE_BYTES))
             j -= I64{1}
         }
         i += I64{1}
@@ -1204,31 +1223,31 @@ dns_parse_resolv_conf: fn(text: I64, servers_out: I64) -> I64 {
     ^kept: I64{0}
     i = I64{0}
     loop i < count {
-        item: wrapping(servers + i * RT_TEXT_VALUE_BYTES)
-        if (kept > I64{0} && jet_rt_string_eq(wrapping(servers + (kept - I64{1}) * RT_TEXT_VALUE_BYTES), item)) {
-            jet_rt_string_drop(item)
+        item: wrapping(servers + i * shared3.RT_TEXT_VALUE_BYTES)
+        if (kept > I64{0} && text_mod.jet_rt_string_eq(wrapping(servers + (kept - I64{1}) * shared3.RT_TEXT_VALUE_BYTES), item)) {
+            text_mod.jet_rt_string_drop(item)
         } else {
-            if (kept != i) { coll_copy(item, wrapping(servers + kept * RT_TEXT_VALUE_BYTES), RT_TEXT_VALUE_BYTES) }
+            if (kept != i) { shared3.coll_copy(item, wrapping(servers + kept * shared3.RT_TEXT_VALUE_BYTES), shared3.RT_TEXT_VALUE_BYTES) }
             kept += I64{1}
         }
         i += I64{1}
     }
     // The buffer keeps its full capacity; callers free capacity values.
-    trap_store(servers_out, servers)
-    trap_store(wrapping(servers_out + I64{8}), capacity)
+    shared3.store7(servers_out, servers)
+    shared3.store7(wrapping(servers_out + I64{8}), capacity)
     kept
 }
 
 // Exposes the runtime's live resolv.conf text parser directly to Core tests.
 #Export(c) jet_net_dns_parse_resolv_conf: fn(text: I64, out_data: I64) -> I64 {
-    scratch: jet_rt_alloc(I64{16}, I64{8})
+    scratch: alloc.jet_rt_alloc(I64{16}, I64{8})
     kept: dns_parse_resolv_conf(text, scratch)
-    servers: trap_word(scratch)
-    capacity: trap_word(wrapping(scratch + I64{8}))
-    jet_rt_free(scratch, I64{16}, I64{8})
-    result: coll_text_output(kept, out_data)
-    if (kept > I64{0}) { coll_copy(servers, result, kept * RT_TEXT_VALUE_BYTES) }
-    jet_rt_free(servers, capacity * RT_TEXT_VALUE_BYTES, I64{8})
+    servers: shared3.word8(scratch)
+    capacity: shared3.word8(wrapping(scratch + I64{8}))
+    alloc.jet_rt_free(scratch, I64{16}, I64{8})
+    result: data_sequences.coll_text_output(kept, out_data)
+    if (kept > I64{0}) { shared3.coll_copy(servers, result, kept * shared3.RT_TEXT_VALUE_BYTES) }
+    alloc.jet_rt_free(servers, capacity * shared3.RT_TEXT_VALUE_BYTES, I64{8})
     kept
 }
 
@@ -1236,18 +1255,18 @@ dns_parse_resolv_conf: fn(text: I64, servers_out: I64) -> I64 {
 // via `dns_parse_resolv_conf`. Returns the count; `servers_out` owns the
 // buffer of String values.
 dns_system_servers: fn(servers_out: I64) -> I64 {
-    jet_rt_world_reject_uncontrolled(I64{1})
-    trap_store(servers_out, I64{0})
-    scratch: jet_rt_alloc(I64{8}, I64{8})
-    status: env_read_file(rt_static_text("/etc/resolv.conf"), scratch)
-    text: trap_word(scratch)
-    jet_rt_free(scratch, I64{8}, I64{8})
+    world.jet_rt_world_reject_uncontrolled(I64{1})
+    shared3.store7(servers_out, I64{0})
+    scratch: alloc.jet_rt_alloc(I64{8}, I64{8})
+    status: shared3.env_read_file(shared3.rt_static_text("/etc/resolv.conf"), scratch)
+    text: shared3.word8(scratch)
+    alloc.jet_rt_free(scratch, I64{8}, I64{8})
     if (status != I64{1}) {
-        if (status < I64{0}) { jet_rt_string_drop(text) }
+        if (status < I64{0}) { text_mod.jet_rt_string_drop(text) }
         return I64{0}
     }
     kept: dns_parse_resolv_conf(text, servers_out)
-    jet_rt_string_drop(text)
+    text_mod.jet_rt_string_drop(text)
     kept
 }
 
@@ -1259,31 +1278,31 @@ dns_resolv_space: fn(byte: I64) -> Bool {
 // jet_net_dns_socket_addr: an IP literal (no scope) as its port-53 Socket56
 // address (the caller frees it), or 0.
 dns_server_address: fn(host: I64) -> I64 {
-    if testing_has_nul(host) { return I64{0} }
-    name: fd_c_path(host)
-    address: jet_rt_alloc(I64{56}, I64{8})
-    thread_zero(address, I64{56})
+    if route_testing.testing_has_nul(host) { return I64{0} }
+    name: shared3.fd_c_path(host)
+    address: alloc.jet_rt_alloc(I64{56}, I64{8})
+    shared3.zero3(address, I64{56})
     ^family: I64{0}
-    if (net_i32(net_route_inet_pton(I64{2}, name, address + I64{8})) == I64{1}) { family = I64{4} } else if (net_i32(net_route_inet_pton(I64{10}, name, address + I64{8})) == I64{1}) {
+    if (shared3.net_i32(shared3.net_route_inet_pton(I64{2}, name, address + I64{8})) == I64{1}) { family = I64{4} } else if (shared3.net_i32(shared3.net_route_inet_pton(I64{10}, name, address + I64{8})) == I64{1}) {
         family = I64{6}
     }
-    fd_c_path_drop(name, host)
+    shared3.fd_c_path_drop(name, host)
     if (family == I64{0}) {
-        jet_rt_free(address, I64{56}, I64{8})
+        alloc.jet_rt_free(address, I64{56}, I64{8})
         return I64{0}
     }
-    net_put(address, I64{0}, family)
-    net_put(address, I64{24}, I64{53})
+    shared3.net_put(address, I64{0}, family)
+    shared3.net_put(address, I64{24}, I64{53})
     address
 }
 
 // Exchanges two String values in place; ownership moves with the bytes.
 dns_value_swap: fn(left: I64, right: I64) {
     ^at: I64{0}
-    loop at < RT_TEXT_VALUE_BYTES {
-        word: trap_word(wrapping(left + at))
-        trap_store(wrapping(left + at), trap_word(wrapping(right + at)))
-        trap_store(wrapping(right + at), word)
+    loop at < shared3.RT_TEXT_VALUE_BYTES {
+        word: shared3.word8(wrapping(left + at))
+        shared3.store7(wrapping(left + at), shared3.word8(wrapping(right + at)))
+        shared3.store7(wrapping(right + at), word)
         at += I64{8}
     }
 }
@@ -1291,120 +1310,120 @@ dns_value_swap: fn(left: I64, right: I64) {
 dns_servers_drop: fn(servers: I64, count: I64, capacity: I64) {
     ^at: I64{0}
     loop at < count {
-        jet_rt_string_drop(wrapping(servers + at * RT_TEXT_VALUE_BYTES))
+        text_mod.jet_rt_string_drop(wrapping(servers + at * shared3.RT_TEXT_VALUE_BYTES))
         at += I64{1}
     }
-    jet_rt_free(servers, capacity * RT_TEXT_VALUE_BYTES, I64{8})
+    alloc.jet_rt_free(servers, capacity * shared3.RT_TEXT_VALUE_BYTES, I64{8})
 }
 
 // txt/ptr/srv over the system servers: the first server that answers wins;
 // otherwise the last server's error. `kind` 0 TXT, 1 PTR, 2 SRV.
 dns_system_lookup_kind: fn(name: I64, milliseconds: I64, kind: I64, data_out: I64, length_out: I64, error: I64) -> I64 {
     native: dns_milliseconds(milliseconds)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     if (native < I64{0}) {
-        return dns_fail(error, rt_static_text("network timeout must be non-negative"))
+        return dns_fail(error, shared3.rt_static_text("network timeout must be non-negative"))
     }
     deadline: dns_deadline_after(native, error)
     if (deadline == I64{0}) { return I64{0} }
-    list: jet_rt_alloc(I64{16}, I64{8})
+    list: alloc.jet_rt_alloc(I64{16}, I64{8})
     count: dns_system_servers(list)
-    if (jet_scheduler_native_propagate() != I64{0}) {
-        if (trap_word(list) != I64{0}) {
-            dns_servers_drop(trap_word(list), count, trap_word(wrapping(list + I64{8})))
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
+        if (shared3.word8(list) != I64{0}) {
+            dns_servers_drop(shared3.word8(list), count, shared3.word8(wrapping(list + I64{8})))
         }
-        jet_rt_free(list, I64{16}, I64{8})
+        alloc.jet_rt_free(list, I64{16}, I64{8})
         return I64{0}
     }
     if (count == I64{0}) {
-        if (trap_word(list) != I64{0}) {
-            jet_rt_free(trap_word(list), trap_word(wrapping(list + I64{8})) * RT_TEXT_VALUE_BYTES, I64{8})
+        if (shared3.word8(list) != I64{0}) {
+            alloc.jet_rt_free(shared3.word8(list), shared3.word8(wrapping(list + I64{8})) * shared3.RT_TEXT_VALUE_BYTES, I64{8})
         }
-        jet_rt_free(list, I64{16}, I64{8})
-        message: if (kind == I64{0}) { rt_static_text("host DNS configuration has no resolver for TXT lookup") } else if (kind == I64{1}) { rt_static_text("host DNS configuration has no resolver for PTR lookup") } else { rt_static_text("host DNS configuration has no resolver for SRV lookup") }
+        alloc.jet_rt_free(list, I64{16}, I64{8})
+        message: if (kind == I64{0}) { shared3.rt_static_text("host DNS configuration has no resolver for TXT lookup") } else if (kind == I64{1}) { shared3.rt_static_text("host DNS configuration has no resolver for PTR lookup") } else { shared3.rt_static_text("host DNS configuration has no resolver for SRV lookup") }
         return dns_fail(error, message)
     }
-    servers: trap_word(list)
-    capacity: trap_word(wrapping(list + I64{8}))
-    jet_rt_free(list, I64{16}, I64{8})
-    ^last: jet_rt_string_builder_new()
+    servers: shared3.word8(list)
+    capacity: shared3.word8(wrapping(list + I64{8}))
+    alloc.jet_rt_free(list, I64{16}, I64{8})
+    ^last: text_mod.jet_rt_string_builder_new()
     ^result: I64{0}
     ^at: I64{0}
     loop at < count {
-        remaining: deadline - sync_now_ns()
+        remaining: deadline - shared3.now_ns3()
         if (remaining <= I64{0}) {
-            jet_rt_string_drop(last)
-            last = dns_named(rt_static_text("network timeout during DNS lookup for `"), name, rt_static_text("`"))
+            text_mod.jet_rt_string_drop(last)
+            last = dns_named(shared3.rt_static_text("network timeout during DNS lookup for `"), name, shared3.rt_static_text("`"))
             break
         }
         // Duration.as_millis truncates.
         budget: remaining /% I64{1000000}
-        server: wrapping(servers + at * RT_TEXT_VALUE_BYTES)
+        server: wrapping(servers + at * shared3.RT_TEXT_VALUE_BYTES)
         status: if (kind == I64{0}) { dns_txt_at(server, name, budget, data_out, length_out, error) } else if (kind == I64{1}) { dns_ptr_at(server, name, budget, data_out, length_out, error) } else { dns_srv_at(server, name, budget, data_out, length_out, error) }
         if (status == I64{1}) {
             result = I64{1}
             break
         }
-        jet_rt_string_drop(last)
-        last = trap_word(error)
+        text_mod.jet_rt_string_drop(last)
+        last = shared3.word8(error)
         at += I64{1}
     }
     dns_servers_drop(servers, count, capacity)
     if (result == I64{1}) {
-        jet_rt_string_drop(last)
+        text_mod.jet_rt_string_drop(last)
         return I64{1}
     }
     dns_fail(error, last)
 }
 
 #Export(c) jet_net_dns_txt_lookup: fn(name: I64, milliseconds: I64, data_out: I64, length_out: I64, error: I64) -> I64 {
-    rt_text_settle_failure(dns_text_column(dns_system_lookup_kind(name, milliseconds, I64{0}, data_out, length_out, error), data_out, length_out), error)
+    shared3.rt_text_settle_failure(dns_text_column(dns_system_lookup_kind(name, milliseconds, I64{0}, data_out, length_out, error), data_out, length_out), error)
 }
 
 #Export(c) jet_net_dns_ptr_lookup: fn(name: I64, milliseconds: I64, data_out: I64, length_out: I64, error: I64) -> I64 {
-    rt_text_settle_failure(dns_text_column(dns_system_lookup_kind(name, milliseconds, I64{1}, data_out, length_out, error), data_out, length_out), error)
+    shared3.rt_text_settle_failure(dns_text_column(dns_system_lookup_kind(name, milliseconds, I64{1}, data_out, length_out, error), data_out, length_out), error)
 }
 
 #Export(c) jet_net_dns_srv_lookup: fn(name: I64, milliseconds: I64, data_out: I64, length_out: I64, error: I64) -> I64 {
-    rt_text_settle_failure(dns_system_lookup_kind(name, milliseconds, I64{2}, data_out, length_out, error), error)
+    shared3.rt_text_settle_failure(dns_system_lookup_kind(name, milliseconds, I64{2}, data_out, length_out, error), error)
 }
 
 // jet_net_dns_system_lookup: the platform resolver (HostNetLookup.jet) for
 // (name, 0) on this task, its waits shielded and bounded by this lookup's
 // deadline. An IP literal resolves to itself.
 dns_system_addresses: fn(name: I64, milliseconds: I64, rows_out: I64, count_out: I64, error: I64) -> I64 {
-    jet_rt_world_reject_uncontrolled(I64{1})
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    world.jet_rt_world_reject_uncontrolled(I64{1})
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     deadline: dns_lookup_deadline(milliseconds, name, error)
     if (deadline == I64{0}) { return I64{0} }
-    if (!testing_has_nul(name) && rt_text_find(name, rt_static_text("%"), I64{0}, false) < I64{0} && net_route_numeric(name, I64{0}, rows_out, count_out)) {
+    if (!route_testing.testing_has_nul(name) && shared3.rt_text_find(name, shared3.rt_static_text("%"), I64{0}, false) < I64{0} && net_routes.net_route_numeric(name, I64{0}, rows_out, count_out)) {
         return I64{1}
     }
-    length: rt_text_len(name)
-    if testing_has_nul(name) {
-        return dns_fail(error, dns_named(rt_static_text("DNS lookup for `"), name, rt_static_text("` failed: string contained an unexpected NUL byte")))
+    length: shared3.rt_text_len(name)
+    if route_testing.testing_has_nul(name) {
+        return dns_fail(error, dns_named(shared3.rt_static_text("DNS lookup for `"), name, shared3.rt_static_text("` failed: string contained an unexpected NUL byte")))
     }
     if (dns_remaining(deadline, name, error) == I64{0}) { return I64{0} }
-    host: jet_rt_alloc(length + I64{1}, I64{1})
-    rt_text_bytes_copy(host, rt_text_data(name), length)
-    rt_text_put(wrapping(host + length), I64{0})
-    errno: jet_rt_alloc(I64{8}, I64{8})
-    status: net_lookup(host, length, I64{0}, true, deadline, rows_out, count_out, errno)
-    code: net_word(errno, I64{0})
-    jet_rt_free(errno, I64{8}, I64{8})
-    jet_rt_free(host, length + I64{1}, I64{1})
+    host: alloc.jet_rt_alloc(length + I64{1}, I64{1})
+    shared3.rt_text_bytes_copy(host, shared3.rt_text_data(name), length)
+    shared3.rt_text_put(wrapping(host + length), I64{0})
+    errno: alloc.jet_rt_alloc(I64{8}, I64{8})
+    status: shared3.net_lookup(host, length, I64{0}, true, deadline, rows_out, count_out, errno)
+    code: shared3.net_word(errno, I64{0})
+    alloc.jet_rt_free(errno, I64{8}, I64{8})
+    alloc.jet_rt_free(host, length + I64{1}, I64{1})
     if (status == I64{1}) {
         if (dns_remaining(deadline, name, error) != I64{0}) { return I64{1} }
-        jet_rt_free(net_word(rows_out, I64{0}), net_word(count_out, I64{0}) * I64{56}, I64{8})
+        alloc.jet_rt_free(shared3.net_word(rows_out, I64{0}), shared3.net_word(count_out, I64{0}) * I64{56}, I64{8})
         return I64{0}
     }
-    if (status == LK_STOP) { return I64{0} }
-    if (status == LK_CANCEL) { return dns_canceled(name, error) }
-    if (status == LK_TIMEOUT) { return dns_timed_out(name, error) }
-    failure: net_gai_error(status, code)
-    ^_: dns_fail(error, dns_named(rt_static_text("DNS lookup for `"), name, rt_static_text("` failed: ")))
-    jet_rt_string_builder_push(trap_word(error), wrapping(failure + RESOLVE_ERROR_MESSAGE))
-    jet_rt_handle_drop_jet_resolve_error(failure)
+    if (status == shared3.LK_STOP) { return I64{0} }
+    if (status == host_net_lookup.LK_CANCEL) { return dns_canceled(name, error) }
+    if (status == host_net_lookup.LK_TIMEOUT) { return dns_timed_out(name, error) }
+    failure: host_net_resolver.net_gai_error(status, code)
+    ^_: dns_fail(error, dns_named(shared3.rt_static_text("DNS lookup for `"), name, shared3.rt_static_text("` failed: ")))
+    text_mod.jet_rt_string_builder_push(shared3.word8(error), wrapping(failure + RESOLVE_ERROR_MESSAGE))
+    host_net.jet_rt_handle_drop_jet_resolve_error(failure)
     I64{0}
 }
 
@@ -1412,34 +1431,34 @@ dns_system_addresses: fn(name: I64, milliseconds: I64, rows_out: I64, count_out:
 // duplicates removed.
 dns_system_ip: fn(name: I64, milliseconds: I64, family: I64, data_out: I64, length_out: I64, error: I64) -> I64 {
     native: dns_milliseconds(milliseconds)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    scratch: jet_rt_alloc(I64{16}, I64{8})
-    thread_zero(scratch, I64{16})
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    scratch: alloc.jet_rt_alloc(I64{16}, I64{8})
+    shared3.zero3(scratch, I64{16})
     if (dns_system_addresses(name, native, scratch, wrapping(scratch + I64{8}), error) == I64{0}) {
-        jet_rt_free(scratch, I64{16}, I64{8})
+        alloc.jet_rt_free(scratch, I64{16}, I64{8})
         return I64{0}
     }
-    rows: trap_word(scratch)
-    count: trap_word(wrapping(scratch + I64{8}))
-    jet_rt_free(scratch, I64{16}, I64{8})
+    rows: shared3.word8(scratch)
+    count: shared3.word8(wrapping(scratch + I64{8}))
+    alloc.jet_rt_free(scratch, I64{16}, I64{8})
     width: if (family == I64{4}) { I64{4} } else { I64{16} }
-    ^handles: if (count == I64{0}) { I64{0} } else { jet_rt_alloc(count * I64{8}, I64{8}) }
+    ^handles: if (count == I64{0}) { I64{0} } else { alloc.jet_rt_alloc(count * I64{8}, I64{8}) }
     ^kept: I64{0}
     ^at: I64{0}
     loop at < count {
         row: wrapping(rows + at * I64{56})
-        if (net_word(row, I64{0}) == family) {
+        if (shared3.net_word(row, I64{0}) == family) {
             // Insertion position by address bytes; equal bytes are dropped.
             ^position: kept
             ^duplicate: false
             ^scan: I64{0}
             loop scan < kept {
-                order: rt_text_first_difference(wrapping(row + I64{8}), wrapping(trap_word(wrapping(handles + scan * I64{8})) + I64{8}), width)
+                order: text_mod.rt_text_first_difference(wrapping(row + I64{8}), wrapping(shared3.word8(wrapping(handles + scan * I64{8})) + I64{8}), width)
                 if (order == width) {
                     duplicate = true
                     break
                 }
-                if (rt_text_byte(wrapping(wrapping(row + I64{8}) + order)) < rt_text_byte(wrapping(wrapping(trap_word(wrapping(handles + scan * I64{8})) + I64{8}) + order))) {
+                if (shared3.rt_text_byte(wrapping(wrapping(row + I64{8}) + order)) < shared3.rt_text_byte(wrapping(wrapping(shared3.word8(wrapping(handles + scan * I64{8})) + I64{8}) + order))) {
                     position = scan
                     break
                 }
@@ -1448,65 +1467,65 @@ dns_system_ip: fn(name: I64, milliseconds: I64, family: I64, data_out: I64, leng
             if !duplicate {
                 ^move: kept
                 loop move > position {
-                    trap_store(wrapping(handles + move * I64{8}), trap_word(wrapping(handles + (move - I64{1}) * I64{8})))
+                    shared3.store7(wrapping(handles + move * I64{8}), shared3.word8(wrapping(handles + (move - I64{1}) * I64{8})))
                     move -= I64{1}
                 }
-                address: jet_rt_alloc(I64{24}, I64{8})
-                coll_copy(row, address, I64{24})
-                trap_store(wrapping(handles + position * I64{8}), address)
+                address: alloc.jet_rt_alloc(I64{24}, I64{8})
+                shared3.coll_copy(row, address, I64{24})
+                shared3.store7(wrapping(handles + position * I64{8}), address)
                 kept += I64{1}
             }
         }
         at += I64{1}
     }
-    if (count != I64{0}) { jet_rt_free(rows, count * I64{56}, I64{8}) }
+    if (count != I64{0}) { alloc.jet_rt_free(rows, count * I64{56}, I64{8}) }
     if (kept == I64{0} && handles != I64{0}) {
-        jet_rt_free(handles, count * I64{8}, I64{8})
+        alloc.jet_rt_free(handles, count * I64{8}, I64{8})
         handles = I64{0}
     }
     if (kept != I64{0} && kept != count) {
-        exact: jet_rt_alloc(kept * I64{8}, I64{8})
-        coll_copy(handles, exact, kept * I64{8})
-        jet_rt_free(handles, count * I64{8}, I64{8})
+        exact: alloc.jet_rt_alloc(kept * I64{8}, I64{8})
+        shared3.coll_copy(handles, exact, kept * I64{8})
+        alloc.jet_rt_free(handles, count * I64{8}, I64{8})
         handles = exact
     }
     dns_ok_list(data_out, length_out, handles, kept)
 }
 
 #Export(c) jet_net_dns_a_lookup: fn(name: I64, milliseconds: I64, data_out: I64, length_out: I64, error: I64) -> I64 {
-    rt_text_settle_failure(dns_system_ip(name, milliseconds, I64{4}, data_out, length_out, error), error)
+    shared3.rt_text_settle_failure(dns_system_ip(name, milliseconds, I64{4}, data_out, length_out, error), error)
 }
 
 #Export(c) jet_net_dns_aaaa_lookup: fn(name: I64, milliseconds: I64, data_out: I64, length_out: I64, error: I64) -> I64 {
-    rt_text_settle_failure(dns_system_ip(name, milliseconds, I64{6}, data_out, length_out, error), error)
+    shared3.rt_text_settle_failure(dns_system_ip(name, milliseconds, I64{6}, data_out, length_out, error), error)
 }
 
 // jet_net_dns_result: a lookup's String failure as the canonical NetError,
 // classified by the message as the reference does.
 dns_text_starts_with: fn(text: I64, prefix: I64) -> Bool {
-    rt_text_len(text) >= rt_text_len(prefix) && rt_text_equal_bytes(rt_text_data(text), rt_text_data(prefix), rt_text_len(prefix))
+    shared3.rt_text_len(text) >= shared3.rt_text_len(prefix) && shared3.rt_text_equal_bytes(shared3.rt_text_data(text), shared3.rt_text_data(prefix), shared3.rt_text_len(prefix))
 }
 
 dns_text_contains: fn(text: I64, needle: I64) -> Bool {
-    rt_text_find(text, needle, I64{0}, false) >= I64{0}
+    shared3.rt_text_find(text, needle, I64{0}, false) >= I64{0}
 }
 
 dns_text_ends_with: fn(text: I64, suffix: I64) -> Bool {
-    tlen: rt_text_len(text)
-    slen: rt_text_len(suffix)
-    tlen >= slen && rt_text_equal_bytes(wrapping(rt_text_data(text) + (tlen - slen)), rt_text_data(suffix), slen)
+    tlen: shared3.rt_text_len(text)
+    slen: shared3.rt_text_len(suffix)
+    tlen >= slen && shared3.rt_text_equal_bytes(wrapping(shared3.rt_text_data(text) + (tlen - slen)), shared3.rt_text_data(suffix), slen)
 }
 
 dns_is_temporary_message: fn(message: I64) -> Bool {
-    dns_text_ends_with(message, rt_static_text(": RCODE 2")) || dns_text_ends_with(message, rt_static_text(": Try again")) || dns_text_contains(message, rt_static_text("SERVFAIL")) || dns_text_contains(message, rt_static_text("Temporary failure")) || dns_text_contains(message, rt_static_text("temporary failure"))
+    dns_text_ends_with(message, shared3.rt_static_text(": RCODE 2")) || dns_text_ends_with(message, shared3.rt_static_text(": Try again")) || dns_text_contains(message, shared3.rt_static_text("SERVFAIL")) || dns_text_contains(message, shared3.rt_static_text("Temporary failure")) || dns_text_contains(message, shared3.rt_static_text("temporary failure"))
 }
 
 // detail("dns", None, Some(name), message, None); takes the `message` handle
 // the lookup left in its failure word.
 dns_net_detail_take: fn(name: I64, message: I64) -> I64 {
-    value: net_route_detail_new(rt_static_text("dns"), I64{0}, I64{0})
-    net_optional_text_put(value, NET_DETAIL_NAME_PRESENT, NET_DETAIL_NAME, name)
-    rt_text_settle(wrapping(value + NET_DETAIL_MESSAGE), message)
+    value: net_routes.net_route_detail_new(shared3.rt_static_text("dns"), I64{0}, I64{0})
+    shared3.net_optional_text_put(value, NET_DETAIL_NAME_PRESENT, NET_DETAIL_NAME, name)
+    shared3.rt_text_settle(wrapping(value + NET_DETAIL_MESSAGE), message)
     value
 }
 
@@ -1514,34 +1533,34 @@ dns_net_detail_take: fn(name: I64, message: I64) -> I64 {
 // stop wrote none and stays a propagated stop.
 dns_net_result: fn(status: I64, name: I64, error: I64) -> I64 {
     if (status == I64{1}) { return I64{1} }
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    message: trap_word(error)
-    if dns_text_starts_with(message, rt_static_text("DNS name not found")) {
-        jet_rt_string_drop(message)
-        trap_store(error, net_error_new(NET_ERROR_DNS, jet_rt_record_new_jet_net_dns_error_not_found(name)))
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    message: shared3.word8(error)
+    if dns_text_starts_with(message, shared3.rt_static_text("DNS name not found")) {
+        text_mod.jet_rt_string_drop(message)
+        shared3.store7(error, shared3.net_error_new(NET_ERROR_DNS, net_errors.jet_rt_record_new_jet_net_dns_error_not_found(name)))
         return I64{0}
     }
-    if dns_text_starts_with(message, rt_static_text("network operation canceled")) {
-        trap_store(error, net_error_new(NET_ERROR_CANCELED, dns_net_detail_take(name, message)))
+    if dns_text_starts_with(message, shared3.rt_static_text("network operation canceled")) {
+        shared3.store7(error, shared3.net_error_new(NET_ERROR_CANCELED, dns_net_detail_take(name, message)))
         return I64{0}
     }
-    if dns_text_starts_with(message, rt_static_text("network protocol error")) {
-        trap_store(error, net_error_new(NET_ERROR_PROTOCOL, dns_net_detail_take(name, message)))
+    if dns_text_starts_with(message, shared3.rt_static_text("network protocol error")) {
+        shared3.store7(error, shared3.net_error_new(NET_ERROR_PROTOCOL, dns_net_detail_take(name, message)))
         return I64{0}
     }
-    if (dns_text_contains(message, rt_static_text("timed out")) || dns_text_contains(message, rt_static_text("timeout"))) {
-        trap_store(error, net_error_new(NET_ERROR_TIMEOUT, dns_net_detail_take(name, message)))
+    if (dns_text_contains(message, shared3.rt_static_text("timed out")) || dns_text_contains(message, shared3.rt_static_text("timeout"))) {
+        shared3.store7(error, shared3.net_error_new(NET_ERROR_TIMEOUT, dns_net_detail_take(name, message)))
         return I64{0}
     }
     temporary: dns_is_temporary_message(message)
-    cell: rt_text_cell(message)
+    cell: shared3.rt_text_cell(message)
     failure: if temporary {
-        jet_rt_record_new_jet_net_dns_error_temporary(cell)
+        net_errors.jet_rt_record_new_jet_net_dns_error_temporary(cell)
     } else {
-        jet_rt_record_new_jet_net_dns_error_failure(cell)
+        net_errors.jet_rt_record_new_jet_net_dns_error_failure(cell)
     }
-    rt_text_cell_free(cell)
-    trap_store(error, net_error_new(NET_ERROR_DNS, failure))
+    shared3.rt_text_cell_free(cell)
+    shared3.store7(error, shared3.net_error_new(NET_ERROR_DNS, failure))
     I64{0}
 }
 
@@ -1560,17 +1579,19 @@ dns_net_result: fn(status: I64, name: I64, error: I64) -> I64 {
 
 // SRV field reads.
 #Export(c) jet_net_dns_srv_priority: fn(value: I64) -> I64 {
-    jet_int_owned_from_i64(trap_word(value))
+    int.jet_int_owned_from_i64(shared3.word8(value))
 }
 
 #Export(c) jet_net_dns_srv_weight: fn(value: I64) -> I64 {
-    jet_int_owned_from_i64(trap_word(wrapping(value + I64{8})))
+    int.jet_int_owned_from_i64(shared3.word8(wrapping(value + I64{8})))
 }
 
 #Export(c) jet_net_dns_srv_port: fn(value: I64) -> I64 {
-    jet_int_owned_from_i64(trap_word(wrapping(value + I64{16})))
+    int.jet_int_owned_from_i64(shared3.word8(wrapping(value + I64{16})))
 }
 
 #Export(c) jet_net_dns_srv_target_into: fn(out: I64, value: I64) {
-    jet_rt_string_clone_into(out, wrapping(value + DNS_SRV_TARGET))
+    text_mod.jet_rt_string_clone_into(out, wrapping(value + DNS_SRV_TARGET))
 }
+
+shared3: module {}

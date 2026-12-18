@@ -2,47 +2,18 @@
 // No method waits for quiescence or performs linker, socket, scheduler or OS operations.
 // Producers supply checked semantic, relocation, link and quiescence facts before pause.
 
-NATIVE_SWAP_PROTOCOL: String{"jet.native.swap.v1"}
+use vocabulary.[NativeSwapBlockingFact, NativeSwapCodePolicy, NativeSwapDataPolicy, NativeSwapDisposition, NativeSwapLinkStrategy, NativeSwapOutcome, NativeSwapPhase, NativeSwapRelocationStrategy]
 
-MAX_NATIVE_SWAP_ID_BYTES: Int{256}
+PROTOCOL: String{"jet.native.swap.v1"}
 
 MAX_NATIVE_SWAP_DETAIL_BYTES: Int{1024}
 
-MAX_NATIVE_SWAP_FACTS: Int{1024}
-
-NativeSwapSourceIdentity: struct {
-    source_id: String,
-    module_ref: String,
-
-    new: fn(source_id: String) -> NativeSwapSourceIdentity NativeSwapError! {
-        NativeSwapSourceIdentity.new_with_module(source_id, source_id)!
-    }
-
-    new_with_module: fn(source_id: String, module_ref: String) -> NativeSwapSourceIdentity NativeSwapError! {
-        _: native_swap_validate_identity(source_id, "source identity") !! return Err(NativeSwapError.input(source_id, .InvalidIdentity, "{err}"))
-        _: native_swap_validate_identity(module_ref, "module identity") !! return Err(NativeSwapError.input(source_id, .InvalidIdentity, "{err}"))
-        NativeSwapSourceIdentity{source_id: source_id.copy(), module_ref: module_ref.copy()}
-    }
-
-    canonical: fn(self) -> String {
-        if self.source_id == self.module_ref { self.source_id.copy() } else { "{self.source_id}#{self.module_ref}" }
-    }
-
-    matches: fn(self, other: NativeSwapSourceIdentity) -> Bool {
-        self.source_id == other.source_id && self.module_ref == other.module_ref
-    }
-
-    impl Display {
-        display: fn(self) -> String { self.canonical() }
-    }
-}
-
-NativeSwapCodeRevision: struct {
+CodeRevision: struct {
     value: String,
 
-    new: fn(value: String) -> NativeSwapCodeRevision NativeSwapError! {
-        _: native_swap_validate_revision(value, "code revision") !! return Err(NativeSwapError.input(value, .InvalidRevision, "{err}"))
-        NativeSwapCodeRevision{value: value.copy()}
+    new: fn(value: String) -> CodeRevision shared3.SwapError! {
+        _: shared3.native_swap_validate_revision(value, "code revision") !! return Err(shared3.SwapError.input(value, .InvalidRevision, "{err}"))
+        CodeRevision{value: value.copy()}
     }
 
     as_str: fn(self) -> String { self.value.copy() }
@@ -52,12 +23,12 @@ NativeSwapCodeRevision: struct {
     }
 }
 
-NativeSwapDataRevision: struct {
+DataRevision: struct {
     value: String,
 
-    new: fn(value: String) -> NativeSwapDataRevision NativeSwapError! {
-        _: native_swap_validate_revision(value, "data revision") !! return Err(NativeSwapError.input(value, .InvalidRevision, "{err}"))
-        NativeSwapDataRevision{value: value.copy()}
+    new: fn(value: String) -> DataRevision shared3.SwapError! {
+        _: shared3.native_swap_validate_revision(value, "data revision") !! return Err(shared3.SwapError.input(value, .InvalidRevision, "{err}"))
+        DataRevision{value: value.copy()}
     }
 
     as_str: fn(self) -> String { self.value.copy() }
@@ -67,41 +38,24 @@ NativeSwapDataRevision: struct {
     }
 }
 
-NativeSwapRevision: struct {
-    code: NativeSwapCodeRevision,
-    data: NativeSwapDataRevision,
+Revision: struct {
+    code: CodeRevision,
+    data: DataRevision,
 
-    new: fn(code: String, data: String) -> NativeSwapRevision NativeSwapError! {
-        NativeSwapRevision{code: NativeSwapCodeRevision.new(code)!, data: NativeSwapDataRevision.new(data)!}
+    new: fn(code: String, data: String) -> Revision shared3.SwapError! {
+        Revision{code: CodeRevision.new(code)!, data: DataRevision.new(data)!}
     }
 
     code_revision: fn(self) -> String { self.code.value.copy() }
 
     data_revision: fn(self) -> String { self.data.value.copy() }
 
-    code_unchanged: fn(self, other: NativeSwapRevision) -> Bool {
+    code_unchanged: fn(self, other: Revision) -> Bool {
         self.code.value == other.code.value
     }
 
-    data_unchanged: fn(self, other: NativeSwapRevision) -> Bool {
+    data_unchanged: fn(self, other: Revision) -> Bool {
         self.data.value == other.data.value
-    }
-}
-
-NativeSwapExecutable: struct {
-    source: NativeSwapSourceIdentity,
-    revision: NativeSwapRevision,
-    generation: U64,
-
-    new: fn(source: NativeSwapSourceIdentity, revision: NativeSwapRevision, generation: U64) -> NativeSwapExecutable NativeSwapError! {
-        _: native_swap_validate_source_identity(source, "executable") !! return Err(NativeSwapError.input(source.canonical(), .InvalidIdentity, "{err}"))
-        NativeSwapExecutable{source: source.copy(), revision: revision.copy(), generation: generation}
-    }
-
-    source_id: fn(self) -> String { self.source.canonical() }
-
-    same_as: fn(self, other: NativeSwapExecutable) -> Bool {
-        self.source.matches(other.source) && self.revision.code_unchanged(other.revision) && self.revision.data_unchanged(other.revision) && self.generation == other.generation
     }
 }
 
@@ -127,7 +81,7 @@ impl NativeSwapDataPolicy {
     }
 }
 
-NativeSwapHandlePolicy: enum {
+HandlePolicy: enum {
     Never,
     ExplicitCompatible,
 
@@ -139,7 +93,7 @@ NativeSwapHandlePolicy: enum {
     }
 }
 
-NativeSwapQuiescencePolicy: enum {
+QuiescencePolicy: enum {
     Required,
     NotRequired,
 
@@ -185,55 +139,55 @@ impl NativeSwapLinkStrategy.Display {
     display: fn(self) -> String { self.as_str() }
 }
 
-NativeSwapRelocationFacts: struct {
+RelocationFacts: struct {
     strategy: NativeSwapRelocationStrategy,
     code_symbols: [String],
     data_slots: [String],
 
-    new: fn(strategy: NativeSwapRelocationStrategy) -> NativeSwapRelocationFacts {
-        NativeSwapRelocationFacts{strategy: strategy, code_symbols: [String]{}, data_slots: [String]{}}
+    new: fn(strategy: NativeSwapRelocationStrategy) -> RelocationFacts {
+        RelocationFacts{strategy: strategy, code_symbols: [String]{}, data_slots: [String]{}}
     }
 
     // Resident code and data keep their identities unless a producer says otherwise.
-    stable: fn() -> NativeSwapRelocationFacts { NativeSwapRelocationFacts.new(.StableIdentity) }
+    stable: fn() -> RelocationFacts { RelocationFacts.new(.StableIdentity) }
 }
 
-NativeSwapLinkFacts: struct {
+LinkFacts: struct {
     strategy: NativeSwapLinkStrategy,
     resident_identity: String,
     candidate_identity: String,
 
-    new: fn(strategy: NativeSwapLinkStrategy, resident_identity: String, candidate_identity: String) -> NativeSwapLinkFacts NativeSwapError! {
-        _: native_swap_validate_identity(resident_identity, "resident link identity") !! return Err(NativeSwapError.input(resident_identity, .InvalidIdentity, "{err}"))
-        _: native_swap_validate_identity(candidate_identity, "candidate link identity") !! return Err(NativeSwapError.input(candidate_identity, .InvalidIdentity, "{err}"))
-        NativeSwapLinkFacts{strategy: strategy, resident_identity: resident_identity.copy(), candidate_identity: candidate_identity.copy()}
+    new: fn(strategy: NativeSwapLinkStrategy, resident_identity: String, candidate_identity: String) -> LinkFacts shared3.SwapError! {
+        _: shared3.native_swap_validate_identity(resident_identity, "resident link identity") !! return Err(shared3.SwapError.input(resident_identity, .InvalidIdentity, "{err}"))
+        _: shared3.native_swap_validate_identity(candidate_identity, "candidate link identity") !! return Err(shared3.SwapError.input(candidate_identity, .InvalidIdentity, "{err}"))
+        LinkFacts{strategy: strategy, resident_identity: resident_identity.copy(), candidate_identity: candidate_identity.copy()}
     }
 
-    resident: fn(identity: String) -> NativeSwapLinkFacts NativeSwapError! {
-        NativeSwapLinkFacts.new(.ReuseResident, identity, identity)!
+    resident: fn(identity: String) -> LinkFacts shared3.SwapError! {
+        LinkFacts.new(.ReuseResident, identity, identity)!
     }
 
     // Opaque labels only: this does not claim a linker has run.
-    unlinked: fn() -> NativeSwapLinkFacts {
-        NativeSwapLinkFacts{strategy: .ReuseResident, resident_identity: "resident", candidate_identity: "candidate"}
+    unlinked: fn() -> LinkFacts {
+        LinkFacts{strategy: .ReuseResident, resident_identity: "resident", candidate_identity: "candidate"}
     }
 }
 
-NativeSwapQuiescence: struct {
+Quiescence: struct {
     required: Bool,
     active_operations: U64,
     reached: Bool,
 
-    ready: fn() -> NativeSwapQuiescence {
-        NativeSwapQuiescence{required: true, active_operations: 0, reached: true}
+    ready: fn() -> Quiescence {
+        Quiescence{required: true, active_operations: 0, reached: true}
     }
 
-    pending: fn(active_operations: U64) -> NativeSwapQuiescence {
-        NativeSwapQuiescence{required: true, active_operations: active_operations, reached: false}
+    pending: fn(active_operations: U64) -> Quiescence {
+        Quiescence{required: true, active_operations: active_operations, reached: false}
     }
 
-    not_required: fn() -> NativeSwapQuiescence {
-        NativeSwapQuiescence{required: false, active_operations: 0, reached: true}
+    not_required: fn() -> Quiescence {
+        Quiescence{required: false, active_operations: 0, reached: true}
     }
 
     is_ready: fn(self) -> Bool { self.reached && self.active_operations == 0 }
@@ -301,53 +255,7 @@ impl NativeSwapDisposition.Display {
     display: fn(self) -> String { self.as_str() }
 }
 
-NativeSwapExplanation: struct {
-    source_id: String,
-    disposition: NativeSwapDisposition,
-    blocking_fact: NativeSwapBlockingFact,
-    detail: String,
-
-    new: fn(source_id: String, disposition: NativeSwapDisposition, blocking_fact: NativeSwapBlockingFact, detail: String) -> NativeSwapExplanation {
-        NativeSwapExplanation{source_id: bounded_text(source_id, MAX_NATIVE_SWAP_ID_BYTES), disposition: disposition, blocking_fact: blocking_fact, detail: bounded_text(detail, MAX_NATIVE_SWAP_DETAIL_BYTES)}
-    }
-
-    compatible: fn(source_id: String) -> NativeSwapExplanation {
-        NativeSwapExplanation.new(source_id, .Swap, .Unblocked, "code/data and explicit resident handles are compatible")
-    }
-
-    render: fn(self) -> String {
-        "reload disposition={self.disposition.as_str()} source={self.source_id} blocking_fact={self.blocking_fact.as_str()} detail={self.detail}"
-    }
-
-    impl Display {
-        display: fn(self) -> String { self.render() }
-    }
-}
-
-#Error
-NativeSwapError: struct {
-    explanation: NativeSwapExplanation,
-
-    input: fn(source_id: String, blocking_fact: NativeSwapBlockingFact, detail: String) -> NativeSwapError {
-        NativeSwapError{explanation: NativeSwapExplanation.new(source_id, .Rejected, blocking_fact, detail)}
-    }
-
-    restart: fn(source_id: String, blocking_fact: NativeSwapBlockingFact, detail: String) -> NativeSwapError {
-        NativeSwapError{explanation: NativeSwapExplanation.new(source_id, .Restart, blocking_fact, detail)}
-    }
-
-    source_id: fn(self) -> String { self.explanation.source_id.copy() }
-
-    blocking_fact: fn(self) -> NativeSwapBlockingFact { self.explanation.blocking_fact }
-
-    render: fn(self) -> String { self.explanation.render() }
-
-    impl Display {
-        display: fn(self) -> String { self.render() }
-    }
-}
-
-NativeSwapHandleCompatibility: enum {
+HandleCompatibility: enum {
     Compatible,
     Incompatible,
 
@@ -361,66 +269,18 @@ NativeSwapHandleCompatibility: enum {
     is_compatible: fn(self) -> Bool { self == .Compatible }
 }
 
-NativeSwapListenerHandle: struct {
-    id: String,
-    source: NativeSwapSourceIdentity,
-    generation: U64,
-    compatibility: NativeSwapHandleCompatibility,
-
-    new: fn(id: String, source: NativeSwapSourceIdentity, generation: U64, compatibility: NativeSwapHandleCompatibility) -> NativeSwapListenerHandle NativeSwapError! {
-        _: native_swap_validate_identity(id, "listener handle identity") !! return Err(NativeSwapError.input(source.canonical(), .InvalidIdentity, "{err}"))
-        _: native_swap_validate_source_identity(source, "listener") !! return Err(NativeSwapError.input(source.canonical(), .InvalidIdentity, "{err}"))
-        NativeSwapListenerHandle{id: id.copy(), source: source.copy(), generation: generation, compatibility: compatibility}
-    }
-
-    compatible: fn(id: String, source: NativeSwapSourceIdentity, generation: U64) -> NativeSwapListenerHandle NativeSwapError! {
-        NativeSwapListenerHandle.new(id, source, generation, .Compatible)!
-    }
-
-    incompatible: fn(id: String, source: NativeSwapSourceIdentity, generation: U64) -> NativeSwapListenerHandle NativeSwapError! {
-        NativeSwapListenerHandle.new(id, source, generation, .Incompatible)!
-    }
-
-    is_compatible: fn(self) -> Bool { self.compatibility.is_compatible() }
-}
-
-NativeSwapConnectionHandle: struct {
-    id: String,
-    listener_id: String,
-    source: NativeSwapSourceIdentity,
-    generation: U64,
-    compatibility: NativeSwapHandleCompatibility,
-
-    new: fn(id: String, listener_id: String, source: NativeSwapSourceIdentity, generation: U64, compatibility: NativeSwapHandleCompatibility) -> NativeSwapConnectionHandle NativeSwapError! {
-        _: native_swap_validate_identity(id, "connection handle identity") !! return Err(NativeSwapError.input(source.canonical(), .InvalidIdentity, "{err}"))
-        _: native_swap_validate_identity(listener_id, "connection listener identity") !! return Err(NativeSwapError.input(source.canonical(), .InvalidIdentity, "{err}"))
-        _: native_swap_validate_source_identity(source, "connection") !! return Err(NativeSwapError.input(source.canonical(), .InvalidIdentity, "{err}"))
-        NativeSwapConnectionHandle{id: id.copy(), listener_id: listener_id.copy(), source: source.copy(), generation: generation, compatibility: compatibility}
-    }
-
-    compatible: fn(id: String, listener_id: String, source: NativeSwapSourceIdentity, generation: U64) -> NativeSwapConnectionHandle NativeSwapError! {
-        NativeSwapConnectionHandle.new(id, listener_id, source, generation, .Compatible)!
-    }
-
-    incompatible: fn(id: String, listener_id: String, source: NativeSwapSourceIdentity, generation: U64) -> NativeSwapConnectionHandle NativeSwapError! {
-        NativeSwapConnectionHandle.new(id, listener_id, source, generation, .Incompatible)!
-    }
-
-    is_compatible: fn(self) -> Bool { self.compatibility.is_compatible() }
-}
-
-NativeSwapCapability: struct {
+Capability: struct {
     code: NativeSwapCodePolicy,
     data: NativeSwapDataPolicy,
-    listeners: NativeSwapHandlePolicy,
-    connections: NativeSwapHandlePolicy,
+    listeners: HandlePolicy,
+    connections: HandlePolicy,
     restart: Bool,
-    quiescence: NativeSwapQuiescencePolicy,
+    quiescence: QuiescencePolicy,
     relocation: NativeSwapRelocationStrategy,
     link: NativeSwapLinkStrategy,
 
-    resident: fn() -> NativeSwapCapability {
-        NativeSwapCapability{
+    resident: fn() -> Capability {
+        Capability{
             code: .Replace,
             data: .Preserve,
             listeners: .ExplicitCompatible,
@@ -432,13 +292,13 @@ NativeSwapCapability: struct {
         }
     }
 
-    with_relocation: fn(self, strategy: NativeSwapRelocationStrategy) -> NativeSwapCapability {
+    with_relocation: fn(self, strategy: NativeSwapRelocationStrategy) -> Capability {
         ^updated: self
         updated.relocation = strategy
         updated
     }
 
-    with_link: fn(self, strategy: NativeSwapLinkStrategy) -> NativeSwapCapability {
+    with_link: fn(self, strategy: NativeSwapLinkStrategy) -> Capability {
         ^updated: self
         updated.link = strategy
         updated
@@ -447,99 +307,277 @@ NativeSwapCapability: struct {
     allows_restart: fn(self) -> Bool { self.restart }
 }
 
-NativeSwapRestartBoundary: struct {
+RestartBoundary: struct {
     required: Bool,
     reason: NativeSwapBlockingFact?,
     affected: [String],
     kept: [String],
     reset: [String],
 
-    not_required: fn() -> NativeSwapRestartBoundary {
-        NativeSwapRestartBoundary{required: false, reason: None, affected: [String]{}, kept: [String]{}, reset: [String]{}}
+    not_required: fn() -> RestartBoundary {
+        RestartBoundary{required: false, reason: None, affected: [String]{}, kept: [String]{}, reset: [String]{}}
     }
 
-    required_by: fn(reason: NativeSwapBlockingFact, affected: [String]) -> NativeSwapRestartBoundary {
-        NativeSwapRestartBoundary{required: true, reason: Val(reason), affected: normalized_facts(affected), kept: [String]{}, reset: [String]{}}
+    required_by: fn(reason: NativeSwapBlockingFact, affected: [String]) -> RestartBoundary {
+        RestartBoundary{required: true, reason: Val(reason), affected: shared3.normalized_facts(affected), kept: [String]{}, reset: [String]{}}
     }
 
-    validate: fn(self, source_id: String) NativeSwapError! {
-        validate_fact_list(source_id, self.affected)!
-        validate_fact_list(source_id, self.kept)!
-        validate_fact_list(source_id, self.reset)!
+    validate: fn(self, source_id: String) shared3.SwapError! {
+        shared3.validate_fact_list(source_id, self.affected)!
+        shared3.validate_fact_list(source_id, self.kept)!
+        shared3.validate_fact_list(source_id, self.reset)!
         if self.required && self.reason == None {
-            return Err(NativeSwapError.input(source_id, .RestartRequired, "restart boundary is required but has no blocking fact"))
+            return Err(shared3.SwapError.input(source_id, .RestartRequired, "restart boundary is required but has no blocking fact"))
         }
         if !self.required && self.reason != None {
-            return Err(NativeSwapError.input(source_id, .RestartRequired, "in-place boundary carries a restart reason"))
+            return Err(shared3.SwapError.input(source_id, .RestartRequired, "in-place boundary carries a restart reason"))
         }
         if self.reason == .Val(reason) {
             if !reason.is_restartable() {
-                return Err(NativeSwapError.input(source_id, reason, "restart boundary reason `{reason.as_str()}` cannot be handled by a clean restart"))
+                return Err(shared3.SwapError.input(source_id, reason, "restart boundary reason `{reason.as_str()}` cannot be handled by a clean restart"))
             }
         }
         loop value in self.reset {
             if self.kept.contains(value) {
-                return Err(NativeSwapError.input(source_id, .DuplicateIdentity, "restart state `{value}` is both kept and reset"))
+                return Err(shared3.SwapError.input(source_id, .DuplicateIdentity, "restart state `{value}` is both kept and reset"))
             }
         }
     }
 }
 
-NativeSwapPlan: struct {
-    source: NativeSwapSourceIdentity,
-    from: NativeSwapExecutable,
-    to: NativeSwapExecutable,
-    capability: NativeSwapCapability,
-    preserve_listeners: [NativeSwapListenerHandle],
-    preserve_connections: [NativeSwapConnectionHandle],
-    restart_boundary: NativeSwapRestartBoundary,
-    quiescence: NativeSwapQuiescence,
-    relocation: NativeSwapRelocationFacts,
-    link: NativeSwapLinkFacts,
+impl NativeSwapOutcome {
+    as_str: fn(self) -> String {
+        if self == {
+            .Committed -> "committed"
+            .RolledBack -> "rolled_back"
+            .Rejected -> "rejected"
+            .RestartRequired -> "restart_required"
+        }
+    }
+}
+
+impl NativeSwapOutcome.Display {
+    display: fn(self) -> String { self.as_str() }
+}
+
+impl NativeSwapPhase {
+    as_str: fn(self) -> String {
+        if self == {
+            .Ready -> "ready"
+            .Paused -> "paused"
+            .Applied -> "applied"
+        }
+    }
+}
+
+impl NativeSwapPhase.Display {
+    display: fn(self) -> String { self.as_str() }
+}
+
+Checkpoint: struct {
+    executable: shared3.Executable,
+    listeners: [String:shared3.ListenerHandle],
+    connections: [String:shared3.ConnectionHandle],
+}
+
+shared3: module {
+MAX_NATIVE_SWAP_ID_BYTES: Int{256}
+
+MAX_NATIVE_SWAP_FACTS: Int{1024}
+
+SourceIdentity: struct {
+    source_id: String,
+    module_ref: String,
+
+    new: fn(source_id: String) -> SourceIdentity SwapError! {
+        SourceIdentity.new_with_module(source_id, source_id)!
+    }
+
+    new_with_module: fn(source_id: String, module_ref: String) -> SourceIdentity SwapError! {
+        _: shared3.native_swap_validate_identity(source_id, "source identity") !! return Err(SwapError.input(source_id, .InvalidIdentity, "{err}"))
+        _: shared3.native_swap_validate_identity(module_ref, "module identity") !! return Err(SwapError.input(source_id, .InvalidIdentity, "{err}"))
+        SourceIdentity{source_id: source_id.copy(), module_ref: module_ref.copy()}
+    }
+
+    canonical: fn(self) -> String {
+        if self.source_id == self.module_ref { self.source_id.copy() } else { "{self.source_id}#{self.module_ref}" }
+    }
+
+    matches: fn(self, other: SourceIdentity) -> Bool {
+        self.source_id == other.source_id && self.module_ref == other.module_ref
+    }
+
+    impl Display {
+        display: fn(self) -> String { self.canonical() }
+    }
+}
+
+Executable: struct {
+    source: SourceIdentity,
+    revision: Revision,
+    generation: U64,
+
+    new: fn(source: SourceIdentity, revision: Revision, generation: U64) -> Executable SwapError! {
+        _: shared3.native_swap_validate_source_identity(source, "executable") !! return Err(SwapError.input(source.canonical(), .InvalidIdentity, "{err}"))
+        Executable{source: source.copy(), revision: revision.copy(), generation: generation}
+    }
+
+    source_id: fn(self) -> String { self.source.canonical() }
+
+    same_as: fn(self, other: Executable) -> Bool {
+        self.source.matches(other.source) && self.revision.code_unchanged(other.revision) && self.revision.data_unchanged(other.revision) && self.generation == other.generation
+    }
+}
+
+Explanation: struct {
+    source_id: String,
+    disposition: NativeSwapDisposition,
+    blocking_fact: NativeSwapBlockingFact,
+    detail: String,
+
+    new: fn(source_id: String, disposition: NativeSwapDisposition, blocking_fact: NativeSwapBlockingFact, detail: String) -> Explanation {
+        Explanation{source_id: shared3.bounded_text(source_id, shared3.MAX_NATIVE_SWAP_ID_BYTES), disposition: disposition, blocking_fact: blocking_fact, detail: shared3.bounded_text(detail, MAX_NATIVE_SWAP_DETAIL_BYTES)}
+    }
+
+    compatible: fn(source_id: String) -> Explanation {
+        Explanation.new(source_id, .Swap, .Unblocked, "code/data and explicit resident handles are compatible")
+    }
+
+    render: fn(self) -> String {
+        "reload disposition={self.disposition.as_str()} source={self.source_id} blocking_fact={self.blocking_fact.as_str()} detail={self.detail}"
+    }
+
+    impl Display {
+        display: fn(self) -> String { self.render() }
+    }
+}
+
+#Error
+SwapError: struct {
+    explanation: Explanation,
+
+    input: fn(source_id: String, blocking_fact: NativeSwapBlockingFact, detail: String) -> SwapError {
+        SwapError{explanation: Explanation.new(source_id, .Rejected, blocking_fact, detail)}
+    }
+
+    restart: fn(source_id: String, blocking_fact: NativeSwapBlockingFact, detail: String) -> SwapError {
+        SwapError{explanation: Explanation.new(source_id, .Restart, blocking_fact, detail)}
+    }
+
+    source_id: fn(self) -> String { self.explanation.source_id.copy() }
+
+    blocking_fact: fn(self) -> NativeSwapBlockingFact { self.explanation.blocking_fact }
+
+    render: fn(self) -> String { self.explanation.render() }
+
+    impl Display {
+        display: fn(self) -> String { self.render() }
+    }
+}
+
+ListenerHandle: struct {
+    id: String,
+    source: SourceIdentity,
+    generation: U64,
+    compatibility: HandleCompatibility,
+
+    new: fn(id: String, source: SourceIdentity, generation: U64, compatibility: HandleCompatibility) -> ListenerHandle SwapError! {
+        _: shared3.native_swap_validate_identity(id, "listener handle identity") !! return Err(SwapError.input(source.canonical(), .InvalidIdentity, "{err}"))
+        _: shared3.native_swap_validate_source_identity(source, "listener") !! return Err(SwapError.input(source.canonical(), .InvalidIdentity, "{err}"))
+        ListenerHandle{id: id.copy(), source: source.copy(), generation: generation, compatibility: compatibility}
+    }
+
+    compatible: fn(id: String, source: SourceIdentity, generation: U64) -> ListenerHandle SwapError! {
+        ListenerHandle.new(id, source, generation, .Compatible)!
+    }
+
+    incompatible: fn(id: String, source: SourceIdentity, generation: U64) -> ListenerHandle SwapError! {
+        ListenerHandle.new(id, source, generation, .Incompatible)!
+    }
+
+    is_compatible: fn(self) -> Bool { self.compatibility.is_compatible() }
+}
+
+ConnectionHandle: struct {
+    id: String,
+    listener_id: String,
+    source: SourceIdentity,
+    generation: U64,
+    compatibility: HandleCompatibility,
+
+    new: fn(id: String, listener_id: String, source: SourceIdentity, generation: U64, compatibility: HandleCompatibility) -> ConnectionHandle SwapError! {
+        _: shared3.native_swap_validate_identity(id, "connection handle identity") !! return Err(SwapError.input(source.canonical(), .InvalidIdentity, "{err}"))
+        _: shared3.native_swap_validate_identity(listener_id, "connection listener identity") !! return Err(SwapError.input(source.canonical(), .InvalidIdentity, "{err}"))
+        _: shared3.native_swap_validate_source_identity(source, "connection") !! return Err(SwapError.input(source.canonical(), .InvalidIdentity, "{err}"))
+        ConnectionHandle{id: id.copy(), listener_id: listener_id.copy(), source: source.copy(), generation: generation, compatibility: compatibility}
+    }
+
+    compatible: fn(id: String, listener_id: String, source: SourceIdentity, generation: U64) -> ConnectionHandle SwapError! {
+        ConnectionHandle.new(id, listener_id, source, generation, .Compatible)!
+    }
+
+    incompatible: fn(id: String, listener_id: String, source: SourceIdentity, generation: U64) -> ConnectionHandle SwapError! {
+        ConnectionHandle.new(id, listener_id, source, generation, .Incompatible)!
+    }
+
+    is_compatible: fn(self) -> Bool { self.compatibility.is_compatible() }
+}
+
+Plan: struct {
+    source: SourceIdentity,
+    from: Executable,
+    to: Executable,
+    capability: Capability,
+    preserve_listeners: [ListenerHandle],
+    preserve_connections: [ConnectionHandle],
+    restart_boundary: RestartBoundary,
+    quiescence: Quiescence,
+    relocation: RelocationFacts,
+    link: LinkFacts,
     changed_items: [String],
     removed_definitions: [String],
     blocking_fact: NativeSwapBlockingFact?,
 
     // A plan reads Sema's checked hot-swap decision, which this compiler does
     // not produce yet, so planning refuses once the executables check.
-    new: fn(source: NativeSwapSourceIdentity, from: NativeSwapExecutable, to: NativeSwapExecutable) -> NativeSwapPlan NativeSwapError! {
+    new: fn(source: SourceIdentity, from: Executable, to: Executable) -> Plan SwapError! {
         source_id: source.canonical()
         if !from.source.matches(source) || !to.source.matches(source) {
-            return Err(NativeSwapError.input(source_id, .SourceIdentityChanged, "plan source does not match both executable identities"))
+            return Err(SwapError.input(source_id, .SourceIdentityChanged, "plan source does not match both executable identities"))
         }
         if to.generation <= from.generation {
-            return Err(NativeSwapError.input(source_id, .StalePlan, "candidate generation must advance beyond the resident generation"))
+            return Err(SwapError.input(source_id, .StalePlan, "candidate generation must advance beyond the resident generation"))
         }
-        Err(NativeSwapError.input(source_id, .CapabilityUnavailable, "native hot swap is not available: this compiler has no checked hot-swap decision"))
+        Err(SwapError.input(source_id, .CapabilityUnavailable, "native hot swap is not available: this compiler has no checked hot-swap decision"))
     }
 
-    mark_layout_changed: fn(self, affected: [String]) -> NativeSwapPlan {
+    mark_layout_changed: fn(self, affected: [String]) -> Plan {
         ^updated: self
         updated.blocking_fact = Val(NativeSwapBlockingFact.LayoutChanged)
-        updated.restart_boundary = NativeSwapRestartBoundary.required_by(.LayoutChanged, affected)
+        updated.restart_boundary = RestartBoundary.required_by(.LayoutChanged, affected)
         updated
     }
 
-    with_quiescence: fn(self, quiescence: NativeSwapQuiescence) -> NativeSwapPlan {
+    with_quiescence: fn(self, quiescence: Quiescence) -> Plan {
         ^updated: self
         updated.quiescence = quiescence
         updated
     }
 
-    with_relocation: fn(self, relocation: NativeSwapRelocationFacts) -> NativeSwapPlan {
+    with_relocation: fn(self, relocation: RelocationFacts) -> Plan {
         ^updated: self
         updated.relocation = relocation.copy()
         updated
     }
 
-    with_link: fn(self, link: NativeSwapLinkFacts) -> NativeSwapPlan {
+    with_link: fn(self, link: LinkFacts) -> Plan {
         ^updated: self
         updated.link = link.copy()
         updated
     }
 
     // Handles stay ordered by identity so receipts and validation read them deterministically.
-    preserve_listener: fn(self, handle: ^^NativeSwapListenerHandle) -> NativeSwapPlan {
+    preserve_listener: fn(self, handle: ^^ListenerHandle) -> Plan {
         ^updated: self
         ^at: updated.preserve_listeners.len()
         loop index in 0..<updated.preserve_listeners.len() {
@@ -552,7 +590,7 @@ NativeSwapPlan: struct {
         updated
     }
 
-    preserve_connection: fn(self, handle: ^^NativeSwapConnectionHandle) -> NativeSwapPlan {
+    preserve_connection: fn(self, handle: ^^ConnectionHandle) -> Plan {
         ^updated: self
         ^at: updated.preserve_connections.len()
         loop index in 0..<updated.preserve_connections.len() {
@@ -575,62 +613,47 @@ NativeSwapPlan: struct {
         false
     }
 
-    explanation: fn(self) -> NativeSwapExplanation {
-        state: NativeSwapState.new(self.from, self.preserve_listeners, self.preserve_connections) !! return err.explanation
+    explanation: fn(self) -> Explanation {
+        state: State.new(self.from, self.preserve_listeners, self.preserve_connections) !! return err.explanation
         state.explain_reload(self)
     }
 
-    validate_shape: fn(self) NativeSwapError! {
+    validate_shape: fn(self) SwapError! {
         source_id: self.source.canonical()
-        _: native_swap_validate_source_identity(self.source, "plan") !! return Err(NativeSwapError.input(source_id, .InvalidIdentity, "{err}"))
-        _: native_swap_validate_source_identity(self.from.source, "resident executable") !! return Err(NativeSwapError.input(source_id, .InvalidIdentity, "{err}"))
-        _: native_swap_validate_source_identity(self.to.source, "candidate executable") !! return Err(NativeSwapError.input(source_id, .InvalidIdentity, "{err}"))
+        _: shared3.native_swap_validate_source_identity(self.source, "plan") !! return Err(SwapError.input(source_id, .InvalidIdentity, "{err}"))
+        _: shared3.native_swap_validate_source_identity(self.from.source, "resident executable") !! return Err(SwapError.input(source_id, .InvalidIdentity, "{err}"))
+        _: shared3.native_swap_validate_source_identity(self.to.source, "candidate executable") !! return Err(SwapError.input(source_id, .InvalidIdentity, "{err}"))
         if !self.from.source.matches(self.source) || !self.to.source.matches(self.source) {
-            return Err(NativeSwapError.input(source_id, .SourceIdentityChanged, "plan source does not match both executable identities"))
+            return Err(SwapError.input(source_id, .SourceIdentityChanged, "plan source does not match both executable identities"))
         }
         if self.to.generation <= self.from.generation {
-            return Err(NativeSwapError.input(source_id, .StalePlan, "candidate generation must advance beyond the resident generation"))
+            return Err(SwapError.input(source_id, .StalePlan, "candidate generation must advance beyond the resident generation"))
         }
         self.restart_boundary.validate(source_id)!
-        validate_fact_list(source_id, self.changed_items)!
-        validate_fact_list(source_id, self.removed_definitions)!
-        validate_fact_list(source_id, self.relocation.code_symbols)!
-        validate_fact_list(source_id, self.relocation.data_slots)!
-        validate_listener_plan_facts(source_id, self.source, self.preserve_listeners)!
-        validate_connection_plan_facts(source_id, self.source, self.preserve_connections)!
-        _: native_swap_validate_identity(self.link.resident_identity, "resident link identity") !! return Err(NativeSwapError.input(source_id, .InvalidIdentity, "{err}"))
-        _: native_swap_validate_identity(self.link.candidate_identity, "candidate link identity") !! return Err(NativeSwapError.input(source_id, .InvalidIdentity, "{err}"))
+        shared3.validate_fact_list(source_id, self.changed_items)!
+        shared3.validate_fact_list(source_id, self.removed_definitions)!
+        shared3.validate_fact_list(source_id, self.relocation.code_symbols)!
+        shared3.validate_fact_list(source_id, self.relocation.data_slots)!
+        shared3.validate_listener_plan_facts(source_id, self.source, self.preserve_listeners)!
+        shared3.validate_connection_plan_facts(source_id, self.source, self.preserve_connections)!
+        _: shared3.native_swap_validate_identity(self.link.resident_identity, "resident link identity") !! return Err(SwapError.input(source_id, .InvalidIdentity, "{err}"))
+        _: shared3.native_swap_validate_identity(self.link.candidate_identity, "candidate link identity") !! return Err(SwapError.input(source_id, .InvalidIdentity, "{err}"))
     }
 }
 
-impl NativeSwapOutcome {
-    as_str: fn(self) -> String {
-        if self == {
-            .Committed -> "committed"
-            .RolledBack -> "rolled_back"
-            .Rejected -> "rejected"
-            .RestartRequired -> "restart_required"
-        }
-    }
-}
-
-impl NativeSwapOutcome.Display {
-    display: fn(self) -> String { self.as_str() }
-}
-
-NativeSwapReceipt: struct {
-    source: NativeSwapSourceIdentity,
+SwapReceipt: struct {
+    source: SourceIdentity,
     outcome: NativeSwapOutcome,
-    before: NativeSwapRevision,
-    after: NativeSwapRevision,
+    before: Revision,
+    after: Revision,
     before_generation: U64,
     after_generation: U64,
     preserved_listeners: [String],
     reset_listeners: [String],
     preserved_connections: [String],
     reset_connections: [String],
-    restart_boundary: NativeSwapRestartBoundary,
-    explanation: NativeSwapExplanation?,
+    restart_boundary: RestartBoundary,
+    explanation: Explanation?,
 
     committed: fn(self) -> Bool { self.outcome == .Committed }
 
@@ -647,52 +670,32 @@ NativeSwapReceipt: struct {
     }
 }
 
-impl NativeSwapPhase {
-    as_str: fn(self) -> String {
-        if self == {
-            .Ready -> "ready"
-            .Paused -> "paused"
-            .Applied -> "applied"
-        }
-    }
-}
-
-impl NativeSwapPhase.Display {
-    display: fn(self) -> String { self.as_str() }
-}
-
-NativeSwapCheckpoint: struct {
-    executable: NativeSwapExecutable,
-    listeners: [String:NativeSwapListenerHandle],
-    connections: [String:NativeSwapConnectionHandle],
-}
-
-NativeSwapWorkingReceipt: struct {
-    source: NativeSwapSourceIdentity,
-    before: NativeSwapExecutable,
-    after: NativeSwapExecutable,
+WorkingReceipt: struct {
+    source: SourceIdentity,
+    before: Executable,
+    after: Executable,
     preserved_listeners: [String],
     reset_listeners: [String],
     preserved_connections: [String],
     reset_connections: [String],
-    restart_boundary: NativeSwapRestartBoundary,
+    restart_boundary: RestartBoundary,
 }
 
-NativeSwapState: struct {
-    executable: NativeSwapExecutable,
-    listeners: [String:NativeSwapListenerHandle],
-    connections: [String:NativeSwapConnectionHandle],
+State: struct {
+    executable: Executable,
+    listeners: [String:ListenerHandle],
+    connections: [String:ConnectionHandle],
     phase: NativeSwapPhase,
-    checkpoint: NativeSwapCheckpoint?,
-    pending_plan: NativeSwapPlan?,
-    working_receipt: NativeSwapWorkingReceipt?,
+    checkpoint: Checkpoint?,
+    pending_plan: Plan?,
+    working_receipt: WorkingReceipt?,
 
-    new: fn(executable: NativeSwapExecutable, listeners: [NativeSwapListenerHandle], connections: [NativeSwapConnectionHandle]) -> NativeSwapState NativeSwapError! {
+    new: fn(executable: Executable, listeners: [ListenerHandle], connections: [ConnectionHandle]) -> State SwapError! {
         source_id: executable.source.canonical()
-        _: native_swap_validate_source_identity(executable.source, "executable") !! return Err(NativeSwapError.input(source_id, .InvalidIdentity, "{err}"))
-        resident_listeners: listener_map(source_id, executable, listeners)!
-        resident_connections: connection_map(source_id, executable, connections, resident_listeners)!
-        NativeSwapState{
+        _: shared3.native_swap_validate_source_identity(executable.source, "executable") !! return Err(SwapError.input(source_id, .InvalidIdentity, "{err}"))
+        resident_listeners: shared3.listener_map(source_id, executable, listeners)!
+        resident_connections: shared3.connection_map(source_id, executable, connections, resident_listeners)!
+        State{
             executable: executable.copy(),
             listeners: resident_listeners,
             connections: resident_connections,
@@ -703,13 +706,13 @@ NativeSwapState: struct {
         }
     }
 
-    empty: fn(executable: NativeSwapExecutable) -> NativeSwapState NativeSwapError! {
-        NativeSwapState.new(executable, [NativeSwapListenerHandle]{}, [NativeSwapConnectionHandle]{})!
+    empty: fn(executable: Executable) -> State SwapError! {
+        State.new(executable, [ListenerHandle]{}, [ConnectionHandle]{})!
     }
 
-    source: fn(self) -> NativeSwapSourceIdentity { self.executable.source.copy() }
+    source: fn(self) -> SourceIdentity { self.executable.source.copy() }
 
-    revision: fn(self) -> NativeSwapRevision { self.executable.revision.copy() }
+    revision: fn(self) -> Revision { self.executable.revision.copy() }
 
     generation: fn(self) -> U64 { self.executable.generation }
 
@@ -717,77 +720,77 @@ NativeSwapState: struct {
 
     is_applied: fn(self) -> Bool { self.phase == .Applied }
 
-    resident_listeners: fn(self) -> [NativeSwapListenerHandle] {
-        [loop key in sorted_keys(self.listeners) { self.listeners[key].copy() }]
+    resident_listeners: fn(self) -> [ListenerHandle] {
+        [loop key in shared3.sorted_keys(self.listeners) { self.listeners[key].copy() }]
     }
 
-    resident_connections: fn(self) -> [NativeSwapConnectionHandle] {
-        [loop key in sorted_keys(self.connections) { self.connections[key].copy() }]
+    resident_connections: fn(self) -> [ConnectionHandle] {
+        [loop key in shared3.sorted_keys(self.connections) { self.connections[key].copy() }]
     }
 
-    listener: fn(self, id: String) -> NativeSwapListenerHandle? { self.listeners.get(id) }
+    listener: fn(self, id: String) -> ListenerHandle? { self.listeners.get(id) }
 
-    connection: fn(self, id: String) -> NativeSwapConnectionHandle? { self.connections.get(id) }
+    connection: fn(self, id: String) -> ConnectionHandle? { self.connections.get(id) }
 
     listener_count: fn(self) -> Int { self.listeners.len() }
 
     connection_count: fn(self) -> Int { self.connections.len() }
 
-    preflight: fn(self, plan: NativeSwapPlan) NativeSwapError! { self.validate_plan(plan)! }
+    preflight: fn(self, plan: Plan) SwapError! { self.validate_plan(plan)! }
 
-    explain_reload: fn(self, plan: NativeSwapPlan) -> NativeSwapExplanation {
+    explain_reload: fn(self, plan: Plan) -> Explanation {
         _: self.validate_plan(plan) !! return err.explanation
-        NativeSwapExplanation.compatible(plan.source.canonical())
+        Explanation.compatible(plan.source.canonical())
     }
 
-    pause: fn(^self, plan: NativeSwapPlan) NativeSwapError! {
+    pause: fn(^self, plan: Plan) SwapError! {
         if self.phase != .Ready {
             return Err(self.phase_error("pause requires a ready transaction"))
         }
         self.validate_plan(plan)!
-        self.checkpoint = Val(NativeSwapCheckpoint{executable: self.executable.copy(), listeners: self.listeners.copy(), connections: self.connections.copy()})
+        self.checkpoint = Val(Checkpoint{executable: self.executable.copy(), listeners: self.listeners.copy(), connections: self.connections.copy()})
         self.pending_plan = Val(plan)
         self.working_receipt = None
         self.phase = .Paused
     }
 
-    apply: fn(^self, plan: NativeSwapPlan) NativeSwapError! {
+    apply: fn(^self, plan: Plan) SwapError! {
         if self.phase != .Paused {
             return Err(self.phase_error("apply requires a paused transaction"))
         }
         pending: self.pending_plan ?? return Err(self.phase_error("apply has no paused plan"))
-        if !plans_match(pending, plan) {
-            return Err(NativeSwapError.input(self.source().canonical(), .StalePlan, "apply plan does not match the paused plan"))
+        if !shared3.plans_match(pending, plan) {
+            return Err(SwapError.input(self.source().canonical(), .StalePlan, "apply plan does not match the paused plan"))
         }
         self.validate_plan(plan)!
         checkpoint: self.checkpoint ?? return Err(self.error(.RollbackUnavailable, "apply checkpoint is missing"))
-        ^next_listeners: [String:NativeSwapListenerHandle]{}
+        ^next_listeners: [String:ListenerHandle]{}
         loop handle in plan.preserve_listeners {
             ^preserved: handle.copy()
             preserved.generation = plan.to.generation
             next_listeners[preserved.id] = preserved
         }
-        ^next_connections: [String:NativeSwapConnectionHandle]{}
+        ^next_connections: [String:ConnectionHandle]{}
         loop handle in plan.preserve_connections {
             ^preserved: handle.copy()
             preserved.generation = plan.to.generation
             next_connections[preserved.id] = preserved
         }
         ^reset_listeners: [String]{}
-        loop id in sorted_keys(checkpoint.listeners) {
+        loop id in shared3.sorted_keys(checkpoint.listeners) {
             if next_listeners.get(id) == None { reset_listeners.push(id) }
         }
         ^reset_connections: [String]{}
-        loop id in sorted_keys(checkpoint.connections) {
+        loop id in shared3.sorted_keys(checkpoint.connections) {
             if next_connections.get(id) == None { reset_connections.push(id) }
         }
-        working: NativeSwapWorkingReceipt{
+        working: WorkingReceipt{
             source: plan.source.copy(),
             before: checkpoint.executable.copy(),
             after: plan.to.copy(),
-            preserved_listeners: sorted_keys(next_listeners),
+            preserved_listeners: shared3.sorted_keys(next_listeners),
             reset_listeners: reset_listeners,
-            preserved_connections: sorted_keys(next_connections),
+            preserved_connections: shared3.sorted_keys(next_connections),
             reset_connections: reset_connections,
             restart_boundary: plan.restart_boundary.copy(),
         }
@@ -799,7 +802,7 @@ NativeSwapState: struct {
         self.phase = .Applied
     }
 
-    commit: fn(^self) -> NativeSwapReceipt NativeSwapError! {
+    commit: fn(^self) -> SwapReceipt SwapError! {
         if self.phase != .Applied {
             return Err(self.phase_error("commit requires an applied transaction"))
         }
@@ -808,36 +811,36 @@ NativeSwapState: struct {
         self.checkpoint = None
         self.pending_plan = None
         self.phase = .Ready
-        receipt_from_working(working, .Committed, None)
+        shared3.receipt_from_working(working, .Committed, None)
     }
 
-    rollback: fn(^self) -> NativeSwapReceipt NativeSwapError! {
+    rollback: fn(^self) -> SwapReceipt SwapError! {
         if self.phase != .Paused && self.phase != .Applied {
             return Err(self.phase_error("rollback requires a paused or applied transaction"))
         }
         checkpoint: self.checkpoint ?? return Err(self.error(.RollbackUnavailable, "rollback checkpoint is missing"))
         before: self.executable
         ^reset_listeners: [String]{}
-        loop id in sorted_keys(self.listeners) {
+        loop id in shared3.sorted_keys(self.listeners) {
             if checkpoint.listeners.get(id) == None { reset_listeners.push(id) }
         }
         ^reset_connections: [String]{}
-        loop id in sorted_keys(self.connections) {
+        loop id in shared3.sorted_keys(self.connections) {
             if checkpoint.connections.get(id) == None { reset_connections.push(id) }
         }
-        explanation: NativeSwapExplanation.new(checkpoint.executable.source.canonical(), .Rejected, .UnsafeEdit, "rollback restored the prior executable and explicit handles")
-        receipt: NativeSwapReceipt{
+        explanation: Explanation.new(checkpoint.executable.source.canonical(), .Rejected, .UnsafeEdit, "rollback restored the prior executable and explicit handles")
+        receipt: SwapReceipt{
             source: checkpoint.executable.source.copy(),
             outcome: .RolledBack,
             before: before.revision.copy(),
             after: checkpoint.executable.revision.copy(),
             before_generation: before.generation,
             after_generation: checkpoint.executable.generation,
-            preserved_listeners: sorted_keys(checkpoint.listeners),
+            preserved_listeners: shared3.sorted_keys(checkpoint.listeners),
             reset_listeners: reset_listeners,
-            preserved_connections: sorted_keys(checkpoint.connections),
+            preserved_connections: shared3.sorted_keys(checkpoint.connections),
             reset_connections: reset_connections,
-            restart_boundary: NativeSwapRestartBoundary.not_required(),
+            restart_boundary: RestartBoundary.not_required(),
             explanation: Val(explanation),
         }
         self.executable = checkpoint.executable.copy()
@@ -853,3 +856,4 @@ NativeSwapState: struct {
 // NativeSwap02 continues NativeSwapState with reject/fail (compilation or
 // migration failing before pause can begin), plan validation and the shared
 // identity and fact-list validators.
+}

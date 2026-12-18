@@ -17,142 +17,48 @@
 // `Raw` (sema_eval_probe_judge_effects), and leave the finalization in
 // its result (SemaGraphResult.eval_answers).
 use {
-    jet_foundation.[
-        AUTHORITY_RAW_ROOT,
-        DIAGNOSTIC_ERROR,
-        Diagnostic,
-        FnBody,
-        Lambda,
-        LambdaBody,
-        LambdaParam,
-        ModuleID,
-        NameTable,
-        NamedSpan,
-        Span,
-        TCapture,
-        TEffectFacts,
-        TEffectSpan,
-        TextEdit,
-        Type,
-        ast_empty_lambda_meta,
-        authority_grantable_roots,
-        compiler_take_rows,
-        name_find,
-        name_index,
-        name_intern,
-        name_table_sized,
-        type_marked_name,
-        type_name,
-        type_unqualified_nominals,
-        ASTTables,
-        ExprNode,
-        StmtNode,
-        ast_copy_expr,
-        ast_over_expr_ident,
-        ast_over_expr_kind,
-        ast_over_expr_span,
-        ast_over_stmt_kind,
-        ast_over_stmt_val,
-        ast_stmt_expr,
-        ast_stmt_kind,
-        TypeID,
-        Interner,
-        InternerDelta,
-        interner,
-        type_is_none,
-        type_none,
-        TypeView,
-        types_make,
-        types_syntax,
-        types_view,
-    ]
-    jet_lexer.[lex_generated, token_shift_spans]
-    jet_parser.[parse_lexed]
+    foundation: jet_foundation.common
+    terminators: jet_lexer.terminators
+    entry: jet_parser.entry
 }
-
-// One stop position and the expressions asked there. `offset` is in the
-// module's generated-span coordinates; every expression's spans start at or
-// after it (sema_eval_probe_parse), so a name the walk bound before the
-// position resolves.
-SemaEvalProbe: struct {
-    module_identity: ModuleID,
-    offset: Int,
-    expressions: [ExprNode],
-    tables: ASTTables,
-}
-
-// The check of expression `expression` of probe `probe` (rows of
-// SemaEvalProbes), by the walk of the function keyed `function`. A generic
-// function's instances each answer. `complete` is false when the check
-// produced no value or reported an error; `value_type` is None for an
-// expression with no value. `lent` is true when the expression is a bare
-// name of a local (sema_eval_probe_lends): the expression's
-// function takes that capture and hands it back as-is, so a debugger reads
-// the value the stopped frame lends it and drops nothing of it. `copied` is
-// true when the expression reads a place in place (a field or element the
-// frame keeps) whose value can be copied: the expression's function copies
-// it, as the `.copy()` an owning position needs is written
-// (sema_eval_probe_copies), and the debugger owns and drops the copy.
-SemaEvalProbeAnswer: struct {
-    probe: Int,
-    expression: Int,
-    function: String,
-    exact: Bool,
-    span: Span,
-    complete: Bool,
-    value_type: TypeID,
-    captures: [TCapture],
-    refusals: [Diagnostic],
-    effects: TEffectFacts,
-    lent: Bool{false},
-    copied: Bool{false},
-}
-
-// The probes of one compile, which the registration graph holds.
-SemaEvalProbes: struct {
-    probes: [SemaEvalProbe],
-}
-
-// One function walk's probes: `rows` are the rows of the probes inside the
-// function, `offsets` their positions, `exact` whether a node starting at
-// the position answered, and `answers` this walk's answers so far. A walk
-// with no rows is none: no probe lies inside the function. A context a
-// nested check copies (sema_check_context_snapshot) walks on a fork of it
-// (sema_eval_walk_fork), whose answers come back (sema_eval_walk_take_back).
-SemaEvalWalk: struct {
-    function: String{""},
-    rows: [Int]{[Int]{}},
-    offsets: [Int]{[Int]{}},
-    exact: [Bool]{[Bool]{}},
-    answers: [SemaEvalProbeAnswer]{[SemaEvalProbeAnswer]{}},
+use {
+    authority: jet_foundation.authority
+    declarations_mod: jet_foundation.declarations_mod
+    diagnostic_mod: jet_foundation.diagnostic
+    expressions_mod: jet_foundation.expressions
+    lexer: jet_lexer.shared
+    names: jet_foundation.names
+    overlay: jet_foundation.overlay
+    types: jet_foundation.types
+    views: jet_foundation.views
 }
 
 // A probe a visited node answers, with a copy of its expressions.
-SemaEvalAsk: struct {
+EvalAsk: struct {
     local: Int,
     row: Int,
     exact: Bool,
-    expressions: [ExprNode],
+    expressions: [foundation.ExprNode],
 }
 
 // One expression the debugger asked for, parsed: its node and the names and
 // tables the node lives in.
-SemaEvalProbeExpression: struct {
-    node: ExprNode,
-    names: NameTable,
-    tables: ASTTables,
+Expression: struct {
+    node: foundation.ExprNode,
+    names: names.NameTable,
+    tables: foundation.ASTTables,
 }
 
-SemaEvalProbeParse: struct {
-    expression: SemaEvalProbeExpression?,
-    diagnostics: [Diagnostic],
+Parse: struct {
+    expression: Expression?,
+    diagnostics: [foundation.Diagnostic],
 }
 
-SEMA_EVAL_PROBE_LEAD: "eval_probe: fn() {{\n"
+LEAD: "eval_probe: fn() {{\n"
 
 // The parameter an evaluated expression's own `self` reads
 // (sema_eval_probe_function): a free function has no `self`.
-SEMA_EVAL_PROBE_SELF: "jet_debug_self"
+SELF: "jet_debug_self"
 
 // The Jet source of the function `name` that computes the expression
 // `text`, as `answer` checked it at the stop, for `jet debug` to compile into
@@ -166,28 +72,28 @@ SEMA_EVAL_PROBE_SELF: "jet_debug_self"
 // is a parameter the function takes, and a copied place (the answer's
 // `copied`) is returned through its `.copy()`. None for an expression with
 // no value.
-sema_eval_probe_function: fn(type_table: Interner, type_delta: [InternerDelta], answer: SemaEvalProbeAnswer, text: String, name: String) -> String? {
+function3: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], answer: shared3.Answer, text: String, name: String) -> String? {
     value: answer.value_type
-    if type_is_none(value) { return None }
+    if foundation.type_is_none(value) { return None }
     params: [loop capture in answer.captures {
-        shown: if capture.source == "self" { SEMA_EVAL_PROBE_SELF } else { capture.source.copy() }
+        shown: if capture.source == "self" { SELF } else { capture.source.copy() }
         taken: if answer.lent { "^^" } else { "" }
-        "{shown}: {taken}{type_name(type_unqualified_nominals(types_syntax(type_table, type_delta, capture.ty)))}"
+        "{shown}: {taken}{foundation.type_name(types.type_unqualified_nominals(foundation.types_syntax(type_table, type_delta, capture.ty)))}"
     }]
-    success: if types_view(type_table, type_delta, value) == .Result(ok, _) { ok } else { value }
-    body: if answer.copied { "({sema_eval_probe_without_self(text)}).copy()" } else { sema_eval_probe_without_self(text) }
-    Val("{name}: fn({params.join(", ")}) -> {type_marked_name(type_unqualified_nominals(types_syntax(type_table, type_delta, success)))} {{\n    {body}\n}}\n")
+    success: if foundation.types_view(type_table, type_delta, value) == .Result(ok, _) { ok } else { value }
+    body: if answer.copied { "({without_self(text)}).copy()" } else { without_self(text) }
+    Val("{name}: fn({params.join(", ")}) -> {foundation.type_marked_name(types.type_unqualified_nominals(foundation.types_syntax(type_table, type_delta, success)))} {{\n    {body}\n}}\n")
 }
 
 // `text` with each `self` that names a value (not a field or part of a
 // longer name) read as SEMA_EVAL_PROBE_SELF.
-sema_eval_probe_without_self: fn(text: String) -> String {
+without_self: fn(text: String) -> String {
     bytes: text.bytes()
     ^out: [U8]{}
     ^at: 0
     loop at < bytes.len() {
-        if sema_eval_probe_self_at(bytes, at) {
-            out.extend(SEMA_EVAL_PROBE_SELF.bytes())
+        if self_at(bytes, at) {
+            out.extend(SELF.bytes())
             at += 4
             skip
         }
@@ -197,7 +103,7 @@ sema_eval_probe_without_self: fn(text: String) -> String {
     String.from_bytes(out) !! "{text}"
 }
 
-sema_eval_probe_self_at: fn(bytes: [U8], at: Int) -> Bool {
+self_at: fn(bytes: [U8], at: Int) -> Bool {
     if at + 4 > bytes.len() { return false }
     spelled: [Int]{115, 101, 108, 102}
     loop (k, code) in spelled {
@@ -206,82 +112,57 @@ sema_eval_probe_self_at: fn(bytes: [U8], at: Int) -> Bool {
     }
     before: if at > 0 { Int{bytes[at - 1]} } else { 32 }
     after: if at + 4 < bytes.len() { Int{bytes[at + 4]} } else { 32 }
-    before != 46 && !sema_eval_probe_word_byte(before) && !sema_eval_probe_word_byte(after)
+    before != 46 && !word_byte(before) && !word_byte(after)
 }
 
-sema_eval_probe_word_byte: fn(byte: Int) -> Bool {
+word_byte: fn(byte: Int) -> Bool {
     (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || byte == 95
-}
-
-sema_eval_probes: fn(probes: [SemaEvalProbe]) -> SemaEvalProbes { SemaEvalProbes{probes: probes.copy()} }
-
-// Takes the answers out of each module of `modules`, ordered by probe,
-// expression and function. A function checked both ahead for compile time
-// and in its module answers once (sema_eval_answer_put).
-sema_eval_probe_answers: fn(modules: ^[SemaGraphModuleResult]) -> [SemaEvalProbeAnswer] {
-    ^rows: [SemaEvalProbeAnswer]{}
-    loop index in 0..<modules.len() {
-        taken: compiler_take_rows<SemaEvalProbeAnswer>(^modules[index].eval_answers)
-        loop answer in taken.move() { sema_eval_answer_put(^rows, answer) }
-    }
-    rows.sort_by(fn(left: SemaEvalProbeAnswer, right: SemaEvalProbeAnswer) { (left.probe <=> right.probe).then(left.expression <=> right.expression).then(left.function <=> right.function) })
-    rows
 }
 
 // Parses `text` as one expression whose first byte sits at `offset`. The
 // text is wrapped in a function body, and its tokens move so the
 // expression's spans start at `offset`.
-sema_eval_probe_parse: fn(text: String, offset: Int) -> SemaEvalProbeParse {
-    source: "{SEMA_EVAL_PROBE_LEAD}{text}\n}}\n"
-    shift: offset - SEMA_EVAL_PROBE_LEAD.len()
-    ^lexed: lex_generated(source.bytes())
-    ^diagnostics: [Diagnostic]{}
+parse2: fn(text: String, offset: Int) -> Parse {
+    source: "{LEAD}{text}\n}}\n"
+    shift: offset - LEAD.len()
+    ^lexed: terminators.lex_generated(source.bytes())
+    ^diagnostics: [foundation.Diagnostic]{}
     loop diagnostic in lexed.diagnostics {
-        diagnostics.push(sema_eval_probe_shift_diagnostic(diagnostic, shift))
+        diagnostics.push(shift_diagnostic(diagnostic, shift))
     }
-    if sema_has_error_since(diagnostics, 0) {
-        return SemaEvalProbeParse{expression: None, diagnostics: diagnostics}
+    if shared3.has_error_since(diagnostics, 0) {
+        return Parse{expression: None, diagnostics: diagnostics}
     }
     loop token_index in 0..<lexed.tokens.len() {
-        token_shift_spans(^lexed.tokens[token_index], shift, ^lexed.tables.literals)
+        lexer.token_shift_spans(^lexed.tokens[token_index], shift, ^lexed.tables.literals)
     }
-    parsed: parse_lexed(lexed)
+    parsed: entry.parse_lexed(lexed)
     loop diagnostic in parsed.diagnostics.move() { diagnostics.push(diagnostic) }
-    if sema_has_error_since(diagnostics, 0) {
-        return SemaEvalProbeParse{expression: None, diagnostics: diagnostics}
+    if shared3.has_error_since(diagnostics, 0) {
+        return Parse{expression: None, diagnostics: diagnostics}
     }
-    if parsed.program.items.len() == 1 && parsed.program.items[0] == .Func(func) && func.body.len() == 1 && ast_stmt_kind(parsed.program.tables, func.body[0]) == .Expr {
-        value: ast_stmt_expr(parsed.program.tables, func.body[0]).expr
-        return SemaEvalProbeParse{expression: Val(SemaEvalProbeExpression{node: value, names: parsed.names.move(), tables: parsed.program.tables.copy()}), diagnostics: diagnostics.copy()}
+    if parsed.program.items.len() == 1 && parsed.program.items[0] == .Func(func) && func.body.len() == 1 && foundation.ast_stmt_kind(parsed.program.tables, func.body[0]) == .Expr {
+        value: foundation.ast_stmt_expr(parsed.program.tables, func.body[0]).expr
+        return Parse{expression: Val(Expression{node: value, names: parsed.names.move(), tables: parsed.program.tables.copy()}), diagnostics: diagnostics.copy()}
     }
-    diagnostics.push(sema_error("E0003", Span{start: offset, end: offset + text.len()}, "the debugger evaluates one expression", "`{text}` is not a single expression", "write one expression, such as a name, a field or a call"))
-    SemaEvalProbeParse{expression: None, diagnostics: diagnostics}
+    diagnostics.push(shared3.error2("E0003", foundation.Span{start: offset, end: offset + text.len()}, "the debugger evaluates one expression", "`{text}` is not a single expression", "write one expression, such as a name, a field or a call"))
+    Parse{expression: None, diagnostics: diagnostics}
 }
 
-sema_eval_probe_shift_diagnostic: fn(diagnostic: Diagnostic, shift: Int) -> Diagnostic {
+shift_diagnostic: fn(diagnostic: foundation.Diagnostic, shift: Int) -> foundation.Diagnostic {
     ^shifted: diagnostic
     shifted.span = if shifted.span == {
-        .Val(span) -> Val(Span{start: span.start + shift, end: span.end + shift})
+        .Val(span) -> Val(foundation.Span{start: span.start + shift, end: span.end + shift})
         .None -> None
     }
     shifted.edit = if shifted.edit == {
-        .Val(edit) -> Val(TextEdit{span: Span{start: edit.span.start + shift, end: edit.span.end + shift}, new_text: edit.new_text.copy()})
+        .Val(edit) -> Val(foundation.TextEdit{span: foundation.Span{start: edit.span.start + shift, end: edit.span.end + shift}, new_text: edit.new_text.copy()})
         .None -> None
     }
     shifted
 }
 
-// The walk of the function at `span` in `module_identity`, when the compile
-// has probes inside it. A body the compiler generated has no stop of its own.
-sema_eval_walk_open: fn(program: SemaProgramTables, module_identity: ModuleID, span: Span, function: String) -> SemaEvalWalk {
-    graph: program.registration_graph
-    if graph.eval_probes == .Val(probes) {
-        return sema_eval_walk_for(probes, module_identity, span, function)
-    }
-    SemaEvalWalk{}
-}
-
-sema_eval_walk_for: fn(probes: SemaEvalProbes, module_identity: ModuleID, span: Span, function: String) -> SemaEvalWalk {
+eval_walk_for: fn(probes: shared3.EvalProbes, module_identity: names.ModuleID, span: foundation.Span, function: String) -> shared3.EvalWalk {
     ^rows: [Int]{}
     offsets: [loop (row, probe) in probes.probes {
         if probe.module_identity != module_identity || probe.offset < span.start || probe.offset >= span.end {
@@ -290,40 +171,15 @@ sema_eval_walk_for: fn(probes: SemaEvalProbes, module_identity: ModuleID, span: 
         rows.push(row)
         probe.offset
     }]
-    if rows.len() == 0 { return SemaEvalWalk{} }
+    if rows.len() == 0 { return shared3.EvalWalk{} }
     exact: ([loop _ in rows { false }])
-    SemaEvalWalk{function: function.copy(), rows: rows, offsets: offsets, exact: exact}
-}
-
-// The node at `span` is about to be checked: a statement when `statement`,
-// otherwise an expression. Each probe it answers checks its expressions here.
-sema_eval_probe_visit: fn(type_delta: ^[InternerDelta], tables: ASTTables, span: Span, statement: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    loop asked in sema_eval_walk_matches(check.context.eval_walk, program, span, statement) {
-        answers: [loop (expression, value) in asked.expressions { sema_eval_probe_check(^type_delta, tables, value, asked.row, expression, asked.exact, program, environment, ^check) }]
-        sema_eval_walk_store(^check.context.eval_walk, asked.local, asked.exact, answers)
-    }
-}
-
-// The span a probe finds statement `statement` at: the semantic index's
-// (sema_compiler_index_stmt_span), with a binding's name in it. A binding
-// `total: f()` starts there at its `:`, and a debugger's stop on its line
-// asks at `total`.
-sema_eval_probe_stmt_span: fn(tables: ASTTables, own: ASTTables, statement: StmtNode) -> Span {
-    span: sema_compiler_index_stmt_span(tables, own, statement)
-    if ast_over_stmt_kind(tables, own, statement) == .Val {
-        val_view: ast_over_stmt_val(tables, own, statement)
-        binding: val_view.binding
-        if binding.name_span.end > binding.name_span.start && binding.name_span.start < span.start {
-            return Span{start: binding.name_span.start, end: span.end}
-        }
-    }
-    span
+    shared3.EvalWalk{function: function.copy(), rows: rows, offsets: offsets, exact: exact}
 }
 
 // The probes `span` answers: those that start there, and those inside a
 // statement's span that no node starting at their position answered yet.
-sema_eval_walk_matches: fn(walk: SemaEvalWalk, program: SemaProgramTables, span: Span, statement: Bool) -> [SemaEvalAsk] {
-    ^asked: [SemaEvalAsk]{}
+eval_walk_matches: fn(walk: shared3.EvalWalk, program: shared3.ProgramTables, span: foundation.Span, statement: Bool) -> [EvalAsk] {
+    ^asked: [EvalAsk]{}
     graph: program.registration_graph
     if graph.eval_probes == .Val(probes) {
         loop (local, offset) in walk.offsets {
@@ -333,52 +189,15 @@ sema_eval_walk_matches: fn(walk: SemaEvalWalk, program: SemaProgramTables, span:
             }
             row: walk.rows[local]
             expressions: [loop value in probes.probes[row].expressions { value }]
-            asked.push(SemaEvalAsk{local: local, row: row, exact: exact, expressions: expressions})
+            asked.push(EvalAsk{local: local, row: row, exact: exact, expressions: expressions})
         }
     }
     asked
 }
 
-sema_eval_walk_store: fn(walk: ^SemaEvalWalk, local: Int, exact: Bool, answers: ^^[SemaEvalProbeAnswer]) {
-    loop answer in answers.move() { sema_eval_answer_put(^walk.answers, answer) }
+eval_walk_store: fn(walk: ^shared3.EvalWalk, local: Int, exact: Bool, answers: ^^[shared3.Answer]) {
+    loop answer in answers.move() { shared3.eval_answer_put(^walk.answers, answer) }
     if exact { walk.exact[local] = true }
-}
-
-// The walk a context copied from one walking `walk` walks on
-// (sema_check_context_snapshot): the same probes, and those a node answered
-// exactly, with no answers of its own yet.
-sema_eval_walk_fork: fn(walk: SemaEvalWalk) -> SemaEvalWalk {
-    if walk.rows.len() == 0 { return SemaEvalWalk{} }
-    rows: [loop row in walk.rows { row }]
-    offsets: [loop offset in walk.offsets { offset }]
-    exact: [loop answered in walk.exact { answered }]
-    SemaEvalWalk{function: "{walk.function}", rows: rows, offsets: offsets, exact: exact}
-}
-
-// Hands the answers the walk of `child`, a context copied from `context`,
-// gave back to `context`'s walk, as a visit of its own gives them, with the
-// probes a node of `child` answered exactly.
-sema_eval_walk_take_back: fn(context: ^SemaCheckContext, child: ^SemaCheckContext) {
-    if child.eval_walk.rows.len() == 0 {
-        return
-    }
-    taken: compiler_take_rows<SemaEvalProbeAnswer>(^child.eval_walk.answers)
-    loop answer in taken.move() { sema_eval_answer_put(^context.eval_walk.answers, answer) }
-    loop (local, answered) in child.eval_walk.exact {
-        if answered { context.eval_walk.exact[local] = true }
-    }
-}
-
-// Puts `answer` in `answers` over the answer it gives again, the one of the
-// same probe, expression and function.
-sema_eval_answer_put: fn(answers: ^[SemaEvalProbeAnswer], answer: ^^SemaEvalProbeAnswer) {
-    loop index in 0..<answers.len() {
-        if answers[index].probe == answer.probe && answers[index].expression == answer.expression && answers[index].function == answer.function {
-            answers[index] = answer.move()
-            return
-        }
-    }
-    answers.push(^^answer)
 }
 
 // Checks `value` as the body of a lambda `fn() -> T` with `T` open, on copies
@@ -393,33 +212,33 @@ sema_eval_answer_put: fn(answers: ^[SemaEvalProbeAnswer], answer: ^^SemaEvalProb
 // A place read in place whose `.copy()` is the refusal's own fix is copied
 // (sema_eval_probe_copies): the compiled function writes that copy, so the
 // refusal is answered and the answer is `copied`.
-sema_eval_probe_check: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, probe: Int, expression: Int, exact: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaEvalProbeAnswer {
-    ^probe_state: sema_ownership_state_snapshot(check.state)
-    ^probe_context: sema_check_context_snapshot(check.context)
+check5: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: foundation.ExprNode, probe: Int, expression: Int, exact: Bool, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.Answer {
+    ^probe_state: shared3.ownership_state_snapshot(check.state)
+    ^probe_context: shared3.check_context_snapshot(check.context)
     // The probe's own check answers no probe.
-    probe_context.eval_walk = SemaEvalWalk{}
+    probe_context.eval_walk = shared3.EvalWalk{}
     probe_context.fresh_expr_ids = true
     probe_context.lambda_escapes = Val(false)
     ^probe_value: value
     if program.registration_graph.eval_probes == .Val(probes) && probe >= 0 && probe < probes.probes.len() {
-        probe_value = ast_copy_expr(probes.probes[probe].tables, probes.probes[probe].tables, value, ^check.tables_own)
+        probe_value = views.ast_copy_expr(probes.probes[probe].tables, probes.probes[probe].tables, value, ^check.tables_own)
     }
-    span: ast_over_expr_span(tables, check.tables_own, probe_value)
-    lent: sema_eval_probe_lends(program.registration_graph.interner.names, tables, probe_value, check)
-    lambda: Lambda{take_names: [NamedSpan]{}, params: [LambdaParam]{}, effects: None, body: LambdaBody.Expr{value: probe_value}, span: span, meta: ast_empty_lambda_meta()}
-    expected: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: [TypeID]{}, ret: type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
-    ^diagnostics: [Diagnostic]{}
-    sema_body_check_swap(^check, ^probe_state, ^probe_context)
-    sema_body_check_swap_diagnostics(^check, ^diagnostics)
-    checked: sema_expression_lambda_with_host(^type_delta, tables, lambda, expected, program, environment, ^check, false, false, false, true)
-    sema_body_check_swap_diagnostics(^check, ^diagnostics)
-    sema_body_check_swap(^check, ^probe_state, ^probe_context)
-    ^answer: SemaEvalProbeAnswer{probe: probe, expression: expression, function: check.context.eval_walk.function.copy(), exact: exact, span: span, complete: false, value_type: type_none(), captures: [TCapture]{}, refusals: [Diagnostic]{}, effects: TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [TEffectSpan]{}}, lent: lent}
+    span: overlay.ast_over_expr_span(tables, check.tables_own, probe_value)
+    lent: lends2(program.registration_graph.interner.names, tables, probe_value, check)
+    lambda: foundation.Lambda{take_names: [foundation.NamedSpan]{}, params: [foundation.LambdaParam]{}, effects: None, body: foundation.LambdaBody.Expr{value: probe_value}, span: span, meta: expressions_mod.ast_empty_lambda_meta()}
+    expected: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Fn{params: [foundation.TypeID]{}, ret: foundation.type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    ^diagnostics: [foundation.Diagnostic]{}
+    shared3.body_check_swap(^check, ^probe_state, ^probe_context)
+    shared3.body_check_swap_diagnostics(^check, ^diagnostics)
+    checked: shared3.expression_lambda_with_host(^type_delta, tables, lambda, expected, program, environment, ^check, false, false, false, true)
+    shared3.body_check_swap_diagnostics(^check, ^diagnostics)
+    shared3.body_check_swap(^check, ^probe_state, ^probe_context)
+    ^answer: shared3.Answer{probe: probe, expression: expression, function: check.context.eval_walk.function.copy(), exact: exact, span: span, complete: false, value_type: foundation.type_none(), captures: [foundation.TCapture]{}, refusals: [foundation.Diagnostic]{}, effects: foundation.TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [declarations_mod.TEffectSpan]{}}, lent: lent}
     loop diagnostic in diagnostics.move() {
-        if diagnostic.severity != DIAGNOSTIC_ERROR || (diagnostic.detail ?? "").starts_with(sema_failure_obligation_mark()) || (lent && diagnostic.code == "E0120") {
+        if diagnostic.severity != diagnostic_mod.ERROR || (diagnostic.detail ?? "").starts_with(shared3.failure_obligation_mark()) || (lent && diagnostic.code == "E0120") {
             skip
         }
-        if !lent && sema_eval_probe_copies(diagnostic, span) {
+        if !lent && copies2(diagnostic, span) {
             answer.copied = true
             skip
         }
@@ -441,11 +260,11 @@ sema_eval_probe_check: fn(type_delta: ^[InternerDelta], tables: ASTTables, value
 // type), so it takes this one (`^^`) and returns it. A debugger passes the
 // stopped frame's value and drops nothing of the result, so the frame keeps
 // its value and nothing is copied.
-sema_eval_probe_lends: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode, check: SemaBodyCheck) -> Bool {
-    if ast_over_expr_kind(tables, check.tables_own, value) == .Ident {
-        ident_view: ast_over_expr_ident(tables, check.tables_own, value)
+lends2: fn(ast_names: names.NameTable, tables: foundation.ASTTables, value: foundation.ExprNode, check: shared3.BodyCheck) -> Bool {
+    if foundation.ast_over_expr_kind(tables, check.tables_own, value) == .Ident {
+        ident_view: foundation.ast_over_expr_ident(tables, check.tables_own, value)
         name: ident_view.name
-        index: sema_scope_resolve_index(check.scopes, sema_check_name_text(ast_names, check.context, name)) ?? return false
+        index: shared3.scope_resolve_index(check.scopes, shared3.check_name_text(ast_names, check.context, name)) ?? return false
         return check.scopes.bindings[index].symbol.ty != None
     }
     false
@@ -456,10 +275,202 @@ sema_eval_probe_lends: fn(ast_names: NameTable, tables: ASTTables, value: ExprNo
 // `.copy()` edit at the expression's end, sema_copy_site_refuse_in_place_copy).
 // The debugger only shows the value, so the expression's function writes
 // that copy; a value that can't be copied has no such edit and stays refused.
-sema_eval_probe_copies: fn(diagnostic: Diagnostic, span: Span) -> Bool {
+copies2: fn(diagnostic: foundation.Diagnostic, span: foundation.Span) -> Bool {
     if diagnostic.code != "E0120" { return false }
     if diagnostic.edit == .Val(edit) { return edit.new_text == ".copy()" && edit.span.start == span.end && edit.span.end == span.end }
     false
+}
+
+effect_refusals: fn(answer: shared3.Answer, nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, solved: [[String]]) -> [foundation.Diagnostic] {
+    ^refusals: [foundation.Diagnostic]{}
+    if !answer.complete { return refusals }
+    ^own: [String]{}
+    loop name in answer.effects.direct { shared3.effect_set_add(^own, name) }
+    if answer.effects.maximal { shared3.effect_set_union(^own, authority.grantable_roots()) }
+    row_refusals(own, "this expression", answer.span, ^refusals)
+    loop edge in answer.effects.call_edges {
+        if edge == "__jet_panic__" { skip }
+        target: shared3.effect_node_index(calls.node_by_key, edge) ?? skip
+        callee: "`{nodes[target].display_key}`"
+        row_refusals(solved[target], callee, answer.span, ^refusals)
+    }
+    refusals
+}
+
+eval_held_rows: fn(functions: [foundation.FnBody]) -> shared3.EvalHeldRows {
+    ^by_key: shared3.EvalHeldRows{keys: names.name_table_sized(functions.len() + 1), rows: [Int]{-1}}
+    loop (row, held) in functions { eval_held_set(^by_key, held.key, row) }
+    by_key
+}
+
+// Puts the function keyed `key` at row `row`, in place of any other.
+eval_held_set: fn(by_key: ^shared3.EvalHeldRows, key: String, row: Int) {
+    id: names.name_index(names.name_intern(^by_key.keys, key))
+    loop by_key.rows.len() <= id { by_key.rows.push(-1) }
+    by_key.rows[id] = row
+}
+
+// The row of the function keyed `key`, None when none has it.
+eval_held_row: fn(by_key: shared3.EvalHeldRows, key: String) -> Int? {
+    found: names.name_find(by_key.keys, key) ?? return None
+    row: by_key.rows[names.name_index(found)]
+    if row < 0 { None } else { Val(row) }
+}
+
+row_refusals: fn(row: [String], subject: String, span: foundation.Span, refusals: ^[foundation.Diagnostic]) {
+    over: shared3.effect_uncovered(row, shared3.CEILING)
+    if over.len() > 0 {
+        shown: shared3.effect_show(over)
+        refusals.push(shared3.error2("E0747", span, "the debugger can't evaluate this: {subject} uses the effect `{shown}`", "an expression the debugger evaluates is checked as `fn() -[State.Read, Context.Read]>`, so it may read module state and its task context but use no other effect", "evaluate the values the expression reads without what uses `{shown}`"))
+    }
+    if shared3.effect_covered(row, [String]{foundation.RAW_ROOT}).len() > 0 {
+        refusals.push(shared3.error2("E0747", span, "the debugger can't evaluate this: {subject} reaches `#Raw` code", "an expression the debugger evaluates denies `Raw`; Core's own `#Raw` code does not count, a package's does", "evaluate the values the expression reads without what reaches `#Raw` code"))
+    }
+}
+
+shared3: module {
+// One stop position and the expressions asked there. `offset` is in the
+// module's generated-span coordinates; every expression's spans start at or
+// after it (sema_eval_probe_parse), so a name the walk bound before the
+// position resolves.
+EvalProbe: struct {
+    module_identity: names.ModuleID,
+    offset: Int,
+    expressions: [foundation.ExprNode],
+    tables: foundation.ASTTables,
+}
+
+// The check of expression `expression` of probe `probe` (rows of
+// SemaEvalProbes), by the walk of the function keyed `function`. A generic
+// function's instances each answer. `complete` is false when the check
+// produced no value or reported an error; `value_type` is None for an
+// expression with no value. `lent` is true when the expression is a bare
+// name of a local (sema_eval_probe_lends): the expression's
+// function takes that capture and hands it back as-is, so a debugger reads
+// the value the stopped frame lends it and drops nothing of it. `copied` is
+// true when the expression reads a place in place (a field or element the
+// frame keeps) whose value can be copied: the expression's function copies
+// it, as the `.copy()` an owning position needs is written
+// (sema_eval_probe_copies), and the debugger owns and drops the copy.
+Answer: struct {
+    probe: Int,
+    expression: Int,
+    function: String,
+    exact: Bool,
+    span: foundation.Span,
+    complete: Bool,
+    value_type: foundation.TypeID,
+    captures: [foundation.TCapture],
+    refusals: [foundation.Diagnostic],
+    effects: foundation.TEffectFacts,
+    lent: Bool{false},
+    copied: Bool{false},
+}
+
+// The probes of one compile, which the registration graph holds.
+EvalProbes: struct {
+    probes: [EvalProbe],
+}
+
+// One function walk's probes: `rows` are the rows of the probes inside the
+// function, `offsets` their positions, `exact` whether a node starting at
+// the position answered, and `answers` this walk's answers so far. A walk
+// with no rows is none: no probe lies inside the function. A context a
+// nested check copies (sema_check_context_snapshot) walks on a fork of it
+// (sema_eval_walk_fork), whose answers come back (sema_eval_walk_take_back).
+EvalWalk: struct {
+    function: String{""},
+    rows: [Int]{[Int]{}},
+    offsets: [Int]{[Int]{}},
+    exact: [Bool]{[Bool]{}},
+    answers: [Answer]{[Answer]{}},
+}
+
+eval_probes: fn(probes: [EvalProbe]) -> EvalProbes { EvalProbes{probes: probes.copy()} }
+
+// Takes the answers out of each module of `modules`, ordered by probe,
+// expression and function. A function checked both ahead for compile time
+// and in its module answers once (sema_eval_answer_put).
+answers2: fn(modules: ^[GraphModuleResult]) -> [Answer] {
+    ^rows: [Answer]{}
+    loop index in 0..<modules.len() {
+        taken: foundation.compiler_take_rows<Answer>(^modules[index].eval_answers)
+        loop answer in taken.move() { eval_answer_put(^rows, answer) }
+    }
+    rows.sort_by(fn(left: Answer, right: Answer) { (left.probe <=> right.probe).then(left.expression <=> right.expression).then(left.function <=> right.function) })
+    rows
+}
+
+// The walk of the function at `span` in `module_identity`, when the compile
+// has probes inside it. A body the compiler generated has no stop of its own.
+eval_walk_open: fn(program: ProgramTables, module_identity: names.ModuleID, span: foundation.Span, function: String) -> EvalWalk {
+    graph: program.registration_graph
+    if graph.eval_probes == .Val(probes) {
+        return eval_walk_for(probes, module_identity, span, function)
+    }
+    EvalWalk{}
+}
+
+// The node at `span` is about to be checked: a statement when `statement`,
+// otherwise an expression. Each probe it answers checks its expressions here.
+visit2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, span: foundation.Span, statement: Bool, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) {
+    loop asked in eval_walk_matches(check.context.eval_walk, program, span, statement) {
+        answers: [loop (expression, value) in asked.expressions { check5(^type_delta, tables, value, asked.row, expression, asked.exact, program, environment, ^check) }]
+        eval_walk_store(^check.context.eval_walk, asked.local, asked.exact, answers)
+    }
+}
+
+// The span a probe finds statement `statement` at: the semantic index's
+// (sema_compiler_index_stmt_span), with a binding's name in it. A binding
+// `total: f()` starts there at its `:`, and a debugger's stop on its line
+// asks at `total`.
+stmt_span: fn(tables: foundation.ASTTables, own: foundation.ASTTables, statement: foundation.StmtNode) -> foundation.Span {
+    span: compiler_index_stmt_span(tables, own, statement)
+    if foundation.ast_over_stmt_kind(tables, own, statement) == .Val {
+        val_view: foundation.ast_over_stmt_val(tables, own, statement)
+        binding: val_view.binding
+        if binding.name_span.end > binding.name_span.start && binding.name_span.start < span.start {
+            return foundation.Span{start: binding.name_span.start, end: span.end}
+        }
+    }
+    span
+}
+
+// The walk a context copied from one walking `walk` walks on
+// (sema_check_context_snapshot): the same probes, and those a node answered
+// exactly, with no answers of its own yet.
+eval_walk_fork: fn(walk: EvalWalk) -> EvalWalk {
+    if walk.rows.len() == 0 { return EvalWalk{} }
+    rows: [loop row in walk.rows { row }]
+    offsets: [loop offset in walk.offsets { offset }]
+    exact: [loop answered in walk.exact { answered }]
+    EvalWalk{function: "{walk.function}", rows: rows, offsets: offsets, exact: exact}
+}
+
+// Hands the answers the walk of `child`, a context copied from `context`,
+// gave back to `context`'s walk, as a visit of its own gives them, with the
+// probes a node of `child` answered exactly.
+eval_walk_take_back: fn(context: ^CheckContext, child: ^CheckContext) {
+    if child.eval_walk.rows.len() == 0 {
+        return
+    }
+    taken: foundation.compiler_take_rows<Answer>(^child.eval_walk.answers)
+    loop answer in taken.move() { eval_answer_put(^context.eval_walk.answers, answer) }
+    loop (local, answered) in child.eval_walk.exact {
+        if answered { context.eval_walk.exact[local] = true }
+    }
+}
+
+// Puts `answer` in `answers` over the answer it gives again, the one of the
+// same probe, expression and function.
+eval_answer_put: fn(answers: ^[Answer], answer: ^^Answer) {
+    loop index in 0..<answers.len() {
+        if answers[index].probe == answer.probe && answers[index].expression == answer.expression && answers[index].function == answer.function {
+            answers[index] = answer.move()
+            return
+        }
+    }
+    answers.push(^^answer)
 }
 
 // The effect pass's verdict on each answer of `modules`: what the expression
@@ -470,10 +481,10 @@ sema_eval_probe_copies: fn(diagnostic: Diagnostic, span: Span) -> Bool {
 // `Time.Wait`, so a wait is refused where the debugger links the expression
 // instead. A call the solved graph holds no node for is left out, as for a
 // callback's bound (sema_effect_check_callback_bounds).
-sema_eval_probe_judge_effects: fn(modules: ^[SemaGraphModuleResult], nodes: [SemaEffectNode], calls: SemaEffectCallIndex, solved: [[String]]) {
+judge_effects: fn(modules: ^[GraphModuleResult], nodes: [EffectNode], calls: EffectCallIndex, solved: [[String]]) {
     loop module_index in 0..<modules.len() {
         loop index in 0..<modules[module_index].eval_answers.len() {
-            refusals: sema_eval_probe_effect_refusals(modules[module_index].eval_answers[index], nodes, calls, solved)
+            refusals: effect_refusals(modules[module_index].eval_answers[index], nodes, calls, solved)
             loop refusal in refusals {
                 modules[module_index].eval_answers[index].refusals.push(refusal)
             }
@@ -481,50 +492,14 @@ sema_eval_probe_judge_effects: fn(modules: ^[SemaGraphModuleResult], nodes: [Sem
     }
 }
 
-sema_eval_probe_effect_refusals: fn(answer: SemaEvalProbeAnswer, nodes: [SemaEffectNode], calls: SemaEffectCallIndex, solved: [[String]]) -> [Diagnostic] {
-    ^refusals: [Diagnostic]{}
-    if !answer.complete { return refusals }
-    ^own: [String]{}
-    loop name in answer.effects.direct { sema_effect_set_add(^own, name) }
-    if answer.effects.maximal { sema_effect_set_union(^own, authority_grantable_roots()) }
-    sema_eval_probe_row_refusals(own, "this expression", answer.span, ^refusals)
-    loop edge in answer.effects.call_edges {
-        if edge == "__jet_panic__" { skip }
-        target: sema_effect_node_index(calls.node_by_key, edge) ?? skip
-        callee: "`{nodes[target].display_key}`"
-        sema_eval_probe_row_refusals(solved[target], callee, answer.span, ^refusals)
-    }
-    refusals
-}
-
 // The row of each of a held program's checked functions `functions` by its
 // key, where the held check's verdicts on a function no program holds
 // (sema_eval_held_failure_settle, sema_eval_held_effect_refusals) find the
 // functions it calls: the function whose key `keys` interns as `id` is at
 // `rows[id]`, -1 for none (sema_eval_held_row).
-SemaEvalHeldRows: struct {
-    keys: NameTable{name_table_sized(2)},
+EvalHeldRows: struct {
+    keys: names.NameTable{names.name_table_sized(2)},
     rows: [Int]{[Int]{-1}},
-}
-
-sema_eval_held_rows: fn(functions: [FnBody]) -> SemaEvalHeldRows {
-    ^by_key: SemaEvalHeldRows{keys: name_table_sized(functions.len() + 1), rows: [Int]{-1}}
-    loop (row, held) in functions { sema_eval_held_set(^by_key, held.key, row) }
-    by_key
-}
-
-// Puts the function keyed `key` at row `row`, in place of any other.
-sema_eval_held_set: fn(by_key: ^SemaEvalHeldRows, key: String, row: Int) {
-    id: name_index(name_intern(^by_key.keys, key))
-    loop by_key.rows.len() <= id { by_key.rows.push(-1) }
-    by_key.rows[id] = row
-}
-
-// The row of the function keyed `key`, None when none has it.
-sema_eval_held_row: fn(by_key: SemaEvalHeldRows, key: String) -> Int? {
-    found: name_find(by_key.keys, key) ?? return None
-    row: by_key.rows[name_index(found)]
-    if row < 0 { None } else { Val(row) }
 }
 
 // The failure solve's verdict (sema_failure_solve) on `function`, which no
@@ -535,19 +510,19 @@ sema_eval_held_row: fn(by_key: SemaEvalHeldRows, key: String) -> Int? {
 // infallible takes the `T Never!` carrier, as the solve projects one
 // (sema_failure_reconcile_function). Otherwise, or with no facts, it keeps
 // its declared carrier.
-sema_eval_held_failure_settle: fn(type_table: Interner, type_delta: ^[InternerDelta], function: ^FnBody, candidate: Bool, failure: SemaFunctionFailureFacts?, functions: [FnBody], by_key: SemaEvalHeldRows) {
+eval_held_failure_settle: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], function: ^foundation.FnBody, candidate: Bool, failure: FunctionFailureFacts?, functions: [foundation.FnBody], by_key: EvalHeldRows) {
     facts: failure.copy() ?? return
     if !candidate || facts.direct {
         return
     }
     loop edge in facts.edges {
-        target: sema_eval_held_row(by_key, edge) ?? return
+        target: eval_held_row(by_key, edge) ?? return
         infallible: functions[target].failure_carrier == .Infallible
         if !infallible {
             return
         }
     }
-    sema_failure_reconcile_function(type_table, ^type_delta, ^function)
+    failure_reconcile_function(type_table, ^type_delta, ^function)
 }
 
 // The effect pass's verdict (sema_eval_probe_effect_refusals) on a function
@@ -561,31 +536,21 @@ sema_eval_held_failure_settle: fn(type_table: Interner, type_delta: ^[InternerDe
 // allowed in the debugger and `--pure`. A call that no
 // function of `functions` has is left out, as the effect pass leaves out a
 // call with no node.
-sema_eval_held_effect_refusals: fn(function: FnBody, functions: [FnBody], by_key: SemaEvalHeldRows, span: Span) -> [Diagnostic] {
-    ^refusals: [Diagnostic]{}
+eval_held_effect_refusals: fn(function: foundation.FnBody, functions: [foundation.FnBody], by_key: EvalHeldRows, span: foundation.Span) -> [foundation.Diagnostic] {
+    ^refusals: [foundation.Diagnostic]{}
     ^own: [String]{}
-    loop name in function.effects.direct { sema_effect_set_add(^own, name) }
-    if function.effects.maximal { sema_effect_set_union(^own, authority_grantable_roots()) }
-    sema_eval_probe_row_refusals(own, "this expression", span, ^refusals)
+    loop name in function.effects.direct { effect_set_add(^own, name) }
+    if function.effects.maximal { effect_set_union(^own, authority.grantable_roots()) }
+    row_refusals(own, "this expression", span, ^refusals)
     loop edge in function.effects.call_edges {
         if edge == "__jet_panic__" { skip }
-        target: sema_eval_held_row(by_key, edge) ?? skip
+        target: eval_held_row(by_key, edge) ?? skip
         callee: "`{functions[target].name}`"
-        sema_eval_probe_row_refusals(functions[target].effects.solved, callee, span, ^refusals)
+        row_refusals(functions[target].effects.solved, callee, span, ^refusals)
     }
     refusals
 }
 
 // The ceiling a debugger probe runs under.
-SEMA_EVAL_PROBE_CEILING: #run { [String]{"State.Read", "Context.Read"} }
-
-sema_eval_probe_row_refusals: fn(row: [String], subject: String, span: Span, refusals: ^[Diagnostic]) {
-    over: sema_effect_uncovered(row, SEMA_EVAL_PROBE_CEILING)
-    if over.len() > 0 {
-        shown: sema_effect_show(over)
-        refusals.push(sema_error("E0747", span, "the debugger can't evaluate this: {subject} uses the effect `{shown}`", "an expression the debugger evaluates is checked as `fn() -[State.Read, Context.Read]>`, so it may read module state and its task context but use no other effect", "evaluate the values the expression reads without what uses `{shown}`"))
-    }
-    if sema_effect_covered(row, [String]{AUTHORITY_RAW_ROOT}).len() > 0 {
-        refusals.push(sema_error("E0747", span, "the debugger can't evaluate this: {subject} reaches `#Raw` code", "an expression the debugger evaluates denies `Raw`; Core's own `#Raw` code does not count, a package's does", "evaluate the values the expression reads without what reaches `#Raw` code"))
-    }
+CEILING: #run { [String]{"State.Read", "Context.Read"} }
 }

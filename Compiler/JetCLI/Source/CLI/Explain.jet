@@ -1,46 +1,23 @@
 // `print_explanation` and `run_explain`. Diagnostic essays reuse the existing
 // Foundation registry/renderer.
 use {
-    jet_foundation.[ASTTables, DerivationRecord, DiagnosticExplanation, Func, TraitImplBlock, derivation_record_json, diagnostic_explanation, diagnostic_explanation_render, diagnostic_registry_row, foundation_byte_text, ast_expr_kind, ast_expr_str, ast_stmt_expr, ast_stmt_kind, NameTable, ast_name_text, name_empty]
-    jet_driver.[JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USAGE, JET_DRIVER_EXIT_USER_ERROR, JetDriverSourceQueryResult, JetDriverVerbOutput, jet_driver_explain_code]
+    foundation: jet_foundation.common
+    verbs: jet_driver.verbs
 }
-
-jet_cli_explanation_output: fn(explanation: DiagnosticExplanation, color: Bool, json: Bool) -> JetCLIPlan {
-    jet_cli_derived_explanation_output(explanation, None, color, json)
-}
-
-// An explanation read from a derivation record: the text is the
-// explanation's; `--json` adds the record whole as `derivation`.
-jet_cli_derived_explanation_output: fn(explanation: DiagnosticExplanation, derivation: DerivationRecord?, color: Bool, json: Bool) -> JetCLIPlan {
-    JetCLIPlan.Done{output: jet_cli_derived_explanation_verb(explanation, derivation, color, json)}
-}
-
-jet_cli_derived_explanation_verb: fn(explanation: DiagnosticExplanation, derivation: DerivationRecord?, color: Bool, json: Bool) -> JetDriverVerbOutput {
-    if !json {
-        return JetDriverVerbOutput{stdout: diagnostic_explanation_render(explanation, color), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-    }
-    // A retired or reserved row runs in no stage: its stage is null.
-    stage: if explanation.stage == "" { None } else { Val(explanation.stage.copy()) }
-    ^fields: [JetCLIStatusField]{
-        jet_cli_status_field("code", jet_cli_status_text(explanation.code)),
-        jet_cli_status_field("stage", jet_cli_status_optional_text(stage)),
-        jet_cli_status_field("what", jet_cli_status_text(explanation.what ?? explanation.meaning)),
-        jet_cli_status_field("why", jet_cli_status_optional_text(explanation.why)),
-        jet_cli_status_field("fix", jet_cli_status_optional_text(explanation.fix)),
-        jet_cli_status_field("example", jet_cli_status_optional_text(explanation.example)),
-    }
-    if derivation == .Val(record) {
-        fields.push(jet_cli_status_field("derivation", JetCLIStatusValue.Float{text: derivation_record_json(record)}))
-    }
-    JetDriverVerbOutput{stdout: "{jet_cli_status_render("explain", true, fields)}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+use {
+    derivations: jet_foundation.derivations
+    explain: jet_foundation.explain
+    names: jet_foundation.names
+    shared4: jet_driver.shared4
+    status
 }
 
 // Registry templates carry the reporting site's fields as `{name}`. Braces
 // around a block or a list of fields in a Jet example are not substitutions.
-jet_cli_explain_needs_value: fn(text: String) -> Bool {
+needs_value: fn(text: String) -> Bool {
     if !text.contains("{{") { return false }
     loop (index, part) in text.split("{{").to_list() {
-        if index > 0 && part.split_once("}}") == .Val(pair) && jet_cli_is_identifier(pair.before) { return true }
+        if index > 0 && part.split_once("}}") == .Val(pair) && shared5.is_identifier(pair.before) { return true }
     }
     false
 }
@@ -48,20 +25,79 @@ jet_cli_explain_needs_value: fn(text: String) -> Bool {
 // A standalone lookup has no reporting site. Keep each self-contained
 // section and use the registry's summary and next step for dependent ones.
 // Do this before the text/JSON split, not when constructing a diagnostic.
-jet_cli_standalone_diagnostic: fn(explanation: DiagnosticExplanation) -> DiagnosticExplanation {
+standalone_diagnostic: fn(explanation: explain.DiagnosticExplanation) -> explain.DiagnosticExplanation {
     ^essay: explanation
-    summarize: jet_cli_explain_needs_value(essay.what ?? "")
+    summarize: needs_value(essay.what ?? "")
     if summarize { essay.what = Val(essay.meaning.copy()) }
-    if jet_cli_explain_needs_value(essay.why ?? "") {
+    if needs_value(essay.why ?? "") {
         essay.why = if summarize { None } else { Val(essay.meaning.copy()) }
     }
-    if jet_cli_explain_needs_value(essay.fix ?? "") {
+    if needs_value(essay.fix ?? "") {
         essay.fix = None
-        if diagnostic_registry_row(essay.code) == .Val(row) && row.no_fix_reason == .Val(reason) {
+        if foundation.diagnostic_registry_row(essay.code) == .Val(row) && row.no_fix_reason == .Val(reason) {
             essay.fix = reason.next.copy()
         }
     }
     essay
+}
+
+// The methods of a type body's nested `impl Diagnostic { … }` block.
+nested_diagnostic_methods: fn(ast_names: names.NameTable, blocks: [foundation.TraitImplBlock]) -> [foundation.Func]? {
+    loop block in blocks {
+        if names.ast_name_text(ast_names, block.trait_name) == "Diagnostic" { return Val(block.methods.copy()) }
+    }
+    None
+}
+
+// One `Diagnostic` text method's literal as written, without its quotes;
+// the methods' bodies are nodes of `tables`.
+diagnostic_type_literal: fn(ast_names: names.NameTable, tables: foundation.ASTTables, source: String, methods: [foundation.Func], name: String) -> String? {
+    loop method in methods {
+        if names.ast_name_text(ast_names, method.name) != name || method.body.len() != 1 { skip }
+        if foundation.ast_stmt_kind(tables, method.body[0]) == .Expr {
+            expr_view: foundation.ast_stmt_expr(tables, method.body[0])
+            literal: expr_view.expr
+            if foundation.ast_expr_kind(tables, literal) == .Str {
+                str_view: foundation.ast_expr_str(tables, literal)
+                span: str_view.span
+                bytes: source.bytes()
+                if span.start + 1 > span.end - 1 || span.end > bytes.len() { return None }
+                return Val(foundation.byte_text(bytes, span.start + 1, span.end - 1))
+            }
+        }
+    }
+    None
+}
+
+shared5: module {
+explanation_output: fn(explanation: explain.DiagnosticExplanation, color: Bool, json: Bool) -> Plan4 {
+    derived_explanation_output(explanation, None, color, json)
+}
+
+// An explanation read from a derivation record: the text is the
+// explanation's; `--json` adds the record whole as `derivation`.
+derived_explanation_output: fn(explanation: explain.DiagnosticExplanation, derivation: foundation.DerivationRecord?, color: Bool, json: Bool) -> Plan4 {
+    Plan4.Done{output: derived_explanation_verb(explanation, derivation, color, json)}
+}
+
+derived_explanation_verb: fn(explanation: explain.DiagnosticExplanation, derivation: foundation.DerivationRecord?, color: Bool, json: Bool) -> verbs.VerbOutput {
+    if !json {
+        return verbs.VerbOutput{stdout: explain.diagnostic_explanation_render(explanation, color), stderr: "", exit_code: verbs.EXIT_OK2}
+    }
+    // A retired or reserved row runs in no stage: its stage is null.
+    stage: if explanation.stage == "" { None } else { Val(explanation.stage.copy()) }
+    ^fields: [status.Field2]{
+        status.field4("code", status.text10(explanation.code)),
+        status.field4("stage", status.optional_text(stage)),
+        status.field4("what", status.text10(explanation.what ?? explanation.meaning)),
+        status.field4("why", status.optional_text(explanation.why)),
+        status.field4("fix", status.optional_text(explanation.fix)),
+        status.field4("example", status.optional_text(explanation.example)),
+    }
+    if derivation == .Val(record) {
+        fields.push(status.field4("derivation", status.Value2.Float{text: derivations.derivation_record_json(record)}))
+    }
+    verbs.VerbOutput{stdout: "{status.render10("explain", true, fields)}\n", stderr: "", exit_code: verbs.EXIT_OK2}
 }
 
 // None means this is not a diagnostic-registry query: the caller continues
@@ -69,24 +105,24 @@ jet_cli_standalone_diagnostic: fn(explanation: DiagnosticExplanation) -> Diagnos
 // diagnostic resolves by its name (`Jet.StrayCharacter`) or by the code that
 // aliases it (`E0001`); a bare name, such as `StrayCharacter`, is Jet's own
 // `Jet.StrayCharacter`.
-jet_cli_explain_diagnostic: fn(args: [String], color: Bool, json: Bool) -> JetCLIPlan? {
+diagnostic2: fn(args: [String], color: Bool, json: Bool) -> Plan4? {
     if args.len() < 2 {
-        return Val(jet_cli_done("", "Usage: jet explain <NAME|FACT> [file]\n       jet explain marker <file>:<line> <policy-key>\n       {JET_CLI_EXPLAIN_EFFECTS_USAGE}\n", JET_DRIVER_EXIT_USAGE))
+        return Val(done2("", "Usage: jet explain <NAME|FACT> [file]\n       jet explain marker <file>:<line> <policy-key>\n       {USAGE3}\n", verbs.EXIT_USAGE2))
     }
-    if diagnostic_explanation(args[1]) == .Val(explanation) {
-        return Val(jet_cli_explanation_output(jet_cli_standalone_diagnostic(explanation), color, json))
+    if explain.diagnostic_explanation(args[1]) == .Val(explanation) {
+        return Val(explanation_output(standalone_diagnostic(explanation), color, json))
     }
     bytes: args[1].bytes()
     if bytes.len() == 0 || bytes[0] < (U8{65}) || bytes[0] > (U8{90}) || args[1].contains(".") {
         return None
     }
-    explanation: diagnostic_explanation("Jet.{args[1]}") ?? return None
-    Val(jet_cli_explanation_output(jet_cli_standalone_diagnostic(explanation), color, json))
+    explanation: explain.diagnostic_explanation("Jet.{args[1]}") ?? return None
+    Val(explanation_output(standalone_diagnostic(explanation), color, json))
 }
 
 // `web.BadPath`: a module path and an UpperCamel type name, the default code
 // of a library `Diagnostic` type.
-jet_cli_is_diagnostic_type_path: fn(value: String) -> Bool {
+is_diagnostic_type_path: fn(value: String) -> Bool {
     parts: value.split(".").to_list()
     if parts.len() < 2 { return false }
     loop (index, part) in parts {
@@ -111,11 +147,11 @@ jet_cli_is_diagnostic_type_path: fn(value: String) -> Bool {
 // `jet explain web.BadPath`: module `web`'s `impl Diagnostic` for `BadPath`,
 // nested in the type's body or written beside it, each text printed as its
 // literal with the `{self.field}` holes it fills.
-jet_cli_explain_loaded_diagnostic_type: fn(name: String, loaded: JetDriverSourceQueryResult, color: Bool, json: Bool) -> JetCLIPlan {
+loaded_diagnostic_type: fn(name: String, loaded: shared4.SourceQueryResult, color: Bool, json: Bool) -> Plan4 {
     if !loaded.complete {
         ^stderr: ""
         loop diagnostic in loaded.diagnostics { stderr = "{stderr}{diagnostic.what}\n" }
-        return jet_cli_done("", stderr, JET_DRIVER_EXIT_USER_ERROR)
+        return done2("", stderr, verbs.EXIT_USER_ERROR2)
     }
     parts: name.split(".").to_list()
     type_name: parts[parts.len() - 1]
@@ -123,51 +159,24 @@ jet_cli_explain_loaded_diagnostic_type: fn(name: String, loaded: JetDriverSource
     loop source_module in loaded.modules {
         if source_module.module_name != module_name { skip }
         loop item in source_module.program.items {
-            ^methods: [Func]?{None}
-            if item == .Impl(definition) && ast_name_text(loaded.ast_names, definition.type_name) == type_name && definition.trait_name != name_empty() && ast_name_text(loaded.ast_names, definition.trait_name) == "Diagnostic" {
+            ^methods: [foundation.Func]?{None}
+            if item == .Impl(definition) && names.ast_name_text(loaded.ast_names, definition.type_name) == type_name && definition.trait_name != names.name_empty() && names.ast_name_text(loaded.ast_names, definition.trait_name) == "Diagnostic" {
                 methods = Val(definition.methods.copy())
             }
-            if item == .Struct(definition) && ast_name_text(loaded.ast_names, definition.name) == type_name {
-                methods = jet_cli_nested_diagnostic_methods(loaded.ast_names, definition.trait_impls)
+            if item == .Struct(definition) && names.ast_name_text(loaded.ast_names, definition.name) == type_name {
+                methods = nested_diagnostic_methods(loaded.ast_names, definition.trait_impls)
             }
-            if item == .Enum(definition) && ast_name_text(loaded.ast_names, definition.name) == type_name {
-                methods = jet_cli_nested_diagnostic_methods(loaded.ast_names, definition.trait_impls)
+            if item == .Enum(definition) && names.ast_name_text(loaded.ast_names, definition.name) == type_name {
+                methods = nested_diagnostic_methods(loaded.ast_names, definition.trait_impls)
             }
             if methods == .Val(found) {
                 tables: source_module.program.tables
-                what: jet_cli_diagnostic_type_literal(loaded.ast_names, tables, source_module.source, found, "what")
-                explanation: DiagnosticExplanation{code: name.copy(), stage: "library", meaning: what ?? "", what: what, why: jet_cli_diagnostic_type_literal(loaded.ast_names, tables, source_module.source, found, "why"), fix: jet_cli_diagnostic_type_literal(loaded.ast_names, tables, source_module.source, found, "fix"), example: None}
-                return jet_cli_explanation_output(explanation, color, json)
+                what: diagnostic_type_literal(loaded.ast_names, tables, source_module.source, found, "what")
+                explanation: explain.DiagnosticExplanation{code: name.copy(), stage: "library", meaning: what ?? "", what: what, why: diagnostic_type_literal(loaded.ast_names, tables, source_module.source, found, "why"), fix: diagnostic_type_literal(loaded.ast_names, tables, source_module.source, found, "fix"), example: None}
+                return explanation_output(explanation, color, json)
             }
         }
     }
-    JetCLIPlan.Done{output: jet_driver_explain_code(Val(name), color)}
+    Plan4.Done{output: verbs.explain_code(Val(name), color)}
 }
-
-// The methods of a type body's nested `impl Diagnostic { … }` block.
-jet_cli_nested_diagnostic_methods: fn(ast_names: NameTable, blocks: [TraitImplBlock]) -> [Func]? {
-    loop block in blocks {
-        if ast_name_text(ast_names, block.trait_name) == "Diagnostic" { return Val(block.methods.copy()) }
-    }
-    None
-}
-
-// One `Diagnostic` text method's literal as written, without its quotes;
-// the methods' bodies are nodes of `tables`.
-jet_cli_diagnostic_type_literal: fn(ast_names: NameTable, tables: ASTTables, source: String, methods: [Func], name: String) -> String? {
-    loop method in methods {
-        if ast_name_text(ast_names, method.name) != name || method.body.len() != 1 { skip }
-        if ast_stmt_kind(tables, method.body[0]) == .Expr {
-            expr_view: ast_stmt_expr(tables, method.body[0])
-            literal: expr_view.expr
-            if ast_expr_kind(tables, literal) == .Str {
-                str_view: ast_expr_str(tables, literal)
-                span: str_view.span
-                bytes: source.bytes()
-                if span.start + 1 > span.end - 1 || span.end > bytes.len() { return None }
-                return Val(foundation_byte_text(bytes, span.start + 1, span.end - 1))
-            }
-        }
-    }
-    None
 }

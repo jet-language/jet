@@ -1,37 +1,16 @@
 // The JSON spellings the graph document uses, and the `key=value` readers of
 // `// canvas:` hint lines.
-use jet_foundation.[Span, foundation_byte_text, foundation_json_quote]
+use foundation: jet_foundation.common
+use json: jet_foundation.json
 
 // A JSON string literal decoded from the front of a text, and the bytes it used.
-JSONText: struct {
+Text: struct {
     value: String,
     consumed: Int,
 }
 
-CanvasBounds: struct {
-    x: Int,
-    y: Int,
-    w: Int,
-    h: Int,
-}
-
-json_str: fn(value: String) -> String { foundation_json_quote(value) }
-
-json_strs: fn(values: [String]) -> String {
-    ^quoted: [String]{}
-    loop value in values { quoted.push(json_str(value)) }
-    quoted.join(",")
-}
-
-json_optional_str: fn(value: String?) -> String {
-    if value == .Val(text) { return json_str(text) }
-    "null"
-}
-
-span_json: fn(span: Span) -> String { "{{\"start\":{span.start},\"end\":{span.end}}}" }
-
 // `x,y,w,h` (optionally parenthesized) as four integers, or None.
-parse_bounds: fn(text: String) -> CanvasBounds? {
+parse_bounds: fn(text: String) -> shared.Bounds? {
     ^inner: text.trim()
     if inner.starts_with("(") { inner = inner.remove_prefix("(") }
     if inner.ends_with(")") { inner = inner.remove_suffix(")") }
@@ -41,8 +20,31 @@ parse_bounds: fn(text: String) -> CanvasBounds? {
         numbers.push(number)
     }
     if numbers.len() != 4 { return None }
-    Val(CanvasBounds{x: numbers[0], y: numbers[1], w: numbers[2], h: numbers[3]})
+    Val(shared.Bounds{x: numbers[0], y: numbers[1], w: numbers[2], h: numbers[3]})
 }
+
+shared: module {
+Bounds: struct {
+    x: Int,
+    y: Int,
+    w: Int,
+    h: Int,
+}
+
+str: fn(value: String) -> String { json.quote2(value) }
+
+strs: fn(values: [String]) -> String {
+    ^quoted: [String]{}
+    loop value in values { quoted.push(str(value)) }
+    quoted.join(",")
+}
+
+optional_str: fn(value: String?) -> String {
+    if value == .Val(text) { return str(text) }
+    "null"
+}
+
+span_json: fn(span: foundation.Span) -> String { "{{\"start\":{span.start},\"end\":{span.end}}}" }
 
 attr_string: fn(text: String, key: String) -> String? {
     needle: "{key}="
@@ -55,18 +57,18 @@ attr_string: fn(text: String, key: String) -> String? {
     bytes: rest.bytes()
     ^end: 0
     loop end < bytes.len() && !is_space_byte(Int{bytes[end]}) { end += 1 }
-    Val(foundation_byte_text(bytes, 0, end))
+    Val(foundation.byte_text(bytes, 0, end))
 }
 
-attr_span: fn(text: String, key: String) -> Span? {
+attr_span: fn(text: String, key: String) -> foundation.Span? {
     raw: attr_string(text, key) ?? return None
     parts: raw.split_once("..") ?? return None
     start: parts.before.to_int() !! return None
     end: parts.after.to_int() !! return None
-    Val(Span{start: start, end: end})
+    Val(foundation.Span{start: start, end: end})
 }
 
-attr_bounds: fn(text: String, key: String) -> CanvasBounds? {
+attr_bounds: fn(text: String, key: String) -> Bounds? {
     needle: "{key}="
     pos: text.index_of(needle) ?? return None
     rest: text.slice(pos + needle.len(), text.len()).trim_start()
@@ -76,7 +78,7 @@ attr_bounds: fn(text: String, key: String) -> CanvasBounds? {
 }
 
 // The JSON string literal at the front of `text`, decoded.
-parse_json_string: fn(text: String) -> JSONText? {
+parse_json_string: fn(text: String) -> Text? {
     bytes: text.bytes()
     if bytes.len() == 0 || (Int{bytes[0]}) != 34 { return None }
     ^out: [U8]{}
@@ -100,11 +102,12 @@ parse_json_string: fn(text: String) -> JSONText? {
             }
             34 -> {
                 value: String.from_bytes(out) !! return None
-                return Val(JSONText{value: value, consumed: i + 1})
+                return Val(Text{value: value, consumed: i + 1})
             }
             else -> {}
         }
         out.push(bytes[i])
     }
     None
+}
 }

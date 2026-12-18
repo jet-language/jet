@@ -2,10 +2,14 @@
 // Mutation/channel diagnostics remain in JetPin.jet; no second pin reader.
 // ── T1: frozen-forward identity block ──
 use {
-    jet_pkg_model.[LockedToolchain, pkg_bytes_code, pkg_bytes_text, pkg_lock_load]
-    jetpack_foundation.[BINARY_NAME, MANIFEST_FIELD_CORE, PACKAGE_FILE, TOOLCHAIN_OBJECT_ENV]
+    shared5: jet_pkg_model.shared5
+    syntax_registry: jetpack_foundation.syntax_registry
     files: core.files
     sys: core.sys
+}
+use {
+    byte_text: jet_pkg_model.byte_text
+    trust_text
 }
 
 // The contract-frozen identity of a Package root: canonical `package.jet`
@@ -34,46 +38,46 @@ trust_pin_identity_preparse: fn(text: String) -> JetPinIdentity {
             payload_name: trust_pin_simple_field(body, "name") ?? "",
             payload_version: trust_pin_simple_field(body, "version") ?? "",
             jet: trust_pin_simple_field(body, "jet"),
-            core: trust_pin_simple_field(body, MANIFEST_FIELD_CORE),
+            core: trust_pin_simple_field(body, syntax_registry.MANIFEST_FIELD_CORE),
         }
     }
     JetPinIdentity{
         payload_name: trust_pin_top_level_simple_field(stripped, "name") ?? "",
         payload_version: trust_pin_top_level_simple_field(stripped, "version") ?? "",
         jet: trust_pin_top_level_simple_field(stripped, "jet"),
-        core: trust_pin_top_level_simple_field(stripped, MANIFEST_FIELD_CORE),
+        core: trust_pin_top_level_simple_field(stripped, syntax_registry.MANIFEST_FIELD_CORE),
     }
 }
 
 // Drop `//` line comments outside string literals; every line keeps a `\n`.
 trust_pin_strip_line_comments: fn(text: String) -> String {
     ^out: [String]{}
-    loop line in trust_text_lines(text) {
+    loop line in trust_text.text_lines(text) {
         raw: line.bytes()
         ^in_string: false
         ^cut: raw.len()
         loop index in 0..<raw.len() {
             code: Int{raw[index]}
-            if code == TRUST_QUOTE {
+            if code == trust_text.TRUST_QUOTE {
                 in_string = !in_string
                 skip
             }
-            if code == TRUST_SLASH && !in_string && pkg_bytes_code(raw, index + 1) == TRUST_SLASH {
+            if code == trust_text.TRUST_SLASH && !in_string && byte_text.pkg_bytes_code(raw, index + 1) == trust_text.TRUST_SLASH {
                 cut = index
                 break
             }
         }
-        out.push("{pkg_bytes_text(raw, 0, cut)}\n")
+        out.push("{byte_text.pkg_bytes_text(raw, 0, cut)}\n")
     }
     out.join("")
 }
 
 trust_pin_is_ident_start: fn(code: Int) -> Bool {
-    (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == TRUST_UNDERSCORE
+    (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == trust_text.TRUST_UNDERSCORE
 }
 
 trust_pin_is_ident_char: fn(code: Int) -> Bool {
-    trust_text_is_alphanumeric(code) || code == TRUST_UNDERSCORE
+    trust_text.is_alphanumeric(code) || code == trust_text.TRUST_UNDERSCORE
 }
 
 // The end of the identifier starting at `start`.
@@ -93,21 +97,21 @@ trust_pin_top_block_body: fn(text: String, key: String) -> String? {
     loop index < raw.len() {
         code: Int{raw[index]}
         if in_string {
-            if code == TRUST_QUOTE { in_string = false }
+            if code == trust_text.TRUST_QUOTE { in_string = false }
             index += 1
             skip
         }
-        if code == TRUST_QUOTE {
+        if code == trust_text.TRUST_QUOTE {
             in_string = true
             index += 1
             skip
         }
-        if code == TRUST_OPEN_BRACE || code == TRUST_OPEN_SQUARE {
+        if code == trust_text.TRUST_OPEN_BRACE || code == trust_text.TRUST_OPEN_SQUARE {
             depth += 1
             index += 1
             skip
         }
-        if code == TRUST_CLOSE_BRACE || code == TRUST_CLOSE_SQUARE {
+        if code == trust_text.TRUST_CLOSE_BRACE || code == trust_text.TRUST_CLOSE_SQUARE {
             depth -= 1
             index += 1
             skip
@@ -118,15 +122,15 @@ trust_pin_top_block_body: fn(text: String, key: String) -> String? {
         }
         start: index.copy()
         index = trust_pin_ident_end(raw, start)
-        colon: trust_text_skip_ascii_space(raw, index)
-        if pkg_bytes_text(raw, start, index) != key || pkg_bytes_code(raw, colon) != TRUST_COLON {
+        colon: trust_text.skip_ascii_space(raw, index)
+        if byte_text.pkg_bytes_text(raw, start, index) != key || byte_text.pkg_bytes_code(raw, colon) != trust_text.TRUST_COLON {
             skip
         }
-        open: trust_text_skip_ascii_space(raw, colon + 1)
-        if pkg_bytes_code(raw, open) != TRUST_OPEN_BRACE { skip }
+        open: trust_text.skip_ascii_space(raw, colon + 1)
+        if byte_text.pkg_bytes_code(raw, open) != trust_text.TRUST_OPEN_BRACE { skip }
         close: trust_pin_matching_brace(raw, open)
         if close < 0 { return None }
-        return Val(pkg_bytes_text(raw, open + 1, close))
+        return Val(byte_text.pkg_bytes_text(raw, open + 1, close))
     }
     None
 }
@@ -139,11 +143,11 @@ trust_pin_matching_brace: fn(raw: [U8], open: Int) -> Int {
         code: Int{raw[index]}
         if {
             in_string -> {
-                if code == TRUST_QUOTE { in_string = false }
+                if code == trust_text.TRUST_QUOTE { in_string = false }
             }
-            code == TRUST_QUOTE -> in_string = true
-            code == TRUST_OPEN_BRACE -> depth += 1
-            code == TRUST_CLOSE_BRACE -> {
+            code == trust_text.TRUST_QUOTE -> in_string = true
+            code == trust_text.TRUST_OPEN_BRACE -> depth += 1
+            code == trust_text.TRUST_CLOSE_BRACE -> {
                 depth -= 1
                 if depth == 0 { return index }
             }
@@ -163,21 +167,21 @@ trust_pin_simple_field: fn(body: String, key: String) -> String? {
     loop index < raw.len() {
         code: Int{raw[index]}
         if in_string {
-            if code == TRUST_QUOTE { in_string = false }
+            if code == trust_text.TRUST_QUOTE { in_string = false }
             index += 1
             skip
         }
-        if code == TRUST_QUOTE {
+        if code == trust_text.TRUST_QUOTE {
             in_string = true
             index += 1
             skip
         }
-        if code == TRUST_OPEN_BRACE || code == TRUST_OPEN_SQUARE {
+        if code == trust_text.TRUST_OPEN_BRACE || code == trust_text.TRUST_OPEN_SQUARE {
             depth += 1
             index += 1
             skip
         }
-        if code == TRUST_CLOSE_BRACE || code == TRUST_CLOSE_SQUARE {
+        if code == trust_text.TRUST_CLOSE_BRACE || code == trust_text.TRUST_CLOSE_SQUARE {
             depth -= 1
             index += 1
             skip
@@ -188,8 +192,8 @@ trust_pin_simple_field: fn(body: String, key: String) -> String? {
         }
         start: index.copy()
         index = trust_pin_ident_end(raw, start)
-        colon: trust_text_skip_ascii_space(raw, index)
-        if pkg_bytes_text(raw, start, index) != key || pkg_bytes_code(raw, colon) != TRUST_COLON {
+        colon: trust_text.skip_ascii_space(raw, index)
+        if byte_text.pkg_bytes_text(raw, start, index) != key || byte_text.pkg_bytes_code(raw, colon) != trust_text.TRUST_COLON {
             skip
         }
         value_start: colon + 1
@@ -199,15 +203,15 @@ trust_pin_simple_field: fn(body: String, key: String) -> String? {
             value_code: Int{raw[end]}
             if {
                 quoted -> {
-                    if value_code == TRUST_QUOTE { quoted = false }
+                    if value_code == trust_text.TRUST_QUOTE { quoted = false }
                 }
-                value_code == TRUST_QUOTE -> quoted = true
-                value_code == TRUST_COMMA || value_code == TRUST_NEWLINE -> break
+                value_code == trust_text.TRUST_QUOTE -> quoted = true
+                value_code == trust_text.TRUST_COMMA || value_code == trust_text.TRUST_NEWLINE -> break
                 else -> {}
             }
             end += 1
         }
-        return Val(trust_pin_unquote(pkg_bytes_text(raw, value_start, end)))
+        return Val(trust_pin_unquote(byte_text.pkg_bytes_text(raw, value_start, end)))
     }
     None
 }
@@ -223,23 +227,23 @@ trust_pin_top_level_simple_field: fn(text: String, key: String) -> String? {
     loop index < raw.len() {
         code: Int{raw[index]}
         if in_string {
-            if code == TRUST_QUOTE && (index == 0 || Int{raw[index - 1]} != TRUST_BACKSLASH) {
+            if code == trust_text.TRUST_QUOTE && (index == 0 || Int{raw[index - 1]} != trust_text.TRUST_BACKSLASH) {
                 in_string = false
             }
             index += 1
             skip
         }
-        if code == TRUST_QUOTE {
+        if code == trust_text.TRUST_QUOTE {
             in_string = true
             index += 1
             skip
         }
-        if code == TRUST_OPEN_BRACE || code == TRUST_OPEN_SQUARE || code == TRUST_OPEN_PAREN {
+        if code == trust_text.TRUST_OPEN_BRACE || code == trust_text.TRUST_OPEN_SQUARE || code == trust_text.TRUST_OPEN_PAREN {
             depth += 1
             index += 1
             skip
         }
-        if code == TRUST_CLOSE_BRACE || code == TRUST_CLOSE_SQUARE || code == TRUST_CLOSE_PAREN {
+        if code == trust_text.TRUST_CLOSE_BRACE || code == trust_text.TRUST_CLOSE_SQUARE || code == trust_text.TRUST_CLOSE_PAREN {
             depth -= 1
             index += 1
             skip
@@ -250,23 +254,23 @@ trust_pin_top_level_simple_field: fn(text: String, key: String) -> String? {
         }
         start: index.copy()
         index = trust_pin_ident_end(raw, start)
-        if pkg_bytes_text(raw, start, index) != key { skip }
-        colon: trust_text_skip_ascii_space(raw, index)
-        if pkg_bytes_code(raw, colon) != TRUST_COLON { skip }
+        if byte_text.pkg_bytes_text(raw, start, index) != key { skip }
+        colon: trust_text.skip_ascii_space(raw, index)
+        if byte_text.pkg_bytes_code(raw, colon) != trust_text.TRUST_COLON { skip }
         value_start: colon + 1
         ^end: value_start
         ^quoted: false
         loop end < raw.len() {
             value_code: Int{raw[end]}
-            escaped: end > value_start && Int{raw[end - 1]} == TRUST_BACKSLASH
+            escaped: end > value_start && Int{raw[end - 1]} == trust_text.TRUST_BACKSLASH
             if {
-                value_code == TRUST_QUOTE && (end == value_start || !escaped) -> quoted = !quoted
-                !quoted && (value_code == TRUST_COMMA || value_code == TRUST_NEWLINE) -> break
+                value_code == trust_text.TRUST_QUOTE && (end == value_start || !escaped) -> quoted = !quoted
+                !quoted && (value_code == trust_text.TRUST_COMMA || value_code == trust_text.TRUST_NEWLINE) -> break
                 else -> {}
             }
             end += 1
         }
-        return Val(trust_pin_unquote(pkg_bytes_text(raw, value_start, end)))
+        return Val(trust_pin_unquote(byte_text.pkg_bytes_text(raw, value_start, end)))
     }
     None
 }
@@ -275,13 +279,13 @@ trust_pin_top_level_simple_field: fn(text: String, key: String) -> String? {
 trust_pin_unquote: fn(value: String) -> String {
     ^trimmed: value.trim()
     if trimmed.ends_with(",") { trimmed = trimmed.removesuffix(",").trim() }
-    trust_text_trim_byte(trimmed, TRUST_QUOTE).trim()
+    trust_text.trim_byte(trimmed, trust_text.TRUST_QUOTE).trim()
 }
 
 // The locked compiler pin: the `[[toolchain]]` whose object id starts with
 // `jet-`, never a co-located bridge build toolchain (`toolchain-<v>`).
-trust_pin_locked_toolchain: fn(root: String) -[FS]> LockedToolchain? {
-    lock: pkg_lock_load(root) ?? return None
+trust_pin_locked_toolchain: fn(root: String) -[FS]> shared5.LockedToolchain? {
+    lock: shared5.pkg_lock_load(root) ?? return None
     loop toolchain in lock.toolchains {
         if toolchain.id.starts_with("jet-") { return Val(toolchain) }
     }
@@ -290,7 +294,7 @@ trust_pin_locked_toolchain: fn(root: String) -[FS]> LockedToolchain? {
 
 // `package.jet`.
 trust_pin_read_manifest: fn(root: String) -[FS]> String? {
-    text: files.read(files.join(root, PACKAGE_FILE)) !! return None
+    text: files.read(files.join(root, syntax_registry.PACKAGE_FILE)) !! return None
     Val(text)
 }
 
@@ -302,8 +306,8 @@ trust_pin_declared: fn(root: String) -[FS]> Bool {
 
 // The executable `jet` inside the toolchain object directory, if present.
 trust_pin_realized_binary: fn() -[FS, Env]> String? {
-    dir: sys.get(TOOLCHAIN_OBJECT_ENV) ?? return None
-    binary: files.join(dir, BINARY_NAME)
+    dir: sys.get(syntax_registry.TOOLCHAIN_OBJECT_ENV) ?? return None
+    binary: files.join(dir, syntax_registry.BINARY_NAME)
     if files.is_file(binary) && trust_pin_is_executable(binary) { return Val(binary) }
     None
 }

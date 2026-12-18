@@ -4,79 +4,65 @@
 // default construction.
 use {
     serde_files: core.files
-    jet_cli.[jet_cli_driver_request]
-    jet_driver.[
-        JetDriverAuthorizedSourceFile,
-        JetDriverAuthorizedSourceRoot,
-        JetDriverAuthorizedSourceSnapshot,
-        JetDriverCompileMode,
-        JetDriverCoreSource,
-        jet_driver_compile,
-        jet_driver_core_text,
-        jet_driver_has_errors,
-        jet_driver_runtime_interface_sources,
-    ]
-    jet_foundation.[CORE_SOURCE_OWNED_ROWS, InternerDelta, Item, ast_name_text, interner]
-    jet_parser.[parse_source]
-    jet_sema.[
-        SchemaSnapshot,
-        SchemaSnapshots,
-        SemaCodecNames,
-        SemaDecodeShape,
-        SnapshotField,
-        check_schema_migrations,
-        sema_program_tables_snapshot,
-        sema_schema_snapshots_put,
-        sema_lazy_derive_register_module,
-        snapshot_from_struct,
-    ]
+    shared5: jet_cli.shared5
+    shared4: jet_driver.shared4
+    foundation: jet_foundation.common
+    parser: jet_parser.shared
+    schema: jet_sema.schema
+}
+use {
+    names: jet_foundation.names
+    pipeline: jet_driver.pipeline
+    runtime_interface: jet_driver.runtime_interface
+    schema_migration: jet_sema.schema_migration
+    shared3: jet_sema.shared3
 }
 
-serde_test_core_rows: fn() -> [JetDriverCoreSource] {
-    ^rows: [JetDriverCoreSource]{}
-    loop row in CORE_SOURCE_OWNED_ROWS {
+serde_test_core_rows: fn() -> [shared4.CoreSource] {
+    ^rows: [shared4.CoreSource]{}
+    loop row in foundation.ROWS {
         contents: serde_files.read(row.path) !! panic("cannot read {row.path}: {err:Debug}")
         rows.push(
-            JetDriverCoreSource{
+            shared4.CoreSource{
                 module_name: row.module_name.move(),
                 alias: row.alias.move(),
                 path: row.path.move(),
                 owner: row.owner.move(),
                 owned_members: row.owned_members.move(),
                 runtime: row.runtime,
-                text: jet_driver_core_text(contents),
+                text: shared4.core_text(contents),
             },
         )
     }
-    rows.extend(jet_driver_runtime_interface_sources())
+    rows.extend(runtime_interface.sources2())
     rows
 }
 
 serde_compile_clean: fn(label: String, source: String) Err! {
-    snapshot: JetDriverAuthorizedSourceSnapshot{
-        roots: [JetDriverAuthorizedSourceRoot]{
-            JetDriverAuthorizedSourceRoot{
+    snapshot: shared4.AuthorizedSourceSnapshot{
+        roots: [shared4.AuthorizedSourceRoot]{
+            shared4.AuthorizedSourceRoot{
                 canonical_path: "/serde-fixture",
                 identity: "serde-root",
                 allow_hardlinks: false,
-                files: [JetDriverAuthorizedSourceFile]{
-                    JetDriverAuthorizedSourceFile{
+                files: [shared4.AuthorizedSourceFile]{
+                    shared4.AuthorizedSourceFile{
                         path: "/serde-fixture/main.jet",
                         relative_path: "main.jet",
                         identity: "serde-file",
                         source: source.copy(),
                     },
                 },
-                foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
+                foreign_cache_files: [shared4.AuthorizedSourceFile]{},
             },
         },
         entry_root_identity: "serde-root",
         entry_path: "/serde-fixture/main.jet",
     }
-    ^request: jet_cli_driver_request(snapshot, serde_test_core_rows(), Val(1), JetDriverCompileMode.Program)
-    request.schema_snapshots = Val(SchemaSnapshots{})
-    result: jet_driver_compile(request)!
-    if jet_driver_has_errors(result.diagnostics) || !result.complete || result.internal_problem != None {
+    ^request: shared5.driver_request(snapshot, serde_test_core_rows(), Val(1), shared4.CompileMode.Program)
+    request.schema_snapshots = Val(shared3.Snapshots{})
+    result: pipeline.compile2(request)!
+    if shared4.has_errors2(result.diagnostics) || !result.complete || result.internal_problem != None {
         problems: [loop diagnostic in result.diagnostics { "[sev={diagnostic.severity} span={diagnostic.span:Debug}] {diagnostic.code}: {diagnostic.what} (why: {diagnostic.why})" }]
         panic("{label}: compile failed (complete={result.complete}, problem={result.internal_problem:Debug}):\n{problems.join("\n")}")
     }
@@ -203,17 +189,17 @@ serde_compile_clean: fn(label: String, source: String) Err! {
     // migration check against the old shape needs the evaluated `Migration`,
     // which Tests/UI/published_schema_migrated.jet and
     // Examples/Data/TableSecretMigration.jet prove.
-    ^parsed: parse_source(migrated_source.bytes())
+    ^parsed: parser.parse_source(migrated_source.bytes())
     assert(parsed.diagnostics.len() == 0, "migrated_source parsed")
     ^items: parsed.program.items.move()
-    ty_interner: interner()
-    ^td: [InternerDelta]{}
-    sema_lazy_derive_register_module(ty_interner, ^td, ^parsed.names, ^parsed.program.tables, ^items, SemaCodecNames{}, SemaDecodeShape.FieldList)
+    ty_interner: foundation.interner()
+    ^td: [foundation.InternerDelta]{}
+    shared3.lazy_derive_register_module(ty_interner, ^td, ^parsed.names, ^parsed.program.tables, ^items, shared3.CodecNames{}, shared3.DecodeShape.FieldList)
     ^found_account: false
     loop item in items {
-        if item == .Struct(definition) && ast_name_text(parsed.names, definition.name) == "Account" {
+        if item == .Struct(definition) && names.ast_name_text(parsed.names, definition.name) == "Account" {
             found_account = true
-            snap: snapshot_from_struct(parsed.names, parsed.program.tables, definition, migrated_source, "1.0.0")
+            snap: schema.snapshot_from_struct(parsed.names, parsed.program.tables, definition, migrated_source, "1.0.0")
             assert_eq(snap.fields.len(), 4)
         }
     }

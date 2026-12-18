@@ -5,45 +5,50 @@
 // and nothing else; a malformed plane is a bug in a file that ships with the
 // compiler, so it panics with the offending declaration.
 
+use {
+    applied_rules
+    build_time
+}
+
 // A `"…"` setting's text.
-fact_source_string: fn(value: String, context: String) -> String {
+source_string: fn(value: String, context: String) -> String {
     if !value.starts_with("\"") || !value.ends_with("\"") || value.count_bytes() < 2 {
-        build_time_refused("a fact setting reads a string literal, found `{value}` in {context}")
+        build_time.time_refused("a fact setting reads a string literal, found `{value}` in {context}")
     }
-    foundation_byte_text(value.bytes(), 1, value.count_bytes() - 1)
+    common.byte_text(value.bytes(), 1, value.count_bytes() - 1)
 }
 
 // A `FactTarget` case: what the fact attaches to.
-fact_source_target: fn(value: String, context: String) -> RegistrationFactTarget {
+source_target: fn(value: String, context: String) -> common.RegistrationFactTarget {
     if value == {
         ".Value" -> .Value
         ".Scope" -> .Scope
         ".Build" -> .Build
-        else -> build_time_refused("`holds` reads a FactTarget case, found `{value}` in {context}")
+        else -> build_time.time_refused("`holds` reads a FactTarget case, found `{value}` in {context}")
     }
 }
 
 // A `FactDirection` case, as the registry row's safe direction.
-fact_source_direction: fn(value: String, context: String) -> String {
+source_direction: fn(value: String, context: String) -> String {
     if value == {
         ".Gain" -> "gain"
         ".Shrink" -> "shrink"
         ".Discharge" -> "discharge"
         ".ReadOnly" -> "none"
-        else -> build_time_refused("`safe` reads a FactDirection case, found `{value}` in {context}")
+        else -> build_time.time_refused("`safe` reads a FactDirection case, found `{value}` in {context}")
     }
 }
 
 // A `Gate` value, as the escape the registry row names: the word a program
 // writes, or the marker's name for `.Marker(Name)`, which must be one of the
 // Prelude marker rules `rules`.
-fact_source_gate: fn(value: String, rules: [TAppliedRule], context: String) -> String {
+source_gate: fn(value: String, rules: [applied_rules.TAppliedRule], context: String) -> String {
     if value.starts_with(".Marker(") && value.ends_with(")") {
-        marker: foundation_byte_text(value.bytes(), 8, value.count_bytes() - 1).trim()
+        marker: common.byte_text(value.bytes(), 8, value.count_bytes() - 1).trim()
         loop rule in rules {
             if rule.name == marker { return marker }
         }
-        build_time_refused("`{value}` names no Prelude marker in {context}")
+        build_time.time_refused("`{value}` names no Prelude marker in {context}")
     }
     if value == {
         ".Approx" -> "approx"
@@ -61,52 +66,54 @@ fact_source_gate: fn(value: String, rules: [TAppliedRule], context: String) -> S
         ".ManifestRuleEdit" -> "manifest rule edit"
         ".Grant" -> "Grant"
         ".Force" -> "Force"
-        else -> build_time_refused("a gate reads a Gate value, found `{value}` in {context}")
+        else -> build_time.time_refused("a gate reads a Gate value, found `{value}` in {context}")
     }
 }
 
 // One plane: its registry name is its `name` setting, else the struct's
 // name, and its laws are the block's `Fact` constants.
-fact_source_plane: fn(name: String, body: String, rules: [TAppliedRule]) -> RegistrationFactRow {
+plane: fn(name: String, body: String, rules: [applied_rules.TAppliedRule]) -> common.RegistrationFactRow {
     context: "{name}: struct"
-    members: marker_source_members(body)
+    members: common.source_members(body)
     if members.len() != 1 || !members[0].starts_with("impl Fact") {
-        build_time_refused("the fact plane {context} holds more or less than its one `impl Fact` block")
+        build_time.time_refused("the fact plane {context} holds more or less than its one `impl Fact` block")
     }
-    ^row: RegistrationFactRow{name: name.copy(), target: .Value, identity_bearing: false, safe_direction: "", gates: [String]{}, published_by: None}
+    ^row: common.RegistrationFactRow{name: name.copy(), target: .Value, identity_bearing: false, safe_direction: "", gates: [String]{}, published_by: None}
     ^held: false
-    loop entry in marker_source_members(marker_source_block(members[0], "`impl Fact` in {context}")) {
-        separator: marker_source_setting_separator(entry) ?? build_time_refused("a fact setting reads `name: value`, found `{entry}` in {context}")
-        key: foundation_byte_text(entry.bytes(), 0, separator).trim()
-        value: foundation_byte_text(entry.bytes(), separator + 1, entry.count_bytes()).trim()
+    loop entry in common.source_members(common.source_block(members[0], "`impl Fact` in {context}")) {
+        separator: common.setting_separator(entry) ?? build_time.time_refused("a fact setting reads `name: value`, found `{entry}` in {context}")
+        key: common.byte_text(entry.bytes(), 0, separator).trim()
+        value: common.byte_text(entry.bytes(), separator + 1, entry.count_bytes()).trim()
         if key == {
-            "name" -> row.name = fact_source_string(value, context)
+            "name" -> row.name = source_string(value, context)
             "holds" -> {
-                row.target = fact_source_target(value, context)
+                row.target = source_target(value, context)
                 held = true
             }
-            "safe" -> row.safe_direction = fact_source_direction(value, context)
+            "safe" -> row.safe_direction = source_direction(value, context)
             "gates" -> {
-                row.gates = [loop item in marker_source_list(value) { fact_source_gate(item, rules, context) }]
+                row.gates = [loop item in common.source_list(value) { source_gate(item, rules, context) }]
             }
-            "identity" -> row.identity_bearing = marker_source_flag(value, context)
-            "proved_by" -> row.published_by = Val(fact_source_string(value, context))
-            else -> build_time_refused("`{key}` is not a constant of `Fact` in {context}")
+            "identity" -> row.identity_bearing = common.source_flag(value, context)
+            "proved_by" -> row.published_by = Val(source_string(value, context))
+            else -> build_time.time_refused("`{key}` is not a constant of `Fact` in {context}")
         }
     }
     if !held || row.safe_direction.is_empty() {
-        build_time_refused("the fact plane {context} needs `holds` and `safe`")
+        build_time.time_refused("the fact plane {context} needs `holds` and `safe`")
     }
     row
 }
 
+common: module {
 // Every fact plane in `source`, the text of Prelude/Facts.jet, in source
 // order; a `.Marker(Name)` gate names one of the marker rules `rules`.
-fact_source_read: fn(source: String, rules: [TAppliedRule]) -> [RegistrationFactRow] {
+read2: fn(source: String, rules: [applied_rules.TAppliedRule]) -> [RegistrationFactRow] {
     ^rows: [RegistrationFactRow]{}
-    loop member in marker_source_members(marker_source_strip_comments(source)) {
-        name: marker_source_struct_name(member) ?? build_time_refused("Prelude/Facts.jet declares `{member}`, which is not a fact plane")
-        rows.push(fact_source_plane(name, marker_source_block(member, "{name}: struct"), rules))
+    loop member in source_members(strip_comments(source)) {
+        name: source_struct_name(member) ?? build_time.time_refused("Prelude/Facts.jet declares `{member}`, which is not a fact plane")
+        rows.push(plane(name, source_block(member, "{name}: struct"), rules))
     }
     rows
+}
 }

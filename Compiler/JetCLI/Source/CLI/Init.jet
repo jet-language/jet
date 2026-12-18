@@ -9,51 +9,59 @@
 // package reaches: those forms are refused.
 use {
     cli_files: core.files
-    jet_driver.[JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR]
-    jet_foundation.[DIAGNOSTIC_ERROR, diagnostic_render]
-    jet_lexer.[lex]
-    jet_parser.[parse_source]
-    jet_pkg_model.[JET_VERSION, DepSpec, pkg_add_dependency, pkg_inline_deps_collect, pkg_mask_inline_package_source]
-    jetpack_trust.[trust_pin_write_init]
+    verbs: jet_driver.verbs
+    diagnostic_mod: jet_foundation.diagnostic
+    terminators: jet_lexer.terminators
+    parser: jet_parser.shared
+    shared4: jet_pkg_model.shared4
+    pin: jetpack_trust.jet_pin
+}
+use {
+    inline_deps: jet_pkg_model.inline_deps
+    inline_package: jet_pkg_model.inline_package
+    manifest_mod: jet_pkg_model.manifest
+    render: jet_foundation.render
 }
 
-jet_cli_init: fn(args: [String], color: Bool, quiet: Bool, json: Bool) -[FS, Env]> JetCLIPlan {
-    cwd: cli_files.cwd() !! "."
-    script: args.get(1)
-    base: cli_files.basename(cwd)
-    name: if base == "" || base == "/" { "app" } else { base }
-    message: trust_pin_write_init(cwd, name, JET_VERSION) !! {
-        diagnostic: if err == .Pin(report) { report } else { panic("the init pin writer returned a non-pin error") }
-        return jet_cli_done("", diagnostic_render(diagnostic, "", "", color), JET_DRIVER_EXIT_USER_ERROR)
-    }
-    lifted: if script == .Val(path) { jet_cli_init_lift(cwd, path) } else { "" }
-    jet_cli_done("", jet_cli_init_status("{lifted}{message}\n", quiet, json), JET_DRIVER_EXIT_OK)
-}
-
-jet_cli_init_status: fn(text: String, quiet: Bool, json: Bool) -> String {
+status2: fn(text: String, quiet: Bool, json: Bool) -> String {
     if quiet || json { return "" }
     text.copy()
 }
 
 // `lift_inline_deps_into_manifest`: a script that cannot be read, masked,
 // lexed or parsed, or that has no inline refs, lifts nothing and says nothing.
-jet_cli_init_lift: fn(cwd: String, script: String) -[FS, Env]> String {
+lift: fn(cwd: String, script: String) -[FS, Env]> String {
     ^file: script
     if !cli_files.is_file(file) && cli_files.is_file("{script}.jet") { file = "{script}.jet" }
     source: cli_files.read(file) !! return ""
-    masked: pkg_mask_inline_package_source(source) !! return ""
+    masked: inline_package.pkg_mask_inline_package_source(source) !! return ""
     bytes: masked.source.bytes()
-    if lex(bytes).diagnostics.len() > 0 { return "" }
-    parsed: parse_source(bytes)
+    if terminators.lex(bytes).diagnostics.len() > 0 { return "" }
+    parsed: parser.parse_source(bytes)
     loop diagnostic in parsed.diagnostics {
-        if diagnostic.severity == DIAGNOSTIC_ERROR { return "" }
+        if diagnostic.severity == diagnostic_mod.ERROR { return "" }
     }
-    deps: pkg_inline_deps_collect(parsed.names, parsed.program)
+    deps: inline_deps.pkg_inline_deps_collect(parsed.names, parsed.program)
     if deps.len() == 0 { return "" }
-    manifest: cli_files.join(cwd, JET_CLI_PACKAGE_FILE)
+    manifest: cli_files.join(cwd, shared5.PACKAGE_FILE2)
     ^raw: cli_files.read(manifest) !! return ""
-    loop dep in deps { raw = pkg_add_dependency(raw, dep.name, DepSpec.Registry(dep.selector.copy())) }
+    loop dep in deps { raw = manifest_mod.pkg_add_dependency(raw, dep.name, shared4.DepSpec.Registry(dep.selector.copy())) }
     cli_files.write(manifest, raw) !! return ""
     noun: if deps.len() == 1 { "dependency" } else { "dependencies" }
-    "Lifted {deps.len()} inline {noun} into {JET_CLI_PACKAGE_FILE}\n"
+    "Lifted {deps.len()} inline {noun} into {shared5.PACKAGE_FILE2}\n"
+}
+
+shared5: module {
+init2: fn(args: [String], color: Bool, quiet: Bool, json: Bool) -[FS, Env]> Plan4 {
+    cwd: cli_files.cwd() !! "."
+    script: args.get(1)
+    base: cli_files.basename(cwd)
+    name: if base == "" || base == "/" { "app" } else { base }
+    message: pin.trust_pin_write_init(cwd, name, shared4.JET_VERSION) !! {
+        diagnostic: if err == .Pin(report) { report } else { panic("the init pin writer returned a non-pin error") }
+        return done2("", render.diagnostic_render(diagnostic, "", "", color), verbs.EXIT_USER_ERROR2)
+    }
+    lifted: if script == .Val(path) { lift(cwd, path) } else { "" }
+    done2("", status2("{lifted}{message}\n", quiet, json), verbs.EXIT_OK2)
+}
 }

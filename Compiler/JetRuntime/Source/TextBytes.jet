@@ -4,6 +4,214 @@
 // length) pair at RT_HOST_U8_STRIDE; a [U8] result is a fresh slot buffer
 // written to the out word, with the length returned (CAbiRoutes list_out).
 
+use {
+    alloc
+    int
+    raw_words
+    scheduler
+    text
+}
+
+// Native byte lists have packed one-byte elements; C borrows packed bytes.
+// Empty packed bytes use E4's non-null dangling convention, without allocation.
+#Export(c) jet_rt_bytes_pack: fn(list: I64) -> I64 {
+    length: shared3.word8(list)
+    if (length == I64{0}) { return I64{1} }
+    packed: alloc.jet_rt_alloc(length, I64{1})
+    data_value: shared3.word8(wrapping(list + I64{16}))
+    ^at: I64{0}
+    loop at < length {
+        shared3.put3(wrapping(packed + at), shared3.host_u8_get(data_value, at))
+        at += I64{1}
+    }
+    packed
+}
+
+#Export(c) jet_rt_bytes_free: fn(ptr: I64, len: I64) {
+    if (len != I64{0}) { alloc.jet_rt_free(ptr, len, I64{1}) }
+}
+
+#Export(c) jet_rt_bytes_unpack: fn(ptr: I64, len: I64) -> I64 {
+    header: shared3.coll_list_new()
+    if (len == I64{0}) { return header }
+    shared3.store7(header, len)
+    shared3.store7(wrapping(header + I64{8}), len)
+    shared3.store7(wrapping(header + I64{16}), shared3.coll_bytes_copy(ptr, len))
+    header
+}
+
+// Append count native [U8] elements starting at start. Reserve once,
+// then initialize every byte before publishing the new length.
+bytes_push: fn(target: I64, data_value: I64, start: I64, count: I64) {
+    if (count <= I64{0}) {
+        return
+    }
+    used: shared3.rt_text_len(target)
+    buffer: shared3.rt_text_reserve_extra(target, shared3.rt_text_data(target), used, count)
+    if (buffer == I64{0}) {
+        return
+    }
+    if (shared3.RT_HOST_U8_STRIDE == I64{1}) {
+        shared3.rt_text_bytes_copy(wrapping(buffer + used), wrapping(data_value + start), count)
+    } else {
+        ^at: I64{0}
+        loop at < count {
+            shared3.rt_text_put(wrapping(wrapping(buffer + used) + at), shared3.host_u8_get(data_value, start + at))
+            at += I64{1}
+        }
+    }
+    shared3.rt_text_store(wrapping(target + I64{8}), used + count)
+}
+
+// The end of the valid UTF-8 run of a native [U8] from `start`: the
+// index of the first invalid sequence, or length when the rest is valid.
+valid_end: fn(data_value: I64, start: I64, length: I64) -> I64 {
+    ^at: start
+    loop at < length {
+        // Packed ASCII words (no byte with the high bit) are valid as a whole,
+        // and so is an ASCII byte of the tail: rt_text_valid_width's width 1
+        // for a lead below 128, without the call. A tail under 8 bytes whose
+        // word stays inside one page is one load masked to the tail: the
+        // page holds the tail's bytes, so it is mapped, and the mask drops
+        // the bytes past them; an all-ASCII tail ends the run at length.
+        rest: wrapping(length - at)
+        if (shared3.RT_HOST_U8_STRIDE == I64{1}) {
+            if (rest >= I64{8}) {
+                if (shared3.rt_text_word(wrapping(data_value + at)) & I64{-9187201950435737472} == I64{0}) {
+                    at = wrapping(at + I64{8})
+                    skip
+                }
+            } else if (wrapping(data_value + at) & I64{4095} <= I64{4088}) {
+                // rest is 1..7 here, so its low bits are rest.
+                tail: shared3.rt_text_word(wrapping(data_value + at)) & wrapping((I64{1} << ((rest & I64{7}) * I64{8})) - I64{1})
+                if (tail & I64{-9187201950435737472} == I64{0}) { return length }
+            }
+        }
+        if (shared3.host_u8_get(data_value, at) < I64{128}) {
+            at = wrapping(at + I64{1})
+            skip
+        }
+        width: shared3.rt_text_valid_width(wrapping(data_value + at * shared3.RT_HOST_U8_STRIDE), length - at, shared3.RT_HOST_U8_STRIDE)
+        if (width < I64{0}) { return at }
+        at += width
+    }
+    length
+}
+
+// Exact copy of length native [U8] elements into a fresh owned text:
+// packed elements are the text's bytes, copied whole (rt_text_copy).
+bytes_owned: fn(data_value: I64, length: I64) -> I64 {
+    if (shared3.RT_HOST_U8_STRIDE == I64{1}) { return shared3.rt_text_copy(data_value, length) }
+    result: shared3.rt_text_builder_with_capacity(length)
+    bytes_push(result, data_value, I64{0}, length)
+    result
+}
+
+// text_bytes_owned's text as the value at `out`.
+owned_into: fn(out: I64, data_value: I64, length: I64) {
+    if (shared3.RT_HOST_U8_STRIDE == I64{1}) {
+        shared3.rt_text_copy_into(out, data_value, length)
+        return
+    }
+    text.jet_rt_string_builder_finish_into(out, bytes_owned(data_value, length))
+}
+
+// jet_string_validate_utf8: Ok() or the Utf8Error text, as the String value
+// at `failure` (the default Err's message cell).
+#Export(c) jet_string_validate_utf8: fn(data_value: I64, length: I64, failure: I64) -> I64 {
+    message: shared3.utf8_error(data_value, length)
+    if (message == I64{0}) { return I64{1} }
+    text.jet_rt_string_builder_finish_into(failure, message)
+    I64{0}
+}
+
+// jet_string_from_bytes: the validated copy as a 24-byte value at `ok`, or
+// UTF8Error taking the message. Bytes under 8 are read one at a time
+// (rt_text_short_word, which a [U8] just built by push serves without a
+// stall): all ASCII, that word is the inline value's first word.
+#Export(c) jet_string_from_bytes: fn(data_value: I64, length: I64, ok: I64, failure: I64) -> I64 {
+    if (shared3.RT_HOST_U8_STRIDE == I64{1} && length < I64{8}) {
+        word: shared3.rt_text_short_word(data_value, length)
+        if (word & I64{-9187201950435737472} == I64{0}) {
+            shared3.rt_text_store(ok, word)
+            shared3.rt_text_store(wrapping(ok + I64{8}), I64{0})
+            shared3.rt_text_store(wrapping(ok + I64{16}), shared3.RT_TEXT_VALUE_INLINE | (length << I64{56}))
+            return I64{1}
+        }
+    }
+    message: shared3.utf8_error(data_value, length)
+    if (message != I64{0}) {
+        shared3.rt_text_store(failure, shared3.text_error_take(message))
+        return I64{0}
+    }
+    owned_into(ok, data_value, length)
+    I64{1}
+}
+
+// String.from_utf8_lossy: one U+FFFD per maximal invalid subpart; a
+// truncated final sequence is replaced once. Each valid run is checked a
+// word at a time (text_bytes_valid_end) and copied in one push.
+rt_string_from_bytes_lossy: fn(data_value: I64, length: I64) -> I64 {
+    result: shared3.rt_text_builder_with_capacity(length)
+    ^at: I64{0}
+    loop at < length {
+        end: valid_end(data_value, at, length)
+        bytes_push(result, data_value, at, end - at)
+        if (end < length) {
+            shared3.rt_text_push_scalar(result, I64{65533})
+            at = end - shared3.rt_text_valid_width(wrapping(data_value + end * shared3.RT_HOST_U8_STRIDE), length - end, shared3.RT_HOST_U8_STRIDE)
+        } else { at = end }
+    }
+    result
+}
+
+// jet_string_bytes: the UTF-8 bytes as a fresh [U8], one block move into
+// the packed buffer (not a store per byte).
+#Export(c) jet_string_bytes: fn(value: I64, output: I64) -> I64 {
+    length: shared3.rt_text_len(value)
+    if (length == I64{0}) {
+        shared3.rt_text_store(output, I64{0})
+        return I64{0}
+    }
+    if (length > I64{9223372036854775807} /% shared3.RT_HOST_U8_STRIDE) {
+        shared3.rt_seq_capacity_overflow_stop()
+        return I64{0}
+    }
+    bytes: alloc.jet_rt_alloc_8(length * shared3.RT_HOST_U8_STRIDE)
+    data_value: shared3.rt_text_data(value)
+    if (shared3.RT_HOST_U8_STRIDE == I64{1}) { raw_words.jet_rt_mem_move(bytes, data_value, length) } else {
+        ^at: I64{0}
+        loop at < length {
+            shared3.host_u8_put(bytes, at, shared3.rt_text_byte(wrapping(data_value + at)))
+            at += I64{1}
+        }
+    }
+    shared3.rt_text_store(output, bytes)
+    length
+}
+
+// jet_raw_string_byte: the exact Int index crosses as its lent carrier; an
+// index outside the text's bytes is the list-position stop (Trap.jet
+// trap_list_position_stop), so no caller reads past the storage.
+#Export(c) jet_raw_string_byte: fn(value: I64, index: I64) -> I64 {
+    at: int.jet_int_owned_to_i64(index)
+    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    if (at < I64{0} || at >= shared3.rt_text_len(value)) {
+        shared3.list_position_stop(shared3.rt_text_len(value), at)
+        return I64{0}
+    }
+    shared3.rt_text_byte(wrapping(shared3.rt_text_data(value) + at))
+}
+
+// Layout A twins (Text.jet "Layout A entries"): the text is the value at
+// `out`.
+#Export(c) jet_string_from_bytes_lossy_into: fn(out: I64, data_value: I64, length: I64) {
+    text.jet_rt_string_builder_finish_into(out, rt_string_from_bytes_lossy(data_value, length))
+}
+
+#Export(c) jet_raw_bytes_into_text_into: fn(out: I64, data_value: I64, length: I64) { owned_into(out, data_value, length) }
+
+shared3: module {
 // The native [U8] carrier is packed, matching checked StorageLayout(U8)
 // and the generated C ABI's u8 elements. Every host byte-list seam shares it.
 RT_HOST_U8_STRIDE: I64{1}
@@ -21,247 +229,49 @@ host_u8_put: fn(data_value: I64, index: I64, byte: I64) {
 // over, so a caller that clears and reuses one List stops allocating
 // (`read_into`, #5976).
 rt_host_u8_list_room: fn(header: I64, room: I64) {
-    length: trap_word(header)
-    capacity: trap_word(wrapping(header + I64{8}))
+    length: word8(header)
+    capacity: word8(wrapping(header + I64{8}))
     if (capacity - length >= room) {
         return
     }
     ^grown: capacity * I64{2}
     if (grown < length + room) { grown = length + room }
-    data_value: trap_word(wrapping(header + I64{16}))
-    next: alloc_grow(if (capacity != I64{0}) { data_value } else { I64{0} }, header, grown * RT_HOST_U8_STRIDE, I64{8})
+    data_value: word8(wrapping(header + I64{16}))
+    next: grow(if (capacity != I64{0}) { data_value } else { I64{0} }, header, grown * RT_HOST_U8_STRIDE, I64{8})
     if (length != I64{0}) { rt_text_bytes_copy(next, data_value, length * RT_HOST_U8_STRIDE) }
-    if (capacity != I64{0}) { jet_rt_free(data_value, capacity * RT_HOST_U8_STRIDE, I64{8}) }
-    trap_store(wrapping(header + I64{8}), grown)
-    trap_store(wrapping(header + I64{16}), next)
-}
-
-// Native byte lists have packed one-byte elements; C borrows packed bytes.
-// Empty packed bytes use E4's non-null dangling convention, without allocation.
-#Export(c) jet_rt_bytes_pack: fn(list: I64) -> I64 {
-    length: trap_word(list)
-    if (length == I64{0}) { return I64{1} }
-    packed: jet_rt_alloc(length, I64{1})
-    data_value: trap_word(wrapping(list + I64{16}))
-    ^at: I64{0}
-    loop at < length {
-        trap_put(wrapping(packed + at), host_u8_get(data_value, at))
-        at += I64{1}
-    }
-    packed
-}
-
-#Export(c) jet_rt_bytes_free: fn(ptr: I64, len: I64) {
-    if (len != I64{0}) { jet_rt_free(ptr, len, I64{1}) }
-}
-
-#Export(c) jet_rt_bytes_unpack: fn(ptr: I64, len: I64) -> I64 {
-    header: coll_list_new()
-    if (len == I64{0}) { return header }
-    trap_store(header, len)
-    trap_store(wrapping(header + I64{8}), len)
-    trap_store(wrapping(header + I64{16}), coll_bytes_copy(ptr, len))
-    header
-}
-
-// Append count native [U8] elements starting at start. Reserve once,
-// then initialize every byte before publishing the new length.
-text_bytes_push: fn(target: I64, data_value: I64, start: I64, count: I64) {
-    if (count <= I64{0}) {
-        return
-    }
-    used: rt_text_len(target)
-    buffer: rt_text_reserve_extra(target, rt_text_data(target), used, count)
-    if (buffer == I64{0}) {
-        return
-    }
-    if (RT_HOST_U8_STRIDE == I64{1}) {
-        rt_text_bytes_copy(wrapping(buffer + used), wrapping(data_value + start), count)
-    } else {
-        ^at: I64{0}
-        loop at < count {
-            rt_text_put(wrapping(wrapping(buffer + used) + at), host_u8_get(data_value, start + at))
-            at += I64{1}
-        }
-    }
-    rt_text_store(wrapping(target + I64{8}), used + count)
-}
-
-// The end of the valid UTF-8 run of a native [U8] from `start`: the
-// index of the first invalid sequence, or length when the rest is valid.
-text_bytes_valid_end: fn(data_value: I64, start: I64, length: I64) -> I64 {
-    ^at: start
-    loop at < length {
-        // Packed ASCII words (no byte with the high bit) are valid as a whole,
-        // and so is an ASCII byte of the tail: rt_text_valid_width's width 1
-        // for a lead below 128, without the call. A tail under 8 bytes whose
-        // word stays inside one page is one load masked to the tail: the
-        // page holds the tail's bytes, so it is mapped, and the mask drops
-        // the bytes past them; an all-ASCII tail ends the run at length.
-        rest: wrapping(length - at)
-        if (RT_HOST_U8_STRIDE == I64{1}) {
-            if (rest >= I64{8}) {
-                if (rt_text_word(wrapping(data_value + at)) & I64{-9187201950435737472} == I64{0}) {
-                    at = wrapping(at + I64{8})
-                    skip
-                }
-            } else if (wrapping(data_value + at) & I64{4095} <= I64{4088}) {
-                // rest is 1..7 here, so its low bits are rest.
-                tail: rt_text_word(wrapping(data_value + at)) & wrapping((I64{1} << ((rest & I64{7}) * I64{8})) - I64{1})
-                if (tail & I64{-9187201950435737472} == I64{0}) { return length }
-            }
-        }
-        if (host_u8_get(data_value, at) < I64{128}) {
-            at = wrapping(at + I64{1})
-            skip
-        }
-        width: rt_text_valid_width(wrapping(data_value + at * RT_HOST_U8_STRIDE), length - at, RT_HOST_U8_STRIDE)
-        if (width < I64{0}) { return at }
-        at += width
-    }
-    length
+    if (capacity != I64{0}) { alloc.jet_rt_free(data_value, capacity * RT_HOST_U8_STRIDE, I64{8}) }
+    store7(wrapping(header + I64{8}), grown)
+    store7(wrapping(header + I64{16}), next)
 }
 
 // The UTF-8 error display of the first invalid sequence, or 0 when the native
 // [U8] is valid UTF-8. A truncated final sequence is the "incomplete" form;
 // otherwise the invalid subpart length is reported.
-text_bytes_utf8_error: fn(data_value: I64, length: I64) -> I64 {
-    at: text_bytes_valid_end(data_value, I64{0}, length)
+utf8_error: fn(data_value: I64, length: I64) -> I64 {
+    at: valid_end(data_value, I64{0}, length)
     if (at == length) { return I64{0} }
     width: rt_text_valid_width(wrapping(data_value + at * RT_HOST_U8_STRIDE), length - at, RT_HOST_U8_STRIDE)
-    message: jet_rt_string_builder_new()
+    message: text.jet_rt_string_builder_new()
     lead: host_u8_get(data_value, at)
     expected: if (lead >= I64{194} && lead <= I64{223}) { I64{2} } else if (lead >= I64{224} && lead <= I64{239}) { I64{3} } else if (lead >= I64{240} && lead <= I64{244}) { I64{4} } else { I64{1} }
     if (expected > I64{1} && at - width == length) {
-        jet_rt_string_builder_push(message, rt_static_text("incomplete utf-8 byte sequence from index "))
+        text.jet_rt_string_builder_push(message, rt_static_text("incomplete utf-8 byte sequence from index "))
         rt_text_push_number(message, at)
     } else {
-        jet_rt_string_builder_push(message, rt_static_text("invalid utf-8 sequence of "))
+        text.jet_rt_string_builder_push(message, rt_static_text("invalid utf-8 sequence of "))
         rt_text_push_number(message, -width)
-        jet_rt_string_builder_push(message, rt_static_text(" bytes from index "))
+        text.jet_rt_string_builder_push(message, rt_static_text(" bytes from index "))
         rt_text_push_number(message, at)
     }
     message
-}
-
-// Exact copy of length native [U8] elements into a fresh owned text:
-// packed elements are the text's bytes, copied whole (rt_text_copy).
-text_bytes_owned: fn(data_value: I64, length: I64) -> I64 {
-    if (RT_HOST_U8_STRIDE == I64{1}) { return rt_text_copy(data_value, length) }
-    result: rt_text_builder_with_capacity(length)
-    text_bytes_push(result, data_value, I64{0}, length)
-    result
-}
-
-// text_bytes_owned's text as the value at `out`.
-text_bytes_owned_into: fn(out: I64, data_value: I64, length: I64) {
-    if (RT_HOST_U8_STRIDE == I64{1}) {
-        rt_text_copy_into(out, data_value, length)
-        return
-    }
-    jet_rt_string_builder_finish_into(out, text_bytes_owned(data_value, length))
-}
-
-// jet_string_validate_utf8: Ok() or the Utf8Error text, as the String value
-// at `failure` (the default Err's message cell).
-#Export(c) jet_string_validate_utf8: fn(data_value: I64, length: I64, failure: I64) -> I64 {
-    message: text_bytes_utf8_error(data_value, length)
-    if (message == I64{0}) { return I64{1} }
-    jet_rt_string_builder_finish_into(failure, message)
-    I64{0}
-}
-
-// jet_string_from_bytes: the validated copy as a 24-byte value at `ok`, or
-// UTF8Error taking the message. Bytes under 8 are read one at a time
-// (rt_text_short_word, which a [U8] just built by push serves without a
-// stall): all ASCII, that word is the inline value's first word.
-#Export(c) jet_string_from_bytes: fn(data_value: I64, length: I64, ok: I64, failure: I64) -> I64 {
-    if (RT_HOST_U8_STRIDE == I64{1} && length < I64{8}) {
-        word: rt_text_short_word(data_value, length)
-        if (word & I64{-9187201950435737472} == I64{0}) {
-            rt_text_store(ok, word)
-            rt_text_store(wrapping(ok + I64{8}), I64{0})
-            rt_text_store(wrapping(ok + I64{16}), RT_TEXT_VALUE_INLINE | (length << I64{56}))
-            return I64{1}
-        }
-    }
-    message: text_bytes_utf8_error(data_value, length)
-    if (message != I64{0}) {
-        rt_text_store(failure, text_error_take(message))
-        return I64{0}
-    }
-    text_bytes_owned_into(ok, data_value, length)
-    I64{1}
-}
-
-// String.from_utf8_lossy: one U+FFFD per maximal invalid subpart; a
-// truncated final sequence is replaced once. Each valid run is checked a
-// word at a time (text_bytes_valid_end) and copied in one push.
-rt_string_from_bytes_lossy: fn(data_value: I64, length: I64) -> I64 {
-    result: rt_text_builder_with_capacity(length)
-    ^at: I64{0}
-    loop at < length {
-        end: text_bytes_valid_end(data_value, at, length)
-        text_bytes_push(result, data_value, at, end - at)
-        if (end < length) {
-            rt_text_push_scalar(result, I64{65533})
-            at = end - rt_text_valid_width(wrapping(data_value + end * RT_HOST_U8_STRIDE), length - end, RT_HOST_U8_STRIDE)
-        } else { at = end }
-    }
-    result
 }
 
 // rt_raw_bytes_into_text: Jet validated these bytes first; the borrowed list
 // is copied, never adopted, into a fresh String cell (rt_text_cell_free
 // releases it).
 rt_raw_bytes_into_text: fn(data_value: I64, length: I64) -> I64 {
-    cell: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
-    text_bytes_owned_into(cell, data_value, length)
+    cell: alloc.jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+    owned_into(cell, data_value, length)
     cell
 }
-
-// jet_string_bytes: the UTF-8 bytes as a fresh [U8], one block move into
-// the packed buffer (not a store per byte).
-#Export(c) jet_string_bytes: fn(value: I64, output: I64) -> I64 {
-    length: rt_text_len(value)
-    if (length == I64{0}) {
-        rt_text_store(output, I64{0})
-        return I64{0}
-    }
-    if (length > I64{9223372036854775807} /% RT_HOST_U8_STRIDE) {
-        rt_seq_capacity_overflow_stop()
-        return I64{0}
-    }
-    bytes: jet_rt_alloc_8(length * RT_HOST_U8_STRIDE)
-    data_value: rt_text_data(value)
-    if (RT_HOST_U8_STRIDE == I64{1}) { jet_rt_mem_move(bytes, data_value, length) } else {
-        ^at: I64{0}
-        loop at < length {
-            host_u8_put(bytes, at, rt_text_byte(wrapping(data_value + at)))
-            at += I64{1}
-        }
-    }
-    rt_text_store(output, bytes)
-    length
 }
-
-// jet_raw_string_byte: the exact Int index crosses as its lent carrier; an
-// index outside the text's bytes is the list-position stop (Trap.jet
-// trap_list_position_stop), so no caller reads past the storage.
-#Export(c) jet_raw_string_byte: fn(value: I64, index: I64) -> I64 {
-    at: jet_int_owned_to_i64(index)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    if (at < I64{0} || at >= rt_text_len(value)) {
-        trap_list_position_stop(rt_text_len(value), at)
-        return I64{0}
-    }
-    rt_text_byte(wrapping(rt_text_data(value) + at))
-}
-
-// Layout A twins (Text.jet "Layout A entries"): the text is the value at
-// `out`.
-#Export(c) jet_string_from_bytes_lossy_into: fn(out: I64, data_value: I64, length: I64) {
-    jet_rt_string_builder_finish_into(out, rt_string_from_bytes_lossy(data_value, length))
-}
-
-#Export(c) jet_raw_bytes_into_text_into: fn(out: I64, data_value: I64, length: I64) { text_bytes_owned_into(out, data_value, length) }

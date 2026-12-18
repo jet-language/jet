@@ -1,47 +1,32 @@
 use {
-    jet_foundation.[TYPE_ID_BOOL, TypeID, TypeView, compiler_threads_single]
-    jet_ir.[
-        IROp,
-        IRSlotKind,
-        IR_STOP_POLL_KEY,
-        IR_VERIFY_OWN_LEAK,
-        ir_builder_new,
-        ir_call_closure,
-        ir_emit,
-        ir_exit_statement_guards,
-        ir_function_new,
-        ir_intern_name,
-        ir_module_new,
-        ir_name,
-        ir_new_slot,
-        ir_program_standalone,
-        ir_release,
-        ir_type_make,
-        ir_value_type,
-        ir_verify_own_module
-    ]
+    foundation: jet_foundation.common
+    shared3: jet_ir.shared3
+}
+use {
+    threads: jet_foundation.threads
+    verify_own: jet_ir.verify_own
 }
 
 #Test("a forwarded closure stop skips the box, a new stop drops the completed box") {
-    ^m: ir_module_new()
+    ^m: shared3.module_new()
     m.stop_points = true
     m.user_values = true
-    p: ir_program_standalone()
-    ^b: ir_builder_new(ir_function_new(^m, "dispatch", "test:dispatch", "", "closure.jet", 1))
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "dispatch", "test:dispatch", "", "closure.jet", 1))
     // Equal scalar payloads isolate the merged owner from payload cleanup
     // and the size-changing rebox of a Never error.
-    carrier: ir_type_make(^m, p, TypeView.Result{ok: TYPE_ID_BOOL, err: TYPE_ID_BOOL})
-    signature: ir_type_make(^m, p, TypeView.Fn{params: [TypeID]{}, ret: carrier, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
-    closure_row: ir_value_type(^m, p, signature) ?? panic("missing closure row")
-    row: ir_value_type(^m, p, carrier) ?? panic("missing Result row")
-    boxed: ir_new_slot(^b, closure_row, IRSlotKind.Param, ir_intern_name(^m, "boxed"))
-    result: ir_call_closure(^m, p, ^b, boxed, [Int]{}, row)
+    carrier: shared3.type_make2(^m, p, foundation.TypeView.Result{ok: foundation.TYPE_ID_BOOL, err: foundation.TYPE_ID_BOOL})
+    signature: shared3.type_make2(^m, p, foundation.TypeView.Fn{params: [foundation.TypeID]{}, ret: carrier, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    closure_row: shared3.value_type2(^m, p, signature) ?? panic("missing closure row")
+    row: shared3.value_type2(^m, p, carrier) ?? panic("missing Result row")
+    boxed: shared3.new_slot(^b, closure_row, shared3.SlotKind.Param, shared3.intern_name(^m, "boxed"))
+    result: shared3.call_closure(^m, p, ^b, boxed, [Int]{}, row)
     assert_eq(b.error, "")
     ^hands_on: 0
     ^cleanup: -1
     loop at in 0..<b.f.op.len() {
         if b.f.op[at] == .CallIndirect {
-            assert(b.f.op[at + 1] == .Call && ir_name(m, m.functions[b.f.a[at + 1]].key) == IR_STOP_POLL_KEY)
+            assert(b.f.op[at + 1] == .Call && shared3.name2(m, m.functions[b.f.a[at + 1]].key) == shared3.STOP_POLL_KEY)
             assert(b.f.op[at + 2] == .If && b.f.op[at + 3] == .Br)
             hands_on += 1
         }
@@ -49,18 +34,18 @@ use {
     }
     assert_eq(hands_on, 2)
     assert(cleanup >= 0)
-    ir_release(m, ^b, result)
-    ir_exit_statement_guards(^b, 0)
-    _: ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, 1)
+    shared3.release3(m, ^b, result)
+    shared3.exit_statement_guards(^b, 0)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
     id: m.functions.len()
     m.functions.push(b.f.move())
-    clean: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+    clean: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
     assert_eq(clean.len(), 0)
 
     // The outer poll need not be forwarding. Removing just its cleanup
     // leaks a successfully returned box even with the normal drop intact.
-    m.functions[id].op[cleanup] = IROp.Nop
-    broken: ir_verify_own_module(^m, "ir.build", compiler_threads_single())
+    m.functions[id].op[cleanup] = shared3.Op2.Nop
+    broken: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
     assert_eq(broken.len(), 1)
-    assert_eq(broken[0].rule, IR_VERIFY_OWN_LEAK)
+    assert_eq(broken[0].rule, verify_own.LEAK)
 }

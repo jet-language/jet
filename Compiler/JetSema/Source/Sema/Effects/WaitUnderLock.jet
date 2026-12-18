@@ -1,58 +1,17 @@
 // Post-solve busy-wait filtering for L0207 (`Jet.SharedBusyWait`): replaces
 // the old AST blocking-call name list with solved effect-row (`Time.Wait`)
 // checking over each candidate loop's checked body.
-use jet_foundation.[
-    BodyTree,
-    FnBody,
-    Interner,
-    InternerDelta,
-    NodeKind,
-    Span,
-    body_each_expr_child,
-    body_each_stmt_child,
-    effect_scope_covers,
-    types_view,
-]
-
-sema_effect_check_wait_under_lock: fn(type_table: Interner, type_delta: [InternerDelta], modules: ^[SemaGraphModuleResult], calls: SemaEffectCallIndex, solved: [[String]]) {
-    loop module_index in 0..<modules.len() {
-        ^has_candidate: false
-        loop diagnostic in modules[module_index].diagnostics {
-            if diagnostic.code == "L0207" {
-                has_candidate = true
-                break
-            }
-        }
-        if !has_candidate { skip }
-        // Compiler-owned calls may have no declaration node. Index their
-        // checked rows once, then consult only sites visited in the body
-        // (not the loop condition or a nested lambda's deferred body).
-        ^waits: [Int:Int]{}
-        loop site in modules[module_index].call_facts {
-            if sema_shared_access_effects_cover_wait(site.facts.effect_bound) {
-                waits[site.span.start] = site.span.end
-            }
-        }
-        ^index: modules[module_index].diagnostics.len()
-        loop index > 0 {
-            index -= 1
-            if modules[module_index].diagnostics[index].code != "L0207" { skip }
-            diag_span: modules[module_index].diagnostics[index].span ?? skip
-            if sema_wait_under_lock_module_suppressed(type_table, type_delta, modules[module_index].functions, diag_span, calls, solved, waits) {
-                ^_: modules[module_index].diagnostics.remove(index, .Slot)
-            }
-        }
-    }
-}
+use foundation: jet_foundation.common
+use body_mod: jet_foundation.body
 
 priv sema_wait_under_lock_row_waits: fn(row: [String]) -> Bool {
     loop entry in row {
-        if effect_scope_covers(entry, "Time.Wait") { return true }
+        if foundation.scope_covers(entry, "Time.Wait") { return true }
     }
     false
 }
 
-priv sema_wait_under_lock_module_suppressed: fn(type_table: Interner, type_delta: [InternerDelta], functions: [FnBody], span: Span, calls: SemaEffectCallIndex, solved: [[String]], waits: [Int:Int]) -> Bool {
+priv sema_wait_under_lock_module_suppressed: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], functions: [foundation.FnBody], span: foundation.Span, calls: shared3.EffectCallIndex, solved: [[String]], waits: [Int:Int]) -> Bool {
     loop function in functions {
         if function.stand_in { skip }
         tree: function.tree
@@ -71,7 +30,7 @@ priv sema_wait_under_lock_module_suppressed: fn(type_table: Interner, type_delta
     false
 }
 
-priv sema_wait_under_lock_matches_loop: fn(tree: BodyTree, condition: Int, loop_span: Span, diag_span: Span) -> Bool {
+priv sema_wait_under_lock_matches_loop: fn(tree: foundation.Tree, condition: Int, loop_span: foundation.Span, diag_span: foundation.Span) -> Bool {
     if diag_span.start < loop_span.start || diag_span.end > loop_span.end { return false }
     cond_index: condition - tree.node_base
     if cond_index < 0 || cond_index >= tree.nodes.len() { return false }
@@ -79,12 +38,12 @@ priv sema_wait_under_lock_matches_loop: fn(tree: BodyTree, condition: Int, loop_
     cond_span.end == diag_span.end || (cond_span.start <= diag_span.start && diag_span.end <= cond_span.end)
 }
 
-priv sema_wait_under_lock_stmts_wait: fn(type_table: Interner, type_delta: [InternerDelta], tree: BodyTree, body: [Int], calls: SemaEffectCallIndex, solved: [[String]], waits: [Int:Int]) -> Bool {
+priv sema_wait_under_lock_stmts_wait: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], tree: foundation.Tree, body: [Int], calls: shared3.EffectCallIndex, solved: [[String]], waits: [Int:Int]) -> Bool {
     ^work: [Int]{}
     loop stmt_id in body {
         stmt_index: stmt_id - tree.stmt_base
         if stmt_index < 0 || stmt_index >= tree.stmts.len() { skip }
-        body_each_stmt_child(tree, tree.stmts[stmt_index], fn(^work, child: Int) { work.push(child) })
+        body_mod.each_stmt_child(tree, tree.stmts[stmt_index], fn(^work, child: Int) { work.push(child) })
     }
     loop work.len() > 0 {
         node_id: work.pop() ?? break
@@ -94,27 +53,27 @@ priv sema_wait_under_lock_stmts_wait: fn(type_table: Interner, type_delta: [Inte
         if node.kind == .Lambda(_) { skip }
         if waits.get(node.span.start) == Val(node.span.end) { return true }
         if sema_wait_under_lock_node_waits(type_table, type_delta, node.kind, calls, solved) { return true }
-        body_each_expr_child(tree, node, fn(^work, child: Int) { work.push(child) })
+        body_mod.each_expr_child(tree, node, fn(^work, child: Int) { work.push(child) })
     }
     false
 }
 
-priv sema_wait_under_lock_node_waits: fn(type_table: Interner, type_delta: [InternerDelta], kind: NodeKind, calls: SemaEffectCallIndex, solved: [[String]]) -> Bool {
+priv sema_wait_under_lock_node_waits: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], kind: foundation.NodeKind, calls: shared3.EffectCallIndex, solved: [[String]]) -> Bool {
     if kind == .Call(callee, _, _) {
-        target: sema_effect_decl_node(calls, callee)
+        target: shared3.effect_decl_node(calls, callee)
         return target >= 0 && target < solved.len() && sema_wait_under_lock_row_waits(solved[target])
     }
     if kind == .MethodCall(_, method, _, _) {
-        target: sema_effect_node_index_symbol(calls.node_by_key, method.symbol) ?? return false
+        target: shared3.effect_node_index_symbol(calls.node_by_key, method.symbol) ?? return false
         return target >= 0 && target < solved.len() && sema_wait_under_lock_row_waits(solved[target])
     }
     if kind == .StaticCall(_, _, method, _, _) {
-        target: sema_effect_node_index_symbol(calls.node_by_key, method.symbol) ?? return false
+        target: shared3.effect_node_index_symbol(calls.node_by_key, method.symbol) ?? return false
         return target >= 0 && target < solved.len() && sema_wait_under_lock_row_waits(solved[target])
     }
     if kind == .IndirectCall(_, _, _, signature) {
-        if types_view(type_table, type_delta, signature) == .Fn(_, _, bound, _, _, _) {
-            return sema_shared_access_effects_cover_wait(bound)
+        if foundation.types_view(type_table, type_delta, signature) == .Fn(_, _, bound, _, _, _) {
+            return shared3.effects_cover_wait(bound)
         }
         return false
     }
@@ -127,8 +86,41 @@ priv sema_wait_under_lock_node_waits: fn(type_table: Interner, type_delta: [Inte
     if kind == .HostCall(call) {
         if call == .YieldSend(_) { return true }
         if call == .EffectCall(_, effect_token, _, _, _, _, _) {
-            return effect_scope_covers(effect_token, "Time.Wait")
+            return foundation.scope_covers(effect_token, "Time.Wait")
         }
     }
     false
+}
+
+shared3: module {
+effect_check_wait_under_lock: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: ^[GraphModuleResult], calls: EffectCallIndex, solved: [[String]]) {
+    loop module_index in 0..<modules.len() {
+        ^has_candidate: false
+        loop diagnostic in modules[module_index].diagnostics {
+            if diagnostic.code == "L0207" {
+                has_candidate = true
+                break
+            }
+        }
+        if !has_candidate { skip }
+        // Compiler-owned calls may have no declaration node. Index their
+        // checked rows once, then consult only sites visited in the body
+        // (not the loop condition or a nested lambda's deferred body).
+        ^waits: [Int:Int]{}
+        loop site in modules[module_index].call_facts {
+            if effects_cover_wait(site.facts.effect_bound) {
+                waits[site.span.start] = site.span.end
+            }
+        }
+        ^index: modules[module_index].diagnostics.len()
+        loop index > 0 {
+            index -= 1
+            if modules[module_index].diagnostics[index].code != "L0207" { skip }
+            diag_span: modules[module_index].diagnostics[index].span ?? skip
+            if sema_wait_under_lock_module_suppressed(type_table, type_delta, modules[module_index].functions, diag_span, calls, solved, waits) {
+                ^_: modules[module_index].diagnostics.remove(index, .Slot)
+            }
+        }
+    }
+}
 }

@@ -18,6 +18,13 @@
 // waits for that answer and stages it, where the program's entry can wait
 // (Sync.jet jet_rt_host_can_wait); elsewhere there is none.
 
+use {
+    alloc
+    int
+    scheduler
+    sync
+}
+
 // The headless provider: 0 is absent, -1 declines, and nothing is staged.
 #Export(c) jet_ui_provider_capability: fn(capability: I64) -> I64 { I64{0} }
 
@@ -55,26 +62,26 @@
 ui_host_take_into: fn(answer: I64, some: I64) -> I64 {
     length: ui_host_answer_length(answer)
     if (length < I64{0}) { return I64{0} }
-    buffer: jet_rt_alloc(if (length == I64{0}) { I64{1} } else { length }, I64{1})
+    buffer: alloc.jet_rt_alloc(if (length == I64{0}) { I64{1} } else { length }, I64{1})
     jet_ui_provider_take(buffer)
-    text: rt_text_lossy(buffer, length)
-    jet_rt_free(buffer, if (length == I64{0}) { I64{1} } else { length }, I64{1})
-    if (jet_rt_session_propagate() != I64{0}) { return I64{0} }
-    rt_text_settle(some, text)
+    text: shared3.rt_text_lossy(buffer, length)
+    alloc.jet_rt_free(buffer, if (length == I64{0}) { I64{1} } else { length }, I64{1})
+    if (scheduler.jet_rt_session_propagate() != I64{0}) { return I64{0} }
+    shared3.rt_text_settle(some, text)
     I64{1}
 }
 
 // The staged bytes of the leaf's answer as a fresh [U8] in
 // data_out/length_out, presence 1; 0 when the leaf staged none.
 ui_host_take_bytes: fn(answer: I64, data_out: I64, length_out: I64) -> I64 {
-    rt_text_store(data_out, I64{0})
-    rt_text_store(length_out, I64{0})
+    shared3.rt_text_store(data_out, I64{0})
+    shared3.rt_text_store(length_out, I64{0})
     length: ui_host_answer_length(answer)
     if (length < I64{0}) { return I64{0} }
-    buffer: jet_rt_alloc(if (length == I64{0}) { I64{1} } else { length }, I64{1})
+    buffer: alloc.jet_rt_alloc(if (length == I64{0}) { I64{1} } else { length }, I64{1})
     jet_ui_provider_take(buffer)
-    rt_text_store(length_out, packed_bytes_out(buffer, length, data_out))
-    jet_rt_free(buffer, if (length == I64{0}) { I64{1} } else { length }, I64{1})
+    shared3.rt_text_store(length_out, shared3.packed_bytes_out(buffer, length, data_out))
+    alloc.jet_rt_free(buffer, if (length == I64{0}) { I64{1} } else { length }, I64{1})
     I64{1}
 }
 
@@ -83,13 +90,13 @@ ui_host_take_bytes: fn(answer: I64, data_out: I64, length_out: I64) -> I64 {
 // waits for it where it can, and has none where it can't.
 ui_host_answer_length: fn(answer: I64) -> I64 {
     if (answer != I64{-2}) { return answer }
-    if (jet_rt_host_can_wait() == I64{0}) { return I64{-1} }
+    if (sync.jet_rt_host_can_wait() == I64{0}) { return I64{-1} }
     jet_ui_provider_settle()
 }
 
 // The jet.runtime.ui leaves Core's UI host calls: the answers as Jet values.
 #Export(c) jet_ui_host_capability: fn(capability: I64) -> Bool {
-    jet_ui_provider_capability(jet_int_owned_to_i64(capability)) == I64{1}
+    jet_ui_provider_capability(int.jet_int_owned_to_i64(capability)) == I64{1}
 }
 
 #Export(c) jet_ui_host_clipboard_get: fn(some: I64) -> I64 {
@@ -97,33 +104,35 @@ ui_host_answer_length: fn(answer: I64) -> I64 {
 }
 
 #Export(c) jet_ui_host_clipboard_set: fn(text: I64) -> Bool {
-    jet_ui_provider_clipboard_set(rt_text_data(text), rt_text_len(text)) == I64{0}
+    jet_ui_provider_clipboard_set(shared3.rt_text_data(text), shared3.rt_text_len(text)) == I64{0}
 }
 
 #Export(c) jet_ui_host_event_pop: fn(queue: I64, some: I64) -> I64 {
-    ui_host_take_into(jet_ui_provider_event_pop(jet_int_owned_to_i64(queue)), some)
+    ui_host_take_into(jet_ui_provider_event_pop(int.jet_int_owned_to_i64(queue)), some)
 }
 
 #Export(c) jet_ui_host_key_claim: fn(claim: I64) -> Bool {
-    jet_ui_provider_key_claim(rt_text_data(claim), rt_text_len(claim)) == I64{0}
+    jet_ui_provider_key_claim(shared3.rt_text_data(claim), shared3.rt_text_len(claim)) == I64{0}
 }
 
 #Export(c) jet_ui_host_save_file: fn(name: I64, media: I64, bytes: I64, length: I64) -> Bool {
-    jet_ui_provider_save_file(rt_text_data(name), rt_text_len(name), rt_text_data(media), rt_text_len(media), bytes, length) == I64{0}
+    jet_ui_provider_save_file(shared3.rt_text_data(name), shared3.rt_text_len(name), shared3.rt_text_data(media), shared3.rt_text_len(media), bytes, length) == I64{0}
 }
 
 #Export(c) jet_ui_host_dialog_request: fn(kind: I64, request: I64) -> I64 {
-    jet_int_owned_from_i64(jet_ui_provider_dialog_request(jet_int_owned_to_i64(kind), rt_text_data(request), rt_text_len(request)))
+    int.jet_int_owned_from_i64(jet_ui_provider_dialog_request(int.jet_int_owned_to_i64(kind), shared3.rt_text_data(request), shared3.rt_text_len(request)))
 }
 
 #Export(c) jet_ui_host_dialog_result: fn(token: I64, some: I64) -> I64 {
-    ui_host_take_into(jet_ui_provider_dialog_result(jet_int_owned_to_i64(token)), some)
+    ui_host_take_into(jet_ui_provider_dialog_result(int.jet_int_owned_to_i64(token)), some)
 }
 
 #Export(c) jet_ui_host_device: fn(kind: I64, request: I64, some: I64) -> I64 {
-    ui_host_take_into(jet_ui_provider_device(jet_int_owned_to_i64(kind), rt_text_data(request), rt_text_len(request)), some)
+    ui_host_take_into(jet_ui_provider_device(int.jet_int_owned_to_i64(kind), shared3.rt_text_data(request), shared3.rt_text_len(request)), some)
 }
 
 #Export(c) jet_ui_host_device_bytes: fn(kind: I64, request: I64, data_out: I64, length_out: I64) -> I64 {
-    ui_host_take_bytes(jet_ui_provider_device(jet_int_owned_to_i64(kind), rt_text_data(request), rt_text_len(request)), data_out, length_out)
+    ui_host_take_bytes(jet_ui_provider_device(int.jet_int_owned_to_i64(kind), shared3.rt_text_data(request), shared3.rt_text_len(request)), data_out, length_out)
 }
+
+shared3: module {}

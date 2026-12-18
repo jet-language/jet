@@ -2,55 +2,20 @@
 // (sema_numeric_unit_conversion_exact_service), made when the host opts into
 // them (SemaRegistrationHostHooks.unit_conversion).
 use {
-    jet_foundation.[
-        UnitRatio,
-    ]
+    items: jet_foundation.items
     math: core.math
 }
 
-SemaNumericUnitConversionProof: enum {
+NumericUnitConversionProof: enum {
     Exact(value: Float),
     Inexact,
     Unavailable,
 }
 
-// Whether a check proves the unit conversion of a concrete value exact
-// (sema_numeric_unit_conversion_exact_service) or leaves it unproved.
-SemaUnitConversion: enum {
-    Exact,
-    Unavailable,
-}
-
-// The compiler services a host opts into, as plain data: what a check on
-// any compiler thread reaches. No host function value is in it, so it
-// copies and crosses threads, and every service it names is the checker's
-// own pure one.
-SemaHostServices: struct {
-    unit_conversion: SemaUnitConversion,
-}
-
-sema_host_services_unavailable: fn() -> SemaHostServices {
-    SemaHostServices{unit_conversion: SemaUnitConversion.Unavailable}
-}
-
-// The host services `hooks` offers, lent as plain data to checks on any
-// compiler thread.
-sema_host_services: fn(hooks: SemaRegistrationHostHooks) -> SemaHostServices {
-    SemaHostServices{unit_conversion: hooks.unit_conversion}
-}
-
-sema_numeric_unit_conversion_exact: fn(services: SemaHostServices, value: Float, scale: UnitRatio, offset: UnitRatio) -> SemaNumericUnitConversionProof {
-    if services.unit_conversion == SemaUnitConversion.Unavailable {
-        return SemaNumericUnitConversionProof.Unavailable
-    }
-    result: sema_numeric_unit_conversion_exact_service(value, "{scale.numerator}", "{scale.denominator}", "{offset.numerator}", "{offset.denominator}") ?? return SemaNumericUnitConversionProof.Inexact
-    SemaNumericUnitConversionProof.Exact{value: result}
-}
-
 // The exact unit conversion service: `value * scale + offset`, each ratio
 // given as numerator and denominator text, when that is an integer some
 // Float holds exactly; else None.
-sema_numeric_unit_conversion_exact_service: fn(value: Float, scale_numerator: String, scale_denominator: String, offset_numerator: String, offset_denominator: String) -[]> Float? {
+numeric_unit_conversion_exact_service: fn(value: Float, scale_numerator: String, scale_denominator: String, offset_numerator: String, offset_denominator: String) -[]> Float? {
     if !math.is_finite(value) { return None }
     // `value` is exactly `top / bottom`, `bottom` a power of two.
     bits: math.to_bits(value)
@@ -64,8 +29,8 @@ sema_numeric_unit_conversion_exact_service: fn(value: Float, scale_numerator: St
     if power > 0 { top = top << power }
     bottom: if power < 0 { 1 << (0 - power) } else { 1 }
     if value < 0.0 { top = -top }
-    ^numerator: top * sema_numeric_ratio_part(scale_numerator) * sema_numeric_ratio_part(offset_denominator) + sema_numeric_ratio_part(offset_numerator) * bottom * sema_numeric_ratio_part(scale_denominator)
-    ^denominator: bottom * sema_numeric_ratio_part(scale_denominator) * sema_numeric_ratio_part(offset_denominator)
+    ^numerator: top * numeric_ratio_part(scale_numerator) * numeric_ratio_part(offset_denominator) + numeric_ratio_part(offset_numerator) * bottom * numeric_ratio_part(scale_denominator)
+    ^denominator: bottom * numeric_ratio_part(scale_denominator) * numeric_ratio_part(offset_denominator)
     if denominator == 0 { return None }
     if denominator < 0 {
         numerator = -numerator
@@ -96,7 +61,7 @@ sema_numeric_unit_conversion_exact_service: fn(value: Float, scale_numerator: St
     Val(if converted < 0 { -result } else { result })
 }
 
-sema_numeric_ratio_part: fn(text: String) -[]> Int {
+numeric_ratio_part: fn(text: String) -[]> Int {
     ^negative: false
     ^total: 0
     loop byte in text.bytes() {
@@ -104,4 +69,39 @@ sema_numeric_ratio_part: fn(text: String) -[]> Int {
         if code == 45 { negative = true } else { total = total * 10 + (code - 48) }
     }
     if negative { -total } else { total }
+}
+
+shared3: module {
+// Whether a check proves the unit conversion of a concrete value exact
+// (sema_numeric_unit_conversion_exact_service) or leaves it unproved.
+UnitConversion: enum {
+    Exact,
+    Unavailable,
+}
+
+// The compiler services a host opts into, as plain data: what a check on
+// any compiler thread reaches. No host function value is in it, so it
+// copies and crosses threads, and every service it names is the checker's
+// own pure one.
+HostServices: struct {
+    unit_conversion: UnitConversion,
+}
+
+host_services_unavailable: fn() -> HostServices {
+    HostServices{unit_conversion: UnitConversion.Unavailable}
+}
+
+// The host services `hooks` offers, lent as plain data to checks on any
+// compiler thread.
+host_services: fn(hooks: RegistrationHostHooks) -> HostServices {
+    HostServices{unit_conversion: hooks.unit_conversion}
+}
+
+numeric_unit_conversion_exact: fn(services: HostServices, value: Float, scale: items.UnitRatio, offset: items.UnitRatio) -> NumericUnitConversionProof {
+    if services.unit_conversion == UnitConversion.Unavailable {
+        return NumericUnitConversionProof.Unavailable
+    }
+    result: numeric_unit_conversion_exact_service(value, "{scale.numerator}", "{scale.denominator}", "{offset.numerator}", "{offset.denominator}") ?? return NumericUnitConversionProof.Inexact
+    NumericUnitConversionProof.Exact{value: result}
+}
 }
