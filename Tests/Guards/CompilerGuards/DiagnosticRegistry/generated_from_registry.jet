@@ -31,11 +31,23 @@ DGR_HARDCODED_ROW: Regex{Diagnostic(?:RegistryRow|Explanation)\x7B[^\n]*code:\s*
 DGR_HARDCODED_HEADING: Regex{(?:Error|Warning|Stop|Lint): (?:Jet\.[A-Z][A-Za-z0-9]*|(?:E|L|R|W|JT)[0-9]{4}):}
 DGR_SITE_LITERAL_FIELD: Regex{data-registry-field=\\?[\x22](?:what|why|fix)\\?[\x22]>[^\n]*$}
 
-// The production portion of a Jet source file: everything before the first
-// top-level `#Test(` block.
+// Shared module declarations can follow tests. Blank just the top-level
+// test blocks so findings still name the original source lines.
 dgr_production_source: fn(source: String) -> String {
-    at: source.find("\n#Test(") ?? return source
-    source.slice(0..<at)
+    ^lines: [String]{}
+    ^in_test: false
+    loop line in source.lines() {
+        if line.starts_with("#Test(") {
+            in_test = !line.ends_with("}}")
+            lines.push("")
+        } else if in_test {
+            lines.push("")
+            if line == "}}" { in_test = false }
+        } else {
+            lines.push(line.copy())
+        }
+    }
+    lines.join("\n")
 }
 
 // Lines in `text` that bypass the diagnostic registry with a markdown read or
@@ -200,6 +212,8 @@ dgr_check_live_parity: fn(rows: [diagnostic_rows.DiagnosticSourceRow]) -> [Strin
     reg_explain_source: dgr_files.read(DGR_REGISTRY_EXPLAIN_PATH) !! panic("read {DGR_REGISTRY_EXPLAIN_PATH}: {err}")
     cli_explain_source: dgr_files.read(DGR_CLI_EXPLAIN_PATH) !! panic("read {DGR_CLI_EXPLAIN_PATH}: {err}")
     site_source: dgr_files.read(DGR_SITE_GENERATOR_PATH) !! panic("read {DGR_SITE_GENERATOR_PATH}: {err}")
+
+    assert_eq(dgr_production_source("#Test(\"fixture\") {{\n    skip_me()\n}}\ncommon: module {{}}"), "\n\n\ncommon: module {{}}")
 
     // 1. DiagnosticRows.jet bypassing embed_file or hardcoding a row fails.
     no_embed: rows_source.replace("embed_file(\"toolchain:Compiler/Prelude/Diagnostics.jet\")", "\"\"")

@@ -198,7 +198,7 @@ These hold rules this contract no longer states. Run them before landing;
 
 | Rule | Check |
 |---|---|
-| Folder names, example names | `Tests/Guards/AcronymPathCase`, `Tests/Guards/example_names.jet` |
+| Folder names, example names | `Tests/Guards/CompilerGuards/AcronymPathCase/acronym_path_case.jet`, `Tests/Guards/example_names.jet` |
 | Greenfield: no retired forms | `Tests/Guards/greenfield.jet`, `Tests/Guards/retirement_ratchet.jet` |
 | Agent docs name real paths and AGENTS.md headings; no harness config; no ok-only goldens; path-only compiler deps; skills do not contradict this contract | `Tests/Guards/agents_contract.jet`, `Tools/Agent/SkillRules.jet` |
 | No personal or machine data, no build output in commits | `jet Tools/Agent/LaneCheck.jet --personal-info` |
