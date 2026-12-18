@@ -1,14 +1,9 @@
-// One process-wide logical environment cell. Native main
-// captures startup before threads and creates the process default cell; the
-// first writer, or a reader of every pair (each calls jet_rt_logical_env_seed),
-// seeds it, once, from the immutable startup byte index, which logical writes
-// never change. Until then a read of one name answers from that index.
-// A deterministic World owns a cell of its own (World.jet world_environment),
-// seeded from the same startup index on its first use; while a World is
-// active, every read and write goes to that cell, so a World and its
-// descendants never read, change or clear the process default.
-// Each cell: Shared's existing reader/writer protocol occupies bytes 0..79;
-// once is @80 (process default only). The cell uses @56=head and @64=tail.
+// Native main captures startup before threads. Whole-environment reads seed
+// one process-wide index; single-name reads can use the startup bytes directly.
+// Logical writes go to task context frames, never to this index. Deterministic
+// worlds install their own Env provider in core.testing.
+// Shared's reader/writer protocol occupies bytes 0..79; once is @80.
+// The cell uses @56=head and @64=tail.
 // Each owned entry is [next, compact key bytes, key length, compact value
 // bytes, value length].
 ^logical_env_root: I64{0}
@@ -93,31 +88,18 @@ logical_environment_seed: fn() {
     sync_once_complete(wrapping(logical_env_root + I64{80}))
 }
 
-// A new cell holding the startup pairs; the caller owns it.
+// The low-level World hooks cache a borrowed view for raw startup lookups.
+// The process owns it for its lifetime; there is no per-world allocation.
 logical_environment_new: fn() -> I64 {
-    host_environment_require()
-    root: jet_rt_alloc(LOGICAL_ENVIRONMENT_BYTES, I64{8})
-    thread_zero(root, LOGICAL_ENVIRONMENT_BYTES)
-    logical_environment_fill(root)
-    root
+    jet_rt_logical_env_seed()
+    logical_env_root
 }
 
-// Frees a cell from logical_environment_new and every entry in it.
-logical_environment_drop: fn(root: I64) {
-    ^entry: rt_text_word(wrapping(root + I64{56}))
-    loop entry != (I64{0}) {
-        next_entry: rt_text_word(entry)
-        logical_environment_entry_free(entry)
-        entry = next_entry
-    }
-    jet_rt_free(root, LOGICAL_ENVIRONMENT_BYTES, I64{8})
-}
+logical_environment_drop: fn(root: I64) {}
 
 // Called only by the single-threaded host argument registration, before its
 // published argc lets user code enter. No global-address intrinsic is needed.
-// Seeding waits for the first write or whole-cell read, and the startup index
-// it reads never changes, so a later seed holds the same pairs, and a program
-// that only reads names (logical_environment_startup_row) never copies it.
+// A program that only reads names never needs a copy of the startup index.
 priv logical_environment_startup: fn() {
     root: jet_rt_alloc(LOGICAL_ENVIRONMENT_BYTES, I64{8})
     logical_env_root = root
@@ -129,26 +111,18 @@ priv logical_environment_startup: fn() {
     logical_environment_seed()
 }
 
-// The cell this thread reads and writes: the active World's own cell, else
-// the seeded process default. Compile-time code has no environment of the
-// program's to read or change (comptime_serve_refuse).
+// Compile-time code has no program environment to read or change.
 logical_environment_current: fn() -> I64 {
     comptime_serve_refuse(COMPTIME_REFUSED_ENVIRONMENT)
-    world: world_current()
-    if (world != I64{0}) { return world_environment(world) }
     jet_rt_logical_env_seed()
     logical_env_root
 }
 
-// The startup row of `bytes`/`length` while the process default is still
-// unseeded and no World is active: the row, or 0 when startup has no such
-// name; -1 once the cell is seeded or a World is active, so the caller reads
-// the cell. The last row of a name wins, as the seed's append keeps it. The
-// index never changes, so a write that seeds the cell concurrently orders
-// after this read, and every read after a write finds the cell seeded.
+// The last matching startup row wins, as in the seeded index. Return 0
+// for an absent name and -1 to have the caller use the seeded index.
 logical_environment_startup_row: fn(bytes: I64, length: I64) -> I64 {
     comptime_serve_refuse(COMPTIME_REFUSED_ENVIRONMENT)
-    if (logical_env_root == I64{0} || world_current() != I64{0}) { return I64{-1} }
+    if (logical_env_root == I64{0}) { return I64{-1} }
     host_environment_require()
     if (sync_load(wrapping(logical_env_root + I64{80})) != I64{0}) { return I64{-1} }
     ^found: I64{0}
@@ -179,42 +153,6 @@ logical_environment_text: fn(bytes: I64, length: I64) -> I64 {
     rt_text_copy(bytes, length)
 }
 
-// Overlay the calling task's active context env frames (outermost to innermost)
-// onto a freshly seeded logical environment cell (used when a deterministic
-// World initializes its own isolated env snapshot).
-logical_environment_overlay_context: fn(root: I64) {
-    count_slot: jet_rt_alloc(I64{8}, I64{8})
-    nodes: context_env_nodes_outer_to_inner(count_slot)
-    node_count: rt_text_word(count_slot)
-    jet_rt_free(count_slot, I64{8}, I64{8})
-    if (node_count == I64{0}) { return }
-    shared_acquire(root, true)
-    ^ni: I64{0}
-    loop ni < node_count {
-        node: rt_text_word(wrapping(nodes + ni * I64{8}))
-        mlen: sync_load(wrapping(node + I64{40}))
-        mdata: sync_load(wrapping(node + I64{56}))
-        ^mi: I64{0}
-        loop mi < mlen {
-            mrow: wrapping(mdata + mi * CONTEXT_ENV_ROW)
-            k: mrow
-            v: wrapping(mrow + CONTEXT_ENV_ROW_VALUE)
-            kd: rt_text_data(k)
-            kl: rt_text_len(k)
-            if context_env_is_tombstone(v) {
-                existing: logical_environment_find(root, kd, kl)
-                if (existing != I64{0}) { logical_environment_remove(root, existing) }
-            } else {
-                logical_environment_append(root, kd, kl, rt_text_data(v), rt_text_len(v))
-            }
-            mi += I64{1}
-        }
-        ni += I64{1}
-    }
-    shared_release(root, true)
-    jet_rt_free(nodes, wrapping(node_count * I64{8}), I64{8})
-}
-
 // The logical environment's value for `key` as the String value at `some`:
 // 1 when present, else 0 with `some` untouched (rt_logical_env_get).
 #Export(c) jet_rt_logical_env_get: fn(key: I64, some: I64) -> I64 {
@@ -228,11 +166,9 @@ logical_environment_overlay_context: fn(root: I64) {
 // None (0); else an owned text handle. Raw OS lookup preserves bytes.
 rt_logical_env_get: fn(key: I64) -> I64 {
     comptime_serve_refuse(COMPTIME_REFUSED_ENVIRONMENT)
-    if (world_current() == I64{0}) {
-        hit: context_env_lookup(rt_text_data(key), rt_text_len(key))
-        if (hit == CONTEXT_ENV_UNSET) { return I64{0} }
-        if (hit != I64{0}) { return logical_environment_text(rt_text_data(hit), rt_text_len(hit)) }
-    }
+    hit: context_env_lookup(rt_text_data(key), rt_text_len(key))
+    if (hit == CONTEXT_ENV_UNSET) { return I64{0} }
+    if (hit != I64{0}) { return logical_environment_text(rt_text_data(hit), rt_text_len(hit)) }
     row: logical_environment_startup_row(rt_text_data(key), rt_text_len(key))
     if (row == I64{0}) { return I64{0} }
     if (row > I64{0}) {
@@ -256,15 +192,13 @@ rt_logical_env_get: fn(key: I64) -> I64 {
     rt_text_store(data_out, I64{0})
     rt_text_store(len_out, I64{0})
     comptime_serve_refuse(COMPTIME_REFUSED_ENVIRONMENT)
-    if (world_current() == I64{0}) {
-        hit: context_env_lookup(rt_text_data(key), rt_text_len(key))
-        if (hit == CONTEXT_ENV_UNSET) { return I64{0} }
-        if (hit != I64{0}) {
-            length: rt_text_len(hit)
-            rt_text_store(data_out, logical_environment_copy(rt_text_data(hit), length))
-            rt_text_store(len_out, length)
-            return I64{1}
-        }
+    hit: context_env_lookup(rt_text_data(key), rt_text_len(key))
+    if (hit == CONTEXT_ENV_UNSET) { return I64{0} }
+    if (hit != I64{0}) {
+        length: rt_text_len(hit)
+        rt_text_store(data_out, logical_environment_copy(rt_text_data(hit), length))
+        rt_text_store(len_out, length)
+        return I64{1}
     }
     row: logical_environment_startup_row(rt_text_data(key), rt_text_len(key))
     if (row == I64{0}) { return I64{0} }
@@ -301,9 +235,7 @@ logical_environment_valid_name: fn(name: I64) -> Bool {
     true
 }
 
-// Status: 0 success, -1 InvalidName, -2 InvalidValue; writes only the active
-// deterministic World or the current task's context environment, never mutating
-// the process-wide default cell.
+// Status: 0 success, -1 InvalidName, -2 InvalidValue. Task-local writes only.
 #Export(c) jet_rt_logical_env_set: fn(key: I64, value: I64) -> I64 {
     if !(logical_environment_valid_name(key)) { return I64{-1} }
     ^at: I64{0}
@@ -312,37 +244,14 @@ logical_environment_valid_name: fn(name: I64) -> Bool {
         at = wrapping(at + I64{1})
     }
     comptime_serve_refuse(COMPTIME_REFUSED_ENVIRONMENT)
-    world: world_current()
-    if (world != I64{0}) {
-        root: world_environment(world)
-        shared_acquire(root, true)
-        logical_environment_append(root, rt_text_data(key), rt_text_len(key), rt_text_data(value), rt_text_len(value))
-        shared_release(root, true)
-        return I64{0}
-    }
     context_env_set_imperative(key, value)
     I64{0}
 }
 
-// Status: 0 absent, 1 removed, -1 InvalidName. Removes only in the active
-// deterministic World or current task's context environment, never mutating the
-// process-wide default cell.
+// Status: 0 absent, 1 removed, -1 InvalidName. Task-local removals only.
 #Export(c) jet_rt_logical_env_unset: fn(key: I64) -> I64 {
     if !(logical_environment_valid_name(key)) { return I64{-1} }
     comptime_serve_refuse(COMPTIME_REFUSED_ENVIRONMENT)
-    world: world_current()
-    if (world != I64{0}) {
-        root: world_environment(world)
-        shared_acquire(root, true)
-        entry: logical_environment_find(root, rt_text_data(key), rt_text_len(key))
-        ^removed: I64{0}
-        if (entry != I64{0}) {
-            logical_environment_remove(root, entry)
-            removed = I64{1}
-        }
-        shared_release(root, true)
-        return removed
-    }
     hit: context_env_lookup(rt_text_data(key), rt_text_len(key))
     ^present: I64{0}
     if (hit == CONTEXT_ENV_UNSET) {

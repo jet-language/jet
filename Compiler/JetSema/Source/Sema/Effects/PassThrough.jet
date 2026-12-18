@@ -193,7 +193,7 @@ sema_effect_pass_node_index: fn(tree: BodyTree, id: Int) -> Int {
 // Returns the non-escaping candidate parameters of `function`. Functions with
 // no unrowed `Fn`, `TraitObject`, or struct parameters return empty with no
 // body walk.
-sema_effect_pass_collect_params: fn(type_table: Interner, type_delta: [InternerDelta], function: FnBody, facts: SemaEffectCallIndex, escaped_fn: ^[SemaEffectEscapedParam]) -> [SemaEffectPassParam] {
+sema_effect_pass_collect_params: fn(type_table: Interner, type_delta: [InternerDelta], function: FnBody, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller: SemaEffectCaller, synchronous: ^[Span], escaped_fn: ^[SemaEffectEscapedParam]) -> [SemaEffectPassParam] {
     if function.params.len() == 0 || function.body.len() == 0 {
         return [SemaEffectPassParam]{}
     }
@@ -256,6 +256,19 @@ sema_effect_pass_collect_params: fn(type_table: Interner, type_delta: [InternerD
                 if sema_effect_decl_node(facts, callee) >= 0 {
                     loop ai in 0..<args.len() {
                         if !args[ai].mut_borrow { sema_effect_pass_mark_chain(function.tree, args[ai].value, ^safe) }
+                    }
+                }
+                // The runtime runner invokes and releases this closure before
+                // returning. Other bodyless doors can store callbacks (atexit,
+                // listeners), so only this exact runtime contract is synchronous.
+                if args.len() == 1 && !args[0].mut_borrow {
+                    span: function.tree.nodes[id].span
+                    key: sema_effect_call_callee_key(facts, module_facts, caller, function.tree, callee, span)
+                    if !key.ends_with(":<corelib>/jet.runtime.testing.world") { skip }
+                    arg: sema_effect_pass_find_lambda(function.tree, args[0].value) ?? skip
+                    if function.tree.nodes[arg].kind == .Lambda(lambda) && sema_effect_span_contains(span, lambda.source_span) {
+                        safe[arg] = true
+                        synchronous.push(lambda.source_span)
                     }
                 }
             }
@@ -531,6 +544,32 @@ sema_effect_pass_merge_entry: fn(list: ^[SemaEffectPassThrough], entry: ^^SemaEf
     true
 }
 
+priv sema_effect_pass_record_fn: fn(nodes: ^[SemaEffectNode], node_index: Int, param_index: Int, call_span: Span) {
+    entry: SemaEffectPassThrough{param_index: param_index, kind: SEMA_PASS_KIND_FN, span: call_span, region_caps: sema_effect_pass_enclosing_regions(nodes[node_index], call_span), prohibited: sema_effect_pass_prohibited(nodes[node_index], call_span)}
+    if nodes[node_index].rare.in_place() == .Val(rare) {
+        ^_: sema_effect_pass_merge_entry(^rare.pass_through, ^^entry)
+    }
+    sema_effect_record_memory_open(^nodes, node_index, call_span, "a pass-through callback runs code its caller chooses")
+}
+
+// A synchronous wrapper may invoke an immutable callback parameter through
+// an alias. Only discharge the unknown call fact once its caller obligation
+// has been recorded; all other dynamic calls remain maximal.
+sema_effect_pass_lambda_call: fn(nodes: ^[SemaEffectNode], node_index: Int, facts: SemaEffectCallIndex, tree: BodyTree, lambda: BodyLambda, span: Span) -> Bool {
+    rare: nodes[node_index].rare ?? return false
+    if rare.pass_params.len() == 0 || !rare.synchronous_lambdas.contains(lambda.source_span) { return false }
+    loop node in tree.nodes {
+        if node.span.start != span.start || node.span.end != span.end { skip }
+        if node.kind == .IndirectCall(callee, _, _, _) {
+            resolved: sema_effect_pass_resolve_expr(tree, callee, rare.pass_params, facts.symbols) ?? return false
+            if resolved.kind != SEMA_PASS_KIND_FN || resolved.field_path.len() != 0 { return false }
+            sema_effect_pass_record_fn(^nodes, node_index, resolved.param_index, span)
+            return true
+        }
+    }
+    false
+}
+
 // Handles an `IndirectCall` in `sema_effect_walk_expr_enter`:
 //   - returns true when handled as a pass-through parameter call, struct `#FX`
 //     cap field call, or unbounded stored fn-field dispatch (E0743).
@@ -543,18 +582,13 @@ sema_effect_pass_record_indirect: fn(type_table: Interner, type_delta: [Interner
     }
     if nodes[node_index].rare == .Val(rare_ro) && rare_ro.pass_params.len() > 0 {
         if sema_effect_pass_resolve_expr(tree, callee, rare_ro.pass_params, facts.symbols) == .Val(resolved) {
-            regions: sema_effect_pass_enclosing_regions(nodes[node_index], call_span)
-            prohibited: sema_effect_pass_prohibited(nodes[node_index], call_span)
             if resolved.kind == SEMA_PASS_KIND_FN && resolved.field_path.len() == 0 {
-                entry: SemaEffectPassThrough{param_index: resolved.param_index, kind: SEMA_PASS_KIND_FN, span: call_span, region_caps: regions.move(), prohibited: prohibited.move()}
-                sema_effect_node_rare_open(^nodes[node_index])
-                if nodes[node_index].rare.in_place() == .Val(rare) {
-                    ^_: sema_effect_pass_merge_entry(^rare.pass_through, ^^entry)
-                }
-                sema_effect_record_memory_open(^nodes, node_index, call_span, "a pass-through callback runs code its caller chooses")
+                sema_effect_pass_record_fn(^nodes, node_index, resolved.param_index, call_span)
                 return true
             }
             if resolved.kind == SEMA_PASS_KIND_FIELD && resolved.field_path.len() > 0 {
+                regions: sema_effect_pass_enclosing_regions(nodes[node_index], call_span)
+                prohibited: sema_effect_pass_prohibited(nodes[node_index], call_span)
                 entry: SemaEffectPassThrough{param_index: resolved.param_index, kind: SEMA_PASS_KIND_FIELD, owner_key: resolved.owner_key.move(), owner_sym_id: resolved.field_owner_id, field_path: resolved.field_path.move(), span: call_span, region_caps: regions.move(), prohibited: prohibited.move()}
                 sema_effect_node_rare_open(^nodes[node_index])
                 if nodes[node_index].rare.in_place() == .Val(rare) {

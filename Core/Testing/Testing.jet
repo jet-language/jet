@@ -1998,12 +1998,23 @@ priv WorldRand: struct {
     }
 }
 
+// Seed from startup, not the caller's task overlay or an enclosing provider.
+// Descendants inherit the same provider and its private edits.
+priv world_environment: fn() -> effects.MemoryEnvironment {
+    ^vars: [String:String]{}
+    loop entry in sys.__startup_env() {
+        name: String.from_bytes(entry.name) !! skip
+        vars[name] = String.from_bytes(entry.value) !! skip
+    }
+    effects.MemoryEnvironment{vars: vars}
+}
+
 /// Runs `body` once in a fresh deterministic world; returns when the world's
 /// tasks are idle.
 world: fn(body: fn(DeterministicWorld)) {
     action: body.copy()
     world_rt.world(fn(w: DeterministicWorld) {
-        #Context(Time: WorldClock{world: w}, Rand: WorldRand{world: w}) {
+        #Context(Time: WorldClock{world: w}, Rand: WorldRand{world: w}, Env: world_environment()) {
             action(w)
         }
     })

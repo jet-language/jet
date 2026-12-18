@@ -33,6 +33,8 @@ run_service: fn() -[Time, FS, Rand, Env, IO, Log, Net, DB, Exec, State]> String 
     saved
 }
 
+priv read_env: fn() -[Env.Read]> String { Env.get("ENV") ?? "none" }
+
 pure_immutable_discharge: fn() -[]> String {
     ^result: ""
     #Context(
@@ -42,6 +44,8 @@ pure_immutable_discharge: fn() -[]> String {
     ) {
         ts: Time.now_ms()
         env: Env.get("ENV") ?? "none"
+        // Both a direct read and a read through a helper must stay pure.
+        if read_env() != env { return "mismatched environment" }
         addrs: Net.resolve("svc.local", 80)
         result = "{env}:{ts}:{addrs.len()}"
     }
@@ -113,7 +117,8 @@ ambient_clock_positive: fn() -[Time]> Bool {
     Time.now_ms() > 0
 }
 
-run: fn() -[IO, Time, State.Replace]> {
+// Creating a world reads the immutable startup environment.
+run: fn() -[IO, Time, State.Replace, Env.Read]> {
     print(pure_immutable_discharge())
     print(integration_all_providers())
     print(replay_clock_sequence())

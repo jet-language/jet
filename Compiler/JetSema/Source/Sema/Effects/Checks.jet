@@ -895,14 +895,15 @@ SemaEffectNodeRare: struct {
     retry_calls: [SemaEffectRetryCall]{[SemaEffectRetryCall]{}},
     // Direct `#Effect` trait calls not discharged by an enclosing `#Context`.
     direct_library: [TEffectSpan]{[TEffectSpan]{}},
+    // Preserve method identity separately: several methods can share a token.
+    service_calls: [SemaEffectServiceCall]{[SemaEffectServiceCall]{}},
     // Calls made inside `#Context(Effect: concrete_handler)` blocks, with the
     // effect tokens discharged at each call site.
     discharged_calls: [SemaEffectDischargedCall]{[SemaEffectDischargedCall]{}},
     // Callees also reached outside any `#Context` discharge.
     undischarged_callees: NameTable{name_column_table()},
-    // Transient stack of effect tokens discharged by currently open `#Context`
-    // blocks during the body walk.
-    active_discharges: [String]{[String]{}},
+    // Innermost binding wins, including an opaque binding hiding a concrete one.
+    active_handlers: [SemaEffectHandler]{[SemaEffectHandler]{}},
     // The safe and idempotent HTTP route handlers registered in this body
     // (E0781, E0786).
     routes: [SemaEffectRoute]{[SemaEffectRoute]{}},
@@ -916,6 +917,7 @@ SemaEffectNodeRare: struct {
     // Non-escaping candidate parameters and pass-through obligations
     // (PassThrough.jet).
     pass_params: [SemaEffectPassParam]{[SemaEffectPassParam]{}},
+    synchronous_lambdas: [Span]{[Span]{}},
     pass_through: [SemaEffectPassThrough]{[SemaEffectPassThrough]{}},
     pass_forwards: [SemaEffectPassForward]{[SemaEffectPassForward]{}},
     pass_restrictions: [SemaEffectPassRestriction]{[SemaEffectPassRestriction]{}},
@@ -931,9 +933,21 @@ SemaEffectNodeRare: struct {
     dispatch_resolved: [SemaEffectDispatchResolved]{[SemaEffectDispatchResolved]{}},
 }
 
+SemaEffectServiceCall: struct {
+    key: String,
+    method: String,
+}
+
+SemaEffectHandler: struct {
+    key: String,
+    token: String,
+    trait_key: String,
+    owner: String,
+}
+
 SemaEffectDischargedCall: struct {
     callee: String,
-    effects: [String],
+    handlers: [SemaEffectHandler],
 }
 
 // The rare rows of a node that fills none of them.
@@ -1480,8 +1494,8 @@ sema_effect_nondeterministic_core: fn(node: SemaEffectNode, expression: BodyNode
         if root == "Time" || root == "Rand" {
             discharged: if node.rare == .Val(rare) {
                 provider: "core.effects/{root}"
-                loop active in rare.active_discharges {
-                    if active == provider || sema_effect_covers(active, provider) {
+                loop active in sema_effect_visible_handlers(rare.active_handlers) {
+                    if active.owner != "" && (active.token == provider || sema_effect_covers(active.token, provider)) {
                         break true
                     }
                 } ?? false
@@ -4827,10 +4841,8 @@ sema_effect_node_add_edge: fn(nodes: ^[SemaEffectNode], node_index: Int, edge: S
     // copy: the node's row owns its key; the caller keeps its own.
     nodes[node_index].call_edges.push(edge.copy())
     if nodes[node_index].rare.in_place() == .Val(rare) {
-        if rare.active_discharges.len() > 0 {
-            ^discharged: [String]{}
-            loop name in rare.active_discharges { discharged.push(name) }
-            rare.discharged_calls.push(SemaEffectDischargedCall{callee: edge.copy(), effects: discharged})
+        if rare.active_handlers.len() > 0 {
+            rare.discharged_calls.push(SemaEffectDischargedCall{callee: edge.copy(), handlers: sema_effect_visible_handlers(rare.active_handlers)})
         } else if rare.discharged_calls.len() > 0 {
             ^_: name_intern(^rare.undischarged_callees, edge)
         }
@@ -5769,7 +5781,7 @@ priv sema_effect_local_lambda_call_body_at: fn(tree: BodyTree, span: Span) -> Bo
 // Whether `lambda`'s `maximal` bit comes from a genuine opaque callee (foreign
 // opaque call, unbounded function value, or unbounded trait object) rather than
 // an inline immediately-invoked lambda synthesized for a marked value block.
-priv sema_effect_lambda_is_truly_maximal_inner: fn(facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller: SemaEffectCaller, tree: BodyTree, lambda: BodyLambda, seen_slots: ^[Int]) -> Bool {
+priv sema_effect_lambda_is_truly_maximal_inner: fn(nodes: ^[SemaEffectNode], node_index: Int, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller: SemaEffectCaller, tree: BodyTree, lambda: BodyLambda, seen_slots: ^[Int]) -> Bool {
     if !lambda.effects.maximal { return false }
     lambda_caller: sema_effect_caller_slot(facts, caller.module_index, "lambda@{lambda.source_span.start}")
     if lambda_caller.slot < 0 { return true }
@@ -5786,7 +5798,7 @@ priv sema_effect_lambda_is_truly_maximal_inner: fn(facts: SemaEffectCallIndex, m
         if fact.facts.local_lambda == .Val(called) {
             if !called.maximal { skip }
             if sema_effect_local_lambda_call_body_at(tree, fact.span) == .Val(target) {
-                if sema_effect_lambda_is_truly_maximal_inner(facts, module_facts, caller, tree, target, ^seen_slots) {
+                if sema_effect_lambda_is_truly_maximal_inner(^nodes, node_index, facts, module_facts, caller, tree, target, ^seen_slots) {
                     return true
                 }
                 skip
@@ -5794,8 +5806,9 @@ priv sema_effect_lambda_is_truly_maximal_inner: fn(facts: SemaEffectCallIndex, m
             return true
         }
         if fact.facts.effect_bound != None { skip }
+        if sema_effect_pass_lambda_call(^nodes, node_index, facts, tree, lambda, fact.span) { skip }
         if sema_effect_local_lambda_call_body_at(tree, fact.span) == .Val(target) {
-            if sema_effect_lambda_is_truly_maximal_inner(facts, module_facts, caller, tree, target, ^seen_slots) {
+            if sema_effect_lambda_is_truly_maximal_inner(^nodes, node_index, facts, module_facts, caller, tree, target, ^seen_slots) {
                 return true
             }
             skip
@@ -5803,12 +5816,6 @@ priv sema_effect_lambda_is_truly_maximal_inner: fn(facts: SemaEffectCallIndex, m
         return true
     }
     false
-}
-
-priv sema_effect_lambda_is_truly_maximal: fn(facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller: SemaEffectCaller, tree: BodyTree, lambda: BodyLambda) -> Bool {
-    if !lambda.effects.maximal { return false }
-    ^seen_slots: [Int]{}
-    sema_effect_lambda_is_truly_maximal_inner(facts, module_facts, caller, tree, lambda, ^seen_slots)
 }
 
 sema_effect_merge_lambda: fn(nodes: ^[SemaEffectNode], node_index: Int, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller: SemaEffectCaller, tree: BodyTree, lambda: BodyLambda) {
@@ -5819,8 +5826,8 @@ sema_effect_merge_lambda: fn(nodes: ^[SemaEffectNode], node_index: Int, facts: S
         }
         sema_effect_node_add_direct(^nodes, node_index, effect_name, span)
     }
-    loop edge in lambda.effects.call_edges { sema_effect_node_add_edge(^nodes, node_index, edge) }
-    if lambda.effects.maximal && sema_effect_lambda_is_truly_maximal(facts, module_facts, caller, tree, lambda) {
+    ^seen_slots: [Int]{}
+    if lambda.effects.maximal && sema_effect_lambda_is_truly_maximal_inner(^nodes, node_index, facts, module_facts, caller, tree, lambda, ^seen_slots) {
         nodes[node_index].maximal = true
         nodes[node_index].maximal_span = Val(lambda.source_span)
     }
@@ -6731,6 +6738,8 @@ sema_effect_record_lambda_call_row: fn(nodes: ^[SemaEffectNode], facts: SemaEffe
     if fact.detail == .Val(detail) && detail.foreign_effect_root != None { return }
     callee: fact.callee ?? return
     callee_key: symbol_key(facts.symbols, tree.symbols, callee)
+    // Record the edge at its actual site, under this lambda's own contexts.
+    sema_effect_node_add_edge(^nodes, node_index, callee_key)
     if nodes[node_index].key.contains("#lambda@") {
         sema_effect_node_rare_open(^nodes[node_index])
         if nodes[node_index].rare.in_place() == .Val(rare) {
@@ -10067,11 +10076,13 @@ sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelt
 sema_effect_collect_function: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, function: FnBody, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], module_index: Int, diagnostics: ^[Diagnostic]) {
     caller: sema_effect_caller_slot(facts, module_index, function.key)
     ^escaped_fn_params: [SemaEffectEscapedParam]{}
-    pass_params: sema_effect_pass_collect_params(type_table, type_delta, function, facts, ^escaped_fn_params)
+    ^synchronous: [Span]{}
+    pass_params: sema_effect_pass_collect_params(type_table, type_delta, function, facts, module_facts, caller, ^synchronous, ^escaped_fn_params)
     if pass_params.len() > 0 || escaped_fn_params.len() > 0 {
         sema_effect_node_rare_open(^nodes[node_index])
         if nodes[node_index].rare.in_place() == .Val(rare) {
             rare.pass_params = pass_params.move()
+            rare.synchronous_lambdas = synchronous.move()
             rare.escaped_fn_params = escaped_fn_params.move()
         }
     }
@@ -10081,7 +10092,7 @@ sema_effect_collect_function: fn(type_table: Interner, type_delta: ^[InternerDel
         emit_token: "core.prelude/Emit<{type_carrier_identity(types_syntax(type_table, type_delta, elem))}>"
         sema_effect_node_rare_open(^nodes[node_index])
         if nodes[node_index].rare.in_place() == .Val(rare) {
-            rare.active_discharges.push(emit_token)
+            rare.active_handlers.push(SemaEffectHandler{key: "", token: emit_token, trait_key: "", owner: ""})
             pushed_stream_emit = true
         }
     }
@@ -10090,7 +10101,7 @@ sema_effect_collect_function: fn(type_table: Interner, type_delta: ^[InternerDel
     }
     if pushed_stream_emit {
         if nodes[node_index].rare.in_place() == .Val(rare) {
-            ^_: rare.active_discharges.pop()
+            ^_: rare.active_handlers.pop()
         }
     }
     sema_effect_node_settle_edges(^nodes[node_index])
@@ -13076,7 +13087,8 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
     sema_effect_check_expanding_instances(type_table, type_delta, nodes, inputs, ^diagnostics, polymorph_depth)
     type_reflections: sema_effect_type_reflections(type_table, ^type_delta, nodes)
     sema_effect_trace_step(trace_sink, "sema.effects.resolve", "sema.effects.solve")
-    callers: sema_effect_callers(nodes, table)
+    ^callers: sema_effect_callers(nodes, table)
+    sema_effect_resolve_context_calls(^nodes, ^callers, calls)
     reaches: sema_effect_solve_reaches(nodes, callers, inputs, threads)!
     ^solved: sema_effect_solve(nodes, callers)
     ^provider_solved: ([loop _ in nodes { [String]{} }])
@@ -15315,26 +15327,24 @@ sema_effect_walk_stmt_children: fn(type_table: Interner, type_delta: ^[InternerD
             }
             ^pushed_discharges: 0
             if sema_effect_walk_node_index(walk) == .Val(node_index) {
-                ^to_discharge: [String]{}
+                ^handlers: [SemaEffectHandler]{}
                 loop guard in guards {
                     if guard.effect_token == "" { skip }
-                    if !type_is_none(guard.concrete_type) {
-                        concrete: guard.concrete_type
-                        owner_leaf: symbol_key_leaf(type_name(types_syntax(type_table, type_delta, concrete)))
-                        sema_effect_add_context_handler_edges(^nodes, node_index, facts.impls, guard.effect_trait, owner_leaf)
-                        to_discharge.push(guard.effect_token.copy())
+                    owner: if type_is_none(guard.concrete_type) { "" } else {
+                        symbol_key_leaf(type_written_head(types_syntax(type_table, type_delta, guard.concrete_type)))
                     }
+                    handlers.push(SemaEffectHandler{key: guard.key.copy(), token: guard.effect_token.copy(), trait_key: guard.effect_trait.copy(), owner: owner})
                 }
-                if to_discharge.len() > 0 {
+                if handlers.len() > 0 {
                     sema_effect_node_rare_open(^nodes[node_index])
                     if nodes[node_index].rare.in_place() == .Val(rare) {
-                        if rare.active_discharges.len() == 0 && rare.discharged_calls.len() == 0 {
+                        if rare.active_handlers.len() == 0 && rare.discharged_calls.len() == 0 {
                             loop existing_edge in nodes[node_index].call_edges {
                                 ^_: name_intern(^rare.undischarged_callees, existing_edge)
                             }
                         }
-                        loop token in to_discharge {
-                            rare.active_discharges.push(token)
+                        loop handler in handlers {
+                            rare.active_handlers.push(handler)
                             pushed_discharges += 1
                         }
                     }
@@ -15345,7 +15355,7 @@ sema_effect_walk_stmt_children: fn(type_table: Interner, type_delta: ^[InternerD
                 if sema_effect_walk_node_index(walk) == .Val(node_index) {
                     if nodes[node_index].rare.in_place() == .Val(rare) {
                         loop _ in 0..<pushed_discharges {
-                            ^_: rare.active_discharges.pop()
+                            ^_: rare.active_handlers.pop()
                         }
                     }
                 }
@@ -15513,12 +15523,24 @@ sema_effect_walk_lambda_children: fn(type_table: Interner, type_delta: ^[Interne
     // lambda bodies keep the enclosing caller, as for a lambda that owns no facts.
     lambda_caller: sema_effect_caller_slot(facts, caller.module_index, "lambda@{lambda.source_span.start}")
     body_caller: SemaEffectCaller{module_index: caller.module_index, slot: if lambda_caller.slot >= 0 { lambda_caller.slot } else { caller.slot }}
+    first_edge: if walk == .LambdaBody(index, _) { nodes[index].call_edges.len() } else { 0 }
     if lambda.executable == {
         .Expr(value) -> {
             sema_effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, body_caller, tree, value)
         }
         .Block(body) -> {
             sema_effect_walk_stmt_list_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, body_caller, tree, body)
+        }
+    }
+    // Keep summary-only edges (e.g. local lambda calls), but don't add an
+    // unscoped duplicate for a call already visited inside a context.
+    if walk == .LambdaBody(index, _) {
+        end: nodes[index].call_edges.len()
+        loop edge in lambda.effects.call_edges {
+            visited: loop at in first_edge..<end {
+                if nodes[index].call_edges[at] == edge { break true }
+            } ?? false
+            if !visited { sema_effect_node_add_edge(^nodes, index, edge) }
         }
     }
 }
@@ -15577,35 +15599,41 @@ sema_effect_walk_host_call_children: fn(type_table: Interner, type_delta: ^[Inte
         .ContextGet(_, default, _) -> {
             sema_effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, default)
         }
-        .EffectCall(_, effect_token, _, _, _, _, args) -> {
+        .EffectCall(effect_key, effect_token, _, _, method, _, args) -> {
             loop argument in args {
                 sema_effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, argument.value)
             }
             if effect_token != "" {
                 if sema_effect_walk_node_index(walk) == .Val(node_index) {
-                    ^discharged: false
+                    ^bound: false
+                    ^matched_edge: String?{None}
                     if nodes[node_index].rare == .Val(existing_rare) {
-                        loop active in existing_rare.active_discharges {
-                            if active == effect_token || sema_effect_covers(active, effect_token) {
-                                discharged = true
+                        loop handler in sema_effect_visible_handlers(existing_rare.active_handlers) {
+                            if handler.key == "" && handler.token == effect_token { return }
+                            if handler.key != effect_key { skip }
+                            bound = true
+                            if handler.owner == "" { break }
+                            if sema_effect_handler_method(facts.impls, handler, method.name) == .Val(edge) {
+                                matched_edge = Val(edge)
                                 break
                             }
+                            // Without an implementation body retain the trait ceiling.
+                            break
                         }
                     }
-                    if !discharged {
-                        sema_effect_node_rare_open(^nodes[node_index])
-                        if nodes[node_index].rare.in_place() == .Val(rare) {
-                            ^seen: false
-                            loop entry in rare.direct_library {
-                                if entry.name == effect_token {
-                                    seen = true
-                                    break
-                                }
-                            }
-                            if !seen {
-                                rare.direct_library.push(TEffectSpan{name: effect_token.copy(), span: nodes[node_index].name_span})
-                            }
+                    if matched_edge == .Val(edge) {
+                        sema_effect_node_add_edge(^nodes, node_index, edge)
+                        return
+                    }
+                    sema_effect_node_rare_open(^nodes[node_index])
+                    if nodes[node_index].rare.in_place() == .Val(rare) {
+                        if !bound {
+                            rare.service_calls.push(SemaEffectServiceCall{key: effect_key.copy(), method: method.name.copy()})
                         }
+                        loop entry in rare.direct_library {
+                            if entry.name == effect_token { return }
+                        }
+                        rare.direct_library.push(TEffectSpan{name: effect_token.copy(), span: nodes[node_index].name_span})
                     }
                 }
             }
@@ -15621,15 +15649,116 @@ sema_effect_walk_node_index: fn(walk: SemaEffectWalk) -> Int? {
     }
 }
 
-sema_effect_add_context_handler_edges: fn(nodes: ^[SemaEffectNode], node_index: Int, impls: SemaEffectTraitImpls, trait_key: String, owner: String) {
-    trait_slot: name_pair_find_slot(impls.names, sema_effect_symbol_module(trait_key) ?? "", symbol_key_leaf(trait_key)) ?? return
-    trait_row: impls.traits.get(trait_slot) ?? return
-    owner_id: name_find(impls.names, owner) ?? return
-    loop method_row in 0..<impls.method_traits.len() {
-        if impls.method_traits[method_row] != trait_row { skip }
-        if impls.impl_keys.get(sema_effect_impl_slot(method_row, owner_id)) == .Val(fn_key) {
-            sema_effect_node_add_edge(^nodes, node_index, fn_key)
+// Keep only the nearest install of each service at this call site.
+priv sema_effect_visible_handlers: fn(stack: [SemaEffectHandler]) -> [SemaEffectHandler] {
+    ^visible: [SemaEffectHandler]{}
+    ^at: stack.len()
+    loop at > 0 {
+        at -= 1
+        shadowed: loop inner in visible {
+            if inner.key == stack[at].key { break true }
+        } ?? false
+        if !shadowed { visible.push(stack[at].copy()) }
+    }
+    visible
+}
+
+priv sema_effect_handler_method: fn(impls: SemaEffectTraitImpls, handler: SemaEffectHandler, method: String) -> String? {
+    row: sema_effect_method_row(impls, handler.trait_key, method)
+    if row < 0 { return None }
+    if name_find(impls.names, handler.owner) == .Val(owner) {
+        if sema_effect_trait_impl_of(impls, row, name_index(owner)) == .Val(edge) { return Val(edge) }
+    }
+    impls.default_methods.get(row)
+}
+
+SemaEffectServiceReach: struct {
+    node: Int,
+    call: SemaEffectServiceCall,
+}
+
+// Propagate exact service calls back through helpers, stopping at the nearest
+// binding on each path. A helper can be called both inside and outside a
+// context, or under different providers in the same caller.
+priv sema_effect_resolve_context_calls: fn(nodes: ^[SemaEffectNode], callers: ^[[Int]], calls: SemaEffectCallIndex) {
+    // Only services installed at a call site can need additional edges.
+    // New sites inherit their caller's handlers, never a new service.
+    ^installed: name_column_table()
+    loop node in nodes {
+        rare: node.rare ?? skip
+        loop site in rare.discharged_calls {
+            loop handler in site.handlers {
+                if handler.owner != "" { ^_: name_intern(^installed, handler.key) }
+            }
         }
+    }
+    ^pending: [SemaEffectServiceReach]{}
+    loop (index, node) in nodes {
+        rare: node.rare ?? skip
+        loop call in rare.service_calls {
+            if name_find(installed, call.key) == None { skip }
+            pending.push(SemaEffectServiceReach{node: index, call: call.copy()})
+        }
+    }
+    if pending.len() == 0 { return }
+    ^reached: ([loop _ in nodes { [SemaEffectServiceCall]{} }])
+    ^changed: [Int]{}
+    ^cursor: 0
+    loop cursor < pending.len() {
+        incoming: pending[cursor].copy()
+        cursor += 1
+        target: incoming.node
+        if !reached[target].contains(incoming.call) { reached[target].push(incoming.call.copy()) }
+        callee: nodes[target].key.copy()
+        // Resolving an implementation can add another caller of this target.
+        sources: callers[target].copy()
+        loop caller in sources {
+            ^forward: true
+            ^bindings: [SemaEffectDischargedCall]{}
+            if nodes[caller].rare == .Val(rare) && rare.discharged_calls.len() > 0 {
+                ^scoped: false
+                forward = name_find(rare.undischarged_callees, callee) != None
+                loop site in rare.discharged_calls {
+                    if site.callee != callee { skip }
+                    scoped = true
+                    ^matched: false
+                    loop bound in site.handlers {
+                        if bound.key != incoming.call.key { skip }
+                        matched = true
+                        if bound.owner == "" { break }
+                        edge: sema_effect_handler_method(calls.impls, bound, incoming.call.method) ?? break
+                        binding: SemaEffectDischargedCall{callee: edge, handlers: site.handlers.copy()}
+                        if !rare.discharged_calls.contains(binding) && !bindings.contains(binding) { bindings.push(binding) }
+                        break
+                    }
+                    if !matched { forward = true }
+                }
+                if !scoped { forward = true }
+            }
+            if forward && !reached[caller].contains(incoming.call) {
+                reached[caller].push(incoming.call.copy())
+                pending.push(SemaEffectServiceReach{node: caller, call: incoming.call.copy()})
+            }
+            loop binding in bindings {
+                impl_index: sema_effect_node_index(calls.node_by_key, binding.callee) ?? skip
+                if !nodes[caller].call_edges.contains(binding.callee) {
+                    nodes[caller].call_edges.push(binding.callee.copy())
+                    callers[impl_index].push(caller)
+                    if !changed.contains(caller) { changed.push(caller) }
+                }
+                if nodes[caller].rare.in_place() == .Val(rare) { rare.discharged_calls.push(binding) }
+                // An implementation may itself call another installed service.
+                // Replay only facts already processed before this site existed.
+                loop call in reached[impl_index] {
+                    pending.push(SemaEffectServiceReach{node: impl_index, call: call.copy()})
+                }
+            }
+        }
+    }
+    loop index in changed {
+        sema_effect_node_settle_edges(^nodes[index])
+        targets: sema_effect_node_targets(nodes[index], calls)
+        sema_effect_place_targets(^nodes[index], targets)
     }
 }
 
