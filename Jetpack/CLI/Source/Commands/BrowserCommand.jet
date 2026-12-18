@@ -1,6 +1,24 @@
 // `jetpack browser lock|provision|resolve|list`: lock WebDriver-BiDi browser
 // binaries into `.jet/lock` and read them back verified.
-use sys: core.sys
+use {
+    sys: core.sys
+    env_plans: jet_env_model.plans
+    env_model: jet_env_model.shared
+    exit_codes: jet_foundation.exit_codes
+    hangar_roots: jet_pkg_model.hangar_roots
+    ref_spec: jet_pkg_model.ref_spec
+    authority: jet_pkg_model.shared5
+    browser_lock: jetpack_environment.browser_lock
+    syntax_registry: jetpack_foundation.syntax_registry
+    terminal: jetpack_foundation.terminal
+    flags: "../Dispatch/Flags.jet"
+    workspace_sources: "../Dispatch/WorkspaceSources.jet"
+    compose_env: "../Env/ComposeEnv.jet"
+    project_plans: "../Realize/ProjectPlan.jet"
+    realize_refs: "../Realize/RealizeRefs.jet"
+    realize_verified: "../../../Store/Source/Hangar/RealizeVerified.jet"
+    seal_record: "../../../Store/Source/Seal/SealRecord.jet"
+}
 
 BrowserVerb: enum {
     Lock,
@@ -10,24 +28,24 @@ BrowserVerb: enum {
 
     parse: fn(text: String) -> BrowserVerb? {
         if text == {
-            BROWSER_VERB_LOCK -> Val(BrowserVerb.Lock)
-            BROWSER_VERB_PROVISION -> Val(BrowserVerb.Provision)
-            BROWSER_VERB_RESOLVE -> Val(BrowserVerb.Resolve)
-            BROWSER_VERB_LIST -> Val(BrowserVerb.List)
+            syntax_registry.BROWSER_VERB_LOCK -> Val(BrowserVerb.Lock)
+            syntax_registry.BROWSER_VERB_PROVISION -> Val(BrowserVerb.Provision)
+            syntax_registry.BROWSER_VERB_RESOLVE -> Val(BrowserVerb.Resolve)
+            syntax_registry.BROWSER_VERB_LIST -> Val(BrowserVerb.List)
             else -> None
         }
     }
 }
 
-cli_cmd_browser: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
-    ^cache: WorkspaceDeclarationCache.new()
+cli_cmd_browser: fn(verification: seal_record.StoreVerification, theme: terminal.Theme, parsed: flags.CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
+    ^cache: authority.WorkspaceDeclarationCache.new()
     raw: parsed.positional.get(0) ?? {
-        theme.error("`jetpack browser` needs a verb", "verbs are: {BROWSER_VERBS.join(", ")} — lock or provision a project-pinned browser binary.", "try `jetpack browser list` or `jetpack browser lock chromium --binary ./chromium`.")
-        return EXIT_USAGE
+        theme.error("`jetpack browser` needs a verb", "verbs are: {syntax_registry.BROWSER_VERBS.join(", ")} — lock or provision a project-pinned browser binary.", "try `jetpack browser list` or `jetpack browser lock chromium --binary ./chromium`.")
+        return exit_codes.EXIT_USAGE
     }
     verb: BrowserVerb.parse(raw) ?? {
-        theme.error("`{raw}` is not a jetpack browser verb", "`jetpack browser` verbs are: {BROWSER_VERBS.join(", ")}.", "try `jetpack browser lock chromium --binary /path/to/chromium`.")
-        return EXIT_USAGE
+        theme.error("`{raw}` is not a jetpack browser verb", "`jetpack browser` verbs are: {syntax_registry.BROWSER_VERBS.join(", ")}.", "try `jetpack browser lock chromium --binary /path/to/chromium`.")
+        return exit_codes.EXIT_USAGE
     }
     if verb == {
         .Lock -> cli_browser_lock(theme, parsed)
@@ -42,12 +60,12 @@ cli_browser_project_root: fn() -[FS, Env]> String { sys.current_dir() !! "." }
 
 // A browser flag from the parsed flags, else `name <value>` among the
 // positional arguments.
-cli_browser_flag_value: fn(parsed: CLIParsed, name: String) -> String? {
+cli_browser_flag_value: fn(parsed: flags.CLIParsed, name: String) -> String? {
     parsed_value: if name == {
-        BROWSER_FLAG_BINARY -> parsed.flags.browser_binary.copy()
-        BROWSER_FLAG_VERSION -> parsed.flags.version.copy()
-        BROWSER_FLAG_PROTOCOL -> parsed.flags.browser_protocol.copy()
-        BROWSER_FLAG_DRIVER -> parsed.flags.browser_driver.copy()
+        syntax_registry.BROWSER_FLAG_BINARY -> parsed.flags.browser_binary.copy()
+        syntax_registry.BROWSER_FLAG_VERSION -> parsed.flags.version.copy()
+        syntax_registry.BROWSER_FLAG_PROTOCOL -> parsed.flags.browser_protocol.copy()
+        syntax_registry.BROWSER_FLAG_DRIVER -> parsed.flags.browser_driver.copy()
         else -> None
     }
     if parsed_value != None { return parsed_value }
@@ -59,68 +77,68 @@ cli_browser_flag_value: fn(parsed: CLIParsed, name: String) -> String? {
     None
 }
 
-cli_browser_protocol: fn(parsed: CLIParsed) -> String {
-    cli_browser_flag_value(parsed, BROWSER_FLAG_PROTOCOL) ?? BROWSER_DEFAULT_PROTOCOL
+cli_browser_protocol: fn(parsed: flags.CLIParsed) -> String {
+    cli_browser_flag_value(parsed, syntax_registry.BROWSER_FLAG_PROTOCOL) ?? syntax_registry.BROWSER_DEFAULT_PROTOCOL
 }
 
-cli_browser_lock: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Time, Time.Wait, State]> Int {
+cli_browser_lock: fn(theme: terminal.Theme, parsed: flags.CLIParsed) -[IO, FS, Env, Exec, Time, Time.Wait, State]> Int {
     engine: parsed.positional.get(1) ?? {
-        theme.error("`jetpack browser lock` needs an engine", "engines are: {BROWSER_ENGINES.join(", ")}.", "try `jetpack browser lock chromium --binary /usr/bin/chromium`.")
-        return EXIT_USAGE
+        theme.error("`jetpack browser lock` needs an engine", "engines are: {syntax_registry.BROWSER_ENGINES.join(", ")}.", "try `jetpack browser lock chromium --binary /usr/bin/chromium`.")
+        return exit_codes.EXIT_USAGE
     }
-    binary: cli_browser_flag_value(parsed, BROWSER_FLAG_BINARY) ?? {
+    binary: cli_browser_flag_value(parsed, syntax_registry.BROWSER_FLAG_BINARY) ?? {
         theme.error("`jetpack browser lock` needs --binary <path>", "locking pins an exact on-disk browser for automation; PATH lookups are rejected.", "try `jetpack browser lock chromium --binary /nix/store/.../bin/chromium`.")
-        return EXIT_USAGE
+        return exit_codes.EXIT_USAGE
     }
-    version: cli_browser_flag_value(parsed, BROWSER_FLAG_VERSION) ?? env_browser_read_version_label(binary)
-    driver: cli_browser_flag_value(parsed, BROWSER_FLAG_DRIVER) ?? ""
-    if env_browser_lock_binary(cli_browser_project_root(), engine, binary, version, cli_browser_protocol(parsed), driver, "locked from {binary}") == {
+    version: cli_browser_flag_value(parsed, syntax_registry.BROWSER_FLAG_VERSION) ?? browser_lock.env_browser_read_version_label(binary)
+    driver: cli_browser_flag_value(parsed, syntax_registry.BROWSER_FLAG_DRIVER) ?? ""
+    if browser_lock.env_browser_lock_binary(cli_browser_project_root(), engine, binary, version, cli_browser_protocol(parsed), driver, "locked from {binary}") == {
         .Ok(locked) -> {
             theme.status("locked {theme.bold(locked.engine)} {theme.bold(locked.version)} -> {locked.binary} ({locked.envelope.output_hash})")
-            EXIT_OK
+            exit_codes.EXIT_OK
         }
         .Err(error) -> {
             theme.error("browser lock failed", error.message(), "fix the binary path and retry.")
-            EXIT_USAGE
+            exit_codes.EXIT_USAGE
         }
     }
 }
 
-cli_browser_provision: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
+cli_browser_provision: fn(verification: seal_record.StoreVerification, cache: ^authority.WorkspaceDeclarationCache, theme: terminal.Theme, parsed: flags.CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
     raw: parsed.positional.get(1) ?? {
         theme.error("`jetpack browser provision` needs a package ref", "provision realizes one browser package and locks its binary into `.jet/lock`.", "try `jetpack browser provision chromium@jetpack`.")
-        return EXIT_USAGE
+        return exit_codes.EXIT_USAGE
     }
-    spec: cli_classify_or_report(^cache, theme, raw) !! return EXIT_USAGE
-    engine: env_browser_normalize_engine(spec.short_name()) !! {
-        theme.error("browser provision needs a supported engine package", err.message(), "package short name must be one of: {BROWSER_ENGINES.join(", ")}.")
-        return EXIT_USAGE
+    spec: realize_refs.cli_classify_or_report(^cache, theme, raw) !! return exit_codes.EXIT_USAGE
+    engine: browser_lock.env_browser_normalize_engine(spec.short_name()) !! {
+        theme.error("browser provision needs a supported engine package", err.message(), "package short name must be one of: {syntax_registry.BROWSER_ENGINES.join(", ")}.")
+        return exit_codes.EXIT_USAGE
     }
     // An engine that serves BiDi only through a WebDriver driver provisions
     // that driver from the same source, so the two versions match.
-    driver_package: env_browser_driver_package(engine) !! ""
-    ^refs: [RefSpec]{spec.copy()}
+    driver_package: browser_lock.env_browser_driver_package(engine) !! ""
+    ^refs: [ref_spec.RefSpec]{spec.copy()}
     if driver_package != "" {
-        driver_spec: cli_classify_or_report(^cache, theme, cli_browser_driver_ref(raw, driver_package)) !! return EXIT_USAGE
+        driver_spec: realize_refs.cli_classify_or_report(^cache, theme, cli_browser_driver_ref(raw, driver_package)) !! return exit_codes.EXIT_USAGE
         refs.push(driver_spec)
     }
-    roots: pkg_resolve_roots()
-    plan: RunPlan{
-        project_root: cli_current_dir(),
+    roots: hangar_roots.pkg_resolve_roots()
+    plan: project_plans.RunPlan{
+        project_root: workspace_sources.cli_current_dir(),
         refs: refs,
-        adapters: [AdapterPlan]{},
-        table: cli_cwd_table(^cache),
-        label: JETPACK_PROMPT_LABEL,
-        prompt_path: PromptPathMode.Short,
-        prompt_strip: PromptStripMode.Off,
-        dev_services: [DevServicePlan]{},
-        secrets: [SecretSpec]{},
-        environment: EnvironmentFacts{},
+        adapters: [env_model.AdapterPlan]{},
+        table: workspace_sources.cli_cwd_table(^cache),
+        label: syntax_registry.JETPACK_PROMPT_LABEL,
+        prompt_path: env_plans.PromptPathMode.Short,
+        prompt_strip: env_plans.PromptStripMode.Off,
+        dev_services: [env_model.DevServicePlan]{},
+        secrets: [env_model.SecretSpec]{},
+        environment: env_plans.EnvironmentFacts{},
     }
-    env: cli_compose_env(verification, theme, roots, parsed.flags, plan) !! {
+    env: compose_env.cli_compose_env(verification, theme, roots, parsed.flags, plan) !! {
         if err == .Reported(code) { return code }
         theme.error("couldn't compose the browser environment", err.message(), "retry the provision after fixing the reported problem.")
-        return EXIT_USAGE
+        return exit_codes.EXIT_USAGE
     }
     // The lock pins durable binaries for later processes, so it names each
     // sealed output itself once its lease revalidates it.
@@ -128,34 +146,34 @@ cli_browser_provision: fn(verification: StoreVerification, cache: ^WorkspaceDecl
     ^driver: ""
     loop lease in env.cache_leases {
         lease.validate() !! {
-            store_report_integrity(theme, lease.consumption_failure(err))
-            return EXIT_USAGE
+            realize_verified.store_report_integrity(theme, lease.consumption_failure(err))
+            return exit_codes.EXIT_USAGE
         }
         output: lease.original_output()
-        if binary == "" && env_browser_find_engine_binary(output, engine) == .Ok(found) {
+        if binary == "" && browser_lock.env_browser_find_engine_binary(output, engine) == .Ok(found) {
             binary = found
         }
-        if driver_package != "" && driver == "" && env_browser_find_driver(output, driver_package) == .Ok(found) {
+        if driver_package != "" && driver == "" && browser_lock.env_browser_find_driver(output, driver_package) == .Ok(found) {
             driver = found
         }
     }
     if binary == "" {
         theme.error("could not find the browser binary in the realized package", "`{spec.raw}` realized no executable {engine} under bin/.", "pick chromium, firefox, or webkit from a realizable source.")
-        return EXIT_USAGE
+        return exit_codes.EXIT_USAGE
     }
     if driver_package != "" && driver == "" {
         theme.error("could not find the browser driver in the realized package", "{engine} launches through {driver_package}, and its package realized no executable under bin/.", "provision from a source that ships {driver_package} beside {engine}.")
-        return EXIT_USAGE
+        return exit_codes.EXIT_USAGE
     }
-    version: cli_browser_flag_value(parsed, BROWSER_FLAG_VERSION) ?? env_browser_read_version_label(binary)
-    if env_browser_lock_binary(cli_browser_project_root(), engine, binary, version, cli_browser_protocol(parsed), driver, "{spec.raw} via jetpack browser provision") == {
+    version: cli_browser_flag_value(parsed, syntax_registry.BROWSER_FLAG_VERSION) ?? browser_lock.env_browser_read_version_label(binary)
+    if browser_lock.env_browser_lock_binary(cli_browser_project_root(), engine, binary, version, cli_browser_protocol(parsed), driver, "{spec.raw} via jetpack browser provision") == {
         .Ok(locked) -> {
             theme.status("provisioned {theme.bold(locked.engine)} {theme.bold(locked.version)} -> {locked.binary} ({locked.envelope.output_hash})")
-            EXIT_OK
+            exit_codes.EXIT_OK
         }
         .Err(error) -> {
             theme.error("browser provision lock failed", error.message(), "the realized binary could not be pinned; check permissions on `.jet/lock`.")
-            EXIT_USAGE
+            exit_codes.EXIT_USAGE
         }
     }
 }
@@ -173,34 +191,34 @@ cli_browser_driver_ref: fn(raw: String, driver_package: String) -> String {
     out
 }
 
-cli_browser_resolve: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Time.Wait, State]> Int {
+cli_browser_resolve: fn(theme: terminal.Theme, parsed: flags.CLIParsed) -[IO, FS, Env, Time.Wait, State]> Int {
     engine: parsed.positional.get(1) ?? {
-        theme.error("`jetpack browser resolve` needs an engine", "engines are: {BROWSER_ENGINES.join(", ")}.", "try `jetpack browser resolve chromium`.")
-        return EXIT_USAGE
+        theme.error("`jetpack browser resolve` needs an engine", "engines are: {syntax_registry.BROWSER_ENGINES.join(", ")}.", "try `jetpack browser resolve chromium`.")
+        return exit_codes.EXIT_USAGE
     }
-    if env_browser_resolve(cli_browser_project_root(), engine) == {
+    if browser_lock.env_browser_resolve(cli_browser_project_root(), engine) == {
         .Ok(locked) -> {
             driver: if locked.driver == "" { "" } else { "\ndriver={locked.driver}\ndriver-size={locked.driver_size}" }
             print("engine={locked.engine}\nversion={locked.version}\nbinary={locked.binary}\nprotocol={locked.protocol}\noutput-hash={locked.envelope.output_hash}\nplatform={locked.envelope.platform}\nsize={locked.size}{driver}")
-            EXIT_OK
+            exit_codes.EXIT_OK
         }
         .Err(error) -> {
             theme.error("browser resolve failed", error.message(), "run `jetpack browser lock` or `jetpack browser provision` first.")
-            EXIT_USAGE
+            exit_codes.EXIT_USAGE
         }
     }
 }
 
-cli_browser_list: fn(theme: Theme) -[IO, FS, Env, Time.Wait, State]> Int {
-    browsers: env_browser_list(cli_browser_project_root())
+cli_browser_list: fn(theme: terminal.Theme) -[IO, FS, Env, Time.Wait, State]> Int {
+    browsers: browser_lock.env_browser_list(cli_browser_project_root())
     if browsers.len() == 0 {
         theme.status("no locked browsers yet.")
-        return EXIT_OK
+        return exit_codes.EXIT_OK
     }
     print("ENGINE    VERSION  PROTOCOL     HASH")
     loop browser in browsers {
         version: if browser.version == "" { "-" } else { browser.version.copy() }
-        print("{terminal_pad_end(browser.engine, 9)} {terminal_pad_end(version, 8)} {terminal_pad_end(browser.protocol, 12)} {browser.envelope.output_hash}")
+        print("{terminal.pad_end(browser.engine, 9)} {terminal.pad_end(version, 8)} {terminal.pad_end(browser.protocol, 12)} {browser.envelope.output_hash}")
     }
-    EXIT_OK
+    exit_codes.EXIT_OK
 }

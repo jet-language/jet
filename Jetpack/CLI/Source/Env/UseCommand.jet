@@ -3,8 +3,28 @@
 // profile and enter an ephemeral shell (or run one command). This path has
 // no project source table or project lock context; a user tool is
 // independent of the directory where it runs.
+use {
+    exit_codes: jet_foundation.exit_codes
+    hangar_roots: jet_pkg_model.hangar_roots
+    ref_spec: jet_pkg_model.ref_spec
+    branded_shell: jetpack_environment.branded_shell
+    terminal: jetpack_foundation.terminal
+    flags: "../Dispatch/Flags.jet"
+    workspace_sources: "../Dispatch/WorkspaceSources.jet"
+    compose_env: "ComposeEnv.jet"
+    receipts: "EnvEntryReceipt.jet"
+    hangar_commands: "../Hangar/HangarCommands.jet"
+    job_runner: "../Jobs/JobRunner.jet"
+    ref_error_report: "../Output/RefErrorReport.jet"
+    project_plans: "../Realize/ProjectPlan.jet"
+    realize_refs: "../Realize/RealizeRefs.jet"
+    tool_command: "../Tools/ToolCommand.jet"
+    verified_reuse: "../../../Store/Source/Reuse/VerifiedReuse.jet"
+    seal_record: "../../../Store/Source/Seal/SealRecord.jet"
+    shell_env: "../../../Store/Source/Shell/ShellEnv.jet"
+}
 
-cli_cmd_use: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
+cli_cmd_use: fn(verification: seal_record.StoreVerification, theme: terminal.Theme, parsed: flags.CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
     if parsed.positional.len() == 0 {
         theme.error_coded(
             "E1340",
@@ -12,35 +32,35 @@ cli_cmd_use: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed
             "the `use` verb builds an ephemeral shell from exactly the packages named after it",
             "try `jetpack use ripgrep`, or add `--` followed by a command",
         )
-        return EXIT_USAGE
+        return exit_codes.EXIT_USAGE
     }
     // `use` can verify many packages that share one Hangar closure; keep the
     // same per-command seal view as `env`.
-    store_arm_command_memo(verification)
-    table: cli_builtin_table()
-    ^refs: [RefSpec]{}
+    seal_record.store_arm_command_memo(verification)
+    table: workspace_sources.cli_builtin_table()
+    ^refs: [ref_spec.RefSpec]{}
     loop raw in parsed.positional {
-        if cli_reject_unavailable_provider(theme, raw) == .Val(code) { return code }
-        spec: RefSpec.classify_in(pkg_default_source_ref(raw), table) !! {
-            cli_ref_error(theme, err)
-            return EXIT_USAGE
+        if tool_command.cli_reject_unavailable_provider(theme, raw) == .Val(code) { return code }
+        spec: ref_spec.RefSpec.classify_in(ref_spec.pkg_default_source_ref(raw), table) !! {
+            ref_error_report.cli_ref_error(theme, err)
+            return exit_codes.EXIT_USAGE
         }
         refs.push(spec)
     }
-    roots: pkg_resolve_roots()
-    ^plan: RunPlan.empty(cli_current_dir(), table)
+    roots: hangar_roots.pkg_resolve_roots()
+    ^plan: project_plans.RunPlan.empty(workspace_sources.cli_current_dir(), table)
     plan.refs = refs
     ^references: [String]{}
     loop spec in plan.refs { references.push(spec.raw.copy()) }
-    warm: store_reuse_verified_user_profile_batch(verification, roots, references, parsed.flags.local_nix_catalog != None)
-    warm_reused: cli_warm_realizations_complete(plan, warm)
-    composed: cli_compose_env_scoped_stats(verification, theme, roots, parsed.flags, plan, RealizeScope.Use, true, warm, false) !! return cli_exit_for(theme, err)
+    warm: verified_reuse.store_reuse_verified_user_profile_batch(verification, roots, references, parsed.flags.local_nix_catalog != None)
+    warm_reused: receipts.cli_warm_realizations_complete(plan, warm)
+    composed: compose_env.cli_compose_env_scoped_stats(verification, theme, roots, parsed.flags, plan, realize_refs.RealizeScope.Use, true, warm, false) !! return job_runner.cli_exit_for(theme, err)
     ^env: composed.env.move()
     #Defer { cli_release_env_leases(^env) }
     if parsed.flags.prep {
         cli_release_env_leases(^env)
-        cli_auto_clean_after_success(verification, theme, roots)
-        return EXIT_OK
+        hangar_commands.cli_auto_clean_after_success(verification, theme, roots)
+        return exit_codes.EXIT_OK
     }
     command: parsed.command.copy() ?? [String]{}
     // Say what runs before it runs, so the command's output is never mistaken
@@ -49,17 +69,17 @@ cli_cmd_use: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed
     code: if {
         command.len() > 0 && warm_reused -> env.exec_command(command)
         command.len() > 0 -> env.run_command(command)
-        else -> env.enter(theme, ShellKind.detect())
+        else -> env.enter(theme, branded_shell.ShellKind.detect())
     }
     cli_release_env_leases(^env)
-    if code == 0 { cli_auto_clean_after_success(verification, theme, roots) }
+    if code == 0 { hangar_commands.cli_auto_clean_after_success(verification, theme, roots) }
     code
 }
 
 // Release every cache verification lease held by a composed ShellEnv so
 // finished commands do not leave idle lease containers behind. Leases still
 // held by a detached descendant stay intact for recovery.
-cli_release_env_leases: fn(env: ^ShellEnv) {
+cli_release_env_leases: fn(env: ^shell_env.ShellEnv) {
     loop {
         lease: env.cache_leases.pop() ?? break
         lease.release()

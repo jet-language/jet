@@ -11,6 +11,19 @@ use {
     time: core.time
     crypto: core.crypto
     hex: core.encoding.hex
+    env_names: jet_environment_names
+    hangar_roots: jet_pkg_model.hangar_roots
+    store_model: jet_pkg_model.shared6
+    hangar_root: jetpack_foundation.hangar_root
+    project_lock: jetpack_foundation.project_lock
+    report: jetpack_foundation.report
+    generation_metadata: "../Profile/GenerationMetadata.jet"
+    closure_graph: "../../../Store/Source/Closure/ClosureGraph.jet"
+    closure_journal: "../../../Store/Source/Closure/ClosureJournal.jet"
+    hangar_listing: "../../../Store/Source/Hangar/HangarListing.jet"
+    tree_ingest: "../../../Store/Source/Ingest/TreeIngest.jet"
+    pinned_directory: "../../../Store/Source/Lifecycle/PinnedDirectory.jet"
+    seal_record: "../../../Store/Source/Seal/SealRecord.jet"
 }
 
 // Objects unused for longer than this are stale (30 days, in seconds).
@@ -71,8 +84,8 @@ DoctorReport: struct {
     checks: [DoctorCheck],
 
     // Run every check against the resolved Jetpack root and `project`.
-    run: fn(verification: StoreVerification, project: String, online: Bool) -[FS, Env, Exec, Time, Time.Wait, State]> DoctorReport {
-        roots: pkg_resolve_roots()
+    run: fn(verification: seal_record.StoreVerification, project: String, online: Bool) -[FS, Env, Exec, Time, Time.Wait, State]> DoctorReport {
+        roots: hangar_roots.pkg_resolve_roots()
         DoctorReport{
             checks: [DoctorCheck]{
                 cli_doctor_check_hangar(verification, roots),
@@ -105,7 +118,7 @@ DoctorReport: struct {
         "{out}Result: {self.health().word()}\n"
     }
 
-    to_json: fn(self) -> String ReportError! {
+    to_json: fn(self) -> String report.Error2! {
         ^checks: [Dyn]{}
         loop check in self.checks {
             ^fields: [String:Dyn]{}
@@ -119,7 +132,7 @@ DoctorReport: struct {
         document["kind"] = Dyn.Text("jetpack.doctor")
         document["status"] = Dyn.Text(self.health().word())
         document["checks"] = Dyn.Array(checks)
-        text: json.to_string(Dyn.Object(document)) !! return Err(ReportError.new(err.reason))
+        text: json.to_string(Dyn.Object(document)) !! return Err(report.Error2.new(err.reason))
         Ok(text)
     }
 }
@@ -157,14 +170,14 @@ cli_doctor_io_kind: fn(error: IOError) -> String {
 
 // ── Hangar ──
 
-cli_doctor_check_hangar: fn(verification: StoreVerification, roots: HangarRoots) -[FS, Env, State]> DoctorCheck {
+cli_doctor_check_hangar: fn(verification: seal_record.StoreVerification, roots: store_model.HangarRoots) -[FS, Env, State]> DoctorCheck {
     hangar: roots.hangar_dir()
     // A fresh machine has no Hangar yet; that is normal, not a health
     // problem — the first realize creates it.
     if !files.exists(hangar) { return DoctorCheck.ok("hangar", "absent; nothing realized yet") }
-    if env_lock_state(files.join(roots.root, ".locks/hangar.lock")) == {
+    if project_lock.env_lock_state(files.join(roots.root, ".locks/hangar.lock")) == {
         .Ok(state) -> {
-            if state == RuntimeLockState.Held {
+            if state == project_lock.RuntimeLockState.Held {
                 return DoctorCheck.degraded("hangar", "busy; another process owns the Hangar lock", "wait for the active Hangar operation, then rerun `jetpack doctor`")
             }
         }
@@ -175,24 +188,24 @@ cli_doctor_check_hangar: fn(verification: StoreVerification, roots: HangarRoots)
     // specific finding (corrupt digest, missing output) is the actionable
     // diagnosis, so scan first and report the journal only when the objects
     // themselves check out.
-    ^graph: ClosureGraph.empty()
+    ^graph: closure_graph.ClosureGraph.empty()
     ^closure_error: ""
     ^closure_failed: false
-    if store_closure_graph_read_only(verification, roots) == {
+    if closure_journal.store_closure_graph_read_only(verification, roots) == {
         .Ok(loaded) -> { graph = loaded }
         .Err(error) -> {
             closure_failed = true
             closure_error = error.message()
         }
     }
-    ^known: [String:StoreEntry]{}
-    listed: store_list_read_only(roots)
+    ^known: [String:hangar_roots.StoreEntry]{}
+    listed: hangar_listing.store_list_read_only(roots)
     loop entry in listed { known[entry.id] = entry }
     ^objects: 0
     loop listing in entries {
         path: listing.path
         if !files.is_dir(path) { skip }
-        if store_is_hangar_internal_directory(listing.name) { skip }
+        if hangar_listing.store_is_hangar_internal_directory(listing.name) { skip }
         objects += 1
         id: listing.name
         meta_path: files.join(path, "meta.json")
@@ -214,7 +227,7 @@ cli_doctor_check_hangar: fn(verification: StoreVerification, roots: HangarRoots)
         if !files.exists(entry.out) {
             return DoctorCheck.degraded("hangar", "object `{id}` points to a missing output", "realize the package again")
         }
-        if store_try_entry_output_hash(verification, roots, entry) == {
+        if tree_ingest.store_try_entry_output_hash(verification, roots, entry) == {
             .Ok(actual) -> {
                 if entry.envelope.output_hash == "" || actual != entry.envelope.output_hash {
                     return DoctorCheck.degraded("hangar", "object `{id}` failed its content digest", "remove the corrupt object with `jetpack hangar clean`, then realize it again")
@@ -235,8 +248,8 @@ cli_doctor_stale_projection: fn(id: String) -> DoctorCheck {
 
 // ── Leases ──
 
-cli_doctor_check_leases: fn(roots: HangarRoots) -[FS, Env]> DoctorCheck {
-    if store_inspect_leases(roots) == {
+cli_doctor_check_leases: fn(roots: store_model.HangarRoots) -[FS, Env]> DoctorCheck {
+    if hangar_listing.store_inspect_leases(roots) == {
         .Ok(inventory) -> if {
             inventory.stale > 0 -> DoctorCheck.degraded("leases", "{inventory.stale} stale executable lease(s) found; {inventory.active} active lease(s) remain", "run `jetpack hangar recover`, then rerun `jetpack doctor`")
             inventory.active > 0 -> DoctorCheck.ok("leases", "{inventory.active} active executable lease(s); no stale leases found")
@@ -275,12 +288,12 @@ DoctorRegistryFailure: enum {
 // configured the default Jet registry is used.
 cli_doctor_registry_endpoints: fn() -[Env]> [{name: String, url: String}] {
     ^found: [String:String]{}
-    default_url: sys.get(ENV_JET_REGISTRY_URL) ?? ""
+    default_url: sys.get(env_names.ENV_JET_REGISTRY_URL) ?? ""
     if default_url != "" { found["jet"] = default_url }
     names: sys.vars() !! [String]{}
     loop key in names {
-        if !key.starts_with(ENV_PREFIX_JET_REGISTRY) { skip }
-        rest: key.removeprefix(ENV_PREFIX_JET_REGISTRY)
+        if !key.starts_with(env_names.ENV_PREFIX_JET_REGISTRY) { skip }
+        rest: key.removeprefix(env_names.ENV_PREFIX_JET_REGISTRY)
         if !rest.ends_with("_URL") { skip }
         name: rest.removesuffix("_URL")
         url: sys.get(key) ?? ""
@@ -339,7 +352,7 @@ cli_doctor_git_registry_probe: fn(url: String) -[Env, Exec, Time, Time.Wait]> Do
         .timeout(4s)
     names: sys.vars() !! [String]{}
     loop key in names {
-        if key.starts_with(ENV_PREFIX_JET_REGISTRY) { spec = spec.env_remove(key) }
+        if key.starts_with(env_names.ENV_PREFIX_JET_REGISTRY) { spec = spec.env_remove(key) }
     }
     receipt: process.run_spec(spec) !! return Err(DoctorRegistryFailure.ClientUnavailable)
     if receipt.timed_out { return Err(DoctorRegistryFailure.TimedOut) }
@@ -358,31 +371,31 @@ cli_doctor_registry_url_has_credentials: fn(value: String) -> Bool {
 
 // ── Locks ──
 
-cli_doctor_check_locks: fn(project: String, roots: HangarRoots) -[FS, Env]> DoctorCheck {
-    dirs: [String]{files.join(roots.root, ".locks"), files.join(pkg_managed_dir(project), ".locks")}
+cli_doctor_check_locks: fn(project: String, roots: store_model.HangarRoots) -[FS, Env]> DoctorCheck {
+    dirs: [String]{files.join(roots.root, ".locks"), files.join(hangar_roots.pkg_managed_dir(project), ".locks")}
     ^unknown: [String]{}
     ^held: [String]{}
     loop dir in dirs {
         entries: if files.list_dir(dir) == {
             .Ok(listed) -> listed
             .Err(error) -> {
-                if store_io_is_not_found(error) { skip }
+                if pinned_directory.store_io_is_not_found(error) { skip }
                 unknown.push("{dir} (directory unreadable)")
                 skip
             }
         }
         loop entry in entries {
             if files.suffix(entry.path) != ".lock" { skip }
-            if env_lock_state(entry.path) == {
+            if project_lock.env_lock_state(entry.path) == {
                 .Ok(state) -> {
-                    if state == RuntimeLockState.Held { held.push(entry.name.copy()) }
+                    if state == project_lock.RuntimeLockState.Held { held.push(entry.name.copy()) }
                 }
                 .Err(_) -> unknown.push(entry.name.copy())
             }
         }
     }
-    unknown_sorted: cli_sorted_unique(unknown)
-    held_sorted: cli_sorted_unique(held)
+    unknown_sorted: generation_metadata.cli_sorted_unique(unknown)
+    held_sorted: generation_metadata.cli_sorted_unique(held)
     if {
         unknown_sorted.len() > 0 -> DoctorCheck.degraded("locks", "{unknown_sorted.len()} lock(s) could not be probed: {unknown_sorted.join(", ")}", "restore lock-file access and filesystem advisory-lock support")
         held_sorted.len() > 0 -> DoctorCheck.degraded("locks", "{held_sorted.len()} lock(s) currently held: {held_sorted.join(", ")}", "wait for active Jetpack operations, then rerun `jetpack doctor`")
@@ -392,10 +405,10 @@ cli_doctor_check_locks: fn(project: String, roots: HangarRoots) -[FS, Env]> Doct
 
 // ── Cache ──
 
-cli_doctor_check_cache: fn(roots: HangarRoots) -[FS, Env, Time]> DoctorCheck {
+cli_doctor_check_cache: fn(roots: store_model.HangarRoots) -[FS, Env, Time]> DoctorCheck {
     now: time.unix_seconds(time.now())
     ^stale: 0
-    entries: store_list_read_only(roots)
+    entries: hangar_listing.store_list_read_only(roots)
     loop entry in entries {
         if entry.last_used_at == 0 || now - entry.last_used_at > DOCTOR_STALE_AFTER { stale += 1 }
     }
@@ -406,9 +419,9 @@ cli_doctor_check_cache: fn(roots: HangarRoots) -[FS, Env, Time]> DoctorCheck {
 // ── Signing key ──
 
 cli_doctor_check_signing_key: fn() -[FS, Env]> DoctorCheck {
-    registry: sys.get(ENV_JET_REGISTRY_NAME) ?? "jet"
-    secret: files.join(foundation_user_keys_dir(), "{registry}.ed25519")
-    public: files.join(foundation_user_keys_dir(), "{registry}.ed25519.pub")
+    registry: sys.get(env_names.ENV_JET_REGISTRY_NAME) ?? "jet"
+    secret: files.join(hangar_root.foundation_user_keys_dir(), "{registry}.ed25519")
+    public: files.join(hangar_root.foundation_user_keys_dir(), "{registry}.ed25519.pub")
     if !files.is_file(secret) || !files.is_file(public) {
         return DoctorCheck.degraded("signing", "signing key for `{registry}` is missing or incomplete", "run `jet registry keygen` before publishing")
     }

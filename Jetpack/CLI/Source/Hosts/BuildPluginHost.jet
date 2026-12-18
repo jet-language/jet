@@ -8,47 +8,52 @@
 // registered artifact, with no digest pin and no resource limits, so the
 // host fails closed after the package and request checks: no guest code
 // runs.
-use term: core.term
+use {
+    term: core.term
+    exit_codes: jet_foundation.exit_codes
+    build_types: jetpack_build.build_types
+    build_plugin_package: "BuildPluginPackage.jet"
+}
 
 BUILD_PLUGIN_HOST_UNSUPPORTED: "Build plugins are not available: this jetpack cannot load a runtime WebAssembly component against a pinned digest under fuel, memory, table, and time limits"
 
 cli_run_build_plugin_host: fn(args: [String]) -[IO, FS]> Int {
     if args.len() != 4 {
         term.eprint("build-plugin host requires manifest, component, and expected digests")
-        return EXIT_USAGE
+        return exit_codes.EXIT_USAGE
     }
     manifest_path: args[0]
     component_path: args[1]
     expected_manifest_digest: args[2]
     expected_component_digest: args[3]
-    manifest: cli_read_packaged_file_bounded(manifest_path, "manifest", BUILD_PLUGIN_MAX_MANIFEST_BYTES) !! {
+    manifest: build_plugin_package.cli_read_packaged_file_bounded(manifest_path, "manifest", build_plugin_package.BUILD_PLUGIN_MAX_MANIFEST_BYTES) !! {
         term.eprint("Couldn't read build-plugin manifest: {err.message}")
-        return EXIT_USAGE
+        return exit_codes.EXIT_USAGE
     }
-    component: cli_read_packaged_file_bounded(component_path, "component", BUILD_PLUGIN_MAX_COMPONENT_BYTES) !! {
+    component: build_plugin_package.cli_read_packaged_file_bounded(component_path, "component", build_plugin_package.BUILD_PLUGIN_MAX_COMPONENT_BYTES) !! {
         term.eprint("Couldn't read build-plugin component: {err.message}")
-        return EXIT_USAGE
+        return exit_codes.EXIT_USAGE
     }
-    if ContentDigest.from_bytes(manifest).as_str() != expected_manifest_digest {
+    if build_types.ContentDigest.from_bytes(manifest).as_str() != expected_manifest_digest {
         term.eprint("build-plugin manifest changed after verification")
-        return EXIT_USAGE
+        return exit_codes.EXIT_USAGE
     }
-    spec: WasmComponentPluginSpec.load_packaged_bytes(manifest, component) !! {
+    spec: build_plugin_package.WasmComponentPluginSpec.load_packaged_bytes(manifest, component) !! {
         term.eprint("Couldn't verify build-plugin package: {err.message}")
-        return EXIT_USAGE
+        return exit_codes.EXIT_USAGE
     }
     if spec.component_digest.as_str() != expected_component_digest {
         term.eprint("build-plugin component changed after verification")
-        return EXIT_USAGE
+        return exit_codes.EXIT_USAGE
     }
-    request: term.take_bytes(BUILD_PLUGIN_MAX_REQUEST_BYTES + 1) !! {
+    request: term.take_bytes(build_plugin_package.BUILD_PLUGIN_MAX_REQUEST_BYTES + 1) !! {
         term.eprint("Couldn't read build-plugin request: {err:Debug}")
-        return EXIT_USAGE
+        return exit_codes.EXIT_USAGE
     }
-    if request.len() > BUILD_PLUGIN_MAX_REQUEST_BYTES {
-        term.eprint("build-plugin request exceeds {BUILD_PLUGIN_MAX_REQUEST_BYTES} bytes")
-        return EXIT_USAGE
+    if request.len() > build_plugin_package.BUILD_PLUGIN_MAX_REQUEST_BYTES {
+        term.eprint("build-plugin request exceeds {build_plugin_package.BUILD_PLUGIN_MAX_REQUEST_BYTES} bytes")
+        return exit_codes.EXIT_USAGE
     }
     term.eprint(BUILD_PLUGIN_HOST_UNSUPPORTED)
-    EXIT_USER_ERROR
+    exit_codes.EXIT_USER_ERROR
 }

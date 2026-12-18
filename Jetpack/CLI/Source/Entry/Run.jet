@@ -3,10 +3,16 @@
 // per root cause, run the verb, and flush the collected cards when the
 // invocation closes. Under `--json` the collected failures are one failed
 // status envelope on stdout instead (cli_status_flush).
+use {
+    report: jetpack_foundation.report
+    terminal: jetpack_foundation.terminal
+    dispatch: "../Dispatch/VerbDispatch.jet"
+    diagnostic_report: "../Output/DiagnosticReport.jet"
+}
 
 cli_run: fn(args: [String]) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
-    invocation: terminal_begin_invocation()
-    code: cli_main(args, invocation)
+    invocation: terminal.begin_invocation()
+    code: dispatch.cli_main(args, invocation)
     cli_status_flush(invocation)
     close(invocation)
     code
@@ -17,17 +23,17 @@ cli_run: fn(args: [String]) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Con
 // command's action, one `jet.report/v4` report per root cause, and no card on
 // stderr. A command that printed its own envelope recorded no failure, so it
 // prints nothing more here.
-cli_status_flush: fn(invocation: DiagnosticInvocation) -[IO, FS, Env, State.Replace]> {
+cli_status_flush: fn(invocation: terminal.DiagnosticInvocation) -[IO, FS, Env, State.Replace]> {
     collector: invocation.collector
     permit: collector.guard_edit()
     action: permit.value.json_action ?? return
     if permit.value.groups.len() == 0 { return }
-    ^reports: [ReportEnvelope]{}
+    ^reports: [report.Envelope]{}
     loop group in permit.value.groups {
-        reports.push(cli_diagnostic_report(group.code, group.what, group.why, group.fix))
+        reports.push(diagnostic_report.cli_diagnostic_report(group.code, group.what, group.why, group.fix))
     }
-    permit.value.groups = [DiagnosticGroup]{}
-    line: StatusEnvelope.new(action, false).with_reports(reports).json() !! {
+    permit.value.groups = [terminal.DiagnosticGroup]{}
+    line: report.StatusEnvelope.new(action, false).with_reports(reports).json() !! {
         eprint("Status JSON: {err.message}")
         return
     }

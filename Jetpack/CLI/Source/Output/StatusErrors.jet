@@ -1,20 +1,79 @@
 // A coded command failure, rendered either as the terminal card or, under
 // `--json`, as one failed `jet.status/v1` line carrying the `jet.report/v4`
 // finding.
-use term: core.term
+use {
+    term: core.term
+    exit_codes: jet_foundation.exit_codes
+    reporting: jetpack_foundation.report
+    terminal: jetpack_foundation.terminal
+    flags: "../Dispatch/Flags.jet"
+    diagnostic_report: "DiagnosticReport.jet"
+}
 
-cli_status_error: fn(theme: Theme, json_output: Bool, action: String, code: String, what: String, why: String, fix: String) -[IO, FS, Env, Time.Wait, State]> Int {
+cli_status_error: fn(theme: terminal.Theme, json_output: Bool, action: String, code: String, what: String, why: String, fix: String) -[IO, FS, Env, Time.Wait, State]> Int {
     if json_output {
-        report: cli_diagnostic_report(code, what, why, fix)
-        line: StatusEnvelope.new(action, false).with_reports([ReportEnvelope]{report}).json_line() !! return cli_status_encoding_error(err)
+        report: diagnostic_report.cli_diagnostic_report(code, what, why, fix)
+        line: reporting.StatusEnvelope.new(action, false).with_reports([reporting.Envelope]{report}).json_line() !! return cli_status_encoding_error(err)
         ^stdout_handle: term.stdout()
         stdout_handle.write(line).drop("status output is best-effort")
     } else { theme.error_coded(code, what, why, fix) }
-    EXIT_USAGE
+    exit_codes.EXIT_USAGE
 }
 
 // A status envelope's wire encoder failed before any stdout was written.
-cli_status_encoding_error: fn(error: ReportError) -[IO]> Int {
+cli_status_encoding_error: fn(error: reporting.Error2) -[IO]> Int {
     eprint("Status JSON: {error.message}")
-    EXIT_USAGE
+    exit_codes.EXIT_USAGE
+}
+
+// One Hangar failure: a `jet.status/v1` envelope carrying the coded report
+// under `--json`, else the coded human diagnostic. Always exit 2.
+cli_hangar_report_error: fn(theme: terminal.Theme, parsed: flags.CLIParsed, code: String, what: String, why: String, fix: String) -[IO, FS, Env, Time.Wait, State]> Int {
+    if parsed.flags.json {
+        print(reporting.StatusEnvelope.new("hangar", false).with_report(diagnostic_report.cli_diagnostic_report(code, what, why, fix)).json() !! return cli_status_encoding_error(err))
+    } else { theme.error_coded(code, what, why, fix) }
+    exit_codes.EXIT_USAGE
+}
+
+// One successful Hangar status object on stdout.
+cli_hangar_status_json: fn(action: String, fields: reporting.StatusFields) -[IO]> reporting.Error2! {
+    print(reporting.render_status(action, true, fields) !! return Err(err))
+}
+
+// A plan-before-apply gate. Under `--json` without `--yes`, the unapplied
+// plan is the machine result.
+cli_hangar_confirm_apply: fn(theme: terminal.Theme, parsed: flags.CLIParsed, action: String) -[IO, Time.Wait, Context.Read, State]> Bool reporting.Error2! {
+    if !parsed.flags.json { return Ok(theme.confirm_apply(parsed.flags.assume_yes)) }
+    if parsed.flags.assume_yes { return Ok(true) }
+    cli_hangar_status_json(action, reporting.StatusFields.new().with("applied", Dyn.Bool(false))) !! return Err(err)
+    Ok(false)
+}
+
+cli_optional_int_tree: fn(value: Int?) -> Dyn {
+    if value == {
+        .Val(number) -> Dyn.Int(number)
+        .None -> Dyn.Null
+    }
+}
+
+cli_optional_text_tree: fn(value: String?) -> Dyn {
+    if value == {
+        .Val(text) -> Dyn.Text(text)
+        .None -> Dyn.Null
+    }
+}
+
+// Render a byte count as a short human string: `512 B`, `1.5 K`, `3.2 M`,
+// `1.0 G` (one decimal, rounded to nearest).
+cli_human_bytes: fn(bytes: Int) -> String {
+    units: [String]{"B", "K", "M", "G"}
+    ^unit: 0
+    ^divisor: 1
+    loop bytes >= divisor * 1024 && unit + 1 < units.len() {
+        divisor *= 1024
+        unit += 1
+    }
+    if unit == 0 { return "{bytes} {units[0]}" }
+    tenths: (bytes * 20 + divisor) /% (2 * divisor)
+    "{tenths /% 10}.{tenths %% 10} {units[unit]}"
 }

@@ -7,21 +7,33 @@
 use {
     files: core.files
     process: core.process
+    compiler_service: jet_env_model.compiler_service
+    foundation: jet_foundation.common
+    severity: jet_foundation.diagnostic
+    diagnostics_mod: jet_foundation.diagnostics
+    exit_codes: jet_foundation.exit_codes
+    ast_names: jet_foundation.names
+    job_schema: jet_foundation.schema
+    parser: jet_parser.shared
+    authority: jet_pkg_model.shared5
+    syntax_registry: jetpack_foundation.syntax_registry
+    terminal: jetpack_foundation.terminal
+    generation_metadata: "../Profile/GenerationMetadata.jet"
 }
 
 // The checked registry could not be produced: every diagnostic of the
 // checked bundle, in compiler order, when one is an error.
 #Error
 JobRegistryCheckError: struct {
-    diagnostics: [Diagnostic],
+    diagnostics: [foundation.Diagnostic],
 }
 
 // Project entry for bare `jet dev`, matching `jet`'s run-first convention:
 // the typed Package run output, then `run.jet`, `src/run.jet`, and
 // `<package>.jet`, else the (missing) root `run.jet`.
 cli_find_project_entry: fn(project_dir: String) -[IO, FS, Env, Exec, Time.Wait, State]> String {
-    resolver: AuthorityResolver.open(project_dir) !! cli_report_entry_authority_error(err.diagnostic())
-    ^package: CheckedPackage?{None}
+    resolver: authority.AuthorityResolver.open(project_dir) !! cli_report_entry_authority_error(err.diagnostic())
+    ^package: authority.CheckedPackage?{None}
     if resolver.checked_package(".") == {
         .Ok(found) -> { package = Val(found) }
         .Err(error) -> {
@@ -34,24 +46,24 @@ cli_find_project_entry: fn(project_dir: String) -[IO, FS, Env, Exec, Time.Wait, 
                 if found == .Val(entry) { return entry.file.path.copy() }
             }
             .Err(error) -> {
-                Theme.resolve_choice(ColorChoice.Auto).error("the project entry could not be selected", error.message, "repair the typed Package output or point at a `.jet` file directly")
-                process.exit(EXIT_USER_ERROR)
+                terminal.Theme.resolve_choice(terminal.ColorChoice.Auto).error("the project entry could not be selected", error.message, "repair the typed Package output or point at a `.jet` file directly")
+                process.exit(exit_codes.EXIT_USER_ERROR)
             }
         }
     }
-    if cli_checked_project_entry(resolver, DEFAULT_ENTRY_FILE) == .Val(entry) { return entry }
-    if cli_checked_project_entry(resolver, files.join("src", DEFAULT_ENTRY_FILE)) == .Val(entry) {
+    if cli_checked_project_entry(resolver, syntax_registry.DEFAULT_ENTRY_FILE) == .Val(entry) { return entry }
+    if cli_checked_project_entry(resolver, files.join("src", syntax_registry.DEFAULT_ENTRY_FILE)) == .Val(entry) {
         return entry
     }
     if package == .Val(checked) {
-        named: "{checked.facts.name}.{FILE_EXT}"
+        named: "{checked.facts.name}.{syntax_registry.FILE_EXT}"
         if cli_checked_project_entry(resolver, named) == .Val(entry) { return entry }
     }
-    files.join(resolver.root, DEFAULT_ENTRY_FILE)
+    files.join(resolver.root, syntax_registry.DEFAULT_ENTRY_FILE)
 }
 
 // A checked, revalidated project file, or None when it does not exist.
-cli_checked_project_entry: fn(resolver: AuthorityResolver, relative: String) -[IO, FS, Env, Exec, Time.Wait, State]> String? {
+cli_checked_project_entry: fn(resolver: authority.AuthorityResolver, relative: String) -[IO, FS, Env, Exec, Time.Wait, State]> String? {
     if resolver.checked_file(relative) == {
         .Ok(file) -> {
             if resolver.revalidate_file(file) == .Err(error) {
@@ -67,9 +79,9 @@ cli_checked_project_entry: fn(resolver: AuthorityResolver, relative: String) -[I
 }
 
 // Render one entry-authority refusal and exit with the user-error code.
-cli_report_entry_authority_error: fn(diagnostic: Diagnostic) -[IO, Env, Exec, Time.Wait, State]> Never {
-    Theme.resolve_choice(ColorChoice.Auto).error_coded(diagnostic.code, diagnostic.what, diagnostic.why, diagnostic.fix)
-    process.exit(EXIT_USER_ERROR)
+cli_report_entry_authority_error: fn(diagnostic: foundation.Diagnostic) -[IO, Env, Exec, Time.Wait, State]> Never {
+    terminal.Theme.resolve_choice(terminal.ColorChoice.Auto).error_coded(diagnostic.code, diagnostic.what, diagnostic.why, diagnostic.fix)
+    process.exit(exit_codes.EXIT_USER_ERROR)
 }
 
 // Whether `file` defines a top-level `dev: fn()` or `run: fn()` (U19's
@@ -77,12 +89,12 @@ cli_report_entry_authority_error: fn(diagnostic: Diagnostic) -[IO, Env, Exec, Ti
 // means "no": the real diagnostics surface when the compiler loads the file.
 cli_has_dev_or_run_entry: fn(file: String) -[FS]> Bool {
     src: files.read(file) !! return false
-    parsed: parse_source(src.bytes())
+    parsed: parser.parse_source(src.bytes())
     if parsed.diagnostics.len() > 0 { return false }
     loop item in parsed.program.items {
         if item == {
             .Func(function) -> {
-                if ast_name_is(parsed.names, function.name, "dev") || ast_name_is(parsed.names, function.name, "run") { return true }
+                if ast_names.ast_name_is(parsed.names, function.name, "dev") || ast_names.ast_name_is(parsed.names, function.name, "run") { return true }
             }
             .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
@@ -94,25 +106,25 @@ cli_has_dev_or_run_entry: fn(file: String) -[FS]> Bool {
 // fact to a host; the registry is the checked entry's own `#Job` items
 // (importing a helper module never extends the job namespace). Job-only
 // projects need no `run` entry.
-cli_checked_project_job_registry: fn(file: String) -> JobRegistry JobRegistryCheckError! {
+cli_checked_project_job_registry: fn(file: String) -> job_schema.JobRegistry JobRegistryCheckError! {
     source: files.read(file) !! return Err(cli_job_registry_unchecked(file, "`{file}` could not be read: {err:Debug}"))
     // copy: the request owns its texts; `file` (a read parameter) names every refusal below and
     // `source` is parsed for the registry after the check.
-    diagnostics: envmodel_compiler_check_entry(file.copy(), source.copy()) !! return Err(cli_job_registry_unchecked(file, err.detail))
+    diagnostics: compiler_service.envmodel_compiler_check_entry(file.copy(), source.copy()) !! return Err(cli_job_registry_unchecked(file, err.detail))
     loop diagnostic in diagnostics {
-        if diagnostic.severity == DIAGNOSTIC_ERROR {
+        if diagnostic.severity == severity.ERROR {
             return Err(JobRegistryCheckError{diagnostics: diagnostics})
         }
     }
-    parsed: parse_source(source.bytes())
+    parsed: parser.parse_source(source.bytes())
     // Parsed markers are unbound: an empty module table reads `#Job` by its
     // written name.
-    Ok(JobRegistry.from_program(parsed.names, module_table(), parsed.program))
+    Ok(job_schema.JobRegistry.from_program(parsed.names, ast_names.module_table(), parsed.program))
 }
 
 // E2105: the checker could not be asked or did not answer.
 cli_job_registry_unchecked: fn(file: String, detail: String) -> JobRegistryCheckError {
-    JobRegistryCheckError{diagnostics: [Diagnostic]{diagnostic_from_registry("E2105", None, "the project jobs in `{file}` could not be checked: {detail}", "Jet could not complete the named file, tool, or operating-system operation", "check that the `jet` compiler sits beside `jetpack` or on PATH, then run the command again")}}
+    JobRegistryCheckError{diagnostics: [foundation.Diagnostic]{diagnostics_mod.diagnostic_from_registry("E2105", None, "the project jobs in `{file}` could not be checked: {detail}", "Jet could not complete the named file, tool, or operating-system operation", "check that the `jet` compiler sits beside `jetpack` or on PATH, then run the command again")}}
 }
 
 // Checked `#Job fn` names in the complete project bundle,
@@ -121,5 +133,5 @@ cli_list_project_jobs: fn(file: String) -> [String] {
     registry: cli_checked_project_job_registry(file) !! return [String]{}
     ^names: [String]{}
     loop job in registry.jobs() { names.push(job.name.copy()) }
-    cli_sorted_unique(names)
+    generation_metadata.cli_sorted_unique(names)
 }

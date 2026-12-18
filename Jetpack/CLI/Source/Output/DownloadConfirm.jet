@@ -1,93 +1,87 @@
 // CLI-only parts of jetpack::Output: the first-acquisition gate over a
 // resolved Provider download plan, and the adapter that feeds Store progress
-// facts into a live region. Both need types above Foundation, so they extend
-// the Foundation Theme, LiveRegion, and ByteProgress here.
+// facts into a live region. Keeping both here leaves Foundation independent of the
+// Provider and Store types.
 use {
     time: core.time
     term: core.term
+    terminal: jetpack_foundation.terminal
+    realizations: "../../../Provider/Source/Core/Realized.jet"
+    realize_verified: "../../../Store/Source/Hangar/RealizeVerified.jet"
 }
 
-impl Theme {
-    // `env.dev: 2 new, 3 cached, 1 repaired · download 1.5 MB · on disk
-    // 4.2 MB · about 3s`. A cached-only plan says `no download` and no time.
-    render_download_summary: fn(label: String, plan: DownloadPlan) -> String {
-        download: if plan.download_bytes == {
-            .Val(bytes) -> if bytes == 0 { "no download" } else { "download {terminal_human_size(bytes)}" }
-            .None -> "download unknown"
+// `env.dev: 2 new, 3 cached, 1 repaired · download 1.5 MB · on disk
+// 4.2 MB · about 3s`. A cached-only plan says `no download` and no time.
+render_download_summary: fn(label: String, plan: realizations.DownloadPlan) -> String {
+    download: if plan.download_bytes == {
+        .Val(bytes) -> if bytes == 0 { "no download" } else { "download {terminal.human_size(bytes)}" }
+        .None -> "download unknown"
+    }
+    disk: if plan.disk_bytes == {
+        .Val(bytes) -> terminal.human_size(bytes)
+        .None -> "unknown"
+    }
+    ^estimate: ""
+    if plan.estimated_seconds == .Val(seconds) {
+        if plan.download_bytes != Val(0) {
+            estimate = " · about {terminal.human_duration(time.duration_ms(seconds * 1000))}"
         }
-        disk: if plan.disk_bytes == {
-            .Val(bytes) -> terminal_human_size(bytes)
+    }
+    "{label}: {plan.new} new, {plan.cached} cached, {plan.repaired} repaired · {download} · on disk {disk}{estimate}"
+}
+
+download_plan_table: fn(theme: terminal.Theme, plan: realizations.DownloadPlan) -[IO, Time.Wait, State]> {
+    theme.detail("package                                  state     download   on disk")
+    loop item in plan.items {
+        state: if item.state == {
+            .New -> "new"
+            .Cached -> "cached"
+            .Repaired -> "repaired"
+        }
+        download: if item.download_bytes == {
+            .Val(bytes) -> terminal.human_size(bytes)
             .None -> "unknown"
         }
-        ^estimate: ""
-        if plan.estimated_seconds == .Val(seconds) {
-            if plan.download_bytes != Val(0) {
-                estimate = " · about {terminal_human_duration(time.duration_ms(seconds * 1000))}"
-            }
+        disk: if item.disk_bytes == {
+            .Val(bytes) -> terminal.human_size(bytes)
+            .None -> "unknown"
         }
-        "{label}: {plan.new} new, {plan.cached} cached, {plan.repaired} repaired · {download} · on disk {disk}{estimate}"
-    }
-
-    download_plan_table: fn(self, plan: DownloadPlan) -[IO, Time.Wait, State]> {
-        self.detail("package                                  state     download   on disk")
-        loop item in plan.items {
-            state: if item.state == {
-                .New -> "new"
-                .Cached -> "cached"
-                .Repaired -> "repaired"
-            }
-            download: if item.download_bytes == {
-                .Val(bytes) -> terminal_human_size(bytes)
-                .None -> "unknown"
-            }
-            disk: if item.disk_bytes == {
-                .Val(bytes) -> terminal_human_size(bytes)
-                .None -> "unknown"
-            }
-            self.detail("{terminal_pad_end(item.package, 40)} {terminal_pad_end(state, 9)} {terminal_pad_end(download, 10)} {disk}")
-        }
-    }
-
-    // Confirm the first acquisition for an environment. The closure is
-    // already resolved, so the gate reports trusted plan facts before any
-    // payload is fetched.
-    confirm_download: fn(self, label: String, plan: DownloadPlan, explain: Bool, assume_yes: Bool) -[IO, Time.Wait, Context.Read, State]> Bool {
-        summary: Theme.render_download_summary(label, plan)
-        if explain { self.download_plan_table(plan) }
-        if assume_yes || plan.new + plan.repaired == 0 {
-            self.status(summary)
-            return true
-        }
-        if !term.stdin().is_terminal() {
-            self.error_coded("E1340", "{summary} and cannot prompt here", "the environment needs package downloads and stdin is not a terminal to ask for confirmation", "pass -y to accept, or pre-warm with `jetpack env --prep -y`")
-            return false
-        }
-        terminal_write_output("  {self.gutter()}  {summary} - Continue? [Y/n] ")
-        answer: term.readline() !! {
-            self.status("download canceled.")
-            return false
-        }
-        reply: answer.trim().to_lower()
-        apply: reply == "" || reply == "y" || reply == "yes"
-        if !apply { self.status("download canceled.") }
-        apply
+        theme.detail("{terminal.pad_end(item.package, 40)} {terminal.pad_end(state, 9)} {terminal.pad_end(download, 10)} {disk}")
     }
 }
 
-impl ByteProgress {
-    // The Store progress sink that drives this ledger.
-    handle: fn(self) -> ProgressHandle {
-        progress: ByteProgress{state: self.state.copy()}
-        ProgressHandle{
-            discovered_bytes: fn(bytes: Int) -[IO, Env, Time.Wait, State]> { progress.discovered_bytes(bytes) },
-            transferred_bytes: fn(bytes: Int) -[IO, Env, Time.Wait, State]> { progress.transferred_bytes(bytes) },
-            phase: fn(phase: String) -[IO, Env, Time.Wait, State]> { progress.phase(phase) },
-            object_progress: fn(done: Int, total: Int) -[IO, Env, Time.Wait, State]> { progress.object_progress(done, total) },
-        }
+// Confirm the first acquisition for an environment. The closure is
+// already resolved, so the gate reports trusted plan facts before any
+// payload is fetched.
+confirm_download: fn(theme: terminal.Theme, label: String, plan: realizations.DownloadPlan, explain: Bool, assume_yes: Bool) -[IO, Time.Wait, Context.Read, State]> Bool {
+    summary: render_download_summary(label, plan)
+    if explain { download_plan_table(theme, plan) }
+    if assume_yes || plan.new + plan.repaired == 0 {
+        theme.status(summary)
+        return true
     }
+    if !term.stdin().is_terminal() {
+        theme.error_coded("E1340", "{summary} and cannot prompt here", "the environment needs package downloads and stdin is not a terminal to ask for confirmation", "pass -y to accept, or pre-warm with `jetpack env --prep -y`")
+        return false
+    }
+    terminal.write_output("  {theme.gutter()}  {summary} - Continue? [Y/n] ")
+    answer: term.readline() !! {
+        theme.status("download canceled.")
+        return false
+    }
+    reply: answer.trim().to_lower()
+    apply: reply == "" || reply == "y" || reply == "yes"
+    if !apply { theme.status("download canceled.") }
+    apply
 }
 
-impl LiveRegion {
-    // The sink a provider reports byte and object progress through.
-    progress_handle: fn(self) -> ProgressHandle { self.progress.handle() }
+// Drive the live region's progress ledger from Store callbacks.
+progress_handle: fn(region: terminal.LiveRegion) -> realize_verified.ProgressHandle {
+    progress: terminal.ByteProgress{state: region.progress.state.copy()}
+    realize_verified.ProgressHandle{
+        discovered_bytes: fn(bytes: Int) -[IO, Env, Time.Wait, State]> { progress.discovered_bytes(bytes) },
+        transferred_bytes: fn(bytes: Int) -[IO, Env, Time.Wait, State]> { progress.transferred_bytes(bytes) },
+        phase: fn(phase: String) -[IO, Env, Time.Wait, State]> { progress.phase(phase) },
+        object_progress: fn(done: Int, total: Int) -[IO, Env, Time.Wait, State]> { progress.object_progress(done, total) },
+    }
 }

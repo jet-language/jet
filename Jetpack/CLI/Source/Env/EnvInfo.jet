@@ -1,23 +1,19 @@
 // `jet env info`: disclose the selected preset and the typed environment
 // facts without realizing packages or executing lifecycle commands. `--json`
 // renders one object through Core JSON in a fixed key order.
-use json: core.encoding.json
-
-cli_json_texts: fn(values: [String]) -> Dyn {
-    ^items: [Dyn]{}
-    loop value in values { items.push(Dyn.Text(value)) }
-    Dyn.Array(items)
-}
-
-cli_json_optional_text: fn(value: String?) -> Dyn {
-    if value == {
-        .Val(text) -> Dyn.Text(text)
-        .None -> Dyn.Null
-    }
-}
-
-cli_json_render: fn(value: Dyn) -> String {
-    json.to_string(value) !! panic("compact JSON rendering of a Dyn is total")
+use {
+    language_packs: jet_env_model.language_packs
+    env_model: jet_env_model.shared
+    exit_codes: jet_foundation.exit_codes
+    authority: jet_pkg_model.shared5
+    syntax_registry: jetpack_foundation.syntax_registry
+    terminal: jetpack_foundation.terminal
+    flags: "../Dispatch/Flags.jet"
+    compose_env: "ComposeEnv.jet"
+    job_runner: "../Jobs/JobRunner.jet"
+    project_entry: "../Jobs/ProjectEntry.jet"
+    generation_metadata: "../Profile/GenerationMetadata.jet"
+    project_plans: "../Realize/ProjectPlan.jet"
 }
 
 // A map's keys in sorted order.
@@ -33,7 +29,7 @@ cli_none_or_join: fn(values: [String], separator: String) -> String {
 }
 
 // One service's readiness and supervision facts for the human report.
-cli_env_info_service_summary: fn(service: DevServicePlan) -> String {
+cli_env_info_service_summary: fn(service: env_model.DevServicePlan) -> String {
     ^facts: [String]{if service.enable { "enabled" } else { "disabled" }}
     if service.ports.len() > 0 {
         ^ports: [String]{}
@@ -91,11 +87,11 @@ cli_env_info_service_summary: fn(service: DevServicePlan) -> String {
 }
 
 // One service as its `env info --json` object.
-cli_env_info_service_json: fn(service: DevServicePlan) -> Dyn {
+cli_env_info_service_json: fn(service: env_model.DevServicePlan) -> Dyn {
     ^ports: [Dyn]{}
     loop port in service.ports { ports.push(Dyn.Int(port)) }
     run_value: if service.run == {
-        .Val(argv) -> cli_json_texts(argv)
+        .Val(argv) -> generation_metadata.cli_json_texts(argv)
         .None -> Dyn.Null
     }
     shutdown: if service.shutdown == {
@@ -139,16 +135,16 @@ cli_env_info_service_json: fn(service: DevServicePlan) -> Dyn {
             "enabled": Dyn.Bool(service.enable),
             "ports": Dyn.Array(ports),
             "readiness": Dyn.Bool(readiness),
-            "after": cli_json_texts(service.after),
+            "after": generation_metadata.cli_json_texts(service.after),
             "run": run_value,
             "shutdown": shutdown,
-            "data_dir": cli_json_optional_text(service.data_dir),
-            "ready": cli_json_optional_text(service.ready),
+            "data_dir": generation_metadata.cli_json_optional_text(service.data_dir),
+            "ready": generation_metadata.cli_json_optional_text(service.ready),
             "ready_probe": ready_probe,
             "restart": restart,
-            "watch": cli_json_texts(service.watch),
-            "before_start": cli_json_texts(service.before_start),
-            "sockets": cli_json_texts(service.sockets),
+            "watch": generation_metadata.cli_json_texts(service.watch),
+            "before_start": generation_metadata.cli_json_texts(service.before_start),
+            "sockets": generation_metadata.cli_json_texts(service.sockets),
             "extra": Dyn.Array(extra),
         ],
     )
@@ -161,16 +157,16 @@ cli_add_variable_source: fn(sources: ^[String:[String]], name: String, source: S
     sources[name] = known
 }
 
-cli_cmd_env_info: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time.Wait, State]> Int {
-    plan: cli_load_project_plan(^cache, theme, requested_preset: parsed.flags.preset, requested_environment: parsed.flags.environment) !! return cli_exit_for(theme, err)
-    cli_validate_integration_facts(plan) !! {
+cli_cmd_env_info: fn(cache: ^authority.WorkspaceDeclarationCache, theme: terminal.Theme, parsed: flags.CLIParsed) -[IO, FS, Env, Exec, Net, Time.Wait, State]> Int {
+    plan: project_plans.cli_load_project_plan(^cache, theme, requested_preset: parsed.flags.preset, requested_environment: parsed.flags.environment) !! return job_runner.cli_exit_for(theme, err)
+    compose_env.cli_validate_integration_facts(plan) !! {
         theme.error_coded(
             "E1335",
             "environment integration facts are not executable",
             err.message(),
             "use the supported integration preset and keep its typed package, host, task, and grant facts intact",
         )
-        return EXIT_USAGE
+        return exit_codes.EXIT_USAGE
     }
     facts: plan.environment
     preset: if facts.selected_preset == {
@@ -191,8 +187,8 @@ cli_cmd_env_info: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CL
     // entries plus the jobs lifecycle hooks name); `checks` is what the
     // environment model supplies (`checks:` command hooks). Two headings keep
     // a reader from confusing the two.
-    entry: cli_find_project_entry(plan.project_root)
-    ^jobs: cli_list_project_jobs(entry)
+    entry: project_entry.cli_find_project_entry(plan.project_root)
+    ^jobs: project_entry.cli_list_project_jobs(entry)
     lifecycle: facts.lifecycle
     loop hook in lifecycle.on_enter {
         if hook.action == .Task(name) { jobs.push(name.copy()) }
@@ -200,12 +196,12 @@ cli_cmd_env_info: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CL
     loop hook in lifecycle.checks {
         if hook.action == .Task(name) { jobs.push(name.copy()) }
     }
-    jobs = cli_sorted_unique(jobs)
+    jobs = generation_metadata.cli_sorted_unique(jobs)
     ^check_names: [String]{}
     loop hook in lifecycle.checks {
         if hook.action == .Command(_) { check_names.push(hook.name.copy()) }
     }
-    checks: cli_sorted_unique(check_names)
+    checks: generation_metadata.cli_sorted_unique(check_names)
     ^variable_sources: [String:[String]]{}
     if facts.selected_preset == .Val(selected) {
         loop name in cli_sorted_keys(selected.variables) {
@@ -231,10 +227,10 @@ cli_cmd_env_info: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CL
     }
     ^variable_names: variable_sources.keys().to_list()
     variable_names.sort()
-    catalog: LanguagePackCatalog.builtin()
+    catalog: language_packs.LanguagePackCatalog.builtin()
     if parsed.flags.json {
         print(cli_env_info_json(plan, preset, selected_presets, applied_presets, packages, checks, jobs, variable_sources, variable_names, catalog))
-        return EXIT_OK
+        return exit_codes.EXIT_OK
     }
     theme.status("preset: {preset}")
     applied: if facts.selected_preset == {
@@ -274,8 +270,8 @@ cli_cmd_env_info: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CL
     theme.detail("services: {cli_none_or_join(services, ", ")}")
     // Two headings, each reading the same `Syntax` constant
     // the machine key reads.
-    theme.detail("{ENV_REPORT_CHECKS_KEY}: {cli_none_or_join(checks, ", ")}")
-    theme.detail("{ENV_REPORT_JOBS_KEY}: {cli_none_or_join(jobs, ", ")}")
+    theme.detail("{syntax_registry.ENV_REPORT_CHECKS_KEY}: {cli_none_or_join(checks, ", ")}")
+    theme.detail("{syntax_registry.ENV_REPORT_JOBS_KEY}: {cli_none_or_join(jobs, ", ")}")
     ^variables: [String]{}
     loop name in variable_names {
         variables.push("{name} [{(variable_sources.get(name) ?? [String]{}).join(",")}]")
@@ -290,11 +286,11 @@ cli_cmd_env_info: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CL
         integrations.push(if integration.name == "" { integration.kind.as_str() } else { "{integration.name} ({integration.kind.as_str()})" })
     }
     theme.detail("integrations: {cli_none_or_join(integrations, ", ")}")
-    EXIT_OK
+    exit_codes.EXIT_OK
 }
 
 // The `env info --json` object, in its fixed key order.
-cli_env_info_json: fn(plan: RunPlan, preset: String, selected_presets: [String], applied_presets: [String], packages: [String], checks: [String], jobs: [String], variable_sources: [String:[String]], variable_names: [String], catalog: LanguagePackCatalog) -> String {
+cli_env_info_json: fn(plan: project_plans.RunPlan, preset: String, selected_presets: [String], applied_presets: [String], packages: [String], checks: [String], jobs: [String], variable_sources: [String:[String]], variable_names: [String], catalog: language_packs.LanguagePackCatalog) -> String {
     facts: plan.environment
     lifecycle: facts.lifecycle
     ^preset_names: [String]{}
@@ -309,10 +305,10 @@ cli_env_info_json: fn(plan: RunPlan, preset: String, selected_presets: [String],
             Dyn.Object(
                 [
                     "name": Dyn.Text(profile.name),
-                    "extends": cli_json_texts(profile.extends),
-                    "packages": cli_json_texts(profile.packages),
+                    "extends": generation_metadata.cli_json_texts(profile.extends),
+                    "packages": generation_metadata.cli_json_texts(profile.packages),
                     "collisions": Dyn.Object(collisions),
-                    "sources": cli_json_texts(profile.sources),
+                    "sources": generation_metadata.cli_json_texts(profile.sources),
                 ],
             ),
         )
@@ -329,10 +325,10 @@ cli_env_info_json: fn(plan: RunPlan, preset: String, selected_presets: [String],
                 [
                     "name": Dyn.Text(language.name),
                     "enable": Dyn.Bool(language.enable),
-                    "version": cli_json_optional_text(language.version),
-                    "channel": cli_json_optional_text(language.channel),
+                    "version": generation_metadata.cli_json_optional_text(language.version),
+                    "channel": generation_metadata.cli_json_optional_text(language.channel),
                     "venv": Dyn.Bool(language.venv),
-                    "extra": cli_json_texts(language.extra_packages),
+                    "extra": generation_metadata.cli_json_texts(language.extra_packages),
                 ],
             ),
         )
@@ -344,12 +340,12 @@ cli_env_info_json: fn(plan: RunPlan, preset: String, selected_presets: [String],
                 [
                     "name": Dyn.Text(pack.name),
                     "fingerprint": Dyn.Text(pack.fingerprint()),
-                    "packages": cli_json_texts(pack.packages),
-                    "venv_packages": cli_json_texts(pack.venv_packages),
+                    "packages": generation_metadata.cli_json_texts(pack.packages),
+                    "venv_packages": generation_metadata.cli_json_texts(pack.venv_packages),
                     "host": Dyn.Text(pack.host),
-                    "platforms": cli_json_texts(pack.platforms),
+                    "platforms": generation_metadata.cli_json_texts(pack.platforms),
                     "license": Dyn.Text(pack.license),
-                    "required_tools": cli_json_texts(pack.required_tools),
+                    "required_tools": generation_metadata.cli_json_texts(pack.required_tools),
                 ],
             ),
         )
@@ -362,17 +358,17 @@ cli_env_info_json: fn(plan: RunPlan, preset: String, selected_presets: [String],
                 [
                     "name": Dyn.Text(selection.name),
                     "enable": Dyn.Bool(selection.enable),
-                    "version": cli_json_optional_text(selection.version),
-                    "channel": cli_json_optional_text(selection.channel),
+                    "version": generation_metadata.cli_json_optional_text(selection.version),
+                    "channel": generation_metadata.cli_json_optional_text(selection.channel),
                     "venv": Dyn.Bool(selection.venv),
                     "pack_fingerprint": Dyn.Text(projection.pack.fingerprint()),
                     "host": Dyn.Text(projection.host),
                     "platform": Dyn.Text(projection.platform),
                     "license": Dyn.Text(projection.license),
-                    "missing_tools": cli_json_texts(projection.missing_tools),
-                    "included": cli_json_texts(projection.included),
-                    "omitted": cli_json_texts(projection.omitted),
-                    "changed": cli_json_texts(projection.changed),
+                    "missing_tools": generation_metadata.cli_json_texts(projection.missing_tools),
+                    "included": generation_metadata.cli_json_texts(projection.included),
+                    "omitted": generation_metadata.cli_json_texts(projection.omitted),
+                    "changed": generation_metadata.cli_json_texts(projection.changed),
                 ],
             ),
         )
@@ -385,13 +381,13 @@ cli_env_info_json: fn(plan: RunPlan, preset: String, selected_presets: [String],
     loop service in plan.dev_services { services.push(cli_env_info_service_json(service)) }
     ^variables: [Dyn]{}
     loop name in variable_names {
-        variables.push(Dyn.Object(["name": Dyn.Text(name.copy()), "sources": cli_json_texts(variable_sources.get(name) ?? [String]{})]))
+        variables.push(Dyn.Object(["name": Dyn.Text(name.copy()), "sources": generation_metadata.cli_json_texts(variable_sources.get(name) ?? [String]{})]))
     }
     ^managed: [String]{}
     loop file in facts.files { managed.push(file.destination.copy()) }
     ^dotenv: [Dyn]{}
     loop item in lifecycle.dotenv {
-        dotenv.push(Dyn.Object(["file": Dyn.Text(item.file), "allow": cli_json_texts(item.allow), "secrets": cli_json_texts(item.secrets)]))
+        dotenv.push(Dyn.Object(["file": Dyn.Text(item.file), "allow": generation_metadata.cli_json_texts(item.allow), "secrets": generation_metadata.cli_json_texts(item.secrets)]))
     }
     ^integrations: [Dyn]{}
     loop integration in facts.integrations {
@@ -403,29 +399,29 @@ cli_env_info_json: fn(plan: RunPlan, preset: String, selected_presets: [String],
                     "kind": Dyn.Text(integration.kind.as_str()),
                     "name": Dyn.Text(integration.name),
                     "preset": Dyn.Text(integration.preset),
-                    "option_keys": cli_json_texts(cli_sorted_keys(integration.options)),
-                    "packages": cli_json_texts(integration.packages),
-                    "files": cli_json_texts(integration_files),
-                    "tasks": cli_json_texts(integration.tasks),
-                    "providers": cli_json_texts(integration.providers),
-                    "host_checks": cli_json_texts(integration.host_checks),
-                    "secrets": cli_json_texts(integration.secrets),
-                    "grants": cli_json_texts(integration.grants),
-                    "losses": cli_json_texts(integration.losses),
+                    "option_keys": generation_metadata.cli_json_texts(cli_sorted_keys(integration.options)),
+                    "packages": generation_metadata.cli_json_texts(integration.packages),
+                    "files": generation_metadata.cli_json_texts(integration_files),
+                    "tasks": generation_metadata.cli_json_texts(integration.tasks),
+                    "providers": generation_metadata.cli_json_texts(integration.providers),
+                    "host_checks": generation_metadata.cli_json_texts(integration.host_checks),
+                    "secrets": generation_metadata.cli_json_texts(integration.secrets),
+                    "grants": generation_metadata.cli_json_texts(integration.grants),
+                    "losses": generation_metadata.cli_json_texts(integration.losses),
                 ],
             ),
         )
     }
     ^report: [String:Dyn]{}
     report["preset"] = Dyn.Text(preset.copy())
-    report["selected_presets"] = cli_json_texts(selected_presets)
-    report["applied_presets"] = cli_json_texts(applied_presets)
-    report["presets"] = cli_json_texts(preset_names)
+    report["selected_presets"] = generation_metadata.cli_json_texts(selected_presets)
+    report["applied_presets"] = generation_metadata.cli_json_texts(applied_presets)
+    report["presets"] = generation_metadata.cli_json_texts(preset_names)
     report["package_profiles"] = Dyn.Array(profiles)
-    report["environments"] = cli_json_texts(facts.environment_names)
-    report["active_environment"] = cli_json_optional_text(facts.active_environment)
-    report["active_environment_provenance"] = cli_json_texts(facts.active_environment_provenance)
-    report["sources"] = cli_json_texts(facts.source_files)
+    report["environments"] = generation_metadata.cli_json_texts(facts.environment_names)
+    report["active_environment"] = generation_metadata.cli_json_optional_text(facts.active_environment)
+    report["active_environment_provenance"] = generation_metadata.cli_json_texts(facts.active_environment_provenance)
+    report["sources"] = generation_metadata.cli_json_texts(facts.source_files)
     report["language_catalog"] = Dyn.Object(
         [
             "source": Dyn.Text("jet-env-model builtin"),
@@ -436,17 +432,17 @@ cli_env_info_json: fn(plan: RunPlan, preset: String, selected_presets: [String],
     report["languages"] = Dyn.Array(languages)
     report["language_packs"] = Dyn.Array(packs)
     report["language_projections"] = Dyn.Array(projections)
-    report["packages"] = cli_json_texts(packages)
+    report["packages"] = generation_metadata.cli_json_texts(packages)
     report["formatter"] = formatter
     report["services"] = Dyn.Array(services)
     // Both keys always appear; the key text is the same
     // `Syntax` constant the human heading uses.
-    report[ENV_REPORT_CHECKS_KEY] = cli_json_texts(checks)
-    report[ENV_REPORT_JOBS_KEY] = cli_json_texts(jobs)
+    report[syntax_registry.ENV_REPORT_CHECKS_KEY] = generation_metadata.cli_json_texts(checks)
+    report[syntax_registry.ENV_REPORT_JOBS_KEY] = generation_metadata.cli_json_texts(jobs)
     report["variables"] = Dyn.Array(variables)
-    report["files"] = cli_json_texts(managed)
+    report["files"] = generation_metadata.cli_json_texts(managed)
     report["dotenv"] = Dyn.Array(dotenv)
-    report["git_hooks_path"] = cli_json_optional_text(lifecycle.git_hooks_path)
+    report["git_hooks_path"] = generation_metadata.cli_json_optional_text(lifecycle.git_hooks_path)
     report["integrations"] = Dyn.Array(integrations)
-    cli_json_render(Dyn.Object(report))
+    generation_metadata.cli_json_render(Dyn.Object(report))
 }

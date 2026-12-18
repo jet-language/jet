@@ -7,6 +7,22 @@
 use {
     files: core.files
     sys: core.sys
+    env_names: jet_environment_names
+    exit_codes: jet_foundation.exit_codes
+    lock_data: jet_pkg_model.record
+    ref_spec: jet_pkg_model.ref_spec
+    authority: jet_pkg_model.shared5
+    hardened_git: jetpack_foundation.hardened_git
+    syntax_registry: jetpack_foundation.syntax_registry
+    terminal: jetpack_foundation.terminal
+    index_client: jetpack_nix.index_client
+    trust_text: jetpack_trust.trust_text
+    cli_error: "../CLIError.jet"
+    lock_diff_command: "../Commands/LockDiffCommand.jet"
+    cli_flags: "../Dispatch/Flags.jet"
+    workspace_sources: "../Dispatch/WorkspaceSources.jet"
+    realizations: "../../../Provider/Source/Core/Realized.jet"
+    nix_realization: "../../../Provider/Source/Nix/NixRealization.jet"
 }
 
 // One declared source that tracks a channel. `lock_channel` is the channel
@@ -15,8 +31,8 @@ use {
 ChannelSource: struct {
     name: String,
     priv base: String,
-    channel: ChannelRef,
-    policy: ChannelPolicy,
+    channel: ref_spec.ChannelRef,
+    policy: ref_spec.ChannelPolicy,
     raw: String,
     lock_channel: String,
     priv nix_channel: String?,
@@ -26,25 +42,25 @@ ChannelSource: struct {
 }
 
 // Every declared source that tracks a channel, in source-table name order.
-cli_channel_sources: fn(table: SourceTable) -> [ChannelSource] {
+cli_channel_sources: fn(table: ref_spec.SourceTable) -> [ChannelSource] {
     ^sources: [ChannelSource]{}
     loop decl in table.declarations() {
-        split: pkg_split_channel_ref(decl.upstream)
+        split: ref_spec.pkg_split_channel_ref(decl.upstream)
         policy: table.channel_policy(decl.name)
         raw: table.source_ref(decl.name) ?? split.base.copy()
         ^nix_channel: cli_nixpkgs_channel(raw)
         if nix_channel == None { nix_channel = cli_nixpkgs_channel(split.base) }
         ^tracked: split.channel.copy()
         if tracked == None && (policy.moves() || nix_channel != None) {
-            tracked = Val(ChannelRef.Latest)
+            tracked = Val(ref_spec.ChannelRef.Latest)
         }
         channel_value: tracked ?? skip
         base: if {
-            policy.moves() -> split.base.split_once(REF_CHANNEL_MARKER)?.before ?? split.base.copy()
+            policy.moves() -> split.base.split_once(syntax_registry.REF_CHANNEL_MARKER)?.before ?? split.base.copy()
             nix_channel != None -> "github:NixOS/nixpkgs"
             else -> split.base.copy()
         }
-        pinned: policy == ChannelPolicy.Pinned
+        pinned: policy == ref_spec.ChannelPolicy.Pinned
         lock_channel: if pinned { nix_channel ?? channel_value.as_str() } else { channel_value.as_str() }
         sources.push(
             ChannelSource{
@@ -63,7 +79,7 @@ cli_channel_sources: fn(table: SourceTable) -> [ChannelSource] {
 
 // The target of a GitHub or nixpkgs provider ref.
 cli_channel_provider_target: fn(raw: String) -> String? {
-    reference: ProviderRef.classify(raw) !! return None
+    reference: ref_spec.ProviderRef.classify(raw) !! return None
     if reference.provider == {
         .Github | .Nixpkgs -> Val(reference.target.copy())
         .Jetpack | .Path | .Cran | .LuaRocks | .RubyGems | .Cpan | .Packagist | .JetRegistry | .Npm | .Cargo | .PyPI | .SwiftPM | .Maven | .NuGet | .Conan | .Vcpkg | .Homebrew | .Binary | .Releases | .Named(_) -> None
@@ -78,7 +94,7 @@ cli_nixpkgs_channel: fn(raw: String) -> String? {
         if !raw.starts_with("github:NixOS/nixpkgs/") { return None }
         raw.removeprefix("github:NixOS/nixpkgs/")
     }
-    declared: target.split_once(REF_CHANNEL_MARKER)?.before ?? target
+    declared: target.split_once(syntax_registry.REF_CHANNEL_MARKER)?.before ?? target
     channel_value: declared.removeprefix("NixOS/nixpkgs/")
     if channel_value == "" || channel_value.contains("/") { return None }
     if channel_value.bytes().len() == 40 && cli_is_lower_hex(channel_value) { return None }
@@ -98,68 +114,68 @@ cli_is_lower_hex: fn(text: String) -> Bool {
 // sources never enter this loop. NixOS/nixpkgs channel declarations are the
 // one implicit moving-source form because the provider requires their exact
 // lock before realization.
-cli_apply_locked_channels: fn(theme: Theme, project_dir: String, table: ^SourceTable, flags: CLIFlags) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> CLIError! {
-    _lock_diff: CLILockDiffGuard.new(theme, project_dir)
+cli_apply_locked_channels: fn(theme: terminal.Theme, project_dir: String, table: ^ref_spec.SourceTable, flags: cli_flags.CLIFlags) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> cli_error.CLIError! {
+    _lock_diff: lock_diff_command.CLILockDiffGuard.new(theme, project_dir)
     loop source in cli_channel_sources(table) {
-        if source.policy == ChannelPolicy.Automatic && !flags.offline {
+        if source.policy == ref_spec.ChannelPolicy.Automatic && !flags.offline {
             if cli_resolve_source_channel(source, flags) == {
                 .Ok(exact) -> {
-                    changed: if pkg_lock_locked_source_channel(project_dir, source.name) == {
+                    changed: if lock_data.pkg_lock_locked_source_channel(project_dir, source.name) == {
                         .Val(lock) -> lock.exact != exact
                         .None -> true
                     }
                     if changed {
-                        record: LockedSourceChannel{name: source.name.copy(), channel: source.lock_channel.copy(), exact: exact}
-                        if pkg_lock_record_source_channel(project_dir, record) == .Err(error) {
+                        record: authority.LockedSourceChannel{name: source.name.copy(), channel: source.lock_channel.copy(), exact: exact}
+                        if lock_data.pkg_lock_record_source_channel(project_dir, record) == .Err(error) {
                             theme.error_coded("E1224", "couldn't write source channel `{source.name}` to the lock", error.message(), "fix the project lock permissions and run the command again")
-                            return Err(CLIError.Reported(EXIT_USAGE))
+                            return Err(cli_error.CLIError.Reported(exit_codes.EXIT_USAGE))
                         }
                     }
                 }
                 .Err(error) -> {
-                    if pkg_lock_locked_source_channel(project_dir, source.name) == None {
+                    if lock_data.pkg_lock_locked_source_channel(project_dir, source.name) == None {
                         error.report(theme)
-                        return Err(CLIError.Reported(EXIT_USAGE))
+                        return Err(cli_error.CLIError.Reported(exit_codes.EXIT_USAGE))
                     }
                 }
             }
         }
-        lock: pkg_lock_locked_source_channel(project_dir, source.name) ?? {
+        lock: lock_data.pkg_lock_locked_source_channel(project_dir, source.name) ?? {
             cli_report_unlocked_channel(theme, source.name, source.lock_channel)
-            return Err(CLIError.Reported(EXIT_USAGE))
+            return Err(cli_error.CLIError.Reported(exit_codes.EXIT_USAGE))
         }
         if lock.channel != source.lock_channel {
             cli_report_unlocked_channel(theme, source.name, source.lock_channel)
-            return Err(CLIError.Reported(EXIT_USAGE))
+            return Err(cli_error.CLIError.Reported(exit_codes.EXIT_USAGE))
         }
         table.set_upstream(source.name, lock.exact)
     }
 }
 
-cli_report_unlocked_channel: fn(theme: Theme, name: String, channel_value: String) -[IO, Time.Wait, State]> {
+cli_report_unlocked_channel: fn(theme: terminal.Theme, name: String, channel_value: String) -[IO, Time.Wait, State]> {
     theme.error_coded(
         "E1271",
         "source `{name}` tracks `{channel_value}` but is not locked",
-        "channel refs resolve only during `jetpack update`; build/run/env read the exact source recorded in `{UNIFIED_LOCK_FILE}`.",
-        "run `jetpack update {name}` and commit `{UNIFIED_LOCK_FILE}`.",
+        "channel refs resolve only during `jetpack update`; build/run/env read the exact source recorded in `{syntax_registry.UNIFIED_LOCK_FILE}`.",
+        "run `jetpack update {name}` and commit `{syntax_registry.UNIFIED_LOCK_FILE}`.",
     )
 }
 
 // Resolve one tracked source to its exact upstream: fixture metadata first,
 // then the explicit local nixpkgs catalog, then `git ls-remote` (memoized
 // per command). Offline and CI runs never resolve over the network.
-cli_resolve_source_channel: fn(source: ChannelSource, flags: CLIFlags) -[FS, Env, Exec, Net, Time, Time.Wait]> String ProviderError! {
+cli_resolve_source_channel: fn(source: ChannelSource, flags: cli_flags.CLIFlags) -[FS, Env, Exec, Net, Time, Time.Wait]> String realizations.ProviderError! {
     if cli_resolve_channel_from_fixture(source, flags) == .Val(exact) { return Ok(exact) }
     if source.nix_channel == .Val(nix_channel) {
         if flags.local_nix_catalog == .Val(catalog) {
-            system: provider_host_nix_system() ?? return Err(ProviderError.Channel("the host system is not supported by the local nixpkgs catalog"))
-            client: NixIndexClient.from_local_catalog(catalog, flags.offline) !! return Err(ProviderError.NixIndex(err))
-            revision: client.local_channel_revision(nix_channel, system) !! return Err(ProviderError.NixIndex(err))
-            return Ok("github:NixOS/nixpkgs{REF_CHANNEL_MARKER}{revision}")
+            system: nix_realization.provider_host_nix_system() ?? return Err(realizations.ProviderError.Channel("the host system is not supported by the local nixpkgs catalog"))
+            client: index_client.NixIndexClient.from_local_catalog(catalog, flags.offline) !! return Err(realizations.ProviderError.NixIndex(err))
+            revision: client.local_channel_revision(nix_channel, system) !! return Err(realizations.ProviderError.NixIndex(err))
+            return Ok("github:NixOS/nixpkgs{syntax_registry.REF_CHANNEL_MARKER}{revision}")
         }
     }
     if flags.offline || cli_ci_mode() {
-        return Err(ProviderError.Channel("source `{source.name}` tracks `{source.lock_channel}` but no exact lock entry exists"))
+        return Err(realizations.ProviderError.Channel("source `{source.name}` tracks `{source.lock_channel}` but no exact lock entry exists"))
     }
     // Each command applies its source table once, one resolution per source,
     // so no per-process memo stands in front of `git ls-remote`.
@@ -169,11 +185,11 @@ cli_resolve_source_channel: fn(source: ChannelSource, flags: CLIFlags) -[FS, Env
 // The `<base> <channel> <exact> [<download-bytes>]` rows of a fixture
 // directory's `channels.txt`, split on whitespace; comments and blank lines
 // are skipped by the caller that needs to.
-cli_channel_fixture_rows: fn(flags: CLIFlags) -[FS, Env]> [[String]] {
-    dir: cli_fixtures_for(flags) ?? return [[String]]{}
+cli_channel_fixture_rows: fn(flags: cli_flags.CLIFlags) -[FS, Env]> [[String]] {
+    dir: workspace_sources.cli_fixtures_for(flags) ?? return [[String]]{}
     raw: files.read(files.join(dir, "channels.txt")) !! return [[String]]{}
     ^rows: [[String]]{}
-    loop line in raw.lines() { rows.push(trust_text_words(line)) }
+    loop line in raw.lines() { rows.push(trust_text.text_words(line)) }
     rows
 }
 
@@ -191,12 +207,12 @@ cli_fixture_row_matches: fn(source: ChannelSource, columns: [String]) -> Bool {
 // The provider base an exact resolution records: `jetpack:<pkg>` is
 // `nixpkgs:<pkg>`, every other base is itself.
 cli_channel_provenance_base: fn(base: String) -> String {
-    jetpack_prefix: "{REF_SOURCE_JETPACK}{REF_SEPARATOR}"
+    jetpack_prefix: "{syntax_registry.REF_SOURCE_JETPACK}{syntax_registry.REF_SEPARATOR}"
     if !base.starts_with(jetpack_prefix) { return base.copy() }
-    "{REF_SOURCE_NIXPKGS}{REF_SEPARATOR}{base.removeprefix(jetpack_prefix)}"
+    "{syntax_registry.REF_SOURCE_NIXPKGS}{syntax_registry.REF_SEPARATOR}{base.removeprefix(jetpack_prefix)}"
 }
 
-cli_resolve_channel_from_fixture: fn(source: ChannelSource, flags: CLIFlags) -[FS, Env]> String? {
+cli_resolve_channel_from_fixture: fn(source: ChannelSource, flags: cli_flags.CLIFlags) -[FS, Env]> String? {
     rows: cli_channel_fixture_rows(flags)
     loop columns in rows {
         if columns.len() == 0 || columns[0].starts_with("#") { skip }
@@ -208,7 +224,7 @@ cli_resolve_channel_from_fixture: fn(source: ChannelSource, flags: CLIFlags) -[F
 }
 
 // The fixture's recorded download size for a channel resolution, if any.
-cli_channel_download_size_from_fixture: fn(source: ChannelSource, flags: CLIFlags) -[FS, Env]> Int? {
+cli_channel_download_size_from_fixture: fn(source: ChannelSource, flags: cli_flags.CLIFlags) -[FS, Env]> Int? {
     rows: cli_channel_fixture_rows(flags)
     loop columns in rows {
         if columns.len() >= 4 && cli_fixture_row_matches(source, columns) {
@@ -222,70 +238,70 @@ cli_channel_download_size_from_fixture: fn(source: ChannelSource, flags: CLIFlag
 // An exact selector keeps its own provider form; a bare revision is pinned
 // onto the base.
 cli_exact_upstream: fn(base: String, exact: String) -> String {
-    if exact.contains(REF_SEPARATOR) { return exact.copy() }
+    if exact.contains(syntax_registry.REF_SEPARATOR) { return exact.copy() }
     "{base}#{exact}"
 }
 
 cli_ci_mode: fn() -[Env]> Bool { (sys.get("CI") ?? "") != "" }
 
-cli_resolve_channel_from_git: fn(source: ChannelSource) -[Env, Exec, Time.Wait]> String ProviderError! {
+cli_resolve_channel_from_git: fn(source: ChannelSource) -[Env, Exec, Time.Wait]> String realizations.ProviderError! {
     if !source.base.starts_with("github:") {
-        return Err(ProviderError.Channel("source `{source.name}` uses `{source.base}`; only GitHub source channels can be resolved without fixture metadata today"))
+        return Err(realizations.ProviderError.Channel("source `{source.name}` uses `{source.base}`; only GitHub source channels can be resolved without fixture metadata today"))
     }
     parts: source.base.removeprefix("github:").split("/").to_list()
     owner: if parts.len() > 0 { parts[0].copy() } else { "" }
     repo: if parts.len() > 1 { parts[1].copy() } else { "" }
     if owner == "" || repo == "" {
-        return Err(ProviderError.Channel("`{source.base}` is not a GitHub repo source"))
+        return Err(realizations.ProviderError.Channel("`{source.base}` is not a GitHub repo source"))
     }
     url: "https://github.com/{owner}/{repo}.git"
     if source.nix_channel == .Val(nix_channel) {
         out: cli_git_ls_remote(url, "refs/heads/{nix_channel}")!
-        rev: cli_first_word(out) ?? return Err(ProviderError.Channel("no `{nix_channel}` head found"))
+        rev: cli_first_word(out) ?? return Err(realizations.ProviderError.Channel("no `{nix_channel}` head found"))
         return Ok("github:NixOS/nixpkgs#{rev}")
     }
     if source.channel == {
         .Main -> {
             out: cli_git_ls_remote(url, "refs/heads/main")!
-            rev: cli_first_word(out) ?? return Err(ProviderError.Channel("no `main` head found"))
+            rev: cli_first_word(out) ?? return Err(realizations.ProviderError.Channel("no `main` head found"))
             Ok("{source.base}#{rev}")
         }
         .Latest -> {
             tags: cli_git_ls_remote(url, "refs/tags/*")!
-            release_tag: cli_newest_tag(tags.lines(), None) ?? return Err(ProviderError.Channel("no release tags found for `{source.base}`"))
+            release_tag: cli_newest_tag(tags.lines(), None) ?? return Err(realizations.ProviderError.Channel("no release tags found for `{source.base}`"))
             Ok("{source.base}#{release_tag}")
         }
         .SemverMask(mask) -> {
             tags: cli_git_ls_remote(url, "refs/tags/*")!
-            release_tag: cli_newest_tag(tags.lines(), Val(mask)) ?? return Err(ProviderError.Channel("no tags match `{mask}` for `{source.base}`"))
+            release_tag: cli_newest_tag(tags.lines(), Val(mask)) ?? return Err(realizations.ProviderError.Channel("no tags match `{mask}` for `{source.base}`"))
             Ok("{source.base}#{release_tag}")
         }
     }
 }
 
 cli_first_word: fn(text: String) -> String? {
-    loop word in trust_text_words(text) { return Val(word) }
+    loop word in trust_text.text_words(text) { return Val(word) }
     None
 }
 
-cli_git_ls_remote: fn(url: String, pattern: String) -[Env, Exec, Time.Wait]> String ProviderError! {
-    if sys.get(ENV_JETPACK_DENY_NETWORK) == .Val(value) && value != "" {
-        return Err(ProviderError.Offline("network disabled by JETPACK_DENY_NETWORK while refreshing source channels"))
+cli_git_ls_remote: fn(url: String, pattern: String) -[Env, Exec, Time.Wait]> String realizations.ProviderError! {
+    if sys.get(env_names.ENV_JETPACK_DENY_NETWORK) == .Val(value) && value != "" {
+        return Err(realizations.ProviderError.Offline("network disabled by JETPACK_DENY_NETWORK while refreshing source channels"))
     }
-    spec: foundation_hardened_git_command().args_extend([String]{"ls-remote", "--refs", "--", url, pattern})
-    receipt: spec.run() !! return Err(ProviderError.Channel("could not run `git ls-remote`: {err:Debug}"))
+    spec: hardened_git.foundation_hardened_git_command().args_extend([String]{"ls-remote", "--refs", "--", url, pattern})
+    receipt: spec.run() !! return Err(realizations.ProviderError.Channel("could not run `git ls-remote`: {err:Debug}"))
     if !receipt.success {
         lines: receipt.errors.trim().lines()
         reason: if lines.len() == 0 { "git ls-remote failed" } else { lines[lines.len() - 1].copy() }
-        return Err(ProviderError.Channel(reason))
+        return Err(realizations.ProviderError.Channel(reason))
     }
     Ok(receipt.output.copy())
 }
 
 // `jetpack <command>` is a network-class command; refuse it under --offline.
-cli_offline_refusal: fn(theme: Theme, command: String) -[IO, Time.Wait, State]> Int {
-    ProviderError.Offline("`jetpack {command}` is a network-class command and cannot run under --offline").report(theme)
-    EXIT_USAGE
+cli_offline_refusal: fn(theme: terminal.Theme, command: String) -[IO, Time.Wait, State]> Int {
+    realizations.ProviderError.Offline("`jetpack {command}` is a network-class command and cannot run under --offline").report(theme)
+    exit_codes.EXIT_USAGE
 }
 
 // The newest semver-shaped tag of `git ls-remote` output, optionally limited
@@ -341,4 +357,42 @@ cli_semver_nums: fn(text: String) -> [Int]? {
         out.push(Int.parse(digits) !! return None)
     }
     Val(out)
+}
+
+cli_render_channel_update_row: fn(theme: terminal.Theme, scope: String, name: String, name_w: Int, before: String, after: String, package_count: Int, download_bytes: Int?) -[IO, Time.Wait, State]> {
+    shown_after: "{after}   {cli_package_noun(package_count)}, {cli_download_size(download_bytes)}"
+    label: "{terminal.pad_end(scope, 5)} {terminal.pad_end(name, name_w)}"
+    theme.plan_row(terminal.PlanMark.Change, label, label.len(), before, shown_after)
+}
+
+// One confirmation shared by every scope of one `update` run.
+UpdateConfirmation: struct {
+    decision: Bool?,
+
+    new: fn() -> UpdateConfirmation { UpdateConfirmation{decision: None} }
+
+    confirm: fn(^self, theme: terminal.Theme, assume_yes: Bool) -[IO, Time.Wait, Context.Read, State]> Bool {
+        if self.decision == .Val(decided) { return decided }
+        decided: theme.confirm_apply(assume_yes)
+        self.decision = Val(decided)
+        decided
+    }
+}
+
+cli_package_noun: fn(count: Int) -> String {
+    noun: if count == 1 { "package" } else { "packages" }
+    "{count} {noun}"
+}
+
+cli_download_size: fn(bytes: Int?) -> String {
+    known: bytes ?? return "size unknown"
+    terminal.Theme.render_download_line(known).removeprefix("Download ")
+}
+
+// The exit code a failed update plan already reported.
+cli_update_exit_code: fn(error: cli_error.CLIError) -> Int {
+    if error == {
+        .Reported(code) -> code
+        .IO(_) | .InvalidData(_) | .NotFound(_) | .PermissionDenied(_) | .AlreadyExists(_) | .Other(_) | .ProviderFacts(_) | .ManagedTool(_) | .Store(_) | .Environment(_) | .Diagnostic(_) -> exit_codes.EXIT_USAGE
+    }
 }

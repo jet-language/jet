@@ -7,6 +7,67 @@
 use {
     files: core.files
     sys: core.sys
+    byte_text: jet_pkg_model.byte_text
+    hangar_roots: jet_pkg_model.hangar_roots
+    store_model: jet_pkg_model.shared6
+    hangar_root: jetpack_foundation.hangar_root
+    syntax_registry: jetpack_foundation.syntax_registry
+    cli_error: "../CLIError.jet"
+    generation_metadata: "../Profile/GenerationMetadata.jet"
+    durable_sync: "../../../Store/Source/Hangar/DurableSync.jet"
+    hangar_listing: "../../../Store/Source/Hangar/HangarListing.jet"
+    cache_lease: "../../../Store/Source/Reuse/CacheLease.jet"
+    profile_projection: "../../../Store/Source/Reuse/ProfileProjection.jet"
+    verified_reuse: "../../../Store/Source/Reuse/VerifiedReuse.jet"
+    seal_record: "../../../Store/Source/Seal/SealRecord.jet"
+}
+
+TOOL_PROFILE_POINTER_PARTIAL: "profile.json.partial"
+
+TOOL_PROFILE_CURRENT_FILE: "current"
+
+TOOL_PROFILE_CURRENT_PARTIAL: "current.partial"
+
+TOOL_PROFILE_PENDING_FILE: "pending-publish"
+
+TOOL_PROFILE_PENDING_PARTIAL: "pending-publish.partial"
+
+// One installed tool as a generation records it.
+InstalledUserTool: struct {
+    name: String,
+    version: String,
+    source: String,
+    reference: String,
+    bins: [String],
+    members: [String],
+    member_digests: [String],
+    output_hash: String,
+    store_root: String,
+
+    // Two records name the same authority (projection digests aside).
+    same_authority: fn(self, other: InstalledUserTool) -> Bool {
+        self.name == other.name && self.version == other.version && self.source == other.source && self.reference == other.reference && self.bins == other.bins && self.members == other.members && self.output_hash == other.output_hash && self.store_root == other.store_root
+    }
+}
+
+cli_user_bin_dir: fn() -[Env]> String { files.join(hangar_root.foundation_user_config_root(), syntax_registry.TOOL_BIN_DIR) }
+
+cli_tools_state_dir: fn() -[Env]> String { files.join(hangar_root.foundation_user_config_root(), syntax_registry.TOOL_STATE_DIR) }
+
+cli_tool_generations_dir: fn() -[Env]> String {
+    files.join(cli_tools_state_dir(), "generations")
+}
+
+cli_tool_profile_path: fn() -[Env]> String {
+    files.join(cli_tools_state_dir(), "profile.json")
+}
+
+cli_tool_current_path: fn() -[Env]> String {
+    files.join(cli_tools_state_dir(), TOOL_PROFILE_CURRENT_FILE)
+}
+
+cli_tool_pending_path: fn() -[Env]> String {
+    files.join(cli_tools_state_dir(), TOOL_PROFILE_PENDING_FILE)
 }
 
 TOOL_PROFILE_MAX_METADATA_BYTES: 1048576
@@ -24,14 +85,14 @@ TOOL_PROJECTION_STAGE_SUFFIX: ".partial"
 
 // A live install's verified receipt and the lease that proves it.
 ToolLiveInstall: struct {
-    receipt: ProfileInstallReceipt,
-    lease: CacheLease,
+    receipt: profile_projection.ProfileInstallReceipt,
+    lease: cache_lease.CacheLease,
 }
 
 // Copy every tool's executables into `generation_dir/bin`, record each
 // projection digest on the tool, and sync the directory. A live install
 // supplies its own lease; any other tool re-leases its checked StoreEntry.
-cli_materialize_generation_bins: fn(verification: StoreVerification, generation_dir: String, tools: ^[InstalledUserTool], live: ^^ToolLiveInstall?) -[FS, Env, Exec, Time, Rand, State]> CLIError! {
+cli_materialize_generation_bins: fn(verification: seal_record.StoreVerification, generation_dir: String, tools: ^[InstalledUserTool], live: ^^ToolLiveInstall?) -[FS, Env, Exec, Time, Rand, State]> cli_error.CLIError! {
     bin_dir: files.join(generation_dir, "bin")
     files.create_dir_all(bin_dir)!
     ^projected: [String]{}
@@ -39,7 +100,7 @@ cli_materialize_generation_bins: fn(verification: StoreVerification, generation_
     loop index in 0..<tools.len() {
         tool: tools[index]
         if tool.bins.len() != tool.members.len() || tool.bins.len() == 0 {
-            return Err(CLIError.Other("profile tool has mismatched bin/member pairs"))
+            return Err(cli_error.CLIError.Other("profile tool has mismatched bin/member pairs"))
         }
         if held_live.in_place() == .Val(install) {
             receipt: install.receipt
@@ -48,9 +109,9 @@ cli_materialize_generation_bins: fn(verification: StoreVerification, generation_
                 skip
             }
         }
-        roots: HangarRoots{root: tool.store_root.copy(), dev_mode: true}
+        roots: store_model.HangarRoots{root: tool.store_root.copy(), dev_mode: true}
         entry: cli_tool_store_entry(verification, roots, tool)!
-        ^fallback: store_snapshot_lease(verification, roots, entry) !! return Err(CLIError.Store(err))
+        ^fallback: verified_reuse.store_snapshot_lease(verification, roots, entry) !! return Err(cli_error.CLIError.Store(err))
         if cli_tool_project_bins(bin_dir, tool, ^fallback, ^projected) == {
             .Ok(digests) -> {
                 fallback.release()
@@ -62,36 +123,36 @@ cli_materialize_generation_bins: fn(verification: StoreVerification, generation_
             }
         }
     }
-    store_sync_store_directory(bin_dir) !! return Err(CLIError.Store(err))
+    durable_sync.store_sync_store_directory(bin_dir) !! return Err(cli_error.CLIError.Store(err))
 }
 
 // The checked StoreEntry that authorizes a recorded tool.
-cli_tool_store_entry: fn(verification: StoreVerification, roots: HangarRoots, tool: InstalledUserTool) -> StoreEntry CLIError! {
-    loop entry in (store_list_checked(verification, roots) !! return Err(CLIError.Store(err))) {
+cli_tool_store_entry: fn(verification: seal_record.StoreVerification, roots: store_model.HangarRoots, tool: InstalledUserTool) -> hangar_roots.StoreEntry cli_error.CLIError! {
+    loop entry in (hangar_listing.store_list_checked(verification, roots) !! return Err(cli_error.CLIError.Store(err))) {
         if entry.reference == tool.reference && entry.envelope.output_hash == tool.output_hash {
             return Ok(entry)
         }
     }
-    Err(CLIError.Other("profile StoreEntry authority is unavailable"))
+    Err(cli_error.CLIError.Other("profile StoreEntry authority is unavailable"))
 }
 
 // Project one tool's bin/member pairs through `lease`; the projection digests
 // in bin order.
-cli_tool_project_bins: fn(bin_dir: String, tool: InstalledUserTool, lease: ^CacheLease, projected: ^[String]) -[FS, Env, Rand, State]> [String] CLIError! {
+cli_tool_project_bins: fn(bin_dir: String, tool: InstalledUserTool, lease: ^cache_lease.CacheLease, projected: ^[String]) -[FS, Env, Rand, State]> [String] cli_error.CLIError! {
     ^digests: [String]{}
     loop index in 0..<tool.bins.len() {
         bin: tool.bins[index]
         member: tool.members[index]
-        cli_validate_bin_name(bin)!
-        cli_validate_bin_name(member)!
-        physical: cli_physical_bin_name(bin)
-        folded: pkg_ascii_lower(physical)
-        if projected.contains(folded) { return Err(CLIError.Other("duplicate profile bin `{bin}`")) }
+        generation_metadata.cli_validate_bin_name(bin)!
+        generation_metadata.cli_validate_bin_name(member)!
+        physical: generation_metadata.cli_physical_bin_name(bin)
+        folded: byte_text.pkg_ascii_lower(physical)
+        if projected.contains(folded) { return Err(cli_error.CLIError.Other("duplicate profile bin `{bin}`")) }
         projected.push(folded)
         destination: files.join(bin_dir, physical)
         proof: lease.copy_profile_executable(member, destination)!
         if sys.is_unix() && ((proof.mode) & TOOL_PROFILE_EXEC_BITS) == 0 {
-            return Err(CLIError.Other("profile projection is not executable"))
+            return Err(cli_error.CLIError.Other("profile projection is not executable"))
         }
         cli_make_profile_projection_read_only(destination)!
         digests.push(proof.digest.copy())
@@ -100,12 +161,12 @@ cli_tool_project_bins: fn(bin_dir: String, tool: InstalledUserTool, lease: ^Cach
 }
 
 // The member's no-follow source file inside the tool's checked StoreEntry.
-cli_validated_store_member: fn(verification: StoreVerification, tool: InstalledUserTool, member: String) -[FS, Env, Time, State]> String CLIError! {
-    entry: cli_tool_store_entry(verification, HangarRoots{root: tool.store_root.copy(), dev_mode: true}, tool)!
+cli_validated_store_member: fn(verification: seal_record.StoreVerification, tool: InstalledUserTool, member: String) -[FS, Env, Time, State]> String cli_error.CLIError! {
+    entry: cli_tool_store_entry(verification, store_model.HangarRoots{root: tool.store_root.copy(), dev_mode: true}, tool)!
     source: files.join(entry.bin, member)
     info: files.stat(source)!
     if !info.is_file || info.is_symlink {
-        return Err(CLIError.Other("profile executable member is not a no-follow file"))
+        return Err(cli_error.CLIError.Other("profile executable member is not a no-follow file"))
     }
     Ok(source)
 }
@@ -113,30 +174,30 @@ cli_validated_store_member: fn(verification: StoreVerification, tool: InstalledU
 // The generation's `bin` directory holds exactly the tools' physical names,
 // every member still resolves inside its checked StoreEntry, and every
 // projection matches its recorded digest (and is executable on Unix).
-cli_validate_generation_bins: fn(verification: StoreVerification, generation: Int, tools: [InstalledUserTool]) -[FS, Env, Time, State]> CLIError! {
+cli_validate_generation_bins: fn(verification: seal_record.StoreVerification, generation: Int, tools: [InstalledUserTool]) -[FS, Env, Time, State]> cli_error.CLIError! {
     bin_dir: files.join(files.join(cli_tool_generations_dir(), "{generation}"), "bin")
     ^expected: [String]{}
     loop tool in tools {
-        loop bin in tool.bins { expected.push(cli_physical_bin_name(bin)) }
+        loop bin in tool.bins { expected.push(generation_metadata.cli_physical_bin_name(bin)) }
     }
     ^actual: [String]{}
     loop entry in files.list_dir(bin_dir)! { actual.push(entry.name.copy()) }
-    if cli_sorted_unique(actual) != cli_sorted_unique(expected) {
-        return Err(CLIError.Other("tool generation bin projection mismatch"))
+    if generation_metadata.cli_sorted_unique(actual) != generation_metadata.cli_sorted_unique(expected) {
+        return Err(cli_error.CLIError.Other("tool generation bin projection mismatch"))
     }
     loop tool in tools {
         if tool.bins.len() != tool.member_digests.len() {
-            return Err(CLIError.Other("profile projection proof count mismatch"))
+            return Err(cli_error.CLIError.Other("profile projection proof count mismatch"))
         }
         loop member in tool.members { cli_validated_store_member(verification, tool, member)! }
         loop index in 0..<tool.bins.len() {
             bin: tool.bins[index]
-            proof: store_profile_file_proof(files.join(bin_dir, cli_physical_bin_name(bin)))!
+            proof: profile_projection.store_profile_file_proof(files.join(bin_dir, generation_metadata.cli_physical_bin_name(bin)))!
             if proof.digest != tool.member_digests[index] {
-                return Err(CLIError.Other("profile projection proof mismatch for `{bin}`"))
+                return Err(cli_error.CLIError.Other("profile projection proof mismatch for `{bin}`"))
             }
             if sys.is_unix() && ((proof.mode) & TOOL_PROFILE_EXEC_BITS) == 0 {
-                return Err(CLIError.Other("profile projection is not executable for `{bin}`"))
+                return Err(cli_error.CLIError.Other("profile projection is not executable for `{bin}`"))
             }
         }
     }
@@ -145,31 +206,31 @@ cli_validate_generation_bins: fn(verification: StoreVerification, generation: In
 // Stage the generation's projection of `bin` next to its profile name, then
 // rename it into place. A hard link shares the immutable bytes; a
 // permission refusal is reported as-is, any other link failure copies.
-cli_install_profile_projection: fn(generation: Int, bin: String) -[FS, Env]> CLIError! {
-    cli_validate_bin_name(bin)!
-    physical: cli_physical_bin_name(bin)
+cli_install_profile_projection: fn(generation: Int, bin: String) -[FS, Env]> cli_error.CLIError! {
+    generation_metadata.cli_validate_bin_name(bin)!
+    physical: generation_metadata.cli_physical_bin_name(bin)
     source: files.join(files.join(files.join(cli_tool_generations_dir(), "{generation}"), "bin"), physical)
     destination: files.join(cli_user_bin_dir(), physical)
     if cli_stat_optional(destination)! == .Val(existing) {
         if existing.is_symlink {
-            return Err(CLIError.Other("managed projection `{destination}` is a symlink"))
+            return Err(cli_error.CLIError.Other("managed projection `{destination}` is a symlink"))
         }
         if !existing.is_file {
-            return Err(CLIError.Other("managed projection `{destination}` is not a regular file"))
+            return Err(cli_error.CLIError.Other("managed projection `{destination}` is not a regular file"))
         }
     }
     partial: files.join(cli_user_bin_dir(), "{TOOL_PROJECTION_STAGE_PREFIX}{physical}-{sys.pid()}{TOOL_PROJECTION_STAGE_SUFFIX}")
     if cli_stat_optional(partial)! == .Val(staged) {
         if staged.is_symlink {
-            return Err(CLIError.Other("managed projection staging `{partial}` is a symlink"))
+            return Err(cli_error.CLIError.Other("managed projection staging `{partial}` is a symlink"))
         }
         if !staged.is_file {
-            return Err(CLIError.Other("managed projection staging `{partial}` is not a regular file"))
+            return Err(cli_error.CLIError.Other("managed projection staging `{partial}` is not a regular file"))
         }
         files.remove(partial)!
     }
     if files.hard_link(source, partial) == .Err(error) {
-        if cli_io_error_is_permission_denied(error) { return Err(CLIError.IO(error)) }
+        if cli_error.cli_io_error_is_permission_denied(error) { return Err(cli_error.CLIError.IO(error)) }
         files.copy2(source, partial)!
     }
     cli_finalize_profile_pointer(partial, destination)!
@@ -177,24 +238,24 @@ cli_install_profile_projection: fn(generation: Int, bin: String) -[FS, Env]> CLI
 
 // Drop every write bit so the projected bytes stay read-only (Windows maps
 // this to the readonly attribute).
-cli_make_profile_projection_read_only: fn(path: String) -[FS]> CLIError! {
+cli_make_profile_projection_read_only: fn(path: String) -[FS]> cli_error.CLIError! {
     mode: (files.stat(path)!.mode) & TOOL_PROFILE_PERMISSION_BITS
     files.set_mode(path, mode - ((mode) & TOOL_PROFILE_WRITE_BITS))!
 }
 
 // A write refused by permissions becomes the E1340 managed-tool failure.
-cli_managed_tool_write_error: fn(bin: String, path: String, error: CLIError) -> CLIError {
+cli_managed_tool_write_error: fn(bin: String, path: String, error: cli_error.CLIError) -> cli_error.CLIError {
     if !error.is_permission_denied() { return error.copy() }
-    CLIError.ManagedTool("managed tool `{bin}` cannot write `{path}`: {error.message()}")
+    cli_error.CLIError.ManagedTool("managed tool `{bin}` cannot write `{path}`: {error.message()}")
 }
 
 // Remove every `.projection-*.partial` a crashed publish left in the profile
 // bin directory; anything else there with that shape is refused.
-cli_recover_projection_staging: fn() -[FS, Env]> CLIError! {
+cli_recover_projection_staging: fn() -[FS, Env]> cli_error.CLIError! {
     directory: cli_user_bin_dir()
     info: (cli_stat_optional(directory) !! None) ?? return
     if info.is_symlink || !info.is_dir {
-        return Err(CLIError.Other("managed tool bin directory is not a real directory"))
+        return Err(cli_error.CLIError.Other("managed tool bin directory is not a real directory"))
     }
     loop entry in files.list_dir(directory)! {
         if !entry.name.starts_with(TOOL_PROJECTION_STAGE_PREFIX) || !entry.name.ends_with(TOOL_PROJECTION_STAGE_SUFFIX) {
@@ -202,17 +263,17 @@ cli_recover_projection_staging: fn() -[FS, Env]> CLIError! {
         }
         staged: files.stat(entry.path)!
         if staged.is_symlink || !staged.is_file {
-            return Err(CLIError.Other("managed projection staging `{entry.path}` is not a regular file"))
+            return Err(cli_error.CLIError.Other("managed projection staging `{entry.path}` is not a regular file"))
         }
         files.remove(entry.path)!
     }
 }
 
 // A metadata file of at most 1 MiB of UTF-8, read through one handle.
-cli_read_bounded: fn(path: String) -[FS]> String CLIError! {
+cli_read_bounded: fn(path: String) -[FS]> String cli_error.CLIError! {
     ^reader: files.open(path)!
     if reader.stat()!.size > TOOL_PROFILE_MAX_METADATA_BYTES {
-        return Err(CLIError.Other("profile metadata exceeds byte bound"))
+        return Err(cli_error.CLIError.Other("profile metadata exceeds byte bound"))
     }
     ^bytes: [U8]{}
     loop {
@@ -220,64 +281,64 @@ cli_read_bounded: fn(path: String) -[FS]> String CLIError! {
         if chunk.len() == 0 { break }
         loop byte in chunk { bytes.push(byte) }
         if bytes.len() > TOOL_PROFILE_MAX_METADATA_BYTES {
-            return Err(CLIError.Other("profile metadata exceeds byte bound"))
+            return Err(cli_error.CLIError.Other("profile metadata exceeds byte bound"))
         }
     }
-    text: String.from_bytes(bytes) !! return Err(CLIError.Other("profile metadata is not UTF-8"))
+    text: String.from_bytes(bytes) !! return Err(cli_error.CLIError.Other("profile metadata is not UTF-8"))
     Ok(text)
 }
 
 // Exclusive create (never replace), write, and fsync.
-cli_write_synced: fn(path: String, bytes: [U8]) -[FS]> CLIError! {
+cli_write_synced: fn(path: String, bytes: [U8]) -[FS]> cli_error.CLIError! {
     ^writer: files.create_new(path)!
     writer.write_bytes(bytes)!
     writer.fsync()!
 }
 
 // Atomically replace `destination` with the staged `partial`.
-cli_finalize_profile_pointer: fn(partial: String, destination: String) -[FS]> CLIError! {
-    files.rename(partial, destination, if_exists: RenameIfExists.Replace)!
+cli_finalize_profile_pointer: fn(partial: String, destination: String) -[FS]> cli_error.CLIError! {
+    files.rename(partial, destination, if_exists: .Replace)!
 }
 
-cli_atomic_write_profile_pointer: fn(bytes: [U8]) -[FS, Env]> CLIError! {
+cli_atomic_write_profile_pointer: fn(bytes: [U8]) -[FS, Env]> cli_error.CLIError! {
     directory: cli_tools_state_dir()
     partial: files.join(directory, TOOL_PROFILE_POINTER_PARTIAL)
     cli_write_synced(partial, bytes)!
     cli_finalize_profile_pointer(partial, cli_tool_profile_path())!
-    store_sync_store_directory(directory) !! return Err(CLIError.Store(err))
+    durable_sync.store_sync_store_directory(directory) !! return Err(cli_error.CLIError.Store(err))
 }
 
-cli_atomic_write_current_pointer: fn(bytes: [U8]) -[FS, Env]> CLIError! {
+cli_atomic_write_current_pointer: fn(bytes: [U8]) -[FS, Env]> cli_error.CLIError! {
     directory: cli_tools_state_dir()
     partial: files.join(directory, TOOL_PROFILE_CURRENT_PARTIAL)
     cli_write_synced(partial, bytes)!
     cli_finalize_profile_pointer(partial, cli_tool_current_path())!
-    store_sync_store_directory(directory) !! return Err(CLIError.Store(err))
+    durable_sync.store_sync_store_directory(directory) !! return Err(cli_error.CLIError.Store(err))
 }
 
-cli_atomic_write_pending_pointer: fn(bytes: [U8]) -[FS, Env]> CLIError! {
+cli_atomic_write_pending_pointer: fn(bytes: [U8]) -[FS, Env]> cli_error.CLIError! {
     directory: cli_tools_state_dir()
     partial: files.join(directory, TOOL_PROFILE_PENDING_PARTIAL)
     if cli_stat_optional(partial)! != None { files.remove(partial)! }
     cli_write_synced(partial, bytes)!
     cli_finalize_profile_pointer(partial, cli_tool_pending_path())!
-    store_sync_store_directory(directory) !! return Err(CLIError.Store(err))
+    durable_sync.store_sync_store_directory(directory) !! return Err(cli_error.CLIError.Store(err))
 }
 
-cli_remove_pending_pointer: fn() -[FS, Env]> CLIError! {
+cli_remove_pending_pointer: fn() -[FS, Env]> cli_error.CLIError! {
     path: cli_tool_pending_path()
     info: (cli_stat_optional(path) !! None) ?? return
     if !info.is_file || info.is_symlink {
-        return Err(CLIError.Other("tool generation pending pointer is not a regular file"))
+        return Err(cli_error.CLIError.Other("tool generation pending pointer is not a regular file"))
     }
     files.remove(path)!
-    store_sync_store_directory(cli_tools_state_dir()) !! return Err(CLIError.Store(err))
+    durable_sync.store_sync_store_directory(cli_tools_state_dir()) !! return Err(cli_error.CLIError.Store(err))
 }
 
 // A no-follow stat, or None when nothing exists at `path`.
-cli_stat_optional: fn(path: String) -[FS]> files.Stat? CLIError! {
+cli_stat_optional: fn(path: String) -[FS]> files.Stat? cli_error.CLIError! {
     if files.stat(path) == {
         .Ok(info) -> Ok(Val(info))
-        .Err(error) -> if cli_io_error_is_not_found(error) { Ok(None) } else { Err(CLIError.IO(error)) }
+        .Err(error) -> if cli_error.cli_io_error_is_not_found(error) { Ok(None) } else { Err(cli_error.CLIError.IO(error)) }
     }
 }
