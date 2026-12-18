@@ -4,10 +4,10 @@
 // parameters (ir_bit_set_def) is one 8-byte word, bit i holding case i, in
 // the 8-byte aggregate BuildTypes.jet lays it out as. Every other `Set<T>`
 // is Core's `Set<T>` (Core/Collections/Set.jet), lowered as any Core struct.
-// ir_call_row hands marked operations to ir_enum_set_call before building
-// the Core body, whose table layout the word does not have. Display reaches
-// the word through ir_enum_set_render.
-use jet_foundation.[BodyCallArg, MODULE_CORE_PREFIX, Span, SymbolKind, TClosureOp, Type, build_time_refused, core_role_spellings, jet_layout_one_bit_shift, module_is_core, symbol_key_text, type_carrier_identity, TYPE_ID_BOOL, TYPE_ID_INT, TYPE_ID_UNIT, TypeID, TypeView, interner, type_is_none, type_none, type_or, type_view]
+// Direct calls and queued instances share the same word operations; neither
+// can lower the Core body, whose table layout the word does not have.
+// Display reaches the word through ir_enum_set_render.
+use jet_foundation.[BodyCallArg, MODULE_CORE_PREFIX, NodeKind, Span, SymbolKind, TClosureOp, Type, build_time_refused, core_role_declared_name, core_role_spellings, jet_layout_one_bit_shift, module_is_core, symbol_key_text, type_carrier_identity, TYPE_ID_BOOL, TYPE_ID_INT, TYPE_ID_UNIT, TypeID, TypeView, interner, type_is_none, type_none, type_or, type_view]
 
 // The Core module whose `Set` methods a bit set answers itself.
 IR_ENUM_SET_MODULE: "core.collections.set"
@@ -29,30 +29,17 @@ priv ir_enum_set_methods: fn(source: String) -> [IRSetMethod] {
     ^methods: [IRSetMethod]{}
     ^pending_op: ""
     loop line in source.split("\n") {
-        trimmed: line.trim()
-        if trimmed == "" || trimmed.starts_with("//") { skip }
-        if trimmed.starts_with("#SetWord(") {
-            after: trimmed.removeprefix("#SetWord(")
-            pair: after.split_once(")") ?? skip
-            op: pair.before.trim().removeprefix(".")
-            rest: pair.after.trim()
-            if rest == "" {
-                pending_op = op
-                skip
-            }
-            if rest.split_once(":") == .Val(decl) {
-                name: decl.before.trim()
-                if name != "" {
-                    key: symbol_key_text(SymbolKind.Function, module_key, owner, name)
-                    methods.push(IRSetMethod{key: key, op: op})
-                }
-            }
-            pending_op = ""
-            skip
+        ^declaration: line.trim()
+        if declaration == "" || declaration.starts_with("//") { skip }
+        if declaration.starts_with("#SetWord(") {
+            pair: declaration.removeprefix("#SetWord(").split_once(")") ?? skip
+            pending_op = pair.before.trim().removeprefix(".")
+            declaration = pair.after.trim()
+            if declaration == "" { skip }
         }
         if pending_op != "" {
-            if trimmed.split_once(":") == .Val(decl) {
-                name: decl.before.trim()
+            if declaration.split_once(":") == .Val(decl) {
+                name: core_role_declared_name(decl.before.trim())
                 if name != "" {
                     key: symbol_key_text(SymbolKind.Function, module_key, owner, name)
                     methods.push(IRSetMethod{key: key, op: pending_op.copy()})
@@ -68,55 +55,111 @@ priv ir_enum_set_methods: fn(source: String) -> [IRSetMethod] {
 priv IR_ENUM_SET_METHODS: #run ir_enum_set_methods(IR_ENUM_SET_SOURCE)
 
 priv ir_enum_set_operation: fn(p: IRProgram, row: Int) -> String? {
+    if !module_is_core(p.functions[row].module_identity) { return None }
     role: p.functions[row].role
     if role == "SetEmpty" || role == "SetFrom" { return Val(role.copy()) }
     storage: ir_type_def(p, IR_ENUM_SET_STORAGE_KEY) ?? return None
     if p.functions[row].module_identity != p.types[storage].module_identity { return None }
     loop binding in IR_ENUM_SET_METHODS {
-        if (ir_function_row(p, binding.key) ?? -1) == row { return Val(binding.op.copy()) }
+        if p.functions[row].key == binding.key { return Val(binding.op.copy()) }
     }
     None
+}
+
+priv ir_enum_set_static_type: fn(m: IRModule, p: IRProgram, op: String, result_ty: TypeID) -> TypeID {
+    if op != "Decode" { return result_ty }
+    if ir_type_view(m, p, ir_untag(m, p, result_ty)) == .Option(inner) { return inner }
+    type_none()
+}
+
+// A queued specialization already has a function id. Give it a callable
+// body with the declared parameter conventions, not an empty placeholder.
+ir_enum_set_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int) -> Bool {
+    op: ir_enum_set_operation(p, row) ?? return false
+    function: p.functions[row]
+    access: ir_receiver_access(function.kind)
+    result_ty: type_or(ir_fact_type(^m, p, b, function.ret), TYPE_ID_UNIT)
+    set_ty: if access == "static" {
+        ir_enum_set_static_type(m, p, op, result_ty)
+    } else if function.kind == .Method(_, owner) {
+        ir_fact_type(^m, p, b, owner)
+    } else { return false }
+    definition: ir_bit_set_def(m, p, set_ty) ?? return false
+
+    span: function.source_span
+    b.line = function.line
+    ^receiver: -1
+    ^operands: [Int]{}
+    ^arg_nodes: [Int]{}
+    if access != "static" {
+        receiver = ir_param_slot(^m, p, ^b, set_ty, access == "write", access == "move", "self") ?? ir_type_fail(m, p, ^b, span, set_ty)
+        if ir_failed(b) { return true }
+        operands.push(receiver)
+    }
+    loop param in function.params {
+        ty: ir_fact(^m, p, ^b, param.ty, param.span)
+        if ir_failed(b) { return true }
+        slot: ir_param_slot(^m, p, ^b, ty, param.convention == .Write, param.convention == .Move, param.local.name) ?? ir_type_fail(m, p, ^b, param.span, ty)
+        if ir_failed(b) { return true }
+        operands.push(slot)
+        // List closure lowering reads the callback type from its argument node.
+        if ir_enum_set_closure_op(op) != None {
+            arg_nodes.push(ir_node(^m, p, ^b, ty, NodeKind.Local{local: param.local.copy()}, param.span))
+        }
+    }
+    ir_arm_params(^m, p, ^b, function)
+    b.ret = result_ty
+    if !ir_unit_type(m, p, result_ty) {
+        result_row: ir_value_type(^m, p, result_ty) ?? ir_type_fail(m, p, ^b, span, result_ty)
+        b.f.result = result_row
+    }
+    if ir_failed(b) { return true }
+    value: ir_enum_set_emit(^m, p, ^b, op, result_ty, set_ty, definition, receiver, operands, arg_nodes, span) ?? ir_fail_slot(^b, span, "invalid Set operation {op}")
+    if !ir_failed(b) { ir_return_slot(^m, p, ^b, value, span) }
+    true
 }
 
 // Select the layout exactly as BuildTypes does, on the instantiated
 // result or receiver. A generic method owner is not the concrete Set<E>.
 ir_enum_set_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, type_args: [TypeID], receiver: Int, args: [BodyCallArg], span: Span) -> Int? {
     function: p.functions[row]
-    if !module_is_core(function.module_identity) { return None }
     op: ir_enum_set_operation(p, row) ?? return None
-    result_ty: ir_callee_fact(^m, p, b, row, type_args, function.ret, span)
+    result_ty: type_or(ir_callee_fact(^m, p, b, row, type_args, function.ret, span), TYPE_ID_UNIT)
     if ir_failed(b) { return Val(-1) }
-    if receiver < 0 {
-        set_ty: if op == "Decode" {
-            if ir_type_view(m, p, ir_untag(m, p, result_ty)) == .Option(inner) { inner } else { return None }
-        } else { result_ty }
-        if ir_bit_set_def(m, p, set_ty) == None { return None }
-        arity: if op == "SetEmpty" { 0 } else { 1 }
-        if function.params.len() != arity || args.len() != arity {
-            return Val(ir_fail_slot(^b, span, "Set operation {op} with {args.len()} arguments"))
-        }
-        set_row: ir_value_type(^m, p, set_ty) ?? return Val(ir_type_fail(m, p, ^b, span, set_ty))
-        if op == "SetEmpty" {
-            empty: ir_word_const(^m, ^b, 0)
-            return Val(ir_bit_set_make(m, ^b, set_row, empty))
-        }
-        source: ir_expr(^m, p, ^b, args[0].value)
-        if ir_failed(b) { return Val(-1) }
-        if op == "SetFrom" { return Val(ir_bit_set_from(^m, p, ^b, set_ty, set_row, source, span)) }
-        if op == "Decode" { return Val(ir_bit_set_from_bits(^m, p, ^b, [Int]{source}, result_ty, span)) }
-        return Val(ir_fail_slot(^b, span, "unexpected static Set operation {op}"))
-    }
-    set_row: b.f.slot_type[receiver]
-    set_ty: ir_row_ty(m, p, set_row)
+    set_ty: if receiver < 0 { ir_enum_set_static_type(m, p, op, result_ty) } else { ir_row_ty(m, p, b.f.slot_type[receiver]) }
     definition: ir_bit_set_def(m, p, set_ty) ?? return None
-    ^operands: [Int]{receiver}
+    if receiver < 0 && function.params.len() != args.len() {
+        return Val(ir_fail_slot(^b, span, "Set operation {op} with {args.len()} arguments"))
+    }
+    ^operands: [Int]{}
     ^arg_nodes: [Int]{}
+    if receiver >= 0 { operands.push(receiver) }
     loop arg in args {
         value: ir_expr(^m, p, ^b, arg.value)
         if ir_failed(b) { return Val(-1) }
         operands.push(value)
         arg_nodes.push(arg.value)
     }
+    ir_enum_set_emit(^m, p, ^b, op, result_ty, set_ty, definition, receiver, operands, arg_nodes, span)
+}
+
+priv ir_enum_set_emit: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, op: String, result_ty: TypeID, set_ty: TypeID, definition: Int, receiver: Int, operands: [Int], arg_nodes: [Int], span: Span) -> Int? {
+    if receiver < 0 {
+        arity: if op == "SetEmpty" { 0 } else { 1 }
+        if operands.len() != arity {
+            return Val(ir_fail_slot(^b, span, "Set operation {op} with {operands.len()} arguments"))
+        }
+        set_row: ir_value_type(^m, p, set_ty) ?? return Val(ir_type_fail(m, p, ^b, span, set_ty))
+        if op == "SetEmpty" {
+            empty: ir_word_const(^m, ^b, 0)
+            return Val(ir_bit_set_make(m, ^b, set_row, empty))
+        }
+        source: operands[0]
+        if op == "SetFrom" { return Val(ir_bit_set_from(^m, p, ^b, set_ty, set_row, source, span)) }
+        if op == "Decode" { return Val(ir_bit_set_from_bits(^m, p, ^b, [Int]{source}, result_ty, span)) }
+        return Val(ir_fail_slot(^b, span, "unexpected static Set operation {op}"))
+    }
+    set_row: b.f.slot_type[receiver]
     if op == "Encode" { return Val(ir_bit_set_bits(^m, p, ^b, operands, result_ty, span)) }
     if op == "Copy" { return Val(ir_copy_value(^m, p, ^b, receiver, span)) }
     if op == "UnionInto" || op == "IntersectionInto" || op == "DifferenceInto" || op == "SymmetricDifferenceInto" {

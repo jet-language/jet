@@ -6,10 +6,20 @@
 
 files_writer_path: fn(writer: I64) -> I64 { fd_word(writer, I64{24}) }
 
-// Core's private stream opens use -1 for cwd and nonnegative directory
-// handles. For MemoryFS there is no link policy: that word instead lends a
-// Shared<[U8]> handle, retained by fd_new_backed before the call returns.
-FILES_MEMORY: I64{-2}
+// Core lends a live Shared<[U8]> handle. Only the raw call needs that
+// proof; neither entry point can open a host path or edit the byte cell.
+memory_files: module {
+    #Import(c) priv open_reader: fn(cell: Int, path: String) -[Raw]> FileReader IOError! = "jet_std_files_open_memory_reader"
+    #Import(c) priv open_writer: fn(cell: Int, path: String) -[Raw]> FileWriter IOError! = "jet_std_files_open_memory_writer"
+}
+
+#Export(c) jet_std_files_open_memory_reader: fn(cell: I64, path: I64, output: I64, error: I64) -> I64 {
+    files_open_memory(int_saturated(cell), path, false, output, error)
+}
+
+#Export(c) jet_std_files_open_memory_writer: fn(cell: I64, path: I64, output: I64, error: I64) -> I64 {
+    files_open_memory(int_saturated(cell), path, true, output, error)
+}
 
 files_open_memory: fn(cell: I64, path: I64, writer: Bool, output: I64, error: I64) -> I64 {
     if (cell <= I64{2} || (cell & I64{7}) != I64{0}) {
@@ -31,7 +41,6 @@ files_hostile_state: fn(state: I64) -> I64 {
 #Export(c) jet_std_files_open_reader: fn(handle_int: I64, name: I64, links_int: I64, output: I64, error: I64) -> I64 {
     handle: int_saturated(handle_int)
     links: int_saturated(links_int)
-    if (handle == FILES_MEMORY) { return files_open_memory(links, name, false, output, error) }
     built: fs_name_display(name)
     display: if (built == I64{0}) { I64{0} } else { rt_text_cell(built) }
     shown: if (display == I64{0}) { name } else { display }
@@ -69,7 +78,6 @@ files_open_reader_shown: fn(handle: I64, name: I64, shown: I64, links: I64, outp
     if_exists: int_saturated(if_exists_int)
     mode: int_saturated(mode_int)
     links: int_saturated(links_int)
-    if (handle == FILES_MEMORY) { return files_open_memory(links, name, true, output, error) }
     built: fs_name_display(name)
     display: if (built == I64{0}) { I64{0} } else { rt_text_cell(built) }
     shown: if (display == I64{0}) { name } else { display }

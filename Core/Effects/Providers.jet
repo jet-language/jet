@@ -14,6 +14,7 @@ use {
     rt_crypto: jet.runtime.crypto
     rt_files: jet.runtime.files
     rt_log: jet.runtime.log
+    rt_memory_files: jet.runtime.memory_files
     rt_net: jet.runtime.net
     rt_process: jet.runtime.process
     rt_sys: jet.runtime.sys
@@ -408,11 +409,10 @@ HostFS: struct {
     }
 }
 
-// Private stream ABI: -2 selects a byte cell instead of a directory. There
-// are no links in MemoryFS; the links slot lends the cell to the open.
 priv memory_reader: fn(path: String, file: Shared<[U8]>) -> FileReader IOError! {
-    raw: #Raw("file is borrowed for this call; open_reader retains its own reference") { mem.__handle_raw<Shared<[U8]>>(file) }
-    rt_files.open_reader(-2, path, raw)!
+    #Raw("file is live until the reader retains its own reference to the byte cell") {
+        rt_memory_files.open_reader(mem.__handle_raw<Shared<[U8]>>(file), path)!
+    }
 }
 
 // In-memory filesystem for deterministic tests; writes mutate shared state.
@@ -532,8 +532,9 @@ MemoryFS: struct {
 
         create: fn(self, path: String, mode: Int?, links: Int) -> FileWriter IOError! {
             file: Shared{[U8]{}}
-            raw: #Raw("file owns this Shared byte cell until open_writer retains it") { mem.__handle_raw<Shared<[U8]>>(file) }
-            writer: rt_files.open_writer(-2, path, false, 0, mode ?? -1, raw)!
+            writer: #Raw("file owns the byte cell until the writer retains its own reference") {
+                rt_memory_files.open_writer(mem.__handle_raw<Shared<[U8]>>(file), path)!
+            }
             self.store_blob(path, file)
             Ok(writer)
         }
